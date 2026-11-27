@@ -50,6 +50,7 @@ import os
 import math
 import re
 import time
+from collections.abc import Sequence
 from pathlib import Path
 from typing import NamedTuple
 
@@ -152,9 +153,9 @@ RETIRED_P90_S = 11.53
 #: `COLD_P90_S`. The larger table below re-derives every figure from these lists, so a
 #: mis-keyed row reddens `test_the_calibration_table_and_the_cycles_it_records_agree`.
 #:
-#: TWO sets at COMPARABLE LOAD, which is #3860's own instruction and the reason the sets
-#: were taken back to back: its filing showed two sets 17% apart on machine state alone
-#: (load 4.26-5.92 against load to 12.01), and #3867's were 3.33-3.91 against 3.69-7.66.
+#: TWO sets at COMPARABLE LOAD, which is #3860's own instruction: its filing showed two
+#: sets 17% apart on machine state alone (load 4.26-5.92 against load to 12.01), and
+#: #3867's were 3.33-3.91 against 3.69-7.66.
 #: Here the binding ratio between the two ranges is 1.14x against the 1.2x the
 #: clause allows, and
 #: `test_the_calibration_table_and_the_cycles_it_records_agree` holds the current re-base's
@@ -172,6 +173,38 @@ RETIRED_P90_S = 11.53
 #: pairing of them with a set that carries a usable tail meets the 1.2x ceiling — the
 #: closest is 1.26x — so this is the only recordable pair from that window, and each
 #: cycle's stamp is in the witness for anyone who wants to price the load instead.
+#:
+#: HOW THE TEN CYCLES ARE TAKEN — #4648, and it replaced an instruction that said the two
+#: sets were taken one after the other. Taking them in two unbroken blocks is what the
+#: ceiling above cannot survive on this box: the two sets are now taken CYCLE-BY-CYCLE
+#: INTERLEAVED (set 1 cycle 1, set 2 cycle 1, set 1 cycle 2, ...) so that a load which
+#: rises through the four minutes rises inside BOTH sets instead of landing wholly inside
+#: one, which is what the ceiling is actually grading — two ranges over the same tree, not
+#: two eras of the machine. And NO cycle of a set may be recorded from a session that has an
+#: automod round in flight: `pgrep -af "[s]cripts.automod.round"` must print nothing for the
+#: whole run. The session that needs the cycles is the session that makes the box unfit to
+#: take them — round SM_20261127_190055 aborted on a 1.36x pair whose 30.69 load stamp was
+#: ANOTHER round's gate — and pausing rounds is necessary but not sufficient: the same box
+#: measured 1.463x over 301 s with every round absent, on its interactive and GPU residents
+#: (`chromium`, two `VLLM::EngineCore`). So a re-base names the residents that have to be
+#: gone, not only the rounds.
+#:
+#: THE PRE-FLIGHT comes before any of the ten cycles are spent: sample `/proc/loadavg`'s
+#: 1-minute figure every 15 s for 240 s — deliberately longer than the run it licenses, ten
+#: cycles at the calibrated p90, because the ceiling grades a BAND across minutes and a sample
+#: covering only the first 90 s of that span is not the band — and the window is usable only
+#: if max/min <= 1.2 across those samples, the same figure `CURRENT_LOAD_RATIO_CEILING` puts
+#: on the two sets.
+#: `load_preflight_samples` collects them, `assert_load_window_usable` refuses the run, and
+#: `LOAD_PREFLIGHT_SECONDS` and `LOAD_PREFLIGHT_INTERVAL_S` are the two numbers in
+#: LOAD_PREFLIGHT_COMMAND, the window as one paste-able command:
+#: for i in $(seq 1 17); do cut -d' ' -f1 /proc/loadavg; sleep 15; done
+#: The bar IS the ceiling and nothing tighter: a 1.15 bar was
+#: proposed at triage and measured, and it refused a quiet box — 1.164x across the first
+#: 90 s of a sample taken with no round in flight, which is inside the ceiling the re-base
+#: is itself held to. Refusing up front is the point: the alternative is discovering an
+#: unusable window at the end, with the ten cycles already spent — which is exactly how
+#: SM_20261127_190055 lost its attempt.
 #:
 #: THE ORDER IS THE CONTRACT: `COLD_P90_S` is derived over the rows that carry
 #: `CURRENT_RE_BASE` and NOT over the whole table. Carrying history is right — a recovery
@@ -330,6 +363,134 @@ def _load_of(note: str) -> str:
 #: averages. Set from #3860's own filing: its two sets differed 17% on machine state alone,
 #: which is larger than the effect any of these re-bases is measuring.
 CURRENT_LOAD_RATIO_CEILING = 1.2
+
+#: The two numbers of the pre-flight described in the calibration block above: one
+#: `/proc/loadavg` sample every `LOAD_PREFLIGHT_INTERVAL_S` seconds for
+#: `LOAD_PREFLIGHT_SECONDS` before any cycle is spent. 240 s is deliberately at least the
+#: run's own length — ten cycles at the calibrated `COLD_P90_S` — so the sampled band spans
+#: the whole of the band the ceiling later grades; the node that pins this sentence
+#: recomputes `10 * COLD_P90_S` rather than quoting it, so a re-base that moves the p90
+#: reddens the comment's arithmetic instead of leaving it true-looking.
+#: `LOAD_PREFLIGHT_SAMPLE_COUNT` is derived from them
+#: rather than remembered: it is the `n` of `seq 1 n`, and a hand-typed count is how a
+#: pre-flight starts sampling a shorter window than the run it is licensing.
+LOAD_PREFLIGHT_SECONDS = 240
+LOAD_PREFLIGHT_INTERVAL_S = 15
+LOAD_PREFLIGHT_SAMPLE_COUNT = LOAD_PREFLIGHT_SECONDS // LOAD_PREFLIGHT_INTERVAL_S + 1
+
+#: The pre-flight as one paste-able shell command, built from the two constants above so
+#: the block, this string and `load_preflight_samples` cannot disagree about the window. The
+#: calibration block cites it verbatim and
+#: `test_the_calibration_block_states_the_load_preflight_before_the_four_minutes` reddens the
+#: citation when these constants move.
+LOAD_PREFLIGHT_COMMAND = (
+    f"for i in $(seq 1 {LOAD_PREFLIGHT_SAMPLE_COUNT}); do cut -d' ' -f1 /proc/loadavg; "
+    f"sleep {LOAD_PREFLIGHT_INTERVAL_S}; done")
+
+#: The file the pre-flight reads. `/proc/loadavg`'s FIRST field is the 1-minute average —
+#: the same figure each cycle's note stamps and the only one the ceiling is computed from.
+LOADAVG_1MIN_PATH = "/proc/loadavg"
+
+
+def load1_reading(path: str | os.PathLike = LOADAVG_1MIN_PATH) -> float:
+    """The 1-minute load average, read the way the pre-flight and every note read it.
+
+    Field 0 of `/proc/loadavg`, not field 1 or 2: the note beside a set and the pre-flight
+    that licenses it have to be two readings of ONE instrument, or the pair's ratio and the
+    window's band are computed from different quantities and agreeing with each other would
+    prove nothing.
+    """
+    return float(Path(path).read_text(encoding="utf-8").split()[0])
+
+
+def load1_band(samples: Sequence[float]) -> float:
+    """max/min over a set of 1-minute readings: the pre-flight's shape of a ratio.
+
+    The same arithmetic the two-set ceiling uses, applied to one window instead of two,
+    which is why one constant (`CURRENT_LOAD_RATIO_CEILING`) carries both: a box that
+    swings 1.3x while the ten cycles are being taken cannot yield two sets inside 1.2x of
+    each other by luck of when each set happened to run.
+    """
+    if len(samples) < 2:
+        raise AssertionError(
+            f"{len(samples)} load samples decide nothing; the pre-flight needs "
+            f"{LOAD_PREFLIGHT_SAMPLE_COUNT}")
+    low = min(samples)
+    if low <= 0:
+        raise AssertionError(
+            f"a 1-minute load reading of {low} is not a measurement, so the band over "
+            f"{samples} is undefined rather than wide")
+    return max(samples) / low
+
+
+def load_preflight_samples(
+        *, count: int = LOAD_PREFLIGHT_SAMPLE_COUNT,
+        interval_s: float = LOAD_PREFLIGHT_INTERVAL_S,
+        path: str | os.PathLike = LOADAVG_1MIN_PATH,
+        sleep=time.sleep) -> list[float]:
+    """Take the window the pre-flight asks for, and hand back what it saw.
+
+    Nothing here runs a calibration cycle: the whole purpose is to answer "is this window
+    usable" in the window's own length, BEFORE the ~240 s of cycles that would otherwise be
+    thrown away. `sleep` is injectable so the suite can cross the four minutes without
+    spending them.
+    """
+    readings: list[float] = []
+    for i in range(count):
+        readings.append(load1_reading(path))
+        if i + 1 < count:
+            sleep(interval_s)
+    return readings
+
+
+def assert_load_window_usable(samples: Sequence[float]) -> float:
+    """Refuse a re-base whose window was never quiet enough to hold a 1.2x pair.
+
+    Returns the band so a caller can record it beside the sets it just licensed — a set
+    taken inside a window that measured 1.15x is a different piece of evidence from one
+    taken inside 1.02x, and the file has no way to say which it got unless the pre-flight's
+    own figure is kept with it.
+    """
+    band = load1_band(samples)
+    assert band <= CURRENT_LOAD_RATIO_CEILING, (
+        f"the pre-flight's {len(samples)} `/proc/loadavg` 1-minute samples spread "
+        f"{band:.2f}x against the {CURRENT_LOAD_RATIO_CEILING}x the two sets are themselves "
+        f"held to, so the window is not usable and no cycle may be recorded from it. Run "
+        f"`{LOAD_PREFLIGHT_COMMAND}` again once the load has gone away — with automod "
+        'dispatch paused AND the interactive/GPU residents absent, since '
+        "`pgrep -af \"[s]cripts.automod.round\"` printing nothing was measured at 1.463x. "
+        "A recorded load spike may NOT be deleted, clamped or dropped to bring the band "
+        "under the ceiling: the stamp is the only evidence that a pair was or was not "
+        "comparable, and a p90 reached by trimming stamps is a measurement of the trimmer.")
+    return band
+
+
+def assert_sets_taken_at_comparable_load(
+        sets: Sequence[tuple[str, tuple[float, ...]]]) -> float:
+    """The two-set load ceiling, as one assert that a falsification witness can aim at.
+
+    Pulled out of `test_the_calibration_table_and_the_cycles_it_records_agree` by #4648 so
+    that a seeded pair can be driven through it: the node itself pairs the recorded sets
+    with the `#:     serial,` table rows by POSITION before it reaches this assert, so a
+    pair that is not the shipped one can never arrive here by patching
+    `_CALIBRATION_CYCLES_S` alone — it reddens at the pairing and the ceiling is never
+    asked. Same arithmetic, same message, one call site.
+    """
+    (a_lo, a_hi), (b_lo, b_hi) = (_calibration_load1(note) for note, _ in sets)
+    worst = max(a_hi / b_lo, b_hi / a_lo)
+    assert worst <= CURRENT_LOAD_RATIO_CEILING, (
+        f"the two sets were printed at load {a_lo}-{a_hi} and {b_lo}-{b_hi}: a ratio of "
+        f"{worst:.2f}x against the {CURRENT_LOAD_RATIO_CEILING}x ceiling means the two tails "
+        "are not comparable, and the higher one is a machine state rather than a "
+        "measurement. Take the pair inside a PROBED WINDOW instead: sample `/proc/loadavg`'s "
+        f"1-minute figure across at least the run's own length "
+        f"(`{LOAD_PREFLIGHT_COMMAND}`) and record cycles only while max/min <= "
+        f"{CURRENT_LOAD_RATIO_CEILING}, with `pgrep -af \"[s]cripts.automod.round\"` empty "
+        "and the two sets taken cycle-by-cycle interleaved. A recorded load spike may NOT be "
+        "deleted, clamped or dropped to reach the ceiling: the spike is the evidence that "
+        "the pair was not comparable, and the higher tail is a coin flip on what else was "
+        "running.")
+    return worst
 
 
 def _current_cycle_sets() -> list[tuple[str, tuple[float, ...]]]:
@@ -2677,15 +2838,12 @@ def test_the_calibration_table_and_the_cycles_it_records_agree():
     # Clause 2: the two sets of the CURRENT re-base must be measured at comparable machine
     # state, because #3860 was filed on two sets 17% apart on load alone and the calibration
     # would then have recorded the box. Retired rows are exempt: #3867's pair really was
-    # 3.33-3.91 against 3.69-7.66, and that is history, not a fresh mistake.
-    (a_lo, a_hi), (b_lo, b_hi) = (_calibration_load1(nm) for nm, _ in current)
-    worst = max(a_hi / b_lo, b_hi / a_lo)
-    assert worst <= CURRENT_LOAD_RATIO_CEILING, (
-        f"the current re-base's two sets were printed at load {a_lo}-{a_hi} and "
-        f"{b_lo}-{b_hi}: a ratio of {worst:.2f}x against the "
-        f"{CURRENT_LOAD_RATIO_CEILING}x ceiling means the two tails are not comparable, and "
-        "the higher one is a machine state rather than a measurement. Re-measure the quieter "
-        "set, or the p90 is a coin flip on what else was running.")
+    # 3.33-3.91 against 3.69-7.66, and that is history, not a fresh mistake. The assert
+    # itself lives in `assert_sets_taken_at_comparable_load` so that
+    # `test_an_over_ceiling_pair_reddens_with_the_preflight_named` can drive a seeded pair
+    # through it — this node pairs sets with table rows by position first, so a pair that
+    # is not the shipped one never reaches an assert inlined here.
+    assert_sets_taken_at_comparable_load(current)
 
 
 def _comment_prose() -> str:
@@ -3034,6 +3192,369 @@ def test_the_re_base_prose_recomputes_from_the_two_calibrations():
     assert round(mid_gap, 1) == float(apart[1]), (
         f"the medians are {_median_s(quiet)} and {_median_s(loud)} s: "
         f"{mid_gap:.2f}% apart, and the record says {apart[1]}%")
+
+
+def _calibration_block_prose() -> str:
+    """The calibration procedure block's COMMENT prose, markers folded, code excluded.
+
+    `_comment_prose` folds a following code line into the prose when the comment before it
+    ends in ':' or '.', which is harmless for a phrase nobody bans and self-defeating for a
+    node that quotes the sentence it exists to forbid: the node's own assert would supply
+    the match. This returns only the `#:` lines above the table — where a procedure can
+    legitimately live — so an absence check means what it says.
+    """
+    raw = Path(__file__).read_text(encoding="utf-8")
+    at = raw.find("#:     serial, ")
+    assert at > 0, (
+        "the `#:     serial,` rows are gone, so there is no calibration block to read a "
+        "procedure out of — and the witness cites node pairs against those rows")
+    def marker_stripped(line: str) -> str:
+        # The same two-step `_comment_prose` does: this file's comments are `#:`, and
+        # stripping only the '#' leaves a ':' hanging at the head of every line, which
+        # breaks a match for anything that spans a wrap.
+        text = line.strip()[1:].strip()
+        return text[1:].strip() if text.startswith(":") else text
+
+    return re.sub(
+        r"\s+", " ",
+        " ".join(marker_stripped(line)
+                 for line in raw[:at].splitlines()
+                 if line.strip().startswith("#"))).strip()
+
+
+def test_the_calibration_block_states_the_load_preflight_before_the_four_minutes():
+    """#4648 clause 1: the block that prices the ten cycles states the window it needs.
+
+    The ceiling has been in this file since `febf0a6b` and the condition under which the
+    ten cycles may be taken was never written down, so every re-baser paid the discovery
+    cost in wall clock — SM_20261127_190055 spent ~45 minutes and aborted on a 1.36x pair,
+    and the round before it spent its own attempt the same way. The remedy is a sentence in
+    the calibration block PLUS the two numbers it quotes being recomputed here, because a
+    procedure sentence that no node reads is the exact artefact this file has already been
+    burned by four times: true when written, load-bearing once read, silently false after
+    the next re-base.
+
+    The recomputed half is why the bar cannot drift. The prose's `max/min <= 1.2` is
+    compared with `CURRENT_LOAD_RATIO_CEILING` itself, so widening the ceiling moves the
+    stated bar and retyping the bar without the constant reddens this. Triage measured why
+    it must stay AT the ceiling and not tighter: a proposed 1.15 bar refused a quiet box
+    (1.164x over the first 90 s with every automod round absent), so a stricter pre-flight
+    would refuse the only windows that exist and license nothing.
+    """
+    # Two views of the same procedure. `_calibration_block_prose` is comment-only and
+    # bounded above the `#:     serial,` rows, so "stated exactly once" and "inside the
+    # block" mean what they say — `_comment_prose` folds a following code line into its
+    # prose, which makes a stated-once count a function of the test code. Clause 1 names
+    # `_comment_prose()` as the pin, so the sentences are re-checked in that view too.
+    block = _calibration_block_prose()
+    prose = _comment_prose()
+
+    def one(pattern: str) -> tuple:
+        hits = re.findall(pattern, block)
+        assert len(hits) == 1, (
+            f"pattern {pattern!r} matched {len(hits)} passages; the procedure is stated "
+            f"exactly once, and a second copy is how one goes stale")
+        first = hits[0]
+        return first if isinstance(first, tuple) else (first,)
+
+    # The sampling rule: instrument, field, spacing and span, all four in one sentence, and
+    # the two numbers compared with the constants that build the command below them.
+    every = one(r"sample `/proc/loadavg`'s 1-minute figure every (\d+) s for (\d+) s")
+    assert int(every[0]) == LOAD_PREFLIGHT_INTERVAL_S, (
+        f"the block says one sample every {every[0]} s and `LOAD_PREFLIGHT_INTERVAL_S` is "
+        f"{LOAD_PREFLIGHT_INTERVAL_S}")
+    assert int(every[1]) == LOAD_PREFLIGHT_SECONDS, (
+        f"the block says the window runs {every[1]} s and `LOAD_PREFLIGHT_SECONDS` is "
+        f"{LOAD_PREFLIGHT_SECONDS}")
+    assert (LOAD_PREFLIGHT_SAMPLE_COUNT * LOAD_PREFLIGHT_INTERVAL_S
+            >= LOAD_PREFLIGHT_SECONDS), (
+        f"{LOAD_PREFLIGHT_SAMPLE_COUNT} samples at {LOAD_PREFLIGHT_INTERVAL_S} s span "
+        f"{LOAD_PREFLIGHT_SAMPLE_COUNT * LOAD_PREFLIGHT_INTERVAL_S} s, less than the "
+        f"{LOAD_PREFLIGHT_SECONDS} s the block promises: an off-by-one in `seq 1 n` shaves "
+        "the last sample off and the band comes from a shorter window than the run")
+    # The window has to be at least as long as the run it is licensing, and the run's
+    # honest length is arithmetic on this file: ten cycles at the calibrated tail.
+    assert LOAD_PREFLIGHT_SECONDS >= 10 * COLD_P90_S, (
+        f"a {LOAD_PREFLIGHT_SECONDS} s window does not cover ten cycles at the calibrated "
+        f"p90 of {COLD_P90_S} s ({10 * COLD_P90_S} s), so the pre-flight samples a shorter "
+        "span than the band the ceiling later grades")
+
+    bar = one(r"the window is usable only if max/min <= ([\d.]+)")[0]
+    assert float(bar) == CURRENT_LOAD_RATIO_CEILING, (
+        f"the block admits a window at max/min <= {bar} and the ceiling the two sets are "
+        f"themselves held to is {CURRENT_LOAD_RATIO_CEILING}: the pre-flight and the "
+        "ceiling must be ONE figure, or a window passes that the pair it licenses cannot")
+
+    # The command and the mechanism are cited, and the citation resolves. Prose naming a
+    # helper that is not in the file is how an instruction ships ahead of its enforcement.
+    assert LOAD_PREFLIGHT_COMMAND in block, (
+        "the block must carry the paste-able pre-flight verbatim; it is built from "
+        f"`LOAD_PREFLIGHT_SAMPLE_COUNT` and `LOAD_PREFLIGHT_INTERVAL_S`, so the two copies "
+        f"of those numbers stop agreeing on a retype: {LOAD_PREFLIGHT_COMMAND}")
+    for helper in ("load_preflight_samples", "assert_load_window_usable"):
+        assert f"`{helper}`" in block, (
+            f"the block names `{helper}` as the mechanism that collects or refuses the "
+            "window, so a reader can run it instead of reconstructing it")
+        assert callable(globals().get(helper)), (
+            f"`{helper}` is cited in the block but is not defined in this file")
+    assert "The bar IS the ceiling and nothing tighter" in block, (
+        "the block has to say the bar is not stricter than the ceiling: a 1.15 bar was "
+        "measured on this box and it refused a quiet window (1.164x over its first 90 s "
+        "with no round in flight), which is a pre-flight that protects nothing")
+    # The file-wide view, because clause 1 pins the sentence through `_comment_prose()` and
+    # every other prose node in this file reads that one.
+    for fragment in ("sample `/proc/loadavg`'s 1-minute figure every",
+                     "the window is usable only if max/min <=",
+                     LOAD_PREFLIGHT_COMMAND):
+        assert fragment in prose, (
+            f"{fragment!r} is in the calibration block but not in the prose every other "
+            "prose node here searches, so the two views of the procedure have diverged")
+
+
+def test_the_calibration_block_states_the_interleaved_round_free_procedure():
+    """#4648 clause 2: the order the cycles are taken in, and what must be absent.
+
+    The shipped instruction said the two sets were taken one after the other, and this node
+    is the rail that keeps that ordering sentence from coming back. Two unbroken blocks mean
+    a load that climbs during the four minutes climbs inside whichever block happens to be
+    running, so the ceiling ends up grading the scheduler; interleaving (set 1 cycle 1, set 2
+    cycle 1, ...) is what makes the pair two readings of ONE machine state, which is what the
+    ceiling claims to check. And the round rule is the part a round cannot satisfy from
+    inside itself: SM_20261127_190055 aborted on a 1.36x pair whose 30.69 load stamp was
+    ANOTHER round's gate running beside it, so the session that needs the cycles is the one
+    that makes the box unfit to take them.
+
+    The node also pins that the block names WHICH load has to be absent. Triage measured a
+    1.463x band over 301 s with `pgrep -af "[s]cripts.automod.round"` empty on all 21
+    samples, on a box resident in `chromium` and two `VLLM::EngineCore` processes: an
+    instruction that only says "no rounds" is satisfiable and still produces an unusable
+    pair, which is a precondition that lies.
+    """
+    # Comment prose of the calibration block only. `_comment_prose` folds a following code
+    # line into its result, and this node has to quote the exact sentence it forbids, so its
+    # own assert would be the match it is looking for.
+    block = _calibration_block_prose()
+
+    assert "were taken back to back" not in block, (
+        "the retired ordering instruction is back in the calibration block: two unbroken "
+        "blocks are what the ceiling cannot survive on a box that swings, and #4648 replaced "
+        "that sentence rather than supplementing it")
+
+    order = re.findall(r"taken CYCLE-BY-CYCLE INTERLEAVED \(([^)]*)\)", block)
+    assert len(order) == 1, (
+        f"the interleaved ordering is stated {len(order)} times; the procedure is one "
+        "sentence, and a second copy is the one that goes stale")
+    assert order[0].startswith("set 1 cycle 1, set 2 cycle 1"), (
+        f"the stated order is {order[0]!r}, which is not cycle-by-cycle alternation of the "
+        "two sets — the ordering inside each cycle is the whole mechanism")
+
+    round_free = re.findall(
+        r"NO cycle of a set may be recorded from a session that has an automod round "
+        r"in flight", block)
+    assert len(round_free) == 1, (
+        f"the round rule appears {len(round_free)} times; it is the precondition the "
+        "session taking the cycles most often violates, so it has to be stated once and "
+        "unmistakably")
+    assert '`pgrep -af "[s]cripts.automod.round"`' in block, (
+        "the rule must be checkable by the person taking the cycles, and the bracketed "
+        "spelling is the one that does not match the grep itself")
+
+    for resident in ("chromium", "VLLM::EngineCore"):
+        assert resident in block, (
+            f"the block has to name {resident}: pausing automod rounds was measured with "
+            "every round absent and still came out at 1.463x, so 'no rounds' alone is a "
+            "precondition an unusable box satisfies")
+
+
+def test_an_over_ceiling_pair_reddens_naming_the_preflight_and_the_no_trim_rule(
+        monkeypatch):
+    """#4648 clause 3: the failure message is the remedy, and it survives a seeded pair.
+
+    The shipped message said "Re-measure the quieter set" — an instruction that, on a box
+    whose 1-minute average sits between 12 and 31 and does not settle, has no referent:
+    there is no quieter set to re-measure, only a window to wait for and a run to refuse.
+    So the message now names the command that decides, the ordering that keeps the pair
+    comparable, and the one thing a re-baser under a red gate will otherwise do: delete the
+    30.69 stamp that made the pair fail. That last arm is why this node exists — the aborted
+    round's own item notes that trimming a stamp is the temptation, and a message that does
+    not forbid it is an instruction to fabricate the calibration.
+
+    Seeded through `_CALIBRATION_CYCLES_S` rather than by calling the table node, because
+    that node pairs sets with the `#:     serial,` rows by POSITION and a seeded pair
+    reddens at the pairing long before the ceiling — which is exactly why the assert lives in
+    `assert_sets_taken_at_comparable_load` now, and the AST arm below is what keeps that
+    extraction from becoming a second copy while the node quietly kept the old inline one.
+    """
+    seeded = (
+        (f"set 1 seeded from {CURRENT_RE_BASE}, load 3.33-3.91",
+         (15.01, 15.17, 14.71, 14.44, 14.68)),
+        (f"set 2 seeded from {CURRENT_RE_BASE}, load 3.69-7.66",
+         (16.11, 16.36, 16.38, 16.5, 16.69, 16.34, 14.51, 14.12)),
+    )
+    monkeypatch.setattr(f"{__name__}._CALIBRATION_CYCLES_S", seeded)
+    current = _current_cycle_sets()
+    assert len(current) == 2, "the seed must be reachable as this re-base's own pair"
+    (a_lo, a_hi), (b_lo, b_hi) = (_calibration_load1(nm) for nm, _ in current)
+    worst = max(a_hi / b_lo, b_hi / a_lo)
+    assert worst > CURRENT_LOAD_RATIO_CEILING, (
+        f"the seeded pair only reaches {worst:.2f}x, so it cannot demonstrate a ceiling "
+        "that bites")
+
+    with pytest.raises(AssertionError) as caught:
+        assert_sets_taken_at_comparable_load(current)
+    message = str(caught.value)
+    assert f"{worst:.2f}x" in message, message
+    assert LOAD_PREFLIGHT_COMMAND in message, (
+        "the message must carry the command that decides whether a window is usable, or it "
+        "is a red gate with no next step: " + message)
+    assert "1-minute figure" in message, message
+    assert "cycle-by-cycle interleaved" in message, message
+    assert "may NOT be deleted" in message, (
+        "a message that only says re-measure is, on a box with no quiet window, an "
+        "instruction to drop the stamp that failed: " + message)
+    assert "coin flip" in message, (
+        "the message has to say what a trimmed p90 actually is, because the alternative to "
+        "an honest red is a green nobody can use")
+
+    tree = ast.parse(Path(__file__).read_text(encoding="utf-8"))
+    graded = [n for n in tree.body
+              if getattr(n, "name", "") ==
+              "test_the_calibration_table_and_the_cycles_it_records_agree"]
+    assert len(graded) == 1, "the shipped agreement node is not in the file once"
+    calls = [ast.unparse(c) for c in ast.walk(graded[0]) if isinstance(c, ast.Call)]
+    assert any("assert_sets_taken_at_comparable_load" in c for c in calls), (
+        "the table node no longer routes through the extracted ceiling, so the assert this "
+        "node falsifies is not the one that gates a re-base — two copies of an assert, one "
+        "of them dead, is the failure mode the extraction had to avoid")
+
+
+def test_the_load_ratio_ceiling_keeps_its_value_and_its_teeth():
+    """#4648 clause 4: widening the ceiling is the one remedy this file may not take.
+
+    `CURRENT_LOAD_RATIO_CEILING` has been 1.2 since the commit that introduced it
+    (`febf0a6b`, and `git log -S` returns exactly that one commit), and every pair that has
+    shipped since has consumed nearly all of it — #4665's re-base binds at 1.14x of the 1.2x
+    allowed (95%), and the pair before it at 1.15x (96%). That is the instrument telling its
+    owner it has no headroom, and the wrong answer is a bigger number: a ceiling wide enough
+    for a box that swings 1.4x is a ceiling that cannot tell a quiet set from a loaded one,
+    which is the exact failure #3860 was filed against. Whether the ceiling should move at
+    all is the ruling #4647 owes: it is RELATIVE, so it cannot see the box's own baseline
+    moving — #3860's pair was taken at load1 3.43-3.97, the one it blocks would have sat at
+    12-31, and the record this file prices from today sits at 9.5-10.82 — and no round may
+    decide that. This node keeps the value and the teeth until the ruling lands.
+
+    Teeth, in both directions: #3867's recorded pair shape (3.33-3.91 against 3.69-7.66) must
+    still redden, and the pair this calibration ships with (the two `CURRENT_RE_BASE` rows,
+    whatever their ratio — recomputed below, not quoted) must still pass. A
+    ceiling that cannot redden the first measures nothing; one that reddens the second is
+    unusable. Those four ranges come out at 2.30 here, not at the 1.82 #4648 quotes for them:
+    this file's formula is `max(hi_a/lo_b, hi_b/lo_a)`, which on 3.33-3.91 and 3.69-7.66 is
+    7.66/3.33 = 2.30 against the friendlier cross-pairing's 1.06. Neither pairing is 1.82 and
+    both redden, so the clause holds either way — but the figure a reader sees on a red gate
+    is this file's, so a witness that asserted 1.82 would be pinning a number the instrument
+    cannot print.
+    """
+    assert CURRENT_LOAD_RATIO_CEILING == 1.2, (
+        f"the ceiling is {CURRENT_LOAD_RATIO_CEILING}: #4648 leaves it exactly where "
+        "#3860 set it. Widening it is a ruling on the instrument, owed on #4647, and no "
+        "re-base may take it as a convenience")
+
+    block = _calibration_block_prose()
+    shipped = re.findall(
+        r"the binding ratio between the two ranges is ([\d.]+)x against the ([\d.]+)x the "
+        r"clause allows", block)
+    assert len(shipped) == 1, f"the shipped ratio is stated {len(shipped)} times"
+    shipped_ratio, quoted_ceiling = shipped[0]
+    shipped_worst = assert_sets_taken_at_comparable_load(_current_cycle_sets())
+    assert float(quoted_ceiling) == CURRENT_LOAD_RATIO_CEILING, (
+        f"the block quotes a {quoted_ceiling}x ceiling and the constant is "
+        f"{CURRENT_LOAD_RATIO_CEILING}")
+    assert round(shipped_worst, 2) == float(shipped_ratio), (
+        f"the block says the shipped pair binds at {shipped_ratio}x; its own recorded ranges "
+        f"give {shipped_worst:.4f}x, so the sentence has outlived the pair it describes")
+    assert shipped_worst <= CURRENT_LOAD_RATIO_CEILING, (
+        "the shipped pair must pass its own ceiling, or the calibration this file prices "
+        "its budget from is red today")
+
+    with pytest.raises(AssertionError) as caught:
+        assert_sets_taken_at_comparable_load([
+            ("set 1 seeded, load 3.33-3.91", (15.01, 15.17, 14.71, 14.44, 14.68)),
+            ("set 2 seeded, load 3.69-7.66", (16.11, 16.36, 16.38, 16.5, 16.69)),
+        ])
+    busy = max(7.66 / 3.33, 3.91 / 3.69)
+    assert busy > CURRENT_LOAD_RATIO_CEILING, busy
+    assert f"{busy:.2f}x" in str(caught.value), str(caught.value)
+
+    # The boundary itself, straddling rather than landing on it where binary floats allow:
+    # 1.5 / 1.25 is exactly the float 1.2, so what is demonstrated is the inclusive `<=`,
+    # and 1.51 / 1.25 is one hundredth of a load average past it.
+    assert assert_sets_taken_at_comparable_load([
+        ("edge set 1, load 1.25-1.5", (10.0, 10.1, 10.2)),
+        ("edge set 2, load 1.25-1.5", (10.0, 10.1, 10.2)),
+    ]) == CURRENT_LOAD_RATIO_CEILING, (
+        "the ceiling is inclusive, and a witness that cannot show the inclusive edge "
+        "passing has no way to tell 'at the ceiling' from 'over it'")
+    with pytest.raises(AssertionError):
+        assert_sets_taken_at_comparable_load([
+            ("edge set 1, load 1.25-1.51", (10.0, 10.1, 10.2)),
+            ("edge set 2, load 1.25-1.5", (10.0, 10.1, 10.2)),
+        ])
+
+
+def test_the_load_preflight_reads_the_one_minute_figure_and_refuses_a_swinging_window(
+        tmp_path):
+    """The seam #4648 adds, crossed: procfs in, a verdict out, without spending the run.
+
+    `/proc/loadavg` is a process boundary in the only sense that matters here — a file the
+    kernel writes, read by a test that must not care what the box is doing — so the sampler
+    takes the path and the `sleep` as arguments and this node drives both. Two things are
+    pinned. Field 0 is the figure: field 0 is the 1-minute average and the note beside every
+    recorded set stamps that same field, so if the pre-flight read field 1 the window's band
+    and the pair's ratio would be different quantities agreeing by luck. And the two windows
+    triage measured on this box, one each way: 12.15→17.78 with no automod round in flight
+    (1.463x, refused — the window a re-baser would otherwise burn four minutes inside) and
+    13.85→14.15 (1.022x, accepted — the quiet window a 1.15 bar would also have refused).
+
+    The samples below are triage's probe of 2026-11-27 (19:53:52Z onward, 21 samples over
+    301 s), not a fresh measurement, and only the band is recomputed from them here.
+    """
+    probe = tmp_path / "loadavg"
+    written = ["12.15 11.40 9.02 2/341 18842", "13.02 11.88 9.31 2/341 18842",
+               "15.60 12.44 9.88 2/341 18842", "17.78 13.10 10.22 2/341 18842"]
+
+    def advance(_seconds):
+        probe.write_text(written[advance.i], encoding="utf-8")
+        advance.i += 1
+
+    advance.i = 1  # written[0] is the sample already on the file, not the next one
+    probe.write_text(written[0], encoding="utf-8")
+    readings = load_preflight_samples(count=4, interval_s=15, path=probe, sleep=advance)
+    assert readings == [12.15, 13.02, 15.60, 17.78], (
+        f"the sampler read {readings}, which is not field 0 of each sample in order — "
+        "field 0 is the 1-minute figure the notes stamp and the ceiling grades")
+
+    with pytest.raises(AssertionError) as caught:
+        assert_load_window_usable(readings)
+    message = str(caught.value)
+    assert f"{load1_band(readings):.2f}x" in message, message
+    assert LOAD_PREFLIGHT_COMMAND in message, message
+    assert "may NOT be deleted" in message, message
+    assert "dispatch paused" in message, message
+
+    quiet = [13.88, 14.15, 14.09, 13.85, 13.97, 13.92]
+    assert assert_load_window_usable(quiet) == pytest.approx(14.15 / 13.85), (
+        "the quiet window triage measured has to be admitted: a pre-flight stricter than "
+        "the ceiling refuses the only windows that occur and licenses no re-base at all")
+    assert load1_band(quiet) < 1.15, (
+        "the accepted window must sit inside the 1.15 bar triage proposed, so this witness "
+        "is the counter-example to that proposal and not a new bar")
+
+    with pytest.raises(AssertionError) as caught:
+        load1_band([14.0])
+    assert "decide nothing" in str(caught.value), str(caught.value)
+    with pytest.raises(AssertionError) as caught:
+        load1_band([0.0, 9.0])
+    assert "not a measurement" in str(caught.value), str(caught.value)
 
 
 def test_the_per_file_charge_reproduces_the_calibration_and_scales_from_it():
