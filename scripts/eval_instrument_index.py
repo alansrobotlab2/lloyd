@@ -102,12 +102,27 @@ MIN_SCORED_COMPONENTS = 2
 #: flag is a licence to age forever: #4324 read the live series carrying `uptake_probe`
 #: as `measured`, value 1.0, `contributes: true`, at 60 d old on 2026-11-19 and 65 d on
 #: 2026-11-24, while its store holds three dated tables, newest `uptake-2026-09-20.json`
-#: (`ls eval/uptake/uptake-*.json` → 3). Thirty days is the shape of the other
-#: retention horizons on this box (PAUSE_JOURNAL_MAX_AGE_DAYS = 30 in
-#: scripts/groundskeeper/retention-sweep.py), and it is deliberately generous: an arm
-#: ages out here only when nobody has run it for more than a month. Past that the arm
-#: is excluded and named, not trusted — and the named exclusion is the point: it is a
-#: visible request for the run, not a silent zero.
+#: (`ls eval/uptake/uptake-*.json` → 3), still publishing `hand_run_by_ruling: true` with
+#: `cadence_days: null` — the fields the fork below selects on, read out of the series and
+#: not out of a fixture. Thirty days is the shape of the other retention horizons on this box
+#: (PAUSE_JOURNAL_MAX_AGE_DAYS = 30 in scripts/groundskeeper/retention-sweep.py), and it is
+#: deliberately generous: an arm ages out here only when nobody has run it for more than a
+#: month. Past that the arm is excluded and named, not trusted — and the named exclusion is
+#: the point: it is a visible request for the run, not a silent zero. The bound is not
+#: hypothetical on this box: the same series flipped that arm to `stale` on 2026-11-25 at 66 d
+#: old, and it printed `stale` at 67 and 68 d after that, which is the exclusion arriving on
+#: schedule once #4324's fork was in the publisher.
+#:
+#: No arm in the table sets `hand_run_by_ruling` today: the one that did was
+#: `uptake_probe`, retired by #4656 (the note below the table). The constant and the
+#: horizon/detail fork that reads it stay, because they are #4324's general bound on
+#: the flag and not that arm's — the next hand-run-by-ruling arm is bounded the moment
+#: it is declared, and
+#: `test_a_hand_run_arm_inside_the_grace_still_counts` with
+#: `test_a_hand_run_arm_older_than_the_grace_is_stale_and_leaves_the_total` prove the
+#: bound still fires, on both edges, by declaring an arm of their own rather than by
+#: restoring the retired one. Deleting this constant would be the defect #4324 closed,
+#: re-opened as an absence.
 HAND_RUN_GRACE_DAYS = 30
 
 
@@ -247,11 +262,6 @@ def _iv_series() -> Path:
     return iv.DEFAULT_SERIES_PATH
 
 
-def _uptake_dir() -> Path:
-    from app import uptake
-    return uptake.UPTAKE_ARTIFACT_DIR
-
-
 def _gate_to_land_lag_series() -> Path:
     """The gate-pass→promote lag journal, resolved through the recorder's OWN
     accessor (#3541): `record_path()` is `_state_dir() / RECORD_NAME`, so this
@@ -264,7 +274,7 @@ def _gate_to_land_lag_series() -> Path:
     return gtll.record_path()
 
 
-#: The table. Eight instruments, the six weighted arms summing to 1.0 and the
+#: The table. Seven instruments, the five weighted arms summing to 1.0 and the
 #: two reported-only arms carrying weight 0.0: `gate_to_land_lag` (#3541) because
 #: it is a latency in seconds and seconds cannot enter a percentage, and
 #: `behaviour_exhibit` (#3886) because its one scalar is a share pooled over four
@@ -276,8 +286,10 @@ def _gate_to_land_lag_series() -> Path:
 #: through the writer's own constant — which is how the two stores the item calls
 #: out end up IN the table instead of being skipped for living where the data root
 #: does not reach: the automod state dir holds `landed_outcomes.jsonl` and the
-#: gate-to-land lag journal outside `DATA_ROOT`, and uptake's default output is
-#: inside the code tree.
+#: gate-to-land lag journal outside `DATA_ROOT`. Until #4656 a third store resolved
+#: INSIDE the code tree, uptake's default output; `inside_code_tree` is published per
+#: component for that case and stays, so an arm that ever lands there again is visible
+#: in the row without an arm having to be there to prove the field works.
 #:
 #: RETIRED 2026-11-16 (#4169) — `automod_scorecard`, the arm that scored
 #: `scorecard.jsonl` in that same state dir, is out of this table, and the retirement
@@ -296,6 +308,45 @@ def _gate_to_land_lag_series() -> Path:
 #: instead: re-add this `Instrument` entry with `scheduled_by` set to the task file of
 #: the job that runs that command. `scheduled_by` is the field that tells a reader the
 #: arm is written, so an entry re-added without it re-opens the same defect.
+#:
+#: RETIRED 2026-11-28 (#4656) — `uptake_probe`, the 0.06 arm that scored
+#: `$LLOYD_DATA/eval/uptake/uptake-*.json` against `scripts/uptake_probe.py`, is out of this
+#: table, and — following the `automod_scorecard` precedent above — the retirement is the
+#: ENTRY'S REMOVAL, not a flag and not a bound. Its falsifier is that the arm has no
+#: reachable writer any more, at any cadence, which is a different finding from #4324's
+#: "nobody has run it lately"; each link was measured on HEAD 3cd71495:
+#:
+#:   1. the label corpus is spent. `eval/uptake/labels/hand-2026-09-11.json`, the only label
+#:      set on the box, carries front matter `"status": "spent"` — `uptake.labels_status()`
+#:      returns `status: 'spent', n_items: 46, n_resolved: 0` and `uptake.load_labels()`
+#:      returns [].
+#:   2. a zero-label corpus is refused, not scored: `app/uptake.py:1471` builds
+#:      `"ok": bool(labels) and ...`, so `validate_labels` reports `ok: False, n: 0`.
+#:   3. that refusal is unreachable past: `scripts/uptake_probe.py:635` tests
+#:      `not report["labels_ok"] or not args.ignore_precision_floor` and returns 3 at :669,
+#:      and the only `write_table(` call anywhere is :700 — below that return. The `or` is
+#:      why the flag is no escape (`--ignore-precision-floor` cannot make a missing label
+#:      set exist), and `--out-dir`/`--dry-run` are downstream of it too.
+#:   4. and nothing is scheduled to try: no autonomy task file runs the probe —
+#:      `git -C ~/obsidian grep -c uptake_probe -- autonomy/` prints nothing, and the only
+#:      file that ever named it there (this job's own note, `100-eval-instrument-index-daily.md`)
+#:      READ the store rather than writing it, which is the sentence now retired with it.
+#:
+#: So bounding it would print `stale` every day for as long as the table exists, on an arm
+#: whose store cannot gain a row: exactly the #4169 shape, one cadence earlier. Its 0.06 went
+#: back to the five surviving weighted arms in proportion to the weight each already carried
+#: — old weight over the 0.94 they summed to, rounded to two decimals, residue to the largest
+#: — which lands on 0.37 / 0.26 / 0.18 / 0.13 / 0.06 and sums to exactly 1.00, so unlike
+#: #4169's 0.18 there was no residue to place at all.
+#:
+#: THE ROUTE BACK IN, stated as an action because there is no open item that owns it: hand
+#: label a NEW corpus over transcripts that exist — the spent set's 46 items are spent, not
+#: the mechanism — then re-add this `Instrument` entry with the bound already in force:
+#: `cadence_days` set, or `hand_run_by_ruling=True` under `HAND_RUN_GRACE_DAYS` above, and
+#: `scheduled_by` naming whatever writes the tables. No item number is quoted as the owner
+#: here on purpose: the closed one that `hand-2026-09-11.json`'s own `spent_reason` routes
+#: the rebuild to has been done since 2026-09-28, and a retirement that names a closed item
+#: as its owner has an owner no run can reach.
 #:
 #: What is NOT the route back in: `hand_run_by_ruling`. Until #4324 that flag suppressed
 #: the staleness test outright — it is how `uptake_probe` sat in the 2026-11-15 published
@@ -318,7 +369,7 @@ INSTRUMENTS: tuple[Instrument, ...] = (
         value_path="summary.overall.doc_hit_rate",
         unit="rate",
         polarity="up",
-        weight=0.35,
+        weight=0.37,
         weight_why="weighted by reach: every prompt this box builds is built out "
                    "of the retrieval this arm scores, and it is the only component "
                    "carrying its own Wilson interval (#696)",
@@ -340,7 +391,7 @@ INSTRUMENTS: tuple[Instrument, ...] = (
         value_path="dropped_rate",
         unit="rate",
         polarity="down",
-        weight=0.24,
+        weight=0.26,
         weight_why="weighted by coverage: it observes every turn of every session "
                    "on the box, so it is the widest-behaviour arm in the table",
         cadence_days=1,
@@ -361,7 +412,7 @@ INSTRUMENTS: tuple[Instrument, ...] = (
         value_path="by_author.agent.later_undo_7d",
         unit="rate",
         polarity="down",
-        weight=0.17,
+        weight=0.18,
         weight_why="weighted by what it alone measures: the cost side of a landing "
                    "— how often a landed commit is undone within 7 days — has no "
                    "other arm",
@@ -382,7 +433,7 @@ INSTRUMENTS: tuple[Instrument, ...] = (
         value_path="corpus_rates.empty",
         unit="rate",
         polarity="down",
-        weight=0.12,
+        weight=0.13,
         weight_why="weighted by call volume against recoverability: it sees every "
                    "tool call, but an empty return is retried inside the same turn "
                    "rather than ending it",
@@ -393,28 +444,6 @@ INSTRUMENTS: tuple[Instrument, ...] = (
                           "prunes its own store past RETENTION_DAYS and prints the "
                           "run; no reader compares one dated file against another",
                           compares_rows=False),
-    ),
-    Instrument(
-        key="uptake_probe",
-        title="Uptake probe classifier precision",
-        artifact=_uptake_dir,
-        pattern="uptake-*.json",
-        value_path="classifier.precision",
-        unit="rate",
-        polarity="up",
-        weight=0.06,
-        weight_why="weighted by thinness: hand-labelled over a 23-positive label "
-                   "file, so a small weight rather than a zero, and no weight at "
-                   "all would hide that the store is in the code tree",
-        cadence_days=None,
-        hand_run_by_ruling=True,
-        scheduled_by=None,
-        consumer=Consumer("scripts/uptake_probe.py",
-                          "scores the classifier against the pinned label file and "
-                          "exits 3 below the 0.70 precision floor; it does not "
-                          "compare one dated table against another",
-                          compares_rows=False),
-        n_path="classifier.n_positives",
     ),
     Instrument(
         key="funnel_census",

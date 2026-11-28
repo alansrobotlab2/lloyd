@@ -10254,8 +10254,9 @@ def _index_arm_job_ids() -> set[str]:
     task file of the job that produces the artefact that arm scores, so the ids in those
     fields are exactly the jobs with an index read-back. At base that is `#82 #86 #97
     #101 #109` — the other arms carry `scheduled_by=None` because their artefacts
-    come from `app/tool_quality.py`, `scripts/uptake_probe.py` and
-    `scripts/funnel_census.py` rather than from a row of §Watch the machinery. #91 is in
+    come from `app/tool_quality.py` and `scripts/funnel_census.py` rather than from a row
+    of §Watch the machinery; `scripts/uptake_probe.py` was the third such writer until
+    #4656 retired the arm that read its tables. #91 is in
     none of them, and never was: `git log -S fidelity -- scripts/eval_instrument_index.py`
     returns no commit. (#4169 retired the arm that scored `scorecard.jsonl`, which was one
     of the `scheduled_by=None` four, so this set is derived from the tuple rather than
@@ -11708,3 +11709,84 @@ def test_the_orphan_skill_claim_still_matches_the_live_board():
     assert re.search(r"^status:\s*active$", skill.read_text(), re.M), (
         f"{skill} is no longer `status: active`, which is what made the missing owner "
         "worth an item rather than a deletion")
+
+
+#: Keys that were arms of the published index and were retired out of it. Every one left
+#: prose behind naming it as live, and each needed a separate sweep (#4169 retired
+#: `automod_scorecard` on 2026-11-16 and #4323 had to file the doc sync three days later),
+#: which is why the absence is asserted over a SET of retired keys rather than over the one
+#: key this round moved.
+RETIRED_ARM_KEYS = ("automod_scorecard", "uptake_probe")
+
+
+@live_vault
+def test_job_100_vault_carriers_count_what_the_publisher_declares():
+    """#4656 clause 5, against the live vault. Two files under `~/obsidian` described an
+    arm the publisher no longer declares, and no repo-side node could see either: the job
+    note enumerates the arm table a round edits in `~/lloyd`, and one skill instructed its
+    nightly run to execute a command that was measured to exit 3 and write no table. The
+    repo half of that seam has a node (`test_the_instrument_index_row_counts_eight_arms_...`
+    derives the row's spelled count from `INSTRUMENTS`); this is the vault half of the same
+    boundary, and it fails on the vault as it stood when #4656 was filed.
+
+    Everything is derived, nothing typed. Run by hand from the worktree with
+
+        ~/lloyd/.venvs/lloyd/bin/python -m pytest \\
+            tests/test_autonomy_jobs_doc_claims.py::test_job_100_vault_carriers_count_what_the_publisher_declares -q
+    """
+    import sys
+
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    from scripts import eval_instrument_index as eii
+    from app.data_root import vault_root
+
+    # The two `~/obsidian` carriers that describe job #100's arm table. The repo doc's #100
+    # row is graded against the tuple by
+    # `test_the_instrument_index_row_counts_eight_arms_and_the_lag_journal_names_its_reader`;
+    # these are outside the repo, and `vault_root()` is env-overridable, so they resolve here
+    # the way every other live-vault node in this file resolves them.
+    job_100_note = vault_root() / "autonomy" / "100-eval-instrument-index-daily.md"
+    nightly_skill_dir = vault_root() / "skills" / "nightly-reflection-knowledge-write"
+
+    assert job_100_note.is_file(), f"{job_100_note} is gone; the job's note is its doc"
+    note = _flat(job_100_note.read_text(encoding="utf-8"))
+
+    # 1. The roster: every live arm is named, and no retired one is.
+    for key in eii.INSTRUMENTS:
+        assert f"`{key.key}`" in note, (
+            f"the note no longer names the declared arm `{key.key}`, so a reader of the "
+            f"job cannot tell what the publisher reads ({len(eii.INSTRUMENTS)} arms)")
+    for key in RETIRED_ARM_KEYS:
+        assert key not in note, (
+            f"`{key}` is retired out of INSTRUMENTS but the note still names it, the gap "
+            "#4323 had to sweep after #4169")
+
+    # 2. The count word, from the tuple rather than from a cardinal in this file.
+    word = _ARM_COUNT_WORDS.get(len(eii.INSTRUMENTS))
+    assert word, f"the publisher declares {len(eii.INSTRUMENTS)} arms; spell the word"
+    assert f"{word} instruments" in note, (
+        f"the note counts its arms with a word that is not {word!r}, so the note and "
+        f"`INSTRUMENTS` disagree by one arm and nothing but this node can see it")
+
+    # 3. No rotating line citation into a module every round edits: `:1339` sat here
+    # pointing at `_fitness_series` while the sentence meant the arm concat, and a reader
+    # who followed it got the wrong function with no error.
+    cited = re.findall(r"eval_instrument_index\.py:\d+", note)
+    assert not cited, (
+        f"the note cites the publisher by line number ({', '.join(cited[:3])}); a line "
+        "number moves under every edit above it — name the function instead")
+
+    # 4. The nightly skill: the store stays readable, the dead refresh command goes.
+    assert nightly_skill_dir.is_dir(), f"{nightly_skill_dir} is gone"
+    skill_text = "\n".join(p.read_text(encoding="utf-8")
+                           for p in sorted(nightly_skill_dir.rglob("*.md")))
+    assert "scripts.uptake_probe" not in skill_text, (
+        "the nightly skill again instructs a run to invoke the uptake probe, which exits "
+        "3 on the spent label corpus and writes no table (#4656)")
+    assert "eval/uptake/uptake-" in skill_text, (
+        "the skill stopped naming the store it reads — the reader is what survives the "
+        "arm's retirement, so this absence means the node is reading the wrong file")
+    assert "exits 3" in skill_text, (
+        "the skill never says why the table cannot be refreshed, so the next run will go "
+        "looking for the command again")

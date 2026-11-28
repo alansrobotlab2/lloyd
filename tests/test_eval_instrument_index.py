@@ -87,12 +87,91 @@ from scripts.maintenance import gate_to_land_lag as GTL  # noqa: E402
 NOW = datetime(2026, 10, 13, 3, 40, tzinfo=timezone.utc)
 FRESH = "2026-10-12"
 
-#: The eight arms #4169 leaves in the table. `automod_scorecard` was here until that
-#: item retired it: its store's newest row is 2026-09-12 and nothing writes the file,
-#: so it published `stale` every day and its weight was renormalised away every day.
+#: The seven arms #4656 leaves in the table. Two retirements are behind this list:
+#: `automod_scorecard`, until that item retired it (its store's newest row is 2026-09-12 and
+#: nothing writes the file), and `uptake_probe`, until #4656 retired it (its label corpus is
+#: spent and no run can write it a table — the note above `INSTRUMENTS` in the module is the
+#: record). Both stay out on purpose: every test below seeds this set, so a re-added entry
+#: would read `missing` through ~140 nodes and no round could tell its own work from the
+#: fixture's drift.
 ALL_KEYS = ("retrieval_nightly", "iv_metrics",
-            "landed_outcomes", "tool_quality", "uptake_probe", "funnel_census",
+            "landed_outcomes", "tool_quality", "funnel_census",
             "gate_to_land_lag", "behaviour_exhibit")
+
+#: #4656: the arm #4324's hand-run grace was measured on is retired, so the bound needs an
+#: arm of its own to be pinned against. Declared HERE, in the fixture, with exactly the shape
+#: the hand-run branch reads — `hand_run_by_ruling` set, `cadence_days` None, `scheduled_by`
+#: None — and weight 0.0, because an arm a test invented must not be able to move a published
+#: composite even by accident. It reaches `build_row` through `_row(instruments=...)` and is
+#: never in `EII.INSTRUMENTS`, which is the point: the thing under test is #4324's bound on the
+#: FLAG, not #4656's choice about one arm, so the bound stays pinned across whichever arm
+#: carries the flag next.
+HAND_RUN_KEY = "hand_run_fixture"
+HAND_RUN_ARM = EII.Instrument(
+    key=HAND_RUN_KEY,
+    title="Fixture arm hand-run by ruling",
+    artifact=lambda: Path("/fixture/hand-run-fixture"),
+    pattern="hand-*.json",
+    value_path="classifier.precision",
+    unit="rate",
+    polarity="up",
+    weight=0.0,
+    weight_why="fixture only: ruled like the arm it stands in for, so it cannot move a "
+               "published total even if a test forgets to exclude it",
+    cadence_days=None,
+    hand_run_by_ruling=True,
+    scheduled_by=None,
+    consumer=EII.Consumer("tests/test_eval_instrument_index.py",
+                          "fixture arm: it proves the hand-run grace ages an arm out; no "
+                          "writer produces it",
+                          compares_rows=False),
+    n_path="classifier.n_positives",
+)
+
+#: A second fixture arm, for the case that used to be uptake's: a store resolving INSIDE the
+#: code tree instead of under `DATA_ROOT` (#4210 — such a store is tmpfs on a box without a
+#: separate data disk, so it is gone on reboot and reads `missing`, not `insufficient-series`).
+#: `inside_code_tree` is published per component and stays in the module, so the case is still
+#: proved by an arm that is not a lie about the live table.
+CODE_TREE_KEY = "code_tree_fixture"
+CODE_TREE_ARM = EII.Instrument(
+    key=CODE_TREE_KEY,
+    title="Fixture arm whose store resolves inside the code tree",
+    artifact=lambda: Path("/fixture/code-tree"),
+    pattern="probe-*.json",
+    value_path="classifier.precision",
+    unit="rate",
+    polarity="up",
+    weight=0.0,
+    weight_why="fixture only: the in-tree store case needs an arm to carry it, and a weighted "
+               "one would let a test fixture into the composite",
+    cadence_days=7,
+    hand_run_by_ruling=False,
+    scheduled_by=None,
+    consumer=EII.Consumer("tests/test_eval_instrument_index.py",
+                          "fixture arm: nothing runs it, which is why its rows go stale",
+                          compares_rows=False),
+    n_path="classifier.n_positives",
+)
+
+
+def _fixture_row(tmp_path, day: str, *, arm: EII.Instrument, values: dict | None = None,
+                 **kw):
+    """One row of the real seven plus `arm`, whose newest artifact is `day`.
+
+    `day` is the literal-date idiom every other node in this file uses, carried in as the
+    arm's `days` entry. Each fixture arm has an EXPLICIT builder in `_seed` — for
+    `HAND_RUN_KEY`, `hand-<day>.json` with `probe_timestamp` from that day and
+    `classifier.precision` at the 1.0 this helper passes in, the document shape the retired
+    `uptake_probe` arm read, so the branch under test sees what it saw in the live series on
+    2026-11-19 and 2026-11-24. There is no fallthrough: a key with no builder dies at
+    `_seed`'s `raise AssertionError`, which is why a fixture has to be written as one rather
+    than named into the row. The live arms keep `GOOD_VALUES`, so anything a node asserts
+    about the fixture arm is a difference against an otherwise identical row.
+    """
+    return _row(tmp_path, dict(GOOD_VALUES, **{arm.key: 1.0}, **(values or {})),
+                instruments=tuple(EII.INSTRUMENTS) + (arm,),
+                days={arm.key: day}, **kw)
 
 
 def _instr(key: str):
@@ -163,11 +242,6 @@ def _seed(store: Path, key: str, day: str, value) -> Path:
             "schema": 1, "date": day,
             "corpus": {"total_calls": 300, "total_empty": int(value * 300)},
             "corpus_rates": {"empty": f"{int(value * 300)} / 300"}})
-    if key == "uptake_probe":
-        return _seed_json(store, f"uptake-{day}.json", {
-            "probe_timestamp": f"{day}T08:01:21+00:00", "item": "552",
-            "classifier": {"precision": value, "n_positives": 23, "tp": 13,
-                           "fp": 0}})
     if key == "gate_to_land_lag":
         # The recorder's OWN row shape, as `scripts/maintenance/gate_to_land_lag.py`
         # appends it: `p50`/`p90`/`p99` in SECONDS at the top level beside the `n`
@@ -205,6 +279,17 @@ def _seed(store: Path, key: str, day: str, value) -> Path:
                               "rate": round(k / n, 6),
                               "ci_low": round(max(0.0, value - 0.00145), 6),
                               "ci_high": round(min(1.0, value + 0.00145), 6)}}])
+    if key == HAND_RUN_KEY:
+        # The shape the retired `uptake_probe` arm read — a dated probe table whose newest
+        # date is the arm's age — so the branch under test sees what it saw in the live
+        # series on 2026-11-19 and 2026-11-24.
+        return _seed_json(store, f"hand-{day}.json", {
+            "probe_timestamp": f"{day}T09:15:00+00:00",
+            "classifier": {"precision": value, "n_positives": 7}})
+    if key == CODE_TREE_KEY:
+        return _seed_json(store, f"probe-{day}.json", {
+            "probe_timestamp": f"{day}T09:15:00+00:00",
+            "classifier": {"precision": value, "n_positives": 9}})
     if key == "funnel_census":
         return _seed_json(store, f"funnel-{day}.json", {
             "artifact": "funnel-census", "version": 1, "item": "#2507",
@@ -218,10 +303,15 @@ def _seed(store: Path, key: str, day: str, value) -> Path:
 
 def _seed_all(tmp_path: Path, values: dict, *, omit: tuple[str, ...] = (),
               days: dict | None = None) -> dict:
-    """Root overrides for the real INSTRUMENTS tuple, one tmp store per key."""
+    """Root overrides for the real INSTRUMENTS tuple, one tmp store per key.
+
+    A key in `values` that is not in `ALL_KEYS` is one of this file's fixture arms
+    (`HAND_RUN_KEY`, `CODE_TREE_KEY`): it is seeded too, because a node that declared the arm
+    through `_row(instruments=...)` still needs its artifact to exist.
+    """
     days = days or {}
     roots: dict[str, Path] = {}
-    for key in ALL_KEYS:
+    for key in list(ALL_KEYS) + [k for k in values if k not in ALL_KEYS]:
         store = tmp_path / "roots" / key
         if key in omit:
             # The declared location exists in the table and holds nothing, which
@@ -261,9 +351,14 @@ def _prior_row(declared: float, equal: float, delta_declared: float,
                        "equal_weights": equal, "scored": 6, "of": 7},
             "delta_vs_prior": {"declared_weights": delta_declared,
                                "equal_weights": delta_equal},
+            # A key `qualities` names that is not in ALL_KEYS is one of this file's
+            # fixture arms; it has to appear in the prior row's components too, or a
+            # flat-window reading of that arm has no history to be flat over.
             "components": [{"key": k,
                             "quality": (declared if qualities is None
-                                        else qualities.get(k))} for k in ALL_KEYS]}
+                                        else qualities.get(k))}
+                           for k in list(ALL_KEYS)
+                           + [k for k in (qualities or {}) if k not in ALL_KEYS]]}
 
 
 GOOD_VALUES = {
@@ -271,7 +366,6 @@ GOOD_VALUES = {
     "iv_metrics": 0.0451,            # down is better -> quality 0.955
     "landed_outcomes": 0.075,        # down is better -> quality 0.925
     "tool_quality": 0.04,            # down is better -> quality 0.96
-    "uptake_probe": 1.0,             # up
     "funnel_census": 0.6,            # share, reported not averaged
     "gate_to_land_lag": 17.687,      # SECONDS, reported not averaged (#3541)
     # The live store's own caption-arm worker rate on 2026-11-04 (141,558 / 156,286).
@@ -289,9 +383,10 @@ ZERO_WEIGHT_KEYS = ("gate_to_land_lag", "behaviour_exhibit")
 
 # ── clause 1: one dated row, >=6 components, every declared field ─────────────
 
-def test_run_appends_one_dated_row_covering_nine_components_with_every_declared_field(tmp_path):
+def test_run_appends_one_dated_row_covering_seven_components_with_every_declared_field(tmp_path):
     """Clause 1 (#2597, grown to eight arms by #3541 and nine by #3886, back to eight
-    when #4169 retired `automod_scorecard`): running the
+    when #4169 retired `automod_scorecard` and to seven when #4656 retired
+    `uptake_probe`): running the
     publisher appends ONE dated row under the data root covering >=6 components, each
     carrying its instrument path, newest-artifact date, tier, weight, unit and latest
     value.
@@ -309,10 +404,11 @@ def test_run_appends_one_dated_row_covering_nine_components_with_every_declared_
     assert row["item"] == "#2597"
 
     components = row["components"]
-    assert len(components) == 8, (
-        "eight instruments: the nine #3886 shipped, less the `automod_scorecard` arm "
-        "#4169 retired — and an arm that fell out for want of an update would leave "
-        "this list at seven, which is the failure this count is here to catch")
+    assert len(components) == 7, (
+        "seven instruments: the nine #3886 shipped, less the `automod_scorecard` arm "
+        "#4169 retired and the `uptake_probe` arm #4656 retired — and an arm that fell out "
+        "for want of an update would leave this list at six, which is the failure this "
+        "count is here to catch")
     assert len(components) >= 6
     assert sorted(c["key"] for c in components) == sorted(ALL_KEYS)
     for c in components:
@@ -416,25 +512,28 @@ def test_the_lag_arm_is_carried_in_the_table_and_excluded_from_both_totals(tmp_p
     assert len(without) == len(EII.INSTRUMENTS) - 1, (
         "positive control: the arm is in the table, so the reduced run is a real "
         "subtraction and not a no-op that would make the equality below vacuous")
-    seven, _, _ = _row(tmp_path / "without", GOOD_VALUES, instruments=without)
+    without_lag, _, _ = _row(tmp_path / "without", GOOD_VALUES, instruments=without)
 
     assert with_lag["totals"]["declared_weights"] == pytest.approx(
-        seven["totals"]["declared_weights"])
+        without_lag["totals"]["declared_weights"])
     assert with_lag["totals"]["equal_weights"] == pytest.approx(
-        seven["totals"]["equal_weights"])
-    assert with_lag["totals"]["scored"] == seven["totals"]["scored"], (
+        without_lag["totals"]["equal_weights"])
+    assert with_lag["totals"]["scored"] == without_lag["totals"]["scored"], (
         "the lag arm is reported, not scored: the denominator of both totals "
         "cannot move when it is added")
 
     keys = [c["key"] for c in with_lag["components"]]
     assert "gate_to_land_lag" in keys, "the published table still carries the row"
-    assert len(keys) == 8
+    assert len(keys) == len(EII.INSTRUMENTS) == 7, (
+        "the row covers exactly the declared table: seven arms since #4656 retired "
+        "`uptake_probe`, and a component dropped on the way to the row would show here "
+        "rather than as a silently smaller table")
     lag = _component(with_lag, "gate_to_land_lag")
     assert lag["weight"] == 0.0
     assert lag["averageable"] is False
     assert lag["contributes"] is False and lag["in_total_denominator"] is False
     assert with_lag["weights_sum_declared"] == pytest.approx(1.0), (
-        "adding the arm cannot have re-scaled the six weighted arms")
+        "adding the arm cannot have re-scaled the five weighted arms")
     excluded = {e["key"]: e for e in with_lag["totals"]["excluded"]}
     assert "gate_to_land_lag" in excluded, (
         "the exclusion has to be PRINTED, the same way the funnel's is — a silent "
@@ -487,15 +586,23 @@ def test_the_series_default_lives_under_the_data_root():
 
 
 def test_a_component_with_a_short_series_reports_insufficient_series_not_flat(tmp_path):
-    """`uptake` holds 3 dated tables on this box and `landed_outcomes` is a series a
-    daily job has written for under four days of history in a fixture, so a short
-    series may not be read as a flat line: the answer is `insufficient-series`, per the
-    flat-headline rule's own window of 4 rows."""
-    row, _, _ = _row(tmp_path, GOOD_VALUES,
-                     extra_rows=[_prior_row(0.6, 0.5, 0.01, 0.01)] * 2,
-                     prior_rows=2)
+    """A component whose series is shallower than the flat rule's own window may not be
+    read as a flat line: with 2 prior rows plus this one the answer is
+    `insufficient-series(3 of 4 rows)`, not a verdict about the metric.
+
+    The shortness comes from the fixture's 2-row series, not from a store's file count, so
+    it is a property of any component the publisher is handed — which is why the two arms
+    here are `landed_outcomes` and #4656's fixture arm. The retired `uptake_probe` cannot
+    stand in any more: since #4324 an arm whose newest artifact is past
+    `HAND_RUN_GRACE_DAYS` is excluded before the flat check runs at all.
+    """
+    short_priors = [_prior_row(0.6, 0.5, 0.01, 0.01,
+                                qualities={**{k: 0.5 for k in ALL_KEYS},
+                                           CODE_TREE_KEY: 0.5})] * 2
+    row, _, _ = _fixture_row(tmp_path, FRESH, arm=CODE_TREE_ARM,
+                             extra_rows=short_priors, prior_rows=2)
     assert row["history_rows"] == 2
-    for key in ("landed_outcomes", "uptake_probe"):
+    for key in ("landed_outcomes", CODE_TREE_KEY):
         assert _component(row, key)["flat_check"] == "insufficient-series(3 of 4 rows)"
         assert "vanity" not in _component(row, key)["flat_check"]
 
@@ -504,24 +611,36 @@ def test_a_component_flat_for_four_rows_while_the_composite_moved_is_named(tmp_p
     """The vanity-metric detector: Druid's punchline is a vanity dashboard flat at
     92% all year while the weekly score fell 83% to 60%, so a component flat across
     the whole 4-row window while the composite moved is named as a candidate. The
-    window has to be deep enough first: 3 priors plus this row is 4 values."""
+    window has to be deep enough first: 3 priors plus this row is 4 values.
+
+    The flat arm is #4656's fixture arm, held at 0.5 in every row of the window. It used
+    to be `uptake_probe`, and that choice had rotted before this round: since #4324 an arm
+    flagged `hand_run_by_ruling` whose newest artifact is past `HAND_RUN_GRACE_DAYS` is
+    excluded before the flat check ever runs, and that arm's store was 68 days stale the
+    day it was retired — so a flat line asserted through it was a line the live row never
+    draws. Flatness is a property of a series, so it belongs on an arm the fixture can put
+    in the table.
+    """
     priors = [_prior_row(declared=0.5, equal=0.5, delta_declared=0.01,
                          delta_equal=0.01, date=f"2026-10-{11 - i:02d}",
-                         qualities={k: (0.5 if k == "uptake_probe" else 0.4)
-                                    for k in ALL_KEYS})
+                         qualities={**{k: 0.4 for k in ALL_KEYS},
+                                    CODE_TREE_KEY: 0.5})
                 for i in range(3)]
-    # uptake holds at 0.5 in every prior row and again in this one, so its series
-    # is four identical values; every other arm moves.
-    values = dict(GOOD_VALUES, uptake_probe=0.5)
-    row, _, _ = _row(tmp_path, values, extra_rows=priors, prior_rows=3)
+    # The fixture arm holds at 0.5 in every prior row and again in this one, so its
+    # series is four identical values; every other arm moves.
+    values = dict(GOOD_VALUES, **{CODE_TREE_KEY: 0.5})
+    row, _, _ = _row(tmp_path, values,
+                     instruments=tuple(EII.INSTRUMENTS) + (CODE_TREE_ARM,),
+                     days={CODE_TREE_KEY: FRESH},
+                     extra_rows=priors, prior_rows=3)
 
     assert row["history_rows"] == 3
     assert row["delta_vs_prior"]["declared_weights"] not in (None, 0), (
         "the composite has to move for a flat component to be a finding")
-    uptake = _component(row, "uptake_probe")
-    assert uptake["quality"] == 0.5
-    assert uptake["flat_check"].startswith("flat over 4 rows while the composite moved")
-    assert "candidate vanity metric" in uptake["flat_check"]
+    carried = _component(row, CODE_TREE_KEY)
+    assert carried["quality"] == 0.5
+    assert carried["flat_check"].startswith("flat over 4 rows while the composite moved")
+    assert "candidate vanity metric" in carried["flat_check"]
     assert _component(row, "landed_outcomes")["flat_check"] == "moving", (
         "every arm but the pinned one moves: its quality is 1 - 0.075, against 0.4 in "
         "each of the three prior rows")
@@ -545,14 +664,15 @@ def test_an_absent_instrument_is_recorded_missing_and_enters_neither_numerator_n
                                              / "tool_quality")
 
     totals = row["totals"]
-    assert totals["scored"] == 4, (
-        "four arms in the denominator: retrieval, iv_metrics, landed_outcomes and "
-        "uptake_probe — `funnel_census` is measured but not averageable")
+    assert totals["scored"] == 3, (
+        "three arms in the denominator: retrieval, iv_metrics and landed_outcomes — "
+        "`funnel_census` is measured but not averageable, and the fourth scored arm this "
+        "message used to name, `uptake_probe`, is retired (#4656)")
     assert [e["key"] for e in totals["excluded"] if e["status"] == "missing"] == \
         ["tool_quality"]
-    # 1.0 minus the missing arm (0.12) and the non-averageable share (0.06):
+    # 1.0 minus the missing arm (0.13) and the non-averageable share (0.06):
     # the renormalisation is printed, not implied by a changed denominator.
-    assert totals["renormalised_weight_sum"] == pytest.approx(0.82)
+    assert totals["renormalised_weight_sum"] == pytest.approx(0.81)
     assert not any(e["key"] == "tool_quality" and e["status"] == "measured"
                    for e in totals["excluded"])
 
@@ -569,12 +689,12 @@ def test_an_absent_instrument_cannot_contribute_a_pass_even_at_a_perfect_score(t
 def test_with_all_but_one_instrument_missing_the_total_refuses_rather_than_reading_100_percent(tmp_path):
     """Clause 2's fixture: all but one instrument missing, and the one that
     survives scores 100% — the total must refuse, not publish that as a composite.
-    Seven of the eight are omitted (#3541 grew the table to eight arms, #3886 to nine,
-    #4169 retired `automod_scorecard` back to eight), the surviving one being
-    `retrieval_nightly`."""
+    Six of the seven are omitted (#3541 grew the table to eight arms, #3886 to nine,
+    #4169 retired `automod_scorecard` back to eight, #4656 retired `uptake_probe` to
+    seven), the surviving one being `retrieval_nightly`."""
     row, _, _ = _row(tmp_path, {"retrieval_nightly": 1.0},
                      omit=("iv_metrics", "landed_outcomes",
-                           "tool_quality", "uptake_probe", "funnel_census",
+                           "tool_quality", "funnel_census",
                            "gate_to_land_lag", "behaviour_exhibit"))
 
     totals = row["totals"]
@@ -585,7 +705,9 @@ def test_with_all_but_one_instrument_missing_the_total_refuses_rather_than_readi
     assert totals["min_scored"] == EII.MIN_SCORED_COMPONENTS
     assert "refuses" in row["headline"]
     assert "1.0" not in json.dumps({"declared": totals["declared_weights"]})
-    assert len(row["dead_or_stale"]) == 7
+    assert len(row["dead_or_stale"]) == 6, (
+        "every omitted arm is named, and the count is the table less its one survivor — "
+        "an arm that fell out of the declaration would lower this number silently")
     assert {d["status"] for d in row["dead_or_stale"]} == {"missing"}
 
 
@@ -606,60 +728,77 @@ def test_a_stale_instrument_is_excluded_and_named_with_its_declared_cadence(tmp_
     assert "tool_quality" in [d["key"] for d in row["dead_or_stale"]]
 
 
-def test_a_hand_run_arm_inside_the_grace_still_counts(tmp_path):
-    """Several instruments are hand-run by ruling (the uptake probe exits 3 with
-    no table below a 0.70 precision floor), so no cadence test is applied to them and
-    an arm 23 days into a 30-day grace is a measurement, not an outage. The rule is
-    not "never stale" — #4324 bounded it; `HAND_RUN_GRACE_DAYS` says how far."""
-    row, _, _ = _row(tmp_path, GOOD_VALUES, days={"uptake_probe": "2026-09-20"})
 
-    uptake = _component(row, "uptake_probe")
-    assert uptake["status"] == "measured"
-    assert uptake["hand_run_by_ruling"] is True
-    assert uptake["cadence_days"] is None
-    assert uptake["age_days"] == 23
-    assert uptake["tier"] == 1, "hand-run means not tracked over time, not broken"
-    assert "uptake_probe" not in [d["key"] for d in row["dead_or_stale"]]
+def test_a_hand_run_arm_inside_the_grace_still_counts(tmp_path):
+    """Several instruments are hand-run by ruling, so no cadence test is applied to them
+    and an arm 23 days into a 30-day grace is a measurement, not an outage.
+
+    The arm is #4656's fixture (`HAND_RUN_ARM`): `cadence_days: None`,
+    `hand_run_by_ruling: True`, `scheduled_by: None`, declared by this file and handed to
+    `build_row` through `_row(instruments=...)`. The live arm #4324 measured the rule on —
+    `uptake_probe`, whose probe exits 3 and writes no table below a 0.70 precision floor —
+    has since been retired by #4656, and the bound belongs to the FLAG rather than to that
+    arm: a declared fixture arm is what keeps it pinned whichever arm carries the flag next.
+    Weight 0.0, so it is trusted and `measured` while adding nothing to the composite.
+    """
+    row, _, _ = _fixture_row(tmp_path, "2026-09-20", arm=HAND_RUN_ARM)
+    c = _component(row, HAND_RUN_KEY)
+
+    #: Asserted on the PUBLISHED component, not on `HAND_RUN_ARM`: the row is what a
+    #: reader and the guard both act on, and a fixture that declared the shape but never
+    #: had it echoed into the artifact could not tell you the publisher read it at all.
+    assert c["hand_run_by_ruling"] is True and c["cadence_days"] is None, (
+        "the row carries the two fields the grace branch selects on — hand-run by "
+        "ruling, with no cadence of its own to be late against")
+    assert c["status"] == "measured"
+    assert c["age_days"] == 23
+    assert c["contributes"] is True
+    assert c["in_total_denominator"] is True
+    assert not any(d["key"] == HAND_RUN_KEY for d in row["dead_or_stale"])
 
 
 def test_a_hand_run_arm_older_than_the_grace_is_stale_and_leaves_the_total(tmp_path):
     """#4324: `hand_run_by_ruling` opts an arm out of its cadence test, not out of
     staleness. An arm whose newest artifact is older than `HAND_RUN_GRACE_DAYS` (30 d)
     publishes `stale`, drops out of the denominator, and is named in both blocks.
-    Without this the flag is a licence to age forever, which is what the live row
-    showed: `uptake_probe` measured at 60 d old, value 1.0, in the composite."""
-    row, _, _ = _row(tmp_path / "past", GOOD_VALUES, days={"uptake_probe": "2026-08-29"})
-    inside, _, _ = _row(tmp_path / "inside", GOOD_VALUES,
-                        days={"uptake_probe": "2026-09-20"})
 
-    uptake = _component(row, "uptake_probe")
-    assert uptake["age_days"] == 45, "2026-08-29 against the pinned NOW of 2026-10-13"
-    assert uptake["status"] == "stale"
-    assert uptake["contributes"] is False and uptake["in_total_denominator"] is False
-    assert "uptake_probe" in [e["key"] for e in row["totals"]["excluded"]]
-    assert "uptake_probe" in [d["key"] for d in row["dead_or_stale"]]
-    assert row["totals"]["scored"] == inside["totals"]["scored"] - 1, (
-        "bounding the arm costs exactly one scored component and no more")
-    assert row["totals"]["scored"] >= EII.MIN_SCORED_COMPONENTS, (
-        "the index survives losing the arm: it publishes with a named exclusion "
-        "rather than refusing, so a bound on one arm never silences the series")
-    assert row["totals"]["status"] == "ok"
+    That is the finding #4656 then acted on by removing the arm it was measured on: the live
+    series carried it as `measured`, value 1.0, `contributes: true` at 60 d on 2026-11-19 and
+    65 d on 2026-11-24, while its store held three dated tables, newest 2026-09-20. The bound
+    stays asserted here on a declared fixture arm, because deleting one arm is a decision
+    about that arm and this is the guard on the flag.
+    """
+    row, _, _ = _fixture_row(tmp_path, "2026-08-09", arm=HAND_RUN_ARM)
+    c = _component(row, HAND_RUN_KEY)
+
+    assert c["status"] == "stale", c
+    assert c["contributes"] is False, c
+    assert c["in_total_denominator"] is False, c
+    assert c["age_days"] == 65, c
+    assert any(d["key"] == HAND_RUN_KEY for d in row["dead_or_stale"]), row["dead_or_stale"]
+    assert any(e["key"] == HAND_RUN_KEY for e in row["totals"]["excluded"]), (
+        row["totals"]["excluded"])
 
 
 def test_a_hand_run_arm_at_exactly_the_grace_counts_and_one_day_past_does_not(tmp_path):
     """The bound is `age_days > HAND_RUN_GRACE_DAYS`, not `>=`: at exactly 30 days the
-    arm still measures, at 31 it is out. This is the edge the constant's own
-    comparison turns on, and the 30-day arm is clause 2's second case."""
-    at, _, _ = _row(tmp_path / "at", GOOD_VALUES, days={"uptake_probe": "2026-09-13"})
-    past, _, _ = _row(tmp_path / "past", GOOD_VALUES, days={"uptake_probe": "2026-09-12"})
+    arm still measures, at 31 it is out. This is the edge the constant's own comparison
+    turns on, and a bound asserted only at 65 days cannot tell you whether 30 passes.
 
-    assert _component(at, "uptake_probe")["age_days"] == EII.HAND_RUN_GRACE_DAYS
-    assert _component(at, "uptake_probe")["status"] == "measured"
-    assert _component(at, "uptake_probe")["contributes"] is True
-    assert "uptake_probe" not in [d["key"] for d in at["dead_or_stale"]]
-    assert _component(past, "uptake_probe")["age_days"] == EII.HAND_RUN_GRACE_DAYS + 1
-    assert _component(past, "uptake_probe")["status"] == "stale"
-    assert "uptake_probe" in [d["key"] for d in past["dead_or_stale"]]
+    Two fixture dirs, two arm dates, one row each, and the same `NOW` — the only thing
+    moving is the artifact's day. The arm is #4656's fixture passed through
+    `instruments=`, because the edge belongs to the flag and not to the arm that happened
+    to hold it; #4656 retired that arm, and this node is why the retirement did not take
+    the bound with it.
+    """
+    inside, _, _ = _fixture_row(tmp_path / "in", "2026-09-13", arm=HAND_RUN_ARM)
+    outside, _, _ = _fixture_row(tmp_path / "out", "2026-09-12", arm=HAND_RUN_ARM)
+
+    assert EII.HAND_RUN_GRACE_DAYS == 30, EII.HAND_RUN_GRACE_DAYS
+    assert _component(inside, HAND_RUN_KEY)["status"] == "measured", inside["date"]
+    assert _component(inside, HAND_RUN_KEY)["age_days"] == 30
+    assert _component(outside, HAND_RUN_KEY)["status"] == "stale"
+    assert _component(outside, HAND_RUN_KEY)["age_days"] == 31
 
 
 def test_a_scheduled_arm_is_measured_up_to_its_cadence_and_stale_one_day_past(tmp_path):
@@ -681,20 +820,32 @@ def test_a_scheduled_arm_is_measured_up_to_its_cadence_and_stale_one_day_past(tm
     assert "cadence of 7 d" in _component(past, "tool_quality")["detail"], (
         "a scheduled arm still names its own declared cadence, unchanged")
 
-
 def test_a_hand_run_stale_detail_names_the_grace_and_prints_no_empty_cadence(tmp_path):
     """Every hand-run arm has `cadence_days = None`, so the cadence wording would
     interpolate the word `None` into a published row. A hand-run verdict states the
-    grace as a number instead, and never calls it a cadence."""
-    row, _, _ = _row(tmp_path, GOOD_VALUES, days={"uptake_probe": "2026-08-29"})
+    grace as a number instead, and never calls it a cadence.
 
-    detail = _component(row, "uptake_probe")["detail"]
-    assert f"{EII.HAND_RUN_GRACE_DAYS} d" in detail, detail
-    assert "45 d" in detail, detail
-    assert "None" not in detail, detail
-    assert "cadence" not in detail.lower(), (
-        f"an arm with no declared cadence must not have its horizon worded as one: "
-        f"{detail}")
+    The arm is #4656's fixture because the defect this node catches lived in the detail
+    BRANCH that `hand_run_by_ruling` selects: that branch needs an arm to select it, and
+    once the arm which proved it is retired only a declared one can. Both halves of the
+    title are asserted on the published sentence, which is the form the bug took: the word
+    `None` must not appear, and neither must the word `cadence` — a hand-run arm has no
+    cadence, so a detail that used the word would be attributing the breach to a number the
+    arm never declared rather than to the grace the ruling set.
+    """
+    row, _, _ = _fixture_row(tmp_path, "2026-08-29", arm=HAND_RUN_ARM)
+    c = _component(row, HAND_RUN_KEY)
+
+    assert c["status"] == "stale", c
+    assert c["age_days"] == 45, c
+    assert "None" not in c["detail"], c["detail"]
+    assert "cadence" not in c["detail"].lower(), c["detail"]
+    assert "45 d old" in c["detail"], c["detail"]
+    assert "30 d hand-run grace" in c["detail"], c["detail"]
+    named = [d for d in row["dead_or_stale"] if d["key"] == HAND_RUN_KEY]
+    assert named, row["dead_or_stale"]
+    assert "None" not in named[0]["why"], named[0]
+    assert "cadence" not in named[0]["why"].lower(), named[0]
 
 
 def _field_comment(source: str, field: str) -> str:
@@ -711,7 +862,7 @@ def _field_comment(source: str, field: str) -> str:
 def test_the_cadence_field_doc_states_the_grace_bound_not_a_suppression():
     """The sentence "it is never flagged stale" is what made the suppression look
     like the design, and #4324 measured what it cost: the 2026-11-19 published row
-    carried `uptake_probe` as measured at 60 d. The doc now states the bound, names
+    carried the hand-run arm as measured at 60 d — the arm #4656 has since retired, which is the other half of the same finding. The doc now states the bound, names
     the constant, and cites the ruling and the witness."""
     src = Path(EII.__file__).read_text(encoding="utf-8")
 
@@ -787,11 +938,10 @@ def test_funnel_census_is_carried_in_the_table_and_excluded_from_the_average(tmp
 def test_the_declared_weight_and_equal_weight_totals_differ_under_non_uniform_weights(tmp_path):
     """Clause 3: both totals in one row, and under non-uniform weights the two
     are different numbers — the test is non-vacuous by construction."""
-    values = {"retrieval_nightly": 0.2,    # quality 0.20, weight 0.35
-              "iv_metrics": 0.90,          # quality 0.10, weight 0.24
-              "landed_outcomes": 0.0,      # quality 1.00, weight 0.17
-              "tool_quality": 0.9,         # quality 0.10, weight 0.12 — omitted below
-              "uptake_probe": 1.0,         # quality 1.00, weight 0.06
+    values = {"retrieval_nightly": 0.0,    # quality 0.00, weight 0.37 — the heaviest arm
+              "iv_metrics": 0.90,          # quality 0.10, weight 0.26
+              "landed_outcomes": 0.0,      # quality 1.00, weight 0.18
+              "tool_quality": 0.9,         # quality 0.10, weight 0.13 — omitted below
               "funnel_census": 0.6,
               "gate_to_land_lag": 17.687,  # weight 0.0, reported not averaged
               "behaviour_exhibit": 0.9058}  # weight 0.0 too (#3886): in neither total
@@ -800,10 +950,11 @@ def test_the_declared_weight_and_equal_weight_totals_differ_under_non_uniform_we
 
     assert totals["status"] == "ok"
     declared, equal = totals["declared_weights"], totals["equal_weights"]
-    # The four scored arms' weights sum to 0.82 (0.35 + 0.24 + 0.17 + 0.06), so:
-    # (0.2*0.35 + 0.1*0.24 + 1.0*0.17 + 1.0*0.06) / 0.82 = 0.324 / 0.82 = 0.3951
-    assert declared == pytest.approx(0.3951, abs=1e-4)
-    assert equal == pytest.approx((0.2 + 0.1 + 1.0 + 1.0) / 4, abs=1e-6)
+    # The three scored arms' weights sum to 0.81 (0.37 + 0.26 + 0.18) since #4656 retired
+    # `uptake_probe`, so:
+    # (0.0*0.37 + 0.1*0.26 + 1.0*0.18) / 0.81 = 0.206 / 0.81 = 0.2543
+    assert declared == pytest.approx(0.2543, abs=1e-4)
+    assert equal == pytest.approx(0.3667, abs=1e-4), "unweighted mean of three"
     assert declared != equal, "a non-uniform weighting must show up in the number"
     assert abs(declared - equal) > 0.1
 
@@ -812,14 +963,15 @@ def test_a_sign_disagreement_between_the_two_totals_publishes_the_weights_decide
     """Clause 3's deliverable, implemented: when the two weightings disagree about
     the DIRECTION of the move, the headline is the disagreement, not the number."""
     # The prior's declared total sits at 0.70 because the scored arms' qualities below
-    # weight out to 0.614/0.94 = 0.6532 — down from it — while their unweighted mean is
-    # 2.9/5 = 0.58, up from the prior's 0.40. Before #4169 the 0.70 was 0.60, and the
-    # retired arm's 0.1-quality read at weight 0.18 did the pulling instead.
+    # weight out to 0.598/0.94 = 0.6362 — down from it — while their unweighted mean is
+    # 2.0/4 = 0.50, up from the prior's 0.40. Four arms are scored since #4656 retired
+    # `uptake_probe`; before #4169 the 0.70 was 0.60, and the scorecard arm's 0.1-quality
+    # read at weight 0.18 did the pulling instead.
     prior = _prior_row(declared=0.70, equal=0.40, delta_declared=0.02,
                        delta_equal=-0.02)
     values = {"retrieval_nightly": 0.9, "iv_metrics": 0.1,       # quality .9, .9
               "landed_outcomes": 0.9,                            # quality .1
-              "tool_quality": 0.9, "uptake_probe": 0.9,           # quality .1, .9
+              "tool_quality": 0.9,                                # quality .1
               "funnel_census": 0.6,
               "gate_to_land_lag": 17.687,   # weight 0.0, in neither total
               "behaviour_exhibit": 0.9058}  # weight 0.0 as well (#3886)
@@ -842,13 +994,14 @@ def test_agreeing_totals_publish_the_number_rather_than_the_disagreement_headlin
 
     assert "the weights decide the answer" not in row["headline"]
     # `scored` is the count of arms that entered a total, not of arms that measured:
-    # seven components report `measured` here and five are scored, because the two
-    # shares carried by ruling — `funnel_census` and `behaviour_exhibit` — are published
-    # and excluded. The exclusion of the new one is asserted arithmetically in
+    # six components report `measured` here and four are scored, because the two shares
+    # carried by ruling — `funnel_census` and `behaviour_exhibit` — are published and
+    # excluded. The exclusion of the new one is asserted arithmetically in
     # `test_the_exhibit_arm_is_excluded_from_both_totals_and_still_printed`; what the
-    # headline proves is that the DENOMINATOR grew with the table, which is the number a
-    # store cannot hide from.
-    assert row["headline"].startswith("5 of 8 instruments measured")
+    # headline proves is that the DENOMINATOR is the table, which is the number a store
+    # cannot hide from: seven arms since #4656 retired `uptake_probe`, one fewer
+    # measured than the five this node used to print.
+    assert row["headline"].startswith("4 of 7 instruments measured")
     assert row["weight_agreement"]["prior_rows_compared"] == 1
     assert row["weight_agreement"]["sign_disagreements"] == 0
     assert row["weight_agreement"]["decorative"] is True
@@ -916,12 +1069,18 @@ def test_the_same_fresh_component_with_the_consumer_removed_scores_tier_one(tmp_
 def test_a_component_with_no_artifact_is_tier_zero_and_a_stale_one_is_tier_one(tmp_path):
     from dataclasses import replace
 
-    # `uptake_probe` is the absent one (tier 0) and `tool_quality` the stale one
-    # (tier 1): both behaviours belong on arms the table still carries, which since
-    # #4169 it does at eight.
-    row, _, _ = _row(tmp_path, GOOD_VALUES, omit=("uptake_probe",),
+    # The absent one (tier 0) is this file's fixture arm — the live arm that used to stand
+    # in for an absent store, `uptake_probe`, is retired (#4656), and the tier rule is about
+    # a component with no artifact rather than about any particular arm. `tool_quality` stays
+    # the stale one (tier 1): a live arm, so the second half of the pair is a real row.
+    row, _, _ = _row(tmp_path, dict(GOOD_VALUES, **{CODE_TREE_KEY: 0.9}),
+                     omit=(CODE_TREE_KEY,),
+                     instruments=tuple(EII.INSTRUMENTS) + (CODE_TREE_ARM,),
                      days={"tool_quality": "2026-09-11"})
-    assert _component(row, "uptake_probe")["tier"] == 0
+    assert _component(row, CODE_TREE_KEY)["tier"] == 0, (
+        "a declared arm whose store holds nothing is tier 0 wherever it came from — the "
+        "fixture arm is in the table for this row only, and the tier is the same verdict a "
+        "live arm gets")
     assert _component(row, "tool_quality")["tier"] == 1
 
     reading = EII.read_instrument(_instr("tool_quality"), today=NOW.date(),
@@ -948,7 +1107,7 @@ def test_each_component_path_is_the_path_its_own_writer_declares():
     `DATA_ROOT`, so there is no `app.paths` constant for it to name, and the only
     way it can honour this rule is through the recorder's own `record_path()`,
     which joins that state dir with `RECORD_NAME`."""
-    from app import paths, uptake
+    from app import paths
     from scripts import funnel_census, iv_metrics_record
     from scripts.automod import landed_outcomes, state
 
@@ -958,7 +1117,6 @@ def test_each_component_path_is_the_path_its_own_writer_declares():
         "funnel_census": paths.DATA_ROOT.joinpath(*funnel_census.FUNNEL_ARTIFACT_SUBDIR),
         "iv_metrics": iv_metrics_record.DEFAULT_SERIES_PATH,
         "landed_outcomes": landed_outcomes.landed_outcomes_path(),
-        "uptake_probe": uptake.UPTAKE_ARTIFACT_DIR,
         "gate_to_land_lag": GTL.record_path(),
         # #3886: the exhibit store's ONLY name, which since this round is also the one
         # `app.behaviour_exhibit.out_dir()` returns. Before it, no entry could go here —
@@ -969,9 +1127,13 @@ def test_each_component_path_is_the_path_its_own_writer_declares():
     for key, want in expected.items():
         assert _instr(key).artifact() == want, key
 
-    # The two stores the clause names, specifically.
+    # The two stores the clause names, specifically. `uptake_probe` was one of them until
+    # #4656 retired the arm, and its writer's default still resolves inside the code tree —
+    # that is WHY the module carries an `inside_code_tree` flag at all, and the case is now
+    # proved through this file's fixture arm rather than through a retired arm's store.
+    from app import uptake
     uptake_path = uptake.UPTAKE_ARTIFACT_DIR
-    assert paths.LLOYD_HOME in uptake_path.parents, "uptake defaults into the code tree"
+    assert paths.LLOYD_HOME in uptake_path.parents, "uptake still defaults into the code tree"
     assert paths.DATA_ROOT not in uptake_path.parents
     # `landed_outcomes` is the arm that proves the state-dir case now that
     # `automod_scorecard` is retired (#4169): same dir, same reason it is not an
@@ -1067,16 +1229,20 @@ def test_the_lag_component_path_is_not_a_re_typed_literal():
 
 def test_the_state_dir_store_and_the_in_tree_store_both_appear_with_real_newest_dates(tmp_path):
     """Clause 5 measured: the store outside the data root (an automod state dir
-    holding `landed_outcomes.jsonl`) and the one inside the code tree (uptake's default)
-    are in the row, with the newest date each actually holds.
+    holding `landed_outcomes.jsonl`) and the one inside the code tree are in the row, with
+    the newest date each actually holds.
 
     The state-dir store this test seeded was `scorecard.jsonl` until #4169 retired that
     arm; `landed_outcomes` is the arm that still lives in `state.STATE_DIR`, so the case
     — a store `DATA_ROOT` does not reach, resolved through its writer's own constant —
-    is proved by an arm the table actually carries."""
+    is proved by an arm the table actually carries. The in-tree store used to be proved
+    through `uptake_probe`, whose writer's default lands inside the checkout; that arm is
+    retired (#4656), so the case is carried by `CODE_TREE_ARM`, declared into this one row
+    through `build_row(instruments=...)` — the flag is the module's, and a fixture arm is
+    the only way left to hand it a store that resolves inside a code root."""
     state_dir = tmp_path / "state" / "lloyd-automod"
     code_tree = tmp_path / "lloyd"
-    uptake_dir = code_tree / "eval" / "uptake"
+    in_tree_dir = code_tree / "eval" / "fixture-store"
     _seed_series(state_dir, "landed_outcomes.jsonl", [
         {"generated_at": "2026-09-11T02:45:18+00:00",
          "by_author": {"agent": {"commits": 40, "later_undo_7d": {
@@ -1084,14 +1250,15 @@ def test_the_state_dir_store_and_the_in_tree_store_both_appear_with_real_newest_
         {"generated_at": "2026-10-12T20:03:00+00:00",
          "by_author": {"agent": {"commits": 50, "later_undo_7d": {
              "k": 31, "n": 50, "rate": 0.62, "ci_low": 0.48, "ci_high": 0.74}}}}])
-    _seed(uptake_dir, "uptake_probe", "2026-09-11", 0.9)
-    _seed(uptake_dir, "uptake_probe", "2026-09-20", 1.0)
+    _seed(in_tree_dir, CODE_TREE_KEY, "2026-09-11", 0.9)
+    _seed(in_tree_dir, CODE_TREE_KEY, "2026-09-20", 1.0)
 
     roots = _seed_all(tmp_path, GOOD_VALUES)
     roots["landed_outcomes"] = state_dir / "landed_outcomes.jsonl"
-    roots["uptake_probe"] = uptake_dir
+    roots[CODE_TREE_KEY] = in_tree_dir
     out = tmp_path / "index"
-    row = EII.build_row(now=NOW, root_overrides=roots, out_dir=out,
+    row = EII.build_row(tuple(EII.INSTRUMENTS) + (CODE_TREE_ARM,),
+                        now=NOW, root_overrides=roots, out_dir=out,
                         code_root=code_tree)
 
     landed = _component(row, "landed_outcomes")
@@ -1100,27 +1267,13 @@ def test_the_state_dir_store_and_the_in_tree_store_both_appear_with_real_newest_
     assert landed["outside_data_root"] is True
     assert landed["instrument_path"] == str(state_dir)
 
-    uptake = _component(row, "uptake_probe")
-    assert uptake["newest_artifact"] == "2026-09-20", "the later of the two tables"
-    assert uptake["inside_code_tree"] is True
-    assert uptake["outside_data_root"] is True
-    assert uptake["instrument_path"] == str(uptake_dir)
-
-
-def test_the_real_in_tree_store_reports_its_real_newest_date():
-    """The same read against the one store that is tracked in git, so the clause
-    is not only proven against fixtures: `git ls-files eval/uptake` lists tables
-    in the checkout, and the index must report the newest of those."""
-    from app import uptake
-
-    store = uptake.UPTAKE_ARTIFACT_DIR
-    assert store.is_dir(), f"{store} is tracked in git, so it is a directory here"
-    named = [d for d in (EII._date_from_name(p.name) for p in store.glob("uptake-*.json"))
-             if d is not None]
-    assert named, f"no dated uptake tables under {store}"
-    reading = EII.read_instrument(_instr("uptake_probe"), today=NOW.date())
-    assert reading.artifact_path != ""
-    assert reading.newest_artifact == max(named).isoformat()
+    carried = _component(row, CODE_TREE_KEY)
+    assert carried["newest_artifact"] == "2026-09-20", "the later of the two tables"
+    assert carried["inside_code_tree"] is True, (
+        "a store under the code root is flagged in-tree, which is the property the case "
+        "is about — the arm that carries it is a fixture, the flag is the module's")
+    assert carried["outside_data_root"] is True
+    assert carried["instrument_path"] == str(in_tree_dir)
 
 
 # ── the report-only rule ──────────────────────────────────────────────────────
@@ -1515,19 +1668,21 @@ def test_the_module_cli_appends_one_row_and_exits_zero_on_the_ok_branch(tmp_path
         "this fixture is the ok branch — the exit-1 test below is the other one, so "
         "the pair pins a mapping rather than self-consistency")
     assert rows[0]["date"] == "2026-10-13", "`--now` is what stamps the row"
-    assert len(rows[0]["components"]) == (8 + len(EII.claim_audit_instruments())
+    assert len(rows[0]["components"]) == (7 + len(EII.claim_audit_instruments())
                                           + len(EII.fitness_instruments())), (
         "the subprocess publishes the whole table, arms carried by ruling included — "
-        "nine since #3886 added the ninth, eight since #4169 retired the scorecard arm")
+        "nine since #3886 added the ninth, eight since #4169 retired the scorecard arm, "
+        "seven since #4656 retired `uptake_probe`")
 
 
 def test_the_module_cli_exits_1_and_publishes_the_refusal_when_one_arm_survives(tmp_path):
-    """The other exit branch on the same seam: seven of the eight instruments
+    """The other exit branch on the same seam: six of the seven instruments
     missing, so the totals refuse, the refusal is still published as the day's
     record, and the exit code is 1 — because `main()` returning 0 whatever the
     totals said is how a scheduler ends up reading an index that measured nothing
-    as a green run. Seven, not six, because #3541 grew the table to eight arms,
-    #3886 to nine and #4169 retired `automod_scorecard` back to eight, and
+    as a green run. Six rather than seven because #3541 grew the table to eight arms,
+    #3886 to nine, #4169 retired `automod_scorecard` back to eight and #4656 retired
+    `uptake_probe` down to seven, and
     `gate_to_land_lag` and `behaviour_exhibit` are both among the
     omitted ones: neither is seeded here, and a fixture that left either reading its
     live store would make this run depend on a real artifact instead of a snapshot —
@@ -1538,7 +1693,7 @@ def test_the_module_cli_exits_1_and_publishes_the_refusal_when_one_arm_survives(
         "--roots", str(_roots_file(
             tmp_path, {"retrieval_nightly": 1.0},
             omit=("iv_metrics", "landed_outcomes",
-                  "tool_quality", "uptake_probe", "funnel_census",
+                  "tool_quality", "funnel_census",
                   "gate_to_land_lag", "behaviour_exhibit"))),
         "--out-dir", str(out), "--now", "2026-10-13T03:40:00+00:00", "--print")
     assert proc.returncode == 1, (
@@ -1549,8 +1704,11 @@ def test_the_module_cli_exits_1_and_publishes_the_refusal_when_one_arm_survives(
     rows = EII.read_series(out)
     assert len(rows) == 1, "a refused run publishes one row, not zero"
     assert rows[0]["totals"]["status"] == "refused"
-    assert len(rows[0]["dead_or_stale"]) == (7 + len(EII.claim_audit_instruments())
-                                             + len(EII.fitness_instruments()))
+    assert len(rows[0]["dead_or_stale"]) == (6 + len(EII.claim_audit_instruments())
+                                             + len(EII.fitness_instruments())), (
+        "every arm that measured nothing is named: the six omitted ones plus the two "
+        "families the publisher appends — one fewer than the eight-arm table, because the arm "
+        "#4656 retired is not here to be missing any more")
 
 
 def test_no_record_prints_and_creates_nothing_even_on_the_refused_branch(tmp_path):
@@ -1797,7 +1955,7 @@ def test_the_exhibit_arm_is_carried_in_the_table_and_excluded_from_both_totals(t
     with_arm, _, _ = _row(tmp_path / "with", GOOD_VALUES)
     without = [i for i in EII.INSTRUMENTS if i.key != "behaviour_exhibit"]
     assert sum(i.weight for i in without) == pytest.approx(1.0), (
-        "the six weighted arms still sum to 1.0 — the new one adds no weight")
+        "the five weighted arms still sum to 1.0 — the new one adds no weight")
     without_arm, _, _ = _row(tmp_path / "without", GOOD_VALUES, instruments=without)
     assert (with_arm["totals"]["declared_weights"]
             == without_arm["totals"]["declared_weights"]), (
@@ -1805,7 +1963,7 @@ def test_the_exhibit_arm_is_carried_in_the_table_and_excluded_from_both_totals(t
         "the composite")
     assert (with_arm["totals"]["equal_weights"]
             == without_arm["totals"]["equal_weights"])
-    assert len(without_arm["components"]) == 7 and len(with_arm["components"]) == 8
+    assert len(without_arm["components"]) == 6 and len(with_arm["components"]) == 7
     assert _component(with_arm, "behaviour_exhibit")["contributes"] is False
     assert any(x["key"] == "behaviour_exhibit" for x in with_arm["totals"]["excluded"])
     assert with_arm["totals"]["status"] == without_arm["totals"]["status"] == "ok"
@@ -1821,7 +1979,7 @@ def test_the_exhibit_arm_is_carried_in_the_table_and_excluded_from_both_totals(t
 # printing two totals over whatever survived. Two ways out existed — name a writer,
 # or remove the arm — and the ruling recorded below in the module source is removal.
 # The third option the item suggested (`hand_run_by_ruling=True`, as `uptake_probe`
-# carries) is the wrong one and is NOT taken here: at the time of that ruling the flag
+# carried until #4656 retired that arm) is the wrong one and is NOT taken here: at the time of that ruling the flag
 # suppressed the staleness test outright, so a 65-day-old 0.7 would have come back into
 # the composite as if it were current. (#4324 has since bounded the flag at
 # `HAND_RUN_GRACE_DAYS`, which removes the blanket exemption but not the reason: an arm
@@ -1840,6 +1998,18 @@ _PRE_4169_WEIGHTS = {"retrieval_nightly": 0.28, "iv_metrics": 0.20,
 _SURVIVOR_WEIGHT_SUM = 0.82
 _RESIDUE_ARM = "retrieval_nightly"
 
+#: The table #4656 redistributed over: the eight arms #4169 left behind, which is also
+#: what step 1 below must reproduce — so the two retirements are pinned as a chain and a
+#: mis-derived first step reddens the second.
+_PRE_4656_WEIGHTS = {"retrieval_nightly": 0.35, "iv_metrics": 0.24,
+                     "landed_outcomes": 0.17, "tool_quality": 0.12,
+                     "uptake_probe": 0.06, "funnel_census": 0.06,
+                     "gate_to_land_lag": 0.0, "behaviour_exhibit": 0.0}
+#: What the five weighted arms that survived #4656 summed to, over its 0.06 share.
+_PRE_4656_SURVIVOR_SUM = 0.94
+#: The two arms carried in the table by ruling, unweighted before #4656 and after it.
+_ZERO_WEIGHT_KEYS = {"gate_to_land_lag": 0.0, "behaviour_exhibit": 0.0}
+
 
 def test_the_retired_scorecard_arm_appears_nowhere_in_a_published_row(tmp_path):
     """Clause 1 (#4169): the arm is out of the table, so a published row carries
@@ -1853,12 +2023,12 @@ def test_the_retired_scorecard_arm_appears_nowhere_in_a_published_row(tmp_path):
     ageing out, not an arm retired."""
     keys = {i.key for i in EII.INSTRUMENTS}
     assert "automod_scorecard" not in keys
-    assert len(EII.INSTRUMENTS) == 8 == len(ALL_KEYS), (
-        "eight arms: nine minus the retired one")
+    assert len(EII.INSTRUMENTS) == 7 == len(ALL_KEYS), (
+        "seven arms: nine minus the two retired ones")
 
     row, _, _ = _row(tmp_path, GOOD_VALUES)
-    assert len(row["components"]) == 8, (
-        "a published row's components list holds exactly eight entries")
+    assert len(row["components"]) == 7, (
+        "a published row's components list holds exactly seven entries")
     assert {c["key"] for c in row["components"]} == keys
     blob = json.dumps(row)
     assert "automod_scorecard" not in blob, (
@@ -1868,41 +2038,67 @@ def test_the_retired_scorecard_arm_appears_nowhere_in_a_published_row(tmp_path):
     assert not any(d["key"] == "automod_scorecard" for d in row["dead_or_stale"])
 
 
-def test_the_eight_declared_weights_sum_to_one_with_the_retired_share_redistributed(tmp_path):
-    """Clause 2 (#4169): dropping an arm must not leave the table a set of numbers
-    that stopped adding up.
+def test_the_seven_declared_weights_sum_to_one_with_the_retired_share_redistributed(tmp_path):
+    """Clause 2 (#4169's rule, applied a second time by #4656): dropping an arm must not
+    leave the table a set of numbers that stopped adding up.
 
-    The rule is the item's: the retired 0.18 goes back to the survivors in
-    proportion to the weight each already carried (its old share over the 0.82 the
-    survivors summed to), each rounded to two decimals, and the residue lands on the
-    largest arm. Proportional rather than a flat split because these weights are
-    judgements about reach and coverage, and a flat split would silently promote
-    `funnel_census` and `uptake_probe` — the two arms the table calls thinnest —
-    onto the same footing as the ones that see every prompt and every turn."""
+    The rule is the item's: the retired share goes back to the survivors in proportion to
+    the weight each already carried (its old share over the sum the survivors carried),
+    each rounded to two decimals, and the residue lands on the largest arm. Proportional
+    rather than a flat split because these weights are judgements about reach and
+    coverage, and a flat split would silently promote `funnel_census` — the arm the table
+    calls thinnest — onto the same footing as the ones that see every prompt and every
+    turn.
+
+    Both retirements are derived here, in order, from the two tables above: #4169 took the
+    scorecard's 0.18 over the 0.82 six survivors carried, and #4656 took `uptake_probe`'s
+    0.06 over the 0.94 five survivors carried. Step 1's output is step 2's input, so the
+    constants cannot each be retuned to fit whatever the module declares today. #4656's
+    arithmetic leaves no residue at all (0.37 + 0.26 + 0.18 + 0.13 + 0.06 = 1.00 exactly),
+    which is a different shape from #4169's and is why the residue arm is asserted against
+    the derivation rather than against a hand-placed 0.02.
+    """
     weights = {i.key: i.weight for i in EII.INSTRUMENTS}
-    assert len(weights) == 8
+    assert len(weights) == len(EII.INSTRUMENTS) == 7, (
+        "seven arms since #4656 retired `uptake_probe`")
+    assert set(weights) == set(_PRE_4656_WEIGHTS) - {"uptake_probe"}, (
+        "the only arm the table lost is the one the ruling retired")
     assert weights[_RESIDUE_ARM] == max(weights.values()), (
         "the residue goes to the largest arm, so the arm that takes it has to be it")
 
-    survivors = {k: v for k, v in _PRE_4169_WEIGHTS.items()
-                 if k not in (_RESIDUE_ARM, "automod_scorecard")}
+    step1 = {key: round(old / _SURVIVOR_WEIGHT_SUM, 2)
+             for key, old in _PRE_4169_WEIGHTS.items()
+             if key not in (_RESIDUE_ARM, "automod_scorecard")}
+    step1[_RESIDUE_ARM] = round(1.0 - sum(step1.values()), 2)
+    step1.update(_ZERO_WEIGHT_KEYS)
+    assert step1 == _PRE_4656_WEIGHTS, (
+        "#4169's redistribution over the 0.82 its six survivors carried, which is the "
+        "table #4656 then redistributed over")
+
+    survivors = {k: v for k, v in _PRE_4656_WEIGHTS.items() if k != "uptake_probe"}
     for key, old in survivors.items():
-        want = round(old / _SURVIVOR_WEIGHT_SUM, 2)
+        want = round(old / _PRE_4656_SURVIVOR_SUM, 2)
         assert weights[key] == pytest.approx(want, abs=1e-9), (
-            f"{key} carried {old} of {0.82}, so its share of the redistribution is "
-            f"{old / _SURVIVOR_WEIGHT_SUM:.6f} rounded to {want}")
+            f"{key} carried {old} of {_PRE_4656_SURVIVOR_SUM}, so its share of the "
+            f"redistribution is {old / _PRE_4656_SURVIVOR_SUM:.6f} rounded to {want}")
     assert weights[_RESIDUE_ARM] == pytest.approx(
-        1.0 - sum(weights[k] for k in survivors), abs=1e-9), (
-        "the largest arm takes exactly what the other five roundings leave")
-    assert weights["gate_to_land_lag"] == 0.0 and weights["behaviour_exhibit"] == 0.0, (
+        1.0 - sum(weights[k] for k in survivors if k != _RESIDUE_ARM), abs=1e-9), (
+        "the largest arm takes exactly what the other roundings leave — this time that is "
+        "nothing, because the five roundings land on 1.00 on their own")
+    assert (weights["gate_to_land_lag"] == 0.0
+            and weights["behaviour_exhibit"] == 0.0), (
         "the two arms carried by ruling stay unweighted; a redistribution is not the "
         "place to change that")
-
     assert sum(weights.values()) == pytest.approx(1.0, abs=1e-9)
+
     row, _, _ = _row(tmp_path, GOOD_VALUES)
     assert row["weights_sum_declared"] == 1.0, (
         "published exactly, not approximately: this is the index's own honesty field, "
-        "and it is the field that would have printed 0.82 the day the arm went")
+        "and it is the field that would have printed 0.94 the day the arm went")
+    published = {c["key"]: c["weight"] for c in row["components"]}
+    assert published == weights, (
+        "every surviving key is still in the row and carries the weight the table "
+        "declares — a component dropped on the way out would publish 0.94 here")
 
 
 def _instrument_table_source(source: str) -> str:
@@ -1976,7 +2172,7 @@ def test_no_test_before_the_retirement_block_selects_the_retired_arm_by_key():
     keys_before = {k for _, k in selected}
     assert keys_before == {i.key for i in EII.INSTRUMENTS}, (
         f"keys selected by constant before the retirement block: {sorted(keys_before)} — "
-        "it must be exactly the eight arms the table carries, so that no fixture still "
+        "it must be exactly the seven arms the table carries, so that no fixture still "
         "selects the retired one and no absence list quietly dropped a live arm either")
     assert "automod_scorecard" not in keys_before
 
@@ -2225,7 +2421,7 @@ def test_naming_the_window_leaves_the_arm_named_by_app_paths_at_zero_weight(tmp_
     `averageable == False` are re-asserted here, and the three pre-existing pins —
     `test_the_exhibit_store_has_one_name_shared_by_its_writer_and_its_readers`,
     `test_the_exhibit_arm_is_carried_in_the_table_and_excluded_from_both_totals` and
-    `test_the_eight_declared_weights_sum_to_one_with_the_retired_share_redistributed` —
+    `test_the_seven_declared_weights_sum_to_one_with_the_retired_share_redistributed` —
     pass unchanged. The third half of the clause, that no hunk touches
     `app/behaviour_exhibit.py`, is a property of the diff: `git show --stat` over this
     round's commit names two files, and neither is the writer.
@@ -2266,7 +2462,8 @@ def test_the_fitness_arms_are_one_per_manifest_bench_and_leave_the_ruled_table_a
     names = [b.name for b in fit.load_manifest()]
     assert [a.key for a in arms] == [f"fitness_{n}" for n in names]
     assert EII.all_instruments() == EII.INSTRUMENTS + EII.claim_audit_instruments() + arms
-    assert len(EII.INSTRUMENTS) == 8, "the ruled table is not what grew"
+    assert len(EII.INSTRUMENTS) == 7, (
+        "the ruled table is not what grew: seven arms since #4656 retired `uptake_probe`")
     assert {a.key for a in arms}.isdisjoint(ALL_KEYS)
     polarity = {b.name: ("up" if b.higher_is_better else "down") for b in fit.load_manifest()}
     for arm in arms:
