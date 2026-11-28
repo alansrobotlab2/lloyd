@@ -365,3 +365,149 @@ def test_the_skill_branches_call_the_writer_and_read_the_four_keys_back():
     assert len(quoted) == 1, f"post-flight must quote one read-back line, got {quoted}"
     for key in CANON:
         assert f"{key}=" in quoted[0], f"{key} is not in the line post-flight reads back"
+
+
+# ── #4674 clauses 1-2: Step 1 opens its log in `run-logs/`, and creates it first ────────────
+#
+# These two nodes are the only enforcement the Step 1 launch block has ever had. Nothing in the
+# tree runs the skill's shell, so a repoint that put the `mkdir -p` below the collision tests was
+# invisible until runs stopped landing — which is the failure #4549 measured on 2026-11-24 (the
+# `: >"$LOG"` open dies on a missing directory, `2>/dev/null` eats the reason, the `||` arm prints
+# `LOG COLLISION` for a collision that never happened and `exit 0`s before the extractor is
+# reached: a silent non-run that reads exactly like a guard working). So node 1 executes the
+# published lines on a fresh HOME and keeps the mutation control that proves the ORDER is what
+# carries the clause. post-flight.md is in scope because it is the half that cites `$LOG` into
+# `--last-log`: a path it spells is a path a durable watermark will name, which is exactly the
+# citation #4674's 33rd sweep store now refuses to delete.
+
+#: The directory #4674 moved the log into, spelled the way the skill spells it (bash expands the
+#: tilde; the skill's own shape line says so, and node 1 pins that it does).
+RUN_LOGS = "~/lloyd-data/_pipeline/run-logs"
+
+#: The lock, which does NOT move. It is a sibling of the logs in `_pipeline/`, not a log, and
+#: moving it would let a second extractor launch beside the first.
+LOCK = "~/lloyd-data/_pipeline/nightly_extraction.lock"
+
+STEP1 = SKILL.parent / "step1-fact-extraction.md"
+POSTFLIGHT = SKILL.parent / "post-flight.md"
+
+
+def _skill_text(path: Path) -> str:
+    assert path.is_file(), f"{path} is the surface clause 1-2 is about"
+    return path.read_text(encoding="utf-8")
+
+
+def _launch_guard_lines() -> list[str]:
+    """The launch block's published guard lines, cut at the `STEP1 LOG=` echo.
+
+    Everything up to that echo is run unedited, so the node executes the instruction a session
+    actually copy-pastes rather than a transcription of it — and the defect this pins lives in the
+    ORDER of those lines, which a paraphrase would not have. The three lines after the echo invoke
+    `nightly_extraction.py` and are deliberately not run: this is the guard, not the extraction.
+    """
+    text = _skill_text(STEP1)
+    blocks = re.findall(r"^```bash\n(.*?)^```$", text, re.MULTILINE | re.DOTALL)
+    mine = [b for b in blocks if f"LOG={RUN_LOGS}/data-pipeline-run-$(date" in b]
+    assert len(mine) == 1, (
+        f"exactly one bash block must assign the log under {RUN_LOGS}/ with the `%N` name rule; "
+        f"found {len(mine)} among {len(blocks)} blocks")
+    lines = mine[0].splitlines()
+    echoed = [i for i, ln in enumerate(lines) if ln.startswith('echo "STEP1 LOG=$LOG"')]
+    assert len(echoed) == 1, f"the block must print its log path exactly once: {lines}"
+    return lines[:echoed[0] + 1]
+
+
+def _run_guard(lines: list[str], home: Path) -> subprocess.CompletedProcess:
+    """Run the guard's own lines with `HOME` redirected, so `~/lloyd-data/...` resolves under
+    `home`. Nothing near the real data root is created, opened, or left for the sweep to find."""
+    return subprocess.run(["bash", "-c", "\n".join(lines) + "\n"],
+                          capture_output=True, text=True, encoding="utf-8",
+                          env=dict(os.environ, HOME=str(home)), cwd=str(home))
+
+
+def test_the_launch_guard_makes_run_logs_first_and_leaves_a_log_on_a_fresh_root(tmp_path):
+    """#4674 clause 1, executed: a box with no `_pipeline/` at all must get `STEP1 LOG=` and a
+    log on disk — and the control below, which deletes only the `mkdir -p` line, must reproduce
+    the measured false collision. The order is the clause; the two runs are what make this a test
+    of the order rather than of the wording.
+    """
+    home = tmp_path / "fresh-home"
+    home.mkdir()
+    guard = _launch_guard_lines()
+    proc = _run_guard(guard, home)
+
+    assert proc.returncode == 0, f"{proc.stdout}{proc.stderr}"
+    assert "LOG COLLISION" not in proc.stdout, (
+        f"a fresh box has nothing to collide with, so this is the 2026-11-24 non-run: "
+        f"{proc.stdout!r} / {proc.stderr!r}")
+    assert "ALREADY RUNNING" not in proc.stdout, proc.stdout
+    printed = proc.stdout.strip().splitlines()
+    assert len(printed) == 1, f"the guard prints one STEP1 LOG line and nothing else: {proc.stdout!r}"
+    m = re.fullmatch(r"STEP1 LOG=(\S+)", printed[0])
+    assert m, printed[0]
+
+    # The assignment spells the directory `~/…` and bash expands a tilde after `=`; the echoed
+    # absolute path is what every later command in Step 1 is told to carry, so an unexpanded `~`
+    # here would send the poll and the read-back looking at a path that was never opened.
+    assert not m.group(1).startswith("~"), printed[0]
+    logged = Path(m.group(1))
+    assert logged == home / "lloyd-data/_pipeline/run-logs" / logged.name, printed[0]
+    assert re.fullmatch(r"data-pipeline-run-\d{8}-\d{15}\.txt", logged.name), (
+        f"the name rule is `data-pipeline-run-<%Y%m%d-%H%M%S%N>.txt` — 8 digits, then 15, the "
+        f"`%N` unabridged, because nanoseconds are the whole collision guard: {logged.name}")
+    assert logged.is_file(), f"the guard echoed a log path and left no log: {printed[0]}"
+
+    # The control, and the reason this node is not decorative: drop the `mkdir -p` and keep every
+    # other published byte. This is the order the block shipped before #4549, measured on a
+    # scratch data root 2026-11-24 as `LOG COLLISION … (noclobber refused to open it)` with zero
+    # logs on disk and the extractor never reached — exiting 0, which is why nobody noticed.
+    broken = tmp_path / "no-mkdir-home"
+    broken.mkdir()
+    without_mkdir = [ln for ln in guard if not ln.startswith("mkdir -p")]
+    assert len(without_mkdir) == len(guard) - 1, "the block must have exactly one mkdir to remove"
+    proc = _run_guard(without_mkdir, broken)
+    assert proc.returncode == 0, "the non-run exits 0; this node reproduces it, it does not fail on it"
+    assert "LOG COLLISION" in proc.stdout, (
+        f"the control must fail the same way the old order did, not quietly pass: {proc.stdout!r}")
+    assert not sorted(broken.rglob("data-pipeline-run-*")), "the control left a log anyway"
+
+
+def test_every_path_the_skill_carries_names_run_logs_and_only_the_lock_stays_flat():
+    """#4674 clause 2: the paths a run is told to carry are the paths it carries, so a session
+    that follows the skill pollutes nothing outside `run-logs/` — while the `flock` lock, which is
+    a sibling of the logs rather than one of them, is still taken in the flat root.
+    """
+    texts = {p.name: _skill_text(p) for p in sorted(SKILL.parent.glob("*.md"))}
+    assert {"step1-fact-extraction.md", "post-flight.md"} <= set(texts), sorted(texts)
+
+    # The two acceptance greps, run as assertions over every file in the skill folder rather than
+    # quoted as a promise, plus the one move this item must not make: the lock repointed into the
+    # log directory would put two extractors beside each other.
+    for name, text in texts.items():
+        for stale in ("LOG=~/lloyd-data/_pipeline/data-pipeline-run", "LOG=/tmp",
+                      f"{RUN_LOGS}/nightly_extraction.lock"):
+            assert stale not in text, f"{name} still carries {stale!r}"
+
+    # Five assignments: the launch block's, the three poll/read-back examples, and post-flight's.
+    # A sixth would be a run carrying a path the launch block never echoed; a missing one is a
+    # reader told to re-run `$(date …)`, which with `%N` cannot name this run's log.
+    assignments = [(name, ln.strip()) for name, text in texts.items()
+                   for ln in text.splitlines() if re.match(r"^\s*LOG=", ln)]
+    assert len(assignments) == 5, (
+        f"expected the launch block + 3 examples + post-flight = 5 `LOG=` assignments: "
+        f"{assignments}")
+    for name, line in assignments:
+        assert f"LOG={RUN_LOGS}/data-pipeline-run-" in line, f"{name}: {line}"
+
+    step1 = texts["step1-fact-extraction.md"]
+    # The printed shape line and its collision regex move WITH the directory: they are how a run
+    # proves the echoed path is its own, and a regex still spelling the flat root matches nothing.
+    assert ("STEP1 LOG=/home/alansrobotlab/lloyd-data/_pipeline/run-logs/"
+            "data-pipeline-run-<8 digits>-<15 digits>.txt") in step1, "the shape line is stale"
+    assert (r"/home/alansrobotlab/lloyd-data/_pipeline/run-logs/"
+            r"data-pipeline-run-[0-9]{8}-[0-9]{15}\.txt") in step1, "the collision regex is stale"
+    assert "date +%Y%m%d-%H%M%S%N" in step1, "the %N-only uniqueness guard is the name-level guard"
+
+    # And the lock stays where the extractor takes it: the preflight line, the launch line and the
+    # sentence explaining what it can and cannot tell you all still spell the flat path.
+    assert sum(t.count(LOCK) for t in texts.values()) >= 3, "the flock lock moved off the flat root"

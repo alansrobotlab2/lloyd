@@ -512,6 +512,17 @@ that bounds them, and the two report-only stores say so in as many words. `test_
     never emptied of files in one run (the guardian's emptied-folder trip), and an absent
     root is never created. The same line reports `DATA_ROOT_HELD_NAMES` (`_scratch`, `scratch`,
     `_tmp_reviewprobe`) — REPORT-ONLY by standing ruling, never collected (#4427).
+33. `$LLOYD_DATA/_pipeline/run-logs/` — the Step 1 run logs of the data-pipeline skill,
+    `PIPELINE_RUN_LOG_GLOB = data-pipeline-run-*`, deleted past
+    `PIPELINE_RUN_LOG_MAX_AGE_DAYS = 30` on each file's OWN mtime AND outside the newest
+    `PIPELINE_RUN_LOG_KEEP_NEWEST = 14`, which is the arm that bites at ~5 runs/day — the age
+    window alone would reach ~150 files. One more path is held at any age: whatever
+    `data_pipeline.last_log` names in `AUTONOMY_WATERMARKS_PATH` (`autonomy-watermarks.json`),
+    the citation post-flight writes and the next reader follows. It is held BEFORE the keep, so
+    it never costs a slot, and the line prints the pointer's state every run — `holds it`,
+    `holds nothing`, `no watermark file`. A symlink is counted and never followed, a non-file
+    is left alone, and an absent store is reported and never created: the skill's launch block
+    owns that mkdir (#4674).
 
 Usage:
     retention-sweep.py            # dry run — report only
@@ -7021,6 +7032,207 @@ def _data_root_tmp_line(p: dict) -> str:
             f"held, never collected: {', '.join(held)}")
 
 
+# ---------------------------------------------------------------------------
+# Store 33 (#4674): the data pipeline's Step 1 run logs.
+#
+# `skills/autonomy-data-pipeline/step1-fact-extraction.md` opens one log per extraction run
+# and its post-flight hands that path to `data_pipeline_watermark.py --last-log`, so
+# `autonomy-watermarks.json` has always carried a durable citation of a file nothing retired:
+# the store lived in the flat `_pipeline/` root and no arm of this file globbed it (`git grep
+# -n 'data-pipeline-run' -- '*.py'` over the tree returned one hit, a `/tmp` fixture string in
+# `tests/test_data_pipeline_watermark.py`, and `git log -S'run-logs' --all` was empty). That is
+# the shape "a store with no bound is a store nothing retires" takes in practice — 22 files
+# and 706,949 bytes measured 2026-11-28, one writer, no pruner, and a pointer that outlives
+# every byte it names.
+#
+# WHAT BOUNDS THIS STORE IS THE NEWEST-KEEP, NOT THE AGE, and the line prints both. Step 1
+# lands about 5 times a day (5 files on 2026-11-25, 5 on 11-26, 6 on 11-27, median ~32 KB per
+# run), so a 30-day window on its own reaches ~150 files and the keep of 14 bites ten times
+# sooner; a reader who saw only `>30d` in the label would conclude the horizon is doing the
+# work and would be wrong. The horizon is there for the case the keep cannot cover — a store
+# that has stopped being written and would otherwise sit at 14 files forever — and for the
+# operator who needs to know which knob they are turning.
+# ---------------------------------------------------------------------------
+
+#: Where the Step 1 launch block of the data-pipeline skill opens its log (#4674). The skill
+#: mkdir's it; this arm never does.
+PIPELINE_RUN_LOGS_DIR = DATA_ROOT / "_pipeline" / "run-logs"
+#: The name rule the launch block assigns and the skill's collision regex matches:
+#: `data-pipeline-run-<%Y%m%d-%H%M%S%N>.txt`. A prefix glob, because the timestamp is the name.
+PIPELINE_RUN_LOG_GLOB = "data-pipeline-run-*"
+#: The uniform file horizon every other delete store here takes.
+PIPELINE_RUN_LOG_MAX_AGE_DAYS = 30
+#: Held whatever their age. This is the binding arm at ~5 runs/day — see the block above.
+PIPELINE_RUN_LOG_KEEP_NEWEST = 14
+#: The watermark whose `data_pipeline.last_log` names the log post-flight reads back, and the
+#: only external pointer any store in this file defers to (#4674).
+AUTONOMY_WATERMARKS_PATH = DATA_ROOT / "_pipeline" / "autonomy-watermarks.json"
+
+
+def _watermarked_last_log(path: Path) -> "str | None":
+    """What `data_pipeline.last_log` names in `path`, or None when it names nothing.
+
+    None covers four different states — no file, unreadable bytes, no `data_pipeline` block, an
+    empty or non-string `last_log` — and the caller reports which of the first two it saw
+    without pretending to distinguish the last two: a pointer that says nothing holds nothing,
+    and the arm then behaves as it would on a box that has never run the pipeline. An
+    unreadable watermark NEVER ages the store differently: an unparseable pointer is the same
+    absence for a delete decision, and retaining everything because one JSON line went bad
+    would convert a bad write into the unbounded store this arm exists to close.
+    """
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    block = doc.get("data_pipeline") if isinstance(doc, dict) else None
+    last = block.get("last_log") if isinstance(block, dict) else None
+    if isinstance(last, str) and last.strip():
+        return last.strip()
+    return None
+
+
+def sweep_pipeline_run_logs(apply: bool, now: float, *, root: "Path | None" = None,
+                            max_age_days: "int | None" = None,
+                            keep_newest: "int | None" = None,
+                            watermarks: "Path | None" = None) -> dict:
+    """Bound `run-logs/data-pipeline-run-*` (#4674): 30 days, newest 14 always, pointer held.
+
+    A candidate is a regular file directly in `root` whose name matches `PIPELINE_RUN_LOG_GLOB`.
+    Three keeps, applied in this order and each counted apart on the line:
+
+    1. **The watermark pointer, at any age.** One path — `data_pipeline.last_log` in
+       `autonomy-watermarks.json` — is never deleted, because post-flight passes it to
+       `data_pipeline_watermark.py --last_log` and the next reader of the watermark would
+       otherwise be citing a path this sweep unlinked. It is held BEFORE the ranking below, so
+       it does not consume one of the 14 slots: the bound is "the newest 14, plus whatever the
+       pointer names", never "14 including it".
+    2. **The newest `keep_newest` files by their own mtime**, whatever their age. This is what
+       makes the store bounded at the ~5-runs-a-day it lands at.
+    3. Anything still inside the 30-day horizon.
+
+    What is left is deleted, and only under `--apply`. Age is the file's OWN mtime — the
+    instant the extractor last wrote that log, the only age a whole-file delete here has. A
+    symlink matching the name rule is counted and never followed (store 7's rule); a directory
+    or other non-file matching it is left alone, since the name rule is a file rule and this
+    arm unlinks files only. An absent `run-logs/` prints its line and is never created: the
+    skill's launch block owns that `mkdir`, exactly as store 29's writer owns its report dir and
+    store 31's owns its root.
+    """
+    root = Path(root) if root is not None else PIPELINE_RUN_LOGS_DIR
+    wm = Path(watermarks) if watermarks is not None else AUTONOMY_WATERMARKS_PATH
+    days = PIPELINE_RUN_LOG_MAX_AGE_DAYS if max_age_days is None else int(max_age_days)
+    keep = PIPELINE_RUN_LOG_KEEP_NEWEST if keep_newest is None else int(keep_newest)
+    out = {"apply": bool(apply), "root": root, "watermarks": wm, "state": "present",
+           "horizon_days": days, "keep_newest": keep,
+           "files": 0, "held_link": 0, "kept_newest": 0, "held_fresh": 0, "held_pointer": 0,
+           "pointer": "no watermark file", "pointer_name": "",
+           "stale": 0, "removed": 0, "refused": 0, "bytes": 0, "freed": 0}
+    if root.is_symlink():
+        out["state"] = "symlink"                # held, never followed
+        return out
+    if not root.is_dir():
+        out["state"] = "absent"                 # reported, never created
+        return out
+    try:
+        matches = sorted(root.glob(PIPELINE_RUN_LOG_GLOB))
+    except OSError:
+        out["state"] = "unreadable"
+        return out
+
+    # The pointer, resolved once, before anything is ranked. `_abs_path` (abspath, never
+    # resolve) is what this file uses for every containment decision, so the comparison here
+    # cannot disagree with store 32's refusal for want of a symlink expansion.
+    want: "Path | None" = None
+    named = _watermarked_last_log(wm)
+    if named is None:
+        out["pointer"] = ("unreadable watermark file" if wm.exists()
+                          else "no watermark file")
+    else:
+        want = _abs_path(Path(os.path.expanduser(named)))
+        out["pointer_name"] = want.name
+        out["pointer"] = ("holds nothing" if _abs_path(root) != want.parent
+                          else "names a log no longer on disk")
+
+    ranked: list[tuple[float, Path, int]] = []
+    for entry in matches:
+        try:
+            st = entry.lstat()
+        except OSError:
+            continue                            # vanished mid-walk
+        if entry.is_symlink():
+            out["held_link"] += 1               # never followed, never removed
+            continue
+        if not entry.is_file():
+            continue                            # the name rule is a file rule
+        out["files"] += 1
+        if _abs_path(entry) == want:
+            out["held_pointer"] += 1
+            out["pointer"] = "holds it"
+            continue
+        ranked.append((st.st_mtime, entry, st.st_size))
+
+    ranked.sort(key=lambda row: row[0], reverse=True)
+    cutoff = now - days * 86400
+    stale: list[tuple[float, Path, int]] = []
+    for rank, (mtime, entry, size) in enumerate(ranked):
+        if rank < keep:
+            out["kept_newest"] += 1
+        elif mtime > cutoff:
+            out["held_fresh"] += 1
+        else:
+            stale.append((mtime, entry, size))
+
+    for _mtime, entry, size in stale:
+        out["stale"] += 1
+        out["bytes"] += size
+        if not apply:
+            continue
+        try:
+            entry.unlink()
+        except OSError as exc:
+            out["refused"] += 1
+            print(f"  ! skip {entry.name}: {exc}", file=sys.stderr)
+            continue
+        out["removed"] += 1
+        out["freed"] += size
+    return out
+
+
+def _pipeline_run_logs_line(p: dict) -> str:
+    """One report line, word-identical in dry run and apply except the verb (#4674 clause 5).
+
+    The pointer clause sits BEFORE the numbers and the line still ends `… KiB candidate` in dry
+    run and `… KiB freed` under --apply: the two words are what this file's own report selector
+    has recognised since #1861, and a line that ended in a new phrase would silently drop the
+    store out of the census that guard reads. Both keeps print, and the pointer's state prints
+    even when it holds nothing — the hold is inert on a pointer naming a path outside
+    `run-logs/`, which is the live state until the first post-move run, and a line that said
+    only `0 would delete` would read the same as a hold that fired.
+    """
+    label = f"  pipeline run logs (run-logs/{PIPELINE_RUN_LOG_GLOB} >{p['horizon_days']}d)"
+    state = p["state"]
+    if state == "absent":
+        head = "no run-logs/ store (absent, never created here)"
+    elif state == "symlink":
+        head = "run-logs/ is a symlink — held, never followed"
+    elif state == "unreadable":
+        head = "run-logs/ unreadable, left alone"
+    else:
+        head = (f"of {p['files']} log file(s), {p['kept_newest']} held as the newest "
+                f"{p['keep_newest']}, {p['held_fresh']} held <{p['horizon_days']}d")
+        if p["held_link"]:
+            head += f", {p['held_link']} symlink(s) held (never followed)"
+    pointer = p["pointer"] if not p["pointer_name"] else f"{p['pointer']} ({p['pointer_name']})"
+    n = p["removed"] if p["apply"] else p["stale"]
+    verb = "deleted" if p["apply"] else "would delete"
+    unit = "freed" if p["apply"] else "candidate"
+    size = p["freed"] if p["apply"] else p["bytes"]
+    tail = f" ({p['refused']} would not remove, left in place)" if p["refused"] else ""
+    keep = "" if not p["held_pointer"] else f", {p['held_pointer']} held by the watermark"
+    return (f"{label}: {head}; watermark pointer {pointer} — {n} {verb}, "
+            f"{size / 1024:.0f} KiB {unit}{tail}{keep}")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--apply", action="store_true",
@@ -7334,6 +7546,15 @@ def main() -> int:
     # and this arm reaches only entries under the root `resolve_data_root_for_tree` already
     # decided this tree may reach (#1415). This line is the 32nd.
     print(_data_root_tmp_line(sweep_data_root_tmp(args.apply, now)))
+    # Store 33 (#4674), printed LAST and outside the refusal guard like the eleven lines above
+    # it. It is a data-root store that DELETES, and the guard declines a deletion that could
+    # name a production checkout's refs, which a directory under the root
+    # `resolve_data_root_for_tree` has already decided this tree may reach is not (#1415).
+    # Appending rather than inserting keeps items 1-32 of task 79's enumeration where the
+    # positional guard reads them — #2862's reason, inherited through #2924, #3188, #3209,
+    # #3379, #3499, #3789, #3951, #4060, #4205, #4206, #4592 and #4427 — and this line is the
+    # 33rd.
+    print(_pipeline_run_logs_line(sweep_pipeline_run_logs(args.apply, now)))
     if refusal and args.apply:
         return NOT_PRODUCTION_EXIT
     return 0
