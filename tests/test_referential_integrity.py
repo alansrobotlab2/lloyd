@@ -963,7 +963,9 @@ def test_a_double_anchor_cite_keeps_the_bare_path_and_the_last_anchor():
     assert ri.extract_target("memory/2026-11-22.md:18/:20") == ("memory/2026-11-22.md", 20)
     assert ri.extract_target("memory/2026-11-26.md:28/:30") == ("memory/2026-11-26.md", 30)
 
-    path, line = ri.extract_target("dir/note.md:2/:4")
+    parsed = ri.extract_target("dir/note.md:2/:4")
+    assert parsed is not None, "a doubled anchor must be a parseable cite at all"
+    path, line = parsed
     assert ":" not in path and not path.endswith("/"), (path, line)
     assert line == 4, (path, line)
 
@@ -975,29 +977,120 @@ def test_a_double_anchor_cite_keeps_the_bare_path_and_the_last_anchor():
 
 
 def test_single_anchor_and_range_tails_parse_exactly_as_before_the_widening():
-    """Clause 2: one anchor, or one range tail, parses as it always did.
+    """Clause 2 at parse level: one anchor, or one range tail, parses as it always did.
 
     The optional `(?:/…)*` repetition is the entire difference in the pattern, and it
-    matches nothing in any of these spans, so the branch that runs for them is the old
-    one. Measured over every backticked span in the live corpus — 5,322 of them across
-    `lloyd/USER.md`, `lloyd/MEMORY.md` and `memory/mental-models.md` — exactly two
-    spans change answer, and both are the doubled form below.
+    matches nothing in any span below — none has a `/` before its colon — so the branch
+    that answers these is the old one, group 2 is unset, and `m.group(1)` stays in
+    charge. The range START remains the reported line for both range spellings, which is
+    what keeps a range cite rendering as `note.md:18` and being checked at line 18.
 
-    A bare `note.md:18` is not a path cite today either: a name with no directory is
-    one only for a code extension (`_CODE_EXTENSIONS` has no `.md`), and this change
-    leaves that arm alone, so it stays `None` rather than becoming a new record.
+    Measured 2026-11-28 by running the pre-widening module (commit `48abf5cd`, pattern
+    `:(\\d+)(?:[-–]\\d+)?$`) and this one side by side over every backticked span of the
+    live corpus — 5,322 spans across `lloyd/USER.md`, `lloyd/MEMORY.md` and
+    `memory/mental-models.md`: exactly 2 spans changed answer, both the doubled form. The
+    Falsifier, run 2026-11-28: re-space the groups so the resolver reports a range's END
+    (`(?:[-–](\\d+))?` and `int(m.group(4) or m.group(3) or m.group(2) or m.group(1))`)
+    and this node fails on `notify.py:18-20`, together with the record-level node below.
+    The other falsifier, also run: adding `.md` to `_CODE_EXTENSIONS` fails
+    `test_a_bare_markdown_name_with_an_anchor_is_not_a_path_cite_and_must_stay_that_way`
+    and nothing else.
+
+    `dir/note.md:18` carries a directory because a name with none is a cite only for a
+    code extension. That arm is what the clause's shorthand `note.md:18 -> (note.md, 18)`
+    depends on, and it is pinned — with the cost of widening it — by
+    `test_a_bare_markdown_name_with_an_anchor_is_not_a_path_cite_and_must_stay_that_way`.
     """
+    assert ri.extract_target("dir/note.md:18") == ("dir/note.md", 18)
+    assert ri.extract_target("dir/note.md:18-20") == ("dir/note.md", 18)
+    assert ri.extract_target("dir/note.md:18–20") == ("dir/note.md", 18)
+
     assert ri.extract_target("notify.py:18") == ("notify.py", 18)
     assert ri.extract_target("notify.py:18-20") == ("notify.py", 18)
     assert ri.extract_target("notify.py:18–20") == ("notify.py", 18)
+
     assert ri.extract_target("memory/2026-11-22.md:18") == ("memory/2026-11-22.md", 18)
     assert ri.extract_target("memory/2026-11-22.md:18-20") == ("memory/2026-11-22.md", 18)
     assert ri.extract_target("memory/2026-11-22.md:18–20") == ("memory/2026-11-22.md", 18)
     assert ri.extract_target("knowledge/software/present.md") == (
         "knowledge/software/present.md", None)
 
+
+def test_a_bare_markdown_name_with_an_anchor_is_not_a_path_cite_and_must_stay_that_way():
+    """The pre-existing arm clause 2's shorthand rests on, pinned with what it costs.
+
+    `note.md:18` with no directory returns None: `_CODE_EXTENSIONS` holds code suffixes
+    only, so a directory-less name is a cite only when it names code — `notify.py:18`.
+    That arm came in with `4498158e` and the widening left it where it was. An earlier
+    round of this item pinned it inside the clause-2 node, where it read as a
+    contradiction of that clause's example, so it now has a node of its own.
+
+    Measured 2026-11-28, and the reason it must stay: widening that arm to `.md` to make
+    the shorthand come true turns 13 backticked spans of the live corpus from invisible
+    into records, and every one of the 13 lands as `dangling` —
+    `run_39_20261001_080045.md:116`, `signals-latest-2026-10-06-0501.md:48`,
+    `user-md-ledger.md:52`, `SKILL.md:773` (`ambiguous: 2 tracked files named SKILL.md`)
+    and `MEMORY.md:1233` (`line 1233 beyond eof (10)`) among them — adding 13 rows to job
+    #94's `## Dangling` and 13 keys to its `ri:dangling` comment. That is the same
+    phantom-report cost this item exists to remove, so the shorthand is answered by the
+    arm, not by the example.
+    """
     assert ri.extract_target("note.md:18") is None
+    assert ri.extract_target("note.md:18-20") is None
+    assert ri.extract_target("note.md:18–20") is None
     assert ri.extract_target("notes.md") is None
+
+    assert ri.extract_target("MEMORY.md:1233") is None
+    assert ri.extract_target("SKILL.md:773") is None
+    assert ri.extract_target("run_39_20261001_080045.md:116") is None
+    assert ri.extract_target("signals-latest-2026-10-06-0501.md:48") is None
+
+    # The same shapes become cites the moment they carry a directory, or a code suffix.
+    assert ri.extract_target("dir/note.md:18") == ("dir/note.md", 18)
+    assert ri.extract_target("notify.py:18") == ("notify.py", 18)
+
+
+def test_no_records_target_or_verdict_changes_for_the_unchanged_anchor_shapes(tmp_path):
+    """Clause 2 at record level: the other anchor shapes keep row for row what they were.
+
+    The expecting map below is the one the PRE-widening module (commit `48abf5cd`)
+    produced for this fixture when it was re-read from that commit on 2026-11-28, with
+    one amendment: the doubled cite `memory/note.md:2/:4`, which read
+    `dangling :: stat:repo_root|vault_root|data_root|citing_dir (none exist)` there and
+    reads `resolves` here. The other six rows keep their verdict AND their `how_checked`
+    string — a row whose verdict held while its check changed would be a different
+    resolver wearing the same label.
+
+    So the four unchanged shapes each get a distinct key: `:3` is the single anchor,
+    `:1-2` the hyphen range, `:2–4` the en-dash range (each reported at its START), and
+    `:2/:4` the doubled one, reported at its last anchor. The gone-file row cites
+    `memory/nothere.md` on a line with no absence word, because the third line of the
+    same note proves the exemption arm is live and could otherwise have been what made a
+    red row look red — `memory/missing.md` there is `exempt`, not `dangling`.
+    """
+    vault, repo, home = tmp_path / "vault", tmp_path / "repo", tmp_path / "home"
+    (vault / "memory").mkdir(parents=True)
+    repo.mkdir(parents=True)
+    (vault / "memory" / "note.md").write_text("one\ntwo\nthree\nfour\n", encoding="utf-8")
+    (vault / "memory" / "models.md").write_text(
+        "- anchors `memory/note.md:3`, `memory/note.md:1-2`, `memory/note.md:2–4`, "
+        "`memory/note.md:2/:4`\n"
+        "- the `memory/nothere.md:2` and `memory/note.md:9` rows\n"
+        "- `memory/missing.md:2` does not exist\n", encoding="utf-8")
+
+    records = ri.scan(vault=vault, repo=repo, home=home, corpus=("memory/models.md",))
+    got = {r["target"]: f'{r["verdict"]} :: {r["how_checked"]}' for r in records}
+    assert got == {
+        "memory/note.md:1": "resolves :: stat:vault_root+line<=eof(4)",
+        "memory/note.md:2": "resolves :: stat:vault_root+line<=eof(4)",
+        "memory/note.md:3": "resolves :: stat:vault_root+line<=eof(4)",
+        "memory/note.md:4": "resolves :: stat:vault_root+line<=eof(4)",
+        "memory/note.md:9": "dangling :: stat:vault_root, line 9 beyond eof (4)",
+        "memory/nothere.md:2": ("dangling :: stat:repo_root|vault_root|data_root"
+                                "|citing_dir (none exist)"),
+        "memory/missing.md:2": "exempt :: absence prose: 'missing'",
+    }, got
+    assert sum(1 for v in got.values() if v.startswith("dangling")) == 2, got
 
 
 def test_a_double_anchor_cite_of_a_gone_or_short_file_is_still_dangling(tmp_path):
