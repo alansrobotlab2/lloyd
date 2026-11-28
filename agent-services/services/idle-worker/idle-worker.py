@@ -49,7 +49,62 @@ class PreemptionController:
         return False
 
 # Configuration
-DATA_DIR = Path(os.environ.get("LLOYD_DATA") or Path.home() / "lloyd-data")
+#: This checkout, from this file's own location: `<tree>/agent-services/services/
+#: idle-worker/idle-worker.py` sits three directories under its tree, so `parents[3]`
+#: is the tree and `parents[2]` is `agent-services`. The depth is worth spelling
+#: because the wrong one is not silent in the dangerous direction — the loader below
+#: finds no `app/data_root.py` under `agent-services`, returns None, and the daemon
+#: refuses to start rather than resolving anything.
+REPO_ROOT = Path(__file__).resolve().parents[3]
+
+
+def _data_root_module(repo: Path):
+    """The stdlib-only data-root resolver, imported by file path, or None.
+
+    By path and not by name for the reason `agent-services/guardian/policy.py` gives
+    for the same loader: this daemon is launched by path under a plain `python3`
+    (`start.sh` runs it directly), where the checkout is not on `sys.path`, and
+    `app/data_root.py` is the stdlib-only half (#1415) precisely so that a caller with
+    no venv and no package import can still read the resolution. Every failure shape
+    (no repo, no module, a loader that refuses, a module that raises while executing)
+    returns None rather than propagating — whether that is fatal is the CALLER's
+    decision, and it is made below, at the line that hands a name to a writer.
+    """
+    path = repo / "app" / "data_root.py"
+    if not path.is_file():
+        return None
+    try:
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("lloyd_data_root", path)
+        if spec is None or spec.loader is None:
+            return None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+    except Exception:      # noqa: BLE001 - see the docstring: never propagate
+        return None
+
+
+_resolved = _data_root_module(REPO_ROOT)
+if _resolved is None:
+    # Nothing here may stand in for the resolver. Until #4670 this file answered its
+    # own root off the account home, which is the direction that hurts: the state dir,
+    # the log and the PID file are WRITTEN, so a checkout of this worker with nothing
+    # exported wrote them into whichever root the account home named — measured on the
+    # shipped file against a decoy home that owned a marked data root, where importing
+    # it created that decoy's `idle-worker/` and `logs/services/` with no crash and no
+    # marker check at all. A resolver that cannot be loaded is a daemon that does not
+    # start, which is the refusal the data move exists for (#3208, #1415, #1525).
+    raise RuntimeError(
+        f"cannot load the data-root resolver at {REPO_ROOT / 'app' / 'data_root.py'};"
+        " refusing to name a data root it did not resolve")
+
+#: The three rules of `app/data_root.py`, applied to THIS checkout: `LLOYD_DATA` when
+#: exported, the marked production root when this is the production checkout, else this
+#: tree's own `.lloyd-data`. `DataRootMissing` propagates — a production checkout whose
+#: root lost its marker is a refusal to start, not a value to fall back off.
+DATA_DIR = _resolved.resolve_data_root_for_tree(REPO_ROOT)
 STATE_DIR = DATA_DIR / "idle-worker"
 LOG_DIR = DATA_DIR / "logs" / "services"
 LOG_FILE = LOG_DIR / "idle-worker.log"

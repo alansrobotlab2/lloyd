@@ -141,18 +141,23 @@ it cannot resolve rather than guessing a directory to create under and `unlink` 
 
 Four read the variable by hand until 2026-11-24 (#4531): rule 1 over a `$HOME`-defaulted
 fallback, no marker check and no rule 3 — `livekit_worker.py`, `idle-worker.py`,
-`snapshot-data.sh` and `restore-data.sh`. **Three of the four ask `app/data_root.py` now**
-(#4531's round): the voice worker imports it, which needed no path surgery because the file
-already had the tree on its path for `app.ww_diag`, and the two shell scripts get the answer
-across a process boundary from the entry point at the bottom of that file — print the
-resolved root on stdout and exit 0, or exit non-zero with the reason on stderr and **no path
-on stdout**, so a caller that captures the output into its root variable comes back empty
-rather than with a directory it guessed. `idle-worker.py` still guesses it: the loader is the
-same `policy.py` by-path pattern, already written and green, but the path is in no
-`ALLOWED_GLOBS` tuple and the #1376 rail counts only a verbatim grant, which a round cannot
-write for itself — #4532 carries it. (The idle worker is not deployed: no
-`~/lloyd-data/idle-worker`, no idle unit, no supervisord program, so the outstanding guess is
-latent, and its state dir, log and PID file are what would land on a gate round's `$HOME`.)
+`snapshot-data.sh` and `restore-data.sh`. **All four ask `app/data_root.py` now.** #4531's round
+took the first three: the voice worker imports it, which needed no path surgery because the file
+already had the tree on its path for `app.ww_diag`, and the two shell scripts get the answer across
+a process boundary from the entry point at the bottom of that file — print the resolved root on
+stdout and exit 0, or exit non-zero with the reason on stderr and **no path on stdout**, so a caller
+that captures the output into its root variable comes back empty rather than with a directory it
+guessed. `idle-worker.py`, the last of the four, followed in #4670 — the conversion #4532's grant
+unblocked, since the path had needed a verbatim entry in `scripts/automod/spec.py`'s `ALLOWED_GLOBS`
+(#1376) and only a person may write one. Its loader is the same `agent-services/guardian/policy.py`
+by-path pattern, and what it adds is the refusal when the loader cannot load: this reader's three
+derived paths — state dir, log, PID file — are all written, so where the voice worker's unread
+default could only return a strange string, a wrong root here leaves files in the wrong root.
+`tests/test_data_home.py` counts it in `ITEM_4531_READERS` under the same no-guess rule as the other
+three, and `ITEM_4531_BLOCKED_READER`, the constant that recorded it as outstanding, is retired with
+it. (The idle worker is still not deployed: no `~/lloyd-data/idle-worker`, no idle unit, no
+supervisord program — so the conversion buys the daemon's own first write whenever it is started,
+and repairs no live break.)
 
 `livekit_worker.py` was the one with a write behind it, though narrower than the paragraph
 this replaces claimed: `ww_diag` was already resolver-backed (`app.ww_diag`, which the worker

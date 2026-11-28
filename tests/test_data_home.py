@@ -2096,12 +2096,14 @@ def test_the_watchdog_still_starts_when_its_resolver_refuses(tmp_path):
 # is what these tests cross: real `bash`, real `/usr/bin/python3`, and `btrfs` stubbed on
 # `$PATH` so no arm here can snapshot or clone a subvolume.
 #
-# Three of the four are converted here. The fourth, the idle worker, is refused by gate
-# preflight — its path is in no `ALLOWED_GLOBS` tuple and the #1376 rail counts only a
-# verbatim grant, which a round cannot write for itself — so it stays a guess until #4532
-# lands the grant, and these nodes say which file that is rather than going quiet about
-# it. Its traffic was measured first: not deployed (no `~/lloyd-data/idle-worker`, no idle
-# unit, no supervisord program), so the outstanding half is latent, not an open break.
+# Three of the four were converted by #4531; the fourth, the idle worker, was refused by
+# gate preflight at the time — its path was in no `ALLOWED_GLOBS` tuple and the #1376 rail
+# counts only a verbatim grant, which a round cannot write for itself. #4532 landed that
+# grant (`f8eb7e9b`) and #4670 converted the file, so all four are covered by the same
+# no-guess rule below and no reader is outstanding. What is still true of the worker is
+# about its traffic, not its root: not deployed (no `~/lloyd-data/idle-worker`, no idle
+# unit, no supervisord program), so nothing here proves the daemon runs — only that it can
+# no longer name a root it did not resolve.
 
 #: The spellings of the guess, as the four files wrote them: the `:-$HOME/lloyd-data`
 #: shell default, `os.path.expanduser("~/lloyd-data")` and `Path.home() /
@@ -2111,21 +2113,18 @@ ROOT_GUESS = re.compile(
     r'|expanduser\("[^"]*lloyd-data"\)'
     r"""|Path\.home\(\)\s*/\s*["']lloyd-data["']""")
 
-#: Three of #4531's four readers, converted and in the diff: the checkout paths whose
-#: guess this change removes.
+#: All four of #4531's readers, converted: the checkout paths whose guess is gone. The
+#: fourth joined this tuple in #4670, the round #4532's grant unblocked; the constant that
+#: named it as outstanding, `ITEM_4531_BLOCKED_READER`, is retired with it, because a node
+#: that kept asserting a guess in a converted file would be pinning a state that no longer
+#: exists — and a node that quietly dropped the file instead would let the tuple shrink back
+#: to three without anyone noticing which reader fell out.
 ITEM_4531_READERS = (
     "agent-services/livekit_worker.py",
     "scripts/backup/snapshot-data.sh",
     "scripts/backup/restore-data.sh",
+    "agent-services/services/idle-worker/idle-worker.py",
 )
-
-#: The fourth, left in the tree because gate preflight refuses the path: `ALLOWED_GLOBS`
-#: in scripts/automod/spec.py names `agent-services/livekit_worker.py` verbatim and has no
-#: `agent-services/**` entry, so a grant for this one is a person's edit (#1376) and a
-#: round may not write itself one. #4532 carries the grant and the ready-made change; when
-#: it lands, add this path to the tuple above and the assertion below flips to the same
-#: no-guess rule as the other three.
-ITEM_4531_BLOCKED_READER = "agent-services/services/idle-worker/idle-worker.py"
 
 BACKUP_DIR = ROOT / "scripts" / "backup"
 DATA_ROOT_CLI = ROOT / "app" / "data_root.py"
@@ -2235,14 +2234,21 @@ def _clone_checkout(tmp_path, script, name, *, with_guardian=True, resolver="rea
 
 
 def test_the_converted_readers_guess_the_root_no_more():
-    """Clause 1's second half, as the item's own re-verify grep: none of the converted
-    files may contain a `$HOME`-defaulted lloyd-data literal, and each must now name the
-    resolver it asks instead. An absence alone would also be satisfied by deleting the
-    reader, so the second assertion is the positive one.
+    """Clause 1's second half, as the item's own re-verify grep: none of the four files
+    may contain a `$HOME`-defaulted lloyd-data literal in code OR in prose, and each must
+    now name the resolver it asks instead. An absence alone would also be satisfied by
+    deleting the reader, so the second assertion is the positive one.
 
-    The refused fourth file is asserted the other way, on purpose: while #4532 is open its
-    guess is the outstanding half of this clause, and a node that quietly stopped counting
-    it is how a partial landing comes to read as a finished one.
+    `agent-services/services/idle-worker/idle-worker.py` joined this loop in #4670 and is
+    asserted by exactly the same rule as the other three; the inverted node that used to
+    live below this loop — requiring it to still contain that one literal line and nothing
+    else matching `ROOT_GUESS` — is gone, because it pinned a state the conversion removes.
+    It is worth naming why its removal is not a weakening: that node was satisfied only by
+    a guess surviving, so keeping it after the conversion means keeping a red, and deleting
+    it without adding the file to the loop above would mean the tuple silently shrinking
+    back to three. The file is now covered by the loop, and
+    `test_the_worker_refuses_a_root_it_did_not_resolve` covers the same ground for the
+    daemon's own prose, where `ROOT_GUESS` cannot see a paraphrase.
     """
     for rel in ITEM_4531_READERS:
         text = (ROOT / rel).read_text(encoding="utf-8")
@@ -2253,15 +2259,274 @@ def test_the_converted_readers_guess_the_root_no_more():
             f"{rel} no longer guesses the root but never names what it asks instead, so "
             "a later edit could put the guess back and this node would still pass")
 
-    blocked = (ROOT / ITEM_4531_BLOCKED_READER).read_text(encoding="utf-8")
-    still_guessing = [line.strip() for line in blocked.splitlines()
-                      if ROOT_GUESS.search(line)]
-    assert still_guessing == [
-        'DATA_DIR = Path(os.environ.get("LLOYD_DATA") or Path.home() / "lloyd-data")'], (
-        f"{ITEM_4531_BLOCKED_READER} changed shape ({still_guessing}) — either #4532's "
-        "grant landed and this file is converted, in which case move it into "
-        "ITEM_4531_READERS and assert it like the others, or something else edited the "
-        "line that #4531 was about")
+
+#: The idle worker, #4531's fourth reader and the one this file's own clause-1 grep can
+#: only partly reach. It runs as a daemon launched by path, so nothing here can watch it
+#: pick a root at runtime; what IS observable is what the module does when it is imported,
+#: because the conversion put the whole decision on its module line — the resolver's answer
+#: becomes `DATA_DIR`, and `LOG_DIR.mkdir()` / `STATE_DIR.mkdir()` then create the answer.
+#: Those two side effects are the measurement: a reader that chose the wrong root leaves
+#: files in it, and #4670's is the reader whose writer made that the expensive kind of
+#: miss — the reason `policy.py` could afford to fall back and this one cannot is spelled
+#: out in the loader's own comment (`agent-services/services/idle-worker/idle-worker.py`,
+#: the paragraph naming `state dir, log, PID file`). Because a launch-by-path under a
+#: plain `python3` is the daemon's real condition and pytest's interpreter is not it, the
+#: seam gets its own subprocess arm below: `test_the_worker_resolves_when_launched_by_path`.
+IDLE_WORKER_FILE = ROOT / "agent-services/services/idle-worker/idle-worker.py"
+
+
+def _clone_worker_tree(tmp_path, *, name="tree", with_resolver=True):
+    """A minimal second checkout holding the worker: `worker.py` plus `app/data_root.py`.
+
+    A clone rather than the round's own tree, for the same reason `_make_script_clone`
+    builds one: only a tree the node built can be guaranteed NOT to be the production
+    checkout, which is what makes rule 3 the answer instead of whatever state the round
+    happens to be in. `with_resolver=False` is the broken installation, whose difference
+    from an empty clone matters: no `app/data_root.py` at all, which the worker meets as a
+    loader that finds no file.
+    """
+    import shutil
+
+    clone = tmp_path / f"worker-{name}"
+    (clone / "agent-services" / "services" / "idle-worker").mkdir(parents=True)
+    shutil.copy2(IDLE_WORKER_FILE, clone / "agent-services/services/idle-worker/idle-worker.py")
+    if with_resolver:
+        (clone / "app").mkdir(parents=True)
+        shutil.copy2(DATA_ROOT_CLI, clone / "app" / "data_root.py")
+    return clone / "agent-services/services/idle-worker/idle-worker.py"
+
+
+def _import_worker(worker, *, monkeypatch, lloyd_data=None, home=None):
+    """Import one clone of the worker as a fresh module and hand back its constants.
+
+    By path, because the dashed filename rules out `import idle_worker`, and fresh each
+    call, because the answer lives on the module line: a cached module would report the
+    environment of whichever arm imported it first. Module level also runs `basicConfig`
+    and opens a `FileHandler`, so the arm's log file handles are closed on the way out —
+    a pytest log handler left pointing at a `tmp_path` that is about to be removed is a
+    teardown error charged to whichever node ran next, not to this one.
+    """
+    import importlib.util
+    import logging
+
+    if lloyd_data is None:
+        monkeypatch.delenv("LLOYD_DATA", raising=False)
+    else:
+        monkeypatch.setenv("LLOYD_DATA", str(lloyd_data))
+    if home is not None:
+        monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("LLOYD_TREE", raising=False)
+
+    name = f"idle_worker_{abs(hash(str(worker))) % 10_000:04d}"
+    spec = importlib.util.spec_from_file_location(name, worker)
+    assert spec is not None and spec.loader is not None, f"cannot load {worker}"
+    module = importlib.util.module_from_spec(spec)
+    opened = {id(h) for h in logging.getLogger("idle_worker").handlers}
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        for handler in list(logging.getLogger("idle_worker").handlers):
+            if id(handler) not in opened:
+                handler.close()
+                logging.getLogger("idle_worker").removeHandler(handler)
+    return module
+
+
+def test_the_worker_puts_every_writable_under_an_exported_root(tmp_path, monkeypatch):
+    """#4670 clause 2: rule 1 still wins through the resolver, not through the deleted
+    default — with `LLOYD_DATA` exported, `DATA_DIR`, `STATE_DIR`, `LOG_FILE` and
+    `PID_FILE` all resolve under it.
+
+    This arm passes on the unconverted file too, and is written anyway: the conversion
+    removes the fallback that made rule 1 work, so what it proves is that the resolver
+    honours rule 1 as faithfully as the deleted literal did. The discriminating arms are
+    the two below it.
+    """
+    exported = tmp_path / "exported-root"
+    exported.mkdir()
+    decoy = tmp_path / "home-a"
+    (decoy / "lloyd-data").mkdir(parents=True)
+
+    worker = _import_worker(
+        _clone_worker_tree(tmp_path, name="rule1"), monkeypatch=monkeypatch,
+        lloyd_data=exported, home=decoy)
+
+    assert worker.DATA_DIR == exported.resolve(), worker.DATA_DIR
+    for name in ("STATE_DIR", "LOG_DIR", "LOG_FILE", "PID_FILE"):
+        path = getattr(worker, name)
+        assert path.is_relative_to(exported.resolve()), f"{name} = {path}"
+
+
+def test_the_worker_writes_nothing_under_a_home_that_holds_a_marked_root(tmp_path,
+                                                                        monkeypatch):
+    """#4670 clause 3, the discriminating one: with `LLOYD_DATA` unset and the account
+    home owning a marked lloyd-data root, the worker resolves its state under the
+    checkout's own `.lloyd-data` and creates NOTHING under that home.
+
+    The decoy is deliberately legitimate — `lloyd-data` exists and carries
+    `.lloyd-data-root`, so nothing downstream would object to being pointed at it. That
+    is what makes the arm about the root and not about a missing directory: the shipped
+    reader answered the home, and importing it there created the home's `idle-worker/`
+    and `logs/services/` with no crash and no marker check. This tree is non-production
+    (`_make_script_clone`'s argument, which applies verbatim to a clone of a service
+    directory), so the resolver's third rule is the right answer here and the second
+    rule's refusal belongs to a different arm.
+    """
+    home = tmp_path / "home-b"
+    decoy = home / "lloyd-data"
+    decoy.mkdir(parents=True)
+    (decoy / ".lloyd-data-root").write_text("marked by the fixture\n", encoding="utf-8")
+    before = sorted(p.relative_to(home).as_posix() for p in home.rglob("*"))
+
+    worker = _import_worker(_clone_worker_tree(tmp_path, name="rule3"),
+                            monkeypatch=monkeypatch, home=home)
+    clone = worker.__dict__["REPO_ROOT"]
+
+    assert worker.DATA_DIR == clone / ".lloyd-data", worker.DATA_DIR
+    assert worker.STATE_DIR == clone / ".lloyd-data/idle-worker", worker.STATE_DIR
+    assert worker.LOG_FILE == clone / ".lloyd-data/logs/services/idle-worker.log"
+    assert worker.PID_FILE == clone / ".lloyd-data/idle-worker/idle-worker.pid"
+    assert worker.DATA_DIR.is_dir(), "module level must create what it resolved"
+
+    after = sorted(p.relative_to(home).as_posix() for p in home.rglob("*"))
+    assert after == before, (
+        f"the worker wrote under the account home: {sorted(set(after) - set(before))}")
+    assert not (decoy / "idle-worker").exists()
+    assert not (decoy / "logs").exists()
+
+
+def test_the_worker_resolves_when_launched_by_path(tmp_path):
+    """#4670 seam: the worker's module body run with THIS CHECKOUT absent from sys.path.
+
+    Every other arm here imports the file with `exec_module`, inside pytest's interpreter,
+    which already carries the checkout on `sys.path` — so a plain `import app.data_root`
+    would satisfy them all while the daemon would not start: `start.sh` runs
+    `nohup python3 "$SERVICE_DIR/idle-worker.py"`, a launch by path, where `sys.path[0]` is
+    the worker's own directory and the checkout is nowhere on the path. That is the whole
+    reason the loader is by-path. So this arm asserts the condition instead of describing it
+    (`checkout_on_path is False` below), then reads the answer the module computed.
+
+    The body is run through `runpy.run_path(..., run_name='launched_probe')` in a
+    SUBPROCESS whose `PYTHONPATH` is cleared and whose `cwd` is `tmp_path`, so neither the
+    checkout nor even the worker's own directory is importable — a stricter condition than
+    the real launch, which does put the worker's directory first; stricter is the point,
+    because it cannot be satisfied by anything the test process happens to have loaded.
+    `run_name` is not `"__main__"`, so module-level code executes exactly as at launch and
+    `if __name__ == '__main__': main()` stays closed: the daemon does not start.
+    `sys.executable` is the interpreter running the suite, so a venv round cannot quietly
+    test a different python. The clone is used because a clone is not a live checkout, so
+    rule 3 owes it a knowable answer (`<clone>/.lloyd-data`); this tree's answer depends on
+    the round host's own `LLOYD_DATA`, which is not under test here.
+    """
+    worker = _clone_worker_tree(tmp_path, name="launched")
+    home = tmp_path / "home-d"
+    decoy = home / "lloyd-data"
+    decoy.mkdir(parents=True)
+    (decoy / ".lloyd-data-root").write_text("decoy\n", encoding="utf-8")
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("LLOYD_DATA", "LLOYD_TREE", "PYTHONPATH")}
+    env["HOME"] = str(home)
+
+    driver = (
+        "import runpy, sys\n"
+        f"print('CHECKOUT_ON_PATH=' + str({str(ROOT)!r} in sys.path))\n"
+        "g = runpy.run_path(sys.argv[1], run_name='launched_probe')\n"
+        "print('REPO_ROOT=' + str(g['REPO_ROOT']))\n"
+        "print('DATA_DIR=' + str(g['DATA_DIR']))\n"
+        "print('PID_FILE=' + str(g['PID_FILE']))\n"
+    )
+    out = subprocess.run(
+        [sys.executable, "-c", driver, str(worker)],
+        capture_output=True, text=True, check=True, cwd=str(tmp_path), env=env,
+        timeout=120).stdout
+    got = dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
+
+    assert got["CHECKOUT_ON_PATH"] == "False", (
+        "the child interpreter could import from this checkout, so this arm proved nothing "
+        "about the launch-by-path condition it exists to test")
+    assert got["REPO_ROOT"] == str(worker.parents[3]), (
+        f"launched by path, the worker located its tree at {got['REPO_ROOT']}, not "
+        f"{worker.parents[3]} — the `parents[3]` depth is wrong at the depth the daemon "
+        "actually runs at")
+    assert got["DATA_DIR"] == str(worker.parents[3] / ".lloyd-data"), (
+        f"launched with nothing exported and a marked decoy home, the worker resolved "
+        f"{got['DATA_DIR']}; rule 3 owes it the launched tree's own .lloyd-data")
+    assert got["PID_FILE"] == str(
+        worker.parents[3] / ".lloyd-data/idle-worker/idle-worker.pid")
+    assert sorted(q.name for q in decoy.iterdir()) == [".lloyd-data-root"], (
+        "a launch by path wrote into the decoy $HOME/lloyd-data: "
+        f"{sorted(q.relative_to(decoy).as_posix() for q in decoy.iterdir())}")
+
+
+def test_the_worker_refuses_a_root_it_did_not_resolve(tmp_path, monkeypatch):
+    """#4670 clauses 1 and 5: the daemon's own prose may not re-spell the guess, and the
+    file must stay launchable by path.
+
+    Three things, all cheap and all things a whole-file rewrite can silently lose:
+
+    * the loader's docstring is the file's only description of the OLD behaviour, so it
+      names the account home in words — which is why #4531's `ROOT_GUESS` cannot police
+      it and this node does, by requiring that no line still carries the literal the
+      conversion deleted;
+    * the refusal on a tree with no `app/data_root.py` is what "nothing here may guess"
+      has to mean for a writer, so it is asserted rather than trusted;
+    * `start.sh` launches this file by path, so the executable bit is load-bearing.
+      `git ls-tree` is the tracked mode, not this checkout's copy of it.
+    """
+    text = IDLE_WORKER_FILE.read_text(encoding="utf-8")
+    reguessed = [f"{i}:{line.strip()}" for i, line in enumerate(text.splitlines(), 1)
+                 if "lloyd-data" in line and ("Path.home()" in line or "expanduser" in line)]
+    assert not reguessed, (
+        "the worker resolves the data root off the account home again, in prose or in "
+        f"code: {reguessed} — the loader's docstring may describe the deleted guess only "
+        "in words ROOT_GUESS cannot match, never re-spell its body")
+
+    worker = _clone_worker_tree(tmp_path, name="no-resolver", with_resolver=False)
+    with pytest.raises(RuntimeError, match="refusing to name a data root"):
+        _import_worker(worker, monkeypatch=monkeypatch, home=tmp_path / "home-c")
+
+    listed = subprocess.run(
+        ["git", "-C", str(ROOT), "ls-tree", "HEAD",
+         "agent-services/services/idle-worker/idle-worker.py"],
+        capture_output=True, text=True, check=True,
+        env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"}).stdout.strip()
+    assert listed, (
+        "`git ls-tree HEAD` names no such path, so there is no tracked mode to check — "
+        "the file left the commit, which is the other way clause 5 fails")
+    mode = listed.split()[0]
+    assert mode == "100755", (
+        f"tracked mode {mode}: a whole-file rewrite that drops the +x bit leaves the "
+        "daemon unlaunchable by path, which is how 8b2e6794 lost it once")
+
+
+def test_the_architecture_page_stops_claiming_the_worker_is_ungranted():
+    """#4670 clause 4: `architecture/data-home.md` may not keep the two claims
+    `f8eb7e9b` made false, and must record the fourth reader as converted.
+
+    Nothing read this page before, which is how the falsehood shipped: the suite stayed
+    green while the paragraph said the path "is in no `ALLOWED_GLOBS` tuple" and that
+    #4532 still carried the grant, days after the grant landed. So the node is a pair,
+    and the second half does the work — a page that merely stops saying the bad thing
+    can still be wrong about the good one, so the replacement sentence is checked against
+    the spec it now points at rather than trusted.
+    """
+    page = (ROOT / "architecture" / "data-home.md").read_text(encoding="utf-8")
+    stale = [phrase for phrase in ("is in no `ALLOWED_GLOBS`",
+                                   "in no ALLOWED_GLOBS tuple",
+                                   "#4532 carries it") if phrase in page]
+    assert not stale, (
+        "architecture/data-home.md still publishes "
+        f"{stale} — the grant landed in f8eb7e9b, so a reader who trusts the page goes "
+        "looking for a blocker that is not there")
+    assert "#4670" in page, (
+        "the page records no conversion of the fourth reader, so a reader cannot tell "
+        "whether the guess is still outstanding")
+
+    spec_text = (ROOT / "scripts/automod/spec.py").read_text(encoding="utf-8")
+    assert '"agent-services/services/idle-worker/idle-worker.py"' in spec_text, (
+        "the page now says the worker asks app/data_root.py and that the grant is what "
+        "let it land; with no verbatim entry in ALLOWED_GLOBS that sentence is the next "
+        "round's falsehood — restore the entry or make the page say otherwise")
 
 
 def _livekit_worker():

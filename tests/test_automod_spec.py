@@ -5070,6 +5070,22 @@ def _allowed_globs_as_written(text: str) -> list[str]:
     raise AssertionError("ALLOWED_GLOBS is no longer a literal tuple in spec.py")
 
 
+def _worker_touch_is_smuggling(base_entries: "list[str]", diff: "set[str]") -> bool:
+    """Does this round's diff smuggle the conversion into the round that granted it?
+
+    True only in the era #4532 itself ran in: the entry absent from `base_entries` means
+    the grant had not shipped at this round's base, so the only round that could add it
+    and rewrite the reader in one diff would be deciding its own scope — which is the
+    #1376 rail's whole subject. Once the entry is IN the base tuple the prohibition is
+    spent, because the entry names #4531's fourth reader exactly so a later round can
+    convert it, and a bar that outlived the grant would leave the reader unconvertible
+    by anyone forever. Same recognition `_grant_tuple_drift` already applies one node
+    above: it says 'the tuple at the round's base already has it, so this is a LATER
+    round' and permits an unchanged tuple; this says the reader is now fair game.
+    """
+    return IDLE_WORKER_GRANT not in base_entries and IDLE_WORKER_GRANT in diff
+
+
 def _comment_block_above(text: str, entry: str) -> str:
     """The contiguous comment lines directly above `entry`'s line, which is where every
     grant in this tuple says what it is for."""
@@ -5226,6 +5242,36 @@ def _grant_tuple_drift(was: "list[str]", now: "list[str]") -> "list[str]":
     return complaints
 
 
+def test_the_worker_conversion_bar_binds_only_before_the_grant():
+    """Both arms of `_worker_touch_is_smuggling`, pinned over synthetic inputs.
+
+    #4670 is the round that made the pre-grant arm the only True branch left, and a
+    predicate introduced to permit one's own diff is the exact shape a reviewer must be
+    able to falsify without trusting the diff: the refused case (#4532's own round
+    carrying the conversion in the grant's diff) no longer exists anywhere in the tree,
+    so if nothing asserts it, deleting the predicate changes nothing and reads as green.
+
+    Synthetic inputs, deliberately, like the sibling node below: the property is about
+    the comparison, and grading it against the shipped tuple would only re-ask what the
+    node above already asks about this round's real diff.
+    """
+    pre_grant_base = [CHROME_PANEL_HTML]                    # entry NOT yet admitted
+    post_grant_base = [CHROME_PANEL_HTML, IDLE_WORKER_GRANT]
+
+    assert _worker_touch_is_smuggling(pre_grant_base, {IDLE_WORKER_GRANT}), (
+        "the self-granting shape is no longer refused: a round could add the entry to "
+        "`ALLOWED_GLOBS` and rewrite the reader in the same diff, deciding its own scope "
+        "— the #1376 rail's whole subject")
+    assert not _worker_touch_is_smuggling(post_grant_base, {IDLE_WORKER_GRANT}), (
+        "the bar outlived its grant: with the entry already shipped, the round the entry "
+        "names (#4531's fourth reader, converted by #4670) could never land, because no "
+        "diff that converts the file would be allowed to contain the file")
+    assert not _worker_touch_is_smuggling(pre_grant_base, {"scripts/automod/spec.py"}), (
+        "a round that touches neither the entry's grant nor the reader is being refused")
+    assert not _worker_touch_is_smuggling(post_grant_base, {"app/paths.py"}), (
+        "an unrelated round is being refused for a rule about one file")
+
+
 def test_a_later_round_opening_spec_moves_no_grant_entry():
     """The arm #4482's own round fell into, pinned over synthetic tuples.
 
@@ -5272,6 +5318,16 @@ def test_the_idle_worker_grant_adds_one_entry_and_edits_no_existing_one():
     comment — may move no entry at all. Both arms are pinned by
     `test_a_later_round_opening_spec_moves_no_grant_entry`, and the widening the #1376 comment
     above the tuple says a person should read off one line is refused by either.
+
+    The worker-may-not-be-touched arm splits the same way, by `_worker_touch_is_smuggling`:
+    it bound for #4532's own diff, and it stopped binding the moment the entry shipped,
+    because the entry names #4531's fourth reader precisely so that a LATER round can
+    convert it — #4670 is that round, and a prohibition that outlived the grant would have
+    made the conversion unlandable by anyone, forever. That carve-out is pinned over
+    synthetic inputs by `test_the_worker_conversion_bar_binds_only_before_the_grant`,
+    which is also where the refused shape is still exercised; the sentence above about
+    `test_a_later_round_opening_spec_moves_no_grant_entry` covers `_grant_tuple_drift`'s
+    two arms, not this one.
     """
     import subprocess
     import sys
@@ -5281,12 +5337,6 @@ def test_the_idle_worker_grant_adds_one_entry_and_edits_no_existing_one():
 
     diff = set(changed_paths(REPO_ROOT))
     assert diff, "the reader resolved an empty diff, so the comparison below is vacuous"
-    assert IDLE_WORKER_GRANT not in diff, (
-        f"this round rewrote {IDLE_WORKER_GRANT} itself. The grant is the whole of #4532: "
-        "a widening never binds for its own round, so carrying the conversion here lands a "
-        "diff whose scope was decided by the diff it is inside")
-    if "scripts/automod/spec.py" not in diff:
-        return          # #4532 has landed and this is now a later round's tree
 
     base = round_base(REPO_ROOT)
     prior = subprocess.run(["git", "show", f"{base}:scripts/automod/spec.py"],
@@ -5294,6 +5344,16 @@ def test_the_idle_worker_grant_adds_one_entry_and_edits_no_existing_one():
     assert prior.returncode == 0, (
         f"cannot read spec.py at base {base}, so 'exactly one entry added' is unverifiable")
     was = _allowed_globs_as_written(prior.stdout)
+    if _worker_touch_is_smuggling(was, diff):
+        raise AssertionError(
+            f"this round rewrote {IDLE_WORKER_GRANT} while its entry was still absent from "
+            f"`ALLOWED_GLOBS` at base {base}. The grant is the whole of #4532: a widening "
+            "never binds for its own round, so carrying the conversion here lands a diff "
+            "whose scope was decided by the diff it is inside")
+
+    if "scripts/automod/spec.py" not in diff:
+        return          # #4532 has landed and this is now a later round's tree
+
     now = _allowed_globs_as_written(
         (REPO_ROOT / "scripts" / "automod" / "spec.py").read_text(encoding="utf-8"))
     complaints = _grant_tuple_drift(was, now)
