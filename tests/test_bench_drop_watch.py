@@ -15,6 +15,7 @@ author is not red because a store moved.
 """
 from __future__ import annotations
 
+import ast
 import importlib.util
 import sqlite3
 import subprocess
@@ -26,6 +27,8 @@ import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "scripts" / "util" / "bench_drop_watch.py"
+WRAPPER = ROOT / "scripts" / "util" / "vault-commit.sh"
+RUNG = ROOT / "scripts" / "util" / "bench_assertion_findings.py"
 
 # Load the script as a module: scripts/util has no package __init__ and the file is a
 # CLI, which is how the sibling finding scripts are imported elsewhere.
@@ -34,29 +37,68 @@ bdw = importlib.util.module_from_spec(_SPEC)
 sys.modules["bench_drop_watch"] = bdw
 _SPEC.loader.exec_module(bdw)
 
+# The rung too, so that `baf.BENCH_DIR` below is the emitter's own constant rather than a
+# second copy of it. Both of its `app` imports sit inside functions on purpose, so loading
+# this module costs nothing and cannot reach the rail's re-exec arm.
+_SPEC2 = importlib.util.spec_from_file_location("bench_assertion_findings", RUNG)
+baf = importlib.util.module_from_spec(_SPEC2)
+sys.modules["bench_assertion_findings"] = baf
+_SPEC2.loader.exec_module(baf)
+
 # ── the two landed forms, byte-exact ───────────────────────────────────────────────
-# The door's drop line, as `scripts/util/vault-commit.sh:628-629` emits it
-# (printf '%s: BENCH ASSERTION DROP: %s is out of this commit — %s\n') and as
-# tests/test_vault_commit_bench_assertion_refusal.py:271 pins it on the emitter side.
+# "Byte-exact" is a claim, so it is a test and not a comment:
+# `test_the_two_fixture_constants_are_the_bytes_the_emitters_print` reassembles both
+# sentences from their emitters' own sources — the door's shell `echo` template with its
+# `$BENCH_PATH` filled in, the rung's f-string with its interpolations put back — and
+# asserts equality, so a reworded emitter turns THIS file red instead of leaving a comment
+# asserting a match that had quietly gone false.
+#
+# It had gone false, which is why #4675 refreshed both in the same round that reworded the
+# rung. Neither old string existed anywhere in the repo: the door's real line goes on past
+# "not of the vault" to say the rows "have to land THERE first", and the rung's says "with
+# no assertion set behind their stem", while the old rung constant promised the card "was
+# still committed" — true of the pre-#3974 door and false of the one that drops it.
+# SM_20261125_054352 logged that drift as an advisory. It became load-bearing the moment
+# the copy duty grew to tell a job to paste these very bytes into its run record.
+
+#: The card the fire fixtures carry a drop of. The emitter-side test names its own
+#: (`tests/test_vault_commit_bench_assertion_refusal.py`'s `CARD_PATH`); this one only has
+#: to be bench-shaped, since the watcher never parses the path out of a drop line.
+DOOR_PATH = "lloyd/bench/bench_99_probe_card.md"
+
+#: The door's per-path drop line, printed at column 0. What `FIRE_RE` matches, and since
+#: #4675 what the copy duty tells the invoking job to keep beside the rung's summary line.
 DOOR_DROP = (
     "vault-commit.sh: BENCH ASSERTION DROP: lloyd/bench/bench_99_probe_card.md is out of "
     "this commit — its stem has no assertion set in eval/autoresearch_assertions.yaml, "
-    "which is a file of the lloyd repo (the checkout this script runs from): add a "
-    "`bench_99_probe_card:` entry there first. The card was added to the index before "
-    "the rail ran, so the table is the only thing that knows this card exists, and a "
-    "commit that ships the card without shipping its rows ships an assertion the judge "
-    "will never run. The card is NOT in this commit; bench/ stays a draft directory. A "
-    "line that must not appear in this commit's paths has also been removed."
+    "which is a file of the lloyd repo (the checkout this script runs from), not of the "
+    "vault. Its assertion rows have to land THERE first — a repo change, reviewed and "
+    "merged like any other — and only then can this door carry the card. The path's bytes "
+    "are untouched on disk, so its author can re-stage it once the rows exist; nothing "
+    "else in this commit is affected (#3974, #3870's second door)."
 )
 
-# The rung's copy line, as `scripts/util/bench_assertion_findings.py:477-484` prints it.
+#: The rung's summary line: ONE per invocation however many cards fell, so this fixture
+#: counts two. What `COPY_RE` matches — and never a fire, because `FIRE_RE` needs the
+#: door's column-0 lead and this line does not have it.
 RUNG_COPY = (
-    "BENCH ASSERTION: 2 bench card(s) added under bench/ and no assertion-set row was "
-    "found for them in eval/autoresearch_assertions.yaml. Copy this exact line into the "
-    "invoking job's run record (autonomy-runs/<task>/run_<...>.md) under a "
-    "`## Bench assertion findings` heading — the commit itself is not the witness. The "
-    "card was still committed: bench/ is a DRAFT directory, and a missing assertion set "
-    "is a finding for the nightly judge, not a reason to refuse a card."
+    "BENCH ASSERTION: 2 bench card(s) added under lloyd/bench/ with no assertion set "
+    "behind their stem; they are out of this commit. Copy this exact line into the "
+    "invoking job's run record: nothing else records a drop, and a card left keyless is "
+    "dropped again by every later pre-flight commit. The remedy is one repo change — the "
+    "card's assertion rows have to be added to eval/autoresearch_assertions.yaml in the "
+    "lloyd repo, and once that is merged this door carries the card again."
+)
+
+#: The rung's second sentence (#4675), the one that asks for the door's lines above. It is
+#: the instruction rather than the evidence, so it is never itself copied and deliberately
+#: carries neither marker literal: a record that pasted it anyway would register neither a
+#: fire nor a copy, which is what `test_the_rung_duty_line_is_neither_fire_nor_copy` pins.
+RUNG_DUTY = (
+    "Copy each per-path drop line the commit door printed for these cards into that same "
+    "record, beside the line above, verbatim and each as its own plain line, never inside "
+    "a fenced code block: the count above only says a drop happened, and those lines are "
+    "what say which cards."
 )
 
 # ── the corpus, verbatim ───────────────────────────────────────────────────────────
@@ -111,9 +153,12 @@ def _git(root: Path, *args: str) -> subprocess.CompletedProcess:
 def _vault(tmp_path: Path, *, duty_skill_a: bool = True) -> dict[str, Path]:
     """A vault-shaped tree: skills, two of which carry the copy duty, and task files.
 
-    The duty sentences are the two landed ones (`step1-fact-extraction.md:325`,
-    `nightly-reflection-signals/SKILL.md:383`) copied so the derivation is graded against
-    the real wording, not a paraphrase of it.
+    The duty sentences are the two landed ones — the copy-duty paragraph of
+    `step1-fact-extraction.md` (which #4675 extended to the door's per-path line, and which
+    this fixture mirrors) and the matching bullet in `nightly-reflection-signals/SKILL.md` —
+    copied so the derivation is graded against the real wording, not a paraphrase of it.
+    Cited by file and not by line number, because a line number into a growing skill body is
+    a claim that decays with every unrelated commit above it.
 
     `git init` and one commit are part of the fixture, not decoration: the `vault_dirty`
     witness runs `git status`, which exits 128 in a non-repo (the watcher would then
@@ -132,7 +177,10 @@ def _vault(tmp_path: Path, *, duty_skill_a: bool = True) -> dict[str, Path]:
     if duty_skill_a:
         (a / "step1-fact-extraction.md").write_text(
             "**A `BENCH ASSERTION:` line on that stderr is copied verbatim into this "
-            "run's record, not summarised.**\n",
+            "run's record, and so is every per-path drop line the door prints "
+            "(`vault-commit.sh: BENCH ASSERTION DROP: <path> is out of this commit …`), "
+            "each as its own plain line under the `## Bench assertion findings` heading "
+            "and never inside a fenced code block, not summarised (#3974,#4185,#4675).**\n",
             encoding="utf-8",
         )
     else:  # the door, no duty: mentions the marker with no copy verb
@@ -375,9 +423,12 @@ def test_a_fire_on_a_job_that_carries_no_copy_duty_never_moves_the_exit_status(t
 def test_the_duty_set_is_derived_and_is_two_files_in_two_skills(tmp_path):
     """The scope lives in the vault, so it is scanned rather than hard-coded: 2 files in
     2 skills today, and removing the copy verb from one moves the set — the derivation is
-    load-bearing, not decoration. The live vault has the same two files
-    (`skills/autonomy-data-pipeline/step1-fact-extraction.md:325`,
-    `skills/nightly-reflection-signals/SKILL.md:383`), measured 2026-11-25."""
+    load-bearing, not decoration. The live vault has the same two files,
+    `skills/autonomy-data-pipeline/step1-fact-extraction.md` and
+    `skills/nightly-reflection-signals/SKILL.md`, re-measured 2026-11-28 at #4675's triage
+    (`grep -rn "BENCH ASSERTION" ~/obsidian/skills/` — three hits, the third being the
+    pipeline skill's own `SKILL.md`, which names the marker without the copy verb and so is
+    not a duty file)."""
     vault = _vault(tmp_path)
     assert bdw.duty_files(vault["skills"]) == [
         "autonomy-data-pipeline/step1-fact-extraction.md",
@@ -481,3 +532,186 @@ def test_a_fenced_example_is_counted_and_printed_rather_than_dropped(tmp_path):
     assert _job_line(proc, 24)[0].startswith(bdw.NO_DROPS), proc.stdout
     line = _store_line(proc, "run_records")
     assert "fenced_mentions=1" in line and "fires=0" in line, line
+
+
+# ── #4675 clause 5: the two "byte-exact" fixtures are the emitters' real bytes ───────
+def _door_drop_form(path: str) -> str:
+    """The door's drop line, reassembled from `vault-commit.sh` with the path filled in.
+
+    Read out of the shell source rather than repeated here, because a second copy of the
+    sentence in this file could not move when the emitter moved — which is exactly how the
+    "byte-exact" comment above came to be false for both of its constants. The prefix is
+    asserted rather than assumed: it is the literal `FIRE_RE` is pinned to, so a door that
+    renames it must be caught here rather than turn the witness quietly blind.
+    """
+    prefix = "vault-commit.sh: BENCH ASSERTION DROP: "
+    opener = 'echo "' + prefix
+    hits = [ln.strip() for ln in WRAPPER.read_text(encoding="utf-8").splitlines()
+            if ln.strip().startswith(opener)]
+    assert len(hits) == 1, (
+        f"{WRAPPER.name} no longer emits exactly one line starting "
+        f"{opener!r} — it has {len(hits)}, and `FIRE_RE` is pinned to that prefix")
+    template = hits[0]
+    assert template.endswith('" >&2'), \
+        f"the drop line is no longer a plain echo to stderr: {template[-40:]!r}"
+    body = template[len(opener):-len('" >&2'):]
+    assert body.count("$BENCH_PATH") == 1, \
+        f"the drop template has {body.count('$BENCH_PATH')} path fields, not one: {body[:60]!r}"
+    return prefix + body.replace("$BENCH_PATH", path)
+
+
+def _rung_line(starts_with: str, **fields: str) -> str:
+    """One line the rung prints, reassembled from its source with `{...}` fields filled.
+
+    `ast` and not a regex because the summary is one f-string folded across seven source
+    lines, and because two of its three fields are the rail's own values — `BENCH_DIR` and
+    the assertion table's path — which this file must take from the rail rather than
+    hardcode, for the same reason the rung refuses to restate them.
+    """
+    tree = ast.parse(RUNG.read_text(encoding="utf-8"))
+    found: ast.expr | None = None
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                and node.func.id == "print" and node.args):
+            continue
+        arg = node.args[0]
+        head = (arg.values[0] if isinstance(arg, ast.JoinedStr) and arg.values
+                else arg)
+        first = head.value if isinstance(head, ast.Constant) else None
+        if isinstance(first, str) and first.startswith(starts_with):
+            assert found is None, f"two printed lines now start {starts_with!r}"
+            found = arg
+    assert found is not None, f"the rung no longer prints a line starting {starts_with!r}"
+    if not isinstance(found, ast.JoinedStr):
+        assert isinstance(found, ast.Constant) and isinstance(found.value, str)
+        return found.value
+    out = []
+    for part in found.values:
+        if isinstance(part, ast.Constant):
+            out.append(part.value)
+            continue
+        assert isinstance(part, ast.FormattedValue) and part.format_spec is None, \
+            "the emitted line interpolates something this reassembly cannot answer"
+        expr = ast.unparse(part.value)
+        assert expr in fields, (
+            f"the emitted line gained a {{{expr}}} field, so this fixture has to learn what "
+            "it stands for before it can keep claiming byte-identity")
+        out.append(str(fields[expr]))
+    return "".join(out)
+
+
+def test_the_two_fixture_constants_are_the_bytes_the_emitters_print():
+    """The clause-5 drift pin: reword either emitter and THIS file goes red.
+
+    Before #4675 the comment above said "byte-exact" and neither string was: the door's real
+    line continued past "not of the vault" and the rung's said "with no assertion set behind
+    their stem", while the rung constant described a card that "was still committed" — a
+    sentence about the pre-#3974 door, which refused rather than dropped. A fixture nobody
+    re-derives is a claim, and the claim was load-bearing the moment the copy duty started
+    telling a job to paste these bytes (#2418's class rule, arriving from the other side).
+    """
+    from app.harness import bench_authoring as RAIL
+
+    assert DOOR_DROP == _door_drop_form(DOOR_PATH), (
+        "the fire fixture is no longer the bytes the door prints at column 0")
+    assert RUNG_COPY == _rung_line("BENCH ASSERTION:",
+                                   **{"len(records)": 2,
+                                      "BENCH_DIR": baf.BENCH_DIR,
+                                      "table": RAIL.TABLE_REL}), (
+        "the copy fixture is no longer the bytes the rung prints")
+    assert RUNG_DUTY == _rung_line("Copy each per-path"), (
+        "the duty fixture is no longer the bytes the rung prints beside its summary")
+
+
+def test_the_rung_duty_line_is_neither_fire_nor_copy():
+    """The added sentence asks for the door's lines; it must not itself become one.
+
+    It shares a stderr with the summary and lands in the same terminal a job is reading, so
+    a job that pasted more than it was told to could bring the watch up as a false fire on
+    every dropped card. It carries the door's words ("per-path drop line") without the
+    door's prefix, and the rung's words ("Copy … verbatim") without the card count the copy
+    pattern needs — so both readings are zero, which is what the emitter test's ban on
+    spelling the prefix is protecting.
+    """
+    assert bdw.classify_line(RUNG_DUTY) == (False, False), RUNG_DUTY
+    assert bdw.classify_line("    " + RUNG_DUTY) == (False, False)
+
+
+# ── #4675 clause 4: the shapes the extended duty now produces ───────────────────────
+def test_a_record_in_the_shape_the_new_duty_asks_for_reads_as_dropped_copied(tmp_path):
+    """The door's drop line and the rung's summary line, each as its own plain line, and
+    nothing else bench-shaped: `DROPPED_COPIED`, exit 0.
+
+    This is the record a job that obeyed #4675's duty writes, so it is the shape that decides
+    whether the watch is armed at all. The heading is the one the skills name; the two lines
+    are the refreshed fixtures, which is what makes clause 4 and clause 5 one story rather
+    than two — a drift-refreshed fixture that no longer matched the emitters would have made
+    this node green for bytes no door ever prints.
+    """
+    runs = tmp_path / "autonomy-runs"
+    _job(runs, 24, "## Bench assertion findings\n\n" + DOOR_DROP + "\n\n" + RUNG_COPY)
+    proc = _watch(tmp_path=tmp_path, runs_dir=runs)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    line = _job_line(proc, 24)[0]
+    assert line.startswith(bdw.DROPPED_COPIED), line
+    assert "drops=1 copies=1" in line, line
+    assert "armed_dropped_uncopied=0" in proc.stdout
+
+
+def test_a_plain_drop_line_with_no_summary_line_is_dropped_uncopied(tmp_path):
+    """The other half of the pairing, on the SAME plain-line shape: a fire with no copy is
+    now reachable from an ordinary nightly record, which is the whole point of the change.
+
+    #4675's triage measured 0 fires across 1,167 records with the duty naming only the
+    summary line; this is the record that flips under the extended duty and nothing else.
+    """
+    runs = tmp_path / "autonomy-runs"
+    _job(runs, 24, "## Bench assertion findings\n\n" + DOOR_DROP)
+    proc = _watch(tmp_path=tmp_path, runs_dir=runs)
+    assert proc.returncode == 1, f"exit {proc.returncode}:\n{proc.stdout}"
+    line = _job_line(proc, 24)[0]
+    assert line.startswith(bdw.DROPPED_UNCOPIED), line
+    assert "drops=1 copies=0" in line, line
+    assert "armed_dropped_uncopied=1" in proc.stdout
+
+
+def test_the_same_two_lines_inside_a_fence_read_as_no_drops(tmp_path):
+    """The failure mode the duty's wording exists to prevent, pinned as behaviour: the SAME
+    two lines, pasted as a fenced block, read `NO_DROPS` with exit 0.
+
+    A job handed a raw stderr line and told to copy it verbatim will reach for a code block,
+    and `scan_lines` skips a fenced line before it classifies anything — so a well-intended
+    paste produces exactly the dark state the duty was written to end. Counted, not hidden:
+    `fenced_mentions=2`.
+    """
+    runs = tmp_path / "autonomy-runs"
+    _job(runs, 24, "## Bench assertion findings\n\n```\n" + DOOR_DROP + "\n"
+         + RUNG_COPY + "\n```\n")
+    proc = _watch(tmp_path=tmp_path, runs_dir=runs)
+    assert proc.returncode == 0, f"a fenced paste armed the watch:\n{proc.stdout}"
+    assert _job_line(proc, 24)[0].startswith(bdw.NO_DROPS), proc.stdout
+    line = _store_line(proc, "run_records")
+    assert "fenced_mentions=2" in line and "fires=0" in line, line
+
+
+def test_two_drop_lines_with_the_one_summary_line_the_duty_asks_for_stay_copied(tmp_path):
+    """The pairing is per INVOCATION, so two cards and one summary line is still a copy.
+
+    The rung prints its summary once however many cards fell — the emitter test pins the duty
+    as "one sentence per invocation, not one per card" — while the door prints one drop line
+    per card. `copies >= fires` therefore called a perfectly obedient job on a two-card drop
+    `DROPPED_UNCOPIED`: exit 1 and a false RE-ARM signal, which is the one thing this watch
+    exists not to produce. The skew #4555 asked for is intact — an uncopied drop still needs
+    an affirmative fire and, now, no copy line whatsoever.
+    """
+    runs = tmp_path / "autonomy-runs"
+    second = DOOR_DROP.replace("bench_99_probe_card", "bench_98_second_card")
+    assert second != DOOR_DROP and bdw.FIRE_RE.match(second)
+    _job(runs, 24, "## Bench assertion findings\n\n" + DOOR_DROP + "\n" + second + "\n\n"
+         + RUNG_COPY)
+    proc = _watch(tmp_path=tmp_path, runs_dir=runs)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    line = _job_line(proc, 24)[0]
+    assert line.startswith(bdw.DROPPED_COPIED), line
+    assert "drops=2 copies=1" in line, line
+    assert bdw.classify_line(second) == (True, False)

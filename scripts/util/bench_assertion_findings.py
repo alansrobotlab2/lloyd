@@ -482,6 +482,37 @@ def main(argv: list[str] | None = None) -> int:
           f"{table} in the lloyd repo, and once that is merged this door carries the card "
           f"again.",
           file=sys.stderr)
+    # #4675 adds a SECOND duty line, because the one above is not sufficient on its own: it
+    # says HOW MANY cards were dropped, and only the door's per-path lines (`vault-commit.sh`
+    # and its drop-and-report `echo`, one column-0 line per dropped path) say WHICH. The copy
+    # duty named only this summary, so a job that obeyed it faithfully left those per-path
+    # lines in a terminal no later reader ever opens — and `scripts/util/bench_drop_watch.py`,
+    # which exists to answer whether a drop was recorded, could then never see a drop at all:
+    # 0 fires and 0 copies across 1,167 run records, measured at #4675's triage on
+    # 2026-11-28, because a drop's only durable trace was the very copy its condition asks to
+    # be absent.
+    #
+    # Two rules on this line's shape, both pinned by
+    # tests/test_vault_commit_bench_assertion_refusal.py's
+    # test_a_second_stderr_line_hands_the_job_the_door_per_path_drop_lines_too. It must not
+    # START with the summary's prefix: that prefix marks the one line the job is told to copy
+    # verbatim, and a second line wearing it makes "copy this exact line" ambiguous. And it
+    # must never spell the door's own column-0 prefix, because that literal is exactly what
+    # the watch counts as an observed drop — a report line carrying it would register a fire
+    # on every invocation that drops anything, which is the reverse of the signal it protects.
+    #
+    # It asks for PLAIN lines and rules out a fenced block because the watch skips every line
+    # inside a ``` fence before it classifies anything (18 such skipped mentions already sit
+    # in the live corpus), and a job handed a raw stderr line and told to copy it verbatim
+    # will naturally paste it as a code block: a shape that yields neither fire nor copy, so
+    # the duty would land and the watch would stay exactly as dark as before it. Same stderr,
+    # still one line per invocation, and the same reason for staying off stdout — stdout is
+    # the door's path list.
+    print("Copy each per-path drop line the commit door printed for these cards into that "
+          "same record, beside the line above, verbatim and each as its own plain line, "
+          "never inside a fenced code block: the count above only says a drop happened, and "
+          "those lines are what say which cards.",
+          file=sys.stderr)
     if not args.json:
         # The contract with `vault-commit.sh`: stdout carries the dropped paths and nothing
         # else in this mode, so the door can pull them out of the index. A dropped ADD left

@@ -61,11 +61,19 @@ the call — `~/lloyd-data/logs/server.err` carries zero `vault-commit.sh:` line
 `vault-commit.sh:619` `git reset`s the dropped path so `git status --porcelain --
 lloyd/bench/` is clean by the time anyone looks. So the per-job verdict comes from the
 one store that can carry it — the autonomy run records — and every other store prints
-its own count, attributed to itself, never becoming a job's zero. Until the vault's copy
-duty also names the door's line (the HUMAN_CLAUSES ruling owed-check owes at #4554's
-row, not this script's to invent), `DROPPED_UNCOPIED` is reachable only from a run record
-quoting the door's line at line start: the watch is correct and near-silent by
-construction, which is what the printed per-store counts and their provenance are for.
+its own count, attributed to itself, never becoming a job's zero. #4675 took the
+HUMAN_CLAUSES ruling that owed-check made at #4554's row and extended the copy duty to
+name the door's per-path line beside the rung's. It did so on the two surfaces that can
+carry it: the rung's own stderr report, and `step1-fact-extraction.md` beside the pipeline
+skill's `SKILL.md`. The reflection skill's `SKILL.md` is not one of them and never can be
+by this route — its body is 94,941 characters against a 12,000 cap the vault route refuses
+to grow — which is exactly why the duty is printed by the report rather than only written
+into skills. From that landing forward a real drop by a duty-carrying job leaves a
+column-0 fire in the record the watch reads, and `DROPPED_UNCOPIED` is reachable from live
+nightly traffic rather than only from a record that happened to quote the door's line
+unprompted. Before it the watch was correct and near-silent by construction — 0 fires and
+0 copies over 1,167 records, measured 2026-11-28 — which is what the printed per-store
+counts and their provenance are for.
 
 Where clause 5 overrides clause 1: if the per-job store itself is unreadable, a duty job
 gets `STORE_UNREADABLE` and no zero, and `answerable=no` on the headline, rather than
@@ -453,6 +461,19 @@ def status_for(counts: Counts, carries_duty: bool, store_readable: bool) -> tupl
 
     `NO_DROPS` requires the per-job store to have been readable — clause 5's precedence
     over clause 1, spelled out in the module docstring.
+
+    PAIRED PER INVOCATION, NOT PER CARD (#4675). The copy is one line per invocation: the
+    rung prints its summary once however many cards fell, and
+    `test_the_drop_summary_line_hands_the_invoking_job_its_run_record_duty` in
+    `tests/test_vault_commit_bench_assertion_refusal.py` pins the duty as one sentence per
+    invocation rather than one per card. The door's drop lines are per CARD. So a job that
+    obeyed the new duty exactly on a two-card drop carries fires=2, copies=1, and a
+    `copies >= fires` comparison would call that DROPPED_UNCOPIED — exit 1, and a false
+    RE-ARM signal on the one verdict this watch exists to make trustworthy. The ask is per
+    invocation and the evidence of obeying it is per invocation, so the pairing is too: a
+    drop is copied when the record carries at least one copy line beside its fires. #4555's
+    skew survives — the verdict still needs an affirmative fire that nothing explains, and
+    reaching it now takes no copy line at all rather than a shortfall of one.
     """
     if not store_readable:
         return STORE_UNREADABLE, False
@@ -460,7 +481,7 @@ def status_for(counts: Counts, carries_duty: bool, store_readable: bool) -> tupl
         return NO_DUTY, False
     if counts.fires == 0:
         return NO_DROPS, False
-    if counts.copies >= counts.fires:
+    if counts.copies:
         return DROPPED_COPIED, False
     return DROPPED_UNCOPIED, True
 

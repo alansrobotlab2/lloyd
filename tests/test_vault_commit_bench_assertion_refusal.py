@@ -677,6 +677,89 @@ def test_the_drop_summary_line_hands_the_invoking_job_its_run_record_duty(vault_
         f"the duty line embeds a card path, so it is not the one line to copy: {line!r}"
 
 
+def test_a_second_stderr_line_hands_the_job_the_door_per_path_drop_lines_too(vault_repo):
+    """#4675: the summary line records THAT something was dropped; only the door's per-path
+    lines say WHICH cards, and nothing told anyone to keep them.
+
+    `vault-commit.sh` prints one column-0 line per dropped path (its drop-and-report
+    `echo`, prefix `vault-commit.sh: BENCH ASSERTION DROP:`). The copy duty — the rung's
+    summary sentence above, and the two skill sites beside it — named only the rung's own
+    line, so a duty-abiding job left those per-path lines in a terminal no later reader
+    opens. That is why `scripts/util/bench_drop_watch.py` could never reach
+    `DROPPED_UNCOPIED`: a drop's only durable trace was the copy its condition asks to be
+    absent, so the watch sat dark over 1,167 run records with 0 fires (#4675's triage
+    measurement, 2026-11-28). The report therefore now asks for those lines as well.
+
+    Graded on shape, not on an exact string, because the sentence is guidance a later
+    author may legitimately reword: it must name the door's PER-PATH lines, say verbatim,
+    say each as its own plain line rather than inside a fenced block (the watcher skips
+    every line inside a ``` fence before classifying it, so a pasted code block yields
+    neither fire nor copy — `tests/test_bench_drop_watch.py`'s
+    `test_a_fenced_example_is_counted_and_printed_rather_than_dropped` pins that skip),
+    ride immediately after the summary, and NEVER spell the door's column-0 prefix: a
+    second stderr line wearing it would be counted as a drop by the very watch this
+    sentence is feeding, on every invocation that drops anything.
+    """
+    other = "lloyd/bench/bench_98_second_repro.md"
+    _add_card(vault_repo)
+    _add_card(vault_repo, name=other)
+    _git(vault_repo, "add", "-A")
+    out = _run_shim(vault_repo)
+    assert out.returncode == 1, f"exit {out.returncode}\n{out.stderr}"
+    lines = out.stderr.splitlines()
+    extra = [l for l in lines if "drop line" in l and "verbatim" in l.lower()]
+    assert len(extra) == 1, f"expected exactly one added duty line:\n{out.stderr}"
+    added = extra[0]
+    assert not added.startswith("BENCH ASSERTION:"), (
+        f"the added line wears the summary's prefix, so a copy of it would read as a second "
+        f"summary: {added[:60]!r}")
+    assert "BENCH ASSERTION DROP" not in added, (
+        f"the added line spells the door's column-0 prefix — the literal the watch counts as "
+        f"a drop, and this line is not a drop: {added!r}")
+    assert "per-path" in added, f"it must name the door's PER-PATH lines: {added!r}"
+    assert "plain line" in added.lower(), \
+        f"it must ask for each line as a plain line: {added!r}"
+    assert "fenc" in added.lower(), \
+        f"it must rule out a fenced code block: {added!r}"
+    assert CARD_PATH not in added and "bench_98" not in added, \
+        f"an instruction about the drop lines is not a place for the drop lines: {added!r}"
+    summary_at = [i for i, l in enumerate(lines) if l.startswith("BENCH ASSERTION:")]
+    assert len(summary_at) == 1, f"one summary line, unchanged: {summary_at}"
+    assert lines.index(added) == summary_at[0] + 1, (
+        "the added duty belongs beside the summary line it is about:\n" + out.stderr)
+    # The door's two process boundaries, restated here because this is the node that
+    # TOUCHES stderr a second time: stdout stays the path list the door `git reset`s line
+    # by line, and the summary stays a single line.
+    assert out.stdout.splitlines() == sorted([CARD_PATH, other]), \
+        f"stdout is the door's path list and nothing else: {out.stdout!r}"
+
+    proc = _run_wrapper(vault_repo, "autonomy-data-pipeline: pre-flight 2026-11-09")
+    assert proc.returncode == 0, proc.stderr
+    through = [l for l in proc.stderr.splitlines()
+               if "drop line" in l and "verbatim" in l.lower()]
+    assert through, (
+        "the added duty never survived the hand-off to the invoking job's stderr, so it "
+        f"would be read by nobody:\n{proc.stderr}")
+
+
+def test_the_added_duty_line_is_printed_only_when_a_card_was_dropped(vault_repo):
+    """#4185's silence bound, extended to the new sentence: a commit that drops nothing says
+    nothing about bench cards, in either line.
+
+    The existing half of this (`..._silent_on_ordinary_traffic`) greps stderr for
+    `BENCH ASSERTION`, which the added sentence deliberately never contains — so that node
+    cannot see a stray print of it, and a duty line printed on every nightly commit would
+    train the job to skim past it. Measured here instead.
+    """
+    (vault_repo / "notes.md").write_text("notes changed\n", encoding="utf-8")
+    out = _run_shim(vault_repo)
+    assert out.returncode == 0, f"exit {out.returncode}\n{out.stderr}"
+    assert out.stdout == "", f"stdout stays empty when nothing was dropped: {out.stdout!r}"
+    assert "BENCH ASSERTION" not in out.stderr, out.stderr
+    assert "drop line" not in out.stderr and "verbatim" not in out.stderr.lower(), \
+        f"a drop duty printed with no drop:\n{out.stderr}"
+
+
 def test_the_duty_line_stays_off_stdout_and_reaches_the_job_through_the_door(vault_repo):
     """The two halves of that sentence's address, measured across the door's seam (#4185).
 
