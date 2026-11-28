@@ -4716,6 +4716,17 @@ def _witness_daily_note_append(note_path: Path, entry: str, now) -> None:
             "note_path": str(note_path),
             "line_sha256": hashlib.sha256(line.encode("utf-8")).hexdigest(),
             "entry_prefix": line[:WITNESS_ENTRY_PREFIX_CHARS],
+            # The WHOLE line, byte-identical to what was appended (#4658). Without it a
+            # confirmed append that a later whole-file rewrite erases can never be put
+            # back: `entry_prefix` is an 80-char hint — 4 of the 8 rows in the 2026-11-27
+            # window are cut off mid-word at exactly 80 chars, against real alert lines
+            # that run to 477 — so every pre-#4658 row is permanently `unrelandable` and
+            # its loss is permanent too. This is the field the `daily_note_appends` leg
+            # re-lands FROM, verbatim, keeping the line's own `- HH:MM` stamp. It is
+            # never truncated, never re-derived and never what is hashed: the sha stays
+            # over `line` exactly as before, which is what lets a re-land make the
+            # EXISTING row's sha match again instead of hashing to a new one.
+            "line": line,
         }
         ledger = _daily_note_append_ledger()
         ledger.parent.mkdir(parents=True, exist_ok=True)

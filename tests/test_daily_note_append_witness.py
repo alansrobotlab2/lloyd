@@ -161,9 +161,17 @@ def test_every_confirmed_append_leaves_one_row_and_re_fires_are_not_deduped(witn
     assert len(lines) == 3, f"the note holds {len(lines)} alert line(s): {lines}"
     by_sha = {hashlib.sha256(line.encode("utf-8")).hexdigest(): line for line in lines}
     for row in rows:
-        assert set(row) == {"ts", "note_path", "line_sha256", "entry_prefix"}, row
+        # `line` joins the set in #4658: without the whole text a confirmed append that
+        # is later rewritten away cannot be re-landed at all. The rest of the shape is
+        # unchanged, and the sha is STILL over `line` — which is what lets a re-land
+        # append the stored text and make this row's own sha match again.
+        assert set(row) == {"ts", "note_path", "line_sha256", "entry_prefix",
+                            "line"}, row
         assert row["note_path"] == str(note)
         assert row["line_sha256"] in by_sha, "the row must hash a line of its note"
+        assert row["line"] == by_sha[row["line_sha256"]], (
+            "each row names the one line it witnessed, byte for byte — three re-fires "
+            "sharing a hint would be indistinguishable to a repair")
         assert row["entry_prefix"] == by_sha[row["line_sha256"]][:80]
         assert datetime.fromisoformat(row["ts"]).tzinfo is not None, (
             f"ts {row['ts']!r} carries no offset, so a later reader cannot "
@@ -1711,3 +1719,343 @@ def test_a_lost_row_still_prints_its_sha_and_its_note_and_no_cause(witness):
             f"the loss report now names a cause ({cause!r}); #1799's ruling is that "
             "a missing line is evidence of LOSS only — the note has several mutators "
             "and the leg cannot tell them apart: " + reason)
+
+
+# ── #4658: the leg re-lands a line that was confirmed and then rewritten away ─
+
+#: The 2026-11-26 loss that started this: confirmed at 00:54 PST by a read-back that
+#: said True, one row booked, and gone from `memory/2026-11-26.md` within the day — the
+#: line appears in NO committed blob of that note, so the eraser ran BEFORE a commit and
+#: the commit hid the erasure. 28 autonomy run records name `line-lost`, task 76 daily
+#: from 2026-11-20 through 2026-11-27, and no route anywhere put a line back.
+_RELAND_TEXT = ('- 00:54 PST — **Scheduler alert not delivered** '
+                "(discord.home_channel is unset; the alert exists only in this log line)")
+
+_RELAND_HEAD = "---\ntype: note\n---\n\n# 2026-11-27\n\n- 06:00 PST — pre-existing\n"
+
+
+def _reland_fixture(root: Path):
+    """A daily note, its ledger, and the line that was confirmed into it.
+
+    Returns (notes dir, ledger path, note path). Callers append `_RELAND_TEXT` to the
+    note, witness it, and then rewrite the whole file to simulate the eraser.
+    """
+    notes = root / "notes"
+    notes.mkdir(parents=True, exist_ok=True)
+    ledger = root / "alerts" / "daily-note-appends.jsonl"
+    ledger.parent.mkdir(parents=True, exist_ok=True)
+    note = notes / "2026-11-27.md"
+    note.write_text(_RELAND_HEAD, encoding="utf-8")
+    return notes, ledger, note
+
+
+def _witness_reland(ledger: Path, note: Path, text: str, **extra):
+    """Book one append witness row for `text`, in the shape the writer books it."""
+    row = {"ts": datetime.now(timezone.utc).isoformat(), "note_path": str(note),
+           "line_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+           "entry_prefix": text[:80], "line": text}
+    row.update(extra)
+    with open(ledger, "a", encoding="utf-8") as handle:
+        handle.write(json.dumps(row, sort_keys=True) + "\n")
+    return row
+
+
+def _ledger_rows(ledger: Path):
+    return [json.loads(ln) for ln in
+            (ledger.read_text(encoding="utf-8").splitlines() if ledger.exists() else [])
+            if ln.strip()]
+
+
+def test_reland_puts_a_rewritten_away_line_back_verbatim(tmp_path, monkeypatch):
+    """Clause 2: an in-window row whose sha matches no line of its note, and which
+    carries `line`, has that stored line appended back VERBATIM, and the next run over
+    the same fixture no longer counts it lost.
+
+    This is the shape the real loss takes: a whole-file rewrite composed from a stale
+    snapshot, which is what the 2026-11-25 note's committed sizes say (26 -> 32 -> 42 ->
+    38 -> 60 -> 26 lines) and why the guardian's section refresh was ruled out as the
+    eraser. The re-land must be append-only, and the line's own `- 00:54 PST` stamp must
+    survive: re-stamping from now would hash to a different sha and leave THIS row lost
+    forever, manufacturing the very verdict the repair exists to clear.
+    """
+    notes, ledger, note = _reland_fixture(Path(tmp_path))
+    monkeypatch.setenv("LLOYD_DAILY_NOTE_DIR", str(notes))
+    monkeypatch.setenv("LLOYD_DAILY_NOTE_APPEND_LEDGER", str(ledger))
+    note.write_text(_RELAND_HEAD + "\n" + _RELAND_TEXT + "\n", encoding="utf-8")
+    _witness_reland(ledger, note, _RELAND_TEXT)
+    assert shc.check_daily_note_appends(ledger=ledger)["state"] \
+        == shc.DAILY_NOTE_APPENDS_GREEN
+
+    note.write_text(_RELAND_HEAD, encoding="utf-8")      # the whole-file eraser
+    result = shc.check_daily_note_appends(ledger=ledger)
+    assert result["rows_lost"] == 1, result
+    assert result["rows_relanded"] == 1, result
+    assert result["rows_unrelandable"] == 0, result["unrelandable"]
+    assert result["rows_reland_failed"] == 0, result["unrelandable"]
+    assert _RELAND_TEXT in note.read_text(encoding="utf-8")
+    # The rest of the note is byte-identical to what the eraser left: the repair appends.
+    assert note.read_text(encoding="utf-8") == _RELAND_HEAD + "\n" + _RELAND_TEXT + "\n"
+    # The stamp is the ORIGINAL hour, not the hour the repair ran.
+    assert result["relanded"][0]["entry_prefix"] == _RELAND_TEXT[:80]
+    assert result["relanded"][0]["line_sha256"] == \
+        hashlib.sha256(_RELAND_TEXT.encode("utf-8")).hexdigest()
+
+    again = shc.check_daily_note_appends(ledger=ledger)
+    assert again["state"] == shc.DAILY_NOTE_APPENDS_GREEN, again
+    assert again["rows_relanded"] == 0 and again["rows_lost"] == 0, again
+    # The event row is the record of a repair, NOT an append: counting it as one would
+    # raise the denominator for an alarm nobody raised.
+    assert again["rows_examined"] == 1, again
+    events = [r for r in _ledger_rows(ledger) if r.get("event") == "relanded"]
+    assert len(events) == 1 and events[0]["line"] == _RELAND_TEXT, events
+    assert events[0]["note_path"] == str(note) and events[0]["line_sha256"] == \
+        result["relanded"][0]["line_sha256"], events[0]
+    assert len(_ledger_rows(ledger)) == 2, "the append row is never rewritten in place"
+
+
+def test_reland_fire_a_second_rewrite_and_it_is_detected_and_landed_again(tmp_path,
+                                                                          monkeypatch):
+    """Clause 4 (no-dedupe half): a SECOND simulated whole-file rewrite of the same note
+    is detected afresh and re-landed again — one event per loss, never one event per
+    line.
+
+    This is the property #1727 bought at the cost of three duplicate ledger rows, and it
+    is the property that makes a chronic eraser visible: a ledger that books a row every
+    time says so in `grep -c '"event": "relanded"'`, where a ledger that folded a repeat
+    into its first row would report one repair forever and hide that the note is being
+    rewritten on a schedule.
+    """
+    notes, ledger, note = _reland_fixture(Path(tmp_path))
+    monkeypatch.setenv("LLOYD_DAILY_NOTE_DIR", str(notes))
+    monkeypatch.setenv("LLOYD_DAILY_NOTE_APPEND_LEDGER", str(ledger))
+    note.write_text(_RELAND_HEAD + "\n" + _RELAND_TEXT + "\n", encoding="utf-8")
+    _witness_reland(ledger, note, _RELAND_TEXT)
+
+    for loss_no in (1, 2):
+        note.write_text(_RELAND_HEAD, encoding="utf-8")   # the eraser, again
+        result = shc.check_daily_note_appends(ledger=ledger)
+        assert result["rows_lost"] == 1, (loss_no, result)
+        assert result["rows_relanded"] == 1, (loss_no, result)
+        assert _RELAND_TEXT in note.read_text(encoding="utf-8")
+        events = [r for r in _ledger_rows(ledger) if r.get("event") == "relanded"]
+        assert len(events) == loss_no, (loss_no, events)
+    # Detection still precedes repair: after both the state is green with no new loss.
+    quiet = shc.check_daily_note_appends(ledger=ledger)
+    assert quiet["state"] == shc.DAILY_NOTE_APPENDS_GREEN and \
+        quiet["rows_lost"] == 0 and quiet["rows_examined"] == 1, quiet
+
+
+def test_reland_reports_both_counts_on_the_verdict_line(tmp_path, monkeypatch, capsys):
+    """Clause 4 (print half): `--component daily_note_appends` prints `relanded N` BESIDE
+    `lost N` on the verdict line when a line came back.
+
+    Task #76's run record quotes the verdict line, not the detail beneath it — that
+    quote is the only artefact the 2026-11-25 losses ever left. Two numbers that travel
+    together have to PRINT together: `2 lost` alone reads as "2 missing right now", which
+    after a repair is false, and a report that overstates what is missing trains a reader
+    to skip the ERROR — the exact failure mode that left this finding unopened for eight
+    days.
+    """
+    notes, ledger, note = _reland_fixture(Path(tmp_path))
+    monkeypatch.setenv("LLOYD_DAILY_NOTE_DIR", str(notes))
+    monkeypatch.setenv("LLOYD_DAILY_NOTE_APPEND_LEDGER", str(ledger))
+    note.write_text(_RELAND_HEAD + "\n" + _RELAND_TEXT + "\n", encoding="utf-8")
+    _witness_reland(ledger, note, _RELAND_TEXT)
+    note.write_text(_RELAND_HEAD, encoding="utf-8")
+
+    argv = [str(SCRIPT), "--component", "daily_note_appends"]
+    monkeypatch.setattr(sys, "argv", argv)
+    code = shc.main()
+    out = capsys.readouterr().out
+    assert code == 3, "a repaired loss still fails the box: the mutator is still there"
+    verdict = [ln for ln in out.splitlines() if "daily_note_appends —" in ln]
+    assert len(verdict) == 1, out
+    assert "1 lost, 1 relanded, 0 unrelandable" in verdict[0], verdict[0]
+    assert verdict[0].index("lost,") < verdict[0].index("relanded")
+    assert "RELANDED line sha256=" in out and _RELAND_TEXT[:80] in out
+
+
+def test_reland_never_rebuilds_a_lost_line_from_the_80_char_prefix(tmp_path, monkeypatch,
+                                                       capsys):
+    """Clause 3: a row whose sha is missing but which has NO `line` field is never written
+    from `entry_prefix`. It is still counted lost, and reported `unrelandable N`.
+
+    This is the majority of the real ledger, not an edge case: every row written before
+    #4658 carries `{entry_prefix, line_sha256, note_path, ts}` and nothing else — all 134
+    rows of the production file — and 4 of the 8 rows in the 2026-11-27 window have a
+    prefix of EXACTLY 80 characters, cut off mid-word, against real alert lines that run
+    to 477. Rebuilding from that hint would type a fabricated sentence into the one file a
+    person reads, and a halt nobody wrote is worse than a halt that is missing.
+    """
+    notes, ledger, note = _reland_fixture(Path(tmp_path))
+    monkeypatch.setenv("LLOYD_DAILY_NOTE_DIR", str(notes))
+    monkeypatch.setenv("LLOYD_DAILY_NOTE_APPEND_LEDGER", str(ledger))
+    full = ("- 06:03 PST — **Scheduler halt** — the over-cap halt was raised because "
+            "the queue of pending jobs exceeded the ceiling for this window")
+    assert len(full) == 134 and len(full) > A.WITNESS_ENTRY_PREFIX_CHARS, len(full)
+    hint = full[:A.WITNESS_ENTRY_PREFIX_CHARS]
+    assert len(hint) == 80 and hint[79].isalpha() and full[80].isalpha(), (
+        f"{hint!r} is not cut mid-word: the point of this node is that the hint ends "
+        "INSIDE a word, which is what 4 of the 8 rows in the 2026-11-27 window do")
+    _witness_reland(ledger, note, full)
+    row = _ledger_rows(ledger)[-1]
+    del row["line"]                             # a pre-#4658 row: the hint is all it has
+    row["entry_prefix"] = hint
+    row["line_sha256"] = hashlib.sha256(full.encode("utf-8")).hexdigest()
+    with open(ledger, "w", encoding="utf-8") as handle:
+        handle.write(json.dumps(row, sort_keys=True) + "\n")
+    before = note.read_text(encoding="utf-8")
+
+    result = shc.check_daily_note_appends(ledger=ledger)
+    assert result["rows_lost"] == 1 and result["rows_relanded"] == 0, result
+    assert result["rows_unrelandable"] == 1, result
+    assert result["unrelandable"][0]["why"] == shc.DAILY_NOTE_APPENDS_NO_FULL_TEXT
+    assert note.read_text(encoding="utf-8") == before, "nothing was written from a hint"
+    assert hint not in note.read_text(encoding="utf-8")
+    assert "queue of pe" not in note.read_text(encoding="utf-8")
+    assert len(_ledger_rows(ledger)) == 1, "no event row for a repair that did not happen"
+
+    argv = [str(SCRIPT), "--component", "daily_note_appends"]
+    monkeypatch.setattr(sys, "argv", argv)
+    assert shc.main() == 3
+    out = capsys.readouterr().out
+    assert "0 lost" not in out and "0 relanded, 1 unrelandable" in out, out
+    assert "UNRELANDABLE line sha256=" in out
+
+
+def test_reland_only_when_the_ledger_variable_points_at_a_fixture_ledger(tmp_path,
+                                                                         monkeypatch,
+                                                                         capsys):
+    """Clause 5 (#2213's one-pair rule, extended to a write path): `LLOYD_DAILY_NOTE_DIR`
+    set with `LLOYD_DAILY_NOTE_APPEND_LEDGER` unset must write nothing into the real vault
+    or the production ledger.
+
+    Read-only, that combination was a self-check skip (#2213 made the WRITER refuse it:
+    the leg resolves its ledger to the DEFAULT under exactly those two variables). Once
+    the leg can WRITE it is worse than a skipped check, because the rows it reads under
+    that configuration are the PRODUCTION rows and their `note_path`s name the real
+    `~/obsidian/memory/*.md` notes — a run that believes it is pointed at a scratch
+    directory would be appending into the live vault. So the re-land is refused there, and
+    the refusal is PRINTED: #2213's own lesson was that a silent skip reads as a green
+    probe, and a silent refusal-to-repair would read as one too.
+
+    This test must not write either: it asserts against the real vault file and the real
+    ledger instead, so if the guard ever regresses the failure names the damage.
+    """
+    notes, _, note = _reland_fixture(Path(tmp_path))
+    monkeypatch.setenv("LLOYD_DAILY_NOTE_DIR", str(notes))
+    monkeypatch.delenv("LLOYD_DAILY_NOTE_APPEND_LEDGER", raising=False)
+    # The default is a literal `~/lloyd-data/...`, so the DEFAULT LOCATION is
+    # re-pointed at a scratch stand-in rather than used: a test that appended a row to
+    # the real ledger would be committing the very #2213 violation this family exists to
+    # prevent — and it would then sit in the 48 h window as a permanent fake loss.
+    # Production's path is still asserted, so the test describes the real seam.
+    real_ledger = shc._daily_note_append_ledger()
+    assert str(real_ledger) == "~/lloyd-data/alerts/daily-note-appends.jsonl" \
+        or real_ledger == Path.home() / "lloyd-data/alerts/daily-note-appends.jsonl", \
+        real_ledger
+    real_before = real_ledger.read_bytes() if real_ledger.exists() else None
+    production_ledger = tmp_path / "prod-default" / "daily-note-appends.jsonl"
+    production_ledger.parent.mkdir()
+    monkeypatch.setattr(shc, "DAILY_NOTE_APPEND_LEDGER_DEFAULT", str(production_ledger))
+
+    # A row naming a note OUTSIDE the fixture dir: what a production row looks like.
+    victim = tmp_path / "real-vault-note.md"
+    victim.write_text(_RELAND_HEAD, encoding="utf-8")
+    _witness_reland(production_ledger, victim, _RELAND_TEXT)
+    before = production_ledger.read_text(encoding="utf-8")
+
+    result = shc.check_daily_note_appends()          # no ledger= — the default resolution
+    assert result["ledger"] == str(production_ledger), result["ledger"]
+    assert result["rows_lost"] == 1, result
+    assert result["rows_lost"] == 1, result
+    assert result["rows_relanded"] == 0, result
+    assert result["reland_skipped"] and "LLOYD_DAILY_NOTE_APPEND_LEDGER" \
+        in result["reland_skipped"], result["reland_skipped"]
+    assert _RELAND_TEXT not in victim.read_text(encoding="utf-8")
+    assert production_ledger.read_text(encoding="utf-8") == before, \
+        "the default ledger gained a row from a fixture run"
+    if real_before is not None:
+        assert real_ledger.read_bytes() == real_before, (
+            "the PRODUCTION ledger changed during a fixture run — this is the damage "
+            "the guard above exists to prevent, and the run that regresses it should "
+            "say so by naming the file it wrote")
+
+    argv = [str(SCRIPT), "--component", "daily_note_appends"]
+    monkeypatch.setattr(sys, "argv", argv)
+    assert shc.main() == 3
+    out = capsys.readouterr().out
+    assert "0 relanded" in out and "skipped" in out, out
+
+
+def test_reland_opt_out_returns_the_read_only_leg(tmp_path, monkeypatch):
+    """The operator's switch: `reland=False`, or `LLOYD_HEALTH_DAILY_NOTE_NO_RELAND`,
+    reports the loss and touches nothing.
+
+    Every other path in this file is read-only, so the one that is not needs a way back
+    that does not require reading the code to find. The skip is reported rather than
+    silent for #2213's reason: a refusal to repair that prints nothing reads as a green
+    probe.
+    """
+    notes, ledger, note = _reland_fixture(Path(tmp_path))
+    monkeypatch.setenv("LLOYD_DAILY_NOTE_DIR", str(notes))
+    monkeypatch.setenv("LLOYD_DAILY_NOTE_APPEND_LEDGER", str(ledger))
+    note.write_text(_RELAND_HEAD + "\n" + _RELAND_TEXT + "\n", encoding="utf-8")
+    _witness_reland(ledger, note, _RELAND_TEXT)
+    note.write_text(_RELAND_HEAD, encoding="utf-8")
+
+    by_arg = shc.check_daily_note_appends(ledger=ledger, reland=False)
+    assert by_arg["rows_lost"] == 1 and by_arg["rows_relanded"] == 0, by_arg
+    assert by_arg["state"] == shc.DAILY_NOTE_APPENDS_LOST
+    assert "disabled by request" in by_arg["reland_skipped"], by_arg["reland_skipped"]
+    assert _RELAND_TEXT not in note.read_text(encoding="utf-8")
+
+    monkeypatch.setenv("LLOYD_HEALTH_DAILY_NOTE_NO_RELAND", "1")
+    by_env = shc.check_daily_note_appends(ledger=ledger)
+    assert by_env["rows_relanded"] == 0 and by_env["reland_skipped"], by_env
+    assert _RELAND_TEXT not in note.read_text(encoding="utf-8")
+
+
+def test_a_confirmed_append_books_the_whole_line_it_wrote(witness):
+    """Clause 1 (#4658): on a confirmed append the witness row carries the WHOLE line in
+    a new `line` field, byte-identical to what is in the note, with `entry_prefix`,
+    `line_sha256`, `note_path` and `ts` unchanged.
+
+    This field is the difference between a repairable loss and a permanent one. The
+    production ledger's 134 pre-#4658 rows hold those four keys and nothing else, and the
+    2026-11-26 halt they witnessed is now unrecoverable on this box: 80 characters in the
+    ledger, and `git log --all -S` finds the line in no committed blob of that note. A
+    re-land needs the text, the text exists only in the writer's hand at the moment it
+    confirms, and a row that cannot be re-landed is a row whose alert is gone the first
+    time a stale-snapshot rewriter touches its note.
+
+    The sha stays over `line` and `entry_prefix` stays a 80-char hint: this field is
+    ADDITIVE, because a leg that hashed the new field instead would invalidate every row
+    the ledger already holds, and a re-land must make the EXISTING row's sha match again.
+    """
+    note = witness["notes"] / f"{_today()}.md"
+    assert A.append_daily_alert_line(
+        "over-cap halt: 3 queued jobs refused this window") is True
+
+    row = _rows(witness["ledger"])[-1]
+    assert set(row) == {"ts", "note_path", "line_sha256", "entry_prefix", "line"}, row
+    landed = _alert_lines(note)
+    assert len(landed) == 1, landed
+    assert row["line"] == landed[0], (
+        f"the ledger holds {row['line']!r} but the note holds {landed[0]!r}: a re-land "
+        "appends this field verbatim, so anything short of byte-identical puts a "
+        "sentence into the daily note that its author never wrote")
+    # The four pre-existing keys are untouched by the new one.
+    assert row["entry_prefix"] == row["line"][:A.WITNESS_ENTRY_PREFIX_CHARS], row
+    assert row["line_sha256"] == hashlib.sha256(
+        row["line"].encode("utf-8")).hexdigest(), "the sha is still over the line"
+    assert row["note_path"] == str(note), row
+    # And the field is long enough to hold a real alert: the 2026-11-27 over-cap halt
+    # line ran to 477 characters, five times the hint's ceiling.
+    long_body = "cluster summary: " + ", ".join(f"suffix-{i}" for i in range(40))
+    assert A.append_daily_alert_line(long_body) is True
+    wide = _rows(witness["ledger"])[-1]
+    assert len(wide["entry_prefix"]) == A.WITNESS_ENTRY_PREFIX_CHARS
+    assert wide["line"] == wide["entry_prefix"] + wide["line"][
+        A.WITNESS_ENTRY_PREFIX_CHARS:], "the hint is a cut, not the record"
+    assert len(wide["line"]) > A.WITNESS_ENTRY_PREFIX_CHARS, wide
