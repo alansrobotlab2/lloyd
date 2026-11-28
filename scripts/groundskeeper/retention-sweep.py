@@ -5291,11 +5291,16 @@ MEMORY_GRAPH_MAX_AGE_DAYS = 30
 #: deliberately absent: its own writer already caps it at five
 #: (`compact_verdict_cache(..., keep=5)` in `scripts/memory/semantic-entity-resolution.py`,
 #: which copies then prunes through `prune_old_backups`), and two owners for one rotation is
-#: a bug rather than belt-and-braces. The other dated siblings of this directory
-#: (`entity-merges-*`, `entity-ambiguous-*.md`, `classify74-*.log`,
-#: `classified-v4-preflight-*.jsonl.bak`) are out of this store's scope, not overlooked:
-#: whether they join it is owed-check's ruling on #3499. And `classified-v4-batch.jsonl`
-#: (45.8 MB, read by `eval/djev/replay.py`) is held outright by matching no pattern here.
+#: a bug rather than belt-and-braces. `entity-merges-*` is ruled OUT of this store, not
+#: owed: owed-check 20261127_233122_owedcheck_b170 (2026-11-27) priced joining it at
+#: 2.5 MiB reclaimable (75 plans past 30 d) against a family growing 0.09 MiB/day, and
+#: left a load-bearing plan's survival to its `backlog/data/` commit plus `.witness.md`
+#: sibling, not to this horizon; reconsider only past ~100 MB, and then by an age-tiered
+#: archive move, never a delete. `entity-ambiguous-*.md`, `classify74-*.log` and
+#: `classified-v4-preflight-*.jsonl.bak` are simply unmatched here, NOT ruled out:
+#: owed-check 20261106_073604_owedcheck_fcf3 (2026-11-06) ruled them IN as one new store
+#: that was never built. And `classified-v4-batch.jsonl` (45.8 MB, read by
+#: `eval/djev/replay.py`) is held outright by matching no pattern here.
 MEMORY_GRAPH_DATED_GLOBS = (
     "semantic-entity-candidates-????-??-??.jsonl",
     "semantic-entity-judgments-????-??-??.jsonl",

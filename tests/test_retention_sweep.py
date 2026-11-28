@@ -11641,6 +11641,128 @@ def test_an_absent_memory_graph_directory_reports_itself_as_absent_and_is_not_cr
 
 
 # ---------------------------------------------------------------------------
+# #4660: what the `#:` block above `MEMORY_GRAPH_DATED_GLOBS` is allowed to say.
+#
+# The store's scope is a decision owed-check makes and records in its own session JSON; the
+# file's only job is to stop reading as an open question once one has been made. The
+# sentence these nodes replace — "whether they join it is owed-check's ruling on #3499" —
+# was still asking 25 days after #3499 closed (done 2026-11-03), and the run that settled it,
+# 20261127_233122_owedcheck_b170, left no trace in this tree outside that prose.
+# ---------------------------------------------------------------------------
+
+def _memory_graph_globs_comment() -> str:
+    """The prose of the `#:` block sitting immediately above `MEMORY_GRAPH_DATED_GLOBS`.
+
+    Returned with each line's `#:` marker removed, so a phrase is matched as the reader sees
+    it rather than as the source wraps it: one sentence crossing a line break still carries
+    its `#:` in the raw text, and a check for `ruled OUT of this store, not owed` against
+    that raw text can only ever fail.
+
+    Located by walking up from the assignment rather than by line number: that block has
+    moved four times since `bca1f5c9` wrote it (:4427 → :4636 → :4838 → :5015 → :5294, the
+    2026-11-27 ruling's own drift count), and citing it by number is exactly how
+    `entity-merges-2026-11-08-*.witness.md` and its 11-16 sibling went stale on :4636 and
+    :5015-5018.
+    """
+    lines = Path(_SCRIPT).read_text(encoding="utf-8").splitlines()
+    hit = [i for i, ln in enumerate(lines) if ln.startswith("MEMORY_GRAPH_DATED_GLOBS = (")]
+    assert len(hit) == 1, f"the store's glob tuple is assigned {len(hit)} times in {_SCRIPT}"
+    start = hit[0]
+    while start > 0 and lines[start - 1].startswith("#:"):
+        start -= 1
+    return "\n".join(ln.lstrip("#:").strip() for ln in lines[start:hit[0]])
+
+
+def test_the_entity_merges_exclusion_reads_as_a_ruling_and_not_an_open_question():
+    """#4660 clause 1: the comment states the 2026-11-27 decision WITH its evidence.
+
+    A ruling held only in `20261127_233122_owedcheck_b170.json` is invisible to the next
+    reader of this file, and a deferral naming a closed item reads as an invitation to make
+    the change the ruling forbade. So the exclusion now carries its own provenance: the run
+    that ruled, its date, the two figures it measured, and who owns a load-bearing plan.
+    """
+    src = Path(_SCRIPT).read_text(encoding="utf-8")
+    assert "ruling on #3499" not in src, (
+        "the deferral is back: #3499 is done (2026-11-03), so asking whether these files "
+        "join the store restates a question that was answered on 2026-11-27")
+
+    flat = " ".join(_memory_graph_globs_comment().split())
+    assert "ruled OUT of this store, not owed" in flat, (
+        f"entity-merges-* is not stated as a settled exclusion: {flat}")
+    assert "20261127_233122_owedcheck_b170" in flat, (
+        "the ruling names no run. A ruling cited by item number alone is what the "
+        "2026-11-27 pass itself misread: #3499's activity-log restatement cuts the entry "
+        "at its evidence text, so the decision did not survive there")
+    assert "2026-11-27" in flat, "the ruling carries no date, so the next pass re-rules it"
+    assert "2.5 MiB" in flat and "75 plans" in flat, (
+        "the reclaimable side of the pricing is gone — 75 plans past the 30-day horizon "
+        "at 2,628,143 B, measured 2026-11-27 — so the comment states a verdict, not a cost")
+    assert "0.09 MiB/day" in flat, (
+        "the growth side is gone, and 2.5 MiB with nothing to divide it by reads as a gain")
+    assert "backlog/data/" in flat and ".witness.md" in flat, (
+        "the comment no longer says what bounds these plans: a load-bearing plan is held "
+        "by its vault commit plus its witness sibling, never by this store's horizon")
+
+
+def test_the_three_other_unmatched_families_are_unmatched_rather_than_ruled_out():
+    """#4660 clause 2: the 2026-11-27 ruling covers `entity-merges-*` and nothing else.
+
+    The sentence this replaces named all four dated siblings "out of this store's scope",
+    which folded an opposite ruling into an exclusion: owed-check
+    20261106_073604_owedcheck_fcf3 (2026-11-06) ruled `entity-ambiguous-*.md`,
+    `classify74-*.log` and `classified-v4-preflight-*.jsonl.bak` IN as one new store, and
+    that store was never built. Calling them excluded by ruling closes a question nobody
+    answered — the same burial this item was filed to undo.
+    """
+    flat = " ".join(_memory_graph_globs_comment().split())
+    for name in ("entity-ambiguous-*.md", "classify74-*.log",
+                 "classified-v4-preflight-*.jsonl.bak"):
+        assert name in flat, (
+            f"{name} is no longer named as a file these globs do not match, so the store "
+            "it was ruled into has no trace in the file that omits it")
+    assert "NOT ruled out" in flat, (
+        "the three siblings are called excluded again; the only ruling about them was IN")
+    assert "20261106_073604_owedcheck_fcf3" in flat and "2026-11-06" in flat, (
+        "the opposite decision is not attributed to its run and date, so a reader takes "
+        "the absence of a glob as the absence of a ruling")
+    assert "ruled them IN" in flat and "never built" in flat, (
+        "the 2026-11-06 decision must read as unexecuted, or those families look retained "
+        "by design while nothing ages them")
+    tail = flat[flat.index("entity-ambiguous-*.md"):]
+    assert "ruled OUT" not in tail, (
+        "entity-merges-*'s exclusion was extended past entity-merges-*")
+
+
+def test_the_entity_merges_ruling_bound_no_glob_and_moved_no_horizon(rs):
+    """#4660 clause 3: the ruling is prose, so no name may start matching here.
+
+    `MEMORY_GRAPH_DATED_GLOBS` is the whole of this store's reach: the tuple gaining a
+    fourth entry, or any entry widening to catch a non-`semantic-` name, is the change the
+    2026-11-27 ruling refused for `entity-merges-*` and the unbuilt 2026-11-06 store has
+    never authorised for the other three. The horizon is pinned beside it because the two
+    are the store's only two numbers, and a comment edit that moved either is the diff this
+    clause says did not happen.
+    """
+    import fnmatch
+
+    assert rs.MEMORY_GRAPH_DATED_GLOBS == (
+        "semantic-entity-candidates-????-??-??.jsonl",
+        "semantic-entity-judgments-????-??-??.jsonl",
+        "semantic-proposals-????-??-??.jsonl",
+    ), "the store's glob tuple is no longer exactly the three semantic dated families"
+    assert rs.MEMORY_GRAPH_MAX_AGE_DAYS == 30, "the horizon moved along with the prose"
+
+    for name in ("entity-merges-2026-11-16-20261116T160049Z.jsonl",
+                 "entity-ambiguous-2026-11-06.md",
+                 "classify74-2026-09-30.log",
+                 "classified-v4-preflight-2026-09-30.jsonl.bak",
+                 "classified-v4-batch.jsonl"):
+        assert not any(fnmatch.fnmatch(name, g) for g in rs.MEMORY_GRAPH_DATED_GLOBS), (
+            f"{name} is now inside this store's reach, which ages a family the "
+            "2026-11-27 ruling excluded or a family no built store covers")
+
+
+# ---------------------------------------------------------------------------
 # #3632: the candidate store's age rule and the verdict ledger's reopen horizon.
 #
 # The defect, measured over the live corpus on 2026-10-31 and re-measured 2026-11-03:
