@@ -233,7 +233,7 @@ def recent_corrections_text(limit_chars: int = CORRECTIONS_TEXT_BUDGET_CHARS) ->
     """
     rows: list[tuple[str | None, str, str]] = []
     for path in corrections_paths():
-        entries, _status = _corrections_entries(path)
+        entries, _status, _skipped = _corrections_entries(path)
         label = corrections_source_label(path)
         for d, text in entries:
             rows.append((d, label, text))
@@ -468,6 +468,12 @@ _BULLET_MARK_RE = re.compile(r"^\s*[-*]\s+")
 _INDEX_TAG_RE = re.compile(r"^\s*[-*]\s*\[(feedback|project|reference)\](?![A-Za-z])",
                            re.I | re.M)
 _INDEX_FEEDBACK_LINE_RE = re.compile(r"^\s*[-*]\s*\[feedback\](?![A-Za-z])(.*)$", re.I)
+# The one tag class that class names a correction, published as a name so the record
+# and the stdout line can state WHICH class a `skipped` count was taken against
+# (#4681). It is `_INDEX_FEEDBACK_LINE_RE`'s own spelling, and the test
+# `test_only_a_feedback_bullet_in_a_memory_index_counts_as_a_correction` is what keeps
+# the two in step — this constant reports the rule, it does not set it.
+_INDEX_ADMITTED_CLASS = "feedback"
 # The date a memory bullet carries: `(2026-09-11)`, inline after the tag rather
 # than leading the line, which is why `_entry_date`'s leading-date legs miss it and
 # this shape needs its own leg. A stamp is what the operator wrote; without it the
@@ -505,6 +511,32 @@ _TIME_IN_HEAD_RE = re.compile(r"^\s*\d{1,2}:\d{2}(:\d{2})?\s*[A-Za-z]{1,4}?\s*[�
 # different fact from "the fallback was consulted and found nothing".
 _UNDATED_FALLBACK_NONE: dict = {"undated": 0, "admitted": 0, "date": None,
                                 "origin": None, "summary": None}
+# What a source reports for its tag census (#4681) when it is NOT an index. A
+# loaded-memory index admits one tag class and steps over the others; a heading log and
+# a `## corrections_log` bullet log carry no tag on any line, so they admit no class and
+# step over nothing. The zeros and `None`s are published rather than the keys omitted: a
+# per-source block that carries `skipped` for one file and not for the next is a block
+# whose reader has to know, per file, which shape it was.
+#
+# Three numbers reach a reader. `skipped` is how many tagged bullets the parser passed
+# over, `newest_skipped` the newest inline date among them, and `admitted_class` which
+# tag it took instead — the three that make `entries: 10` on an index of 101 tagged
+# bullets a statement about the admitted class rather than a false statement about the
+# file. `read_correction_signals` derives a fourth, `skipped_newer`: of the skipped
+# bullets, how many are dated AFTER the newest admitted one. That is the number which
+# turns `newest_entry: 2026-11-10` from "the operator has been quiet for 18 days" into
+# "12 bullets have landed since, under a tag this reader does not admit", and it is
+# `None` when the source admitted no dated bullet, because with nothing admitted there
+# is no earlier date for a skipped bullet to be newer than.
+#
+# `dates` is the parser's working list, consumed for `skipped_newer` and not published
+# into the record; here it is `None` rather than `[]` precisely so that the shared
+# constant hands out no mutable list a caller could append through. Copy this dict with
+# `dict(...)` at every use site as `_UNDATED_FALLBACK_NONE` above is copied — a
+# shared dict is one mutation away from reporting zero skipped bullets for the rest of
+# the process's life.
+_NO_SKIPPED_TAGS: dict = {"admitted_class": None, "skipped": 0,
+                          "newest_skipped": None, "dates": None}
 # What a run record says when the corrections read never happened — a
 # `--sources drift` pass consults no log, and `corrections_status: null` would
 # read as "the log was empty", which is the same false verdict in a new costume.
@@ -606,8 +638,8 @@ def _file_fallback_date(path: Path) -> tuple[str | None, str | None]:
             .date().isoformat()), "mtime"
 
 
-def _index_feedback_entries(text: str) -> tuple[list[tuple[str | None, str]], str]:
-    """Parse a loaded-memory index into (dated entries, status) — corrections only.
+def _index_feedback_entries(text: str) -> tuple[list[tuple[str | None, str]], str, dict]:
+    """Parse a loaded-memory index into (dated entries, status, tag census).
 
     An index of the `lloyd/MEMORY.md` kind carries one bullet per remembered thing,
     each led by `[feedback]`, `[project]` or `[reference]`. Only a `[feedback]`
@@ -619,34 +651,71 @@ def _index_feedback_entries(text: str) -> tuple[list[tuple[str | None, str]], st
     other 75 would be reporting corrections that were never made, and the number
     would look like a busy fortnight.
 
+    That rule is unchanged. What this adds is the OTHER number, because the ruling
+    was being read as a fact about the file rather than a fact about the admitted
+    class: measured 2026-11-28, the live index holds 101 dated tagged bullets — 10
+    `[feedback]`, 89 `[project]`, 2 `[reference]` — and the pass published
+    `entries: 10, newest_entry: 2026-11-10` with nothing naming the 91 it stepped
+    over, so a fortnight of corrections written under `[project]` printed exactly
+    like a fortnight in which the operator said nothing. The census is that count
+    (`skipped`), the newest inline date among the counted bullets
+    (`newest_skipped`), and the class that WAS admitted (`admitted_class`) so a
+    reader of the record learns which tag the number is about without re-reading
+    this function (#4681). Counted here, in the loop that does the stepping over, so
+    the count and the skip can never disagree by being written in two places.
+
     A bullet is dated by its own inline `(YYYY-MM-DD)` stamp, which is the date the
     operator's ruling was made. A bullet carrying none returns `(None, prose)` and
     takes the caller's single documented fallback clock — the same leg
     `_file_fallback_date` gives a standing bullet — and never a date invented here.
+    The skipped bullets' dates are handed to the caller in `dates`, which needs them
+    for `skipped_newer`; the list is not published into the record.
     """
     entries: list[tuple[str | None, str]] = []
+    skipped_dates: list[str] = []
+    skipped_total = 0
     for line in text.splitlines():
         if not _INDEX_TAG_RE.match(line):
             continue
         m = _INDEX_FEEDBACK_LINE_RE.match(line)
         if not m:
-            continue                       # `[project]` / `[reference]`: not a correction
+            # `[project]` / `[reference]`: not a correction — and now a counted
+            # non-correction, which is the whole of #4681.
+            skipped_total += 1
+            d = _INDEX_INLINE_DATE_RE.search(line)
+            if d:
+                skipped_dates.append(d.group(1))
+            continue
         d = _INDEX_INLINE_DATE_RE.search(line)
         text_only = _INDEX_INLINE_DATE_RE.sub("", line, count=1)
         text_only = _BULLET_MARK_RE.sub("", text_only.strip()).strip()
         text_only = re.sub(r"^\[(?:feedback|project|reference)\]\s*", "", text_only,
                            flags=re.I)
         entries.append(((d.group(1) if d else None), text_only.strip()))
+    skipped = {"admitted_class": _INDEX_ADMITTED_CLASS, "skipped": skipped_total,
+               "newest_skipped": max(skipped_dates) if skipped_dates else None,
+               "dates": skipped_dates}
     if not entries:
         # Tagged lines exist and none of them is a correction. That is `empty`
         # ("nothing to correct"), not `undated` and not `no_section`: the reader
-        # parsed the file fine, it just holds no operator ruling.
-        return [], "empty"
-    return entries, ("undated" if not any(d for d, _ in entries) else "entries")
+        # parsed the file fine, it just holds no operator ruling. `empty` stays the
+        # status — a new one would re-state the admission rule the ruling settled —
+        # and `skipped` is what separates this `empty` (91 bullets, none admitted)
+        # from the `empty` of a file with no tagged bullet in it (#4681).
+        return [], "empty", skipped
+    return entries, ("undated" if not any(d for d, _ in entries) else "entries"), skipped
 
 
-def _corrections_entries(path: Path) -> tuple[list[tuple[str | None, str]], str]:
-    """Parse one corrections log into (dated entries, status).
+def _corrections_entries(path: Path) -> tuple[list[tuple[str | None, str]], str, dict]:
+    """Parse one corrections log into (dated entries, status, tag census).
+
+    The third value is the tag census of #4681: for an index-shaped source, how many
+    tagged bullets the parser passed over as non-corrections and the newest inline date
+    among them, plus the class it DID admit; for any other shape, `_NO_SKIPPED_TAGS` —
+    no tag on any line, so no class admitted and nothing stepped over. It is returned
+    rather than recomputed by the caller because the count is a statement about what
+    THIS loop skipped: a second pass over the same bytes would be an agreement between
+    two implementations rather than one measurement.
 
     Three shapes, because the three live logs use three shapes:
       * `memory/corrections.md` — one heading per entry, `## 2026-05-08 14:37 PDT
@@ -671,16 +740,20 @@ def _corrections_entries(path: Path) -> tuple[list[tuple[str | None, str]], str]
       `no_section`  a bullet log whose `## corrections_log` section is absent
       `undated`     entries are present and none carries a date
       `empty`       it parsed cleanly and holds no correction at all
+    `empty` is what an index reports when every tagged bullet it holds is
+    `[project]`/`[reference]` AND what a file with no tagged bullet reports, and the
+    census is what tells those two apart from the record alone: 91 bullets stepped over
+    versus 0 (#4681). The status vocabulary is #2789's and stays as it was.
     Window-filtering happens in the caller, which knows the window; this reports
     what the file *is*, not what the run chose to use.
     """
     try:
         text = path.read_text(encoding="utf-8", errors="replace")
     except FileNotFoundError:
-        return [], "missing"
+        return [], "missing", dict(_NO_SKIPPED_TAGS)
     except OSError as exc:
         logger.debug("corrections log %s unreadable: %s", path, exc)
-        return [], "unreadable"
+        return [], "unreadable", dict(_NO_SKIPPED_TAGS)
 
     # Checked FIRST, ahead of the `## corrections_log` section scan, and that
     # ordering is the deliberate one: a tagged bullet is a correction only when the
@@ -713,8 +786,10 @@ def _corrections_entries(path: Path) -> tuple[list[tuple[str | None, str]], str]
             date, rest = _entry_date(line)
             entries.append((date, rest))
         if not bullets:
-            return [], "empty"
-        return entries, ("undated" if not any(d for d, _ in entries) else "entries")
+            return [], "empty", dict(_NO_SKIPPED_TAGS)
+        return (entries,
+                ("undated" if not any(d for d, _ in entries) else "entries"),
+                dict(_NO_SKIPPED_TAGS))
 
     heads = list(_SECTION_HEAD_RE.finditer(text))
     entries = []
@@ -728,8 +803,8 @@ def _corrections_entries(path: Path) -> tuple[list[tuple[str | None, str]], str]
         # look identical to a caller that only sees `[]`, and they mean "nothing
         # to correct" and "I could not read you" — which is the whole
         # distinction this reader exists to make.
-        return [], ("empty" if len(heads) <= 1 else "undated")
-    return entries, "entries"
+        return [], ("empty" if len(heads) <= 1 else "undated"), dict(_NO_SKIPPED_TAGS)
+    return entries, "entries", dict(_NO_SKIPPED_TAGS)
 
 
 def read_correction_signals(limit: int = 25, window_days: int = CORRECTIONS_WINDOW_DAYS,
@@ -804,7 +879,7 @@ def read_correction_signals(limit: int = 25, window_days: int = CORRECTIONS_WIND
     out: list[dict] = []
     seen: set[str] = set()
     for path in corrections_paths():
-        entries, status = _corrections_entries(Path(path))
+        entries, status, skipped = _corrections_entries(Path(path))
         in_window = 0
         outside = 0
         undated = 0
@@ -898,10 +973,21 @@ def read_correction_signals(limit: int = 25, window_days: int = CORRECTIONS_WIND
             status = "fallback_admitted"         # nothing dated got in; the clock did
         elif status == "entries" and not signals_here:
             status = "entries_no_entity"          # in-window entries name no entity
+        # The tag census (#4681). `skipped_newer` is derived here and nowhere else
+        # because the newest ADMITTED date, which is what "newer" is measured against,
+        # only exists after the window pass above; the parser supplied the dates and
+        # nothing else does. A source that admitted no dated bullet reports None: with
+        # no admitted date there is nothing for a skipped bullet to be newer than, and
+        # a 0 there would read as "nothing new arrived" rather than "cannot be said".
+        skipped_dates = skipped.pop("dates", None)
         read[str(path)] = {"status": status, "entries": len(entries),
                            "in_window": in_window, "outside_window": outside,
                            "undated": undated, "signals": signals_here,
                            "newest_entry": newest,
+                           **skipped,
+                           "skipped_newer": (
+                               sum(1 for d in skipped_dates if newest and d > newest)
+                               if (skipped_dates and newest) else None),
                            # The clock that placed this log's undated entries, and
                            # how many of them it placed. `None` here means either
                            # there were none to place or none could be placed —
@@ -996,8 +1082,9 @@ def last_corrections_read() -> dict:
 
     `{status, sources: {path: {status, entries, in_window, outside_window,
     undated, signals, newest_entry, fallback_date, fallback_origin,
-    fallback_admitted}}, paths_yielding_signals, window_days, stale_since,
-    newest_entry, undated_fallback}`. Per source, `fallback_date`/`fallback_origin`
+    fallback_admitted, admitted_class, skipped, newest_skipped, skipped_newer}},
+    paths_yielding_signals, window_days, stale_since, newest_entry,
+    undated_fallback}`. Per source, `fallback_date`/`fallback_origin`
     are the one clock that placed that log's undated entries and where it came from
     (`front_matter:updated`, `front_matter:timestamp` or `mtime` — see
     `_file_fallback_date`), and `fallback_admitted` is how many of them it placed
@@ -1013,6 +1100,23 @@ def last_corrections_read() -> dict:
     read. `stale_since` is the newest entry of a log whose every entry fell
     outside the window, which is what makes "no corrections tonight" and "the
     corrections log last heard from the operator on 2026-05-08" two records.
+
+    Every per-source block also carries the tag census of #4681, because `entries`
+    alone states a fact about the ADMITTED class as though it were a fact about the
+    file: `admitted_class` (the one tag an index takes — `feedback`; `None` for a shape
+    with no tags at all), `skipped` (tagged bullets parsed and passed over as
+    non-corrections — 91 on the live `lloyd/MEMORY.md`, which holds 10 admitted bullets
+    among 101 tagged ones), `newest_skipped` (the newest inline date among those,
+    2026-11-27 measured against the 2026-11-10 `newest_entry` in the same block) and
+    `skipped_newer` (how many of them post-date that `newest_entry` — 12 measured — or
+    `None` when the source admitted no dated entry, since then there is no earlier date
+    for a skipped bullet to be newer than). These four report and none of them admits:
+    the admission rule is #2789's, untouched, and an index whose bullets are all
+    `[project]`/`[reference]` still yields 0 entries and 0 signals here. What the count
+    buys is the one distinction the statuses cannot make — this source's `empty` ("91
+    tagged bullets, none of them a correction") versus another source's `empty` ("no
+    tagged bullet in the file") — which is what the item means by a channel that reads
+    stale for a labelling reason and is reported as a quiet fortnight.
 
     Before any read has happened it reports `not_read`: a pass that consulted no
     log has to be able to say so, and it must not inherit the shape of a pass
@@ -3449,7 +3553,22 @@ def run_improvement(apply: bool = False, sources=("corrections", "drift"),
                                     "newest_entry": i["newest_entry"],
                                     "fallback_date": i["fallback_date"],
                                     "fallback_origin": i["fallback_origin"],
-                                    "fallback_admitted": i["fallback_admitted"]}
+                                    "fallback_admitted": i["fallback_admitted"],
+                                    # The tag census of #4681, published rather than left
+                                    # in the reader: the record is what the nightly report
+                                    # and the owed-check read back, and this item's own
+                                    # staleness was measured off THIS block — a field that
+                                    # stops at `last_corrections_read()` is a field nobody
+                                    # downstream can see. `.get` carries the no-tags shape
+                                    # so a source block never differs by an absent key.
+                                    # `corrections_newest_entry` above stays the newest
+                                    # ADMITTED entry: `newest_skipped` is reported beside
+                                    # it and never in its place, so the channel's published
+                                    # staleness date cannot be moved by a skipped bullet.
+                                    "admitted_class": i.get("admitted_class"),
+                                    "skipped": i.get("skipped", 0),
+                                    "newest_skipped": i.get("newest_skipped"),
+                                    "skipped_newer": i.get("skipped_newer")}
                                 for p, i in last_corrections_read()["sources"].items()},
         # The read-level statement, kept whole: count, date, origin, and the plain
         # sentence naming them, for a record whose `corrections_status` is a zero

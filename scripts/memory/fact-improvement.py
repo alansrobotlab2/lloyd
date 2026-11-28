@@ -218,6 +218,25 @@ def main() -> int:
             if _info.get("status") == "no_entries_in_window" and _info.get("newest_entry"):
                 _line += (f" — log stale since {_info['newest_entry']} "
                           f"(window {rec.get('corrections_window_days')} days)")
+            # The admitted class, and what admitting only it cost (#4681). This is the
+            # line that made a 1-signal night read as a quiet fortnight: `entries=10`
+            # printed for an index that also holds 89 `[project]` and 2 `[reference]`
+            # bullets, 12 of them dated AFTER the newest admitted entry, exactly as it
+            # prints for an index holding 10 bullets and nothing else. The counts above
+            # are unchanged and this suffix only says which tag they were taken against;
+            # the admission rule is #2789's and this line does not widen it. A source
+            # with nothing skipped gets nothing: the suffix is about a step-over that
+            # happened, and a heading or `corrections_log` log admits no tag class at
+            # all, so naming one there would misdescribe a file with no tagged bullet.
+            if _info.get("skipped"):
+                _line += (f" — admitted class: [{_info.get('admitted_class')}] only; "
+                          f"{_info['skipped']} tagged bullets not admitted")
+                if _info.get("newest_skipped"):
+                    _line += f" (newest {_info['newest_skipped']})"
+                _newer = _info.get("skipped_newer")
+                if _newer and _info.get("newest_entry"):
+                    _line += (f"; {_newer} of them newer than the newest admitted entry "
+                              f"{_info['newest_entry']}")
             print(_line)
         # The other silent half of the same channel (#2198): entries with no date on
         # the line. The stale line above covers a log that is simply old; it never

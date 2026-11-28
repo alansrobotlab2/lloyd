@@ -841,7 +841,7 @@ def test_an_undated_corrections_bullet_returns_its_own_prose(world):
     log = _standing_log(vault_root / "lloyd" / "USER.md", [
         "**Standing**: a loaded-memory line names its source document",
         "**Standing**: TTS health verdicts require a synthetic end-to-end request"])
-    entries, status = fi._corrections_entries(log)
+    entries, status, _skipped = fi._corrections_entries(log)
     assert status == "undated", status
     assert len(entries) == 2, entries            # the prose paragraph is not an entry
     assert [d for d, _ in entries] == [None, None], entries
@@ -1066,8 +1066,14 @@ def test_an_undatable_heading_log_is_never_admitted_by_the_file_clock(world):
         "## Another rule with no date\n\nprose\n", encoding="utf-8")
     (vault_root / "lloyd" / "USER.md").write_text(
         "# User\n\n## corrections_log\n", encoding="utf-8")
+    # The third element is #4681's tag census, and a heading log is the shape that has
+    # none: no tag on any line, so no class admitted and nothing stepped over. Pinned
+    # as the full tuple because this is where the no-census shape is settled — an index
+    # block says `admitted_class: feedback, skipped: 91`, and a reader that cannot tell
+    # a `skipped: 0` from a missing field cannot tell those two files apart.
     assert fi._corrections_entries(vault_root / "memory" / "corrections.md") == (
-        [], "undated")
+        [], "undated", {"admitted_class": None, "skipped": 0, "newest_skipped": None,
+                        "dates": None})
     assert fi.read_correction_signals() == [], fi.last_corrections_read()
     info = fi.last_corrections_read()["sources"][
         str(vault_root / "memory" / "corrections.md")]
@@ -5735,6 +5741,272 @@ def test_the_cli_prints_one_corrections_line_per_source_with_its_own_counts(
     # The channel as a whole is not stale, and no line may say it is.
     assert "0 signals in window" not in out, out
     assert out.count("log stale since") == 1, out
+
+
+# ---------------------------------------------------------------------------
+# Section: the corrections reader says what it STEPPED OVER (#4681).
+#
+# `_index_feedback_entries` admits `[feedback]` and passes over every other tagged
+# bullet. That admission rule is #2789's settled ruling and this section does not
+# touch it — what it pins is that the pass-over became a number. Measured on the
+# live `lloyd/MEMORY.md` on 2026-11-28: 101 dated tagged bullets — 10 `[feedback]`,
+# 89 `[project]`, 2 `[reference]` — newest `[feedback]` 2026-11-10, newest
+# `[project]` 2026-11-27, 12 of the not-admitted bullets dated after the newest
+# admitted one. The run record published `entries: 10, newest_entry: 2026-11-10`
+# and nothing else, so a fortnight of corrections written under a tag the reader is
+# built to skip was indistinguishable from a fortnight in which the operator said
+# nothing — the exact "quiet fortnight" reading `read_correction_signals`' docstring
+# says the channel exists to prevent.
+# ---------------------------------------------------------------------------
+
+
+def _memory_index_typed(path, feedback, others=(), *, front=""):
+    """Write a loaded-memory index whose NON-feedback bullets carry inline dates.
+
+    `_memory_index` above writes `[project]`/`[reference]` lines with no stamp, which
+    is the shape #2789's census was taken in on 2026-10-15. The live index is not that
+    shape: every tagged bullet there leads with `(YYYY-MM-DD)` after the tag, and 12 of
+    the `[project]` bullets measured on 2026-11-28 are dated after the newest
+    `[feedback]` bullet. A test that wants to name the NEWEST SKIPPED DATE has to be
+    able to date the skipped bullets, which the older helper cannot write.
+
+    `feedback` is a list of `(date_or_None, text)`; `others` is a list of
+    `(tag, date_or_None, text)` where tag is `project` or `reference`. Neither list is
+    modified: which tag a bullet wears and whether it carries a stamp are the two
+    variables under test.
+    """
+    body = ((front if front.startswith("---") else f"---\n{front}---\n")
+            if front else "")
+    body += "---\ntype: note\n---\n\n# Lloyd Long-Term Memory\n\n## Key Knowledge\n\n"
+    for date, text in feedback:
+        stamp = f" ({date})" if date else ""
+        body += f"- [feedback]{stamp}: {text}\n"
+    for tag, date, text in others:
+        stamp = f" ({date})" if date else ""
+        body += f"- [{tag}]{stamp}: {text}\n"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(body, encoding="utf-8")
+    return path
+
+
+def _live_census_index(path):
+    """`lloyd/MEMORY.md`-shaped index carrying the #4681 census, dated relatively.
+
+    10 `[feedback]` + 89 `[project]` + 2 `[reference]` = 101 tagged bullets, of which
+    91 are not corrections; newest admitted `_ago(18)` (the 18-day-old newest_entry the
+    item reports), newest skipped `_ago(1)`, and exactly 12 of the skipped bullets
+    dated after the newest admitted one. The 12 name no entity: this fixture is for
+    counting, and the entity question is clause 4's.
+    """
+    newer = [(_ago(i + 1), f"state note {i} about the surface") for i in range(12)]
+    older = [(_ago(60 + i), f"state note {12 + i} about the surface")
+             for i in range(77)]
+    others = ([("project", d, t) for d, t in newer]
+              + [("project", d, t) for d, t in older]
+              + [("reference", _ago(200), "where the index lives"),
+                 ("reference", _ago(201), "where the ledger lives")])
+    feedback = ([(_ago(18), "a ruling about the memory index itself")]
+                + [(_ago(100 + i), f"older ruling {i} about the index")
+                   for i in range(9)])
+    assert len(feedback) == 10 and len(others) == 91, "the census this mirrors"
+    return _memory_index_typed(path, feedback, others)
+
+
+def test_an_index_source_reports_the_tagged_bullets_it_did_not_admit(world):
+    """Clause 1: the per-source block counts the step-over, not just the admission.
+
+    `entries: 10` on an index holding 101 tagged bullets is a true statement about the
+    admitted class and a false statement about the file: with nothing naming what was
+    passed over, it is the same record an index of 10 bullets and nothing else would
+    produce. The two fields the clause asks for — how many tagged bullets were not
+    admitted, and the newest inline date among them — are what make an index holding
+    89 `[project]` + 2 `[reference]` lines distinguishable from one holding none,
+    without re-reading the vault.
+    """
+    facts_root, st, vault_root = world
+    _write_facts(facts_root, "TTS", "state",
+                 [{"fact": "TTS built-in voices return 500 errors.",
+                   "created_at": _days_ago(4)}])
+    _reindex(st, facts_root)
+    index = vault_root / "lloyd" / "MEMORY.md"
+    _live_census_index(index)
+    manual = vault_root / "memory" / "corrections.md"
+    manual.write_text("---\ntype: note\n---\n\n# Operator Corrections\n\n"
+                      "Nothing here.\n", encoding="utf-8")
+
+    assert fi.read_correction_signals() == [], (
+        "the 10 `[feedback]` bullets name no registered entity, so nothing here is a "
+        f"signal: {fi.last_corrections_read()}")
+    src = fi.last_corrections_read()["sources"][str(index)]
+    assert src["entries"] == 10, src
+    assert src["newest_entry"] == _ago(18), src
+    assert src["admitted_class"] == "feedback", src
+    assert src["skipped"] == 91, src
+    assert src["newest_skipped"] == _ago(1), src
+    # The half the item's headline is about: not 91 bullets "newer than the newest
+    # admitted one", but 12. The count and the date answer different questions and the
+    # record carries both.
+    assert src["skipped_newer"] == 12, src
+
+    # The same read over a source with NO tagged bullet: zero entries the same way,
+    # and now a different count. Before this change both blocks said only
+    # `entries: 0/10` and a reader could not tell the two files apart from the record.
+    other = fi.last_corrections_read()["sources"][str(manual)]
+    assert (other["skipped"], other["newest_skipped"], other["admitted_class"]) == (
+        0, None, None), other
+
+
+def test_the_skipped_tagged_count_survives_into_the_written_record(world):
+    """Clause 2: the fields reach the JSON the pass writes, not just the in-memory read.
+
+    `last_corrections_read()` is process-local; `corrections_sources` in
+    `~/lloyd-data/_pipeline/improvement/<run>.json` is what the nightly report and the
+    owed-check read back, and it is where #4681's staleness was measured from. A field
+    that stops at the reader is a field nobody downstream can see. The assertion that
+    this is NOT a staleness fix in disguise is the `corrections_newest_entry` line
+    below: the published channel date stays the newest ADMITTED entry, so a skipped
+    `[project]` date can never quietly move the channel's staleness marker.
+    """
+    facts_root, st, vault_root = world
+    _write_facts(facts_root, "TTS", "state",
+                 [{"fact": "TTS built-in voices return 500 errors.",
+                   "created_at": _days_ago(4)}])
+    _reindex(st, facts_root)
+    index = vault_root / "lloyd" / "MEMORY.md"
+    _live_census_index(index)
+
+    rec = fi.run_improvement(sources=("corrections",))
+    assert rec["corrections_sources"][str(index)]["skipped"] == 91, rec["corrections_sources"]
+    persisted = sorted(Path(fi.RECORD_DIR).glob("*.json"))[-1]
+    saved = json.loads(persisted.read_text(encoding="utf-8"))
+    src = saved["corrections_sources"][str(index)]
+    assert src["skipped"] == 91, src
+    assert src["newest_skipped"] == _ago(1), src
+    assert src["skipped_newer"] == 12, src
+    assert src["admitted_class"] == "feedback", src
+    assert saved["corrections_newest_entry"] == _ago(18), (
+        "the channel's published newest entry is the newest ADMITTED bullet; the "
+        "skipped date is reported beside it, never in its place")
+    # A source with no tagged bullets carries the keys too, at zero: a record where
+    # the key is absent for one file and present for another is a record a reader has
+    # to special-case, and an absent key reads as "0" only to whoever wrote the code.
+    manual_src = saved["corrections_sources"][
+        str(vault_root / "memory" / "corrections.md")]
+    assert manual_src["skipped"] == 0 and manual_src["newest_skipped"] is None, (
+        manual_src)
+
+
+def test_the_cli_states_the_admitted_class_and_the_bullets_it_skipped(
+        world, monkeypatch, capsys):
+    """Clause 3: the per-source stdout line says which class it admitted and what that cost.
+
+    A 1-signal night printed `entries=10 in_window=2 signals=1` and stopped, which is
+    the line that got read as a quiet fortnight. The suffix here is the whole product:
+    the admitted tag class, the count of tagged bullets it did not admit, and the newest
+    date among them — the item's option (b), landed as text rather than as a rule
+    change.
+    """
+    facts_root, st, vault_root = world
+    _write_facts(facts_root, "TTS", "state",
+                 [{"fact": "TTS built-in voices return 500 errors.",
+                   "created_at": _days_ago(4)}])
+    _reindex(st, facts_root)
+    index = vault_root / "lloyd" / "MEMORY.md"
+    _live_census_index(index)
+    manual = vault_root / "memory" / "corrections.md"
+    manual.write_text("---\ntype: note\n---\n\n# Operator Corrections\n\n"
+                      "## 2026-05-08 14:37 PDT — TTS voice fallback\n\nprose\n",
+                      encoding="utf-8")
+
+    spec = importlib.util.spec_from_file_location("fact_improvement_cli_skipped",
+                                                  _SCRIPT_PATH)
+    cli = importlib.util.module_from_spec(spec)
+    sys.modules["fact_improvement_cli_skipped"] = cli
+    spec.loader.exec_module(cli)
+    monkeypatch.setattr(sys, "argv", ["fact-improvement.py", "--sources", "corrections"])
+    assert cli.main() == 0
+    out = capsys.readouterr().out
+
+    per_source = [ln for ln in out.splitlines()
+                  if ln.startswith("[corrections] ") and ": entries=" in ln]
+    by_path = {ln.split("[corrections] ", 1)[1].split(": ", 1)[0]: ln
+               for ln in per_source}
+    line = by_path[str(index)]
+    # The counts that were already there are unchanged — the suffix is additive.
+    assert "entries=10" in line and "in_window=1" in line, line
+    assert "admitted class: [feedback] only" in line, line
+    assert "91 tagged bullets not admitted" in line, line
+    assert f"newest {_ago(1)}" in line, line
+    assert f"12 of them newer than the newest admitted entry {_ago(18)}" in line, line
+    # Only the index-shaped source gets the sentence: a heading log admits no tag
+    # class at all, and claiming one there would be a false statement about a file
+    # that has no tagged bullets to skip.
+    manual_line = by_path[str(manual)]
+    assert "admitted class" not in manual_line, manual_line
+    assert "not admitted" not in manual_line, manual_line
+
+
+def test_the_admission_rule_still_holds_while_the_skip_is_reported(world):
+    """Clause 4: reporting the 91 bullets is not admitting them.
+
+    Every `[project]` bullet here names the registered entity TTS and carries an
+    in-window stamp — the population #4681 is actually about, and the population a
+    reader tempted to widen the admitted class would reach for. The counter counts
+    them and the admission rule still refuses them: 0 entries, 0 signals, the same
+    honest `empty` status `test_only_a_feedback_bullet_in_a_memory_index_counts_as_a_correction`
+    established, whose undated-`[project]` fixture this does not replace. In the
+    mixed read the two `[feedback]` bullets and the 89 `[project]` bullets name the
+    SAME entity, so a leak would show as 91 entries; it shows as 2.
+    """
+    facts_root, st, vault_root = world
+    _write_facts(facts_root, "TTS", "state",
+                 [{"fact": "TTS built-in voices return 500 errors.",
+                   "created_at": _days_ago(4)}])
+    _reindex(st, facts_root)
+    index = vault_root / "lloyd" / "MEMORY.md"
+
+    _memory_index_typed(
+        index, [],
+        [("project", _ago(i + 1), f"TTS state note {i}") for i in range(89)]
+        + [("reference", _ago(i + 2), f"TTS lives in agent-services {i}")
+           for i in range(2)])
+    rec = fi.run_improvement(sources=("corrections",))
+    src = rec["corrections_sources"][str(index)]
+    assert (src["entries"], src["signals"]) == (0, 0), src
+    assert src["status"] == "empty", src
+    assert rec["signals"] == 0, rec["signals"]
+    assert str(index) not in fi.last_corrections_read()["paths_yielding_signals"], (
+        fi.last_corrections_read()["paths_yielding_signals"])
+    # The new fields report the same 91 bullets the parser refused, and refusing them
+    # is what the clause pins.
+    assert src["skipped"] == 91, src
+    assert src["newest_skipped"] == _ago(1), src
+    # `skipped_newer` is None here, and that is the honest answer rather than a 0 or a
+    # 91: nothing was admitted, so `newest_entry` is None and there is no earlier date
+    # for a skipped bullet to be newer than. A 0 would read as "nothing arrived since"
+    # and a 91 would invent a reference date the source never produced.
+    assert src["skipped_newer"] is None, src
+    assert src["newest_entry"] is None, src
+
+    _memory_index_typed(
+        index,
+        [(_ago(2), "TTS verdicts need a synthetic end-to-end request"),
+         (_ago(3), "TTS health is a channel, not a grep")],
+        [("project", _ago(i + 1), f"TTS state note {i}") for i in range(89)]
+        + [("reference", _ago(i + 2), f"TTS lives in agent-services {i}")
+           for i in range(2)])
+    rec = fi.run_improvement(sources=("corrections",))
+    src = rec["corrections_sources"][str(index)]
+    assert src["entries"] == 2, (
+        f"the 89 `[project]` bullets naming TTS were admitted: {src}")
+    assert src["signals"] == 1, src
+    assert src["skipped"] == 91 and src["newest_skipped"] == _ago(1), src
+    # Measured against the newest ADMITTED date (_ago(2), the feedback pair), exactly
+    # one skipped bullet is newer: the `_ago(1)` one. The other 90 sit at _ago(2) or
+    # older. This is the comparison the live channel needs — `newest_entry` is 18 days
+    # old there and 12 `[project]` bullets post-date it — and it is a different number
+    # from `skipped`, so the record keeps both.
+    assert src["skipped_newer"] == 1, src
 
 
 # ── recent_corrections_text: the renderer shared with the autoresearch proposer ──
