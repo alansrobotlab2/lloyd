@@ -131,7 +131,24 @@ _ABSENCE_PROSE = re.compile(
 ABSENCE_PROSE = _ABSENCE_PROSE
 
 _BACKTICK = re.compile(r"`([^`\n]+)`")
-_LINE_SUFFIX = re.compile(r":(\d+)(?:[-–]\d+)?$")
+#: The trailing anchor tail of a cite: one anchor (`:18`, `:18-20`, the en-dash
+#: `:18–20`) or the doubled spelling a fold line writes when it points at two lines
+#: of the same note (`memory/2026-11-22.md:18/:20`, prose `:2751`).
+#:
+#: The `(?:/…)*` is the whole of the widening, and it exists so the match can START
+#: at the first anchor rather than being forced to the last one. Anchored at `$` and
+#: searched, the old one-anchor-only pattern could only ever match `:20` of
+#: `…md:18/:20`, which left `memory/2026-11-22.md:18/` standing as the PATH — a path
+#: that stats as missing in all four roots (`_candidates`), so a real 20-line file
+#: printed as a newly-dangling cite in job #94's ledger, and job #60 reported a
+#: phantom delta it was only ever allowed to report on a real one (#4669). A doubled
+#: cite of a genuinely gone file still reaches no root, and one whose last anchor is
+#: past EOF still trips the eof arm: widening what is stripped widens nothing about
+#: what resolves.
+#:
+#: Group 2 is the repeated anchor, so on a chain it holds the LAST anchor's digits
+#: and group 1 the first's; a single anchor leaves group 2 unset.
+_LINE_SUFFIX = re.compile(r":(\d+)(?:[-–]\d+)?(?:/:(\d+)(?:[-–]\d+)?)*$")
 _EXTENSIONS = (".md", ".py", ".json", ".jsonl", ".yaml", ".yml", ".sh", ".ts",
                ".tsx", ".toml", ".txt", ".sqlite", ".db", ".conf", ".service",
                ".timer", ".patch", ".log", ".js", ".mjs", ".csv")
@@ -304,7 +321,11 @@ def extract_target(span: str) -> tuple[str, int | None] | None:
     line = None
     m = _LINE_SUFFIX.search(s)
     if m:
-        line = int(m.group(1))
+        # The LAST anchor of the tail is the cited line: `note.md:2/:4` is a cite of
+        # two lines and `scan_file` renders one record, so the one the reader lands on
+        # is the second. `s[:m.start()]` cuts the whole tail, so the path that reaches
+        # the four-root stat has no anchor left anywhere in it.
+        line = int(m.group(2) or m.group(1))
         s = s[: m.start()]
     if s.endswith("-"):                        # truncated uuid / hash prefix
         return None

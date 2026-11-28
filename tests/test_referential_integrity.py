@@ -933,3 +933,135 @@ def test_a_daemon_whole_state_directory_is_gone_stays_dangling(state_world):
     # The guardian's own marker is unaffected: one daemon's wiped root does not
     # excuse, or condemn, another daemon's flapping file.
     assert got[TRIPWIRE]["verdict"] == "exempt", got[TRIPWIRE]
+
+
+# ── a doubled line anchor: `note.md:2/:4` (#4669) ──────────────────────────────
+# Job #94's ledger reported one `newly dangling` cite on 2026-11-27 for which no file
+# had moved. `memory/mental-models.md:2751` cites `memory/2026-11-22.md:18/:20`, a real
+# 2,798-byte note of 20 lines whose lines 18 and 20 both carry the scheduler-alert
+# prose the cite points at. `_LINE_SUFFIX` could only match the LAST `:20`, so the path
+# handed to the four-root stat was `memory/2026-11-22.md:18/`, absent under `repo_root`,
+# `vault_root`, `data_root` and `citing_dir` alike — and the sibling cite at
+# `memory/mental-models.md:2765` (`memory/2026-11-26.md:28/:30`) escaped the same false
+# positive only because the word `missing` sat in its sentence. So the shape was red on
+# prose luck, and every future `:A/:B` cite was a phantom row in the one signal job #60
+# is allowed to report: a newly-dangling delta.
+
+
+def test_a_double_anchor_cite_keeps_the_bare_path_and_the_last_anchor():
+    """Clause 1: `dir/note.md:2/:4` parses to the file and to the line `4`.
+
+    Nothing anchor-shaped is left in the path, which is the half that decides the stat:
+    the digits that stayed glued to it are what made all four roots miss. The last
+    anchor is the reported line, because `scan_file` renders one record per span and
+    `:18/:20` names two lines of one note — so a fixed cite's target key now reads
+    `memory/2026-11-22.md:20` where the sweep used to print `memory/2026-11-22.md:18/:20`.
+    Both spellings sit outside the dangling set, so the ledger's previous-state diff
+    gains no row either way.
+    """
+    assert ri.extract_target("dir/note.md:2/:4") == ("dir/note.md", 4)
+    assert ri.extract_target("memory/2026-11-22.md:18/:20") == ("memory/2026-11-22.md", 20)
+    assert ri.extract_target("memory/2026-11-26.md:28/:30") == ("memory/2026-11-26.md", 30)
+
+    path, line = ri.extract_target("dir/note.md:2/:4")
+    assert ":" not in path and not path.endswith("/"), (path, line)
+    assert line == 4, (path, line)
+
+    # A third anchor and a range in the leading position strip the same way: every
+    # trailing anchor goes, and the last one is the line.
+    assert ri.extract_target("dir/note.md:2/:4/:6") == ("dir/note.md", 6)
+    assert ri.extract_target("dir/note.md:2-3/:4") == ("dir/note.md", 4)
+    assert ri.extract_target("dir/note.md:2/:4.") == ("dir/note.md", 4)
+
+
+def test_single_anchor_and_range_tails_parse_exactly_as_before_the_widening():
+    """Clause 2: one anchor, or one range tail, parses as it always did.
+
+    The optional `(?:/…)*` repetition is the entire difference in the pattern, and it
+    matches nothing in any of these spans, so the branch that runs for them is the old
+    one. Measured over every backticked span in the live corpus — 5,322 of them across
+    `lloyd/USER.md`, `lloyd/MEMORY.md` and `memory/mental-models.md` — exactly two
+    spans change answer, and both are the doubled form below.
+
+    A bare `note.md:18` is not a path cite today either: a name with no directory is
+    one only for a code extension (`_CODE_EXTENSIONS` has no `.md`), and this change
+    leaves that arm alone, so it stays `None` rather than becoming a new record.
+    """
+    assert ri.extract_target("notify.py:18") == ("notify.py", 18)
+    assert ri.extract_target("notify.py:18-20") == ("notify.py", 18)
+    assert ri.extract_target("notify.py:18–20") == ("notify.py", 18)
+    assert ri.extract_target("memory/2026-11-22.md:18") == ("memory/2026-11-22.md", 18)
+    assert ri.extract_target("memory/2026-11-22.md:18-20") == ("memory/2026-11-22.md", 18)
+    assert ri.extract_target("memory/2026-11-22.md:18–20") == ("memory/2026-11-22.md", 18)
+    assert ri.extract_target("knowledge/software/present.md") == (
+        "knowledge/software/present.md", None)
+
+    assert ri.extract_target("note.md:18") is None
+    assert ri.extract_target("notes.md") is None
+
+
+def test_a_double_anchor_cite_of_a_gone_or_short_file_is_still_dangling(tmp_path):
+    """Clause 3: widening what gets stripped widens nothing that resolves.
+
+    Three cites of one note, on one line written without any absence word so no
+    exemption can be doing the work: `:2/:4` lands inside a 4-line file and resolves,
+    `:2/:9` puts its last anchor past EOF and stays red, and `memory/nothere.md:2/:4`
+    has no file for any of the four roots to find. The middle two are the real breaks
+    the widened parse must not swallow, and the first is the control that says the
+    fixture is not red for a reason of its own.
+    """
+    vault, repo = tmp_path / "vault", tmp_path / "repo"
+    (vault / "memory").mkdir(parents=True)
+    (vault / "memory" / "note.md").write_text("one\ntwo\nthree\nfour\n", encoding="utf-8")
+    (vault / "memory" / "mental-models.md").write_text(
+        "- the note is cited at `memory/note.md:2/:4`, at `memory/note.md:2/:9`, "
+        "and at `memory/nothere.md:2/:4`.\n", encoding="utf-8")
+
+    got = {r["target"]: r for r in ri.scan(vault=vault, repo=repo,
+                                           home=tmp_path / "home",
+                                           corpus=("memory/mental-models.md",))}
+    assert sorted(got) == sorted(["memory/note.md:4", "memory/note.md:9",
+                                  "memory/nothere.md:4"]), got
+    assert got["memory/note.md:4"]["verdict"] == "resolves", got["memory/note.md:4"]
+    assert got["memory/note.md:9"]["verdict"] == "dangling", got["memory/note.md:9"]
+    assert "beyond eof (4)" in got["memory/note.md:9"]["how_checked"], got["memory/note.md:9"]
+    assert got["memory/nothere.md:4"]["verdict"] == "dangling", got["memory/nothere.md:4"]
+    assert "none exist" in got["memory/nothere.md:4"]["how_checked"], got["memory/nothere.md:4"]
+    assert {r["verdict"] for r in got.values()} == {"resolves", "dangling"}, got
+
+
+def test_a_corpus_whose_only_cite_is_a_double_anchor_reports_no_dangling(world):
+    """Clause 4: `--report` over a corpus whose single cite is `note.md:2/:4` is clean.
+
+    The exit code, the counts line, the `## Dangling` body and the machine state
+    comment all have to agree, because job #60 reads the delta line and job #94's
+    diff reads the comment: `- dangling: 0` next to a leftover key in `ri:dangling`
+    would be two stories about one run. `main()` runs twice on purpose — `newly
+    dangling` is only a number once a previous report exists to diff against, so the
+    first write prints `n/a` and the second prints the zero that matters.
+    """
+    vault = world["vault"]
+    (vault / "memory" / "note.md").write_text("one\ntwo\nthree\nfour\n", encoding="utf-8")
+    (vault / "lloyd" / "MEMORY.md").write_text(
+        "- the fold cites `memory/note.md:2/:4`.\n", encoding="utf-8")
+    (vault / "lloyd" / "USER.md").write_text(
+        "# User\n\n- no path appears in this file.\n", encoding="utf-8")
+    (vault / "memory" / "mental-models.md").write_text(
+        "no path appears in this file either\n", encoding="utf-8")
+
+    got = _by_target(world)
+    assert list(got) == ["memory/note.md:4"], got
+    assert got["memory/note.md:4"]["verdict"] == "resolves", got["memory/note.md:4"]
+    assert got["memory/note.md:4"]["how_checked"] == "stat:vault_root+line<=eof(4)", \
+        got["memory/note.md:4"]
+
+    report = vault / "autonomy" / "referential-integrity-latest.md"
+    assert ri.main(_args(world) + ["--report", str(report)]) == 0
+    assert ri.main(_args(world) + ["--report", str(report)]) == 0
+    text = report.read_text(encoding="utf-8")
+    assert "- total cites: 1" in text, text
+    assert "- dangling: 0" in text, text
+    assert "- newly dangling since the previous report: 0" in text, text
+    assert "<!-- ri:dangling [] -->" in text, text
+    dangling_body = text.split("## Dangling", 1)[1].split("\n## ", 1)[0]
+    assert dangling_body.strip() == "- none", dangling_body
