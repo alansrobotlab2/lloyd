@@ -6831,7 +6831,10 @@ def compute_health(rows: list[dict], tasks: list[dict], days: int,
              "unobserved_in_window": True,
              # #2619: zero because NO run was observed in the window — not
              # "checked and clean", which is what a row with runs reports.
-             "script_alarm_runs": 0,
+             # #4664 adds `max_turns_runs` for the same reason #2619's own node
+             # names: an idle row is where a stopped task lands, and a watchdog
+             # that prints a column for every row must not die on this one.
+             "script_alarm_runs": 0, "max_turns_runs": 0,
              "wasted_hours": 0.0, "avg_seconds": 0.0, "max_seconds": 0.0,
              "runs_with_bundle": 0, "runs_without_bundle": 0,
              "claims_checked": 0, "claims_verified": 0, "claims_refuted": 0,
@@ -6925,6 +6928,18 @@ def compute_health(rows: list[dict], tasks: list[dict], days: int,
             # no other fleet number — each of the 2026-10-10..12 nights left
             # fail_rate, silent_rate and consecutive_failures untouched.
             "script_alarm_runs": sum(t["script_alarm_runs"] for t in out_tasks),
+            # #4664: a run the harness stopped at its turn cap is recorded
+            # `success` whenever its task declares no `output_artifact` — #3596
+            # and #3623's deliberate rule, untouched here — so #74's two cap
+            # deaths on 2026-11-26 and 2026-11-27 (`stop_reason: max_turns`,
+            # `num_turns: 61`, 1,260.3 s and 1,769.7 s of a declared 3,000) moved
+            # NO fleet number: `failures`, `timeout_runs` and `empty_runs` each
+            # kept their clean value, and the one job that reads this endpoint
+            # every 15 minutes printed a clean night. Counted per task since
+            # #3596; this is the same sum `script_alarm_runs` above takes, which
+            # is what makes the condition that item names — "moves this count and
+            # no other fleet number" — visible rather than merely documented.
+            "max_turns_runs": sum(t["max_turns_runs"] for t in out_tasks),
             "timeout_runs": sum(t["timeouts"] for t in out_tasks),
             # #525 pilot coverage next to the rate it produces. A window with a
             # low rate but most runs in `runs_without_bundle` is a window where

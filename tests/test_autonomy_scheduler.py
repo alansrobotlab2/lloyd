@@ -2537,12 +2537,26 @@ def test_the_health_payload_keeps_every_key_today_s_consumers_read(aut, monkeypa
     # disagree with the artifact rollup, and a null a consumer cannot explain is
     # the trap #1401 exists to close. Anything else this set grows by fails here
     # naming itself, which is what the containment assertion is for.
+    #
+    # #4664's `max_turns_runs` joins on #2619's argument, not a new one: a run the
+    # harness cut off at its turn cap is recorded `success` whenever its task
+    # declares no `output_artifact` (#3596/#3623, unchanged), so #74's two cap
+    # deaths left `failures`, `timeout_runs` and `empty_runs` at their clean values
+    # and the watchdog read a clean night. Clause 1 of that item is exactly this
+    # growth — "the `fleet` block carries a `max_turns_runs` key summed from the
+    # per-task rows … while `failures`, `timeout_runs` and `empty_runs` keep the
+    # values they have today" — and the sum is asserted one node above this file's
+    # route half, in `tests/test_autonomy_health_stall_api.py`. Additive again: no
+    # pre-snapshot key changed its meaning, so the three readers clause 5 protects
+    # read their own numbers unchanged.
     assert set(h["fleet"]) - old_fleet_keys == {
         "oldest_input", "window_clamped_to_hours", "evidence_unevaluable_reason",
-        "task_failures", "infra_failures", "script_alarm_runs"}, (
+        "task_failures", "infra_failures", "script_alarm_runs",
+        "max_turns_runs"}, (
         f"the fleet block gained {sorted(set(h['fleet']) - old_fleet_keys)} — "
         "the clause permits the two clamp keys, #713's unevaluable reason, "
-        "#1807's infra/task split and #2619's script_alarm_runs")
+        "#1807's infra/task split, #2619's script_alarm_runs and #4664's "
+        "max_turns_runs")
     assert isinstance(h["fleet"]["runs"], int)
     assert isinstance(h["fleet"]["fail_rate"], float)
     assert h["fleet"]["runs"] == sum(t["runs"] for t in h["tasks"]), (

@@ -1409,3 +1409,229 @@ def test_a_box_with_no_watchdog_script_fails_the_pin_by_name(tmp_path, monkeypat
         _require_skill_script()
     assert str(missing) in str(excinfo.value), (
         f"the failure does not name the path it looked for: {excinfo.value}")
+
+
+# ── #4664: a turn-cap cut-off has to move a FLEET number ──────────────────────
+#
+# `run_74_20261126_193105` and `run_74_20261127_190007` each record `status:
+# success` beside `stop_reason: max_turns` and `num_turns: 61` — 1,260.3 s and
+# 1,769.7 s against the task file's declared `timeout_seconds: 3000`, so no
+# wall-clock cap explains either end. #74 declares no `max_turns`, so both runs
+# inherited the global `agent.max_turns` of 60 and died one turn over it.
+#
+# That verdict is #3596 plus #3623's design and this round does NOT undo it:
+# `_cap_out_gap` returns `(None, {})` for a task declaring no `output_artifact`
+# — "nothing to weigh: untouched" — and the run falls through to
+# `status="success"` with `failure_count=0`. What was missing is the visibility
+# half. The cap is counted PER TASK (`max_turns_runs` in the row rollup, keyed
+# off `meta["stop_reason"]`), but the `fleet` block names `empty_runs`,
+# `script_alarm_runs` and `timeout_runs` and no cap count, `git grep
+# max_turns_runs -- web/` answers one line (the type at `web/src/api.ts:878`,
+# rendered by no component), and this skill printed none of it. So two
+# consecutive cap deaths moved no fleet-level number at all and the watchdog
+# reported a clean night — the exact condition #2619's comment on
+# `script_alarm_runs` describes as "moves this count and no other fleet number".
+#
+# Hence the assert that carries the weight here is the CONTROL: `failures`,
+# `timeout_runs` and `empty_runs` must keep the values they have today. A change
+# that flipped the verdict as well would leave the new count proving nothing
+# about the gap it exists to close, and the item's own triage rejects branch (a)
+# on measurement: #74's `run-log-2026-11-27.md` is 19,195 B with mtime 19:18 UTC
+# against a 19:00:07 UTC run start, so declaring that file as its artifact would
+# have changed neither cited record.
+#
+# Falsifier, measured at this round's base (commit 7721c04f) with these four
+# nodes added and nothing else changed: `4 failed, 22 passed`. The two route
+# nodes were red on `KeyError: 'max_turns_runs'` — once on the fleet key, once on
+# the idle row — the executed-script node on an empty `cap-out runs:` filter
+# (the leg ran, exit 0, printed no such line), and the prose node on
+# `step1.count("max_turns_runs") == 0`. The 22 that stayed green include both
+# #2619 nodes: this adds a column to the same table, it re-decides nothing in it.
+#
+# The acceptance check's live arm, on the running backend at the same base:
+# `curl -s http://127.0.0.1:8080/api/autonomy/health?days=7` answers 200 with
+# `'max_turns_runs' in fleet` False, while its `tasks` rows already carry
+# `max_turns_runs` 2 for task 74 and 1 for task 24 — the per-task count exists
+# and the fleet total does not, which is the whole gap in one response.
+
+#: What a turn-cap cut-off leaves in the run row's `meta_json`. `status` stays
+#: `success` in the row itself: the marker sits beside it, never inside it.
+CAP_OUT_META = {"stop_reason": "max_turns", "num_turns": 61, "tool_errors": 0}
+
+
+def _seed_cap_run(queue, when: dt.datetime, task_id: str,
+                  meta: dict | None = None) -> str:
+    """One `scheduled-task` row recorded `success`, with `meta` in `meta_json`.
+
+    `_seed_script_run`'s shape with a cap-out's duration (1,260.3 s, the real
+    figure from `run_74_20261126_193105`) so `gpu_hours` and `wasted_hours` are
+    window-realistic and the control asserts below cannot pass by fluke.
+    """
+    stamp = when.isoformat()
+    queue.record_run(
+        run_id=f"run-cap-{task_id}-{stamp}", queue_id=None,
+        source="scheduled-task", status="success",
+        started_at=stamp, completed_at=stamp, duration_seconds=1260.3,
+        summary="kg mention sweep", task_id=task_id,
+        meta_json=json.dumps(meta) if meta is not None else "")
+    return stamp
+
+
+def test_a_cap_out_on_an_artifact_free_task_moves_the_fleet_cap_count(
+        client, queue, autonomy_dir):
+    """Clause 1: the fleet block counts a run that ended on its iteration budget.
+
+    #74's own shape — a task file declaring no `output_artifact`, no
+    `artifact_complete_marker` and no `max_turns` — with two rows carrying
+    `stop_reason: max_turns` and one clean `end_turn`, all three `status:
+    success`: 2026-11-26 and 2026-11-27 plus the night that finished. A second
+    task (96) with one cap-out shares the window, so the fleet number can only
+    come out 3 if it is SUMMED over the per-task rows rather than taken from the
+    first task that has one; task 74's own row says 2.
+    """
+    _task_file(autonomy_dir, 74, "KG Mention Classifier", "up_next")
+    _task_file(autonomy_dir, 96, "djev Name Prior Probe", "up_next")
+    for back in (1, 2, 3):
+        _seed_cap_run(queue, PIN - dt.timedelta(days=back), "74",
+                      CAP_OUT_META if back <= 2 else {"stop_reason": "end_turn"})
+    _seed_cap_run(queue, PIN - dt.timedelta(days=1), "96", CAP_OUT_META)
+
+    body = client.get("/api/autonomy/health", params={"days": 7}).json()
+    assert "error" not in body, body
+    row = next(t for t in body["tasks"] if t["task_id"] == "74")
+
+    assert row["max_turns_runs"] == 2, (
+        f"two cap-outs on task 74 in the window, the row said "
+        f"{row.get('max_turns_runs')!r}")
+    assert body["fleet"]["max_turns_runs"] == 3, (
+        f"fleet total {body['fleet'].get('max_turns_runs')!r}, expected 3 = 2 "
+        "(task 74) + 1 (task 96): the fleet number is the sum of the per-task "
+        "rows, the way `script_alarm_runs` is")
+    assert row["fail_rate"] == 0.0 and row["consecutive_failures"] == 0, (
+        "the control: these rows are successes on the verdict rule this round "
+        "leaves alone, and if the cap count arrived by making them failures it "
+        "is not measuring the gap it claims to")
+    assert body["fleet"]["failures"] == 0, (
+        f"fleet failures {body['fleet']['failures']!r} — the verdict moved")
+    assert body["fleet"]["timeout_runs"] == 0 and body["fleet"]["empty_runs"] == 0, (
+        f"timeout_runs {body['fleet']['timeout_runs']!r} / empty_runs "
+        f"{body['fleet']['empty_runs']!r}: a cap-out is neither a timeout nor an "
+        "empty run, and those two numbers have to keep the values they have today")
+
+
+def test_a_window_with_no_cap_out_reports_the_cap_count_as_zero(
+        client, queue, autonomy_dir):
+    """The field is in the table's SHAPE, so the watchdog can print it unconditionally.
+
+    Three shapes, one failure mode: a reader must be able to print
+    `max_turns_runs` without first asking whether the row predates the marker.
+    (a) a run whose `meta_json` is empty, and one whose `meta_json` names some
+    other `stop_reason` — neither counts, and the fleet key still exists at 0,
+    because a fleet that never hit the cap and a payload that never said are
+    different answers and only one of them is `KeyError`;
+    (b) an idle task with no run at all, which carries the same key set a row
+    with runs does — #2619's `script_alarm_runs` node names why.
+    """
+    _task_file(autonomy_dir, 75, "Some Sweep", "up_next")
+    _seed_cap_run(queue, PIN - dt.timedelta(hours=3), "75", None)
+    _seed_cap_run(queue, PIN - dt.timedelta(hours=4), "75",
+                  {"stop_reason": "end_turn", "num_turns": 12})
+    _task_file(autonomy_dir, 77, "Never Ran", "up_next")
+
+    body = client.get("/api/autonomy/health", params={"days": 7}).json()
+    assert body["fleet"]["max_turns_runs"] == 0, (
+        f"two non-cap rows produced {body['fleet']['max_turns_runs']!r} — an "
+        "absent or different `stop_reason` read as a cap-out")
+    row = next(t for t in body["tasks"] if t["task_id"] == "75")
+    assert row["max_turns_runs"] == 0, (
+        f"per-task count {row['max_turns_runs']!r} on the same rows")
+    idle = next(t for t in body["idle_tasks"] if t["task_id"] == "77")
+    assert idle["max_turns_runs"] == 0, (
+        "an idle task carries no `max_turns_runs`, so a watchdog printing the "
+        "field for every row dies on the idle rows")
+
+
+def _cap_payload(fleet_cap: int | None, task_caps: dict) -> dict:
+    """A health body for the watchdog's Step 1 leg, varying only the cap counts.
+
+    `_alarm_payload`'s key set plus `max_turns_runs`: `fleet_cap=None` omits the
+    fleet key outright, which is what an endpoint older than this change sends,
+    and the script must then fall back to summing the rows rather than dying.
+    Task ids are STRINGS for the reason `_alarm_payload` gives.
+    """
+    fleet = {"window_clamped_to_hours": None, "oldest_input": None,
+             "runs": 120, "failures": 0, "fail_rate": 0.0, "gpu_hours": 2.1,
+             "wasted_hours": 0.0, "timeout_runs": 0, "empty_runs": 0,
+             "failed_tasks": [], "paused_tasks": []}
+    if fleet_cap is not None:
+        fleet["max_turns_runs"] = fleet_cap
+    return {
+        "days": 7,
+        "fleet": fleet,
+        "tasks": [
+            {"task_id": tid, "name": name, "runs": 20, "fail_rate": 0.0,
+             "timeouts": 0, "empty": 0, "silent_rate": 0.0, "gpu_hours": 0.35,
+             "wasted_hours": 0.0, "consecutive_failures": 0,
+             "script_alarm_runs": 0, "max_turns_runs": task_caps[tid]}
+            for tid, name in (("74", "KG Mention Classifier"),
+                              ("96", "djev Name Prior Probe"),
+                              ("31", "Knowledge Health Report"))
+        ],
+    }
+
+
+def test_executing_the_watchdog_script_prints_the_cap_out_count_and_its_ids(tmp_path):
+    """Clause 2's code half: the cap count reaches the human report, by running it.
+
+    Two arms, because the failure modes differ. (a) A payload that carries the
+    fleet total: the line must name the SUMMED count and only the offending ids
+    — 3 across 74 and 96, with clean task 31 absent — the same shape
+    #4544 pinned for the alarm line, where the count and the id list are
+    separate expressions and either can go false alone. (b) A payload from an
+    endpoint that publishes no fleet key: the leg must still exit 0 and print
+    the count summed from the rows, because the watchdog runs on a box whose
+    backend may predate the field, and a KeyError here is a Step 1 that silently
+    never ran.
+    """
+    script = _require_skill_script()
+
+    out = _run_watchdog(script, _cap_payload(3, {"74": 2, "96": 1, "31": 0}),
+                        tmp_path)
+    hits = [ln for ln in out.splitlines() if "cap-out runs:" in ln]
+    assert len(hits) == 1, (
+        "expected exactly one cap-out fleet line in the watchdog's report: "
+        f"{hits!r}")
+    assert hits[0] == "cap-out runs: 3 across 2 tasks: 74,96", (
+        f"the watchdog's cap-out line reads {hits[0]!r}; the shipped form is "
+        "'cap-out runs: <fleet total> across <n tasks>: <ids>'")
+
+    out_no_key = _run_watchdog(script, _cap_payload(None, {"74": 2, "96": 1,
+                                                           "31": 0}), tmp_path)
+    no_key = [ln for ln in out_no_key.splitlines() if "cap-out runs:" in ln]
+    assert no_key == ["cap-out runs: 3 across 2 tasks: 74,96"], (
+        f"an endpoint publishing no fleet `max_turns_runs` gave {no_key!r}: the "
+        "script has to sum the rows rather than die on a key it does not have")
+
+    clean = _run_watchdog(script, _cap_payload(0, {"74": 0, "96": 0, "31": 0}),
+                          tmp_path)
+    clean_line = [ln for ln in clean.splitlines() if "cap-out runs:" in ln]
+    assert clean_line == ["cap-out runs: 0 across 0 tasks"], (
+        f"a window with no cap-out printed {clean_line!r}; the zero form names "
+        "no ids, the way the alarm line's zero form does")
+
+
+def test_the_watchdog_skill_names_the_cap_out_total_it_prints():
+    """Clause 2's procedure half: `max_turns_runs` is one of the numbers Step 1 reports.
+
+    Read off the live skill for the reason `_skill_path()` gives — a claim about
+    what a running job prints is only worth what it says about the file the job
+    loads — and unmarked for the reason its comment gives. Step 1 is the leg
+    that prints the fleet totals, so this is the sentence a reader of the report
+    is told those numbers are; a cap death that no line of the procedure names is
+    a cap death reported as a clean night, which is what #74's two were.
+    """
+    text = _skill_text()
+    step1, _, _ = text.partition("## Step 2")
+    assert step1.count("max_turns_runs") >= 1, (
+        "Step 1 does not name `max_turns_runs`, so the fleet total this "
+        "endpoint now publishes is in no report a human reads")
