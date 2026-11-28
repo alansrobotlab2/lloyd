@@ -7,6 +7,7 @@ import asyncio
 import datetime as dt
 import gzip
 import json
+import re
 import sqlite3
 import sys
 from pathlib import Path
@@ -289,6 +290,11 @@ def test_the_observer_replay_scores_only_what_it_can(tmp_path):
 #: grading a stale fork while the doc the cadence reviews went unread.
 DOC = ROOT / "architecture" / "inner-voice.md"
 VAULT_DOC = Path.home() / "obsidian" / "architecture" / "inner-voice.md"
+#: The fleet doc's §Measure paragraph on the same nightly row. It is in this test's read
+#: set because it states the deadline the row's flag is judged against to whoever reads
+#: about the job that writes the row — and it was the one shipped sentence #4673's round
+#: was refused for correcting without reading.
+JOBS = ROOT / "architecture" / "autonomy-jobs.md"
 SECTION_HEADING = "## 3. The measurement loop"
 
 #: The window `config.yaml` armed, exactly as `window_open` reads it: `start`
@@ -1206,3 +1212,112 @@ def test_an_absent_event_log_root_is_named_but_never_voids_the_run(tmp_path, cap
     assert m.main(["--experiment", "iv-chat-1", "--sessions-dir", str(store),
                    "--event-logs", str(real), "--json"]) == 0
     assert json.loads(capsys.readouterr().out)["event_logs_exist"] is True
+
+
+# ---------------------------------------------------------------------------
+# #4673 — what the doc, the grader and config.yaml say about the synchronous bound
+# ---------------------------------------------------------------------------
+
+
+def test_the_deadline_prose_names_the_key_the_observer_actually_reads():
+    """Clause 4: no shipped sentence may state 8,000 ms as the operative synchronous
+    bound while `thinking` is on, and the shipped config is what decides that.
+
+    Four surfaces, read against the tracked `config.yaml` rather than a fixture copy of
+    it, in the same way the iv-chat-1 reading above is graded against the window
+    `config.yaml` armed:
+
+      * `architecture/inner-voice.md`'s bound paragraph must name the key the observer
+        takes while `inner_voice.observer.thinking` is true, and must give the blended
+        p90 (15,106 ms) and the sync-path p90 (9,290 ms) as two separate figures. The
+        sentence it replaced — that the barge-in question "turns on 15,106 ms against
+        8,000 ms" — compared a blended population with a deadline no call was applying.
+      * `architecture/autonomy-jobs.md`'s §Measure paragraph on this same nightly row,
+        which until #4673 stated the flag's bound as "(`sync_deadline_ms` 8,000 from
+        `inner_voice.observer.timeout_seconds`, measured 2026-11-26)" and named neither
+        `thinking` nor the population. This is the read set the round was refused for
+        missing: the review graded that sentence `partial` because no changed test
+        opened the file it sits in.
+      * `scripts/iv_grade.py` must not keep the bare "The sync deadline sits BELOW p90
+        today" sentence, which named neither key nor population.
+      * `config.yaml`'s #458 comment must call `timeout_seconds` the non-thinking
+        fallback, because the block ships `thinking: true` below the value.
+
+    The assertion that makes this a shipped-state check and not a prose style rule is the
+    first one: it reads `thinking` and `thinking_timeout_seconds` out of `config.yaml` and
+    requires the doc to name the key those two values make operative. Flip `thinking` to
+    false in the tracked config and the doc would have to change with it — which is the
+    point, not an inconvenience.
+    """
+    cfg = yaml.safe_load((ROOT / "config.yaml").read_text(encoding="utf-8"))
+    obs = cfg["inner_voice"]["observer"]
+    assert obs.get("thinking", True) is True, (
+        "thinking is off in the tracked config, so `timeout_seconds` IS the operative "
+        "bound again and this test's premise — the one #4673 was filed on — has to be "
+        "re-read before the prose is called wrong")
+    seconds = obs["thinking_timeout_seconds"]
+    operative = "inner_voice.observer.thinking_timeout_seconds"
+
+    doc = DOC.read_text(encoding="utf-8")
+    start = doc.index("**The bound the percentiles are read against")
+    para = doc[start:doc.index("## Review log", start)]
+    assert operative in para, para[:400]
+    # The millisecond form of the operative key, spelled out beside the key's name: the
+    # doc is read by a human deciding whether to wait behind a barge-in, and a bare key
+    # path is not a number to decide on. Derived from the tracked config, so the doc
+    # cannot drift from the value it is quoting without this going red.
+    assert f"{int(seconds) * 1000:,} ms" in para, para[:400]
+    # The two populations, stated as two figures, plus the cause and the stakes.
+    assert "blended" in para and "15,106 ms" in para and "9,290 ms" in para, para[:400]
+    assert "8,000 ms" in para and "fallback" in para, (
+        "the paragraph must still say what 8,000 ms is, or the next reader retunes the "
+        "wrong key believing it is the bound")
+    assert "app/routers/voice.py" in para, (
+        "the sentence must say what is at stake in milliseconds — the worker's barge-in")
+    assert "turns on 15,106 ms against 8,000 ms" not in doc, (
+        "the replaced sentence is back: it ruled a barge-in verdict on a blended p90 over "
+        "a non-thinking fallback")
+
+    # The fleet doc, which describes this exact nightly row to whoever is reading about
+    # the job that writes it. Read as a whole file for the one claim that was wrong.
+    jobs_text = JOBS.read_text(encoding="utf-8")
+    assert "`sync_deadline_ms` 8,000" not in jobs_text, (
+        "autonomy-jobs.md is stating the non-thinking fallback as the bound "
+        "latency_p90_over_sync_deadline is judged against — the sentence #4673 exists to "
+        "retire, and the reason a red series read as a barge-in problem for five weeks")
+    j_start = jobs_text.index("Since #4345 the same row also carries")
+    j_end_marker = "deliberately not copied here."
+    jobs = jobs_text[j_start:jobs_text.index(j_end_marker, j_start) + len(j_end_marker)]
+    assert operative in jobs, jobs[:400]
+    assert f"{int(seconds) * 1000:,} ms" in jobs, (
+        "the paragraph must state the operative deadline in milliseconds as well as by "
+        f"key, and derived from config.yaml — it says {seconds}s there")
+    # The population, named twice: as the key the flag is ruled on, and in words.
+    assert "sync_latency_ms_per_call_p90" in jobs and "LAST LLM call of each turn" in jobs, (
+        "naming the bound is only half of it: the fleet doc must say the flag is ruled on "
+        "the terminal review, not on the blended window")
+    assert "blended" in jobs and "13,022 ms" in jobs and "9,290 ms" in jobs, jobs[:400]
+    assert "fallback" in jobs, (
+        "the paragraph must still say what 8,000 ms is, or the next reader retunes the "
+        "wrong key believing it is the bound")
+    assert "async_timeout_seconds" in jobs and "13,763 ms" in jobs, (
+        "a reader of a false flag must be told the async path is where the live breach "
+        "sits, or they conclude nothing is over any deadline")
+    assert not re.search(r"[\w/\-.]+\.(?:py|md|yaml|jsonl|json):\d+", jobs), (
+        "a bare `path:NNN` citation was added to autonomy-jobs.md. The fleet doc's "
+        "accuracy pass must reword prose, not grow the citation corpus the guard in "
+        "tests/test_architecture_coverage_doc_claims.py counts.")
+
+    grader = (ROOT / "scripts" / "iv_grade.py").read_text(encoding="utf-8")
+    assert "The sync deadline sits BELOW p90 today" not in grader, grader[:200]
+    assert "thinking_timeout_seconds" in grader and "LLM call of each turn" in grader, (
+        "the grader's own comment must name the key AND the population it divides, which "
+        "is the half #4673 found missing from 'the sync deadline sits BELOW p90 today'")
+
+    config_text = (ROOT / "config.yaml").read_text(encoding="utf-8")
+    above = config_text[:config_text.index("timeout_seconds: 8")]
+    comment = above[above.rindex("# The"):]
+    assert "NON-THINKING" in comment and "thinking_timeout_seconds" in comment, comment
+    assert "2026-09-05" in comment or "09-05..09-14" in comment, (
+        "the p95 figures in this comment are pre-thinking measurements and must stay "
+        "dated, or they read as a current measurement of the shipped path again")

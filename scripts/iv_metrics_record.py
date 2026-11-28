@@ -25,12 +25,18 @@ writer on `usage.db`.
 `usage.db` is absent from this file on purpose, and `--out` exists so the
 destination is never hardcoded — the tests run this against a fixture root.
 
-One number is not computed here but read: the observer's synchronous per-call
-deadline, `inner_voice.observer.timeout_seconds`, taken through `app.config.CONFIG`
-so `latency_p90_over_sync_deadline` judges the window against the bound the observer
-actually runs on rather than a copy of it that stops being true the day it is
-retuned (#4345). That is the only config this script reads, and a checkout that
-cannot supply it stores a null flag naming the reason — never a guessed bound.
+Two things are not computed here but read. The observer's synchronous per-call
+deadline is a BRANCH, not a key: `app/inner_voice/observer.py:_call_observer` reads
+`inner_voice.observer.thinking` and takes `thinking_timeout_seconds` when it is true
+(as `config.yaml` ships it) and only otherwise reads `timeout_seconds`, so this script
+reproduces that branch and `sync_deadline_source` names the key that answered (#4673,
+over #4345's rule that the value comes through `app.config.CONFIG` and is never copied
+in here as a number). And the p90 it is compared against is the grader's
+`sync_latency_ms_per_call_p90` — the LAST LLM call of each turn, the one a spoken turn
+waits behind — not the blended `latency_ms_per_call_p90`, which on live traffic is
+mostly off-critical-path reviews on a different deadline. Both come from config or from
+the grader; a checkout that cannot supply either stores a null flag naming what it
+tried — never a guessed bound and never a comparison it cannot make.
 
 Window bounds. `inner_voice_observations.created_at` is written **local-naive**, while
 UTC runs hours ahead of it, so a bound authored in a different clock does not shift the
@@ -343,47 +349,86 @@ def _count(value) -> int:
     return int(value) if _numeric(value) else 0
 
 
-#: The one spelling of the bound the per-call percentiles are read against. It is a
-#: key PATH, walked out of `CONFIG` below, so the number itself lives only in
-#: `config.yaml` and this file can never disagree with it (#4345).
-SYNC_DEADLINE_KEY = "inner_voice.observer.timeout_seconds"
+#: The key PATHS the observer's synchronous per-call deadline can come from, spelled
+#: as `app/inner_voice/observer.py:_call_observer` reads them and walked out of
+#: `CONFIG` below, so the number itself lives only in `config.yaml` and this file can
+#: never disagree with it (#4345). The observer has no single synchronous deadline: it
+#: takes the thinking key whenever `thinking` is on and the plain key ONLY as the
+#: non-thinking fallback, so pinning one of the two here is how #4673 happened — every
+#: row judged a measured percentile against a bound no live call was using.
+THINKING_FLAG_KEY = "inner_voice.observer.thinking"
+THINKING_DEADLINE_KEY = "inner_voice.observer.thinking_timeout_seconds"
+NON_THINKING_DEADLINE_KEY = "inner_voice.observer.timeout_seconds"
+
+
+def _config_walk(node: object, key_path: str):
+    """One dotted key path out of a config tree, None once the walk leaves the dicts."""
+    for part in key_path.split("."):
+        node = node.get(part) if isinstance(node, dict) else None
+    return node
 
 
 def _sync_deadline_ms() -> tuple[int | None, str]:
-    """(the observer's synchronous per-call deadline in ms, where it came from).
+    """(the observer's synchronous per-call deadline in ms, which key answered).
 
-    A percentile is only a verdict against a bound, and the bound that matters for
-    a spoken turn is the one the synchronous terminal review runs on —
-    `inner_voice.observer.timeout_seconds`, Alan's #458 ruling, which the observer
-    reads through `app.config.CONFIG`. Reading it the same way is the whole design:
-    retuning that deadline in `config.yaml` moves the flag's bound in the next row,
-    while a millisecond literal typed in here would have the series keep judging
-    p90 against a bound that stopped existing the day anyone retuned it. #458 was
-    exactly this mistake one unit up ("25.8 s/turn against a 12 s deadline").
+    A percentile is only a verdict against a bound, and the bound that matters for a
+    spoken turn is the one the synchronous terminal review runs on. There is no such
+    thing as *the* observer deadline: `_call_observer` computes
+    `thinking = bool(cfg.get("thinking", True))` and then takes
+    `thinking_timeout_seconds` if thinking else `timeout_seconds`, and `config.yaml`
+    ships `thinking: true` — so `timeout_seconds` is the value a spoken call never
+    reads. `usage.db` said so before this file did: since 2026-11-01 its timeout errors
+    are `timeout after 12.0s (call_slow)` and `timeout after 20.0s`, and
+    `timeout after 8.0s` appears zero times, while every nightly row until #4673 stored
+    the plain key's value as the bound the flag was ruled on. Reproducing the branch is
+    the whole design: retuning the operative deadline in `config.yaml` moves the flag's
+    bound in the next row, while a millisecond literal typed in here would have the
+    series keep judging p90 against a bound that stopped existing the day anyone retuned
+    it. #458 was exactly this mistake one unit up ("25.8 s/turn against a 12 s
+    deadline"), and the flag born of it is the one being corrected.
 
-    Returns `(None, why)` rather than a default when the config cannot be imported
-    or carries no such key. A guessed bound beside a measured percentile is a
-    fabricated comparison, and a null with a stated reason is a row that admits it
-    could not decide.
+    Returns `(None, why)` rather than a default when the config cannot be imported, or
+    when the key this branch selects is absent or non-numeric. A guessed bound beside a
+    measured percentile is a fabricated comparison, and a null with a stated reason is a
+    row that admits it could not decide. That includes the case the observer answers with
+    its own in-code default: this file does not copy a fallback the operator never
+    wrote, because then no reader could tell a config that says twenty seconds from one
+    this script invented.
     """
     try:
         from app.config import CONFIG
     except Exception as exc:                                    # noqa: BLE001
-        # The key is named even here: a bare `unavailable (ModuleNotFoundError)`
+        # The keys are named even here: a bare `unavailable (ModuleNotFoundError)`
         # says something failed without saying which bound is now missing from the
         # row, and a reader of a null flag has to be able to tell this deadline from
-        # any other source failure the series might one day carry.
-        return None, f"unavailable ({type(exc).__name__}): {SYNC_DEADLINE_KEY}"
-    node: object = CONFIG
-    for part in SYNC_DEADLINE_KEY.split("."):
-        node = node.get(part) if isinstance(node, dict) else None
-    if not _numeric(node):
-        return None, f"{SYNC_DEADLINE_KEY} absent or non-numeric"
-    return int(round(float(node) * 1000)), SYNC_DEADLINE_KEY
+        # any other source failure the series might one day carry. BOTH are named,
+        # because with no config at all the branch itself is unknown — this is not a
+        # row that looked at `thinking` and found it false.
+        return None, (f"unavailable ({type(exc).__name__}): "
+                      f"{THINKING_DEADLINE_KEY} / {NON_THINKING_DEADLINE_KEY}")
+    flag = _config_walk(CONFIG, THINKING_FLAG_KEY)
+    thinking = bool(flag) if flag is not None else True   # the observer's own default
+    key = THINKING_DEADLINE_KEY if thinking else NON_THINKING_DEADLINE_KEY
+    seconds = _config_walk(CONFIG, key)
+    if not _numeric(seconds):
+        # Same shape as the import failure: every null bound in the series says
+        # `unavailable (why): the key`, so a reader of a null flag can tell which key
+        # is missing from the row alone and does not have to know this function.
+        return None, f"unavailable (absent or non-numeric): {key}"
+    return int(round(float(seconds) * 1000)), key
 
 
 def _over_sync_deadline(p90, deadline_ms) -> bool | None:
-    """Is this window's p90 round-trip over the observer's synchronous deadline?
+    """Is this window's SYNC-path p90 over the observer's synchronous deadline?
+
+    `p90` is the grader's `sync_latency_ms_per_call_p90` — the last LLM call of each
+    turn, which is that turn's synchronous terminal review — and NOT the blended
+    `latency_ms_per_call_p90` (#4673). The blended figure is mostly off-critical-path
+    reviews running on `async_timeout_seconds`, so ruling the synchronous flag on it
+    compared one path's latency against the other path's deadline: measured 2026-11-28
+    over the window since 2026-11-23T23:00 the blended p90 is 13,022 ms while the
+    last-call p90 is 9,290 ms with 0.0% of turns over the operative 20 s bound. Both
+    figures stay in the row; only which one the flag is ruled on changes.
 
     `None` when either number is missing: a window whose every LLM row errored has
     no p90 at all (`iv_grade.py`'s `_percentile` returns None on an empty list,
@@ -552,13 +597,30 @@ def _row(report: dict, *, window_hours: float | None, threshold: float,
         "latency_ms_per_call_p50": cost.get("latency_ms_per_call_p50"),
         "latency_ms_per_call_p90": cost.get("latency_ms_per_call_p90"),
         "latency_ms_per_call_p99": cost.get("latency_ms_per_call_p99"),
+        # The same four statistics over the SYNCHRONOUS path alone (#4673): the
+        # grader's LAST-LLM-call-of-each-turn population, which is the terminal review
+        # a spoken turn waits behind. The four above blend every call in the window —
+        # on live traffic ~79% of them off-critical-path reviews running on a different
+        # deadline — and until this round they were both the only latency in the row AND
+        # the figure the flag below was ruled on. Both stay: the blended four are the
+        # published trend and the population `async_timeout_seconds` is read against,
+        # these are the ones the synchronous bound means. `n` is `_count`ed exactly as
+        # the blended one is.
+        "sync_latency_ms_per_call_n": _count(cost.get("sync_latency_ms_per_call_n")),
+        "sync_latency_ms_per_call_p50": cost.get("sync_latency_ms_per_call_p50"),
+        "sync_latency_ms_per_call_p90": cost.get("sync_latency_ms_per_call_p90"),
+        "sync_latency_ms_per_call_p99": cost.get("sync_latency_ms_per_call_p99"),
         # The bound those percentiles are read against, stated as a value and its
         # source exactly the way `threshold`/`threshold_source` below state theirs
-        # (#4345). Bound: `inner_voice.observer.timeout_seconds`, currently 8 s.
+        # (#4345). WHICH key answers is the observer's own branch — thinking on takes
+        # `inner_voice.observer.thinking_timeout_seconds`, thinking off takes
+        # `inner_voice.observer.timeout_seconds` — and `sync_deadline_source` names the
+        # one that did, so a row can never again state its fallback as its bound
+        # (#4673).
         "sync_deadline_ms": deadline_ms,
         "sync_deadline_source": deadline_source,
         "latency_p90_over_sync_deadline": _over_sync_deadline(
-            cost.get("latency_ms_per_call_p90"), deadline_ms),
+            cost.get("sync_latency_ms_per_call_p90"), deadline_ms),
         # threshold state, so a breach is reconstructible from the file alone
         "threshold": threshold,
         "threshold_source": threshold_source,

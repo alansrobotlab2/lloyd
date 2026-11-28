@@ -475,8 +475,13 @@ def test_the_module_docstring_dates_the_latency_verdict_it_ships(tmp_path):
     standing claim about the box outlived the traffic it described: measured
     2026-11-24 over the same `--since 2026-09-01`, the trio is p50 6,980 / p90
     15,106 / p99 21,963 ms over 29,644 non-error calls with 12,110 of them (40.9%)
-    over the 8,000 ms bound — the synchronous deadline now sits BELOW p90, the
-    opposite of the sentence a reader of this file would have taken away.
+    over the 8,000 ms `timeout_seconds`. What that node did NOT question, and #4673
+    did, is the two things the subtraction quietly assumed: that 8,000 ms is a bound
+    any live call reads (`thinking: true` had made `thinking_timeout_seconds` the
+    operative one, and `usage.db` has never recorded a `timeout after 8.0s` error
+    since), and that a population of every call in the window describes the
+    synchronous review. Both figures below are the BLENDED population's, and the
+    trio itself is unchanged by #4673 — dated, and still #4345's to pin.
 
     The clause is therefore three things at once, asserted here: the window dates
     are in the text, the bound it compares against is named in the unit the bound is
@@ -518,3 +523,196 @@ def test_the_module_docstring_dates_the_latency_verdict_it_ships(tmp_path):
     hits = _lines_matching(_run(repo).stdout, r"SUMMED")
     assert len(hits) == 1, f"expected one line whose label contains SUMMED: {hits!r}"
     assert "8,750" in hits[0], hits[0]
+
+
+# ---------------------------------------------------------------------------
+# #4673 clause 3 — the sync path's own percentiles, beside the blended four
+# ---------------------------------------------------------------------------
+#
+# `latency_ms_per_call_*` is every non-error call in the window, and on live traffic
+# most of those are off-critical-path reviews: measured 2026-11-28 over the window
+# since 2026-11-23T23:00, blended p90 13,022 ms over 1,981 calls, while the last call
+# of each of 422 turns reads p90 9,290 ms with 0.0% over 20,000 ms and the remaining
+# 1,559 calls p90 13,763 ms. The nightly flag therefore compared the blended figure
+# with a deadline the blended population does not run on. `inner_voice_observations`
+# has no async column — `app/inner_voice/observer.py:_spawn` passes `async_call=` to
+# the call and it never reaches the row — so the separator available in the stored
+# data is POSITION, and the nodes below pin exactly what "the turn's last call" means:
+# the highest `sequence_in_turn`, error rows excluded on the same rule as the blended
+# four, and a row with no `turn_id` kept as its own turn.
+
+#: Three turns whose terminal call is the FAST one, as on live traffic. Blended
+#: non-error population: 1,000 / 2,000 / 3,000 / 7,000 / 7,100 / 8,000 / 8,100 /
+#: 9,000 / 9,100 (n 9) — nearest-rank p50 rank 5 = 7,100, p90 and p99 rank 9 = 9,100.
+#: Sync population: 1,000 / 2,000 / 3,000 (n 3) — p50 2,000, p90 and p99 3,000. Every
+#: rank differs, and `n` differs, so a recorder that mirrored one four for the other
+#: cannot pass. Turn C's trailing 60,000 ms ERROR row is the other half of the shape:
+#: a timed-out call's latency is its own deadline cut-off, so turn C's last call is the
+#: 3,000 ms review and not the failure after it.
+SPLIT_ROWS = [
+    {"latency_ms": 9000, "error": None, "turn_id": "tA"},
+    {"latency_ms": 9100, "error": None, "turn_id": "tA"},
+    {"latency_ms": 1000, "error": None, "turn_id": "tA"},
+    {"latency_ms": 8000, "error": None, "turn_id": "tB"},
+    {"latency_ms": 8100, "error": None, "turn_id": "tB"},
+    {"latency_ms": 2000, "error": None, "turn_id": "tB"},
+    {"latency_ms": 7000, "error": None, "turn_id": "tC"},
+    {"latency_ms": 7100, "error": None, "turn_id": "tC"},
+    {"latency_ms": 3000, "error": None, "turn_id": "tC"},
+    {"latency_ms": 60000, "error": "timeout after 12.0s (call_slow)", "turn_id": "tC"},
+]
+
+
+def _make_raw_db(repo: Path, rows: list[tuple]) -> Path:
+    """The live schema with `turn_id` nullable and `sequence_in_turn` caller-supplied.
+
+    `_make_db` fixes both — `turn_id TEXT NOT NULL`, sequence = insertion index — and
+    two of the properties below are about rows the standard helper cannot express: a
+    turn whose rows arrive out of sequence order, and rows carrying no turn at all.
+    """
+    db = repo / ".lloyd-data" / "usage.db"
+    conn = sqlite3.connect(str(db))
+    conn.execute("""CREATE TABLE inner_voice_observations (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL,
+        turn_id TEXT, sequence_in_turn INTEGER NOT NULL,
+        trigger TEXT NOT NULL, action TEXT NOT NULL, reason TEXT, content TEXT,
+        related_tool TEXT, input_tokens INTEGER, output_tokens INTEGER,
+        cache_read INTEGER, cache_create INTEGER, latency_ms INTEGER,
+        model TEXT, error TEXT, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)""")
+    for session_id, turn_id, seq, latency, error in rows:
+        conn.execute(
+            """INSERT INTO inner_voice_observations
+               (session_id, turn_id, sequence_in_turn, trigger, action, reason,
+                input_tokens, output_tokens, cache_read, cache_create,
+                latency_ms, model, error)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            ("s1", turn_id, seq, "assistant_message", "noop", "fixture row",
+             1000, 5, 0, 0, latency, "primary", error))
+    conn.commit()
+    conn.close()
+    return db
+
+
+def test_the_grader_reports_the_sync_percentiles_beside_unchanged_blended_four(tmp_path):
+    """Clause 3: four new keys over the LAST non-error call of each turn, and the
+    blended four keep their old population and their old values — the grader reports
+    both, it does not substitute one for the other."""
+    repo = _make_repo(tmp_path)
+    _make_db(repo, SPLIT_ROWS)
+    cost = _report(repo)["cost"]
+
+    assert cost["latency_ms_per_call_n"] == 9, cost
+    assert (cost["latency_ms_per_call_p50"], cost["latency_ms_per_call_p90"],
+            cost["latency_ms_per_call_p99"]) == (7100, 9100, 9100), cost
+
+    assert cost["sync_latency_ms_per_call_n"] == 3, cost
+    assert (cost["sync_latency_ms_per_call_p50"], cost["sync_latency_ms_per_call_p90"],
+            cost["sync_latency_ms_per_call_p99"]) == (2000, 3000, 3000), cost
+    # The two p90s are 6,100 ms apart on this fixture, so the figures the flag is
+    # ruled on cannot have come from each other.
+    assert cost["sync_latency_ms_per_call_p90"] != cost["latency_ms_per_call_p90"], cost
+
+
+def test_the_last_call_of_a_turn_is_chosen_by_sequence_not_row_order(tmp_path):
+    """`_rows` orders by `id`, so "the row I saw last" is the newest row, not the
+    turn's last call. `sequence_in_turn` is the writer's own order and decides."""
+    repo = _make_repo(tmp_path / "seq")
+    _make_raw_db(repo, [
+        ("s1", "tA", 3, 4000, None),      # the terminal review, inserted FIRST
+        ("s1", "tA", 1, 500, None),
+        ("s1", "tA", 2, 600, None),
+    ])
+    cost = _report(repo)["cost"]
+    assert cost["sync_latency_ms_per_call_n"] == 1, cost
+    assert (cost["sync_latency_ms_per_call_p50"], cost["sync_latency_ms_per_call_p90"],
+            cost["sync_latency_ms_per_call_p99"]) == (4000, 4000, 4000), cost
+
+    # And a turn whose terminal call is the ERROR row has no completed round-trip to
+    # report at all: the last non-error call is not promoted into its place.
+    repo2 = _make_repo(tmp_path / "err")
+    _make_raw_db(repo2, [("s1", "tA", 1, 900, None),
+                         ("s1", "tA", 2, 12000, "timeout after 12.0s")])
+    cost2 = _report(repo2)["cost"]
+    assert cost2["sync_latency_ms_per_call_n"] == 1, cost2
+    assert cost2["sync_latency_ms_per_call_p90"] == 900, cost2
+
+
+def test_a_row_with_no_turn_id_is_its_own_turn_not_one_shared_bucket(tmp_path):
+    """`turn_id` is nullable and the grader already tolerates it elsewhere. Keying the
+    sync population on `None` would fold every untagged row into a single turn and let
+    the slowest of them stand for all of them."""
+    repo = _make_repo(tmp_path)
+    _make_raw_db(repo, [("s1", None, 1, 100, None), ("s1", None, 2, 9000, None)])
+    cost = _report(repo)["cost"]
+    assert cost["sync_latency_ms_per_call_n"] == 2, cost
+    assert cost["sync_latency_ms_per_call_p50"] == 100, cost
+    assert cost["sync_latency_ms_per_call_p90"] == 9000, cost
+
+
+def test_the_sync_figures_are_none_for_a_window_whose_every_call_errored(tmp_path):
+    """#995's empty-distribution rule extended to the new keys: None, never 0 and
+    never the deadline the calls died on, with the int 0 count saying the grader
+    measured and found nothing."""
+    repo = _make_repo(tmp_path)
+    _make_db(repo, [{"latency_ms": 20000, "error": "timeout after 20.0s",
+                     "turn_id": "tA"},
+                    {"latency_ms": 12000, "error": "timeout after 12.0s (call_slow)",
+                     "turn_id": "tB"}])
+    cost = _report(repo)["cost"]
+    assert cost["sync_latency_ms_per_call_n"] == 0, cost
+    assert type(cost["sync_latency_ms_per_call_n"]) is int, cost
+    for key in ("sync_latency_ms_per_call_p50", "sync_latency_ms_per_call_p90",
+                "sync_latency_ms_per_call_p99"):
+        assert cost[key] is None, f"{key} fabricated {cost[key]!r} for an empty window"
+    assert cost["latency_ms_per_call_p90"] is None, cost
+
+
+def test_the_printed_report_gives_the_sync_figures_their_own_line(tmp_path):
+    """The printed block is what a human re-runs by hand, so the sync path needs its
+    own labelled line naming whose calls they are — otherwise this is #995 again, one
+    unlabelled unit beside another.
+
+    Two invariants owned by other nodes constrain the wording and are re-asserted
+    here: `_percentile_line` requires exactly ONE printed line carrying "per call"
+    with p50/p90/p99 (so this line is labelled TERMINAL REVIEW and says "last LLM
+    call of each of N turns" instead), and #995 requires exactly one `SUMMED` line.
+    """
+    repo = _make_repo(tmp_path)
+    _make_db(repo, SPLIT_ROWS)
+    out = _run(repo).stdout
+
+    assert out.count("observer ms TERMINAL REVIEW") == 1, out
+    hits = _lines_matching(out, r"p50.*p90.*p99")
+    assert len(hits) == 2, f"one blended line and one terminal line: {hits!r}"
+    per_call = _percentile_line(out)
+    assert "p90 9,100" in per_call, per_call
+    terminal = [ln for ln in hits if "TERMINAL REVIEW" in ln][0]
+    assert "p90 3,000" in terminal, terminal
+    assert "p90 9,100" not in terminal, terminal
+    assert "last LLM call of each of 3 turns" in terminal, terminal
+    assert "SUMMED" not in terminal, terminal
+    assert len(_lines_matching(out, r"SUMMED")) == 1, out
+
+
+def test_the_grader_docstring_names_the_operative_key_and_the_population():
+    """Clause 5, grader half. "The sync deadline sits BELOW p90 today" compared a
+    blended population against `timeout_seconds` — a key `thinking: true` had already
+    taken out of use, which is why `usage.db` holds 334 `timeout after 12.0s
+    (call_slow)` errors, 26 at 20.0s and zero at 8.0s. The replacement has to name the
+    key that answers, the fallback's status, and which calls each four is, or the next
+    reader draws the same false conclusion from the same numbers."""
+    doc = ast.get_docstring(ast.parse(GRADER.read_text(encoding="utf-8")))
+    assert doc, "iv_grade.py carries no module docstring to hold the ruling"
+
+    assert "sits BELOW p90 today" not in doc, doc
+    assert "thinking_timeout_seconds" in doc, doc
+    assert "non-thinking fallback" in doc, doc
+    assert "LAST non-error call of each turn" in doc, doc
+    assert "sync_latency_ms_per_call_" in doc, doc
+    assert "9,290 ms" in doc and "13,022 ms" in doc, doc
+    assert "timeout after 8.0s" in doc, doc
+    # The blended four keep their documented meaning alongside the new ones.
+    assert "async_timeout_seconds" in doc, doc
+    units = doc[doc.index("UNITS —"):doc.index("Usage:")]
+    assert "observer ms TERMINAL REVIEW" in units, units
+    assert "observer ms PER CALL" in units, units

@@ -30,7 +30,13 @@ them is per call:
     turns over 9,967 LLM calls = 8.4 calls/turn), so this is an order of
     magnitude larger than any single request.
   * `observer ms PER CALL` is p50/p90/p99 of `latency_ms` over LLM rows that
-    carry no error — the actual round-trip distribution.
+    carry no error — the actual round-trip distribution, BLENDING the two paths.
+  * `observer ms TERMINAL REVIEW` is the same four statistics over the LAST
+    non-error LLM call of each turn (keys `sync_latency_ms_per_call_*`) — the one
+    call in a turn that runs on the synchronous deadline. The blended four above
+    are the population `async_timeout_seconds` is read against; these are the
+    figure `thinking_timeout_seconds` means (or `timeout_seconds`, but only when
+    thinking is off).
   * `input tokens TOTALLED / turn` (key `input_tokens_per_turn`) is the same
     trap in tokens, and the same shape: its NUMERATOR is the observer calls' own
     `prompt_tokens` — what `app/inner_voice/observer.py` stamps into
@@ -50,24 +56,48 @@ them is per call:
     readings, with their dates, are in `architecture/inner-voice.md`'s
     `## Verification`.
 
-Every deadline in the subsystem (`inner_voice.observer.timeout_seconds`,
-`async_timeout_seconds`) is PER CALL, so only the second pair may be compared
+Every deadline in the subsystem (`inner_voice.observer.timeout_seconds` and the
+thinking-mode key that replaces it, `thinking_timeout_seconds`,
+`async_timeout_seconds`) is PER CALL, so only the per-call pairs may be compared
 to it. Printed alone, the summed line caused #458 to argue "mean observer
 latency is 25.8 s/turn against a 12 s deadline … the deadline is arithmetically
 doomed": both halves were unit errors. THAT ruling's own trio is dated here
 because for seven weeks it was not: window 2026-09-01 → 2026-09-17, n 9,606
 non-error calls, p50 1,750 / p90 4,090 / p99 9,231 ms (#995). Against the
 12,000 ms `async_timeout_seconds` — the only deadline #995 names beside its trio —
-that verdict was true. It was never true of the 8,000 ms
-`timeout_seconds` the two synchronous terminal calls have run on since Alan's
-#458 ruling of 2026-09-14 — #995's own triage recorded p99 9,231 ms sitting
-ABOVE that bound — and it is not true of traffic now: measured 2026-11-24 over
-`--since 2026-09-01`, p50 6,980 / p90 15,106 / p99 21,963 ms over 29,644
-non-error calls, 12,110 of them (40.9%) over the 8,000 ms. The sync deadline
-sits BELOW p90 today. `scripts/iv_metrics_record.py` carries these four keys and
-that bound into the nightly series as of #4345, so a later reader re-runs the
-row (`latency_ms_per_call_p90` beside `latency_p90_over_sync_deadline`) instead
-of re-deriving this paragraph by hand.
+that verdict was true. It was never true of the 8,000 ms `timeout_seconds`
+Alan's #458 ruling of 2026-09-14 set (#995's own triage recorded p99 9,231 ms
+sitting ABOVE that bound), and that value is not even the OPERATIVE bound any
+more: `config.yaml` ships `inner_voice.observer.thinking: true`, and
+`app/inner_voice/observer.py:_call_observer` then reads
+`thinking_timeout_seconds` (20,000 ms) and never reads `timeout_seconds` at all,
+which survives only as the non-thinking fallback. Measured 2026-11-28 over
+`~/lloyd-data/usage.db` since 2026-11-01, the recorded timeout errors are
+`timeout after 12.0s (call_slow)` and `timeout after 20.0s`, and
+`timeout after 8.0s` x0 — no live call has died on the 8 s value since thinking
+shipped.
+
+WHICH population is judged matters as much as which key: the plain
+`latency_ms_per_call_*` four are EVERY non-error call in the window, and most of
+them are off-critical-path reviews. Measured 2026-11-24 over `--since 2026-09-01`
+that population read p50 6,980 / p90 15,106 / p99 21,963 ms over 29,644 non-error
+calls, 12,110 of them (40.9%) over the 8,000 ms fallback — the subtraction #4345
+shipped as `latency_p90_over_sync_deadline`, drawn across a bound no live call reads
+and a population that is not the synchronous path the flag's name claims.
+`inner_voice_observations` records no async
+flag (`observer.py:_spawn` passes `async_call=` to the call and it never reaches
+the row), so the only separator this table gives is POSITION — the
+`sync_latency_ms_per_call_*` four are the LAST non-error call of each turn, which
+is that turn's synchronous terminal review, the one a spoken turn waits behind.
+Measured 2026-11-28 over the window since 2026-11-23T23:00: 1,981 non-error calls,
+blended p90 13,022 ms; 422 turns, last-call p90 9,290 ms with 0.0% over the
+20,000 ms bound; the remaining 1,559 calls p90 13,763 ms. The synchronous path is
+INSIDE its operative deadline while the async path is over its own
+(`async_timeout_seconds`, 12,000 ms) — a split no blended figure can state either
+way, and the reason the nightly flag is ruled on the sync-only p90 (#4673).
+`scripts/iv_metrics_record.py` carries both fours and the operative bound into the
+series, so a later reader re-runs the row (`sync_latency_ms_per_call_p90` beside
+`latency_p90_over_sync_deadline`) instead of re-deriving this paragraph by hand.
 
 Percentiles exclude error rows because a failed call's latency is its own
 deadline cut-off (stamped after the request was abandoned), not a completed
@@ -342,6 +372,18 @@ def _ms_text(value: int | None) -> str:
     return "not measured" if value is None else f"{value:,}"
 
 
+def _call_position(row: dict) -> tuple:
+    """Where an observation sits inside its turn, for last-call selection.
+
+    `sequence_in_turn` is the writer's own order; a row that recorded none sorts
+    before every numbered one, and `id` — which `_rows` orders by anyway — breaks a
+    tie, so which call is "last" is a property of the data and never of the order
+    this loop happened to visit rows in.
+    """
+    return (row["sequence_in_turn"] if row["sequence_in_turn"] is not None else -1,
+            row["id"])
+
+
 def _cost(rows: list[dict]) -> dict[str, Any]:
     turns = {r["turn_id"] for r in rows}
     llm = [r for r in rows if _was_llm_call(r)]
@@ -352,6 +394,24 @@ def _cost(rows: list[dict]) -> dict[str, Any]:
     # to assume it is `llm_calls`.
     lat_ok = sorted(r["latency_ms"] for r in llm
                     if not r["error"] and r["latency_ms"] is not None)
+    # The synchronous path on its own (#4673). `inner_voice_observations` has no
+    # async column and `observer.py:_spawn` passes `async_call=` to the call without
+    # it ever reaching the row, so POSITION is the only separator this table gives:
+    # the LAST non-error call of a turn is that turn's terminal review — the one a
+    # spoken turn waits behind, on `thinking_timeout_seconds` while thinking is on —
+    # and every earlier call is a mid-turn or off-critical-path review running on
+    # `async_timeout_seconds`. Same exclusion rule as `lat_ok` above. A turn whose
+    # rows carry no `turn_id` is its own bucket, so untagged rows can neither swallow
+    # one another nor displace a real terminal call.
+    last_call: dict[Any, dict] = {}
+    for r in llm:
+        if r["error"] or r["latency_ms"] is None:
+            continue
+        key = r["turn_id"] if r["turn_id"] is not None else f"no-turn-id-{r['id']}"
+        best = last_call.get(key)
+        if best is None or _call_position(r) > _call_position(best):
+            last_call[key] = r
+    lat_sync = sorted(r["latency_ms"] for r in last_call.values())
     in_tok = sum(r["input_tokens"] or 0 for r in rows)
     cached = sum(r["cache_read"] or 0 for r in rows)
     by_trigger: dict[str, dict[str, int]] = defaultdict(
@@ -399,6 +459,15 @@ def _cost(rows: list[dict]) -> dict[str, Any]:
         "latency_ms_per_call_p50": _percentile(lat_ok, 50),
         "latency_ms_per_call_p90": _percentile(lat_ok, 90),
         "latency_ms_per_call_p99": _percentile(lat_ok, 99),
+        # The same four statistics over the terminal review ALONE (#4673): `n` is the
+        # number of turns that recorded one. The blended four above stay exactly as
+        # published — they are the series' existing figure and the population
+        # `async_timeout_seconds` is read against — and these are the figure the
+        # synchronous bound means. `scripts/iv_metrics_record.py` mirrors all eight.
+        "sync_latency_ms_per_call_n": len(lat_sync),
+        "sync_latency_ms_per_call_p50": _percentile(lat_sync, 50),
+        "sync_latency_ms_per_call_p90": _percentile(lat_sync, 90),
+        "sync_latency_ms_per_call_p99": _percentile(lat_sync, 99),
         "by_trigger": {k: dict(v) for k, v in sorted(by_trigger.items())},
         "guard_by_safeguard": dict(by_safeguard.most_common()),
         "models": dict(Counter(r["model"] or "?" for r in rows)),
@@ -519,6 +588,18 @@ def main() -> int:
           f"  p90 {_ms_text(c['latency_ms_per_call_p90'])}"
           f"  p99 {_ms_text(c['latency_ms_per_call_p99'])}"
           f"   (per call, ms; {c['latency_ms_per_call_n']:,} LLM calls with no error)")
+    # The synchronous path separated out (#4673): the plain line above blends the
+    # terminal review with the off-critical-path reviews, and the two run on different
+    # deadlines, so a breach of one is not a breach of the other.
+    # The label avoids the words "per call" on purpose: `_percentile_line` in
+    # `tests/test_iv_grade_latency.py` asserts exactly ONE printed line carries that
+    # phrase with p50/p90/p99, and that line is #995's blended one.
+    print(f"  observer ms TERMINAL REVIEW    "
+          f"p50 {_ms_text(c['sync_latency_ms_per_call_p50'])}"
+          f"  p90 {_ms_text(c['sync_latency_ms_per_call_p90'])}"
+          f"  p99 {_ms_text(c['sync_latency_ms_per_call_p99'])}"
+          f"   (last LLM call of each of {c['sync_latency_ms_per_call_n']:,} turns;"
+          f" the round-trip a spoken turn waits behind, not the blended window)")
     print(f"  cache hit rate         {c['cache_hit_rate']}"
           f"{'   (0.0 means vLLM lacks --enable-prompt-tokens-details)' if not c['cache_hit_rate'] else ''}")
     print(f"  served by              {c['models']}")

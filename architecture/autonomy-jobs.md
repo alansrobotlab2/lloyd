@@ -1507,11 +1507,26 @@ errored, so it turns "the observer seems quiet today" into a trend with a bound
 on it. Since #4345 the same row also carries the per-call latency percentiles
 (`latency_ms_per_call_p50/p90/p99`) and `latency_p90_over_sync_deadline`, judged
 against the observer's own deadline as read from config rather than against a guessed
-bound (`sync_deadline_ms` 8,000 from `inner_voice.observer.timeout_seconds`, measured
-2026-11-26), so the series now asks whether the verdicts arrive *in time* and not only
-whether they arrive — and a percentile stays `None` on an empty sample rather than
-being written as 0. Where that bound sits is a ruling and not an implementation detail, so it
-lives in `DEFAULT_THRESHOLD` in the recorder and is deliberately not copied here.
+bound. Which deadline, and over which calls, is what #4673 corrected: the observer
+takes `inner_voice.observer.thinking_timeout_seconds` — **20,000 ms** — whenever
+`inner_voice.observer.thinking` is true, which is what `config.yaml` ships, and reads
+`inner_voice.observer.timeout_seconds` (8,000 ms) only as the non-thinking fallback,
+so a row stores `sync_deadline_ms` 20,000 with `sync_deadline_source` naming the
+thinking key, and the flag `latency_p90_over_sync_deadline` is ruled on
+`sync_latency_ms_per_call_p90` — the LAST LLM call of each turn, the terminal review a
+spoken turn waits behind — and not on the blended p90, which is mostly off-critical-path
+reviews running on `async_timeout_seconds`. Those are two separate figures, and until
+#4673 the row had only the blended one: measured 2026-11-28 over the window since
+2026-11-23T23:00, blended p90 **13,022 ms** over every non-error call beside a
+sync-only p90 of **9,290 ms** over 422 terminal reviews, none of them over 20,000 ms.
+A false flag therefore does not mean nothing is over a deadline — the live breach on
+that traffic is the async path's, its p90 13,763 ms against `async_timeout_seconds`
+12,000 ms, which #4673 deliberately leaves unflagged as a scope ruling. So the series
+asks whether the verdicts arrive *in time* for the turn that waits behind one, and not
+only whether they arrive — and a percentile stays `None` on an empty sample rather than
+being written as 0. Where the dropped-rate threshold sits is a ruling too, and not an
+implementation detail, so it lives in `DEFAULT_THRESHOLD` in the recorder and is
+deliberately not copied here.
 This is the group's rarest shape — a report that has a consumer, and the consumer
 is its own recorder: the median over the last `DEFAULT_WINDOW_ROWS` (7) UTC
 nights — nights, not rows, one rate each, per #4623 — decides a sustained breach

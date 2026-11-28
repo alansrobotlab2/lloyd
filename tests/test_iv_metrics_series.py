@@ -2529,6 +2529,18 @@ _KEYS_ADDED_BY_4345 = {
     "latency_p90_over_sync_deadline",
 }
 
+#: What #4673 adds: the same four per-call figures over the SYNCHRONOUS path alone
+#: (the grader's last-LLM-call-of-each-turn population), which is the figure
+#: `latency_p90_over_sync_deadline` is now ruled on. #4345's seven keys keep their
+#: names and their values — the blended four stay the published trend and the
+#: population `async_timeout_seconds` is read against — and only which p90 the flag
+#: subtracts changed. Kept as its own set for the same reason as the one above: the
+#: comment there is #1874's claim about the row at #1874's time.
+_KEYS_ADDED_BY_4673 = {
+    "sync_latency_ms_per_call_n", "sync_latency_ms_per_call_p50",
+    "sync_latency_ms_per_call_p90", "sync_latency_ms_per_call_p99",
+}
+
 
 def _row_1874(report: dict) -> dict:
     return iv_metrics_record._row(report, window_hours=26.0,
@@ -2602,9 +2614,18 @@ def test_the_miss_counts_are_added_without_changing_any_existing_field():
     """
     row = _row_1874(_REPORT_1874)
     assert set(row) == (_KEYS_BEFORE_1874 | {"miss_checked", "miss_corrected"}
-                        | _KEYS_ADDED_BY_4345), (
+                        | _KEYS_ADDED_BY_4345 | _KEYS_ADDED_BY_4673), (
         f"extra={set(row) - _KEYS_BEFORE_1874}, "
-        f"missing={(_KEYS_BEFORE_1874 | _KEYS_ADDED_BY_4345) - set(row)}")
+        f"missing={(_KEYS_BEFORE_1874 | _KEYS_ADDED_BY_4345 | _KEYS_ADDED_BY_4673)
+                   - set(row)}")
+    # #4673's four arrive on a report that never carried them, and they arrive the way
+    # #4345's arrive on the same report: the count through `_count` (so 0, the int the
+    # recorder always stores for an absent count) and each percentile as null, never a
+    # 0 ms that would read back as the fastest terminal review on record.
+    for key in ("sync_latency_ms_per_call_p50", "sync_latency_ms_per_call_p90",
+                "sync_latency_ms_per_call_p99"):
+        assert row[key] is None, f"{key}={row[key]!r} fabricated a figure"
+    assert row["sync_latency_ms_per_call_n"] == 0, row["sync_latency_ms_per_call_n"]
 
     expected = {
         "window_hours": 26.0,
@@ -2968,10 +2989,40 @@ def test_the_three_newest_rows_are_frequency_rising_and_cost_flat_and_the_doc_sa
 #     the verdict with the observations untouched — which a millisecond literal typed
 #     into the recorder could not do, and #458 is what happens when one is.
 #
-#: The one config key the flag reads, at the bound `config.yaml` carries today. The
-#: fixture writes it rather than copying the tracked `config.yaml`, so the test says
-#: which bound it means instead of inheriting one it does not name.
-SYNC_DEADLINE_CONFIG = "inner_voice:\n  observer:\n    timeout_seconds: 8\n"
+#: The bound the flag reads, stated at BOTH keys and with the branch key stated too.
+#: #4345's fixture carried `timeout_seconds: 8` and no `thinking` key at all, which is
+#: not a config anyone runs: `app/inner_voice/observer.py:_call_observer` defaults
+#: `thinking` to True, so that fixture asked the recorder for the bound of a thinking
+#: call and the only number in the file belonged to the non-thinking path. #4673 is
+#: that defect in the shipped config, so a fixture now has to say which branch it
+#: means before it can say what the bound is. Written here rather than copied from the
+#: tracked `config.yaml` for the same reason #4345 wrote one: the test names its bound.
+_OBSERVER_KEYS = "inner_voice:\n  observer:\n"
+THINKING_DEADLINE_CONFIG = (
+    _OBSERVER_KEYS + "    thinking: true\n    timeout_seconds: 8\n"
+    "    thinking_timeout_seconds: 20\n")
+#: The same two numbers with thinking off: the operative bound becomes the plain key's.
+NON_THINKING_DEADLINE_CONFIG = (
+    _OBSERVER_KEYS + "    thinking: false\n    timeout_seconds: 8\n"
+    "    thinking_timeout_seconds: 20\n")
+#: Thinking on with the thinking bound MISSING. `config.yaml` never ships this, but the
+#: observer answers it from its own in-code default (`cfg.get("thinking_timeout_seconds",
+#: 20)`), and the recorder must not: a bound it made up is unreadable in the series five
+#: hundred rows on, so the row says it could not find the key instead of repeating a
+#: number it found nowhere. The plain 8 s key is present in the same file and is NOT the
+#: answer — that is the whole defect, one config write away from happening again.
+THINKING_WITHOUT_BOUND_CONFIG = (
+    _OBSERVER_KEYS + "    thinking: true\n    timeout_seconds: 8\n")
+#: Thinking on with the thinking bound sitting at 8 s — the SAME number the plain key
+#: carries. Two reasons. It is the number that makes the split fixture below straddle the
+#: bound (sync p90 4,000 ms inside it, blended p90 9,000 ms outside), and it is the number
+#: that makes the overlay test bite: raising `thinking_timeout_seconds` to 20 flips the
+#: flag while `timeout_seconds: 8` sits unchanged in both rows, so a recorder still
+#: reading the plain key could not produce the flip at all.
+RAISED_FROM_DEADLINE_CONFIG = (
+    _OBSERVER_KEYS + "    thinking: true\n    timeout_seconds: 8\n"
+    "    thinking_timeout_seconds: 8\n")
+RAISE_THINKING_BOUND_YAML = "inner_voice:\n  observer:\n    thinking_timeout_seconds: 20\n"
 
 #: Ten completed round-trips, 1 s through 10 s, one per turn. `_percentile` is
 #: nearest-rank, so over n = 10 the ranks are 5 / 9 / 10 and the trio is
@@ -2981,21 +3032,24 @@ SYNC_DEADLINE_CONFIG = "inner_voice:\n  observer:\n    timeout_seconds: 8\n"
 ROUND_TRIP_LADDER_MS = [1000, 2000, 3000, 4000, 5000, 6000, 7000, 8000, 9000, 10000]
 
 
-def _make_config_repo(tmp_path: Path) -> Path:
-    """A fixture repo that can answer the bound question — and answers it at 8 s.
+def _make_config_repo(tmp_path: Path, config: str = THINKING_DEADLINE_CONFIG) -> Path:
+    """A fixture repo that can answer the bound question — and answers it at `config`.
 
     `_make_repo`'s `app` chain is the grader's, which is stdlib-only by the rule in
     `tests/fixture_checkout.py`, and `app/config.py` is not in it and not stdlib-only:
     it imports `yaml` and `app.atomic_io`. A plain fixture repo therefore has no bound
     to read and the recorder stores a null flag naming that — the honest arm, tested
-    on its own below. The two tests that need a flag which DECIDES need the chain, and
+    on its own below. The tests that need a flag which DECIDES need the chain, and
     these three files are the whole of it (`app/paths.py` is already copied), so the
     bound under test is a value in a fixture `config.yaml` rather than the machine's.
+
+    The default is the thinking config because that is the branch `config.yaml` ships
+    and so the branch production is in; the tests that want the other arm pass it.
     """
     repo = _make_repo(tmp_path)
     for rel in ("app/config.py", "app/atomic_io.py"):
         shutil.copy2(ROOT / rel, repo / rel)
-    (repo / "config.yaml").write_text(SYNC_DEADLINE_CONFIG, encoding="utf-8")
+    (repo / "config.yaml").write_text(config, encoding="utf-8")
     return repo
 
 
@@ -3004,6 +3058,43 @@ def _ladder_rows() -> list[dict]:
     return [{"latency_ms": ms, "turn_id": f"trip{i}",
              "created_at": NOW_LOCAL - datetime.timedelta(hours=25 - i)}
             for i, ms in enumerate(ROUND_TRIP_LADDER_MS)]
+
+
+#: Four turns of three calls each: two off-critical-path reviews at 9,000 ms and then
+#: the terminal review at 1,000-4,000 ms. Insertion order is `sequence_in_turn` order in
+#: `_make_db`, so the last row of each triple is that turn's last call — the synchronous
+#: one.
+#:
+#: Blended, nearest-rank over all twelve (1,000 / 2,000 / 3,000 / 4,000 then eight
+#: × 9,000): p50 rank 6 = 9,000, p90 rank 11 = 9,000, p99 rank 12 = 9,000. Over the
+#: terminal calls alone (n 4): p50 2,000 / p90 4,000 / p99 4,000. The two populations are
+#: 5,000 ms apart at p90 and straddle the 8,000 ms bound from opposite sides, which is
+#: what makes the flag's choice of POPULATION observable rather than merely asserted: a
+#: recorder still ruling on the blended p90 stores True at that bound, and one ruling on
+#: the sync p90 stores False. Same rows, same grader run, one flag.
+SPLIT_REVIEW_MS = 9000
+SPLIT_TERMINAL_MS = [1000, 2000, 3000, 4000]
+
+
+def _split_rows() -> list[dict]:
+    """The twelve observations: six 9,000 ms reviews then a 1,000-4,000 ms terminal one.
+
+    Spread over the 26-hour window so every row is inside any `--hours 26` bound, with
+    `trigger` left at the helper's `assistant_message`: what makes a call the synchronous
+    one here is its POSITION in the turn, which is the only separator
+    `inner_voice_observations` carries — `_spawn` passes `async_call=` to the call and
+    that never reaches the row.
+    """
+    rows = []
+    for turn, terminal in enumerate(SPLIT_TERMINAL_MS):
+        base = NOW_LOCAL - datetime.timedelta(hours=25 - turn * 3)
+        rows.append({"latency_ms": SPLIT_REVIEW_MS, "turn_id": f"turn{turn}",
+                     "created_at": base})
+        rows.append({"latency_ms": SPLIT_REVIEW_MS, "turn_id": f"turn{turn}",
+                     "created_at": base + datetime.timedelta(minutes=5)})
+        rows.append({"latency_ms": terminal, "turn_id": f"turn{turn}",
+                     "created_at": base + datetime.timedelta(minutes=10)})
+    return rows
 
 
 def _pipe_row(repo: Path, since: str, out: Path,
@@ -3027,8 +3118,12 @@ def _pipe_row(repo: Path, since: str, out: Path,
 def test_a_window_with_no_completed_call_stores_the_percentiles_as_null(tmp_path):
     """#4345 clause 2: n 0 with three nulls, and the flag null beside them.
 
-    Two config-carrying fixture repos, one pipe each, both at the same 8 s bound so a
-    null below cannot be blamed on a missing config:
+    Two config-carrying fixture repos, one pipe each, both at the same 20 s thinking
+    bound so a null below cannot be blamed on a missing config. #4673 re-based this
+    node's `sync_deadline_ms` expectation from 8000 to 20000 and added the four
+    sync-path keys to it: the fixture is the thinking branch `config.yaml` ships, and
+    an all-error window is the one shape where BOTH populations are empty at once, so
+    it is where the new keys' null rule belongs.
 
       * every observation errored — the shape `tests/test_iv_grade_latency.py`'s
         all-error node builds, and the reason percentiles exclude error rows at all:
@@ -3061,9 +3156,22 @@ def test_a_window_with_no_completed_call_stores_the_percentiles_as_null(tmp_path
         assert unmeasured[key] is None, (
             f"{key} stored {unmeasured[key]!r} over a window with no completed call; "
             "only null says 'nothing was measured' without also reading 'it was fast'")
-    assert unmeasured["sync_deadline_ms"] == 8000, unmeasured["sync_deadline_source"]
+    assert unmeasured["sync_deadline_ms"] == 20000, unmeasured["sync_deadline_source"]
+    assert unmeasured["sync_deadline_source"] == (
+        "inner_voice.observer.thinking_timeout_seconds"), unmeasured
     assert unmeasured["latency_p90_over_sync_deadline"] is None, (
         "a flag of False here would be a verdict on nothing; only None is honest")
+
+    # #4673 clause 4's null half, on the same window: the sync population is empty when
+    # every call errored, so its count is the int 0 and its three percentiles are null —
+    # a stored 0 ms p90 would file this night as the fastest terminal review on record,
+    # and a flag computed against a missing p90 would be a verdict on nothing.
+    assert unmeasured["sync_latency_ms_per_call_n"] == 0, unmeasured
+    assert type(unmeasured["sync_latency_ms_per_call_n"]) is int, unmeasured
+    for key in ("sync_latency_ms_per_call_p50", "sync_latency_ms_per_call_p90",
+                "sync_latency_ms_per_call_p99"):
+        assert unmeasured[key] is None, (
+            f"{key} stored {unmeasured[key]!r} over a window with no completed call")
 
     assert measured["latency_ms_per_call_n"] == 10, measured
     assert (measured["latency_ms_per_call_p50"], measured["latency_ms_per_call_p90"],
@@ -3074,39 +3182,125 @@ def test_a_window_with_no_completed_call_stores_the_percentiles_as_null(tmp_path
             f"{key}={measured[key]!r} is not a number on a window that had calls")
 
 
+def test_the_row_names_the_deadline_the_observer_actually_applies(tmp_path):
+    """#4673 clause 1: `sync_deadline_source` names the key that answered, and the key
+    that answers depends on `thinking` — which is the branch #4345 never reproduced.
+
+    Three fixture configs, three pipes, identical observations:
+
+      * `thinking: true` with `timeout_seconds: 8` and `thinking_timeout_seconds: 20` —
+        the shape `config.yaml` ships. The row must carry 20,000 ms and name the THINKING
+        key: `app/inner_voice/observer.py:_call_observer` computes
+        `thinking = bool(cfg.get("thinking", True))` and takes the thinking timeout, so
+        8,000 is a number no call reads.
+      * the same file with `thinking: false`: 8,000 ms naming the plain key, because
+        that is the only arm where it is operative.
+      * the same file with `thinking: true` and NO thinking timeout at all: a null bound
+        naming the thinking key. The observer answers that config with its own in-code
+        default of 20 s; this script must not, because a fallback it invented is
+        indistinguishable, five hundred rows on, from a bound somebody set.
+
+    The third arm is the case #4345's fixtures never expressed — they carried
+    `timeout_seconds` and no `thinking` key, which the observer's default resolves to the
+    thinking branch with no value in it.
+    """
+    since = _iso(NOW_LOCAL - datetime.timedelta(hours=26))
+    arms = {}
+    for label, config in (("thinking", THINKING_DEADLINE_CONFIG),
+                          ("non-thinking", NON_THINKING_DEADLINE_CONFIG),
+                          ("thinking-unset-bound", THINKING_WITHOUT_BOUND_CONFIG)):
+        repo = _make_config_repo(tmp_path / label)
+        (repo / "config.yaml").write_text(config, encoding="utf-8")
+        _make_db(repo, _ladder_rows())
+        arms[label] = _pipe_row(repo, since, repo / f"{label}.jsonl")
+
+    thinking = arms["thinking"]
+    assert thinking["sync_deadline_ms"] == 20000, thinking
+    assert thinking["sync_deadline_source"] == (
+        "inner_voice.observer.thinking_timeout_seconds"), thinking
+    assert thinking["latency_ms_per_call_p90"] == 9000, thinking
+    assert thinking["latency_p90_over_sync_deadline"] is False, (
+        "9,000 ms p90 is 11,000 ms inside the operative 20 s bound; a row calling that "
+        "a breach is reading `timeout_seconds`, which thinking: true does not read")
+
+    plain = arms["non-thinking"]
+    assert plain["sync_deadline_ms"] == 8000, plain
+    assert plain["sync_deadline_source"] == "inner_voice.observer.timeout_seconds", plain
+    assert plain["latency_p90_over_sync_deadline"] is True, plain
+
+    undecided = arms["thinking-unset-bound"]
+    assert undecided["sync_deadline_ms"] is None, undecided
+    assert undecided["latency_p90_over_sync_deadline"] is None, undecided
+    assert "inner_voice.observer.thinking_timeout_seconds" in (
+        undecided["sync_deadline_source"]), undecided["sync_deadline_source"]
+    assert "inner_voice.observer.timeout_seconds" not in (
+        undecided["sync_deadline_source"]), (
+        "the row named the non-thinking key as the missing one: with thinking on, the "
+        "key that is missing is the thinking one, and `timeout_seconds` is not a bound "
+        "this config's calls would have used")
+
+    # Clause 1's second sentence, checked in the source: neither bound may be typed into
+    # the recorder, so the thinking arm is derived the same way #4345 ruled the plain arm
+    # must be. #4345 pinned "8000"; the mistake it guards against is symmetric, and a
+    # `20000` here would survive exactly as long as the thinking timeout stayed at 20.
+    source = RECORDER.read_text(encoding="utf-8")
+    assert "8000" not in source, source
+    assert "20000" not in source, (
+        "the recorder carries the thinking bound as a millisecond literal, so retuning "
+        "`thinking_timeout_seconds` would leave every later row judging the flag against "
+        "a deadline nobody set — the #4673 defect re-created one key over")
+
+
 def test_the_p90_verdict_follows_the_bound_in_config_and_not_the_rows(tmp_path):
-    """#4345 clause 3: one unchanged p90, two bounds, two verdicts.
+    """#4345 clause 3, re-based by #4673 clause 2: one unchanged p90, two bounds, two
+    verdicts — and the bound that moves is the THINKING one.
 
     Same fixture, same observations, same output of the grader — two runs of the pipe,
-    the second carrying `LLOYD_CONFIG_OVERLAY` raising `timeout_seconds` from 8 to 20.
-    p90 is 9,000 ms in both rows, and the flag goes true → false with nothing but the
-    bound having moved. That is what "derived from `app.config.CONFIG`" has to mean: a
-    millisecond literal copied into the recorder would have printed 8000 twice and
-    ruled true twice, and the series would have kept judging 2027's traffic against
-    this year's deadline.
+    the second carrying `LLOYD_CONFIG_OVERLAY` raising `thinking_timeout_seconds` from 8
+    to 20. Blended p90 is 9,000 ms in both rows and the flag goes true → false with
+    nothing but the bound having moved. That is what "derived from `app.config.CONFIG`"
+    has to mean: a millisecond literal copied into the recorder would have printed 8000
+    twice and ruled true twice, and the series would have kept judging 2027's traffic
+    against this year's deadline.
 
-    The provenance pair is the other half of the clause, and it is asserted on both
-    rows: `sync_deadline_ms` is the value and `sync_deadline_source` names the config
-    key it came from, the shape `threshold`/`threshold_source` already use two lines
-    below in the same block.
+    #4345 wrote this node with the overlay on `timeout_seconds` and asserted
+    `sync_deadline_source` was EQUAL across the two rows — an assertion that passed only
+    because the recorder read exactly that one key. The fixture now carries `thinking:
+    true` with `timeout_seconds: 8` unchanged in both runs, which makes the same overlay
+    shape bite the new way: raising the non-thinking key leaves the flag exactly where it
+    was (the arm below), and only raising the thinking key moves it. A recorder that
+    picked the wrong branch produces a false verdict on one of those two rows, and the
+    row that is wrong is the one that names a key the run was never asked to change.
     """
-    repo = _make_config_repo(tmp_path)
+    repo = _make_config_repo(tmp_path, RAISED_FROM_DEADLINE_CONFIG)
     _make_db(repo, _ladder_rows())
     since = _iso(NOW_LOCAL - datetime.timedelta(hours=26))
 
     ruled = _pipe_row(repo, since, repo / "at-8s.jsonl")
     assert ruled["latency_ms_per_call_p90"] == 9000, ruled
+    assert ruled["sync_latency_ms_per_call_p90"] == 9000, (
+        "one call per turn, so the sync population IS the blended one here; the fixture "
+        "that separates them is the node below")
     assert ruled["sync_deadline_ms"] == 8000, ruled
-    assert ruled["sync_deadline_source"] == "inner_voice.observer.timeout_seconds", ruled
+    assert ruled["sync_deadline_source"] == (
+        "inner_voice.observer.thinking_timeout_seconds"), ruled
     assert ruled["latency_p90_over_sync_deadline"] is True, ruled
 
-    overlay = repo.parent / "raise-the-bound.yaml"
-    overlay.write_text("inner_voice:\n  observer:\n    timeout_seconds: 20\n",
-                       encoding="utf-8")
+    quiet = _pipe_row(repo, since, repo / "plain-key-raised.jsonl", extra_env={
+        "LLOYD_CONFIG_OVERLAY": str(_overlay(repo, "plain-bound.yaml",
+                                             "    timeout_seconds: 20\n"))})
+    assert quiet["sync_deadline_ms"] == 8000, (
+        "moving `timeout_seconds` moved the bound while thinking was on, so the flag is "
+        "still ruled on the key a thinking call never reads")
+    assert quiet["latency_p90_over_sync_deadline"] is True, quiet
+
+    overlay = _overlay(repo, "raise-the-thinking-bound.yaml",
+                       "    thinking_timeout_seconds: 20\n")
     raised = _pipe_row(repo, since, repo / "at-20s.jsonl",
                        extra_env={"LLOYD_CONFIG_OVERLAY": str(overlay)})
     assert raised["latency_ms_per_call_p90"] == ruled["latency_ms_per_call_p90"] == 9000, (
-        "the p90 moved, so the two rows no longer differ only by the bound")
+        "the blended p90 moved, so the two rows no longer differ only by the bound")
+    assert raised["sync_latency_ms_per_call_p90"] == 9000, raised
     assert raised["sync_deadline_ms"] == 20000, raised
     assert raised["sync_deadline_source"] == ruled["sync_deadline_source"], raised
     assert raised["latency_p90_over_sync_deadline"] is False, (
@@ -3116,10 +3310,70 @@ def test_the_p90_verdict_follows_the_bound_in_config_and_not_the_rows(tmp_path):
     # The clause's "not a literal 8000" is a claim about the source, so it is checked
     # in the source: no millisecond figure of this size may appear anywhere in the
     # recorder, which is what keeps a retuned `config.yaml` honest for the next author
-    # rather than only for the two rows above.
+    # rather than only for the rows above. (The same check for `20000` is in the node
+    # above, where the thinking branch is the subject.)
     assert "8000" not in RECORDER.read_text(encoding="utf-8"), (
         "the recorder carries a millisecond literal again, so retuning the deadline in "
         "config.yaml would leave every later row judging p90 against a bound nobody set")
+
+
+def _overlay(repo: Path, name: str, body: str) -> Path:
+    """A `LLOYD_CONFIG_OVERLAY` file under `repo.parent`, carrying one observer key."""
+    path = repo.parent / name
+    path.write_text(_OBSERVER_KEYS + body, encoding="utf-8")
+    return path
+
+
+def test_the_deadline_flag_is_ruled_on_the_sync_path_p90(tmp_path):
+    """#4673 clause 4: the flag subtracts the terminal review's p90, not the window's.
+
+    Twelve calls in four turns, six off-critical-path reviews at 9,000 ms and one
+    terminal review per turn at 1,000-4,000 ms (see `_split_rows`), against a thinking
+    bound of 8 s:
+
+      * blended p90 9,000 ms — OVER the bound.
+      * sync p90 4,000 ms — inside it.
+
+    The row must store False and keep the blended 9,000 beside it. That single
+    combination is the whole item: #4345 ruled on the blended figure, so a window whose
+    synchronous calls were comfortably inside the deadline still filed a breach, which
+    is the flag that has read true on every nightly row since and the number
+    `architecture/inner-voice.md` used to say the barge-in question "turns on".
+
+    A second arm lowers the same bound under the sync p90 to show the flag is not simply
+    pinned false: at a 3 s thinking bound the terminal review's own p90 is over it, the
+    flag reads True, and the blended figure in the row has not moved. The null arms —
+    either side missing — are the all-error window above and the no-config checkout
+    below, where the bound is absent while both p90s are present.
+    """
+    repo = _make_config_repo(tmp_path, RAISED_FROM_DEADLINE_CONFIG)
+    _make_db(repo, _split_rows())
+    since = _iso(NOW_LOCAL - datetime.timedelta(hours=26))
+
+    row = _pipe_row(repo, since, repo / "split.jsonl")
+    assert row["latency_ms_per_call_n"] == 12, row
+    assert row["latency_ms_per_call_p90"] == 9000, row
+    assert row["sync_latency_ms_per_call_n"] == 4, row
+    assert row["sync_latency_ms_per_call_p50"] == 2000, row
+    assert row["sync_latency_ms_per_call_p90"] == 4000, row
+    assert row["sync_latency_ms_per_call_p99"] == 4000, row
+    assert row["sync_deadline_ms"] == 8000, row
+    assert row["latency_p90_over_sync_deadline"] is False, (
+        "the flag was ruled on the blended 9,000 ms: the terminal review this window "
+        "actually waits behind finished in 4,000 ms, inside the 8,000 ms bound")
+    assert row["latency_ms_per_call_p90"] == 9000, (
+        "the blended p90 left the row when the flag stopped using it, and the series' "
+        "existing trend and the async path's population went with it")
+
+    under = _pipe_row(repo, since, repo / "split-under.jsonl", extra_env={
+        "LLOYD_CONFIG_OVERLAY": str(_overlay(
+            repo, "bound-under-sync.yaml", "    thinking_timeout_seconds: 3\n"))})
+    assert under["latency_ms_per_call_p90"] == row["latency_ms_per_call_p90"] == 9000, under
+    assert under["sync_latency_ms_per_call_p90"] == 4000, under
+    assert under["sync_deadline_ms"] == 3000, under
+    assert under["latency_p90_over_sync_deadline"] is True, (
+        "the flag never reads true at all: it is not a constant with a subtraction next "
+        "to it")
 
 
 def test_a_repo_with_no_config_to_read_stores_a_null_flag_that_names_the_key(tmp_path):
@@ -3140,12 +3394,24 @@ def test_a_repo_with_no_config_to_read_stores_a_null_flag_that_names_the_key(tmp
     assert row["sync_deadline_ms"] is None, row
     assert row["latency_p90_over_sync_deadline"] is None, row
     # Prefix asserted, not the punctuation after it: the shipped string is
-    # `unavailable (ModuleNotFoundError): inner_voice.observer.timeout_seconds`, and
-    # both halves are the point. A bare `unavailable` would say something failed
-    # without saying which bound left the row, so a reader of a null flag could not
-    # tell this from any other source failure the series might one day carry.
+    # `unavailable (ModuleNotFoundError): inner_voice.observer.thinking_timeout_seconds
+    # / inner_voice.observer.timeout_seconds`, and both halves are the point. A bare
+    # `unavailable` would say something failed without saying which bound left the row,
+    # so a reader of a null flag could not tell this from any other source failure the
+    # series might one day carry.
+    #
+    # #4673 adds the other half of the naming: with no config there is no `thinking` flag
+    # either, so the row cannot know WHICH of the two keys was operative and names both
+    # rather than guessing the branch. It must not name only the non-thinking key — that
+    # is how a five-week run of rows came to state a fallback as a bound.
     assert row["sync_deadline_source"].startswith("unavailable"), row
+    assert "inner_voice.observer.thinking_timeout_seconds" in (
+        row["sync_deadline_source"]), row["sync_deadline_source"]
     assert "inner_voice.observer.timeout_seconds" in row["sync_deadline_source"], row
+    # And the null flag here is the null-from-no-bound, not a null-from-no-latency: the
+    # grader's two p90s are computed without config and are both in the row, so this is
+    # clause 4's "either number missing" half seen from the bound side.
+    assert row["sync_latency_ms_per_call_p90"] == 9000, row
 
 
 def test_the_architecture_doc_blames_the_recorder_and_states_the_bound():

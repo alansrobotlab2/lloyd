@@ -427,17 +427,46 @@ mirror agreed on the absence — 69 rows, 0 per-call keys, both files, measured
 2026-11-24. Naming the mirror as the dropper was wrong twice over: it blamed a
 byte copy for a filter, and it sent the fix to the one file that had none.
 
-**The bound the percentiles are read against is the observer's synchronous
-per-call deadline**: `inner_voice.observer.timeout_seconds`, 8,000 ms — Alan's
-#458 ruling. Each nightly row now carries that bound with its source
-(`sync_deadline_ms` / `sync_deadline_source`) and the verdict as
+**The bound the percentiles are read against is the deadline the observer actually
+applies, and that is a branch, not a key**:
+`app/inner_voice/observer.py:_call_observer` takes
+`inner_voice.observer.thinking_timeout_seconds` — **20,000 ms** — whenever
+`inner_voice.observer.thinking` is true, which is what `config.yaml` ships, and
+reads `inner_voice.observer.timeout_seconds` (8,000 ms, Alan's #458 ruling) ONLY as
+the non-thinking fallback. Each nightly row carries that bound together with the key
+that answered (`sync_deadline_ms` / `sync_deadline_source`) and the verdict as
 `latency_p90_over_sync_deadline`, null rather than false when the window had no
-completed round-trip (#1874's rule). Measured 2026-11-24 over `--since
-2026-09-01`: p50 6,980 / p90 15,106 / p99 21,963 ms over 29,644 non-error calls,
-12,110 of them (40.9%) over the bound. So the spoken-path question #4216's
-addendum asks — is the synchronous terminal review too slow to be waited behind
-by a barge-in — turns on 15,106 ms against 8,000 ms, and it is now a question a
-series can answer; the ruling itself is owed once three rows carry the keys.
+completed round-trip (#1874's rule).
+
+Until #4673 the recorder read the fallback key, and compared it against a BLENDED
+p90 — every non-error call in the window, whose majority is off-critical-path reviews
+running on `async_timeout_seconds`. Every row since #4345 therefore stored
+`latency_p90_over_sync_deadline: true` against 8,000 ms while
+`~/lloyd-data/usage.db` since 2026-11-01 holds 334 `timeout after 12.0s (call_slow)`
+errors, 26 `timeout after 20.0s`, and **zero `timeout after 8.0s`**: the bound the row
+named had never been the one a live call died on. That blended population, measured
+2026-11-24 over `--since 2026-09-01`, read p50 6,980 / p90 15,106 / p99 21,963 ms over
+29,644 non-error calls, 12,110 of them (40.9%) over 8,000 ms. Re-measured 2026-11-28
+over the window since 2026-11-23T23:00 and split by path — the grader's
+`sync_latency_ms_per_call_*` four are the LAST non-error LLM call of each turn, which
+is that turn's synchronous terminal review, the only separator this table can give
+because `_spawn` passes `async_call=` and it never reaches the row — the same traffic
+reads blended p90 **13,022 ms** beside a **sync-only p90 of 9,290 ms over 422 turns,
+0.0% of them over the operative 20,000 ms bound**, with the remaining 1,559 async
+calls at p90 13,763 ms.
+
+So the sentence to retire is that the barge-in question "turns on 15,106 ms against
+8,000 ms": 15,106 ms is the BLENDED p90 read against a bound that is not applied while
+thinking is on. The figure that barge-in actually waits behind — the supersede block in
+`voice_inject` at `app/routers/voice.py:192`, where this ruling's cause sits — is a
+sync-only p90 of 9,290 ms against 20,000 ms: inside its deadline, which is why the flag
+now reads false on current traffic. The
+live breach on this traffic is the async path's (13,763 ms against
+`async_timeout_seconds` 12,000 ms, beside those 334 errors), and #4673 deliberately
+leaves it without a flag: whether it deserves one is a scope ruling, not a test.
+#4216's addendum question — is the synchronous terminal review too slow to be waited
+behind by a barge-in — is now answered by the row itself, and the owed-check pass
+rules it once a nightly row lands with the new keys.
 
 ## Review log
 
