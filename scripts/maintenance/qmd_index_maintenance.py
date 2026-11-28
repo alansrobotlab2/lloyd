@@ -197,6 +197,18 @@ the dry-run early return, so the printed plan a person reads stays available to 
 caller. A command line that asks for a swap gets a refusal, not a daemon restart, and no
 flag, environment variable or marker file lifts it — the scheduled swap #3978 allows is
 reached only in-process, from the `main()` that measured the occupancy and built the copy.
+
+The THIRD way this file's BUILD line gets run is the nightly itself, detached, since #4654:
+on a capacity night whose fresh projection is over `SCHEDULED_BUILD_BUDGET_S` — every such
+night, now, since the budget admits a fresh build only below 44,371 live vectors and the
+corpus passed that in 2026-11 — `scheduled_side_copy_build` re-execs exactly the
+`--rebuild-side-copy rebuild-YYYYMMDD` line above through `spawn_detached_side_copy_build`,
+with `start_new_session=True` so the build is in its own session and survives the pool timer
+that would otherwise abandon it, its own log under the reflection reports, and the sentinel
+at `~/.cache/qmd/.rebuild-inflight.json` fencing the next night out of minting a second copy
+beside it. Not a fourth way: the child runs the same in-process route with `--swap` absent,
+so nothing here reaches the swap rail, and it is given `QMD_ENV` explicitly rather than the
+parent's environment, which is what keeps it embedding on the card qmd actually lives on.
 """
 from __future__ import annotations
 
@@ -1662,8 +1674,11 @@ CAPACITY_WHAT_TO_DO = (
     "terminal route below. The BUILD is scheduled as of "
     "#3460: the nightly run that reports `capacity_approaching` and finds no copy of this "
     "route's on disk launches its own `--rebuild-side-copy rebuild-YYYYMMDD`, refuses to "
-    "start one whose 2400-second budget would end inside the 22:00-04:00 nightly hours, "
-    "and when a copy of this route's is already waiting prints the `--swap` command for a "
+    "start one whose projected end (priced with that night's own live-vector count since "
+    "#4654, not the 2400-second budget) would land inside the 22:00-04:00 nightly hours, "
+    "starts that build in its own session in the background rather than handing it to a "
+    "terminal whenever the projection is over the 2400-second budget the job must finish "
+    "inside (#4654), and when a copy of this route's is already waiting prints the `--swap` command for a "
     "terminal instead of running it. Since #3978 the seconds-scale swap is scheduled too, so "
     "what is owed a person on a fired night is only what that run could not do, and since #3954 one full rebuild per capacity cycle rather than "
     "per in-band night: a later in-band night that finds an earlier night's copy on disk "
@@ -3403,13 +3418,21 @@ def run_side_copy_route(name: str, *, swap: bool, dry_run: bool, as_json: bool) 
 #: How long the scheduled build is allowed to run before its end instant is refused.
 #: The two real hand builds measured `elapsed_s` 2149.8 s and 2197.0 s, so this is the
 #: observed ~36 minutes plus ~4 of slack — and it is the quantity the window guard adds
-#: to the start instant (#3460). It is not a timeout: nothing kills a build that overruns
-#: it, the guard only decides whether the run may begin. Since #4540 it is a SECOND thing
-#: as well: the budget a FRESH build's projected cost is compared against before the route
-#: is called, which is the first time this number has ever been checked against a measured
-#: cost rather than only against the clock. That matters for what the window guard PRINTS:
-#: for a corpus this size the real build is nearer 4,965 s, so its "would end HH:MM" is
-#: fiction for a fresh copy even though the bound now stops such a copy being started here.
+#: to the start instant (#3460) WHEN NOTHING BETTER IS KNOWN. It is not a timeout: nothing
+#: kills a build that overruns it, the guard only decides whether the run may begin. Since
+#: #4540 it is a SECOND thing as well: the budget a FRESH build's projected cost is
+#: compared against before the route is called, which is the first time this number has
+#: ever been checked against a measured cost rather than only against the clock.
+#:
+#: Since #4654 those two uses are formally separated. `scheduled_build_window(at)` with no
+#: duration still prices a build's END at start + this budget, which is the right figure
+#: for a TOP-UP (the eight recent ones measured 123.6-347.2 s, so the budget only ever
+#: over-prices one) and the only figure available when no vector count was measured; a
+#: FRESH build's END is now priced at `projection["projected_s"]`, the run's own estimate,
+#: because for a corpus this size the real build is nearer 5,100 s and the budget's "would
+#: end HH:MM" was fiction for exactly the copy this route starts. The bound itself is
+#: unchanged: it is still the line a fresh build's price is compared against, and what
+#: fires past it is a DETACHED launch rather than a note to a person.
 SCHEDULED_BUILD_BUDGET_S = 2400
 
 #: The one committed measurement of a WHOLE fresh side-copy build on this corpus, and the
@@ -3437,12 +3460,17 @@ SCHEDULED_BUILD_WINDOW_HOURS = frozenset({22, 23, 0, 1, 2, 3, 4})
 HAND_SWAP_COMMAND = ("python scripts/maintenance/qmd_index_maintenance.py"
                      " --rebuild-side-copy {name} --swap")
 
-#: The BUILD half's usage form, printed by #4540's bound when a fresh rebuild is too big for
-#: this job to start. `HAND_SWAP_COMMAND` is build-and-swap for a copy that already exists;
-#: this is the build alone, for the copy that does not, and the person running it is the one
-#: thing that makes an over-budget build survivable — a terminal run has no 3,570 s pool
-#: timer on it, so it finishes. Check for a build in flight first
-#: (`pgrep -f qmd_index_maintenance`); two at once share one embed lock.
+#: The BUILD half's usage form. #4540 printed this whenever a fresh rebuild was too big for
+#: this job to start, which — with the corpus past 44,371 live vectors, a bound the corpus
+#: crossed for good — meant once per capacity cycle forever, and it is the sentence #4654
+#: exists to retire: an over-budget fresh build is now DETACHED (#4654 clause 1) and needs no
+#: terminal. `HAND_SWAP_COMMAND` is build-and-swap for a copy that already exists; this is
+#: the build alone, for the copy that does not. It is printed on ONE path now: the detached
+#: spawn failing with an `OSError` (fork/exec limits, an un-writable log), which is the only
+#: remaining night on which a person is told to start a build. Check for a build in flight
+#: first (`pgrep -f qmd_index_maintenance`, or read the sentinel at
+#: `~/.cache/qmd/.rebuild-inflight.json` that #4654 added to the same directory); two at once
+#: share one embed lock.
 HAND_BUILD_COMMAND = ("python scripts/maintenance/qmd_index_maintenance.py"
                       " --rebuild-side-copy {name}")
 
@@ -3507,25 +3535,42 @@ def newest_held_side_copy(before_name: str | None = None) -> str | None:
     return best_name
 
 
-def scheduled_build_window(at: datetime) -> dict:
+def scheduled_build_window(at: datetime, build_s: float | None = None) -> dict:
     """Whether a build begun at `at` may start: one arithmetic check, on its END.
 
-    `at + SCHEDULED_BUILD_BUDGET_S` must fall outside
+    `at + (build_s if build_s is not None else SCHEDULED_BUILD_BUDGET_S)` must fall outside
     `SCHEDULED_BUILD_WINDOW_HOURS`. The END is the measured quantity, not the start,
     because what the guard exists to avoid is a build *in progress* inside the nightly
     hours, and a start near the boundary is the only case where the two disagree.
 
-    The nightly as scheduled passes it by an hour and a half: task #81's own
-    `preferred_hours: [5]` puts the start at 05:00:51 / 05:01:10 / 05:01:20 on the three
-    reports before this was filed, and 05:01 + 2400 s = 05:41, hour 5, outside the
-    window. The guard is a guard, not the reason it works at 05:00.
+    `build_s` is #4654's correction to what gets added to the start, and it is the second
+    time this function has been asked to mean something other than what it was written for.
+    The budget is a *policy* figure — 36 observed minutes plus slack — while a FRESH build's
+    cost is a *measurement* this run makes anyway (`fresh_build_projection`), and on the
+    2026-11-27 corpus the two disagree by a factor of more than two: 94,303 live vectors
+    project to 5,100.8 s, so a 21:00:00 start priced at the budget prints "would end 21:40 →
+    allowed" for a build whose real end is 22:25 — still holding the per-directory embed lock
+    and the GPU an hour and a quarter into the window the guard exists to keep clear. #4540 made
+    that fiction harmless only by refusing every over-budget fresh build, and #4654 removes
+    that refusal, so the guard had to stop pricing the thing it guards by a number it
+    borrowed. The caller that has a projection passes it; the top-up path and the
+    unmeasured pass leave it None and keep the budget, which for a top-up is generous in
+    the safe direction (recent top-ups measured 123.6-347.2 s).
+
+    The nightly as scheduled passes it by an hour and a half on the budget's arithmetic,
+    and by ~85 minutes on tonight's: task #81's own `preferred_hours: [5]` puts the start at
+    05:00:51 / 05:01:10 / 05:01:20 on the three reports before this was filed, and 05:01 +
+    2400 s = 05:41, hour 5, outside the window — as does 05:01 + 5,100.8 s = 06:26. The
+    guard is a guard, not the reason it works at 05:00.
     """
-    end = at + timedelta(seconds=SCHEDULED_BUILD_BUDGET_S)
+    priced_s = SCHEDULED_BUILD_BUDGET_S if build_s is None else float(build_s)
+    end = at + timedelta(seconds=priced_s)
     inside = end.hour in SCHEDULED_BUILD_WINDOW_HOURS
     window = sorted(SCHEDULED_BUILD_WINDOW_HOURS)
     return {
         "start_hour": at.hour, "end_hour": end.hour,
-        "budget_s": SCHEDULED_BUILD_BUDGET_S, "window_hours": window,
+        "budget_s": SCHEDULED_BUILD_BUDGET_S, "priced_with_s": priced_s,
+        "window_hours": window,
         "allowed": not inside,
         "reason": (f"a build started {at:%H:%M} would end {end:%H:%M}, inside the "
                    f"nightly hours {window}: refusing to start it" if inside else
@@ -3563,6 +3608,259 @@ def fresh_build_projection(vectors_live) -> dict | None:
             "projected_s": rate * live, "budget_s": SCHEDULED_BUILD_BUDGET_S}
 
 
+#: The in-flight sentinel for the two FRESH-build paths (#4654): one small JSON file,
+#: `{pid, name, started_iso}`, in the index directory. Its whole job is to answer a
+#: question the disk cannot otherwise answer — is a rebuild running RIGHT NOW? A
+#: marker-bearing copy is no help: `side_copy_exists` needs the `.rebuild.json` a build
+#: writes only when it FINISHES, so a copy mid-re-embed is invisible to
+#: `newest_held_side_copy`, and a second nightly beside it would mint a second copy
+#: sharing one per-directory embed lock (`~/.cache/qmd/.qmd-embed.lock`). Before this the
+#: only fence for that was a person typing `pgrep -f qmd_index_maintenance` before
+#: starting a build, which #4540's owed text spells out in those words — and once the
+#: nightly starts a build by itself there is no person at that terminal to type it.
+REBUILD_INFLIGHT_NAME = ".rebuild-inflight.json"
+
+#: A live sentinel older than this many budgets is REPORTED as stale, and nothing further
+#: happens to it (#4654 clause 2). 2 x 2,400 s = 4,800 s, which the 2026-11-27 corpus's own
+#: projection (5,100.8 s) already exceeds: an honestly-running build passes this age as a
+#: matter of course, so the threshold marks "a reader should look" and is emphatically not
+#: a licence to reap. Nothing is ever signalled at any age — `os.kill` appears in this file
+#: exactly once, with signal 0, as the liveness probe — and `tests/test_qmd_index_maintenance.py`
+#: asserts that no non-zero signal is sent while a sentinel is held. This is the same
+#: "reporting threshold only, the only thing that happens at N days is that it is still
+#: counted" shape #1644 settled for an unreachable `automod/*` branch tip.
+REBUILD_INFLIGHT_STALE_BUDGETS = 2
+
+#: What a detached build's log is called, under `REPORT_DIR`
+#: (`~/lloyd-data/_pipeline/reflection/`) beside the route's own dated witnesses:
+#: `rebuild-20261128-detached-build.log`. The nightly's stdout dies with the run that made
+#: it, so this file is the only place the detached build's own `qmd` output survives.
+DETACHED_BUILD_LOG_SUFFIX = "-detached-build.log"
+
+
+def rebuild_inflight_path() -> Path:
+    """The sentinel's path, derived from `INDEX` at call time like every other path here.
+
+    A module-level constant would be a fourth path to keep in agreement with `INDEX`, and
+    this suite redirects `INDEX` per node — a frozen parent would have every test below
+    reading and writing one real `~/.cache/qmd/.rebuild-inflight.json` next to the live
+    index the daemon is serving.
+    """
+    return INDEX.with_name(REBUILD_INFLIGHT_NAME)
+
+
+def _pid_is_live(pid) -> bool:
+    """Whether `pid` names a process right now: `os.kill(pid, 0)`, the classic probe.
+
+    Signal 0 asks the kernel to run the permission/existence check and deliver nothing, so
+    it cannot disturb a build that is merely slow. `ProcessLookupError` (ESRCH) is the dead
+    case. `PermissionError` (EPERM) means the process EXISTS under a different uid, which is
+    alive for our purposes — treating it as dead would let this route start a second build
+    beside one it cannot see. Anything else (a non-integer pid, an EPERM-shaped OSError) is
+    not a build we can wait for, and `check_rebuild_inflight` treats an unreadable pid the
+    way it treats an unreadable file: reclaimed, not honoured.
+    """
+    try:
+        os.kill(int(pid), 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except (OSError, TypeError, ValueError):
+        return False
+    return True
+
+
+def rebuild_inflight_age_s(started_iso, now: datetime) -> float | None:
+    """How old a sentinel's `started_iso` is, or None when it cannot be read as an instant.
+
+    Both clocks are offset-bearing: `claim_rebuild_inflight` writes `datetime.now()
+    .astimezone().isoformat()`, and a stamp from an older writer with no offset is anchored
+    to THIS zone by `.astimezone()` on the naive value rather than being compared as a
+    TypeError — the failure class `run_started()` (#3665) exists to keep out of, and the
+    reason the age is taken off the wall clock here instead of off `run_started()`: a
+    sentinel outlives the run that wrote it, so ageing it on one run's pinned start instant
+    would be wrong the moment that run is a test or a replay.
+    """
+    try:
+        started = datetime.fromisoformat(str(started_iso)).astimezone()
+    except (TypeError, ValueError):
+        return None
+    return (now - started).total_seconds()
+
+
+def check_rebuild_inflight(now: datetime | None = None) -> dict:
+    """Whether a FRESH build may start, and everything the sentinel said (#4654 clauses 2-3).
+
+    One call, one verdict, four states:
+
+      * `none` — no sentinel file. `may_start` True.
+      * `held` — the sentinel's pid is alive. `may_start` False, and the result carries
+        `pid`, `name`, `started_iso`, `age_s` and `stale`. NOTHING is signalled, at this or
+        any greater age: `stale` (older than `REBUILD_INFLIGHT_STALE_BUDGETS` budgets) is a
+        word in a report, never an action, because on this corpus 4,800 s is inside one
+        honest build.
+      * `reclaimed` — the pid is dead, so the sentinel is deleted HERE and `may_start` is
+        True with the deleted payload under `reclaimed`. Deleting is safe for the reason
+        clause 2 gives: a dead pid cannot come back and start writing, and leaving the file
+        would fence a build that no longer exists — which is how a crashed hand build would
+        otherwise become a permanent refusal, the same trap the date-derived name exists to
+        avoid.
+      * `unreadable` — the file is there but is not JSON, or carries no integer pid.
+        `may_start` True, the text is recorded, and the file is LEFT for the claim to
+        overwrite. A fence that cannot answer its own question must not become a second
+        reason to build nothing: that is `fresh_build_projection` returning None and the
+        build going ahead anyway, same direction, same reasoning.
+
+    `now` exists for the staleness edge; production never passes it.
+    """
+    now = now if now is not None else datetime.now().astimezone()
+    path = rebuild_inflight_path()
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return {"state": "none", "may_start": True, "path": str(path)}
+    except OSError as e:
+        return {"state": "unreadable", "may_start": True, "path": str(path),
+                "unreadable": f"the sentinel could not be read: {type(e).__name__}: {e}"}
+    try:
+        payload = json.loads(raw)
+        pid = int(payload["pid"])
+    except (ValueError, TypeError, KeyError, AttributeError):
+        return {"state": "unreadable", "may_start": True, "path": str(path),
+                "unreadable": f"the sentinel is not a JSON object with an integer `pid`: "
+                              f"{raw[:200]!r}"}
+    if not _pid_is_live(pid):
+        try:
+            path.unlink()
+            removed = True
+        except OSError as e:
+            # Could not delete it — a read-only mount, or somebody replaced it a moment
+            # ago. Either way the pid is dead, so the fence does not hold; say which.
+            removed = False
+            stale_unlinked = f"{type(e).__name__}: {e}"
+        out = {"state": "reclaimed", "may_start": True, "path": str(path),
+               "reclaimed": {"pid": pid, "name": payload.get("name"),
+                             "started_iso": payload.get("started_iso"),
+                             "age_s": rebuild_inflight_age_s(payload.get("started_iso"), now),
+                             "deleted": removed}}
+        if not removed:
+            out["reclaimed"]["unlink_failed"] = stale_unlinked
+        return out
+    age = rebuild_inflight_age_s(payload.get("started_iso"), now)
+    stale_limit = REBUILD_INFLIGHT_STALE_BUDGETS * SCHEDULED_BUILD_BUDGET_S
+    return {"state": "held", "may_start": False, "path": str(path),
+            "pid": pid, "name": payload.get("name"),
+            "started_iso": payload.get("started_iso"), "age_s": age,
+            "stale": (age is not None and age > stale_limit),
+            "stale_limit_s": stale_limit,
+            "what_it_means": (
+                f"a rebuild of {payload.get('name')!r} is running as pid {pid} "
+                f"({'age unknown' if age is None else f'{age:,.0f} s'}), so this start "
+                f"path spawned nothing: two builds in one index directory share one "
+                f"embed lock"
+                + (" — it is older than twice the build budget and is REPORTED as stale "
+                   "only: nothing here signals or reaps a build it did not start"
+                   if age is not None and age > stale_limit else ""))}
+
+
+def claim_rebuild_inflight(name: str, pid=None) -> dict:
+    """Write the sentinel for a fresh build this run is about to start (#4654 clause 3).
+
+    Written BEFORE the build is started, not after: a fence installed afterwards is a fence
+    with a 36-minute hole in it. `pid` defaults to this process, which is the honest answer
+    for the in-process build half and a placeholder for the detached one — that caller
+    re-calls this with the child's pid, because a sentinel naming a nightly that exits
+    ninety seconds later would be reclaimed by the next night while the build it fenced is
+    still embedding.
+
+    Written via a pid-named temporary and `os.replace`, so a reader never sees a half-file
+    and two claimers cannot collide on one scratch name. Returns the payload it wrote, so
+    the block in the report is the same four numbers the file holds.
+    """
+    payload = {"pid": int(os.getpid() if pid is None else pid), "name": name,
+               "started_iso": datetime.now().astimezone().isoformat()}
+    path = rebuild_inflight_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f"{path.name}.tmp.{os.getpid()}")
+    tmp.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+    return dict(payload, path=str(path))
+
+
+def release_rebuild_inflight(name: str, pid=None) -> dict:
+    """Drop a sentinel this process itself claimed (the in-process build half).
+
+    Only when it still names THIS process and this name: a detached build's sentinel names
+    a child that outlives us, and a sentinel belonging to somebody else's build is not ours
+    to delete. An in-process build that dies with the run instead leaves its sentinel, and
+    the next night reclaims it on the dead pid — which is why the file's own correctness
+    does not depend on this call running.
+    """
+    pid = os.getpid() if pid is None else int(pid)
+    path = rebuild_inflight_path()
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"released": False, "because": "no readable sentinel to release",
+                "path": str(path)}
+    if int(payload.get("pid", -1)) != pid or payload.get("name") != name:
+        return {"released": False, "path": str(path),
+                "because": f"the sentinel names pid {payload.get('pid')} "
+                           f"{payload.get('name')!r}, not this process ({pid}) building "
+                           f"{name!r}: not ours to delete"}
+    try:
+        path.unlink()
+    except OSError as e:
+        return {"released": False, "path": str(path),
+                "because": f"unlink failed: {type(e).__name__}: {e}"}
+    return {"released": True, "path": str(path), "pid": pid, "name": name}
+
+
+def detached_build_log_path(name: str) -> Path:
+    """Where a detached build's own output goes: `REPORT_DIR/<name>-detached-build.log`."""
+    return REPORT_DIR / f"{name}{DETACHED_BUILD_LOG_SUFFIX}"
+
+
+def spawn_detached_side_copy_build(name: str, log_path: Path | None = None) -> dict:
+    """Start the BUILD half in its OWN session and return at once — never waits (#4654 c1).
+
+    This is the half #4540 wrote a command line for and left to a person. It is viable
+    here because of what the nightly actually is: `workers/sources/scheduled_task.py`
+    delegates to `autonomy.run_task()` IN PROCESS and `workers/pool.py` bounds the item
+    with `asyncio.wait_for(source.execute(item), timeout=max_duration)`; neither
+    `workers/pool.py` nor `app/autonomy.py` contains a `killpg`, and `--die-with-parent`
+    belongs to the MCP Bash bwrap sandbox (`agent_mcp/_path_sandbox.py`), not to this
+    scheduled path. So a plain `Popen` child would be a child of a process the pool is
+    willing to abandon mid-call, while `start_new_session=True` (`setsid`, a new session
+    with the child as leader) puts the build outside every process group the pool signals
+    and lets it finish its ~85 minutes after this run has returned. That is the whole
+    reason the argument is on the call and not merely a `nohup` in a shell string.
+
+    `env=dict(QMD_ENV)`, not an inherited environment: `subprocess` REPLACES the child's
+    environment wholesale, and `QMD_ENV` is the dict that pins `CUDA_VISIBLE_DEVICES` to
+    the card qmd actually lives on (#4572, after #4571 and #4473 were both about runners
+    left on card 0 by exactly this omission). A detached build that embedded on the retired
+    card would be invisible to the sweeps, which read `conf.d` and `systemd` and never a
+    spawn site.
+
+    stdout and stderr are the same log file, opened append and closed here — the child
+    keeps the descriptor. stdin is `/dev/null`, so the child is on a non-terminal exactly
+    as the nightly is, and never inherits a controlling terminal to write to. Returns
+    `{pid, name, argv, log_path}`; the caller turns that into the report's `detached` block.
+    An `OSError` from `fork`/`exec` propagates to the caller, which still has the sentinel
+    in hand and falls back to the printed hand command.
+    """
+    log_path = detached_build_log_path(name) if log_path is None else log_path
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    argv = [sys.executable, str(Path(__file__).resolve()), "--rebuild-side-copy", name]
+    with log_path.open("ab") as log:
+        proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=log,
+                                stderr=subprocess.STDOUT, cwd=str(REPO_ROOT),
+                                env=dict(QMD_ENV), start_new_session=True)
+    return {"pid": proc.pid, "name": name, "argv": argv, "log_path": str(log_path)}
+
+
 def scheduled_side_copy_build(started: datetime, vectors_live=None) -> dict:
     """Launch the BUILD half of the side-copy route from the nightly run (#3460).
 
@@ -3589,10 +3887,10 @@ def scheduled_side_copy_build(started: datetime, vectors_live=None) -> dict:
         `need_capacity` is false the run's own verdict is still healthy, and a red
         nightly for a bonus build would be the boy-who-cried-wolf that #1897's red
         verdict exists to be and this one must not.
-      * it never starts a FRESH build it can price past its own budget (#4540). The route
-        is called IN-PROCESS — `git grep -n "Popen\\|start_new_session\\|nohup" --
-        scripts/maintenance/qmd_index_maintenance.py` is empty, so a build has exactly the
-        lifetime of the run that asked for it — and task #81's job has an effective ceiling
+      * it never starts a FRESH build in-process that it can price past its own budget
+        (#4540, superseded on the START half by #4654). What #4540 established is still
+        true and still why the bound exists: an in-process build has exactly the lifetime of
+        the run that asked for it, and task #81's job has an effective ceiling
         of 3,570 s however large its declared `timeout_seconds` is (`app/autonomy.py`'s
         clamp: `min(declared, max_duration - 30)` against the 3,600 s scheduled-task
         source). A killed build is not a red run: `_write_report` is reached only after
@@ -3649,6 +3947,11 @@ def scheduled_side_copy_build(started: datetime, vectors_live=None) -> dict:
         out["refused"] = window["reason"]
         print(f"  side copy build REFUSED  {window['reason']}")
         return out
+    # The sentinel this process claimed for an IN-PROCESS build, or None. The detached path
+    # never sets it (its claim must survive this run — see `REBUILD_INFLIGHT_NAME`), and the
+    # top-up path never claims one at all, so `claimed is None` is exactly "this run has no
+    # fence of its own to release".
+    claimed: dict | None = None
     # The cycle bound (#3954): tonight's own name is excluded, so a copy found here is one
     # an earlier in-band night built and a person has not swapped yet.
     held = newest_held_side_copy(before_name=name)
@@ -3668,27 +3971,104 @@ def scheduled_side_copy_build(started: datetime, vectors_live=None) -> dict:
         # this script that had none.
         projection = fresh_build_projection(vectors_live)
         out["projection"] = projection
-        if projection is not None and projection["projected_s"] > SCHEDULED_BUILD_BUDGET_S:
-            out["refused"] = (
-                f"a fresh rebuild of {projection['vectors_live']:,} live vectors projects "
-                f"to {projection['projected_s']:,.0f} s at the committed witness rate of "
-                f"{projection['rate_s_per_vector']:.6f} s/vector, over this route's "
-                f"{SCHEDULED_BUILD_BUDGET_S} s build budget: nothing was started. The "
-                f"build is an in-process call, so this run's timer would kill it before it "
-                f"finished and take the night's prune, verdict and report with it. Start it "
-                f"where no timer applies (after `pgrep -f qmd_index_maintenance` says none "
-                f"is in flight): {HAND_BUILD_COMMAND.format(name=name)}")
-            out["hand_build"] = HAND_BUILD_COMMAND.format(name=name)
-            print(f"  side copy build REFUSED  fresh {name}: "
-                  f"{projection['vectors_live']:,} live vectors project to "
-                  f"{projection['projected_s']:,.0f} s against the "
-                  f"{SCHEDULED_BUILD_BUDGET_S} s budget. A person starts it: "
-                  f"{out['hand_build']}")
+        # #4654 clause 4: from here the guard prices the END with this run's own projection,
+        # because the projection is the build's real duration and the 2,400 s budget is a
+        # policy figure borrowed for the arithmetic. The top-level check above stays on the
+        # budget — it decides before either half, and a TOP-UP has no projection to offer,
+        # since pricing a top-up at the price of a fresh build would refuse the cheap half
+        # of this route on the strength of the expensive one.
+        window = scheduled_build_window(run_started(),
+                                        build_s=(None if projection is None
+                                                 else projection["projected_s"]))
+        out["window"] = window
+        if not window["allowed"]:
+            out["refused"] = window["reason"]
+            print(f"  side copy build REFUSED  fresh {name}: {window['reason']}")
+            return out
+        # #4654 clauses 2-3: the fence, on BOTH fresh-start paths and on nothing else. It
+        # sits here — after the projection and the window, before either kind of start — so
+        # a night that was never going to build does not touch it, and a night that is about
+        # to build cannot get past it without a verdict in hand. The held top-up path above
+        # never reaches this line: it has a marker-bearing copy on disk, which is proof
+        # enough that no second copy is being minted beside anything.
+        fence = check_rebuild_inflight()
+        if not fence["may_start"]:
+            out["build_in_flight"] = fence
+            print(f"  side copy build HELD     fresh {name}: {fence['what_it_means']}")
+            return out
+        if fence["state"] == "reclaimed":
+            out["sentinel_reclaimed"] = fence["reclaimed"]
+            print(f"  side copy sentinel     reclaimed a dead pid "
+                  f"{fence['reclaimed']['pid']} ({fence['reclaimed']['name']!r}) left by an "
+                  f"earlier build")
+        elif fence["state"] == "unreadable":
+            out["sentinel_unreadable"] = fence["unreadable"]
+            print(f"  side copy sentinel     {fence['unreadable']}")
+        over_budget = (projection is not None
+                       and projection["projected_s"] > SCHEDULED_BUILD_BUDGET_S)
+        if over_budget:
+            # #4654 clause 1: the half #4540 handed to a person. The build cannot fit this
+            # run's timer, so it is started in its own session and this run gets on with the
+            # night — the prune, the checkpoint, the verdict and the dated report all still
+            # happen, which is the thing a killed in-process build used to lose. No `refused`
+            # and no `hand_build` on this path: the command a person types is what the
+            # `spawn_detached_side_copy_build` FALLBACK below prints, and only there.
+            out["sentinel"] = claim_rebuild_inflight(name)
+            try:
+                spawn = spawn_detached_side_copy_build(name)
+            except OSError as e:
+                out["failed"] = (f"the detached build could not be started: "
+                                 f"{type(e).__name__}: {e}")
+                out["sentinel_released"] = release_rebuild_inflight(name)
+                out["hand_build"] = HAND_BUILD_COMMAND.format(name=name)
+                print(f"  side copy build FAILED   fresh {name}: {out['failed']} — a person "
+                      f"starts it where no timer applies (after `pgrep -f "
+                      f"qmd_index_maintenance` says none is in flight): "
+                      f"{out['hand_build']}")
+                return out
+            # The claim names THIS process, which exits within the minute; re-write it with
+            # the child's pid, or the next nightly would find a dead pid, reclaim the fence,
+            # and mint a second copy beside a build that is still embedding — the exact
+            # two-builds-one-embed-lock collision the file exists to prevent.
+            out["sentinel"] = claim_rebuild_inflight(name, pid=spawn["pid"])
+            out["build_launched"] = True
+            out["detached"] = dict(
+                spawn,
+                projected_s=projection["projected_s"],
+                budget_s=SCHEDULED_BUILD_BUDGET_S,
+                end_hour=window["end_hour"],
+                reason=(f"a fresh copy of this index projects to "
+                        f"{projection['projected_s']:,.0f} s at the committed witness rate "
+                        f"of {projection['rate_s_per_vector']:.6f} s/vector, over this "
+                        f"route's {SCHEDULED_BUILD_BUDGET_S} s build budget, so the build is "
+                        f"started in its own session instead of being left for a terminal "
+                        f"(#4654, replacing #4540's refusal on this path)"),
+                concurrency=(
+                    "this night's `wal_checkpoint`, and its prune/embed legs if the work "
+                    "gate opens them, now run beside the build started here. Recorded "
+                    "rather than engineered away: #2709 requires this block to sit ABOVE "
+                    "the work gate — the nights that need a build are the nights that need "
+                    "no prune — so moving the launch below them would stop it firing at "
+                    "all — and both legs reach the live index only through SQLite's own "
+                    "file lock, with the embed leg additionally behind the per-directory "
+                    "lock the build holds, so the exposure is contention, not corruption."),
+            )
+            print(f"  side copy BUILD DETACHED  {name}: {projection['vectors_live']:,} live "
+                  f"vectors project to {projection['projected_s']:,.0f} s at the committed "
+                  f"witness rate of {projection['rate_s_per_vector']:.6f} s/vector, over "
+                  f"this route's {SCHEDULED_BUILD_BUDGET_S} s budget, so the build is "
+                  f"started in its own session as pid {spawn['pid']} (log "
+                  f"{spawn['log_path']}) and this run goes on with the night: no service "
+                  f"stopped, exit code unmoved, no person needed")
             return out
         if projection is None:
             out["projection_unmeasured"] = (
                 "no live-vector count was measured, so the fresh build could not be "
                 "priced; it was started as before")
+        # Under budget: the in-process build, unchanged in behaviour and still fenced — the
+        # claim names this process and is released below whatever the route answers.
+        claimed = claim_rebuild_inflight(name)
+        out["sentinel"] = claimed
         print(f"  side copy BUILD     {window['reason']}; building {name} (about 36 "
               f"minutes, no service stopped, exit code unmoved)")
     # `build_launched` means "this run asked the route to build", so it is set before
@@ -3703,6 +4083,18 @@ def scheduled_side_copy_build(started: datetime, vectors_live=None) -> dict:
         out["failed"] = f"{type(e).__name__}: {e}"
         print(f"  side copy build FAILED   {out['failed']}")
         return out
+    finally:
+        # Only an IN-PROCESS build has a claim to drop, and it drops it whatever the route
+        # answered: the fence means "a build is running in this index directory", and a
+        # build that finished, refused, or raised has stopped being one. `claimed is None`
+        # is the top-up path and the detached path — the first never wrote a fence, the
+        # second's fence names a child that is still running.
+        if claimed is not None:
+            released = release_rebuild_inflight(name)
+            out["sentinel_released"] = released
+            print("  side copy sentinel     "
+                  + ("dropped" if released["released"]
+                     else f"NOT dropped for {name}: {released['because']}"))
     out["route_rc"] = rc
     if rc == 2:
         out["refused"] = ("the side-copy route refused this name (route exit 2); its own "
@@ -4017,6 +4409,16 @@ def main() -> int:
         # #4540: the bound prices a fresh build off the vector count THIS run measured —
         # the same figure that lands in its report as `before.vectors_live` — so the
         # projection in the block and the report's own measurement cannot disagree.
+        # #4654: on an over-budget fresh night this is where a build leaves the process and
+        # goes into its own session, so what runs AFTER this line — the WAL reset below, and
+        # the prune/embed legs if the work gate opens them — can now overlap a build reading
+        # and copying the same live index. That placement is a decision, not an accident of
+        # line order, and the reason is #2709's own: this block sits above the work gate
+        # precisely because the nights that need a build are the nights the gate keeps shut,
+        # so moving the launch below the mutating legs would make it never fire. The rest of
+        # the sentence is why the overlap is contention rather than corruption, and it is
+        # repeated verbatim into the block's `detached.concurrency` so the dated report
+        # carries the reasoning and not only the pid.
         report["side_copy_build"] = scheduled_side_copy_build(
             started, before.get("vectors_live"))
         # #3978 (Alan's ruling on #3119): the same run then takes the SWAP for the copy it

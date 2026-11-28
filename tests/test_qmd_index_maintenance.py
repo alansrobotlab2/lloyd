@@ -7721,6 +7721,7 @@ def _scheduled_nightly(monkeypatch, tmp_path, capsys, *, at: datetime,
                        shape: dict | None = None,
                        swap_behaviour: str = "ok",
                        swap_recorder: list | None = None,
+                       detaches: list | None = None,
                        before_run=None):
     """Drive one in-band nightly run: clock pinned, stdin of one kind, build watched.
 
@@ -7748,6 +7749,10 @@ def _scheduled_nightly(monkeypatch, tmp_path, capsys, *, at: datetime,
     `supervisor` explodes and `_sh` is recorded rather than run — so clause 3's "stops
     no service" is a count over the whole run, not a guess about the route.
 
+    `detaches` collects the names handed to #4654's detached spawn (see below the patches):
+    the spawner is ALWAYS recorded, never run, so a node that does not pass the list still
+    cannot fork a build; passing it is how a node says it wants to count them.
+
     Returns (rc, the nightly report as written, stdout, the recorded `_sh` calls, the
     names `rebuild_side_copy` was called with).
     """
@@ -7774,6 +7779,24 @@ def _scheduled_nightly(monkeypatch, tmp_path, capsys, *, at: datetime,
 
     monkeypatch.setattr(m, "_sh", recording_sh)
     monkeypatch.setattr(m, "supervisor", explode)
+
+    # #4654: the nightly can now hand a build to a detached process, and a fixture that let
+    # it would be a fixture that starts a real re-embed. The child is a fresh interpreter
+    # running the real module with NONE of this fixture's patches, so its `INDEX`, its config
+    # and its GPU are the machine's: a default `OCT_20_SHAPE` night in this file would put a
+    # 1.28 GB copy of the live index on disk and hold the embed lock on card 4 for ~85 minutes
+    # per node. So the spawner is recorded here rather than run, for every node in this file
+    # including the ones that never look at it, and `detaches` collects the names. What the
+    # real spawner asks the kernel for is pinned separately, by
+    # `test_the_detached_spawn_asks_for_a_new_session_and_the_qmd_card_pin`, at `Popen`.
+    def fake_spawn(name, log_path=None):
+        (detaches if detaches is not None else []).append(name)
+        return {"pid": FAKE_CHILD_PID, "name": name,
+                "argv": [sys.executable, "scripts/maintenance/qmd_index_maintenance.py",
+                         "--rebuild-side-copy", name],
+                "log_path": str(m.detached_build_log_path(name))}
+
+    monkeypatch.setattr(m, "spawn_detached_side_copy_build", fake_spawn)
 
     # #3978 (Alan's ruling on #3119) retired this fixture's `no_swap` guard, which raised
     # on contact because "the swap stays a terminal's" was clause 1 of #3460. The nightly
@@ -8732,6 +8755,12 @@ def test_a_skipped_swap_leaves_the_index_directory_byte_for_byte_untouched(
     night between the 0.50 build trigger and the 0.35 ceiling is in, so this is the
     commonest nightly the change runs on, and the copy it builds must sit on disk untouched
     until a person or a lower night takes it.
+
+    AMENDED for #4654: the name set is no longer expected to be identical. This shape is over
+    budget, so the night now DETACHES a build, and a detached build is fenced — exactly one
+    new file, the sentinel, naming the child pid. The amended claim is therefore the one that
+    still catches a swap: nothing that was there changed, and nothing new appeared except the
+    fence. A second new name, a `.bak-`, or the live database moving still goes red here.
     """
     at = _local_wallclock(5, 1)
     seen: list[dict] = []
@@ -8743,8 +8772,11 @@ def test_a_skipped_swap_leaves_the_index_directory_byte_for_byte_untouched(
 
     assert rc == 0, rc
     assert len(seen) == 1 and seen[0], "the hook did not run inside the nightly"
-    assert set(after) == set(seen[0]), (
-        f"a skipped swap changed which files exist: {sorted(set(after) ^ set(seen[0]))}")
+    assert set(after) - set(seen[0]) == {m.REBUILD_INFLIGHT_NAME}, (
+        f"a skipped swap changed which files exist beyond the #4654 fence: "
+        f"{sorted(set(after) ^ set(seen[0]))}")
+    assert not set(seen[0]) - set(after), (
+        f"the run consumed a file that was there: {sorted(set(seen[0]) - set(after))}")
     assert not [n for n in after if ".bak-" in n], sorted(after)
     assert after["index.sqlite"] == seen[0]["index.sqlite"], (
         f"the live database moved: {seen[0]['index.sqlite']} -> {after['index.sqlite']}")
@@ -9039,35 +9071,74 @@ def _over_budget_shape() -> dict:
             "vectors_total": 91_967}
 
 
-def test_a_fresh_rebuild_that_cannot_fit_the_budget_starts_nothing_and_says_why(
+def test_a_fresh_rebuild_that_cannot_fit_the_budget_is_detached_not_handed_to_a_person(
         monkeypatch, tmp_path, capsys):
-    """Clause 1: zero calls to the route, and a refusal naming the seconds and the budget.
+    """Clause 1 (#4540 clause 1 as amended by #4654): the route is not called here; the build is launched.
 
     The state is the live one: the 2026-11-20 swap renamed the last held copy, so
     `newest_held_side_copy` returns None and the fresh branch is the only branch — which is
-    what the night of 2026-11-27 will meet. 91,791 live vectors project to 4,964.9 s against
-    `SCHEDULED_BUILD_BUDGET_S` = 2400, so the function must return before the route is
-    reached: `builds` is the list `rebuild_side_copy` was called with, and it has to be
-    empty. The refusal text carries both quantities a reader needs to check the arithmetic,
-    and the swap half takes nothing because it takes only a `built` or `reused` name.
+    what the night of 2026-11-27 meets. 91,791 live vectors project to 4,964.9 s against
+    `SCHEDULED_BUILD_BUDGET_S` = 2400, so the in-process route must not be reached: `builds`
+    is the list `rebuild_side_copy` was called with, and it has to be empty, because a build
+    this job cannot outlive is precisely the one it must not run itself. What #4540 left here
+    was a `refused` and a `hand_build` naming a terminal; #4654 replaced that ending with a
+    detached launch, so the assertions flipped: the spawner is called once with tonight's
+    name, the block carries `detached`, and `refused` / `hand_build` / "A person starts it" are
+    gone from a path that no longer needs a person. `build_launched` is True — a build did get
+    launched, and which process is running it is what `detached` exists to say — while `built`
+    and `reused`, the keys that name a copy THIS process finished, stay absent. The swap half
+    takes nothing because it takes only a `built` or `reused` name.
     """
     at = _local_wallclock(5, 1)
     swaps: list[dict] = []
-    rc, report, out, shell, builds, err = _scheduled_nightly(
-        monkeypatch, tmp_path, capsys, at=at, shape=_over_budget_shape(),
-        swap_recorder=swaps)
+    spawns: list[str] = []
+    rc, report, out, shell, builds, err = _detaching_nightly(
+        monkeypatch, tmp_path, capsys, at=at, spawns=spawns, swap_recorder=swaps)
 
     assert builds == [], f"the run asked for a re-embed it cannot outlive: {builds}"
+    assert spawns == [f"rebuild-{at:%Y%m%d}"], (
+        f"the over-budget night handed the build to {spawns}, not to exactly one detached "
+        f"child named for tonight")
     block = report["side_copy_build"]
-    assert block["build_launched"] is False, block
-    assert "refused" in block, block
+    # `build_launched` is True because a build WAS launched — just not here. Which process is
+    # running it is the `detached` block's job to say, and the key that means "this process ran
+    # the route" is `built`, asserted absent below.
+    assert block["build_launched"] is True, block
+    assert "detached" in block, block
+    assert "refused" not in block and "hand_build" not in block, block
+    assert "A person starts it" not in out, out
     assert "built" not in block and "reused" not in block, block
-    assert "4,965" in block["refused"], block["refused"]
-    assert "2400 s build budget" in block["refused"], block["refused"]
-    assert "side copy build REFUSED" in out, out
+    assert "4,965" in out and "2400 s budget" in out, out
+    assert "side copy BUILD DETACHED" in out, out
+    assert "instead of being left for a terminal" in block["detached"]["reason"], (
+        block["detached"]["reason"])
     assert swaps == [] and report["side_copy_swap"].get("swapped") is not True, (
-        f"a refused build still swapped something: {report['side_copy_swap']}")
-    assert rc == 0, f"a bonus-build refusal red the nightly: exit {rc}"
+        f"a detached build still swapped something: {report['side_copy_swap']}")
+    assert rc == 0, f"a detached bonus build red the nightly: exit {rc}"
+
+
+def test_the_detached_launch_keeps_the_projection_the_bound_fired_on(
+        monkeypatch, tmp_path, capsys):
+    """Clause 1 and #4540's clause 2 together: the new verdict keeps the numbers it replaced.
+
+    A reader who learned the bound from the dated report — the owed check does exactly that, a
+    week later — must still find rate, vectors, projection and budget there. #4654 changed the
+    verdict's key from `refused` to `detached` and must not have taken `projection` with it, and
+    the detached block quotes the SAME projection rather than re-deriving a second figure.
+    """
+    at = _local_wallclock(5, 1)
+    _rc, report, _out, _shell, _builds, _err = _detaching_nightly(
+        monkeypatch, tmp_path, capsys, at=at)
+    block = report["side_copy_build"]
+    proj = block["projection"]
+
+    assert proj["budget_s"] == m.SCHEDULED_BUILD_BUDGET_S == 2400, proj
+    assert proj["vectors_live"] == OVER_BUDGET_LIVE_VECTORS, proj
+    assert proj["projected_s"] == pytest.approx(
+        proj["rate_s_per_vector"] * proj["vectors_live"], rel=1e-12), proj
+    assert proj["projected_s"] > proj["budget_s"], proj
+    assert block["detached"]["projected_s"] == proj["projected_s"], block["detached"]
+    assert block["detached"]["budget_s"] == proj["budget_s"], block["detached"]
 
 
 def test_the_fresh_build_projection_is_derived_and_re_derivable_from_the_report(
@@ -9114,7 +9185,15 @@ def test_the_fresh_build_projection_is_derived_and_re_derivable_from_the_report(
 
 def test_the_bound_refuses_only_the_over_budget_fresh_night_and_moves_no_exit_code(
         monkeypatch, tmp_path, capsys):
-    """Clause 3, all three paths of one night in one node: built, reused, refused.
+    """Clause 3 (#4654 clause 4's neighbours), all three paths of one night in one node.
+
+    Built, reused, detached: the under-budget fresh night still builds in-process, a held copy
+    is still topped up, and only the over-budget fresh night changed — from refused-with-a-
+    command to launched-in-another-session. Which two things this node is really guarding after
+    #4654: that the detach did not LEAK into the paths that were fine before it (the build and
+    the top-up still call `rebuild_side_copy` here in the process, and the top-up still writes
+    no sentinel), and that the third arm records `detached` rather than `refused` while its
+    exit code stays 0 like the other two.
 
     * under budget and no held copy: the fresh build still happens, named for the run date,
       and `projection` is recorded so the reader can see the bound ran and did not fire.
@@ -9154,9 +9233,19 @@ def test_the_bound_refuses_only_the_over_budget_fresh_night_and_moves_no_exit_co
 
     # Its own cache dir: the held copy seeded for the night above lives in `tmp_path/held`
     # and would answer this night's lookup, which is the opposite of what this path claims.
-    over_rc, over, _o, _s3, over_builds, _e3 = _scheduled_nightly(
-        monkeypatch, tmp_path / "refused", capsys, at=at, shape=_over_budget_shape())
-    assert over_builds == [] and "refused" in over["side_copy_build"], over["side_copy_build"]
+    #
+    # The third arm is #4654's ending, not #4540's: over budget with no held copy the build is
+    # handed to the spawner (`detaches`), still never to `rebuild_side_copy` in this process,
+    # and still with no exit code moved. `refused` is asserted ABSENT here because the guard
+    # that could still set it on a fresh night passed at 05:01, so a `refused` on this shape
+    # would mean the bound stopped being a bound and went back to being a decline.
+    over_spawns: list[str] = []
+    over_rc, over, _o, _s3, over_builds, _e3 = _detaching_nightly(
+        monkeypatch, tmp_path / "detached", capsys, at=at, shape=_over_budget_shape(),
+        spawns=over_spawns)
+    assert over_builds == [] and over_spawns == [tonight], over["side_copy_build"]
+    assert "detached" in over["side_copy_build"], over["side_copy_build"]
+    assert "refused" not in over["side_copy_build"], over["side_copy_build"]
     assert over_rc == 0, over_rc
 
 
@@ -9185,11 +9274,435 @@ def test_the_refusing_night_still_writes_its_dated_report_with_the_projection_in
         f"the refusing night wrote no dated report; {m.REPORT_DIR} holds "
         f"{sorted(p.name for p in m.REPORT_DIR.iterdir())}")
     raw = path.read_text(encoding="utf-8")
-    assert '"side_copy_build"' in raw and '"projection"' in raw, raw[:400]
+    assert '"side_copy_build"' in raw and '"projection"' in raw, raw[:600]
     assert "91791" in raw and "4964" in raw and '"budget_s": 2400' in raw, raw[:600]
     assert report["capacity_approaching"] is True and report["need_capacity"] is False, (
         {k: report[k] for k in ("capacity_approaching", "need_capacity")})
     assert rc == 0, rc
+
+
+# --- #4654: the detached build, and the sentinel that fences every fresh start ---------
+#
+# #4540's bound stopped an over-budget fresh build and printed the command a person has to
+# type. The bound is permanent — `SCHEDULED_BUILD_BUDGET_S / rate` admits a fresh build only
+# below 44,371 live vectors, the corpus passed that in 2026-11 and gains ~700-1,000 a night —
+# so what #4540 left was a permanent human duty: one ~85-minute terminal run at the start of
+# every capacity cycle (#4638 is that duty, open and time-critical). These nodes pin what
+# replaces it: the build leaves the process in its own session, a sentinel in the index
+# directory is what tells the NEXT night not to mint a second copy beside it, the window
+# guard is priced with the night's own projection rather than the borrowed 2,400 s, and the
+# launch night still finishes its own night.
+#
+# The detach crosses a real process boundary, so the boundary is what these nodes put a
+# patch at: `spawn_detached_side_copy_build` is replaced by a recorder for the nightly-level
+# nodes (a test that forked a real 85-minute GPU build would be a build, not a test), and
+# `test_the_detached_spawn_asks_for_a_new_session_and_the_qmd_card_pin` goes the other way —
+# it patches `Popen` and reads the argv, the session flag and the environment the real
+# spawner would have handed the kernel.
+
+#: A pid that is not this process and never will be, for the detached child in the recorder.
+FAKE_CHILD_PID = 991_122
+
+
+def _detaching_nightly(monkeypatch, tmp_path, capsys, *, at: datetime,
+                       shape: dict | None = None, spawns: list | None = None,
+                       **kw):
+    """One in-band nightly with the spawner recorded instead of run.
+
+    Every other collaborator is `_scheduled_nightly`'s: the clock pinned, the index directory
+    redirected into `tmp_path` (which is where the sentinel therefore lands), stdin a pipe,
+    `supervisorctl` unreachable two ways. `spawns` collects what the nightly asked to be
+    detached, and the returned fake child carries `FAKE_CHILD_PID` so a node can assert the
+    pid the report, the sentinel and the spawn all agree on.
+    """
+    return _scheduled_nightly(monkeypatch, tmp_path, capsys, at=at, detaches=spawns,
+                              shape=shape if shape is not None else _over_budget_shape(),
+                              **kw)
+
+
+def _sentinel_on_disk() -> dict:
+    """The sentinel as the NEXT reader sees it: parsed off disk, not as written in memory."""
+    return json.loads(m.rebuild_inflight_path().read_text(encoding="utf-8"))
+
+
+def test_an_over_budget_fresh_night_detaches_one_build_in_its_own_session_and_returns(
+        monkeypatch, tmp_path, capsys):
+    """Clause 1: the refusing night becomes a launching night, and the person is out of it.
+
+    Same fixture as #4540's bound nodes — `capacity_approaching` true, no marker-bearing held
+    copy, 91,791 live vectors pricing to 4,964 s against the 2,400 s budget — and the opposite
+    ending: `rebuild_side_copy` is never touched in-process, one name reaches the spawner, and
+    the block carries the child's pid, the `rebuild-<tonight>` name and a log path under the
+    reflection reports. `refused` and `hand_build` are gone from this path: they are the
+    sentences that told a person to open a terminal, and #4654 exists to retire them.
+    """
+    at = _local_wallclock(5, 1)
+    name = f"rebuild-{at:%Y%m%d}"
+    spawns: list[str] = []
+    rc, report, out, shell, builds, err = _detaching_nightly(
+        monkeypatch, tmp_path, capsys, at=at, spawns=spawns)
+    block = report["side_copy_build"]
+
+    assert spawns == [name], f"expected exactly one detached build named {name}: {spawns}"
+    assert builds == [], (
+        f"an over-budget build still ran in-process, which is what the detach replaces: "
+        f"{builds}")
+    detached = block["detached"]
+    assert detached["pid"] == FAKE_CHILD_PID, detached
+    assert detached["name"] == name, detached
+    assert detached["log_path"] == str(m.REPORT_DIR / f"{name}{m.DETACHED_BUILD_LOG_SUFFIX}"), (
+        detached["log_path"])
+    assert str(m.REPORT_DIR) in detached["log_path"], (
+        f"the detached build's log must sit beside this route's own dated witnesses under "
+        f"the reflection reports, not wherever the child's cwd pointed: {detached}")
+    assert detached["budget_s"] == m.SCHEDULED_BUILD_BUDGET_S, detached
+    assert round(detached["projected_s"], 1) == 4964.9, detached
+    assert block["projection"]["vectors_live"] == 91791, block["projection"]
+    assert "refused" not in block, (
+        f"the over-budget/no-marker path records `refused` again, which is #4540's ending "
+        f"and the one #4654 clause 1 removes: {block}")
+    assert "hand_build" not in block, (
+        "the block hands the build to a person again — the command is the fallback for a "
+        "spawn that FAILED, not the outcome of an over-budget night")
+    assert block["build_launched"] is True, block
+    assert rc == 0, rc
+    assert "DETACHED" in out and str(FAKE_CHILD_PID) in out, out
+
+
+def test_the_detached_spawn_asks_for_a_new_session_and_the_qmd_card_pin(
+        monkeypatch, tmp_path):
+    """Clause 1's mechanism and clause 5's environment, read off the real spawner's call.
+
+    The two properties that make a detached build actually work, and neither is visible from
+    the nightly-level node above because the spawner is stubbed there: `start_new_session` —
+    `setsid`, which is what puts the build OUTSIDE the process group `workers/pool.py` would
+    abandon, since that pool bounds the job with `asyncio.wait_for` and holds no `killpg` —
+    and an explicit `env=dict(QMD_ENV)`, because `Popen` REPLACES a child's environment
+    rather than extending the parent's, and `QMD_ENV` is the dict carrying the
+    `CUDA_VISIBLE_DEVICES` pin (#4572, after #4571 and #4473 were both about a runner left on
+    card 0 by exactly this omission). Patched at `Popen`, so what is asserted is the argument
+    the kernel would have received.
+    """
+    import types
+
+    calls: list[tuple[list, dict]] = []
+
+    class FakePopen:
+        pid = FAKE_CHILD_PID
+
+    def fake_popen(argv, **kwargs):
+        calls.append((list(argv), kwargs))
+        return FakePopen()
+
+    monkeypatch.setattr(m, "subprocess",
+                        types.SimpleNamespace(Popen=fake_popen, DEVNULL=-1, STDOUT=-2))
+    monkeypatch.setattr(m, "REPORT_DIR", tmp_path / "reflection")
+
+    got = m.spawn_detached_side_copy_build("rebuild-20261201")
+
+    assert len(calls) == 1, f"the spawner started more than one process: {calls}"
+    argv, kwargs = calls[0]
+    assert argv[-2:] == ["--rebuild-side-copy", "rebuild-20261201"], argv
+    assert argv[0] == sys.executable and argv[1].endswith("qmd_index_maintenance.py"), argv
+    assert kwargs["start_new_session"] is True, (
+        f"without a new session the child stays in the pool's process group: {kwargs}")
+    assert kwargs["env"] == dict(m.QMD_ENV), (
+        f"the child must be handed QMD_ENV wholesale — Popen replaces an environment, and "
+        f"inheriting the parent's is how a build ends up on the retired card: {kwargs['env']}")
+    assert kwargs["env"]["CUDA_VISIBLE_DEVICES"] == m.QMD_ENV["CUDA_VISIBLE_DEVICES"], kwargs
+    assert kwargs["stdin"] is m.subprocess.DEVNULL, kwargs
+    assert kwargs["stderr"] is m.subprocess.STDOUT, kwargs
+    assert kwargs["stdout"].name == str(tmp_path / "reflection"
+                                        / f"rebuild-20261201{m.DETACHED_BUILD_LOG_SUFFIX}"), kwargs
+    assert got == {"pid": FAKE_CHILD_PID, "name": "rebuild-20261201", "argv": argv,
+                   "log_path": str(tmp_path / "reflection"
+                                   / f"rebuild-20261201{m.DETACHED_BUILD_LOG_SUFFIX}")}, got
+
+
+def test_a_live_sentinel_pid_holds_the_fresh_path_and_records_the_build_in_flight(
+        monkeypatch, tmp_path, capsys):
+    """Clause 2: a live pid in the sentinel means the next start spawns NOTHING.
+
+    The collision this fences is the one #4540's owed text warns about with `pgrep`:
+    `side_copy_exists` requires the `.rebuild.json` a build writes only when it FINISHES, so
+    a copy mid-re-embed is invisible to `newest_held_side_copy` and a second nightly would
+    mint a second copy sharing one per-directory embed lock. The pid here is this test
+    process's own, which is alive by construction — the same `os.kill(pid, 0)` the code makes.
+    """
+    at = _local_wallclock(5, 1)
+    other = "rebuild-20261201"
+    spawns: list[str] = []
+
+    def plant_sentinel():
+        path = m.rebuild_inflight_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"pid": os.getpid(), "name": other,
+                                    "started_iso": datetime.now().astimezone().isoformat()}),
+                        encoding="utf-8")
+
+    rc, report, out, shell, builds, err = _detaching_nightly(
+        monkeypatch, tmp_path, capsys, at=at, spawns=spawns, before_run=plant_sentinel)
+    block = report["side_copy_build"]
+
+    assert spawns == [], f"a build was spawned beside a live pid: {spawns}"
+    assert builds == [], f"the fence did not hold the in-process path either: {builds}"
+    held = block["build_in_flight"]
+    assert held["state"] == "held" and held["may_start"] is False, held
+    assert held["pid"] == os.getpid(), held
+    assert held["name"] == other, held
+    assert "reclaimed" not in block and "detached" not in block, block
+    assert m.rebuild_inflight_path().exists(), (
+        "a held sentinel was deleted by the reader: the fence would then be gone while the "
+        "build it names is still running")
+    assert _sentinel_on_disk()["pid"] == os.getpid(), "the file on disk changed under the run"
+    assert rc == 0, rc
+    assert "HELD" in out, out
+
+
+def test_a_dead_sentinel_pid_is_reclaimed_and_the_build_proceeds(monkeypatch, tmp_path,
+                                                                 capsys):
+    """Clause 2's other edge: a sentinel whose pid is gone is deleted, not honoured.
+
+    A crash leaves the file behind — the whole point of writing the claim BEFORE the build is
+    that nothing runs afterwards to clean it up — and a fence that survives its own build
+    would convert one crashed hand build into a permanent refusal, which is the trap the
+    date-derived name exists to avoid. The dead pid is a real one: a child this node spawned,
+    waited on, and so reaped.
+    """
+    at = _local_wallclock(5, 1)
+    spawns: list[str] = []
+    dead = subprocess.Popen([sys.executable, "-c", "pass"])
+    dead.wait()
+    dead_pid = dead.pid
+
+    def plant_dead_sentinel():
+        path = m.rebuild_inflight_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"pid": dead_pid, "name": "rebuild-20261201",
+                                    "started_iso": datetime.now().astimezone().isoformat()}),
+                        encoding="utf-8")
+
+    rc, report, out, shell, builds, err = _detaching_nightly(
+        monkeypatch, tmp_path, capsys, at=at, spawns=spawns,
+        before_run=plant_dead_sentinel)
+    block = report["side_copy_build"]
+
+    name = f"rebuild-{at:%Y%m%d}"
+    assert block["sentinel_reclaimed"]["pid"] == dead_pid, block
+    assert block["sentinel_reclaimed"]["deleted"] is True, block
+    assert block["sentinel_reclaimed"]["name"] == "rebuild-20261201", block
+    assert spawns == [name], (
+        f"a reclaimed fence did not let the build proceed: {spawns}")
+    # The fence is back, and it names the CHILD — reclaimed on the dead pid and re-written
+    # with the pid of the build this night started, which is the pair of facts that keeps the
+    # next nightly from minting a second copy beside a build that outlives this one.
+    on_disk = _sentinel_on_disk()
+    assert on_disk["pid"] == FAKE_CHILD_PID and on_disk["name"] == name, on_disk
+    assert "build_in_flight" not in block, block
+    assert rc == 0, rc
+
+
+def test_a_live_sentinel_older_than_twice_the_budget_is_reported_and_never_signalled(
+        monkeypatch, tmp_path, capsys):
+    """Clause 2's stale edge: past 2 x 2,400 s the sentinel is a REPORTED problem.
+
+    4,800 s is less than the 2026-11-27 corpus's own 5,100.8 s projection, so an
+    honestly-running build passes this age as a matter of course: the threshold can only mean
+    "a reader should look", and reaping on it would kill the build the fence exists to
+    protect. The assertion that nothing is signalled is the load-bearing one — `os.kill` is
+    recorded for the whole run and must show signal 0 only, the liveness probe.
+    """
+    at = _local_wallclock(5, 1)
+    spawns: list[str] = []
+    started = (datetime.now().astimezone()
+               - timedelta(seconds=m.REBUILD_INFLIGHT_STALE_BUDGETS
+                           * m.SCHEDULED_BUILD_BUDGET_S + 600))
+    signals: list[tuple[int, int]] = []
+    real_kill = os.kill
+
+    def recording_kill(pid, sig, *a, **k):
+        signals.append((int(pid), int(sig)))
+        return real_kill(pid, sig, *a, **k)
+
+    def plant_old_sentinel():
+        path = m.rebuild_inflight_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"pid": os.getpid(), "name": "rebuild-20261201",
+                                    "started_iso": started.isoformat()}), encoding="utf-8")
+
+    monkeypatch.setattr(os, "kill", recording_kill)
+    rc, report, out, shell, builds, err = _detaching_nightly(
+        monkeypatch, tmp_path, capsys, at=at, spawns=spawns,
+        before_run=plant_old_sentinel)
+    block = report["side_copy_build"]
+    held = block["build_in_flight"]
+
+    assert held["state"] == "held" and held["may_start"] is False, held
+    assert held["stale"] is True, held
+    assert held["stale_limit_s"] == m.REBUILD_INFLIGHT_STALE_BUDGETS * m.SCHEDULED_BUILD_BUDGET_S
+    assert "stale" in held["what_it_means"], held
+    assert spawns == [] and builds == [], (
+        f"a stale-but-live build was replaced by a new one: spawns {spawns}, {builds}")
+    assert m.rebuild_inflight_path().exists(), "a stale sentinel was deleted rather than reported"
+    assert {sig for _, sig in signals} == {0}, (
+        f"a signal other than the liveness probe was sent while a sentinel was held: {signals}")
+    assert rc == 0, rc
+
+
+def test_the_under_budget_fresh_build_holds_the_sentinel_for_its_whole_run_and_then_drops_it(
+        monkeypatch, tmp_path, capsys):
+    """Clause 3's first half: the IN-PROCESS fresh path is fenced too, by the same file.
+
+    40,000 live vectors price at 2,163.6 s, under the budget, so this is the night the build
+    runs in-process — and an in-process build is exactly as capable of being beside another
+    build as a detached one, so it claims the same sentinel. The claim is observed FROM INSIDE
+    the build, by a spy on `run_side_copy_route`, the call the build actually is: a fence
+    recorded only in the report would say nothing about whether it was on disk during the
+    minutes it had to hold, which is the only interval in which it can prevent anything.
+    """
+    at = _local_wallclock(5, 1)
+    name = f"rebuild-{at:%Y%m%d}"
+    seen: list[dict] = []
+
+    def spy_route(built_name, *, swap, dry_run, as_json):
+        try:
+            seen.append({"name": built_name, "during": _sentinel_on_disk()})
+        except OSError as e:
+            seen.append({"name": built_name,
+                         "during": f"no readable sentinel during the build: {e}"})
+        return 0
+
+    monkeypatch.setattr(m, "run_side_copy_route", spy_route)
+    rc, report, out, shell, builds, err = _scheduled_nightly(
+        monkeypatch, tmp_path, capsys, at=at, shape=OCT_20_UNDER_BUDGET)
+    block = report["side_copy_build"]
+
+    assert len(seen) == 1 and seen[0]["name"] == name, seen
+    assert isinstance(seen[0]["during"], dict), seen
+    assert seen[0]["during"]["pid"] == os.getpid(), seen
+    assert seen[0]["during"]["name"] == name, seen
+    assert block["sentinel"]["pid"] == os.getpid(), block
+    assert block["sentinel_released"]["released"] is True, block
+    assert not m.rebuild_inflight_path().exists(), (
+        "the fence outlived the build it fenced, so the next night would find a live pid "
+        "for a finished build")
+    assert rc == 0, rc
+
+
+def test_the_marker_bearing_top_up_path_writes_no_sentinel(monkeypatch, tmp_path, capsys):
+    """Clause 3's second half: the held top-up is NOT fenced, and writes nothing.
+
+    A copy with its `.rebuild.json` marker on disk is proof that no fresh build is minting a
+    second file beside it, so the fence has nothing to prevent here — and this is the path
+    #3954 makes the COMMON one (every in-band night after the first tops up under the earlier
+    copy's own name in minutes). Fencing it would put a lock on the cheap half of the route
+    and make a held copy depend on a sentinel its own build released days earlier.
+    """
+    at = _local_wallclock(5, 1)
+    held = f"rebuild-{(at - timedelta(days=6)):%Y%m%d}"
+    seen: list[bool] = []
+
+    def spy_route(copy_name, *, swap, dry_run, as_json):
+        seen.append(m.rebuild_inflight_path().exists())
+        return 0
+
+    monkeypatch.setattr(m, "run_side_copy_route", spy_route)
+    rc, report, out, shell, builds, err = _scheduled_nightly(
+        monkeypatch, tmp_path, capsys, at=at, shape=_over_budget_shape(),
+        copy_present=held)
+    block = report["side_copy_build"]
+
+    assert block["reused"] == held, block
+    assert seen == [False], (
+        f"the top-up path wrote a sentinel (present during the build: {seen}), so a held "
+        f"top-up can now be fenced off by a file it never needed")
+    assert "sentinel" not in block and "build_in_flight" not in block, block
+    assert not m.rebuild_inflight_path().exists(), (
+        f"the index directory gained a sentinel from a top-up: {_listing(m.INDEX.parent)}")
+    assert rc == 0, rc
+
+
+def test_the_window_guard_prices_a_detached_build_with_the_night_s_own_projection(
+        monkeypatch, tmp_path, capsys):
+    """Clause 4: the guard must stop what it exists to stop, on the real cost.
+
+    A 21:00:00 start priced at the 2,400 s budget prints `ends 21:40, outside the nightly
+    hours` and allows the build; the same night's own projection (91,791 live vectors,
+    4,964.9 s) ends at 22:22, hour 22,
+    inside `SCHEDULED_BUILD_WINDOW_HOURS` — a build holding the per-directory embed lock and
+    the GPU through the 22:00-04:00 reflection hours, which is the thing #3460's guard was
+    written against. #4540 recorded that fiction as harmless because its bound refused every
+    such build; removing the refusal, as #4654 does, means the guard had to be given the
+    number it is really about. Asserted at both levels: the function on the two arithmetics,
+    and the nightly, which must refuse and spawn nothing.
+    """
+    tz = datetime.now().astimezone().tzinfo
+    at_21 = datetime(2026, 11, 28, 21, 0, 0, tzinfo=tz)
+
+    priced_by_budget = m.scheduled_build_window(at_21)
+    assert priced_by_budget["allowed"] is True and priced_by_budget["end_hour"] == 21, (
+        priced_by_budget)
+    assert priced_by_budget["priced_with_s"] == m.SCHEDULED_BUILD_BUDGET_S, priced_by_budget
+    assert "ends 21:40" in priced_by_budget["reason"], priced_by_budget["reason"]
+
+    priced_by_projection = m.scheduled_build_window(at_21, build_s=5100.8)
+    assert priced_by_projection["allowed"] is False, priced_by_projection
+    assert priced_by_projection["end_hour"] == 22, priced_by_projection
+    assert priced_by_projection["priced_with_s"] == 5100.8, priced_by_projection
+    assert "would end 22:25" in priced_by_projection["reason"], priced_by_projection["reason"]
+
+    # The same arithmetic through the nightly, on the shape the bound fires on: refused, and
+    # nothing spawned. 21:00:00 + 4,964.9 s lands at 22:22:xx, hour 22.
+    spawns: list[str] = []
+    rc, report, out, shell, builds, err = _detaching_nightly(
+        monkeypatch, tmp_path, capsys, at=_local_wallclock(21, 0), spawns=spawns)
+    block = report["side_copy_build"]
+    assert spawns == [] and builds == [], f"a build was started inside the nightly hours: {spawns} {builds}"
+    assert "refused" in block and block["window"]["allowed"] is False, block
+    assert block["window"]["priced_with_s"] == block["projection"]["projected_s"], block
+    assert "detached" not in block and "build_in_flight" not in block, block
+    assert rc == 0, rc
+
+
+def test_a_detached_launch_night_still_writes_its_report_and_swaps_nothing(
+        monkeypatch, tmp_path, capsys):
+    """Clause 5: the launching night finishes its own night, and touches no serving path.
+
+    Three things had to stay true once the build leaves the process. The run must reach
+    `_write_report` with the detached block in the dated JSON — a launch that returned out of
+    `main()` would lose the night's witness, which is exactly what a pool-timed-out in-process
+    build used to lose. Its exit code must be the refusing night's, unmoved: `rc == 0`, which
+    is what the #4540 nodes assert for the refusal. And the SWAP must not fire: the copy is
+    being built, so `built`/`reused` are absent from the block and the nightly has no
+    verification made in this process to swap on — a swap that renamed a half-embedded file
+    into the serving path is the one way this change could have been worse than the refusal
+    it replaces.
+    """
+    at = _local_wallclock(5, 1)
+    name = f"rebuild-{at:%Y%m%d}"
+    spawns: list[str] = []
+    swaps: list[dict] = []
+    rc, report, out, shell, builds, err = _detaching_nightly(
+        monkeypatch, tmp_path, capsys, at=at, spawns=spawns, swap_recorder=swaps)
+
+    path = m.REPORT_DIR / f"{m.REPORT_PREFIX}{at:%Y-%m-%d}.json"
+    assert path.exists(), (
+        f"the launching night wrote no dated report; {m.REPORT_DIR} holds "
+        f"{sorted(p.name for p in m.REPORT_DIR.iterdir())}")
+    raw = path.read_text(encoding="utf-8")
+    assert '"detached"' in raw and str(FAKE_CHILD_PID) in raw and name in raw, raw[:900]
+    assert report["side_copy_swap"]["swapped"] is False, report["side_copy_swap"]
+    assert swaps == [], f"the launch night swapped the copy it had only just started: {swaps}"
+    assert "skipped" in report["side_copy_swap"], report["side_copy_swap"]
+    assert "built" not in report["side_copy_build"], report["side_copy_build"]
+    assert report["capacity_approaching"] is True and report["need_capacity"] is False, (
+        {k: report[k] for k in ("capacity_approaching", "need_capacity")})
+    assert rc == 0, (
+        "the launching night's exit code moved: the refusing night exits 0 and #3460's "
+        "clause is that a side copy never changes it")
+    touched = [c for c in shell if any("supervisorctl" in str(a) for a in c)]
+    assert touched == [], (
+        f"the launching night reached supervisorctl: {touched}")
 
 def test_the_task_81_body_states_the_ceiling_the_pool_clamp_actually_gives():
     """Clause 5: the task-81 body's 3,570 s is the clamp, not folklore.
