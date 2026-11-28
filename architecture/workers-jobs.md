@@ -1403,9 +1403,12 @@ The registry it drains, its seven states and the two producers that fill it:
 
 ## 6. Mining — Lloyd's own exhaust back out
 
-Two sources that read what this system already produced — finished chats and
-failed autonomy runs — and turn it into a note a human promotes. They are the
-same program twice, and that is worth saying once rather than twice:
+Three live members read what this system already produced — finished chats, failed
+autonomy runs, and the guard ledger's own counted faults. The first two turn it into
+a note a human promotes, and they are the same program twice, which is worth saying
+once rather than twice; `failure-ledger` shares the dispatch shape below but its sink
+is one investigation turn, not a staged note, so the four bullets are about
+`session-distill` and `bench-mine` unless a subsection says otherwise:
 
 - **A direct turn on the primary** through `run_prompt_on_primary`. No session,
   no Inner Voice, no transcript anyone reviews.
@@ -1447,12 +1450,29 @@ same program twice, and that is worth saying once rather than twice:
   lives in `_common` rather than in either source.
 
   The count is `review_status: pending` **alone**, and that is the whole design:
-  the 313 `out_of_band`/`uncalibrated` rows are notes somebody already labelled
+  the 313 `out_of_band`/`uncalibrated` rows (2026-10-28; 322 on 2026-11-27 — 203
+  `out_of_band` plus 119 `uncalibrated`) are notes somebody already labelled
   droppable, so a cap over every file could never be cleared by promoting and
   would have been a permanent halt wearing a throttle. The values themselves are
   owed a ruling — 150 and 60 are positions, not measurements, because a number
   describing how much backlog is tolerable needs a consumer to be measured
   against, and to that date the lane has taken none.
+
+  **What that ruling now decides is whether this group runs at all.** Re-read
+  2026-11-27, `/api/workers/health`, window unclamped: `bench-mine` sits at 220
+  pending against its cap of 150 and `session-distill` at 105 against 60, both
+  reported `over_cap`, and neither has a `runs` row since 2026-10-29 — zero runs each
+  in the 7 days to 2026-11-27, each declining every tick on
+  `skip_reason=staged_pending_cap`. That is the halt this paragraph took pains to
+  design around: counting `pending` alone is what keeps the bound clearable *by
+  promoting*, and the only moves that take a note out of `pending` are the promote
+  route and the reject lane, neither of which has ever run. So the bound is no longer
+  throttling the family, it has stopped it, and it stays stopped for exactly as long
+  as the lane stays shut — the cap turns the absence of a reader into the absence of a
+  producer, which is the one outcome the `pending`-only count was chosen to avoid.
+  (`workers.db`'s `runs` table itself begins 2026-10-29T05:57Z, the retention sweep
+  having pruned everything before it, so no pre-10-29 figure in this section is
+  re-derivable from the live store — only from the dated reading that carries it.)
 
 The shared helper is also why **both docstrings used to name a staging
 directory that does not exist** — `distill/` and `bench/<date>/`, from before
@@ -1488,8 +1508,9 @@ key exists to move it, not to hold a different value)
 and writes findings to `pending-research/session-distill/<date>/`.
 
 A session is distilled **once**, **after it goes quiet** (30 min since the
-file's last write), **not while a turn is running in it**, and **only if a user
-wrote it**. Each gate is scar tissue:
+file's last write), **not while a turn is running in it**, **only if a user
+wrote it**, and **only if the file is a transcript rather than a reduction
+sidecar**. Each gate is scar tissue:
 
 - *Once.* Selection was keyed on an `mtime > last_mtime` watermark, and a
   session's mtime advances with every message — so an active chat re-crossed it
@@ -1505,14 +1526,26 @@ wrote it**. Each gate is scar tissue:
   this system talking to itself; 12 of Lloyd's own triage transcripts had been
   mined back in as observations about the user before this gate existed.
   `sessions_io.NON_USER_PLATFORMS` is the one definition.
+- *A transcript, not a sidecar.* A reduction sidecar shares `SESSIONS_DIR` and this
+  source's `*.json` glob with the session it records and names no `platform`, so the
+  deny-list above read it as the web UI and it walked through all three other gates:
+  measured on the live store 2026-11-08, `_eligible` answered `(True, "")` for 145 of
+  the 147 sidecar files, `_scan`'s oldest-first slice was 145 sidecars out of 156
+  candidates, and one sat third in the per-tick cap of 3. The name test is
+  `app.harness.microcompact.is_reduction_sidecar`, imported rather than restated —
+  #3815's naming rule, wired into this producer by #3934, landed 2026-11-08.
 
-**Current state (7 days to 2026-10-28, `/api/workers/health`, window unclamped):**
-12 ok of 13 runs, 1 failed, 0 skipped, 0.57 GPU-hours. The shape is unchanged from
-the 7 days to 2026-09-28 — 28 ok of 29, 28 notes staged, 1.3 GPU-hours, its one
-failure not a cap death but an empty turn that stopped under the ceiling
-(`stop_reason=stop`, 14 of 15). 105 notes sit staged on 2026-10-28 and every one is
-still `review_status: pending`: the distiller works and nothing has read what it
-produced. The 154-of-369 figure §2 carried before #1713 re-measured it is the
+**Current state (7 days to 2026-11-27, `/api/workers/health`, window unclamped):**
+Zero runs — the source declines every tick on `staged_pending_cap`, 105 `pending`
+notes against a cap of 60, unchanged since 2026-10-28. Its last run row is on or
+before 2026-10-29 (the `runs` table holds nothing older than 2026-10-29T05:57Z), so
+what this section used to report as the live shape — 12 ok of 13 runs, 1 failed, 0
+skipped, 0.57 GPU-hours over the 7 days to 2026-10-28, itself the same shape as the 28
+ok of 29, 28 notes staged, 1.3 GPU-hours over the 7 days to 2026-09-28, whose one
+failure was an empty turn that stopped under the ceiling (`stop_reason=stop`, 14 of 15)
+rather than a cap death — is now history, and "the distiller works and nothing has read
+what it produced" has been replaced by "nothing has read it, so it no longer runs". The
+154-of-369 figure §2 carried before #1713 re-measured it is the
 window to 2026-09-11 and no longer reproduces.
 
 ### `bench-mine` — new bench tasks from failure signal
@@ -1577,7 +1610,8 @@ other session sources' — #896) and stages a candidate task under
   capability edge. A task the learner always passes and one it always fails both
   move the bench mean by noise rather than signal; of the 11 tasks with baseline
   rows in the ledger, none sits at mean 0.00 on 2026-09-28, and the live corpus is
-  28 files as of 2026-10-25, not the twenty this line used to count (filed). **It
+  31 numbered tasks on 2026-11-27 (`bench_001`–`bench_031`; 28 as of 2026-10-25), not
+  the twenty this line used to count (filed). **It
   used to score the wrong document**: `_load_candidate` handed `load_bench_tasks`
   the staging *directory*, so the thing given 10 real trials was
   `write_staging_note`'s envelope — no `prompt`, no `objective_checks`, the layer
@@ -1607,25 +1641,43 @@ other session sources' — #896) and stages a candidate task under
   staging provenance field, against 118 `bench-mine` candidates sitting staged —
   113 of them the same slug, `mined-from-bench-007-skill-invocation`. Measured
   2026-10-28 it has *still* never opened, and the ratio has moved the wrong way: 28
-  live files (highest `bench_028`) against 519 staged notes. The one-slug pile is
+  live files (highest `bench_028`) against 519 staged notes. Re-read 2026-11-27 it has
+  never opened, and the corpus grew in a way that hides that: 31 numbered tasks
+  (highest `bench_031`) against 542 staged notes, still zero carrying the
+  `review_status: promoted` + `promoted_at` pair, because the three tasks the corpus
+  gained since 2026-10-25 are the hand-authored `bench_029/030/031_durable_write_*`,
+  not promotions. A count of `~/obsidian/lloyd/bench/` is therefore no longer a reading
+  of this lane — only the provenance pair is. The one-slug pile is
   gone (430 distinct candidate ids, #1711 and #1774), so the duplication that closed
   is not why nothing lands, and the tab's own rails are not the blocker either — it
   refuses a candidate whose task block cannot be graded and refuses a stem the bench
   already declares, which is a working gate waiting for a human. Six weeks of mining
   and six weeks of nothing on the other side of it. The only consumer of this group's
-  output is that tab. One cause of the pile's shape is now fixed (#3531): the mining
+  output is that tab. One cause of the pile's shape is fixed in code but has never
+  fired (#3531): the mining
   prompt used to show `id: bench_XXX_<slug>` and leave the number to the turn, but the
   number a turn can read advances only when a human promotes, so every candidate since
-  `bench_028` answered `bench_029` and 324 of the notes staged by 2026-10-29 declared
+  `bench_028` answered `bench_029` and 327 of the notes staged as of 2026-11-27 declare
   that one id. The number is now minted by `_mint_bench_id` at staging time — one past
   the highest held by the live corpus and the staging pile together — and the prompt
-  asks only for a slug.
+  asks only for a slug. Two things follow from the two dates. The landing
+  (2026-10-29 18:00 PDT, commit `9b110b86`) is twelve hours after this source's last
+  run (2026-10-29 12:36Z), so not one staged note carries a minted number: the mint has
+  never been exercised. And it bounds only future mints — the promote rail is
+  `stem in _bench_ids_in(dest_path.parent)` (`app/routers/workers.py:1084`), a
+  duplicated full id and not a duplicated number — so promoting any of those 327
+  now lands a second live task numbered `bench_029` beside the
+  `bench_029_durable_write_vault_note` that already holds it.
 - The idea is copied from Terminal-Universe (arXiv:2609.04148): a recorded
   trajectory, *including the failed ones*, reconstructed into a task with a
   deterministic pass/fail check.
 
-**Current state (7 days to 2026-10-28, `/api/workers/health`, window unclamped):**
-101 ok of 123 runs, 12 failed, 10 skipped — a 9.8% fail rate for 13.87 GPU-hours.
+**Current state (7 days to 2026-11-27, `/api/workers/health`, window unclamped):**
+Zero runs — 220 `pending` notes against the cap of 150, so `enqueue_if_due` declines
+every tick and the source has not run since 2026-10-29; its GPU-hour cost for the
+window is therefore zero, and the pile stands at 542 notes (220 `pending`, 203
+`out_of_band`, 119 `uncalibrated`). The reading before this one, over the 7 days to
+2026-10-28: 101 ok of 123 runs, 12 failed, 10 skipped — a 9.8% fail rate for 13.87 GPU-hours.
 11 of the 12 failures are `ConnectError: All connection attempts failed` on a
 single day, 2026-10-26, with the primary unreachable, and 8 of the source's 9
 quarantined queue rows carry that same error: an outage, not a source defect. All
@@ -1645,8 +1697,9 @@ former 49-of-60 was the window to 2026-09-11.
 ### `failure-ledger` — the same fault counted, and one run a day sent after it (#2079)
 
 `app/failure_ledger.py` is the store; this source is its only caller. One pass is
-ingest → sweep → detect → dispatch, and the two properties worth knowing before
-touching it are both about not lying to the reader.
+ingest → sweep → detect → dispatch, and the properties worth knowing before touching
+it are all about not lying to the reader — the "two properties" this line used to name
+is five bullets now, the last three of them the ones #2893, #3281 and #3607 added.
 
 - **Ingest reads the rotated archive *and* the live ledger.** Over the committed
   fixtures the guardian's `Service down, but no promotion to revert` family is 18
@@ -1656,7 +1709,16 @@ touching it are both about not lying to the reader.
 - **The daily cap is a row, not a variable.** `failure_dispatches` is keyed on the
   day, so a second dispatch the same day writes nothing, and the findings the cap
   held back stay in `failure_findings` with `dispatched = 0` — which is the figure
-  that says how much was deliberately left uninvestigated.
+  that says how much was deliberately left uninvestigated. `dispatched = 1` is **not**
+  the opposite figure: it says a run was asked for, never that one finished, because
+  nothing reads the run's outcome back into the row and `dispatch_findings` selects only
+  undispatched findings. Finding 3 (`0b7685cb820e`, `growth`, `detected_on` 2026-11-18,
+  occ 4, `queue_id` 24021) is `dispatched = 1` and the run its row produced,
+  `run_failure-ledger_20261119_014638_9bca13`, failed 2026-11-19T01:49:59Z with `empty
+  response (stop_reason=max_turns, turns=13) — nothing written (1 finding(s) were
+  named)`. That finding is retired uninvestigated, its day's cap row is spent, and the
+  figure above now over-reports by one — a failure spends one of the source's scarce
+  days and buys nothing: 1 of its 3 runs has gone this way (filed).
 - **Growth counts the day BEFORE the pass, is stamped with the pass's own day, and
   has two arms.**
   One sweep a day means the day a pass's clock names holds only the ~2 h before it
@@ -1719,9 +1781,13 @@ touching it are both about not lying to the reader.
   store an off-schedule re-read of the 27 MB promotions ledger the interval gate exists
   to prevent. Retiring the name moved the literal into the library
   (`app/failure_ledger.py`'s `LEGACY_SWEEP_WATERMARK_KEY`), which is what leaves the
-  source module naming one watermark key and one only. Still owed to #3532 is the other
-  half of what it asked for: stamping a separate enqueue key on a real dispatch, which
-  this rename deliberately did not do.
+  source module naming one watermark key and one only. The other half of what #3532
+  asked for — a second key that says an enqueue actually happened, so a watch that did
+  not enqueue is never reported about a source that did — no longer has to come from
+  this module: the pool stamps `last_enqueue_ok` only on a clean `enqueue_if_due`
+  return, and that is the key `workers/dispatch_watch.py:89`'s `OK_WM_KEY` reads, so the
+  false alarm is closed for every source at once. What stays specific to this sweep is a
+  stamp of its own inside the module, which the rename deliberately did not add.
 
 The prompt names at most `DISPATCH_MAX_RECORDS` finding ids plus a window of
 `DISPATCH_WINDOW_DAYS` around `first_seen`, and `execute` pastes the ledger's own
@@ -1730,8 +1796,8 @@ sqlite file, so forwarding the prompt alone would send a run off to describe row
 it cannot open. `tests/test_failure_ledger_dispatch.py` pins exactly that — the
 sample text it asserts on is in the store and nowhere in the queue payload. **That
 turn is also the one in this section with no ceiling over it**:
-`failure-ledger` has no entry in `app/harness/capabilities.py:288`
-`SOURCE_CAPABILITIES`, whose keys are `session-distill`, `youtube-digest`,
+`failure-ledger` has no entry in `app/harness/capabilities.py:287`
+`SOURCE_CAPABILITIES` (six keys as of 2026-11-27), whose keys are `session-distill`, `youtube-digest`,
 `deep-research`, `scheduled-task`, `autotriage` and `bench-mine`, and
 `envelope_for(source)` returns `None` for an undeclared name — which every
 `workers/sources/_common.py` call site reads as "no ceiling": no `tool_allowlist`
@@ -1742,8 +1808,16 @@ legacy unbounded path (filed).
 this is the half of the reason: `WorkerPool._scheduler_pass` reaches a source's
 `enqueue_if_due` only through a block under `workers.sources`, and the module shipped
 without one, so between 2026-10-03 and #2309 the sweep ran only inside its own tests.
-Its block is in `config.yaml` now — `enabled: true`, `interval_seconds: 3600`,
-`min_interval_seconds: 86400`, `max_inflight: 1`, `max_duration_seconds: 900` — and
+Its block is in `config.yaml` now (:2886 as of 2026-11-27) — `enabled: true`,
+`interval_seconds: 86400` (`:2890`), `min_interval_seconds: 86400`, `max_inflight: 1`,
+`max_duration_seconds: 900`. This line used to read `interval_seconds: 3600`, which is
+not what the file says: both knobs are 86400, so the pool wakes this source once a day
+rather than on an hourly poll, and the `#3607` paragraph's "every wake inside its own
+`min_interval_seconds` of the last sweep" describes a case that a correctly-configured
+source cannot now produce. **The family table above this section still reads "every 1 h
+poll" for this row, so the doc disagreed with itself about how often this source runs
+and the config settles it in favour of a daily poll** (the table is another unit's
+lines, so this correction stops here). — and
 what the wait cost was measurement, not mechanism: counting was proven against the
 real ledger and the real guard logs before it, and this is what it had done
 (measured 2026-10-03): the store counted 313 events across 30 signatures, the top
@@ -1815,8 +1889,15 @@ a hope: measured 2026-11-03T06:02:16Z, 10 signature-days reach the floor of 3
 (`GROWTH_MIN_COUNT`) across the store's 29 event days (2026-09-06 → 2026-10-30: 29 days
 carrying events inside a 55-day
 calendar span), so one day in three that carries an event at all qualifies, and across
-the calendar that is one every five and a half days. The last qualifying day is
-2026-10-29 (`0b7685cb820e`, n=3 counted 2026-11-03T06:02:16Z). The event days since the
+the calendar that is one every five and a half days. Re-measured 2026-11-27 the store
+  holds 145 events across 16 signatures on 40 event days (2026-09-06 → 2026-11-26, an
+  82-day calendar span), and 12 signature-days reach the floor, so the qualifying rate
+  has fallen to three days in ten and one every seven days on the calendar — the
+  detector's supply of actionable days is not keeping pace with the criterion above. The last qualifying day is
+2026-10-29 (`0b7685cb820e`, n=3 counted 2026-11-03T06:02:16Z). Two more have arrived
+since that reading, both the same signature — 2026-11-17 n=4 and 2026-11-18 n=24,
+counted 2026-11-27 — so the arm has now reached the floor on three days and acted on all
+three (findings 1 and 2 for 10-29, finding 3 for 11-17, finding 4 for 11-18). The event days since the
 2026-10-21 burst this paragraph used to call the last are n=1 (2026-10-22), n=2
 (2026-10-24), n=1 (2026-10-27), n=3 (2026-10-29) and n=2 (2026-10-30), and 2026-10-29 is
 the only one of them at or over the floor — the first day the arm could act on, and the
@@ -1832,8 +1913,15 @@ the pass reviews only D-1 (`GROWTH_REVIEW_LAG_DAYS` = 1, `:503`) with no
 catch-up, a burst that closed before 2026-10-25 can never be re-reviewed —
 `04f90c87b03a` 2026-09-25 n=23 and `a1afbe2e3b04` 2026-09-06 n=6 among them —
 so those went unreported and stay that way. What the first run did not do is satisfy
-the criterion: one of the seven days exists, and six more sweeps with findings have to
-happen before anyone can say whether the ledger's mining value is measurable. The
+the criterion: one of the seven days existed. Re-read 2026-11-27 it is **two of the
+seven** — 3 `runs` rows on 2 days (`run_failure-ledger_20261030_072516_ab105f` success;
+on 2026-11-19 one `failed` and one `success`), 4 `failure_findings` rows and 3
+`failure_dispatches` rows (2026-10-30, 2026-11-18, 2026-11-19) — and one of those three
+runs failed with nothing written, so a day spent on the cap's single seat is not
+automatically a day counted by the criterion. Five more sweeps with a finished run are
+still owed before anyone can say whether the ledger's mining value is measurable, and
+at the observed rate — one dispatch every nine days over the 28 days since the first
+one — that clock is measured in months, not weeks. The
 delete-or-keep clock this ledger was given starts at that first real run, which completed
 2026-10-30T07:29:24Z, so it is running now rather than waiting to start; past this
 sentence the authority is the store re-read, not a closed item's ruling about a zero that
