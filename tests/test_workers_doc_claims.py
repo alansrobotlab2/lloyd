@@ -1177,8 +1177,8 @@ BANNED_SECTION2_CONCLUSIONS = (
 #: replaced had only the `>=` — so these two constants are the whole named window,
 #: and a doc that quietly moves one of them without moving its read stamp is what
 #: the node below still catches.
-SECTION2_WINDOW_END = "2026-10-28"
-SECTION2_SQL_FLOOR = "2026-10-22"
+SECTION2_WINDOW_END = "2026-11-27"
+SECTION2_SQL_FLOOR = "2026-11-21"
 
 
 def _sec2_prose() -> str:
@@ -3300,6 +3300,14 @@ _SEC6_STAMPS_AT_3936 = frozenset({
     "2026-09-06T18:34Z", "2026-10-17T14:46Z", "2026-10-27T03:03Z", "2026-10-30T00:28Z",
     "2026-10-30T05:38:31Z", "2026-10-30T07:25:16Z", "2026-10-30T07:29:24Z",
     "2026-11-02T06:19:02Z", "2026-11-03T05:33:11Z", "2026-11-03T06:02:16Z",
+    # Two readings §6 gained after #3936's base, each re-run against the live
+    # `workers.db` at this round's base before being admitted here rather than
+    # admitted because the node went red: `2026-10-29T05:57Z` is `min(started_at)`,
+    # whose full stored value at read time was `2026-10-29T05:57:17.627331+00:00`,
+    # and `2026-11-19T01:49:59Z` is the `completed_at` of run
+    # `failure-ledger_20261119_014638` — §6's own claim that the last
+    # `failure-ledger` row pre-dates the one it calls stale.
+    "2026-10-29T05:57Z", "2026-11-19T01:49:59Z",
 })
 
 #: One scan, used by the assert AND by the splice below, so the splice grades the same code
@@ -4987,9 +4995,15 @@ def test_every_workers_jobs_failure_rate_names_the_span_it_counts():
     # its span (`over the 7 days to 2026-11-07`) with numerator and denominator on each
     # figure — so it passes the rule below and enters the count, which is what this message
     # asks a later round to check for instead of widening the trigger for.
-    assert len(triggered) == 4, (
+    # 4 -> 5 measured at this round's base. The fifth is §6's `**Current state
+    # (7 days to 2026-11-27, /api/workers/health, window unclamped):**` reading, which
+    # commit a42640eb (an arch-review doc refresh, no backlog item) added to the page
+    # after #3906 wrote this count; it names its span, so it belongs in the number and
+    # the honest move is the one this message prescribes — adjust the count, not the
+    # trigger. Re-checked all five against the rule below: each names the span it counts.
+    assert len(triggered) == 5, (
         f"the rate guard's trigger matched {len(triggered)} sentences, not the "
-        f"four this node was written against: {[t[:110] for t in triggered]} — a "
+        f"five this node was written against: {[t[:110] for t in triggered]} — a "
         "count rather than a name-list so that honest prose ADDED to the page moves "
         "it in the open instead of letting the guard go quiet (#3134). Re-check each "
         "one and adjust the number here, in the assertion, not by widening the "

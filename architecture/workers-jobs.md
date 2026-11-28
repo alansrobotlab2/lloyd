@@ -104,20 +104,28 @@ reads as off too: `source_inner_voice` falls back to False since #1015, when
 
 ## 2. What actually ran
 
-Seven days to 2026-10-28 (`runs.completed_at >= '2026-10-22' AND
-completed_at < '2026-10-29'`), read 2026-10-29T18:48Z from
-`~/lloyd-data/workers.db`. The upper bound is the change: the read this one
+Seven days to 2026-11-27 (`runs.completed_at >= '2026-11-21' AND
+completed_at < '2026-11-28'`), read 2026-11-28T09:34Z from
+`~/lloyd-data/workers.db`. This is the first read of this table whose window sits
+wholly inside the store's surviving span — the floor at this instant was
+`2026-10-29T05:57:17.627331+00:00` (`min(started_at)`, same read) — so every row
+below counts rows that exist rather than what a prune left standing. The upper bound is the change: the read this one
 replaced had a start and **no upper bound**, so its window was whatever the store
 held at the moment of the read, and §2 and §6 could both say "the same week" while
 disagreeing by the runs that landed between their two stamps. A bounded window has
 one number. §6's mining figures are `/api/workers/health`'s own unclamped 7-day read
-taken at its own instant, so they stay a few runs off these rows — `bench-mine` 101
-ok of 123 against 107 of 129 here, `session-distill` 12 ok of 13 against 11 of 12 —
-and neither section is wrong: the endpoint's floor moves with the read, this one
-does not, and quoting either without its stamp is what made them look contradictory.
+taken at its own instant, so they stay a few runs off these rows, and at this read the
+two are further apart than a few runs: neither `bench-mine` nor `session-distill` has
+a row in the window below at all (the last `bench-mine` row anywhere in the store is
+2026-10-29T12:36Z, and `session-distill` has written no `runs` row at all inside the
+store's surviving span). Neither section is wrong: the endpoint's
+floor moves with the read, this one does not, and quoting either without its stamp is
+what made them look contradictory.
 Rows are the registered sources that ran; `ok` is `status = 'success'`, and
-`failed` / `skipped` are the other two statuses a run can end in, with the residue
-`interrupted` (1 `bench-mine`, 1 `youtube-digest`, 1 `arch-review`). `runs` is pruned
+`failed` / `skipped` are the other two statuses a run can end in, and the rows that
+end in none of those three are outside the three columns: at this read that residue is
+1 `interrupted`, in the `autocode` row, plus 6 more written by a name the table below
+deliberately does not carry (see the `automod-review` bullet). `runs` is pruned
 at 30 days, so re-measure before quoting this table — what it is for is the gap
 between what a source's config implies and what its row says. The stamp before this
 one, `2026-09-29T02:19Z`, is the cautionary case, and it stays quoted as one: its own
@@ -129,19 +137,20 @@ removes.
 
 | source | family | runs | ok | failed | skipped | avg |
 |---|---|---|---|---|---|---|
-| `autotriage` | self-mod | 1573 | 549 | 0 | 1024 | 74 s |
-| `owed-check` | self-mod | 715 | 684 | 27 | 4 | 185 s |
-| `board-steward` | self-mod | 354 | 343 | 11 | 0 | 90 s |
-| `scheduled-task` | dispatch | 261 | 257 | 4 | 0 | 385 s |
-| `autocode` | self-mod | 260 | 239 | 13 | 8 | 1797 s |
-| `bench-mine` | mining | 129 | 107 | 11 | 10 | 387 s |
-| `youtube-digest` | intake | 96 | 54 | 41 | 0 | 205 s |
-| `backlog-cluster` | self-mod | 62 | 62 | 0 | 0 | 9 s |
-| `autoresearch` | self-mod | 41 | 41 | 0 | 0 | 568 s |
-| `deep-research` | intake | 24 | 23 | 1 | 0 | 444 s |
-| `arch-review` | self-mod | 22 | 19 | 2 | 0 | 495 s |
-| `session-distill` | mining | 12 | 11 | 1 | 0 | 154 s |
-| `frontend-probe-canary` | self-mod | 7 | 7 | 0 | 0 | 77 s |
+| `autotriage` | self-mod | 1149 | 308 | 0 | 841 | 66 s |
+| `autocode` | self-mod | 294 | 233 | 51 | 9 | 2293 s |
+| `scheduled-task` | dispatch | 289 | 281 | 8 | 0 | 429 s |
+| `owed-check` | self-mod | 264 | 244 | 19 | 1 | 222 s |
+| `board-steward` | self-mod | 114 | 105 | 4 | 5 | 104 s |
+| `backlog-cluster` | self-mod | 41 | 41 | 0 | 0 | 25 s |
+| `autoresearch` | self-mod | 36 | 36 | 0 | 0 | 404 s |
+| `youtube-digest` | intake | 27 | 25 | 2 | 0 | 215 s |
+| `arch-review` | self-mod | 19 | 19 | 0 | 0 | 655 s |
+| `deep-research` | intake | 18 | 18 | 0 | 0 | 414 s |
+| `frontend-probe-canary` | self-mod | 7 | 7 | 0 | 0 | 76 s |
+| `fitness` | self-mod | 4 | 4 | 0 | 0 | 2502 s |
+| `cost-investigate` | mining | 3 | 3 | 0 | 0 | 0 s |
+| `automod-regression` | self-mod | 2 | 2 | 0 | 0 | 0 s |
 
 - **The mining pair's cap deaths are history, and so is the code that set the
   cap.** Over the 7 days to 2026-09-11 both failed most of their runs at
@@ -200,6 +209,19 @@ removes.
   because the registry is what a `workers.sources` key may name. So its missing row
   here, and its missing row in §1's 17-name roster, are the design working — unlike
   a zero in the `automod-regression` row above, which is not.
+- **A second unregistered name does write rows, and at this read it writes more of
+  them than four of the rows above: `automod-review`, 246 of them over the 7 days to
+  2026-11-27** (229 `success`, 11 `failed`, 0 `skipped`, avg 212 s, plus the 6 outside
+  those three — 5 `cancelled`, 1 `timeout` — that the table's columns cannot hold).
+  Same rule as `queue-maintenance` (#1775), same reason: `REVIEW_RUN_SOURCE =
+  "automod-review"` is written by the gate's review grader
+  (`scripts/automod/review.py`), which records a row per graded route rather than
+  claiming work off a queue, so the name has no `workers.sources` block, no runner and
+  no roster line, and `test_section2_table_names_only_registered_sources` is what
+  keeps it out of the table. Its volume is the honest surprise of this re-measure: the
+  self-mod loop's grader writes more rows than every registered source except
+  `autotriage`, `autocode`, `scheduled-task` and `owed-check`, because every round
+  spends at least one graded route and a refused commit spends another.
 - **The store's floor is a moving prune boundary, not a fixed start.** It begins
   `2026-10-28T06:01Z` — `min(started_at)`, read 2026-11-27T09:57Z with
   `sqlite3 "file:/home/alansrobotlab/lloyd-data/workers.db?mode=ro" 'SELECT min(started_at) FROM runs'`.
@@ -219,9 +241,12 @@ removes.
   span the route answers with a clamped window instead of the one requested. Two
   consequences travel with the number: the old names §7 lists are unreachable because
   they are more than 30 days gone (0 rows for all seven at the stamp above), not
-  because of a wipe; and this table's own window (`>= '2026-10-22'`) now sits largely
-  behind the floor, which is what the header's `re-measure before quoting this table`
-  is for.
+  because of a wipe; and a table window older than the floor is a window over rows
+  that no longer exist, which is what the header's
+  `re-measure before quoting this table` is for. The window re-typed into the header
+  above (`>= '2026-11-21'`) was chosen against that moving boundary rather than
+  beside it: at this read the boundary had advanced past every date in this bullet,
+  and the new window is the first one here that sits wholly inside the store.
 
 ---
 
@@ -1763,8 +1788,9 @@ is five bullets now, the last three of them the ones #2893, #3281 and #3607 adde
   this source swept — and nothing about the day's outcome: a day with findings and a
   day with none move it identically. The pool's own pair answers a different question
   and neither one is "a pass completed": `last_enqueue_check` is stamped on every ask
-  whether or not the call returned (`workers/pool.py:2129`) and `last_enqueue_ok` only
-  on a clean return (`workers/pool.py:2140`, read by `workers/dispatch_watch.py`), so
+  whether or not the call returned (`_scheduler_pass` at `workers/pool.py:2129`) and
+  `last_enqueue_ok` only on a clean return (`_scheduler_pass` at `workers/pool.py:2140`,
+  read by `workers/dispatch_watch.py`), so
   both advance once per pool ask, per source. A fresh `last_enqueue_ok` therefore says
   the pool is still asking, not that this source swept: `enqueue_if_due` returns early
   inside its own `min_interval_seconds` of the last sweep
