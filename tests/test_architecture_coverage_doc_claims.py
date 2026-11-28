@@ -10254,13 +10254,57 @@ def _span_outlived_its_absence(span: str) -> Path | None:
 
 
 #: The remedy, spelled once so the rail's message and the probe of the rail cannot drift
-#: apart on the one thing the message exists to say.
+#: apart on the one thing the message exists to say. Its one node pointer is a node the
+#: failing reader can open in THIS file: #4657 found this constant aiming a reader at a name
+#: no file ever defined, and
+#: `test_the_generated_rail_remedy_points_at_a_node_that_exists` is what keeps it aimed.
 _GENERATED_RAIL_REMEDY = (
     "The remedy is to DELETE the entry, not to re-spell the doc's sentence: the kind's "
     "licence is that the path has not appeared yet, and it has. #4182's doctrine is that an "
     "exemption whose path has appeared has to be deleted (`648b29d9`), and "
-    "`test_no_new_path_citation_exemptions_beyond_the_reviewed_bound` refuses an entry no doc "
-    "cites, so re-wording the citation to keep an excuse cannot work either.")
+    "`test_every_path_citation_exemption_is_a_citation_the_doc_actually_makes` refuses an "
+    "entry no doc cites, so re-wording the citation to keep an excuse cannot work either.")
+
+
+#: A whole backtick-wrapped token starting `test_` is a node citation. A path token cannot
+#: match it: the pattern needs a closing backtick exactly where
+#: `tests/test_architecture_coverage_doc_claims.py` has a dot, so the file names this section
+#: already cites are never mistaken for nodes it has to resolve.
+_NODE_CITATION = re.compile(r"`(test_[a-z0-9_]+)`")
+
+
+def _node_names_cited_by(text: str) -> list[str]:
+    """Every `test_*` node name `text` cites in backticks, sorted and de-duplicated."""
+    return sorted(set(_NODE_CITATION.findall(text)))
+
+
+def _unresolved_node_citations(text: str) -> list[str]:
+    """Every node name `text` cites that has no `def <name>(` in THIS file.
+
+    A remedy message is read at the worst moment available — the reader's own test has just
+    gone red — so an invented node name in it is not a typo but a redirection. #4657 was
+    filed when the constant above pointed at the node name
+    test_no_new_path_citation_exemptions_beyond_the_reviewed_bound,
+    a name no tracked file defines and `git log --all -S` over `def ` plus that name has never
+    held: it was invented inside the string in `e9ddb8c0`, not renamed away from. A reader
+    sent to read it finds nothing and has to re-derive from scratch the very rule the message
+    was citing it to prove.
+
+    Same-file resolution, deliberately: the message is raised by a node in this file, so the
+    reader is owed a pointer they can open in the file that just failed them. A citation to a
+    real node that lives in another file is refused here too, and the fix it asks for is to
+    name the local rule that says the same thing.
+
+    The predicate is a function of a string for the reason spelled one screen below in
+    `_generated_entries_that_outlived_their_absence`: today's constant resolves, so an assert
+    that only reads it is the same bytes whether or not it can fail, and
+    `test_the_remedy_pointer_guard_fires_on_a_name_that_is_not_a_node` is the plant that shows
+    it has arms.
+    """
+    defined = {node.name for node in
+               ast.walk(ast.parse(Path(__file__).read_text(encoding="utf-8")))
+               if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
+    return [name for name in _node_names_cited_by(text) if name not in defined]
 
 
 def _generated_entries_that_outlived_their_absence(entries: dict) -> list[str]:
@@ -10448,6 +10492,103 @@ def test_the_generated_class_rail_fires_on_an_exemption_it_exists_to_catch(tmp_p
         f"the rail condemned the re-admitted entry without naming the doc and span that have to "
         f"be edited, which is the difference between a red node and an hour of reading: "
         f"{message[:400]}")
+
+
+def test_the_generated_rail_remedy_points_at_a_node_that_exists(monkeypatch):
+    """#4657: the remedy handed to a failing reader cites a node that is really in this file.
+
+    `_GENERATED_RAIL_REMEDY` is appended to both of
+    `test_no_generated_exemption_outlives_the_appearance_of_its_path`'s failure messages, so
+    for a reader mid-failure it is the only prose they get about what to do. When its pointer
+    named a node no file defines, the reader was sent to look up a rule that has never
+    existed, and the sentence riding on it — that the anti-growth rail refuses an entry no doc
+    cites — could not be checked by the person most needing to check it. The node it now
+    names, `test_every_path_citation_exemption_is_a_citation_the_doc_actually_makes`, is the
+    one that really refuses an entry whose span the doc stopped citing, so the sentence is
+    true of its pointer for the first time.
+
+      (a) every node name the constant cites resolves to a `def` in this file;
+      (b) the pointer is exactly that one node, so a re-spelling back to the phantom, or a
+          second pointer into some other file, is refused instead of passing unnoticed;
+      (c) the rail's FIRST failure message — the one raised when an entry excuses no citation
+          the doc makes — still tells the reader to delete the entry, and still carries
+          #4182's doctrine. The planted-control node above reads the rail's raised text too,
+          but it re-admits a span the doc really cites, so it can only ever raise the SECOND
+          message; this is the arm that reaches the other one.
+    """
+    unresolved = _unresolved_node_citations(_GENERATED_RAIL_REMEDY)
+    assert unresolved == [], (
+        f"the remedy message cites node(s) with no `def` in this file: {unresolved} — a reader "
+        "following that pointer finds nothing and has to re-derive the rule the message exists "
+        "to hand them")
+    assert _node_names_cited_by(_GENERATED_RAIL_REMEDY) == [
+        "test_every_path_citation_exemption_is_a_citation_the_doc_actually_makes"], (
+        f"the remedy's one pointer is meant to be the exactness rail that refuses an entry no "
+        f"doc cites, and it now cites "
+        f"{_node_names_cited_by(_GENERATED_RAIL_REMEDY)} — the constant's last clause, that "
+        "re-wording the citation cannot keep an excuse alive, is only true beside that rule")
+
+    # (c) raised text, not constant text: the message below is the one a reader gets when an
+    # entry stops matching the doc's own citations, and #4335's clause 5 asked that message
+    # for deletion by name. The doc is a real page and the span is one it never cites, so the
+    # first assert in the rail is what fires.
+    planted_span = "~/4657-never-a-citation-xyzzy/"
+    with monkeypatch.context() as uncited:
+        uncited.setattr(
+            sys.modules[__name__], "PATH_CITATION_EXEMPTIONS",
+            {"data-home.md": {planted_span: "generated: planted by this node"}})
+        with pytest.raises(AssertionError) as raised:
+            test_no_generated_exemption_outlives_the_appearance_of_its_path()
+    message = str(raised.value)
+    assert "delete the entry" in message and "DELETE the entry" in message, (
+        f"the first failure message no longer names deletion as the remedy, so the reader who "
+        f"got only this would go re-spell the doc's sentence: {message[:400]}")
+    assert "#4182" in message and "648b29d9" in message, (
+        f"the first failure message lost the doctrine that says deletion is the rule and not "
+        f"this run's preference: {message[:400]}")
+    assert planted_span in message and "data-home.md" in message, (
+        f"the message condemned the planted entry without naming the doc and span to edit: "
+        f"{message[:400]}")
+
+
+def test_the_remedy_pointer_guard_fires_on_a_name_that_is_not_a_node():
+    """The guard above is proved by a plant, because its own verdict today is empty.
+
+    `_unresolved_node_citations` returns `[]` for the committed remedy, and `[]` is the same
+    value for a resolver that parses this file and one that never opens it — which is the
+    reason `_generated_entries_that_outlived_their_absence` takes its list as an argument
+    rather than reading the module constant. So the arms run in this order:
+
+      (a) the committed string resolves, which rules out a guard that refuses everything;
+      (b) the string the guard exists to catch — the committed remedy with its one pointer
+          swapped for a name this file has never defined — comes back naming exactly that
+          name and nothing else;
+      (c) the same swap pointed at a real node of this file comes back empty, so (b) is a
+          reading of this file's defs and not the guard objecting to any text but its own.
+    """
+    assert _unresolved_node_citations(_GENERATED_RAIL_REMEDY) == [], (
+        "the guard refuses the committed remedy string itself, so the plant below would prove "
+        "nothing: a guard that rejects everything satisfies a red arm exactly as well as a "
+        "working one does")
+
+    real_pointer = "test_every_path_citation_exemption_is_a_citation_the_doc_actually_makes"
+    phantom = "test_a_node_4657_that_no_file_defines"
+    planted = _GENERATED_RAIL_REMEDY.replace(real_pointer, phantom)
+    assert phantom in planted, (
+        "the remedy string no longer cites the node this node swaps out, so the plant below "
+        "would plant nothing and the red reading would be about the mutation's own plumbing")
+    assert _unresolved_node_citations(planted) == [phantom], (
+        f"the guard did not name the one phantom planted in it: "
+        f"{_unresolved_node_citations(planted)}. An empty verdict on a planted name means the "
+        "resolver is not reading this file's defs, and its green on the real constant is worth "
+        "nothing")
+
+    redirected = _GENERATED_RAIL_REMEDY.replace(
+        real_pointer, "test_no_generated_exemption_outlives_the_appearance_of_its_path")
+    assert _unresolved_node_citations(redirected) == [], (
+        f"the guard condemned a pointer to a node that really is defined here: "
+        f"{_unresolved_node_citations(redirected)}. Then its red on the phantom would say "
+        "nothing about whether the name resolves")
 
 
 def test_the_three_dropped_generated_exemptions_leave_both_docs_populated():
