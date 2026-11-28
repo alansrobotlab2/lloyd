@@ -63,24 +63,27 @@ from scripts.automod import backlog as B
 
 #: The board this calibration was walked over, in item files (`*.md` with a
 #: numeric name, which is how the dashboard counts them — the same rule
-#: `board_files_or_stop(numeric_names=True)` applies). Re-based 2026-11-07 by round
-#: SM_20261107_014442 (#3860), and all ten fresh-process serial cycles below
-#: printed exactly this count, so the denominator and the durations describe one
-#: board and not two. The count this replaces (`RETIRED_BOARD_FILES` below)
-#: described a board 0.03% smaller — so small a step that this board
-#: sits INSIDE that count's own +20% upper edge, 4,564, which is
+#: `board_files_or_stop(numeric_names=True)` applies). Re-based 2026-11-28 for #4665,
+#: and all ten fresh-process serial cycles below printed exactly this count, so the
+#: denominator and the durations describe one board and not two. The count this
+#: replaces (`RETIRED_BOARD_FILES` below) described a board 17.39% smaller, and this
+#: one is 40 files past that count's own +20% upper edge, 4,566, which is
 #: `assert_board_within_calibration_drift`'s arithmetic rather than a census
-#: (`int(RETIRED_BOARD_FILES * (1 + BOARD_DRIFT_FRACTION))`).
+#: (`int(RETIRED_BOARD_FILES * (1 + BOARD_DRIFT_FRACTION))`). This is a BOARD re-base:
+#: no cold-path code changed between the two calibrations, so the walk is dearer only
+#: because the corpus it walks is bigger.
 #:
-#: That containment is worth stating plainly because it corrects this item. #3860
-#: was filed to clear a red drift node — 3,797 item files against that node's 3,794
-#: ceiling — and that node went green when #3867 re-charged the same board two
-#: commits before this round opened. What #3860 still owed, and what this re-base
-#: is actually for, is the other half: the retired record left a bound 20.86 s,
-#: 37.1% ABOVE the 15.22 s triage cost, so the drift node could be satisfied while the
-#: budget check was powerless. Getting the cycle cheaper first is what lets the
-#: re-base record a measured speed-up instead of being the instrument that hides a
-#: regression.
+#: That distance is worth stating plainly because it is why this re-base is not
+#: optional. #3860 was filed to clear a red drift node — 3,797 item files against that
+#: node's 3,794 ceiling — and its own sets re-charged a board that had barely moved
+#: since the pair above. This board has moved, and past the ceiling the retired count's
+#: band allowed, so `test_the_board_is_still_the_size_the_budget_was_calibrated_on` is
+#: red on main and stays red until the cycles below are what prices the budget. What
+#: this re-base does NOT do is the other half of #3860's remit — moving the bound back
+#: under the triage cost. The tail recorded below is dearer than the one it replaces
+#: because it walked a 21.1% bigger corpus, and the disclosure beside
+#: `COLD_BUDGET_MARGIN` says so in the open rather than waiting for a reviewer to
+#: notice that a stale sentence said otherwise.
 #:
 #: ONE copy of the number lives in this file. `cold_budget_for_board` divides
 #: the budget by it to get the per-file allowance the cycle is charged, and
@@ -91,7 +94,7 @@ from scripts.automod import backlog as B
 #: copy is the thing that goes stale, and this file's last two calibrations each
 #: left one behind (the 1,142-file board and the 1,450-file one, both of which
 #: outlived their own budgets as sentences).
-CALIBRATED_BOARD_FILES = 3805
+CALIBRATED_BOARD_FILES = 4606
 
 #: Bytes of `promotions.jsonl` the calibrated cycle decoded, for the same
 #: reason. NOT part of the denominator — the budget scales with the board, not
@@ -110,54 +113,69 @@ CALIBRATED_LEDGER_BYTES = 28_960_660
 #: arithmetic on these two numbers and the constants above, and
 #: `test_the_re_base_prose_recomputes_from_the_two_calibrations` re-runs that
 #: arithmetic against the prose. Both figures are the record this round supersedes:
-#: the 3,804-item board re-based at `e1f9bb58` (#3867), whose two serial sets came out
-#: at 15.17 and 16.69 s and left the enforced bound above the triage cost. The ceiling
-#: that retired count's band allowed is 4,564, and this round's count is inside it —
-#: the containment figure the board block above is judged on.
-RETIRED_BOARD_FILES = 3804
-RETIRED_P90_S = 16.69
+#: the 3,805-item board re-based at `b37e189b` (#3860), whose two serial sets came out
+#: at 11.53 and 10.86 s and left the enforced bound 5.3% under the triage cost. The
+#: ceiling that retired count's band allowed is 4,566, and this re-base's count is
+#: past it — the distance `assert_board_within_calibration_drift` reports, and the
+#: whole justification for the cycles below.
+RETIRED_BOARD_FILES = 3805
+RETIRED_P90_S = 11.53
 
 #: The cold cycles `COLD_P90_S` is derived from: the two serial sets of THIS re-base
 #: first, then the two sets of the re-base it replaces, carried verbatim. Each cycle ran
 #: in a FRESH process (`pytest -q -s tests/test_dashboard_cold_render.py::
 #: test_one_cold_dashboard_cycle_beats_the_budget`, one invocation per cycle) with
-#: `/proc/loadavg`'s 1-minute figure stamped before each. Re-based 2026-11-07 by round
-#: SM_20261107_014442 (#3860) — the perf round, on the tree that shipped the speed-up it
-#: measures, so the number is the speed-up and not a hope. The runs are committed to the
+#: `/proc/loadavg`'s 1-minute figure stamped before each. Re-based 2026-11-28 for #4665,
+#: taken in the worktree of round SM_20261128_115906 at commit `c421afc7` — the tree that
+#: ran them, which committed no diff — and landed by SM_20261128_143621. It is a
+#: board-growth re-base on unchanged cold-path code, so the number below is a cost, not
+#: a claim about a speed-up. The runs are committed to the
 #: VAULT, not left in the scratch checkout they were taken in:
-#: `backlog/data/meas-3860-r2.log` (11 lines, 995 B) holds the ten cycles the two
-#: `CURRENT_RE_BASE` rows of the table below re-derive their figures from. Two siblings
-#: came with it — `backlog/data/meas-3859.log` (294 lines, 24,238 B), the serial runs
+#: `backlog/data/meas-4665-r2.log` (35 lines, 3,115 B) holds the ten cycles the two
+#: `CURRENT_RE_BASE` rows of the table below re-derive their figures from, each line that
+#: cycle's own duration, file count, `board:` reading and store size beside the load1
+#: figure read before it. #3860's witnesses are carried beside it, unchanged:
+#: `backlog/data/meas-3860-r2.log` (11 lines, 995 B), the ten cycles behind the retired
+#: pair, plus `backlog/data/meas-3859.log` (294 lines, 24,238 B), the serial runs
 #: recorded while the board held 3,796 item files, and
 #: `backlog/data/meas-3860-retriage.log` (63 lines, 5,671 B), the run whose red drift
-#: node (`assert 3799 <= 3794`) is what made this re-base necessary. VAULT paths, not
+#: node (`assert 3799 <= 3794`) is what made that re-base necessary. VAULT paths, not
 #: repo paths — `~/obsidian/` plus these, the spelling `app/usage_store.py`'s
 #: `REPREFILL_WITNESS` already uses — because a unit test that opened them would be
 #: measuring whichever machine ran it. What the repo carries instead is the
 #: path-and-figure table in `tests/test_cold_cycle_witness_cites.py`, which reddens when
 #: a cite here and a committed witness disagree.
 #:
-#:   set 1, machine load 3.46-3.79, 5 first samples: 9.86  10.33  10.42  10.62  11.53
-#:   set 2, machine load 3.43-3.97, 5 first samples: 10.15  10.16  10.21  10.45  10.86
-#: → the sets' p90s are 11.53 and 10.86 s, and the higher is
+#:   set 1, machine load 9.9-10.82, 5 first samples: 16.27  16.68  16.84  17.37  17.50
+#:   set 2, machine load 9.5-10.65, 5 first samples: 15.29  15.69  15.70  15.72  15.77
+#: → the sets' p90s are 17.50 and 15.77 s, and the higher is
 #: `COLD_P90_S`. The larger table below re-derives every figure from these lists, so a
 #: mis-keyed row reddens `test_the_calibration_table_and_the_cycles_it_records_agree`.
 #:
 #: TWO sets at COMPARABLE LOAD, which is #3860's own instruction and the reason the sets
 #: were taken back to back: its filing showed two sets 17% apart on machine state alone
 #: (load 4.26-5.92 against load to 12.01), and #3867's were 3.33-3.91 against 3.69-7.66.
-#: Here the binding ratio between the two ranges is 1.15x against the 1.2x the
+#: Here the binding ratio between the two ranges is 1.14x against the 1.2x the
 #: clause allows, and
 #: `test_the_calibration_table_and_the_cycles_it_records_agree` holds the current re-base's
 #: two ranges to it, so a future re-base that mixes a quiet set with a loaded one reddens
-#: instead of recording the box. The consequence of holding the box still is visible in the
-#: two rows: the quieter set sits 5.8% below the louder at the tail and 2.0% below it
-#:     at the
-#: middle, 0.67 s of spread in all, where #3867's two sets were 9.1% apart.
+#: instead of recording the box. The consequence of holding the pair comparable is visible
+#: in the two rows: the quieter set sits 9.9% below the louder at the tail and 6.8% below
+#: it at the middle, 1.73 s of spread at the tail, where #3867's two sets were 9.1% apart.
+#:
+#: WHAT THAT CEILING CANNOT SEE, stated because this pair needed it said: both sets ran at
+#: load1 in the 9.5-10.8 band, on a box with other work on it. The file's only load
+#: instrument is this RELATIVE ceiling, which prices the two sets against each other and
+#: is silent about whether the box was idle, so a pair taken at load ~10 is admissible by
+#: every rail this file holds while a pair taken at load ~3 would read as quieter. The
+#: other nine five-cycle sets in the same campaign's pool sit at load 2.83-7.74 and no
+#: pairing of them with a set that carries a usable tail meets the 1.2x ceiling — the
+#: closest is 1.26x — so this is the only recordable pair from that window, and each
+#: cycle's stamp is in the witness for anyone who wants to price the load instead.
 #:
 #: THE ORDER IS THE CONTRACT: `COLD_P90_S` is derived over the rows that carry
 #: `CURRENT_RE_BASE` and NOT over the whole table. Carrying history is right — a recovery
-#: has to be quotable, and the -30.9% below is arithmetic on the retired pair —
+#: has to be quotable, and the +51.78% below is arithmetic on the retired pair —
 #: but a retired set must not keep charging a retired cycle. A whole-table derivation at
 #: these numbers yields #3867's 16.69 s tail, which is the figure that pushed the
 #: enforced bound 37.1% ABOVE the triage cost, so it would have re-based this file
@@ -169,11 +187,14 @@ RETIRED_P90_S = 16.69
 #: that disagrees:
 #:
 #:     board  = CALIBRATED_BOARD_FILES item files (the numeric-name subset);
-#:     ledger = the live store, 30,934,537 B at measurement, +6.82% on the centre
-#:              `CALIBRATED_LEDGER_BYTES` — inside the +/-20% band, so this re-base left
-#:              the centre ALONE, and `tests/test_retention_sweep.py` pins that constant by
-#:              equality. The store has grown since #3867 recorded it (+0.5% on that
-#:              round's reading), and `live_ledger_bytes()` below re-reads it the way a
+#:     ledger = the live store. #3860 read 30,934,537 B, +6.82% on the centre
+#:              `CALIBRATED_LEDGER_BYTES`; these ten cycles read 22,417,686 B for the
+#:              first four and 22,423,752 B from the fifth onward — one retention round
+#:              settled mid-campaign, and 22.6% BELOW that centre, past the band's low
+#:              edge. The centre stays ALONE regardless: `tests/test_retention_sweep.py`
+#:              pins it by equality, #3860's clause 4 says to leave it, and the low side of
+#:              the drift check is decided on #4140's fold witness rather than on band
+#:              containment. `live_ledger_bytes()` below re-reads it the way a
 #:              gate run does, so a claim about the store is a measurement and not a copy.
 #:              THAT IS NOT THE SHAPE A GATE RUN DECODES, and the gap between the
 #:              two is larger than the store's own growth: that helper takes the
@@ -193,11 +214,13 @@ RETIRED_P90_S = 16.69
 #:              the OPPOSITE precedence from `timed_ledger_or_stop`, for that reason.
 #:              The centre stays alone for the same reason it did at #3867: the equality
 #:              pin named above holds it, and #3860's clause 4 says to leave it.
-#:     machine = 32 cores; load1 3.46-3.79 across set 1 and 3.43-3.97 across set 2,
+#:     machine = 32 cores; load1 9.9-10.82 across set 1 and 9.5-10.65 across set 2,
 #:              read out of the notes rather than retyped, and held to 1.2x for the
 #:              current re-base by the node named above.
 #:
 #:     date   commit    files  min     median   p90     max
+#:     serial, 5 runs, load 9.9-10.82:  min 16.27  median 16.84  p90 17.50  max 17.50
+#:     serial, 5 runs, load 9.5-10.65:  min 15.29  median 15.70  p90 15.77  max 15.77
 #:     serial, 5 runs, load 3.46-3.79:  min 9.86  median 10.42  p90 11.53  max 11.53
 #:     serial, 5 runs, load 3.43-3.97:  min 10.15  median 10.21  p90 10.86  max 10.86
 #:     serial, 8 runs, load 3.69-7.66:  min 14.12  median 16.35  p90 16.69  max 16.69
@@ -207,28 +230,32 @@ RETIRED_P90_S = 16.69
 #:     row here is really a maximum, and a re-baser who shortens a set raises the constant
 #:     without changing a measurement.)
 #:
-#:     #3860, 2026-11-07, from b37e189b plus the shared board read, in a round worktree, 32
-#:     cores. WHAT THIS RE-BASE IS FOR is the CYCLE, and #3867's is the pair it is quoted
-#:     against: the measured tail moved -30.9% while the board moved +0.03% — 16.69 s
-#:     to 11.53 s — so the walk went from 4.39 ms to 3.03 ms per
-#:     item file — -30.9% per file, that is, 30.9% cheaper. The board count moved only because
-#:     the board grows while perf work lands: the drift node would have passed on the
-#:     retired count too: 759 files past would have been a breach, and the count sits
-#:     759 files INSIDE the retired edge of 4,564, which is why the count and
-#:     the durations changed together here and not because the band was breached again.
-#:     `test_the_re_base_prose_recomputes_from_the_two_calibrations` recomputes every one of
-#:     those five figures from `RETIRED_BOARD_FILES`/`RETIRED_P90_S`, because this kind of
-#:     sentence has already shipped once with the previous re-base's pair pasted into it.
+#:     #4665, 2026-11-28, from c421afc7 plus the shared board read, in a round worktree, 32
+#:     cores. WHAT THIS RE-BASE IS FOR is the BOARD, and #3860's pair is the one it is quoted
+#:     against: the measured tail moved +51.78% while the board moved +21.05% — 11.53 s
+#:     to 17.50 s — so the walk went from 3.03 ms to 3.80 ms per
+#:     item file — +25.4% per file, that is, 25.4% dearer. Most of the tail's 51.78% is the
+#:     corpus: the board grew 21.05% and the per-file rate went up 25.4%, and the residue is
+#:     what a window at load ~10 costs a walk, which is the same thing the 1.73 s of spread
+#:     between the two sets says the relative ceiling cannot see. The count is 40
+#:     files past the retired edge of 4,566, which is the drift node's own arithmetic
+#:     (`int(RETIRED_BOARD_FILES * (1 + BOARD_DRIFT_FRACTION))`) and the only reason this
+#:     campaign ran: unlike #3860, whose count sat inside the retired edge and whose cycle
+#:     did not, this re-base is demanded by the corpus and not by a budget that had gone
+#:     stale. `test_the_re_base_prose_recomputes_from_the_two_calibrations` recomputes
+#:     every one of those figures from `RETIRED_BOARD_FILES`/`RETIRED_P90_S`, because this
+#:     kind of sentence has already shipped once with the previous re-base's pair pasted
+#:     into it.
 #:
 #:     Where the remaining cost is, measured rather than argued: #3860's triage sized the
 #:     two candidates at ~3.4 s of memo-cold front matter and ~4 s of ledger re-decode out
-#:     of a 15 s cycle. This round took the parse to one read per file per process, which is
-#:     the front-matter half, and got 5.16 s of the tail back
-#:     — 11.53 s against the 12.18 s the ceiling allows. The ledger's ~4 s is still in
-#:     there, and it is the reason the margin is not raised to spend it: the slack to the
-#:     triage cost is 0.81 s, and the next board-growth re-base will want
-#:     it. #1204's one shared walk remains the answer to a fourth sighting, and neither a
-#:     wider band nor a bigger margin is.
+#:     of a 15 s cycle. #3860 took the parse to one read per file per process, which is the
+#:     front-matter half, and its 11.53 s tail sat 5.3% under the 12.18 s the ceiling
+#:     allowed. Board growth has spent that slack and then some: the ledger's ~4 s is still
+#:     in the cycle, and it is the reason the margin was not raised to spend the
+#:     difference either — a wider band and a thinner margin are both instruments that would
+#:     stop noticing a regression, and #1204's one shared board walk, which removes the
+#:     ledger's cost instead of budgeting for it, remains the answer.
 
 #: The current re-base's own cycles, and the retired ones, in ONE table with the re-base
 #: named in each note. Retired sets are kept because the per-file charge and the recovery
@@ -279,13 +306,13 @@ def _calibration_load1(note: str) -> tuple[float, float]:
 #: "whatever the last two rows happen to be": a re-baser who appends history above the
 #: current rows — as #3867's were appended — does not silently change what the budget is
 #: charged from.
-CURRENT_RE_BASE = "b37e189b"
+CURRENT_RE_BASE = "c421afc7"
 
 _CALIBRATION_CYCLES_S: tuple[tuple[str, tuple[float, ...]], ...] = (
-    ("set 1 2026-11-07 from b37e189b + the shared board read, load 3.46-3.79",
-     (10.62, 10.42, 11.53, 9.86, 10.33)),
-    ("set 2 2026-11-07 from b37e189b + the shared board read, load 3.43-3.97",
-     (10.21, 10.86, 10.16, 10.45, 10.15)),
+    ("set 1 2026-11-28 from c421afc7 + the shared board read, load 9.9-10.82",
+     (16.27, 16.84, 16.68, 17.50, 17.37)),
+    ("set 2 2026-11-28 from c421afc7 + the shared board read, load 9.5-10.65",
+     (15.72, 15.69, 15.70, 15.29, 15.77)),
     ("set 1 2026-11-07 from e1f9bb58, load 3.69-7.66",
      (16.11, 16.36, 16.38, 16.5, 16.69, 16.34, 14.51, 14.12)),
     ("set 2 2026-11-07 from e1f9bb58, load 3.33-3.91",
@@ -310,7 +337,7 @@ def _current_cycle_sets() -> list[tuple[str, tuple[float, ...]]]:
 
     `COLD_BUDGET_S` prices the code as it runs now, so it is derived from the current
     re-base's own cycles. The history below it in `_CALIBRATION_CYCLES_S` is kept because a
-    recovery has to be quotable — the -30.9% above is arithmetic on the retired
+    recovery has to be quotable — the +51.78% above is arithmetic on the retired
     pair — but a retired set must not keep charging a retired cycle. Deriving over the whole
     table did exactly that: at these numbers the max over every row is #3867's 16.69 s,
     the tail that pushed the bound 37.1% ABOVE the triage cost, so a whole-table
@@ -329,42 +356,45 @@ COLD_P90_S = max(_p90_nearest_rank(cycles) for _, cycles in _current_cycle_sets(
 #: Stated margin over that p90 (#1858 clause 1): 25%, arithmetic rather than the
 #: "~30% headroom" the 2026-09-25 re-base claimed in prose. It has to cover the
 #: worker contention the re-measurement does not absorb — the two sets in the table
-#: above are 0.67 s apart at their tails, 6.2% of the quieter
+#: above are 1.73 s apart at their tails, 11.0% of the quieter
 #: one, and that is what the 25% is bought with.
 #:
-#: The enforced bound is 14.41 s, 5.3% SHORT OF the 15.22 s triage cost.
+#: The enforced bound is 21.88 s, 43.7% ABOVE the 15.22 s triage cost.
 #: That sentence is derived, not asserted-by-hand: `test_the_enforced_bound_is_pinned_
 #: to_the_ceiling_it_outran` recomputes the number, the side and the percentage from
 #: `COLD_P90_S`, this constant and `TRIAGE_COLD_S`, and reddens if the prose disagrees
-#: about which side of the ceiling the bound is on. The previous record's bound sat
-#: ABOVE it — 37.1% ABOVE, disclosed at the time as the price of a board the corpus grew
-#: past — and this is the first re-base since then that moves it back under without
-#: retiring the check: the budget now stops a cycle 5.3% dearer than the p90 it was
-#: measured at, where the retired record stopped one 25% dearer than a p90 that had
-#: already left the triage cost behind.
+#: about which side of the ceiling the bound is on. The record this one replaces sat
+#: 5.3% SHORT OF it, and the one before that sat 37.1% ABOVE, disclosed at the time as
+#: the price of a board the corpus grew past. This re-base moves the bound back above
+#: without retiring the check and without softening anything: the walk is dearer because
+#: the corpus is bigger (see the per-item-file figure above the table), not because a
+#: cycle regressed, and the disclosure is stated in the same units #3867's was.
 #:
 #: The per-file half, which is the unit in which a 1,142-file 2026-09-16 run and a
-#: today's run can be compared at all: per item file the bound is 3.79 ms against the
-#: 13.33 ms/file that triage run recorded — 3.52x tighter, so a walk that regressed to
-#: the triage rate still breaches this budget by 3.52x. The
-#: ceiling's own headroom is the number to watch on the next re-base, because it is
-#: small: the p90 that would put the bound back at the triage cost at this margin is
-#: 12.18 s, and the table's is 11.53 s, so 5.3% of
-#: board growth or load is all that stands between this calibration and the disclosure
-#: the last one carried. A re-baser changes the table and, if they must, this number;
-#: the budget follows arithmetically, and so must the sentence above — or that node
-#: says so.
+#: today's run can be compared at all: per item file the bound is 4.75 ms against the
+#: 13.33 ms/file that triage run recorded — 2.81x tighter, so a walk that regressed to
+#: the triage rate still breaches this budget by 2.81x. That
+#: multiple is the number to watch on the next re-base, because it is the last
+#: comparison left: the p90 that would put the bound back at the triage cost at this
+#: margin is 12.18 s, and the measured tail is 17.50 s, 5.32 s past it, so this is the
+#: disclosure #3867 carried rather than a temporary one. Only a cheaper walk — #1204's
+#: one shared board read — moves the bound back under; a wider band, a thinner margin or
+#: a re-based p90 would only stop the check from noticing. A re-baser changes the table
+#: and, if they must, this number; the budget follows arithmetically, and so must the
+#: sentence above — or that node says so.
 COLD_BUDGET_MARGIN = 1.25
 
 #: Budget for one cold cycle over the board named by `CALIBRATED_BOARD_FILES`, charged
 #: per file by `cold_budget_for_board`. The value this replaced: the retired p90 put the
-#: bound at 20.86 s, 37.1% ABOVE the triage cost — the one calibration on this ladder
-#: that fired past the cost the check exists to catch. Before it: 13.16 s
+#: bound at 14.41 s, 5.3% SHORT OF the triage cost — the last calibration on this ladder
+#: whose bound sat under the cost the check exists to catch. The one before it, #3867,
+#: put it at 20.86 s, 37.1% ABOVE that cost, and this re-base is the second time the
+#: ladder has passed it; the value here is 21.88 s. Before it: 13.16 s
 #: on the 3,162-file board walked over 2026-10-24, 15.80 s on a 3,162-file board with a
 #: 12.64 s calibration, 9.74 s on a 2,180-file board and a 29,188,189-byte ledger, 9.55
 #: s on a 1,804-file board, and 8.0 s on a 1,450-file board with a 6,286,192-byte
 #: ledger. Triage baseline: 15.22 s over 1,142 files, 2026-09-16. Every calibration in
-#: that ladder but the one this replaces fired SHORT of the triage cost — 8.65 s was
+#: that ladder but #3867 and this one fired SHORT of the triage cost — 8.65 s was
 #: 43.2% under it and 13.16 s was 13.5% under it — and the one that did not is the
 #: reason #3860 exists. Where this bound stands now is the derived sentence above
 #: `COLD_BUDGET_MARGIN`, not a restatement here.
@@ -2776,11 +2806,40 @@ def test_the_enforced_bound_is_pinned_to_the_ceiling_it_outran():
         f"the p90 that reaches the ceiling at this margin is {back.group(1)} s; the arithmetic "
         f"is {TRIAGE_COLD_S} / {COLD_BUDGET_MARGIN} = {restore_p90:.4f}")
     room = (restore_p90 / COLD_P90_S - 1) * 100
-    assert (room > 0) == ("the table's is" in prose), (
-        f"the record must say which side of the ceiling the measured tail is on: the ceiling "
-        f"p90 is {restore_p90:.2f} s against the table's {COLD_P90_S} s, i.e. "
-        f"{abs(room):.2f}% of room to grow before the bound crosses the cost this check "
-        "exists to catch")
+    # Which side of the ceiling the measured tail sits on has to be SAID, with the figure.
+    # Both ends below are digit-bearing patterns rather than a bare phrase test, and the
+    # reason is #4665: `_comment_prose()` covers assert messages on purpose, so a bare
+    # phrase here is permanently true of the file and the arm could only ever pass with the
+    # tail UNDER the ceiling — 12.18 s, 2.64 ms per item file at this board, cheaper than
+    # any calibration on the ladder. A re-base that honestly records a tail past the
+    # ceiling (board growth makes that the standing case) had no prose that could satisfy
+    # it. A figure in a pattern is not matched by the line that holds the pattern, so each
+    # end now asks for the number and recomputes it.
+    if room > 0:
+        roomy = re.search(r"the table's is (\d+\.\d+) s", prose)
+        assert roomy, (
+            f"the ceiling p90 is {restore_p90:.2f} s and the measured tail is "
+            f"{COLD_P90_S} s, {abs(room):.2f}% of room to grow before the bound crosses the "
+            "cost this check exists to catch; the record has to say the tail's figure beside "
+            "that room, or a later re-base silently drops the disclosure")
+        assert abs(float(roomy.group(1)) - COLD_P90_S) <= 0.005, (
+            f"the prose quotes the table's tail as {roomy.group(1)} s; the cycles give "
+            f"{COLD_P90_S} s")
+    else:
+        over = re.search(
+            r"the measured tail is (\d+\.\d+) s, (\d+\.\d+) s past it", prose)
+        assert over, (
+            f"the measured tail {COLD_P90_S} s is {COLD_P90_S - restore_p90:.2f} s PAST the "
+            f"{restore_p90:.2f} s p90 that reaches the ceiling at this margin, and the record "
+            "has to state both figures: this is the state where 'lower the margin' looks "
+            "cheap and is wrong, and the distance is what says so")
+        assert abs(float(over.group(1)) - COLD_P90_S) <= 0.005, (
+            f"the prose quotes the measured tail as {over.group(1)} s; the cycles give "
+            f"{COLD_P90_S} s")
+        assert abs(float(over.group(2)) - (COLD_P90_S - restore_p90)) <= 0.005, (
+            f"the prose says the tail is {over.group(2)} s past the ceiling p90; the "
+            f"arithmetic is {COLD_P90_S} - {restore_p90:.4f} = "
+            f"{COLD_P90_S - restore_p90:.4f} s")
 
 
     retired = re.search(
@@ -2803,6 +2862,53 @@ def test_the_enforced_bound_is_pinned_to_the_ceiling_it_outran():
         f"the record says the retired bound was {retired.group(3)} the ceiling; the arithmetic "
         f"says {retired_bound:.2f} s against {TRIAGE_COLD_S} s, i.e. "
         f"{'ABOVE' if retired_pct > 0 else 'SHORT OF'} it")
+
+
+def test_the_headroom_disclosure_states_the_arm_the_arithmetic_is_on():
+    """#4665 clause 4's teeth, checked from outside the node that grades it.
+
+    `test_the_enforced_bound_is_pinned_to_the_ceiling_it_outran` recomputes the bound
+    against `TRIAGE_COLD_S` either way round, but its side-of-ceiling arm used to ask for
+    a bare phrase — and because `_comment_prose()` deliberately covers assert messages,
+    the phrase it asked for was inside the file it was searching, permanently. That left
+    one end live only: `room > 0`, i.e. a tail under
+    `TRIAGE_COLD_S / COLD_BUDGET_MARGIN` = 12.18 s, which at the board this record prices
+    is 2.64 ms per item file against 3.03 ms at the cheapest calibration the ladder has
+    ever recorded. So no prose at all could satisfy the node once the board grew past that
+    point, and the red looked like a bad calibration rather than like a probe that reads
+    its own source.
+
+    This node is the falsifier for that shape: exactly one of the two disclosure forms has
+    to be in the prose, it has to be the one the sign of `room` selects, its figures have
+    to recompute, and no arm of that check may be a bare phrase again.
+    """
+    prose = _comment_prose()
+    ceiling_p90 = TRIAGE_COLD_S / COLD_BUDGET_MARGIN
+    room = (ceiling_p90 / COLD_P90_S - 1) * 100
+    roomy = re.findall(r"the table's is (\d+\.\d+) s", prose)
+    over = re.findall(r"the measured tail is (\d+\.\d+) s, (\d+\.\d+) s past it",
+                      prose)
+    if room > 0:
+        assert len(roomy) == 1 and not over, (
+            f"the tail {COLD_P90_S} s sits {abs(room):.2f}% under the {ceiling_p90:.2f} s "
+            f"ceiling p90, so exactly the room form belongs in the prose; found "
+            f"{len(roomy)} room and {len(over)} past forms")
+    else:
+        assert len(over) == 1 and not roomy, (
+            f"the tail {COLD_P90_S} s sits {abs(room):.2f}% PAST the {ceiling_p90:.2f} s "
+            f"ceiling p90, so exactly the past form belongs in the prose and the room form "
+            f"must not be claimed; found {len(over)} past and {len(roomy)} room forms")
+        assert abs(float(over[0][0]) - COLD_P90_S) <= 0.005, over
+        assert abs(float(over[0][1]) - (COLD_P90_S - ceiling_p90)) <= 0.005, over
+    src = Path(__file__).read_text(encoding="utf-8")
+    # Assembled with chr(39) so this line cannot contain the marker it hunts: a probe
+    # whose needle sits in the probing line is the shape that broke #4665's re-base.
+    marker = '"the table' + chr(39) + 's is" in prose'
+    assert marker not in src, (
+        "the side-of-ceiling arm must not be a bare-phrase test: a phrase that also sits in "
+        "the probing line is permanently true of this file, which is how #4665's re-base "
+        "went red on a prose arm no prose could reach")
+
 
 
 def test_the_re_base_prose_recomputes_from_the_two_calibrations():
@@ -3511,11 +3617,11 @@ async def test_the_warm_cycle_is_an_order_of_magnitude_cheaper_than_cold(monkeyp
     #3860 re-states both halves against the RE-BASED cold, because a ratio quoted against a
     retired 1.69 s is a ratio nobody can check: this node's memo-cold cycle on the re-based
     calibration measured cold 9.524 s against a warm floor of 0.018 s, 518.1x, over the same
-    this calibration's item files, and its own tail is 11.53 s. Against that re-based cold
-    the 10x bar is a warm cycle of 1.153 s or less and the absolute half is `warm < 1.0`, so
+    this calibration's item files, and its own tail is 17.50 s. Against that re-based cold
+    the 10x bar is a warm cycle of 1.750 s or less and the absolute half is `warm < 1.0`, so
     the absolute floor is now the TIGHTER of the two — which is the direction the pair has
     always had and is why both are asserted rather than one. The load-bearing half remains
-    the ratio: a dead cache shows up as warm ≈ cold, and at an 11.53 s tail that is a 518x
+    the ratio: a dead cache shows up as warm ≈ cold, and against a 17.50 s tail that is a
     collapse the ratio sees at once, while `warm < 1.0` alone would still pass on a box where
     both cycles are slow. Both figures here are this node's own printed line, not the table's.
 

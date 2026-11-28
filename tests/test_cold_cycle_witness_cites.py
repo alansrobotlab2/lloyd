@@ -8,7 +8,9 @@ scratch-root rung counts a plain file as `not_a_dir`: "never touched by this run
 budget against the measurement had to trust one machine that keeps no backup.
 
 The three logs are in the vault now, under `backlog/data/`, and the repo side of #3972
-is the four nodes here. Each one can fail, and two of them do at the shipped state:
+is the four nodes here — and #4665's 2026-11-28 re-base adds a fourth row to the table
+below (`backlog/data/meas-4665-r2.log`), which the same four nodes apply to. Each
+one can fail, and two of them do at the shipped state:
 
 * `test_no_shipped_source_sources_a_measurement_to_a_scratch_log` — clause 4. The cite
   SHAPE is what is banned, and it is scanned across `app`, `scripts`, `tests` and
@@ -51,20 +53,25 @@ from tests.board_presence import vault_root
 REPO = Path(__file__).resolve().parent.parent
 CALIBRATION = REPO / "tests" / "test_dashboard_cold_render.py"
 
-#: The three witnesses behind the cold-cycle calibration as committed to the vault on
-#: 2026-11-09: vault-relative path, `wc -l`, `wc -c`, and the md5 of the committed
-#: bytes. Those four figures are the ones #3972 publishes and triage re-measured on
-#: 2026-11-09, so the digest is byte-identity stated as data — the vault cannot drift,
+#: The witnesses behind the cold-cycle calibration: the three #3972 committed to the
+#: vault on 2026-11-09, plus `meas-4665-r2`, the ten cycles behind the 2026-11-28
+#: re-base committed on the day it was taken. Each row is vault-relative path, `wc -l`,
+#: `wc -c`, and the md5 of the committed bytes. Those four figures are the ones #3972
+#: publishes and triage re-measured on 2026-11-09 (and #4665 publishes for its own), so
+#: the digest is byte-identity stated as data — the vault cannot drift,
 #: be truncated or be re-encoded without one of these nodes going red.
 #:
 #: Vault-RELATIVE is the spelling `app/usage_store.py`'s `REPREFILL_WITNESS` already
 #: uses (`~/obsidian/` plus this is the file), and the tuple order is source order:
 #: retriage 63/5,671, meas-3859 294/24,238, r2 11/995. `r2` is first because it is the
-#: set `COLD_P90_S` is derived from.
+#: set `COLD_P90_S` is derived from. `meas-4665-r2` is last because it is the newest:
+#: the ten cycles the CURRENT rows of the calibration table re-derive from, 35 lines
+#: and 3,115 B as committed.
 WITNESSES: tuple[tuple[str, int, int, str], ...] = (
     ("backlog/data/meas-3860-r2.log", 11, 995, "8504fcb9385e9c5bf2eaeda8b6dbcedb"),
     ("backlog/data/meas-3859.log", 294, 24238, "2037e002fa1f2a34bd941e84221a3c42"),
     ("backlog/data/meas-3860-retriage.log", 63, 5671, "1454853dac088f6a4aed459ae61c7b07"),
+    ("backlog/data/meas-4665-r2.log", 35, 3115, "cf678536ff489fc2f7002c157fbac9f1"),
 )
 
 #: Where a shipped citation to a log would be found. The scratch root is spelled in two
