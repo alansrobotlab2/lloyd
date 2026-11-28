@@ -2640,6 +2640,26 @@ def test_section6_names_the_day_growth_reviews_and_what_the_watermark_means():
     assert cited_runs_total and '"runs_total"' in lines[int(cited_runs_total.group(1)) - 1], (
         "§6's `runs_total` line citation no longer lands on the dict key it names")
 
+    # #4661 added the thing that sentence said did not exist: a pass that writes the
+    # run's outcome back onto the finding. Its citation is into the SOURCE module, not
+    # the ledger module, so it needs its own re-point, and it is bound here rather than
+    # left to the anchor test alone — that one only asks whether a number still lands
+    # inside SOME definition, and `sweep_and_dispatch` is not the only one.
+    _at_outcome = sub.find("outcome pass")
+    assert _at_outcome >= 0, (
+        "§6 no longer names the pass that stamps a finding's run outcome. It must either "
+        "cite it by line or say outright that no such pass exists")
+    cited_outcome = re.search(r"`workers/sources/failure_ledger\.py:(\d+)`",
+                              sub[_at_outcome - 200:_at_outcome + 400])
+    assert cited_outcome, (
+        "the `outcome pass` sentence carries no line citation — 'a pass exists' is prose, "
+        "not something a reader can go and check")
+    src_lines = src.splitlines()
+    _outcome_line = int(cited_outcome.group(1))
+    assert "def sweep_and_dispatch(" in src_lines[_outcome_line - 1], (
+        f"§6 cites :{_outcome_line} for the outcome pass, which is now "
+        f"{src_lines[_outcome_line - 1]!r}")
+
 
 def test_section6_states_both_growth_arms_and_the_module_stopped_denying_them():
     """#3281 clause 5: the bar §6 never stated, and the comment that denied the new one.
@@ -3471,13 +3491,13 @@ def test_section6_says_which_watermark_is_a_sweep_and_which_is_the_pool_ask():
         f"workers/pool.py:2140 no longer stamps the clean-return key ({pool[2139]!r})")
     src = (ROOT / "workers" / "sources" / "failure_ledger.py").read_text(
         encoding="utf-8").splitlines()
-    assert "WATERMARK_LAST_SWEEP" in src[273], (
-        f"workers/sources/failure_ledger.py:274 is no longer the unconditional sweep "
-        f"stamp ({src[273]!r}) — the bullet says it fires whether or not a dispatch "
+    assert "WATERMARK_LAST_SWEEP" in src[292], (
+        f"workers/sources/failure_ledger.py:293 is no longer the unconditional sweep "
+        f"stamp ({src[292]!r}) — the bullet says it fires whether or not a dispatch "
         "happened, and if that moved the paragraph is describing a different program")
-    assert "WATERMARK_LAST_SWEEP" in src[249], (
-        f"workers/sources/failure_ledger.py:250 no longer reads the watermark for the "
-        f"interval gate ({src[249]!r}), which is the early return that makes the "
+    assert "WATERMARK_LAST_SWEEP" in src[268], (
+        f"workers/sources/failure_ledger.py:269 no longer reads the watermark for the "
+        f"interval gate ({src[268]!r}), which is the early return that makes the "
         "pool's clean-return stamp advance without a sweep")
     # #3607 left the retired key nowhere in the module that stamps the sweep: the
     # fallback literal sits in the library, so `git grep -n last_enqueued -- workers/`

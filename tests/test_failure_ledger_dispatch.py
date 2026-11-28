@@ -22,6 +22,8 @@ failure message rather than in prose nobody reads.
 from __future__ import annotations
 
 import asyncio
+import re
+import sqlite3
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -940,3 +942,343 @@ def test_two_morning_passes_on_one_day_still_spend_one_run_on_the_burst(
         "re-reviewing the same burst day re-uses the one (signature, kind, " \
         "detected_on) finding rather than appending a second"
     store.close()
+
+
+
+# ------------------------------------------------- outcome and re-ask (#4661) --
+#
+# `dispatched = 1` is written the instant the queue row is inserted and nothing ever
+# reads the run back. The live ledger is the proof: finding 3, signature
+# `0b7685cb820e`, kind `growth`, `detected_on` 2026-11-18, `dispatched = 1`, `queue_id`
+# 24021 — and the run on that queue row, `run_failure-ledger_20261119_014638_9bca13`,
+# has status `failed`, while `failure_dispatches` shows that day's single seat as spent.
+# Three retained runs and nine days later, that diagnosis was never written and the
+# store could not say so. These nodes pin the second stored fact (`run_status`), the one
+# re-ask a failed run earns through the source's own pass, and the bound after which no
+# later day asks again.
+
+#: Finding 3 of the live store, quoted rather than invented: signature, kind, the day
+#: the detector stamped it, occurrences, and the queue row its dispatch produced.
+LIVE_FINDING_3 = ("0b7685cb820e", "growth", "2026-11-18", 4, 24021)
+
+#: Two days on from the fixture clock, and the day the re-ask is owed. Measured in the
+#: store this section builds: at this pass day `detect_new_onset` answers 0 (the seeded
+#: events are two days old against a 48-hour window) and `detect_growth` answers 0 for
+#: the review day it looks at — so a pass here has exactly one thing it could be sent
+#: for, which is what makes it a retry day rather than a quiet one by accident.
+LATER_DAY = fl.day_of(NOW + timedelta(days=2))
+
+
+def record_ledger_run(queue, queue_id: int, status: str) -> str:
+    """A terminal run row for a dispatched queue row, written by the pool's own writer.
+
+    `WorkQueue.record_run` is what the pool calls when a handler returns, so the row the
+    outcome pass reads has the shape a real run leaves behind — including the
+    `completed_at` that makes it terminal, which besides `queue_id` is the only thing
+    the pass filters on. The status is an argument because WHICH one it was is the fact
+    `run_status` exists to record.
+    """
+    run_id = f"run_{fl.SOURCE}_fixture_{queue_id}"
+    queue.record_run(run_id, queue_id, fl.SOURCE, status,
+                     "2026-11-19T01:46:38+00:00", "2026-11-19T01:49:59+00:00", 201.0,
+                     summary=f"stub investigation that ended {status}")
+    return run_id
+
+
+def seed_a_dispatched_investigation(tmp_path, monkeypatch):
+    """One finding dispatched into a real queue row, the way production dispatches it.
+
+    Returns `(conn, queue, queue_id)`. `dispatch_findings` writes the row rather than a
+    hand-written INSERT, so it carries the flag, the queue id and the investigation
+    count a real pass leaves behind. No run is recorded here: each node decides whether
+    that run came back `success` or `failed`, which is the half the store was silent
+    about. The `paths` patch is what lets the source's own pass reach THIS store.
+    """
+    conn = fl.connect(tmp_path / "failure_issues.sqlite")
+    assert len(seed_fresh_failures(conn)) == 2, "the fixture seeds two families"
+    queue = make_queue(tmp_path)
+    queue_id = fl.dispatch_findings(
+        conn, DAY, queue=queue,
+        diagnosis="Establish what changed near the probe alpha onset.")
+    assert queue_id is not None, "the fixture must really have spent the day's seat"
+    monkeypatch.setattr(paths, "FAILURE_LEDGER_DB", tmp_path / "failure_issues.sqlite")
+    return conn, queue, queue_id
+
+
+def outcome_row(conn, finding_id: int = 1) -> dict:
+    """One finding row as the outcome pass leaves it, addressed by column name."""
+    return dict(conn.execute(
+        "SELECT dispatched, queue_id, run_status, investigations, deferred_reason "
+        "FROM failure_findings WHERE id = ?", (finding_id,)).fetchone())
+
+
+def test_the_outcome_pass_stamps_the_status_of_the_run_the_finding_asked_for(tmp_path,
+                                                                            monkeypatch):
+    """`dispatched` says a run was asked for; `run_status` says how that run ended.
+
+    Both outcomes in one pass, because the difference between them is the change: one
+    queue row whose run returned `success`, one whose returned `failed`, each finding
+    stamped from ITS run row. The join is `runs.queue_id`, so the pointer the queue does
+    keep is set to a run id that exists in no table — `WorkQueue.claim` writes
+    `current_run_id`, and `workers/queue.py` nulls it again when a row comes off an
+    attempt, so anything read through it is either stale or missing exactly when a retry
+    is what is at stake. The queue rows are parked `cancelled` on the way past, since a
+    ledger that waited on queue state would strand its finding at `run_status = NULL`
+    forever, and NULL is not retry-eligible.
+    """
+    conn, queue, asked = seed_a_dispatched_investigation(tmp_path, monkeypatch)
+    record_ledger_run(queue, asked, "success")
+    # The second queue row stands for one an EARLIER pass dispatched, which the day cap
+    # means one store cannot produce twice. The queue row and the run row are both the
+    # pool's own writes; only the pairing to a finding id is set by hand, alongside the
+    # pointer and the state this pass is required to ignore.
+    earlier = queue.enqueue(
+        dedup_key=f"{fl.SOURCE}:{LATER_DAY}:earlier-pass", kind=fl.KIND,
+        payload={"day": LATER_DAY, "record_ids": [], "signatures": [],
+                 "prompt": "Establish what changed.", "diagnosis": "Establish it."},
+        source=fl.SOURCE)
+    record_ledger_run(queue, earlier, "failed")
+    conn.execute(
+        "INSERT INTO failure_findings (id, signature, kind, detected_on, occurrences, "
+        "dispatched, queue_id, run_status, investigations) "
+        "VALUES (99, ?, ?, ?, ?, 1, ?, NULL, 1)",
+        (*LIVE_FINDING_3[:4], earlier))
+    conn.commit()
+    with queue._connect() as qc:
+        qc.execute("UPDATE queue SET current_run_id = 'run_that_never_happened', "
+                   "state = 'cancelled' WHERE id IN (?, ?)", (asked, earlier))
+        qc.commit()
+        assert [tuple(r) for r in qc.execute(
+            "SELECT state, current_run_id FROM queue WHERE id IN (?, ?)",
+            (asked, earlier))] == [("cancelled", "run_that_never_happened")] * 2, \
+            "the two fields this join must not read are both set to mislead it"
+
+    out = fl.record_run_outcomes(conn, queue=queue)
+    assert out == {"stamped": 2, "failed": 1, "exhausted": 0}, out
+    assert outcome_row(conn)["run_status"] == "success", \
+        "the finding whose run returned success must read success"
+    lost = outcome_row(conn, 99)
+    assert lost["run_status"] == "failed", \
+        "finding 3's exact shape — dispatched=1 over a failed run — now stored as that"
+    assert lost["deferred_reason"] is None, \
+        ("one failed investigation is not an exhausted one: the row is owed its re-ask, "
+         "and a row already reading 'no more' would close the question twice")
+    conn.close()
+
+
+def an_eight_column_store(path) -> None:
+    """Build a ledger exactly as the shipped code would have written it BEFORE #4661.
+
+    The 8-column shape is produced by stripping the two outcome columns and the note
+    that explains them out of the shipped DDL, because `CREATE TABLE IF NOT EXISTS`
+    skips an existing table WHOLE: a store that already has the columns can never
+    witness a migration running, and `fl.connect` adds them before a node could look.
+    The row is finding 3 of the live store, values quoted, not invented.
+    """
+    old_ddl, stripped = re.subn(
+        r",\n  -- #4661.*?run_status\s+TEXT,\n  investigations\s+INTEGER[^)]*\n\);",
+        "\n);", fl.DDL, count=1, flags=re.S)
+    assert stripped == 1, \
+        ("the findings DDL no longer holds the two columns, and the note above them, in "
+         "the shape stripped here — so the store built below is not the one being named")
+    old = sqlite3.connect(path)
+    old.executescript(old_ddl)
+    old.execute("INSERT INTO failure_issues VALUES (?, 'autonomy', ?, ?, 4, '{}', "
+                "'voice worker dropped a turn', 'open')",
+                (LIVE_FINDING_3[0], "2026-11-14T10:00:00+00:00",
+                 "2026-11-18T20:00:00+00:00"))
+    old.execute("INSERT INTO failure_findings (id, signature, kind, detected_on, "
+                "occurrences, dispatched, queue_id, deferred_reason) "
+                "VALUES (?, ?, ?, ?, ?, 1, ?, 'dispatch-cap: 1/day, carried')",
+                (3, *LIVE_FINDING_3))
+    old.commit()
+    assert [r[1] for r in old.execute("PRAGMA table_info(failure_findings)")] == [
+        "id", "signature", "kind", "detected_on", "occurrences", "dispatched",
+        "queue_id", "deferred_reason"], \
+        "what was built here is not the 8 columns the live store was measured at"
+    old.close()
+
+
+#: The live row, in the column order the migrated store reads it back.
+MIGRATED_FINDING_3 = (*LIVE_FINDING_3[:4], 1, LIVE_FINDING_3[4],
+                      "dispatch-cap: 1/day, carried")
+
+
+def test_a_ledger_written_before_the_columns_existed_keeps_its_dispatched_row(tmp_path):
+    """The live store is 8 columns and 4 findings, and the sweep reaches it through
+    `fl.connect` alone: opening it must add the outcome field without losing the
+    dispatched row, inventing a result for it, or renumbering what it already did (#4661).
+
+    Both halves are read, because they are two different claims. Opening the store is
+    the route every caller takes and the one that decides whether the next sweep raises
+    `no such column`; the report from `migrate_findings_schema` is what lets a caller —
+    and this node — SEE the shape change rather than trust that it did.
+    """
+    opened = tmp_path / "opened-by-the-sweep.db"
+    an_eight_column_store(opened)
+    conn = fl.connect(opened)
+    assert [r[1] for r in conn.execute("PRAGMA table_info(failure_findings)")] == [
+        "id", "signature", "kind", "detected_on", "occurrences", "dispatched",
+        "queue_id", "deferred_reason", "run_status", "investigations"], \
+        "the store the sweep opens is not the migrated shape"
+    assert tuple(conn.execute(
+        "SELECT signature, kind, detected_on, occurrences, dispatched, queue_id, "
+        "deferred_reason, run_status, investigations FROM failure_findings "
+        "WHERE id = 3").fetchone()) == (*MIGRATED_FINDING_3, None, 1), \
+        ("the dispatched row survived the opening with its own values, plus the two "
+         "facts that were never recorded for it")
+    assert conn.execute("SELECT COUNT(*) FROM failure_findings").fetchone()[0] == 1, \
+        "a migration reshapes a row; it does not duplicate or drop one"
+    assert conn.execute("SELECT COUNT(*) FROM failure_issues").fetchone()[0] == 1, \
+        "the table the migration does not touch is the table it must not touch"
+    conn.close()
+    assert fl.connect(opened).execute(
+        "SELECT investigations FROM failure_findings WHERE id = 3").fetchone()[0] == 1, \
+        "reopening a migrated store must leave the backfilled count where it was"
+
+    reported = tmp_path / "reported.db"
+    an_eight_column_store(reported)
+    raw = sqlite3.connect(reported)
+    assert fl.migrate_findings_schema(raw) == ["run_status", "investigations"], \
+        ("the function that `connect` runs must report the two columns it added, or a "
+         "caller has only this node's word that the store changed")
+    assert tuple(raw.execute(
+        "SELECT signature, kind, detected_on, occurrences, dispatched, queue_id, "
+        "deferred_reason, run_status, investigations FROM failure_findings "
+        "WHERE id = 3").fetchone()) == (*MIGRATED_FINDING_3, None, 1)
+    assert fl.migrate_findings_schema(raw) == [], "the second pass must add nothing"
+    raw.close()
+
+
+def test_a_quiet_day_re_asks_the_failed_investigation_through_the_sweep(tmp_path,
+                                                                       monkeypatch):
+    """The source's own pass, not the library call alone: a failed run and a day with
+    nothing new still produce exactly one run, and it spends that day's seat (#4661).
+
+    It has to arrive through `sweep_and_dispatch`, because that is where the diagnosis
+    is derived and the cap is spent — a node that called `dispatch_findings` with its
+    own diagnosis string would stay green while the scheduled pass still answered
+    "nothing to ask", which is the nine-day silence the live store is sitting in.
+    """
+    conn, queue, asked = seed_a_dispatched_investigation(tmp_path, monkeypatch)
+    record_ledger_run(queue, asked, "failed")
+    assert fl.record_run_outcomes(conn, queue=queue) == \
+        {"stamped": 1, "failed": 1, "exhausted": 0}
+    before = len(queue.list_items(source=fl.SOURCE))
+    assert before == 1, "the first pass's investigation is still on the queue"
+    # The premise, read before the pass runs: the dispatched row carries `failed` and
+    # one investigation, and the row the cap carried on day one is still undispatched
+    # with `detected_on` of that first day — so the fresh arm cannot reach it here and
+    # this pass has one candidate, not two.
+    assert [tuple(r) for r in conn.execute(
+        "SELECT id, kind, detected_on, dispatched, run_status, investigations "
+        "FROM failure_findings ORDER BY id")] == [
+        (1, "new_onset", DAY, 1, "failed", 1),
+        (2, "growth", DAY, 0, None, 0)], "the retry arm's shape before the pass"
+
+    report = failure_ledger.sweep_and_dispatch(
+        queue=queue, conn=conn, day=LATER_DAY, now=NOW + timedelta(days=2),
+        live=Path("does-not-exist.jsonl"), archives=[])
+    assert report["findings"] == [], "this fixture day is quiet, by measurement above"
+    assert report["queue_id"] is not None, \
+        "a quiet day is the re-ask's turn — live, the seat has gone unspent 9 days"
+    assert report["outcomes"] == {"stamped": 1, "failed": 1, "exhausted": 0}, \
+        report["outcomes"]
+    rows = queue.list_items(source=fl.SOURCE)
+    assert len(rows) == before + 1 == 2, f"exactly one re-ask, got {len(rows)} rows"
+    # Addressed by the id the pass reported, not by position: `list_items` is not
+    # ordered by age, and reading the wrong row here would read the FIRST pass's
+    # diagnosis and call it the re-ask's.
+    diagnosis = next(it for it in rows if it.id == report["queue_id"]).payload["diagnosis"]
+    assert diagnosis.startswith("Re-ask after a failed investigation."), diagnosis
+    assert conn.execute("SELECT finding_ids FROM failure_dispatches WHERE day = ?",
+                        (LATER_DAY,)).fetchone()[0] == "[1]", \
+        "the re-ask spent the day's seat, so no second pass today may spend it again"
+    after = outcome_row(conn)
+    assert (after["dispatched"], after["investigations"], after["run_status"]) == \
+        (1, 2, None), \
+        ("the retry is anchored on the same row — second investigation counted — and the "
+         "previous queue row's `failed` must not describe the run that has not started")
+    conn.close()
+
+
+def test_a_day_that_already_spent_its_seat_never_spends_it_on_a_re_ask(tmp_path,
+                                                                      monkeypatch):
+    """The cap is keyed on the day, not on the kind of candidate: with a
+    `failure_dispatches` row already present, a retry-eligible finding waits (#4661).
+
+    Eligibility is re-read AFTER the refusal, then the seat is removed and the same pass
+    re-run, so the refusal can only be the cap. Asserting "no queue row" alone would
+    also pass if the retry arm had simply stopped matching.
+    """
+    conn, queue, asked = seed_a_dispatched_investigation(tmp_path, monkeypatch)
+    record_ledger_run(queue, asked, "failed")
+    fl.record_run_outcomes(conn, queue=queue)
+    spent = queue.enqueue(
+        dedup_key=f"{fl.SOURCE}:{LATER_DAY}:spent-earlier", kind=fl.KIND,
+        payload={"day": LATER_DAY, "record_ids": [], "signatures": [],
+                 "prompt": "Establish what changed.", "diagnosis": "Establish it."},
+        source=fl.SOURCE)
+    conn.execute("INSERT INTO failure_dispatches (day, queue_id, finding_ids) "
+                 "VALUES (?, ?, '[7]')", (LATER_DAY, spent))
+    conn.commit()
+    before = len(queue.list_items(source=fl.SOURCE))
+
+    report = failure_ledger.sweep_and_dispatch(
+        queue=queue, conn=conn, day=LATER_DAY, now=NOW + timedelta(days=2),
+        live=Path("does-not-exist.jsonl"), archives=[])
+    assert report["queue_id"] is None, "the seat is gone; a re-ask cannot buy another"
+    assert len(queue.list_items(source=fl.SOURCE)) == before, \
+        "a refusal must not leave a row sitting in the queue"
+    refused = outcome_row(conn)
+    assert (refused["run_status"], refused["investigations"]) == ("failed", 1), refused
+    assert [int(r[0]) for r in fl.candidate_findings(conn, LATER_DAY)] == [1], \
+        ("still the one retry-eligible finding, so the refusal above is evidence about "
+         "the cap; had this been empty it would only be evidence about the selector")
+
+    conn.execute("DELETE FROM failure_dispatches WHERE day = ?", (LATER_DAY,))
+    conn.commit()
+    again = failure_ledger.sweep_and_dispatch(
+        queue=queue, conn=conn, day=LATER_DAY, now=NOW + timedelta(days=2),
+        live=Path("does-not-exist.jsonl"), archives=[])
+    assert again["queue_id"] is not None, \
+        "with a seat free the same state dispatches: the wait was the cap and nothing else"
+    conn.close()
+
+
+def test_a_retry_that_also_failed_is_never_offered_again_and_says_so(tmp_path,
+                                                                    monkeypatch):
+    """Two investigations per finding, then the door closes and the row says why (#4661).
+
+    Two later days are swept rather than one: the bound is on ANY later pass, and a
+    selector that merely forgot for a day would pass a single-day node.
+    """
+    conn, queue, asked = seed_a_dispatched_investigation(tmp_path, monkeypatch)
+    record_ledger_run(queue, asked, "failed")
+    fl.record_run_outcomes(conn, queue=queue)
+    reask = failure_ledger.sweep_and_dispatch(
+        queue=queue, conn=conn, day=LATER_DAY, now=NOW + timedelta(days=2),
+        live=Path("does-not-exist.jsonl"), archives=[])
+    assert reask["queue_id"] is not None, "the fixture owes one re-ask before this point"
+    record_ledger_run(queue, reask["queue_id"], "failed")
+    assert fl.record_run_outcomes(conn, queue=queue)["exhausted"] == 1, \
+        "the pass that sees the retry's failed run is the pass that closes the finding"
+
+    for offset in (3, 4):
+        day = fl.day_of(NOW + timedelta(days=offset))
+        report = failure_ledger.sweep_and_dispatch(
+            queue=queue, conn=conn, day=day, now=NOW + timedelta(days=offset),
+            live=Path("does-not-exist.jsonl"), archives=[])
+        assert report["queue_id"] is None, f"a third investigation was offered on {day}"
+    assert len(queue.list_items(source=fl.SOURCE)) == 2, \
+        "the first pass, the one re-ask, and nothing after them"
+    row = outcome_row(conn)
+    assert (row["dispatched"], row["run_status"], row["investigations"]) == \
+        (1, "failed", 2), row
+    reason = str(row["deferred_reason"])
+    assert reason.startswith("retry-exhausted: 2 investigation(s), the last ended failed"), \
+        reason
+    assert f"MAX_INVESTIGATIONS={fl.MAX_INVESTIGATIONS}" in reason, reason
+    assert fl.candidate_findings(conn, LATER_DAY) == [], \
+        "neither arm of the selector may offer an exhausted finding"
+    conn.close()

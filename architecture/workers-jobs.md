@@ -1735,15 +1735,26 @@ is five bullets now, the last three of them the ones #2893, #3281 and #3607 adde
   day, so a second dispatch the same day writes nothing, and the findings the cap
   held back stay in `failure_findings` with `dispatched = 0` — which is the figure
   that says how much was deliberately left uninvestigated. `dispatched = 1` is **not**
-  the opposite figure: it says a run was asked for, never that one finished, because
-  nothing reads the run's outcome back into the row and `dispatch_findings` selects only
-  undispatched findings. Finding 3 (`0b7685cb820e`, `growth`, `detected_on` 2026-11-18,
+  the opposite figure: it says a run was asked for, never that one finished, because the
+  flag is written at insert time by exactly one UPDATE and `dispatch_findings` selects
+  only undispatched findings — the outcome lives in a column of its own, not in this one.
+  Finding 3 (`0b7685cb820e`, `growth`, `detected_on` 2026-11-18,
   occ 4, `queue_id` 24021) is `dispatched = 1` and the run its row produced,
   `run_failure-ledger_20261119_014638_9bca13`, failed 2026-11-19T01:49:59Z with `empty
   response (stop_reason=max_turns, turns=13) — nothing written (1 finding(s) were
-  named)`. That finding is retired uninvestigated, its day's cap row is spent, and the
-  figure above now over-reports by one — a failure spends one of the source's scarce
-  days and buys nothing: 1 of its 3 runs has gone this way (filed).
+  named)`. That finding was retired uninvestigated with its day's cap row spent, so the
+  figure above over-reported by one: a failure spends one of the source's scarce days
+  and buys nothing — 1 of its 3 runs went this way. **#4661 landed the other half of the
+  row.** `run_status` now holds the terminal `runs.status` of the run a dispatch
+  produced, stamped on every sweep by the outcome pass in `sweep_and_dispatch`
+  (`workers/sources/failure_ledger.py:165`), which resolves it over `runs.queue_id` and
+  never `queue.current_run_id` — the queue nulls that column when a row comes off an
+  attempt, so reading through it loses the finding's run exactly when a retry is what is
+  at stake. A finding whose run ended `failed` is then offered exactly one re-ask, on a
+  later day that has nothing new of its own, and that re-ask spends the same one-seat
+  daily cap; after `MAX_INVESTIGATIONS` = 2 investigations the row's `deferred_reason`
+  reads `retry-exhausted` and no later day asks again. `dispatched = 1` still means only
+  that a run was asked for.
 - **Growth counts the day BEFORE the pass, is stamped with the pass's own day, and
   has two arms.**
   One sweep a day means the day a pass's clock names holds only the ~2 h before it
@@ -1794,8 +1805,8 @@ is five bullets now, the last three of them the ones #2893, #3281 and #3607 adde
   both advance once per pool ask, per source. A fresh `last_enqueue_ok` therefore says
   the pool is still asking, not that this source swept: `enqueue_if_due` returns early
   inside its own `min_interval_seconds` of the last sweep
-  (`workers/sources/failure_ledger.py:250`), and that early clean return stamps the
-  pair like any other. The only stamp saying this source swept recently is its own
+  (`workers/sources/failure_ledger.py:269`), and that early clean return stamps the
+  pair like any other — the stamp itself is the `wm_set` at `:293`. The only stamp saying this source swept recently is its own
   `last_sweep`, and it says no more than that: 0 `failure_dispatches` rows sat
   against a stamp that was moving daily (measured 2026-10-30T00:28Z). That zero belongs
   to the reading, not to the key: the first dispatch row went in five hours later, and
@@ -1848,7 +1859,7 @@ what the wait cost was measurement, not mechanism: counting was proven against t
 real ledger and the real guard logs before it, and this is what it had done
 (measured 2026-10-03): the store counted 313 events across 30 signatures, the top
 two families holding 80 and 41 occurrences — the two figures `sweep()` returns as
-`{"signatures", "events"}` (`app/failure_ledger.py:395`), not `reconcile()`, which
+`{"signatures", "events"}` (`app/failure_ledger.py:415`), not `reconcile()`, which
 reports queue depths and run outcomes and cannot count an event. That pair reopens
 against no surviving state of the file: the #2893 witness
 (`backlog/data/failure-ledger.db`, cut 2026-10-17T14:46Z) holds 83 events across 7
@@ -1858,9 +1869,9 @@ day — the 2026-10-29 burst filled both tables the next morning, which is what 
 deciding paragraph at the end of this subsection reports, so the two readings are dated
 and not in contradiction. Counting is what the sweep does
 alone; acting needs the pool. **The denominator is `runs`, not that event count** —
-`app/failure_ledger.py:670` `reconcile()` reports `runs_total` (`:701`) as
+`app/failure_ledger.py:690` `reconcile()` reports `runs_total` (`:721`) as
 `SELECT status, COUNT(*) FROM runs WHERE source = ? GROUP BY status` run with
-`source='failure-ledger'` against `workers.db` (`:690-696`, its own docstring at `:679`)
+`source='failure-ledger'` against `workers.db` (`:710-716`, its own docstring at `:699`)
 already names it "the denominator for 'how much did the ledger actually do?'"), and
 `runs` rows are written only by `_insert_run()` (`_RUN_INSERT_SQL`) when a worker finishes
 one. So `runs_total` is the one
@@ -1905,9 +1916,9 @@ which is the ordering the version of this block before today had backwards. The 
 asks every hour and the sweep runs once a day; neither stamp is a completed diagnosis —
 the ask pair says nothing about whether this source swept, and `last_sweep` says
 nothing about whether it dispatched. A reviewed
-day holding ≥3 events of one signature — `app/failure_ledger.py:482`
+day holding ≥3 events of one signature — `app/failure_ledger.py:502`
 `GROWTH_MIN_COUNT = 3` — whose trailing-7-day window is empty fires the
-silent-baseline arm in `detect_growth` (`:576`, in main since 2026-10-25), so
+silent-baseline arm in `detect_growth` (`:596`, in main since 2026-10-25), so
 the store's next quiet burst of that shape arrives at the pool on the pass the
 day after it — which is the path the burst above took, events on 2026-10-29
 reviewed and enqueued by the 2026-10-30 pass. The rate is a fact about the store and not
@@ -1935,7 +1946,7 @@ scheduled pass DID review it, on 2026-10-22, and the guard that arm replaced —
 measured flip is `[]` at base `752f5ade` versus `[1]` after, replayed on a
 copy of the store because `detect_growth` commits. What is permanently
 unreviewable is bounded, and it is about days rather than about reach: because
-the pass reviews only D-1 (`GROWTH_REVIEW_LAG_DAYS` = 1, `:503`) with no
+the pass reviews only D-1 (`GROWTH_REVIEW_LAG_DAYS` = 1, `:523`) with no
 catch-up, a burst that closed before 2026-10-25 can never be re-reviewed —
 `04f90c87b03a` 2026-09-25 n=23 and `a1afbe2e3b04` 2026-09-06 n=6 among them —
 so those went unreported and stay that way. What the first run did not do is satisfy

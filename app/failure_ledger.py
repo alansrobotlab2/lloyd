@@ -241,7 +241,19 @@ CREATE TABLE IF NOT EXISTS failure_findings (
   occurrences     INTEGER NOT NULL,
   dispatched      INTEGER NOT NULL DEFAULT 0,
   queue_id        INTEGER,
-  deferred_reason TEXT
+  deferred_reason TEXT,
+  -- #4661. `dispatched` is written the instant the queue row is inserted and is
+  -- never rewritten, so all it can ever mean is "a run was ASKED FOR": the live
+  -- ledger holds a finding with `dispatched = 1` whose only run came back `failed`,
+  -- and that day's single seat was spent on it. These two columns are the other
+  -- fact. `run_status` is the terminal `runs.status` of the run this row's dispatch
+  -- produced, written only by `record_run_outcomes` (NULL = no terminal run seen,
+  -- which is "outcome unknown", not "did not answer"); `investigations` counts the
+  -- investigations this row has anchored, which is what bounds a retry at
+  -- `MAX_INVESTIGATIONS`. A store written before both existed gains them in
+  -- `connect` — see `FINDINGS_ADDED_COLUMNS`.
+  run_status      TEXT,
+  investigations  INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS failure_dispatches (
@@ -270,6 +282,14 @@ def connect(db_path: Path | str | None = None) -> sqlite3.Connection:
     # the module through the pool's path instead of the fixture's.
     conn.row_factory = sqlite3.Row
     conn.executescript(DDL)
+    # `CREATE TABLE IF NOT EXISTS` skips an existing table WHOLE, so it cannot add a
+    # column to one: the live ledger was written before the two outcome columns
+    # existed, and every new SELECT that names one would raise `no such column` on the
+    # first sweep against it. Hence the migration runs HERE — `connect` is the route
+    # every caller opens the store by, so no caller has to know the store changed
+    # shape. It returns nothing: a caller that wants to SEE the store change calls
+    # `migrate_findings_schema` itself, which is the same code with a report.
+    migrate_findings_schema(conn)
     conn.commit()
     return conn
 
@@ -754,6 +774,13 @@ def dispatch_findings(conn: sqlite3.Connection, day: str, *, queue,
     An empty `diagnosis` is rejected before anything is enqueued: a run whose
     prompt does not name what it is there to establish is a run that reads the
     store and reports the weather, and the 1/day cap would have been spent on it.
+
+    Which findings are eligible is `candidate_findings`' answer, not a query here:
+    the day's own undispatched findings, or — on a day that has none — the ONE
+    finding whose dispatched run came back `failed` and which has not yet used its
+    re-ask (#4661). The cap refuses either kind the same way: a day with a
+    `failure_dispatches` row has already spent its seat, however the candidate got
+    there.
     """
     if not str(diagnosis).strip():
         raise ValueError(
@@ -765,10 +792,10 @@ def dispatch_findings(conn: sqlite3.Connection, day: str, *, queue,
     if row:
         return None
 
-    findings = conn.execute(
-        "SELECT id, signature, kind, occurrences, dispatched FROM failure_findings "
-        "WHERE detected_on = ? AND dispatched = 0 ORDER BY occurrences DESC, id",
-        (day,)).fetchall()
+    # One selector, read by the two functions that must never disagree about which
+    # finding a day's single run is for: this one, and `derive_diagnosis` in the
+    # worker source. Inline here is how they drifted (#4661).
+    findings = candidate_findings(conn, day)
     if not findings:
         return None
 
@@ -827,8 +854,22 @@ def dispatch_findings(conn: sqlite3.Connection, day: str, *, queue,
         "INSERT OR REPLACE INTO failure_dispatches (day, queue_id, finding_ids) "
         "VALUES (?, ?, ?)",
         (day, int(queue_id), json.dumps([r["finding_id"] for r in records])))
+    # `dispatched = 1` keeps its narrow meaning — a run was asked for — and stays
+    # exactly as it was written. The two columns beside it are the new facts (#4661):
+    # `investigations` is what the retry arm bounds itself against, so it counts the
+    # dispatches this row anchored, and `run_status` goes back to NULL because the
+    # value it held describes the run of the PREVIOUS queue row — leaving it would let
+    # a finding that failed its first investigation read as failed its second, and the
+    # bound would be enforced against a stale outcome.
+    #
+    # `deferred_reason` is deliberately NOT touched here. It is the only surviving
+    # answer to "why was this one left for tomorrow", and the carry test reads it off
+    # the anchor after a capped dispatch. It is also the field that comes to hold the
+    # exhausted wording, which is why it is written by `record_run_outcomes` and not
+    # cleared by a send.
     conn.execute(
-        "UPDATE failure_findings SET dispatched = 1, queue_id = ? WHERE id = ?",
+        "UPDATE failure_findings SET dispatched = 1, queue_id = ?, "
+        "investigations = investigations + 1, run_status = NULL WHERE id = ?",
         (int(queue_id), records[0]["finding_id"]))
     for rec in records[1:]:
         conn.execute(
@@ -857,3 +898,206 @@ def dispatch_findings(conn: sqlite3.Connection, day: str, *, queue,
 #: pinned by `tests/test_workers_doc_claims.py`, so a constant inserted anywhere
 #: but at the bottom re-points those citations.
 LEGACY_SWEEP_WATERMARK_KEY = "last_enqueued"
+
+
+# ---------------------------------------------------------------------------
+# What an investigation cost, and the one re-ask a failed one earns  (#4661)
+# ---------------------------------------------------------------------------
+#
+# Everything in this section sits below `LEGACY_SWEEP_WATERMARK_KEY` on purpose: the
+# note above it records that every line number higher in this module is cited by
+# `architecture/workers-jobs.md` §6 and pinned by `tests/test_workers_doc_claims.py`,
+# so the two functions the sweep calls from here are resolved at call time and no
+# citation has to move.
+
+#: The `runs.status` that earns a re-ask. Only this one: `skipped`, `cancelled` and
+#: `interrupted` say the investigation never got to answer, and re-asking on those
+#: would spend a seat on a state this ledger did not fail to diagnose. `running` is
+#: excluded by construction — the stamp only reads a run row with a `completed_at`.
+RUN_OUTCOME_RETRYABLE = "failed"
+
+#: Investigations allowed per finding row: the first, plus ONE re-ask after a run that
+#: ended `failed`. Two and not more, because a family that defeats a second
+#: investigation is not defeated by a third, and every re-ask spends the day's single
+#: seat — an unbounded retry hands one stubborn signature the whole cap (#4661).
+MAX_INVESTIGATIONS = 2
+
+#: Both candidate arms select these columns in this order, because `dispatch_findings`
+#: and `derive_diagnosis` must read the SAME row and cannot be allowed to disagree
+#: about which finding a day's run is for. `retry` is the arm, so the diagnosis can
+#: say "re-ask" without re-deriving it, and `first_seen` rides along because the
+#: diagnosis needs the onset the prompt's window is built around.
+_FINDING_CANDIDATE_COLUMNS = """
+        f.id, f.signature, f.kind, f.occurrences, f.dispatched, f.run_status,
+        f.investigations, i.first_seen,
+        CASE WHEN f.dispatched = 0 THEN 0 ELSE 1 END AS retry
+    FROM failure_findings f
+    LEFT JOIN failure_issues i ON i.signature = f.signature
+"""
+
+#: The day the detectors spoke: everything they filed for it that nobody has been
+#: sent for yet.
+_FRESH_FINDINGS_SQL = (
+    "SELECT" + _FINDING_CANDIDATE_COLUMNS +
+    "   WHERE f.detected_on = ? AND f.dispatched = 0"
+    "   ORDER BY f.occurrences DESC, f.id")
+
+#: The quiet-day arm (#4661): a dispatched finding whose run came back `failed` and
+#: which has not used its re-ask. `LIMIT 1` is not a perf choice — the anchor is the
+#: row whose `queue_id` and outcome get recorded, and a second retry left in the
+#: records tail would be written back `dispatched = 0` with its `queue_id` cleared,
+#: cutting it off from the very failed run it was being re-asked about.
+_RETRY_FINDINGS_SQL = (
+    "SELECT" + _FINDING_CANDIDATE_COLUMNS +
+    "   WHERE f.dispatched = 1 AND f.run_status = ? AND f.investigations < ?"
+    "   ORDER BY f.occurrences DESC, f.id LIMIT 1")
+
+
+def candidate_findings(conn: sqlite3.Connection, day: str) -> list[sqlite3.Row]:
+    """The findings this pass may spend its one run on, strongest first.
+
+    Two arms, tried in this order, and only one of them is ever returned:
+
+    * the day's own undispatched findings — `detected_on = day AND dispatched = 0`,
+      which is what the cap has always spent the seat on; else, on a day that has
+      none,
+    * the ONE finding whose dispatched run came back `failed` and which has not yet
+      used its re-ask (`investigations < MAX_INVESTIGATIONS`) — #4661.
+
+    The second arm waits for a quiet day deliberately, not lazily. One run a day, and
+    a question nobody has ever asked outranks a question asked once and answered
+    badly; and a shared run would record only the anchor, writing the tail back
+    `dispatched = 0` with its `queue_id` cleared — which for a retry is the loss this
+    function exists to prevent, not a detail of bookkeeping.
+
+    Empty means this pass owes nothing, and `derive_diagnosis` returns "" on the same
+    reading: no candidate, no question, no run.
+    """
+    fresh = conn.execute(_FRESH_FINDINGS_SQL, (day,)).fetchall()
+    if fresh:
+        return list(fresh)
+    return list(conn.execute(_RETRY_FINDINGS_SQL,
+                             (RUN_OUTCOME_RETRYABLE, MAX_INVESTIGATIONS)))
+
+
+#: The columns `failure_findings` gained after the store first shipped, each with its
+#: `ADD COLUMN` declaration. The live ledger is a store written before them: 8
+#: columns, 4 findings, 3 dispatched.
+FINDINGS_ADDED_COLUMNS = (
+    ("run_status", "TEXT"),
+    ("investigations", "INTEGER NOT NULL DEFAULT 0"),
+)
+
+
+def migrate_findings_schema(conn: sqlite3.Connection) -> list[str]:
+    """Add the outcome columns to a `failure_findings` written without them.
+
+    Returns the columns it added, so a caller — and a test — sees the store change
+    rather than being asked to trust that it did. Idempotent: a store that already
+    has both adds nothing and rewrites no row, and a row is never duplicated or
+    dropped: `ALTER TABLE ... ADD COLUMN` touches the shape, not the contents.
+
+    The one value a migration may legitimately know is backfilled. A row already
+    holding `dispatched = 1` anchored exactly one investigation — that flag has
+    exactly one writer, the anchor UPDATE in `dispatch_findings` — so its
+    `investigations` is 1, not the 0 that `ADD COLUMN ... DEFAULT 0` leaves behind.
+    Left at 0, the live store's finding 3 would be owed TWO re-asks and the bound the
+    retry exists to hold would be one investigation looser than `MAX_INVESTIGATIONS`
+    says it is.
+    """
+    have = {str(r[1]) for r in conn.execute(
+        "PRAGMA table_info(failure_findings)").fetchall()}
+    added: list[str] = []
+    for name, declaration in FINDINGS_ADDED_COLUMNS:
+        if name in have:
+            continue
+        conn.execute(f"ALTER TABLE failure_findings ADD COLUMN {name} {declaration}")
+        added.append(name)
+    if "investigations" in added:
+        conn.execute("UPDATE failure_findings SET investigations = 1 "
+                     "WHERE dispatched = 1")
+    return added
+
+
+def retry_exhausted_reason(investigations: int, status: str) -> str:
+    """Why no further run is coming for a finding that has used its one re-ask."""
+    return (f"retry-exhausted: {investigations} investigation(s), the last ended "
+            f"{status}, the bound is MAX_INVESTIGATIONS={MAX_INVESTIGATIONS}")
+
+
+def record_run_outcomes(conn: sqlite3.Connection, *, queue) -> dict[str, int]:
+    """Stamp every dispatched finding with how the run it asked for actually ended.
+
+    `dispatched` is written at insert time and never rewritten, so it answers "was a
+    run asked for" and nothing else. #4661's live evidence is finding 3 of the ledger:
+    `dispatched = 1`, `queue_id` 24021, and the run on that row —
+    `run_failure-ledger_20261119_014638_9bca13` — has status `failed`. Nothing in the
+    store could say so, which is why the column's own comment could still be read as
+    "investigated", and why the day's seat looked spent on an investigation. This is
+    the other half of the record: `run_status` becomes that run's terminal status, and
+    the retry arm of `candidate_findings` reads it.
+
+    The join is `runs.queue_id = failure_findings.queue_id`, never
+    `queue.current_run_id`: `workers/queue.py` nulls that column when a row comes off
+    an attempt, so a finding read through it loses its run exactly when a retry is
+    what's at stake. A queue row with several completed run rows — the pool's own
+    attempts — takes the newest, because that is the attempt that ended the row's
+    luck. A queue row with no completed run row keeps `run_status = NULL`, which is
+    "outcome unknown" and is NOT a reason to re-ask: this function re-derives from
+    `runs` on every pass, so a late run row is picked up rather than waited for by a
+    second, competing rule.
+
+    `deferred_reason` on a stamped row is reserved for the exhausted wording once
+    `MAX_INVESTIGATIONS` investigations have come back `failed`, and NULL otherwise,
+    so a row never claims both that something is waiting and that it was answered.
+
+    `queue` is anything with a `_connect()` onto the pool's `runs` table — the same
+    shape `reconcile` asks for — so this module still never opens `workers.db` itself
+    and the ledger stays queryable with plain SQL on its own.
+    """
+    pending = conn.execute(
+        "SELECT id, queue_id, investigations FROM failure_findings "
+        "WHERE dispatched = 1 AND queue_id IS NOT NULL").fetchall()
+    out = {"stamped": 0, "failed": 0, "exhausted": 0}
+    if not pending:
+        return out
+    with queue._connect() as qconn:
+        finished: dict[int, str] = {}
+        # No `state` predicate: this ledger does not own the queue's lifecycle, and a
+        # row the pool parked for an unrelated reason would otherwise strand its own
+        # finding with `run_status = NULL` forever — and a NULL outcome is not
+        # retry-eligible, so a terminal run that DID answer would be unanswerable.
+        # `runs` is the store of record for "this run finished, with this status", and
+        # a queue row's fate is #4661's deliberately un-taken pool scope.
+        for queue_id, status in qconn.execute(
+            "SELECT queue_id, status FROM runs "
+            "  WHERE source = ? AND queue_id IS NOT NULL "
+            "    AND completed_at IS NOT NULL "
+            "  ORDER BY completed_at", (SOURCE,)).fetchall():
+            # Ascending, so the last write for a queue row is its newest attempt.
+            finished[int(queue_id)] = str(status)
+    for row in pending:
+        status = finished.get(int(row["queue_id"]))
+        if status is None:
+            continue
+        gave_up = (status == RUN_OUTCOME_RETRYABLE
+                   and int(row["investigations"]) >= MAX_INVESTIGATIONS)
+        if gave_up:
+            conn.execute(
+                "UPDATE failure_findings SET run_status = ?, deferred_reason = ? "
+                "WHERE id = ?",
+                (status, retry_exhausted_reason(int(row["investigations"]), status),
+                 int(row["id"])))
+        else:
+            # `deferred_reason` is left exactly as it was. It is the only field that
+            # answers "why was this one left for tomorrow", `dispatch_findings` writes
+            # it to the anchor of a capped dispatch and nothing else clears it, and a
+            # stamp that blanked it would destroy the carry-over evidence on its way
+            # past to writing the exhausted wording.
+            conn.execute("UPDATE failure_findings SET run_status = ? WHERE id = ?",
+                         (status, int(row["id"])))
+        out["stamped"] += 1
+        out["failed"] += int(status == RUN_OUTCOME_RETRYABLE)
+        out["exhausted"] += int(gave_up)
+    conn.commit()
+    return out

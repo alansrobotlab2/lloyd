@@ -132,31 +132,32 @@ def default_promotions_paths() -> tuple[Path, list[Path]]:
 def derive_diagnosis(conn, day: str) -> str:
     """The one question the day's single run is sent to answer, from the ledger.
 
-    Built from the undispatched finding with the most occurrences — the same one
-    `dispatch_findings` puts first in its prompt — and phrased as a checkable
-    claim about the onset window: occurrences, the day it started, and the
-    ±3-day range the run is told to count commits in. Deliberately no signature
-    text in here: the prompt names records by their integer finding ids, and a
-    12-hex signature in a diagnosis would put hex runs that read as ids into the
-    same prompt the dispatch test counts ids in.
+    Built from `fl.candidate_findings` — the same selector `dispatch_findings` takes
+    its anchor from, so the question and the row that carries it cannot be chosen by
+    two different queries — and phrased as a checkable claim about the onset window:
+    occurrences, the day it started, and the ±3-day range the run is told to count
+    commits in. Deliberately no signature text in here: the prompt names records by
+    their integer finding ids, and a 12-hex signature in a diagnosis would put hex
+    runs that read as ids into the same prompt the dispatch test counts ids in.
+
+    A candidate from the retry arm says so in its first words. A re-ask that reads
+    exactly like a first ask is how a run ends up answering a question it already
+    failed to answer without anyone in the transcript knowing it was the second one.
     """
-    row = conn.execute(
-        "SELECT f.signature, f.kind, f.occurrences, i.first_seen "
-        "FROM failure_findings f LEFT JOIN failure_issues i ON i.signature = f.signature "
-        "WHERE f.detected_on = ? AND f.dispatched = 0 "
-        "ORDER BY f.occurrences DESC, f.id LIMIT 1",
-        (day,)).fetchone()
-    if row is None:
+    candidates = fl.candidate_findings(conn, day)
+    if not candidates:
         return ""
+    row = candidates[0]
     kind_label = KIND_LABELS.get(str(row["kind"]), str(row["kind"]))
     first_seen = str(row["first_seen"] or "")
     window = fl.window_around(first_seen) if first_seen else None
     onset = (f" since {first_seen}" if first_seen else "")
+    reask = ("Re-ask after a failed investigation. " if int(row["retry"]) else "")
     if window is None:
-        return (f"{kind_label}: {int(row['occurrences'])} occurrence(s){onset}. "
+        return (reask + f"{kind_label}: {int(row['occurrences'])} occurrence(s){onset}. "
                 "Establish what the failures have in common.")
     return (
-        f"{kind_label}: {int(row['occurrences'])} occurrence(s){onset}. "
+        reask + f"{kind_label}: {int(row['occurrences'])} occurrence(s){onset}. "
         f"Establish what changed between {window['from']} and {window['to']} that "
         "made it start, and whether the same cause is still failing today.")
 
@@ -206,9 +207,22 @@ def sweep_and_dispatch(*, queue, conn=None, day: str | None = None,
         growth = fl.detect_growth(conn, day=fl.growth_review_day(day),
                                   detected_on=day)
         findings = list(dict.fromkeys([*new_onset, *growth]))
+        # #4661: the outcome pass, and the reason it sits HERE rather than inside the
+        # library's `reconcile` (which has no production caller and only reports
+        # counters): the ledger store and the `runs` table are different files, so
+        # writing an outcome back needs the queue object, and this is the function in
+        # the source that holds it. It runs BEFORE the diagnosis is derived, so a run
+        # that came back `failed` is re-askable by this same pass's selector instead of
+        # waiting another day for its status to exist in the ledger.
+        outcomes = fl.record_run_outcomes(conn, queue=queue)
         text = derive_diagnosis(conn, day) if diagnosis is None else diagnosis
         queue_id: int | None = None
-        if findings and text:
+        if text:
+            # Gated on the question, not on this pass's detections. A retry day has no
+            # new findings at all — that is precisely what makes it a retry day — so
+            # `findings and text` is how a written re-ask would sit in the store while
+            # the seat went unspent. `dispatch_findings` selects the row itself, and
+            # still refuses an empty diagnosis before it enqueues anything.
             queue_id = fl.dispatch_findings(conn, day, queue=queue,
                                             diagnosis=text, now=when)
         elif findings:
@@ -224,6 +238,11 @@ def sweep_and_dispatch(*, queue, conn=None, day: str | None = None,
                 # signatures, how many events behind them" is the honest pair.
                 "signatures": swept["signatures"], "events": swept["events"],
                 "new_onset": len(new_onset), "growth": len(growth),
+                # What this pass wrote back over the dispatches already in the store:
+                # stamped / ended failed / used up its one re-ask. Without this in the
+                # report the outcome pass is invisible in the run summary, which is the
+                # same silence that let `dispatched = 1` read as "investigated".
+                "outcomes": outcomes,
                 "findings": findings, "diagnosis": text, "queue_id": queue_id}
     finally:
         if own_conn:
