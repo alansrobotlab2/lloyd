@@ -272,10 +272,11 @@ on after the output directory had already been emptied.
   (#3569); and nothing pins `chrome-extension/dist/` to `chrome-extension/src/`,
   which is load-bearing precisely
   because automod can neither edit `chrome-extension/` nor rebuild it (#3571).
-  Replaced the one drifted pointer — `agent_mcp/browser.py:194` is a comment about
-  empty hosts, not the loopback branch it was cited for — with the symbol, the way
-  #2208 ruled for `authority-surfaces.md`; the same citation rots in eight places
-  outside this doc (#3570).
+  Replaced the one drifted pointer with the symbol it should have named, the way
+  #2208 ruled for `authority-surfaces.md`: line 194 sits in `_host_block_reason`
+  (`agent_mcp/browser.py:194`), and there the text is a comment about empty hosts,
+  not the loopback branch the anchor was cited for; the same citation rots in eight
+  places outside this doc (#3570).
 - **2026-11-03 — the tab-switch focus push now carries `canCheck` (#3741, fixing #3568).**
   `chrome.tabs.onActivated` built its own `focus-session` literal, so a tab switch onto an
   already-loaded checkable tab pushed a message with no flag and the panel's
@@ -412,8 +413,9 @@ on after the output directory had already been emptied.
   wider than it says: `chrome_bundle_provenance` byte-compares the panel half as well as
   the worker bundle since #4171 (`11acca69`, 2026-11-16), by content rather than by hashed
   chunk name. Re-measured and true: the other six line counts; the three routes and their
-  payloads, with `enqueue_turn` (`app/routers/messages.py:2109`) still preceding the
-  `StreamingResponse` (`:2113`); `canonicalize`/`shouldSpawnSession`/`canCheckUrl`, and
+  payloads, with `post_message_stream` (`app/routers/messages.py:2109`) awaiting
+  `enqueue_turn` still ahead of the `StreamingResponse` (`:2113`);
+  `canonicalize`/`shouldSpawnSession`/`canCheckUrl`, and
   `clearTab` the only helper dropping `lastCommitted`; one `focus-session` construction in
   `service-worker.ts` and exactly one in the tracked bundle, and the ten `chrome.X.Y`
   members the 2026-11-04 entry lists; both manifests tracked, byte-identical and negated
@@ -422,9 +424,10 @@ on after the output directory had already been emptied.
   renders in `web/src/sidepanel/SidePanelView.test.tsx`; `ApiPeerGate` admitting on the peer
   address alone, the fingerprint allowlist deny-only after it; and `measurement` still
   silent on browser sessions. Filed: step 2's metadata write goes nowhere — `browser_metadata`
-  is written by `app/routers/sessions.py:842-845`, echoed at `:170` and `:855`, and read by
+  is written by `_apply` (`app/routers/sessions.py:842`), echoed by
+  `_collect_chat_sessions` (`:170`) and `patch_session_metadata` (`:855`), and read by
   nothing in `web/src`, while both comments that justify it (`:821-822`, `:168-169`) promise
   a session-list page label that is never rendered. Noted and not filed, on this pass's
   one-item limit: `chrome-extension/README.md`'s Layout block lists
-  `chrome-extension/sidepanel.html`, which does not exist — the built entry is
+  `sidepanel.html` at the extension root, which does not exist — the built entry is
   `chrome-extension/dist/sidepanel.html`.
