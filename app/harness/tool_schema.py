@@ -26,6 +26,7 @@ a warning naming it, so the rest of the catalog still ships.
 
 from __future__ import annotations
 
+import json
 import logging
 from typing import Any
 
@@ -119,6 +120,80 @@ def pop_summary(args: dict[str, Any]) -> str:
     if not isinstance(value, str):
         return ""
     return value.strip()
+
+
+# ---------------------------------------------------------------------------
+# A doubly-serialized `arguments` envelope
+# ---------------------------------------------------------------------------
+
+#: The key names a nested envelope arrives under. Exactly these three, because
+#: they are the words a serializer's own parameter is called — and because the
+#: only shape ever measured on this box is `arguments`: two calls in 17,964
+#: session files over the 30 days to 2026-11-29, both under `arguments`
+#: (#4698). Widening the set is a decision that measurement makes later, not a
+#: defensive default now.
+ARGUMENT_ENVELOPE_KEYS = ("arguments", "input", "params")
+
+
+def unwrap_nested_arguments(args: dict[str, Any]) -> tuple[dict[str, Any], str]:
+    """Return ``(args_to_dispatch, envelope_key)`` for one parsed tool call.
+
+    A model that serializes its payload and then lets the serializer serialize
+    it again emits an `arguments` string holding a JSON object with one key:
+    ``{"arguments": "{\\"file_path\\": \\"…\\", …}"}``. That outer object parses
+    cleanly, so ``loop._parse_tool_args_tolerant`` returns it untouched and the
+    parse-failure path — the one place the harness notices a bad call — never
+    sees it. The handler then gets ``{arguments: "…"}``: `Edit` refuses it only
+    because it happens to read `file_path` first, `Bash` does
+    ``args.get("command", "")`` and answers `command (string) is required`, and
+    the call is dispatched as an empty one either way.
+
+    What matters more than the two refusals is that every argument-inspecting
+    gate between the provider response and the handler judges the envelope
+    rather than the call. ``secret_read_deny.target_paths`` collects its path
+    candidates with ``args.get("path")`` and friends, so a wrapped `Read` of a
+    denied credential root yields zero candidates — and the module's own
+    docstring says an empty candidate list is the common case, not a denial.
+    ``pop_summary`` runs on the outer dict, so a wrapped call that does carry a
+    caption is booked as uncaptioned and earns the model a false nudge.
+
+    Unwrap therefore, and do it upstream of both. Single-level and strictly
+    shape-gated: exactly one key, one of ``ARGUMENT_ENVELOPE_KEYS``, whose
+    value is a string that parses to a JSON *object*. Every other shape comes
+    back as the same object it went in as — no key added, dropped or renamed —
+    because those shapes dispatch correctly today and a second `arguments` key
+    beside a real one is a call whose intent is not recoverable here. One
+    level only: a nested envelope inside an envelope unwraps once, leaving the
+    inner envelope as the value, which is what the caller's own bytes asked
+    for.
+
+    The second slot carries the envelope key on a unwrap and ``""`` otherwise,
+    so the caller can log the two facts a census of this shape needs (which
+    tool, which key). No `inputSchema` is consulted: #1125 ruled a
+    schema-validation layer on this path NO on 2026-10-19, and this reads
+    nothing but the dict it was handed.
+    """
+    if len(args) != 1:
+        return args, ""
+    ((key, value),) = args.items()
+    if key not in ARGUMENT_ENVELOPE_KEYS or not isinstance(value, str):
+        return args, ""
+    try:
+        inner = json.loads(value)
+    except (json.JSONDecodeError, RecursionError):
+        # RecursionError is the shape of a string whose content is thousands of
+        # unescaped open braces: a valid JSON *string* as far as the outer parse
+        # is concerned, and a stack overflow as far as this one is. Both answers
+        # are the same — it is not a serialized call — so neither dispatches an
+        # empty dict.
+        return args, ""
+    if not isinstance(inner, dict):
+        # `[1,2]` / `"text"` / `5`: a value under an envelope-shaped name that
+        # is not a call. A list or a scalar cannot be arguments, so leaving the
+        # envelope in place is the honest outcome — the handler sees exactly
+        # what the provider sent.
+        return args, ""
+    return inner, key
 
 
 def mcp_tool_to_openai(tool: dict[str, Any], *,

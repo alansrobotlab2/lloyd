@@ -57,6 +57,7 @@ from app.harness.tool_schema import (
     add_summary_param,
     build_tool_list,
     pop_summary,
+    unwrap_nested_arguments,
 )
 from app.harness import rpc_policy, tool_search_cache
 from app.harness.tool_search import (
@@ -2370,6 +2371,13 @@ def _commit_tool_calls(
     `{"__parse_error__": True, "raw": "..."}` so the dispatcher can
     surface a tool_result with `is_error=True` instead of crashing.
 
+    A cleanly-parsed dict is then passed through `unwrap_nested_arguments`
+    (`app/harness/tool_schema.py`), which takes apart the one call shape a clean
+    parse cannot catch and a handler cannot answer: `{"arguments": "<the real
+    call as a JSON string>"}`. It happens here, ahead of the caption lift below,
+    so the dict every later reader judges — `_pre_dispatch`'s hooks, the caption
+    ratchet, `dispatch_args` — is the call and not its envelope (#4698).
+
     `summary_tools` is the set of tools whose advertised schema carried the
     injected `summary` display parameter (see
     ``tool_schema.add_summary_param``). For those, the value is lifted onto
@@ -2426,6 +2434,35 @@ def _commit_tool_calls(
                 tc["function"]["name"], len(raw_args), len(repaired),
             )
             tc["function"]["arguments"] = repaired
+        # A call the model serialized twice — `{"arguments": "<the real call as
+        # a JSON string>"}` — parses cleanly, so nothing above this line notices
+        # it and the handler would receive `{arguments: "…"}` as an empty call.
+        # Unwrap here, before the caption lift below and before every gate
+        # downstream reads `_args_dict` (the pre-dispatch hooks at
+        # `_pre_dispatch`, the caption ratchet in `_account_captions`, and
+        # `dispatch_args` in `_execute_tool_call`), so that one dict is what the
+        # whole turn's arg-inspecting machinery judges. `tool_schema
+        # .unwrap_nested_arguments` owns the shape and is strictly
+        # shape-gated — everything that is not this shape comes back as the same
+        # object it went in as, so this line is invisible to the 17,962 other
+        # session files' worth of calls. Pinned by tests/test_nested_arguments.py.
+        args_dict, envelope_key = unwrap_nested_arguments(args_dict)
+        if envelope_key:
+            # One INFO line per unwrap, naming the tool and the envelope key:
+            # that is the census instrument, standing in for the per-tool failure
+            # counter this item declined twice. Deliberately not a warning — two
+            # calls in 30 days is a shape, not an incident, and a WARN line every
+            # time trains nobody to read it.
+            logger.info(
+                "loop: %s tool_call arguments arrived nested under %r — "
+                "unwrapped one level (raw_len=%d)",
+                tc["function"]["name"], envelope_key, len(raw_args),
+            )
+        # The `arguments` STRING is left exactly as the model sent it, envelope
+        # and all. It is the history replay, and rewriting it would be a second,
+        # unmeasured behaviour change on top of the one this item asks for — see
+        # the caption-pop comment below for why this field is the model's own
+        # record and not ours to tidy. Recorded on #4698 as scope not taken.
         if (
             tc["function"]["name"] in summary_tools
             and not args_dict.get("__parse_error__")

@@ -54,6 +54,12 @@ from app.harness import credential_store as cs
 from app.harness.protected_paths import PROTECTED_READ_ROOTS, read_deny_reason
 from app.harness.secret_read_deny import (DENY_MARKER, READ_TOOLS,
                                           install_secret_read_deny, target_paths)
+# Clause 3 of #4698 is about a call reaching this rail in a shape the rail was
+# never given, so these nodes start where the call actually starts — at the
+# stream fragment `loop._commit_tool_calls` parses — and hand the hook the same
+# dict `loop._pre_dispatch` binds to `tool_input`. Two modules, one seam.
+from app.harness.loop import (_account_captions, _CAPTION_NUDGE,
+                              _commit_tool_calls)
 
 #: The fleet the deny is armed for — read from the owner, never copied. The whole
 #: point of clause 3 is that this set, and not a list in this file, decides: it is
@@ -764,3 +770,130 @@ def test_the_attended_fleet_is_now_armed_and_refused_the_registry(
         denied, reason = _fire(hooks, "Read",
                                {"file_path": str(Path.home() / allowed)})
         assert not denied, (source, allowed, reason)
+
+
+# ── Clause 3 of #4698: a wrapped call is judged as the call it wraps ──────
+#
+# Why this belongs in this file and not only in `tests/test_nested_arguments.py`
+# (which pins the parse): the reason #4698 chose an unwrap over a refusal is
+# here, not there. `target_paths` collects candidates with `args.get("path")` and
+# the per-tool path-argument tables, so a call whose real arguments sit inside a
+# one-key `{"arguments": "<json string>"}` envelope yields ZERO candidates — and
+# this module's own docstring states that an empty candidate list "is the common
+# case, and the reason the digest job keeps working", never a reason to deny. A
+# refusal-only fix would therefore have left this rail reading the envelope: the
+# wrapped read of `~/lloyd/.env` sails through it while the handler, downstream,
+# complains about a missing `file_path`. That is the worst of both shapes — the
+# guard blind and the turn broken — and these three nodes are what stops it
+# coming back.
+
+def _wrapped(tool: str, inner: dict, *, call_id: str = "call_wrap_1",
+             summary_tools: set[str] | None = None):
+    """One double-serialized call, committed as a stream fragment is.
+
+    Built with `json.dumps` rather than lifted from `test_nested_arguments.py`
+    because the payload here is a credential path from `credential_home`, and
+    what the node pins is the handoff: the fragment goes in, the hook comes out
+    holding the dict `_pre_dispatch` would bind to `tool_input`.
+
+    `summary_tools` defaults to the caller's tool, which is how production
+    advertises `Read` and `Grep`: the caption is then lifted onto `_summary`
+    exactly as it is on a normal call, so a wrapped dict and a plain one differ
+    by nothing at all and a refusal string can be compared for equality.
+    """
+    raw = json.dumps({"arguments": json.dumps(inner)})
+    return _commit_tool_calls(
+        {0: {"id": call_id, "call_id": call_id, "type": "function",
+             "function": {"name": tool, "arguments": raw}}},
+        summary_tools=summary_tools if summary_tools is not None else {tool},
+    )[0]
+
+
+@pytest.mark.parametrize("tool,args", [
+    ("Read", lambda home: {"file_path": str(home / "lloyd" / ".env")}),
+    ("Grep", lambda home: {"pattern": "OAUTH_TOKEN",
+                           "path": str(home / ".ssh")}),
+])
+def test_a_nested_read_of_a_credential_root_is_denied_exactly_as_a_plain_one(
+        tool, args, credential_home):
+    """Same refusal, same string, whether or not the call was wrapped.
+
+    Three assertions, each of which fails on a different mistake:
+    `target_paths` must see a candidate inside the unwrapped dict (a fix that
+    unwrapped for the handler but not for the rail fails here first); the hook
+    must deny; and the reason must be byte-identical to the plain call's, since
+    "refused as honestly as the same call written normally" is the clause. The
+    last pair of lines is the pre-fix state, kept as an assertion rather than a
+    comment: a raw envelope still produces no candidates, which is precisely why
+    the unwrap has to sit where it does.
+    """
+    home = credential_home
+    plain = args(home)
+    hooks = _hooks_for(DIGEST)
+
+    denied_plain, reason_plain = _fire(hooks, tool, plain)
+    assert denied_plain and DENY_MARKER in reason_plain, (tool, plain)
+
+    tc = _wrapped(tool, {**plain, "summary": "Looking at config"})
+    assert target_paths(tool, tc["_args_dict"]), "the rail saw no path"
+    denied, reason = _fire(hooks, tool, tc["_args_dict"])
+    assert denied, (tool, tc["_args_dict"])
+    assert reason == reason_plain
+
+    envelope = {"arguments": json.dumps(plain)}
+    assert target_paths(tool, envelope) == []
+    denied_blindly, _ = _fire(hooks, tool, envelope)
+    assert not denied_blindly, "the envelope itself must not be the denial"
+
+
+def test_a_nested_call_to_an_ordinary_path_is_still_not_denied(credential_home):
+    """Unwrapping arms nothing: the carve-outs and the readable roots survive it.
+
+    The digest job's own transcript, reached through an envelope, is the sharpest
+    case — it is a `Read` of a real path by an untrusted source, and the whole
+    point of #3524's census was that this read has to keep working. If the fix
+    had denied the shape rather than reading through it, this is where that
+    would surface.
+    """
+    hooks = _hooks_for(DIGEST)
+    readable = {"file_path": str(credential_home / "bundles" / "b1"
+                                 / "transcript.txt")}
+    tc = _wrapped("Read", {**readable, "summary": "Reading the transcript"})
+    denied, reason = _fire(hooks, "Read", tc["_args_dict"])
+    assert not denied, reason
+
+
+def test_a_wrapped_call_that_does_carry_a_caption_earns_no_false_nudge():
+    """The caption ratchet reads the inner dict too — in both directions.
+
+    `pop_summary` runs on whatever `_args_dict` is, so before the unwrap a
+    wrapped call that had named its work was booked as uncaptioned and the model
+    got `loop._CAPTION_NUDGE` ("That call carried no `summary`") appended to the
+    result: the harness telling the model something false about a call it could
+    not see inside. The first block is that falsehood pinned to the text that
+    would have been appended. The second block is the half that keeps the node
+    honest — a wrapped call with NO caption must still nudge, or the fix would
+    have bought clause 3 by switching the ratchet off.
+    """
+    # A path shape only: `_account_captions` never looks at arguments, and this
+    # node must not need `credential_home` to make its point.
+    nudged_path = "/bundles/b1/transcript.txt"
+
+    with_caption = _wrapped("Read", {"file_path": nudged_path,
+                                     "summary": "Reading the transcript"},
+                            call_id="wrap_captioned")
+    total, present, nudged, nudge_id = _account_captions(
+        [with_caption], {"Read"}, 0, 0, False, "s", 1)
+    assert (total, present) == (1, 1), (total, present)
+    assert not nudged and nudge_id == "", with_caption["_args_dict"]
+    assert with_caption.get("_summary") == "Reading the transcript"
+
+    without_caption = _wrapped("Read", {"file_path": nudged_path},
+                               call_id="wrap_uncaptioned")
+    total, present, nudged, nudge_id = _account_captions(
+        [without_caption], {"Read"}, 0, 0, False, "s", 2)
+    assert (total, present) == (1, 0), (total, present)
+    assert nudged and nudge_id == "wrap_uncaptioned"
+    # The consequence of that nudge id, stated so the text is in this file: it is
+    # the one call in the batch `_with_caption_nudge` decorates with `_CAPTION_NUDGE`.
+    assert "carried no `summary`" in _CAPTION_NUDGE

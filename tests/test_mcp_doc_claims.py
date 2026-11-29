@@ -60,9 +60,18 @@ def test_the_real_contract_is_stated_where_the_claim_was():
         text = _joined(p)
         assert re.search(r"[Nn]othing\s+validates\s+`?(?:args|arguments)`?", text), p
         assert "unknown keys" in text or "unknown key" in text, p
-    # `_coerce_args` names itself as the only shape defense.
+    # `_coerce_args` names itself as a shape defense — and since #4698 the
+    # sentence has to say which kind, because the round added the path's second
+    # shape rule (`tool_schema.unwrap_nested_arguments`, at the parse). "only
+    # shape defense" was true the day this node was written and became false by
+    # a diff, not by a lapse: an unqualified "only" here would send the next
+    # reader looking for one place an argument's shape is decided when there are
+    # now two, and only one of them reads a schema. The acceptance clause that
+    # makes it wrong is the one that puts the unwrap "before the pre-dispatch
+    # rails, so the handler and every arg-inspecting gate see the inner dict".
     pool = _joined("app/harness/mcp_pool.py")
-    assert "only shape defense" in pool
+    assert "only shape defense on the path that reads a schema" in pool
+    assert "unwrap_nested_arguments" in pool
 
 
 def test_the_scan_catches_the_retired_sentence():

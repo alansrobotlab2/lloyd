@@ -1261,9 +1261,13 @@ def _coerce_args(args: dict[str, Any], schema: dict[str, Any] | None) -> dict[st
     field, `"true"` for a boolean) and a handler reading a typed field
     would get the wrong type. We coerce best-effort using the declared
     `type` of each top-level property; anything ambiguous is passed through
-    untouched. This is the only shape defense on the path: nothing
-    validates arguments against the inputSchema, and unknown keys reach the
-    handler, whose own checks are what surface a bad argument.
+    untouched. This is the only shape defense on the path that reads a schema:
+    nothing validates arguments against the inputSchema, and unknown keys reach
+    the handler, whose own checks are what surface a bad argument. The one
+    other shape rule is upstream of here and reads no schema at all —
+    `tool_schema.unwrap_nested_arguments`, applied by `loop._commit_tool_calls`
+    to the single call shape that parses cleanly and would dispatch as nothing:
+    a payload the model serialized twice (#4698).
     """
     if not isinstance(args, dict) or not isinstance(schema, dict):
         return args
