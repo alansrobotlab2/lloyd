@@ -26,6 +26,7 @@ The fix has three parts, and these tests pin all three:
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -296,6 +297,199 @@ def test_the_live_board_ships_rows_built_from_snippets_not_bodies(monkeypatch):
         "a live row still carries `description`, which is the whole body's name"
     )
     assert all(len(r["description_snippet"]) <= BR.DESC_SNIPPET_CHARS + 1 for r in rows)
+
+
+# ── #4699: a status move may carry the caller's own reason ────────────────────
+#
+# This route booked EVERY move it received with one fixed sentence — `set from
+# Mission Control` — and read no reason off the request. The guardian's all-clear
+# close arrives over this same route
+# (`agent-services/guardian/notify.py::_post_board_close`), so a row the watchdog
+# closed itself was booked as a click in the board UI. Measured on the live board
+# 2026-11-29: six items of one alarm family, each closed 2 to 10 seconds after it was
+# filed, every one of them reading `draft → done: set from Mission Control` — the
+# shape of a worked item, on items no person ever opened.
+#
+# The two halves below are the whole of the fix as seen from here: a caller that says
+# why gets its own sentence booked, and a caller that says nothing books the constant
+# byte-for-byte as before. The second half is what keeps a person's Mission Control
+# save (`web/src/api.ts::backlogUpdateTask` posts the modal's form and has no reason
+# field) exactly the move it is today.
+
+#: The reason this route books when the request carries no usable one, and the line a
+#: person's UI save produces. Spelled out rather than imported from the handler so a
+#: changed constant cannot move both sides at once;
+#: `tests/test_backlog_doc_claims.py` pins this literal against the handler's source.
+MISSION_CONTROL = "set from Mission Control"
+
+#: The guardian's all-clear sentence for the service-down family, as
+#: `agent-services/guardian/notify.py` sends it. The paired node
+#: `tests/test_guardian_alert_retraction.py::test_an_all_clear_close_names_the_guardian_and_its_clearance`
+#: asserts the same string leaves the guardian, so the two nodes describe one payload
+#: seen at each end of the loopback seam.
+CLEARANCE = "guardian all-clear: liveness read came back healthy: lloyd-mc:lloyd-backend."
+
+
+class _Req:
+    """One `task-update` body, as `backlog_task_update` reads it off the `Request`."""
+
+    def __init__(self, payload: dict):
+        self._payload = payload
+
+    async def json(self) -> dict:
+        return self._payload
+
+
+def _fm(path: Path) -> dict:
+    return yaml.safe_load(path.read_text(encoding="utf-8").split("---", 2)[1])
+
+
+def _one_move(path: Path) -> str:
+    """The item's single `activity_log` line, exactly as written to disk."""
+    log = _fm(path).get("activity_log")
+    assert isinstance(log, list) and len(log) == 1, (
+        f"fixture expected one move on this item, got: {log!r}")
+    return str(log[0])
+
+
+@pytest.mark.asyncio
+async def test_a_posted_reason_is_booked_in_place_of_the_route_constant(backlog_dir):
+    """#4699 clause 1: the caller's reason lands in the log; the constant does not.
+
+    Asserted on the written file rather than the response, because the log line IS the
+    deliverable — the route's reply is a bare success flag, and a `reason` that were
+    echoed back but never booked would satisfy a response-level assertion while
+    leaving the item reading exactly as it does today.
+    """
+    f = write_item(backlog_dir, 4699, status="draft")
+
+    resp = await BR.backlog_task_update(
+        _Req({"id": 4699, "status": "done", "reason": CLEARANCE}))
+
+    assert resp.status_code == 200, resp.body
+    assert json.loads(resp.body)["success"] is True
+    line = _one_move(f)
+    assert line.endswith(f": {CLEARANCE}"), (
+        f"the reason is the WHY of the move and belongs where the recorder puts it: "
+        f"{line!r}")
+    assert MISSION_CONTROL not in line, (
+        f"the route booked its constant over a caller that gave a reason: {line!r}")
+    assert "draft → done" in line, (
+        f"the move itself must still be narrated with both statuses: {line!r}")
+
+
+@pytest.mark.asyncio
+async def test_a_posted_reason_still_stamps_completed_and_applies_the_tag_rule(
+        backlog_dir):
+    """#4699 clause 1, second half: only the sentence changed, not the bookkeeping.
+
+    `app/backlog_move.py::record_status_move` owns the stamps and the tag rule and is
+    unchanged by this round; what is pinned here is that the route still calls it. A
+    close on a reason-carrying POST must still write `completed:` (the field
+    `GET /api/backlog/tasks?done_since=` judges a done row by — its absence is #1023's
+    harm), must stamp it from the same clock as its own log line (#1517's one-clock
+    rule), and must still take `needs-human` off while the item's other tags survive.
+    """
+    f = write_item(backlog_dir, 4700, status="draft",
+                   tags=["needs-human", "backlog"])
+
+    await BR.backlog_task_update(
+        _Req({"id": 4700, "status": "done", "reason": CLEARANCE}))
+
+    fm = _fm(f)
+    assert fm["status"] == "done"
+    stamps = dict(re.findall(r"^(completed|updated): '?([^'\n]+)'?$",
+                             f.read_text(encoding="utf-8"), re.M))
+    assert stamps.get("completed"), (
+        f"a reason-carrying close wrote no `completed:`: {stamps}")
+    assert stamps["completed"] == stamps["updated"] == _one_move(f).split("**")[1], (
+        f"the close, the bump and its own log line disagree about when it happened: "
+        f"{stamps}")
+    assert fm["tags"] == ["backlog"], (
+        f"`needs-human` must come off a move onto `done` and nothing else may move: "
+        f"{fm.get('tags')!r}")
+
+
+@pytest.mark.asyncio
+async def test_a_post_with_no_usable_reason_books_the_constant_verbatim(backlog_dir):
+    """#4699 clause 2: absent, blank, whitespace-only, or a non-string reason.
+
+    The line is asserted with a `fullmatch` rather than a substring test, because the
+    clause is "byte-for-byte the move it is today": `TaskModal` posts the whole form on
+    every save and none of the six payload shapes below is a reason, so each must
+    produce the identical line a save produced yesterday — stamp shape, the arrow, the
+    two statuses and the constant, with nothing appended.
+    """
+    for i, payload in enumerate((
+            {"status": "done"},                       # no `reason` key at all
+            {"status": "done", "reason": ""},         # an empty one
+            {"status": "done", "reason": "   \t "},   # blank by whitespace
+            {"status": "done", "reason": None},       # a null
+            {"status": "done", "reason": 42},         # a number
+            {"status": "done", "reason": ["because"]},  # a list
+    )):
+        item = 4701 + i
+        f = write_item(backlog_dir, item, status="draft")
+
+        resp = await BR.backlog_task_update(_Req({"id": item, **payload}))
+
+        assert resp.status_code == 200, f"{payload}: {resp.body}"
+        line = _one_move(f)
+        assert re.fullmatch(
+            r"\*\*\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}\*\* — draft → done: "
+            r"set from Mission Control",
+            line,
+        ), f"{payload!r} booked a different line than a plain UI save does: {line!r}"
+
+
+@pytest.mark.asyncio
+async def test_a_padded_reason_is_booked_stripped_not_blank(backlog_dir):
+    """The one rule behind both halves of the boundary: blank means stripped-empty.
+
+    `"   \t "` books the constant and `"  <sentence>  "` books the sentence without its
+    padding, because both are the same test applied once. Pinned as its own node so the
+    fallback cannot be implemented as `reason or CONSTANT` — which would book a
+    whitespace-only line into the log and read as a reason that says nothing, the exact
+    ambiguity #4699 is about removing.
+    """
+    f = write_item(backlog_dir, 4708, status="draft")
+
+    await BR.backlog_task_update(
+        _Req({"id": 4708, "status": "done", "reason": f"  \t{CLEARANCE} \n"}))
+
+    line = _one_move(f)
+    assert line.endswith(f": {CLEARANCE}"), (
+        f"the booked reason kept the caller's padding: {line!r}")
+
+
+@pytest.mark.asyncio
+async def test_a_reason_on_a_save_that_moves_nothing_books_no_line(backlog_dir):
+    """A `reason` rides a status MOVE; it does not create one.
+
+    `TaskModal` posts the whole form on every save, so a status the item already has
+    is not a move and `record_status_move` returns False without writing — the rule
+    #1023 established and `tests/test_backlog_board_move.py` pins for the constant.
+    With a reason now on the wire, the same must hold: a stray `reason` on a save that
+    moved nothing must not append a narrated move or re-date a closed item, or every
+    ordinary edit would grow the log.
+    """
+    f = backlog_dir / "4707-a-closed-item.md"
+    f.write_text(
+        "---\ntype: backlog\nsegment: backlog\nstatus: done\n"
+        "completed: '2026-11-01T04:00:00.000000'\npriority: medium\nboard: lloyd\n"
+        "---\n\n# A closed item\n\nBody.\n",
+        encoding="utf-8",
+    )
+    before = _fm(f)
+
+    await BR.backlog_task_update(
+        _Req({"id": 4707, "status": "done", "reason": CLEARANCE}))
+
+    fm = _fm(f)
+    assert "activity_log" not in fm, f"a non-move was narrated: {fm.get('activity_log')!r}"
+    assert str(fm["completed"]) == str(before["completed"]), (
+        "a save that moved nothing re-dated the close, which pulls an item closed "
+        "months ago back into the board's 7-day done window")
 
 
 @pytest.mark.live_vault

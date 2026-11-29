@@ -1579,6 +1579,45 @@ def test_a_drill_seals_alert_md_and_never_posts_a_close(tmp_path):
         "lookup it cannot act on")
 
 
+def test_an_all_clear_close_names_the_guardian_and_its_clearance(tmp_path):
+    """#4699 clause 3: the close says who closed it and why, in its own bytes.
+
+    The row this retraction closes was filed by the same alert seconds earlier, and
+    until now the POST that closed it carried `id` and `status` alone. `task-update`
+    booked that move with its fixed reason, so the item's own `activity_log` read
+    `draft → done: set from Mission Control` — the sentence a person's click writes. Six
+    incidents of this one alarm family closed 2 to 10 s after they were filed and every
+    one of them looked as though a human had worked it: the board is the guardian's
+    channel to a person, and for this family that channel closed itself leaving no
+    trace of the machine that shut it.
+
+    The reason is therefore the guardian's own, and it carries the SAME sentence that
+    seals the note — `note_text` is one string used twice on purpose, so the daily
+    note's `cleared:` line and the item's log line can never tell two different stories
+    about one all-clear. The exact string is pinned rather than a substring, because the
+    whole value of the line is that a later reader can attribute it without guessing at
+    the format. The route end of the same payload is
+    `tests/test_backlog_route_payload.py::test_a_posted_reason_is_booked_in_place_of_the_route_constant`.
+    """
+    board = _WatchingBoard(rows=[dict(BOARD_ROW)])
+    n = _notifier(tmp_path, backend_url=board.url)
+    n.alert("error", SERVICE_DOWN, SERVICE_DOWN_BODY, coalesce=True)
+
+    assert n.resolve(SERVICE_DOWN, SERVICE_DOWN_NOTE) is True
+
+    closes = board.closes
+    assert len(closes) == 1, f"fixture expected exactly one close: {board.closes}"
+    assert closes[0].get("reason") == f"guardian all-clear: {SERVICE_DOWN_NOTE}", (
+        "the close must name the guardian and quote the clearance it sealed with: "
+        f"{closes[0]}")
+    assert "set from Mission Control" not in json.dumps(closes[0]), (
+        f"the guardian must not send the route's own constant: {closes[0]}")
+    cleared = _cleared_lines(tmp_path)
+    assert len(cleared) == 1 and SERVICE_DOWN_NOTE in cleared[0], (
+        "this same call is expected to have sealed ALERT.md with that exact sentence, "
+        f"which is the sentence the close quotes: {cleared}")
+
+
 # ── #3792: the SEAL side — a foreign `cleared:` line says so in the line itself ──
 #
 # #3628 gave the ALERT SIDE a label (`cross-root seal:`) and said outright, at

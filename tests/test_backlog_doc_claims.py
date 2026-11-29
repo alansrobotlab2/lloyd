@@ -850,12 +850,24 @@ def _route_table_row(route: str) -> str:
 
 def test_the_page_states_both_guardian_writes_and_how_the_close_is_booked():
     """The guardian writes the board twice — a filing and an all-clear close — and the
-    close arrives over the board route, so it is booked as a Mission Control edit.
+    close arrives over the board route carrying its OWN reason, so the move is booked as
+    the watchdog's and not as a person's click.
 
     Row-scoped for the table, section-scoped for the prose, and cross-checked against
     the code with `git grep`: renaming the guardian's constants or the route's reason
     turns this red rather than leaving the page describing a seam that moved. The new
     prose names code, never an item number — a closed item is not an owner.
+
+    The page used to say the opposite about the reason, and said it twice: "the board
+    route's reason is a constant … reads no reason from the request, so a guardian
+    all-clear close arriving over that route is recorded as a Mission Control edit", and
+    the close paragraph carried the two-key body `{"id": …, "status": "done"}`. Both were
+    true until the route grew a `reason` field, which is the whole of how a
+    `needs a human` item came to be booked as worked by a human seconds after it was
+    filed. So the needles below are the shipped wording and the shipped body, and the
+    `git grep` at the bottom re-checks each symbol the page now relies on, in the file the
+    page says owns it — a page that describes the old rule while the handler has the new
+    one is how the next reader re-does this.
     """
     update_row = _route_table_row("POST /api/backlog/task-update")
     assert "guardian" in update_row, f"the task-update row names no guardian write: {update_row}"
@@ -867,14 +879,20 @@ def test_the_page_states_both_guardian_writes_and_how_the_close_is_booked():
     at = routes.index("The guardian's second write is the close.")
     close = routes[at:routes.index("that is an edit, never a close.)", at)]
     for needle in ("notify.py::_post_board_close", "`task-update`", '"status": "done"',
-                   "BACKLOG_UPDATE_PATH", "BACKLOG_CLOSED_STATUS"):
+                   "BACKLOG_UPDATE_PATH", "BACKLOG_CLOSED_STATUS",
+                   '"reason": …', "BACKLOG_CLOSE_REASON_PREFIX"):
         assert needle in close, f"the close paragraph lost {needle!r}: {close}"
 
     access = " ".join(_section("## Access rules").split())
-    at = access.index("The board route's reason is a constant")
-    booked = access[at:access.index("not to this page.", at)]
+    at = access.index("The board route's reason belongs to the caller")
+    booked = access[at:access.index("unchanged either way.", at)]
     assert "`set from Mission Control`" in booked, booked
     assert "guardian all-clear close" in booked and "Mission Control edit" in booked, booked
+    # The two edges of the new rule, because either one failing alone re-creates the
+    # defect: a route that books a non-string, or one that stopped writing the constant
+    # for a save whose form carries no reason field at all.
+    for needle in ("the request's own", "non-empty string", "no reason field"):
+        assert needle in booked, f"the reason rule lost {needle!r}: {booked}"
     # Beside, not instead of, the attribution rule the older node pins.
     assert "Every status move is attributed" in access
 
@@ -885,8 +903,11 @@ def test_the_page_states_both_guardian_writes_and_how_the_close_is_booked():
             ("agent-services/guardian/notify.py",
              'BACKLOG_UPDATE_PATH = "/api/backlog/task-update"'),
             ("agent-services/guardian/notify.py", 'BACKLOG_CLOSED_STATUS = "done"'),
+            ("agent-services/guardian/notify.py",
+             'BACKLOG_CLOSE_REASON_PREFIX = "guardian all-clear:"'),
             ("agent-services/guardian/notify.py", "def _post_board_close("),
-            ("app/routers/backlog.py", '"set from Mission Control"')):
+            ("app/routers/backlog.py", '"set from Mission Control"'),
+            ("app/routers/backlog.py", "def _status_move_reason(")):
         hit = _grep_source(path, pattern)
         assert hit.returncode == 0 and hit.stdout.strip(), (
             f"{pattern!r} is gone from {path}; the page describes a seam that moved")

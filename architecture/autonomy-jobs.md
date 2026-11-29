@@ -1174,7 +1174,7 @@ figure. Nothing moves one out: `scripts/groundskeeper/retention-sweep.py` prunes
 logs, sessions and run records, never a backlog file; `app/backlog_move.py` is a status-move *recorder*
 ("One definition of 'record a backlog status move'") and never touches a path; the
 only writer in the tree that removes a backlog file is `backlog_task_delete`
-(`app/routers/backlog.py:931`), which deletes rather than archives and is wired to
+(`app/routers/backlog.py:969`), which deletes rather than archives and is wired to
 no job. The board hides the pile after `DONE_WINDOW_DAYS = 7`
 (`web/src/components/pages/BacklogPage.tsx:572`), so nothing downstream feels it
 either. Whether anyone may retire the pile is **a closed question, not an owned one:

@@ -432,20 +432,36 @@ def asks_for_a_human(title: str, body: str) -> bool:
 #: backlog directory from this process — the same reasoning `voiceloss.py`'s `_rows`
 #: gives for its own read of this same route.
 BACKLOG_LIST_PATH = "/api/backlog/tasks"
-#: The route that moves a row's status (`app/routers/backlog.py:689`), posted by the
-#: retraction in `resolve` (#3757). `voiceloss.py:96` already writes this route for the
+#: The route that moves a row's status (`app/routers/backlog.py::backlog_task_update`;
+#: cited by symbol, not line number, because this round's own diff moved the handler
+#: down 30 lines and a renumbered citation would be false by the next commit), posted
+#: by the retraction in `resolve` (#3757). `voiceloss.py:96` already writes this route for the
 #: voice-loss escalation; this is the same seam walked by the alerting families that
 #: file through `_backlog_task`.
 BACKLOG_UPDATE_PATH = "/api/backlog/task-update"
 #: The only status the route accepts that is NOT open: `task-update` validates against
 #: `_VALID_STATUSES = frozenset(PIPELINE_STATUSES)` (`app/routers/backlog.py:62`, i.e.
 #: draft/up_next/in_progress/done) and `voiceloss.py:123` counts `draft`, `up_next` and
-#: `in_progress` as OPEN, so `done` is the one answer. The consequence is that a guardian
-#: all-clear is booked in the item's own `activity_log` as `"set from Mission Control"`
-#: (`app/routers/backlog.py:757-759` → `app/backlog_move.py:130`), which is the wrong
-#: attribution for a clear. The route takes no caller-supplied reason, and giving it one
-#: is a separate ruling (#3757's owed check 2); this does not change the route.
+#: `in_progress` as OPEN, so `done` is the one answer.
+#:
+#: The reason this close is booked with used to be the route's own constant. The route
+#: wrote every move it received as `"set from Mission Control"`, whatever the caller
+#: sent, so a guardian all-clear of a `needs a human` alert read in the item's own
+#: `activity_log` as a click in the board UI: six incidents of one alarm family were
+#: closed 2 to 10 seconds after they were filed, each of them apparently worked by a
+#: person, none of them ever opened by one (#4699). The route now reads an optional
+#: `reason` from the request (`app/routers/backlog.py::_status_move_reason` →
+#: `app/backlog_move.py::record_status_move`) and this family sends its own sentence, so
+#: the constant is what it always should have been: the attribution of a save that came
+#: from the board with nothing further to say.
 BACKLOG_CLOSED_STATUS = "done"
+#: Who a board close from this process names itself as (#4699), above the clearance
+#: sentence `resolve` was handed — the same string that goes into the note's `cleared:`
+#: line, so the item's log and the daily note are one account of one all-clear and
+#: cannot drift into two. A prefix rather than a template: the sentence is the caller's,
+#: already punctuated, and inventing wording for a check this process only measured is
+#: how a log line stops being evidence.
+BACKLOG_CLOSE_REASON_PREFIX = "guardian all-clear:"
 #: The board `_backlog_task` files on. Named in its payload since #1990, and the
 #: duplicate read is scoped to the same board, so an item on `personal` that
 #: happens to carry a guardian's title can never silence that guardian alert.
@@ -1332,7 +1348,11 @@ class Notifier:
         and the ledger still holds every individual firing either way. It does, however,
         reach the backlog row that this title's alert filed (#3757): see
         `_retract_board_item` below the `external` gate, which takes that row out of the
-        OPEN set while it still silences the next filing. The sentence this replaces
+        OPEN set while it still silences the next filing. Since #4699 the close also says
+        who wrote it: `note_text`, the sentence this method puts on the note's `cleared:`
+        line, is the same sentence the row's `activity_log` is booked with, so an
+        all-clear of a `needs a human` alert can no longer be mistaken on the board for a
+        person's click. The sentence this replaces
         read "no other channel is touched… no backlog task", and that is the behaviour
         #3755 was written by: ALERT.md sealed at 09:18:50Z over a `draft` board item the
         same alert created at 09:18:40Z.
@@ -1441,10 +1461,10 @@ class Notifier:
         # happened, so it inherits the drill's board-silence for free and pays the
         # board read only on a tick that actually closed an incident.
         if alert_seals or sealed_a_note:
-            self._retract_board_item(title)
+            self._retract_board_item(title, note_text)
         return False if (out_of_reach or not retracted) else wrote
 
-    def _retract_board_item(self, title: str) -> int:
+    def _retract_board_item(self, title: str, note_text: str) -> int:
         """Take the board row this title's alert filed out of the OPEN set (#3757).
 
         Filing and retraction were one story until now, told by one channel.
@@ -1467,8 +1487,9 @@ class Notifier:
         The row is closed by its `id` and nothing else. `GET /api/backlog/tasks`
         carries `description_snippet` and no `description`
         (`app/routers/backlog.py:421-453`), and `task-update` replaces the WHOLE body
-        and silently drops a shorter one unless `force_body_replace` is set
-        (`app/routers/backlog.py:732-733`), so a body rebuilt from a list row would
+        and silently drops a shorter one unless `force_body_replace` is set (the
+        `if _write_body is not None and len(_write_body) < len(existing_body)` guard in
+        the same handler), so a body rebuilt from a list row would
         truncate the item's own evidence — which is the opposite of what a retraction
         is for. `voiceloss.py:296` is the only other writer of this route in the
         guardian, and it is the precedent for posting through the route over loopback
@@ -1483,6 +1504,25 @@ class Notifier:
         owed-check on 2026-10-27 ("I will not loosen #2080's exact-name rule"), and
         this method borrows the test rather than loosening it.
 
+        What it says when it closes is now part of the contract too (#4699). The reason
+        it posts is `BACKLOG_CLOSE_REASON_PREFIX` over `note_text`, and `note_text` is the
+        same string this call put on the note's `cleared:` line — so the row's
+        `activity_log` and the daily note are two renderings of one clearance rather than
+        a board claim and a note claim that happen to share a timestamp. That is the whole
+        of the fix for an alarm that asked for a person: this method still cannot tell a
+        `needs_human` alert from one the guardian settled itself (`resolve` receives a
+        title and a sentence, and every `needs_human` gate in this file sits on the filing
+        side), and it was never asked to. What it now makes possible is reading the close
+        as a close: six items of one family were indistinguishable from human-worked
+        items only because the route wrote the actor for them.
+
+        The row still LEAVES the OPEN set, and that is not incidental — it is #3757's
+        property, which `cc491a7a` shipped and which this round must not quietly trade
+        away. `_open_duplicate_on_board` suppresses a filing while an exact-name row
+        stands OPEN, so a close weakened into a comment would re-mute the next genuine
+        outage of the same family. `tests/test_guardian_alert_dedupe.py::
+        test_a_closed_row_lets_the_next_filing_through` pins both edges on one board.
+
         An unreadable board, an unimportable status vocabulary, or a row with no usable
         `id` all answer 0 and post nothing. That is the fail-closed direction for a
         write: `_open_duplicate_on_board` fails OPEN (files) because its worst case is a
@@ -1492,6 +1532,7 @@ class Notifier:
         surfaces it seals — the same reason `_backlog_task`'s bool has no reader.
         """
         name = f"[guardian] {title}"[:120]
+        reason = f"{BACKLOG_CLOSE_REASON_PREFIX} {note_text}".strip()
         try:
             import voiceloss
         except Exception:
@@ -1511,18 +1552,26 @@ class Notifier:
             row_id = row.get("id")
             if not isinstance(row_id, int) or isinstance(row_id, bool) or row_id <= 0:
                 continue                  # no addressable row: never post `id: null`
-            if self._post_board_close(row_id):
+            if self._post_board_close(row_id, reason):
                 closed += 1
         return closed
 
-    def _post_board_close(self, row_id: int) -> bool:
+    def _post_board_close(self, row_id: int, reason: str) -> bool:
         """Move one board row out of the OPEN set by id, with no body (#3757).
 
-        `id` and `status` and nothing else: a `description` key would replace the
-        item's whole body `app/routers/backlog.py:719-733`, and the list read this
-        close is keyed from carries no body to post back. `status` is
-        `BACKLOG_CLOSED_STATUS`, the one value outside `voiceloss.OPEN_STATUSES` that
-        `_VALID_STATUSES` accepts.
+        `id`, `status` and `reason`, and nothing else. No `description`: that key would
+        replace the item's whole body (`app/routers/backlog.py`'s own guard, which
+        silently DROPS a body shorter than the one on disk unless
+        `force_body_replace` is set), and the list read this close is keyed from carries
+        no body to post back. `status` is `BACKLOG_CLOSED_STATUS`, the one value outside
+        `voiceloss.OPEN_STATUSES` that `_VALID_STATUSES` accepts.
+
+        `reason` is the third key and the newest (#4699): the sentence `resolve` was
+        given for this clearance, prefixed with `BACKLOG_CLOSE_REASON_PREFIX` by
+        `_retract_board_item`. It is a payload change and not a cosmetic one — before it,
+        the route wrote the actor for us, and an all-clear of a `needs a human` alert
+        arrived in the item's log as `set from Mission Control`, the same line a person's
+        click produces.
         """
         # Named `close_body` rather than `payload`, for a reason that is not style:
         # `tests/test_guardian_predicates.py::test_the_needs_human_route_posts_the_payload_the_board_reads`
@@ -1533,7 +1582,8 @@ class Notifier:
         # with nothing wrong with the filing — so this method's request bytes get a
         # different name, and this comment deliberately does not spell the pattern out.
         close_body = json.dumps({"id": row_id,
-                                 "status": BACKLOG_CLOSED_STATUS}).encode()
+                                 "status": BACKLOG_CLOSED_STATUS,
+                                 "reason": reason}).encode()
         req = urllib.request.Request(
             f"{self.backend_url}{BACKLOG_UPDATE_PATH}",
             data=close_body, headers={"Content-Type": "application/json"}, method="POST",
@@ -1547,7 +1597,9 @@ class Notifier:
             return False
         # The route's own success flag, for the reason `_backlog_task` gives at its
         # create: a 2xx is not evidence the row moved. `backlog_task_update` answers
-        # `{"success": true, "description_ignored": …}` (app/routers/backlog.py:811).
+        # `{"success": true, "description_ignored": …}` — the `out: dict = {"success":
+        # True, "description_ignored": description_ignored}` line of that handler, cited
+        # by its text rather than its number for the reason given on BACKLOG_UPDATE_PATH.
         return isinstance(reply, dict) and reply.get("success") is True
 
     # ── daily-note incident plumbing (#1536) ──────────────────────────────

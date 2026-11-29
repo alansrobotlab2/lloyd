@@ -91,9 +91,18 @@ SHADOW_B = ("Content-empty databases under the data root. New this hour: "
 class _Board:
     """A loopback stand-in for the two backlog routes a filing and a retraction touch."""
 
-    def __init__(self, rows=None, list_status=200):
+    def __init__(self, rows=None, list_status=200, apply_closes=False):
         self.rows = rows if rows is not None else []
         self.list_status = list_status
+        # Whether a POST to `task-update` MOVES the row it names. Off by default: the
+        # nodes that pin what a retraction SENDS read the posted body, and a board that
+        # also changed state would let such a node pass on a close the board rejected.
+        # `test_a_closed_row_lets_the_next_filing_through` opts in because its claim is
+        # about the board's state afterwards — that the row is out of the OPEN set, which
+        # is the property #3757 exists for and the one a `reason`-carrying close must not
+        # cost. The real mover is `app/routers/backlog.py::backlog_task_update`, whose
+        # `status` write is pinned over in tests/test_backlog_route_payload.py.
+        self.apply_closes = apply_closes
         self.gets: list[str] = []
         self.posts: list[dict] = []
         # The path each POST arrived on, parallel to `posts`. The two routes answer
@@ -123,8 +132,17 @@ class _Board:
 
             def do_POST(self):
                 n = int(self.headers.get("Content-Length") or 0)
-                board.posts.append(json.loads(self.rfile.read(n) or b"{}"))
+                posted = json.loads(self.rfile.read(n) or b"{}")
+                board.posts.append(posted)
                 board.post_paths.append(self.path)
+                if board.apply_closes and self.path == UPDATE_PATH:
+                    # The one write the route performs on a close: the named row takes
+                    # the posted `status`. Only the id in the body is touched, because a
+                    # board that moved a second row would be a bug in the witness, and
+                    # the node that asks for this asserts the exact row moved.
+                    for row in board.rows:
+                        if row.get("id") == posted.get("id"):
+                            row["status"] = posted.get("status")
                 # Each route's own reply shape, from app/routers/backlog.py:
                 # `backlog_task_create` answers `{"success": true, "id": N}` and
                 # `backlog_task_update` answers
@@ -560,15 +578,21 @@ def test_a_clear_with_no_open_row_to_close_posts_nothing(tmp_path, board_factory
         assert board.posts == []
 
 
-def test_a_close_names_only_id_and_status_and_ignores_a_row_that_merely_quotes(
+def test_a_close_carries_id_status_and_reason_and_ignores_a_row_that_merely_quotes(
         tmp_path, board_factory):
-    """#3757 clause 3: the close carries no body, and only the exact-name row is closed.
+    """#3757 clause 3 with #4699's third key: the close carries no body, names the
+    guardian, and only the exact-name row is closed.
 
-    Two separate guarantees ride on one POST. First no `description` key: `GET
+    Three separate guarantees ride on one POST. First no `description` key: `GET
     /api/backlog/tasks` returns `description_snippet` and NO `description`
     (`app/routers/backlog.py:421-453`), and `task-update` replaces the whole body and
-    drops a shorter one outright (`app/routers/backlog.py:732-733`), so a body derived
-    from the list row would silently truncate the item's evidence. Second exactness:
+    drops a shorter one outright (its `_write_body is not None and len(_write_body) <
+    len(existing_body)` guard), so a body derived from the list row would silently
+    truncate the item's evidence. Second, #4699's: the keys are exactly `id`, `status`
+    and `reason`, because a close that sent no reason was booked by the route as
+    `set from Mission Control` — the attribution of a person's click — and six incidents
+    of this family were closed 2 to 10 s after filing looking like items someone had
+    worked. Third exactness:
     the `?q=` read also returns rows that quote the alert in their BODY, and #2080's
     rule (reaffirmed for this family by #3229's owed-check, 2026-10-27: "I will not
     loosen #2080's exact-name rule") is that those are not the same incident. So a
@@ -591,9 +615,58 @@ def test_a_close_names_only_id_and_status_and_ignores_a_row_that_merely_quotes(
         "a row that merely quotes the alert is a different incident, and closing it "
         f"would be #2080's matcher loosened by the back door: {closes}")
     assert closes[0]["id"] == 3755 and "description" not in closes[0], (
-        f"the close may carry id and status only: {closes[0]}")
-    assert set(closes[0]) == {"id", "status"}, (
+        f"a close may carry id, status and reason only: {closes[0]}")
+    assert set(closes[0]) == {"id", "status", "reason"}, (
         f"unexpected keys would be read as an edit, not a close: {closes[0]}")
+    assert closes[0]["reason"] == f"guardian all-clear: {NOTE}", (
+        f"the reason is what makes this close attributable to the watchdog rather than "
+        f"to a person, and it must be the clearance it was handed: {closes[0]}")
+
+
+def test_a_closed_row_lets_the_next_filing_through(tmp_path, board_factory):
+    """#4699: the row still leaves the OPEN set, so `cc491a7a`'s property survives.
+
+    The two properties of this close are coupled and the coupling is the trap in fixing
+    #4699. Attributing a close is worth nothing if the close stops happening, and the
+    reason `cc491a7a` shipped it in the first place is that a self-clearing incident both
+    leaves a `priority: high` row asserting a down service AND silences the filing of the
+    next, genuine, outage — `_open_duplicate_on_board` suppresses while an exact-name row
+    stands OPEN. So "give the close a reason" had to be done ON the close, not instead of
+    it, and this node is the read that says so: a stand-in board that MOVES the row it is
+    told to move ends with the exact-name row at `done`, and the same alert firing again
+    files a new item.
+
+    The firing after the close is a fresh incident with different body bytes, which is the
+    shape of the next real stall: #4428's cooldown is a separate guard with its own nodes
+    and deliberately does not apply here, so the only thing standing between this firing
+    and the board would have been an OPEN row.
+    """
+    board = board_factory(rows=[{"id": 4699, "name": SERVICE_DOWN_NAME,
+                                 "status": "draft"}],
+                          apply_closes=True)
+    n = _resolving_notifier(tmp_path, board.url)
+    n.alert(LEVEL, SERVICE_DOWN_TITLE, BODY)
+
+    n.resolve(SERVICE_DOWN_TITLE, NOTE)
+
+    closes = _closes(board)
+    assert len(closes) == 1, (
+        f"the all-clear must still post its close: {closes}")
+    assert board.rows[0]["status"] == "done", (
+        "the close must take the exact-name row out of the OPEN set — `done` is the one "
+        "status outside `voiceloss.OPEN_STATUSES` that the route accepts, and a row left "
+        "open there silences the next filing")
+
+    filing = n.alert("error", SERVICE_DOWN_TITLE,
+                     "lloyd-mc:lloyd-backend: FATAL: can't find command (repeated 7 "
+                     "times)", needs_human=True)
+
+    assert filing["backlog"] is True, (
+        "the alert after a closed incident filed nothing, so the close did not actually "
+        "take the row out of the OPEN set")
+    assert [b for p, b in zip(board.post_paths, board.posts) if p == CREATE_PATH], (
+        "no create reached the board: the next genuine outage of this family was "
+        "suppressed by the row the last one closed")
 
 
 def _quoted_title() -> str:

@@ -766,11 +766,17 @@ that reason.
 The guardian's second write is the close. On an all-clear,
 `agent-services/guardian/notify.py::_post_board_close` POSTs to `task-update`
 (`BACKLOG_UPDATE_PATH`) for each still-open row the list read returned, with the
-body `{"id": …, "status": "done"}` and nothing else: `done` (`BACKLOG_CLOSED_STATUS`)
-is the one status the route accepts outside the open set, and a `description` key
-would replace the item's whole body. The route books that close like any board
-edit — see Access rules for the reason it records. (`voiceloss.py` posts the same
-route to refresh its one open row's body; that is an edit, never a close.)
+body `{"id": …, "status": "done", "reason": …}` and nothing else: `done`
+(`BACKLOG_CLOSED_STATUS`) is the one status the route accepts outside the open set, and
+a `description` key would replace the item's whole body. The third key is
+`BACKLOG_CLOSE_REASON_PREFIX` over the same sentence that seals the note's `cleared:`
+line, and it exists because with the first two keys alone the route booked a watchdog's
+close with the reason it reserves for a board save, so a `needs a human` item that the
+watchdog closed itself seconds after filing read, in its own log, as an item a person
+had worked. Closing is still the point of the write: an exact-name row left standing
+open silences the filing of the next, genuine outage. See Access rules for how the
+reason is booked. (`voiceloss.py` posts the same route to refresh its one open row's
+body; that is an edit, never a close.)
 
 ## OKF conformance at birth
 
@@ -920,12 +926,16 @@ most active is the worst possible reading of "bounded".
   nothing else, so a tag is the one change the log does not narrate, and a save
   that posts the status it already has (`TaskModal` posts the whole form on every
   edit) records no move at all.
-- The board route's reason is a constant: `app/routers/backlog.py`'s `task-update`
-  handler books every move it receives with the fixed reason `set from Mission
-  Control` and reads no reason from the request, so a guardian all-clear close
-  arriving over that route is recorded as a Mission Control edit — a human
-  click, in the item's own log. A caller-supplied reason would be a change to that
-  handler, not to this page.
+- The board route's reason belongs to the caller that names one:
+  `app/routers/backlog.py`'s `task-update` handler books a move with the request's own
+  `reason` when that field is a non-empty string, and with the fixed reason `set from
+  Mission Control` otherwise — an absent key, a blank or whitespace-only string and a
+  non-string all fall back to it, and the fallback is what a board UI save books, because
+  `TaskModal` posts the form with no reason field. Before the field existed the constant
+  was written for every caller, so a guardian all-clear close arriving over that route was
+  recorded as a Mission Control edit — a human click, in the item's own log — on an item
+  nobody had opened. What the route books is the caller's sentence or the constant, never
+  a mixture, and the stamps and the tag rule are unchanged either way.
 - Every write is still a whole-file replace of one item, but since **#3036** it
   is a **locked and atomic** one; "no lock and no atomic replace anywhere in the
   five writers" (#891) is what this page claimed until 2026-11-12 and is now

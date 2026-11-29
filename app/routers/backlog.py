@@ -691,6 +691,30 @@ def backlog_tasks(board_id: str = "", status: str = "", q: str = "",
     return JSONResponse(tasks)
 
 
+def _status_move_reason(reason) -> str:
+    """The reason text one `task-update` move is booked with (#4699).
+
+    The caller's own sentence when it named one, and `set from Mission Control` when it
+    did not. The fallback is the whole design: this route is the board's human-facing
+    surface, `TaskModal` posts its form with no reason field, so every save a person
+    makes must keep booking the constant exactly as it does today. What the constant
+    could not distinguish was a NON-human caller using the same route — the guardian's
+    all-clear close of the row its own alert filed, which for six incidents read as a
+    person having worked a `needs a human` item seconds after it appeared.
+
+    The three shapes that mean "no reason said" all fall back rather than 400: the key
+    absent, a string that is empty or whitespace once stripped, and anything that is not
+    a string at all. Refusing the move would trade a real status change for a
+    formatting complaint, and the route's own precedent is the same (`description_ignored`
+    accepts a body it declines to write rather than failing the save). The stripped
+    return is what makes the whitespace case one rule and not two: `"   "` is empty by
+    the same test that says a real sentence is not.
+    """
+    if isinstance(reason, str) and reason.strip():
+        return reason.strip()
+    return "set from Mission Control"
+
+
 @router.post("/api/backlog/task-update")
 async def backlog_task_update(request: Request):
     data = await request.json()
@@ -769,8 +793,22 @@ async def backlog_task_update(request: Request):
         # that could work it. Unchanged status records nothing: `TaskModal` posts
         # the whole form on every save, so logging a posted status would narrate a
         # move on an ordinary title edit and re-date the close on a done card.
+        #
+        # The reason is the caller's if it named one (#4699), and the constant below
+        # otherwise. The constant is what a person's Mission Control save books, and it
+        # stays the literal, unchanged, for every POST that carries no usable `reason`:
+        # `TaskModal` posts the form and has no reason field, so its moves are
+        # byte-for-byte the moves they were. What the constant could not say is who
+        # ELSE used this route. The guardian's all-clear close arrives over it too
+        # (`agent-services/guardian/notify.py::_post_board_close`), and six items of one
+        # alarm family closed 2 to 10 seconds after they were filed each reading
+        # `draft → done: set from Mission Control` — indistinguishable, by the only
+        # attribution this route wrote, from an item a person worked. `reason` is
+        # therefore read, not required: an absent key, an empty or whitespace-only
+        # string, and a non-string all fall back to the constant rather than 400,
+        # because a bad reason must not cost a caller its move.
         status_recorded = record_status_move(
-            fm, status, "set from Mission Control",
+            fm, status, _status_move_reason(data.get("reason")),
             remove_tags=() if status == "draft" else (NEEDS_HUMAN_TAG,))
 
     for key in ("priority", "blocked", "position"):
