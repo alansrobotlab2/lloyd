@@ -2529,6 +2529,218 @@ def test_a_keyword_filtered_scan_stops_at_the_bound_and_names_the_cap(world):
     assert entry["contradictions"] == 0, entry
 
 
+def _hub_with_ruling_in_the_big_categories(facts_root, entity):
+    """A 132-fact hub whose only detectable pair lives in `preference` (57).
+
+    `preference` is over the bound and is the category a `[feedback]` ruling actually
+    gets written into; `state` (53) is over the bound too and carries none of the
+    correction's words, which is the half of the shape that must KEEP being skipped.
+    `goal` (12) and `interest` (10) are the under-bound leftovers a no-category
+    partition reads on its own — 22 facts, none of them about the correction — which
+    is the live `Alan` shape (56 of 810 compared, `preference` 207 and `state` 183
+    skipped) scaled down to a second the gate can grade. Total 57 + 53 + 12 + 10.
+    """
+    from agent_mcp.retrieval import FACT_GODNODE_THRESHOLD as BOUND
+    _write_facts(facts_root, entity, "preference", [
+        {"fact": f"{entity} mqtt broker handshake retried after the controller reboot sequence.",
+         "created_at": _days_ago(20), "confidence": 0.9},
+        {"fact": f"{entity} mqtt broker handshake retried after the reboot sequence.",
+         "created_at": _days_ago(19), "confidence": 0.9},
+        {"fact": f"{entity} mqtt broker TLS fingerprint pinned for the plant gateway.",
+         "created_at": _days_ago(18), "confidence": 0.9},
+        {"fact": f"{entity} handshake timeout default documented for the orphaned session.",
+         "created_at": _days_ago(17), "confidence": 0.9},
+        *_filler(entity, 53),
+    ])                            # 57 rows, over the bound; 4 carry the correction's words
+    _write_facts(facts_root, entity, "state", _filler(entity, BOUND + 3))   # 53, over
+    _write_facts(facts_root, entity, "goal", _filler(entity, 12))           # under
+    _write_facts(facts_root, entity, "interest", _filler(entity, 10))       # under
+
+
+def _widened_row(world, entity, evidence):
+    """One corrections-sourced record row for `entity` with a no-category `evidence`."""
+    facts_root, st, vault_root = world
+    _hub_with_ruling_in_the_big_categories(facts_root, entity)
+    _reindex(st, facts_root)
+    _corrections_heading(vault_root / "memory" / "corrections.md", _ago(1), evidence)
+    return _persisted_record(
+        fi.run_improvement(sources=("corrections",), limit=10))["per_entity"][0]
+
+
+def test_a_correction_naming_no_category_still_reaches_the_big_categories(world):
+    """#4679 clause 1: the miss stays recorded, and the big categories get read.
+
+    `_category_from_evidence` matches a category NAME whole-word, and a behavioural
+    ruling's prose says `home_channel` and `config.yaml`, never `preference` — so all
+    14 corrections rows in the 16 records before this item resolved to no category and
+    fell through to the size-only partition: 56 of `Alan`'s 810 facts compared,
+    `preference` (207) and `state` (183) in `categories_skipped`, and `actions=0`
+    printed as a verdict about the 754 facts the scan never opened. Here `preference`
+    (57) holds the only contradictory pair and 4 of its rows carry the correction's
+    words, so a row that compares only the 22 under-bound facts is the same lie.
+    """
+    row = _widened_row(world, "HUBP", "HUBP mqtt broker handshake retried")
+    assert row["entity"] == "HUBP" and row["signal"] == "corrections"
+    # The resolution miss is unchanged and still named: no category was resolved, so
+    # no `corrections_category` can appear on this row at all.
+    assert row["corrections_category"] is None
+    assert row["scan_scope_fallback"] == "corrections_evidence_names_no_category"
+    # ...but the correction's own words now slice the file the partition skipped.
+    assert row["corrections_filter"] == "keywords:mqtt,broker,handshake,retried"
+    assert row["scan_scope"] == fi.SCAN_CORRECTIONS_EVIDENCE
+    assert "preference" not in row["categories_skipped"]
+    # 22 under-bound facts + the 4 `preference` rows the words reach. 22 is what the
+    # partition would have read, so exceeding it is the widening happening.
+    assert row["checked"] == 26 and row["categories_skipped"] == ["state"]
+    assert row["checked"] > 22
+    # And the pair the correction was about is now in front of the detector at all:
+    # the row that could not open `preference` reported both counts as zero.
+    assert row["contradictions"] == 1 and row["near_duplicates"] == 1
+    assert row["planned"] == 0
+
+
+def test_a_widened_corrections_scan_that_reaches_nothing_is_todays_row(world):
+    """#4679 clause 2: keywords that touch no over-bound fact widen nothing.
+
+    The widening is a claim about the facts a correction's words reach, so when they
+    reach none the row is the one this pass printed before it existed: the partition's
+    22 under-bound facts, BOTH over-bound categories still named in
+    `categories_skipped`, no filter, and the no-category miss still recorded. A
+    widening that fired on an empty slice would leave `checked: 22` intact while
+    claiming `preference` had been compared — the did-not-measure-read-as-measured
+    zero that #2334 and #3007 exist to stop.
+    """
+    row = _widened_row(world, "HUBQ", "HUBQ widget calibration drifted")
+    assert row["checked"] == 22
+    assert row["categories_skipped"] == ["preference", "state"]
+    assert row["scan_scope"] == fi.SCAN_BY_CATEGORY
+    assert row["scan_scope_fallback"] == "corrections_evidence_names_no_category"
+    assert row["corrections_category"] is None
+    assert row["corrections_filter"] is None
+    assert row["facts_total"] == _HUB_TOTAL
+    assert row["facts_excluded"] == _HUB_TOTAL - 22 == 110
+    assert row["contradictions"] == 0 and row["planned"] == 0
+
+
+def test_widening_a_corrections_scan_never_inflates_the_denominator(world):
+    """#4679 clause 3: what the keyword slice set aside is counted, not forgotten.
+
+    Narrowing what is DETECTED must never narrow what is COUNTED (#3007), and the
+    widening makes that rule bite harder than #4067's named-file case did: one scan
+    now reads 22 whole small files AND a 4-row slice of a 57-row `preference`, so 53
+    `preference` facts and all 53 `state` facts are set aside by two different rules
+    at once. `facts_total` is derived from the detector's own `checked` plus the
+    partition's `facts_excluded`, both off the same grouping, and lands at the
+    entity's full 132 with `checked` at 26 — so a hub narrowed by keywords cannot
+    report the 100% coverage its own `checked` would imply.
+    """
+    row = _widened_row(world, "HUBR", "HUBR mqtt broker handshake retried")
+    assert row["facts_total"] == _HUB_TOTAL
+    assert row["facts_total"] == row["checked"] + row["facts_excluded"]
+    # 53 is `preference` minus the 4 rows the slice kept; another 53 is the
+    # untouched `state`. Neither is scanned, both are counted.
+    assert row["facts_excluded"] == 106 == (57 - 4) + 53
+    assert row["checked"] == 26 < row["facts_total"]
+    assert row["corrections_filter"] == "keywords:mqtt,broker,handshake,retried"
+
+
+def test_the_widened_filter_names_only_the_shared_extractors_keywords(world):
+    """#4679 clause 4: the slice's words come from `_keywords_from_evidence`.
+
+    The widened note is the only thing on the row saying what was compared — there is
+    no `corrections_category` to name a file — so it inherits every rule the named-file
+    path learned the hard way: no entity name (every fact in a hub carries it, so
+    keeping it selects the whole category and lets the cap decide what was compared),
+    no category name, no `_EVIDENCE_NON_DISCRIMINATORS` filler, no digit runs, nothing
+    under `_MIN_KEYWORD_LEN`, and at most `MAX_FILTER_KEYWORDS` of them.
+
+    One assertion covers the sharing directly: the row's filter equals the same
+    extractor's output on the same line, recomputed here — a second private word list
+    in the widened branch could satisfy every ban above and still not be the shared
+    extractor. On the no-category path there is no ONE category in focus, so all four
+    of the entity's category names are scope and all four drop out; with `also_skip`
+    empty the same call keeps `event`, which is what makes that guard real.
+    """
+    from agent_mcp.retrieval import FACT_GODNODE_THRESHOLD
+    stuffed = ("HUBS 42-h of it ab the facts are wrong and stale memory mqtt broker "
+               "handshake retried widget calibration drifted voltage resistor tuning")
+    row = _widened_row(world, "HUBS", stuffed)
+    # Exactly the cap, so the row cannot name more than `MAX_FILTER_KEYWORDS` words.
+    assert row["corrections_filter"] == (
+        "keywords:mqtt,broker,handshake,retried,widget,calibration,drifted,voltage")
+    words = row["corrections_filter"].removeprefix("keywords:").split(",")
+    assert len(words) == 8 == fi.MAX_FILTER_KEYWORDS
+    banned = (set(fi._EVIDENCE_NON_DISCRIMINATORS)
+              | {"hubs", "preference", "state", "goal", "interest"})
+    assert not (set(words) & banned)
+    # The correction's OWN shape — a note line, not a subject line — contributes the
+    # framing words and the numbers, and none of them may aim a scan.
+    assert not (set(words) & {"facts", "wrong", "stale", "memory", "the", "and",
+                             "are", "of", "it", "ab", "42", "42-h", "h"})
+    assert not [w for w in words if w.isdigit() or len(w) < fi._MIN_KEYWORD_LEN]
+    assert row["checked"] == 26          # only the 4 rows the words actually reach
+
+    keywords = fi._keywords_from_evidence(stuffed, entity="HUBS", category=None,
+                                         also_skip=("goal", "interest",
+                                                    "preference", "state"))
+    assert row["corrections_filter"] == "keywords:" + ",".join(keywords)
+    assert fi._keywords_from_evidence("HUBS event mqtt broker handshake",
+                                      entity="HUBS", category=None,
+                                      also_skip=("event",)) == [
+                                          "mqtt", "broker", "handshake"]
+    assert fi._keywords_from_evidence("HUBS event mqtt broker handshake",
+                                      entity="HUBS", category=None) == [
+                                          "event", "mqtt", "broker", "handshake"]
+    # The other path is unaffected by the new argument, including its cap.
+    assert fi._keywords_from_evidence(
+        "HUBW event facts are stale", entity="HUBW",
+        category="event") == []
+    assert len(fi._keywords_from_evidence(
+        " ".join(f"sensor{i}" for i in range(20)), entity="HUBW",
+        category="event")) == fi.MAX_FILTER_KEYWORDS
+    assert FACT_GODNODE_THRESHOLD == 50
+
+
+def test_a_capped_widened_slice_names_the_category_it_cut(world):
+    """#4679, the cap's half of the note: five categories can each hit it alone.
+
+    #4067's note ends `;bounded_at_50_of_56` because exactly one category was ever
+    sliceable. The widening slices every over-bound category with the same words and
+    caps each on its own, so one unqualified `bounded_at` would name the wrong file —
+    here `preference` is capped at 50 of 53 matches while `state` is skipped whole, and
+    the tail has to say which. The 3 rows the cap dropped are in `facts_excluded`
+    beside `state`'s 53 (72 checked of 128), not in a footnote.
+    """
+    from agent_mcp.retrieval import FACT_GODNODE_THRESHOLD as BOUND
+    facts_root, st, vault_root = world
+    _write_facts(facts_root, "HUBT", "preference", [
+        {"fact": "HUBT mqtt broker handshake retried after the controller reboot sequence.",
+         "created_at": _days_ago(20), "confidence": 0.9},
+        {"fact": "HUBT mqtt broker handshake retried after the reboot sequence.",
+         "created_at": _days_ago(19), "confidence": 0.9},
+        *_mqtt_filler("HUBT", BOUND + 1),
+    ])                            # 53 rows over the bound, all 53 carry `mqtt`
+    _write_facts(facts_root, "HUBT", "state", _filler("HUBT", BOUND + 3))
+    _write_facts(facts_root, "HUBT", "goal", _filler("HUBT", 10))
+    _write_facts(facts_root, "HUBT", "interest", _filler("HUBT", 12))
+    _reindex(st, facts_root)
+    _corrections_heading(vault_root / "memory" / "corrections.md", _ago(1),
+                         "HUBT mqtt broker handshake retried")
+
+    row = _persisted_record(
+        fi.run_improvement(sources=("corrections",), limit=10))["per_entity"][0]
+    assert row["corrections_filter"] == (
+        "keywords:mqtt,broker,handshake,retried;preference_bounded_at_50_of_53")
+    assert row["checked"] == BOUND + 10 + 12 == 72
+    assert row["facts_total"] == 128 == row["checked"] + row["facts_excluded"]
+    assert row["facts_excluded"] == 3 + 53
+    assert row["categories_skipped"] == ["state"]
+    assert row["scan_scope_fallback"] == "corrections_evidence_names_no_category"
+    # The two rank first by hits, so the cap cannot drop the pair it was looking for.
+    assert row["contradictions"] == 1 and row["near_duplicates"] == 1
+    assert row["planned"] == 0
+
+
 def test_a_keyword_filter_matching_no_fact_falls_back_and_says_so(world):
     """#4067 clause 3's negative arm: a narrowing that finds nothing is a recorded
     fallback, never an empty scan reported as a scan.

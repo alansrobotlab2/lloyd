@@ -1917,7 +1917,8 @@ def _facts_by_category(facts: list[dict]) -> dict[str, list[dict]]:
 
 def _rescan_by_category(entity: str, facts_view: list[dict],
                         focus_category: str | None = None,
-                        focus_keywords: list[str] | None = None) -> dict:
+                        focus_keywords: list[str] | None = None,
+                        widen_keywords: list[str] | None = None) -> dict:
     """Apply the remedy the refusal itself names, once per category.
 
     `focus_category` (#3820) narrows the remedy to ONE category — the one a
@@ -1953,6 +1954,22 @@ def _rescan_by_category(entity: str, facts_view: list[dict],
     read at the narrowed scope cannot publish 100% coverage. That is the exact
     false green #3007 exists to prevent, and it is why narrowing reduces what is
     DETECTED and never what is COUNTED.
+
+    `widen_keywords` (#4679) is the other narrowing, and the opposite one: it is set
+    when the correction named NO category, so a focus cannot exist. A partition on
+    its own then reads only the entity's small files — measured on the live `Alan`
+    hub, 56 facts of 810 with `preference` (207) and `state` (183) in
+    `categories_skipped`, which is where a `[feedback]` ruling's own facts live — so
+    here the under-bound categories are still scanned WHOLE and every category the
+    bound would skip is scanned at `_keyword_slice(its facts, widen_keywords)`
+    instead. A category none of the keywords reach stays skipped exactly as before:
+    nothing was gained, so nothing is claimed. One the keywords reach joins
+    `categories_scanned` and leaves `categories_skipped`, and the rows its slice set
+    aside join `facts_excluded`, so the denominator is still the entity's whole count
+    (#3007) and a hub widened by keywords cannot publish 100% coverage either. The
+    note comes back in `focus_filter` as `keywords:a,b` with one
+    `;<category>_bounded_at_50_of_<n>` tail per category the cap cut, because five
+    categories capped separately cannot be reported by one unqualified `bounded_at`.
 
     `_detect_contradictions_sync` ends its refusal with "Pass a narrower
     `category`" (#1251). No caller ever had: `plan_entity` scanned at the coarsest
@@ -2000,6 +2017,12 @@ def _rescan_by_category(entity: str, facts_view: list[dict],
     focus_refused = False
     focus_matched_nothing = False
     focus_filter: str | None = None
+    # The widening's note, in two pieces because the keywords are the same for every
+    # category and the cap is not: `widened_head` is `keywords:a,b` and
+    # `widened_tails` one `<category>_bounded_at_<bound>_of_<matched>` per category
+    # the cap cut (#4679).
+    widened_head: str | None = None
+    widened_tails: list[str] = []
     for category in sorted(groups):
         if focus_category is not None and category != focus_category:
             # Out of scope, not over the bound: set aside and counted, exactly as
@@ -2027,6 +2050,24 @@ def _rescan_by_category(entity: str, facts_view: list[dict],
                 excluded += len(groups[category])
                 focus_matched_nothing = True
                 continue
+        elif widen_keywords and len(piece_facts) > FACT_GODNODE_THRESHOLD:
+            # #4679: the category a correction's ruling actually landed in, read at
+            # the correction's own words instead of skipped for size. Over the bound
+            # is the DETECTOR's test (`len(facts) > FACT_GODNODE_THRESHOLD`, taken on
+            # the same list it would be handed) applied here so the slice crosses the
+            # detector already inside the bound rather than being refused first. An
+            # UNDER-bound category is deliberately not widened: it is scanned whole
+            # two lines below, so narrowing it would throw away coverage the
+            # partition gets for free. Nothing matched is nothing claimed —
+            # `piece_facts` stays the whole category, the detector refuses it as it
+            # always did, and the category stays in `categories_skipped`.
+            kept, widened_note = _keyword_slice(piece_facts, widen_keywords)
+            if kept:
+                piece_facts = kept
+                head, _, bounded = widened_note.partition(";")
+                widened_head = head
+                if bounded:
+                    widened_tails.append(f"{category}_{bounded}")
         piece = _detect_contradictions_sync(entity, category, facts=piece_facts)
         if piece.get("refused"):
             # The size is read off `groups[category]` — the very list whose refusal
@@ -2051,6 +2092,15 @@ def _rescan_by_category(entity: str, facts_view: list[dict],
         # never a 4/4 one. For an unfiltered scan this term is 0 by construction.
         excluded += len(groups[category]) - piece.get("checked", 0)
         scanned.append(category)
+    # One key names whichever keyword filter narrowed THIS scan, because the caller
+    # publishes it as `corrections_filter` either way and two keys meaning the same
+    # thing is how one of them gets forgotten. The two are mutually exclusive by
+    # construction: a focus narrowing needs `focus_category`, the widening never has
+    # one. The widening's own caps are per category, so each gets its named tail
+    # rather than one `bounded_at` that would not say which file it was about.
+    if focus_filter is None and widened_head is not None:
+        focus_filter = widened_head + (";" + ";".join(widened_tails)
+                                       if widened_tails else "")
     return {"entity": entity, "category": None, "contradictions": contradictions,
             "checked": checked, "refused": not scanned,
             "categories_scanned": scanned, "categories_skipped": skipped,
@@ -2147,24 +2197,29 @@ _MIN_KEYWORD_LEN = 3
 
 
 def _keywords_from_evidence(evidence: str, *, entity: str,
-                            category: str) -> list[str]:
+                            category: str | None,
+                            also_skip: tuple[str, ...] = ()) -> list[str]:
     """The correction's own discriminating words, in order of appearance.
 
     These are matched whole-word against FACT text, so a usable keyword has to be
-    a word a fact could carry. Dropped: the entity's name and the category's name
-    (both are the scope this scan is already inside, and every row in the slice
-    repeats them — keeping the entity name would select a whole over-bound category
-    and make the cap, not the correction, decide what got compared), everything in
-    `_EVIDENCE_NON_DISCRIMINATORS`, every run of digits, and anything under
-    `_MIN_KEYWORD_LEN`. For "HUBW event facts about the mqtt broker handshake are
-    wrong" that leaves mqtt, broker, handshake.
+    a word a fact could carry. Dropped: the entity's name, the category's name and
+    every name in `also_skip` (all of them are the scope this scan is already
+    inside, and every row in the slice repeats them — keeping the entity name would
+    select a whole over-bound category and make the cap, not the correction, decide
+    what got compared), everything in `_EVIDENCE_NON_DISCRIMINATORS`, every run of
+    digits, and anything under `_MIN_KEYWORD_LEN`. For "HUBW event facts about the
+    mqtt broker handshake are wrong" that leaves mqtt, broker, handshake.
+    `also_skip` is what the no-category widening (#4679) hands it: with no one
+    category in focus, every category the entity has is scope, so all of their names
+    drop too and a keyword can only ever be a subject word.
 
     A line made only of dropped words yields nothing, and the caller reports the
     over-bound category it then is instead of scanning the whole file — see
     `_scoped_retry`.
     """
     skip = set(_EVIDENCE_NON_DISCRIMINATORS)
-    skip.update({_evidence_words(entity), _evidence_words(category)})
+    skip.update(_evidence_words(name)
+                for name in (entity, category or "", *also_skip))
     taken: list[str] = []
     for word in _evidence_words(evidence).split():
         if len(word) < _MIN_KEYWORD_LEN or word.isdigit() or word in skip:
@@ -2238,13 +2293,27 @@ def _scoped_retry(entity: str, facts_view: list[dict],
         — no discriminating word in the line, or none carried by any fact in the
         category → fall back to the partition and record which of the two it was,
         naming the category that was tried.
-      * evidence names no category at all — the live signal of 2026-11-11, whose
-        evidence is a sentence about the memory system → same fallback, different
-        reason.
+      * evidence names no category at all — the live shape, and the common one: all
+        14 corrections rows in the 16 records before #4679 took this branch, every
+        one of them on `Alan`. The reason is `corrections_evidence_names_no_category`
+        because `_category_from_evidence` matches a CATEGORY NAME whole-word and a
+        `[feedback]` line's prose almost never contains one — but the partition this
+        miss used to fall through to reads only the entity's small files, and a
+        behavioural ruling's own facts are in its big ones, so the row reported
+        `actions=0` about 56 of `Alan`'s 810 facts while `preference` and `state` sat
+        in `categories_skipped`. Now the same words that failed to name a category
+        narrow it instead: every over-bound category is read at `_keyword_slice` of
+        its own facts (#4067's slice, applied to all of them), `filter` names the
+        keywords, and the denominator still counts what was set aside. Where the
+        keywords reach no fact anywhere, the partition answers unchanged — same 22
+        of 132, same skipped names, and the miss still recorded.
 
     What the fallbacks share is that none of them is silent: `fallback` is set
     whenever the narrowed scan did not run, so a scope-resolution miss reads as a
     recorded fallback rather than as an entity that was checked and found clean.
+    A widened row carries the miss AND a non-null `filter` together, which is what
+    tells it apart from a plain partition fallback: the miss is about which CATEGORY
+    was resolved, and the filter is about what was compared anyway.
 
     A drift-sourced or caller-named signal has nothing to resolve and gets the
     partition with `fallback: None`: this is the corrections leg's scoping rule,
@@ -2256,9 +2325,33 @@ def _scoped_retry(entity: str, facts_view: list[dict],
     keyword_filter: str | None = None
     if signal and signal.get("source") == "corrections":
         evidence = str(signal.get("evidence") or "")
-        category = _category_from_evidence(evidence, _facts_by_category(facts_view))
+        groups = _facts_by_category(facts_view)
+        category = _category_from_evidence(evidence, groups)
         if category is None:
+            # The miss stands: the evidence named no category, and `fallback` says so
+            # whether or not the widening below found anything to compare.
             fallback = "corrections_evidence_names_no_category"
+            # #4679: but the partition this fell through to is not an answer to the
+            # correction either. It reads only the entity's UNDER-bound files — on the
+            # live `Alan` hub 56 of 810 facts, with `preference` (207), `state` (183),
+            # `event` (206), `relationship` (105) and `skill` (53) skipped — and a
+            # `[feedback]` ruling is written INTO those files, so the row printed
+            # `actions=0` as a verdict about facts the correction never touched. All
+            # 14 corrections rows in the 16 records before this item were this shape.
+            # The correction's words are still on the signal, so slice every
+            # over-bound category by them — #4067's slice, applied to all of them
+            # rather than to the one named file. Every category name is scope here, so
+            # all of them drop out of the keyword list, and a row that yields nothing
+            # anywhere leaves `retry` None and is today's row in every field.
+            keywords = _keywords_from_evidence(evidence, entity=entity,
+                                               category=None,
+                                               also_skip=tuple(groups))
+            widened = (_rescan_by_category(entity, facts_view,
+                                           widen_keywords=keywords)
+                       if keywords else None)
+            if widened is not None and widened["focus_filter"]:
+                retry = widened
+                keyword_filter = widened["focus_filter"]
         else:
             attempt = _rescan_by_category(entity, facts_view, focus_category=category)
             if attempt["categories_scanned"]:
@@ -2317,6 +2410,16 @@ def plan_entity(entity: str, max_actions: int = MAX_ACTIONS_PER_ENTITY,
     read. Passing it changes one decision (which slice answers a refusal) and no
     rule about what may be done with the result; omit it, and the plan is exactly
     what this function produced before.
+
+    #4679 widens the one shape #3820 could not reach: an evidence line that names NO
+    category of the entity, which is what the corrections leg keeps producing (14 of
+    the 14 corrections rows in the 16 records before this item, every one of them on
+    `Alan`). The miss then fell through to the size-only partition and reported
+    `actions=0` over 56 of `Alan`'s 810 facts while `preference` (207) and `state`
+    (183) — the two categories a `[feedback]` ruling is written into — sat in
+    `categories_skipped`. The correction's own words now slice each over-bound
+    category instead, and `corrections_filter` names the slice. Still one decision
+    about which facts are COMPARED, and no new authority to expire anything.
 
     Two rules decide whether a classified pair becomes an action (#701). Only a
     pair the detector classified as opposing terms is eligible —
@@ -2426,12 +2529,15 @@ def plan_entity(entity: str, max_actions: int = MAX_ACTIONS_PER_ENTITY,
         # partial — never as the whole-entity refusal it replaced, and never as a
         # complete scan whose pair count is a coverage claim.
         detection = retry
-        # The scope name says which of the two remedies answered the refusal, and
-        # it is derived from the same variable that names the category, so
-        # `scan_scope: corrections_evidence` and a null `corrections_category`
-        # cannot be published together by a future edit that sets one and forgets
-        # the other.
-        scan_scope = (SCAN_CORRECTIONS_EVIDENCE if corrections_category
+        # The scope name says which of the two remedies answered the refusal, and it
+        # is derived from the same two variables that describe the scan, so a future
+        # edit cannot publish `scan_scope: corrections_evidence` while naming nothing:
+        # a corrections-evidence row names the ONE category it compared, or — the
+        # widening of #4679, where no category was resolved — the keywords it sliced
+        # the over-bound categories by. A row naming neither is the partition, which
+        # is all `scan_scope: by_category` has ever meant.
+        scan_scope = (SCAN_CORRECTIONS_EVIDENCE
+                      if (corrections_category or corrections_filter)
                       else SCAN_BY_CATEGORY)
         categories_scanned = retry["categories_scanned"]
         categories_skipped = retry["categories_skipped"]
@@ -3322,7 +3428,15 @@ def run_improvement(apply: bool = False, sources=("corrections", "drift"),
                  # #4067: how a named category was cut down to what the correction
                  # could actually reach. `corrections_category` names the file and
                  # this names the slice of it, so a 4-of-57 read on a 57-fact
-                 # category of a 132-fact hub is legible from the row alone.
+                 # category of a 132-fact hub is legible from the row alone. Since
+                 # #4679 it does a second job on the no-category path, where no
+                 # `corrections_category` will ever appear: a row carrying
+                 # `scan_scope_fallback: corrections_evidence_names_no_category` AND a
+                 # non-null filter compared the correction's keyword slice of the
+                 # over-bound categories, while the same fallback with a NULL filter
+                 # is the old partition-only row. Those two rows were otherwise
+                 # byte-identical, which is how 14 straight nights of `checked: 56` on
+                 # `Alan` read as a hub checked and found clean.
                  "corrections_filter": plan.get("corrections_filter"),
                  "scan_scope_fallback": plan.get("scan_scope_fallback"),
                  # The loop's own denominator, before its writes. `pairs_after`

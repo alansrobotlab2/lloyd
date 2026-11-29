@@ -128,7 +128,9 @@ categories a correction is actually written about (`state`, `goal`, `event`,
 the skipped. Evidence that names no category falls back to the partition and records
 `scan_scope_fallback` (`corrections_evidence_names_no_category`) rather than scanning
 nothing and printing a clean zero — which was the live shape then, since that night's
-evidence is a sentence about the memory system. Evidence naming a category the bound
+evidence is a sentence about the memory system. **#4679, below, is what changed that
+limb**: the miss is still recorded, but the partition no longer answers it alone,
+because the evidence's own words can slice the categories the bound skips. Evidence naming a category the bound
 will not scan fell back too; **#4067, below, is what changed that limb**, and its
 reason `corrections_category_over_bound:<c>` survives for the case where there is
 nothing to narrow with. Narrowing is a
@@ -196,6 +198,34 @@ the store's count. A `before_active` of **-1** is the sentinel `_active_count`
 returns when the store could not answer, so there the witness is simply missing:
 the row is silent about how many active facts the entity holds, and can never be
 read as an entity holding zero of them.
+
+**2026-11-28 (#4679): a corrections signal naming NO category now widens to the
+categories the bound skips, and the row names the slice.** That fallback was the normal
+case, not the exception: `_category_from_evidence` matches a category NAME whole-word
+and a `[feedback]` ruling's prose says `home_channel`, never `preference`, so all 14
+corrections rows in the 16 records before this item resolved to nothing — every one of
+them on `Alan`, where the partition answered with 56 of 810 facts and printed
+`contradictions=36 near-duplicates=36 actions=0` while `preference` (207), `state`
+(183), `event` (206), `relationship` (105) and `skill` (53) sat in `categories_skipped`.
+The ruling's own words occur in those files and nowhere in the seven it read. On that
+path now, every UNDER-bound category is still scanned whole and every OVER-bound one is
+read at `_keyword_slice(its facts, the correction's words)` — #4067's slice applied to
+all of them instead of to one named file — from the same `_keywords_from_evidence`, with
+every category name of the entity's added to what it drops because there is no one
+category in focus to exempt. A category no keyword reaches stays skipped exactly as
+before and the miss stays on the row: the widening is a claim about facts the correction
+reaches, never a licence to report a whole hub as scanned. Two row fields changed shape.
+`scan_scope: corrections_evidence` is derived from `corrections_category OR
+corrections_filter`, so a row cannot name the corrections scope while naming nothing it
+compared; and the cap's tail is per category — `keywords:a,b;state_bounded_at_50_of_53` —
+because five categories capped separately cannot be reported by one unqualified
+`bounded_at`. `facts_total` is still `checked + facts_excluded` and still the entity's
+whole count, so the rows a slice set aside inside a category it did read are counted
+(#3007), and 124 of `Alan`'s 810 is a 124/810 row, not a clean hub. No new authority:
+every action still needs the #701 and #2078 bases, which are properties of the pair and
+not of how it was found. Whether a `[feedback]` line that yields only generic surviving
+words is worth comparing at all is owed after several nights of widened rows, and the
+stopword list is deliberately untouched meanwhile.
 
 Two bounds sit under the evidence rules — `MAX_ACTIONS_PER_ENTITY = 5`, applied
 by `plan_entity` to one entity's plan, and `MAX_ACTIONS_PER_RUN = 25`, the budget
