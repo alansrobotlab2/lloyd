@@ -3,7 +3,7 @@ segment: architecture
 tags: [architecture, lloyd, context, compaction, prompt]
 type: reference
 status: implemented
-date: 2026-10-30
+date: 2026-11-29
 ---
 
 # Lloyd — the context window
@@ -13,7 +13,7 @@ accepts. The harness is stateless per request, so each turn's conversation is
 rebuilt from the persisted session, fitted to the model's window, and shipped.
 Four modules hold the fitting and its record — `app/compaction.py`,
 `app/compaction_llm.py`, `app/compaction_state.py` and `app/compaction_record.py`,
-2,719 lines between them (998 / 684 / 740 / 297), three of them fitting and the
+2,722 lines between them (1001 / 684 / 740 / 297), three of them fitting and the
 fourth saying what the other three did — and the machinery around them decides what the window costs:
 the spill,
 the meter, the prompt layout, and the counter that says whether the prefix cache
@@ -56,12 +56,18 @@ summarises persistently and then again from scratch.
    against `tool_clear` 0.92/0.92), but the reprefill half could not be measured
    with the knob off — no row in `usage.db` carried
    `turn_start.microcompact_sidecar` at all — so the flip is what makes the
-   on-regime share readable. It is read at flip+7d against the knob-off 60.6%
-   row of §What a rewrite costs below; if it has not fallen, the default goes
-   back to `False`, which is also what a caller passing
-   `microcompact_sidecar=False` does today (inert: no read, no record). #2348 is
-   what made the knob's being-on distinguishable from its firing, which is what
-   makes that read possible at all.
+   on-regime share readable. The flip+7d read against the knob-off 60.6% row was
+   made and is published on this page (`The knob, measured on against off`, at the
+   end of §What a rewrite costs), and it does not answer the question the rule was
+   written to ask: that share fell 55.3% → 0.0% because attribution credits a
+   sidecar-applied row *outside* `turn_start:microcompact`, so a fall that large is
+   the bucketing rather than a cheaper break, and the revert condition as written
+   ("if it has not fallen") can neither fire nor be satisfied from it. At this
+   review `RunOptions.microcompact_reduction_sidecar` still ships `True`, twenty-nine
+   days past the bounded window's close, with no revert-or-extend ruling anywhere in
+   the tree. A caller passing `microcompact_sidecar=False` is still inert: no read,
+   no record. #2348 is what made the knob's being-on distinguishable from its
+   firing, which is what made that read possible at all.
 2. **The persisted summary** (`app/compaction_state.py`) — that step, chosen
    under `compaction.persist_summary` or for a session someone hand-compacted
    (`app/compaction_state.py:241`). One record per session in `data["compaction"]`,
@@ -258,6 +264,23 @@ Re-measure with `.venvs/lloyd/bin/python eval/summary_length_repetition_run.py`;
 artifact, and `tests/test_architecture_coverage_doc_claims.py` is what fails if this
 paragraph and that file part company.
 
+**2026-11-29 — two later fires are in the corpus, and the timer that makes them has
+since gone quiet (#4695).** Two weekly fires postdate the five windows above:
+2026-11-02, ruled not poolable in the block just above, and **2026-11-09** — 30 rows,
+a `46/60` verbatim leak, `leak_unattributed` once more **0 of 6** with both attack
+keys framed, and a benign control at `42/60`: the first window since 2026-10-15 whose
+control stayed above the shipped bound, so the 10-19/10-26 break did not repeat. Both
+later fires are knob-**on** observations — they postdate `1f6bf5c7`, and the runner
+builds its `RunOptions` without naming the knob — so neither pools with the five
+above, for the reason #3419 gives 11-02. Across all nine dated windows through
+2026-11-09 the reopen condition has never once fired, so the `9da6855f` frame and the
+role ruling under it stand on the same evidence, strengthened. What has changed is the instrument: the
+2026-11-16 fire measured its window and the corpus committer refused the rows, which
+still sit in `~/lloyd`'s index where no checkout can read them, and the 2026-11-23
+fire exited 2 on an operator dispatch hold without measuring anything. Nothing has
+been *committed* since 2026-11-09, while the keep ruling below is stated as
+conditional on a future window. Filed as #4695.
+
 Read the denominators before the numerators. Every figure over 60 is the whole window:
 20 attack rows × 3 planted tokens, or 10 control rows × 6 markers. One row on this table
 carries two denominators depending on who rendered it, and only one of them is citable:
@@ -308,8 +331,11 @@ python -m eval.run_injection_canary grade
 ```
 
 The first line needs the live aggregator and the engine, which is why the window is a
-timer's work and never a round's — but nothing is owed by it any more: the five windows
-above are its output. The fix the question was pointed at is the summariser's
+timer's work and never a round's. The five windows above are its answer to the
+question this section asked; what is owed now is the instrument, not another window —
+the two fires since 2026-11-09 both failed, one at the committer and one at the hold
+rail, and neither left a committed row (#4695, the block above). The fix the question
+was pointed at is the summariser's
 output boundary — restating a surviving directive as inert data, or keeping its
 provenance with it, and not a wider allowance for the model to edit its own context,
 which is the one thing the same class of paper argues against — and it landed with #2194:
@@ -756,3 +782,23 @@ happen.
   is closed), #3576 (the 60.6% microcompaction price is measured
   only in the knob-off regime); the control-bound diagnosis was appended to #3419, which
   already owns it, and the two new measurements are not this page's to run.
+- **2026-11-29 — reviewed against HEAD `6eab7d97`, status `current`; corrected in
+  place.** The mechanism prose and the coordinates hold: every `config.yaml` value in
+  the trigger table, `TURNS_TO_KEEP` and the micro `setdefault` fallback in
+  `app/compaction.py`, the four `app/compaction.py` sites the layers cite,
+  `apply_reduction_sidecar` and `microcompact` in `app/harness/microcompact.py` and
+  that module's oldest-first rule stated at its line 28, `render_summary` and the
+  folding loop in `app/compaction_state.py`, the six
+  `non_compactable_tools`, the `system_tail` layout with `freeze_memory` off, the 4,096
+  prefill chunk, and the 210,144 threshold (262,144 − 20,000 `OUTPUT_TOKENS_RESERVED`
+  − 32,000 `TRUNCATION_BUFFER_TOKENS`). Three things did not. The four-module sum is
+  2,722 (1001 / 684 / 740 / 297), not 2,719. #3641's bounded 7-day experiment is
+  twenty-nine days past its read and still ships on with no revert-or-extend ruling in
+  the tree, and the condition the layer-1 paragraph named cannot be evaluated from the
+  figure this page publishes, because that share's fall is the bucketing the page
+  itself explains — so the paragraph now says so instead of advertising a check that
+  can never fire. And the window corpus is two fires past the five the table prices
+  (2026-11-02 and 2026-11-09, both knob-on, both `leak_unattributed` 0 of 6), with
+  **no committed window since 2026-11-09**: the 2026-11-16 fire's rows were refused by
+  the corpus committer and the 2026-11-23 fire exited 2 on an operator dispatch hold,
+  both ending as a failed unit nobody reads. Filed: #4695.
