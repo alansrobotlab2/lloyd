@@ -1720,7 +1720,17 @@ def test_only_the_nodes_that_are_new_get_re_run(tmp_path, monkeypatch):
         g.rung_tests()
     finally:
         git(repo, "worktree", "remove", "--force", str(wt))
-    suite = [c for c in argv if c[1:3] == ["-m", "pytest"] and c[-1] == G.TESTS_MARK_EXPR]
+    # #4548 broke this selector's `c[-1] == TESTS_MARK_EXPR`: the junit flag now follows
+    # the `-m` pair, and a delta-only command ends with node ids anyway. The one
+    # command this test asks about is the WHOLE-SUITE run, so each exclusion drops a
+    # different sibling that also carries the mark expression: the serial re-runs of
+    # failing files, the base probe (whose `--no-header` is its own signature), and any
+    # run that named nodes -- a delta-only suite run or a repeat batch.
+    suite = [c for c in argv
+             if c[1:3] == ["-m", "pytest"] and G.TESTS_MARK_EXPR in c
+             and "--continue-on-collection-errors" not in c
+             and "--no-header" not in c
+             and not [a for a in c if "::" in a]]
     repeats = [c for c in argv
                if c[1:3] == ["-m", "pytest"] and "--continue-on-collection-errors" not in c
                and c != suite[0]]
@@ -6012,3 +6022,141 @@ def test_grading_runs_unchanged_when_nobody_holds_the_machine(tmp_path, monkeypa
     assert "operator_hold" not in res, res
     assert len(posted) == 1, "exactly the turn today's code posts"
     assert list(sessions.glob("*.json")), "the grader session is still minted"
+# ---------------------------------------------------------------------------
+# The tests rung's lineage figures on the DURABLE event (#4548 clause 5)
+# ---------------------------------------------------------------------------
+
+def _lineage_rung_gate(tmp_path, monkeypatch, data):
+    """A `Gate` whose `tests` rung reports `data`, with the ledger redirected.
+
+    `STATE_DIR` is the only thing being steered: `_rung` writes `gate.json` into the
+    round directory under it and appends the durable event to a file beside it, so
+    this is the real writer and the real reader, not a recording of their calls.
+    """
+    state = tmp_path / "state"
+    # `ROUNDS_DIR` and `LEDGER_PATH` are derived from `STATE_DIR` at import time, so
+    # steering the ledger means steering all three; leaving the derived two on the real
+    # box would have this test read and write the running system's own round history.
+    monkeypatch.setattr(G.S, "STATE_DIR", state)
+    monkeypatch.setattr(G.S, "ROUNDS_DIR", state / "rounds")
+    monkeypatch.setattr(G.S, "LEDGER_PATH", state / "promotions.jsonl")
+
+    # `_rung` unpacks its callable into (ok, detail, data) — the same contract every
+    # rung method has — and copies `self.EVENT_ID_CAP` worth of ids out of the data
+    # onto the event. `object.__new__(G.Gate)` rather than a look-alike stub so the
+    # class attributes the copy reads are the real ones: a stub that quietly lacked
+    # one would make this helper grade a different rung.
+    g = object.__new__(G.Gate)
+    g.round_id = "SM_LINEAGE_TEST"
+    g.report = G.GateReport(round_id="SM_LINEAGE_TEST", base="0" * 40, head="1" * 40)
+    g._reuse = lambda name: None
+    g._reuse_save = lambda name, data: None
+    g._quiet_skip = lambda name, data, ok=True: False
+    G.Gate._rung(g, "tests", lambda: (True, "tests OK", data))
+    # `_rung` appends to `report.rungs`; the ladder writes the file at the END of the
+    # run through `write_gate_report`, so the report has to go out through that writer
+    # for the caller's `gate.json` assertion to read the artifact the landing reads.
+    G.S.write_gate_report(g.round_id, g.report.to_dict())
+    return state
+
+
+def test_the_lineage_figures_are_on_the_durable_event_not_only_in_the_worktree(tmp_path, monkeypatch):
+    """Clause 5: the row an owed audit counts is the ledger's, after git rm killed gate.json.
+
+    The acceptance for #4548's figures is a rate — "over the next ≥10 rounds the three
+    figures ride the durable gate event on 100% of full-run `tests` rungs" — and this
+    box's own history says a recorded verdict with no durable basis is not a graded
+    verdict (#721). So the pin writes through `_rung` with the ledger redirected, then
+    reads `gate.json` (the worktree's copy, which landing deletes) and the event stream
+    (the state directory's, which survives it) back off disk.
+
+    Every one of the five named figures is present on the event row with the value the
+    rung computed: `predating_total` 23240, `predating_passed` 23240,
+    `round_authored_share` 0.0047, `predating_status` "clean", and the named
+    `assertion_decreases` entry with its file and its `-2` delta — plus the reason a
+    `losses` row gives, which is the difference between a figure a reader can act on
+    and a bare count.
+    """
+    data = {
+        "collected": 23340, "passed": 23300, "tests_skipped": 37,
+        "predating_total": 23240, "predating_passed": 23240,
+        "round_authored_share": 0.0047, "predating_status": "clean",
+        "predating_files": 900, "predating_losses": 0, "predating_failed": 0,
+        "predating_unexercised": 0, "predating_absent_count": 0,
+        "predating_absent_files": [],
+        "predating_loss_files": [],
+        "assertion_decreases": [{"file": "tests/test_seventeen.py", "base": 12,
+                                 "now": 10, "delta": -2}],
+        "assertion_decrease_total": 1,
+        "predating_reasons": [],
+    }
+    state = _lineage_rung_gate(tmp_path, monkeypatch, data)
+
+    events = [json.loads(line) for line in
+              (state / "promotions.jsonl").read_text(encoding="utf-8").splitlines() if line]
+    rung_rows = [e for e in events if e.get("rung") == "tests"]
+    assert len(rung_rows) == 1, events
+    row = rung_rows[0]
+    assert row["event"] == "gate" and row["round_id"] == "SM_LINEAGE_TEST", row
+    assert row["predating_total"] == 23240, row
+    assert row["predating_passed"] == 23240, row
+    assert row["round_authored_share"] == 0.0047, row
+    assert row["predating_status"] == "clean", row
+    assert row["assertion_decreases"] == [{"file": "tests/test_seventeen.py", "base": 12,
+                                           "now": 10, "delta": -2}], row
+    assert row["assertion_decrease_total"] == 1, row
+    assert row["predating_losses"] == 0 and row["predating_unexercised"] == 0, row
+
+    gate_json = json.loads((state / "rounds" / "SM_LINEAGE_TEST" / "gate.json")
+                           .read_text(encoding="utf-8"))
+    tests_rung = [r for r in gate_json["rungs"] if r["name"] == "tests"]
+    assert tests_rung and tests_rung[0]["data"]["predating_total"] == 23240, gate_json
+    # The event is a DIGEST: it carries the figures, not the run's node ids. The whole
+    # list, if it rode here, would be the 9,544-character lesson of #2726 replayed into
+    # the file the owed audits read whole.
+    assert "predating_loss_nodes" not in row and "predating_unexercised_nodes" not in row
+
+
+def test_an_unevaluated_lineage_row_carries_its_reason_onto_the_event(tmp_path, monkeypatch):
+    """A row that says the dimension did not grade the run also says what it could not read.
+
+    `unevaluated` is the honest state when the junit report is missing or torn
+    (#679 clause 4's precedent), and the durable audit's question is "did the figures
+    ride the run" — a row with `predating_status: "unevaluated"` and no reason is a
+    claim a later reader cannot check. `reasons` therefore rides too, and the counts
+    stay `None` rather than being rounded to a reassuring zero.
+    """
+    data = {
+        "collected": 23340, "passed": 23300, "tests_skipped": 37,
+        "predating_total": None, "predating_passed": None,
+        "round_authored_share": None, "predating_status": "unevaluated",
+        "assertion_decreases": [],
+        "predating_reasons": ["/tmp/round/junit/00-parallel-full.xml does not exist"],
+    }
+    state = _lineage_rung_gate(tmp_path, monkeypatch, data)
+    rows = [json.loads(line) for line in
+            (state / "promotions.jsonl").read_text(encoding="utf-8").splitlines() if line]
+    row = [e for e in rows if e.get("rung") == "tests"][0]
+    assert row["predating_status"] == "unevaluated", row
+    # Namespaced like the four figures beside it: the ledger row is one flat namespace
+    # shared by every rung, so a bare `reasons` would be another rung's word wearing
+    # this one's evidence.
+    assert "does not exist" in " ".join(row["predating_reasons"]), row
+    assert row["predating_total"] is None, row
+    assert "assertion_decreases" in row and row["assertion_decreases"] == [], row
+
+
+def test_a_rung_with_no_lineage_dimension_writes_no_lineage_keys(tmp_path, monkeypatch):
+    """The event block is keyed on the rung's own evidence, so no other rung grows them.
+
+    Every other rung — `frontend`, `skills`, `review` — passes through `rung_data`,
+    and a row that grew `predating_*` keys with nulls in them would make an owed
+    audit's "is the figure present" test answer yes for a rung that never ran pytest.
+    """
+    state = _lineage_rung_gate(tmp_path, monkeypatch,
+                               {"collected": 23340, "passed": 23300})
+    rows = [json.loads(line) for line in
+            (state / "promotions.jsonl").read_text(encoding="utf-8").splitlines() if line]
+    row = [e for e in rows if e.get("rung") == "tests"][0]
+    assert not [k for k in row if k.startswith("predating_")], sorted(row)
+    assert "round_authored_share" not in row, sorted(row)

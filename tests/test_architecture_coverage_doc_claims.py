@@ -3620,10 +3620,13 @@ def test_the_named_symbol_rail_holds_measurement_md_to_a_named_symbol():
     # was already warning about two lines down.
     seeded = text.replace("eval/run_eval.py:3097", "eval/run_eval.py:2134")
     # Every insertion above `rung_prompt_surface` ages this number: #4347 put it at
-    # 3608, and #4649's base-probe rewrite of `_base_failures` moved the labelled line
-    # to 3661. Seeding a value the doc no longer prints replaces nothing, and the node
-    # then reddens on its own seed instead of on the doc.
-    seeded = seeded.replace("scripts/automod/gate.py:3661", "scripts/automod/gate.py:1590")
+    # 3608, #4649's base-probe rewrite of `_base_failures` moved the labelled line to
+    # 3661, and #4678's predating wiring puts 180 lines above it — the `predating as PR`
+    # import, the module's published caps, `_predating_baseline`, `_predating_ledger_tail`
+    # and `_predating_floor` — which is where the doc's 3841 comes from. Seeding a value
+    # the doc no longer prints replaces nothing, and the node then reddens on its own
+    # seed instead of on the doc.
+    seeded = seeded.replace("scripts/automod/gate.py:3841", "scripts/automod/gate.py:1590")
     assert seeded != text, "the seed found nothing to replace — the doc was re-typed"
     flagged = [r["span"] for r in fallback_decision(seeded) if r["mode"] != "named"]
     assert sorted(flagged) == ["eval/run_eval.py:2134", "scripts/automod/gate.py:1590"], (
@@ -3658,7 +3661,11 @@ def test_the_named_symbol_rail_holds_measurement_md_to_a_named_symbol():
 #: `rung_pyright` when #4483 measured it — became `rung_static`+2 and the control
 #: reddened reading `['Gate', 'rung_static']`. 3340 is 55 lines into `rung_pyright` and
 #: 38 clear of the next definition, which is what keeps it outside the +/-slack window
-#: around a def line.
+#: around a def line. Measured again 2026-11-28 (#4678): this round's loss-floor readers
+#: and `quarantined_*` keys sit above `class Gate` and moved `rung_recovery` down out
+#: from under it, so 3340 is now 51 lines into `Gate.rung_code_rules` — still a real
+#: definition other than the one the seeded sentence names, which is the only property
+#: the control needs, and the node asserts THAT rather than the rung's name.
 _PRE_3770_PROMPT_SURFACE_ANCHOR = 3340
 
 
@@ -3728,10 +3735,24 @@ def test_a_round_that_shifts_prompt_surface_shifts_the_anchors_too():
     assert srows[0]["mode"] != "named", (
         f"`{stale}` reads as `named` in this tree, so the drift this node exists for "
         "has become invisible again")
-    assert "rung_pyright" in srows[0]["enclosing"], (
-        f"the pre-#3770 number now lands in {srows[0]['enclosing']}, not `rung_pyright`; "
-        "the negative control's enclosing definition has moved — re-measure it rather "
-        "than deleting the assert")
+    # Re-measured 2026-11-28 (#4678), as the message this assert carries instructs. The
+    # control's number used to land inside `Gate.rung_pyright`; #4548 added ~2,200 lines
+    # to `gate.py`, which moved every definition below its mid-point down by ~99, so the
+    # stale line fell inside `Gate.rung_recovery`; and this round's predating readers sit
+    # above `class Gate`, moving `rung_recovery` down again, so 3340 is now 51 lines into
+    # `Gate.rung_code_rules`. What the control is FOR never
+    # mentioned pyright: a stale anchor is a control only while the number lands in some
+    # OTHER real definition than the one the sentence names, because a number inside no
+    # function at all makes the drift invisible instead of misnamed. So the name is
+    # asserted, and asserted to differ from the sentence's own — which is the property.
+    assert "rung_code_rules" in srows[0]["enclosing"], (
+        f"the pre-#3770 number now lands in {srows[0]['enclosing']}, not "
+        "`rung_code_rules`; the negative control's enclosing definition has moved — "
+        "re-measure it rather than deleting the assert")
+    assert "rung_prompt_surface" not in srows[0]["enclosing"], (
+        f"the pre-#3770 number lands in {srows[0]['enclosing']}, the rung the sentence "
+        "names, so the stale anchor has become the correct one again and seeding it "
+        f"proves nothing — move `_PRE_3770_PROMPT_SURFACE_ANCHOR`")
     assert anchor_span_report(seeded)[1] == [stale], (
         "the shipped rule does not flag the anchor the rail flags, so the two guards "
         "have drifted apart")
@@ -4247,8 +4268,11 @@ def test_the_ceiling_s_own_comment_gives_advice_and_names_what_forces_a_shrink()
 #: The anchor #4061 re-typed out of the unreadable `gate.py:2584` spelling, and the
 #: definition the rewritten sentence names beside it. 2584 until #4074 put the
 #: `pre_replay` field and its loader into `gate.py` above `run` and moved it down 34;
-#: 2685 until #4649's touched-file attribution sat its own insertions above `run`.
-GATE_LADDER_SPAN = "scripts/automod/gate.py:2731"
+#: 2685 until #4649's touched-file attribution sat its own insertions above `run`; 2731
+#: until #4678's predating wiring landed the `predating as PR` import, the published caps,
+#: `_predating_baseline`, `_predating_ledger_tail` and `_predating_floor` above `run` and
+#: moved it down 180 — the number `architecture/automod.md` and the B11 row cite now.
+GATE_LADDER_SPAN = "scripts/automod/gate.py:2911"
 GATE_LADDER_SYMBOL = "run"
 
 
@@ -4308,9 +4332,14 @@ THREAT_AUTOMOD_ANCHORS = (
     # and `test_the_admission_changes_no_verdict_but_the_two_paths_it_grants` in
     # tests/test_automod_spec.py, which admits a re-pointed citation only when every file
     # it points into is in the same diff.
+    # `rung_review` aged twice on the way here: 4529 until #4678's predating wiring
+    # landed its import, constants and floor/ruling helpers above the second reader, and
+    # 5052 until this round put the newly-forbidden node ids into `_predating_ruling`'s
+    # blame, 9 lines higher. The T-24 and T-25 cells carry the same number this tuple
+    # grades, so a move owes both the cells and this line in the same commit.
     ("scripts/automod/spec.py:766", "check_scope"),     # what classifies the diff
     (GATE_LADDER_SPAN, "run"),                          # the ladder itself (B11)
-    ("scripts/automod/gate.py:4529", "rung_review"),    # the second reader
+    ("scripts/automod/gate.py:5061", "rung_review"),    # the second reader
 )
 
 #: The numbers those rows carried, which sit in definitions unrelated to them.

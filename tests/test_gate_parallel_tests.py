@@ -64,8 +64,16 @@ def test_a_full_run_uses_the_configured_workers_grouped_by_file(tmp_path, monkey
     g, calls, script = _gate(tmp_path, monkeypatch)
     script.append((0, SUMMARY_OK))
     r, text, counts = g._run_suite(None)
-    assert r.returncode == 0 and calls == [[sys.executable, "-m", "pytest", "-q", "-m",
-                                            GATE_MARK_EXPR, "-n", "8", "--dist", "loadfile"]]
+    # The argv is asserted WHOLE, junit pair included (#4678 clause 2). The first
+    # version of this test routed the call through a helper that deleted `--junitxml=…`
+    # and `-o junit_family=xunit1` before comparing, which quietly made the rung's whole
+    # evidence channel optional: delete the pair from the rung's argv and this still
+    # passed. An exact assertion that removes the thing it might be checking for is not
+    # an exact assertion.
+    assert r.returncode == 0 and calls[0] == [
+        sys.executable, "-m", "pytest", "-q", "-m", GATE_MARK_EXPR,
+        f"--junitxml={g.junit_reports[0]}", "-o", "junit_family=xunit1",
+        "-n", "8", "--dist", "loadfile"], calls[0]
     assert counts["workers"] == 8 and counts["passed"] == 5895
     # `loadfile`, not the default: a file's module-scoped fixtures (a booted
     # uvicorn, a temp repo) are built once per file, as they always were.
@@ -78,8 +86,12 @@ def test_a_failure_under_load_that_passes_serially_is_a_pass_and_is_named(tmp_pa
     script.append((0, "53 passed in 1.39s\n"))
     r, _text, counts = g._run_suite(None)
     assert r.returncode == 0, "a fact about the box was taken for a fact about the change"
+    # Whole again, for the same reason: this grades that the re-ask named THAT FILE and
+    # nothing else, and it can only say so about the argv it did not edit.
     assert calls[1] == [sys.executable, "-m", "pytest", "-q", "-m", GATE_MARK_EXPR,
-                        "tests/test_edit_diagnostics.py"], "re-asked serially, that file only"
+                        f"--junitxml={g.junit_reports[1]}", "-o", "junit_family=xunit1",
+                        "tests/test_edit_diagnostics.py"], (
+        f"re-asked serially, that file only: {calls[1]}")
     assert counts["failed"] == 0 and counts["passed"] == 5896
     assert counts["parallel_only_failures"] == [LOAD_FLAKE]
     assert counts["serial_retry_files"] == ["tests/test_edit_diagnostics.py"]
@@ -1549,3 +1561,112 @@ def test_a_first_flinch_with_no_store_still_passes_and_says_zero(tmp_path, monke
     ok, detail, data = g.rung_tests()
     assert ok is True, detail
     assert f"{LOAD_FLAKE} (0 of the last 0 full runs)" in detail, detail
+# ---------------------------------------------------------------------------
+# Every pytest the `tests` rung starts also writes a junit report (#4548 clause 3)
+# ---------------------------------------------------------------------------
+
+def _pytest_calls(calls):
+    """Only the pytest invocations among the commands `_run` was asked to start.
+
+    The gate probes the box for `xdist` through the same `_run`, and that probe is not
+    a pytest invocation; #4548 clause 3 is about the pytest invocations, and about
+    there being no NEW one, so counting anything else would misstate the number.
+    """
+    return [c for c in calls if "-m" in c and "pytest" in c]
+
+
+def test_every_pytest_the_rung_starts_names_its_own_junit_report(tmp_path, monkeypatch):
+    """Clause 3: the parallel run and each per-file re-run get a distinct report path.
+
+    The round fails under load in two files, so the rung makes three pytest calls: one
+    parallel whole-suite run and one serial re-run per file. Three calls, three
+    `--junitxml=` arguments, three distinct paths — and every path outside the worktree,
+    because a report written into the tree under test is a file the candidate could
+    name, edit or delete before the rung reads it, which is the thing lineage exists to
+    prevent. Paths are numbered by `_junit_seq` rather than named after files, so two
+    re-runs of one file can never collide either.
+    """
+    g, calls, script = _gate(tmp_path, monkeypatch)
+    script.append((1, "FAILED tests/test_a.py::test_one - assert False\n"
+                      "FAILED tests/test_b.py::test_two - assert False\n"
+                      "2 failed, 5 passed in 9s\n"))
+    script.append((1, "FAILED tests/test_a.py::test_one - assert False\n1 failed in 2s\n"))
+    script.append((1, "FAILED tests/test_b.py::test_two - assert False\n1 failed in 2s\n"))
+    monkeypatch.setattr(G, "_failures_at_base",
+                        lambda *a, **k: (set(), "probed 2 file(s) at base: none failing"))
+
+    g._run_suite(None)
+    py = _pytest_calls(calls)
+    assert len(py) == 3, py
+
+    junit = [a for argv in py for a in argv if a.startswith("--junitxml=")]
+    assert len(junit) == 3, py
+    paths = [a.split("=", 1)[1] for a in junit]
+    assert len(set(paths)) == 3, paths
+    for p in paths:
+        assert not str(p).startswith(str(g.worktree)), f"report inside the tree under test: {p}"
+    assert "parallel-full" in paths[0], paths
+    assert "rerun-test_a.py" in paths[1] and "rerun-test_b.py" in paths[2], paths
+    assert g.junit_reports == [Path(p) for p in paths], g.junit_reports
+
+    # The family flag, in EVERY invocation's own argv (#4678 clause 2). pytest's default
+    # `xunit2` family filters the `file` attribute out of `<testcase>` altogether, and
+    # `file` is how a node is attributed to the test file that predates it: drop the pair
+    # from the rung's argv and the run still looks green while the lineage reader is
+    # handed a report it cannot attribute anything in. Asserted against each argv rather
+    # than each report path, because the flag travels in the argv.
+    for argv in py:
+        assert "-o" in argv, f"no -o in {argv}"
+        assert argv[argv.index("-o") + 1] == "junit_family=xunit1", argv
+
+    # And INSIDE this round's directory, not merely outside the worktree. A sibling
+    # round's directory is outside the tree under test as well, so the check above would
+    # pass a rung that wrote its reports next door — and reading another round's report
+    # is cross-round contamination wearing the costume of a clean one. `G.W.round_dir`
+    # is asked directly, not `g._junit_dir()`, so a change to where the Gate puts its
+    # reports cannot move the expectation along with it.
+    home = str(G.W.round_dir(g.round_id))
+    for p in paths:
+        assert p.startswith(home + os.sep), f"report outside the round dir: {p}"
+
+
+def test_the_junit_flag_adds_no_pytest_invocation_and_the_partial_run_has_one_too(tmp_path,
+                                                                                 monkeypatch):
+    """Clause 3's other half: one report per invocation, and never an invocation added.
+
+    The rung's cost acceptance is "<=10% over its own recorded history, because the
+    junit parse rides an existing run", so a second pytest would fail the item on its
+    own terms. A green full run makes exactly ONE pytest call and a delta-only run
+    exactly one; each carries exactly one `--junitxml=`, and `base_cmd` carries none —
+    which is why no two call sites can be handed the same path by accident.
+    """
+    g, calls, script = _gate(tmp_path / "full", monkeypatch)
+    script.append((0, SUMMARY_OK))
+    g._run_suite(None)                                     # green: the parallel run only
+    py = _pytest_calls(calls)
+    assert len(py) == 1, py
+    assert len([a for a in py[0] if a.startswith("--junitxml=")]) == 1, py[0]
+    assert "parallel-full" in py[0][-1] or any("parallel-full" in a for a in py[0]), py[0]
+
+    g2, calls2, script2 = _gate(tmp_path / "partial", monkeypatch)
+    script2.append((0, "3 passed in 1s\n"))
+    g2._run_suite(["tests/test_a.py"])                     # delta-only: one serial run
+    py2 = _pytest_calls(calls2)
+    assert len(py2) == 1, py2
+    assert len([a for a in py2[0] if a.startswith("--junitxml=")]) == 1, py2[0]
+    assert any("partial-run" in a for a in py2[0]), py2[0]
+
+    # And the flag is not in the shared base argv, so a call site cannot reuse one path.
+    src = (Path(__file__).resolve().parents[1] / "scripts/automod/gate.py").read_text(
+        encoding="utf-8")
+    start = src.index("    def _run_suite(")
+    body = src[start:src.index("    def _tests_failed", start)]
+    base_line = [ln for ln in body.splitlines() if ln.strip().startswith("base_cmd = [")][0]
+    assert "junitxml" not in base_line, base_line
+    # Both pytest spawns in the rung — the parallel run and the `serial` helper the
+    # whole-suite fallback, the delta-only run and the per-file re-runs all go
+    # through — name a report of their own. Equal counts is the point: there is no
+    # invocation of the suite that reaches pytest without one, and no report path can
+    # be reused, because every one of them comes from `_junit_args`.
+    assert body.count("_run(base_cmd") == body.count("self._junit_args(") == 2, (
+        body.count("_run(base_cmd"), body.count("self._junit_args("))

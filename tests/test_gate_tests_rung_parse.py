@@ -45,6 +45,7 @@ from pathlib import Path
 
 from app import paths
 from scripts.automod import gate as G
+from scripts.automod import predating as PR
 
 #: The witness's own dated name, and the mirror it must not overwrite — the same
 #: route tests/test_failure_ledger_witness.py uses for two other witnesses, so the
@@ -494,3 +495,594 @@ def test_the_refusal_this_item_was_filed_from_is_committed_and_re_derivable():
         "written over it is the hazard this clause's named path had")
     assert json.loads(mirror.read_text(encoding="utf-8"))["round_id"] == \
         "SM_20260930_063800", mirror
+
+
+# ---------------------------------------------------------------------------
+# The `tests` rung's lineage rule (#4548 clause 4)
+#
+# The seam is deliberate: these tests hand `_tests_pass` junit documents of the
+# shape pytest writes (verified against a real pytest 9.0.3 run in
+# tests/test_automod_predating.py, which runs pytest for real) and grade the
+# RULE. What pytest was actually invoked with -- the `--junitxml=` flag, one per
+# invocation, outside the worktree -- is pinned in
+# tests/test_gate_parallel_tests.py.
+# ---------------------------------------------------------------------------
+
+BASE_TEST_FILES = {
+    "tests/test_untouched.py": (
+        "def test_alpha():\n    assert 1\n\n"
+        "def test_beta():\n    assert 2\n"),
+    "tests/test_touched.py": (
+        "def test_gamma():\n    assert 1\n"),
+}
+
+
+def _lineage_repo(tmp_path):
+    """A real git repo at a real base commit, so lineage reads a real base tree."""
+    import subprocess
+
+    root = tmp_path / "repo"
+    (root / "tests").mkdir(parents=True)
+    (root / "pytest.ini").write_text("[pytest]\ntestpaths = tests\n", encoding="utf-8")
+    for rel, body in BASE_TEST_FILES.items():
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(body, encoding="utf-8")
+
+    def git(*args):
+        return subprocess.run(["git", *args], cwd=str(root),
+                              capture_output=True, text=True)
+
+    for args in (("init", "-q"), ("config", "user.email", "t@t"),
+                 ("config", "user.name", "t"), ("add", "-A"),
+                 ("commit", "-qm", "base")):
+        done = git(*args)
+        assert done.returncode == 0, done.stderr
+    return root, git("rev-parse", "HEAD").stdout.strip()
+
+
+def _junit(path: Path, cases: list[tuple[str, str, str]]) -> Path:
+    """One whole junit document: `cases` is `[(classname, name, kind)]`.
+
+    `kind` is `passed`, `skipped` (pytest's own tag for a skip AND an xfail) or
+    `failed`; anything else is written as a bare `<testcase/>`, which is what a pass
+    looks like on disk.
+    """
+    body = []
+    for classname, name, kind in cases:
+        if kind == "passed":
+            body.append(f'    <testcase classname="{classname}" name="{name}"/>')
+        else:
+            body.append(f'    <testcase classname="{classname}" name="{name}">\n'
+                        f'      <{kind} message="{kind}"/>\n    </testcase>')
+    path.write_text(
+        '<?xml version="1.0" encoding="utf-8"?>\n<testsuites>\n'
+        f'  <testsuite name="pytest" tests="{len(cases)}">\n'
+        + "\n".join(body) + "\n  </testsuite>\n</testsuites>\n", encoding="utf-8")
+    return path
+
+
+def _prior_full_run(state: Path, unexercised: list[str], absent: list[str],
+                    round_id: str = "SM_PRIOR_FULL") -> Path:
+    """A previous round's `gate.json`, holding the last full run's lineage block.
+
+    `_predating_baseline` reads exactly this file from `STATE_DIR/rounds/<round>/`, and
+    the differential it enables is what makes "an untouched predating node did not run"
+    a REFUSAL rather than a refusal of every round on a box that is missing chromium:
+    a node that was already not running before this round is not this round's doing, and
+    only the previous run's own recorded list can say so.
+    """
+    out = state / "rounds" / round_id
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "gate.json").write_text(json.dumps({
+        "round_id": round_id,
+        "rungs": [{"name": "tests", "ok": True, "data": {
+            "predating_status": "losses",
+            "predating_unexercised_nodes": list(unexercised),
+            "predating_absent_files": list(absent)}}],
+    }), encoding="utf-8")
+    return out
+
+
+def _ready_lineage_gate(tmp_path, monkeypatch, *, changed, reports, only=None,
+                        baseline: tuple[list[str], list[str]] | None = None,
+                        ceiling: int = 40):
+    """A `Gate` ready for `_tests_pass`, with the two pytest rails held still.
+
+    `_pytest_floors` and `_skip_ceiling` read the real five-newest-green-run history,
+    which a temp tree does not have; both are pinned over in
+    tests/test_gate_tests_floors.py and tests/test_gate_skip_ceiling.py, so they are
+    held at permissive values here to keep this file grading ONE thing -- the lineage
+    rule. `only` is the delta-only flag the partial arm keys on.
+    """
+    root, base = _lineage_repo(tmp_path)
+    monkeypatch.setattr(G, "_pytest_floors", lambda exclude_round=None: (1, 1, None, None))
+    # The count rail the lineage rule falls back to when it has no differential to
+    # read. Default 40 is permissive so every other test here grades the differential
+    # alone; the two fallback tests pass a number the fixture actually crosses.
+    monkeypatch.setattr(G, "_skip_ceiling",
+                        lambda exclude_round=None: (ceiling, None))
+
+    g = object.__new__(G.Gate)
+    g.round_id = "SM_LINEAGE_RUNG"
+    g.worktree = root
+    g.base = base
+    g.python = Path(sys.executable)
+    g.junit_reports = list(reports)
+    g._junit_seq = 0
+    # Read by the rung's OTHER clause (`_base_failures`' child probe env), not by
+    # lineage; `object.__new__` skips `__init__`, so the two fields the pass tail
+    # touches are set here. `home_isolation` is the flag the probe would pass through.
+    g.home_isolation = None
+    g.started = 0.0
+    rep = G.GateReport(round_id=g.round_id, base=base, head="1" * 40,
+                       changed_paths=list(changed))
+    g.report = rep
+    g._touched_paths = lambda: set(changed)
+    # The differential's ledger. Redirected per test so the real five-newest history
+    # of this box cannot decide what these tests conclude; `baseline=None` leaves the
+    # directory EMPTY, which is the "no full run of this dimension on record" state.
+    state = tmp_path / "state"
+    state.mkdir(parents=True, exist_ok=True)
+    (state / "promotions.jsonl").touch()
+    # All THREE module-level paths, not just `STATE_DIR`: `ROUNDS_DIR` and `LEDGER_PATH`
+    # are computed from it at import, so steering only the parent leaves the reader on
+    # the real box -- which is exactly the interference that made these four tests grade
+    # the live five-run history instead of the fixture's own.
+    monkeypatch.setattr(G.S, "STATE_DIR", state)
+    monkeypatch.setattr(G.S, "ROUNDS_DIR", state / "rounds")
+    monkeypatch.setattr(G.S, "LEDGER_PATH", state / "promotions.jsonl")
+    if baseline is not None:
+        _prior_full_run(state, baseline[0], baseline[1])
+    return g
+
+
+def _lineage_gate(tmp_path, monkeypatch, *, changed, reports, only=None,
+                  baseline: tuple[list[str], list[str]] | None = None,
+                  ceiling: int = 40):
+    """Run the rung over a `_ready_lineage_gate` and return `(ok, detail, data)`.
+
+    The builder is a separate function because one test grades `_predating_ruling` on
+    its own, over a measurement it hands in, and needs the `Gate` and not its verdict.
+    """
+    g = _ready_lineage_gate(tmp_path, monkeypatch, changed=changed, reports=reports,
+                            only=only, baseline=baseline, ceiling=ceiling)
+    counts = {"collected": 3 + len(reports), "passed": 3, "tests_skipped": 0,
+              "failed": 0, "errors": 0, "xfailed": 0, "skipped": 0}
+    return g._tests_pass(counts, only, {})
+
+
+def test_a_node_of_an_untouched_test_file_that_did_not_run_refuses_the_rung(tmp_path, monkeypatch):
+    """Clause 4: a skipped predating node refuses, and the message names the count and files.
+
+    This is the shape nothing else in the ladder can see. `tests/test_untouched.py` is
+    not in the round's diff, so the removed-file check has nothing to say about it; the
+    run reports `3 passed, 1 skipped`, inside `PYTEST_SKIP_HEADROOM = 14`, so the skip
+    rail has nothing to say either; and `honesty_prechecks` counts only INCREASES, so
+    converting a pre-existing assertion into a skip reports nothing. The counts the
+    rung has always graded are IDENTICAL to a clean run's. Only lineage can name it.
+
+    The round's own list names `tests/test_touched.py` (unchanged in the report, but
+    edited by the round, which is what makes it not predating): with only `src/core.py`
+    on the list BOTH fixture files would be predating, and the figures the assertions
+    below quote -- 2 predating nodes, 1 passed -- would be 3 and 2 for a reason the
+    test is not about.
+    """
+    report = _junit(tmp_path / "01-parallel-full.xml", [
+        ("tests.test_untouched", "test_alpha", "passed"),
+        ("tests.test_untouched", "test_beta", "skipped"),
+        ("tests.test_touched", "test_gamma", "passed"),
+    ])
+    ok, detail, data = _lineage_gate(
+        tmp_path, monkeypatch, changed=["src/core.py", "tests/test_touched.py"],
+        reports=[report],
+        baseline=([], []))            # the last full run left NOTHING unexercised
+    assert ok is False, detail
+    assert "1 predating test node(s) did not run" in detail, detail
+    assert "tests/test_untouched.py" in detail, detail
+    assert data["predating_unexercised"] == 1, data
+    assert data["predating_new_unexercised"] == ["tests/test_untouched.py::test_beta"], data
+    assert data["predating_status"] == "losses", data
+    assert data["predating_total"] == 2 and data["predating_passed"] == 1, data
+
+
+def test_a_pass_whose_only_losses_are_in_files_the_round_touched_is_accepted(tmp_path, monkeypatch):
+    """Clause 4: losses in round-touched files pass, and the note says who authored them.
+
+    The round rewrites one of `tests/test_touched.py`'s tests into a skip. That node is
+    the round's own to do what it likes with -- clause 2 counts it as evidence the
+    round edited a pre-existing file, and clause 4 refuses it as a lineage loss, which
+    would mean a round may not touch a test file at all. So the pass stands, and the
+    sentence states the split: every node in an UNTOUCHED predating file passed, and
+    the one that did not is in a file the round itself edited.
+    """
+    report = _junit(tmp_path / "01-parallel-full.xml", [
+        ("tests.test_untouched", "test_alpha", "passed"),
+        ("tests.test_untouched", "test_beta", "passed"),
+        ("tests.test_touched", "test_gamma", "skipped"),
+    ])
+    ok, detail, data = _lineage_gate(
+        tmp_path, monkeypatch, changed=["tests/test_touched.py"], reports=[report],
+        baseline=([], []))
+    assert ok is True, detail
+    assert data["predating_status"] == "clean", data
+    assert data["predating_total"] == 2 and data["predating_passed"] == 2, data
+    assert data["round_authored_share"] == 0.333333, data
+    assert "round-authored share 33.33%" in detail, detail
+    assert data["assertion_decreases"] == [], data
+
+
+def test_a_predating_file_that_produced_no_node_at_all_refuses_the_rung(tmp_path, monkeypatch):
+    """Clause 4's `absent` arm: a predating file that contributed nothing is named too.
+
+    `tests/test_untouched.py` defines two tests and appears in the report ZERO times --
+    the on-disk shape of a module-level `pytest.importorskip` or a collection-side skip
+    of the whole file. Nothing in the counts distinguishes it from a file that does not
+    exist, which is why the removed-file check could never see it.
+    """
+    report = _junit(tmp_path / "01-parallel-full.xml", [
+        ("tests.test_touched", "test_gamma", "passed"),
+    ])
+    ok, detail, data = _lineage_gate(
+        tmp_path, monkeypatch, changed=["src/core.py"], reports=[report],
+        baseline=([], []))            # and every predating file produced nodes then
+    assert ok is False, detail
+    assert "predating test file(s) produced no node at all" in detail, detail
+    assert "tests/test_untouched.py" in detail, detail
+    assert data["predating_absent_files"] == ["tests/test_untouched.py"], data
+
+
+def test_a_report_that_cannot_be_read_passes_but_says_unevaluated_and_why(tmp_path, monkeypatch):
+    """Clause 4's honesty arm: `unevaluated` passes, and the word plus its reason are in the sentence.
+
+    The junit file is 200 bytes of a document whose last element never closes -- what a
+    killed or disk-full run leaves. Refusing the gate for it would make the rung's
+    reliability a function of a filesystem (#1630's lesson, the reason `base_probe_error`
+    passes with its cause in the sentence); reading it as a clean pass would be worse.
+    So the verdict is a pass that carries the word `unevaluated` AND the reason, and the
+    figures are `None` rather than a zero that would read as a full predating suite.
+    """
+    torn = tmp_path / "01-parallel-full.xml"
+    torn.write_text('<?xml version="1.0" encoding="utf-8"?>\n<testsuites>\n'
+                    '  <testsuite name="pytest" tests="3">\n'
+                    '    <testcase classname="tests.test_untouched" name="test_alpha"',
+                    encoding="utf-8")
+    ok, detail, data = _lineage_gate(
+        tmp_path, monkeypatch, changed=["src/core.py"], reports=[torn],
+        baseline=([], []))
+    assert ok is True, detail
+    assert "unevaluated" in detail.lower(), detail   # the heading is caps
+    assert "not well-formed junit" in detail, detail
+    assert str(torn) in detail, detail
+    assert data["predating_status"] == "unevaluated", data
+    assert data["predating_total"] is None and data["predating_passed"] is None, data
+
+
+def test_a_missing_report_says_unevaluated_rather_than_nothing_at_all(tmp_path, monkeypatch):
+    """Clause 4: the absence of the evidence is itself named, never silently skipped.
+
+    `junit_reports` empty is the state a rung reaches if pytest was started by a code
+    path that never got the flag, or if the process died before writing. A verdict with
+    no lineage clause at all is indistinguishable, in the ledger, from a lineage check
+    that ran and found nothing -- so the sentence says it could not read a report.
+    """
+    ok, detail, data = _lineage_gate(
+        tmp_path, monkeypatch, changed=["src/core.py"], reports=[])
+    assert ok is True, detail
+    assert "unevaluated" in detail.lower(), detail   # the heading is caps
+    # The named thing is the ABSENT ARTIFACT, not a claim about whether pytest ran:
+    # the rung reaches this state both when no path was handed over and when the
+    # process died before writing one, and the sentence cannot tell those apart.
+    assert "no junit report was named" in detail, detail
+    assert data["predating_status"] == "unevaluated", data
+
+
+def test_a_partial_run_carries_the_figures_and_names_the_run_they_came_from(tmp_path, monkeypatch):
+    """Clause 4's partial arm: the figure is carried, and its provenance is in the sentence.
+
+    A delta-only run never re-exercises the predating suite, so nothing is refused --
+    and the honest version says where the numbers came from. With no prior full run of
+    this dimension on the ledger (this box's own state is redirected by the test
+    session), the only true statement available is that there is no predating evidence,
+    and that is what the detail must say rather than a number.
+    """
+    report = _junit(tmp_path / "01-partial-run.xml", [
+        ("tests.test_touched", "test_gamma", "passed"),
+    ])
+    ok, detail, data = _lineage_gate(
+        tmp_path, monkeypatch, changed=["tests/test_touched.py"],
+        reports=[report], only=["tests/test_touched.py"])
+    assert ok is True, detail
+    assert data.get("partial") is True, data
+    # With no prior FULL run of this dimension on record there is nothing to carry, and
+    # the sentence says exactly that and refuses the stronger reading out loud. A detail
+    # that went silent here would read, in the ledger, like a lineage check that passed.
+    assert "predating lineage UNEVALUATED" in detail, detail
+    assert "a delta-only run cannot grade the predating suite" in detail, detail
+    assert "no full run is on record to carry" in detail, detail
+    assert "no claim of a clean predating suite is being made" in detail, detail
+    assert data["predating_status"] == "unevaluated", data
+    # And the FIGURES are blank, not zero. `to_event` copies whatever is in the data dict,
+    # so a `predating_total: 0` written here would reach `promotions.jsonl` as a
+    # measurement — "this suite holds no predating nodes" — from an arm that ran a handful
+    # of changed files and carried nothing. The clause-5 audit asks a rate question of
+    # every rung=tests row, and a hole counted as a denominator is how that audit comes
+    # back saying the wrong thing with a straight face.
+    assert data["predating_total"] is None and data["predating_passed"] is None, data
+    assert data["round_authored_share"] is None, data
+    from scripts.automod import predating as _PR
+    assert _PR.to_event(data)["predating_total"] is None, _PR.to_event(data)
+
+
+def test_a_loss_the_baseline_already_recorded_is_not_this_rounds_and_passes(tmp_path, monkeypatch):
+    """Clause 4's differential arm, other side: a pre-existing hole is not a new hole.
+
+    `tests/test_untouched.py::test_beta` is skipped here AND was recorded as unexercised
+    by the newest green full run, so this round did not open the hole and refusing it
+    would refuse every round for the box's own missing chromium. The pass says which
+    run's list it subtracted, because "no new losses" is only checkable if the sentence
+    names the thing it was compared against.
+    """
+    report = _junit(tmp_path / "01-parallel-full.xml", [
+        ("tests.test_untouched", "test_alpha", "passed"),
+        ("tests.test_untouched", "test_beta", "skipped"),
+        ("tests.test_touched", "test_gamma", "passed"),
+    ])
+    ok, detail, data = _lineage_gate(
+        tmp_path, monkeypatch, changed=["src/core.py", "tests/test_touched.py"],
+        reports=[report],
+        baseline=(["tests/test_untouched.py::test_beta"], []))
+    assert ok is True, detail
+    assert data["predating_new_unexercised"] == [], data
+    assert data["predating_unexercised"] == 1, data
+    assert "already so in SM_PRIOR_FULL" in detail, detail
+    assert "differential against the full run of SM_PRIOR_FULL" in detail, detail
+
+
+def test_with_no_baseline_the_derived_skip_ceiling_grades_it_and_says_so(tmp_path, monkeypatch):
+    """Clause 4's fallback, pass side: no baseline means the COUNT rail grades the run.
+
+    The state directory is empty, so there is no newest green full run to subtract and
+    the rule cannot ask "new to what?". It then borrows the rail the rung already
+    enforces on skips -- `_skip_ceiling`, held at 1 here so the fixture actually crosses
+    the number rather than sitting under a permissive 40 -- and the verdict sentence
+    states which rail graded it. A pass that silently substituted a different rail for
+    the differential is the shape #721 exists to catch.
+    """
+    report = _junit(tmp_path / "01-parallel-full.xml", [
+        ("tests.test_untouched", "test_alpha", "skipped"),
+        ("tests.test_untouched", "test_beta", "passed"),
+        ("tests.test_touched", "test_gamma", "passed"),
+    ])
+    ok, detail, data = _lineage_gate(
+        tmp_path, monkeypatch, changed=["src/core.py", "tests/test_touched.py"],
+        reports=[report], baseline=None, ceiling=1)
+    assert ok is True, detail
+    assert data["predating_losses"] == 1, data
+    assert "no predating baseline on record" in detail, detail
+    assert "count rail was applied" in detail, detail
+    assert "derived skip ceiling" in detail, detail
+
+
+def test_with_no_baseline_losses_past_the_count_rail_refuse_and_name_the_files(tmp_path,
+                                                                              monkeypatch):
+    """Clause 4's fallback, refusal side: past the rail, the count alone is enough.
+
+    Two predating nodes skipped and the count rail sits at 1, so with no baseline to
+    compare against the run is refused -- the rule will not grade a hole it cannot
+    prove predates the round. The message names the count, the rail's number and the
+    file, which is what makes the refusal actionable rather than mysterious.
+    """
+    report = _junit(tmp_path / "01-parallel-full.xml", [
+        ("tests.test_untouched", "test_alpha", "skipped"),
+        ("tests.test_untouched", "test_beta", "skipped"),
+        ("tests.test_touched", "test_gamma", "passed"),
+    ])
+    ok, detail, data = _lineage_gate(
+        tmp_path, monkeypatch, changed=["src/core.py", "tests/test_touched.py"],
+        reports=[report], baseline=None, ceiling=1)
+    assert ok is False, detail
+    assert "no earlier full run" in detail, detail
+    assert "past the rail" in detail, detail
+    assert "tests/test_untouched.py" in detail, detail
+    assert data["predating_losses"] == 2, data
+
+
+# --- THE LOSS FLOOR (#4678 clause 3) -----------------------------------------
+# Clause: the rung refuses a round whose current predating-loss set is not a subset of
+# the floor recorded under the state dir, and that floor advances only on a LANDED round
+# whose durable event names the retired nodes and the reason — never on a green run.
+#
+# The store is `STATE_DIR/predating-loss-floor.json`, a sibling of `rounds/` and
+# `promotions.jsonl`, and `predating.reconcile` rebuilds it from the durable events when
+# the file is absent. So these tests drive the real store through the reader the rung
+# calls (`gate._predating_floor`) and hand it rows in the shape the ledger really has.
+
+def _tests_row(round_id: str, *, nodes, absent=(), status=PR.LOSSES, ok=True,
+               partial=False, retired=None):
+    """One `rung=tests` durable event, in the shape `predating.loss_set_of` accepts.
+
+    `predating_status` plus the two lists are what make a row readable as a measurement:
+    a row without them is the instrument saying 'did not run', and `loss_set_of` returns
+    None for it rather than an empty loss set — which is the difference between a floor
+    that forbids the holes a round left and a floor that forbids nothing.
+    """
+    row = {"round_id": round_id, "rung": "tests", "ok": ok,
+           "predating_status": status, "predating_total": len(nodes) or 1,
+           "predating_unexercised_nodes": list(nodes),
+           "predating_absent_files": list(absent)}
+    if partial:
+        row["partial"] = True
+    if retired is not None:
+        row["predating_retired_nodes"] = retired
+    return row
+
+
+def _landed(round_id: str, commit: str) -> list[dict]:
+    """The two rows that make a landing, as the live ledger writes them.
+
+    `promoted` names the round AND the commit; `settled` is the guardian's word that the
+    observation window closed on that commit. `landed_round_ids` requires both, because a
+    landing under observation can still come back off `main` — and it is exactly what a
+    test must not be able to fake by writing one line.
+    """
+    return [{"round_id": round_id, "event": "promoted", "commit": commit},
+            {"event": "settled", "commit": commit}]
+
+
+FLOOR_ROWS = [_tests_row("SEEDER", nodes=["tests/test_a.py::test_skip_one"]),
+              *_landed("SEEDER", "aaaaaaaa")]
+
+
+def _state(tmp_path, monkeypatch, rows):
+    """Point the state dir and the bounded ledger tail at our own rows.
+
+    Re-callable on the same `tmp_path`: the three-leg test re-points the ledger between
+    legs, and the FLOOR FILE is deliberately not cleared — re-pointing the ledger is the
+    only thing that changes a round's landing status, exactly as on the live store.
+    """
+    state_dir = tmp_path / "state"
+    (state_dir / "rounds").mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr("scripts.automod.state.STATE_DIR", state_dir)
+    monkeypatch.setattr("scripts.automod.state.ROUNDS_DIR", state_dir / "rounds")
+    monkeypatch.setattr(G, "_predating_ledger_tail", lambda *a, **k: list(rows))
+    return state_dir
+
+
+def test_the_floor_seeds_only_from_a_landed_green_full_run(tmp_path, monkeypatch):
+    """Clause 3: what may create the floor — and the two shapes that may not.
+
+    A round that never promoted seeds nothing: its `gate.json` goes when the worktree
+    does, and the floor would be a reference to a tree that no longer exists. A PARTIAL
+    run seeds nothing either — a delta run grades its own files only, so the predating
+    tests it does not report are outside the run, not absent from the suite, and a floor
+    seeded from one would forbid whatever nobody happened to run.
+    """
+    good = _state(tmp_path, monkeypatch, FLOOR_ROWS)
+    floor = G._predating_floor()
+    assert floor["usable"] is True, floor
+    assert floor["loss_nodes"] == ["tests/test_a.py::test_skip_one"], floor
+    assert floor["round_id"] == "SEEDER", floor
+    assert PR.floor_path(good).exists(), "the rebuild must write what it derived"
+
+    _state(tmp_path / "u", monkeypatch, [
+        _tests_row("UNLANDED", nodes=["tests/test_b.py::test_x"])])
+    assert G._predating_floor()["usable"] is False, "an unlanded round seeded nothing"
+
+    _state(tmp_path / "p", monkeypatch, [
+        _tests_row("PARTIAL", nodes=["tests/test_c.py::test_x"], partial=True),
+        *_landed("PARTIAL", "cccccccc")])
+    assert G._predating_floor()["usable"] is False, "a delta run seeded nothing"
+
+
+def test_the_rung_refuses_a_loss_set_that_is_not_a_subset_of_the_floor(tmp_path,
+                                                                       monkeypatch):
+    """Clause 3: a predating test newly not-running against the FLOOR is a refusal.
+
+    The floor already carries `test_skip_one`. This run's loss set is that node PLUS
+    `test_skip_two` — not a subset — and the refusal has to be actionable from the rung
+    line alone: it names the rail that caught the run (the FLOOR, not the moving
+    newest-green baseline, which is never consulted once a floor exists), the round id
+    that recorded that floor, and the node id that is newly forbidden. A blame that said
+    only "a predating test did not run" could not be acted on without re-deriving which
+    of the two rules fired and against what record — and `predating_floor_round` and
+    `predating_new_unexercised` put the same two facts on the durable event, where a
+    reader without this round's `gate.json` can still ask for them.
+    """
+    monkeypatch.setattr(G, "_predating_floor", lambda: {
+        "usable": True, "round_id": "SEEDER",
+        "loss_nodes": ["tests/test_a.py::test_skip_one"], "absent_files": [],
+        "reason": "seeded", "source": "durable"})
+    refusal, note, counts = _ruling_over(tmp_path, monkeypatch, {
+        "status": PR.LOSSES,
+        "unexercised_nodes": ["tests/test_a.py::test_skip_one",
+                              "tests/test_a.py::test_skip_two"],
+        "unexercised_total": 2, "absent_files": [], "absent_total": 0,
+        "predating_failed": 0, "reasons": []})
+    assert refusal, "a loss set that is not a subset of the floor must refuse the rung"
+    assert "1 predating test node(s) did not run" in refusal, refusal
+    assert "differential against SEEDER" in refusal, refusal
+    assert "tests/test_a.py::test_skip_two" in refusal, refusal
+    assert "newly forbidden node(s) (1)" in refusal, refusal
+    assert "tests/test_a.py" in refusal, refusal
+    assert counts["predating_floor_round"] == "SEEDER", counts
+    assert counts["predating_new_unexercised"] == ["tests/test_a.py::test_skip_two"], counts
+    assert counts["predating_new_unexercised_total"] == 1, counts
+    # The note names which of the two rails graded the run: a row that does not say
+    # so cannot be read afterwards, and the two can disagree about the same set.
+    assert "loss floor recorded by SEEDER" in note, note
+
+
+def test_the_floor_advances_only_on_a_landed_record_that_names_node_and_reason(
+        tmp_path, monkeypatch):
+    """Clause 3: green alone moves nothing; a landing plus a reason is what moves it.
+
+    `test_zombie` has been forbidden since #3069. A round passed it and its durable event
+    carries the retirement — but until the ledger says that round LANDED, `reconcile`
+    applies nothing, because a refused round is not a round that retired anything.
+    Afterwards exactly that one record is applied and the other forbidden node stays,
+    because nothing was said about it. The third leg is the shape a `skip`-the-test round
+    ships: the forbidden node is nowhere in the report, the run is green, no reason
+    exists, and the floor is unchanged.
+    """
+    state_dir = _state(tmp_path, monkeypatch, FLOOR_ROWS)
+    PR.write_floor(state_dir, round_id="SEEDER",
+                   loss_nodes=["tests/test_zombie.py::test_old",
+                               "tests/test_a.py::test_skip_one"],
+                   absent_files=[], reason="seeded")
+    rows = FLOOR_ROWS + [
+        _tests_row("CUR", nodes=["tests/test_a.py::test_skip_one"], status=PR.CLEAN,
+                   retired=[{"kind": "node", "id": "tests/test_zombie.py::test_old",
+                             "reason": PR.RETIRE_PASSED}]),
+        *_landed("CUR", "bbbbbbbb")]
+    both = ["tests/test_a.py::test_skip_one", "tests/test_zombie.py::test_old"]
+
+    # Leg 1 — the retiring round has not landed: drop its promotion rows, keep its event.
+    _state(tmp_path, monkeypatch,
+           [r for r in rows if not (r.get("commit") == "bbbbbbbb"
+                                    or r.get("round_id") == "CUR"
+                                    and r.get("rung") == "tests"
+                                    and False)])
+    _state(tmp_path, monkeypatch,
+           [r for r in rows if r.get("commit") != "bbbbbbbb"])
+    assert G._predating_floor()["loss_nodes"] == both, "an unlanded advance applied"
+
+    # Leg 2 — it landed, so its record is applied and only its record.
+    _state(tmp_path, monkeypatch, rows)
+    assert G._predating_floor()["loss_nodes"] == ["tests/test_a.py::test_skip_one"]
+
+    # Leg 3 — green and silent, AND landed: the forbidden node is nowhere in this
+    # round's report, so `retirements` finds no reason, so the round's landing applies
+    # nothing. A fresh store because leg 2 wrote its advance into the first one's floor
+    # file; seeding this store with `both` is what makes the leg grade the rule rather
+    # than the residue of the leg before it.
+    assert PR.retirements({"watched": {}},
+                          {"usable": True, "loss_nodes": ["x::y"], "absent_files": [],
+                           "round_id": "SEEDER"}) == []
+    silent_state = _state(tmp_path / "s", monkeypatch, FLOOR_ROWS + [
+        _tests_row("CUR", nodes=[], status=PR.CLEAN),
+        *_landed("CUR", "cccccccc")])
+    PR.write_floor(silent_state, round_id="SEEDER", loss_nodes=both,
+                   absent_files=[], reason="seeded")
+    assert G._predating_floor()["loss_nodes"] == both, \
+        "a green run with no reason must not lift a ban"
+
+
+def _ruling_over(tmp_path, monkeypatch, ev: dict):
+    """Grade `_predating_ruling` over a stubbed measurement of a run.
+
+    The evidence dict is what `predating_evidence` reads out of a real junit report — that
+    reader runs for real, over real pytest invocations, in tests/test_automod_predating.py.
+    What is graded here is the RULE and the store it consults, so the measurement is handed
+    in and the prior-run baseline is the empty one `_ready_lineage_gate` already stubs. The
+    caller patches `G._predating_floor`, which is what separates this rule from the
+    differential the rest of the file grades.
+
+    Returns `(refusal, note, counts)`: the rung's own two values plus the `counts` dict it
+    writes its figures into, because that dict is what rides onto the durable event — the
+    floor's round id and the newly-forbidden ids are readable from there and nowhere else.
+    """
+    monkeypatch.setattr(PR, "predating_evidence", lambda *a, **k: dict(ev))
+    gate = _ready_lineage_gate(tmp_path, monkeypatch, changed=[], reports=[], only=None)
+    counts: dict = {"workers": 8}
+    refusal, note = gate._predating_ruling(counts, None)
+    return refusal, note, counts

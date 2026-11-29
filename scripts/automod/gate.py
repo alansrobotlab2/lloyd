@@ -130,6 +130,7 @@ from scripts.automod import code_rules as CR
 from scripts.automod import frontend_layout as _fe_layout
 from scripts.automod import frontend_probe as _fe_probe
 from scripts.automod import layout_fixture as _layout_fixture
+from scripts.automod import predating as PR
 from scripts.automod import prose_consumers as PC
 from scripts.automod import recovery as REC
 from scripts.automod import item_class as IC, spec, state as S, testpaths as TP, typecheck as TC, \
@@ -2019,6 +2020,164 @@ def _skip_base_median(exclude_round: str | None = None) -> int | None:
     return int(statistics.median(rows))
 
 
+#: How many node ids of one run's predating-loss set ride onto that round's report.
+#: The differential rule in `_predating_ruling` compares ids, so this is the whole
+#: bound on how far back that comparison can see: above it the set is marked
+#: truncated and the next round falls back to the count rail rather than believing
+#: a partial set (the same shape as `EVENT_ID_CAP`, which bounds the ledger row;
+#: this bounds `gate.json`, which is where the comparison actually reads from).
+PREDATING_LOSS_NODE_CAP = 400
+
+#: How wide the two lists the LOSS FLOOR is built from are published on the durable
+#: event (`predating_unexercised_nodes`, `predating_absent_files`). Wider than
+#: `PREDATING_LOSS_NODE_CAP` on purpose, and named apart because the two lists are read
+#: for different things: the loss list is prose for a reviewer, while the floor's subset
+#: test is only as good as the set it was seeded from, and `predating.loss_set_of`
+#: refuses a truncated one. At 400 the seeded floor would have been unusable on a suite
+#: carrying more than 400 predating skips -- which is a floor that simply never exists,
+#: and a rule that cannot fire is worse than one that fires wrongly, because it is
+#: invisible. `predating_floor_publish` overrides it for a test or a ruling.
+PREDATING_FLOOR_NODE_PUBLISH = 1500
+
+
+def _predating_baseline(exclude_round: str | None = None) -> dict:
+    """What the newest green FULL run left on record about its predating suite.
+
+    The differential the lineage rule needs: not "did any predating node fail to
+    run", which the tree itself answers wrong (the suite of 2026-11-24 holds ~40
+    skips and 3 xfails in files no round is touching — which is what
+    `PYTEST_MAX_SKIPPED` and its headroom exist for), but "did any predating node
+    stop running that was running when the last round landed". Same posture as the
+    base probe: a break this round did not make is not this round's.
+
+    Reads the newest green full `tests` rows out of `state.ROUNDS_DIR` exactly the
+    way `_skip_base_median` does — newest by directory NAME, which is the round's
+    own UTC timestamp, so no `stat()` per directory; `exclude_round` drops the round
+    being gated so it cannot grade itself into its own baseline — and returns the
+    newest row that carries a predating block at all.
+
+    ``{"unexercised": set[str] | None, "absent_files": set[str] | None,
+       "round": str | None, "rows": int, "truncated": bool}``
+
+    A `None` set means that row recorded no such list, which is the state of every
+    report written before #4548 landed: no baseline, so the differential cannot be
+    applied and the caller says so and falls back to a count rail instead of
+    applying a stricter rule than the evidence supports. `truncated` is the row's own
+    admission that its id list was capped, which makes its set unusable as a
+    subtraction for the ids that did not fit.
+
+    Read from `state/rounds/<round>/gate.json`, not from the worktree: those files
+    outlive landing, which is the only reason a differential against "the last time
+    the suite ran whole" is implementable at all.
+    """
+    out: dict = {"unexercised": None, "absent_files": None, "round": None,
+                 "rows": 0, "truncated": False}
+    rounds_dir = S.ROUNDS_DIR
+    if not rounds_dir.is_dir():
+        return out
+    try:
+        dirs = sorted((d for d in rounds_dir.iterdir() if d.is_dir()),
+                      key=lambda d: d.name, reverse=True)
+    except OSError:
+        return out
+    for d in dirs[:max(0, int(PYTEST_SKIP_BASE_SCAN_CAP))]:
+        if exclude_round and d.name == exclude_round:
+            continue
+        data = _green_full_tests_data(d / "gate.json")
+        if data is None:
+            continue
+        out["rows"] += 1
+        if data.get("predating_status") not in (PR.CLEAN, PR.LOSSES):
+            continue                      # unevaluated is not a baseline
+        # `predating_unexercised_nodes` is the differential's counterpart: the ids
+        # that were NOT run. `predating_loss_nodes` would also name nodes that ran and
+        # FAILED, and a failure is a different question with a different owner — the
+        # base probe, which is what decides whether a red node is this round's. A row
+        # from before #4548 has neither key, and that is the "no baseline" state, not
+        # a state of "nothing was unexercised".
+        unex = data.get("predating_unexercised_nodes")
+        absent = data.get("predating_absent_files")
+        if not isinstance(unex, list) and not isinstance(absent, list):
+            continue                        # a pre-#4548 row: no block here
+        out["round"] = d.name
+        out["truncated"] = bool(data.get("predating_unexercised_truncated"))
+        out["unexercised"] = set(str(x) for x in unex) if isinstance(unex, list) else None
+        out["absent_files"] = (set(str(x) for x in absent)
+                               if isinstance(absent, list) else None)
+        return out
+    return out
+
+
+#: How far back from the end of `promotions.jsonl` the floor is reconciled. The store is
+#: ~23 MB and must never be ordered whole (the item's own instruction, and the shape the
+#: owed audit is bounded the same way), so the floor is rebuilt from the tail that
+#: covers the rounds since it was last written, and a floor older than that window is
+#: simply kept as recorded rather than silently rebuilt from a partial history.
+PREDATING_FLOOR_SCAN_BYTES = 4_000_000
+
+
+def _predating_ledger_tail(path=None, cap: int | None = None):
+    """Parsed rows from the last `cap` bytes of the ledger, oldest first, torn tail kept.
+
+    The final line is kept even when the read window cuts it: the durable `rung=tests`
+    row that seeded or advanced the floor is normally the newest thing in the store, and
+    a torn row fails `json.loads` and drops out, so this cannot invent a landing — and
+    one fewer parse means the floor is not advanced, which is the direction that stays
+    safe.
+    """
+    path = S.LEDGER_PATH if path is None else Path(path)
+    cap = PREDATING_FLOOR_SCAN_BYTES if cap is None else int(cap)
+    try:
+        size = path.stat().st_size
+        with path.open("rb") as fh:
+            if size > cap:
+                fh.seek(size - cap)
+            raw = fh.read()
+    except OSError:
+        return []
+    text = raw.decode("utf-8", "replace")
+    if size > cap:
+        text = text.split("\n", 1)[-1]        # a torn first line is not a row
+    rows = []
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue                           # torn tail: that row is not news
+        if isinstance(row, dict):
+            rows.append(row)
+    return rows
+
+
+def _predating_floor() -> dict:
+    """The recorded predating-loss floor, reconciled against landed rounds, for this run.
+
+    The floor is the answer to the differential's own hole (#4678 clause 3):
+    `_predating_baseline` subtracts the newest green run's loss set, so a round whose
+    only act is to skip three tests WRITES the record that forgives the next hundred
+    rounds for skipping those same three, and the round that opened the hole is never
+    refused for opening it. A floor only ever shrinks, and only a LANDED round's durable
+    retirement record shrinks it.
+
+    `predating.reconcile` is the mechanism, and this is only the I/O around it: the
+    bounded ledger tail it reconciles against, and the state directory it lives in. When
+    it comes back unusable — no floor yet, a truncated seed, a store this revision cannot
+    read — the caller keeps the differential and the count rail, and the note says which
+    of the three rules graded the run.
+    """
+    try:
+        return PR.reconcile(S.STATE_DIR, _predating_ledger_tail())
+    except OSError as exc:
+        # A store that cannot be read at all is not a floor forbidding nothing: the
+        # caller's fallback is the differential, and `reconcile` raises on the write it
+        # attempted so an unwedged state directory never reads as a clean floor.
+        return {"usable": False, "reason": f"unreconcilable ({exc})",
+                "round_id": None, "loss_nodes": [], "absent_files": []}
+
+
 def _skip_ceiling(exclude_round: str | None = None) -> tuple[int, int | None]:
     """`(ceiling, base_skips)` for one run of the `tests` rung (#3143).
 
@@ -2644,6 +2803,27 @@ class Gate:
                                    "counts": c.get("counts") or {},
                                    "labels": c.get("labels") or [],
                                    "totals": c.get("totals") or {}}
+        if (res.data or {}).get("predating_status"):
+            # The `tests` rung's lineage dimension (#4548), on the durable event by the
+            # mechanism #679's `vet` record established and for the identical reason:
+            # `gate.json` goes into the worktree's grave at landing, and this
+            # dimension's acceptance IS a rate over real landings — "over the next 10
+            # rounds these figures rode the event on 100% of full-run rows" is not a
+            # sentence anyone can check against a store that never carried them.
+            # `predating_reasons` is why an `unevaluated` row is honest rather than
+            # merely absent, so it rides too.
+            # ONE definition of what rides, in `predating.to_event`, reading the
+            # rung's `predating_*` names: a unit test and the live ladder then cannot
+            # disagree about the shape of the row the owed audit counts.
+            event.update(PR.to_event(res.data or {}))
+            # Which run a PARTIAL rung's figures came from. `predating_partial_run`
+            # says the predating suite was not re-exercised; the head says when, and
+            # a reader deciding whether a stale lineage figure still evidences
+            # anything needs the stamp, which lives inside the head sha's round.
+            if (res.data or {}).get("predating_partial_run"):
+                event["predating_partial_run"] = True
+                event["predating_carried_from_head"] = str(
+                    (res.data or {}).get("predating_carried_from_head") or "")
         if not self._quiet_skip(name, res.data or {}, ok):
             S.append_event(event)
         if ok:
@@ -3861,6 +4041,56 @@ class Gate:
             },
         }
 
+    def _junit_dir(self) -> Path:
+        """Where this round's per-invocation junit reports live (#4548).
+
+        OUTSIDE the worktree, on purpose: a report written into the tree would be a
+        new untracked path for `preflight`'s scope check and a new entry in
+        `W.changed_paths` for the very lineage rule that reads it. The round dir is
+        already where `gate.json`, the base-probe bodies and the rung cache live, and
+        it dies with the worktree — which is why the FIGURES are copied onto the
+        durable event instead of being left here.
+        """
+        return W.round_dir(self.round_id) / "gate-state" / "junit"
+
+    def _junit_args(self, label: str) -> list[str]:
+        """`--junitxml` for ONE pytest invocation, at a path no other invocation gets.
+
+        Every invocation the rung starts needs its own file: the parallel full run,
+        each per-file serial re-run and the delta-only partial run each describe a
+        DIFFERENT set of nodes, and `predating_evidence` folds them in the order they
+        happened so a node that failed under load and passed serially carries the
+        serial verdict — the same reading `_tests_pass` already gives
+        `parallel_only_failures`. Two invocations sharing one path would silently
+        overwrite each other, and the loser's nodes would then read as absent.
+
+        `-o junit_family=xunit1` is not cosmetic. pytest's default `xunit2` family
+        filters the `file` attribute out of `<testcase>` entirely (its `_params` in
+        `_pytest/junitxml.py` keeps only `classname` and `name`), and `file` is how a
+        node is attributed to the test file that predates it. `xunit1` writes `file`
+        and `module` beside the same `classname`.
+
+        Returns [] when the directory cannot be written. That is a hole in the
+        evidence, not a reason to fail the run: `predating_evidence` reads a missing
+        report as `unevaluated`, never as a clean suite.
+        """
+        self._junit_seq = int(getattr(self, "_junit_seq", 0)) + 1
+        safe = "".join(c if (c.isalnum() or c in "-._") else "_" for c in label)[:60]
+        path = self._junit_dir() / f"{self._junit_seq:02d}-{safe}.xml"
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if path.exists():
+                path.unlink()
+        except OSError as exc:
+            print(f"[warn] no place to write the junit report for {safe}: {exc}")
+            return []
+        self.junit_reports = list(getattr(self, "junit_reports", [])) + [path]
+        # `--junitxml=<path>` as ONE argument, the shape the clause names, and
+        # `junit_family=xunit1` pinned in the same argv rather than trusted to the
+        # ini: the two families put the path in different attributes, and an ini edit
+        # by a later round would silently change what this parser reads.
+        return [f"--junitxml={path}", "-o", "junit_family=xunit1"]
+
     def _run_suite(self, only: list[str] | None):
         """Run pytest for the `tests` rung: `(completed, text, counts)`.
 
@@ -3907,27 +4137,30 @@ class Gate:
         if (self.worktree / "web" / "node_modules" / ".bin" / "vite").exists():
             env[FRONTEND_PINS_ENV] = "1"
 
-        def serial(extra: list[str]):
+        def serial(extra: list[str], label: str = "serial"):
             # `SERIAL_RERUN_CEILING_S` is the same 1800 seconds it was as a
             # literal: #3205 named the ceiling so the refusal could quote it, and
             # moved nothing. Since #3205 the empty-argument form of this call —
             # the whole suite, no file list — is reached only from the xdist-absent
             # arm above; the retry branch that used to make it is the one that now
             # refuses. `test_..._never_asks_for_the_whole_suite` holds that line.
-            done = _run(base_cmd + list(extra), cwd=self.worktree, env=env,
+            done = _run(base_cmd + self._junit_args(label) + list(extra),
+                        cwd=self.worktree, env=env,
                         timeout=self.SERIAL_RERUN_CEILING_S)
             out = done.stdout + done.stderr
             return done, out, _parse_pytest_summary(out)
 
         workers, why_serial = (1, "") if only else self._test_workers()
         if workers <= 1:
-            r, text, counts = serial(list(only or []))
+            r, text, counts = serial(list(only or []),
+                                     "partial-run" if only else "serial-whole")
             counts["workers"] = 1
             if why_serial:
                 counts["parallel_unavailable"] = why_serial
             return r, text, counts
 
-        r = _run(base_cmd + ["-n", str(workers), "--dist", "loadfile"],
+        r = _run(base_cmd + self._junit_args("parallel-full")
+                 + ["-n", str(workers), "--dist", "loadfile"],
                  cwd=self.worktree, env=env, timeout=1800)
         text = r.stdout + r.stderr
         counts = _parse_pytest_summary(text)
@@ -3970,7 +4203,10 @@ class Gate:
         # to name — never received a verdict. File by file, an argument that
         # yields nothing costs only its own file, and `serial_retry_no_verdict`
         # says which file that was.
-        runs = [(f, *serial([f])) for f in files]
+        # Each re-run gets a report of its own (`_junit_args` numbers them), so the
+        # serial verdict for `tests/test_x.py` overwrites THAT file's nodes in the
+        # lineage evidence, not some other file's.
+        runs = [(f, *serial([f], f"rerun-{Path(str(f)).name}")) for f in files]
         text2 = "\n".join(t for _f, _r, t, _c in runs)
         codes = [done.returncode for _f, done, _t, _c in runs]
         counts2 = _merge_pytest_counts([c for _f, _r, _t, c in runs])
@@ -4034,6 +4270,278 @@ class Gate:
                 data["red_tree_closed"] = healed
         return ok, detail, data
 
+    def _predating_ruling(self, counts: dict, only: list[str] | None) -> tuple[str, str]:
+        """Grade this run on the tests that PREDATE it (#4548): `(refusal, note)`.
+
+        Returns the blame line when the rung must refuse ("" when it must not) and
+        the clause that rides onto the verdict sentence either way. The figures are
+        written into `counts`, which is the dict every caller returns — so they reach
+        the rung's `data`, this round's `gate.json`, and the durable event copy, on a
+        pass and on a refusal alike.
+
+        **What refuses, on a FULL run.** A node in a test file this round did not
+        touch that was NOT unexercised the last time the whole suite ran: it skipped,
+        xfailed, or vanished from the report, and the newest green full run on record
+        has no such node in its predating-loss set. That is a hole this round dug in
+        evidence it did not write — which is the whole thing the rung was blind to.
+
+        **What does not refuse.** A predating node that was already not running when
+        this round started. The suite of 2026-11-24 leaves ~40 skips and 3 xfails in
+        files nobody is touching (missing chromium, a worktree with no
+        `web/node_modules`, `live_desktop` without a display), which is exactly the
+        population `PYTEST_MAX_SKIPPED` and its 14-node headroom were sized for; a
+        rule that refused on those would refuse every round and blame the diff for
+        the box. Same posture as the base probe: a break this round did not make is
+        not this round's.
+
+        **When there is no baseline to compare against** — every report written
+        before this landed, or one whose id list was capped — the differential is not
+        applied and the run is instead held to the rung's OWN derived skip ceiling,
+        `max(PYTEST_MAX_SKIPPED, median + headroom)`, on the reasoning that a round
+        may not leave more predating nodes unexercised than the rung already allows
+        the suite to skip. That rail is named in the note, so the reader sees which
+        of the two rules graded the run. `predating_evidence` never returns `clean`
+        without having read a whole report, so a missing or truncated artifact still
+        says `unevaluated` here.
+
+        **On a partial run** (`_tests_delta_only`) nothing about the predating suite
+        was re-exercised, so nothing is refused and nothing is claimed: the figures
+        are carried from the full run this rung is reusing and the note names which
+        run they came from. A carried figure that is not labelled is a lie about
+        freshness, which is the failure mode #4548's own risk section names.
+        """
+        if only:
+            return self._predating_carried(counts, only)
+        reports = list(getattr(self, "junit_reports", []) or [])
+        # The floor is loaded BEFORE the report is read because the report is read
+        # partly FOR it: `watch` asks `predating_evidence` to echo back what became of
+        # each forbidden node, which is the only way this run can tell "that node ran
+        # and passed, so the ban can be retired" from "that node is nowhere in the
+        # report", and the second one is not a reason to relax anything.
+        floor = _predating_floor()
+        watch = (set(floor["loss_nodes"]) | set(floor["absent_files"])
+                 if floor.get("usable") else set())
+        ev = PR.predating_evidence(self.worktree, self.base,
+                                  self.report.changed_paths, reports,
+                                  root=self.worktree, watch=watch or None)
+        def num(key: str):
+            """The figure as measured, or None when it was not measured at all.
+
+            `int(ev.get(key) or 0)` turns an unreadable report into a zero, and a zero
+            `predating_total` is a MEASUREMENT — "this suite contains no predating
+            nodes" — which is the one reading worse than no number, because the ledger
+            row then answers the owed audit's question with a figure that was never
+            taken. The module already blanks these to None on every `unevaluated` arm;
+            the rung has to carry the blank rather than fill it.
+            """
+            val = ev.get(key)
+            return None if val is None else int(val)
+
+        total = num("predating_total")
+        passed = num("predating_passed")
+        counts.update({
+            "predating_total": total,
+            "predating_passed": passed,
+            "predating_losses": num("loss_total"),
+            "predating_failed": num("predating_failed"),
+            "predating_absent_count": num("absent_total"),
+            "predating_absent_files": list(ev.get("absent_files") or []),
+            "predating_files": (None if ev.get("predating_files") is None
+                                else int(ev["predating_files"])),
+            "predating_status": ev.get("status"),
+            "round_authored_share": ev.get("round_authored_share"),
+            # The quarantined share (#4678 clause 1): how many predating nodes this
+            # round's own diff excused from the lineage rule, and what fraction of the
+            # predating population that is. `round_authored_share` counts every node in
+            # a touched file, new ones included; this counts only nodes the file carried
+            # at `base`, so it is the figure a v2 trigger can be set against without the
+            # round diluting it by writing more tests. `num()` keeps the blank blank: a
+            # run that read no report publishes None, and an absent row is what the
+            # owed audit counts as 'did not run' rather than as zero.
+            "quarantined_nodes": num("quarantined_nodes"),
+            "quarantined_share": ev.get("quarantined_share"),
+            "assertion_decreases": list(ev.get("assertion_decreases") or []),
+            "assertion_decrease_total": int(ev.get("assertion_decrease_total")
+                                            or len(ev.get("assertion_decreases") or [])),
+            "predating_loss_nodes": list(ev.get("loss_nodes") or [])[:PREDATING_LOSS_NODE_CAP],
+            "predating_loss_files": list(ev.get("loss_files") or []),
+        })
+        if ev.get("loss_nodes_truncated"):
+            counts["predating_loss_nodes_truncated"] = True
+        if ev.get("reasons"):
+            counts["predating_reasons"] = [str(r)[:200] for r in ev["reasons"][:3]]
+
+        decs = counts["assertion_decreases"]
+        dec_note = ("; this round NET-WEAKENED assertions in "
+                    + ", ".join(f"`{d['file']}` ({d['delta']})" for d in decs[:5])
+                    + (f" (+{len(decs) - 5} more)" if len(decs) > 5 else "")
+                    + " — reported, not refused: whether a decrease should refuse is "
+                      "a ruling this round does not make") if decs else ""
+
+        if ev.get("status") == PR.UNEVALUATED:
+            # Never clean. The word and its reason have to be in the sentence a
+            # reviewer reads, because everything downstream of this rung trusts a
+            # green `tests` and cannot otherwise tell a graded suite from an
+            # unexamined one (#679 clause 4, #721's basis-not-printed rule).
+            return "", (PR.summary_line(ev) + "; the lineage dimension did not grade "
+                        "this run and no claim of a clean predating suite is being "
+                        "made" + dec_note)
+
+        # What this run's loss set is subtracted from. The FLOOR when there is one,
+        # because the floor is monotone and a newest-green-run reading is not: subtract
+        # the newest green run and the round that opened a hole writes the record that
+        # forgives every later round for the same hole, and is never refused for opening
+        # it. The old reading stays as the fallback -- it is what graded every run of
+        # #4548's own gate, and a first round after this landed has no floor to be
+        # graded against, so the fallback is what keeps the instrument from refusing a
+        # round for a hole it inherited the moment it switched on. Which of the two ran
+        # is named in the note and carried on the event as `predating_floor_round`:
+        # absent there means this run was graded by the moving baseline, and an audit
+        # that wants only floor-graded rows has a key to ask for.
+        if floor.get("usable"):
+            base = {"unexercised": set(floor["loss_nodes"]),
+                    "absent_files": set(floor["absent_files"]),
+                    "round": floor["round_id"], "truncated": False}
+            counts["predating_floor_round"] = floor["round_id"]
+        else:
+            base = _predating_baseline(exclude_round=self.round_id)
+        unexercised = [str(n) for n in (ev.get("unexercised_nodes") or [])]
+        absent = [str(f) for f in (ev.get("absent_files") or [])]
+        failed = int(ev.get("predating_failed") or 0)
+        # The count is exact and the list is capped, in that order and named apart,
+        # because the cap is what decides whether the NEXT round may subtract this
+        # one's set: an unlabelled partial set reads as "those nodes were already not
+        # running" for the ids that did not fit, which is the direction that lets a
+        # round skip its way to green one batch of files at a time.
+        counts["predating_unexercised"] = int(ev.get("unexercised_total")
+                                              or len(unexercised))
+        counts["predating_unexercised_nodes"] = unexercised[:PREDATING_FLOOR_NODE_PUBLISH]
+        if (ev.get("unexercised_truncated")
+                or len(unexercised) > PREDATING_FLOOR_NODE_PUBLISH):
+            counts["predating_unexercised_truncated"] = True
+
+        # The differential needs BOTH sides whole: a baseline whose id list was
+        # capped, and a report whose own list was capped, cannot be subtracted.
+        usable = (base.get("unexercised") is not None and not base.get("truncated")
+                  and base.get("absent_files") is not None
+                  and not counts.get("predating_unexercised_truncated"))
+        if usable:
+            # A record this run legitimately leaves behind, published with its reason
+            # (`predating.retirements`: it ran and passed, or its own file is in this
+            # round's diff and its nodes are quarantined). That list is the ONLY thing
+            # that ever advances the floor, and only once this round's landing settles,
+            # so a round cannot loosen the floor by being green -- it has to land, and
+            # say what it retired.
+            counts["predating_retired_nodes"] = [
+                {k: str(v)[:120] for k, v in rec.items()}
+                for rec in PR.retirements(ev, floor)[:PR.MAX_RETIREMENTS]]
+            new_loss = [n for n in unexercised if n not in base["unexercised"]]
+            new_absent = [f for f in absent if f not in base["absent_files"]]
+            counts["predating_new_unexercised"] = new_loss[:PREDATING_LOSS_NODE_CAP]
+            counts["predating_new_unexercised_total"] = len(new_loss)
+            counts["predating_new_absent_files"] = new_absent[:50]
+            rail = ("differential against "
+                    + (f"the loss floor recorded by {base['round']}"
+                       if counts.get("predating_floor_round")
+                       else f"the full run of {base['round']}")
+                    + f", which left {len(base['unexercised'])} predating node(s) "
+                      "unexercised")
+            if new_loss or new_absent:
+                files = sorted({n.split("::")[0] for n in new_loss} | set(new_absent))
+                # The two populations are named apart and each with its own count,
+                # because the reader's next action differs: a node that did not run is
+                # a mark to hunt, a file that produced nothing is an import or a
+                # module-level skip. "3 node(s)/file(s)" names neither.
+                parts = []
+                if new_loss:
+                    parts.append(f"{len(new_loss)} predating test node(s) did not run")
+                if new_absent:
+                    parts.append(f"{len(new_absent)} predating test file(s) produced no "
+                                 "node at all")
+                # The node ids ride in the blame beside the file list. A file names
+                # where to look; the id names WHICH node may not go, and against a floor
+                # this run's set may hold ten of them, so the count is stated apart from
+                # the ids shown rather than implied by how many fit in the line.
+                _shown = ", ".join(sorted(new_loss)[:_DETAIL_LIST_MAX_IN_PROSE])
+                if len(new_loss) > _DETAIL_LIST_MAX_IN_PROSE:
+                    _shown += f", +{len(new_loss) - _DETAIL_LIST_MAX_IN_PROSE} more"
+                blame = (" and ".join(parts) + " in test files this round did NOT "
+                         "change, so this pass would rest on a hole in a suite this "
+                         f"round did not write (rail: the differential against "
+                         f"{base['round']}, which left {len(base['unexercised'])} "
+                         f"predating node(s) unexercised): {_name_ids(files)}"
+                         + (f" — newly forbidden node(s) ({len(new_loss)}): {_shown}"
+                            if new_loss else ""))
+                return blame, (f"{len(new_loss)} node(s) newly unexercised, "
+                               f"{len(new_absent)} predating test file(s) newly silent; "
+                               f"rail: {rail}" + dec_note)
+            note = (f"{PR.summary_line(ev)}; {len(unexercised)} predating node(s) "
+                    f"unexercised and {len(absent)} predating file(s) silent, every one "
+                    f"of them already so in {base['round']}; rail: {rail}" + dec_note)
+            return "", note
+
+        ceiling = _skip_ceiling(exclude_round=self.round_id)[0]
+        rail = (f"no predating baseline on record, so the count rail was applied "
+                f"instead of the differential: {ceiling}, the rung's own derived skip "
+                "ceiling")
+        if counts["predating_losses"] > ceiling:
+            files = list(ev.get("loss_files") or []) + absent
+            return (f"{counts['predating_losses']} predating node(s) did not run to "
+                    f"completion with no earlier full run to compare against, and that "
+                    f"is past the rail the rung already allows for skips ({ceiling}): "
+                    f"{_name_ids(sorted(set(files)))}"), (
+                f"{PR.summary_line(ev)}; rail: {rail}" + dec_note)
+        note = (f"{PR.summary_line(ev)}; {len(unexercised)} predating node(s) "
+                f"unexercised, {failed} failed"
+                + (f", {len(absent)} predating test file(s) produced no node"
+                   if absent else "")
+                + f"; rail: {rail}" + dec_note)
+        return "", note
+
+    def _predating_carried(self, counts: dict, only: list[str] | None) -> tuple[str, str]:
+        """The partial-run arm: name where the carried figures came from (#4548)."""
+        entry = (self._reuse_load() or {}).get("tests") or {}
+        data = entry.get("data") if isinstance(entry, dict) else None
+        carried = isinstance(data, dict) and data.get("predating_status") in \
+            (PR.CLEAN, PR.LOSSES) and str(entry.get("base") or "") == self.base
+        if not carried:
+            counts["predating_status"] = PR.UNEVALUATED
+            # None, not 0. `predating_total: 0` on the ledger says "this suite holds no
+            # predating nodes", which is a measurement, and this arm took none — the run
+            # covered a handful of changed files and had no full run to carry. The module
+            # blanks the same four figures on its own `unevaluated` arms (`_unmeasured`)
+            # and `to_event.measured` was written to preserve that blank; a zero written
+            # here would reach `promotions.jsonl` as a figure and the owed audit's rate
+            # would count a hole as a denominator.
+            counts["predating_total"] = None
+            counts["predating_passed"] = None
+            counts["round_authored_share"] = None
+            # Same blank, same reason: a delta-only run quarantined nothing because it
+            # graded nothing, and a `0` here would read to the v2 trigger as "this round
+            # excused none of its predating nodes" — the false zero this arm exists to
+            # avoid writing.
+            counts["quarantined_nodes"] = None
+            counts["quarantined_share"] = None
+            counts["assertion_decreases"] = []
+            counts["predating_reasons"] = [
+                f"this run covered only the {len(only or [])} changed test file(s), and "
+                "no full run of the predating suite is on record for this base to carry"]
+            return "", ("predating lineage UNEVALUATED: a delta-only run cannot grade "
+                        "the predating suite and no full run is on record to carry; "
+                        "no claim of a clean predating suite is being made")
+        for key in ("predating_total", "predating_passed", "predating_losses",
+                    "predating_unexercised", "predating_files", "round_authored_share",
+                    "quarantined_nodes", "quarantined_share", "assertion_decreases"):
+            counts[key] = data.get(key)
+        counts["predating_status"] = data.get("predating_status")
+        counts["predating_carried_from_head"] = str(entry.get("head") or "")
+        counts["predating_partial_run"] = True
+        return "", ("predating lineage NOT re-exercised: the figures below were "
+                    f"produced by the full run at head {str(entry.get('head') or '?')[:8]}"
+                    f" ({data.get('predating_passed')}/{data.get('predating_total')} "
+                    f"predating nodes passed, status {data.get('predating_status')}), "
+                    f"and this run covered only {len(only or [])} changed test file(s)")
+
     def _tests_pass(self, counts: dict, only: list[str] | None, extra: dict):
         """The pass tail of the `tests` rung, shared by a green run and a run
         whose every failure is pre-existing or flaky — so a pass on a red tree
@@ -4044,6 +4552,12 @@ class Gate:
         """
         extra = dict(extra or {})
         lead = str(extra.pop("_lead", "") or "")
+        # The lineage dimension (#4548), read from the junit report(s) this run already
+        # wrote: which of the nodes that passed existed before this round did. Computed
+        # once, up here, because both arms below carry it — the partial one as a figure
+        # whose freshness is named, the full one as a rule — and a check that could not
+        # run has to say so on whichever verdict this turn reaches.
+        pred_blame, pred_note = self._predating_ruling(counts, only)
         # #1691: a run that skipped its pinned assertions is a pass with a hole in
         # it, and the hole has to be in the sentence a reviewer reads. `6 skipped`
         # out of a 12,700-test suite is invisible in a count; the finding that names
@@ -4058,9 +4572,14 @@ class Gate:
                        if TP.is_test_path(p, self.worktree) and not (self.worktree / p).exists()]
             if removed:
                 return False, (f"test files removed by this round: {removed}"), {**counts, **extra}
+            # Nothing is REFUSED on the lineage axis in this arm: the predating suite
+            # was not re-exercised, so the only honest move left is `pred_note`, which
+            # names the run the figures were carried from — or says they could not be
+            # carried at all.
             return True, (lead + f"pytest (partial, {len(only)} changed test file(s) since the "
                           f"last full run): {counts['passed']} passed, "
-                          f"{counts['tests_skipped']} skipped" + pins), {
+                          f"{counts['tests_skipped']} skipped" + pins
+                          + ("; " + pred_note if pred_note else "")), {
                               **counts, **extra, "partial": True, "only": list(only)}
 
         # Non-negotiable under auto-landing: `pytest -q` exits 0 if the round
@@ -4123,6 +4642,13 @@ class Gate:
                    if TP.is_test_path(p, self.worktree) and not (self.worktree / p).exists()]
         if removed:
             return False, f"test files removed: {removed}", {**counts, **extra}
+        # The lineage rule (#4548), after the removed-file check on purpose: a deleted
+        # test file is the more specific finding, and naming it first is what keeps a
+        # reviewer from reading a hole-in-the-suite message about a file they can see
+        # was deleted. Everything the rule judged is already in `counts`, so the
+        # refusal's data carries the figures too.
+        if pred_blame:
+            return False, pred_blame, {**counts, **extra}
         flinched, history, history_runs = _flinch_record(counts, self.round_id)
         # On the pass too, not only on the failure branches: the one reading that
         # says whether the suite ran redirected is worth nothing if it is absent
@@ -4162,6 +4688,12 @@ class Gate:
                       # reason and in the same slot — ahead of the flinch clause and
                       # the pins is what keeps them whole under `DETAIL_MAX_CHARS`.
                       + f"; {collected_floor_note}; {passed_floor_note}"
+                      # #4548: the lineage clause sits ahead of the flinch clause and
+                      # the pins for the same reason the rails do — a long detail loses
+                      # its tail to `DETAIL_MAX_CHARS`, and this is the sentence that
+                      # says whether the pass was graded on evidence the round could
+                      # not have edited.
+                      + (f"; {pred_note}" if pred_note else "")
                       + (f"; {len(flinched)} failed only under parallel load and passed "
                          f"serially: {_name_flinched(flinched, history, history_runs)}" if flinched else "")
                       # #1691: the counts say how many tests ran; they cannot say that
