@@ -123,6 +123,17 @@ MAX_LOSSES = 50
 #: rather than believing a truncated set (`predating_loss_nodes_truncated`).
 MAX_LOSS_NODES = 2000
 
+#: How wide the node-id lists that ride the DURABLE event are (#4711). The floor is
+#: seeded from the two hole lists on that row, so this is the whole bound on how large a
+#: hole set one landing can carry into the next round's floor: above it the row says so
+#: (`predating_unexercised_truncated`), `loss_set_of` refuses it, and the rung keeps the
+#: differential alone. The width is deliberately the same as `gate.PREDATING_FLOOR_NODE_PUBLISH`,
+#: which reasons out why a narrower publication means "a floor that simply never exists,
+#: and a rule that cannot fire is worse than one that fires wrongly"; it is deliberately
+#: wider than `gate.Gate.EVENT_ID_CAP = 50`, which bounds the FAILURE-id digests — those
+#: are prose for a reviewer, this one is a store the next round is built out of.
+EVENT_NODE_PUBLISH = 1500
+
 #: `git show` / `git ls-tree` ceiling. A blob read that outlives this is a
 #: report that comes back `unevaluated`, which is what a hung git is worth.
 GIT_TIMEOUT_S = 30.0
@@ -319,6 +330,13 @@ def predating_evidence(worktree: Path | str, base: str,
     delta), the denominators (``report_nodes``, ``base_test_files``,
     ``predating_files``), and ``reasons``.
 
+    On the quarantine axis it reports ids and not only the count (#4711):
+    ``quarantined_node_ids`` (the population behind ``quarantined_nodes``),
+    ``quarantined_unexercised_nodes`` (the quarantined nodes that SKIPPED, which no other
+    list in this dict can see) and ``quarantined_absent_files`` (quarantined files that
+    produced no node at all). A count cannot be subtracted, and these three are what the
+    next round's differential subtracts.
+
     It starts no pytest run and decides nothing: ``status`` names the shape of
     what was measured, and the rung holds the rule.
     """
@@ -378,6 +396,21 @@ def predating_evidence(worktree: Path | str, base: str,
         # denominator the v2 trigger is measured against.
         "quarantined_nodes": 0,
         "quarantined_share": 0.0,
+        # The node-level quarantine (#4711). `quarantined_nodes` above is a COUNT, and a
+        # count cannot be subtracted — which is the whole reason a round that lands a
+        # permanent skip inside a file it also edited leaves the NEXT round to be refused
+        # for a hole it never made. `quarantined_unexercised_nodes` is the set the
+        # differential needs: a quarantined node that SKIPPED is invisible to
+        # `unexercised_nodes` by construction (the loop sets quarantined files aside
+        # before that list is built), so the only place that hole can be recorded is here.
+        # `quarantined_absent_files` is the same blindness at file level: a touched file
+        # that produced no node at all moves neither `absent_files` (its file is not
+        # predating) nor `loss_files` (there is no node to carry it).
+        "quarantined_node_ids": [],
+        "quarantined_unexercised_nodes": [],
+        "quarantined_unexercised_total": 0,
+        "quarantined_absent_files": [],
+        "quarantined_absent_total": 0,
         "base_test_files": len(base_tests),
         "losses": [],
         "loss_files": [],
@@ -415,12 +448,22 @@ def predating_evidence(worktree: Path | str, base: str,
     total = passed = authored = failed = quarantined = 0
     base_names: dict[str, set[str] | None] = {}
     predating_hit: set[str] = set()
+    # Every file that contributed at least one node, quarantined ones included, which is
+    # what lets a QUARANTINED file be tested for silence — `predating_hit` deliberately
+    # holds only predating files, so a touched file that produced nothing is not in it.
+    report_files: set[str] = set()
+    # The node-level quarantine (#4711): the ids behind the `quarantined` count, and the
+    # subset of them that did not run. Only a node the base blob carries is counted, so
+    # the round's own new tests cannot pad the list — the same rule the count obeys.
+    quarantined_ids: set[str] = set()
+    quarantined_unexercised: list[str] = []
     losses: list[dict] = []
     loss_nodes: list[str] = []
     unexercised: list[str] = []
     loss_files: set[str] = set()
     for (file_attr, classname, name), kind in nodes.items():
         rel = _file_of(file_attr, classname, known)
+        report_files.add(rel)
         if watch is not None:
             wid = f"{rel}::{name}"
             if wid in watch:
@@ -448,6 +491,17 @@ def predating_evidence(worktree: Path | str, base: str,
                 if (base_names[rel] is not None
                         and name.split("[")[0] in base_names[rel]):
                     quarantined += 1
+                    quarantined_ids.add(f"{rel}::{name}")
+                    if kind == "skipped":
+                        # THE HIDDEN HOLE (#4711). This node skipped, and the lineage
+                        # rule will never see it: its file is in this round's diff, so it
+                        # is not predating and it reaches neither `unexercised_nodes` nor
+                        # `loss_files`. The round that landed it is therefore green AND
+                        # blind to it, and unless it is recorded HERE the next round —
+                        # which did not touch the file and has no quarantine — is refused
+                        # for a skip it did not make. That is the exact shape of
+                        # tests/test_eval_ceiling_fields.py's four `LLOYD_CI` nodes.
+                        quarantined_unexercised.append(f"{rel}::{name}")
             continue
         if rel not in predating_files:
             # A node in a file that is neither the round's nor in the base tree:
@@ -475,6 +529,13 @@ def predating_evidence(worktree: Path | str, base: str,
     expected = _expected_predating_files(worktree, predating_files)
     absent = sorted(expected - predating_hit)
     share_absent = (len(absent) / len(expected)) if expected else 0.0
+    # The same blindness one level up (#4711): a file the round touched that carried
+    # collectable tests at `base` and produced NO node in this run is invisible to
+    # `absent_files` too, because `expected` is built from `predating_files` alone. A
+    # module-level `pytest.importorskip` inside a file someone edited is the case.
+    quarantined_absent = sorted(
+        set(_expected_predating_files(worktree, sorted(base_tests & touched_tests)))
+        - report_files)
 
     evidence.update({
         "predating_total": total,
@@ -507,6 +568,20 @@ def predating_evidence(worktree: Path | str, base: str,
         # unlineaged node makes that fraction shrink as a round writes more tests.
         "quarantined_nodes": quarantined,
         "quarantined_share": (round(quarantined / total, 6) if total else 0.0),
+        # …and now the ids behind it (#4711). The count is what a reviewer reads; the
+        # lists are what the NEXT round's differential is subtracted from, and a count
+        # cannot be subtracted. `quarantined_unexercised_nodes` is the actionable one —
+        # the holes this round's quarantine hid from every other list — and
+        # `quarantined_node_ids` is the audit trail for the whole excused population.
+        "quarantined_node_ids": sorted(quarantined_ids)[:MAX_LOSS_NODES],
+        "quarantined_node_ids_total": len(quarantined_ids),
+        "quarantined_node_ids_truncated": len(quarantined_ids) > MAX_LOSS_NODES,
+        "quarantined_unexercised_nodes": sorted(quarantined_unexercised)[:MAX_LOSS_NODES],
+        "quarantined_unexercised_total": len(quarantined_unexercised),
+        "quarantined_unexercised_truncated": len(quarantined_unexercised) > MAX_LOSS_NODES,
+        "quarantined_absent_files": quarantined_absent[:MAX_LOSSES],
+        "quarantined_absent_total": len(quarantined_absent),
+        "quarantined_absent_truncated": len(quarantined_absent) > MAX_LOSSES,
     })
     if total == 0:
         reasons.append("no node in the report could be traced to a predating test "
@@ -669,6 +744,31 @@ def to_event(evidence: dict) -> dict:
         """
         val = pick(*keys)
         return None if val is None else int(val)
+
+    def holes(ev_key: str, event_key: str, flag_keys: tuple[str, ...],
+              out_flag: str, cap: int) -> dict:
+        """One hole list for the durable event: bounded, and capped LOUDLY (#4711).
+
+        The row is the only place a round's hole set outlives its `gate.json`, and the
+        LOSS FLOOR is seeded from it — so a silently-partial list is worse than none. A
+        floor built from a truncated set would omit the ids that did not fit, and the
+        next round would be refused, forever, for a hole the seed simply could not fit:
+        the floor never grows again, so that refusal has no undo. The cap therefore has
+        to be admitted on the row (`loss_set_of` then reads the set as unusable and the
+        rung keeps the differential, which is a degradation a reader can see) and the
+        width is `EVENT_NODE_PUBLISH`, not `MAX_LOSSES`: a hole list narrow enough to
+        clip on a real suite is a floor that never exists.
+
+        `flag_keys` carries every spelling this revision and its predecessor wrote the
+        same admission under — the module's own evidence name and the rung's durable
+        `predating_*` name — because `to_event` is called with both shapes.
+        """
+        ids = [str(x) for x in (pick(ev_key, event_key, default=[]) or [])]
+        out = {event_key: ids[:cap]}
+        if len(ids) > cap or any(evidence.get(f) for f in flag_keys):
+            out[out_flag] = True
+        return out
+
     return {
         "predating_total": measured("predating_total"),
         "predating_passed": measured("predating_passed"),
@@ -712,6 +812,34 @@ def to_event(evidence: dict) -> dict:
         "predating_absent_files": [str(f) for f in
                                    (pick("predating_absent_files", "absent_files",
                                          default=[]) or [])][:MAX_LOSSES],
+        # THE HOLE SET AT NODE LEVEL (#4711). Until now the durable row carried the
+        # COUNTS (`predating_unexercised`, `quarantined_nodes`) and nothing else, which
+        # made the whole floor feature dead on arrival: `loss_set_of` asks for the node
+        # ids, found none on any of the 653 `rung=tests` rows this box has (streamed
+        # 2026-11-29), returned None on every one, and `reconcile` therefore never
+        # seeded a floor — so the rung graded
+        # every round against the moving newest-green baseline, and that baseline
+        # publishes only the holes it could SEE. The four lists below are what makes the
+        # floor seedable, and the second is the one that closes the blindness: a node
+        # this round's own diff quarantined AND skipped is a hole no other list holds.
+        # The counts above stay, unchanged, because the owed audits count them.
+        **holes("unexercised_nodes", "predating_unexercised_nodes",
+                ("unexercised_truncated", "predating_unexercised_truncated"),
+                "predating_unexercised_truncated", EVENT_NODE_PUBLISH),
+        **holes("quarantined_unexercised_nodes",
+                "predating_quarantined_unexercised_nodes",
+                ("quarantined_unexercised_truncated",),
+                "predating_quarantined_unexercised_truncated", EVENT_NODE_PUBLISH),
+        **holes("quarantined_absent_files", "predating_quarantined_absent_files",
+                ("quarantined_absent_truncated",),
+                "predating_quarantined_absent_truncated", MAX_LOSSES),
+        # The whole excused population, ids and not just the count of it, at the
+        # retirement record's own width. Audit only: nothing here is seeded from it, so
+        # clipping it costs a reviewer a name, not a floor — which is why it is capped
+        # narrow where the two lists above are not.
+        **holes("quarantined_node_ids", "predating_quarantined_node_ids",
+                ("quarantined_node_ids_truncated",),
+                "predating_quarantined_node_ids_truncated", MAX_RETIREMENTS),
         # Which store graded this run's loss set: a floor round id means the monotone
         # floor, and its ABSENCE means the moving newest-green-run baseline. The two
         # rules can disagree, so a row that does not say which one graded it cannot be
@@ -878,16 +1006,42 @@ def loss_set_of(row) -> tuple[list[str], list[str]] | None:
     existed. A floor is never built from one — a missing list read as `[]` would seed a
     floor that forbids nothing, which is the failure mode this whole section exists to
     close.
+
+    The set is the UNION of the two hole lists a row carries (#4711), and that union is
+    the whole point of publishing both. `predating_unexercised_nodes` holds only holes the
+    seeding round could see; a node its own diff quarantined and then skipped is in
+    `predating_quarantined_unexercised_nodes` instead. Seed from the first list alone and
+    the floor is missing every hole the seed round hid — and because the floor only ever
+    SHRINKS, a hole left out at seed time can never be added back, so the first later
+    round that reports it honestly is refused for it with no route to forgiveness. That is
+    the trap #4711 was filed from, one level up from the floor: the baseline hid the hole,
+    the next round paid for it.
+
+    A row from before #4711 carries no quarantine lists at all, and `None` is the honest
+    reading of it: seeding from such a row would freeze the holes it hid into a floor that
+    forbids them, which is the same unforgivable direction as the false-zero seed above,
+    just pointed the other way. The rung falls back to the differential for those rounds,
+    and the differential has its own term for a hole the baseline never exercised.
     """
     if not isinstance(row, dict) or row.get("predating_status") not in (CLEAN, LOSSES):
         return None
-    if row.get("predating_unexercised_truncated") or row.get("predating_absent_truncated"):
-        return None
+    for flag in ("predating_unexercised_truncated", "predating_absent_truncated",
+                 "predating_quarantined_unexercised_truncated",
+                 "predating_quarantined_absent_truncated"):
+        if row.get(flag):
+            # A truncated list cannot support a subset test, and here it cannot support a
+            # SEED either: the ids that did not fit would read as holes no round has.
+            return None
     nodes, files = (row.get("predating_unexercised_nodes"),
                     row.get("predating_absent_files"))
+    hidden_nodes, hidden_files = (row.get("predating_quarantined_unexercised_nodes"),
+                                 row.get("predating_quarantined_absent_files"))
     if not isinstance(nodes, list) or not isinstance(files, list):
         return None
-    return [str(n) for n in nodes], [str(f) for f in files]
+    if not isinstance(hidden_nodes, list) or not isinstance(hidden_files, list):
+        return None
+    return (sorted({str(n) for n in nodes} | {str(n) for n in hidden_nodes}),
+            sorted({str(f) for f in files} | {str(f) for f in hidden_files}))
 
 
 #: The reasons a retired record may carry, keyed by the observation that earns it. A

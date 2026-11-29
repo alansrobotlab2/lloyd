@@ -6026,14 +6026,20 @@ def test_grading_runs_unchanged_when_nobody_holds_the_machine(tmp_path, monkeypa
 # The tests rung's lineage figures on the DURABLE event (#4548 clause 5)
 # ---------------------------------------------------------------------------
 
-def _lineage_rung_gate(tmp_path, monkeypatch, data):
+def _lineage_rung_gate(tmp_path, monkeypatch, data, *, round_id: str = "SM_LINEAGE_TEST",
+                       state_name: str = "state"):
     """A `Gate` whose `tests` rung reports `data`, with the ledger redirected.
 
     `STATE_DIR` is the only thing being steered: `_rung` writes `gate.json` into the
     round directory under it and appends the durable event to a file beside it, so
     this is the real writer and the real reader, not a recording of their calls.
+
+    `state_name` and `round_id` let one test run a SECOND rung into its own fresh
+    ledger and round directory (#4711): the second arm of the digest pin needs a row
+    whose hole set is too wide to fit the publish bound, and re-running into the first
+    arm's state would make that row indistinguishable from the clean one.
     """
-    state = tmp_path / "state"
+    state = tmp_path / state_name
     # `ROUNDS_DIR` and `LEDGER_PATH` are derived from `STATE_DIR` at import time, so
     # steering the ledger means steering all three; leaving the derived two on the real
     # box would have this test read and write the running system's own round history.
@@ -6047,8 +6053,8 @@ def _lineage_rung_gate(tmp_path, monkeypatch, data):
     # class attributes the copy reads are the real ones: a stub that quietly lacked
     # one would make this helper grade a different rung.
     g = object.__new__(G.Gate)
-    g.round_id = "SM_LINEAGE_TEST"
-    g.report = G.GateReport(round_id="SM_LINEAGE_TEST", base="0" * 40, head="1" * 40)
+    g.round_id = round_id
+    g.report = G.GateReport(round_id=round_id, base="0" * 40, head="1" * 40)
     g._reuse = lambda name: None
     g._reuse_save = lambda name, data: None
     g._quiet_skip = lambda name, data, ok=True: False
@@ -6076,7 +6082,25 @@ def test_the_lineage_figures_are_on_the_durable_event_not_only_in_the_worktree(t
     `assertion_decreases` entry with its file and its `-2` delta — plus the reason a
     `losses` row gives, which is the difference between a figure a reader can act on
     and a bare count.
+
+    The last two assertions are the #4548 digest pin, and #4711 clause 5 re-points it
+    rather than removing it. It used to read "no hole ids on the row", written when the
+    row carried hole COUNTS only. That bound is what killed the loss floor: the floor is
+    seeded from a landed round's node-level hole set, `predating.loss_set_of` asks the
+    row for those ids, and on a store that was forbidden to hold them it answered `None`
+    on every `rung=tests` row this box has ever written — so the floor never existed and
+    every round was graded against the moving newest-green baseline. The row publishes
+    ids, and what keeps the digest a digest is a WIDTH, not a ban: no hole-id list may
+    exceed `predating.EVENT_NODE_PUBLISH`, and a set that will not fit is admitted on the
+    row (`predating_unexercised_truncated`) and read back as UNUSABLE — never as the
+    shorter list it became, because a floor seeded from a partial set forbids the ids
+    that did not fit, and a floor only ever shrinks, so no later round could undo it. The
+    second arm runs that width through the same `_rung` writer.
     """
+    # Local, not module-level: a top-level import would shift every line below it in
+    # this file, and `tests/test_gate_tests_floors.py:318` cites one of them by number.
+    from scripts.automod import predating as PR
+
     data = {
         "collected": 23340, "passed": 23300, "tests_skipped": 37,
         "predating_total": 23240, "predating_passed": 23240,
@@ -6111,10 +6135,43 @@ def test_the_lineage_figures_are_on_the_durable_event_not_only_in_the_worktree(t
                            .read_text(encoding="utf-8"))
     tests_rung = [r for r in gate_json["rungs"] if r["name"] == "tests"]
     assert tests_rung and tests_rung[0]["data"]["predating_total"] == 23240, gate_json
-    # The event is a DIGEST: it carries the figures, not the run's node ids. The whole
-    # list, if it rode here, would be the 9,544-character lesson of #2726 replayed into
-    # the file the owed audits read whole.
-    assert "predating_loss_nodes" not in row and "predating_unexercised_nodes" not in row
+    # The event is still a DIGEST (#2726's 9,544-character row is the reason it exists),
+    # and the loss RECORDS — each with its base/now/delta body — stay off it: `to_event`
+    # publishes hole ids, never that structure.
+    assert "predating_loss_nodes" not in row, sorted(row)
+    # The hole ids themselves now ride, and the bound is one named width per list. This
+    # run has no holes, so each list is empty and trivially inside its bound; what makes
+    # the bound a real one is the arm below, which overfills it.
+    widths = {"predating_unexercised_nodes": PR.EVENT_NODE_PUBLISH,
+              "predating_quarantined_unexercised_nodes": PR.EVENT_NODE_PUBLISH,
+              "predating_quarantined_absent_files": PR.MAX_LOSSES,
+              "predating_quarantined_node_ids": PR.MAX_RETIREMENTS}
+    for key, width in widths.items():
+        assert isinstance(row[key], list), row
+        assert len(row[key]) <= width, (key, len(row[key]), width)
+    # The empty lists are still a measurement, and the row is seedable: this is what the
+    # loss floor asks the ledger for, and what it never got before #4711.
+    assert PR.loss_set_of(row) == ([], []), sorted(row)
+
+    # The clipped arm: a hole set WIDER than the publish bound, run through the same
+    # `_rung` writer into its own ledger. The row carries exactly the bound worth of ids,
+    # the true count beside them, and its own admission; and the floor's reader calls
+    # that seed unusable rather than mistaking the truncated list for the whole one.
+    over = PR.EVENT_NODE_PUBLISH + 7
+    wide = dict(data, predating_status="losses", predating_unexercised=over,
+                predating_unexercised_nodes=[f"tests/test_wide.py::test_{i}"
+                                             for i in range(over)])
+    wide_state = _lineage_rung_gate(tmp_path, monkeypatch, wide,
+                                    round_id="SM_LINEAGE_WIDE", state_name="wide")
+    wide_rows = [json.loads(line) for line in
+                 (wide_state / "promotions.jsonl").read_text(encoding="utf-8")
+                 .splitlines() if line]
+    crow = [e for e in wide_rows if e.get("rung") == "tests"][0]
+    assert crow["round_id"] == "SM_LINEAGE_WIDE", crow
+    assert len(crow["predating_unexercised_nodes"]) == PR.EVENT_NODE_PUBLISH, crow
+    assert crow["predating_unexercised"] == over, crow
+    assert crow["predating_unexercised_truncated"] is True, crow
+    assert PR.loss_set_of(crow) is None, crow
 
 
 def test_an_unevaluated_lineage_row_carries_its_reason_onto_the_event(tmp_path, monkeypatch):

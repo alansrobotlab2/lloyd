@@ -3626,7 +3626,7 @@ def test_the_named_symbol_rail_holds_measurement_md_to_a_named_symbol():
     # and `_predating_floor` — which is where the doc's 3841 comes from. Seeding a value
     # the doc no longer prints replaces nothing, and the node then reddens on its own
     # seed instead of on the doc.
-    seeded = seeded.replace("scripts/automod/gate.py:3841", "scripts/automod/gate.py:1590")
+    seeded = seeded.replace("scripts/automod/gate.py:3898", "scripts/automod/gate.py:1590")
     assert seeded != text, "the seed found nothing to replace — the doc was re-typed"
     flagged = [r["span"] for r in fallback_decision(seeded) if r["mode"] != "named"]
     assert sorted(flagged) == ["eval/run_eval.py:2134", "scripts/automod/gate.py:1590"], (
@@ -3666,7 +3666,7 @@ def test_the_named_symbol_rail_holds_measurement_md_to_a_named_symbol():
 #: from under it, so 3340 is now 51 lines into `Gate.rung_code_rules` — still a real
 #: definition other than the one the seeded sentence names, which is the only property
 #: the control needs, and the node asserts THAT rather than the rung's name.
-_PRE_3770_PROMPT_SURFACE_ANCHOR = 3340
+_PRE_3770_PROMPT_SURFACE_ANCHOR = 3397
 
 
 def test_a_round_that_shifts_prompt_surface_shifts_the_anchors_too():
@@ -4272,7 +4272,7 @@ def test_the_ceiling_s_own_comment_gives_advice_and_names_what_forces_a_shrink()
 #: until #4678's predating wiring landed the `predating as PR` import, the published caps,
 #: `_predating_baseline`, `_predating_ledger_tail` and `_predating_floor` above `run` and
 #: moved it down 180 — the number `architecture/automod.md` and the B11 row cite now.
-GATE_LADDER_SPAN = "scripts/automod/gate.py:2911"
+GATE_LADDER_SPAN = "scripts/automod/gate.py:2968"
 GATE_LADDER_SYMBOL = "run"
 
 
@@ -4339,7 +4339,7 @@ THREAT_AUTOMOD_ANCHORS = (
     # grades, so a move owes both the cells and this line in the same commit.
     ("scripts/automod/spec.py:766", "check_scope"),     # what classifies the diff
     (GATE_LADDER_SPAN, "run"),                          # the ladder itself (B11)
-    ("scripts/automod/gate.py:5061", "rung_review"),    # the second reader
+    ("scripts/automod/gate.py:5202", "rung_review"),    # the second reader
 )
 
 #: The numbers those rows carried, which sit in definitions unrelated to them.

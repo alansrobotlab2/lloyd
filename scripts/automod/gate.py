@@ -2071,7 +2071,15 @@ def _predating_baseline(exclude_round: str | None = None) -> dict:
     the suite ran whole" is implementable at all.
     """
     out: dict = {"unexercised": None, "absent_files": None, "round": None,
-                 "rows": 0, "truncated": False}
+                 "rows": 0, "truncated": False,
+                 # #4711: the holes the baseline round could not report because its own
+                 # diff quarantined them. `quarantine_unexercised`/`quarantine_absent`
+                 # are the precise lists a post-#4711 row publishes; `quarantine_files`
+                 # is the file-granular fallback for a legacy row, and `quarantine_precise`
+                 # says which of the two this is. See the branch that fills them.
+                 "quarantine_unexercised": set(), "quarantine_absent": set(),
+                 "quarantine_files": set(), "quarantine_precise": True,
+                 "quarantine_truncated": False}
     rounds_dir = S.ROUNDS_DIR
     if not rounds_dir.is_dir():
         return out
@@ -2104,8 +2112,57 @@ def _predating_baseline(exclude_round: str | None = None) -> dict:
         out["unexercised"] = set(str(x) for x in unex) if isinstance(unex, list) else None
         out["absent_files"] = (set(str(x) for x in absent)
                                if isinstance(absent, list) else None)
+        # The holes this baseline could NOT report, because its own diff quarantined them
+        # (#4711). A quarantined node that SKIPPED reaches neither `unexercised_nodes`
+        # (the lineage loop sets quarantined files aside before that list is built) nor
+        # `loss_files` (which needs a node to carry it), so a baseline that edited a file
+        # carrying a permanent skip publishes a hole list that is missing exactly the
+        # holes its edit hid — and the next round, which edited nothing, is refused for
+        # them as "newly forbidden". SM_20261129_164309 did precisely that to
+        # tests/test_eval_ceiling_fields.py and held four `LLOYD_CI` skips in its
+        # 172-node quarantine, and every round based on it since has been refused there.
+        hidden, hidden_files = (data.get("predating_quarantined_unexercised_nodes"),
+                                data.get("predating_quarantined_absent_files"))
+        if isinstance(hidden, list) and isinstance(hidden_files, list):
+            out["quarantine_unexercised"] = {str(x) for x in hidden}
+            out["quarantine_absent"] = {str(x) for x in hidden_files}
+            out["quarantine_truncated"] = bool(
+                data.get("predating_quarantined_unexercised_truncated")
+                or data.get("predating_quarantined_absent_truncated"))
+        else:
+            # A baseline written before #4711 recorded its quarantine as a COUNT and
+            # nothing else — SM_20261129_164309's row says `quarantined_nodes: 172` and
+            # names none of them — so what that quarantine hid cannot be listed. One thing
+            # its report does carry is the round's own diff, and a node whose file that
+            # round edited is by construction a node it never graded as predating evidence:
+            # file granularity is all that is recoverable, and it is the granularity the
+            # quarantine itself works at. The arm is therefore COARSER than the rule it
+            # stands in for — it excuses a node that ran green in that baseline too, for
+            # the whole life of that baseline — which is the price of unblocking the rounds
+            # a hidden skip is holding, and no wider than the blind spot it compensates
+            # for. A path that is not a test file never matches a node's file part. The
+            # arm retires on its own: the first green FULL round gated after this landed
+            # publishes the precise lists, and from then on the branch above is what runs.
+            out["quarantine_files"] = _report_changed_paths(d / "gate.json")
+            out["quarantine_precise"] = False
         return out
     return out
+
+
+def _report_changed_paths(path: Path) -> set[str]:
+    """The paths one round's own `gate.json` says it changed, or the empty set.
+
+    Read from the report document and not the rung's data, because `changed_paths` is a
+    head-level fact (#4711's legacy quarantine arm). Anything unreadable is the empty
+    set, for the reason `_green_full_tests_data` gives: an absent report is a ledger with
+    no row in it, and the answer to that is the differential alone.
+    """
+    try:
+        report = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return set()
+    paths = report.get("changed_paths") if isinstance(report, dict) else None
+    return {str(p) for p in paths} if isinstance(paths, list) else set()
 
 
 #: How far back from the end of `promotions.jsonl` the floor is reconciled. The store is
@@ -4360,6 +4417,19 @@ class Gate:
             # owed audit counts as 'did not run' rather than as zero.
             "quarantined_nodes": num("quarantined_nodes"),
             "quarantined_share": ev.get("quarantined_share"),
+            # The ids behind that count (#4711), and the subset of them this run could not
+            # run either. These are what make the row seedable as a floor and readable as a
+            # baseline: a successor subtracts `predating_quarantined_unexercised_nodes`
+            # along with `predating_unexercised_nodes`, and a node in neither is a hole it
+            # really made. `quarantined_absent_files` is the same at file level — a file
+            # this round edited that produced no node at all moves no other list.
+            "quarantined_node_ids": list(ev.get("quarantined_node_ids") or []),
+            "predating_quarantined_unexercised_nodes": list(
+                ev.get("quarantined_unexercised_nodes") or []),
+            "predating_quarantined_unexercised": num("quarantined_unexercised_total"),
+            "predating_quarantined_absent_files": list(
+                ev.get("quarantined_absent_files") or []),
+            "predating_quarantined_absent": num("quarantined_absent_total"),
             "assertion_decreases": list(ev.get("assertion_decreases") or []),
             "assertion_decrease_total": int(ev.get("assertion_decrease_total")
                                             or len(ev.get("assertion_decreases") or [])),
@@ -4398,13 +4468,20 @@ class Gate:
         # is named in the note and carried on the event as `predating_floor_round`:
         # absent there means this run was graded by the moving baseline, and an audit
         # that wants only floor-graded rows has a key to ask for.
+        # Read unconditionally and not only when there is no floor (#4711): the newest
+        # green full run is the round whose quarantine could have hidden a hole from the
+        # floor as well — a green landing retires only what it can SEE, so a hole it hid
+        # never entered the floor's set and the next round would pay for it there too. When
+        # the floor is unusable this same row is the differential's counterpart, so reading
+        # it once here costs the walk that arm was already doing.
+        baseline = _predating_baseline(exclude_round=self.round_id)
         if floor.get("usable"):
             base = {"unexercised": set(floor["loss_nodes"]),
                     "absent_files": set(floor["absent_files"]),
                     "round": floor["round_id"], "truncated": False}
             counts["predating_floor_round"] = floor["round_id"]
         else:
-            base = _predating_baseline(exclude_round=self.round_id)
+            base = baseline
         unexercised = [str(n) for n in (ev.get("unexercised_nodes") or [])]
         absent = [str(f) for f in (ev.get("absent_files") or [])]
         failed = int(ev.get("predating_failed") or 0)
@@ -4420,10 +4497,34 @@ class Gate:
                 or len(unexercised) > PREDATING_FLOOR_NODE_PUBLISH):
             counts["predating_unexercised_truncated"] = True
 
+        # The holes the baseline failed to REPORT, because its own diff quarantined them
+        # (#4711). Applied whichever store graded this run: a floor round's seed set
+        # already folds its own round's hidden holes in (`PR.loss_set_of` unions them), so
+        # the union below is a no-op there and does the entire job when there is no floor —
+        # which is every round until the first floor round exists, and is why #4711 had to
+        # be filed at all. Without this term the subtraction is one-sided: `unexercised`
+        # holds every predating node THIS round did not run, including one whose own file
+        # states its skip is permanent, and the baseline that hid that node never listed
+        # it — so the node reads as newly forbidden with no route to forgiveness, because a
+        # refusal writes no green run and only a green run moves the baseline. That is the
+        # trap SM_20261129_164309 closed on its successors with four `LLOYD_CI` skips.
+        hidden_nodes = set(baseline.get("quarantine_unexercised") or ())
+        hidden_files = set(baseline.get("quarantine_absent") or ())
+        # The file-granular form a pre-#4711 baseline forces (see `_predating_baseline`):
+        # it excuses anything in a file that round itself edited, coarser than the
+        # node-level rule and exactly as coarse as that baseline's blind spot.
+        hidden_paths = set(baseline.get("quarantine_files") or ())
+
+        def _inherited(node_id: str) -> bool:
+            """Whether this node was already a hole as far as the baseline could tell."""
+            return (node_id in hidden_nodes
+                    or node_id.split("::")[0] in hidden_paths)
         # The differential needs BOTH sides whole: a baseline whose id list was
-        # capped, and a report whose own list was capped, cannot be subtracted.
+        # capped, a baseline whose hidden-hole list was capped, and a report whose own
+        # list was capped, cannot each be subtracted.
         usable = (base.get("unexercised") is not None and not base.get("truncated")
                   and base.get("absent_files") is not None
+                  and not baseline.get("quarantine_truncated")
                   and not counts.get("predating_unexercised_truncated"))
         if usable:
             # A record this run legitimately leaves behind, published with its reason
@@ -4435,8 +4536,21 @@ class Gate:
             counts["predating_retired_nodes"] = [
                 {k: str(v)[:120] for k, v in rec.items()}
                 for rec in PR.retirements(ev, floor)[:PR.MAX_RETIREMENTS]]
-            new_loss = [n for n in unexercised if n not in base["unexercised"]]
-            new_absent = [f for f in absent if f not in base["absent_files"]]
+            # `excused` is the baseline's reported hole set plus what its quarantine hid
+            # from it (#4711); `new_loss` is the residue, so a node that RAN GREEN in the
+            # baseline and is skipped now is in neither set and is still named below.
+            excused = set(base["unexercised"]) | hidden_nodes
+            excused_absent = set(base["absent_files"]) | hidden_files
+            new_loss = [n for n in unexercised
+                        if n not in excused and not _inherited(n)]
+            new_absent = [f for f in absent
+                          if f not in excused_absent and f not in hidden_paths]
+            inherited = [n for n in unexercised if n not in base["unexercised"]
+                         and _inherited(n)]
+            inherited_absent = [f for f in absent if f not in base["absent_files"]
+                                and f not in hidden_files and f in hidden_paths]
+            counts["predating_inherited_skips"] = len(inherited) + len(inherited_absent)
+            counts["predating_inherited_skip_nodes"] = inherited[:50]
             counts["predating_new_unexercised"] = new_loss[:PREDATING_LOSS_NODE_CAP]
             counts["predating_new_unexercised_total"] = len(new_loss)
             counts["predating_new_absent_files"] = new_absent[:50]
@@ -4446,6 +4560,32 @@ class Gate:
                        else f"the full run of {base['round']}")
                     + f", which left {len(base['unexercised'])} predating node(s) "
                       "unexercised")
+            # The excused holes stay VISIBLE (#4711 clause 3): the whole reason this term
+            # exists is a hole nobody could see, so a silent subtraction would just move
+            # the blindness somewhere quieter. The number, the round it came from, and the
+            # reason it had to be excused all go in the note the reviewer reads.
+            excused_parts = []
+            if inherited:
+                excused_parts.append(
+                    f"{len(inherited)} predating node(s)"
+                    + (f" ({', '.join(sorted(inherited)[:5])})" if inherited else ""))
+            if inherited_absent:
+                excused_parts.append(
+                    f"{len(inherited_absent)} predating test file(s)"
+                    + (f" ({', '.join(sorted(inherited_absent)[:5])})"
+                       if inherited_absent else ""))
+            excused_note = (
+                "; excused " + " and ".join(excused_parts) + " that the baseline round "
+                f"{baseline['round']} also left unexercised without recording — its own "
+                "diff quarantined their files, which hides a skip from every hole list it "
+                "publishes" + (" (excused at file granularity: that baseline recorded its "
+                               "quarantine as a count only)"
+                               if not baseline.get("quarantine_precise") else "")) if (
+                excused_parts and not baseline.get("quarantine_truncated")) else ""
+            if baseline.get("quarantine_truncated"):
+                excused_note = ("; the baseline round's own hidden-hole list was "
+                                "truncated, so that term was not applied and only its "
+                                "recorded hole set was subtracted")
             if new_loss or new_absent:
                 files = sorted({n.split("::")[0] for n in new_loss} | set(new_absent))
                 # The two populations are named apart and each with its own count,
@@ -4474,10 +4614,11 @@ class Gate:
                             if new_loss else ""))
                 return blame, (f"{len(new_loss)} node(s) newly unexercised, "
                                f"{len(new_absent)} predating test file(s) newly silent; "
-                               f"rail: {rail}" + dec_note)
+                               f"rail: {rail}" + excused_note + dec_note)
             note = (f"{PR.summary_line(ev)}; {len(unexercised)} predating node(s) "
                     f"unexercised and {len(absent)} predating file(s) silent, every one "
-                    f"of them already so in {base['round']}; rail: {rail}" + dec_note)
+                    f"of them already so in {base['round']}; rail: {rail}"
+                    + excused_note + dec_note)
             return "", note
 
         ceiling = _skip_ceiling(exclude_round=self.round_id)[0]

@@ -75,9 +75,18 @@ CI = os.environ.get("LLOYD_CI", "") == "1"
 #: `test_a_measured_ceiling_survives_the_json_round_trip_into_summary_overall`, which
 #: needs no engine; what remains engine-only is the live retrieval QUALITY, and the
 #: skip below names which node it stands in for.
+#: What the permanence costs the promotion gate, said in the reason itself (#4711): a
+#: node that skips in every run on this box can never be exercised by a round that
+#: leaves this file alone, so it is a hole the baseline never reported either, and the
+#: `tests` rung's predating differential has to excuse it as inherited instead of
+#: naming it "newly forbidden" — which is the trap that refused five rounds at
+#: d274f23c, because a refusal writes no green run and only a green run moves the
+#: baseline. Pinned by `test_the_permanent_skip_reason_names_the_differential_it_defeats`.
 CI_SKIP = ("retrieval eval needs a live engine and LLOYD_CI=1; nothing sets "
            "LLOYD_CI on this box (scripts/, workers/, agent-services/ all 0 hits), "
-           "so this is a permanent skip here, not a transient one — the written-"
+           "so this is a permanent skip here, not a transient one — it therefore "
+           "permanently defeats the `tests` rung's predating differential (#4711) and "
+           "must be excused there as inherited, not newly forbidden; the written-"
            "baseline contract is covered hermetically by "
            "test_a_measured_ceiling_survives_the_json_round_trip_into_summary_overall")
 
@@ -2985,3 +2994,33 @@ def test_nothing_gates_on_the_leakage_fields(tmp_path):
     assert run.stdout.strip() == "", (
         "a gating or reporting consumer now reads the leakage fields, which is how an "
         f"instrument property becomes a target: {run.stdout}")
+
+
+def test_the_permanent_skip_reason_names_the_differential_it_defeats():
+    """#4711: the skip has to say what it costs the promotion gate, not just why it skips.
+
+    Four nodes here (`test_baseline_carries_ceiling_label_agreement_and_normalized`,
+    `test_no_artifact_emits_ceiling_null_with_a_reason`,
+    `test_seed_side_anchorless_fields_present_and_unmodified`,
+    `test_raw_values_unchanged_by_the_ceiling`) take this skip in every run on this box,
+    because `LLOYD_CI` is set nowhere in `scripts/`, `app/`, `workers/` or `eval/`. The
+    `tests` rung's predating differential used to read exactly that node-as-skip as
+    "newly forbidden node(s)" whenever the newest green round happened to have edited
+    this file — and a refused round writes no green run, so the baseline could not move
+    and every later round was refused on the same four ids. That is the trap #4711 had to
+    be filed for; the rung now excuses a hole its own baseline never exercised, and names
+    how many it excused.
+
+    What this node keeps is the REASON's honesty, since it is the only place a reader of
+    a skipped run learns the cost: it names the variable, says the skip is permanent
+    rather than transient, and says which rail it permanently defeats. It does not set
+    `LLOYD_CI`, and none of the four nodes is deleted or moved — the skip stays exactly
+    where the engine requirement is.
+    """
+    assert "LLOYD_CI=1" in CI_SKIP, CI_SKIP
+    assert "permanent skip here, not a transient one" in CI_SKIP, CI_SKIP
+    assert "predating differential" in CI_SKIP, (
+        "the reason must name the rail this skip defeats, or a reader of a skipped run "
+        f"sees a benign skip where the gate sees a hole: {CI_SKIP}")
+    assert "#4711" in CI_SKIP, CI_SKIP
+    assert "excused" in CI_SKIP and "newly forbidden" in CI_SKIP, CI_SKIP
