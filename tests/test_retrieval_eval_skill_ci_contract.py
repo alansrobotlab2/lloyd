@@ -641,3 +641,77 @@ def test_the_key_is_out_of_both_denominator_tables_in_the_trees_that_read_them()
         table = src.split("GOLD_BEARING_LEGS = {", 1)[1].split("\n}", 1)[0]
         assert "doc_hit_paraphrase" not in table, f"{rel} enrolled the arm in the denominator table"
         assert '"doc_hit_rate": "docs"' in table, f"{rel} lost the doc-leg row the arm stands beside"
+
+
+def test_the_page_prints_the_gold_leakage_line_the_skill_quotes_byte_for_byte(capsys):
+    """#4701 clause 5: the run prints exactly one leakage line, under `gold_docs`, spelled
+    as Step 1 spells it.
+
+    Two failure modes and this node separates them. The skill's Step 1 carries the required
+    output shape — `gold_leakage` beside `mean=`, `all_terms=`, `below_0.40=` and a
+    `n=x/y` — because the nightly reporter reads the page, not the JSON; a run that stops
+    printing it leaves the skill instructing a line nobody writes, and a run that renames a
+    label leaves the skill looking for one that is not there. That is #696's failure mode
+    ("a report told to quote `confidence` while eval/run_eval.py writes `ci` quotes
+    nothing") aimed at a printed line rather than a field, so the comparison is byte for
+    byte against the skill's own text rather than a shape this test wrote.
+
+    The numbers come OUT of the quoted line and go back in as the fixture's `overall`, which
+    is why no value is duplicated here: a re-authored example in the skill moves the fixture
+    with it, and the only thing left to fail on is the formatting — label width, the two
+    spaces between fields, the `%.3f` on the mean, the `n=<resolved>/<scored>` pair.
+
+    Exactly one line, and directly below `gold_docs`: the skill says "one line under
+    `gold_docs`", and a second leakage line would put two numbers with the same name in the
+    morning note over different denominators, which is the thing #1663 removed the
+    `gold_bearing` companion for.
+    """
+    import sys
+    sys.path.insert(0, str(ROOT))
+    import eval.run_eval as ev
+
+    # `SKILL_MAIN` is the main file's own text and not the sibling-joined `TEXT`: Step 1 is
+    # the step the run executes, and `disk_skill_folder` splices every sibling in, so a
+    # quoted example inside a dated sibling would satisfy this node while Step 1 said
+    # something else.
+    skill = SKILL_MAIN
+    quoted = [ln for ln in skill.splitlines()
+              if ln.startswith("  gold_leakage") and "mean=" in ln]
+    assert len(quoted) == 1, (
+        f"Step 1 must quote exactly one required `gold_leakage` output line, found "
+        f"{len(quoted)}: {quoted} — with none, this node checks nothing; with two, the "
+        "run cannot print both")
+
+    numbers = re.search(
+        r"mean=(?P<mean>[\d.]+)\s+all_terms=(?P<all>\d+)\s+"
+        r"below_0\.40=(?P<below>\d+)\s+n=(?P<n>\d+)/(?P<total>\d+)", quoted[0])
+    assert numbers, (
+        f"the quoted line does not carry all four figures the skill names: {quoted[0]!r}")
+    overall = {"n_queries": int(numbers["total"]),
+               "gold_leakage_n": int(numbers["n"]),
+               "gold_query_gold_doc_overlap_mean": float(numbers["mean"]),
+               "gold_all_terms_present_count": int(numbers["all"]),
+               "gold_overlap_below_040_count": int(numbers["below"])}
+
+    record = {"id": "q", "query": "which note records the nightly retrieval eval",
+              "category": "single", "latency_ms": 1.0, "error": None,
+              "expected": {"entities": [], "docs": ["knowledge/x.md"]},
+              "scoring": {"entity_hit": False, "doc_hit": True, "entity_recall": None,
+                          "doc_recall": 1.0, "rr_doc": 1.0, "ndcg10": 1.0,
+                          "first_doc_rank": 1, "fact_entity_recall": None}}
+    summary = ev.summarize([record])
+    summary["overall"].update(overall)
+    ev.print_table([record], summary)
+    page = capsys.readouterr().out.splitlines()
+
+    emitted = [i for i, ln in enumerate(page) if ln.startswith("  gold_leakage")]
+    assert len(emitted) == 1, (
+        f"the page must carry exactly one leakage line, got {len(emitted)}: "
+        f"{[page[i] for i in emitted]}")
+    gold_docs = [i for i, ln in enumerate(page) if ln.startswith("  gold_docs ")]
+    assert gold_docs and emitted[0] == gold_docs[0] + 1, (
+        f"the leakage line is not the one line under `gold_docs` that Step 1 describes "
+        f"(gold_docs at {gold_docs}, gold_leakage at {emitted[0]})")
+    assert page[emitted[0]] == quoted[0], (
+        f"the printed line and the line the skill quotes are not the same bytes:\n"
+        f"  printed: {page[emitted[0]]!r}\n  quoted:  {quoted[0]!r}")

@@ -5171,7 +5171,23 @@ STALE_COLLECTION_COUNT = "15" + " collections"
 #: stamp fragile. Verify: `git merge-base --is-ancestor af6d7213 HEAD` exits 0;
 #: `git show af6d7213:eval/run_eval.py` is byte-identical to this tree's copy;
 #: `git log -1 --format=%h af6d7213` prints the short sha this constant carries.
-RUN_EVAL_CODE_ANCHOR = "018c66f0"
+#:
+#: #4701 moves it a tenth time, and this time the harness genuinely changed, which is the
+#: only reason the projection above allows: the gold-set lexical-leakage block appends 284
+#: lines below `main` and its four edits above `main` are line-for-line, so the executable
+#: surface has new bytes and the anchor has to name the commit that carries them. It names
+#: `6e045fb8`, its own round's change commit, stamped one commit later for the self-naming
+#: reason the eighth stamp gave — a stamp cannot name its own sha — and
+#: `git diff --name-only HEAD~1 HEAD -- eval/run_eval.py` is empty across the two, so the
+#: tree this file reads is `6e045fb8`'s bytes exactly. That is also why this re-stamp is
+#: NOT complete in one commit the way #4606's was: the landing arrives squashed and rewrites
+#: the sha, so the re-stamp at the landed `main` commit stays owed (precedent `c6c07ab0`,
+#: "#4399 re-stamp RUN_EVAL_CODE_ANCHOR at the landed commit"). The same leg is owed on the
+#: stamp above, and that is measurable rather than predicted: at this round's base
+#: `779f94bf`, `git merge-base --is-ancestor 018c66f0 HEAD` exits 1, so
+#: `test_the_executable_surface_anchor_is_reachable_from_main` is red on `main` today with
+#: no #4701 diff present — a #4702 owed leg, not a red this round introduces.
+RUN_EVAL_CODE_ANCHOR = "6e045fb8"
 
 #: Two lines of the #1599 block that were already correctly dated on 2026-10-22 and
 #: that #3166's one-sentence edit leaves byte-identical. Quoted in full because

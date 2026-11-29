@@ -1781,12 +1781,19 @@ def test_the_harness_stays_line_count_neutral_for_cited_prose():
     `records.append(rec)` line with a `;`, and the published `**_paraphrase_arm_fields(...)`
     expansion sits where the two-line `counterfactual_n_unobserved_pins` ternary was joined
     into one — and its constants and three helpers are appended after `main` (3,482 → 3,578).
+    #4701 took it a sixth time the same day, on top of that total: the gold-set lexical-leakage
+    block is 284 lines appended after `main`, and its four edits above it are line-for-line
+    (the `indexed_paths` body becomes a projection of `served_document_pairs`, `gold_docs_unreturnable`
+    gains a keyword-only `pool=`, the `summarize` gold block becomes one `overall.update(...)`
+    behind the same comment, and `print_table` prints two gold-side lines where it printed one),
+    so 3,578 → 3,862 and no `architecture/` citation moved.
     Every `architecture/` citation therefore still lands, and only this total moved.
     """
     lines = SCRIPT.read_text(encoding="utf-8").splitlines()
-    assert len(lines) == 3578, (
-        f"eval/run_eval.py is {len(lines)} lines, not the 3,578 #4702 left it at by "
-        "appending after `main` (every `architecture/` line citation and this list were "
+    assert len(lines) == 3862, (
+        f"eval/run_eval.py is {len(lines)} lines, not the 3,862 #4701 left it at by "
+        "appending its 284-line gold-leakage block after `main`, on top of the 3,578 #4702 "
+        "left (every `architecture/` line citation and this list were "
         "re-numbered to 3,131 on 2026-11-25, when #4399's "
         "skills_search arm grew it from the 2,975 #4404's episodic-floor leg had reached "
         "on 2026-11-20 (from 2,735 before that) — behaviour, not prose, so the rule was "
@@ -2552,3 +2559,429 @@ def test_the_veto_record_and_the_null_reasons_touch_neither_cap_nor_the_guard(tm
     assert not out.exists(), (
         "normalising a run wrote into the baselines directory, the tree this item forbids "
         "touching")
+
+
+# ── #4701: gold-set lexical leakage, published as an instrument property ──────
+#
+# The four fields describe the gold corpus, not the retriever: a query written from the
+# target note can be scored by re-projecting the note's own words, which RAISES
+# `doc_hit_rate` with no semantic transfer. The direction is the reason this exists at
+# all — `gold_doc_unreturnable` (#1599) drags the headline DOWN when the corpus is bad,
+# so a corpus drifting toward doc-vocabulary reads as a better retriever, and the nightly
+# has no line saying so. Measured on 2026-11-29 against the live corpus: mean query→gold
+# overlap 0.756, 19 of 81 with every content word present verbatim, 4 below 0.40, over a
+# resolved denominator of 81 of 88 scored queries — and masked, `doc_hit` fell
+# 0.541 → 0.108 (n=37). Hermetic throughout: a throwaway vault under `tmp_path`, no
+# engine, no live store, so these nodes run in a gate worktree where the engine-absent
+# nodes above do not.
+
+#: The published names, spelled as `summary.overall` carries them. Literals, not
+#: `ev.GOLD_LEAKAGE_FIELDS`, for the reason #4603's published strings above give: a node
+#: here must fail on the TEXT a consumer reads, not on an `AttributeError` naming a
+#: constant the tree under test has not landed.
+LEAKAGE_KEYS = ("gold_query_gold_doc_overlap_mean", "gold_all_terms_present_count",
+                "gold_overlap_below_040_count", "gold_leakage_n")
+
+#: Where the synthesis pass preserved the read-only measurement these fields restate.
+#: `test_the_tokenizer_matches_the_probe_that_measured_the_figure` reads it, so the
+#: published figure stays the measurement rather than a restatement of it.
+LEAKAGE_PROBE = (Path.home() / "obsidian" / "knowledge" / "synthesis" / "probes"
+                 / "2026-11-29-lexical-leakage-probe.py")
+
+
+def _leakage_collections(tmp_path: Path) -> list[dict]:
+    """A served corpus under `tmp_path` and the deployed-collection list over it.
+
+    One helper writes the files and names them, because every node below needs both and a
+    node that names the collection without creating it would silently measure an empty
+    pool — the state that makes every other assertion here pass for the wrong reason. The
+    list is the shape `doc_corpus.deployed_collections()` returns: a name, a root, and the
+    collection's own patterns, which is what `served_document_pairs` walks (#4575: a
+    pattern-less root walk is not a deployed collection's serving rule).
+    """
+    vault = tmp_path / "vault"
+    docs = {
+        # The gold of `retrieval-eval`: prose that reuses the query's own words.
+        "knowledge/retrieval-eval.md": "the retrieval eval scores nightly gold queries\n",
+        # Two legacy pre-#1662 substring shapes: `qmd` and `autonomy/48-` are exactly the
+        # shapes pinned in `tests/test_eval_corpus_guard.py`.
+        "qmd/SKILL.md": "qmd indexes collections and serves documents to the eval\n",
+        "autonomy/48-notes.md": "the autonomy task ran nightly and wrote notes\n",
+        # Second match for the `retrieval-eval` label, with disjoint prose: whichever path
+        # the resolver picks is therefore readable in the published number.
+        "deep/nested/tree/knowledge/retrieval-eval.md": "zzz qqq unrelated prose wholly\n",
+        "misc/unlabelled.md": "nothing in the gold set names this file at all\n",
+    }
+    for rel, text in docs.items():
+        path = vault / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    return [{"name": "vault", "root": str(vault), "pattern": "**/*.md", "ignore": []}]
+
+
+def _leakage_record(qid: str, query: str, docs: list[str]) -> dict:
+    """One scored record carrying the `expected.docs` block every nightly record has had
+    since nightly-20260925, so the leakage reading sees what the scorer saw."""
+    return {"id": qid, "query": query, "category": "single", "latency_ms": 10.0,
+            "error": None,
+            "expected": {"entities": [], "docs": docs},
+            "scoring": {"entity_hit": False, "doc_hit": True, "entity_recall": None,
+                        "doc_recall": 1.0, "rr_doc": 1.0, "ndcg10": 1.0,
+                        "fact_entity_recall": None, "first_doc_rank": 1}}
+
+
+def _leakage_overall(overall: dict, **over) -> dict:
+    """A printed-page `overall` for the line's unmeasured arms, with `n_queries` present
+    because that is the denominator printed after the slash."""
+    page = {"n_queries": 88}
+    page.update(overall)
+    page.update(over)
+    return page
+
+
+def _leakage_fields(tmp_path, records):
+    return ev.gold_leakage_fields(records, ev.served_document_pairs(
+        _leakage_collections(tmp_path)))
+
+
+def test_the_four_leakage_fields_publish_into_summary_overall_and_survive_the_round_trip(
+        tmp_path):
+    """Clause 1: all four reach `summary.overall` with their types, through the artifact
+    boundary and back.
+
+    The boundary is the one the nightly is written across — `summarize`'s dict, assembled
+    into `main`'s `out = {...}`, `json.dumps`, and a re-read — and it is crossed in-process
+    because the subprocess pair in this file skips on every box here (`LLOYD_CI` is set by
+    nothing, as the skip string at the top of the file records). A gate worktree therefore
+    cannot let the pin slip by having the fields live only in the in-process dict: what is
+    asserted here is that the JSON on disk, which is what `gold-leakage-history.md` and the
+    report template read, still carries them.
+
+    Types are asserted, not just presence, because a mean serialised as `0.756` and one
+    serialised as the string `"0.756"` look identical on a printed page and are not
+    identical to the next tool. And `gold_leakage_n` is asserted to DIFFER from
+    `n_queries` on this fixture — five records, three resolving — since a field that
+    quietly became the record count would pass a presence check and destroy the meaning of
+    the other three.
+    """
+    records = [
+        _leakage_record("a", "retrieval eval nightly gold queries",
+                        ["knowledge/retrieval-eval.md"]),
+        _leakage_record("b", "qmd indexes collections", ["qmd"]),
+        _leakage_record("c", "autonomy notes nightly", ["autonomy/48-"]),
+        _leakage_record("d", "a doc no collection serves", ["memory/gone.md"]),
+        _leakage_record("e", "no gold doc at all", []),
+    ]
+    direct = _leakage_fields(tmp_path, records)
+    summary = ev.summarize(records, collections=_leakage_collections(tmp_path))
+    out = {"summary": summary, "records": records}          # `main`'s artifact shape
+    o = json.loads(json.dumps(out))["summary"]["overall"]
+
+    for key in LEAKAGE_KEYS:
+        assert key in o, f"{key} never reached summary.overall: {sorted(o)[:5]}…"
+        assert o[key] == direct[key], (
+            f"{key} changed crossing the JSON boundary: {o[key]!r} vs {direct[key]!r}")
+    mean, all_terms, below, n = (o[k] for k in LEAKAGE_KEYS)
+    assert isinstance(mean, float) and 0.0 <= mean <= 1.0, (
+        f"the mean is not a rate in [0, 1] on its way to a trend line: {mean!r}")
+    for name, value in (("gold_all_terms_present_count", all_terms),
+                        ("gold_overlap_below_040_count", below),
+                        ("gold_leakage_n", n)):
+        assert isinstance(value, int) and not isinstance(value, bool), (
+            f"{name} is {value!r}, which a reader cannot count with")
+    assert all_terms <= n and below <= n, (
+        "a count larger than its own denominator, which is what comparing these against "
+        "`doc_hit_rate` over every record would produce")
+    assert n == 3 and o["n_queries"] == 5, (
+        "the denominator is the three queries whose gold text resolved, never the five "
+        "records the run scored")
+
+
+def test_gold_leakage_n_counts_resolved_gold_and_never_the_query_count(tmp_path):
+    """Clause 2: three of five resolve, and the published denominator is 3.
+
+    The fixture is the item's own: five queries, three of them naming a document the
+    collection serves, two naming one it does not (`memory/gone.md`) or none at all. The
+    two unscored ones must leave the denominator rather than join it as a zero-overlap
+    observation: a query with no resolvable gold has not been measured for leakage, and
+    counting it as overlap 0.0 would push the mean DOWN while teaching nothing — the
+    mirror of the inflated reading this instrument exists to catch, and a reader would
+    see it as a corpus that had been re-authored for honesty.
+
+    The mean is recomputed by hand here, over the three resolved queries, so the node
+    fails if the implementation divides by 5 (0.756/0.45 style), by the record count, or
+    by a denominator that includes the unresolved.
+    """
+    records = [
+        _leakage_record("a", "retrieval eval nightly gold queries",
+                        ["knowledge/retrieval-eval.md"]),
+        _leakage_record("b", "qmd indexes collections", ["qmd"]),
+        _leakage_record("c", "autonomy notes nightly", ["autonomy/48-"]),
+        _leakage_record("d", "unresolvable gold doc", ["memory/gone.md"]),
+        _leakage_record("e", "no gold doc at all", []),
+    ]
+    fields = _leakage_fields(tmp_path, records)
+    assert fields["gold_leakage_n"] == 3, (
+        "the denominator must be the three queries whose gold text resolved; the run "
+        f"published {fields['gold_leakage_n']} — the record count is 5")
+
+    # By hand, over the resolved three only, with the probe's tokenizer.
+    prose = {
+        "knowledge/retrieval-eval.md": "the retrieval eval scores nightly gold queries\n",
+        "qmd": "qmd indexes collections and serves documents to the eval\n",
+        "autonomy/48-": "the autonomy task ran nightly and wrote notes\n",
+    }
+    overlaps = []
+    for rec in records[:3]:
+        label = rec["expected"]["docs"][0]
+        terms = [t for t in ev._leakage_tokens(rec["query"])]
+        hits = sum(1 for t in terms if t in set(ev._leakage_tokens(prose[label])))
+        overlaps.append(hits / len(terms))
+    assert fields["gold_query_gold_doc_overlap_mean"] == pytest.approx(
+        round(sum(overlaps) / 3, 3)), (
+        "the mean is not the average overlap over the resolved queries alone")
+    # The three queries of this fixture share their gold's every content word, so both
+    # band counts are 3 and 0: the all-terms count is the >= 0.999 band and `below_0.40`
+    # is the probe's fourth band, and pinning them here on values a reader can verify by
+    # eye is what keeps the two band edges from drifting.
+    assert fields["gold_all_terms_present_count"] == 3
+    assert fields["gold_overlap_below_040_count"] == 0
+
+
+def test_a_substring_gold_label_resolves_and_the_shortest_served_path_wins(tmp_path):
+    """Clause 3: the legacy shapes count, and one label matching several paths picks one.
+
+    First half is why the denominator cannot come from a path join. `qmd` and
+    `autonomy/48-` are pre-#1662 gold: substring shapes, pinned in
+    `tests/test_eval_corpus_guard.py`, that the scorer's own rule
+    (`_doc_pair_satisfied`: the normalized label is a substring of a normalized returned
+    path) grades against a returned document every night. Joining a path instead of
+    asking that rule is exactly what the synthesis probe did, and it resolved 67 of 88 —
+    21 short, because those are the pinned shapes and not dead labels. So both queries
+    below must appear in `gold_leakage_n`: if the implementation cannot resolve a
+    substring label it is measuring a different corpus from the one the run scores.
+
+    Second half is the ambiguity those shapes create. `retrieval-eval` matches BOTH
+    `knowledge/retrieval-eval.md` and `deep/nested/tree/knowledge/retrieval-eval.md`; the
+    two files carry disjoint prose, one containing every word of the query and the other
+    none, so the published mean says which one was read. Shortest wins — 14 of the 117
+    distinct labels on the 2026-11-29 corpus match more than one of the 11,618 served
+    paths, `backlog/` alone matching 4,791, and averaging a query against all of them
+    would call most of the vault its gold document.
+    """
+    records = [
+        _leakage_record("legacy-qmd", "qmd indexes collections", ["qmd"]),
+        _leakage_record("legacy-autonomy", "autonomy nightly notes", ["autonomy/48-"]),
+    ]
+    fields = _leakage_fields(tmp_path, records)
+    assert fields["gold_leakage_n"] == 2, (
+        f"a substring-shaped gold label resolved to no document, so the denominator is "
+        f"{fields['gold_leakage_n']} and not the 2 the scorer could grade: this is the "
+        "path-join the synthesis probe fell into")
+
+    both = _leakage_fields(tmp_path, [
+        _leakage_record("ambiguous", "retrieval eval nightly gold queries",
+                        ["retrieval-eval"])])
+    assert both["gold_leakage_n"] == 1
+    assert both["gold_query_gold_doc_overlap_mean"] == pytest.approx(1.0), (
+        "the label matched two served documents and the shorter path was not the one "
+        "read: the overlap would be 0.5 (or lower) if the longer, disjoint one won, or "
+        "0.667 if both were averaged")
+    assert both["gold_all_terms_present_count"] == 1, (
+        "the shortest served path is the one whose vocabulary the query was measured "
+        "against, and it contains every content word of this query")
+
+
+def test_the_three_leakage_states_stay_three_states(tmp_path, capsys):
+    """Clause 4: `n=0` with null figures, four nulls with `[no verdict]`, and a measured
+    reading — three readings a reader must be able to tell apart.
+
+    The states differ in what a person does next, which is why a zero cannot stand in for
+    either absence:
+      * figures with `n=0/N` — the resolver ran against a deployed corpus and NO gold
+        document resolved. The figures are null, never `0.0` and `0`: a `mean=0.000`
+        would claim that not one query shares its gold's vocabulary, over a denominator
+        of zero, which is the opposite of what this corpus measures (0.756 on
+        2026-11-29) and indistinguishable from a retriever that got harder to fool.
+      * four `null`s and the line reading `[no verdict]` — no deployed collection list at
+        all, the same rule `gold_doc_line` prints (#1599) and `skill_arm_line` prints as
+        `skill=absent` (#4399).
+      * the measured state, asserted in the two nodes above.
+
+    Both unmeasured arms are asserted on the PRINTED line as well as the dict, because
+    `gold-leakage-history.md` promises the printed line says `[no verdict]`, and the page
+    is what the nightly reporter reads at 06:30.
+    """
+    nothing = _leakage_fields(tmp_path, [
+        _leakage_record("x", "retrieval eval nightly", ["memory/gone.md"])])
+    assert nothing["gold_leakage_n"] == 0, (
+        "an unresolved gold document must not enter the denominator")
+    for key in LEAKAGE_KEYS[:3]:
+        assert nothing[key] is None, (
+            f"{key} is {nothing[key]!r} over a denominator of zero: a rendered zero "
+            "claims a measured position where there is nothing measured")
+
+    no_list = ev.gold_instrument_fields(
+        [_leakage_record("x", "retrieval eval nightly", ["knowledge/retrieval-eval.md"])],
+        None)
+    for key in LEAKAGE_KEYS + ("gold_doc_unreturnable", "gold_doc_collections"):
+        assert no_list[key] is None, f"{key} is {no_list[key]!r} with no collection list"
+
+    printed_unresolved = ev.gold_leakage_line(_leakage_overall({}, **nothing))
+    assert "mean=null" in printed_unresolved and "n=0/88" in printed_unresolved, (
+        f"the page hides the empty denominator: {printed_unresolved!r}")
+    assert "[no verdict]" not in printed_unresolved and "0.000" not in printed_unresolved
+    printed_no_list = ev.gold_leakage_line(_leakage_overall({}, **no_list))
+    assert "[no verdict]" in printed_no_list, (
+        f"the unmeasured arm must read as no verdict, as the sibling section says: "
+        f"{printed_no_list!r}")
+    assert "null" in printed_no_list and "0.000" not in printed_no_list
+
+    records = [_leakage_record("a", "retrieval eval nightly gold queries",
+                              ["knowledge/retrieval-eval.md"])]
+    ev.print_table(records, ev.summarize(
+        records, collections=_leakage_collections(tmp_path)))
+    page = capsys.readouterr().out
+    assert "[no verdict]" in ev.gold_doc_line(
+        ev.summarize(records)["overall"]), (
+        "the fixture's own collection list is now being read as deployed, which would "
+        "make the no-verdict arm untestable from this node")
+    assert "gold_leakage" in page, f"the measured line is absent from the page:\n{page}"
+
+
+def test_the_published_figures_are_recomputed_and_no_level_is_hard_coded(tmp_path):
+    """The pin the item asks for, in the one form that holds.
+
+    The Constraints ask to "pin the three figures in a test the way
+    `matches_production_defaults` is pinned", so a re-authoring pass that RAISES leakage
+    is booked rather than absorbed. A test over the live values cannot do that: the mean
+    is computed over vault prose that is edited daily, so it would go red on nights
+    unrelated to any gold change. What does hold is a pin on the two properties that make
+    the trend line mean something — that the figures are recomputed from the corpus in
+    front of them, and that no level is asserted anywhere — because the failure this
+    instrument exists to catch is a corpus drifting toward doc-vocabulary queries while
+    the nightly number keeps looking fine.
+
+    So: the same five records over a corpus whose gold prose reuses MORE of the query's
+    words must publish a HIGHER mean, and over one that reuses fewer, a LOWER one. A
+    hard-coded figure, or a value cached across runs, cannot do that. And the band edges
+    are the probe's, not a fresh choice: `LEAKAGE_LOW_BAND` is the probe's fourth band and
+    `LEAKAGE_ALL_TERMS_EPS` its `>= 0.999` cut, so a re-band has to change the field name
+    `gold_overlap_below_040_count` too, which is the point of naming it in the constant.
+    """
+    records = [_leakage_record("q", "retrieval eval nightly gold queries",
+                              ["knowledge/leak.md"])]
+
+    def _mean_with(prose: str) -> float:
+        root = tmp_path / "corpus"
+        root.mkdir(parents=True, exist_ok=True)
+        (root / "knowledge").mkdir(parents=True, exist_ok=True)
+        (root / "knowledge" / "leak.md").write_text(prose, encoding="utf-8")
+        return ev.gold_leakage_fields(
+            records, ev.served_document_pairs(
+                [{"name": "vault", "root": str(root), "pattern": "**/*.md",
+                  "ignore": []}]))["gold_query_gold_doc_overlap_mean"]
+
+    leaked = _mean_with("retrieval eval nightly gold queries verbatim here\n")
+    opaque = _mean_with("an unrelated note about sourdough and trains\n")
+    assert leaked == pytest.approx(1.0) and opaque == pytest.approx(0.0), (
+        f"the figures did not move with the corpus they are computed from: leaked "
+        f"{leaked!r}, opaque {opaque!r} — a published constant would read the same on "
+        "both")
+    assert ev.LEAKAGE_LOW_BAND == 0.40 and ev.LEAKAGE_ALL_TERMS_EPS == 0.999, (
+        "the band edges moved away from the synthesis probe's, so the figure named "
+        "`below_040` no longer describes the probe's fourth band")
+
+
+def test_the_tokenizer_matches_the_probe_that_measured_the_figure():
+    """`_leakage_tokens` is the probe's tokenizer, held equal rather than promised.
+
+    The published figures have to BE the 2026-11-29 measurement restated — mean 0.743 over
+    the 67 the probe could reach, 19 of 81 all-terms under the resolver — and the module
+    comment above `_LEAKAGE_STOP` claims the function-word list is copied verbatim. A
+    tokenizer that quietly dropped one more function word would move the mean without
+    touching the corpus, and the trend line would move for a reason no reader could name,
+    which is the exact failure mode the field is published to make visible.
+
+    The probe is a script (`GOLD = sys.argv[1]`), so importing it would run it; its
+    `STOP` set and `toks` function are cut out of the source by `ast` and compiled into a
+    bare namespace instead, and the two tokenizers are compared over strings chosen to
+    separate the two implementations — a hand-rolled tokenizer typically differs on
+    hyphenated and underscored identifiers, apostrophes, leading punctuation, digits, and
+    non-ASCII.
+
+    It reads the file from the live vault because the probe is where the measurement lives
+    and the vault is a hard dependency of this eval anyway — the gold corpus IS the vault.
+    """
+    assert LEAKAGE_PROBE.exists(), (
+        f"the preserved probe is gone from {LEAKAGE_PROBE}, so the figures published "
+        "nightly no longer have a measurement to be a restatement of")
+    import ast
+    import re as _re
+
+    tree = ast.parse(LEAKAGE_PROBE.read_text(encoding="utf-8"))
+    keep = [n for n in tree.body
+            if (isinstance(n, ast.Assign)
+                and any(getattr(t, "id", "") == "STOP" for t in n.targets))
+            or (isinstance(n, ast.FunctionDef) and n.name == "toks")]
+    assert len(keep) == 2, (
+        f"expected the probe's `STOP` and `toks` in its source, cut {len(keep)} nodes — "
+        "the probe was rewritten, and this node's claim about what it measured has to be "
+        "re-read rather than assumed")
+    ns: dict = {"re": _re}
+    exec(compile(ast.Module(body=keep, type_ignores=[]), str(LEAKAGE_PROBE), "exec"), ns)
+
+    battery = [
+        "Which note records the overnight backup window",
+        "retrieval-eval gold set doc_hit_rate",
+        "the automod_vault_land payload's verdict",
+        "_PRE_1662_SUBSTRING_SHAPED_GOLD_LABELS",
+        "vLLM 0.11.0 serving NVFP4 on 2 GPUs",
+        "e.g. tell me how to check nightly-20261128-060507.json",
+        "it's own — non-ASCII ünïcode café",
+        "--- ---__ x 1 2 3 a b c",
+        "qmd",
+        "Run `supervisorctl status` and read /api/autonomy/health",
+    ]
+    for text in battery:
+        assert ev._leakage_tokens(text) == ns["toks"](text), (
+            f"the harness tokenizer and the probe's disagree on {text!r}: "
+            f"{ev._leakage_tokens(text)} vs {ns['toks'](text)} — the published mean is "
+            "no longer the published measurement")
+
+    import yaml
+    corpus = [q.get("query") or "" for q in
+              yaml.safe_load((ROOT / "eval" / "vault_recall_queries.yaml").read_text(
+                  encoding="utf-8"))["queries"]]
+    assert len(corpus) == 88, (
+        f"this battery is the gold corpus the figure divides over, and it has "
+        f"{len(corpus)} queries — the count in this sentence and in the skill prose are "
+        "both claims about the corpus and have to be re-read together")
+    for text in corpus:
+        assert ev._leakage_tokens(text) == ns["toks"](text), (
+            f"disagreement on a real gold query: {text!r}")
+
+
+def test_nothing_gates_on_the_leakage_fields(tmp_path):
+    """The four describe the instrument, so no promotion or regression check reads them.
+
+    `workers/sources/automod_regression.py` is the armed check over the baseline series,
+    and `gold_leakage_n` is precisely the number a well-meaning later pass would be
+    tempted to gate on. It must not be there: gating on the corpus's own wording teaches
+    someone to re-word the gold set (or to lower a band edge) rather than fix retrieval,
+    which is the inverse mistake the sibling section names three weeks of. The check is
+    the tracked-tree one — `git grep`, which excludes the vendored trees by construction —
+    run over the two directories that could consume a baseline, and it fails on the exact
+    commit a later round would introduce the read.
+    """
+    import subprocess
+
+    run = subprocess.run(
+        ["git", "grep", "-l", "-e", "gold_query_gold_doc_overlap_mean",
+         "-e", "gold_all_terms_present_count", "-e", "gold_overlap_below_040_count",
+         "-e", "gold_leakage_n", "--", "workers/", "scripts/"],
+        cwd=str(ROOT), capture_output=True, text=True)
+    assert run.returncode in (0, 1), f"git grep failed (rc={run.returncode}): {run.stderr}"
+    assert run.stdout.strip() == "", (
+        "a gating or reporting consumer now reads the leakage fields, which is how an "
+        f"instrument property becomes a target: {run.stdout}")

@@ -543,16 +543,16 @@ def indexed_paths(collections: list[dict]) -> list[str]:
     the same roots that cost less over the same tree the same minute. Call it once and
     pass the pool down; `gold_docs_unreturnable` does.
     """
-    pool = []
-    for coll in collections:
-        name = str(coll.get("name") or "")
-        root = Path(str(coll.get("root") or coll.get("path") or "")).expanduser()
-        if not name or not root.is_dir():
-            continue
-        prefix = _norm(name) + "/"
-        for path in doc_corpus.walk_served(root, coll):
-            pool.append(prefix + _norm(str(path.relative_to(root))))
-    return pool
+    # #4701 moved the walk below `main`, into `served_document_pairs`, which yields each
+    # entry WITH the file it came from: the file has to travel because `_norm` is not
+    # reversible (a root called `Foo-Bar` normalizes to `foo_bar`, so a pool string
+    # cannot be opened) and the gold-leakage figures need the served document's TEXT.
+    # Duplicating this loop there would put two answers in this file to "what does this
+    # collection serve" — the duplication `doc_label_satisfied` exists to prevent, and
+    # `tests/test_eval_corpus_guard.py` mirrors this pool for its own guard, so a mirror
+    # of a mirror is how the two come apart; that guard compares the pools entry by
+    # entry. Same iteration, order and entries: this is that walk, read for its strings.
+    return [entry for entry, _doc in served_document_pairs(collections)]
 
 
 def _label_returnable(label: str, pool: list[str]) -> bool:
@@ -578,7 +578,7 @@ def _label_returnable(label: str, pool: list[str]) -> bool:
 
 
 def gold_docs_unreturnable(records: list[dict],
-                           collections: list[dict]) -> list[dict]:
+                           collections: list[dict], *, pool=None) -> list[dict]:
     """`[{query, label}]` for every gold doc label no deployed collection can return.
 
     Gold is read off each record's `expected.docs` — what the scorer was graded
@@ -588,7 +588,7 @@ def gold_docs_unreturnable(records: list[dict],
     clean bill: a missing input is not a measurement, and the direction it is wrong
     in is the safe one, because the finding is the unsafe thing to invent.
     """
-    pool = indexed_paths(collections)
+    pool = indexed_paths(collections) if pool is None else pool
     out = []
     for rec in records:
         docs = (rec.get("expected") or {}).get("docs")
@@ -2018,27 +2018,27 @@ def summarize(records: list[dict], *,
     # reading, so a companion would be the same number under a second name and the
     # artifact would carry two numbers for one leg. The denominator each rate used
     # is `ci95[<metric>].n`, and a leg nothing counts on is null there and here.
-    # Which gold the DOCUMENT leg could not be answered from at all (#1599). A label
-    # no deployed collection indexes is subtracted from `doc_hit_rate`, `doc_recall`,
-    # `mrr_doc` and `ndcg10` by every future run, and until now the artifact carried
-    # only the resulting low number: `doc_hit_rate` 0.628 with no trace of the five
-    # labels pinning 0.0388 of it. The list names each offending query id and its
-    # label, beside the number it depressed, so the document leg's absolute value
-    # reaches a reader with its cause attached. `gold_doc_collections` is the
-    # denominator the claim was checked against — 14 on the live index — because
-    # "nothing is unreturnable" computed against an empty list is not a pass.
-    # All three are None when the deployed list could not be read (an unreadable
-    # index, or a caller that passed no list), which is no verdict, never 0.
-    if collections is None:
-        overall["gold_doc_unreturnable"] = None
-        overall["gold_doc_unreturnable_query_ids"] = None
-        overall["gold_doc_collections"] = None
-    else:
-        _unret = gold_docs_unreturnable(records, collections)
-        _ids = list(dict.fromkeys(u["query"] for u in _unret))   # corpus order, deduped
-        overall["gold_doc_unreturnable"] = _unret
-        overall["gold_doc_unreturnable_query_ids"] = _ids
-        overall["gold_doc_collections"] = len(collections)
+    # Which gold the DOCUMENT leg could not be answered from at all (#1599), and how much
+    # of each query its own gold document already contains (#4701). A label no deployed
+    # collection indexes is subtracted from `doc_hit_rate`, `doc_recall`, `mrr_doc` and
+    # `ndcg10` by every future run, and until #1599 the artifact carried only the
+    # resulting low number: `doc_hit_rate` 0.628 with no trace of the five labels pinning
+    # 0.0388 of it. The list names each offending query id and its label, beside the
+    # number it depressed, so the document leg's absolute value reaches a reader with its
+    # cause attached. `gold_doc_collections` is the denominator the claim was checked
+    # against — 14 on the live index — because "nothing is unreturnable" computed against
+    # an empty list is not a pass. The four leakage fields are that instrument read the
+    # other way round: a query written from the target note can be scored by re-projecting
+    # the note's own words, which RAISES `doc_hit_rate` with no semantic transfer, so a
+    # gold set drifting toward doc-vocabulary queries reads as a better retriever and a
+    # nightly that adds facts shaped like the queries that failed reads as an improvement.
+    # Nothing gates on them — they describe what the trend line can mean, like the count
+    # beside them — and `gold_leakage_n` is the RESOLVED denominator, never `n_queries`,
+    # so the two are never divided against each other. All seven are None when the
+    # deployed list could not be read (an unreadable index, or a caller that passed no
+    # list), which is no verdict and never 0 — and one corpus walk serves both readings,
+    # in `gold_instrument_fields`, below `main`.
+    overall.update(gold_instrument_fields(records, collections))
     # `label_agreement`, `ceiling` and the per-metric `<metric>_normalized` /
     # `<metric>_ceiling_kind` go beside the raw aggregates (#654). Emitted for all
     # seven metrics — including `fact_entity_recall_avg`, which has no gold-side
@@ -2268,9 +2268,9 @@ def print_table(records: list[dict], summary: dict) -> None:
     # that leg was divided over, so the page cannot show one leg twice over two
     # denominators. #1600 shipped the second reading as a separate line precisely
     # because the rates above divided over every record; that is the half that went.
-    # ...and which of its gold no deployed collection indexes at all (#1599), so a
-    # `doc_hit` that a label pins at zero arrives naming the label.
-    print(gold_doc_line(o))
+    # ...and the gold-side instrument lines (#1599, #4701): which of this run's gold no
+    # deployed collection can return at all, and how much of it the queries re-use.
+    print(gold_doc_line(o), gold_leakage_line(o), sep="\n")
     # The labeler identity and, below 0.80, the disagreement set. The second half is
     # the clause that keeps this instrument from becoming an excuse: a low ceiling
     # reported without the labels that caused it is a reason to stop fixing entity
@@ -3573,6 +3573,290 @@ def _paraphrase_arm_fields(records: list[dict]) -> dict:
         DOC_HIT_PARAPHRASE_N: len(hit),
     }
 
+
+# ── #4701: gold-set lexical leakage — the query side of its own gold document ──
+# Appended after `main` for the reason #4285, #4297, #4033 and #4603 each give in their
+# own header: `architecture/` cites `eval/run_eval.py` lines by number and
+# `test_the_harness_stays_line_count_neutral_for_cited_prose` keeps those numbers true, so
+# new helpers land below `main` and every edit above it is line-for-line.
+
+#: The probe's function-word list, copied verbatim from
+#: `~/obsidian/knowledge/synthesis/probes/2026-11-29-lexical-leakage-probe.py` — the
+#: read-only measurement that produced the figures these fields publish (mean query→gold
+#: overlap 0.743 over 67 resolvable queries of 88, every content word present verbatim in
+#: 15 of them, and `doc_recall` falling 0.733 → 0.513 → 0.471 → 0.333 across the four
+#: overlap bands). Copied rather than re-derived because the nightly figure has to BE that
+#: measurement restated, and a re-derivation that quietly differed would move the trend
+#: line for a reason nobody could name.
+#: `tests/test_eval_ceiling_fields.py::test_the_tokenizer_matches_the_probe_that_measured_the_figure`
+#: imports the probe and holds the two tokenizers equal over a battery of strings, so this
+#: list cannot drift away from the measurement without a red node saying so.
+_LEAKAGE_STOP = frozenset("""a an the and or but if then than that this these those of in on at to for from with
+without by as is are was were be been being do does did doing have has had having it its it's i you
+he she they we me my your his her their our what which who whom whose when where how why not no yes
+about into over under out up down off again further once all any both each few more most other some
+such only own same so too very can will just should now also via per vs e.g i.e tell me give show
+find look check know see want need please get put use using used one two three s t d re ll ve m""".split())
+
+#: The band edges the two counts use. `LEAKAGE_LOW_BAND` is the probe's fourth band — the
+#: queries whose gold shares almost none of their words, `doc_recall` 0.333 against 0.733
+#: in the top band — and the field name `gold_overlap_below_040_count` bakes the number
+#: in, so a re-band changes the field name too. `LEAKAGE_ALL_TERMS_EPS` is the probe's
+#: `overlap >= 0.999` cut for "every content word of the query is in its gold document".
+LEAKAGE_LOW_BAND = 0.40
+LEAKAGE_ALL_TERMS_EPS = 0.999
+
+#: The four published names, in the order a reader meets them on the printed line.
+GOLD_LEAKAGE_FIELDS = ("gold_query_gold_doc_overlap_mean",
+                       "gold_all_terms_present_count",
+                       "gold_overlap_below_040_count",
+                       "gold_leakage_n")
+
+
+def _leakage_tokens(text: object) -> list[str]:
+    """The probe's content-word tokenizer: lowercased ASCII alnum runs (with `_` and
+    `-` internal), minus the stop list above, minus single characters.
+
+    No `re` here, deliberately: the probe's `[a-z0-9][a-z0-9_\\-]*` is one pass over the
+    character classes with no regex engine, so `re` need not join this module's top-level
+    imports (which would shift every line the harness cites by number). It is the same
+    language — a maximal run of `[a-z0-9_-]` with any leading `_`/`-` dropped is exactly
+    what that `findall` returns — and
+    `tests/test_eval_ceiling_fields.py::test_the_tokenizer_matches_the_probe_that_measured_the_figure`
+    is the check, run against the probe's own `toks` rather than against this sentence.
+
+    Content words only, because the question is how much of a gold document's VOCABULARY
+    the query already reuses: a stop word is in every document and measures nothing.
+    """
+    toks, run = [], []
+    for ch in str(text or "").lower():
+        if ("a" <= ch <= "z") or ("0" <= ch <= "9") or ch in "_-":
+            run.append(ch)
+        elif run:
+            toks.append("".join(run))
+            run = []
+    if run:
+        toks.append("".join(run))
+    return [t for t in (tok.lstrip("_-") for tok in toks)
+            if t and t not in _LEAKAGE_STOP and len(t) > 1]
+
+
+def served_document_pairs(collections: list[dict]) -> list[tuple[str, Path]]:
+    """`(normalized name/relative/path, real path)` for every document a deployed
+    collection serves — the pool `indexed_paths` projects to strings, with its files.
+
+    The file travels because `_norm` is not reversible: a root or directory named
+    `Foo-Bar` normalizes to `foo_bar`, so a pool string cannot be opened, and #4701's
+    leakage figures need the served document's TEXT. One walk therefore serves both gold
+    readings, and `indexed_paths` is this function's projection — the same reason
+    `doc_label_satisfied` exists: a second walker would be a second answer to "what does
+    this collection serve".
+
+    Cost is the same as the walk it replaced: `doc_corpus.walk_served` once per
+    collection, timed at 1.033 s for the 11,383 served paths on 2026-11-25, and
+    `summarize` calls it once per run.
+    """
+    pairs: list[tuple[str, Path]] = []
+    for coll in collections:
+        name = str(coll.get("name") or "")
+        root = Path(str(coll.get("root") or coll.get("path") or "")).expanduser()
+        if not name or not root.is_dir():
+            continue
+        prefix = _norm(name) + "/"
+        # The collection's OWN patterns, not every file under its root (#4575).
+        for path in doc_corpus.walk_served(root, coll):
+            pairs.append((prefix + _norm(str(path.relative_to(root))), path))
+    return pairs
+
+
+def _served_document_for(label: str, pairs: list[tuple[str, Path]]) -> Path | None:
+    """The served document the gold `label` names, or None when no served path matches.
+
+    Matched by `_doc_pair_satisfied`, the scorer's ONE rule for a doc label — the same
+    test `_score` grades a returned path with. That, not a path join, is what makes a
+    legacy substring label like `qmd` or `autonomy/48-` a document with text: those
+    shapes are legal gold (#1662 left them in the corpus and
+    `tests/test_eval_corpus_guard.py` pins them), and the synthesis probe that measured
+    this corpus by hand resolved only 67 of its 88 queries precisely because it joined
+    paths instead of asking the scorer's rule, so its denominator was 21 short of what
+    the nightly can resolve.
+
+    SHORTEST served match wins when one label matches several paths, with the string as
+    the tie-break so the choice is deterministic rather than walk-order-dependent.
+    Measured on the 2026-11-29 corpus: 117 distinct gold labels against 11,618 served
+    paths, 14 of those labels matching more than one path and `backlog/` alone matching
+    4,791 — so averaging a query against every path its label touches would call most of
+    the vault its gold document and report the wrong number.
+    """
+    exp = _norm(label)
+    best_key, best_path = None, None
+    for entry, path in pairs:
+        if _doc_pair_satisfied(exp, [entry]):
+            key = (len(entry), entry)
+            if best_key is None or key < best_key:
+                best_key, best_path = key, path
+    return best_path
+
+
+def _read_served_document(path: Path) -> str | None:
+    """A served document's text, or None when it cannot be read. An unreadable file is a
+    NON-resolution, not an empty document: counting it as a document that shares no words
+    with its query would be a leakage measurement invented out of a permissions error.
+    """
+    try:
+        return path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+
+
+def _gold_document_text(labels: list[str], pairs: list[tuple[str, Path]],
+                        cache: dict) -> str | None:
+    """The text of every served document these gold `labels` name, joined; None when not
+    one of them resolves.
+
+    Joined because `expect_docs` is a list the scorer grades as any-of: a query with two
+    gold documents leaks against both, and the union of their vocabulary is what it could
+    have been scored on. `cache` holds each label's resolution and each path's text across
+    queries — the 88 queries of this corpus share ~120 documents, and the corpus walk is
+    the expensive half of this instrument, not the reads.
+    """
+    texts = []
+    for label in labels:
+        key = ("label", _norm(label))
+        if key not in cache:
+            path = _served_document_for(label, pairs)
+            cache[key] = None if path is None else cache.setdefault(
+                ("text", str(path)), _read_served_document(path))
+        if cache[key] is not None:
+            texts.append(cache[key])
+    return "\n".join(texts) if texts else None
+
+
+def gold_leakage_fields(records: list[dict],
+                        pairs: list[tuple[str, Path]]) -> dict:
+    """The three leakage figures, over the queries whose gold document resolved.
+
+    Why this exists: a gold query written by someone who had just read the target note
+    inherits that note's words, so the hit can be scored by re-projecting the same lexical
+    rays with no semantic transfer — 3DGS's floater, which raises the visible metric from
+    the photographed angles while the geometry underneath is wrong (arXiv 2312.00206:
+    "adjust[s] the transmittance values of incorrectly placed Gaussians instead of
+    altering their positions"). The direction is the awkward one. `gold_doc_unreturnable`
+    (#1599) reports labels that DRAG `doc_hit_rate` down, so a bad corpus reads as a worse
+    retriever; a corpus drifting toward doc-vocabulary queries reads as a BETTER one. The
+    masked companion render of the same corpus took `doc_hit` 0.541 → 0.108 (n=37) once
+    the words a query shares with its gold are withheld, and 15 of its 20 hits were
+    reachable only from the original wording.
+
+    So these are an instrument property, like the `gold_doc_collections` count and
+    `matches_production_defaults` beside them: they describe what the trend line can
+    mean. NOTHING gates on them — `workers/sources/automod_regression.py` compares the
+    metrics it compared before they existed, and a nightly that gated on its own gold's
+    wording would teach someone to re-word the gold set rather than fix retrieval.
+
+    Three states, none of them 0:
+      * `collections` could not be read → all four null, by `gold_instrument_fields`;
+      * the walk ran and no gold document resolved → the three figures are null over an
+        explicit `gold_leakage_n: 0`, never `mean: 0.0` and `count: 0`, which would claim
+        that not one query shares its gold's vocabulary — the opposite of this corpus
+        (0.743 on 2026-11-29) and indistinguishable from a retriever that just got harder
+        to fool;
+      * some resolved → the mean and the two counts, over `gold_leakage_n` = that many.
+
+    `gold_leakage_n` is NEVER the record count, and neither count is ever compared with
+    `doc_hit_rate` over the records: different denominators, by design. A query with no
+    content word after the stop list has no overlap to compute (0 divided by 0), so it
+    joins neither the mean nor the denominator; none of the 88 queries is in that state on
+    the 2026-11-29 corpus, where the leanest — `qmd` — still yields one content word.
+    """
+    overlaps: list[float] = []
+    cache: dict = {}
+    for rec in records:
+        docs = (rec.get("expected") or {}).get("docs")
+        if not docs:
+            continue
+        terms = _leakage_tokens(rec.get("query"))
+        if not terms:
+            continue
+        text = _gold_document_text([str(d) for d in docs], pairs, cache)
+        if text is None:
+            continue
+        in_gold = set(_leakage_tokens(text))
+        overlaps.append(sum(1 for t in terms if t in in_gold) / len(terms))
+    n = len(overlaps)
+    if n == 0:
+        return {"gold_query_gold_doc_overlap_mean": None,
+                "gold_all_terms_present_count": None,
+                "gold_overlap_below_040_count": None,
+                "gold_leakage_n": 0}
+    return {"gold_query_gold_doc_overlap_mean": round(sum(overlaps) / n, 3),
+            "gold_all_terms_present_count": sum(
+                1 for o in overlaps if o >= LEAKAGE_ALL_TERMS_EPS),
+            "gold_overlap_below_040_count": sum(
+                1 for o in overlaps if o < LEAKAGE_LOW_BAND),
+            "gold_leakage_n": n}
+
+
+def gold_instrument_fields(records: list[dict],
+                           collections: list[dict] | None) -> dict:
+    """The seven gold-side instrument fields, from ONE walk of the served corpus.
+
+    Both readings of the same walk, which is why they are one function:
+    `gold_docs_unreturnable` needs the served PATHS to ask whether a label could ever be
+    returned, and `gold_leakage_fields` needs the served TEXT of the documents the labels
+    resolve to. `summarize` therefore walks the corpus once — the 1.033 s on 2026-11-25
+    measured in `indexed_paths`' own docstring — instead of twice, and the two readings
+    cannot disagree about what the deployment serves because they are looking at one list.
+    No retrieval call is made anywhere in here: this is a property of the gold set and the
+    corpus, not of the retriever, which is what lets it be published without scoring.
+
+    `collections is None` — the index could not be read, or the caller passed no list —
+    is every field null and `gold_leakage_n` null too: not "the gold set has no leakage"
+    and not "there are no queries", but no verdict, which is the same three-state rule
+    `gold_doc_line` prints as `[no verdict]` (#1599) and `skill_arm_line` prints as
+    `skill=absent` (#4399).
+    """
+    if collections is None:
+        return {"gold_doc_unreturnable": None,
+                "gold_doc_unreturnable_query_ids": None,
+                "gold_doc_collections": None,
+                "gold_query_gold_doc_overlap_mean": None,
+                "gold_all_terms_present_count": None,
+                "gold_overlap_below_040_count": None,
+                "gold_leakage_n": None}
+    pairs = served_document_pairs(collections)
+    fields = {"gold_doc_collections": len(collections),
+              "gold_doc_unreturnable": gold_docs_unreturnable(
+                  records, collections, pool=[e for e, _doc in pairs])}
+    fields["gold_doc_unreturnable_query_ids"] = list(
+        dict.fromkeys(u["query"] for u in fields["gold_doc_unreturnable"]))
+    fields.update(gold_leakage_fields(records, pairs))
+    return fields
+
+
+def gold_leakage_line(overall: dict) -> str:
+    """The printed leakage line — one line under `gold_docs`, and the exact spelling
+    `skills/retrieval-eval/SKILL.md` Step 1 quotes as the required output shape, which
+    `tests/test_retrieval_eval_skill_ci_contract.py` compares byte for byte.
+
+    `n=81/88` is the resolved denominator over the queries this run scored, so the page
+    shows what the mean was divided by beside the mean. The unmeasured states print the
+    reason rather than a zero, for the reason `gold_doc_line` gives: the line a person
+    reads at 06:30, not the field a tool greps.
+    """
+    n = overall.get("gold_leakage_n")
+    total = overall.get("n_queries")
+    if n is None:
+        return (f"  {'gold_leakage':<20}null [no verdict] "
+                "(no deployed collection list, so no gold document was resolved)")
+    mean = overall.get("gold_query_gold_doc_overlap_mean")
+    if mean is None:
+        return (f"  {'gold_leakage':<20}mean=null  all_terms=null  below_0.40=null  "
+                f"n={n}/{total}")
+    return (f"  {'gold_leakage':<20}mean={mean:.3f}  "
+            f"all_terms={overall['gold_all_terms_present_count']}  "
+            f"below_0.40={overall['gold_overlap_below_040_count']}  "
+            f"n={n}/{total}")
 
 if __name__ == "__main__":
     sys.exit(main())
