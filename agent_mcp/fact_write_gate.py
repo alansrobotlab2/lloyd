@@ -10,10 +10,17 @@ again in new words, and the re-armed post-capture writes `stream_chat` four
 times from four sessions. This module is the Mem0-shaped gate for that, built
 on djev (`app/djev.py`), in three steps:
 
-1. **Shortlist, lexically, with no model call.** The entity's ACTIVE facts in
-   the same category, scored by token Jaccard against the new text; those at
-   or above `SHORTLIST_FLOOR`, best `SHORTLIST_K`. An empty shortlist is ADD
-   and djev is never asked — most writes stop here.
+1. **Shortlist, lexically, with no model call.** The ACTIVE facts the caller puts
+   in front of it — the target file's own list, plus since #4680 whatever
+   `cross_category` carries, which is the entity's active facts in its OTHER
+   categories (`entity_fact_pool`, read off `facts_idx`) — scored by token Jaccard
+   against the new text; those at or above `SHORTLIST_FLOOR`, best `SHORTLIST_K`.
+   An empty shortlist is ADD and djev is never asked — most writes stop here.
+   The pool is WIDER, the bar is not lower: `SHORTLIST_K = 1` and both thresholds
+   are untouched, so a cross-category candidate gets NOOP exactly when it clears
+   P(restated) >= 0.8, and the 400-write holdout (`eval/measurements/
+   fact-write-gate-2026-09-25.md`) was measured on one same-category candidate
+   alone. What widening buys is the chance to be asked at all, never a softer cut.
 2. **One djev decision over the shortlist** — the lexical best candidate, one
    `choice` question (`QUESTION` below, negative option first, the ordering
    `eval/djev/schemas.py` measured better for pair questions).
@@ -41,7 +48,10 @@ What the result may do is bounded by `mode()`:
   `LLOYD_FACT_WRITE_GATE=on` with no guard behind it, so the reservation lives
   in `knowledge_graph.write_gate` in `config.yaml`. NOOP and UPDATE both apply.
   UPDATE supersedes: the new fact is appended and the ONE prior fact the
-  decision named is stamped `expired_at`. Never a delete.
+  decision named is stamped `expired_at`. Never a delete, and — since #4680 —
+  never a fact that arrived through `cross_category`: the widened pool may
+  SUPPRESS a write, which destroys nothing in any mode, but it may not retire a
+  row in a file this write holds no lock on. Such a verdict degrades to ADD.
 
 **Every failure is ADD.** djev unreachable, timing out, answering malformed,
 switched off, splitting the canvas, or `low_trust` on the answer that would
@@ -120,6 +130,16 @@ NOOP_THRESHOLD: float | None = 0.8
 UPDATE_THRESHOLD: float | None = 0.3
 #: Below this `label_mass` the deciding answer is not trusted (ADD).
 LABEL_MASS_FLOOR: float | None = 0.3
+#: How many rows the cross-category pool (`entity_fact_pool`, #4680) contributes to
+#: ONE write's shortlist. A ceiling on the read, not on the verdict: `SHORTLIST_K = 1`
+#: still decides how many of them djev is ever asked about.
+POOL_LIMIT = 500
+#: Marks a candidate that arrived through `cross_category` rather than the caller's
+#: own file. `shortlist` copies unknown keys into its output and `log_decision`
+#: publishes `candidates`, so the log says which file a suppression was judged
+#: against; `_find` never looks at it, which is what keeps a foreign row from being
+#: the one stamped `expired_at`.
+CROSS_CATEGORY_KEY = "_cross_category"
 
 #: Function words a paraphrase may drop without dropping information. Short on
 #: purpose, and without "not"/"no": a negation is information.
@@ -195,6 +215,51 @@ class Decision:
                 "candidates": [{k: c.get(k) for k in ("fact_id", "fact", "jaccard")}
                                for c in self.candidates],
                 "answers": self.answers}
+
+
+def entity_fact_pool(entity: str, exclude_category: str | None = None,
+                     limit: int = POOL_LIMIT) -> list[dict]:
+    """The entity's ACTIVE facts in every category but `exclude_category`.
+
+    #4680. `gate_write` was handed one (entity, category) file's rows and compared
+    every write only against them, so the same claim filed under a SECOND category
+    reached an empty shortlist and was written: the live store holds 21 active rows
+    for `Recorded LLM step`, every one created in 2026-11 from one document
+    (`projects/lloyd/channel-eval/ai-engineer.md`) and spread over five categories
+    (`state`, `goal`, `general`, `skill`, `preference`), so no write of that batch
+    ever saw a prior copy — while the same gate refused 780 restatements that landed
+    in the category they restated. The escape was never the mode, the threshold or
+    the shortlist size; it was the pool's width, which is why this function adds rows
+    and no constant moves.
+
+    `exclude_category` drops the caller's own category instead of letting `shortlist`
+    dedupe it by `fact_id`: the file the caller holds IS the set whose bytes it
+    verified, and a row of it appearing twice would spend `SHORTLIST_K = 1` twice.
+
+    Read through `app.kg_store`, which owns `kg.sqlite` — the same store
+    `_apply_write` already opens to resolve an UPDATE, and for the same reason: a
+    caller holding one fact FILE has no cheap way to name what ELSE the entity has,
+    which is exactly what that file cannot show. An absent or unreadable store yields
+    nothing rather than raising, so a pool this layer cannot read leaves the gate
+    deciding on what it was handed — the same fail-open direction as a djev that never
+    answers, and never a write blocked by a read that failed. Rows stamped
+    `expired_at` or `invalid_at` are left out, so a superseded claim cannot win a
+    shortlist, as the caller's own file already drops its expired rows.
+    """
+    try:
+        from app import kg_store
+        rows = kg_store.store().facts_idx.for_entity(entity,
+                                                     include_expired=False)
+    except Exception:  # noqa: BLE001 - the docstring's fail-open, not a swallow
+        return []
+    # `id` is the key `shortlist` and `_find` look for; the store's row spells the
+    # same value `fact_id`, and a pool row that arrived without an `id` would be an
+    # unaddressable candidate.
+    return [{**r, "id": r.get("fact_id"), "category": r.get("category", ""),
+             "fact": r.get("fact") or "", CROSS_CATEGORY_KEY: True}
+            for r in list(rows)[:limit]
+            if (r.get("fact") or "").strip()
+            and r.get("category") != exclude_category]
 
 
 def shortlist(fact_text: str, existing: Iterable[Mapping], *,
@@ -284,10 +349,18 @@ def verdict_from(answers: Mapping[str, Mapping], candidates: Sequence[Mapping],
 
 
 def decide(entity: str, category: str, fact_text: str,
-           existing: Iterable[Mapping], *, timeout: float = TIMEOUT_S) -> Decision:
-    """The gate's decision for one write. Never raises."""
+           existing: Iterable[Mapping], *, cross_category: Iterable[Mapping] = (),
+           timeout: float = TIMEOUT_S) -> Decision:
+    """The gate's decision for one write. Never raises.
+
+    `cross_category` (#4680) is the entity's active facts in its OTHER categories.
+    They join the shortlist and nothing else: the threshold, `SHORTLIST_K`, the
+    question, the fail-open and the value returned in `verdict_from` all read the
+    same whether a candidate came from the target file or the pool, and `target`
+    naming a pool row is answered by `_find` finding no such row in `existing`.
+    """
     try:
-        cands = shortlist(fact_text, existing)
+        cands = shortlist(fact_text, [*existing, *cross_category])
         if not cands:
             return Decision(reason="no_candidates")
         t0 = time.perf_counter()
@@ -312,9 +385,11 @@ def decide(entity: str, category: str, fact_text: str,
 
 
 def gate_write(entity: str, category: str, fact_text: str, existing: list,
-               *, mode_: str | None = None, now_iso: str | None = None,
+               *, cross_category: Iterable[Mapping] = (),
+               read_pool: bool = True,
+               mode_: str | None = None, now_iso: str | None = None,
                source_doc: str | None = None) -> tuple[str, Decision | None]:
-    """Decide one write against the file's own fact list and apply what `mode`
+    """Decide one write against the entity's active facts and apply what `mode`
     allows. Returns (the verdict the write TOOK, the decision or None).
 
     Called inside the caller's file lock with the list it is about to write
@@ -322,12 +397,26 @@ def gate_write(entity: str, category: str, fact_text: str, existing: list,
     `expired_at` stamped in place, never removed — and lands in the same
     atomic write as the new fact. `existing` is the category file's list:
     one file per (entity, category) is exactly "the entity's facts in the
-    same category".
+    same category", and it is the ONLY list this function may mutate.
+
+    `cross_category` (#4680) widens what the write is JUDGED against, never what it
+    may touch: the entity's active facts from its other categories, judged at the
+    same thresholds. A NOOP on one of those suppresses this write and destroys
+    nothing; an UPDATE on one cannot be applied, because `_find` searches `existing`
+    and a pool row is not in it, so the verdict degrades to ADD rather than the gate
+    retiring a row in a file this write holds no lock on. `read_pool` is for a caller
+    that already holds the pool (the extractor, which reads it once per pass, and
+    tests): False keeps the old one-category behaviour and is what the interactive
+    `fact_add` path keeps, since the 0.8 cutoff was calibrated same-category.
     """
     m = mode_ or mode()
     if m == "off":
         return "add", None
-    d = decide(entity, category, fact_text, existing)
+    if read_pool:
+        cross_category = [*cross_category,
+                          *entity_fact_pool(entity, exclude_category=category)]
+    d = decide(entity, category, fact_text, existing,
+               cross_category=cross_category)
     took = d.verdict
     if m == "shadow" or (m == "noop" and took == "update"):
         took = "add"

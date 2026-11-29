@@ -424,8 +424,8 @@ third), not on this row set.
 ~a third of the writes after the 09-23 rebuild restated a fact the entity
 already held in that category. `agent_mcp/fact_write_gate.py` sits after the
 verbatim guard in `_fact_add` (so the tool and post-capture) and in the
-extractor's `write_fact_file`: the lexically closest active fact in the same
-file (token Jaccard ≥ 0.3) is put to djev as one three-way `choice`, and the
+extractor's `write_fact_file`: the lexically closest active fact it is shown
+(token Jaccard ≥ 0.3) is put to djev as one three-way `choice`, and the
 write is **NOOP** at P(restated) ≥ 0.8 (nothing written, success returned),
 **UPDATE** when P(superseded) ≥ 0.3 *and* every word and number of the old fact
 appears in the new one (new appended, old stamped `expired_at` in the same
@@ -440,6 +440,26 @@ decision plus a measured LloydMemEval `knowledge_update` gain — the 402 logged
 `fact-write-gate.jsonl` beside `kg.sqlite`. Held out on 400 writes: 76/77 NOOPs
 right, 3/3 UPDATEs safe, djev p50 341 ms on the 37% of writes it is asked
 about — `eval/measurements/fact-write-gate-2026-09-25.md`.
+
+**2026-11-28 (#4680): what the gate is SHOWN widened; the bar did not move.** The
+pool was one (entity, category) file, so one claim restated under a SECOND category of
+the same entity reached an empty shortlist and was written — `Recorded LLM step` holds
+21 active rows created in 2026-11, all from one document, spread over five categories,
+and that restatement class is 1,159 of the 1,188 pairs the nightly improvement pass
+found on 2026-11-28. `gate_write` now also judges the write against
+`entity_fact_pool` — the entity's active rows in its other categories, read off
+`facts_idx` — and the extractor additionally shows each category group the facts THIS
+run kept for the entity in the other groups (`_run_kept`), because a file is indexed
+only after it is written and so the store cannot answer that mid-run. Three things did
+not change: the thresholds and `SHORTLIST_K = 1`, which the 400-write holdout
+calibrated on one same-category candidate, so a pool candidate gets NOOP only at
+P(restated) ≥ 0.8 and a fact naming a different value is still an ADD; the fail-open,
+now including a pool read that cannot be served, which yields the narrow view rather
+than blocking a write; and expire-never, because a candidate from another file is not
+in the list `_apply_write` may stamp — a pool-named UPDATE degrades to ADD rather than
+retiring a row in a file the write holds no lock on. The interactive `fact_add` path
+passes `read_pool=False` and still judges its own category: the 0.8 cutoff was measured
+same-category, and widening it there is owed to whoever owns capture.
 
 ---
 

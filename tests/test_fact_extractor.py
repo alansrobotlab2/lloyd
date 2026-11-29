@@ -2257,3 +2257,246 @@ def test_the_mcp_fact_add_route_refuses_an_ellipsis_suffixed_name(tmp_path, monk
     monkeypatch.undo()
     kg_store.reset()
     _shared._invalidate_entity_dirs_cache()
+
+# ========== #4680: what the nightly extractor's batch is judged against =======
+# `test_case_and_padding_variants_refuse_on_the_stores_own_key` above is the
+# VERBATIM half of the story: the writer refuses what `text_hash` says is one claim,
+# which is #499's guard and #1144's hold. These cover the semantic half — the two copies are
+# NOT byte-identical, so only the #1487 gate can catch them, and until #4680 both
+# pools that gate reads were one category wide. The live shape: 21 active rows in
+# `Recorded LLM step`, all from `projects/lloyd/channel-eval/ai-engineer.md`, spread
+# over `state`, `goal`, `general`, `skill` and `preference` — one claim restated 21
+# ways, none of them ever compared with the others.
+
+#: One claim and a re-spelling of it. Not a hash twin: `kg_store.text_hash` is strip +
+#: casefold + sha256, so `nightly` against `every night` is a different key — #499's
+#: verbatim guard cannot be what catches this pair. `gate._overlap` keeps 6 of the 9
+#: tokens it counts across the two, 0.67, clearing `SHORTLIST_FLOOR` (0.30).
+CLAIM = "the vault is re-indexed nightly at 03:17"
+CLAIM_RESTATED = "the vault is re-indexed every night at 03:17"
+#: A second claim from the same document that shares no token with the first, so
+#: `_overlap` is 0.0 and the shortlist is empty: the gate must not be consulted at all.
+OTHER_CLAIM = ("the worker's retry policy caps attempts at three with exponential "
+               "backoff on a 5xx response")
+
+
+def _arm_gate(monkeypatch, probs):
+    """Arm the shipped gate and stub djev at its one seam, counting the asks.
+
+    Armed through the module attribute rather than the environment, because `mode()`
+    is called inside `gate_write` and `agent_mcp.facts` holds its own reference to the
+    same module object: patching `fact_write_gate.mode` reaches every caller. The
+    shipped mode is `noop` and this arms `noop`, so no test here needs
+    `config.yaml` — a value a round may not move anyway.
+
+    Only `app.djev.ask_sync` is replaced, so the extractor's real
+    `_gate_paraphrases` and the real `gate_write`/`decide`/`shortlist` chain run.
+    """
+    import agent_mcp.fact_write_gate as gate
+    from app import djev
+
+    calls = []
+
+    def fake(state, questions, **kw):   # `ask()` passes both POSITIONALLY
+        calls.append({"state": state, "questions": list(questions or {})})
+        # Built through `djev._build`, the client's own parse: `ask()` reads the
+        # resulting object's fields, so returning the wire dict here would be caught
+        # as an exception and fail open to ADD — the test would then measure nothing.
+        return djev._build(
+            {"answers": {q: {"type": "choice",
+                             "choice": max(probs, key=probs.get),
+                             "confidence": max(probs.values()),
+                             "probabilities": dict(probs)}
+                         for q in (questions or {})},
+             "diagnostics": {"questions": {
+                 q: {"label_mass": 0.97, "argmax_is_label": True}
+                 for q in (questions or {})}}},
+            12.0, None, kw.get("seam", ""))
+
+    monkeypatch.setattr(gate, "mode", lambda: "noop")
+    monkeypatch.setattr(djev, "ask_sync", fake)
+    return calls
+
+
+def _fact_texts(e, category):
+    """The FACT texts in `Alan-<category>.md`, or [] when the file was never written.
+
+    Written as [] for a missing file because the interesting assertion is "this write
+    deposited no fact", which is true both when the file is absent and when the batch
+    came back empty and `write_fact_file` still laid down a front-matter-only file —
+    the latter is the pre-existing behaviour of an all-held-back batch (`_refuse_held_
+    facts` reaches the same path) and is not what these tests are about.
+    """
+    p = e.facts_dir / "Alan" / f"Alan-{category}.md"
+    if not p.exists():
+        return []
+    return [r["fact"] for r in _facts_in_file(p)]
+
+
+def _seed_other_category(e, category, *facts):
+    """Put one of the entity's OTHER category files on disk and in `facts_idx`.
+
+    The pool the gate reads is the store's, not the tree's (`entity_fact_pool` goes
+    through `app.kg_store`), so a pool test has to index the file it seeds — writing
+    it alone would leave the pool empty and the test would pass for the wrong reason.
+    """
+    from app import fact_ids
+    st = kg_store.store()   # the fixture's `configure()` provisioned the schema
+    st.entities.register("Alan")
+    d = e.facts_dir / "Alan"
+    d.mkdir(exist_ok=True)
+    rows = [{"id": fact_ids.category_prefix(category) + f"{i:03d}",
+             "category": category, "fact": t, "confidence": 0.9,
+             "created_at": "2026-11-01T00:00:00"}
+            for i, t in enumerate(facts, 1)]
+    path = d / f"Alan-{category}.md"
+    path.write_text("---\n" + yaml.safe_dump({"entity": "Alan",
+                                             "category": category, "facts": rows},
+                                            sort_keys=False) + "---\n",
+                    encoding="utf-8")
+    st.facts_idx.update_file(path, root=e.facts_dir)
+    return path
+
+
+def test_one_claim_restated_into_a_second_category_writes_one_file(extractor,
+                                                                   monkeypatch):
+    """Clause 2, the batch half: the keeps pool crosses categories as well.
+
+    `write_fact_file` is called once per (entity, category) group, and until #4680
+    each group's pool was that group's own file plus its own keeps. So one document
+    filing the same claim under `general` and again under `state` produced two writes:
+    the second group found an empty `state` file, the shortlist came back empty, djev
+    was never asked, and the store gained a second active statement of one claim. The
+    store cannot carry the missing knowledge either — a file is indexed only after it
+    is written (`_index_and_link`), so a pool read inside the same run cannot see what
+    an earlier group kept. Hence `_run_kept`: this run's keeps for the entity, in the
+    categories OTHER than the group's, join the pool the gate is shown.
+
+    One fact on disk, one file, and djev asked exactly once — on the second write,
+    with the first one's claim and its category named on the canvas.
+    """
+    e = extractor
+    calls = _arm_gate(monkeypatch, {"different": 0.02, "restated": 0.97,
+                                    "superseded": 0.01})
+    first = {"fact": CLAIM, "category": "general", "confidence": 0.9}
+    second = {"fact": CLAIM_RESTATED, "category": "state", "confidence": 0.9}
+    assign_ids([first], "general")
+    assign_ids([second], "state")
+    e.write_fact_file("Alan", "general", {"facts": [first]}, source_doc="t.md")
+    e.write_fact_file("Alan", "state", {"facts": [second]}, source_doc="t.md")
+    assert _fact_texts(e, "general") == [CLAIM]
+    assert _fact_texts(e, "state") == [], (
+        "the restatement was held back: the entity holds the claim once")
+    assert [r["fact"] for r in
+            kg_store.store().facts_idx.for_entity("Alan", include_expired=True)] == \
+        [CLAIM], "one active row for one claim"
+    assert len(calls) == 1, calls
+    # The canvas names the category being WRITTEN (`state`) and carries the earlier
+    # group's claim: the pool widened, the target did not.
+    assert CLAIM in calls[0]["state"], calls[0]["state"][:400]
+    assert "Category: state" in calls[0]["state"], calls[0]["state"][:200]
+
+
+def test_a_different_claim_in_a_second_category_still_writes(extractor, monkeypatch):
+    """Clause 3's other side, on the path that writes: widening is not a cap.
+
+    Same two groups, same armed gate, one fact swapped for a claim that shares no
+    token with the first. `_overlap` scores it 0.0, the shortlist is empty, djev is
+    never consulted, and both files are written — the behaviour
+    `test_a_different_category_still_gets_a_genuinely_new_fact` and
+    `test_case_and_padding_variants_refuse_on_the_stores_own_key` have always required
+    of a text-keyed guard, now required of a SEMANTIC one. A widening that collapsed
+    different claims into one row would be a data-loss bug wearing a dedupe's clothes,
+    and the answer to "did the wider pool start eating real facts?" is the night's
+    `noop` rows in `fact-write-gate.jsonl`, never a lowered threshold.
+    """
+    e = extractor
+    calls = _arm_gate(monkeypatch, {"different": 0.02, "restated": 0.97,
+                                    "superseded": 0.01})
+    first = {"fact": CLAIM, "category": "general", "confidence": 0.9}
+    second = {"fact": OTHER_CLAIM, "category": "state", "confidence": 0.9}
+    assign_ids([first], "general")
+    assign_ids([second], "state")
+    e.write_fact_file("Alan", "general", {"facts": [first]}, source_doc="t.md")
+    e.write_fact_file("Alan", "state", {"facts": [second]}, source_doc="t.md")
+    assert _fact_texts(e, "general") == [CLAIM]
+    assert _fact_texts(e, "state") == [OTHER_CLAIM]
+    assert calls == [], "nothing overlapped, so the gate never consulted djev"
+
+
+def test_a_store_row_in_another_category_suppresses_the_write_without_retiring_it(
+        extractor, monkeypatch):
+    """Clause 2's store half and clause 5 on the writing path, in one test.
+
+    The entity's `goal` file already states the claim and is already indexed; the
+    extractor is handed a re-spelling of it for `state`. Pre-#4680 the pool was the
+    `state` file, which did not exist yet, so the write went in and the entity held one
+    claim twice — the shape the nightly record has been counting as ~1,160
+    `lineage_pairs` of 1,188 pairs. Now `entity_fact_pool` supplies the goal row, djev
+    is asked once, and the write is held back.
+
+    And the goal row is untouched afterwards, `expired_at` and `invalid_at` both null:
+    suppressing a write is not retiring a row, and under the shipped `noop` mode the
+    pool never gets to do the second thing. The two texts are not byte-identical —
+    asserted from the store's own key — so this is the gate's semantics doing the work,
+    not #499's hash.
+    """
+    import agent_mcp.fact_write_gate as gate
+    e = extractor
+    _seed_other_category(e, "goal", CLAIM)
+    assert kg_store.text_hash(CLAIM) != kg_store.text_hash(CLAIM_RESTATED), (
+        "a hash twin would be #499's answer, not the gate's")
+    assert [r["fact"] for r in gate.entity_fact_pool("Alan",
+                                                     exclude_category="state")] == \
+        [CLAIM], "the pool is what makes the prior copy visible to this write"
+    calls = _arm_gate(monkeypatch, {"different": 0.02, "restated": 0.97,
+                                    "superseded": 0.01})
+    fact = {"fact": CLAIM_RESTATED, "category": "state", "confidence": 0.9}
+    assign_ids([fact], "state")
+    e.write_fact_file("Alan", "state", {"facts": [fact]}, source_doc="t.md")
+    assert _fact_texts(e, "state") == [], (
+        "the restatement reached the store pool and was held back")
+    assert len(calls) == 1, calls
+    assert CLAIM in calls[0]["state"], calls[0]["state"][:400]
+    assert "Category: state" in calls[0]["state"], calls[0]["state"][:200]
+    after = kg_store.store().facts_idx.for_entity("Alan", include_expired=True)
+    assert [r["fact"] for r in after] == [CLAIM], after
+    assert after[0]["expired_at"] is None and after[0]["invalid_at"] is None, after[0]
+
+
+def test_a_batch_keep_is_visible_to_the_next_category_with_no_store_to_read(
+        extractor, monkeypatch):
+    """Clause 2's `*and*`: the same-batch keeps are a second pool, not the store's.
+
+    With `fx._kg_store` raising, this run cannot reach `facts_idx` at all — which is
+    also the case any time the store is unavailable, and `entity_fact_pool`'s own
+    fail-open answers an empty pool rather than raising. If the cross-category set were
+    only ever the store's, one document restating one claim into two categories would
+    deposit two facts the moment the store was unreadable, and the fix would be as
+    fragile as the store is available. It is not: `_run_kept` carries the first
+    group's kept fact inside the process, the second group is judged against it, and
+    the restatement is held back.
+
+    Same armed gate and same two writes as
+    `test_one_claim_restated_into_a_second_category_writes_one_file`; the only
+    difference is that the store cannot be read.
+    """
+    from app import kg_store as ks
+    e = extractor
+
+    def no_store():
+        raise ks.StoreUnavailable("kg.sqlite is not there")
+
+    monkeypatch.setattr(fx, "_kg_store", no_store)
+    calls = _arm_gate(monkeypatch, {"different": 0.02, "restated": 0.97,
+                                    "superseded": 0.01})
+    first = {"fact": CLAIM, "category": "general", "confidence": 0.9}
+    second = {"fact": CLAIM_RESTATED, "category": "state", "confidence": 0.9}
+    assign_ids([first], "general")
+    assign_ids([second], "state")
+    e.write_fact_file("Alan", "general", {"facts": [first]}, source_doc="t.md")
+    e.write_fact_file("Alan", "state", {"facts": [second]}, source_doc="t.md")
+    assert _fact_texts(e, "general") == [CLAIM]
+    assert _fact_texts(e, "state") == [], (
+        "the batch keep is the pool when the store cannot be the one")
+    assert len(calls) == 1, calls

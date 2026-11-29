@@ -256,6 +256,13 @@ class FactExtractor:
         # on-disk row is still there to keep its own date — which is why the
         # stamp site treats an empty archive as "this fact is new".
         self.created_at_archive: dict = {}
+        # #4680: the facts this run has already written, per entity, so a later
+        # category group of the SAME run is judged against them. `_gate_paraphrases`
+        # is called once per (entity, category) group, and the group's own `pool`
+        # cannot see another group's keeps; the store cannot either, because a file is
+        # indexed only after it is written. One instance per run, so this lives exactly
+        # as long as the run whose restatements it is meant to catch.
+        self._run_kept: dict = {}
     
     def _chunk_content(self, content: str, start: int = 0) -> list:
         """Window ONE pass over a document.
@@ -790,6 +797,22 @@ class FactExtractor:
         atomic write as the fact replacing it. Each kept fact joins the pool
         the next one is judged against, so a batch cannot restate itself.
         Off (the default) or any failure to load the gate: the list unchanged.
+
+        Two pools, since #4680, because this grouping is where the blind spot lived.
+        `pool` is the category file's rows plus this batch's keeps — the only rows an
+        UPDATE may stamp — and `other` is the entity's active rows in its OTHER
+        categories, which the incoming fact is judged against as well. Grouping by
+        category is what let one document (`projects/lloyd/channel-eval/ai-engineer.md`)
+        restate one claim into `state`, `goal`, `general`, `skill` and `preference` of
+        `Recorded LLM step` and deposit 21 active rows: the batch judge never compared
+        a `state` restatement with the `goal` one filed beside it, and the gate on the
+        write itself only ever saw the one file it was about to write. `read_pool=False`
+        because the pool is read ONCE per (entity, category) group here and handed in,
+        not once per fact — a pass's new facts land in `facts_idx` only when the next
+        index runs, so a per-fact read returns the same rows and costs a store open
+        each time. Widening the pool moves no bar: a cross-category candidate is
+        suppressed at the same calibrated cutoff, and one that merely resembles the
+        new fact is still an ADD.
         """
         try:
             from agent_mcp import fact_write_gate
@@ -798,6 +821,17 @@ class FactExtractor:
         except Exception:  # noqa: BLE001 — the gate never costs the write
             return new_facts
         pool = [f for f in existing if isinstance(f, dict)]
+        other = fact_write_gate.entity_fact_pool(entity,
+                                                 exclude_category=category)
+        # What this pass has already kept for the entity, in the categories OTHER
+        # than this group's. The store cannot answer that — the file this run writes
+        # is not indexed until `_index_and_link` gets it — so the batch keeps have to
+        # be carried here or one document restating one claim into two categories is
+        # two writes, which is the shape that deposited 21 rows in
+        # `Recorded LLM step`. Same-category keeps are NOT repeated here: `pool`
+        # holds them and remains the only thing an UPDATE may stamp.
+        keeps = self._run_kept.setdefault(entity, [])
+        elsewhere = [k for k in keeps if k.get("category") != category]
         kept = []
         for nf in new_facts:
             if not isinstance(nf, dict):
@@ -805,11 +839,15 @@ class FactExtractor:
                 continue
             took, _ = fact_write_gate.gate_write(
                 entity, category, str(nf.get("fact") or ""), pool,
+                cross_category=[*other, *elsewhere], read_pool=False,
                 now_iso=now_iso, source_doc=source_doc)
             if took == "noop":
                 continue
             kept.append(nf)
             pool.append(nf)
+            keeps.append(nf)
+            if nf.get("category") != category:
+                elsewhere.append(nf)
         if len(kept) < len(new_facts):
             print(f"  ⤫ {entity}-{category}: write gate held back "
                   f"{len(new_facts) - len(kept)} restatement(s)")

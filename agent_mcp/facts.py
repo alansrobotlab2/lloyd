@@ -680,9 +680,20 @@ def _fact_add(params: dict) -> dict:
             # verbatim guard, so byte-identical re-statements are still answered
             # by #499 and never cost a djev call; inside the lock, so an UPDATE's
             # expiry lands in the same atomic write as the fact replacing it.
+            # `read_pool=False` keeps this path JUDGING against its own category, the
+            # shape the 0.8 NOOP cutoff was calibrated on (`eval/measurements/
+            # fact-write-gate-2026-09-25.md`: 160 hand-labelled same-category replay
+            # pairs). #4680 widened the pool for the nightly extraction path, where the
+            # damage is measured — 21 active rows of one claim in `Recorded LLM step`,
+            # restated across five categories by one document — and whether a
+            # hand-written `fact_add` should be suppressed by a fact in a DIFFERENT
+            # category of the same entity is a separate scope call for whoever owns
+            # capture, informed by the `noop` rows in `fact-write-gate.jsonl`. Named
+            # here rather than left to the default so whoever widens it does it from the
+            # calibration file, not from a constant's value.
             took, decision = fact_write_gate.gate_write(
-                entity, category, fact_text, existing, now_iso=now_iso,
-                source_doc=source_doc,
+                entity, category, fact_text, existing, read_pool=False,
+                now_iso=now_iso, source_doc=source_doc,
                 mode_="off" if params.get("write_gate") == "off" else None)
             if took == "noop":
                 return _noop_result(entity, category, decision)

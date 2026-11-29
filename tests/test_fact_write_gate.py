@@ -1522,3 +1522,333 @@ def test_the_b_note_ends_on_the_bar_and_the_gate_is_still_noop():
     cfg = yaml.safe_load((ROOT / "config.yaml").read_text(encoding="utf-8"))
     assert cfg["knowledge_graph"]["write_gate"]["mode"] == "noop", (
         "measurement (b) does not arm the gate: arming is Alan's ship action")
+
+# ================ #4680: what a write is JUDGED against ======================
+# Everything above is #1487's calibration of the gate on ONE file's rows. These tests
+# widen the pool a write is judged against — the entity's active facts across its
+# categories — and hold the bar exactly where the 400-write holdout put it
+# (`eval/measurements/fact-write-gate-2026-09-25.md`: the 0.8 NOOP cutoff,
+# `SHORTLIST_K = 1`, the same one `choice` question). The live shape that motivated
+# them: `Recorded LLM step` holds 21 active rows created in 2026-11, all from
+# `projects/lloyd/channel-eval/ai-engineer.md`, spread over `state`, `goal`,
+# `general`, `skill` and `preference`. Every one of those writes reached an empty
+# shortlist, because the file being written held none of the earlier copies.
+
+#: `PARAPHRASE` with one filler word appended: 12 of `PARAPHRASE`'s own 12 kept
+#: tokens (`gate.tokens` drops tokens under 3 chars, digit runs and the stopword
+#: list), so `jaccard` is 12/13 = 0.9231, far over `SHORTLIST_FLOOR` 0.30, and
+#: `text_hash` differs because the texts differ in content. The same claim, one file
+#: over.
+RESTAT_AIM = PARAPHRASE + " again"
+#: Same subject, one shared token fewer's worth of difference, and a different value
+#: named (`decode`, where the pool row says `prefill`): 11 of 13 = 0.8462, so it is
+#: shortlisted and put to djev — and it is a fact worth having, so it has to survive
+#: as an ADD when djev answers `different`.
+RESTAT_OTHER_VALUE = ("stream_chat races SSE line reads against a cancel event to "
+                      "allow stopping during decode")
+
+
+def _index_other_category(root, category, *texts):
+    """Write and INDEX one of the entity's OTHER category files.
+
+    A row that exists only in a fact file is invisible to the pool, which reads
+    `facts_idx`, so a pool test indexes rather than merely writing. The ids come from
+    `app.fact_ids` because `shortlist` passes a candidate's own id through as the
+    UPDATE target, and a fixture that invented them would be asserting on its own
+    spelling.
+    """
+    from app import fact_ids
+    path = root / ENTITY / f"{ENTITY}-{category}.md"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    rows = [{"id": f"{fact_ids.category_prefix(category)}{i:03d}",
+             "category": category, "fact": t, "confidence": 0.9,
+             "created_at": "2026-11-01T00:00:00"}
+            for i, t in enumerate(texts, 1)]
+    path.write_text("---\n" + yaml.safe_dump({"entity": ENTITY, "category": category,
+                                             "facts": rows}, sort_keys=False)
+                    + "---\n", encoding="utf-8")
+    kg_store.store().facts_idx.update_file(path, root=root)
+    return path
+
+
+def test_a_restatement_filed_under_another_category_reaches_the_decision(
+        tree, monkeypatch):
+    """Clause 1: the pool a write is judged against is the ENTITY's, not the file's.
+
+    `Zedlink-preference.md` holds the claim; `Zedlink-state.md`, the file this write
+    would create, holds nothing at all. Pre-#4680 `_fact_add` handed `gate_write` that
+    empty state list, the shortlist came back empty (`reason: no_candidates`), djev was
+    never asked, and the write went in — the entity gained a second active statement of
+    one claim, which is how `Recorded LLM step` reached 21 rows. Now the pool carries
+    the preference row, the shortlist is one deep, djev is asked once, and the verdict
+    is honoured as a NOOP.
+
+    The NOOP lands on the file the write was aimed at, not the file the candidate came
+    from: no `Zedlink-state.md` exists afterwards, and the preference row is still the
+    only one. The fact count on disk does not grow because an ADD was suppressed;
+    nothing was removed, which is clause 5's ground.
+    """
+    root = tree
+    assert gate.entity_fact_pool(ENTITY, exclude_category=CAT) == [], (
+        "nothing else is indexed for this entity, so the pool is honestly empty")
+    _index_other_category(root, "preference", PARAPHRASE)
+    pool = gate.entity_fact_pool(ENTITY, exclude_category=CAT)
+    assert [r["fact"] for r in pool] == [PARAPHRASE], pool
+    assert pool[0]["category"] == "preference"
+    assert gate.entity_fact_pool(ENTITY, exclude_category="preference") == [], (
+        "the pool is the entity's OTHER categories, never the caller's own")
+    fake = _arm(monkeypatch, "noop", Djev(RESTATED))
+    verdict, decision = gate.gate_write(ENTITY, CAT, RESTAT_AIM, [], mode_="noop",
+                                        now_iso="2026-11-29T00:00:00",
+                                        source_doc="x.md")
+    assert (verdict, decision.verdict) == ("noop", "noop"), (verdict, decision)
+    assert len(fake.calls) == 1, (
+        "a pool candidate has to reach djev; an empty shortlist is ADD without "
+        "asking, which is the miss that wrote those 21 rows")
+    # The canvas names the TARGET category and carries the pool row's text: what got
+    # wider is what it is compared against, not what is being written.
+    assert PARAPHRASE in fake.calls[0]["state"], fake.calls[0]["state"][:400]
+    assert "Category: state" in fake.calls[0]["state"], fake.calls[0]["state"][:200]
+    assert decision.candidates[0]["category"] == "preference"
+    assert not (root / ENTITY / f"{ENTITY}-state.md").exists(), (
+        "a suppressed write leaves no file behind")
+    assert [x["fact"] for x in _rows()] == [PARAPHRASE], _rows()
+
+
+def test_the_widened_pool_suppresses_only_at_the_noop_cutoff(tree, monkeypatch):
+    """Clause 3: a wider pool, an identical bar, `SHORTLIST_K = 1` untouched.
+
+    One pool row, the same shortlist, `restated` either side of `NOOP_THRESHOLD`, and
+    the verdicts split there and nowhere else: the pool changes WHO IS ASKED and never
+    WHAT HAS TO BE PROVEN. The third case is the operational one — a new fact that
+    overlaps the pool row at 0.8462 but names a different value is shortlisted, put to
+    djev, answered `different`, and written. A widening that suppressed THAT would be a
+    data-loss bug wearing a dedupe's clothes.
+
+    `SHORTLIST_K` and both thresholds are asserted from the module, not a fixture: were
+    the candidate count 6 again, this calibration would no longer apply — on the
+    400-write holdout 12 of 81 NOOPs dropped a detail the new fact carried with up to 6
+    candidates on one canvas, against 1 of 77 with one.
+    """
+    root = tree
+    assert (gate.NOOP_THRESHOLD, gate.UPDATE_THRESHOLD) == (0.8, 0.3)
+    assert (gate.SHORTLIST_K, gate.SHORTLIST_FLOOR, gate.LABEL_MASS_FLOOR) == \
+        (1, 0.30, 0.30)
+    _index_other_category(root, "preference", PARAPHRASE)
+    assert round(gate.jaccard(gate.tokens(RESTAT_AIM),
+                               gate.tokens(PARAPHRASE)), 4) == 0.9231, (
+        "12 of the 13 tokens the two texts keep between them")
+    assert round(gate.jaccard(gate.tokens(RESTAT_OTHER_VALUE),
+                              gate.tokens(PARAPHRASE)), 4) == 0.8462
+    assert gate.jaccard(gate.tokens(OTHER), gate.tokens(PARAPHRASE)) == 0.0, (
+        "an unrelated fact is never shortlisted, from the pool or from the file")
+    for text, probs, expected in (
+            (RESTAT_AIM, {"different": 0.05, "restated": 0.79,
+                          "superseded": 0.16}, "add"),
+            (RESTAT_AIM, {"different": 0.02, "restated": 0.80,
+                          "superseded": 0.18}, "noop"),
+            (RESTAT_OTHER_VALUE, DIFFERENT, "add")):
+        fake = _arm(monkeypatch, "noop", Djev(probs))
+        verdict, decision = gate.gate_write(ENTITY, CAT, text, [], mode_="noop",
+                                            now_iso="2026-11-29T00:00:00",
+                                            source_doc="x.md")
+        assert verdict == expected, (text, probs, verdict)
+        assert len(fake.calls) == 1, "a shortlisted pool row is always put to djev"
+        assert len(decision.candidates) == 1, (
+            "one candidate reaches the canvas whether it came from the file or the pool")
+        assert decision.candidates[0]["category"] == "preference"
+        # The marker is on the candidate in the decision; `as_dict()` projects
+        # candidates to fact_id/fact/jaccard, so what the log carries instead is the
+        # candidate's fact_id, whose `pref` prefix already names its category.
+        assert decision.candidates[0][gate.CROSS_CATEGORY_KEY] is True
+        # `as_dict` projects candidates to fact_id/fact/jaccard, so the published
+        # row cannot carry the marker — but the id it does publish, `pref001`, already
+        # names the FILE a suppression was judged against.
+        assert decision.as_dict()["candidates"][0]["fact_id"] == "pref001"
+        assert decision.candidates[0]["jaccard"] >= gate.SHORTLIST_FLOOR
+    # `gate_write` decides; the CALLER writes an ADD. What this loop proves is that
+    # the two restatements were refused and the different claim was not, at one
+    # threshold, with one candidate each time.
+    assert root is not None
+
+
+def test_a_pool_named_update_writes_the_fact_and_stamps_nothing(tree, monkeypatch):
+    """Clause 5's floor: the widened pool may SUPPRESS, it may not RETIRE.
+
+    `mode_="on"` — the reserved mode, forced by argument so the shipped `noop` is not
+    what is being measured — turns a `superseded` verdict into an `update`: append the
+    new fact and stamp `expired_at` on the one fact the decision named. When that fact
+    arrived through `cross_category` it lives in `Zedlink-preference.md`, a file this
+    write holds no lock on: `_apply_write` searches the list it was handed, finds no
+    such row, and the verdict degrades to ADD. The fact is written and nothing is
+    expired, which is #499's expire-never ruling surviving the change that let the gate
+    see other files at all.
+    """
+    root = tree
+    _index_other_category(root, "preference", PARAPHRASE)
+    _arm(monkeypatch, "on", Djev(SUPERSEDED))
+    verdict, decision = gate.gate_write(ENTITY, CAT, RESTAT_AIM, [], mode_="on",
+                                        now_iso="2026-11-29T00:00:00",
+                                        source_doc="x.md")
+    assert verdict == "add", "a pool candidate cannot be an UPDATE target"
+    assert decision.verdict == "update", decision.verdict
+    assert decision.reason.startswith("superseded p=0.700"), decision.reason
+    assert decision.target["fact_id"] == "pref001", decision.target
+    # The write itself is the caller's to perform on an ADD; what the gate owes is
+    # that it did not expire the row it cannot see inside.
+    pref = [x for x in _rows() if x["category"] == "preference"]
+    assert len(pref) == 1 and pref[0]["expired_at"] is None \
+        and pref[0]["invalid_at"] is None, pref
+
+
+def test_the_widened_pool_changes_nothing_when_djev_cannot_answer(tree,
+                                                                  monkeypatch):
+    """Clause 4, the djev half: more candidates, not a new power to block a write.
+
+    The pool row is shortlisted, so the call is made; then djev raises, returns no
+    payload at all, returns one with no answers, or splits 0.50/0.50 between `restated`
+    and `different`. Every one of those is ADD and is reported as a fail-open ADD, so a
+    reviewer reading `fact-write-gate.jsonl` can tell them apart from a judgement. The
+    widened pool had to leave that exactly as #1487 shipped it: the only
+    reason a 3-second stall is allowed on a write path at all is that a stall costs a
+    duplicate and never a write. (The late-partial shape is #1487's own `ask()` test,
+    which this change does not touch.)
+    """
+    root = tree
+    _index_other_category(root, "preference", PARAPHRASE)
+    empty_canvas = lambda *a, **kw: djev._build(  # noqa: E731 - one use, one shape
+        {"answers": {}, "diagnostics": {}}, 12.0, None, gate.SEAM)
+    for name, stub, reason, ids in (
+            ("raises", lambda *a, **kw: (_ for _ in ()).throw(
+                RuntimeError("GPU 2 busy")), "error:RuntimeError", []),
+            ("no-payload", lambda *a, **kw: None, "djev_failed", ["pref001"]),
+            ("no-answers", empty_canvas, "below_threshold", ["pref001"]),
+            ("half-split", Djev({"different": 0.5, "restated": 0.5}),
+             "below_threshold", ["pref001"])):
+        _arm(monkeypatch, "noop", stub)
+        verdict, decision = gate.gate_write(ENTITY, CAT, RESTAT_AIM, [],
+                                            mode_="noop",
+                                            now_iso="2026-11-29T00:00:00",
+                                            source_doc="x.md")
+        assert verdict == "add", (name, verdict, decision.reason)
+        assert decision.reason == reason, (name, decision.reason)
+        # Three of the four shortlisted the pool row and then could not act on it: the
+        # write was held open by the missing answer, never by an empty comparison. The
+        # raising case carries no candidates at all, because #1487's exception path
+        # returns a bare Decision — the verdict is ADD either way.
+        assert [c.get("id") for c in decision.candidates] == ids, (
+            name, decision.candidates)
+
+
+def test_a_pool_read_that_cannot_be_served_fails_open_to_the_narrow_view(
+        tree, monkeypatch):
+    """Clause 4, the store half — a boundary #1487 never had to answer for.
+
+    The pool is a second system on the write path now (`kg.sqlite`), so it needs
+    djev's own direction of failure: a store that cannot be read yields an empty pool
+    and the gate decides on the rows it was handed, which is what it did before pools
+    existed. It must never turn a store outage into a blocked write, and it must not
+    raise either, because `_fact_add` wraps nothing around `gate_write` — an exception
+    out of the read would surface as a failed fact write.
+
+    `gate_write` is called with the file's own rows so this measures the POOL's
+    fail-open alone, not the store read `fact_add` makes for its verbatim check.
+    """
+    root = tree
+    _index_other_category(root, "preference", PARAPHRASE)
+    import app.kg_store as ks
+    monkeypatch.setattr(ks, "store",
+                        lambda: (_ for _ in ()).throw(
+                            ks.StoreUnavailable("no kg.sqlite here")))
+    fake = _arm(monkeypatch, "noop", Djev(RESTATED))
+    assert gate.entity_fact_pool(ENTITY, exclude_category=CAT) == []
+    verdict, decision = gate.gate_write(ENTITY, CAT, RESTAT_AIM, [], mode_="noop",
+                                        now_iso="2026-11-29T00:00:00",
+                                        source_doc="x.md")
+    assert verdict == "add" and decision.reason == "no_candidates", (verdict, decision)
+    assert decision.asked is False, (
+        "an unreadable pool is not a djev failure: nothing was ever asked")
+    assert fake.calls == [], "no pool, no candidate, so djev is never asked"
+
+
+def test_the_verbatim_guard_answers_first_with_a_pool_present(tree, monkeypatch):
+    """Clause 4, #499's half: widening the pool did not reorder the guards.
+
+    The store now holds a row that overlaps this text perfectly (`jaccard` 1.0), so a
+    byte-identical re-statement COULD be routed to djev and answered semantically. It
+    is not: the verbatim `(entity, text_hash)` refusal still runs first and names the
+    file, and the gate is never consulted. #1487 put itself after that guard
+    deliberately — a hash answers a byte twin for free — and a wider pool is no reason
+    to start spending a model call on one.
+    """
+    root = tree
+    _index_other_category(root, "preference", OLD)
+    assert gate.jaccard(gate.tokens(OLD), gate.tokens(OLD)) == 1.0
+    fake = _arm(monkeypatch, "noop", Djev(RESTATED))
+    r = _add(OLD)
+    assert r.get("duplicate") and r["verdict"] == "noop", r
+    assert fake.calls == [], "a byte-identical row is a hash answer, never a djev call"
+    assert not (root / ENTITY / f"{ENTITY}-state.md").exists()
+    # The two guards are independent, not redundant: asked directly about that same
+    # byte-identical text with no file list of its own, the gate DOES shortlist the pool
+    # row at jaccard 1.0 and put it to djev. The ordering above is `fact_add`'s choice,
+    # not the gate being unable to see the row.
+    verdict, decision = gate.gate_write(ENTITY, CAT, OLD, [], mode_="noop",
+                                        now_iso="2026-11-29T00:00:00",
+                                        source_doc="x.md")
+    assert len(fake.calls) == 1 and decision.asked, (verdict, decision.candidates)
+    assert decision.candidates[0]["jaccard"] == 1.0, decision.candidates
+
+
+def test_restatements_suppress_without_stamping_anything(tree, monkeypatch):
+    """Clause 5: under the shipped `noop` mode, suppressing is ALL the pool may do.
+
+    Four writes of one claim against one pool row in another category, every one
+    answered `noop`. Nothing is written; the preference row that suppressed them is
+    still active afterwards with `expired_at` and `invalid_at` both null, and the store
+    holds exactly the row it held before. This is the mode `config.yaml` ships —
+    asserted here rather than assumed, and `knowledge_graph.write_gate` sits in
+    `scripts/automod/spec.py::CONFIG_DENIED_KEYS`, so no round can move it — which is
+    why widening the pool cannot repair or retire the ~1,100 same-source rows already
+    active: #499's expire-never ruling stands through a wider READ.
+    """
+    cfg = yaml.safe_load((ROOT / "config.yaml").read_text(encoding="utf-8"))
+    assert cfg["knowledge_graph"]["write_gate"]["mode"] == "noop", (
+        "this test measures the shipped mode, not one it chose")
+    assert "CONFIG_DENIED_KEYS" in (ROOT / "scripts/automod/spec.py").read_text(
+        encoding="utf-8")
+    root = tree
+    _index_other_category(root, "preference", PARAPHRASE)
+    _arm(monkeypatch, "noop", Djev(RESTATED))
+    before = kg_store.store().facts_idx.count(active_only=True)
+    for _ in range(4):
+        verdict, decision = gate.gate_write(ENTITY, CAT, RESTAT_AIM, [], mode_="noop",
+                                            now_iso="2026-11-29T00:00:00",
+                                            source_doc="x.md")
+        assert verdict == "noop" and decision.verdict == "noop", (verdict, decision)
+    pref = [x for x in _rows() if x["category"] == "preference"]
+    assert len(pref) == 1, "suppressing created nothing"
+    assert pref[0]["expired_at"] is None and pref[0]["invalid_at"] is None, pref[0]
+    assert not (root / ENTITY / f"{ENTITY}-state.md").exists()
+    assert kg_store.store().facts_idx.count(active_only=True) == before
+
+
+def test_fact_add_still_judges_only_its_own_category(tree, monkeypatch):
+    """The scope call #4680 did NOT take, pinned so it stays a decision, not a default.
+
+    The 0.8 cutoff was measured on same-category pairs
+    (`eval/measurements/fact-write-gate-2026-09-25.md`: 160 hand-labelled replay
+    pairs). Whether a hand-written `fact_add` should be suppressed by a fact in a
+    DIFFERENT category of the same entity is the capture owner's call, informed by the
+    `noop` rows of `fact-write-gate.jsonl` — the item lists it as owed, so
+    `agent_mcp/facts.py` passes `read_pool=False`. This is the same pool row that
+    clause 1 suppresses on the nightly path; here the write lands and djev is never
+    consulted, which is what that argument buys and what breaks if it is dropped.
+    """
+    root = tree
+    _index_other_category(root, "preference", PARAPHRASE)
+    fake = _arm(monkeypatch, "noop", Djev(RESTATED))
+    r = _add(RESTAT_AIM)
+    assert r.get("success") and not r.get("skipped"), r
+    assert fake.calls == [], "fact_add's pool is the file it names, as calibrated"
+    assert [f["fact"] for f in _file_facts(root)] == [RESTAT_AIM]
