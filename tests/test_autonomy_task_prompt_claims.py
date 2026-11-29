@@ -984,6 +984,11 @@ LIVE_VAULT_NODES = frozenset({
     "test_the_contract_lives_in_files_tracked_on_the_vault_main",
     "test_the_map_covers_every_clause_the_item_numbers",
     "test_the_preflight_facts_of_the_kg_classifier_skill_reach_the_prompt",
+    # #4693: loads the LIVE `trajectory-skill-mining` procedure and the live #57 front matter, so
+    # both inputs are vault files another round or a nightly can edit mid-gate. The audit node
+    # below (`test_only_the_nodes_that_read_the_vault_carry_the_live_mark`) enforces the pairing
+    # in both directions, so a decorator and this line move together or the gate goes red.
+    "test_the_mining_job_is_actually_told_to_write_the_file_its_note_declares",
 })
 
 ENFORCED_NODES = frozenset({
@@ -1250,3 +1255,91 @@ def test_the_runner_delivers_the_cap_notice_to_the_engine(monkeypatch, tmp_path)
         "the stored user row is no longer the delivered prompt, so a later reader "
         "cannot tell from the session what a capped worker was told")
     assert autonomy.TOOL_CALL_CAP_NOTICE in stored_text
+
+
+@pytest.mark.live_vault
+def test_the_mining_job_is_actually_told_to_write_the_file_its_note_declares():
+    """Step 5 of the real `trajectory-skill-mining` skill survives into #57's rendered prompt.
+
+    The clause this closes is the one no other node in this repo covers: `#57`'s note now declares
+    `output_artifact: …/_pipeline/skills/mining-{date}.md`, and the ONLY thing that makes a
+    declaration more than a string is a run that writes the file — which reaches the run through
+    `_load_skill_content` -> `_build_task_prompt` and nothing else. Body prose in the task note
+    reaches no worker (`_build_task_prompt` splices the skill content and the front-matter
+    `description` only, the rule this whole file exists to pin), so an instruction left in the
+    note alone would leave the declaration binding to nothing. Sibling nodes above build prompts
+    from synthetic skill strings; none loads THIS skill.
+
+    `@live_vault` because both inputs are the live vault — `~/obsidian/autonomy/57-…md` for the
+    front matter and `~/obsidian/skills/trajectory-skill-mining/SKILL.md` for the procedure — and
+    neither is the tree under test. The gate deselects it; `pytest tests/` and the nightly run it,
+    which is the lane that notices a step being dropped from a procedure.
+
+    What is asserted is that a worker reading its prompt could carry out the instruction: the
+    heading, the exact file name it must produce, the four numbers it must record, the
+    empty-pass clause, and a way to reach the fuller shape. The shape lives in the sibling
+    `run-summary.md`, and `_load_skill_content` reads `SKILL.md` only — it does not fold siblings —
+    so either the sibling's text arrives folded in or the pointer naming it has to survive. Asserting
+    that one rather than the other is deliberate: which of the two works is a loader decision, and
+    the run's ability to find the shape is the thing #57's verdict depends on.
+    """
+    note = Path.home() / "obsidian" / "autonomy" / "57-nightly-trajectory-mining.md"
+    fm_text = note.read_text(encoding="utf-8").split("---")[1]
+    fields = {}
+    for ln in fm_text.splitlines():
+        if ln and not ln.startswith((" ", "-")) and ":" in ln:
+            k, _, v = ln.partition(":")
+            fields[k.strip()] = v.strip().strip("'\"")
+    declared = fields.get("output_artifact", "")
+    assert declared.endswith("/_pipeline/skills/mining-{date}.md"), (
+        f"#57 declares {declared!r}; the prompt-side instruction is only pinned against a "
+        "declaration in the shape #4693 landed")
+
+    task = {"id": int(fields["id"]), "name": fields.get("name", ""),
+            "model": fields.get("model", "primary"),
+            "skill_name": fields.get("skill_name", ""),
+            "description": "Mine trajectory data for error and success patterns."}
+    assert task["skill_name"] == "trajectory-skill-mining", (
+        f"#57 runs skill {task['skill_name']!r}; the instruction this node reads lives in "
+        "`skills/trajectory-skill-mining/SKILL.md`, so the two have to be the same skill")
+
+    skill = autonomy._load_skill_content(task["skill_name"])
+    assert skill, (
+        f"`_load_skill_content({task['skill_name']!r})` returned nothing, so the job's prompt "
+        "would carry no procedure at all and every assert below is moot")
+    prompt = autonomy._build_task_prompt(task, skill)
+
+    assert "### 5. Write the per-run summary" in prompt, (
+        "step 5 did not survive into the prompt the worker is handed")
+    assert prompt.index("### 5. Write the per-run summary") > prompt.index("### 4. Report"), (
+        "step 5 precedes the report step, so 'finish by writing this' is not what the worker "
+        "is being told")
+    assert "mining-<run-day>.md" in prompt, (
+        "the prompt does not name the file the note declares — a run cannot write a path it "
+        "is never given")
+    assert "the empty ones included" in prompt, (
+        "an empty pass is the pass most likely to run out of turns before saying anything, so "
+        "the instruction has to cover it in the prompt and not only in the sibling")
+    # The four fields cannot be asserted against the prompt and must not be: `_load_skill_content`
+    # (`app/autonomy.py:3590`) reads `SKILL.md` only and folds no sibling, so the prompt carries
+    # step 5's pointer and nothing of the sibling's text. What the worker can act on is therefore
+    # (a) the file name, the empty-pass clause and the pointer — all asserted above against the
+    # prompt — and (b) the sibling's own field list, asserted here against the file the pointer
+    # names, which the worker reaches by reading it.
+    sibling = (Path.home() / "obsidian" / "skills" / "trajectory-skill-mining"
+               / "run-summary.md")
+    sib_text = sibling.read_text(encoding="utf-8")
+    for field in ("run day", "input window", "patterns evaluated",
+                  "candidates written or skipped"):
+        assert field in sib_text, (
+            f"step 5's prompt-side pointer leads to `run-summary.md`, which does not name "
+            f"`{field}` — so no run could know to record it")
+    assert ("Step 5 — the per-run summary" in prompt or "`run-summary.md`" in prompt), (
+        "neither the shape itself nor the pointer to `run-summary.md` reached the prompt: the "
+        "loader folds neither, so a run would be told to write a file whose required contents "
+        "it cannot see")
+    # The declaration and the instruction have to name the same series, or the verdict weighs a
+    # file no instruction ever asks anyone to produce.
+    assert "mining-" in prompt and declared.startswith("/home/"), (
+        f"prompt-side file and declared path diverge: prompt writes `mining-<run-day>.md`, "
+        f"the note declares {declared!r}")

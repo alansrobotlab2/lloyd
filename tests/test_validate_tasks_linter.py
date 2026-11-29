@@ -973,16 +973,23 @@ def test_the_real_board_lints_clean_now_that_the_model_slot_check_is_live(tmp_pa
     naming the retired slot was #68, and the new check would have failed the strict
     rung over a task nobody runs.
 
-    "Clean" is now scoped to the classes this node is about, and the scoping is #4564's
-    doing, not a softening: its acceptance check states outright that after landing the
-    linter "still names 24, 48, 57, 58, 81, which is the point of a warning". A node that
-    asserted an empty warning block over the live board would therefore be asserting that
-    the class it now tolerates did not fire — green only while the check was broken. So the
-    block is read, every line in it is witnessed (a numbered task file that exists, naming
-    a real dependent, drawn from the five producers whose declaration is an open ruling),
-    and `#56` is named absent: that half is the item's acceptance check, and it can only be
-    taken over the real vault. The exit code follows the flag's meaning rather than a
-    number: `--strict` exits 2 because a warning printed, and 0 if none had.
+    "Clean" is scoped to the classes this node is about, and the scoping started as #4564's:
+    its acceptance check stated outright that after landing the linter "still names 24, 48,
+    57, 58, 81, which is the point of a warning", so a node asserting an empty warning block
+    over the live board would have been asserting that the class it tolerated had not fired —
+    green only while the check was broken. That set has since emptied: #24, #48 and #81 declared
+    on 2026-11-29 (#4689) and #57 and #58 on the same day (#4693), so the class now prints
+    nothing. What pins that is THIS node's `owed: set[str] = set()` with `assert blamed <= owed`
+    a few lines below — an empty set makes that assert demand every id absent, which is what the
+    populated set could never do — plus the acceptance-check asserts in
+    `test_the_last_two_undeclared_producers_now_name_a_file_the_engine_can_weigh`, which re-runs
+    the linter over the same board and names the two notes by file. What the live tree can still put
+    in the block is membership lag — a task file whose two doc rows have not been written yet —
+    which is why the block is still read and every line in it still witnessed (a numbered task
+    file that exists, naming a real dependent), and why `#56` is named absent: that half is the
+    item's acceptance check, and it can only be taken over the real vault. The exit code follows
+    the flag's meaning rather than a number: `--strict` exits 2 if a warning printed, 0 if none
+    did — which is what it does today.
 
     `@live_vault` for the standing reason (`pytest.ini:10-13`): the vault is written
     by nightly jobs and by `autonomy_write_task`, so the automod gate deselects this
@@ -1014,18 +1021,26 @@ def test_the_real_board_lints_clean_now_that_the_model_slot_check_is_live(tmp_pa
               if header is not None else [])
     assert not [w for w in warned if "model" in w or "requires_slot" in w], (
         f"the model-slot class #2632 closed is warning again: {warned}\n{out}")
-    assert all("UPSTREAM_NO_ARTIFACT" in w for w in warned), (
+    # The five-producer owed list #4564 wrote is EMPTY since 2026-11-29: #24, #48 and #81
+    # declared under #4689 and #57 and #58 under #4693, so this class has nothing left to
+    # tolerate. A subset assert over a populated set stayed green with all five back — which is
+    # how a tolerated class silently becomes the permanent one — so the ids are now demanded
+    # absent, and any line of this class over the live tree is a producer nobody has ruled on.
+    owed: set[str] = set()
+    upstream = [w for w in warned if "UPSTREAM_NO_ARTIFACT" in w]
+    blamed = {w.split(":", 1)[0].strip().split("-", 1)[0] for w in upstream}
+    assert blamed <= owed, f"an undeclared producer nobody has ruled on: {sorted(blamed)}"
+    # What the block MAY hold is membership lag — a task file whose two doc rows are not
+    # written yet — and nothing else. Naming the tolerated class here rather than asserting
+    # "every line is UPSTREAM" is what keeps this node from reddening on a nightly's gap.
+    assert all("DOC_MEMBERSHIP" in w or "DRIFT_UNCLOSED" in w
+               for w in warned if w not in upstream), (
         f"the live board gained a warning class with no node explaining it: {warned}\n{out}")
 
-    # Each UPSTREAM_NO_ARTIFACT line is witnessed, not waved through: the blamed file must
-    # be a numbered task file that exists, and its id must be one of the five producers whose
-    # per-run artifact is still an open ruling (#4564's owed list). A sixth id appearing here
-    # is a new producer nobody has ruled on, and a line naming a file the directory does not
+    # Each UPSTREAM_NO_ARTIFACT line is still witnessed, not waved through: the blamed file
+    # must be a numbered task file that exists, and a line naming a file the directory does not
     # hold is the linter lying.
-    owed = {"24", "48", "57", "58", "81"}
-    blamed = {w.split(":", 1)[0].strip().split("-", 1)[0] for w in warned}
-    assert blamed <= owed, f"an undeclared producer nobody has ruled on: {sorted(blamed)}"
-    for w in warned:
+    for w in upstream:
         subject = w.split(":", 1)[0].strip()
         assert (Path.home() / "obsidian" / "autonomy" / subject).is_file(), (
             f"{w}\nblames {subject}, which is not a task file under ~/obsidian/autonomy")
@@ -2572,9 +2587,15 @@ def test_the_warning_count_is_the_number_of_undeclared_producers(tmp_path):
     """The count is the bound clause 2 states: two undeclared producers, two lines, seven files.
 
     A per-file or per-edge count would make the fleet look bigger than it is and get this class
-    ignored; today's real number is five (24, 48, 57, 58, 81) out of ten producers, which is
-    only legible if one line means one gap. The three that stay quiet are each quiet for a
-    different reason: #38 declares its artifact, #39 and #90 are named by nobody.
+    ignored; the number over the real board is legible only if one line means one gap. That
+    number is ZERO as of 2026-11-29 — the ten producers a live `depends_on` points at all
+    declare, the last two (#57, #58) closing under #4693 — and it is pinned there by
+    `test_the_real_board_lints_clean_now_that_the_model_slot_check_is_live`'s
+    `owed: set[str] = set()` with `assert blamed <= owed`, plus the acceptance-check asserts in
+    `test_the_last_two_undeclared_producers_now_name_a_file_the_engine_can_weigh`, since a seeded
+    count like this one can never show the class emptying. The two seeded producers stay named and the three that stay quiet are
+    each quiet for a different reason: #38 declares its artifact, #39 and #90 are named by
+    nobody.
     """
     lint = Linter(tmp_path)
     lint.add("24-data-pipeline.md", id=24, name="Data Pipeline", status="up_next",
@@ -2673,3 +2694,254 @@ def test_the_new_class_joins_warnings_and_moves_no_exit_code_without_strict(tmp_
     assert "UPSTREAM_NO_ARTIFACT" not in declared_out, declared_out
     assert declared.run("--strict")[0] == 0, (
         "a board whose producers declare their artifacts must be clean under --strict too")
+
+
+# ──── #4693: the last two UPSTREAM_NO_ARTIFACT producers declare, one of them a file that ────
+# ──── does not exist until the next pass writes it                                     ────
+#
+# #4564 owned the ruling on the five producers a live `depends_on` pointed at, and closed with
+# 57 and 58 undecided. A closed item is not an owner, so this pass settles those two. The pair
+# is deliberately asymmetric, which is the part a reader must not smooth over:
+#
+#   #58 declares `.../_pipeline/skills/consolidation-{date}.md`, which the run ALREADY writes.
+#         Measured 2026-11-29: `consolidation-2026-11-28.md`, 12,293 B, mtime 2026-11-28
+#         03:23:54 -0800 (11:23:54Z), an unbroken daily series back to 2026-09-26. It declares no
+#         `artifact_complete_marker`: the report's front matter is `type`/`task`/`date`/
+#         `generated`/`skipped_by_verdict`, its one line beginning `status` is prose at :110, and
+#         the string `complete` occurs 0 times — the `48-entity-resolution-sweep.md` position.
+#   #57 writes NO single dated file. Its per-run output is the fan-out
+#         `candidates/candidate-<key>-<YYYYMMDD>.md` (one file per pattern key, so no `{date}`
+#         template names it: 79 candidate files on disk 2026-11-29, exactly one dated 20261128),
+#         `candidates/INDEX.md` (skipped by a zero-candidate pass, and
+#         `scripts/rebuild-skill-candidates-index.py` is a second writer) and
+#         `reviews/verdicts.jsonl` (appended to by `scripts/skill_verdicts.py` and
+#         `scripts/extract-trajectories.py` as well). The last two pass a bytes+mtime test on
+#         ANOTHER task's write, which is worse than nothing. So its skill procedure gained a step
+#         5, and until that pass runs the declared path names no file at all.
+#
+# Which is the seam the second node below sits on: the linter clears the class on the DECLARATION
+# (`validate_tasks.py:405` tests non-nullish only), while the engine's `_declared_artifact_evidence`
+# (`app/autonomy.py:4144`) additionally requires >=512 B and an mtime at or after run start. A
+# silent class is therefore not yet a weighted verdict.
+
+ARTIFACT_ROOT = Path.home() / "lloyd-data" / "_pipeline" / "skills"
+SKILL_PROCEDURE = Path.home() / "obsidian" / "skills" / "trajectory-skill-mining" / "SKILL.md"
+SKILL_RUN_SUMMARY = SKILL_PROCEDURE.parent / "run-summary.md"
+
+
+def _live_note(name: str) -> tuple[dict, str, str]:
+    """A live task note as (front matter, body, front matter as TEXT).
+
+    The text matters as well as the parsed mapping: `output_artifact` is asserted against the
+    line the engine's own reader would see, so a value that got re-flowed, quoted or commented
+    out cannot pass here while resolving to nothing downstream.
+    """
+    text = (Path.home() / "obsidian" / "autonomy" / name).read_text(encoding="utf-8")
+    head, _, body = text.partition("---\n")[2].partition("---\n")
+    return (yaml.safe_load(head) or {}), body, head
+
+
+def _fm_line(head_text: str, key: str) -> str | None:
+    """One top-level front-matter line's value, read as TEXT rather than through YAML."""
+    for ln in head_text.splitlines():
+        if ln.startswith(key + ":"):
+            return ln.split(":", 1)[1].strip().strip("'\"")
+    return None
+
+
+@live_vault
+def test_the_last_two_undeclared_producers_now_name_a_file_the_engine_can_weigh():
+    """Clauses 1-4 over the real board: both declare, and #58's file is already there to weigh.
+
+    `@live_vault` for the reason its siblings above carry it: this reads `~/obsidian/autonomy`,
+    `~/lloyd-data/_pipeline/skills` and `~/obsidian/skills/trajectory-skill-mining/`, none of
+    which is the tree under test, so the gate deselects it and a bare `pytest tests/` and the
+    nightly run it. The seeded node after this one pins the mechanism it merely observes.
+
+    #58: the template must resolve to bytes. Its `last_run` is
+    `2026-11-28T11:24:08.936660+00:00`, whose date half is 2026-11-28, and
+    `consolidation-2026-11-28.md` measured 12,293 B at mtime 11:23:54Z — inside that run. Only
+    existence and size are asserted: the engine's second question is mtime at or after *run
+    start*, a value no note front matter records, so the next pass's verdict is an owed check and
+    not something this node can re-derive.
+
+    #57: a declaration plus an instruction, never a file. `mining-<date>.md` did not exist when
+    this was written, and asserting its ABSENCE would go red the first night the fix works. What
+    is pinned is that the note says the instruction landed this pass and that the first binding
+    run is the next scheduled one, and that the procedure the run is actually handed tells it to
+    write the file on every pass, the empty ones included.
+    """
+    fm58, body58, head58 = _live_note("58-nightly-skill-consolidation.md")
+    declared58 = _fm_line(head58, "output_artifact") or ""
+    assert declared58.endswith("skills/consolidation-{date}.md"), (
+        f"clause 1: #58 declares {declared58!r}, not the consolidation series")
+    assert declared58.startswith("/home/"), (
+        "clause 1: the declaration must be absolute — `_artifact_candidates` expands the "
+        "template against the engine's paths, not a reader's cwd")
+    assert "artifact_complete_marker" not in fm58, (
+        "a completion marker was declared for a file that contains none; #58's `## Output` "
+        "explains why that is the honest half")
+
+    run_day = str(fm58.get("last_run") or "")[:10]
+    assert run_day, f"#58 carries no `last_run` to resolve the template against: {fm58}"
+    target = ARTIFACT_ROOT / f"consolidation-{run_day}.md"
+    assert target.is_file(), (
+        f"clause 1: the declared template resolves to {target}, which is not on disk")
+    assert target.stat().st_size >= 512, (
+        f"{target.name} is {target.stat().st_size} B, under the engine's "
+        "`_ARTIFACT_MIN_BYTES = 512` (`app/autonomy.py:4100`) — the declaration would resolve "
+        "to a file the verdict cannot weigh")
+
+    assert "## Output — the declared `output_artifact`" in body58, (
+        "clause 2: the note declares the field without saying what its verdict can and cannot "
+        "see")
+    assert "artifact_complete_marker" in body58 and "bytes+mtime" in body58, (
+        "clause 2: that section must state that no marker exists and that a capped run's "
+        "verdict is the bytes+mtime one, which is the `48-entity-resolution-sweep.md` position")
+
+    fm57, body57, head57 = _live_note("57-nightly-trajectory-mining.md")
+    declared57 = _fm_line(head57, "output_artifact") or ""
+    assert declared57.endswith("skills/mining-{date}.md"), (
+        f"clause 4: #57 declares {declared57!r}; step 5 of its procedure writes "
+        "`mining-{date}.md` and the two have to agree exactly")
+    assert "artifact_complete_marker" not in fm57, (
+        "#57's summary carries no completion line either — the same reason as #58's")
+    assert "## Output" in body57, (
+        "clause 4: the note must carry the section that says the write instruction landed this "
+        "pass")
+    assert "next scheduled" in body57, (
+        "clause 4: that section has to say the first binding run is the next scheduled one, "
+        "because until then the declared path names nothing")
+    assert fm57.get("depends_on") == 56, (
+        "#57's place on the 56 -> 57 -> 58 -> 83 chain is why it is checked at all")
+
+    # The procedure the run is handed, not the note that documents it: prose below a task note's
+    # front matter reaches no worker (`_build_task_prompt` renders the SKILL.md and the
+    # front-matter `description` only), so an instruction written into the note alone would be a
+    # declaration nothing can satisfy.
+    proc = SKILL_PROCEDURE.read_text(encoding="utf-8")
+    assert "mining-<run-day>.md" in proc, (
+        "clause 3: the procedure must name the file in the shape the run writes it")
+    assert "the empty ones included" in proc, (
+        "clause 3: an empty pass is the one that most often runs out of turns before saying so, "
+        "so the instruction has to cover it by name")
+    # Where the four record-fields live is a loader fact, not a style choice:
+    # `_load_skill_content` (`app/autonomy.py:3590`) reads `SKILL.md` and nothing else, so a
+    # sibling's text reaches no prompt — the fields are asserted against the sibling the pointer
+    # names, and the pointer itself is asserted against `proc` just below.
+    sibling = SKILL_RUN_SUMMARY.read_text(encoding="utf-8")
+    for field in ("run day", "input window", "patterns evaluated",
+                  "candidates written or skipped"):
+        assert field in sibling, (
+            f"clause 3: step 5 points at `run-summary.md` for what to record, and that file "
+            f"does not name `{field}`")
+    assert "`run-summary.md`" in proc, (
+        "clause 3: step 5 must point at the sibling, since the loader folds nothing")
+    body = proc.split("---\n", 2)[2]
+    assert len(body) <= 12_000, (
+        f"the procedure body is {len(body)} chars, past the 12,000 the lander refuses at "
+        "`scripts/automod/vault_round.py:2908` (`SKILL_BODY_CHAR_CAP`). Step 5 was affordable "
+        "only because step 0's result-line narrative and the ledger tail's two mirror paths "
+        "moved to their siblings; the ceiling is where that trade is visible")
+    assert SKILL_RUN_SUMMARY.is_file() and SKILL_RUN_SUMMARY.stat().st_size >= 512, (
+        "`run-summary.md` holds step 5's shape, the 512 B floor and why not the index; without "
+        "it the procedure points at nothing")
+
+    out = subprocess.run([sys.executable, str(SCRIPT), "--strict"],
+                         capture_output=True, text=True, cwd=ROOT)
+    assert "UPSTREAM_NO_ARTIFACT" not in out.stdout, (
+        "the acceptance check: with both notes declaring, the class must print zero times "
+        f"(it printed twice before #4693). Output:\n{out.stdout}")
+    if out.returncode != 0:
+        # A strict run may still exit 2 on membership lag, which the OTHER lane tolerates
+        # (`TOLERATED_LIVE_CODES`, read over this same live tree by a node with no mark). What may
+        # NOT redden it is a warning of any other class — so the codes are read off EVERY warning
+        # line (a line is `<file>.md: <CODE>: <text>`) instead of off a picked prefix subset, which
+        # would let a new class through by not being one of the six ids named there, and would
+        # select the class-free count header besides.
+        codes = {ln.split(".md: ", 1)[1].split(":", 1)[0].strip()
+                 for ln in out.stdout.splitlines() if ".md: " in ln}
+        assert codes <= {"DOC_MEMBERSHIP", "DRIFT_UNCLOSED"}, (
+            f"`--strict` exited {out.returncode} with a warning class besides membership lag: "
+            f"{sorted(codes - {'DOC_MEMBERSHIP', 'DRIFT_UNCLOSED'})}\n{out.stdout}")
+
+
+def test_a_declaration_silences_the_class_before_the_file_it_names_exists(tmp_path):
+    """The seam between the two readers of `output_artifact`: a name is not yet a witness.
+
+    #57's declaration is true the moment it is committed and its artifact is not, for exactly one
+    pass. `validate_tasks.py:405` clears the class on the field being non-nullish;
+    `_declared_artifact_evidence` (`app/autonomy.py:4144`) additionally requires >=512 B and an
+    mtime at or after run start. Both answers are correct at their own seam — the linter asks
+    whether anyone has ruled, the engine asks whether the day left evidence — but only a board
+    under this node's control can show the two differing, because on the live board they agree
+    today: #58's file exists and #57's first pass has not run.
+
+    One producer and one dependent, built three times. Undeclared must name the gap. Declared must
+    fall silent while the file it names does not exist. And declared-with-600-bytes-on-disk must
+    print EXACTLY what declared-with-nothing printed (the `Scanned N task files in <dir>` header is
+    normalised out, since it names each board's own path) — because "the same output either way" is
+    what `>= 512 B` being somebody else's rule actually looks like from this side. If the silence
+    ever starts requiring the bytes, the third board says so, and that is the day #57's `## Output`
+    sentence stops being true and should be re-read.
+    """
+    declared_path = tmp_path / "mining-{date}.md"
+    # Three boards, not two. `tmp_path` starts empty, so "no artifact yet" needs no assert about
+    # it; the claim is carried instead by writing the bytes for the THIRD board and showing this
+    # linter cannot tell the difference. A class silenced by a bare NAME and one silenced by a
+    # 600-byte FILE print the same thing, and that is the only way to show this reader is blind to
+    # size while `app/autonomy.py:4144` is not.
+    (tmp_path / "missing").mkdir()
+    missing = Linter(tmp_path / "missing")
+    missing.add("90-p.md", id=90, name="Prod", status="up_next", frequency="daily",
+                skill_name="heartbeat", output_artifact=str(declared_path))
+    missing.add("58-c.md", id=58, name="Cons", status="up_next", frequency="daily",
+                depends_on=90, skill_name="heartbeat")
+    out_missing = missing.run("--strict")[1]
+    assert "UPSTREAM_NO_ARTIFACT" not in out_missing, (
+        "a declaration that names a file nobody has written yet stopped silencing the class")
+    assert missing.run()[0] == 0, "a declared producer still costs an exit code"
+
+    written_path = tmp_path / "mining-2026-11-29.md"
+    written_path.write_text("# mining\n\n" + ("evidence " * 90), encoding="utf-8")
+    assert len(written_path.read_bytes()) >= 512, (
+        f"the fixture's own artifact is {len(written_path.read_bytes())} B, under the "
+        "`_ARTIFACT_MIN_BYTES = 512` floor the engine applies — the contrast below would then "
+        "compare two boards the engine agrees about as well")
+    (tmp_path / "written").mkdir()
+    written = Linter(tmp_path / "written")
+    written.add("90-p.md", id=90, name="Prod", status="up_next", frequency="daily",
+                skill_name="heartbeat", output_artifact=str(declared_path))
+    written.add("58-c.md", id=58, name="Cons", status="up_next", frequency="daily",
+                depends_on=90, skill_name="heartbeat")
+    def _sans_header(out: str) -> str:
+        # Every board prints its own `Scanned N task files in <dir>` line; dropping it is what
+        # leaves the warnings to compare, so a new class on the byte-bearing board cannot hide
+        # behind a path difference and the equality below means "same verdict".
+        return "\n".join(ln for ln in out.splitlines() if not ln.startswith("Scanned "))
+
+    out_written = _sans_header(written.run("--strict")[1])
+    assert out_written == _sans_header(out_missing), (
+        "this linter started weighing the artifact's bytes: 600 B on disk changed its output. "
+        "That is `_declared_artifact_evidence`'s behaviour (`app/autonomy.py:4144`), not this "
+        "one's, and the two differing answers are the whole reason #57's declaration can be "
+        f"true a pass before its file exists.\nmissing:\n{out_missing}\nwritten:\n{out_written}")
+    assert written_path.is_file() and len(written_path.read_bytes()) >= 512, (
+        "the bytes this contrast rests on are gone, which would make the equality above a "
+        "comparison of two empty cases")
+
+    (tmp_path / "loud").mkdir()
+    loud = Linter(tmp_path / "loud")
+    loud.add("90-p.md", id=90, name="Prod", status="up_next", frequency="daily",
+             skill_name="heartbeat")
+    loud.add("58-c.md", id=58, name="Cons", status="up_next", frequency="daily",
+             depends_on=90, skill_name="heartbeat")
+    rc_loud, out_undeclared = loud.run()
+    assert "UPSTREAM_NO_ARTIFACT" in out_undeclared, (
+        "the mechanism went dead: an undeclared producer a live `depends_on` points at printed "
+        "nothing, and every declared board above would then pass for the wrong reason")
+    assert "90-p.md" in out_undeclared and "names it in `depends_on`" in out_undeclared, (
+        f"the line does not name both sides of the gap: {out_undeclared}")
+    assert loud.run("--strict")[0] == 2, (
+        "the undeclared leg must still be what a strict run refuses on — that is the half that "
+        "keeps a NEW producer from being mistaken for the two settled here")

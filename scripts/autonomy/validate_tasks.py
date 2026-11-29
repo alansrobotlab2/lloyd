@@ -389,9 +389,15 @@ def upstream_no_artifact_warnings(by_file: list[tuple[Path, dict]]) -> list[str]
     dependent certifies nothing downstream today. A file with no `id:` cannot be keyed at
     all — `ID_FILENAME_MISMATCH` and the depends_on `not found` line are its classes.
 
-    On the live board this fires five times once #56 declares the dated trajectory file it
-    already writes: 24, 48, 57, 58, 81. Like every class here it joins `warnings` and
-    touches no exit rule short of `--strict`, for the DOC_MEMBERSHIP reason in `main`.
+    On the live board this class now fires ZERO times. It used to fire five — 24, 48, 57, 58,
+    81 — and each has since declared: 24, 48 and 81 on 2026-11-29 (#4689), 57 and 58 the same
+    day (#4693). #57's is the exception to the remedy sentence below: it declared a dated
+    mining summary whose WRITE INSTRUCTION landed in the same change, in
+    `skills/trajectory-skill-mining/SKILL.md` step 5 — the #24 route, the only one available to
+    a task that wrote no single dated file. So an id printed here is a NEW undeclared producer, not a ruling somebody
+    is still owed, and `tests/test_validate_tasks_linter.py` pins the empty set over the live
+    board. Like every class here it joins `warnings` and touches no exit rule short of
+    `--strict`, for the DOC_MEMBERSHIP reason in `main`.
     """
     status_of: dict[str, str] = {}
     name_of: dict[str, str] = {}

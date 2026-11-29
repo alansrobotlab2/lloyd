@@ -630,15 +630,16 @@ def _id_lines(out: str) -> list[str]:
 #: reaches the directory before its two rows do, and the rows come later from a human or a
 #: nightly. Any other code the linter can print is a defect in the tree, which is the thing
 #: the live-tree node below exists to catch.
-#: #4564 adds `UPSTREAM_NO_ARTIFACT` here, and the item's own acceptance check is why: it
-#: states that after landing the live list "still names 24, 48, 57, 58, 81, which is the point
-#: of a warning". Those five are producers a live `depends_on` points at whose per-run artifact
-#: is an open ruling — owed on #4564 — not a defect in the tree, and the class joins `warnings`
-#: for exactly that reason: a task file nobody has ruled on yet must not redden the suite that
-#: dispatches jobs. What this node keeps catching is a code nobody has ruled on: a sixth
-#: producer appearing there, or an id collision, still lands outside this set.
-TOLERATED_LIVE_CODES = frozenset(
-    {"DOC_MEMBERSHIP", "DRIFT_UNCLOSED", "UPSTREAM_NO_ARTIFACT"})
+#: #4564 added `UPSTREAM_NO_ARTIFACT` here, on its own acceptance check's word that after
+#: landing the live list "still names 24, 48, 57, 58, 81, which is the point of a warning" —
+#: five producers a live `depends_on` points at whose per-run artifact was an open ruling, so a
+#: task file nobody had ruled on yet could not redden the suite that dispatches jobs. That set
+#: has since emptied: #24, #48 and #81 declared on 2026-11-29 (#4689) and #57 and #58 the same
+#: day (#4693), which is what this item existed to settle. The code is therefore NO LONGER
+#: tolerated: an undeclared producer today is the defect the paragraph above describes, not a
+#: pending ruling, and the node below fails on it. `tests/test_validate_tasks_linter.py` pins
+#: the empty owed list from the other lane, so a re-widening here is caught there too.
+TOLERATED_LIVE_CODES = frozenset({"DOC_MEMBERSHIP", "DRIFT_UNCLOSED"})
 
 
 def _structural_warnings(out: str) -> list[str]:
@@ -844,13 +845,14 @@ def test_the_live_tree_declares_every_id_exactly_once():
 
 def test_the_strict_run_over_the_live_tree_is_quiet_apart_from_membership():
     """What `--strict` may exit 2 on over the live tree: the codes in `TOLERATED_LIVE_CODES`
-    (the membership tables' lag and its drift journal, plus #4564's undeclared-producer
-    advisory), and NOTHING else.
+    (the membership tables' lag and its drift journal), and NOTHING else.
 
-    The name says "apart from membership" and was true of a two-code world; since #4564 the
-    tolerated set also carries `UPSTREAM_NO_ARTIFACT`, whose live membership is stated by that
-    item's acceptance check and is explained at the set. The shape this node guards is unchanged
-    — a code outside the set is a red suite.
+    The name says "apart from membership", and since #4693 the set is exactly that again. #4564
+    widened it with `UPSTREAM_NO_ARTIFACT` for five producers whose declaration was an open
+    ruling; all five declared on 2026-11-29 (#24/#48/#81 under #4689, #57/#58 under #4693), so the
+    tolerance has nothing left to cover and the code is gone from the set — an undeclared producer
+    now reddens this node, which is the point. The shape it guards is unchanged either way: a code
+    outside the set is a red suite.
 
     Four things, none of which is a size. The scheduler can read every task file
     (`UNPARSEABLE: 0`). The id checks are silent — `_id_lines` empty, so no
