@@ -444,8 +444,12 @@ before the process did.
 
 **Human-only.** A few paths the loop may never touch remain: `data/**`,
 `.env*`, `pytest.ini`, `.gitignore`, the frontend's build inputs, and anything
-outside the repo and the vault (the qmd fork and `chrome-extension/` among
-them — the gate cannot build either). A triage whose fix needs one records
+outside the repo and the vault — except the two DATA roots: the loop's own runtime
+root (`_RUNTIME_DATA_ROOTS`, #3027) and an application's data directory
+(`_APP_DATA_ROOTS`: `~/.local/share`, `~/.local/state`, #4683), where a rename or a
+truncation is an operational step rather than a rail, and where four `confirmed` rows
+spent 2026-11-27 parked on a `decide`. The qmd fork and `chrome-extension/` stay
+among the untouchables — the gate cannot build either. A triage whose fix needs one records
 `confirmed` with an acceptance that begins `human-only:`, and
 `select_confirmed` skips it — the alternative was an implement round spent
 discovering it, which is what #278 cost before `web/src` was allowed. **The

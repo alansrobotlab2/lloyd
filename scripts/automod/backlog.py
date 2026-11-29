@@ -476,17 +476,17 @@ def _names_a_guard(acceptance) -> bool:
     narrowing leaves — a head whose only fence is one of those prose words — is
     accepted, and lands on rung 0, which reads the actual diff.
 
-    Two shapes are skipped rather than judged, both #3027. The loop's own runtime
-    data root (`_RUNTIME_DATA_ROOTS`) is not a guard even though it is absolute:
-    `DENIED_GLOBS` holds no entry for it and `check_scope` cannot see an absolute
-    path at all — and a token under it is DISCARDED, never re-rooted to a
-    repo-relative remainder, which `spec.classify` would call unlisted. A relative
-    token with a trailing slash (`…and its store-backups/`) names no file and is
-    prose. The runtime root is not a denial rail, but it is not writable by a round
-    either: `worktree.py::HOME_LINK_SKIP` keeps the account's data root out of the
-    round's symlink farm and `round_data_root()` gives a round its own
-    `home/lloyd-data`, so a clause whose last half is a RUN or an emit over runtime
-    data belongs under `HUMAN_CLAUSES`/`owed`, not in the acceptance head.
+    Three shapes are skipped. The loop's runtime data root and an application's
+    data directory (`_RUNTIME_DATA_ROOTS`, `_APP_DATA_ROOTS` — `~/.local/share`,
+    `~/.local/state`) are not guards though absolute: no rail refuses those
+    bytes and `check_scope` cannot see an absolute path, so a token under one is
+    DISCARDED, never re-rooted to a remainder `spec.classify` calls unlisted
+    (#3027). #4683 is measured: #4627→#4630→#4637→#4644, four rows parked on
+    2026-11-27 for a rename under `~/.local/share`, where a `<video_id>`
+    placeholder splits the path and `-> .measured-off` is a rename target, not a
+    source (both read in `_paths_to_judge`, at the module's end); a trailing-
+    slash token names no file. Neither root is writable by a round
+    (`HOME_LINK_SKIP`, `round_data_root()`): `HUMAN_CLAUSES`/`owed`, not head.
 
     The cheap direction is still false-False (#3027). The one exception is #4230 and
     it is not a path verdict: read `_runtime_root_assertion_holds` below."""
@@ -494,11 +494,11 @@ def _names_a_guard(acceptance) -> bool:
     head = _head_text(acceptance)
     physical = bool(_PHYSICAL_WORDS.search(head.lower()))
     def paths_in(text: str) -> list[str]:
-        found = [re.sub(r":\d[\d\-,:]*$", "", t.strip("`'\"()[],;:")).rstrip(".")
-                 for t in _PATH_TOKEN.findall(text)]
-        return [t for t in found if t]
+        # The one tokeniser, below the witness block (#4683). A TAIL is read whole:
+        # the rename-arrow reading is a head reading, and #2219 rules on a tail.
+        return _paths_to_judge(text, split_arrow=False)
 
-    tokens = paths_in(head)
+    tokens = _paths_to_judge(head)
     scope = head
     if not tokens:
         # "the dispatch half of this item — `~/obsidian/autonomy/96-….md`": the
@@ -518,11 +518,11 @@ def _names_a_guard(acceptance) -> bool:
     in_config_head = any(tok == "config.yaml" for tok in tokens)
     for tok in tokens:
         low = tok.lower()
-        if _under_runtime_data_root(low):
-            # The loop's own runtime data: no rail refuses those bytes. The token
-            # is DISCARDED, not re-rooted — stripping the root and judging the
-            # remainder would hand `spec.classify` an unlisted `_pipeline/...`
-            # path, which is exactly the guard this skip is removing (#3027).
+        if _under_judged_data_root(low):
+            # Data, not a rail: the loop's runtime root and an application's data
+            # directory both. The token is DISCARDED, not re-rooted — stripping the
+            # root and judging the remainder would hand `spec.classify` an unlisted
+            # path, the exact guard these two skips remove (#3027, #4683).
             continue
         for root in ("~/lloyd/", "/home/alansrobotlab/lloyd/"):
             if low.startswith(root):
@@ -9131,3 +9131,115 @@ from scripts.automod import sweep as _sweep  # noqa: E402,F401
 
 # ── Moved to scripts/automod/witness.py; it binds its names back onto this module ──
 from scripts.automod import witness as _witness  # noqa: E402,F401
+
+
+# ---------------------------------------------------------------------------
+# The second data root, and the two head-token shapes that hid it (#4683).
+#
+# These live at the END of the module — below every line this file is cited by — on
+# purpose, and that is a measured constraint, not tidiness. Prose in four other files
+# names `scripts/automod/backlog.py:1426` (`WITNESS_ARTIFACT_DIR`), `:1450`
+# (`WITNESS_MAX_BYTES`) and `:5034` (the `_O.hand_run_pending` read inside
+# `_close_settled_items`)
+# as ABSOLUTE numbers, and `tests/test_skill_stranded_ruled_sets.py` DERIVES three
+# further line numbers from this tree for the ceiling's prose. The first attempt at
+# this change put the block at line 1566 — below the two witness constants, so
+# `test_the_runtime_root_exception_is_documented_and_sits_below_the_cited_lines` stayed
+# green — and the `tests` rung came back with four new reds anyway: 108 lines inserted
+# at 1566 moved `:5034` and all three derived witness lines. An insertion here moves
+# nothing above it. Module globals resolve at CALL time, so being below the callers is
+# safe, the same shape the `witness.py` import above already relies on.
+# ---------------------------------------------------------------------------
+
+#: Where an APPLICATION keeps its data on this host, in the two spellings a marker
+#: is written with: `~` for a human reader, the absolute path for a script. #4683.
+#:
+#: Deliberately the two LEAF roots, never `~/.local`: `~/.local/share` and
+#: `~/.local/state` are an application's data, while the neighbouring config and
+#: cache subtrees ARE rails — `~/.config/qmd/index.yml` and `~/.cache/qmd/` are
+#: pinned guards in `tests/test_backlog_unattended.py`, and #4638's `~/.cache/qmd`
+#: side copies are the reason that one stays shut. Both spellings are literal for the
+#: same reason the repo and vault roots are: the predicate reads what a marker SAYS,
+#: and that reading must not depend on which account runs it.
+_APP_DATA_ROOTS = ("~/.local/share", "~/.local/state",
+                   "/home/alansrobotlab/.local/share", "/home/alansrobotlab/.local/state")
+
+
+def _under_app_data_root(low: str) -> bool:
+    """Whether an already-lowercased path token names an application's data root.
+
+    Equal-to-root counts, as `_under_runtime_data_root` does, so the trailing-slash
+    spelling of the root itself is judged and not skipped past.
+
+    #4683 is the measurement: `#4627→#4630→#4637→#4644`, four `backlog_triage` rows
+    all `verdict=confirmed` on 2026-11-27, each acceptance opening `human-only:` and
+    naming a rename inside `~/.local/share/ai-engineer/bundles/`, each therefore
+    skipped by `select_confirmed` and given a `decide` owed entry by `record_verdict`
+    — four verdicts on one decision nobody asked for, and the same 14 `mv --` steps
+    re-spawned without a file moving. The #3027 direction applies: `DENIED_GLOBS`
+    holds no entry for this directory and `check_scope` cannot see an absolute path at
+    so much as a byte, so no round diff was ever going to be refused here.
+
+    What the skip does NOT extend to is `_runtime_root_assertion_holds`. That check
+    (#4009) parks a contract whose head asserts no round may RUN it, and the clause
+    these four rows carried — "(outside repo and vault, so no round can produce this
+    diff)" — is precisely the false belief #4683 exists to kill. A round diff cannot
+    carry the move; an operational step can, which is what owed-check ruled twice."""
+    return any(low == root or low.startswith(root + "/") for root in _APP_DATA_ROOTS)
+
+
+def _under_judged_data_root(low: str) -> bool:
+    """Whether a token sits under a DATA root the guard predicate does not judge.
+
+    `_under_runtime_data_root` or `_under_app_data_root`. Kept as one call so the
+    loop in `_names_a_guard` reads as one rule ("this is data, not a rail") rather
+    than as two exceptions to remember.
+
+    The RUNTIME root alone keeps its own predicate, and callers outside
+    `_names_a_guard` use that one: `worktree.py::HOME_LINK_SKIP` keeps the account's
+    data root out of a round's symlink farm and `round_data_root()` gives a round its
+    own `home/lloyd-data`, so a clause whose last half is a RUN or an emit over the
+    loop's runtime data still belongs under `HUMAN_CLAUSES`/`owed` rather than in the
+    acceptance head — and an app-data path is NOT writable by a round either, which is
+    why this ruling ends at "not a guard" and not one step further."""
+    return _under_runtime_data_root(low) or _under_app_data_root(low)
+
+
+#: A placeholder SEGMENT inside a path a marker wrote as a pattern:
+#: `~/.local/share/ai-engineer/bundles/<video_id>/onscreen.jsonl`. `_PATH_TOKEN`
+#: carries no `<` in either character class, so it stops dead at the bracket and hands
+#: the NEXT token back bare — `/onscreen.jsonl` — which the absolute branch then calls
+#: outside the repo. That is why adding the roots above would have un-parked none of
+#: the four rows #4683 measured: their heads all name a placeholder path. A
+#: placeholder names a directory the way a real segment does, so it is FILLED with a
+#: filler segment before tokenising and the path arrives whole. Every rail below keys
+#: on a path's PREFIX, so filling changes no verdict a real segment would have
+#: produced. It is filled for the PATHS ONLY: a physical-word scan of the same text
+#: must keep the words inside a bracket (`<secret>` is still the word `secret`), so
+#: this never touches `_head_text` itself.
+_PLACEHOLDER_SEGMENT = re.compile(r"<[^<>\n]{1,40}>")
+
+#: A rename arrow: `mv a -> b`, `mv a → b`. The right-hand side is a TARGET, not a
+#: source a rail could refuse, and `_PATH_TOKEN` reads a dotted target as a relative
+#: path — `onscreen.jsonl.measured-off` answers `onscreen.jsonl`, and
+#: `.measured-off` answers `.measured`, which `spec.classify` calls unlisted and
+#: `_names_a_guard` called a guard. That fragment, not the app-data root, is what
+#: actually kept #4644 parked: widen the roots and the head with the target in it is
+#: still True. Read ONLY in a head that named a path; a head naming no path falls
+#: through to the #2219 rule below and takes the least-permissive reading available,
+#: where the target is still judged.
+_RENAME_ARROW = re.compile(r"\s*(?:->|=>|\u2192|\u21d2)\s*")
+
+
+def _paths_to_judge(text: str, *, split_arrow: bool = True) -> list[str]:
+    """The path tokens a `human-only:` marker really names.
+
+    `_PATH_TOKEN` over the text, with the two readings #4683 corrected: a placeholder
+    segment is filled so the path containing it stays whole, and (in a HEAD only —
+    `split_arrow`) a rename arrow ends the path portion, because `mv a -> b` renames
+    `a` and `b` is where it goes, which no rail owns. A TAIL is read whole: past the
+    ` — done when ` terminator the least-permissive reading rules (#2219)."""
+    source = _RENAME_ARROW.split(text, 1)[0] if split_arrow else text
+    found = [re.sub(r":\d[\d\-,:]*$", "", t.strip("`'\"()[],;:")).rstrip(".")
+             for t in _PATH_TOKEN.findall(_PLACEHOLDER_SEGMENT.sub("x", source))]
+    return [t for t in found if t]

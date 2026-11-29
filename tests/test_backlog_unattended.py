@@ -16,6 +16,7 @@ into a round. `autocode` does, behind every gate the loop enforces.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import re
 import time
@@ -1406,6 +1407,159 @@ def test_a_denied_repo_path_and_a_head_naming_only_hands_are_still_guards():
         assert B.is_human_only(f"human-only: {path}") is True, path
     assert B.is_human_only("human-only: sudo on the host to raise the inode limit") is True
     assert B.is_human_only("human-only: a USB drive Alan plugs in") is True
+
+
+# ── #4683: an app-data path is operational data, and a rename target is prose ─
+#
+# Four `backlog_triage` rows in one day — #4627, #4630, #4637, #4644, every one
+# `confirmed` — each opened its acceptance with a `human-only:` marker naming the
+# same 14 sidecar renames under `~/.local/share/ai-engineer/bundles/`. All four
+# measured `is_human_only` True, so `select_confirmed` skipped each, `record_verdict`
+# wrote the `decide` owed entry, and owed-check re-spawned the identical 14-file `mv`
+# four times across 2026-11-27 without one byte moving. The paths are an application's
+# data directory, exactly the shape #3027 ruled dispatchable for the loop's own runtime
+# root; and the guard was not even the path — the tokeniser also cut `.measured` out of
+# the rename target `onscreen.jsonl.measured-off` and handed it to `spec.classify`,
+# which calls any unrecognised relative fragment `unlisted`.
+
+#: Heads whose ONLY path is an application's data directory, in each of the two
+#: spellings a model writes: `~` for the reader, the absolute path for a script.
+APP_DATA_HEADS = (
+    "human-only: the 14 renames "
+    "/home/alansrobotlab/.local/share/ai-engineer/bundles/x/onscreen.jsonl",
+    "human-only: the 14 renames "
+    "~/.local/share/ai-engineer/bundles/x/onscreen.jsonl",
+    "human-only: truncate "
+    "/home/alansrobotlab/.local/state/lloyd-automod/ledger.jsonl",
+    "human-only: rotate ~/.local/state/lloyd-automod/rounds/SM_20261128_211532/gate.log",
+)
+
+
+@pytest.mark.parametrize("marker", APP_DATA_HEADS)
+def test_a_head_naming_only_an_app_data_path_is_dispatchable(marker):
+    """#4683 clause 1: a non-repo, non-vault DATA path is judged the way #3027
+    already judges `~/lloyd-data` — operationally, as a step to run, not a rail to
+    park behind. `~/.local/share` and `~/.local/state` are where an application puts
+    the files a data move renames or truncates; `DENIED_GLOBS` holds no entry for
+    them and `check_scope` cannot see an absolute path at all, so no round diff was
+    ever going to be refused for them. The token is DISCARDED, never re-rooted to a
+    repo-relative remainder, which `spec.classify` would call unlisted — the same
+    reason #3027 discards a `~/lloyd-data` remainder."""
+    assert B.is_human_only(marker) is False, marker
+
+
+#: The verbatim #4644 head, and the shape the live board actually carries (a
+#: `<video_id>` placeholder, the em-dash arrow, the full dotted target).
+MV_4644_VERBATIM = ("human-only: the 14 renames "
+                    "/home/alansrobotlab/.local/share/ai-engineer/bundles/x/onscreen.jsonl"
+                    " -> .measured-off \u2014 done when 0 live")
+MV_4644_LIVE = ("human-only: the 14 file renames under "
+                "~/.local/share/ai-engineer/bundles/<video_id>/onscreen.jsonl "
+                "\u2192 onscreen.jsonl.measured-off (outside repo and vault, so no round "
+                "can produce this diff)")
+
+
+def test_a_rename_target_inside_a_head_is_prose_and_never_reaches_spec_classify():
+    """#4683 clause 2: the head of a rename instruction names a SOURCE and a TARGET,
+    and only the source is a path a rail could own.
+
+    `_PATH_TOKEN` reads a dot-leading fragment as a relative path, so the target
+    `.measured-off` arrives as `.measured` and the full target
+    `onscreen.jsonl.measured-off` arrives as `onscreen.jsonl`; both are `unlisted` to
+    `spec.classify`, and that is what made the guard. Measured at base, widening
+    `_RUNTIME_DATA_ROOTS` alone left this head True and flipped ZERO of the 3,435
+    confirmed `backlog_triage` rows — the fix had to read the target as prose.
+
+    The placeholder in `MV_4644_LIVE` is the second reason the real rows never
+    dispatched: `<video_id>` breaks the tokeniser mid-path, so it handed
+    `spec.classify` a bare `/onscreen.jsonl` and the absolute branch called it outside
+    the repo. A placeholder segment names a directory like any other, so it is filled
+    before tokenising and the path stays whole.
+    """
+    assert B.is_human_only(MV_4644_VERBATIM) is False, MV_4644_VERBATIM
+    assert B.is_human_only(MV_4644_LIVE) is False, MV_4644_LIVE
+
+
+#: Every one of these stays a guard, and each is pinned elsewhere in this file as a
+#: real row: the vault's autonomy subtree, a system file, a private key, an
+#: application's CONFIG and CACHE (the two `.local` siblings the narrowing must not
+#: swallow), and the two vendored clones the gate cannot build.
+STILL_GUARDS_AFTER_4683 = (
+    "~/obsidian/autonomy/96-djev-name-prior-probe.md",
+    "/etc/shadow",
+    "~/secrets/id_ed25519",
+    "~/.config/qmd/index.yml",
+    "~/.cache/qmd/",
+    "qmd/src/cli/qmd.ts",
+    "chrome-extension/src/background/url.ts",
+)
+
+
+@pytest.mark.parametrize("path", STILL_GUARDS_AFTER_4683)
+def test_weakening_the_absolute_branch_for_app_data_left_every_real_rail_alone(path):
+    """#4683 clause 3, first half: the purpose of the branch that was weakened. A
+    real rail is a DENIAL (`~/.config`, `~/.cache`, `~/.ssh`, the vendored clones),
+    an app-data root is a LOCATION, and the narrowing added only the two roots
+    `~/.local/share` and `~/.local/state` — never `~/.local`, which would take the
+    config and cache subtrees with it. #4638's `~/.cache/qmd` side copies are a
+    pinned guard of exactly this shape and stay True."""
+    assert B.is_human_only(f"human-only: {path}") is True, path
+
+
+def test_a_relative_rename_target_OUTSIDE_the_head_is_still_a_guard():
+    """#4683 clause 3, second half: the arrow is read ONLY in the head.
+
+    When a head names no path at all the function deliberately reads on past the dash
+    (#2219's row) and takes the least-permissive thing it can find, because the widen
+    exists precisely because the head failed to say. A rename target reached that way
+    is therefore still put to `spec.classify` and still parks: dispatching it would be
+    the cheap direction #3027 refused, on a scope the head never named."""
+    assert B.is_human_only(
+        "human-only: the move is mechanical \u2014 onscreen.jsonl -> .measured-off "
+        "\u2014 done when 0 live") is True
+
+
+def test_a_denied_repo_path_a_physical_word_and_a_protected_path_keep_their_verdicts():
+    """#4683 clause 4, and the correction of the item's CHECK 2.
+
+    The item asked for `human-only: scripts/automod/gate.py` to return True. It does
+    not, and must not: `spec.classify` calls that path PROTECTED, and protected paths
+    LAND with the drill (0e6d8af5, Alan 2026-10-05) — #2205, #2211 and #2214 are the
+    items that ruling freed. Pinning the item's version would reverse it, so this node
+    pins the real rule instead: `denied` and a physical word guard, `protected` does
+    not, and the rail is `spec`'s rather than this file's."""
+    from scripts.automod import spec
+    assert B.is_human_only("human-only: data/x.json") is True
+    assert B.is_human_only("human-only: .env") is True
+    for word in ("account", "secret"):
+        assert B.is_human_only(f"human-only: move the {word} key onto the hardware "
+                               "token") is True, word
+    assert spec.classify("scripts/automod/gate.py") == "protected"
+    assert B.is_human_only("human-only: scripts/automod/gate.py "
+                           "\u2014 done when the drill passes") is False
+
+
+def test_the_app_data_ruling_is_written_where_the_predicate_and_the_docs_say_it():
+    """#4683 clause 5: the chain that produced this ruling is named in the docstring
+    of the predicate that changed, and the two pages that stated the old rule state
+    the new one. A reader of `_names_a_guard` must be able to see WHICH four rows the
+    narrowing is for, and a reader of the architecture pages must not find the
+    sentence that made a data directory look like a rail."""
+    doc = inspect.getdoc(B._names_a_guard) or ""
+    for ref in ("#4627", "#4630", "#4637", "#4644"):
+        assert ref in doc, f"{ref} missing from the docstring"
+    assert ".local/share" in doc and ".local/state" in doc, doc[:200]
+    assert "rename" in doc.lower(), (
+        "the rename-target token is the half that actually guarded #4644; a docstring "
+        "naming only the roots describes a change that would have fixed nothing")
+
+    arch = Path(B.__file__).resolve().parents[2] / "architecture"
+    pages = {"authority-surfaces.md": (arch / "authority-surfaces.md").read_text(
+                 encoding="utf-8"),
+             "automod.md": (arch / "automod.md").read_text(encoding="utf-8")}
+    for page, text in pages.items():
+        assert ".local/share" in text, (
+            f"{page} still states the rule without the app-data roots #4683 narrowed")
 
 
 def test_a_runtime_data_ledger_row_leaves_the_human_only_set_and_is_offered(isolated):
