@@ -10,11 +10,15 @@
  * different sessions.
  */
 
-import type { TurnActivity } from '../api'
+import type { BrowserMetadata, TurnActivity } from '../api'
 
 interface Titled {
   title?: string | null
   preview?: string | null
+}
+
+interface WithBrowserMetadata {
+  browser_metadata?: BrowserMetadata | null
 }
 
 /**
@@ -37,6 +41,28 @@ export function sessionLabel(session: Titled, sessionId?: string | null): string
 /** True when the label is a real name rather than an id fallback. */
 export function hasSessionTitle(session: Titled): boolean {
   return Boolean((session.title ?? '').trim())
+}
+
+/**
+ * Which page a chrome side-panel session was about, or '' when there is no
+ * page to name — the row then renders nothing, rather than a blank line.
+ *
+ * `browser_metadata` is written by the panel's
+ * `PATCH /api/sessions/{id}/metadata` and arrives on the row through
+ * `_collect_chat_sessions` (`app/routers/sessions.py`). The tab's document
+ * title is what a person recognises; the URL is the honest second choice,
+ * because `chrome.tabs.onUpdated` re-patches the title as the page loads
+ * (`chrome-extension/src/background/service-worker.ts`) — a row with a URL and
+ * no title is a session whose panel opened mid-navigation, not a malformed
+ * write. It is a separate function from `sessionLabel` on purpose: the page a
+ * session was opened *about* is not the session's name, so the row shows both.
+ */
+export function browserPageLabel(session: WithBrowserMetadata): string {
+  const meta = session.browser_metadata
+  if (!meta) return ''
+  const title = (meta.title ?? '').trim()
+  if (title) return title
+  return (meta.url ?? '').trim()
 }
 
 const ACTIVITY_TEXT: Record<TurnActivity['kind'], string> = {

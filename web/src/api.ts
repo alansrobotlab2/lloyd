@@ -132,6 +132,17 @@ export interface MessageEntry {
   }
 }
 
+/** The tab a chrome side-panel session was launched from (#4688).
+ *
+ * Written by `PATCH /api/sessions/{id}/metadata` (`app/routers/sessions.py`)
+ * and shipped per row by `_collect_chat_sessions`. The renderer is
+ * `SessionRow` inside `web/src/components/SessionsPanel.tsx`, which reads it
+ * through `browserPageLabel` (`web/src/lib/sessionLabel.ts`). */
+export interface BrowserMetadata {
+  url?: string | null
+  title?: string | null
+}
+
 export interface Session {
   id: string
   session_key: string
@@ -145,6 +156,8 @@ export interface Session {
   // Inner Voice: A/B linkage tag and critic opt-in flag.
   experiment_id?: string | null
   inner_voice?: boolean
+  // Absent on every surface but the chrome side panel.
+  browser_metadata?: BrowserMetadata | null
 }
 
 export interface SessionMeta {

@@ -2420,3 +2420,120 @@ def test_the_sidecar_name_rule_is_reached_from_its_definition_not_restated():
         "app.harness.microcompact.is_reduction_sidecar (through is_session_head)")
     assert "from app.harness.microcompact import is_reduction_sidecar" in src, (
         "is_session_head no longer reaches the writer's predicate at its definition")
+
+
+# ── The side-panel's page label reaches the chat row (#4688) ────────────────
+#
+# `PATCH /api/sessions/{id}/metadata` has exactly one writer and, until this
+# round, no consumer anywhere in `web/src`: two comments promised a session-list
+# page label that nothing rendered, so a rename of the payload shape was
+# invisible to the whole suite. These two nodes pin the two halves of the path
+# that now ends in `SessionRow` (web/src/components/SessionsPanel.tsx) — the
+# merge, then the ship.
+#
+# Over HTTP where the write is involved, because the seam is the point: the
+# PATCH lands through `sessions_io.mutate_session`, which resolves
+# `sessions_io.SESSIONS_DIR`, while the GET reads the router's own module-level
+# `SESSIONS_DIR` (`app/routers/sessions.py:18`) — a fixture that handed
+# `_collect_chat_sessions` a directory of its own could not see a patch that
+# never reached disk, which is precisely the failure a written-but-unread field
+# hides.
+
+#: The live write on disk when #4688 was triaged: platform `browser`, one
+#: non-empty `browser_metadata` among the newest 400 session JSONs.
+_BROWSER_SID = "20261128_091117_ivc296"
+_PLAIN_SID = "20260916_135908_abc123"
+_PAGE_URL = "https://www.youtube.com/watch?v=DhUtuBb41Ug"
+
+
+def _write_session(tmp_path, sid, platform="browser", **extra):
+    body = {"session_id": sid, "platform": platform, "title": "",
+            "preview": "check out this tab", "messages": [], **extra}
+    (tmp_path / f"{sid}.json").write_text(json.dumps(body), encoding="utf-8")
+    return sid
+
+
+def _patched_client(monkeypatch, tmp_path):
+    import httpx
+
+    import server
+    from app import sessions_io
+    from app.routers import sessions as sessions_router
+
+    monkeypatch.setattr(sessions_router, "SESSIONS_DIR", tmp_path)
+    # mutate_session resolves the directory from its own module, not the
+    # router's; patching only the router writes into the live sessions dir.
+    monkeypatch.setattr(sessions_io, "SESSIONS_DIR", tmp_path)
+    return httpx.AsyncClient(transport=httpx.ASGITransport(app=server.app),
+                             base_url="http://test")
+
+
+@pytest.mark.anyio
+async def test_the_metadata_patch_merges_and_the_chat_row_ships_it(tmp_path, monkeypatch):
+    """PATCH merges into `browser_metadata`, and GET /api/sessions ships the pair.
+
+    A second PATCH carrying only `{title}` must leave the earlier `url` in the
+    row: the panel writes `{url, title}` at kickoff and then re-patches the
+    title alone from `chrome.tabs.onUpdated`
+    (`chrome-extension/src/background/service-worker.ts`), so a replacing write
+    dropped the url out of every browser row the instant its tab finished
+    loading — and `browserPageLabel` (web/src/lib/sessionLabel.ts) needs the url
+    precisely while a title is still in flight.
+    """
+    _write_session(tmp_path, _BROWSER_SID)
+    _write_session(tmp_path, _PLAIN_SID, platform="mission-control")
+
+    async with _patched_client(monkeypatch, tmp_path) as client:
+        first = await client.patch(
+            f"/api/sessions/{_BROWSER_SID}/metadata",
+            json={"url": _PAGE_URL, "title": "(218) Startups Are Side P"})
+        assert first.status_code == 200, first.text
+        assert first.json()["browser_metadata"] == {
+            "url": _PAGE_URL, "title": "(218) Startups Are Side P"}, (
+            "the kickoff PATCH did not echo the pair it wrote")
+
+        second = await client.patch(
+            f"/api/sessions/{_BROWSER_SID}/metadata",
+            json={"title": "(218) Startups Are Side Projects Now"})
+        assert second.status_code == 200, second.text
+        merged = second.json()["browser_metadata"]
+        assert merged == {"url": _PAGE_URL,
+                          "title": "(218) Startups Are Side Projects Now"}, (
+            f"a title-only re-patch must keep the url, got {merged}")
+
+        rows = {r["id"]: r
+                for r in (await client.get("/api/sessions")).json()["sessions"]}
+
+    assert _BROWSER_SID in rows, (
+        f"a platform=browser conversation must be listed; rows were {sorted(rows)}")
+    assert rows[_BROWSER_SID]["browser_metadata"] == merged, (
+        "GET /api/sessions shipped a different browser_metadata than the PATCH "
+        f"wrote ({rows[_BROWSER_SID].get('browser_metadata')!r}), so the page "
+        "label SessionRow renders would read an absent or stale pair")
+    assert rows[_PLAIN_SID]["browser_metadata"] is None, (
+        "the key must ship as null for a session with no page rather than go "
+        "missing: browserPageLabel's empty answer is what stops the row "
+        "rendering a blank line")
+
+
+def test_the_chat_listing_ships_metadata_already_on_disk(tmp_path):
+    """The row carries `browser_metadata` written by anything, not just the PATCH.
+
+    #1064, #1143, #1271 and #2598 all cite this field as the witness that a
+    `platform: browser` session is a human chat rather than a machine run, so
+    the key's name is a contract in both directions: the ship here is the one
+    place a reader of those items can see it, and renaming it has to redden a
+    node before it silently strands four items' evidence and one rendered label.
+    """
+    from app.routers.sessions import _collect_chat_sessions
+
+    _write_session(tmp_path, _BROWSER_SID,
+                   browser_metadata={"url": _PAGE_URL,
+                                     "title": "(218) Startups Are Side P"})
+    _write_session(tmp_path, _PLAIN_SID, platform="mission-control")
+
+    rows = {r["id"]: r for r in _collect_chat_sessions(tmp_path)["sessions"]}
+    assert rows[_BROWSER_SID]["browser_metadata"] == {
+        "url": _PAGE_URL, "title": "(218) Startups Are Side P"}, (
+        "the field stopped riding on the row under the name both comments "
+        "promise; SessionRow reads it through browserPageLabel")

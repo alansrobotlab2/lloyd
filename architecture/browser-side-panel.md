@@ -51,7 +51,12 @@ service worker is the guard (#1765, `tests/test_sidepanel_spawn_guard.py`).
 1. `POST /api/sessions/create` with `{platform: "browser", inner_voice: true}` —
    the tag is what makes these sessions findable (`app/routers/sessions.py`).
 2. `PATCH /api/sessions/{id}/metadata` with `{url, title}`, so the page the
-   session is about travels with it.
+   session is about travels with it — and lands somewhere: `_collect_chat_sessions`
+   ships the pair on the session's chat row, and `SessionRow` in
+   `web/src/components/SessionsPanel.tsx` renders it under the session's name
+   through `browserPageLabel` (`web/src/lib/sessionLabel.ts`) — title, else url,
+   else nothing. The merge is per-key, so a later `chrome.tabs.onUpdated`
+   re-patch carrying only the title keeps this step's url.
 3. `POST /api/message/stream` with the kickoff — a page fetch and highlights, or
    a transcript on `youtube.com`/`youtu.be`. The response *body* is closed unread
    and the backend keeps running on disconnect (`app/routers/messages.py`), so
@@ -423,11 +428,7 @@ on after the output directory had already been emptied.
   before `emptyOutDir`; the §Build command as `chrome-extension/README.md` spells it; the 7
   renders in `web/src/sidepanel/SidePanelView.test.tsx`; `ApiPeerGate` admitting on the peer
   address alone, the fingerprint allowlist deny-only after it; and `measurement` still
-  silent on browser sessions. Filed: step 2's metadata write goes nowhere — `browser_metadata`
-  is written by `_apply` (`app/routers/sessions.py:842`), echoed by
-  `_collect_chat_sessions` (`:170`) and `patch_session_metadata` (`:855`), and read by
-  nothing in `web/src`, while both comments that justify it (`:821-822`, `:168-169`) promise
-  a session-list page label that is never rendered. Noted and not filed, on this pass's
+  silent on browser sessions. Noted and not filed, on this pass's
   one-item limit: `chrome-extension/README.md`'s Layout block lists
   `sidepanel.html` at the extension root, which does not exist — the built entry is
   `chrome-extension/dist/sidepanel.html`.

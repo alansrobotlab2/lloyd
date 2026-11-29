@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { activityLabel, hasSessionTitle, sessionLabel } from "./sessionLabel";
+import { activityLabel, browserPageLabel, hasSessionTitle, sessionLabel } from "./sessionLabel";
 
 // The fallback chain has to be identical on every surface (chat history,
 // chat header, dashboard, Inner Voice picker), which is why it is one
@@ -23,6 +23,43 @@ describe("sessionLabel", () => {
   it("never returns an empty label", () => {
     expect(sessionLabel({}, null)).toBe("Untitled session");
     expect(sessionLabel({ title: "", preview: "" }, "  ")).toBe("Untitled session");
+  });
+});
+
+// #4688: the row's page label is a second label, not the session's name, and
+// it is the only thing that says which tab a side-panel session started from.
+// The fixture numbers are the one live write on disk when the item was
+// triaged (`20261128_091117_ivc296`, platform `browser`).
+describe("browserPageLabel", () => {
+  it("names the page by its document title, which is what a person recognises", () => {
+    expect(browserPageLabel({
+      browser_metadata: {
+        url: "https://www.youtube.com/watch?v=DhUtuBb41Ug",
+        title: "(218) Startups Are Side Projects Now",
+      },
+    })).toBe("(218) Startups Are Side Projects Now");
+  });
+
+  it("falls back to the url while the panel is still waiting for a title", () => {
+    // onUpdated re-patches the title as the page loads, so a row with a url
+    // and no title is mid-navigation — the url is the honest label, and it
+    // arrives trimmed because the extension copies it out of a tab.
+    expect(browserPageLabel({
+      browser_metadata: { url: "  https://example.com/a  ", title: null },
+    })).toBe("https://example.com/a");
+    expect(browserPageLabel({ browser_metadata: { url: "https://example.com/a" } }))
+      .toBe("https://example.com/a");
+  });
+
+  it("says there is no page for a session that never came from the panel", () => {
+    // Empty, not "Untitled": a mission-control row has no page, and the row
+    // renders nothing rather than a blank line that reads as a truncation.
+    expect(browserPageLabel({})).toBe("");
+    expect(browserPageLabel({ browser_metadata: null })).toBe("");
+    expect(browserPageLabel({ browser_metadata: undefined })).toBe("");
+    expect(browserPageLabel({ browser_metadata: {} })).toBe("");
+    expect(browserPageLabel({ browser_metadata: { title: "   ", url: "" } })).toBe("");
+    expect(browserPageLabel({ browser_metadata: { title: null, url: null } })).toBe("");
   });
 });
 

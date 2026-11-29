@@ -1,10 +1,10 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react'
-import { MessageCircle, Clock, Loader2 } from 'lucide-react'
-import { api } from '../api'
+import { MessageCircle, Clock, Globe, Loader2 } from 'lucide-react'
+import { api, type BrowserMetadata } from '../api'
 import { useSessionActivity } from '../hooks/useSessionActivity'
 import RunningAgentsPanel from './RunningAgentsPanel'
 import { cn } from '@/lib/utils'
-import { sessionLabel, hasSessionTitle } from '@/lib/sessionLabel'
+import { sessionLabel, hasSessionTitle, browserPageLabel } from '@/lib/sessionLabel'
 import { Button } from '@/components/ui/button'
 import { Separator } from '@/components/ui/separator'
 
@@ -18,6 +18,10 @@ interface Session {
   preview: string
   platform?: string
   model?: string
+  // The tab a chrome side-panel session was launched from, merged in by
+  // PATCH /api/sessions/{id}/metadata. Only SessionRow reads it, through
+  // browserPageLabel below.
+  browser_metadata?: BrowserMetadata | null
 }
 
 interface SessionsPanelProps {
@@ -25,6 +29,87 @@ interface SessionsPanelProps {
   currentSessionKey: string | null
   refreshTrigger?: number | string
   activeSessions?: Set<string>
+}
+
+export interface SessionRowProps {
+  session: Session
+  isSelected: boolean
+  isActive: boolean
+  hasNewActivity: boolean
+  onOpen: (key: string) => void
+}
+
+/**
+ * One row of the chat history list.
+ *
+ * Exported because the row is what carries the page label, and vitest runs in
+ * the node environment here (no jsdom), where `renderToStaticMarkup` never
+ * runs an effect — so the panel's own fetch-then-render cycle cannot be
+ * driven from a test. The row takes its session by prop and is rendered
+ * directly by `SessionsPanel.test.tsx`.
+ */
+export function SessionRow({ session, isSelected, isActive, hasNewActivity, onOpen }: SessionRowProps) {
+  const key = session.session_key || session.id
+  const pageLabel = browserPageLabel(session)
+
+  return (
+    <button
+      data-selected={isSelected ? 'true' : undefined}
+      onClick={() => onOpen(key)}
+      className={cn(
+        'w-full text-left p-2 rounded-md transition-colors',
+        isSelected
+          ? 'bg-primary/15 hover:bg-primary/20'
+          : 'hover:bg-accent',
+      )}
+    >
+      <div className="text-[11px] text-foreground truncate mb-0.5">
+        {sessionLabel(session, key)}
+      </div>
+      {/* Which page this session was opened about. A side-panel session's
+          title and preview are both about the kickoff text, so nothing else
+          on the row says what tab it started from — the reason
+          PATCH .../metadata writes browser_metadata at all (#4688). Rendered
+          only when the field carries something: a mission-control row has no
+          page, and an empty line here would read as a truncated one. */}
+      {pageLabel && (
+        <div
+          data-browser-page="true"
+          title={pageLabel}
+          className="flex items-center gap-1 text-[10px] text-muted-foreground/80 truncate mb-0.5"
+        >
+          <Globe className="w-2.5 h-2.5 flex-shrink-0" aria-hidden="true" />
+          <span className="truncate">{pageLabel}</span>
+        </div>
+      )}
+      {/* Once a session is titled, the preview stops being the
+          name and becomes context under it. Untitled sessions
+          already show the preview above, so don't repeat it. */}
+      {hasSessionTitle(session) && session.preview && (
+        <div className="text-[10px] text-muted-foreground truncate mb-1">
+          {session.preview}
+        </div>
+      )}
+      <div className="flex items-center justify-between">
+        <div className="flex items-center gap-1 text-[10px] text-muted-foreground/70">
+          <Clock className="w-2.5 h-2.5" />
+          <span>{session.last_active}</span>
+        </div>
+        {isActive && (
+          <span
+            className="w-1.5 h-1.5 rounded-full bg-primary animate-pulse flex-shrink-0"
+            aria-label="streaming"
+          />
+        )}
+        {hasNewActivity && !isActive && (
+          <span
+            className="w-2 h-2 rounded-full bg-emerald-400 flex-shrink-0"
+            aria-label="unread activity"
+          />
+        )}
+      </div>
+    </button>
+  )
 }
 
 export default function SessionsPanel({ onSwitchSession, currentSessionKey, refreshTrigger, activeSessions }: SessionsPanelProps) {
@@ -108,51 +193,15 @@ export default function SessionsPanel({ onSwitchSession, currentSessionKey, refr
           <div className="divide-y divide-border" ref={sessionListRef}>
             {sessions.map((session) => {
               const key = session.session_key || session.id
-              const isCurrent = currentSessionKey === key
-              const isActive = activeSessions?.has(key) ?? false
-              const hasNewActivity = hasActivity(key)
               return (
-                <button
+                <SessionRow
                   key={key}
-                  data-selected={isCurrent ? 'true' : undefined}
-                  onClick={() => { markSeen(key); onSwitchSession(key) }}
-                  className={cn(
-                    'w-full text-left p-2 rounded-md transition-colors',
-                    isCurrent
-                      ? 'bg-primary/15 hover:bg-primary/20'
-                      : 'hover:bg-accent',
-                  )}
-                >
-                  <div className="text-[11px] text-foreground truncate mb-0.5">
-                    {sessionLabel(session, key)}
-                  </div>
-                  {/* Once a session is titled, the preview stops being the
-                      name and becomes context under it. Untitled sessions
-                      already show the preview above, so don't repeat it. */}
-                  {hasSessionTitle(session) && session.preview && (
-                    <div className="text-[10px] text-muted-foreground truncate mb-1">
-                      {session.preview}
-                    </div>
-                  )}
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-1 text-[10px] text-muted-foreground/70">
-                      <Clock className="w-2.5 h-2.5" />
-                      <span>{session.last_active}</span>
-                    </div>
-                    {isActive && (
-                      <span
-                        className="w-1.5 h-1.5 rounded-full bg-primary animate-pulse flex-shrink-0"
-                        aria-label="streaming"
-                      />
-                    )}
-                    {hasNewActivity && !isActive && (
-                      <span
-                        className="w-2 h-2 rounded-full bg-emerald-400 flex-shrink-0"
-                        aria-label="unread activity"
-                      />
-                    )}
-                  </div>
-                </button>
+                  session={session}
+                  isSelected={currentSessionKey === key}
+                  isActive={activeSessions?.has(key) ?? false}
+                  hasNewActivity={hasActivity(key)}
+                  onOpen={(k) => { markSeen(k); onSwitchSession(k) }}
+                />
               )
             })}
           </div>

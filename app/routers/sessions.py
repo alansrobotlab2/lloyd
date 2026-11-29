@@ -165,8 +165,8 @@ def _collect_chat_sessions(dir_path, limit: int = 50) -> dict:
                 # for the Inner Voice tab's session list.
                 "experiment_id": data.get("experiment_id"),
                 "inner_voice": bool(data.get("inner_voice", False)),
-                # Chrome side-panel sessions stash {url, title} so the
-                # session list can render a per-row page label.
+                # Chrome side-panel sessions stash {url, title}; `SessionRow`
+                # (web/src/components/SessionsPanel.tsx) renders the page label.
                 "browser_metadata": data.get("browser_metadata"),
             })
         except Exception:
@@ -818,11 +818,11 @@ async def patch_session(session_id: str, request: Request):
 async def patch_session_metadata(session_id: str, request: Request):
     """Merge browser-side metadata (url + title) into the session JSON.
 
-    Stored under a single ``browser_metadata`` object so the chrome
-    side-panel can label sessions in the main app's session list. Kept
-    on its own endpoint (rather than widening the generic PATCH
-    whitelist) so chrome-only fields never collide with Inner Voice
-    flags.
+    Stored under a single ``browser_metadata`` object, shipped per row by
+    ``_collect_chat_sessions`` and drawn as the page label by ``SessionRow``
+    in ``web/src/components/SessionsPanel.tsx``, through ``browserPageLabel``
+    (``web/src/lib/sessionLabel.ts``). Kept on its own endpoint so chrome-only
+    fields never collide with Inner Voice flags.
     """
     body = await request.json()
     if not isinstance(body, dict):
