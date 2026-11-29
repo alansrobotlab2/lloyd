@@ -2098,6 +2098,133 @@ def first_arm_allowed(path: Any, old_fm: dict | None, new_fm: dict | None,
     return True
 
 
+#: The three front-matter fields a run stamps when it COMPLETES (`app/autonomy.py` writes
+#: all three in one `_update_task_field` breath, beside the re-arm), and so the only
+#: evidence that a task note's `status` reading `in_progress` at HEAD and `up_next` in the
+#: working tree is the ENGINE finishing a job rather than a round arming one. `next_run` is
+#: deliberately NOT here: `_next_run_after` derives it from `last_run`, so it moves whenever
+#: anything else does and proves nothing on its own. This set belongs to this predicate and
+#: is not `scripts/automod/vault_round.py:RUN_STAMP_FIELDS` (a 4-tuple, `next_run` included,
+#: serving the REVERT-preserve path): `app` never imports `scripts`, and the two reads answer
+#: different questions — one asks "may a reverted file keep a newer stamp", the other asks
+#: "did a run complete between HEAD and this write".
+ENGINE_COMPLETION_STAMPS: tuple[str, ...] = ("last_run", "last_attempt", "updated")
+
+#: The status the engine puts on a task file while its job is in flight, and the only HEAD
+#: value this rail reads as "a run was happening" — never as an intent somebody typed. It is
+#: in `app/autonomy.py:RUNNABLE_STATUSES` for dependency lookups and `recover_stuck_tasks`
+#: resets one left past `timeout_seconds`, so the engine both writes and repairs it.
+RUNNING_STATUS = "in_progress"
+
+#: Fields whose movement means the write is NOT purely an engine completion: the dispatch
+#: set minus `status` itself, plus `model`, which `SCHEDULE_STATE_FIELDS` deliberately
+#: excludes (a model change alters how a run behaves once dispatched, not whether it
+#: dispatches) but which no completion ever writes — the fleet re-arms with its model
+#: unchanged, so a moved `model` beside a re-arm is a round editing the task.
+COMPLETION_BARRED_FIELDS = frozenset(
+    (SCHEDULE_STATE_FIELDS - {"status"}) | {"model"})
+
+
+def _completion_stamp_advanced(old_value: Any, new_value: Any) -> bool:
+    """True only when `new_value` is a stamp PROVED strictly later than `old_value`'s.
+
+    Total, and it never assumes a timezone: a naive value stays naive and an aware one is
+    not ordered against it, which is the same rule the land route applies to the stamps it
+    PRESERVES across a refusal (`scripts/automod/vault_round.py::_stamp_advanced`, #2437) —
+    clocking a writer's timezone-less stamp as UTC is exactly how a stale value would be
+    read as an advanced one. A field missing on either side, or spelled so it cannot parse,
+    gives no proof either. Not sharing that function is the layering rule, not an accident:
+    `app` imports no `scripts`.
+    """
+    def instant(value: Any) -> "dt.datetime | None":
+        if isinstance(value, dt.datetime):
+            return value
+        if not isinstance(value, str):
+            return None
+        text = value.strip()
+        if text.endswith("Z"):
+            text = text[:-1] + "+00:00"
+        try:
+            return dt.datetime.fromisoformat(text)
+        except ValueError:
+            return None
+
+    old, new = instant(old_value), instant(new_value)
+    if old is None or new is None:
+        return False
+    try:
+        return new > old
+    except TypeError:  # naive beside timezone-aware: no order, so no proof
+        return False
+
+
+def engine_completion_allowed(path: Any, old_fm: dict | None,
+                              new_fm: dict | None) -> bool:
+    """Whether a FILE LANE may land `status: in_progress` -> `up_next` as the ENGINE's re-arm.
+
+    The #2190 rail holds every dispatch-affecting field against a round on the HEAD
+    baseline, and one of them is a lie: `app/autonomy.py` sets `RUNNING_STATUS` when a job
+    starts and re-arms it to `DISPATCHING_STATUS` when the job COMPLETES. So a task that
+    commits the vault during its own run (the data pipeline does, six times a day) leaves
+    HEAD holding a mid-run `in_progress`, and for the whole gap until the next run nothing
+    can be landed on that note at all — #4692, measured twice on 2026-11-29 on
+    `autonomy/24-data-pipeline.md` and `autonomy/79-retention-sweep.md`. The exemption is
+    narrow because the value pair is not self-proving; what proves it is the stamps.
+
+    True only when all of these hold, and every lane asks this one helper rather than
+    restating any part of it:
+
+    * `path` is an `autonomy/<id>-*.md` task file, and both front-matter maps are readable
+      — a rail that cannot see the values it protects refuses, as the lanes already treat
+      a `None` map;
+    * the ONLY dispatch-affecting move `schedule_value_moves` reports is `status`, and it
+      goes `in_progress` -> `up_next` by spelling. Anything else in that list — a
+      `frequency`, `scheduled_at`, `depends_on`, `auto_advance`, `skill_name` or
+      `preferred_hours` move riding along — refuses the whole write, exactly as
+      `first_arm_allowed` refuses a cadence move;
+    * nothing in `COMPLETION_BARRED_FIELDS` moved either, which is how a `model` change
+      beside a re-arm is refused even though `model` is not a dispatch field and so never
+      appears in the list above;
+    * at least one of `ENGINE_COMPLETION_STAMPS` is PROVED strictly later in `new_fm` than
+      in `old_fm` (`_completion_stamp_advanced`). Equal or earlier, missing, unparseable or
+      naive-beside-aware are no evidence, and no evidence is a refusal.
+
+    A round can add a field to a task note in the run that completed it, and cannot arm
+    anything with this: `status` is the one key whose working-tree value here is already the
+    value the scheduler dispatches from, which is what the guard's own docstring means by
+    "landing the file with that value unchanged moves nothing and passes" — while
+    `_restore_run_stamps` on the same route already treats that HEAD -> tree movement of the
+    engine's stamps as drift to PRESERVE. `parked:` is not a condition, because a park stops
+    a dispatch whatever the status says and `parked` is not a field a completion writes.
+
+    False means "this lane refuses it as it always did", with the caller's own wording.
+    """
+    if _AUTONOMY_TASK_PATH.search(str(path or "")) is None:
+        return False
+    if old_fm is None or new_fm is None:
+        return False
+    if [field for field, _, _ in schedule_value_moves(old_fm, new_fm)] != ["status"]:
+        return False
+    if str(old_fm.get("status") or "").strip() != RUNNING_STATUS:
+        return False
+    if str(new_fm.get("status") or "").strip() != DISPATCHING_STATUS:
+        return False
+    for field in sorted(COMPLETION_BARRED_FIELDS):
+        if not same_schedule_value(old_fm.get(field), new_fm.get(field)):
+            return False
+    advanced = [field for field in ENGINE_COMPLETION_STAMPS
+                if _completion_stamp_advanced(old_fm.get(field), new_fm.get(field))]
+    if not advanced:
+        return False
+    logger.info(
+        "[schedule-rail] #4692 engine completion re-arm of autonomy task %s allowed on %s: "
+        "the only dispatch move is status %s -> %s and %s advanced past HEAD's stamp, so "
+        "this is a run that finished after the last commit, not a round arming a task",
+        _AUTONOMY_TASK_PATH.search(str(path)).group(1), path, RUNNING_STATUS,
+        DISPATCHING_STATUS, "/".join(advanced))
+    return True
+
+
 # ---------------------------------------------------------------------------
 # #4048 — the action-class arm (`app/harness/action_outcomes.py`)
 # ---------------------------------------------------------------------------

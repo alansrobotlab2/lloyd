@@ -95,8 +95,14 @@ sending a filed task to `up_next` is a dispatch-affecting edit, and #3464 narrow
 that means for a round: `policy.first_arm_allowed` lets an unattended round land a task's
 FIRST arm — a never-run, unparked file whose move carries `status` and no other dispatch
 field, which is why a round's create lands `draft` and the arm that follows is a one-key
-commit — while every other dispatch-field move (`frequency`, `preferred_hours`,
-`depends_on`, any cadence change on an armed task) stays a person's step. Which state an id is in is
+commit — and #4692 added the one `status` move the ENGINE writes itself,
+`policy.engine_completion_allowed`, which exempts `in_progress` -> `up_next` only when one of
+`last_run`/`last_attempt`/`updated` proves strictly later in the tree than at HEAD (a task
+that commits the vault during its own run leaves HEAD holding a mid-run `in_progress`, and
+without this the note is unlandable until the next run's unreviewed pre-flight commit clears
+it). Every other dispatch-field move (`frequency`, `preferred_hours`, `depends_on`, any
+cadence change on an armed task) and that same status pair with the stamps unmoved stay a
+person's step. Which state an id is in is
 `GET /api/autonomy/tasks`'s business, as above.
 
 **Membership below is complete as of 2026-10-17, in both directions, and since

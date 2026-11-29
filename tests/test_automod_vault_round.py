@@ -11455,3 +11455,216 @@ def test_the_guards_row_docstring_promises_only_what_the_writer_now_writes():
     assert "lock_wait_s" not in never_measured, (
         "a 0.0 wait is being written, so the key's absence no longer means the narrow "
         "thing the docstring now says it means")
+
+
+# ──── #4692: an ENGINE-completed `status` drift cannot bar the round that adds a field ────
+#
+# The lane above refuses every dispatch-affecting HEAD -> tree move, and one of those moves
+# is a lie: `app/autonomy.py` stamps `status: in_progress` when a job starts and re-arms it to
+# `up_next` when the job COMPLETES, so a task that commits the vault DURING its own run leaves
+# HEAD holding a mid-run snapshot and nothing can be landed on that note until the NEXT run's
+# whole-tree pre-flight commit clears it — unreviewed. Measured on 2026-11-28 on the live
+# board: `autonomy/79-retention-sweep.md` at HEAD `status: in_progress` with
+# `last_run`/`last_attempt` `2026-11-28T06:01:38.416605+00:00` against a working tree holding
+# `status: up_next` with all three stamps at `2026-11-29T06:02:46.452634+00:00`, and
+# `python -m scripts.automod.vault_round validate autonomy/79-retention-sweep.md` exiting 1
+# naming exactly that pair. The two stamps below are those measured values. What decides the
+# pair is not the pair — `in_progress -> up_next` reads the same whether the scheduler or a
+# round wrote it — but whether the engine's own stamps advanced with it, which is why the
+# refusal has to survive the identical status move with the stamps unmoved.
+
+#: HEAD's stamp and the completion's stamp, verbatim from the live note above.
+DRIFT_T0 = "2026-11-28T06:01:38.416605+00:00"
+DRIFT_T1 = "2026-11-29T06:02:46.452634+00:00"
+
+#: The one field #4689 came to add — the artifact declaration the shared maintenance note
+#: cannot serve. Not a dispatch field, and the reason this whole guard matters.
+ARTIFACT_FM = ("output_artifact: /home/alansrobotlab/lloyd-data/_pipeline/reflection/"
+               "data-pipeline-{date}.md\n")
+
+
+def _stamped_task_text(status, stamp, *, frequency="daily", extra_fm=""):
+    """A task note in the shape the engine leaves behind: dispatch fields plus its stamps."""
+    return ("---\nid: 1\nstatus: " + status + "\nfrequency: " + frequency + "\n"
+            + f"last_run: '{stamp}'\nlast_attempt: '{stamp}'\nupdated: '{stamp}'\n"
+            + extra_fm + "---\n\n" + CONTRACT + "\n\n# task\n")
+
+
+def _engine_completed_task_vault(tmp_path, monkeypatch, *, stamps_moved=True, extra_fm="",
+                                tree_frequency="daily"):
+    """A scratch vault whose HEAD is a MID-RUN snapshot of its own task note.
+
+    HEAD holds `status: in_progress` with every stamp at T0 — the bytes as of a commit made
+    while the job was in flight — and the working tree holds the engine's re-arm. With
+    `stamps_moved=False` the tree carries the same status move and the SAME stamps, which is
+    the shape that must stay refused: one key differs between the two writes, and only the
+    stamps say who wrote them.
+
+    `LLOYD_DATA` is aimed at this node's tree, and `GRADER` is taken away, for the two
+    reasons #3464's nodes give: a predicate that resolves the runs root per call must see a
+    directory this node owns, and a `land()` must not inherit the real review grader that
+    `agent_mcp/automod.py` wires onto the module attribute.
+    """
+    r = _scratch_vault(tmp_path, monkeypatch, mock_loaders=True)
+    (r / TASK_REL).write_text(_stamped_task_text("in_progress", DRIFT_T0), encoding="utf-8")
+    git(r, "add", "-A")
+    git(r, "commit", "-q", "-m", "the run commits the vault mid-flight: HEAD is in_progress")
+    (r / TASK_REL).write_text(
+        _stamped_task_text("up_next", DRIFT_T1 if stamps_moved else DRIFT_T0,
+                           frequency=tree_frequency, extra_fm=extra_fm), encoding="utf-8")
+    monkeypatch.setenv("LLOYD_DATA", str(tmp_path / "data"))
+    monkeypatch.setattr(V, "GRADER", None)
+    return r
+
+
+def test_a_completed_run_does_not_bar_the_round_that_adds_a_field(tmp_path, monkeypatch):
+    """Clause 3: the note the engine just re-armed is exactly the note a round may edit.
+
+    Both files in the batch matter: the drifted task carrying the new `output_artifact:` line,
+    and a second path the same land carries — because before this predicate the drift refused
+    the task and `_land`'s errors branch reverts EVERY path, so the second one never landed
+    either and the review never ran.
+    """
+    r = _engine_completed_task_vault(tmp_path, monkeypatch, extra_fm=ARTIFACT_FM)
+    note = _stage_text(r, "knowledge/drift-note.md",
+                       "---\ntype: research\n---\n# drift\n")
+    # Path-scoped, NOT `_rc_commit`: that helper runs `git add -A`, which would commit the
+    # task note's drift into HEAD too and leave this node with nothing to refuse.
+    git(r, "add", note)
+    git(r, "commit", "-q", "-m", "add the note the same round has to land")
+    (r / note).write_text("---\ntype: research\n---\n# drift\n\nExtended.\n",
+                           encoding="utf-8")
+
+    errors, buckets = V.validate([TASK_REL, note])
+    assert errors == [], errors
+    assert TASK_REL in buckets["validated"], buckets
+    assert not buckets["denied"], buckets
+
+    V.land([TASK_REL, note], "#4692: declare the artifact on the note that just completed")
+    head = git(r, "show", f"HEAD:{TASK_REL}").stdout
+    assert "status: up_next" in head, head
+    assert ARTIFACT_FM.strip() in head, "the field the round came to add did not land"
+    for stamp in (DRIFT_T1,):
+        assert head.count(stamp) == 3, (
+            "HEAD must carry the COMPLETION's stamps (all three at T1), not the mid-run "
+            f"snapshot's T0: {head}")
+    assert DRIFT_T0 not in head, "the mid-run stamp survived into the committed note"
+    assert _events("vault_land")[-1]["ok"] is True
+
+
+def test_the_lane_asks_the_engine_completion_predicate_and_holds_no_copy_of_it(
+        tmp_path, monkeypatch):
+    """Clause 3 (the drift rail): the lane adds only the CALL, never the conditions.
+
+    The spy proves the call and its arguments — the lane's own path plus the two maps it
+    parsed out of `git show HEAD:`, YAML-typed, which is the whole reason the exemption can
+    be decided in `policy` at all. The AST half is what keeps it true six months from now:
+    a lane that hardcodes `in_progress` or reads a stamp field has started deciding by
+    itself, and that is how a three-lane rule quietly becomes three rules. The names below
+    are the predicate's vocabulary (`ENGINE_COMPLETION_STAMPS`' fields, its running status,
+    its own helper) on top of #3464's park/run-record bans.
+    """
+    import ast as _ast
+    import inspect
+
+    from app.harness import policy as P
+
+    _engine_completed_task_vault(tmp_path, monkeypatch, extra_fm=ARTIFACT_FM)
+    seen: list[tuple] = []
+    real = P.engine_completion_allowed
+
+    def spy(path, old_fm, new_fm):
+        seen.append((path, old_fm, new_fm))
+        return real(path, old_fm, new_fm)
+
+    monkeypatch.setattr(P, "engine_completion_allowed", spy)
+    errors, _ = V.validate([TASK_REL])
+    assert errors == [], errors
+    assert seen, "the lane exempted the drift without asking the shared predicate"
+    assert seen[0][0] == TASK_REL, seen[0]
+    assert seen[0][1] == {"id": 1, "status": "in_progress", "frequency": "daily",
+                          "last_run": DRIFT_T0, "last_attempt": DRIFT_T0,
+                          "updated": DRIFT_T0}, seen[0]
+    assert seen[0][2].get("status") == "up_next", seen[0]
+    assert seen[0][2].get("updated") == DRIFT_T1, seen[0]
+    assert seen[0][2].get("output_artifact"), "the added field never reached the predicate"
+
+    fn = _ast.parse(inspect.getsource(V.schedule_state_errors)).body[0]
+    body = fn.body[1:] if (fn.body and isinstance(fn.body[0], _ast.Expr)
+                           and isinstance(fn.body[0].value, _ast.Constant)
+                           and isinstance(fn.body[0].value.value, str)) else fn.body
+    names = set()
+    for node in body:
+        for sub in _ast.walk(node):
+            if isinstance(sub, _ast.Name):
+                names.add(sub.id)
+            elif isinstance(sub, _ast.Attribute):
+                names.add(sub.attr)
+            elif isinstance(sub, _ast.Constant) and isinstance(sub.value, str):
+                names.add(sub.value)
+    joined = " ".join(sorted(names)).lower()
+    for stolen in ("in_progress", "last_run", "last_attempt", "updated",
+                   "engine_completion_stamps", "running_status",
+                   "completion_stamp_advanced", "same_schedule_value"):
+        assert stolen not in joined, (
+            f"`schedule_state_errors` names `{stolen}` in its code, so this lane has begun "
+            "deciding an engine completion itself instead of asking policy")
+    called = {n.id for n in _ast.walk(fn) if isinstance(n, _ast.Name)}
+    assert {"first_arm_allowed", "engine_completion_allowed"} <= called, (
+        f"the lane must ask both shared predicates; it calls {sorted(called)}")
+
+
+def test_the_same_status_move_with_the_stamps_unchanged_still_refuses_the_batch(
+        tmp_path, monkeypatch):
+    """Clause 4: without an advanced stamp this is a round editing a status line, and it fails.
+
+    The bytes are the same shape as the accepted case — `status: in_progress -> up_next` plus
+    the new field — and the ONLY difference is that the three stamps sit at HEAD's values. The
+    refusal must be the same words the rail has always used, and the whole batch must go back:
+    the note this land also carried is reverted with the task, not landed beside a refusal.
+    """
+    r = _engine_completed_task_vault(tmp_path, monkeypatch, stamps_moved=False,
+                                     extra_fm=ARTIFACT_FM)
+    note = _stage_text(r, "knowledge/drift-note.md",
+                       "---\ntype: research\n---\n# drift\n")
+    # Path-scoped, NOT `_rc_commit`: that helper runs `git add -A`, which would commit the
+    # task note's drift into HEAD too and leave this node with nothing to refuse.
+    git(r, "add", note)
+    git(r, "commit", "-q", "-m", "add the note the same round has to land")
+    (r / note).write_text("---\ntype: research\n---\n# drift\n\nExtended.\n",
+                          encoding="utf-8")
+
+    errors, _buckets = V.validate([TASK_REL, note])
+    assert any("status" in e and "in_progress -> up_next" in e
+               and "dispatch-affecting" in e for e in errors), errors
+    assert any("land the rest" in e for e in errors), (
+        "the refusal no longer tells the round to land the rest and let a granted call move "
+        "status, which is the sentence a human reads")
+
+    with pytest.raises(V.VaultRoundError, match="reverted"):
+        V.land([TASK_REL, note], "arm a task by hand and call it a completion")
+    assert (r / TASK_REL).read_text(encoding="utf-8") == _stamped_task_text(
+        "in_progress", DRIFT_T0), "the drifted task survived a refused land"
+    assert (r / note).read_text(encoding="utf-8") == (
+        "---\ntype: research\n---\n# drift\n"), (
+        "the batch's second path kept the round's edit while the task note was refused: "
+        "`_land`'s errors branch reverts EVERY path, which is what stops one drifting note "
+        "from being paid for with unrelated work")
+    assert git(r, "status", "--porcelain").stdout.strip() == "", (
+        f"the tree is not back at HEAD: {git(r, 'status', '--porcelain').stdout}")
+    assert TASK_REL in _events("vault_land")[-1]["reverted"]
+
+
+def test_a_re_timed_task_is_refused_even_in_the_run_that_just_completed_it(
+        tmp_path, monkeypatch):
+    """The exemption is a completion, not a blanket: a cadence move riding along is refused.
+
+    `frequency: daily -> weekly` beside a genuine re-arm is the shape a round could use to
+    re-time a series while the engine's own stamps make the write look like bookkeeping. The
+    predicate refuses the whole write (policy's own tests cover the field-by-field half); this
+    node pins that the refusal reaches THIS lane's wording, with the stamps advanced.
+    """
+    _engine_completed_task_vault(tmp_path, monkeypatch, tree_frequency="weekly")
+    errors, _ = V.validate([TASK_REL])
+    assert any("frequency" in e and "dispatch-affecting" in e for e in errors), errors
+    assert any("status" in e for e in errors), errors
