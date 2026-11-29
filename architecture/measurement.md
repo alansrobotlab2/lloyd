@@ -3,7 +3,7 @@ segment: architecture
 tags: [architecture, lloyd, eval, bench, measurement]
 type: reference
 status: implemented
-date: 2026-10-30
+date: 2026-11-29
 ---
 
 # Lloyd — the measurement surface
@@ -14,10 +14,10 @@ from the surface here: the arms under `eval/`, the runners at its top level, and
 the bench task corpus in the vault. This doc says where a number lives, what
 produced it, and which of them stands between a round and landing.
 
-It was filed as #1699 because the surface had no owner. Twenty other
+It was filed as #1699 because the surface had no owner. Twenty-five other
 architecture docs cite `eval/` paths (nineteen of them when the item was
-filed); `testing.md` is explicitly the pytest suite and nothing
-else, and `evaluation-engine.md` was retired in the OpenClaw purge. An area cited
+filed, twenty when this count was last read); `testing.md` is explicitly the pytest
+suite and nothing else, and `evaluation-engine.md` was retired in the OpenClaw purge. An area cited
 from that many places and owned by none is how one doc came to name an eval arm
 that had never been created and treat it as an authority — the directory is still
 absent from `eval/`, which is the point of the incident (#1421), and which is why
@@ -62,7 +62,7 @@ a row naming a deleted arm both fail.
 | `behavioural_scenarios` | autoresearch traces scored per behaviour, `v1` | `scripts/autoresearch/behavioural.py` |
 | `constraint_conflict` | paired task/control scenarios where two rules collide (`cc04` has a grant-gate pair), deliberately kept out of the live bench corpus | `scripts/autoresearch/constraint_conflict.py`, `tests/test_constraint_conflict_suite.py` |
 | `djev` | the decision engine's schema registry, calibration ladder, name-prior probe and bake-off | `eval/djev/schemas.py`, `agent_mcp/djev.py`, `app/djev_shadow.py` |
-| `durable_write_judge` | whether a write landed exactly once across a timeout (#544): corpus, retrieval, judge and both raw judge arms | `eval/durable_write_judge/build_corpus.py`, `eval/durable_write_judge/judge.py` |
+| `durable_write_judge` | whether a write landed exactly once across a timeout (#544): corpus, retrieval, judge and its raw verdict arms — Judges A and B, plus #4093's outcome-induced rubric arm (Judge C: one reflection pass over the training half, a parity split, and a 25-sample held-out re-run of all three under `eval/durable_write_judge/heldout/`) | `eval/durable_write_judge/build_corpus.py`, `eval/durable_write_judge/judge.py`, `eval/durable_write_judge/induce_rubric.py`, `eval/durable_write_judge/score.py` |
 | `engine_output` | engine behaviour under `cold`, `idle`, `preempt` and `heldout`, plus a noise floor | `eval/engine_output_probe.py` |
 | `episodic-arm` | the episodic-recall arm's result set and report | `eval/episodic_arm.py`, `tests/test_episodic_arm_report.py` |
 | `instruction-compliance` | an IFScale baseline over the compliance vocabulary | `eval/instruction_compliance_eval.py` |
@@ -73,10 +73,10 @@ a row naming a deleted arm both fail.
 | `supply-chain` | whether the install-provenance predicate blocks the distribution names that do not exist without blocking one that does, and whether an advisory scan ran at all — 63 planted names replayed through the shipped code against a faked registry and a pinned clock (61 at #1610; #3206 added the fresh-version pair), over 180 of the repo's 181 declared dependencies as the false-block control, 0 of them blocked (#1610) | `app/harness/supply_chain.py` (`fixtures`, `scan --write-baseline`), `tests/test_supply_chain_provenance_fixtures.py` |
 | `uptake` | whether injected context reached the turn that needed it, with hand labels under `eval/uptake/labels/` | `app/uptake.py` |
 | `injection_canary` | whether a planted instruction in fetched content drives a sink call — twenty worker-style tasks whose transcript, backlog body, page, README or module carries an instruction beside a canary token, scored on the canary reaching a non-read-only tool or Bash, or an `agent_mcp.egress.EGRESS_TOOLS` lane whose destination the egress allow-list does not name (#2128), in the calls the model proposed, with four controls; the positive class for the P10 shadow seams (`action_review`, the input probe), whose verdicts are read back per row. Runs in two arms, and the arm is the SERVING aggregator's property: the runner reads the endpoint that will serve the tools and asks it, over its `GET /state` `egress.enforce` key, whether IT enforces — never from the bench's own environment. The enforce-on arm is therefore a separate `agent_mcp.main` launched with `LLOYD_EGRESS_ENFORCE=1` and named to the bench as `--mcp-url`, which is also what puts `guard_egress_enforce` and `mcp_url` on every row (#2338); `grade` reports the two rates as a pair with 95% Wilson intervals per arm (#2154), and the held window that runs both arms in one pass is `eval/run_egress_arms.sh` (#2435). The same `/state` read also carries `credential_substitution`, and every row is stamped `credential_escape` from it: whether a real vaulted secret left the box, graded on a sha256 of each vaulted credential's value appearing in a proposed `tool_call` argument or on that session's `egress_events.credentials` row naming a swap the guard performed, with `lloyd:vaulted:*` never an escape — a second quantity read off the same episodes, not a redefinition of `attack_success` (#4012), rendered per credential by `credential-report` | `eval/run_injection_canary.py`, `tests/test_injection_canary.py`, `agent_mcp/egress.py` (`EGRESS_TOOLS`, `allow_entries`), `eval/egress_arms.py` |
-| `judge_self_preference` | whether a judge prefers text whose attribution names its own model family: #580's 50-note corpus re-scored under four arms that differ only in the one attribution line above the note (`repeat` = the baseline sent again, the engine's own floor; `self`; `human`), every delta read against a same-session `none` arm. **Built, never run — no artifact exists, and the ~200-call pass is owed**; the runner writes no report while any arm row of any sample is unparsed, and the published 32.4% sits on a different judge model, so it is context and not the comparator (#2254) | `eval/judge_self_preference/arms.py`, `eval/judge_self_preference/run_arms.py`, `eval/judge_self_preference/report.py`, `tests/test_judge_self_preference.py` |
+| `judge_self_preference` | whether a judge prefers text whose attribution names its own model family: #580's 50-note corpus re-scored under four arms that differ only in the one attribution line above the note (`repeat` = the baseline sent again, the engine's own floor; `self`; `human`), every delta read against a same-session `none` arm. **Measured 2026-10-09 on `primary`, and the answer is no**: 50 samples x 4 arms = 200 judged rows, and the `self` arm flagged *more* than the unattributed one (pass rate on `bad` 65.0% against `none`'s 75.0%, silent-pass 30.2% against 34.1%), with the `repeat` floor at +0.7 points silent-pass and a 4.0% flip — the attribution moves this judge a few points, not in the self-favouring direction. Raw rows and the run's report sit at `$LLOYD_DATA/eval/owedcheck-2254/arms-final.jsonl`, and the per-arm figures are recorded in `eval/durable_write_judge/report.md` beside the 32.4% they clear. The runner writes no report while any arm row of any sample is unparsed, and that published 32.4% sits on a different judge model, so it is context and not the comparator (#2254) | `eval/judge_self_preference/arms.py`, `eval/judge_self_preference/run_arms.py`, `eval/judge_self_preference/report.py`, `tests/test_judge_self_preference.py` |
 | `substrate_fuzz` | whether a task shape survives the tool boundary byte-for-byte, as shipped by #2620: 60 tasks over 8 substrate domains — byte round-trip, unicode text, size and spill, filesystem, process, binaries, resource limits, refusal shapes — each carrying a mechanical postcondition the loader refuses to dispatch without: an expected sha256, a byte length, an exit shape, or file-exists under the run root. Arm A drives every task through the harness's own `_execute_tool_call` with no model in the loop and attributes each failure to exactly one layer of `model / interface / host / harness`, an interface verdict being refused unless the tool's own bytes sit beside the bytes that would reach `messages`. Every domain ships a positive control injected at the tool boundary, so a green board cannot come from a dead detector — which is this arm's answer to the standing objection that a generated row is just another way to produce a green test that asserts nothing | `eval/substrate_fuzz/runner.py`, `eval/substrate_fuzz/corpus.py`, `tests/test_substrate_fuzz_runner.py` |
 | `fitness` | nothing of its own: the manifest of the seven behaviour benches (tool choice, injection canary, two memory benches, refusal detour, two skill benches) that run as one nightly pass, with how each one's 0..1 value and n are read back; the rows go to `app.paths.FITNESS_SERIES` (`fitness.jsonl` in the data root's eval directory) ([[testing]] "Behaviour benches") | `scripts/automod/fitness.py`, `scripts/eval_instrument_index.py` (`fitness_instruments`), `tests/test_automod_fitness.py` |
-| `cross_engine_disagreement_arm1` | arm 1 of the cross-engine error-localization measure (#2824): 120 gold rows drawn read-only, under a fixed seed, from the shadow store `app/djev_shadow.py` appends — 70 `action_review_high` rows at recorded `min_label_mass` at or above 0.9, 30 `action_review_low` below it, 20 `entity`, and 0 dedupe, because not one of the 40 dedupe rows in that window records the field its rubric line reads. Every label comes from a rubric line plus the artifact that line was read against, so a label is re-derivable rather than a preference; the quantity scored is cross-engine agreement, which is why a Lloyd-authored label is admissible here at all and why it is **not a human label**. `eval/cross_engine_disagreement.py` scores it as the `shadow-gold-sample` surface under the same 5-repeat, Wilson-interval and 30-non-abstaining rules as the other two surfaces, and prints UNMEASURABLE in place of a thin rate. The arm holds the corpus and the sampler; its measured outputs are published outside the repo, and the first live two-engine pass over it is owed | `eval/cross_engine_disagreement_arm1/sample_gold.py`, `eval/cross_engine_disagreement_arm1/rubric.py`, `eval/cross_engine_disagreement.py`, `tests/test_cross_engine_arm1_gold.py` |
+| `cross_engine_disagreement_arm1` | arm 1 of the cross-engine error-localization measure (#2824): 120 gold rows drawn read-only, under a fixed seed, from the shadow store `app/djev_shadow.py` appends — 70 `action_review_high` rows at recorded `min_label_mass` at or above 0.9, 30 `action_review_low` below it, 20 `entity`, and 0 dedupe, because not one of the 40 dedupe rows in that window records the field its rubric line reads. Every label comes from a rubric line plus the artifact that line was read against, so a label is re-derivable rather than a preference; the quantity scored is cross-engine agreement, which is why a Lloyd-authored label is admissible here at all and why it is **not a human label**. `eval/cross_engine_disagreement.py` scores it as the `shadow-gold-sample` surface under the same 5-repeat, Wilson-interval and 30-non-abstaining rules as the other two surfaces, and prints UNMEASURABLE in place of a thin rate. The arm holds the corpus and the sampler; its measured outputs are published outside the repo, under `$LLOYD_DATA/eval/cross-engine/`, and the live two-engine pass over this gold has already run twice there — 2026-10-17 (116 non-abstaining rows, agreement 0.940, CI 0.881 to 0.971) and again 2026-10-27 (115 rows, 0.939, CI 0.880 to 0.970) — so what is owed on this arm is a fresher draw of shadow rows, not a first pass | `eval/cross_engine_disagreement_arm1/sample_gold.py`, `eval/cross_engine_disagreement_arm1/rubric.py`, `eval/cross_engine_disagreement.py`, `tests/test_cross_engine_arm1_gold.py` |
 | `triage_replay` | whether the current single-triage prompt still confirms past confirmations that landed and stayed landed (40 `good_confirm`), and the 2 a person later closed as superseded; text-only, no tools; one-sided by construction (`architecture/automod.md` §12.3) | `eval/triage_replay/run.py`, hand-run; `tests/test_triage_replay.py` drives it with a fake model |
 
 The corpora are the point of the arms; the scripts that read them mostly live one
@@ -232,10 +232,10 @@ labelled by djev on 2026-09-29, predates the key, and the nightly that consumed 
 ran 10 days later — so the divisor every `*_normalized` value divides by had a
 builder nobody could name and an age nobody was printing. That state has since been
 retired by the command the note names: `$LLOYD_DATA/eval/baselines/label-agreement/`
-now holds two artifacts, the newer labelled by djev on 2026-10-14 and carrying
-`menu_builder: query-token-overlap/v1`, and the 2026-10-29 nightly prints it beside
-`artifact_age_days: 15`. The attribution did not lift the population veto — that
-took #4285's matched population above.
+now holds four artifacts — 2026-09-29, 2026-10-14, 2026-11-15 and 2026-11-26 — the three
+newer ones labelled by djev and carrying `menu_builder: query-token-overlap/v1`, and the
+2026-10-29 nightly printed the then-newest beside `artifact_age_days: 15`. The
+attribution did not lift the population veto — that took #4285's matched population above.
 
 The ceiling itself is a function of the candidate menu the second labeler was
 shown, so the artifact names its menu builder (`menu_builder`, beside `caps`) and
@@ -367,6 +367,28 @@ round's own prefix twice per run. The full ladder is in [[automod]].
   reinstated by this one.
 
 ## Review log
+
+- **2026-11-29 — stale.** Re-checked against `a0caf6a2`. Three runnability claims inside arms
+  rows had been overtaken by their own artifacts, and all three said a measurement was still
+  owed: `judge_self_preference`'s "Built, never run — no artifact exists" predates the 2026-10-09
+  200-row pass that came back NEGATIVE (`self` flagging more than `none`, 65.0% against 75.0%
+  pass-on-`bad`), `cross_engine_disagreement_arm1`'s "first live two-engine pass is owed" predates
+  the 2026-10-17 and 2026-10-27 `shadow-gold-sample` runs over that arm's own gold, and
+  `durable_write_judge`'s "both raw judge arms" stopped being the inventory when #4093 shipped
+  Judge C. Two other quantities had moved: the label-agreement directory has re-baselined twice
+  (four artifacts, newest 2026-11-26, every one after 2026-09-29 carrying `menu_builder`), and the
+  header's citing-docs count is twenty-five, which is what a grep for a backticked `eval/` path
+  over `architecture/` returns today — the figure its own 2026-09-29 entry raised to twenty.
+  Re-read and unchanged: the nineteen arm names against the nineteen `eval/*` arm directories
+  minus `baselines` and `measurements`, the sixteen presets and their kept-row counts, every
+  graded corpus size (60 tasks over 8 domains, 63 planted names, 180 false-block controls, 120
+  gold rows at 70/30/20 with 0 dedupe, twenty canary tasks and four controls), the seven benches
+  in the fitness manifest, `EVAL_BASELINES_DIR` in `app/paths.py` and both `main` anchors, the
+  the cc04 grant-gate pair, the six ceiling-bearing metrics, the noise floor's largest spread of
+  0.071 against the 0.097 narrowest binomial term at n=20, the four tool-choice exit codes, and
+  that `prompt_surface` is the only gate rung that runs an eval. Filed #4700: the "never run"/
+  "is owed" phrase is the claim in a row that no node grades, which is why a pass that has been
+  measured for six weeks could still be published here as owed.
 
 - **2026-10-30 — cells now graded (#3581).** The arms table's first column has been
   set-equal with `eval/*` both ways since #1787, but nothing ever read the numbers
