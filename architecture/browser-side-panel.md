@@ -3,7 +3,7 @@ segment: architecture
 tags: [architecture, lloyd, browser, chrome-extension, sidepanel]
 type: reference
 status: implemented
-date: 2026-10-30
+date: 2026-11-29
 ---
 
 # Lloyd — the browser side panel
@@ -30,7 +30,7 @@ doc that exists, and no doc did.
 | `chrome-extension/src/background/lloyd-client.ts` | 81 lines: three backend calls, used by the service worker only |
 | `web/sidepanel.html` | the panel's HTML entry, 12 lines |
 | `web/src/sidepanel/main.tsx` | 10 lines: mount |
-| `web/src/sidepanel/SidePanelApp.tsx` | 211 lines: the panel UI, reusing `web/src/components/ChatPanel.tsx` and the rest of `web/src` |
+| `web/src/sidepanel/SidePanelApp.tsx` | 221 lines: the panel UI, reusing `web/src/components/ChatPanel.tsx` and the rest of `web/src`; it exports `focusStateFromMessage` / `CheckButton` / `EmptyState` so the render is testable without a browser (#3918) |
 | `chrome-extension/dist/` | the built unpacked extension — what Chrome is pointed at |
 
 Two clients, deliberately unequal. The panel uses the app's full
@@ -123,11 +123,18 @@ extension's own two write-ups say the same thing: `chrome-extension/README.md`
 and the header of `chrome-extension/src/background/lloyd-client.ts` name
 `ApiPeerGate` → `_is_trusted_peer` and say no client certificate is required
 (#1722), and the header is in the corpus `tests/test_stale_mtls_comment_claims.py`
-greps beside `web/src/api.ts`. `chrome-extension/` is inside automod's writable
-set by name (#3646) — the service worker's TypeScript and the worker bundle it
-builds are both round-writable — because the runner objection that made it
+greps beside `web/src/api.ts`. Four paths under `chrome-extension/` are in automod's
+writable set, and the directory is not: #3646 admitted the service worker's
+TypeScript and the worker bundle it builds, and #3769 added the panel half —
+`chrome-extension/dist/sidepanel.html` and the
+`chrome-extension/dist/assets/**` chunks — on 2026-11-04. `chrome-extension/**`
+is refused because `chrome-extension/manifest.json` is a browser permission
+rather than a build artifact, and a directory holding one is named file by file;
+that is also what keeps `dist/manifest.json`, `url.ts`, `lloyd-client.ts`, the
+README and the icons unlisted. The runner objection that made these paths
 hand-landed is gone: `tests/test_sidepanel_focus_headless.py` drives the built
-bytes in a node child, and the gate byte-compares them to a fresh build.
+bytes in a node child, and the gate's `chrome_bundle_provenance` rung
+byte-compares both halves to a fresh build (#4171).
 
 ## Build, and what is in git
 
@@ -390,3 +397,34 @@ on after the output directory had already been emptied.
   mapping for purity, which a render cannot see, and it requires the copy the vitest file asserts
   with `toContain` to still be copy the panel ships, which is the only check that outlives this
   round.
+- **2026-11-29 — stale (arch-review, `80a84178`).** Stale on two body claims, both of
+  which drifted after the 2026-10-30 pass rather than before it. §The pieces said
+  `web/src/sidepanel/SidePanelApp.tsx` is 211 lines: it is 221 — the +10 landed in
+  `73625119` (#3918) on 2026-11-07, one day before the entry above is dated, and that entry
+  re-measured the shipped bytes and the copy but never went back to the table. §Getting to
+  the backend said `chrome-extension/` is in automod's writable set "by name" and named two
+  round-writable artifacts; `scripts/automod/spec.py` names four verbatim paths
+  (`:285-286` the worker pair from #3646, `:314-315` the panel html and
+  `dist/assets/**` from #3769, `f823fd94`, 2026-11-04), and its own comment gives the
+  reason the directory spelling is refused — `manifest.json` is Chrome's permission grant —
+  so "by name" read as the whole tree being round-writable was the one verdict
+  `tests/test_automod_spec.py` exists to prevent. The same sentence's last clause is now
+  wider than it says: `chrome_bundle_provenance` byte-compares the panel half as well as
+  the worker bundle since #4171 (`11acca69`, 2026-11-16), by content rather than by hashed
+  chunk name. Re-measured and true: the other six line counts; the three routes and their
+  payloads, with `enqueue_turn` (`app/routers/messages.py:2109`) still preceding the
+  `StreamingResponse` (`:2113`); `canonicalize`/`shouldSpawnSession`/`canCheckUrl`, and
+  `clearTab` the only helper dropping `lastCommitted`; one `focus-session` construction in
+  `service-worker.ts` and exactly one in the tracked bundle, and the ten `chrome.X.Y`
+  members the 2026-11-04 entry lists; both manifests tracked, byte-identical and negated
+  past the blanket `*.json`; `vite.chrome.config.ts` still refusing a missing manifest
+  before `emptyOutDir`; the §Build command as `chrome-extension/README.md` spells it; the 7
+  renders in `web/src/sidepanel/SidePanelView.test.tsx`; `ApiPeerGate` admitting on the peer
+  address alone, the fingerprint allowlist deny-only after it; and `measurement` still
+  silent on browser sessions. Filed: step 2's metadata write goes nowhere — `browser_metadata`
+  is written by `app/routers/sessions.py:842-845`, echoed at `:170` and `:855`, and read by
+  nothing in `web/src`, while both comments that justify it (`:821-822`, `:168-169`) promise
+  a session-list page label that is never rendered. Noted and not filed, on this pass's
+  one-item limit: `chrome-extension/README.md`'s Layout block lists
+  `chrome-extension/sidepanel.html`, which does not exist — the built entry is
+  `chrome-extension/dist/sidepanel.html`.
