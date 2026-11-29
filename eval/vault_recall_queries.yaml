@@ -351,6 +351,7 @@ queries:
   # --- Specific technical detail ---
   - id: classifier-v4
     query: "how does the v4 mention classifier decide what to upgrade?"
+    paraphrase: "What decides which candidate the name-detection stage promotes into the belief ledger?"
     category: technical
     expect_entities: ["KG Mention Classifier", "Knowledge Graph v4 Classifier"]
     # expect_docs re-pointed 2026-09-21 (#1319): the old labels (a code path, or an entity name handed to a path matcher) matched no
@@ -396,6 +397,7 @@ queries:
 
   - id: autonomy-pipeline
     query: "describe the autonomy pipeline end to end"
+    paraphrase: "Walk me through the round trip that wakes at midnight and ends with a written finding, start to finish."
     category: fuzzy
     expect_entities: ["Autonomy Data Pipeline", "Data Pipeline", "Conversation Relation Linking"]
     # expect_docs re-pointed 2026-09-21 (#1319): the old labels (a code path, or an entity name handed to a path matcher) matched no
@@ -415,6 +417,7 @@ queries:
 
   - id: this-week-autonomy
     query: "what changed in the autonomy system this week?"
+    paraphrase: "What has moved lately in the machinery that runs things nobody is watching?"
     category: hard
     expect_entities: ["Autonomy Data Pipeline", "KG Mention Classifier", "Entity Resolution Sweep"]
     # expect_docs re-pointed 2026-09-21 (#1319): the old labels (a code path, or an entity name handed to a path matcher) matched no
@@ -459,6 +462,7 @@ queries:
 
   - id: thunderbird-mcp-toolset
     query: "Which tools does the Thunderbird MCP server expose for mail, calendar and contacts?"
+    paraphrase: "What can an assistant reach through the postbox adapter here - listing envelopes, opening one, asking the agenda, looking up a correspondent?"
     category: single
     expect_entities:
       - "Thunderbird MCP"
@@ -476,6 +480,7 @@ queries:
 
   - id: gpu-model-naming-collision
     query: "Why does the hardware inventory report two different GPUs for the same machine?"
+    paraphrase: "Which two spellings of the card fitted to this box disagree with one another, and how should a reader settle it?"
     category: single
     expect_entities:
       - "GPU"
@@ -485,6 +490,7 @@ queries:
 
   - id: browser-tool-validation
     query: "How do I tell a browser tool that is wired wrong from one that is simply not configured?"
+    paraphrase: "Is the browsing capability misinstalled, or simply left unconfigured - how would a person tell those two apart?"
     category: single
     expect_entities:
       - "Playwright"
@@ -543,6 +549,7 @@ queries:
 
   - id: groundskeeper-queue-corruption
     query: "What corrupted the groundskeeper survey queue, and what now guards its size?"
+    paraphrase: "Which routine that walks the storage ended up wrecking its own waiting list, and what ceiling keeps that list honest now?"
     category: single
     expect_entities:
       - "Groundskeeper"  # 2026-09-23 kg rebuild: was "Groundskeeper Queue", absent from the rebuilt store
@@ -552,6 +559,7 @@ queries:
 
   - id: kg-rebuild-abandoned
     query: "Why was the 2026-09-03 knowledge graph rebuild abandoned instead of fixed?"
+    paraphrase: "Why was the attempt to reconstruct the belief ledger from scratch dropped rather than finished?"
     category: single
     expect_entities:
       - "Knowledge Graph"
@@ -571,6 +579,7 @@ queries:
   # ── multi-hop, cross-referencing several notes (15) ────────────────────────
   - id: guardian-to-backlog
     query: "What does the guardian do after it detects a failure, and where does the backlog item it files come from?"
+    paraphrase: "After the sentinel spots a fault, who hears about it, and how does a to-do appear from that?"
     category: multi-hop
     expect_entities:
       - "Guardian"
@@ -635,6 +644,7 @@ queries:
 
   - id: autonomy-task-to-skill
     query: "What does an autonomy task actually execute, and how is a recurring pipeline different from a one-off task?"
+    paraphrase: "What written routine does a recurring entry actually carry out, and what separates a repeated sequence from a one-shot errand?"
     category: multi-hop
     expect_entities:
       - "Autonomy Data Pipeline"
@@ -732,6 +742,7 @@ queries:
 
   - id: yaml-scalar-block-indent
     query: "Why does my YAML block scalar lose its content when I use a colon in the first line?"
+    paraphrase: "Why did the preamble of some page stop parsing once a multi-line value began with a colon?"
     category: technical
     expect_entities: []
     expect_docs:
@@ -764,6 +775,7 @@ queries:
 
   - id: docker-volumes-uv-cache
     query: "How do I keep uv from re-downloading wheels on every container build?"
+    paraphrase: "How can an image build stop refetching packages over the wire on each rebuild?"
     category: technical
     expect_entities: []
     expect_docs:
@@ -779,6 +791,7 @@ queries:
 
   - id: gpu-daemon-ipc-timeout
     query: "Why does a GPU daemon report a monotonic timeout against a process that is clearly alive?"
+    paraphrase: "Why did the embedding process look frozen while its worker was quite happily answering requests?"
     category: technical
     expect_entities:
       - "GPU"
@@ -806,6 +819,7 @@ queries:
 
   - id: stop-auto-merging-entities
     query: "where we decided to stop automatically merging entities that looked alike"
+    paraphrase: "Which page keeps the standing order that the belief atlas must quit folding near-identical labels together unattended?"
     category: fuzzy
     expect_entities:
       - "Entity Resolution Sweep"
@@ -826,6 +840,7 @@ queries:
 
   - id: write-that-ate-the-memory-file
     query: "the time a write swallowed the whole memory file and how it was got back"
+    paraphrase: "Which afternoon did an ordinary save erase every entry the boot loader parses, and how was the text recovered?"
     category: fuzzy
     expect_entities:
       - "Memory"
@@ -854,6 +869,7 @@ queries:
 
   - id: browser-tool-falls-back
     query: "why the browser tool sometimes quietly gives up and uses a raw HTTP request instead"
+    paraphrase: "When the browsing capability gives up on driving a site, what does it quietly fall through to?"
     category: fuzzy
     expect_entities:
       - "Playwright"
@@ -884,6 +900,7 @@ queries:
 
   - id: alarm-comes-back-after-fixed
     query: "the alert keeps coming back after I fixed it which note explains an alarm that outlives its cause"
+    paraphrase: "I patched the fault, yet the page still wakes me at night - which write-up is about a notification that survives its own origin?"
     category: hard
     expect_entities:
       - "Guardian"
@@ -941,6 +958,7 @@ queries:
 
   - id: primary-ram-floor-changed
     query: "what moved the memory floor a model boot is allowed to start above, and what does the abort line still name?"
+    paraphrase: "Which ceiling decides whether the workstation may start loading a model at all, and who lifted it?"
     category: hard
     expect_entities: []
     expect_docs:
@@ -1077,6 +1095,7 @@ queries:
 
   - id: collection-overlap-rung-handoff
     query: "How does the nightly qmd index maintenance run measure cross-collection duplication, and what did its handoff say about a vault-wide collection swallowing the others?"
+    paraphrase: "What did the write-up for the duplicated-documents measurement conclude about a catch-all basket engulfing the specialised ones?"
     category: technical
     expect_entities: []
     expect_docs:

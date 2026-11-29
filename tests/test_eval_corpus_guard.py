@@ -5171,7 +5171,7 @@ STALE_COLLECTION_COUNT = "15" + " collections"
 #: stamp fragile. Verify: `git merge-base --is-ancestor af6d7213 HEAD` exits 0;
 #: `git show af6d7213:eval/run_eval.py` is byte-identical to this tree's copy;
 #: `git log -1 --format=%h af6d7213` prints the short sha this constant carries.
-RUN_EVAL_CODE_ANCHOR = "af6d7213"
+RUN_EVAL_CODE_ANCHOR = "018c66f0"
 
 #: Two lines of the #1599 block that were already correctly dated on 2026-10-22 and
 #: that #3166's one-sentence edit leaves byte-identical. Quoted in full because
@@ -5416,14 +5416,17 @@ def test_the_green_this_item_demands_is_a_pass_and_not_a_dodge():
     Four ways to make a red node stop being red without fixing it, and the item forbids each:
     `skip`, `skipif` or `xfail`; a `live_vault` or `fault_injection` mark, which the gate's
     `-m "not live_vault and not fault_injection"` would drop; deleting or renaming the node;
-    and a file-wide mark, which drops all 86 at once. So the node checks three facts:
+    and a file-wide mark, which drops all 89 at once. So the node checks three facts:
 
     - the named def is parsed out of this file's own source and has NO decorator, so there is
       no marker for the one node this item is about to hide behind;
-    - the gate's selection collects the same 86 nodes as no selection at all, which is what a
-      run that deselects nothing looks like — 86 is this file's full node count as of this
+    - the gate's selection collects the same 89 nodes as no selection at all, which is what a
+      run that deselects nothing looks like — 89 is this file's full node count as of this
       round and was 85 at the base the item was filed at, so a deletion moves the first
-      number and a deselected mark the second;
+      number and a deselected mark the second. #4702 re-counts it on 2026-11-29 (86 → 89)
+      for the three nodes its clauses 1 and 2 need — the paraphrase field's presence and id
+      whitelist, the zero-content-word-overlap rule, and the unresolvable-gold failure —
+      which is the same bookkeeping this node asks for, done in the commit that adds them;
     - the named node id is in the selected list, so "green" cannot mean "absent".
 
     The two conditional `pytest.skip` calls elsewhere in this file are precondition readings
@@ -5458,8 +5461,8 @@ def test_the_green_this_item_demands_is_a_pass_and_not_a_dodge():
         return int(found.group(1))
 
     selected = _collected("-m", "not live_vault and not fault_injection")
-    assert (selected, _collected()) == (86, 86), (
-        "this file must collect 86 nodes and the gate's selection must keep all 86: a "
+    assert (selected, _collected()) == (89, 89), (
+        "this file must collect 89 nodes and the gate's selection must keep all 89: a "
         "deleted node moves the second number, a mark the selection drops moves the first, "
         "and a node added here has to be counted here the way "
         "`test_the_harness_stays_line_count_neutral_for_cited_prose` counts the harness")
@@ -6219,3 +6222,327 @@ def test_the_served_count_drops_soft_deleted_rows_and_the_comparison_still_bites
     for pool in off_by_one:
         with pytest.raises(AssertionError):
             _assert_pool_is_the_served_index(pool, indexed, total)
+
+
+#: ── #4702: the paraphrase-invariance arm on the document leg ──────────────────
+#: `eval/counterfactual.py` scores the eval's only two-sided rater at entity/fact
+#: level — its docstring says ``documents`` is never consulted, and all 88
+#: perturbations (entity 39 / qualifier 36 / artifact 12 / date 1) hold the rest of
+#: the surface fixed, so a surface bag-of-words retriever passes it by construction.
+#: The direction that was never asked is invariance: same meaning, different
+#: vocabulary, and the document answer must STAY. The 2026-11-29 scout
+#: (`knowledge/synthesis/probes/2026-11-29-heldout-view-render.py`) could not answer
+#: it mechanically — masking the query's gold-shared words took `doc_hit` 0.541 →
+#: 0.108 but destroys meaning along with vocabulary, so that figure is a floor and not
+#: a novel-view rate. Which means the arm is only worth having if the second pose is
+#: HAND-AUTHORED, and a hand-authored pair is worth exactly one property mechanically:
+#: it must share no CONTENT WORD with the document it is supposed to still find. A
+#: pair that leaks a content word is answerable from the gold document's own surface
+#: and measures nothing.
+#:
+#: 37 of the scout's 67 queries were renderable at all (the other 30 use no word that
+#: is not already in their gold document, which is the finding, not a failure), and
+#: `#4702_BEARERS` below pins the 19 that carry a `paraphrase` today: the id must be
+#: one of the 37, and pose A — the `query`, `expect_entities` and `expect_docs` the
+#: whole series since 2026-09-23 is measured on — must not move underneath it.
+
+#: The 37 probe ids whose gold document was renderable at all. A `paraphrase` field on
+#: any other id is out of scope by construction: the scout never established that a
+#: zero-overlap pose of that question is even writable.
+PROBE_4702_RENDERABLE_IDS = frozenset({
+    "alarm-comes-back-after-fixed", "ambient-prefetch-ttl-reclaim", "autonomy-pipeline",
+    "autonomy-task-to-skill", "browser-tool-falls-back", "browser-tool-validation",
+    "classifier-v4", "collection-overlap-rung-handoff", "docker-volumes-uv-cache",
+    "eval-artifact-absolute-path", "facts-that-contradict", "git-signals-in-async-code",
+    "gpu-daemon-ipc-timeout", "gpu-model-naming-collision", "graph-rerank-ab-cache",
+    "groundskeeper-queue-corruption", "guardian-alert-to-retraction",
+    "guardian-to-backlog", "json-filter-epoch-vs-iso", "kg-dedup-key",
+    "kg-rebuild-abandoned", "memory-line-contradicts-vault", "memory-md-clobber-to-guard",
+    "memory-persistence", "numbers-differ-after-rebuild", "primary-ram-floor-changed",
+    "prompt-surface-open-set", "retrieval-seed-anchoring-contract",
+    "self-referential-check-catalogue", "skill-that-never-improves",
+    "stop-auto-merging-entities", "this-week-autonomy", "thunderbird-mcp-toolset",
+    "voice-session-to-room", "write-that-ate-the-memory-file",
+    "wrong-thing-broke-simultaneously", "yaml-scalar-block-indent",
+})
+
+#: Every paraphrase-bearing entry, with the pose-A values it may never disturb.
+#: Pinned verbatim rather than read back from the same file: the arm is an ADDITION to
+#: the dev corpus, and a change that quietly re-worded one of these 19 queries would
+#: re-base the doc leg's series while publishing `doc_hit_rate` as though it had not
+#: (#1600 and #1663 are what this series got for having its denominator move under it).
+#: If one of these queries is legitimately re-worded later, its paraphrase pair has to
+#: be re-authored against the new pose A and the row updated in the same commit — which
+#: is the point of naming the values here rather than a digest.
+PROBE_4702_BEARERS = {
+    "classifier-v4": (
+        "how does the v4 mention classifier decide what to upgrade?",
+        ["KG Mention Classifier", "Knowledge Graph v4 Classifier"],
+        ["knowledge/2026-05-04-knowledge-graph-v4-classifier-audit.md",
+         "skills/kg-mention-classifier/SKILL.md"]),
+    "autonomy-pipeline": (
+        "describe the autonomy pipeline end to end",
+        ["Autonomy Data Pipeline", "Data Pipeline", "Conversation Relation Linking"],
+        ["architecture/autonomy-system.md", "architecture/staged-pipeline.md"]),
+    "this-week-autonomy": (
+        "what changed in the autonomy system this week?",
+        ["Autonomy Data Pipeline", "KG Mention Classifier", "Entity Resolution Sweep"],
+        ["architecture/autonomy-system.md"]),
+    "thunderbird-mcp-toolset": (
+        "Which tools does the Thunderbird MCP server expose for mail, calendar and contacts?",
+        ["Thunderbird MCP"],
+        ["skills/thunderbird-mcp-implementation/SKILL.md"]),
+    "gpu-model-naming-collision": (
+        "Why does the hardware inventory report two different GPUs for the same machine?",
+        ["GPU"],
+        ["knowledge/hardware/gpu-hardware-inventory.md"]),
+    "browser-tool-validation": (
+        "How do I tell a browser tool that is wired wrong from one that is simply not configured?",
+        ["Playwright"],
+        ["skills/browser-tool-validation/SKILL.md",
+         "knowledge/misc/browser-automation.md"]),
+    "groundskeeper-queue-corruption": (
+        "What corrupted the groundskeeper survey queue, and what now guards its size?",
+        ["Groundskeeper"],
+        ["memory/learnings/2026-03-30-groundskeeper-queue-corruption.md"]),
+    "kg-rebuild-abandoned": (
+        "Why was the 2026-09-03 knowledge graph rebuild abandoned instead of fixed?",
+        ["Knowledge Graph"],
+        ["knowledge/ai/2026-08-22-entity-graph-incident.md"]),
+    "guardian-to-backlog": (
+        "What does the guardian do after it detects a failure, and where does the backlog item it files come from?",
+        ["Guardian", "Backlog"],
+        ["knowledge/software/guardian-alert-retraction-asymmetry.md"]),
+    "autonomy-task-to-skill": (
+        "What does an autonomy task actually execute, and how is a recurring pipeline different from a one-off task?",
+        ["Autonomy Data Pipeline", "Skill Library"],
+        ["backlog/810-the-autonomy-board-and-the-scheduler-resolve-depen.md",
+         "architecture/autonomy-system.md", "architecture/staged-pipeline.md"]),
+    "yaml-scalar-block-indent": (
+        "Why does my YAML block scalar lose its content when I use a colon in the first line?",
+        [],
+        ["backlog/1006-blocks-484-its-frontmatter-is-yaml-broken-so-no-ro.md"]),
+    "docker-volumes-uv-cache": (
+        "How do I keep uv from re-downloading wheels on every container build?",
+        [],
+        ["knowledge/inference/docker-container-failover-patterns.md"]),
+    "gpu-daemon-ipc-timeout": (
+        "Why does a GPU daemon report a monotonic timeout against a process that is clearly alive?",
+        ["GPU"],
+        ["backlog/314-qmd-daemon-gpu-oom-monitoring-alerting.md"]),
+    "stop-auto-merging-entities": (
+        "where we decided to stop automatically merging entities that looked alike",
+        ["Entity Resolution Sweep"],
+        ["knowledge/entity-resolution-ambiguous-review.md",
+         "skills/entity-resolution-sweep/SKILL.md"]),
+    "write-that-ate-the-memory-file": (
+        "the time a write swallowed the whole memory file and how it was got back",
+        ["Memory"],
+        ["knowledge/software/memory-md-clobber-2026-09-10.md"]),
+    "browser-tool-falls-back": (
+        "why the browser tool sometimes quietly gives up and uses a raw HTTP request instead",
+        ["Playwright"],
+        ["skills/browser-tool-validation/SKILL.md",
+         "knowledge/misc/browser-automation.md"]),
+    "alarm-comes-back-after-fixed": (
+        "the alert keeps coming back after I fixed it which note explains an alarm that outlives its cause",
+        ["Guardian"],
+        ["knowledge/software/guardian-alert-retraction-asymmetry.md"]),
+    "primary-ram-floor-changed": (
+        "what moved the memory floor a model boot is allowed to start above, and what does the abort line still name?",
+        [],
+        ["knowledge/software/oomd-primary-restart-ram-gate.md"]),
+    "collection-overlap-rung-handoff": (
+        "How does the nightly qmd index maintenance run measure cross-collection duplication, and what did its handoff say about a vault-wide collection swallowing the others?",
+        [],
+        ["plans/handoff-2180-collection-overlap.md"]),
+}
+
+#: Function words, plus the connectives a question is built out of. Held to
+#: everything-but-content-words: a paraphrase that reuses `against` or `what` shares no
+#: INFORMATION, and requiring a paraphrase to avoid such words would only select for
+#: ungrammatical ones. Words of length < 3 are not content words at all.
+PROBE_4702_STOP = frozenset("""a about above after again against all also am an and any are as at
+be because been before being below between both but by can cannot could did do does doing down
+during each few for from further had has have having he her here hers herself him himself his
+how i if in into is it its itself just may might must me more most my myself no nor not now of
+off on once only or other our ours ourselves out over own shall she should so some such than
+that the their theirs them themselves then there these they this those through to too under
+until up very was we were what when where which while who whom why will with would you your
+yours yourself yourselves one two three many much every another since still however therefore
+thus hence onto per via etc versus within without across toward towards albeit although though
+unless whereas whatever whichever whoever whomever""".split())
+
+_PARA_WORD = re.compile(r"[a-z0-9][a-z0-9_+.\-']*")
+
+
+def _para_content_words(text: str) -> set[str]:
+    """The content words of a piece of text: lowercased tokens, STOP-filtered.
+
+    Deliberately NOT a stemmer. The claim being checked is 'this question shares no
+    surface vocabulary with that document', which is what a bag-of-words retriever eats;
+    stemming would weaken the check (a paraphrase could smuggle `retrieval` as
+    `retriev`), and stemming is exactly the semantics the doc leg is being asked whether
+    it has. So the test is stricter than linguistics would be, and a pair that passes it
+    is a pair whose overlap a lexical matcher cannot exploit.
+    """
+    out = set()
+    for m in _PARA_WORD.findall(str(text).lower()):
+        w = m.strip("_+.-'")
+        if len(w) < 3 or w in PROBE_4702_STOP:
+            continue
+        out.add(w)
+    return out
+
+
+def _para_walk(root: Path, prefix: str = "") -> list[tuple[str, Path]]:
+    """`(normed_path, file)` for every FILE under `root` — `_walk_normed`'s rule, kept
+    beside the path so its words can be read.
+
+    Files only, where the report above yields directories too: content words live in
+    documents, and a gold label that resolves only to a directory has no vocabulary to
+    compare against, which the caller reports as a failure rather than passing it
+    vacuously. The dot-component skip is the same rule, so a label under
+    `skills/.archived/**` is as dead here as it is in the scorer.
+    """
+    out: list[tuple[str, Path]] = []
+    if not root.is_dir():
+        return out
+    stack = [root]
+    while stack:
+        here = stack.pop()
+        try:
+            entries = list(here.iterdir())
+        except OSError:
+            continue
+        for entry in entries:
+            if entry.name.startswith("."):
+                continue
+            if entry.is_dir():
+                stack.append(entry)
+                continue
+            out.append((_doc_norm(prefix + "/".join(entry.relative_to(root).parts)), entry))
+    return out
+
+
+def _para_gold_paths(spec: dict, vault_root: Path = Path.home() / "obsidian",
+                    checkout_root: Path = LLOYD_HOME) -> list[tuple[str, Path]]:
+    """The files this entry's `expect_docs` labels resolve to, under one rule.
+
+    `_doc_label_satisfiability_report`'s resolution, and deliberately not a second one:
+    a `_doc_norm`ed label is a SUBSTRING of a walked path, and a `CHECKOUT_LABEL_ROOTS`
+    prefix sends it to the checkout rather than the vault, because the vault holds stale
+    copies of the architecture docs. What the report answers is "does a path like this
+    exist"; this answers "which file's words are the gold document's", so the walk keeps
+    the paths. A label that resolves to nothing returns nothing for that label, and the
+    caller fails on it: an overlap test that skipped an unreadable gold document would
+    let a deleted note make the arm green.
+    """
+    out: list[tuple[str, Path]] = []
+    labels = [str(d) for d in (spec.get("expect_docs") or [])]
+    checkout_prefixes = tuple(_doc_norm(p) for p in CHECKOUT_LABEL_ROOTS)
+    for label in labels:
+        want = _doc_norm(label)
+        if want.startswith(checkout_prefixes):
+            roots = [(prefix, checkout_root / sub)
+                     for prefix, sub in CHECKOUT_LABEL_ROOTS
+                     if want.startswith(_doc_norm(prefix))]
+        else:
+            roots = [("", vault_root)]
+        for prefix, root in roots:
+            out.extend((n, path) for n, path in _para_walk(root, prefix) if want in n)
+    return out
+
+
+def test_every_paraphrase_field_sits_on_a_renderable_probe_id_and_disturbs_nothing():
+    """Clause 1: the arm is an addition, and an addition has two edges to pin.
+
+    Every bearer must be one of the scout's 37 renderable ids — an authored pose for a
+    query whose gold document could not even be rendered is a guess about whether such a
+    pose is writable — and pose A of every bearer must read exactly as it did before the
+    field existed, because `doc_hit_rate` 0.704 (n=88) is the series that change would
+    silently re-base.
+    """
+    specs = {str(s["id"]): s for s in yaml.safe_load(CORPUS.read_text())["queries"]}
+    bearers = {qid: s for qid, s in specs.items()
+               if str(s.get("paraphrase") or "").strip()}
+    assert len(bearers) >= 15, (
+        f"the arm publishes over {len(bearers)} paraphrases; the item's floor is 15 "
+        "and below it the figure is an anecdote about one or two notes")
+    assert set(bearers) <= PROBE_4702_RENDERABLE_IDS, (
+        f"paraphrases on ids the scout never rendered: {sorted(set(bearers) - PROBE_4702_RENDERABLE_IDS)}")
+    assert set(bearers) == set(PROBE_4702_BEARERS), (
+        f"the bearer set moved: +{sorted(set(bearers) - set(PROBE_4702_BEARERS))} "
+        f"-{sorted(set(PROBE_4702_BEARERS) - set(bearers))}")
+    for qid, (query, entities, docs) in PROBE_4702_BEARERS.items():
+        spec = specs[qid]
+        assert spec["query"] == query, f"{qid}: pose A's query was edited under the arm"
+        assert list(spec.get("expect_entities") or []) == entities, (
+            f"{qid}: expect_entities moved under the arm")
+        assert list(spec.get("expect_docs") or []) == docs, (
+            f"{qid}: expect_docs moved under the arm")
+        assert str(spec["paraphrase"]).strip() != query, (
+            f"{qid}: pose B is a copy of pose A, which measures nothing")
+
+
+def test_no_paraphrase_shares_a_content_word_with_the_gold_document_it_must_still_find():
+    """Clause 2: the one property a hand-authored pair can have mechanically.
+
+    An authored pair that leaks a content word is answerable from the gold document's own
+    surface, so it is a second pose in name only — the arm would report invariance the
+    retriever earned for free. Over the 19 bearers today, every one of them.
+
+    Two failures are treated as failures rather than as absences, because both were the
+    defect in the instruments this series has already retired: a gold document that does
+    not resolve (the overlap test would then be checking an entry against nothing, which
+    is `_leg_rate_records`' 1.0 over an empty denominator in another costume), and a
+    paraphrase with no content words at all.
+    """
+    specs = {str(s["id"]): s for s in yaml.safe_load(CORPUS.read_text())["queries"]}
+    bearers = {qid: s for qid, s in specs.items()
+               if str(s.get("paraphrase") or "").strip()}
+    offenders, unreadable, empty = [], [], []
+    for qid in sorted(bearers):
+        spec = bearers[qid]
+        words = _para_content_words(spec["paraphrase"])
+        if not words:
+            empty.append(qid)
+            continue
+        matched = _para_gold_paths(spec)
+        if not matched:
+            unreadable.append((qid, list(spec.get("expect_docs") or [])))
+            continue
+        gold = set()
+        for _, path in matched:
+            try:
+                gold |= _para_content_words(path.read_text(errors="replace"))
+            except OSError as e:
+                unreadable.append((qid, f"{path}: {e}"))
+        if gold & words:
+            offenders.append((qid, sorted(gold & words)))
+    assert not unreadable, (
+        "these entries' gold document does not resolve (or cannot be read), so the "
+        f"overlap check had nothing to compare against: {unreadable}")
+    assert not empty, f"paraphrase carries no content word at all: {empty}"
+    assert not offenders, (
+        "these poses share vocabulary with the document they must find anyway, so the "
+        f"arm would credit the retriever for surface matching: {offenders}")
+
+
+def test_the_arm_is_not_enrolled_in_the_denominator_that_would_rebase_it():
+    """`doc_hit_paraphrase` divides the paraphrase-bearing subset, so it must not appear
+    in either place that re-defines a rate over the gold-bearing queries.
+
+    Both restatements are named because they are two files: `eval/run_eval.py` writes the
+    artifact and `scripts/eval_trend_stats.py` restates the same map to read it (#1600's
+    trend tool re-based a rate exactly once already, by knowing a leg the writer did not).
+    """
+    src = (LLOYD_HOME / "eval" / "run_eval.py").read_text()
+    trend = (LLOYD_HOME / "scripts" / "eval_trend_stats.py").read_text()
+    for name, text in (("eval/run_eval.py", src), ("scripts/eval_trend_stats.py", trend)):
+        table = text.split("GOLD_BEARING_LEGS = {", 1)[1].split("\n}", 1)[0]
+        assert "doc_hit_paraphrase" not in table, (
+            f"{name}'s denominator table enrolls the arm; its n is its own")
+        assert '"doc_hit_rate": "docs"' in table, (
+            f"{name}'s doc-leg row vanished — this guard is not enrolled, but it does "
+            "depend on the row it stands beside still being the row it was")

@@ -1776,10 +1776,16 @@ def test_the_harness_stays_line_count_neutral_for_cited_prose():
     and the two literals `0.80` become `lac.AGREEMENT_VETO`), and the three constants plus
     four helpers that build the veto record and the null-ratio reasons are appended after
     `main` (3,348 → 3,482), so no `architecture/` citation moved and only this total did.
+    #4702 took it a fifth time on 2026-11-29: the paraphrase-invariance arm is TWO lines of
+    behaviour above the last cited line — the `_attach_paraphrase_arm` call shares the
+    `records.append(rec)` line with a `;`, and the published `**_paraphrase_arm_fields(...)`
+    expansion sits where the two-line `counterfactual_n_unobserved_pins` ternary was joined
+    into one — and its constants and three helpers are appended after `main` (3,482 → 3,578).
+    Every `architecture/` citation therefore still lands, and only this total moved.
     """
     lines = SCRIPT.read_text(encoding="utf-8").splitlines()
-    assert len(lines) == 3482, (
-        f"eval/run_eval.py is {len(lines)} lines, not the 3,482 #4603 left it at by "
+    assert len(lines) == 3578, (
+        f"eval/run_eval.py is {len(lines)} lines, not the 3,578 #4702 left it at by "
         "appending after `main` (every `architecture/` line citation and this list were "
         "re-numbered to 3,131 on 2026-11-25, when #4399's "
         "skills_search arm grew it from the 2,975 #4404's episodic-floor leg had reached "

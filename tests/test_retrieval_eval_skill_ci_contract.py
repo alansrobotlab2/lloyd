@@ -542,3 +542,102 @@ def test_a_heading_only_a_sibling_carries_is_still_a_missing_section(tmp_path):
     assert "Ghost section" in union, "the sibling's prose vanished from the whole-file text"
     with pytest.raises(AssertionError, match="no section headed 'Step 9'"):
         _section(main, union, str(folder / "SKILL.md"), "Step 9")
+
+
+# ── #4702: the document leg's paraphrase-invariance arm ──────────────────────────
+#: `doc_hit_paraphrase` publishes into the same `summary.overall` as `doc_hit_rate`, and a
+#: reader who takes it for a second reading of the same 88 queries has been told to by
+#: whichever page they read. The two claims this pins are the two that page can get wrong:
+#: WHICH QUERIES the rate divides (its own `doc_hit_paraphrase_n`, not the interval's
+#: `ci95.doc_hit_rate.n`, and not the 88 that number carries), and WHETHER ANYTHING GATES
+#: on it (nothing does, and nothing may until it has an independent series, the rule
+#: #4399's `skill_hit_at_1` published under). The mechanism — one extra same-params
+#: recall through the resolver pose A uses, no new scorer — is pinned by
+#: `tests/test_paraphrase_invariance_arm.py`, and the zero-content-overlap rule an authored
+#: pair is held to by `tests/test_eval_corpus_guard.py`; what the key is NOT allowed to
+#: become is a documentation claim, and so lives here.
+
+
+def test_the_arm_row_names_its_own_n_and_not_the_documents_leg_interval():
+    """The table is the only place a reader learns an `n` column's meaning, and two of its
+    rows carry the word `n` from different populations.
+
+    `ci95.doc_hit_rate.n` is the document leg's gold-bearing subset; the arm divides the
+    paraphrase-bearing subset, so its row has to refuse the adjacent cell out loud. A row
+    that merely printed `doc_hit_paraphrase_n` without the refusal would still leave the
+    reader to infer that the column above it is not the column beside it — which is the
+    mistake #1600 was written to make impossible.
+    """
+    assert "| `doc_hit_rate` | `ci95.doc_hit_rate.n` | `expected.docs` non-empty |" in SKILL_MAIN, (
+        "`doc_hit_rate`'s row moved or re-worded: the arm's row is defined as the row beside it")
+    assert ("| `doc_hit_paraphrase` | **`doc_hit_paraphrase_n`, NOT `ci95.doc_hit_rate.n`** |"
+            in SKILL_MAIN), (
+        "the arm has no row in the denominator table, or its row stopped naming its own n")
+
+
+def test_the_page_that_publishes_the_key_says_what_it_may_never_be_read_as():
+    """Three claims about the arm, all on `SKILL.md` itself rather than a sibling.
+
+    They are there because they are read-time rulings, not history: a nightly that reports
+    the figure has to know, on the page it is running, that the key is report-only, that it
+    is incomparable across its own introduction, and that the masked-pose 0.108 is a third
+    denominator and not a reading of it. The 2026-09-23 rule (#1294: no metric compares
+    across a corpus change) and #4399's `skill_hit_at_1` precedent are named because the
+    arm claims to follow both.
+    """
+    for frag, why in (
+        ("### The paraphrase-invariance arm", "the arm has no section to be read from"),
+        ("report-only", "the page stopped saying nothing gates on the key"),
+        ("incomparable across its own introduction",
+         "the no-comparison-across-introduction rule left the page"),
+        ("`doc_hit_paraphrase_n`", "the page stopped naming the arm's denominator"),
+        ("paraphrase-invariance-arm.md", "the sibling the arm's detail lives in is unlinked"),
+    ):
+        assert frag in SKILL_MAIN, f"{why}: {frag!r}"
+
+
+def test_the_gate_list_did_not_pick_up_the_new_key():
+    """Report-only is a fact about a tuple in another module, not about a sentence.
+
+    The skill page says the arm gates nothing, and prose can say that while a promotion
+    verdict quietly moves on the number. The only thing that makes a key gate something is
+    `workers/sources/automod_regression.py`'s closed `ARMED_METRICS` — the seven keys the
+    regression runner compares across a promotion — and the narrower `FACT_LAYER_METRICS`,
+    the three the counterfactual leg alone may check. Both are asserted as imported values,
+    because reading the tuples is the boundary the artifact actually crosses: `eval/run_eval.py`
+    writes `summary.overall`, the runner reads it, and a key in neither tuple cannot reach a
+    verdict whatever its name. #4399's `skill_hit_at_1` ruling is the precedent the arm
+    inherits: report the value until it has a series of its own.
+    """
+    from workers.sources import automod_regression as _gate
+
+    assert "doc_hit_paraphrase" not in _gate.ARMED_METRICS, (
+        f"the arm was enrolled in the promotion gate's armed list ({_gate.ARMED_METRICS}), "
+        "which #4399's report-only precedent forbids until it has an independent series")
+    assert "doc_hit_paraphrase" not in _gate.FACT_LAYER_METRICS, (
+        f"the arm was enrolled in the counterfactual leg's fact-layer allowlist "
+        f"({_gate.FACT_LAYER_METRICS}); its verdict is a document-leg answer")
+    assert "doc_hit_rate" in _gate.ARMED_METRICS, (
+        "`doc_hit_rate` left the armed list, so the two exclusions above prove nothing about "
+        "the arm — the exclusion only means something beside the key the gate does compare")
+    # And the page has to say it too, in the section a nightly report is written from.
+    assert "out of the metrics the automod regression gate compares" in SKILL_MAIN, (
+        "the page stopped telling a reader that a key outside the armed list is what "
+        "report-only means here, so the code ruling above has no prose neighbour to find")
+
+
+def test_the_key_is_out_of_both_denominator_tables_in_the_trees_that_read_them():
+    """`GOLD_BEARING_LEGS` is restated in two files, and enrolling the arm in either re-bases
+    its rate onto the document leg's gold-bearing subset.
+
+    Read as source text, not as imports, because clause 5 of #4702 is about the two
+    published tables: `eval/run_eval.py` writes the artifact, and `scripts/eval_trend_stats.py`
+    re-defines a rate's denominator independently while reading it (#1600). `doc_hit_rate`'s
+    entry is asserted present in both so this node cannot pass by the tables emptying.
+    """
+    for rel in ("eval/run_eval.py", "scripts/eval_trend_stats.py"):
+        src = (ROOT / rel).read_text()
+        assert "GOLD_BEARING_LEGS = {" in src, f"{rel} no longer restates the table"
+        table = src.split("GOLD_BEARING_LEGS = {", 1)[1].split("\n}", 1)[0]
+        assert "doc_hit_paraphrase" not in table, f"{rel} enrolled the arm in the denominator table"
+        assert '"doc_hit_rate": "docs"' in table, f"{rel} lost the doc-leg row the arm stands beside"

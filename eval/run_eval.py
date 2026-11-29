@@ -928,7 +928,7 @@ def run_eval(queries: list[dict], limit: int = 20, expand_graph: bool = True,
             else:
                 scoring["counterfactual_moved_rate"] = None
                 scoring["counterfactual_pinned_rate"] = None
-        records.append(rec)
+        _attach_paraphrase_arm(rec, spec, recall_params, linked_notes, seed_top_k=seed_top_k); records.append(rec)  # #4702 pose B, then the record. One line so no `architecture/` line citation moves: the discipline #4050 set and #4285, #4297, #4033 and #4603 kept.
     return records
 
 
@@ -1968,6 +1968,7 @@ def summarize(records: list[dict], *,
                       for r in records)
             for rate in ENTITY_LEG_RATES},
         "doc_hit_rate": avg(metric_series(records, "doc_hit_rate")),
+        **_paraphrase_arm_fields(records),  # #4702 pose B, beside the rate it is the invariance direction of — its own n, never `doc_hit_rate`'s denominator
         "entity_recall_avg": avg(metric_series(records, "entity_recall_avg")),
         "doc_recall_avg": avg(metric_series(records, "doc_recall_avg")),
         "mrr_doc": avg(metric_series(records, "mrr_doc")),
@@ -1998,8 +1999,7 @@ def summarize(records: list[dict], *,
         # item's ruling reserves to a person. None when nothing was pinned at all:
         # no verdict, never a measured zero, the rule `_fmt_rate` and the null
         # `gold_doc_*` fields already hold.
-        "counterfactual_n_unobserved_pins": (None if n_pinned == 0
-                                             else pins_unobserved),
+        "counterfactual_n_unobserved_pins": (None if n_pinned == 0 else pins_unobserved),
         # #2358's sibling audit, declared here so the keys are ALWAYS present and
         # filled by `main` beside the ceiling block: counting the frozen pairs the
         # live alias table no longer verifies means opening `app.kg_store`, which
@@ -3476,6 +3476,102 @@ def _explain_null_ratio(fields: dict, metric: str, ceil: dict,
         return
     notes[metric] = (f"{NO_SCORE}: this run measured no {metric}, so the ratio has no "
                      f"numerator against a ceiling of {cap}")
+
+
+#: ── #4702: the paraphrase-invariance arm on the document leg ─────────────────
+#: `eval/counterfactual.py` is the eval's only two-sided rater and its own docstring
+#: says the verdict is "entity/fact-level only … ``documents`` is never consulted";
+#: every one of its 88 perturbations (entity 39 / qualifier 36 / artifact 12 / date 1)
+#: holds the rest of the surface fixed, so a surface bag-of-words retriever passes it
+#: by construction. The direction that was never asked is INVARIANCE: change the
+#: vocabulary, keep the meaning, assert the document answer STAYS. `paraphrase` on a
+#: `vault_recall_queries.yaml` entry is that query's second pose, and this arm scores
+#: it through the same recall path and the same `_score` doc rule pose A got — no
+#: second scorer, because a second scorer is a second opinion nobody can reconcile
+#: with the first.
+#:
+#: Report-only on #4399's precedent for `skill_hit_at_1`: the key sits in no
+#: `GOLD_BEARING_LEGS`, no `CI_METRICS`, no `HIT_RATE_METRICS` and no
+#: `workers/sources/automod_regression.py`, so it cannot move a promotion verdict
+#: before it has a series of its own. And its denominator is its own, the
+#: paraphrase-bearing subset: `doc_hit_rate` 0.704 (n=88) and this figure are
+#: different questions and must never be read as the same queries rescored.
+DOC_HIT_PARAPHRASE = "doc_hit_paraphrase"
+DOC_HIT_PARAPHRASE_N = "doc_hit_paraphrase_n"
+
+
+def _paraphrase_of(spec: dict) -> str:
+    """The entry's second pose, or "" when it carries none.
+
+    The value is stripped, not merely tested for the key's presence: `paraphrase:`
+    with an empty value is a half-authored entry, and counting it as a bearer would
+    put a query that asked nothing into the arm's denominator.
+    """
+    return str(spec.get("paraphrase") or "").strip()
+
+
+def _attach_paraphrase_arm(rec: dict, spec: dict, recall_params: dict,
+                           linked_notes: str, *,
+                           seed_top_k: int = RECALL_SEED_TOP_K) -> None:
+    """Score pose B of this query's document answer, when the entry carries one.
+
+    One extra `_vault_recall` with `recall_params` reused verbatim except for the
+    query text, and the same `seed_top_k` keyword: the two poses must differ in the
+    wording and nothing else, or the difference measures the configuration instead of
+    the vocabulary (#843 — an arm served at a different seed width is a comparison of
+    two truncations). The verdict is `_score`'s own doc rule on pose B's reply, with
+    the same `_with_linked_notes` stage pose A went through; nothing here recomputes a
+    hit.
+
+    Null, not false, in two directions. An entry with no doc gold asked nothing of the
+    leg, and `summarize` drops it from `doc_hit_rate` the same way through
+    `_counts_on_leg` (#1663) — the mark is read from `rec["expected"]["docs"]`, the
+    block the record already wrote, so the arm and the leg cannot disagree about what
+    was askable. And a pose B that raised is a harness failure, not a retrieval miss:
+    `_score` answers `doc_hit: False` for both, so writing it through would turn an
+    outage into the very finding this arm exists to establish.
+    """
+    para = _paraphrase_of(spec)
+    if not para:
+        return
+    try:
+        variant = _vault_recall({**recall_params, "query": para},
+                                seed_top_k=seed_top_k)
+        scored = _score(spec, _with_linked_notes(variant, linked_notes), seeds=[])
+        on_leg = bool((rec.get("expected") or {}).get("docs"))
+        rec["paraphrase_arm"] = {
+            "query": para,
+            "doc_hit": (bool(scored["doc_hit"]) if on_leg else None),
+            "first_doc_rank": scored["first_doc_rank"],
+            "doc_paths_top10": _doc_paths(variant)[:10],
+        }
+        rec["scoring"][DOC_HIT_PARAPHRASE] = rec["paraphrase_arm"]["doc_hit"]
+    except Exception as e:
+        rec["paraphrase_arm"] = None
+        rec["paraphrase_arm_error"] = f"{type(e).__name__}: {e}"
+        rec["scoring"][DOC_HIT_PARAPHRASE] = None
+
+
+def _paraphrase_arm_fields(records: list[dict]) -> dict:
+    """The two published numbers, for `summarize`'s overall block.
+
+    A separate function because this arm's denominator is a subset the doc leg's
+    series never sees: `metric_series` and `confidence_intervals` read `doc_hit` over
+    every query with doc gold, and #1600/#1663 are the record of what goes wrong when
+    a rate is published over a population its readers cannot see. The rate and its `n`
+    are `avg` and `len` over ONE list, so they cannot disagree.
+
+    Null, never 0.0, when nothing was scored. A corpus with no `paraphrase` field asks
+    the leg nothing, and 0.0 is the sentence "the doc leg has no semantics in it" —
+    the finding this instrument might be about to establish, which is precisely why a
+    run that asked nothing must not be allowed to say it.
+    """
+    vals = [r["scoring"].get(DOC_HIT_PARAPHRASE) for r in records]
+    hit = [v for v in vals if v is not None]
+    return {
+        DOC_HIT_PARAPHRASE: (round(sum(hit) / len(hit), 3) if hit else None),
+        DOC_HIT_PARAPHRASE_N: len(hit),
+    }
 
 
 if __name__ == "__main__":
