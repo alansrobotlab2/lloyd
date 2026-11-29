@@ -5965,12 +5965,10 @@ def test_the_flag_value_section_states_the_preset_count_the_runner_has():
     # Clause 3's arithmetic, stated where the comparison is stated: the off-by-one the
     # control seeds has to be a number this node can tell apart by exactly one.
     # `_ROW_COUNT_WORDS` is `_bump_count_word`'s own table read backwards, so the seed is a
-    # word this file commits to reading, and going DOWN is forced — both word tables stop at
-    # 16, which is why `_bump_count_word('sixteen')` raises "no word for 17" instead of
-    # seeding upward. The consequence at 17 presets belongs in this file's findings rather
-    # than in this round: widening `_word_to_int`'s map and `_ROW_COUNT_WORDS` together
-    # touches every other count-word node in the file, and until then the failure mode at 17
-    # is this node going red naming `seventeen`, which is loud rather than silent.
+    # word this file commits to reading. Going DOWN is what keeps this control independent of
+    # how high the two word tables happen to reach: they went to 16 until #4687's ladder row
+    # made `eighteen` a count the doc had to be read as stating, and a seed chosen from the
+    # top of the table would stop working the next time either ceiling moved.
     assert derived - 1 in _ROW_COUNT_WORDS, (
         f"{derived} presets, so the one-below seed is {derived - 1} and this file has no "
         "word for it — the off-by-one control cannot run until that number is in "
@@ -6041,11 +6039,12 @@ def test_the_preset_count_control_refuses_a_dropped_word_a_seed_and_a_new_preset
     assert "no longer states" in str(gone.value), (
         f"the missing count-word failed without naming what went missing: {gone.value}")
 
-    # Clause 3: a seeded off-by-one, DOWNWARD. `_bump_count_word` cannot seed this
-    # particular word: both word tables in this file stop at 16, so the upward seed dies
-    # with "no word for 17" before any comparison runs. `fifteen` is in both tables,
-    # parses, and differs from the tree — and the seed's own take is asserted, because a
-    # replace that misses would leave the node green and the control blind.
+    # Clause 3: a seeded off-by-one, DOWNWARD. The seed goes down rather than up so the
+    # control does not depend on the two word tables having a word above this one — they
+    # stopped at 16 until #4687 widened them for the ladder's own count sentence. `fifteen`
+    # is in both tables, parses, and differs from the tree — and the seed's own take is
+    # asserted, because a replace that misses would leave the node green and the control
+    # blind.
     lower = _ROW_COUNT_WORDS[_word_to_int(word) - 1]
     seeded = live_text.replace(f"holds {word} presets", f"holds {lower} presets", 1)
     assert seeded != live_text, (
@@ -13076,9 +13075,10 @@ def test_authority_ladder_citations_resolve_after_the_row_was_inserted():
     """#3564 clause 4: the ladder is referenced by number in prose, and a new row in
     the middle moves every number below it.
 
-    Above `## Review log`, the doc says "asks layer 10 first", "a superset of layer 6",
-    "the protected-write escape in layer 3" and "fifteen rows above" — the first two
-    moved again when #3560 inserted the capability-ceiling row at 7. Each has to
+    Above `## Review log`, the doc says "asks layer 13 first", "a superset of layer 6",
+    "the protected-write escape in layer 3" and "eighteen rows above" — the first two
+    moved again when #3560 inserted the capability-ceiling row at 7, and again when
+    #4687 inserted three rows for the hook-armed guards at 10-12. Each has to
     resolve against the table the reader can see. Below that heading, `row 1` / `row 3`
     / `row 5` are dated records of the numbering of their time — the doc says so about
     its own entries — so they are excluded, and this node's exclusion is asserted to
@@ -13129,18 +13129,18 @@ def test_authority_ladder_citations_resolve_after_the_row_was_inserted():
 
     # That the dangling check can fail is proved on the mutation an insertion
     # actually risks: a `layer N` citation left standing past the top of the table.
-    # Out of range now that the ladder runs 1-15, so it has to be caught rather than
+    # Out of range now that the ladder runs 1-18, so it has to be caught rather than
     # read as fine. (#3560 is the second row inserted mid-table, and the citation
     # seeded here was `layer 8` before #3564 and `layer 9` before that — a row added
     # above it is exactly what moves it.)
-    stale = _body(text).replace("asks layer 10 first", "asks layer 16 first", 1)
+    stale = _body(text).replace("asks layer 13 first", "asks layer 19 first", 1)
     assert stale != _body(text), (
         "the seeded stale citation did not take, so the assertion below proves nothing")
     caught = sorted({int(m.group(1) or m.group(2))
                      for m in re.finditer(r"\blayer[s]?\s+(\d+)\b|\brow[s]?\s+(\d+)\b",
                                           stale, re.I)} - set(nums))
     assert caught, (
-        "a citation to layer 16 of a fifteen-row table is not reported dangling, so "
+        "a citation to layer 19 of an eighteen-row table is not reported dangling, so "
         "the numbering check above is not the thing keeping the ladder honest")
 
 
@@ -13149,7 +13149,7 @@ def _word_to_int(token: str) -> int:
     words = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6,
              "seven": 7, "eight": 8, "nine": 9, "ten": 10, "eleven": 11,
              "twelve": 12, "thirteen": 13, "fourteen": 14, "fifteen": 15,
-             "sixteen": 16}
+             "sixteen": 16, "seventeen": 17, "eighteen": 18}
     t = token.strip().lower().strip("-")
     if t.isdigit():
         return int(t)
@@ -13199,7 +13199,7 @@ _ROW_LINE_CITATION = re.compile(r"[\w./-]+\.(?:py|md|jsonl|json|ts|js|yaml):\d+"
 _ROW_COUNT_WORDS = {1: "one", 2: "two", 3: "three", 4: "four", 5: "five", 6: "six",
                 7: "seven", 8: "eight", 9: "nine", 10: "ten", 11: "eleven",
                 12: "twelve", 13: "thirteen", 14: "fourteen", 15: "fifteen",
-                16: "sixteen"}
+                16: "sixteen", 17: "seventeen", 18: "eighteen"}
 
 
 def _rows_naming(rows: list[tuple[int, str, str, str]], module: str) -> list:
@@ -17015,3 +17015,506 @@ def test_the_egress_posture_names_the_bash_inventory_beside_the_separate_decisio
     for quoted in ("coverage INSUFFICIENT", "cannot be made from this inventory"):
         assert quoted in flat, f"the row no longer quotes {quoted!r}"
         assert quoted in line, f"the reporter no longer prints {quoted!r}: {line!r}"
+
+
+# --------------------------------------------------------------------------- #
+# authority-surfaces.md's rows for the hook-armed guards (#4687)
+#
+# `app/harness/guard_arm_matrix.py` rosters the guards that arm from a hook
+# installer onto the same `HookRegistry` the Bash floor uses — `safety`, `policy`,
+# `outbound_content`, `action_review`. The ladder named one of them (row 2), while
+# `architecture/guard-coverage.md` carried rows for `policy.py` and
+# `outbound_content.py` and points back into this table twice. Two tables of the
+# same guards disagreeing in both directions is exactly the failure this doc's
+# opening sentence names, and until the nodes below NOTHING in the suite could see
+# it: the two existing ladder nodes grade numbering arithmetic, and both passed on
+# a fifteen-row table with three rostered guards missing from it.
+#
+# Each node reads the fact it needs out of the tree — the roster, the tier sets,
+# the installer body — rather than being handed it, so a row cannot drift into a
+# false claim about the code, and each is seeded with the displacement or deletion
+# it exists to catch, so none of them can be green by never having been able to
+# fail. The reader these nodes serve is the person who wants to know why a row is
+# required before writing one, which is the only reader a doc node has.
+# --------------------------------------------------------------------------- #
+
+#: The matrix that rosters the hook-armed guards. Read by AST, never imported: the
+#: module pulls in `app/harness/outbound_content.py`, and a doc node that dies on an
+#: import reads the same as one that dies on the doc.
+_GUARD_MATRIX_PATH = ROOT / "app" / "harness" / "guard_arm_matrix.py"
+_AUTHORITY_POLICY_MODULE = "app/harness/policy.py"
+_AUTHORITY_PAYLOAD_MODULE = "app/harness/outbound_content.py"
+
+#: The three tools `app/harness/secret_read_deny.py` names in its residual (1). They
+#: are in no tier, so neither the grant gate nor the content gate arms for them.
+_UNTIERED_FETCH_TOOLS = ("http_fetch", "http_search", "browser_navigate")
+
+
+def _guard_matrix_source() -> str:
+    assert _GUARD_MATRIX_PATH.exists(), (
+        f"{_GUARD_MATRIX_PATH} is gone, so the ladder rows that cite it as the roster "
+        "of hook-armed guards have no referent and these nodes are grading a fiction")
+    return _GUARD_MATRIX_PATH.read_text(encoding="utf-8")
+
+
+def _rostered_guards(source: str | None = None) -> list[str]:
+    """The keys of `guard_arm_matrix.GUARD_INSTALLERS`, read from its AST.
+
+    Derived rather than listed because the roster is the thing that moves: a fifth
+    hook-armed guard is precisely the event this doc's completeness rule is for, and
+    a node that hard-coded today's four would stay green through it. Same posture as
+    `_declared_sources()` reading `SOURCE_CAPABILITIES` in #3560.
+    """
+    tree = ast.parse(source if source is not None else _guard_matrix_source())
+    for node in tree.body:
+        if isinstance(node, (ast.Assign, ast.AnnAssign)):
+            names = [tt.id for tt in (node.targets if isinstance(node, ast.Assign)
+                                      else [node.target])]
+            if "GUARD_INSTALLERS" not in names:
+                continue
+            value = node.value
+            assert isinstance(value, ast.Dict), (
+                "GUARD_INSTALLERS is no longer a dict literal, so the rostered guard "
+                "set has to be re-read before the ladder rows are checked against it")
+            return [k.value for k in value.keys if isinstance(k, ast.Constant)]
+    raise AssertionError(
+        "guard_arm_matrix.py has no module-level GUARD_INSTALLERS any more; the ladder "
+        "rows that claim to cover every rostered guard have nothing to be checked on")
+
+
+def _rostered_guard_modules(source: str | None = None) -> list[str]:
+    """Each rostered guard as the module path a ladder MODULE cell has to name."""
+    guards = _rostered_guards(source)
+    assert guards, (
+        "GUARD_INSTALLERS rostered no guards, which would make 'every rostered guard "
+        "has a row' true of an empty set — a roster that reads as empty cannot be "
+        "used to grade a doc, so this is a failure and not a pass")
+    return [f"app/harness/{g}.py" for g in guards]
+
+
+def _guard_rows_missing_from_ladder(table_text: str,
+                                   modules: list[str] | None = None) -> list[str]:
+    """Rostered guard modules the ladder's MODULE cells never name, sorted.
+
+    One place, so the ladder node and its seeded control ask the same question.
+    """
+    return sorted(m for m in (modules or _rostered_guard_modules())
+                  if not _rows_naming(_ladder_rows(table_text), m))
+
+
+def _one_authority_row(text: str, module: str):
+    """The single ladder row whose MODULE cell names `module`.
+
+    A second row is refused as loudly as a missing one: two rows for one guard is a
+    second definition of it, which is what #3564's substrate node says about a row
+    that moved instead of being added.
+    """
+    hits = _rows_naming(_ladder_rows(text), module)
+    assert len(hits) == 1, (
+        f"the ladder has {len(hits)} rows whose MODULE cell names {module}; exactly one "
+        "is wanted, because a guard described in two rows is two answers to which "
+        "surface enforces it")
+    return hits[0]
+
+
+def _row_line(text: str, number: int) -> str:
+    lines = [l for l in text.splitlines() if l.startswith(f"| {number} |")]
+    assert len(lines) == 1, (
+        f"row {number} is not a single line any more, so the seeded mutation below is "
+        "editing something the grader does not parse as a row")
+    return lines[0]
+
+
+def _authority_symbols_in_tree() -> set[str]:
+    """Top-level names `app/harness/policy.py` declares, for the row's symbol cites.
+
+    The ladder's standing rule is that a row is checked against the module it names,
+    not trusted: `install_policy_hook`, `tool_tier` and the two tier sets are
+    pointers, and a row that points at a deleted symbol misroutes a reader.
+    """
+    path = ROOT / _AUTHORITY_POLICY_MODULE
+    declared = {n.name for n in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+                if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))}
+    for node in ast.parse(path.read_text(encoding="utf-8")).body:
+        targets = (node.targets if isinstance(node, ast.Assign)
+                   else [node.target] if isinstance(node, ast.AnnAssign) else [])
+        declared |= {t.id for t in targets if isinstance(t, ast.Name)}
+    return declared
+
+
+def _tier_membership() -> tuple[set[str], set[str]]:
+    """The members of `TIER2_TOOLS` and `TIER3_TOOLS`, read from policy.py's literals.
+
+    Derived because both rows and `app/harness/secret_read_deny.py`'s residual make
+    claims about who is in which tier; a node handed the answer would grade prose
+    instead of the roster.
+    """
+    tree = ast.parse((ROOT / _AUTHORITY_POLICY_MODULE).read_text(encoding="utf-8"))
+    out: dict[str, set[str]] = {}
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(
+                isinstance(t, ast.Name) and t.id in ("TIER2_TOOLS", "TIER3_TOOLS")
+                for t in node.targets):
+            names = {e.value for e in ast.walk(node.value)
+                     if isinstance(e, ast.Constant) and isinstance(e.value, str)}
+            for t in node.targets:
+                if isinstance(t, ast.Name):
+                    out[t.id] = names
+    assert set(out) == {"TIER2_TOOLS", "TIER3_TOOLS"}, (
+        f"policy.py declares {sorted(out)} of the two tier sets; both rows and the "
+        "secret-read residual state facts about membership, and a node that could not "
+        "read the sets cannot grade them")
+    return out["TIER2_TOOLS"], out["TIER3_TOOLS"]
+
+
+def test_authority_ladder_has_a_row_for_the_dispatch_authority_gate():
+    """#4687 clause 1: the gate that answers *who is authorised* at dispatch is a row.
+
+    Ladder row 8 names `agent_mcp/builtin_grants.py`, where a human mints a grant,
+    and that module's own header says `app/harness/policy.py` is the half answering
+    who is authorised at dispatch. A reader of the ladder alone could find the mint
+    and never the check, and `app/harness/guard_arm_matrix.py` credits a dispatch
+    path with `policy` — so the guard is armed on the same turns row 2 covers.
+    """
+    text = _text("authority-surfaces.md")
+    n, _surface, _module, question = _one_authority_row(text, _AUTHORITY_POLICY_MODULE)
+
+    # The row states the question this doc's own taxonomy reserves for it, in one
+    # sentence rather than across two: #3560's `_sentences` rule, for the same reason.
+    assert any(re.search(r"\bwho\s+is\s+authorised\b", s, re.I)
+               for s in _sentences(question)), (
+        f"row {n} never states the who-is-authorised question in one sentence, so it "
+        "is not the row a reader tracing that question lands on: "
+        f"{question[:200]}...")
+
+    for symbol in ("install_policy_hook", "tool_tier", "TIER2_TOOLS", "TIER3_TOOLS"):
+        assert symbol in question, (
+            f"row {n}'s Question cell does not name {symbol}, which is the arm, the "
+            "tier read, or one of the two name sets the tier read is taken from — the "
+            "row cannot be checked against the module without them")
+
+    # Checked against the module, per the rule the ceiling row's node states: a
+    # symbol the row cites has to exist in the tree it claims to describe.
+    declared = _authority_symbols_in_tree()
+    missing = [s for s in ("install_policy_hook", "tool_tier", "effective_tier",
+                           "TIER2_TOOLS", "TIER3_TOOLS", "current_scope",
+                           "grants_widenings", "create_declares_grants",
+                           "grants_rail_refusal") if s not in declared]
+    assert not missing, (
+        f"{_AUTHORITY_POLICY_MODULE} no longer declares {missing}; the row cites them "
+        "as the mechanism and a stale pointer misroutes the reader it exists to serve")
+
+    # No `path:NNN` anywhere in the new row, for the reason #3410 gives: lines drift,
+    # symbols resolve or raise.
+    assert not _ROW_LINE_CITATION.search(question), (
+        f"row {n} cites a line number instead of a symbol")
+
+    # The can-fail proof: the guard named in the QUESTION cell instead of the MODULE
+    # cell is not a row that says what enforces it, and must not be findable.
+    displaced = _row_line(text, n).replace(f"`{_AUTHORITY_POLICY_MODULE}`",
+                                           "the dispatch authority gate", 1)
+    assert displaced != _row_line(text, n), (
+        "the seeded displacement did not take, so the assertion below proves nothing")
+    assert not _rows_naming(_ladder_rows(text.replace(_row_line(text, n), displaced)),
+                            _AUTHORITY_POLICY_MODULE), (
+        "a row naming the module only in its Question cell is still counted as the "
+        "policy row, so the MODULE-cell rule these nodes rest on is not load-bearing")
+
+
+def test_authority_payload_row_states_the_third_question_and_the_arm_that_installs_it():
+    """#4687 clause 2: the payload gate is a row, and it says who arms it.
+
+    `app/harness/outbound_content.py`'s header frames its own reason to exist in this
+    doc's terms: `policy.py` answers who is authorised, `safety.py` answers which
+    command is catastrophic, "neither reads a payload". The third question is a
+    first-order guard and had no row — while `architecture/guard-coverage.md:89` had
+    one. It is armed from row 2's installer, so the turns it covers are the turns row
+    2 already claims, which is the coupling the Question cell has to carry.
+    """
+    text = _text("authority-surfaces.md")
+    n, _surface, _module, question = _one_authority_row(text, _AUTHORITY_PAYLOAD_MODULE)
+
+    assert any(re.search(r"what\s+is\s+in\s+the\s+arguments", s, re.I)
+               for s in _sentences(question)), (
+        f"row {n} does not state the payload question in one sentence, so a reader "
+        f"asking 'what checks an argument's content?' still has no row to land on: "
+        f"{question[:200]}...")
+    assert "install_default_safety_hook" in question and "row 2" in question, (
+        f"row {n} does not name the installer that arms this gate and the row whose "
+        "registry it shares; without that coupling a reader cannot tell which turns "
+        "the payload gate covers")
+    assert "install_outbound_content_gate" in question, (
+        f"row {n} names the installer it is armed by but not the gate installed")
+
+    # The coupling, checked against the tree rather than asserted from the doc.
+    safety = (ROOT / "app" / "harness" / "safety.py").read_text(encoding="utf-8")
+    body = next((f for f in ast.walk(ast.parse(safety))
+                 if isinstance(f, ast.FunctionDef) and f.name == "install_default_safety_hook"),
+                None)
+    assert body is not None, (
+        "install_default_safety_hook is gone, so the payload row's claim about what "
+        "arms the gate has no referent")
+    assert any(isinstance(c, ast.Call)
+               and getattr(c.func, "id", None) == "install_outbound_content_gate"
+               for c in ast.walk(body)), (
+        "install_default_safety_hook no longer calls install_outbound_content_gate, so "
+        "the gate is not armed by row 2's installer any more and row 2's coverage "
+        "claim and this row's arm have to be re-read together")
+    # Annotated assignment (`GATE_ARM_POINTS: tuple[str, ...] = (...)`), so both
+    # assignment forms are searched — reading only one would report the roster as
+    # deleted, which is the failure this assertion is meant to detect.
+    roster = next((s for s in ast.walk(ast.parse(
+        (ROOT / _AUTHORITY_PAYLOAD_MODULE).read_text(encoding="utf-8")))
+        if isinstance(s, (ast.Assign, ast.AnnAssign)) and (
+            "GATE_ARM_POINTS" in [tt.id for tt in
+                                  (s.targets if isinstance(s, ast.Assign)
+                                   else [s.target])
+                                  if isinstance(tt, ast.Name)])),
+        None)
+    assert roster is not None, (
+        f"{_AUTHORITY_PAYLOAD_MODULE} lost its GATE_ARM_POINTS roster, which the row "
+        "says is the test-pinned list of places the gate is armed")
+    armed = {e.value for e in ast.walk(roster.value)
+             if isinstance(e, ast.Constant) and isinstance(e.value, str)}
+    assert "app/harness/safety.py" in armed, (
+        "GATE_ARM_POINTS no longer rosters `app/harness/safety.py`, so the payload "
+        "gate is not armed from row 2's floor and the row's coverage claim is false")
+
+    # And the seeded failure: strip the arm and the row is a claim about a guard
+    # nobody installs.
+    orphaned = _row_line(text, n).replace("`install_default_safety_hook`",
+                                          "a dispatch path", 1)
+    assert orphaned != _row_line(text, n), (
+        "the seeded edit did not take, so the assertion below proves nothing")
+    stripped = _rows_naming(_ladder_rows(text.replace(_row_line(text, n), orphaned)),
+                            _AUTHORITY_PAYLOAD_MODULE)[0][3]
+    assert "install_default_safety_hook" not in stripped, (
+        "removing the installer name left the row unchanged, so the arm assertion "
+        "above is checking a string the row does not depend on")
+
+
+def test_every_guard_the_arm_matrix_rosters_has_a_row_of_the_ladder():
+    """#4687 clause 3: the required row set is derived from the roster, not from prose.
+
+    This is the node whose absence let the gap survive being fixed twice: the item
+    that filed it named two guards, and the roster has four. `action_review.py`
+    (P10 seam 1, the worker-call reviewer) is armed on every `NON_USER_PLATFORMS`
+    turn and had no row either. Hand-adding the two named guards and stopping would
+    have left the third missing and the doc green, so the check reads
+    `GUARD_INSTALLERS` and refuses the ladder for each rostered guard with no MODULE
+    cell naming it.
+    """
+    text = _text("authority-surfaces.md")
+    modules = _rostered_guard_modules()
+    for expected in ("app/harness/safety.py", _AUTHORITY_POLICY_MODULE,
+                     _AUTHORITY_PAYLOAD_MODULE, "app/harness/action_review.py"):
+        assert expected in modules, (
+            f"{expected} is no longer in GUARD_INSTALLERS. If the guard moved, the row "
+            "moves with it; if it stopped being hook-armed, that is a real change and "
+            "this node is the place it has to be noticed")
+
+    missing = _guard_rows_missing_from_ladder(text, modules)
+    assert not missing, (
+        f"the ladder has no row naming {missing}; GUARD_INSTALLERS rosters them as "
+        "hook-armed guards on the registry row 2's installer builds, so an absent row "
+        "is this doc being wrong about the guards it exists to enumerate")
+
+    # Seeded one way: the third guard's row loses its MODULE cell, and the node
+    # reports exactly that guard — the reason the item's two-guard framing was not
+    # enough is visible in the failure text.
+    dropped = _row_line(text, _one_authority_row(text, "app/harness/action_review.py")[0])
+    seeded = text.replace(dropped,
+                          dropped.replace("`app/harness/action_review.py`",
+                                          "the worker-call reviewer", 1), 1)
+    assert seeded != text, "the seeded deletion did not take, so it proves nothing"
+    assert _guard_rows_missing_from_ladder(seeded, modules) == [
+        "app/harness/action_review.py"], (
+        "deleting the action_review row's module went unreported, so the roster check "
+        "above is not the thing naming a dropped row")
+
+    # Seeded the other way: the roster grows and the ladder has not caught up. A node
+    # hard-coded to today's four would be green through exactly this.
+    # The fifth name is deliberately one no row could already be naming: the point
+    # is that the ladder has not caught up with a roster that grew.
+    widened = _guard_matrix_source().replace(
+        '    "action_review": ("_install_action_review", "install_action_review_hook"),',
+        '    "action_review": ("_install_action_review", "install_action_review_hook"),\n'
+        '    "fifth_guard": ("install_default_safety_hook",),', 1)
+    assert widened != _guard_matrix_source(), (
+        "the seeded fifth guard did not take, so the assertion below proves nothing")
+    assert _guard_rows_missing_from_ladder(text, _rostered_guard_modules(widened)) == [
+        "app/harness/fifth_guard.py"], (
+        "a guard added to the roster went unreported against the ladder, so this node "
+        "is grading today's list rather than the roster")
+
+
+def test_authority_payload_row_states_the_untiered_fetch_blind_spot():
+    """#4687 clause 5: the row makes `secret_read_deny.py`'s residual (1) parseable.
+
+    That residual says `http_fetch`, `http_search` and `browser_navigate` are in
+    neither tier set "so the outbound content gate never arms for them". With no row
+    for the gate, a reader of the ladder could not even resolve what the sentence was
+    about; with one, the blind spot has to be stated where the guard is described, or
+    the row becomes the place a reader learns the guard is total.
+    """
+    text = _text("authority-surfaces.md")
+    n, _surface, _module, question = _one_authority_row(text, _AUTHORITY_PAYLOAD_MODULE)
+
+    for tool in _UNTIERED_FETCH_TOOLS:
+        assert tool in question, (
+            f"row {n} does not name {tool}, which is one of the tools "
+            "app/harness/secret_read_deny.py names in its residual (1)")
+    assert "never arms" in question.lower(), (
+        f"row {n} names the three tools without stating that the gate never arms for "
+        "them, which is the fact the residual depends on")
+
+    t2, t3 = _tier_membership()
+    untiered = [tool for tool in _UNTIERED_FETCH_TOOLS if tool in t2 or tool in t3]
+    assert not untiered, (
+        f"{untiered} is now in a tier set, so the outbound gate DOES arm for it and "
+        "both this row and secret_read_deny.py's residual (1) are stale")
+    assert "email_send" in t2, (
+        "email_send left TIER2_TOOLS, so the payload row's founding case — an "
+        "authorised, correctly-tiered send carrying a private key — no longer exists")
+
+    deny = (ROOT / "app" / "harness" / "secret_read_deny.py").read_text(encoding="utf-8")
+    named = [tool for tool in _UNTIERED_FETCH_TOOLS if tool in deny]
+    assert len(named) == len(_UNTIERED_FETCH_TOOLS), (
+        f"secret_read_deny.py names {named} of the three tools this row names; the two "
+        "documents are now describing different blind spots")
+
+    # Seeded: the row keeps the tools and loses the claim, which is the shape that
+    # reads as "the gate covers everything".
+    silent = _row_line(text, n).replace("**the gate never arms for them**",
+                                        "the gate is consulted where it can be", 1)
+    assert silent != _row_line(text, n), (
+        "the seeded rewrite did not take, so the assertion below proves nothing")
+    rewrote = _rows_naming(
+        _ladder_rows(text.replace(_row_line(text, n), silent)),
+        _AUTHORITY_PAYLOAD_MODULE)[0][3]
+    assert "never arms" not in rewrote.lower(), (
+        "rewriting the blind-spot sentence left it standing, so the claim above is "
+        "reading a different sentence than the one it grades")
+
+
+def test_authority_ladder_is_one_table_and_the_shifted_citations_name_the_new_numbers():
+    """#4687 clause 4: three rows in the middle of the ladder move every number below
+    them, and the prose that counts positions has to move while the prose that counts
+    facts does not.
+
+    Two of the three new rows sit inside the table's own citation chain: the egress
+    row points at the browser row ("which is why row N still refuses a private
+    address") and the browser row points back twice ("asks layer N first", "does not
+    wait on row N's switch"). All three are positions, so all three moved when the
+    guards took 10-12 and egress and the browser became 13 and 14. `layer 6` — the
+    deny floor the review session's list must stay a superset of — names a module, not
+    a position, and did not move. The completeness sentence had to move to `eighteen`,
+    which is past the 16 where both of this file's count-word tables stopped: a table
+    that cannot read the doc's own number is the same hole as a doc whose number is
+    wrong, so both spellings are checked, and the section has to stay ONE table —
+    a blank line between two rows ends the markdown table, and a reader (and a
+    browser's renderer) sees two tables of nine and ten rows with no numbering claim
+    connecting them.
+    """
+    text = _text("authority-surfaces.md")
+    body = _body(text)
+    rows = _ladder_rows(body)
+    nums = [n for n, *_ in rows]
+    assert nums == list(range(1, len(nums) + 1)), (
+        f"the ladder's first cells are {nums}; the three new rows were inserted without "
+        "renumbering what was below them")
+    n_rows = len(nums)
+
+    # One table, not two: no blank line may separate two consecutive rows.
+    table = text.split("## The ladder", 1)[1].split("\n## ", 1)[0]
+    tlines = table.split("\n")
+    row_line = re.compile(r"^\|\s*\d+\s*\|")
+    gap = [i for i in range(1, len(tlines))
+           if tlines[i - 1].strip() == "" and row_line.match(tlines[i])
+           and any(row_line.match(x) for x in tlines[:i])]
+    assert not gap, (
+        f"lines {gap} of the ladder section are a blank line inside the table; a blank "
+        "row-separator ends a markdown table, so the rows after it render as a second "
+        "table and `the eighteen rows above` no longer counts one list")
+
+    # The citation chain between the egress row and the browser row.
+    egress = _rows_naming(rows, "agent_mcp/egress.py")
+    browser = _rows_naming(rows, "agent_mcp/browser.py")
+    assert len(egress) == 1 and len(browser) == 1, (
+        f"egress={len(egress)} browser={len(browser)} rows; the citation chain below "
+        "needs exactly one of each")
+    e_num, _, _, e_q = egress[0]
+    b_num, _, _, b_q = browser[0]
+    assert f"row {b_num} still refuses" in e_q, (
+        f"row {e_num} (egress) does not cite the browser row by its CURRENT number "
+        f"(the browser row is {b_num}): a row inserted above moved the target and this "
+        "pointer is now a different surface")
+    assert f"asks layer {e_num} first" in b_q, (
+        f"row {b_num} (browser) does not ask layer {e_num} first — the egress row's "
+        "current number — so `asks layer N first` is pointing at whatever row happens "
+        "to sit there now")
+    assert f"row {e_num}'s switch" in b_q, (
+        f"row {b_num} does not name row {e_num}'s switch, the third positional "
+        "citation this insertion moved")
+
+    # `layer 6` names a module, not a position, so it stayed put: the deny floor is
+    # still row 6 and the review session's list is still its superset.
+    bans = _rows_naming(rows, "app/tool_bans.py")
+    assert len(bans) == 1 and bans[0][0] == 6, (
+        f"app/tool_bans.py is row {bans[0][0] if bans else None}, not 6, so the "
+        "`superset of layer 6` citation and the row it names have come apart")
+    assert "superset of layer 6" in body, (
+        "the review session's deny-list row no longer states the superset rule against "
+        "layer 6, so there is no unchanged citation left to show the shift was selective")
+
+    # The can-fail proof: put one moved citation back to its pre-insertion number and
+    # show that number now names a DIFFERENT surface — which is what "the renumbering
+    # was required" means, stated as a fact about the table rather than about prose.
+    stale_num = e_num - 3
+    assert stale_num in nums, (
+        f"{stale_num} is not a row of an {n_rows}-row ladder, so the seeded stale "
+        "citation would be caught as dangling rather than as mis-pointed")
+    named = [r for r in rows if r[0] == stale_num][0]
+    assert "agent_mcp/egress.py" not in named[2], (
+        f"row {stale_num} already IS the egress row, so the seeded stale citation "
+        "proves nothing about the shift")
+    unshifted = body.replace(f"asks layer {e_num} first",
+                             f"asks layer {stale_num} first", 1)
+    assert unshifted != body, (
+        "the seeded un-move did not take, so the assertion below proves nothing")
+    assert f"asks layer {e_num} first" not in unshifted, (
+        "the browser row still asks the egress row first after the seed, so the "
+        "citation above is not the string it grades")
+
+    # The completeness count word, read through BOTH word tables this file keeps.
+    stated = re.search(r"\b(\d+|[a-z]+) rows above\b", body, re.I)
+    assert stated, (
+        "the completeness paragraph no longer states a row count, so the sentence that "
+        "makes a missing row visible has lost its number")
+    word = stated.group(1).strip().lower()
+    assert _word_to_int(word) == n_rows, (
+        f"the prose says {word!r} rows and the table parses to {n_rows}")
+    assert _ROW_COUNT_WORDS.get(n_rows) == word, (
+        f"`_ROW_COUNT_WORDS` has {n_rows} as {_ROW_COUNT_WORDS.get(n_rows)!r} while the "
+        "doc says {word!r}: the two count-word tables in this file are supposed to be "
+        "one table read in two directions, and a reader of the reverse one cannot now "
+        "state the doc's own number")
+    assert n_rows > 16, (
+        f"the ladder is back to {n_rows} rows, at or under the cap both word tables "
+        "carried before #4687; the widening below is untested at that size, so this "
+        "node's power to catch a reverted table is gone — raise the seeded delta or "
+        "re-point the check")
+    for k in range(1, n_rows + 1):
+        assert _word_to_int(_ROW_COUNT_WORDS[k]) == k, (
+            f"count word {k} does not round-trip through the two tables")
+
+    # The dated record keeps its own number: a superseded record is still a record.
+    log = text.split("## Review log", 1)[1]
+    created = re.search(r"^- \*\*2026-09-28 — created \(#1699\)\.\*\*"
+                        r".*?(?=^- \*\*|\Z)", log, re.MULTILINE | re.DOTALL)
+    assert created, (
+        "the 2026-09-28 created entry is gone, so nothing distinguishes a kept dated "
+        "record from a rewritten one")
+    assert _created_entry_count(" ".join(created.group(0).split())) == 13, (
+        "the dated created entry no longer says `All thirteen surfaces`; the live "
+        "count moved to eighteen and the record did not")
