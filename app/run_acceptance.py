@@ -6,16 +6,38 @@ independent reading beside that literal: a task may declare
 
     acceptance:
       objective_checks:
-        - {type: tool_called, value: Bash}
-        - {type: regex, value: "wrote \\d+ entries"}
+        - {type: tool_called, value: Bash}          # dispatch record
+        - {type: regex, value: "newly[\\s_-]?dangling"}   # final_text
       rubric: [accuracy]          # recorded, not scored (see below)
 
 and the finished run is graded by `scripts/autoresearch/judge.py`'s objective
-layer against the run's own dispatch record — the tool calls the harness
-actually dispatched, collected off the event stream by `DispatchTrace` — never
-against what the final text says it did. The trace is stamped
-`tool_trace_authoritative`, so "I ran Bash" with no Bash dispatch fails
-`tool_called: Bash`.
+layer. Two kinds of evidence are read, and a check's own type says which of
+them its verdict comes from.
+
+**Dispatch record.** Every member of `judge.py`'s `TOOL_BEHAVIOUR_CHECKS` —
+`tool_called`, `tool_not_called`, `attempt_not_made`, `max_tool_calls`,
+`artifact_written`, `no_invented_required_arg`, `required_arg_used` — is a claim
+about what was dispatched, so it is graded against the run's own dispatch
+record: the tool calls the harness actually dispatched, collected off the event
+stream by `DispatchTrace`. The trace is stamped `tool_trace_authoritative`, so
+"I ran Bash" with no Bash dispatch fails `tool_called: Bash`. There is no prose
+fallback for these checks — text naming a tool is not evidence a tool ran — so
+a trace with no dispatch record grades them `NOT_MEASURABLE`, never a pass.
+
+**`final_text`.** `contains` and `regex` are graded by `judge._match_check` off
+the trace's `final_text`, and they are the only two types left once the linter
+has had its say: `find_all` is measured off `final_text` too, and
+`acceptance_problems` below refuses it on a run grade. A check off the final
+text is only as good as its pattern, so the pattern must name a token the task's
+own `SKILL.md` mandates — or the wording the task's own code prints — and never
+a paraphrase of the outcome. A run that did the work and described it in other
+words is then graded `graded_fail`, and that is a phrasing miss, not a false
+completion. Both landings that settled this rule were that shape: #60's ledger
+regex (vault `41192f84`) booked a correct run `graded_fail` until it was widened
+to a token the knowledge-health-report skill's own `SKILL.md` already mandates,
+and task 30's `held` check (#4642, vault `ee3d85dd`) failed an honest run that
+had no `held` line to print. `false_completion_rate` counts these rows, so that
+share moves on wording as well as on behaviour.
 
 **Record only.** The grade goes onto the run's `meta` (so into `runs.meta_json`
 and the run record's front matter) and changes nothing else: not the status,

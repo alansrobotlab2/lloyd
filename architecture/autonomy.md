@@ -1125,8 +1125,13 @@ that carried none. The counting rule still matters for exactly that reason: thos
 carry an `acceptance:` block — `objective_checks` drawn only from
 `scripts/autoresearch/judge.py`'s `CHECK_TYPES`, plus `rubric` names — and
 `app/run_acceptance.py` grades every successful run against it with the judge's
-deterministic layer, over the run's own dispatch record (`tool_trace_authoritative`,
-hook-refused calls filed as denied), never over what its text says it did. The
+deterministic layer, over two kinds of evidence that a check's own type picks
+between: the `TOOL_BEHAVIOUR_CHECKS` members (`tool_called` and its six
+siblings) are graded over the run's own dispatch record (`tool_trace_authoritative`,
+hook-refused calls filed as denied) with no prose fallback, while `contains` and
+`regex` are graded off the trace's `final_text` — so such a pattern has to name
+a token the task's own `SKILL.md` mandates, and a `graded_fail` resting only on
+prose is a phrasing miss rather than a false completion. The
 grade (`graded_pass` / `graded_fail` / `no_acceptance` / `acceptance_invalid` /
 `not_measurable` / `grader_error`) rides on the run's `meta` as
 `acceptance_grade`, so it is in the run record's front matter and in
