@@ -2737,8 +2737,11 @@ def _research_artifact_message(previous: dict, current: dict, new_paths: list[st
         f"Research registry: notes missing from disk rose from {previous['count']} to "
         f"{current['count']} since the last check. Missing now and not at the last "
         f"check:\n{shown}\n\nEach is a topic row whose `artifact_path` no longer "
-        "exists (`python -m app.research_store stats` lists them all); restore the note "
-        "or re-settle the topic.")
+        "exists (`python -m app.research_store stats` lists them all). To put one back "
+        "from the copy taken when its row settled, run `python -m app.research_store "
+        "recover <artifact_path>` — it refuses when the note is on disk again and says "
+        "so when no copy was ever taken, and only in that last case re-settle the "
+        "topic.")
 
 
 async def _check_research_artifacts(queue: WorkQueue, *, now=None,

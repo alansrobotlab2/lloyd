@@ -1278,6 +1278,72 @@ def reset() -> None:
         _default_note_store = None
 
 
+def recover(artifact_path: str, *,
+            registry: Optional[ResearchStore] = None) -> int:
+    """Put a lost research note back from its #4272 snapshot copy. Returns an exit code.
+
+    The write half that #4272 never had: `recover_note` located the copy and had no
+    caller in production code at all — a scoped scan of `app/`, `agent_mcp/`, `scripts/`
+    and `workers/` for a call site came back empty at #4723's base — so
+    `fleet_watchdog`'s alarm could only tell a reader to "restore the note" with nothing
+    to run (`memory/2026-11-28.md:44`, `memory/2026-11-29.md:18`). The key input is the
+    artifact path the alarm already printed: `snapshot_path_for` digests the PATH, so no
+    sha is typed by hand.
+
+    Module-level and drivable directly because `_main` is `# pragma: no cover`: a
+    process boundary is not a test fixture. `registry` is the injected seam a test (or
+    a rebuild pointed at another file) uses; production calls this with one argument
+    and gets `store()`.
+
+    Two refusals, both non-zero and both naming the artifact path:
+
+    * the artifact is STILL on disk (`1`): the snapshot holds the bytes that cleared
+      `_require_real_note` at settle time, older than any edit made since, so writing
+      it back would silently clobber a note somebody already fixed by hand;
+    * no snapshot exists for that path (`1`): reported as a failure, never as an empty
+      or invented note — that would re-create the phantom `written` claim
+      `_require_real_note` refuses.
+
+    An empty `artifact_path` is `2`: the argument is missing, which is a different
+    mistake from having nothing to restore. On success the copy stays where it is, so a
+    second loss of the same note is still recoverable, and the restored path is printed
+    because the caller is often a shell.
+    """
+    text = str(artifact_path or "").strip()
+    if not text:
+        print("recover: no artifact path given")
+        return 2
+    registry = registry if registry is not None else store()
+    live = Path(text)
+    if live.exists():
+        print(f"recover: refusing — {live} is still on disk. The snapshot holds the "
+              f"bytes verified when its row settled, which are older than whatever "
+              f"that file holds now; move it away first if you want the copy back.")
+        return 1
+    snapshot = registry.recover_note(text)
+    if snapshot is None:
+        print(f"recover: no snapshot for {live} (looked in {registry.note_store}) — "
+              f"nothing written back. Re-settle the topic, or recover the note from "
+              f"the vault's history.")
+        return 1
+    tmp = live.with_name(live.name + ".recover-part")
+    try:
+        data = snapshot.read_bytes()
+        live.parent.mkdir(parents=True, exist_ok=True)
+        tmp.write_bytes(data)
+        os.replace(tmp, live)
+    except (OSError, ValueError) as exc:
+        # A copy that vanished between the check and the read, or a directory that
+        # cannot be made: reported, never half-written — `os.replace` is the only step
+        # that puts a file at `live`, so an earlier failure leaves the tree as found.
+        if tmp.exists():
+            tmp.unlink()
+        print(f"recover: writing {live} refused: {exc}")
+        return 1
+    print(f"restored {live} ({len(data)} bytes from {snapshot.name})")
+    return 0
+
+
 def _main(argv: list[str]) -> int:  # pragma: no cover - operator entry point
     import argparse
 
@@ -1287,10 +1353,15 @@ def _main(argv: list[str]) -> int:  # pragma: no cover - operator entry point
     imp.add_argument("path")
     imp.add_argument("--dry-run", action="store_true")
     sub.add_parser("stats", help="print registry stats")
+    rec = sub.add_parser("recover",
+                         help="write a note's snapshot copy back to its artifact path")
+    rec.add_argument("artifact_path")
     args = ap.parse_args(argv)
 
     if args.cmd == "import":
         print(json.dumps(store().import_legacy(args.path, dry_run=args.dry_run), indent=2))
+    elif args.cmd == "recover":
+        return recover(args.artifact_path)
     else:
         print(json.dumps(store().stats(), indent=2, default=str))
     return 0

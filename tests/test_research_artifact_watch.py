@@ -152,3 +152,33 @@ async def test_the_cadence_holds_and_an_unreadable_registry_records_nothing(queu
     assert await fw._check_research_artifacts(queue, now=_later(7), reader=boom) is None
     assert _record(queue)["count"] == 0, "the failed read overwrote the record"
     assert sent == []
+
+
+def test_the_alarm_body_names_a_runnable_restore_command():
+    """Clause 4 (#4723): an ask a reader cannot obey is not an alarm.
+
+    The 2026-11-28 22:56 and 2026-11-29 04:56 lines both end "restore the note or
+    re-settle the topic" (`memory/2026-11-28.md:44`, `memory/2026-11-29.md:18`) and name
+    no command, while every other alarm in that window either named its command
+    (`systemctl --user status lloyd-backend.service`) or self-cleared. The body now
+    prints the restore route the registry actually has, and the assertion below keeps
+    the sentence from outliving the CLI it advertises: the subcommand it names is the
+    one `_main` registers.
+    """
+    msg = fw._research_artifact_message(
+        {"count": 1, "paths": ["/vault/knowledge/research/old.md"]},
+        {"count": 3, "paths": ["/vault/knowledge/research/old.md",
+                               "/vault/knowledge/research/a.md",
+                               "/vault/knowledge/research/b.md"]},
+        ["/vault/knowledge/research/a.md", "/vault/knowledge/research/b.md"])
+    assert "python -m app.research_store recover" in msg, msg
+    for path in ("/vault/knowledge/research/a.md", "/vault/knowledge/research/b.md"):
+        assert path in msg, msg
+    assert "/vault/knowledge/research/old.md" not in msg.split("Missing now")[1], (
+        "the restore line re-listed a path that was already missing at the baseline")
+
+    # The advertised command exists: `recover` is registered by the CLI and is a
+    # module-level callable, so nothing about this sentence is aspirational.
+    assert '"recover"' in inspect.getsource(research_store._main), (
+        "the alarm names a subcommand `python -m app.research_store` does not register")
+    assert callable(research_store.recover)

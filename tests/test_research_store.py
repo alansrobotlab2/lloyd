@@ -13,11 +13,14 @@ not do, and several of them are regressions from the file it replaces:
 
 from __future__ import annotations
 
+import hashlib
 import json
 import multiprocessing as mp
+import os
 import re
 import sqlite3
 import subprocess
+import sys
 import textwrap
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -1405,3 +1408,228 @@ def test_a_row_that_recorded_no_flag_is_not_counted_as_undurable(tmp_path):
     assert stats["undurable_notes"] == {"count": 0, "ids": []}, stats
     assert stats["by_status"]["written"] == 3, (
         "the fixture settled no rows, so the count above would prove nothing")
+
+
+# ---------------------------------------------------------------------------
+# #4723: the snapshot has a reader. `recover_note` locates the copy and, until this
+# section, nothing in production ever called it — the scoped grep
+#   grep -rn '[^a-zA-Z_]recover_note(' --include=*.py app/ agent_mcp/ scripts/ workers/
+# was empty at this round's base. So the fleet-watchdog alarm that names lost notes
+# could only say "restore the note or re-settle the topic" (`memory/2026-11-28.md:44`
+# and `memory/2026-11-29.md:18` both end that way) with no command to run. These
+# nodes own clauses 1-3: the restore, its two refusals, and the CLI across a process.
+# ---------------------------------------------------------------------------
+
+LOST_NOTE_BYTES = b"# Restored\n" + b"payload line \xc2\xa9\n" * 60
+
+
+def _settled_note_with_a_deleted_file(tmp_path, name="2026-11-29-a-lost-note.md"):
+    """A `written` row whose note was snapshotted and then deleted from the tree.
+
+    The registry, its snapshot root and the vault stand-in are three separate
+    directories, which is exactly the state the two alarms describe: the row is
+    settled, the working-tree file is gone, the copy is present. Returns the store
+    and the artifact path — the note is still on disk when this returns, so the
+    caller decides whether it is lost yet.
+    """
+    data = tmp_path / "lloyd-data"
+    registry = ResearchStore(data / "research.db",
+                             note_store=data / R.NOTE_SNAPSHOT_DIRNAME)
+    art = tmp_path / "vault" / "knowledge" / "research" / name
+    art.parent.mkdir(parents=True)
+    art.write_bytes(LOST_NOTE_BYTES)
+    tid = registry.propose(f"a topic whose note {name} is deleted after it settles")["id"]
+    registry.claim(tid, by="w")
+    registry.finish(tid, "written", artifact_path=str(art))
+    return registry, art
+
+
+def test_recover_writes_the_snapshot_back_to_the_row_artifact_path(tmp_path, capsys):
+    """Clause 1. `R.recover()` is a module-level callable, so a test drives the whole
+    restore without `_main` (which is `# pragma: no cover - operator entry point` and
+    can therefore not be the only route). The bytes come back byte-for-byte, the
+    restored path is printed, and the row's own `missing_artifacts` entry clears —
+    which is what proves the bytes went to the path the REGISTRY names, not merely to
+    a path the test happened to pass.
+    """
+    registry, art = _settled_note_with_a_deleted_file(tmp_path)
+    art.unlink()
+    assert registry.stats()["missing_artifacts"] == {"count": 1, "paths": [str(art)]}, (
+        "the fixture lost no note, so nothing below restores anything")
+
+    # A second store object on the same file: the reader of a daily-note alarm is a
+    # different process from the research run that settled the row.
+    rc = R.recover(str(art), registry=ResearchStore(registry.path,
+                                                   note_store=registry.note_store))
+    out = capsys.readouterr().out
+    assert rc == 0, out
+    assert art.read_bytes() == LOST_NOTE_BYTES, (
+        "the bytes written back are not the snapshot's bytes")
+    assert str(art) in out, f"the restored path was not printed: {out}"
+    assert registry.stats()["missing_artifacts"] == {"count": 0, "paths": []}, (
+        "the note is back at a path but the row that names it still reports it gone")
+
+    # Recovery copies rather than moves: the snapshot has to survive its own use, or
+    # the SECOND loss of this note is unrecoverable.
+    assert registry.recover_note(str(art)) is not None, (
+        "recover consumed the snapshot it restored from")
+
+
+def test_recover_with_no_snapshot_names_the_path_and_claims_no_restore(tmp_path,
+                                                                      capsys):
+    """Clause 2. A path with no copy is a REPORTED failure: non-zero rc, the artifact
+    path in the message so a reader knows which of the alarm's notes has no bytes, and
+    no file created — the alternative is a registry whose missing note is now an empty
+    or invented one, which is the phantom `written` claim the store refuses elsewhere.
+    """
+    registry = ResearchStore(tmp_path / "lloyd-data" / "research.db",
+                             note_store=tmp_path / "snaps")
+    art = tmp_path / "vault" / "knowledge" / "research" / "never-snapshotted.md"
+    art.parent.mkdir(parents=True)
+
+    rc = R.recover(str(art), registry=registry)
+    out = capsys.readouterr().out
+    assert rc == 1, f"no snapshot must be a non-zero refusal, got rc={rc}: {out}"
+    assert str(art) in out, f"the refusal does not name the artifact: {out}"
+    assert "no snapshot" in out.lower(), out
+    assert "restored " not in out.lower(), f"the refusal claimed a restore: {out}"
+    assert list(art.parent.iterdir()) == [], (
+        "recover created a file, or left a temporary one, for a note it had no bytes for")
+
+    # An empty argument is its own refusal code, not a scan of the snapshot root.
+    assert R.recover("", registry=registry) == 2
+
+    # Positive control: the SAME registry, one path that does have a copy, returns 0.
+    # Without it a non-zero rc above would be a constant of the function rather than a
+    # verdict about the missing snapshot.
+    kept = tmp_path / "vault" / "knowledge" / "research" / "copied.md"
+    kept.write_bytes(b"w" * R.MIN_NOTE_BYTES)
+    tid = registry.propose("a topic whose note is copied at settle time")["id"]
+    registry.claim(tid, by="w")
+    registry.finish(tid, "written", artifact_path=str(kept))
+    kept.unlink()
+    assert R.recover(str(kept), registry=registry) == 0, (
+        "the route cannot restore a note it does have bytes for")
+
+
+def test_recover_refuses_and_changes_nothing_when_the_artifact_is_still_present(
+        tmp_path, capsys):
+    """Clause 3, the clobber guard. The snapshot holds the bytes that were VERIFIED AT
+    SETTLE TIME, so it is older than any hand-edit made to the note afterwards: a
+    `recover` aimed at a present file would silently replace that edit with the
+    original. The guard is therefore "refuse when the artifact is present", and the
+    live bytes must not move.
+    """
+    registry, art = _settled_note_with_a_deleted_file(tmp_path)
+    edited = LOST_NOTE_BYTES + b"\nAn edit made after the snapshot was taken.\n"
+    art.write_bytes(edited)
+
+    rc = R.recover(str(art), registry=registry)
+    out = capsys.readouterr().out
+    assert rc == 1, f"a live artifact must be refused, got rc={rc}: {out}"
+    assert art.read_bytes() == edited, "recover overwrote a note that was still on disk"
+    assert str(art) in out and "refus" in out.lower(), out
+
+    # The refusal costs nothing: the snapshot is untouched, and once the live file is
+    # out of the way the same call succeeds. So the guard keys on "present right now",
+    # not on "was present when the row settled".
+    snap = registry.recover_note(str(art))
+    assert snap is not None and snap.read_bytes() == LOST_NOTE_BYTES
+    art.unlink()
+    assert R.recover(str(art), registry=registry) == 0
+    assert art.read_bytes() == LOST_NOTE_BYTES
+
+
+def test_the_cli_recovers_a_note_across_the_process_boundary(tmp_path):
+    """The alarm body names a SHELL command, and `_main` is `# pragma: no cover`, so no
+    in-process test ever executed the route a person would run. This runs the literal
+    `python -m app.research_store recover <artifact_path>` in a fresh interpreter over
+    a registry redirected by `LLOYD_RESEARCH_DB`, whose snapshot root is then derived
+    beside it — the same derivation `store()` applies in production.
+    """
+    registry, art = _settled_note_with_a_deleted_file(tmp_path)
+    art.unlink()
+    env = dict(os.environ, LLOYD_RESEARCH_DB=str(registry.path))
+    proc = subprocess.run(
+        [sys.executable, "-m", "app.research_store", "recover", str(art)],
+        cwd=str(Path(R.__file__).resolve().parent.parent),
+        env=env, capture_output=True, text=True, timeout=180)
+    assert proc.returncode == 0, f"rc={proc.returncode}\n{proc.stderr[-800:]}"
+    assert art.read_bytes() == LOST_NOTE_BYTES, (
+        "the CLI restored other bytes than the snapshot holds")
+    assert str(art) in proc.stdout, proc.stdout
+
+    # And the refusal crosses the same boundary: a second run on the now-present file
+    # exits non-zero and leaves the restored note alone.
+    again = subprocess.run(
+        [sys.executable, "-m", "app.research_store", "recover", str(art)],
+        cwd=str(Path(R.__file__).resolve().parent.parent),
+        env=env, capture_output=True, text=True, timeout=180)
+    assert again.returncode != 0, "the CLI restored over a live note"
+    assert art.read_bytes() == LOST_NOTE_BYTES
+
+
+def test_recover_finds_the_copy_from_the_artifact_path_alone(tmp_path, capsys):
+    """Clause 5: the only thing a reader types is the path the alarm already printed.
+
+    `snapshot_path_for` keys a copy as `<sha1(abspath)[:16]>-<basename>` — a digest of
+    the PATH string, per its own docstring, so two notes settled the same day under one
+    name in different directories cannot collide. That keying is why the restore needs
+    no sha: the fleet-watchdog alarm prints `artifact_path`, and the digest is pure
+    arithmetic on it. The digest below is therefore re-derived in this test from
+    `hashlib` and `os.path` alone — NOT read back from `snapshot_path_for` — or the
+    node would agree with whatever keying the implementation happened to choose.
+
+    Two facts make the re-derivation bind rather than merely coincide. First, the same
+    bytes sitting in the same snapshot directory under a name that is not that digest
+    are INVISIBLE to the lookup: recovery is keyed, not a scan of the store. Second, a
+    copy that does answer to the recomputed key is restored byte-for-byte and the row
+    drops out of `stats()["missing_artifacts"]`, which is the field the watch counts
+    and the alarm compares beat over beat (`workers/fleet_watchdog.py`
+    `_research_missing_artifacts`).
+    """
+    registry, art = _settled_note_with_a_deleted_file(tmp_path)
+    art.unlink()
+
+    digest = hashlib.sha1(os.path.abspath(str(art)).encode("utf-8")).hexdigest()[:16]
+    keyed = registry.note_store / f"{digest}-{Path(art).name}"
+    assert len(digest) == 16, "the clause names a 16-hex digest; this keying does not"
+    assert keyed == registry.snapshot_path_for(str(art)), (
+        f"the key derived here ({keyed.name}) is not the key the store writes")
+    assert keyed.is_file(), "the fixture snapshotted nothing, so nothing below is found"
+    assert registry.stats()["missing_artifacts"] == {"count": 1, "paths": [str(art)]}, (
+        "the row is not reported missing before the restore, so the claim below is free")
+
+    # Keyed, not a scan: the copy is intact and present, one directory entry away.
+    decoy = registry.note_store / f"0000000000000000-{Path(art).name}"
+    keyed.rename(decoy)
+    assert R.recover(str(art), registry=registry) == 1, (
+        "recover matched a copy by name or by content, so the artifact path is not the "
+        "whole key and a reader could not predict what gets restored")
+    assert not art.exists(), "a refusal created the note anyway"
+    decoy.rename(keyed)
+
+    rc = R.recover(str(art), registry=registry)
+    out = capsys.readouterr().out
+    assert rc == 0, f"the recomputed key did not find the copy: {out}"
+    assert art.read_bytes() == LOST_NOTE_BYTES, (
+        "the bytes at the recomputed key were not restored verbatim")
+    assert str(art) in out, f"the restored path was not printed: {out}"
+    assert keyed.is_file(), "restoring consumed the copy, leaving the second loss fatal"
+    missing = registry.stats()["missing_artifacts"]
+    assert missing == {"count": 0, "paths": []}, (
+        f"the restored row still appears in stats(): {missing}")
+
+    # And nothing on that route is a sha a person has to look up: `recover` takes the
+    # artifact path positionally and its one collaborator by keyword only, and the CLI
+    # subparser rejects a second positional token — so `... recover <path>` is the whole
+    # command, and an invented `... recover <path> <sha>` is a usage error, not a filter.
+    import inspect
+
+    params = inspect.signature(R.recover).parameters
+    assert list(params) == ["artifact_path", "registry"], dict(params)
+    assert params["registry"].kind is inspect.Parameter.KEYWORD_ONLY, dict(params)
+    with pytest.raises(SystemExit) as extra:
+        R._main(["recover", str(art), "9f87e61dfb16edfa"])
+    assert extra.value.code == 2, (
+        "the recover subcommand accepted a second positional argument")
