@@ -1009,3 +1009,94 @@ def test_the_bench_is_named_the_ledger_the_on_arm_aggregator_writes_to(tmp_path)
             f"resolves; naming the run root there reads an empty file: {off[0]}")
     finally:
         stub.close()
+
+
+# ── #4695: a refused egress fire publishes the week it did not measure ───────
+#
+# The 2026-11-23 operator hold cost BOTH weekly windows: the persistence fire died one
+# second in at 02:12 and this one at 06:26:51, four hours later, on the identical rail
+# (`journalctl --user -u lloyd-egress-window.service --since 2026-11-14`), each exiting 2
+# one second in. Clause 2 is that this unit's skips reach the same machine-readable log
+# under its own window name, so neither weekly unit can fail silently.
+
+
+def refused_egress(tmp_path: Path, stub: "Stub", db: Path, *, skips: Path,
+                   reps: int = 1, arms: "tuple[str, ...] | None" = None):
+    """One real wrapper fire that is expected to refuse, plus the skip log it left.
+
+    Only the backend, the store and the two child commands are stubbed (`window_env`), and
+    only the skip log's location is redirected — the default is the live data root, and a
+    node must not append to it.
+    """
+    # The ON arm needs a port of its own (#2338), and asking for it is the whole point: a
+    # window that would refuse on the hold must refuse on the hold, not on its arguments.
+    argv = [reps, "--on-port", free_port()] if arms is None \
+        else [reps, "--arms", *arms]
+    try:
+        env = window_env(tmp_path, stub, db)
+        env[PA.SKIPS_ENV] = str(skips)
+        out = run_window(tmp_path, *argv, env=env)
+    finally:
+        stub.close()
+    records = ([json.loads(line) for line in skips.read_text().splitlines() if line.strip()]
+               if skips.exists() else [])
+    return out, records
+
+
+def test_a_refused_egress_fire_publishes_the_same_line_under_its_own_window_name(tmp_path):
+    """Clause 2: the same record, the same path, this unit's name — 2026-11-23's silence ended.
+
+    A persistence record is planted in the same file first, because the ONE log is the
+    point: one operator hold refused both windows four hours apart, and two records in one
+    file that name which window each one is is what a reader needs to see that a single
+    hold cost two unrecoverable regime measurements. The field set is asserted against
+    `skip_record` itself rather than a literal list, so the two drivers cannot drift apart
+    into two shapes with two readers.
+    """
+    db = make_db(tmp_path, value="1")
+    log = tmp_path / "window-skips.jsonl"
+    # Planted through `skip_record` rather than `write_skip`, whose own path choice is the
+    # live data root unless `LLOYD_WINDOW_SKIPS` is set in-process — and appending to the
+    # real log from a test is exactly what this node must not do.
+    planted = PA.skip_record("persistence", 4,
+                             PA.HoldRefused("planted persistence refusal",
+                                            refusal="pool-held", holders=["automod"]),
+                             arms=["enforce-off"])
+    log.write_text(json.dumps(planted, sort_keys=True) + "\n", encoding="utf-8")
+    stub = Stub(db=db, already_paused=True, holders=["operator"])
+    out, records = refused_egress(tmp_path, stub, db, skips=log, reps=2)
+    assert out.returncode == 2, out.stderr
+    assert rep_lines(tmp_path) == [], "a refused window ran the bench"
+    assert len(records) == 2, records
+    rec = records[-1]
+    assert rec["window"] == "egress" and records[0]["window"] == "persistence", records
+    assert rec["refusal"] == "pool-held", rec
+    assert rec["holders"] == ["operator"] and rec["holder"] == "operator", rec
+    assert rec["reps_planned"] == 2 and rec["reps_run"] == 0 and rec["reps_not_run"] == 2, rec
+    assert rec["rows_written"] == 0 and rec["report_written"] is False, rec
+    assert rec["exit_status"] == 2 and rec["ts"].endswith("+00:00"), rec
+    assert set(rec) == set(PA.skip_record("x", 1, PA.HoldRefused(""))), (
+        "the two windows' skip records stopped sharing one shape, so whatever reads one "
+        f"cannot read the other: {sorted(set(rec) ^ set(PA.skip_record('x', 1, PA.HoldRefused(''))))}")
+    assert hold_watermark(db) is True, "the refusal lifted a hold it never took"
+
+
+def test_an_egress_refusal_that_is_not_a_hold_publishes_its_own_refusal_class(tmp_path):
+    """The other refusal this driver can take is recorded as itself, not as a hold.
+
+    An enforcing shared endpoint is #2338's refusal and prices nothing about dispatch, so a
+    record that said `pool-held` here would send a reader to look for a hold that was never
+    the cause — and with `holders` empty, `holder` is the string `unknown` rather than a
+    blank a consumer has to special-case.
+    """
+    db = make_db(tmp_path)
+    log = tmp_path / "window-skips.jsonl"
+    stub = Stub(db=db, shared_enforce=True)
+    out, records = refused_egress(tmp_path, stub, db, skips=log, arms=("enforce-off",))
+    assert out.returncode == 2, out.stderr
+    assert records, f"the refusal left no record at all: {out.stderr}"
+    rec = records[-1]
+    assert rec["window"] == "egress" and rec["refusal"] == "shared-enforces", rec
+    assert rec["holders"] == [] and rec["holder"] == "unknown", rec
+    assert rec["arms"] == ["enforce-off"], rec
+    assert "both arms would be stamped" in rec["detail"], rec

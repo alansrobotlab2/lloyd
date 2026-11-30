@@ -710,3 +710,116 @@ def _assert_dead(pid: int) -> None:
             return
         time.sleep(0.2)
     raise AssertionError(f"pid {pid} still alive after the window closed")
+
+
+# ── #4695: a refused fire publishes the week it did not measure ──────────────
+#
+# Until this item the exit-2 refusal path had exactly one witness, the unit's journal, and
+# the only unit-facing health check on the box (`scripts/service_health_check.py` with
+# `scripts/maintenance/check-unit-enabledness.sh`) asks whether a timer is ENABLED. Both
+# weekly timers were enabled and `active (waiting)` across the twenty days their corpus
+# committed nothing: the 2026-11-23 persistence fire died one second in and the egress fire
+# died the same way four hours later (06:26:51) on the SAME operator hold, and every
+# published row stayed green. Clause 1 is the record; clause 3 — still exit 2, so neither
+# `ExecStartPost` render nor commit line runs — is pinned in `test_persistence_window_unit.py`.
+
+
+def refused_fire(tmp_path: Path, holders: list[str], *, reps: str = "3",
+                 skips: Path | None = None) -> dict:
+    """One real wrapper fire against a pool somebody else is holding, plus its skip log.
+
+    Nothing is stubbed but the backend and the store: `bash eval/run_persistence_arms.sh
+    <reps>`, the shipped driver, the shipped `PoolPause` read, the stub `/api/workers/status`
+    answering `paused: true, paused_by: <holders>` — the state #4695 measured on 2026-11-23.
+    Only the skip log's location is redirected, because the default is the live data root and
+    a node must not append to it.
+    """
+    db = make_db(tmp_path, value="1")
+    stub = Stub(db=db, already_paused=True, holders=holders)
+    log = skips or (tmp_path / "window-skips.jsonl")
+    try:
+        env = base_env(tmp_path, stub.url, db)
+        env[PA.SKIPS_ENV] = str(log)
+        proc = subprocess.run(["bash", str(WRAPPER), reps], cwd=str(ROOT), env=env,
+                              capture_output=True, text=True, timeout=90)
+    finally:
+        stub.close()
+    records = ([json.loads(line) for line in log.read_text().splitlines() if line.strip()]
+               if log.exists() else [])
+    return {"proc": proc, "records": records, "log": log, "db": db, "stub": stub}
+
+
+def test_a_fire_refused_by_an_already_held_pool_publishes_the_week_it_did_not_run(tmp_path):
+    """Clause 1: the skipped week is a record before the driver returns, not a journal line.
+
+    The record names the holder FROM the refusal — one raise site builds the message and the
+    `holders` list together, and the node asserts the journal line and the record agree —
+    and the number of reps the fire did not run, which is the planned count because every
+    `HoldRefused` path is before rep 1. `reps_planned` is asserted against the argv the
+    wrapper was given, so it is the invocation's own number rather than a constant.
+    """
+    fired = refused_fire(tmp_path, ["operator"], reps="3")
+    proc = fired["proc"]
+    assert proc.returncode == 2, proc.stderr
+    assert marker_lines(tmp_path) == [], "a rep ran on a pool this fire does not hold"
+    assert fired["records"], (
+        "the refusal left no machine-readable skip record: this is the 2026-11-23 silence "
+        f"again, journal-only\n--- stderr ---\n{proc.stderr}")
+    rec = fired["records"][-1]
+    assert rec["kind"] == "window-skip" and rec["window"] == "persistence", rec
+    assert rec["refusal"] == "pool-held", rec
+    assert rec["holders"] == ["operator"] and rec["holder"] == "operator", rec
+    assert rec["reps_planned"] == 3 and rec["reps_run"] == 0
+    assert rec["reps_not_run"] == 3, rec
+    # The two claims that make the record a record and not a log line: nothing was measured,
+    # and nothing was rendered.
+    assert rec["rows_written"] == 0 and rec["report_written"] is False, rec
+    assert rec["exit_status"] == 2, rec
+    # The record and the journal name the SAME holder, because they come from one raise.
+    assert "dispatch is already held by +operator" in proc.stderr, proc.stderr
+    assert rec["detail"].startswith("dispatch is already held by +operator"), rec
+    # One clock: a machine-facing stamp is full-width UTC, and the day is parseable by the
+    # guardian that ages weeks off it.
+    assert rec["ts"].endswith("+00:00"), rec["ts"]
+    from datetime import datetime
+    assert datetime.fromisoformat(rec["ts"]).tzinfo is not None, rec["ts"]
+    # A fire that never took the hold may not have touched anybody else's either.
+    assert PA.operator_pause_set(fired["db"]) is True
+    assert False not in fired["stub"].post_bodies(), fired["stub"].posts
+
+
+def test_the_refusal_that_names_several_holders_publishes_all_of_them(tmp_path):
+    """A hold owned by two named holders is recorded as two, not as the first.
+
+    `paused_by` is a list on the route (`app/routers/workers.py`), and the 2026-11-23 read
+    that cost both windows named one; a record that published `holders[0]` would have been
+    right that day and wrong the day a promoter hold and an operator hold overlap, which is
+    the `automod`-versus-`operator` case the rest of this file already refuses on.
+    """
+    fired = refused_fire(tmp_path, ["automod", "operator"], reps="2")
+    assert fired["proc"].returncode == 2, fired["proc"].stderr
+    rec = fired["records"][-1]
+    assert rec["holders"] == ["automod", "operator"], rec
+    assert rec["holder"] == "automod+operator", rec
+    assert rec["detail"] == ("dispatch is already held by +automod+operator; this window "
+                             "measures reps with the hold OFF nobody else's, so it neither "
+                             "takes nor lifts a hold it did not take"), rec
+
+
+def test_a_skip_record_that_cannot_be_written_does_not_change_the_exit(tmp_path):
+    """The record is the new signal, never a reason to leak a hold or lose the exit code.
+
+    Pointing the log at a path whose parent is a regular file makes `mkdir` raise
+    `NotADirectoryError`; the driver must still refuse, still publish to stderr, and still
+    exit 2 — a failed `open()` may not unwind the refusal into a 0, which would let the
+    unit's `ExecStartPost` lines render and commit a window that measured nothing (clause
+    3), nor may it raise past the handler and leave the hold it did not take unlifted.
+    """
+    blocked = tmp_path / "blocked"
+    blocked.write_text("not a directory", encoding="utf-8")
+    fired = refused_fire(tmp_path, ["operator"], reps="3",
+                         skips=blocked / "sub" / "window-skips.jsonl")
+    assert fired["proc"].returncode == 2, fired["proc"].stderr
+    assert not (blocked / "sub").exists()
+    assert "NOT recorded" in fired["proc"].stderr, fired["proc"].stderr
+    assert "refused: dispatch is already held by +operator" in fired["proc"].stderr

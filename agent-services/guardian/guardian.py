@@ -58,6 +58,7 @@ import datawatch         # noqa: E402
 import memwatch          # noqa: E402
 import tmpwatch          # noqa: E402
 import voiceloss          # noqa: E402
+import windowwatch       # noqa: E402
 from supervisor import SupervisorClient, SupervisordUnreachable  # noqa: E402
 
 
@@ -594,6 +595,14 @@ class Guardian:
         self._tripwire_still_open: dict[str, bool] = {}
         self.mem = memwatch.MemWatch(self.gdir, memwatch.unit_cgroup(policy.SUPERVISORD_UNIT))
         self.tmp = tmpwatch.TmpWatch()
+        # The weekly-window watchdog (#4695): the latch is an attribute because the
+        # retraction must be able to tell "cleared" from "never went stale", and the
+        # interval stamp is read through `getattr` below so a test home built with `__new__`
+        # and only the fields it uses still gets a first reading instead of an
+        # AttributeError swallowed by the try.
+        self._window_stale_open = False
+        self._window_stale_checked_at = 0.0
+        self._window_stale_read = ""
         # Every alarm the worker fleet has lives inside `WorkerPool._scheduler_loop`
         # (#1682), so the one that notices those alarms being switched off cannot
         # live there too. Same backend, same state dir, this process: no new
@@ -2068,6 +2077,73 @@ class Guardian:
             log(f"voice-loss escalation {reason}: backlog #{report.get('item_id')} "
                 f"(occurrences {report.get('occurrences')}{after})")
 
+    def check_window_staleness(self) -> None:
+        """Page when the weekly measurement windows stop committing a day (#4695).
+
+        `windowwatch.py` reads the injection-canary corpus as HEAD sees it. Both weekly
+        fires since 2026-11-09 failed and nothing on this box noticed: 2026-11-16 ran its
+        full 59 minutes and then had its commit refused, leaving the rows in the checkout's
+        INDEX where `git show HEAD:` cannot see them, and 2026-11-23 exited 2 one second in
+        on a held dispatch pool — and `check-unit-enabledness.sh`, the only unit-facing check
+        that exists, asks only whether the timer is enabled, which both timers were.
+
+        Placed with `check_tmp`/`check_voice_loss`, above the `infra_down`, `broken` and
+        `paused` early returns, for the reason their comments give: a window that stops
+        landing is most likely a window that collided with a hold or a degraded stack, which
+        is precisely the state those returns skip.
+
+        Fan-out is the existing one — `self.alert` → notifier → `ALERT.md`, the ledger and
+        the daily note — because the finding is that nobody read the journal, and the daily
+        note is the surface a human reads. The retraction goes on that SAME surface
+        (#1536), so the Monday that finally lands un-states the alarm the missed Mondays
+        raised.
+
+        No new constant or config key lives here: the bound is
+        `windowwatch.WINDOW_STALE_MAX_AGE_DAYS`, one measurement with one threshold
+        (#4413's shape), and the read is hourly rather than every 5-second tick because the
+        thing it ages moves weekly and the read is a `git show`. A read that raises costs
+        this check, never the tick.
+        """
+        now = time.time()
+        if now - getattr(self, "_window_stale_checked_at", 0.0) < windowwatch.CHECK_INTERVAL_S:
+            return
+        self._window_stale_checked_at = now
+        try:
+            # The guardian's OWN `--repo`, never a re-derived path: the corpus and the timer
+            # globs are read from the tree this process was told to watch, which in
+            # production is `/home/alansrobotlab/lloyd` (`agent-services/systemd/
+            # lloyd-guardian.service`) and in a test home is that test's `tmp_path`. A check
+            # that read a hard-coded root instead alarmed from a fixture's tick about a
+            # checkout the fixture never built — its first run took `alerts[0]` and a
+            # coalesced daily-note section from five nodes in two files that are about
+            # something else entirely, which is the same class of damage #4569's
+            # `check_cert_expiry` note in `tests/test_guardian_predicates.py` records.
+            st = windowwatch.state(tree=self.repo, now=now)
+        except Exception as exc:  # noqa: BLE001 — same rule as the watches above
+            log(f"windowwatch failed (continuing): {exc}")
+            return
+        self._window_stale_read = st["over"]
+        if st["alert"]:
+            was_open = getattr(self, "_window_stale_open", False)
+            self._window_stale_open = True
+            # `coalesce=True` is not decoration. This check re-reads hourly and stays
+            # stale for as long as the corpus is stale — 20 days on the state #4695 was
+            # filed on — so an uncoalesced alert would append a fresh daily-note section
+            # every hour for the same incident, and `_daily_open_at` would never answer
+            # None for it, which is the condition `resolve` needs to seal one. One
+            # incident, one section, one `cleared:` line (`tests/test_guardian_alert_retraction.py`).
+            self.alert("warn", windowwatch.ALERT_TITLE, st["alert"],
+                       evidence=st["evidence"], coalesce=True)
+            if not was_open:
+                log(f"window corpus stale: {st['evidence']}")
+        elif getattr(self, "_window_stale_open", False):
+            # The condition cleared. Same measured value as the alarm, because the guard
+            # that pages must be the guard that retracts (#1536).
+            self._window_stale_open = False
+            self._notify("resolve", windowwatch.ALERT_TITLE, windowwatch.clear_body(st))
+            log(f"window corpus cleared: newest committed day {st['day']} "
+                f"(age {st['age_days']}d)")
+
     # ── memory-pressure evidence ───────────────────────────────────────
     def check_memory(self) -> None:
         """Record who holds the memory while pressure builds toward an oomd
@@ -3388,6 +3464,12 @@ class Guardian:
         # unreachable, so a check below the returns above would file it exactly
         # when it had nothing to file.
         self.check_voice_loss()
+        # And the weekly measurement windows, for the same reason and the one #4695 adds:
+        # the failure it watches for is a fire that exited 2 one second in, which is a
+        # stack under pressure, not a healthy one — and the check that exists today
+        # (`check-unit-enabledness.sh`) asks only whether the timer is ENABLED, so it read
+        # green across twenty days of a corpus that had stopped moving.
+        self.check_window_staleness()
 
         if snap["supervisord"] == "unreachable":
             self.sup_down_streak += 1

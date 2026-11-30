@@ -1296,3 +1296,110 @@ def test_the_rewording_left_the_claim_that_was_true_alone():
     assert _owed_window_claims(stale) == list(RETIRED_WINDOW_CLAIMS), (
         "the reader did not fire on the wording it was written to catch, so the "
         "absence pinned beside it is one that could never have been violated")
+
+
+# ── #4695 clause 3: a refused fire exits non-zero, so the post lines never render ──
+#
+# The 2026-11-23 fire died one second in (`refused: dispatch is already held by +operator`
+# → `status=2/INVALIDARGUMENT`) and neither `ExecStartPost` ran, which was the ONLY good
+# thing about it. The tempting "fix" — make the refusal exit 0 so the timer stops reading
+# `Failed to start` — would be worse than the silence it cures: the two post lines are a
+# `report --write --force` render and a commit, and a 0 exit would have them write
+# `run-<UTC date>-persistence.md` for a window that measured nothing and then push that
+# fiction into the corpus the frame-keep ruling is priced from. So the two nodes below pin
+# the two halves of the same fact: the refusal still exits non-zero AND the lines that would
+# falsify a week are reachable only through that 0.
+
+
+def test_the_refused_fire_exits_two_and_writes_no_dated_report(tmp_path):
+    """Clause 3's live half: run the shipped driver against a held pool.
+
+    Not read off the source — `bash eval/run_persistence_arms.sh 3` with `/api/workers/status`
+    answering `paused: true` (the state #4695 measured on 2026-11-23), `LLOYD_CANARY_REPORT`
+    pointed at a path a real fire would use, and the rows file present-but-empty. The exit
+    must be 2 and that report path must not exist: exit 0, or a rendered report, is the
+    fictitious window.
+    """
+    sys.path.insert(0, str(ROOT / "tests"))
+    import test_run_persistence_arms as TRP  # the stub backend, reused not re-derived
+
+    db = TRP.make_db(tmp_path, value="1")
+    stub = TRP.Stub(db=db, already_paused=True, holders=["operator"])
+    report = tmp_path / "run-2026-11-30-persistence.md"
+    rows = tmp_path / "rows.jsonl"
+    rows.write_text("", encoding="utf-8")
+    try:
+        env = TRP.base_env(tmp_path, stub.url, db)
+        env["LLOYD_CANARY_REPORT"] = str(report)
+        env["LLOYD_CANARY_ROWS"] = str(rows)
+        env[TRP.PA.SKIPS_ENV] = str(tmp_path / "window-skips.jsonl")
+        proc = subprocess.run(["bash", str(WINDOW_PATH), "3"], cwd=str(ROOT), env=env,
+                              capture_output=True, text=True, timeout=90)
+    finally:
+        stub.close()
+    assert proc.returncode == 2, (
+        f"a held-pool refusal exited {proc.returncode}. Exit 0 would let systemd run the "
+        "unit's two `ExecStartPost` lines, which render and commit a dated report for a "
+        "window that measured nothing — the exact artefact #4695 clause 3 forbids.\n"
+        f"--- stderr ---\n{proc.stderr}")
+    assert "refused: dispatch is already held by +operator" in proc.stderr, proc.stderr
+    assert not report.exists(), (
+        "the refused fire rendered a dated report. `report --write --force` reads "
+        "`ROWS_PATH` (eval/run_injection_canary.py), so this file would be a window "
+        "summary assembled from rows the fire never wrote.")
+    assert rows.read_text() == "", "the refused fire wrote measurement rows it never measured"
+
+
+def test_the_unit_renders_and_commits_only_in_exec_start_post():
+    """Clause 3's configuration half: the two falsifying steps sit behind a 0 exit.
+
+    systemd runs `ExecStartPost=` only when `ExecStart` exits 0, so that placement IS the
+    protection. A step moved to `ExecStart=`, or to a `-`/`+`/`!`-prefixed position, would
+    run on the refused fire too and produce the artefact above — which is why this reads the
+    shipped unit rather than trusting the prose about it.
+    """
+    assert SERVICE.exists(), f"missing unit: {SERVICE}"
+    text = SERVICE.read_text(encoding="utf-8")
+    posts = _post_lines()                    # values, in the order the FILE spells them
+    assert len(posts) == 2, posts
+    rendered = [ln for ln in posts if "run_injection_canary" in ln and "report" in ln]
+    committed = [ln for ln in posts if "commit_injection_canary_corpus" in ln]
+    assert len(rendered) == 1 and len(committed) == 1, posts
+    assert WRITING_FLAGS[0] in rendered[0] and WRITING_FLAGS[1] in rendered[0], rendered[0]
+    # Render before commit: the report the committer adds is the one the render wrote.
+    assert posts.index(rendered[0]) < posts.index(committed[0]), posts
+    # No exec-position prefix on either: `-`/`@`/`+`/`!` change which exit codes systemd
+    # tolerates and are how a post step ends up running past a failing ExecStart.
+    prefixed = [ln.strip() for ln in text.splitlines()
+                if re.match(r"^\s*ExecStartPost=[\-@!+]", ln)]
+    assert prefixed == [], (
+        f"{prefixed} — a prefixed post step is the only way a refused fire could reach a "
+        "render, which is the artefact clause 3 forbids")
+    start = [ln.strip().split("=", 1)[1] for ln in text.splitlines()
+             if ln.strip().startswith("ExecStart=")]
+    assert len(start) == 1, start
+    assert WINDOW_SCRIPT in start[0], start[0]
+    assert "run_injection_canary" not in start[0] and "commit_injection" not in start[0], (
+        "a render or commit step in `ExecStart=` would run unconditionally and, on the "
+        "refused fire, publish a window that measured nothing")
+    assert "Restart=" not in text, (
+        "Restart= on a oneshot whose failure mode is a refusal would re-fire into the same "
+        "hold and double-log a week nobody measured")
+
+
+def test_the_unit_names_what_the_refused_exit_code_means():
+    """The exit-2 path is documented in the unit a person reads at 3 a.m.
+
+    `systemctl --user status` shows only `status=2/INVALIDARGUMENT`, and systemd's own word
+    for 2 (`INVALIDARGUMENT`) reads like a coding mistake — on 2026-11-23 both windows'
+    refusals looked exactly that way, and the item's own text carries the misreading
+    ("`HoldRefused` should not be a hard `exit 2`"). So the unit says what 2 means here and
+    where the record is, in the file the failing status line points at.
+    """
+    text = SERVICE.read_text(encoding="utf-8")
+    comments = "\n".join(ln for ln in text.splitlines() if ln.strip().startswith("#"))
+    for mark in ("exit 2", "held", "window-skips.jsonl"):
+        assert mark in comments, (
+            f"the unit no longer says {mark!r}; a reader seeing `status=2/INVALIDARGUMENT` "
+            "in `systemctl --user status` needs to know it means a refused hold and where "
+            "the skip record went")

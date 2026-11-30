@@ -3363,11 +3363,27 @@ def test_the_span_rule_stops_short_of_a_wrong_anchor_that_lands_on_a_definition(
     # '^@@'` answers those four hunks and nothing else, and
     # `grep -n '^    def evaluate_liveness\|^def main' agent-services/guardian/guardian.py`
     # prints 1035 with 4046 below it.
-    assert heads[guardian]["main"] == 4046, (
-        f"`main` moved off :4046 ({heads[guardian]['main']}) — if it is gone "
+    # 4046 -> 4128 AND 1035 -> 1044 is #4695: FOUR hunks, 88 added and 6 removed for a net
+    # +82. TWO sit ABOVE `evaluate_liveness` — `@@ -58,6 +58,7 @@` (+1, `import windowwatch`
+    # in the staged-module block) and `@@ -594,6 +595,14 @@` (+8, the window watch's four
+    # latch fields in `__init__`) — which is why the T-26 anchor moves for the first time
+    # since #4569 deliberately parked it: those four are per-instance state on the Guardian,
+    # so they belong in `__init__` beside every other latch, and paying +9 on a published
+    # line number is the cheaper half of that trade. `architecture/threat-model.md`'s T-26
+    # cell is re-pointed to :1044 IN THIS COMMIT, which is what that row's rule asks for.
+    # The two hunks below the method (`@@ -2068,6 +2077,73 @@` +73 for
+    # `check_window_staleness` and `@@ -3388,6 +3464,12 @@` +6 for the retraction arm, the 6
+    # removals being docstring lines inside those same hunks) sit in the window between the
+    # anchors, so `main` takes the whole +82. Re-derive rather than trust that sum —
+    # `git diff <base> <head> -- agent-services/guardian/guardian.py | grep '^@@'` answers
+    # those four hunks and nothing else, and
+    # `grep -n '^    def evaluate_liveness\|^def main' agent-services/guardian/guardian.py`
+    # prints 1044 with 4128 below it.
+    assert heads[guardian]["main"] == 4128, (
+        f"`main` moved off :4128 ({heads[guardian]['main']}) — if it is gone "
         "altogether, this boundary may no longer be the one worth pinning")
-    assert heads[guardian]["evaluate_liveness"] == 1035, (
-        f"`evaluate_liveness` moved off :1035 "
+    assert heads[guardian]["evaluate_liveness"] == 1044, (
+        f"`evaluate_liveness` moved off :1044 "
         f"({heads[guardian]['evaluate_liveness']}) — `architecture/threat-model.md`'s "
         "T-26 cell cites this head, so that row moves with it")
     assert heads[lease]["grant"] == 89

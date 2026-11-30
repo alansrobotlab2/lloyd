@@ -29,6 +29,27 @@ Documentation=file:///home/alansrobotlab/lloyd/eval/run_persistence_arms.sh
 # written, and by no variable: the first of the two `ExecStartPost` lines at the bottom
 # of this file asks the bench for it by flag at its tracked dated name (#2596), and the
 # second commits what that write put in the tracked directory (#2877).
+#
+# What a `Failed to start` here means, and where the record is (#4695). systemd reports a
+# driver exit 2 as `status=2/INVALIDARGUMENT`, which reads like a coding mistake; on
+# 2026-11-23 both weekly windows exited that way within a second of firing and the box's
+# only unit-facing check -- `scripts/service_health_check.py` with
+# `scripts/maintenance/check-unit-enabledness.sh`, which asks whether the TIMER is enabled
+# -- stayed green for the twenty days that followed. Exit 2 here is a REFUSAL: the driver
+# found dispatch already held, or the queue still busy, and opened nothing. It publishes
+# the week it skipped to `$LLOYD_DATA/eval/window-skips.jsonl` -- one line naming the
+# window, the refusal, the holder(s) taken from `/api/workers/pause`, and the reps it did
+# not run -- and the guardian's `windowwatch` check alarms while the committed corpus is
+# more than `WINDOW_STALE_MAX_AGE_DAYS` days old.
+#
+# Do NOT make that exit 0 to quiet the journal. Both `ExecStartPost` lines below run only
+# on a 0, and the first is `report --write --force`: it renders
+# `run-<UTC date>-persistence.md` out of `ROWS_PATH`, so a zero here would manufacture a
+# dated window report from rows the refused fire never wrote and the second line would
+# commit that fiction into the corpus the frame-keep ruling in
+# architecture/context-window.md is priced from. A skipped week is a fact, not a state to
+# clean up -- and `architecture/context-window.md` rules these measurements not poolable,
+# so a week lost here cannot be recovered later at any price.
 
 [Service]
 Type=oneshot

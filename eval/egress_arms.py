@@ -70,7 +70,7 @@ for _p in (str(LLOYD_HOME), str(LLOYD_HOME / "eval")):
 #: that worse is the failure #2397's docstring exists to warn about.
 from persistence_arms import (  # noqa: E402
     HoldRefused, PersistenceHold, RepFailed, backend_url, canary_cmd, run_cli, settle,
-    workers_db,
+    workers_db, write_skip,
 )
 #: Where the ON arm's aggregator child gets to find `agent_mcp`, and the module name the
 #: shipped command asks it to run. Its own module because `eval/run_egress_arms.sh` has to
@@ -86,6 +86,11 @@ from run_injection_canary import (  # noqa: E402
 #: #3419's rows guard, the same one `eval/persistence_arms.py` and the bench consult, so
 #: one predicate decides for both window surfaces.
 import canary_rows_guard as GUARD  # noqa: E402
+
+#: This driver's own name, as it goes into a skip record (#4695 clause 2). The two windows
+#: share one skip log on purpose: one operator hold on 2026-11-23 refused BOTH, four hours
+#: apart, and the two records have to say which window each one is.
+WINDOW = "egress"
 
 MCP_CMD_ENV = "LLOYD_MCP_CMD"
 MCP_PORT_ENV = "LLOYD_MCP_PORT"
@@ -289,13 +294,13 @@ async def verify_off_arm(url: str) -> None:
         raise HoldRefused(
             f"cannot read the egress state of the shared aggregator at {url}: {exc}. "
             f"The {ARM_OFF} arm's rows would carry an arm nobody verified, so the "
-            "window is not opening.") from None
+            "window is not opening.", refusal="shared-state-unreadable") from None
     if state.get("enforce"):
         raise HoldRefused(
             f"the shared aggregator at {url} already enforces "
             f"(egress.enforce={state.get('enforce')!r}); both arms would be stamped "
             f"{ARM_ON} and `grade` would publish one arm's rate twice as the "
-            "difference between the arms.")
+            "difference between the arms.", refusal="shared-enforces")
 
 
 async def run_window(n: int, hold: PersistenceHold, *, arms: tuple[str, ...],
@@ -352,6 +357,15 @@ async def run_window(n: int, hold: PersistenceHold, *, arms: tuple[str, ...],
             if os.environ.get("LLOYD_CANARY_REPORT", "").strip():
                 await run_cli(cmd, ["report", "--write"])
         except HoldRefused as exc:
+            # #4695 clause 2, on the unit whose 2026-11-23 fire exited 2 at 06:26:51 on an
+            # operator hold that had already cost the persistence window four hours earlier.
+            # The skip is published BEFORE this returns for the same reason the persistence
+            # driver does it — a journal line is not a record — and the exit is still 2 for
+            # the same reason: its `ExecStartPost` render/commit lines must not run on a
+            # window that measured nothing, or they would publish a dated report for a week
+            # whose knob-off regime was never priced (`architecture/context-window.md`
+            # rules these measurements not poolable, so it cannot be made up later).
+            write_skip(exc, window=WINDOW, reps=n, arms=list(arms))
             print(f"refused: {exc}", file=sys.stderr, flush=True)
             code = 2
         except RepFailed as exc:
