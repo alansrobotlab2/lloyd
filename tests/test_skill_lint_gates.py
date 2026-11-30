@@ -422,3 +422,509 @@ def test_the_live_duplicate_cell_names_only_skills_the_walk_saw(live_scan):
         f"run's walk never saw (the #2451 rot): {sorted(names)[:5]}…")
     for pair in suppressed[:LINT.DUPLICATE_TRUST_NAMED_MAX]:
         assert f"`{pair['a']}`" in cell and f"`{pair['b']}`" in cell, cell
+
+
+# ---------------------------------------------------------------------------
+# #4718: the LINE_CITE ban — `path.py:<line>` in a served SKILL.md
+#
+# The corpus ruling this gate had to settle before it could be written: the
+# loader (`agent_mcp/skills.py:88` `_QUARANTINE_STATUSES`) never serves a
+# `status: archived` skill, so a scan that included them was red on text no
+# agent can reach. The four carriers of one identical `protected_paths.py:1400`
+# cite are exactly that. So the ban enforces on served files and COUNTS the
+# rest.
+#
+# Every node below builds its own corpus in a tmp root and hands it to the real
+# `lint()` through `skill_records=`, which is the seam this gate was written
+# onto (#677): the served half arrives as loader records, the quarantined half
+# is discovered from the same root by the gate's own walk.
+# ---------------------------------------------------------------------------
+
+from agent_mcp.skills import ActiveSkill, is_quarantined_skill_file  # noqa: E402
+
+#: The gate under test, bound once for this section. The nodes above re-load the file
+#: per function because they pin different eras of it; this section exercises one set
+#: of functions throughout, so it binds the module once the way
+#: `tests/test_skill_lint_usage_staleness.py` does.
+sl = _load_skill_lint("line_cite_gate")
+
+
+def _cite_corpus(tmp_path) -> Path:
+    """One root with a served offender, a no-status offender, a clean skill and a
+    quarantined offender. Returns the root; pass its served records to `lint`.
+
+    The no-status skill is not decoration: 3 of the 219 skill directories carry no
+    `status:` line at all, and a gate that keyed "served" on `status: active` would
+    hand those three a free pass. The loader serves them, so the ban does too.
+    """
+    def write(name: str, body: str, status: str | None) -> None:
+        d = tmp_path / name
+        d.mkdir(parents=True, exist_ok=True)
+        fm = ["---", f"name: {name}",
+              "description: Use for the thing this fixture exists to test here."]
+        if status is not None:
+            fm.append(f"status: {status}")
+        fm += ["---", "", f"# SKILL: {name}", body, ""]
+        (d / "SKILL.md").write_text("\n".join(fm), encoding="utf-8")
+
+    write("served-active", "\nOpen `scripts/foo.py:123` and read it.\n", "active")
+    write("served-no-status", "\nOpen `bar.py:7` and read it.\n", None)
+    write("clean-skill", "\nOpen `scripts/foo.py::load_thing` and read it.\n", "active")
+    write("quarantined-skill",
+          "\nSee `app/harness/protected_paths.py:1400` for the roots.\n", "archived")
+    return tmp_path
+
+
+def _cite_records(root):
+    """The SERVED records of `root`, split by the loader's OWN predicate.
+
+    `iter_active_skills` refuses an overlay outside this user's home, so the records are
+    built here in the loader's own `ActiveSkill` shape. What stays load-bearing is the
+    SPLIT: `is_quarantined_skill_file` is the single function the loader applies to
+    `_QUARANTINE_STATUSES`, so this fixture cannot invent its own rule for what counts as
+    served — and a skill with no `status:` line comes back as served, which is what
+    `get_skill` and the autonomy loader do with it. The quarantined half is deliberately
+    NOT passed in: `lint` must find those from the root the served records name, which is
+    the seam the exclusion is tested across.
+    """
+    return [ActiveSkill(name=d.name, directory=d,
+                        frontmatter={"name": d.name, "status": "active"})
+            for d in sorted(root.iterdir())
+            if (d / "SKILL.md").is_file()
+            and not is_quarantined_skill_file(d / "SKILL.md")]
+
+
+def _offenders(result: dict) -> dict[str, list[str]]:
+    return {f["name"]: f["cites"] for f in result["line_cite"]}
+
+
+def _excluded(result: dict) -> dict[str, list[str]]:
+    return {f["name"]: f["cites"] for f in result["line_cite_excluded"]}
+
+
+def test_a_line_cite_in_a_served_skill_fires_the_gate(tmp_path):
+    """Clause 1: the ban is on a file the loader serves, and it is a GATE."""
+    root = _cite_corpus(tmp_path)
+    result = sl.lint(skill_records=_cite_records(root))
+    offenders = _offenders(result)
+
+    assert offenders.get("served-active") == ["scripts/foo.py:123"], (
+        "a `path.py:<line>` cite in an active skill did not fire the new category: "
+        f"{offenders}")
+    assert "clean-skill" not in offenders, (
+        "the skill that cites a symbol was flagged too; the ban is on line numbers, "
+        f"not on naming a file: {offenders}")
+    # The finding the GATE reads, not the report row. `skill_lint.py` is advisory — its
+    # header says "Exit 0 always", and `main()` returns 0 unconditionally — so what makes
+    # this a gate is this suite: `test_every_exemption_states_a_reason_and_the_live_corpus_is_green`
+    # asserts the same filter returns nothing over the real library, so the next new cite
+    # turns the build red. That shared filter is `unlisted_line_cite_findings`, mirroring
+    # `unlisted_injection_findings` one section above.
+    flagged = {(f["skill"], f["cite"]) for f in sl.unlisted_line_cite_findings(result)}
+    assert ("served-active", "scripts/foo.py:123") in flagged, flagged
+
+
+def test_a_skill_with_no_status_line_is_served_so_it_is_banned_too(tmp_path):
+    """Clause 1's other half: `status:` absent counts as served, because that is what
+    the loader does with it. Three real directories on 2026-11-30 have no status line
+    (`check-health-census-weekly`, `entity-vectors-rebuild`, `find-all-arms-run`), so
+    a default of "not served" would have exempted them by silence.
+    """
+    root = _cite_corpus(tmp_path)
+    result = sl.lint(skill_records=_cite_records(root))
+
+    assert _offenders(result).get("served-no-status") == ["bar.py:7"], (
+        "a skill with no `status:` front matter was treated as quarantined; the loader "
+        f"serves it: {_offenders(result)}")
+
+
+def test_the_cite_in_a_quarantined_skill_is_counted_and_not_failed(tmp_path):
+    """Clause 2: an archived skill's cite is visible without turning the scan red.
+
+    This is the corpus ruling, and the four `protected_paths.py:1400` carriers are
+    why it had to be made explicitly: a ban that scanned them would have been red on
+    landing, on text no agent can load, and the fix would have been to widen the
+    exemption list for skills that cannot mislead anyone.
+    """
+    root = _cite_corpus(tmp_path)
+    result = sl.lint(skill_records=_cite_records(root))
+
+    assert "quarantined-skill" not in _offenders(result), (
+        "a `status: archived` skill was failed by the ban; `agent_mcp/skills.py` "
+        "_QUARANTINE_STATUSES never serves it")
+    assert _excluded(result) == {
+        "quarantined-skill": ["app/harness/protected_paths.py:1400"]}, (
+        "the excluded cite vanished instead of being counted; the count is what keeps "
+        "the exclusion honest")
+    assert sl.unlisted_line_cite_findings(result) and all(
+        f["skill"] != "quarantined-skill"
+        for f in sl.unlisted_line_cite_findings(result))
+
+
+def test_the_quarantine_exclusion_is_the_loader_s_own_verdict(tmp_path):
+    """The exclusion must not be a second definition of "not served".
+
+    Every member of `_QUARANTINE_STATUSES` gets its own skill, so renaming or adding
+    a status there moves this list with it — the drift #2926 was written to prevent
+    for the same boundary.
+    """
+    from agent_mcp.skills import _QUARANTINE_STATUSES
+
+    def body(name: str, status: str | None) -> str:
+        fm = ["---", f"name: {name}",
+              "description: Use for the quarantine verdict fixture here."]
+        if status is not None:
+            fm.append(f"status: {status}")
+        return "\n".join(fm + ["---", "", f"# SKILL: {name}",
+                                "", "See `x.py:9`.", ""])
+
+    for status in sorted(_QUARANTINE_STATUSES):
+        root = tmp_path / status
+        (root / "served-here").mkdir(parents=True)
+        (root / f"q-{status}").mkdir(parents=True)
+        (root / "served-here" / "SKILL.md").write_text(body("served-here", "active"),
+                                                       encoding="utf-8")
+        (root / f"q-{status}" / "SKILL.md").write_text(body(f"q-{status}", status),
+                                                       encoding="utf-8")
+        result = sl.lint(skill_records=_cite_records(root))
+        assert _offenders(result).get("served-here") == ["x.py:9"], (
+            f"the served skill in a root that also holds a `status: {status}` skill "
+            f"stopped being scanned: {_offenders(result)}")
+        assert f"q-{status}" not in _offenders(result), (
+            f"`status: {status}` was not excluded, so the ban keeps its own copy of the "
+            "quarantine list instead of the loader's")
+        assert f"q-{status}" in _excluded(result), (
+            f"`status: {status}` was neither flagged nor counted as excluded, so only "
+            "part of the five-value set is honoured")
+
+
+def test_a_wrapped_line_cite_counts_because_the_match_is_whole_file(tmp_path):
+    """Clause 3: the whole-file match is load-bearing, not a style choice.
+
+    `scripts/skill_lint.py` matches ONE LINE per rule in `INJECTION_RULES`, and
+    #4332's own re-scan carried the same shape — which is how 14 of the wrapped
+    `protected_paths.py:1400-1404` cites stayed invisible while the item claiming
+    they were gone was marked `done`. So the fixture is planted BOTH ways.
+    """
+    d = tmp_path / "wrapped"
+    d.mkdir(parents=True)
+    (d / "SKILL.md").write_text(
+        "---\n"
+        "name: wrapped\n"
+        "description: Use for the wrapped-cite fixture here.\n"
+        "status: active\n"
+        "---\n\n"
+        "# SKILL: wrapped\n"
+        "\nPlain one: `foo.py:9999`.\n"
+        "\nWrapped one: `foo.py:\n"
+        "9998`.\n"
+        "\nAnd a path with no line number at all: `qux.py`.\n", encoding="utf-8")
+
+    result = sl.lint(skill_records=_cite_records(tmp_path))
+    cites = _offenders(result)["wrapped"]
+    assert cites == ["foo.py:9999", "foo.py:9998"], (
+        f"only the plain cite was caught ({cites}); that is the line-based matcher "
+        "#4332 was written with, and it is what let the shape survive #4708")
+    assert not any(c.startswith("qux.py") for c in cites), (
+        "a bare filename with no colon-number is not a line cite and must not fire — "
+        "otherwise the ban would flag every mention of every file")
+
+
+def test_wrapping_a_cite_does_not_slip_past_an_exemption(tmp_path):
+    """The exemption keys on the cite with its whitespace removed, so the wrapped and
+    plain forms of one citation are ONE entry.
+
+    Without this, a paragraph reflow turns a carried cite into an offence — and the
+    tempting fix would be to add a second exemption for the same text, which is how
+    a permit list quietly doubles.
+    """
+    d = tmp_path / "reflow"
+    d.mkdir(parents=True)
+    (d / "SKILL.md").write_text(
+        "---\n"
+        "name: reflow\n"
+        "description: Use for the reflow exemption fixture here.\n"
+        "status: active\n"
+        "---\n\n"
+        "# SKILL: reflow\n"
+        "\n`exempted.py:\n"
+        "44`.\n", encoding="utf-8")
+
+    plain = sl.check_line_cites("reflow", "see `exempted.py:44`\n")
+    wrapped = sl.check_line_cites("reflow", "see `exempted.py:\n44`\n")
+    assert plain == wrapped == ["exempted.py:44"], (plain, wrapped)
+
+    import scripts.skill_lint as L
+    monkey_exempt = {"reflow": {"exempted.py:44": "the dated witness"}}
+    old = L.LINE_CITE_EXEMPT
+    L.LINE_CITE_EXEMPT = monkey_exempt
+    try:
+        assert L.check_line_cites("reflow", "see `exempted.py:\n44`\n") == [], (
+            "an exemption written against the plain form did not cover the wrapped "
+            "form, so a reflow of the paragraph silently commits the offence")
+    finally:
+        L.LINE_CITE_EXEMPT = old
+
+
+def test_the_line_cite_matcher_goes_red_when_the_ban_is_removed(tmp_path):
+    """A gate that cannot be broken is not a gate: each mutation of the ban has to
+    stop it firing.
+    """
+    import inspect
+
+    src = inspect.getsource(sl.check_line_cites)
+    assert "LINE_CITE_EXEMPT" in src and "_line_cites(content)" in src, src
+    body = inspect.getsource(sl._line_cites)
+    assert "finditer" in body, (
+        "_line_cites no longer matches over the whole file, so a wrapped cite is "
+        "invisible again — the #4332 failure mode")
+
+    ns: dict = dict(vars(sl))
+    mutated = body.replace("LINE_CITE_RE", r"re.compile(r'\bNO_MATCH_NO_MATCH\b')")
+    exec(compile(mutated, "<mutated _line_cites>", "exec"), ns)
+    d = tmp_path / "mut"
+    d.mkdir(parents=True)
+    (d / "SKILL.md").write_text(
+        "---\nname: mut\ndescription: Use for the mutation fixture here.\n"
+        "status: active\n---\n\n# SKILL: mut\n\n`foo.py:1`\n", encoding="utf-8")
+    text = (d / "SKILL.md").read_text(encoding="utf-8")
+    assert ns["_line_cites"](text) == [], "the mutation did not blind the matcher"
+    assert sl._line_cites(text) == ["foo.py:1"], (
+        "the unmutated matcher missed too, so the fixture proves nothing")
+
+
+def test_every_exemption_states_a_reason_and_the_live_corpus_is_green(live_scan):
+    """Clause 4: the carry list is a claim with a reason per entry, and today's scan
+    of the real library comes back with nothing unexempted.
+
+    Both halves matter. The reasons are what stop the list being 139 blank lines a
+    later round deletes wholesale; the live scan is what makes the gate ON-able at
+    all — a ban that is red on the day it lands gets switched off inside a week,
+    which is the failure `tests/test_skill_lint_gates.py`'s own green-corpus node
+    was written to prevent.
+    """
+    reasons = {skill: cites
+               for skill, cites in sl.LINE_CITE_EXEMPT.items()}
+    assert reasons, "the exemption map is empty, so nothing is carried"
+    for skill, cites in reasons.items():
+        assert cites, f"{skill} is exempted with no cites at all"
+        for cite, reason in cites.items():
+            assert isinstance(reason, str) and reason.strip(), (
+                f"{skill} / {cite}: an exemption with no reason is a line a later "
+                "round deletes without knowing what it was for")
+            assert cite in sl._line_cites(f"`{cite}`"), (
+                f"{skill} / {cite}: the exemption key is not a shape the matcher "
+                "produces, so it can never match anything")
+
+    offenders = _offenders(live_scan)
+    assert offenders == {}, (
+        f"the ban is red on the corpus it was written against: {offenders}. Land the "
+        "fix or exempt the cite — do not switch the category off")
+
+    # The one exemption the item named by hand: the bullet that ESTABLISHES the
+    # symbol-cite convention carries the old shape as its dated witness, pinned to
+    # commit cd201f9a. Without it the ban would force the sentence that teaches the
+    # rule to delete its own evidence.
+    witness = sl.LINE_CITE_EXEMPT.get("nightly-reflection-config", {})
+    assert "protected_paths.py:157" in witness, sorted(witness)
+    assert "cd201f9a" in witness["protected_paths.py:157"], (
+        "the witness exemption lost the commit it is pinned to, so the next reader "
+        "cannot check whether the quote still matches HEAD")
+
+
+def test_the_live_quarantined_carriers_are_counted_not_red(live_scan):
+    """Clause 3's live half: the five archived carriers are visible in the excluded count.
+
+    Four archived skills repeat one identical `app/harness/protected_paths.py:1400` cite —
+    the range #4332 and #4708 both re-pointed in the served corpus and deliberately left
+    alone in the quarantined one — and `tls-migration-gotchas`, also archived, cites a line
+    of the retired `122b.py` installer probe. #4708's re-point landed without touching any
+    of the five, which is exactly why the ban needed a corpus ruling rather than a repair:
+    repairing them means editing text no agent loads, and refusing to edit them would have
+    made the new category red on the day it landed.
+
+    So the assertion is on BOTH sides of the ruling. Each carrier's cite must APPEAR in the
+    excluded count — a `lint` that silently skipped the quarantined half would satisfy
+    "green today" and leave the exclusion unfalsifiable, which is the free pass #4332's
+    wrong-shape scan handed the tree for two rounds — and none of them may reach the set the
+    gate reads.
+    """
+    excluded, offenders = _excluded(live_scan), _offenders(live_scan)
+    for name in ("autonomy-reflection-pipeline", "nightly-behavior-test",
+                 "nightly-morning-briefing", "nightly-prompt-audit"):
+        assert "app/harness/protected_paths.py:1400" in excluded.get(name, []), (
+            f"{name} is archived and carries the protected_paths cite, so it belongs in the "
+            f"excluded count with it; the count reads {excluded.get(name)}")
+    assert "122b.py:29" in excluded.get("tls-migration-gotchas", []), (
+        "tls-migration-gotchas is archived and cites a line of the retired 122b.py probe; "
+        f"its excluded cites read {excluded.get('tls-migration-gotchas')}")
+    assert not (set(excluded) & set(offenders)), (
+        f"a skill is both excluded and offending, so the split is not a partition: "
+        f"{sorted(set(excluded) & set(offenders))}")
+    assert not any(name in offenders for name in excluded), (
+        "a quarantined skill reached the set the gate reads; the loader never serves it, so "
+        "the red would be on text no agent can load")
+
+
+def test_an_exemption_for_a_cite_that_is_gone_is_itself_reported():
+    """Clause 4's other half: the list is a claim about the corpus, so a keep whose
+    cite has vanished is a false claim and must not pass silently.
+
+    This is the same failure #2553 built `INJECTION_ALLOWLIST`'s witness list for:
+    fixing the text and leaving the permit behind is how an exemption outlives the
+    thing it exempted.
+    """
+    stale = sl.check_stale_line_cite_exemptions(
+        "nightly-reflection-config", "# SKILL\n\nNothing here at all.\n")
+    cites = [e["cite"] for e in stale]
+    assert "protected_paths.py:157" in cites, cites
+    assert all(e["reason"].strip() for e in stale), stale
+
+    # And it is reported through the gate's own payload, not only by the helper.
+    import scripts.skill_lint as L
+    old = L.LINE_CITE_EXEMPT
+    L.LINE_CITE_EXEMPT = {"kept": {"gone.py:5": "the reason"}}
+    try:
+        assert L.check_stale_line_cite_exemptions("kept", "`gone.py:5` still here\n") == []
+        reported = L.check_stale_line_cite_exemptions("kept", "the cite is gone\n")
+        assert [e["cite"] for e in reported] == ["gone.py:5"], reported
+    finally:
+        L.LINE_CITE_EXEMPT = old
+
+
+def test_the_carried_cites_are_assembled_never_spelled():
+    """Clause 5: no carried entry is spelled as a literal the tracked corpus forbids.
+
+    Two scans already in this suite read `scripts/skill_lint.py` as part of THEIR corpus
+    and police exactly what a carried cite would have to print:
+    `tests/test_egress_window_unit.py::test_the_tracked_tree_holds_not_one_numeric_workers_queue_citation`
+    (#2971, widened by #3233) forbids `workers/queue.py:` followed by digits anywhere in
+    the tracked tree, and `poisoned-worker-troubleshoot` carries five cites into that
+    file; `tests/test_complement_harvest_probe.py::test_the_shipped_prose_quotes_the_reproduced_collapse_not_the_retired_figure`
+    forbids one retired measurement figure standing alone as a number in any
+    `scripts/**/*.py`, and one carried line number collides with it. #4718's first round
+    wrote the table out whole and turned both red — the ban it exists to land was
+    defeated by the text of its own carry list.
+
+    What keeps them green is a shape, not a comment: the table stores a path and a line
+    number as two values and `scripts/skill_lint.py::_carried` is the only place they
+    join. So this re-joins every entry and asserts the joined text is absent from the
+    file's own bytes — which fails at the edit that spells a cite out, rather than 50
+    minutes later in a gate rung naming two other people's tests.
+
+    Non-vacuity in both directions, because a substring scan that sees nothing is the
+    vacuous-green case this item was filed against: the policed path MUST be in the file
+    (the scan is looking at the file the bans look at), and a cite written out whole into
+    a scratch copy of the source MUST be found by the same assertion.
+    """
+    src = Path(sl.__file__).read_text(encoding="utf-8")
+    assert "workers/queue.py" in src, (
+        "this scan is reading a file that does not hold the path the tracked ban polices, "
+        "so its silence about every cite below proves nothing")
+
+    joined = [f"{path}:{line}"
+              for by_path in sl.LINE_CITE_GRANDFATHERED.values()
+              for path, lines in by_path.items()
+              for line in lines]
+    assert len(joined) == 138, (
+        f"the carry table assembles {len(joined)} cites, not the 138 the corpus measures: an "
+        "entry was added, or one hand-written path key collided with another in the same "
+        "skill and Python kept only the last of them and dropped the rest")
+    for skill, by_path in sl.LINE_CITE_GRANDFATHERED.items():
+        per_skill = [f"{path}:{line}" for path, lines in by_path.items() for line in lines]
+        assert len(per_skill) == len(set(per_skill)), (
+            f"{skill} carries {per_skill} and one cite appears twice, so the merge counts a "
+            "guard that is not there")
+    # The same cite may be carried by two skills (two docs anchor the same code); only
+    # uniqueness WITHIN a skill is what the table's shape requires.
+    for cite in joined:
+        assert cite not in src, (
+            f"{cite} is spelled out in scripts/skill_lint.py, which is inside the corpus "
+            "of the two tracked bans above; store it as a path and a line number and let "
+            "`_carried` join it")
+
+    # The same substring test, over a scratch copy with one cite written out whole: if
+    # this does not find it, the loop above is looking with a predicate that can fire.
+    control = joined[0]
+    planted = src + f"\n#: a carried cite spelled out in prose: {control}\n"
+    assert any(cite in planted for cite in joined), (
+        f"the scan could not see {control} even after it was written into the file, so its "
+        "silence over the real source would be a free pass, not a clean tree")
+
+
+def test_the_banned_skill_body_itself_carries_no_line_cite():
+    """Clause 5's corpus half: the skill that TEACHES Lloyd's cite rules carries no
+    line-number cite, so it is repaired rather than exempted.
+
+    It was one of the two stale carriers #4718 was filed from. Its `CONTRACT_PATHS` cite
+    pointed one line ABOVE the definition — into a line of the comment block over it —
+    while the code comment beside that definition argued the definition must not move
+    because that doc cited its number, a number that was already wrong and a pin no test
+    ever asserted; its `SKILL_BODY_CHAR_CAP` cite was correct only by luck, one insertion
+    above the assignment away from joining its neighbour. Both name symbols now (vault
+    `c26b0a02d`). The skill is in neither exemption list, which is the point: a rule
+    taught by a file that breaks it is a rule that gets copied wrong.
+    """
+    from agent_mcp.skills import skill_roots
+    hits = [r / "automod-change-own-code" / "SKILL.md" for r in skill_roots()]
+    skill = next((h for h in hits if h.is_file()), None)
+    assert skill is not None, (
+        f"the skill is in none of the loader's roots, so this node measured nothing: "
+        f"{[str(h) for h in hits]}")
+    text = skill.read_text(encoding="utf-8")
+
+    assert "vault_round.py:237" not in text, (
+        "the off-by-one cite is back: the CONTRACT_PATHS def is at 238 and 237 is a "
+        "comment line")
+    assert "vault_round.py:2908" not in text, (
+        "the SKILL_BODY_CHAR_CAP cite went back to a line number, which is correct "
+        "today and wrong after any insertion above it")
+    assert "CONTRACT_PATHS" in text and "SKILL_BODY_CHAR_CAP" in text, (
+        "the symbols the cites named must stay named — the re-point keeps the rule, "
+        "it does not delete it")
+    assert sl._line_cites(text) == [], (
+        f"a line-number cite is back in the skill that teaches the rule: "
+        f"{sl._line_cites(text)}")
+
+    # Clause 5's other half, and the half a docstring cannot hold: this body already
+    # exceeds `SKILL_BODY_CHAR_CAP`, so #4708's first `automod_vault_land` was REFUSED
+    # for adding ~95 characters here. 27,996 is the body length at vault `c26b0a02d^`,
+    # the state before the re-point that is 6 characters SHORTER. A growth past it is a
+    # landing the cap will refuse, so it fails here first instead of at the door.
+    _, body, _yaml_err = sl.parse_frontmatter(text)
+    assert len(body) <= 27_996, (
+        f"this over-cap skill GREW by {len(body) - 27_996} characters; "
+        "`SKILL_BODY_CHAR_CAP` refuses a growing landing, so pay for new prose with a "
+        "shrink or spill it to a sibling")
+
+
+def test_a_planted_cite_is_reported_as_its_own_category(tmp_path):
+    """The acceptance check the item names: a newly planted `foo.py:123` in a tmp
+    corpus is reported under ITS OWN lint category, not folded into another row.
+
+    The table row alone would pass on a category that counts and never names, so
+    this asserts both: the category is in the report, and the exact offending cite
+    is in it with the skill that holds it. The excluded half prints too, so a
+    reader can see the ban enforced on one corpus and counted on the other.
+    """
+    root = tmp_path / "corpus"
+    for name, status in (("new-offender", "active"), ("old-archived", "archived")):
+        d = root / name
+        d.mkdir(parents=True)
+        (d / "SKILL.md").write_text(
+            "---\n"
+            f"name: {name}\n"
+            "description: Use for the planted-cite report fixture here.\n"
+            f"status: {status}\n"
+            "---\n\n"
+            f"# SKILL: {name}\n\n"
+            "See `foo.py:123`.\n", encoding="utf-8")
+    result = sl.lint(skill_records=_cite_records(root))
+    report = sl.render_report(result)
+    assert sl.LINE_CITE_CATEGORY in report, (
+        "the planted cite was counted without the category being named")
+    assert "new-offender" in report and "`foo.py:123`" in report, (
+        f"the offending skill and its cite are not named in the report:\n{report}")
+    assert "old-archived" in report, (
+        "the quarantined carrier is not counted in the report, so the exclusion is "
+        "invisible to whoever reads it")

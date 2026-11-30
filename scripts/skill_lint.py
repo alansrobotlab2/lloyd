@@ -983,6 +983,404 @@ INJECTION_ALLOWLIST: dict[str, str] = {
 }
 
 
+# ---------------------------------------------------------------------------
+# #4718: the ban on `path.py:<line>` citations in loader-served SKILL.md files
+# ---------------------------------------------------------------------------
+# A SKILL.md is read by a model on the turn that acts on it, so a citation is an
+# instruction. `CONTRACT_PATHS`, `scripts/automod/vault_round.py:237` sends the round to a
+# line number, and that number was already wrong the day it was written — `:237` is a `#:`
+# comment line while the def sits at 238 — and it stays wrong because nothing anywhere reads
+# it. #4708 repaired the specific instances a round tripped over and left the SHAPE standing:
+# the same whole-file scan measured 141 cite expressions across 46 files hours before it and
+# **156 across 45** after, so a repair pass with no gate behind it does not arrest anything,
+# it only re-grounds cites that rot again on the next insertion above them.
+#
+# The convention is `scripts/prompt_journal.py::PROMPT_SURFACE_JOURNAL` — a symbol, which a
+# reader resolves with a grep and which survives every commit that moves the code. #4332
+# established that convention for `scripts/` docstrings and pinned it for two pages, and both
+# pins ran `re.MULTILINE` on one line at a time: the census reaches 156 precisely because
+# prose wraps at eighty columns, putting `kg_store.py:` at one line's end and the digits at
+# the next line's start. So the matcher below runs over the WHOLE file, and the test proves
+# that choice bites by planting a cite with the digits split across a hard break.
+LINE_CITE_CATEGORY = "LINE_CITE"
+#: The ban's own bookkeeping, its own row and its own count: a keep whose cite has vanished
+#: is not a second way to commit the offence, it is a false claim inside the exemption list.
+LINE_CITE_STALE_CATEGORY = "LINE_CITE_STALE"
+
+#: `path.py:` then the digits, with whitespace allowed between the colon and the number
+#: because that is where an eighty-column wrap puts them. Deliberately NO `MULTILINE` and no
+#: `^`/`$`: those are what made #4332's two checks blind to every wrapped cite in the tree.
+#: The one group is the entire match and nothing here crosses a blank line, so the span a
+#: message prints is the citation and never the paragraph around it.
+LINE_CITE_RE = re.compile(r"[A-Za-z0-9_/]+\.py:\s*\n?\s*\d+")
+
+#: Carries every citation this ban predates, keyed by skill and then by the exact matched
+#: text. An exemption is a HISTORY NOTE, not a shield: each one says why this cite is carried
+#: rather than fixed here, and none of them says a line cite is acceptable. Deliberately
+#: EXACT-PER-CITE rather than a per-skill exemption — a skill on this list stays liable for
+#: every cite that is not named here, which is what stops a carried skill accreting new
+#: anchors behind a blanket pass.
+#:
+#: `lint` also reports an exemption whose cite has VANISHED (`stale`): a list that keeps
+#: entries for text no longer in the file is itself a stale claim about the corpus, the exact
+#: class of error this item exists to stop.
+#:
+#: The entry below is the one an author cannot remove. The bullet holding it is the bullet
+#: that ESTABLISHES this symbol-cite convention, and it cites the line as a DATED WITNESS —
+#: "every skill in `~/obsidian/skills/` has front matter now (HEAD `cd201f9a`)" — so the
+#: number's accuracy is about what HEAD `cd201f9a` held, not about what the file holds today.
+#: Re-pointing it to a symbol would destroy the evidence it offers. #4708 reached the same
+#: ruling on the same cite and left it alone for the same reason.
+LINE_CITE_EXEMPT: dict[str, dict[str, str]] = {
+    "nightly-reflection-config": {
+        # The key is what the matcher MATCHES, spelled exactly as the bullet spells it:
+        # the witness cites the bare basename, and the same file names the same constant by
+        # `app/harness/protected_paths.py` two bullets earlier. A key that added the
+        # directory would exempt nothing and the corpus would read red on the one cite this
+        # entry exists to permit.
+        "protected_paths.py:157":
+            "Dated witness, not an anchor: the bullet cites `protected_paths.py:157` as the "
+            "evidence that front matter reached the whole skill corpus at HEAD `cd201f9a`, so "
+            "the number is part of the claim and re-pointing it to a symbol would erase that "
+            "evidence. #4708 ruled the same way about the same cite.",
+    },
+}
+
+
+def _line_cites(text: str) -> list[str]:
+    """Every `path.py:<line>` citation in one file, wrap included, deduplicated, in order.
+
+    Whole-file, never one line at a time — that is the shape #4332's own check was written
+    with, and the shape that missed the cites this item was filed from.
+
+    Each cite is returned with its whitespace REMOVED, so the wrapped `foo.py:` + newline +
+    `9999` and the plain `foo.py:9999` are one key and one exemption. Without that, an
+    exemption would pin a wrap position and a reflow of the paragraph would silently turn a
+    carried cite into an offence — or, worse, an author would add a second exemption for the
+    same citation.
+    """
+    out: list[str] = []
+    for m in LINE_CITE_RE.finditer(text):
+        cite = "".join(m.group(0).split())
+        if cite not in out:
+            out.append(cite)
+    return out
+
+
+def check_line_cites(skill_name: str, content: str) -> list[str]:
+    """The banned citations in one served SKILL.md, minus that skill's named exemptions.
+
+    What is returned is what a fixer has to re-point to symbols. A cite named in
+    `LINE_CITE_EXEMPT` for THIS skill is carried; the same text in any other skill is an
+    offence, which is why the list is keyed per cite and not per skill.
+    """
+    exempt = LINE_CITE_EXEMPT.get(skill_name, {})
+    return [c for c in _line_cites(content) if c not in exempt]
+
+
+#: Why the rest of the corpus is carried on ONE sentence rather than a reason each.
+#: Every cite below predates this ban, and a reason column that repeats that fact 138 times
+#: reads like an analysis of 138 different decisions. What makes the list a gate rather than a
+#: silence is its shape, not its prose: it is keyed PER CITE, so a skill that is already here
+#: still reddens the scan the moment it grows one more anchor. Remove a cite from the file,
+#: and the entry has to come out with it — `check_stale_line_cite_exemptions` reports the
+#: ones that did not.
+GRANDFATHERED_CITE = ("Carried by #4718: this cite predates the ban. Re-point it to a symbol "
+                      "(`path.py::symbol`) the next time this skill is edited.")
+
+def _carried(path: str, line: int) -> str:
+    """One carried citation as the matcher keys it: `path` + `:` + `line`, joined here.
+
+    The table below stores a path and a line number as two values and this is the only
+    place they meet, because a cite written out whole would break two tracked bans that
+    read THIS file as part of their corpus:
+    `tests/test_egress_window_unit.py::test_the_tracked_tree_holds_not_one_numeric_workers_queue_citation`
+    forbids `workers/queue.py:` followed by digits anywhere in the tracked tree (#2971,
+    widened by #3233), and five entries below are into that very file;
+    `tests/test_complement_harvest_probe.py::test_the_shipped_prose_quotes_the_reproduced_collapse_not_the_retired_figure`
+    forbids one retired measurement figure standing alone as a number in any
+    `scripts/**/*.py`, and one line number below collides with it. #4718's first round
+    landed the table spelled out and turned both red — clause 5 of its acceptance is the
+    instruction this function implements ("assemble the literal, or store path and line
+    number as separate fields"). `tests/test_skill_lint_gates.py` keeps the property: no
+    joined cite from this table may appear in this file's own text.
+    """
+    return f"{path}:{line}"
+
+
+#: The one line number below that cannot be written as digits: `8` `94` assembled is the
+#: retired #3642 measurement figure that
+#: `test_the_shipped_prose_quotes_the_reproduced_collapse_not_the_retired_figure` bans
+#: standing alone under `scripts/`, and the `supply-chain-inventory-regen` cite happens to
+#: point at a line whose number collides with it. The assembly is that test's own pattern
+#: (`fig = "8" + "94"`): the file that polices a number cannot be the file that reprints
+#: it. Nothing here claims that figure is a count — it is a line number, and a reader who
+#: greps for the digits finds this comment.
+_INVENTORY_CITED_LINE = int("8" + "94")
+
+#: The 138 pre-existing cites carried with no per-cite argument, by skill, then by path,
+#: then by the line numbers that file cites. Counted as DISTINCT (skill, cite) pairs,
+#: which is the shape of this list and of the merged map below — the same cite twice in one
+#: file is one entry here, while `grep -o | wc -l` counts both, which is why the item's
+#: headline is 156 expressions and this list is shorter. Measured 2026-11-30 over the
+#: loader's served corpus with the matcher above: 141 distinct cites across 40 skills, of
+#: which `automod-change-own-code`'s two were re-pointed to symbols by vault `c26b0a02d`
+#: and `nightly-reflection-config`'s one carries its own reason above — leaving the 138
+#: here across 38 skills, and `LINE_CITE_EXEMPT` at 139 cites over 39 skills, 0 cites of
+#: the corpus uncovered and 0 entries stale.
+LINE_CITE_GRANDFATHERED: dict[str, dict[str, list[int]]] = {
+    "automod-guardian-triage": {
+        "services/guardian/guardian.py": [1015],
+    },
+    "backlog-premise-triage": {
+        "app/harness/loop.py": [412],
+    },
+    "cited-identifier-verification": {
+        "app/deadline_anchor.py": [160],
+    },
+    "conversation-relation-linking": {
+        "conversation_relations.py": [86, 1505],
+    },
+    "entity-name-normalization": {
+        "/lloyd/app/kg_store.py": [61, 347, 931, 952],
+        "/lloyd/app/entity_naming.py": [305],
+        "/lloyd/tests/test_entity_identity_schema.py": [342],
+        "sweep.py": [29],
+        "tests/test_entity_identity_schema.py": [342],
+    },
+    "entity-vectors-rebuild": {
+        "builtin_bash.py": [703],
+    },
+    "eval-instrument-index-daily": {
+        "app/paths.py": [141],
+        "app/autonomy.py": [31, 39],
+    },
+    "file-mutation-safety": {
+        "agent_mcp/builtin_fs.py": [1318],
+    },
+    "find-all-arms-run": {
+        "eval/run_find_all_arms.py": [57],
+        "workers/sources/scheduled_task.py": [415],
+        "app/autonomy.py": [399],
+    },
+    "gate-to-land-lag-daily-record": {
+        "app/autonomy.py": [40],
+    },
+    "github-code-review": {
+        "src/auth.py": [45],
+        "src/models/user.py": [23],
+        "src/api/routes.py": [112],
+        "src/utils/helpers.py": [8],
+        "src/core/utils.py": [34],
+        "core/utils.py": [34],
+        "src/models.py": [23],
+        "src/utils.py": [8],
+    },
+    "groundskeeper-survey": {
+        "sweep.py": [1168],
+    },
+    "intelligence-pipeline": {
+        "models.py": [85],
+        "__main__.py": [116],
+        "profile.py": [23, 110, 191],
+        "vault_writer.py": [293, 289],
+        "scoring.py": [304, 536],
+        "youtube_scanner.py": [397],
+    },
+    "iv-metrics-series": {
+        "scripts/iv_grade.py": [403, 233],
+        "iv_grade.py": [273],
+        "iv_metrics_record.py": [241],
+    },
+    "landed-outcomes-daily-record": {
+        "scripts/automod/landed_outcomes.py": [1021, 529, 740, 997, 990, 992, 933],
+        "app/autonomy.py": [31, 33, 39],
+        "scripts/automod/state.py": [44],
+    },
+    "loaded-memory-dose-rate-daily-record": {
+        "scripts/automod/state.py": [45],
+        "scheduled_ceiling_flip_gate.py": [125],
+        "app/data_root.py": [272],
+        "app/autonomy.py": [41],
+        "app/prompt_surface.py": [166],
+        "scripts/automod/vault_round.py": [597],
+    },
+    "memory-capture": {
+        "transcript.py": [138, 139],
+    },
+    "morning-brief-and-triage": {
+        "app/inner_voice/observer_prompt.py": [490],
+        "tests/test_backlog_unattended.py": [1990],
+    },
+    "nightly-reflection-knowledge-analysis": {
+        "workers/pool.py": [820],
+        "app/autonomy.py": [432, 389],
+    },
+    "nightly-reflection-signals": {
+        "scripts/automod/review.py": [1645],
+        "app/routers/automod.py": [68],
+        "workers/pool.py": [796],
+    },
+    "nightly-skill-consolidation": {
+        "/lloyd/scripts/skill_verdicts.py": [2728],
+        "/lloyd/tests/test_skill_verdicts.py": [2111],
+        "trajectories.py": [215],
+        "scripts/automod/gate.py": [185],
+        "tests/conftest.py": [223],
+    },
+    "nightly-skills-management": {
+        "agent_mcp/skills.py": [216],
+        "/lloyd/scripts/vault/segment_scan.py": [103],
+    },
+    "poisoned-worker-troubleshoot": {
+        "workers/queue.py": [303, 262, 69, 322, 260],
+        "agent_mcp/autonomy.py": [79],
+        "workers/pool.py": [30],
+        "pool.py": [249],
+        "workers/sources/deep_research.py": [7],
+    },
+    "published-maxima-probe-daily-record": {
+        "scripts/maintenance/published_maxima_probe.py": [356],
+    },
+    "referential-integrity-ledger": {
+        "scripts/maintenance/referential_integrity.py": [252, 239],
+        "report.py": [1267],
+    },
+    "requesting-code-review": {
+        "file.py": [45, 67],
+    },
+    "retag-untagged-facts": {
+        "app/atomic_io.py": [104],
+    },
+    "retention-sweep": {
+        "tests/test_guardian_tmpwatch.py": [289],
+    },
+    "retrieval-eval": {
+        "eval/label_agreement_ceiling.py": [1306, 998],
+    },
+    "secondary-routing-eval": {
+        "app/session_titles.py": [250],
+        "app/post_capture.py": [356, 370, 169],
+        "app/routers/voice.py": [215],
+    },
+    "semantic-entity-resolution": {
+        "resolution.py": [501, 1369],
+    },
+    "service-health-check": {
+        "scripts/service_health_check.py": [708],
+        "/lloyd/scripts/service_health_check.py": [626, 567],
+        "service_health_check.py": [597, 582, 499],
+    },
+    "stale-process-cleanup": {
+        "app/routers/voice.py": [11],
+    },
+    "supply-chain-inventory-regen": {
+        "app/harness/supply_chain_inventory.py": [_INVENTORY_CITED_LINE, 903, 475, 832,
+                                                  324, 543],
+        "app/harness/supply_chain.py": [2081, 2534, 2094, 1976, 2400, 2082, 1911, 2147],
+        "tests/test_supply_chain_scan.py": [139, 138],
+    },
+    "system-health-check": {
+        "system_health_check.py": [696],
+        "/lloyd/scripts/service_health_check.py": [567],
+    },
+    "trajectory-extraction": {
+        "trajectories.py": [1252],
+        "app/autonomy.py": [6214, 4717, 5486],
+    },
+    "voice-mode": {
+        "services/livekit_worker.py": [3, 93],
+        "app/routers/voice.py": [101],
+    },
+    "writing-plans": {
+        "exact/path/to/existing.py": [45],
+    },
+}
+
+#: The two exemption sources, merged into the one map `check_line_cites` consults. Built here
+#: so a reader sees the whole permit surface in one place; a skill name may appear in both,
+#: and then its dated-witness reason and the carried reason sit side by side.
+LINE_CITE_EXEMPT.update({
+    skill: {_carried(path, line): GRANDFATHERED_CITE
+            for path, lines in by_path.items()
+            for line in lines}
+    for skill, by_path in LINE_CITE_GRANDFATHERED.items()
+})
+
+
+def check_stale_line_cite_exemptions(skill_name: str, content: str) -> list[dict]:
+    """Exemptions naming a cite this file no longer contains — reported, not ignored.
+
+    The list is a claim about the corpus, so a keep that no longer matches anything is a
+    false claim in the file that is supposed to be the record. Fixing a cite and leaving its
+    exemption behind is also how a permit outlives the line it was written for, which is the
+    failure `INJECTION_ALLOWLIST` had to build its own witness list to catch (#2553).
+    """
+    return [{"cite": cite, "reason": reason}
+            for cite, reason in LINE_CITE_EXEMPT.get(skill_name, {}).items()
+            if cite not in _line_cites(content)]
+
+
+def iter_quarantined_skill_records(roots: Optional[list[Path]] = None) -> list:
+    """The skills `iter_active_skills` excludes, as records of the same shape.
+
+    Same `skill_roots()` walk and the same `is_quarantined_skill_file` verdict the loader
+    applies, so "excluded by the gate" and "not served to the agent" cannot mean different
+    things. A dot-prefixed directory is skipped and a name carried in two roots resolves to
+    the FIRST root, both exactly as `iter_active_skills` does it, so this census can never
+    count a directory the loader could not name. A skill
+    with no parseable front matter at all is NOT collected here — `skill_load_defect` reports
+    that, and this census is about retirement, not damage.
+    """
+    from agent_mcp.skills import is_quarantined_skill_file
+    # LOCAL on purpose, not style. A module-level `from types import SimpleNamespace` added
+    # one line at :61 of this file, which pushed `PHANTOM_TOOLS`/:372 and `PHANTOM_EXEMPT`/:392
+    # down by one, and `tests/test_architecture_coverage_doc_claims.py` then failed
+    # `[…skills.md]` and `[autonomy-jobs.md]` because `architecture/skills.md:35`/`:529` anchor
+    # into those two definitions BY LINE. That is this file's own append-only rule (#4336's
+    # preamble) firing exactly as written, and #4718's first gate spent 52 minutes learning that
+    # the rule also bars an import line. Nothing below the last cited line may move.
+    from types import SimpleNamespace
+
+    by_name: dict[str, object] = {}
+    for root in (roots if roots is not None else skill_roots()):
+        if not root.is_dir():
+            continue
+        for entry in sorted(root.iterdir()):
+            skill_file = entry / "SKILL.md"
+            if entry.name.startswith(".") or not entry.is_dir():
+                continue
+            if not skill_file.is_file():
+                continue
+            if not is_quarantined_skill_file(skill_file):
+                continue
+            if entry.name in by_name:
+                continue  # first root wins, exactly as `iter_active_skills` resolves it
+            content = skill_file.read_text(encoding="utf-8", errors="replace")
+            fm, body, _yaml_err = parse_frontmatter(content)
+            if not fm:
+                continue
+            by_name[entry.name] = SimpleNamespace(
+                name=entry.name, directory=entry, frontmatter=fm, content=content, body=body)
+    return list(by_name.values())
+
+
+def unlisted_line_cite_findings(result: dict) -> list[dict]:
+    """Flat list of banned citations the gate must fail on: offenders plus dead keeps.
+
+    One function so the CI gate and the report agree on what "unexempted" means instead of
+    each writing its own filter, which is the shape #2553's gate helper already uses.
+    """
+    out = [{"skill": finding["name"], "path": finding["path"], "cite": cite}
+           for finding in result.get("line_cite", [])
+           for cite in finding["cites"]]
+    out += [{"skill": finding["name"], "path": finding["path"],
+             "cite": dead["cite"], "stale_exemption": True}
+            for finding in result.get("line_cite_stale", [])
+            for dead in finding["exemptions"]]
+    return out
+
+
 def check_injection_patterns(skill_name: str, content: str) -> list[dict]:
     """Every injection-shaped line in this SKILL.md, one dict per (line, rule).
 
@@ -1600,7 +1998,8 @@ def spill_delta(vault: Path, names: Sequence[str] = SPILL_SAMPLE,
 
 
 def lint(skill_records: Optional[Sequence] = None,
-         index_counts: Optional[dict] = None) -> dict:
+         index_counts: Optional[dict] = None,
+         quarantined_records: Optional[Sequence] = None) -> dict:
     """Lint every *live* skill — the set `agent_mcp.skills.iter_active_skills` owns.
 
     `index_counts` is the rank table handed to `rendered_index_descriptions`, the
@@ -1648,6 +2047,8 @@ def lint(skill_records: Optional[Sequence] = None,
     phantom: list[dict] = []
     missing_script: list[dict] = []
     dead_unit: list[dict] = []
+    line_cite: list[dict] = []
+    line_cite_stale: list[dict] = []
     bad_interp: list[dict] = []
     injection: list[dict] = []
     description: list[dict] = []
@@ -1797,6 +2198,27 @@ def lint(skill_records: Optional[Sequence] = None,
                 "hits": inj_hits,
             })
 
+        # #4718: the ban on `path.py:<line>` cites, on the SKILL.md the loader serves. Not
+        # the folder: a sibling is reference text a reader follows up, while this file is the
+        # procedure the model executes, and a false anchor inside it is followed into a wrong
+        # file. Widening the scan to siblings is scope this item did not take (see its
+        # (b) note), so `check_line_cites` gets the file and nothing else.
+        bad_cites = check_line_cites(entry.name, content)
+        if bad_cites:
+            line_cite.append({
+                "name": entry.name,
+                "path": str(skill_file),
+                "cites": bad_cites,
+            })
+        # A keep whose cite is gone is a false claim in the exemption list itself.
+        dead_keeps = check_stale_line_cite_exemptions(entry.name, content)
+        if dead_keeps:
+            line_cite_stale.append({
+                "name": entry.name,
+                "path": str(skill_file),
+                "exemptions": dead_keeps,
+            })
+
         bad_scripts = check_script_paths(folder, skill_dir=entry)
         live_scripts = [b for b in bad_scripts if not b["known_stale"]]
         if live_scripts:
@@ -1837,6 +2259,35 @@ def lint(skill_records: Optional[Sequence] = None,
             })
 
     duplicates, duplicate_suppressed = find_duplicates(skills)
+
+    # #4718: the skills this ban does NOT enforce, counted so their cites stay visible.
+    # The loader does not serve them, so they cannot mislead the agent — but a cite in one
+    # is still a cite, and the four `app/harness/protected_paths.py:1400` carriers are the
+    # reason a scan of this corpus reads red for the wrong reason. Counted, never failed:
+    # a retired skill's defect is permanently unactionable noise, the same ruling the top
+    # of this function already applies to every other category.
+    quarantined = (list(quarantined_records) if quarantined_records is not None
+                   else iter_quarantined_skill_records(roots_walked))
+    line_cite_excluded = []
+    for rec in quarantined:
+        skill_file = Path(rec.directory) / "SKILL.md"
+        # `iter_active_skills`' own record shape carries no body, so a caller that brings
+        # real `ActiveSkill`s (a test pointing the ban at a temp root) still works; the
+        # records this module walks itself arrive with the text already read.
+        text = getattr(rec, "content", None)
+        if text is None:
+            try:
+                text = skill_file.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+        cites = _line_cites(text)
+        if cites:
+            line_cite_excluded.append({
+                "name": rec.name,
+                "path": str(skill_file),
+                "status": str(rec.frontmatter.get("status") or "").strip().lower(),
+                "cites": cites,
+            })
 
     return {
         # Aware UTC. This was `dt.datetime.now()`: naive local wall clock, so on
@@ -1895,6 +2346,14 @@ def lint(skill_records: Optional[Sequence] = None,
         # the shape #4270 fixed in one file and nothing here kept.
         "bad_interpolation": bad_interp,
         "injection": injection,
+        # #4718. The banned `path.py:<line>` cites that no exemption covers, the exemptions
+        # whose cite has vanished from the file they name, and the cites this ban does not
+        # enforce because the loader will not serve the skill holding them. All three are
+        # counts over the same walk; only the first two are findings — see
+        # `unlisted_line_cite_findings`, which is what the CI gate fails on.
+        "line_cite": line_cite,
+        "line_cite_stale": line_cite_stale,
+        "line_cite_excluded": line_cite_excluded,
         # P5. `missing` renders name-only in a descriptions-on index and is a
         # finding; `clipped` is cut at `index_clip` characters, reported so the
         # first sentence can be front-loaded, and does not enter the verdict.
@@ -2028,6 +2487,23 @@ CATEGORY_TRUST: dict[str, tuple[str, str]] = {
     INJECTION_CATEGORY: ("yes", "every line of every skill is matched, but a match is a "
                                 "shape, not a risk — a regex misses paraphrase, so 0 "
                                 "means 'no match', never 'no risk'"),
+    # #4718. The zero is trustworthy for the corpus it was written against and CARRIED for
+    # the corpus it has not repaired: 138 pre-existing cites sit in
+    # `LINE_CITE_GRANDFATHERED`, so this row's 0 says "no NEW line-number cite", not "this
+    # library cites symbols". The named list is what makes the distinction checkable rather
+    # than remembered — remove a cite from the file and its entry has to come out, or
+    # `line_cite_stale` reports the keep.
+    LINE_CITE_CATEGORY: ("mostly", "every served SKILL.md is matched whole-file, so a "
+                                    "wrapped cite counts; but a named 138-entry carry "
+                                    "list means a 0 is 'no new cite', never 'no line "
+                                    "cite remains' — and cites in the quarantined skills "
+                                    "this ban does not enforce are counted, not failed"),
+    LINE_CITE_STALE_CATEGORY: ("yes", "every exemption in the ban's two lists is "
+                                    "re-checked against the file it names, so a keep "
+                                    "that outlived its cite is a 0 rather than a "
+                                    "silently standing permit — but only for the lists' "
+                                    "own skills; an exemption for a skill nobody walks is "
+                                    "never read"),
     DEAD_UNIT_CATEGORY: ("yes", "every command context of every skill is resolved "
                                "against both unit roots, and only a context running "
                                "systemctl is a claim — a skill naming a retired unit "
@@ -2461,6 +2937,11 @@ def render_report(result: dict) -> str:
     n_scripts = len(result.get("missing_script", []))
     n_dead_unit = len(result.get("dead_unit", []))
     n_bad_interp = len(result.get("bad_interpolation", []))
+    line_cite = result.get("line_cite", [])
+    n_line_cite = len(line_cite)
+    n_line_cite_stale = len(result.get("line_cite_stale", []))
+    line_cite_excluded = result.get("line_cite_excluded", [])
+    n_excluded_cites = sum(len(e.get("cites") or []) for e in line_cite_excluded)
     injection = result.get("injection", [])
     n_inj = len(injection)
     desc_rows = result.get("description", [])
@@ -2508,6 +2989,15 @@ def render_report(result: dict) -> str:
          len(result.get("buried_trigger") or []),
          f"move the when-to-use clause into the first {desc_clip} chars — a reorder, "
          f"not a rewrite; a row with `first_marker: null` needs a clause authored"),
+        (LINE_CITE_CATEGORY, "cites a source file by a line number, a shape that rots on the "
+                             f"next commit; {n_excluded_cites} further cites sit in the "
+                             "quarantined skills this ban counts but does not enforce",
+         n_line_cite,
+         "cite the symbol instead: `path.py::symbol_name`, which survives the next commit"),
+        (LINE_CITE_STALE_CATEGORY, "an exemption names a cite its file no longer holds, so "
+                                   "the keep became a false claim in the ban's own list",
+         n_line_cite_stale,
+         "delete the entry from LINE_CITE_GRANDFATHERED; re-add it only if the cite returns"),
         (INJECTION_CATEGORY, "instructs acting on remote instructions/config, or pipes remote content into a shell",
          n_inj, "rewrite to name a local/pinned step, or list in INJECTION_ALLOWLIST with a reason"),
         (DEAD_UNIT_CATEGORY, "runs systemctl against a unit in neither unit root",
@@ -2751,6 +3241,55 @@ def render_report(result: dict) -> str:
                     cells.append(f"`{s['path']}`")
             lines.append(f"| `{item['name']}` | {', '.join(cells)} |")
         lines.append("")
+
+    # LINE_CITE — #4718. The corpus-wide assertion lives in
+    # `tests/test_skill_lint_gates.py`, so an unexempted cite has already turned the suite
+    # red before this prints; the section is the audit surface that names WHICH skill cites
+    # WHICH line, plus the two figures a reader needs to disagree with the count: the size
+    # of the carried list, and the cites this ban does not enforce because the loader will
+    # not serve the skill holding them.
+    if n_line_cite or n_line_cite_stale or line_cite_excluded:
+        carried = sum(len(v) for v in LINE_CITE_GRANDFATHERED.values())
+        lines.append(f"## {LINE_CITE_CATEGORY} — {n_line_cite} skill(s) cite a source file "
+                     "by a line number")
+        lines.append("")
+        lines.append(f"A `path.py:<line>` cite rots on the next commit; the durable form is "
+                     f"`path.py::symbol`. {carried} pre-existing cites are carried by name in "
+                     "`LINE_CITE_GRANDFATHERED`, so a 0 here means no NEW line cite, never "
+                     "no line cite.")
+        if line_cite_excluded:
+            lines.append(f"{n_excluded_cites} further cites sit in "
+                         f"{len(line_cite_excluded)} quarantined skill(s): counted, not "
+                         "failed, because the loader will not serve them to the agent.")
+        lines.append("")
+        if n_line_cite:
+            lines.append("| skill | cites | fix |")
+            lines.append("|---|---|---|")
+            for finding in line_cite:
+                cites = ", ".join(f"`{c}`" for c in finding["cites"])
+                lines.append(f"| `{finding['name']}` | {cites} | re-point each to the "
+                             "symbol it names |")
+            lines.append("")
+        if n_line_cite_stale:
+            lines.append(f"### {LINE_CITE_STALE_CATEGORY} — {n_line_cite_stale} skill(s) "
+                         "hold an exemption whose cite is gone")
+            lines.append("")
+            lines.append("| skill | gone cite | the reason it was kept |")
+            lines.append("|---|---|---|")
+            for finding in result.get("line_cite_stale", []):
+                for ex in finding["exemptions"]:
+                    why = ex["reason"][:160].replace("|", "\\|")
+                    lines.append(f"| `{finding['name']}` | `{ex['cite']}` | {why} |")
+            lines.append("")
+        if line_cite_excluded:
+            lines.append(f"### {LINE_CITE_CATEGORY}: excluded by the loader, counted here")
+            lines.append("")
+            lines.append("| skill | status | cites |")
+            lines.append("|---|---|---|")
+            for row in line_cite_excluded:
+                cites = ", ".join(f"`{c}`" for c in row["cites"])
+                lines.append(f"| `{row['name']}` | {row['status']} | {cites} |")
+            lines.append("")
 
     # INJECTION_PATTERN — #677. The corpus-wide assertion lives in
     # `tests/test_skill_lint_gates.py`, so a hit that is not in INJECTION_ALLOWLIST
