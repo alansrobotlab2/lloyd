@@ -94,6 +94,7 @@ doc instead of typing a roster that rots.
 from __future__ import annotations
 
 import ast
+import inspect
 import json
 import re
 import subprocess
@@ -313,6 +314,22 @@ WIRING_EDGES = {
     ("#24", "#48"), ("#48", "#74"), ("#81", "#82"), ("#24", "#98"),
 }
 
+#: The tail of §The wiring's sentence, which is what locates the fenced diagram beneath it.
+#: The numeral in front of it is deliberately absent: #4094 retyped that word from `Ten` to
+#: `Twelve`, and a locator carrying the count it describes crashes on the very correction it
+#: exists to catch. The phrase is NOT unique — as measured 2026-11-29 the doc's §Review log
+#: quotes this same sentence while recording #4094, so `grep -cF` over the doc answers 2 —
+#: which is why `_diagram_edges` below chooses a mention by what FOLLOWS it and never by
+#: which mention happens to stand first (#4706).
+WIRING_EDGE_PHRASE = "`depends_on` edges exist"
+
+#: One hop of the wiring diagram: `#38 ─► #42`. The lookahead is what keeps every hop of a
+#: chain — `#38 ─► #42 ─► #39` has to yield two edges, and a plain findall would consume
+#: `#42` in the first match and lose the second. The `──►` in the diagram's annotation
+#: column never matches, because no `#id` precedes it. The seeded controls under #4706 read
+#: this same pattern, so a control and the helper cannot disagree about what an arrow is.
+WIRING_ARROW = re.compile(r"#(\d+)\s+─►\s+(?=#(\d+))")
+
 
 def _text() -> str:
     return DOC.read_text()
@@ -407,29 +424,74 @@ def _functions_section() -> str:
     return _flat(_text().split("## The functions", 1)[1].split("\n## Ingest", 1)[0])
 
 
-def _diagram_edges() -> set[tuple[str, str]]:
+def _diagram_edges(text: str | None = None) -> set[tuple[str, str]]:
     """The arrows of the wiring diagram, as `{(parent, child)}`.
 
     The doc's answer to "how many jobs declare a dependency" is the sentence these
     arrows belong to, so reading the count off the diagram is reading it off the
     doc rather than off a constant — and a count that disagrees with its own diagram
-    is a defect on either side. The lookahead keeps every hop of a chain: `#38 ─►
-    #42 ─► #39` has to yield two edges, and a plain findall would eat `#42` in the
-    first match and lose the second. The `──►` in the annotation column never
-    matches, because no `#id` precedes it.
+    is a defect on either side. `WIRING_ARROW` keeps every hop of a chain, and the
+    `──►` in the annotation column never matches it, because no `#id` precedes that one.
 
-    The slice key is the tail of the sentence — "`depends_on` edges exist" — and not the
-    sentence as written, which on 2026-10-12 began `Ten`. Keying on the count meant that
-    the edit #4094 asks for, retyping that word to `Twelve`, raised IndexError in every
-    caller of this helper at once: a locator that breaks when the number it describes
-    changes cannot tell you the number changed, it can only crash. The phrase is
-    load-bearing without the numeral: it occurs exactly once in the doc, and the fence
-    two lines below it is what bounds the block.
+    The slice key is `WIRING_EDGE_PHRASE` — the tail of the sentence, without the
+    numeral that used to open it. Keying on the count meant that the edit #4094 asks
+    for, retyping that word to `Twelve`, raised IndexError in every caller of this
+    helper at once: a locator that breaks when the number it describes changes cannot
+    tell you the number changed, it can only crash.
+
+    The key is not unique, so a mention is chosen by what FOLLOWS it, never by which
+    mention is first. As measured 2026-11-29 the live doc carries the phrase twice: §The
+    wiring's own sentence, and a §Review-log entry quoting that sentence while it records
+    #4094 — the quote and this helper arrived in the same commit, `cfd772ed`. The
+    §Review-log mention is the one this rule exists to skip: it is dated history, its next
+    fence holds a quoted command rather than a picture, and a log entry that reproduced an
+    older diagram would be quoting a superseded copy. So each mention's following fenced
+    block is a candidate, and the diagram is the candidate that actually bears `#id ─► #id`
+    arrows — the live sentence's fence is full of them, the log quote's next fence holds
+    none. Candidates are taken from the live half (everything above `## Review log`, the
+    same split `_review_log` and `_live_prose` use) before the whole file, so history
+    cannot win even if it does bear arrows; the whole file is the fallback only for a doc
+    with no §Review log at all.
+
+    #4706 replaced `split(key, 1)` here, which was right on the live doc by two coincidences
+    stacked: the real sentence happening to stand above the quote, and the doc holding no
+    fenced block at all above the diagram. A quote of the phrase seeded into the live half
+    above §The wiring moves the cut onto whatever fence the quote carries, and taking the
+    LAST occurrence — the mistake #4529 rejected for the skill's heading — passes on today's
+    doc and goes wrong the first time a mention lands below the diagram. Both directions are
+    pinned by the seeded nodes under #4706.
+
+    No candidate bearing arrows is a named failure rather than an IndexError: the same crash
+    #4094 removed for a changing numeral is still reachable when the sentence survives as
+    prose and its diagram does not, and four call sites read a set back out of this.
+
+    `text` is a parameter defaulting to the live read — the `_probes_section(text=None)`
+    shape — so the seeded nodes run THIS reader over a doc whose quote sits above the
+    diagram, or whose fence is gone, without writing to `architecture/autonomy-jobs.md`.
     """
-    after = _text().split("`depends_on` edges exist", 1)[1]
-    block = after.split("```", 2)[1]
-    assert block.startswith("\n#"), f"the wiring block is not a fenced diagram: {block[:40]!r}"
-    return {(f"#{a}", f"#{b}") for a, b in re.findall(r"#(\d+)\s+─►\s+(?=#(\d+))", block)}
+    if text is None:
+        text = _text()
+
+    live_half = text.split("## Review log", 1)[0]
+    for scope in ((live_half, text) if live_half != text else (text,)):
+        for found in re.finditer(re.escape(WIRING_EDGE_PHRASE), scope):
+            parts = scope[found.end():].split("```", 2)
+            if len(parts) < 3:
+                continue                                  # no fence follows this mention
+            edges = {(f"#{a}", f"#{b}") for a, b in WIRING_ARROW.findall(parts[1])}
+            if edges:
+                return edges
+
+    mentions = len(re.findall(re.escape(WIRING_EDGE_PHRASE), text))
+    fenced = sum(1 for f in re.finditer(re.escape(WIRING_EDGE_PHRASE), text)
+                 if len(text[f.end():].split("```", 2)) >= 3)
+    raise AssertionError(
+        f"{DOC} carries no fenced block of `#id ─► #id` arrows after any mention of "
+        f"{WIRING_EDGE_PHRASE!r} — {mentions} mention(s), {fenced} of them followed by a "
+        f"fence. §The wiring's diagram is the only arrow-bearing block in the doc, so "
+        f"either its sentence survives as prose with the diagram deleted or the phrase "
+        f"survives only where it is quoted; either way the dependency nodes that read a "
+        f"picture out of this helper have no picture to grade (#4706).")
 
 
 def _review_log() -> str:
@@ -11790,3 +11852,322 @@ def test_job_100_vault_carriers_count_what_the_publisher_declares():
     assert "exits 3" in skill_text, (
         "the skill never says why the table cannot be refreshed, so the next run will go "
         "looking for the command again")
+
+
+# ── #4706 — the wiring locator picks the diagram, not the first mention ──────
+
+#: The §The wiring heading, which is the unique anchor the seeds below hang on.
+WIRING_HEADING = "### The wiring, which this layout no longer carries"
+
+#: A §Review-log-shaped seed: the slice key quoted in a sentence about the locator, and the
+#: command that measured it in a fence beneath the quote. The live doc already holds the
+#: sentence half of this shape — the §Review-log entry recording #4094 quotes the key and
+#: then discusses the count beside it — and a review entry that shows its measuring command
+#: is what adds the fence. Seeded ABOVE §The wiring it moves a first-occurrence cut off the
+#: diagram and onto the quoted command, which is the whole point of the seed.
+_QUOTE_WITH_FENCE = (
+    'Review note: the locator keys on "' + WIRING_EDGE_PHRASE + '", and this is how the '
+    "count beside it was measured:\n\n"
+    "```\ngrep -cF 'the key above' architecture/autonomy-jobs.md\n```\n\n")
+
+#: The words that say something occurs exactly once, wherever it is said of. Deliberately not
+#: bound to any subject: the subject is what `_claims_the_key_is_unique` ties it to, and a
+#: pattern pre-bound to a subject's wording is a check on phrasing rather than on a claim.
+_UNIQUE_CLAIM = re.compile(r"\b(?:occurs?|appears?) exactly once\b")
+
+#: The claim #4706 removed from `_diagram_edges.__doc__`, reassembled at import time from two
+#: adjacent literals so that no spelling of the check can ever be its own subject. It is the
+#: witness that the pattern above matches something: a scan whose only evidence is the absence
+#: it forbids reports a zero just as loudly when it matches nothing at all.
+_UNIQUE_CLAIM_PROOF = "it occurs exactly once in the d" "oc"
+
+
+def _claims_the_key_is_unique(doc: str) -> bool:
+    """Whether a docstring claims THIS locator's key is unique, as opposed to something else's.
+
+    Both halves have to be in the same docstring, in either order. This file says "exactly
+    once" of write tiers, of a note's mentions and of a heading's slug, and every one of those
+    is true and has nothing to do with the wiring diagram; a blanket ban on the words would
+    fail those and teach the next round to edit the check instead of the prose.
+    """
+    return WIRING_EDGE_PHRASE in doc and _UNIQUE_CLAIM.search(doc) is not None
+
+
+def _this_file_docstrings() -> list[tuple[str, str]]:
+    """Every docstring in this file, as `(what owns it, text)`, parsed rather than grepped.
+
+    `ast` and not a read of the raw source because the thing #4706 clause 4 forbids is a claim
+    a docstring MAKES about this locator's key, and raw text cannot tell that claim apart from
+    the same words used of some other key — this file genuinely says "exactly once" of write
+    tiers (`:5287`), of a note's mentions (`:4561`) and of a heading string (`:8173`). A
+    walk also reaches the private and nested functions a `globals()` sweep cannot see.
+    """
+    tree = ast.parse(Path(__file__).read_text(encoding="utf-8"))
+    found: list[tuple[str, str]] = []
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+            doc = ast.get_docstring(node, clean=False)
+            if doc:
+                found.append(("the module" if isinstance(node, ast.Module) else node.name, doc))
+    return found
+
+
+def _named_diagram_failure(msg: str) -> list[str]:
+    """What a locator's failure message owes the reader, as the strings it must contain.
+
+    Clause 2 of #4706 is about wording, not about raising: a bare `IndexError` and a message
+    that names neither the key nor the file leave the next round to rediscover which of the
+    doc's two mentions the cut took.
+    """
+    problems: list[str] = []
+    if WIRING_EDGE_PHRASE not in msg:
+        problems.append(f"does not quote the slice key {WIRING_EDGE_PHRASE!r}")
+    if DOC.name not in msg:
+        problems.append(f"does not name the file it searched ({DOC})")
+    if "arrow" not in msg.lower():
+        problems.append("does not say it was looking for `#id ─► #id` arrows")
+    return problems
+
+
+def test_diagram_edges_follows_the_arrow_bearing_fence_not_the_first_mention():
+    """#4706 clause 1, on two seeded copies of the live doc read through the live helper.
+
+    Two seeds, because the two ways to get this wrong are each green on one of them. A
+    first-occurrence `split(key, 1)` — what was here — takes the above-seed's quoted command
+    for the diagram. Taking the LAST occurrence, the fix #4529 rejected for the digester
+    skill's heading, takes the below-seed's quoted picture, and passes on the live doc
+    because today's second mention happens to stand below the diagram. Each control states
+    which rule the seed kills, so a pass here means the helper disagrees with both of them
+    rather than that the seeds changed nothing.
+    """
+    live = _text()
+    want = _diagram_edges(live)
+    assert WIRING_ARROW.findall(live), (
+        "the live doc yields no `#id ─► #id` arrows at all, so there is no edge set to "
+        "compare a seed against — this node would pass on an empty helper")
+
+    above = live.replace(WIRING_HEADING, _QUOTE_WITH_FENCE + WIRING_HEADING, 1)
+    assert above != live, f"the seed did not land on {WIRING_HEADING!r}, so it seeded nothing"
+    assert above.index(WIRING_EDGE_PHRASE) < above.index(WIRING_HEADING), (
+        "the seeded quote does not stand above §The wiring, so it cannot distinguish a "
+        "first-occurrence cut from the arrow-bearing-fence rule")
+    first_block = above.split(WIRING_EDGE_PHRASE, 1)[1].split("```", 2)[1]
+    assert not WIRING_ARROW.findall(first_block), (
+        f"the fence a first-occurrence cut lands on bears arrows ({first_block[:60]!r}), so "
+        "this seed cannot show the old cut chose the wrong block")
+
+    below = live + ('\nReview note, later: the page still says "' + WIRING_EDGE_PHRASE
+                    + '", read off\n\n```\n#99 ─► #100   superseded picture, quoted\n```\n')
+    last_block = below.rsplit(WIRING_EDGE_PHRASE, 1)[1].split("```", 2)[1]
+    assert WIRING_ARROW.findall(last_block), (
+        "the below-seed's fence bears no arrows, so it cannot show a last-occurrence cut "
+        "choosing a quoted picture over the live one")
+
+    assert _diagram_edges(above) == want, (
+        "a quote of the wiring sentence above §The wiring moved the locator off the "
+        "diagram: it reads "
+        f"{sorted(_diagram_edges(above) - want)} extra and misses {sorted(want - _diagram_edges(above))} "
+        "— which mention stands first is an accident of how the doc grew")
+    assert _diagram_edges(below) == want, (
+        "a §Review-log quote of the wiring sentence below the diagram moved the locator off "
+        "the live picture — the log is dated history, and its fences quote commands")
+
+
+def test_a_doc_whose_diagram_is_gone_fails_with_a_named_message_not_indexerror():
+    """#4706 clause 2, on two seeds of the live doc, each reachable by one ordinary edit.
+
+    §NO_FENCE is the sentence surviving while its diagram does not: delete or rewrap the
+    fenced block and there is no fence left after the key, which is exactly where the cut
+    that was here raised a bare `IndexError` — the control below runs that old expression to
+    show it still does. §QUOTE_ONLY is the sentence retyped while the §Review-log quote of it
+    stands: the key then survives only where it is quoted, and every fence after it holds a
+    command rather than arrows. Both must come back as a message naming the key, the file and
+    what was being looked for. Neither catches `IndexError`, so a regression to the old crash
+    fails this node with that traceback rather than passing.
+    """
+    live = _text()
+
+    no_fence = live[:live.index("```", live.index(WIRING_EDGE_PHRASE))]
+    assert WIRING_EDGE_PHRASE in no_fence, "the seed cut the sentence away as well as the fence"
+    assert "```" not in no_fence[no_fence.index(WIRING_EDGE_PHRASE):], (
+        "a fence still follows the key in the no-fence seed, so it no longer reaches the "
+        "branch with nothing to cut")
+    with pytest.raises(IndexError):
+        no_fence.split(WIRING_EDGE_PHRASE, 1)[1].split("```", 2)[1]      # the cut, as it was
+    with pytest.raises(AssertionError) as no_fence_caught:
+        _diagram_edges(no_fence)
+
+    quote_only = live.replace(WIRING_EDGE_PHRASE, "`depends_on` edges are listed below", 1)
+    assert quote_only != live, "the retype matched nothing, so it seeded nothing"
+    assert WIRING_EDGE_PHRASE not in quote_only.split("## Review log", 1)[0], (
+        "the live half still mentions the key, so this seed is not the quote-only case it "
+        "is supposed to be")
+    with pytest.raises(AssertionError) as quote_only_caught:
+        _diagram_edges(quote_only)
+
+    for label, caught in (("diagram deleted", no_fence_caught),
+                          ("phrase surviving only as a quote", quote_only_caught)):
+        problems = _named_diagram_failure(str(caught.value))
+        assert not problems, (
+            f"the {label} seed failed with a message that {'; '.join(problems)}: "
+            f"{caught.value}")
+
+
+def test_diagram_edges_reads_the_text_it_is_handed_and_defaults_to_the_live_doc():
+    """#4706 clause 3: `text=None`, the `_probes_section` shape #4529 landed for the skill.
+
+    A parameter rather than a write, because the doc is a live file every round edits and
+    every seed above is a copy: the reader under test must be the one the callers use, run
+    over text the node owns. The synthetic doc also pins the chain lookahead on its own, and
+    carries no §Review log, so it exercises the whole-file fallback the live doc never needs.
+    """
+    before = DOC.read_bytes()
+    live = _text()
+    params = inspect.signature(_diagram_edges).parameters
+    assert "text" in params, (
+        "_diagram_edges takes no text parameter, so a seeded doc can only be tested by "
+        "writing architecture/autonomy-jobs.md out from under every other node here")
+    assert params["text"].default is None, (
+        f"`text` defaults to {params['text'].default!r} rather than the live read, so the "
+        "three callers would silently grade a fixture instead of the committed doc")
+
+    mini = ("Twelve `depends_on` edges exist and **five of them now cross a function "
+            "boundary**, so they are written down here instead:\n\n"
+            "```\n#1 ─► #2   one hop\n#3 ─► #4 ─► #5   a chain\n```\n")
+    assert _diagram_edges(mini) == {("#1", "#2"), ("#3", "#4"), ("#4", "#5")}, (
+        "the helper read the live doc rather than the text it was handed, or lost the "
+        f"second hop of the chain: {sorted(_diagram_edges(mini))}")
+    assert _diagram_edges() == _diagram_edges(live) == _diagram_edges(None), (
+        "the default read, an explicit None and the live text handed in disagree, so the "
+        "callers and the seeds are not running the same reader")
+    assert DOC.read_bytes() == before, (
+        "architecture/autonomy-jobs.md changed on disk while these nodes ran — the "
+        "parameter exists so that no seed ever has to write it (#4706)")
+
+
+def test_no_docstring_claims_the_wiring_phrase_occurs_exactly_once():
+    """#4706 clause 4: the helper's prose tells the truth about the second mention.
+
+    The false claim and the second occurrence landed together in `cfd772ed`, which is how it
+    survived: the sentence reads as the reason the locator is safe, so a reader who checked it
+    found one mention above the diagram and concluded the docstring was right — the other one
+    is 2,200 lines lower, inside §Review log, quoting the sentence to record that the count
+    beside it had gone stale. `_diagram_edges.__doc__` now says which mention it skips and
+    why, and every other docstring in this file is held to the same rule.
+
+    Held to it by tie, not by wording. The clause forbids claiming THE PHRASE occurs exactly
+    once; a scan that forbids the words "occurs exactly once in the doc" outright would go red
+    on a true sentence about some other locator's key, which this file writes as a matter of
+    course — the negative witness below is that sentence. Comments are out of scope for the same
+    reason: nothing in a comment binds the words to a subject, and the promise clause 4 keeps is
+    the one a docstring makes about a named key.
+    """
+    assert _UNIQUE_CLAIM.search(_UNIQUE_CLAIM_PROOF), (
+        "the reassembled false claim does not match the pattern meant to find it, so the "
+        "scan below cannot go red and its zero means nothing")
+    assert _claims_the_key_is_unique(f"{WIRING_EDGE_PHRASE}: {_UNIQUE_CLAIM_PROOF}"), (
+        "the tied predicate does not fire on the false claim said OF THIS KEY, so the scan "
+        "over this file's docstrings could never go red and its zero would mean nothing")
+    assert not _claims_the_key_is_unique(
+        f"the §Ingest heading {_UNIQUE_CLAIM_PROOF.removeprefix('it ')}"), (
+        "the tied predicate fires on an exactly-once claim that does not name the wiring slice "
+        "key, so it is a word ban and not a claim check: it would go red over a true sentence "
+        "about some other locator's key — which is the failure that made #4706 scope this scan "
+        "by tie rather than by wording, in the same file that already says the words of write "
+        "tiers, of a note's mentions and of a heading's slug")
+
+    docstrings = _this_file_docstrings()
+    assert len(docstrings) > 100, (
+        f"the walk recovered only {len(docstrings)} docstrings from this file, which has "
+        "hundreds, so it is not reading the file and its zero below would mean nothing")
+    claiming = sorted({owner for owner, doc in docstrings if _claims_the_key_is_unique(doc)})
+    assert not claiming, (
+        f"{claiming} claim this locator's slice key occurs exactly once. It does not: the "
+        "phrase stands in the doc's live prose AND in a §Review-log entry quoting that prose, "
+        "both written by `cfd772ed`, and that is the reason the locator picks a mention by its "
+        "following fence rather than by which mention came first (#4706)")
+
+    doc = _diagram_edges.__doc__ or ""
+    assert "Review log" in doc, (
+        "the helper's docstring no longer names the §Review-log mention, so the next reader "
+        "has no way to know which of the doc's mentions this rule exists to skip")
+    assert "skip" in doc, (
+        "the docstring names §Review log without saying what the locator does about it")
+
+
+#: The three nodes that grade the doc through `_diagram_edges`, by symbol. Named here rather
+#: than discovered, so that a consumer disappearing is a red node instead of a scan that
+#: quietly got shorter; by symbol rather than by line, because a line number is only a claim
+#: about where this file happened to be cut on the day it was written.
+WIRING_CONSUMERS = (
+    "test_the_no_dependency_count_is_the_fleet_minus_the_edges_the_doc_draws",
+    "test_the_wiring_sentence_and_its_diagram_still_declare_every_verified_edge",
+    "test_the_seven_add_no_dependency_edge_and_the_fleet_arithmetic_moves_once",
+)
+
+
+def _calls_to(name: str, node: ast.AST) -> list[ast.Call]:
+    """Every call to the bare module-level function `name` beneath `node`, as ast nodes."""
+    return [call for call in ast.walk(node)
+            if isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
+            and call.func.id == name]
+
+
+def test_the_wiring_consumers_still_read_the_committed_doc_and_still_pass():
+    """#4706 clause 5: the three dependency nodes keep their call, their bodies and their greenness.
+
+    Giving the locator an optional `text` is exactly the opening a consumer needs to start
+    grading a string instead of `architecture/autonomy-jobs.md`: `_diagram_edges()` takes the
+    live read, `_diagram_edges(some_text)` may not, and every caller downstream is handed the
+    same set of tuples either way. So this pins the call each consumer makes — zero arguments,
+    the only shape that can read the committed doc — and then the thing the clause actually
+    claims, by running the three nodes here through the same reader the seeds above drive with
+    text of their own. The pass has to be unmarked, which is why the decorators are graded too:
+    a skip or an xfail would make "the consumers still pass" true of a node that never ran.
+
+    Measured at dispatch on 2026-11-30, this file runs 1 failed / 206 passed end to end under
+    `-m "not live_vault"`. The one failure is
+    `test_validate_tasks_emits_no_doc_membership_warning_for_any_id`: a live task file (`#112`)
+    missing from both membership tables, which this diff neither touches nor is able to fix,
+    and which the gate's `tests` rung books as a pre-existing failure under item #4710. That
+    pair of figures is a dated dispatch measurement, not a number the next reader inherits —
+    the clause's "green end to end" is this file apart from that single node, and the rung is
+    what re-measures it on the commit being graded.
+    """
+    tree = ast.parse(Path(__file__).read_text(encoding="utf-8"))
+    defined = {func.name: func for func in ast.walk(tree)
+               if isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef))}
+
+    missing = [name for name in WIRING_CONSUMERS if name not in defined]
+    assert not missing, (
+        f"{missing} is no longer a node in this file, so the three consumers clause 5 is "
+        "about are not the three pinned here")
+
+    for name in WIRING_CONSUMERS:
+        calls = _calls_to("_diagram_edges", defined[name])
+        assert calls, (
+            f"{name} no longer reads the wiring diagram through `_diagram_edges`, so the "
+            "dependency count it grades is being checked against something else and the "
+            "rewritten locator was never graded against it (#4706)")
+        handed_text = [call for call in calls if call.args or call.keywords]
+        assert not handed_text, (
+            f"{name} hands `_diagram_edges` a text argument at line(s) "
+            f"{[call.lineno for call in handed_text]}. A consumer grading a string has stopped "
+            "checking the committed doc: the fleet arithmetic in §The functions would be true "
+            "of a fixture while the doc it names said nothing of the kind (#4706)")
+
+    decorated = {name: [ast.unparse(d) for d in defined[name].decorator_list]
+                 for name in WIRING_CONSUMERS if defined[name].decorator_list}
+    assert not decorated, (
+        f"{decorated} carries a decorator, and a skip or xfail on a consumer would make 'the "
+        "three consumers pass' a claim about a node that never ran")
+
+    broke: list[str] = []
+    for name in WIRING_CONSUMERS:
+        try:
+            globals()[name]()
+        except AssertionError as exc:
+            broke.append(f"{name}: {exc}")
+    assert not broke, (
+        "a consumer of the rewritten locator fails with its own body unchanged, which is the "
+        "regression #4706 exists not to ship:\n" + "\n".join(broke))
