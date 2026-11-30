@@ -1079,6 +1079,61 @@ def item_refs(ledger: Path) -> dict[str, int]:
     return out
 
 
+def spent_moves(moves: list[dict], ledger: Path) -> set[int]:
+    """Proposed `up_next` moves the state machine says are un-parks of a SPENT item.
+
+    owed-check ruled this rail on 2026-11-22 (item 4409's owed entry, filed as item 4513)
+    and made it a precondition of ever re-flipping `apply`: a code-side, test-pinned guard
+    refusing the steward's move for an item "whose latest `status_moved` reason says
+    attempts are spent / owed-check decides" — the row behind item 4151, moved
+    `draft -> up_next` at 2026-11-17T00:59:08Z and parked again three hours later. It
+    stayed unbuilt and both items naming it closed, so the class re-filed itself: the
+    2026-11-29T23:49Z tick proposed `up_next` for item 4697, whose newest machine row is
+    verbatim that park, and the disagreement reader printed the row asking which side is
+    wrong (item 4714). The prompt has forbade the move in prose all along, which is the
+    thing the ruling refused to treat as a protection.
+
+    So the decision reads LEDGER ROWS, exactly as the ruling words it for the class beside
+    it: "the guard reads rows, not the model's 'no round live' note". Item 4716 clause 2.
+
+    The mark list is the machine's own — `scripts.automod.verdict_outcomes._SPENT_MARK`,
+    the two spellings its state machine parks with — IMPORTED, not copied, so the rail
+    cannot drift from the reason it matches. Item 4697's row and the ruled item 4151's row
+    carry different ones of the two, and of the 66 spent rows in the live ledger on
+    2026-11-30 twenty-four carry `attempts are spent` and forty-two carry `attempt is
+    spent`, none both: a rail keyed to one spelling is half a rail.
+
+    Only `up_next` is refused, because the ruled class is the UN-PARK; the ruling sends a
+    spent item to `draft` and the prompt says the same (`:326`). And the LATEST row decides:
+    owed-check reopening an item writes a fresh `status_moved` row, and a rail that kept the
+    spent one would refuse the move forever, including after the decision that frees it.
+
+    Returns the item ids only. Whether the proposal was made is measured upstream —
+    `agreement` runs on every proposal in `execute`, before this is called — because
+    dropping a ruled-class row out of `judged` would move the very rate the flip is gated
+    on without the steward earning it. That the refusal is scored is owed-check's standing
+    ruling (clause (b) of the same bar, and `:250`); this rail gates the WRITE, never the
+    MEASURE, which is the same ordering #3547 pinned for the `round_flag` rail.
+    """
+    from scripts.automod import backlog as B
+    from scripts.automod.verdict_outcomes import _SPENT_MARK
+
+    latest: dict[int, tuple[float, str]] = {}
+    for d in B._ledger_events(ledger, "status_moved"):
+        iid = d.get("item_id")
+        if isinstance(iid, int):
+            stamp = d.get("ts")
+            # `or 0.0` on a missing or non-numeric stamp, never `or ""`: an ISO string
+            # compared against a float raises, and the writer always stamps `ts`.
+            latest[iid] = max(latest.get(iid, (-1.0, "")),
+                              (float(stamp) if isinstance(stamp, (int, float)) else 0.0,
+                               str(d.get("reason") or "")))
+    return {int(m["item_id"]) for m in moves
+            if str(m.get("status") or "").strip().lower() == "up_next"
+            and (stamp := latest.get(int(m.get("item_id") or 0))) is not None
+            and any(mark in stamp[1] for mark in _SPENT_MARK)}
+
+
 def _event_line(d: dict, *, item_refs: dict[str, int] | None = None) -> str:
     keep = ("event", "item_id", "round_id", "phase", "verdict", "acceptance", "commit",
             "reason", "detail", "closed", "from", "to", "by", "outcome")
@@ -1870,6 +1925,21 @@ async def execute(item: QueueItem) -> dict[str, Any]:
     misbound = set(agree["misbound"])
     if misbound:
         writable = [m for m in writable if int(m["item_id"]) not in misbound]
+    # The spent rail, owed-check's ruled guard and the third gate on the write (item
+    # 4409's ruling of 2026-11-22, filed as item 4513, built at last by #4716). Same
+    # ordering as the two gates above and for the same reason: `agree` has already scored
+    # the proposal, so this declines the WRITE and leaves the MEASURE alone — whether a
+    # ruled-class refusal belongs in `judged` at all is clause (b) of that ruling and
+    # owed-check's to decide, and dropping it silently would move the flip's rate without
+    # the steward earning it. A separate list from `suppressed`, because that one answers
+    # "a round owns this item right now" and this one answers "the loop finished trying
+    # this item", and whoever reads this tick has to be able to tell which rail stopped a
+    # given move. `spent_refused` is the rail's own refusals; a proposal can appear in
+    # `suppressed` and here at once, since both rails can be right about one move.
+    spent = spent_moves(parsed["moves"], ledger)
+    spent_refused = [m for m in writable if int(m["item_id"]) in spent]
+    if spent:
+        writable = [m for m in writable if int(m["item_id"]) not in spent]
 
     applied: list[dict] = []
     if apply:
@@ -1909,6 +1979,14 @@ async def execute(item: QueueItem) -> dict[str, Any]:
                     # in a dry run (`apply: false`, what ships today) nothing was
                     # written either way, so without it the refusal is invisible.
                     "suppressed": suppressed,
+                    # #4716: what THE SPENT RAIL refused, published on the same terms as
+                    # `suppressed` beside it and under its own key, because the two refusals
+                    # are different rulings by different parties — the flag is the machine
+                    # holding an item for a live round, this is owed-check's bar against
+                    # un-parking an item the loop finished trying. A reader who sees only
+                    # `suppressed` would conclude the rail never fired on a tick where it
+                    # refused every move it saw.
+                    "spent_refused": spent_refused,
                     "next_pick": parsed["next_pick"],
                     "next_pick_reason": parsed["next_pick_reason"],
                     "agreement": agree, "applied": applied, "board_health": health,
@@ -1967,8 +2045,14 @@ async def execute(item: QueueItem) -> dict[str, Any]:
     # somebody else's round, and the board's reader has to tell them apart.
     misbound_said = (f", {len(agree['misbound'])} mis-bound to another item's round"
                      if agree["misbound"] else "")
+    # #4716's rail, worded so it cannot be mistaken for the `round_flag` refusal two
+    # commas back: that one is "a round is live on this item", this one is "the loop's
+    # own latest status row says its attempts are spent". Same ~30-character cost, and
+    # only on the tick where the rail refused something.
+    spent_said = (f", {len(spent_refused)} refused by the spent rail"
+                  if spent_refused else "")
     counts = (f"{len(parsed['moves'])} move(s) {verb}{refused}{abstained}"
-              f"{misbound_said}, agreement "
+              f"{misbound_said}{spent_said}, agreement "
               f"{rate} ({len(agree['agree'])} agree, "
               f"{len(agree['disagree'])} disagree, {len(agree['no_opinion'])} "
               f"where the machine abstains, {len(agree['missed'])} missed); "

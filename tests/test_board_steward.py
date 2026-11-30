@@ -2547,13 +2547,26 @@ def _reflip_bar_problems(block: str) -> list[str]:
         if who not in flat:
             problems.append(f"[rail names {who}] the ruling proves each rail from a real "
                             f"mis-move, so {who} has to be in the bar beside its class")
-    # And the bar says plainly that neither rail is built. A precondition written as an
-    # indicative reads as a protection that stands, which is the false absence this loop
-    # wrote its class rule about after exactly that failure.
-    if "neither rail exists in the tree today" not in low:
-        problems.append("[rail unbuilt stated] the bar must say the rails are not in the "
-                        "tree: the ruling filed only #4513 and #4514, and neither builds "
-                        "a guard, so a reader must not find the flip already fenced")
+    # And the bar says plainly which of its two rails is built. #4716 built the
+    # spent-class one, so the honesty clause is now TWO clauses: one saying a shield stands,
+    # one saying the other does not. Both are pinned, because the sentence they replaced
+    # ("Neither rail exists in the tree today") was the only thing telling a would-be flipper
+    # not to trust the bar, and a bar that overstates the shield it DOES have misleads that
+    # reader just as far.
+    if "spent-class rail stands in the tree" not in low:
+        problems.append("[rail: spent class stands] the bar must say the spent-class rail "
+                        "(item 4151) is in the tree as of item 4716; a bar still claiming "
+                        "both rails are absent misstates the protection that now stops the "
+                        "move, and a claim nobody can locate is not a check")
+    if "round-row rail" not in low or "does not exist in the tree" not in low:
+        problems.append("[rail: round row unbuilt] the bar must keep saying the "
+                        "round-row rail (item 4172) is NOT in the tree. #4716 built one of "
+                        "the two ruled classes; a reader who thinks both stand will flip on "
+                        "a false shield for the class that is still only prose")
+    if "spent_moves" not in whole:
+        problems.append("[rail names its guard] the sentence claiming the spent-class rail "
+                        "stands has to name the function that holds it, or the claim is "
+                        "prose a reader cannot verify against the tree")
 
     # Part (b): the inadmissible measure WITH ITS REASON and the figures that proved the
     # reason, then the admissible one. A ban with no mechanism is re-litigated by the next
@@ -2712,12 +2725,20 @@ def test_the_ruled_reflip_bar_pin_reddens_on_its_own_deletion():
     assert "[rail: spent reasons]" in labels(
         block.replace("attempts are spent / owed-check decides", "attempts are mentioned"))
     assert "[rail names item 4172]" in labels(
-        block.replace("item 4172, mis-bound", "one item, mis-bound"))
+        block.replace("item 4172", "one item"))
     assert "[rail names item 4151]" in labels(
-        block.replace("(item 4151, moved", "(one item, moved"))
-    # The rails described as though they were already built.
-    assert "[rail unbuilt stated]" in labels(
-        block.replace("Neither rail exists in the tree today", "Both rails are in place"))
+        block.replace("item 4151", "one item"))
+    # The two half-claims about what is built, each typed to the opposite. #4716 built the
+    # spent-class rail and left the round-row one unbuilt, and each half of that sentence is
+    # a separate lie a later round could type: overstate the shield it does not have, or
+    # understate the one it now has.
+    assert "[rail: spent class stands]" in labels(
+        block.replace("spent-class rail stands in the tree",
+                      "spent-class rail is not in the tree"))
+    assert "[rail: round row unbuilt]" in labels(
+        block.replace("does not exist in the tree", "stands in the tree"))
+    assert "[rail names its guard]" in labels(
+        block.replace("spent_moves", "the guard"))
     # The inadmissible measure softened, its mechanism dropped, its figures dropped.
     assert "[rate inadmissible]" in labels(
         block.replace("`judgement.rate` is INADMISSIBLE for a re-flip",
@@ -9253,3 +9274,263 @@ def test_a_steward_move_back_to_draft_after_a_re_triage_is_booked_as_agreement(b
         f"judged from: {a['judged']} / {a['rate']}")
     assert a["machine_moves"] == 1, (
         "the table does want a move on this item, so the tick has a decision to score")
+
+
+# ── #4716: the spent rail — owed-check's ruled guard on the steward's write path ──
+#
+# owed-check ruled on 2026-11-22 (#4409's owed entry, filed as #4513) that a code-side,
+# test-pinned rail refusing the steward's `up_next` move on a spent item is a PRECONDITION
+# of any future re-flip of `apply`, and wrote that ruling into `config.yaml`'s board-steward
+# block including its own absence: "Neither rail exists in the tree today". The rail stayed
+# unbuilt, #4409 and #4513 both closed, and so the class re-filed itself: the
+# 2026-11-29T23:49Z board-steward tick proposed `up_next` for #4697, whose newest
+# `status_moved` row is verbatim the machine's spent park, and the disagreement reader
+# printed the row (#4714) asking "which side is wrong". The prompt at
+# `workers/sources/board_steward.py:326` already forbids the move in prose; prose is what
+# the model does not obey, which is the whole reason the ruling demanded a rail that reads
+# LEDGER ROWS (`config.yaml:2173-2174`: "the guard reads rows, not the model's 'no round
+# live' note").
+#
+# These nodes build that rail for the spent class only. The ruling's other class — a store
+# round row predating the move (item 4172) — is deliberately NOT built here, and clause (b)
+# of the ruling (whether a rail-refused proposal is abstained out of `judged`/`disagree`) is
+# owed-check's to rule, so the score is left exactly as it was: the rail gates the WRITE and
+# never the MEASURE, which is the same ordering #3547 pinned for the `round_flag` rail.
+
+#: The machine's spent-park reason, verbatim off `scripts/automod/backlog.py:6082`
+#: (`desired_statuses`'s else-branch), the same string `MACHINE_PARK_REASON` above copies
+#: from the live #4151 row. 24 rows of it in the live ledger, including #4697's.
+SPENT_PARK = MACHINE_PARK_REASON
+
+#: The OTHER spelling of spent, matched by the second half of `_SPENT_MARK`
+#: (`"attempt is spent"`) and not by the first: `desired_statuses`'s second-life park
+#: (`backlog.py:6078-6080`). 42 of the 66 spent `status_moved` rows in the live ledger on
+#: 2026-11-30 carry this spelling and 24 carry the other, so a rail keyed to one of them
+#: would refuse 24 of the class and silently let 42 through.
+SPENT_SECOND_LIFE = ("its one unattended attempt is spent; the loop's own second life "
+                     "(re-triage, or the umbrella's unfold) is owed before a person is")
+
+#: A non-spent machine line, the control: `desired_statuses`'s re-offer reason
+#: (`backlog.py:6125`: `f"offered again — {verdict}: {detail[:120]}"`) for the
+#: `rolled_back` outcome, whose detail is `backlog.py:3900`. The item's attempts were NOT
+#: spent — the loop is putting it back in the pool itself — so the rail must stand down.
+ROLLED_BACK_REOFFER = ("offered again — rolled_back: round SM_20261120_045429 landed as "
+                       "`deadbeefcafe` and the guardian reverted it; that commit still "
+                       "exists (the guardian tag holds it, and a squashed round's history "
+                       "is at `refs/automod/rounds/SM_20261120_045429`), so cherry-pick "
+                       "it onto live main in the new round rather than redoing the work")
+
+
+def _status_move(led: Path, iid: int, *, ts: float, reason: str,
+                 frm="up_next", to="draft"):
+    """One `status_moved` row, shaped as `backlog.py:6232` writes it (item, the two
+    statuses, the machine's `reason`, `needs_human`, `owed`), appended through the real
+    writer with an explicit `ts` so a test can say which row is the item's NEWEST."""
+    S.append_event({"event": "status_moved", "item_id": iid, "from": frm, "to": to,
+                    "reason": reason[:200], "needs_human": False, "owed": False,
+                    "ts": ts}, path=led)
+
+
+def _mv(iid: int, status: str, note: str = "") -> dict:
+    """One proposed move, as it looks AFTER `parse_steward` (which is what both
+    `agreement` and the write gates are called with)."""
+    return {"item_id": iid, "status": status, "tags_add": [], "tags_remove": [],
+            "note": note}
+
+
+def test_the_spent_rail_reads_the_machine_s_latest_status_moved_row():
+    """Clauses 1 and 2, at the predicate: the refusal keys off LEDGER ROWS.
+
+    Five items, five claims, each one a row the live board actually has:
+
+      4151  the ruled case — newest `status_moved` reason is the spent park, verbatim.
+            Refused, and refused with a note that says the outcome looks RECOVERABLE: the
+            ruling named exactly this as the judgment error the prompt's prose could not
+            stop, and the note is the argument the steward makes out loud.
+      4697  the row that re-filed this item on 2026-11-29 — the second-life park, whose
+            reason matches `"attempt is spent"` and NOT `"attempts are spent"`. Refused:
+            a rail keyed to one spelling of the machine's own reason is half a rail.
+      4712  a `rolled_back` re-offer, so the loop itself is putting the item back in the
+            pool. NOT refused — the control that proves 4151 and 4697 were stopped by
+            their reasons and not by something switched on wholesale.
+      4713  spent at ts=100, then re-offered at ts=300. NOT refused, because the clause is
+            about the item's LATEST machine reason: owed-check granting a reopen writes a
+            fresh row, and a rail that cached the spent one would freeze the item against
+            the very decision that frees it.
+      4714  spent, but the proposal is `draft`. NOT refused: the ruled class is the
+            UN-PARK, and `draft` is where the prompt says a spent item belongs.
+      4715  no `status_moved` row at all. NOT refused — the absence of a machine verdict
+            is not evidence of one.
+
+    The two refusals are asserted as a SET, so an item that stopped being refused and an
+    item wrongly refused both redden this node.
+    """
+    led = S.LEDGER_PATH
+    _status_move(led, 4151, ts=200.0, reason=SPENT_PARK)
+    _status_move(led, 4697, ts=200.0, reason=SPENT_SECOND_LIFE)
+    _status_move(led, 4712, ts=200.0, frm="draft", to="up_next", reason=ROLLED_BACK_REOFFER)
+    _status_move(led, 4713, ts=100.0, reason=SPENT_PARK)
+    _status_move(led, 4713, ts=300.0, frm="draft", to="up_next", reason=ROLLED_BACK_REOFFER)
+    _status_move(led, 4714, ts=200.0, reason=SPENT_PARK)
+
+    moves = [_mv(4151, "up_next", "the outcome looks recoverable, re-offer it"),
+             _mv(4697, "up_next"),
+             _mv(4712, "up_next"),
+             _mv(4713, "up_next"),
+             _mv(4714, "draft"),
+             _mv(4715, "up_next")]
+    assert W.spent_moves(moves, led) == {4151, 4697}
+
+    # The note changes nothing, which is the part that makes this a rail and not a
+    # reading: the same move with the argument FOR re-offering in its note is refused
+    # exactly as the bare one is.
+    assert W.spent_moves([_mv(4151, "up_next")], led) == {4151}
+    assert W.spent_moves([_mv(4151, "up_next", "recoverable — the refusals spent "
+                                               "reviews, not code")], led) == {4151}
+
+
+def test_the_spent_rail_refuses_the_move_but_never_the_score(board, monkeypatch):
+    """Clauses 1-4 end to end, one tick with `apply: true`.
+
+    Two moves, proposed by the same answer, ruled on two ways by the ledger:
+
+      #5  on the board at `draft`, and its newest `status_moved` row is the machine's
+          spent park (`backlog.py:6082` verbatim). The steward proposes `up_next` with a
+          note saying the outcome looks recoverable — #4151's row and #4697's row exactly.
+          The move must NOT reach the board.
+      #1  on the board at `draft` with a `rolled_back` re-offer as its newest machine row,
+          and the steward proposes `up_next`, which is also what the machine wants. It must
+          be WRITTEN: the control that proves #5 was stopped by its reason.
+
+    Then the score, which is clause 4 and the half the ruling will not let a round touch.
+    `agreement()` runs on the PROPOSED moves, so #5 is scored as a disagreement, `judged`
+    is 2 and `rate` is one half. Re-running `agreement()` on only the writable move — what
+    filtering before the call would have scored — gives `disagree` EMPTY, `judged` 1 and
+    `rate` 1.0: a steward that got a rail put under its un-park scores a perfect agreement
+    for the identical answer. That is the number `apply` is gated on (judged >= 50 AND rate
+    >= 0.90), and #3547's triage named manufacturing it. The recorded block is therefore
+    asserted EQUAL to a fresh `agreement()` over both proposals, and the refused leg is
+    reported beside `suppressed` rather than folded out of the measure.
+    """
+    from workers.sources import _common as C
+    from workers import board_disagreement as D
+
+    _ten_item_board(board)
+    led = S.LEDGER_PATH
+    _status_move(led, 5, ts=100.0, reason=SPENT_PARK)
+    _status_move(led, 1, ts=100.0, frm="draft", to="up_next", reason=ROLLED_BACK_REOFFER)
+
+    raw = [{"item_id": 5, "status": "up_next", "note": "the outcome looks recoverable"},
+           {"item_id": 1, "status": "up_next", "note": "its commit was reverted, retry"}]
+    expected = {5: ("draft", "its unattended attempts are spent; owed-check decides"),
+                1: ("up_next", "offered again after the rollback")}
+    current = {5: "draft", 1: "draft"}
+    parsed = W.parse_steward({"moves": raw})
+    monkeypatch.setattr(B, "desired_statuses", lambda *a, **k: dict(expected))
+    monkeypatch.setattr(D, "window_now", lambda **kw: dict(NO_WINDOW))
+
+    async def turn(prompt, **kw):
+        return {"text": "", "session_id": "s", "stop_reason": "stop", "num_turns": 1,
+                "structured": {"moves": raw, "next_pick": 0, "next_pick_reason": "",
+                               "summary": "net 0 today"}}
+    monkeypatch.setattr(C, "run_prompt_in_session", turn)
+    out = asyncio.run(W.execute(SimpleNamespace(payload={"apply": True})))
+
+    assert out["status"] == "success", out
+    assert _load(board, 1).status == "up_next", "the non-spent move was not written"
+    assert _load(board, 5).status == "draft", (
+        "a spent item's un-park was WRITTEN: the rail owed-check ruled as a precondition "
+        "of the flip is not standing")
+
+    row = [e for e in S.read_events(path=led) if e.get("event") == "board_steward"][-1]
+    assert [m["item_id"] for m in row["moves"]] == [5, 1], "the row lost a proposal"
+    assert [m["item_id"] for m in row["applied"]] == [1], \
+        "the refused move reached the applied moves"
+    assert [m["item_id"] for m in row["spent_refused"]] == [5], (
+        "the spent-rail refusal was not published by name beside the moves it refused")
+    assert row["suppressed"] == [], (
+        "the round_flag rail is credited with a refusal it never made: #5 has no round")
+
+    # Clause 3: the two rails are tellable apart from the tick's own outcome string.
+    assert "refused by the spent rail" in out["summary"], out["summary"]
+    assert "refused by round_flag" not in out["summary"], out["summary"]
+
+    agree = row["agreement"]
+    assert agree["disagree"] == [5] and agree["agree"] == [1]
+    assert agree["judged"] == 2 and agree["rate"] == pytest.approx(0.5)
+    assert agree == W.agreement(parsed["moves"], expected, current), \
+        "the recorded score is not the score of the steward's own answer"
+    clamped = W.agreement([m for m in parsed["moves"] if m["item_id"] == 1],
+                          expected, current)
+    assert (clamped["disagree"], clamped["judged"], clamped["rate"]) == ([], 1, 1.0), \
+        "the inflation this clause exists to forbid is no longer measurable"
+    assert agree["judged"] == clamped["judged"] + 1 and agree["rate"] < clamped["rate"], (
+        "the refused move left the denominator, which is what clause 4 forbids")
+    # The rail must not become an abstention by the back door: `stale` and `misbound` are
+    # the two keys that DO leave `judged`, and neither is allowed to name #5.
+    assert agree["stale"] == [] and agree["misbound"] == [], (
+        f"a spent-rail refusal is being abstained out of the measure: {agree['stale']} / "
+        f"{agree['misbound']}")
+
+
+def test_the_spent_rail_reddens_on_its_own_deletion():
+    """A rail that cannot be broken is not a rail: each mutation below is run as code, and
+    the seeded refusal has to stop happening.
+
+    Three of the four are predicate mutations, exec'd over the fixture's own ledger so the
+    mutated function answers the same question the shipped one does:
+
+    * the mark list read from something that is not `_SPENT_MARK` — the failure mode the
+      item's own triage names, since `_SPENT_MARK` has exactly one other consumer in the
+      tree and a copy of its two spellings would drift the first time the machine's park
+      wording changed;
+    * `any` typed to `all`, which asks a reason to contain BOTH spellings and so matches
+      no row the live ledger has: of the 66 spent rows measured on 2026-11-30, 24 carry
+      `attempts are spent`, 42 carry `attempt is spent`, and 0 carry both;
+    * the status clause widened to `draft` as well as `up_next`, which stops being a rail
+      against the UN-PARK and starts refusing the park the prompt sends a spent item to —
+      the same over-reach that the ruling's own text rules out.
+
+    The fourth is the write-path leg: the filter line named in `execute`'s own source. A
+    later round that deletes the call and keeps the predicate would leave every predicate
+    node above green while the board kept moving, so the node pins the line that refuses
+    the write as well as the function that decides.
+    """
+    import inspect
+
+    led = S.LEDGER_PATH
+    _status_move(led, 4151, ts=200.0, reason=SPENT_PARK)
+    _status_move(led, 4697, ts=200.0, reason=SPENT_SECOND_LIFE)
+    moves = [_mv(4151, "up_next"), _mv(4697, "up_next")]
+    assert W.spent_moves(moves, led) == {4151, 4697}, "the shipped rail is not standing"
+
+    src = inspect.getsource(W.spent_moves)
+
+    def mutate(old: str, new: str):
+        # Every source string below names a CODE site, never a word the docstring shares
+        # with it: `_SPENT_MARK` appears in the prose above the body too, and a `replace`
+        # with `count=1` edits whichever comes first — a mutation that rewrote the
+        # docstring would leave the guard intact and read as a passing test.
+        assert old in src, f"the mutation names `{old}`, which is not in the rail"
+        mutated = src.replace(old, new, 1)
+        assert mutated != src, f"the mutation `{old}` changed nothing"
+        ns: dict = dict(W.__dict__)
+        exec(compile(mutated, f"<mutated spent_moves {old}>", "exec"), ns)
+        return ns[W.spent_moves.__name__]
+
+    blind = mutate("for mark in _SPENT_MARK", 'for mark in ("_nothing the machine writes_",)')
+    assert blind(moves, led) == set(), "the mark list is decorative: any string refuses"
+    both = mutate("any(mark in stamp[1]", "all(mark in stamp[1]")
+    assert both(moves, led) == set(), (
+        "with `all` the rail needs BOTH spellings in one reason, which no live row has")
+    inverted = mutate('== "up_next"', 'in ("up_next", "draft")')
+    assert inverted([_mv(4151, "draft")], led) == {4151}, (
+        "the status clause is inert: the rail refuses the park the prompt asks for")
+
+    body = inspect.getsource(W.execute)
+    assert "spent_moves" in body, (
+        "`execute` no longer calls the rail: the predicate is green and the board still "
+        "moves, which is the exact shape this item was filed from")
+    assert "spent_refused" in body, (
+        "the refusal is computed and thrown away, so no reader of the tick can tell "
+        "which rail stopped the move")

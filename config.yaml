@@ -2174,8 +2174,14 @@ workers:
     # guard reads rows, not the model's 'no round live' note), and an item whose
     # latest `status_moved` reason says attempts are spent / owed-check decides
     # (item 4151, moved `draft -> up_next` 2026-11-17T00:59:08Z, parked again
-    # 2026-11-17T03:47:29Z). Neither rail exists in the tree today: this is a
-    # bar a flip has to clear, not a protection that stands. (b) Pre-flip evidence,
+    # 2026-11-17T03:47:29Z). As of item 4716 the spent-class rail stands in the tree:
+    # `workers/sources/board_steward.py::spent_moves` refuses the steward's `up_next`
+    # write on the item's NEWEST `status_moved` reason read from the ledger rows, in
+    # both spellings the machine parks with — `attempts are spent` (24 rows) and
+    # `attempt is spent` (42 rows), 0 carrying both, of the 2113 `status_moved` rows
+    # live on 2026-11-30. The round-row rail (item 4172) does not exist in the tree:
+    # that half is still a bar a flip has to clear, not a protection that stands.
+    # (b) Pre-flip evidence,
     # and `judgement.rate` is INADMISSIBLE for a re-flip — it is pre-flip-only
     # because `agreement()` never re-scores an applied status, so the
     # cleared judged 140 / rate 0.9714 at 2026-11-16T00:06Z still produced
