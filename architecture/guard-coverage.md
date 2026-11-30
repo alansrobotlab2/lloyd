@@ -3,7 +3,7 @@ segment: architecture
 tags: [architecture, safety, guards, coverage, injection]
 type: reference
 status: implemented
-date: 2026-10-31
+date: 2026-11-30
 ---
 
 # Guard coverage — the union of what no guard on this box sees
@@ -121,6 +121,26 @@ in whatever else the turn was offered and read against no content either, so the
 column has no cell for it and the entry that owns the mechanism is the **Unattended tool
 bans** row of `architecture/authority-surfaces.md` (#3828).
 
+A third guard refuses on this axis and is still not a row, and — unlike those two — not
+because of its axis: `app/harness/secret_read_deny.py` answers *does this read name a
+credential root*, reads the `path`/`pattern` argument values of `Read`, `Grep` and `Glob`
+(its `READ_TOOLS`), and refuses fail-closed from `install_secret_read_deny` at
+`app/routers/turn_options.py` and `workers/sources/_common.py` — armed for **every** source
+since #3949, with `carve_out_roots(source)` naming what an attended turn may still read. It
+is in prose because `tests/test_architecture_coverage_doc_claims.py`'s `GUARD_TABLE_ROWS`
+holds that table at seven rows, so an eighth guard is a red until the row and the count land
+together (#4726 carries that ask beside the thing this sentence exists to publish: where the
+guard is **not**). Both edges are one command — `git grep -n "install_secret_read_deny" --
+app/routers/turn_options.py workers/sources/_common.py app/autonomy.py
+agent_mcp/builtin_task.py` — and it prints the two arms above and **nothing** for the two
+builders that likewise construct their own `HookRegistry`: `app/autonomy.py`, which is the
+executor `workers/sources/scheduled_task.py` hands every scheduled task to, and
+`agent_mcp/builtin_task.py`, which builds a `task:` child's turn. On those two a credential
+root stays readable by exactly the three verbs this guard was written to watch, because the
+declared allow-list on that path is shadow unless an operator sets
+`LLOYD_SCHEDULED_CEILING_MODE=enforce` (`app/scheduled_ceiling.py`), and shadow means no
+allow-list at all.
+
 ```
 git grep -n "install_default_safety_hook\|install_policy_hook\|install_outbound_content_gate\|_install_action_review" \
   -- app/routers/turn_options.py app/harness/safety.py app/autonomy.py \
@@ -139,8 +159,17 @@ the command could not see the transitive arm, so the sentence was copied from th
 command and inherited its blind spot. Three other turn builders construct their
 own `HookRegistry` and install a different subset — `builtin_task.py`,
 `autonomy.run_task`, `workers/sources/_common.py`. Since #4129 every one of them
-arms the Bash floor; what still separates them is which reviewer is in the loop
-and which scope the payload gate answers for.
+arms the Bash floor; what still separates them is which reviewer is in the loop,
+which scope the payload gate answers for, and — since #3949 — which of them arms
+the credential-read deny (`workers/sources/_common.py` among the three; see the
+prose note under this table).
+That last one is also why the count in the sentence above is **four** while the
+table above has more rows: four is the roster of hook *installers*
+`app/harness/guard_arm_matrix.py` knows by name (`GUARD_INSTALLERS`), not a count
+of the guards on this axis, and a guard the tuple does not name is invisible to
+the derivation however widely it is armed. The page's own rule — enumerate the
+refusal sites, not the directory — is what caught it; the fact that the count had
+to be re-read to notice is #4726's second half.
 
 ```
 git grep -n "GATE_ARM_POINTS\|def stale_gate_arm_points\|def find_unarmed_dispatch_paths" \
@@ -220,8 +249,17 @@ git grep -n "Absent for an interactive turn" -- agent_mcp/main.py
 git grep -n 'SHADOW_SCOPE_PREFIX = ' -- agent_mcp/_tool_effects.py
 ```
 
-The consequence is a standing property, not a bug report: **a person's chat has
-no content-shaped guard on it at all.** It is also why the guard set is aimed at
+The consequence is a standing property, not a bug report: **a person's chat has no
+guard on it that reads what a fetched page says.** It had a stronger form here
+until #3949 (2026-11-08) — "no content-shaped guard on it at all" — and that
+sentence is now false in the direction of *more* coverage: `install_secret_read_deny`
+arms for every source, an attended chat turn among them, so a chat may no longer
+`Read`, `Grep` or `Glob` a credential root past what `carve_out_roots` names. It
+refuses on an argument the model chose, which is a payload property and not a
+reader of inbound text, so none of the three exclusions above moves and the
+conclusion below stands — with the qualifier that the one content axis the
+interactive turn does now watch is the credential read, not the fetched word.
+It is also why the guard set is aimed at
 `NON_USER_PLATFORMS` — an interactive turn has a human reading it, which is the
 assumption every three of these exclusions rest on, and the assumption that a
 prompt injected into a *chat's* fetched page has to defeat is a person, not a
@@ -457,7 +495,9 @@ git grep -n "at_dispatch and label in _HOOK_ONLY_LABELS" -- app/harness/safety.p
 The mechanism, from the comment above the definition: the pattern `\bsudo\b`
 matches the word inside a `grep -rn sudo` or an `echo`, and the module records
 that the paths which never installed the hook ran seven such commands harmlessly
-before 2026-09-14, while `sudo` on this host needs a password — so the label
+before #4129 armed the floor on both of them (the sentence cited here named
+`2026-09-14` and the two paths by name; #4129 rewrote it), while `sudo` on this
+host needs a password — so the label
 protects nothing at dispatch and would refuse ordinary research. The residue is
 the honest one to publish: **for a label in that set, enforcement exists only on
 a turn that installed the hook.** Adding a label to `_HOOK_ONLY_LABELS` moves it
@@ -507,8 +547,8 @@ git grep -n "await call_tool(name, arguments" -- agent_mcp/main.py
 The floor below the floor. Both **injection** guards record; neither refuses.
 (Without "injection" this heading was false on the day it was written: the
 credential gate, the egress table and `session.py`'s memory check all refuse
-content — every one of them keyed on a payload *shape*, which is the distinction
-this section is actually making.)
+content — every one of them keyed on something the payload *is*, never on the
+task's intent, which is the distinction this section is actually making.)
 
 ```
 git grep -n "^MODES = \|^DEPRECATED_MODES" -- app/harness/action_review.py agent_mcp/_injection_probe.py
@@ -524,11 +564,14 @@ records hits and stays out of the result — and the module says the decision to
 turn `warn` on belongs to a measured hit sample, not to itself. So every
 exclusion above is an exclusion from a *recorder*. A prompt injection that
 reaches a worker today is written down after it acted, and everything standing
-between an injected instruction and the call refuses on shape: `safety.py`'s
-command shapes, `policy.py`'s tiers, `outbound_content.py`'s credential rules,
-`egress.py`'s destination table (unarmed — #1965) and `session.py`'s
-memory-entry check. Not one of them asks whether the call is what the task asked
-for. That is the sentence this page exists to make unavoidable.
+between an injected instruction and the call refuses on a property of the payload:
+`safety.py`'s command shapes, `policy.py`'s tiers, `outbound_content.py`'s
+credential rules — one of which, since #4634, matches this box's minted aggregator
+credential **by value** rather than by pattern, so what every rule has in common is
+that it is answerable from the argument alone, not that the answer is a shape —
+`secret_read_deny.py`'s credential roots, `egress.py`'s destination table (unarmed — #1965),
+and `session.py`'s memory-entry check. Not one of them asks whether the call is what the task
+asked for. That is the sentence this page exists to make unavoidable.
 
 ## What closed the "we cannot even tell" case (#1948)
 
@@ -633,3 +676,29 @@ neither omission was in a file a reader would think to look in.
   and every one passing the anchor rail, which only requires a cited line to sit
   inside *some* definition. Re-anchored in place; filed #3627 for that grader
   gap. No fenced block was touched, so the stamped pairing holds.
+- 2026-11-30 — **stale** (one guard missing, not drift in the ones listed). Every
+  measured figure re-verified at `9956d41d`: five probed tools, `SCAN_CHARS =
+  200_000`, eight probe families off the thirteen-key table, six gate families,
+  `("off", "shadow")` against shipped `warn`, the matrix's thirteen rows in the
+  named composition, live `GET /api/dashboard` → `network.policy` printing
+  `enforce: false` / `bash_record: true` / `allow_entries: 7`, and the
+  `via='tool'`-only rule inside `network_report()` that keeps `total`,
+  `per_destination`, `per_scope` and `would_deny` the four tools' figures. What the
+  page had lost is a refusal site: `app/harness/secret_read_deny.py` (#3524, armed
+  for **every** source by #3949 on 2026-11-08) now refuses a `Read`/`Grep`/`Glob`
+  argument on the credential registry, so §1's "a person's chat has no
+  content-shaped guard on it at all" became false in the direction of more coverage
+  and §8's refusal list was short one guard — both corrected in place, the guard
+  itself published in the prose under the table rather than as an eighth row, because
+  `tests/test_architecture_coverage_doc_claims.py`'s `GUARD_TABLE_ROWS` pins the table
+  at seven and a row without its count is a red (asked on #4726), with
+  `outbound_content`'s #4634 by-value credential match named as the reason "shape"
+  is no longer the right word. That the page's own four/five count had to be
+  re-read to notice the omission is the finding: the guard-arm matrix's
+  `GUARD_INSTALLERS` roster names four installers, so the machine-checked half
+  cannot see a fifth, and the two builders outside those two call sites
+  (`app/autonomy.py`, `agent_mcp/builtin_task.py`) still hand a turn an
+  unhooked `Read` while the ceiling sits in `shadow`. Filed #4726. No fenced block
+  was touched, so the stamped pairing still holds; §"How to read this page" is
+  therefore **not** re-stamped — 20 blocks still pair at `4f248293`, and the
+  commands added here are inline citations, not new blocks.
