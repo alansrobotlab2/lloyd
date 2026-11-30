@@ -234,10 +234,20 @@ def test_the_arm_check_sees_an_arm_that_went_unlisted(tmp_path):
 # --------------------------------------------------------------------------- #
 
 #: Which corpus size each §The arms row states, the phrase that states it, and
-#: (by `_ARMS_QUANTITY_ARTIFACTS`) the file that decides it. Four of the seventeen
-#: rows state one; the other thirteen carry item numbers, published rates and
-#: "Built, never run", and are absent because there is no artifact to read a size
-#: out of — not because they were overlooked.
+#: (by `_ARMS_QUANTITY_ARTIFACTS`) the file that decides it. Four of the nineteen
+#: rows state one; the other fifteen carry item numbers, published rates and dated
+#: run-state sentences, and are absent because there is no artifact to read a size
+#: out of — not because they were overlooked. What those other rows publish about
+#: HAVING run is priced next door by `_ARMS_UNRUN_PHRASES`; no row is in both sets.
+#:
+#: This comment used to say seventeen rows, thirteen of them excluded, and named
+#: "Built, never run" among the excluded rows' contents. All three figures were
+#: false when #4700 re-counted the table — nineteen rows, fifteen without a graded
+#: size, and zero occurrences of that phrase, `c6036084` having rewritten the two
+#: rows that carried it while the comment went on describing the old shape. A
+#: comment that names a graded set is itself a published claim about the tree, and
+#: it is now stated as a measurement with its count re-derivable by
+#: `test_the_arms_run_state_guard_prices_run_state_and_nothing_else`.
 #:
 #: A row's HISTORY is outside this set on purpose, which is why every phrase below
 #: is anchored on the noun it counts rather than grabbing the cell's digits:
@@ -603,6 +613,488 @@ def test_the_arms_quantity_guard_grades_the_sizes_and_no_history():
     assert words <= set(_ARMS_NUMBER_WORDS) and words == {"twenty", "four"}, (
         f"the rows state {sorted(words)} as words; `_ARMS_NUMBER_WORDS` maps "
         f"{sorted(_ARMS_NUMBER_WORDS)}, and a mapped word no row uses is dead weight")
+
+
+# --------------------------------------------------------------------------- #
+# The run state the arms table's cells claim (measurement.md §The arms)  #4700
+# --------------------------------------------------------------------------- #
+
+#: The words a §The arms row uses to say its arm has NOT produced a measurement.
+#: Matched inside the row's own sentence, and inside §The arms only — the same
+#: words in the §Review log are a dated record of a claim that has since been
+#: corrected, and `test_the_run_state_guard_prices_the_arms_rows_and_not_the_review_log`
+#: is what keeps that copy green.
+_ARMS_UNRUN_PHRASES = ("never run", "never been run", "no artifact exists", "is owed")
+
+#: Words that mean the opposite: the sentence names the moment it was measured. An
+#: ISO date is the whole of it, because that is how every measured sentence on this
+#: page is written ("**Measured 2026-10-09 on `primary`**", "has already run twice
+#: there — 2026-10-17 … and again 2026-10-27 …"), plus the two words the second of
+#: those uses for the runs whose date is stated separately.
+_ARMS_MEASURED_MARK = re.compile(r"\d{4}-\d{2}-\d{2}|already run")
+
+#: A sentence boundary inside a table row: a period, then space, then something
+#: that starts a sentence. Deliberately not a split on every period — the shipped
+#: cells are full of them ("agreement 0.940, CI 0.881 to 0.971) and again"), and a
+#: row split at a decimal point puts a measurement's date in a different unit from
+#: the claim that rests on it.
+_ARMS_SENTENCE = re.compile(r"(?<=[.\u2026])[ \t]+(?=[A-Z`*\u2014])")
+
+#: The spellings by which a row points at the file that would prove its arm ran.
+#: Only the data-root spellings, and that narrowness is the point: an arm's measured
+#: output is published OUTSIDE the repo — `architecture/measurement.md` says so in
+#: the words "its measured outputs are published outside the repo, under
+#: `$LLOYD_DATA/eval/cross-engine/`" — while the row's third column names the CODE
+#: that reads the corpus, and code resolves whether or not the arm ever ran. Read
+#: the third column as an artifact and "Built, never run" becomes unfalsifiable for
+#: every arm with a runner committed, which makes the phrase unbannable rather than
+#: priced; and it is what makes the negative control below work, since a seeded row
+#: with its artifact NOT created has to come back green.
+_ARMS_ARTIFACT_PREFIXES = ("$LLOYD_DATA/", "~/lloyd-data/", "$HOME/lloyd-data/")
+
+#: The artifact the seeded controls name: a directory-shaped data-root path that
+#: exists nowhere on this box, so "the row claims a first pass and no file backs it"
+#: is a state the test can produce in both directions by creating it or not. Named
+#: `_zzz_control` for the reason `_NEVER_WRITTEN_CONTROL` is: a control borrowing a
+#: real artifact's name goes satisfiable the day that artifact is regenerated, which
+#: is a box state and not a property of this check.
+_ARMS_RUN_STATE_CONTROL = "$LLOYD_DATA/eval/arms-run-state-zzz-control/rows.jsonl"
+
+#: The sentence the controls inject. Starts with an asterisk so `_ARMS_SENTENCE`
+#: sees it as a new sentence, and carries no date, so it is an unrun claim by the
+#: definition below rather than a measurement that happens to mention one.
+_ARMS_UNRUN_SENTENCE = ("**Built, never run — no artifact exists**: the raw rows "
+                        f"sit at `{_ARMS_RUN_STATE_CONTROL}`.")
+
+
+def arms_point_data_root_at(monkeypatch, where: Path) -> None:
+    """Point BOTH data-root bindings the resolver consults at `where`.
+
+    Two names, and clause 2 is why both: `_resolve` sends a `$LLOYD_DATA/…` span to
+    `ENV_DATA_ROOT` when the process was pointed at one and to the fixed `DATA_ROOT`
+    otherwise (`:1106`), while `citation_roots` then re-asks every entry of
+    `CITATION_ROOTS`, whose `data` label is the production `ACCOUNT_HOME/lloyd-data`
+    (`:134-139`). Rebinding only `ENV_DATA_ROOT` — which is all
+    `test_the_span_rule_grades_the_file_the_resolver_pointed_at` at `:4937` needed,
+    since it only ever asks a file to APPEAR — leaves that production root in the
+    candidate list, so "pointed somewhere the file is NOT" would still be answered by
+    the box's real data root. Here the pass direction is the assertion that has to
+    mean something: a seeded row going green with its artifact created nowhere is only
+    evidence about absence once no root can quietly have it.
+
+    `CITATION_ROOTS` is rebound as a whole tuple because it is a tuple — `:5438`
+    already rebinds it that way rather than mutating an entry.
+    """
+    mod = sys.modules[__name__]
+    monkeypatch.setattr(mod, "ENV_DATA_ROOT", where)
+    monkeypatch.setattr(
+        mod, "CITATION_ROOTS",
+        tuple((label, where if label == "data" else base)
+              for label, base in CITATION_ROOTS))
+
+
+def arms_sentences(line: str) -> list[str]:
+    """One row's sentences. The unit a run-state claim has to live in."""
+    return [s for s in _ARMS_SENTENCE.split(line) if s.strip()]
+
+
+def arms_artifact_citations(line: str) -> list[tuple[str, Path | None, str]]:
+    """`(span, resolved path, the sentence it sits in)` for a row's data-root cites.
+
+    Resolution goes through `citation_roots`/`resolve_citation`, the four-root route
+    the path-citation sweep already uses, so a `$LLOYD_DATA/…` artifact is asked for
+    at the data root the process points at — including `ENV_DATA_ROOT`, which is how
+    a `tmp_path` can stand in for it below. A span with no root behind it comes back
+    with None: that is the artifact NOT existing, which is the true half of an
+    unrun claim and never a failure.
+    """
+    sentences = arms_sentences(line)
+    out: list[tuple[str, Path | None, str]] = []
+    for span, path, _line in cited_citations(line):
+        if not span.startswith(_ARMS_ARTIFACT_PREFIXES):
+            continue
+        sentence = next((s for s in sentences if span in s), "")
+        out.append((span, resolve_citation(path), sentence))
+    return out
+
+
+def arms_run_state_of(line: str) -> dict:
+    """What one row declares about having run: an unrun claim, a measurement, or neither.
+
+    A row is an UNRUN claim where one of `_ARMS_UNRUN_PHRASES` appears in a sentence
+    that does not itself carry a measurement mark. Sentence-scope, not row-scope, and
+    the shipped table is why: the `cross-engine` row says in one breath that the
+    two-engine pass "has already run twice there — 2026-10-17 … and again 2026-10-27"
+    and that "what is owed on this arm is a fresher draw of shadow rows, not a first
+    pass". Row-scope would call that sentence a contradiction and fail the page on
+    the day it was corrected; sentence-scope prices the claim that actually matters —
+    a first pass nobody has made — while leaving an honest "the next draw is owed",
+    stated where its own measurement date is, alone. The cost is the reverse hole: a
+    row that parks its date in one sentence and "never run" in another reads as a
+    first pass, and the page has to keep a claim and its date in the same sentence.
+    """
+    sentences = arms_sentences(line)
+    unrun = [(phrase, s) for s in sentences
+             for phrase in _ARMS_UNRUN_PHRASES
+             if phrase in s and not _ARMS_MEASURED_MARK.search(s)]
+    return {"unrun": unrun,
+            "measured": any(_ARMS_MEASURED_MARK.search(s) for s in sentences)}
+
+
+def arms_run_state_rows(text: str) -> dict[str, dict]:
+    """Every §The arms row with its declared run state and its artifact citations."""
+    out: dict[str, dict] = {}
+    for arm, (_offset, line) in arms_quantity_rows(text).items():
+        arts = arms_artifact_citations(line)
+        out[arm] = {"line": line,
+                    "artifacts": arts,
+                    "resolved": [(span, p, s) for span, p, s in arts if p is not None],
+                    **arms_run_state_of(line)}
+    return out
+
+
+def arms_run_state_failures(text: str) -> list[str]:
+    """One message per row whose published run state its own artifact contradicts.
+
+    Two directions, both from #4700's finding that the row is the sole published
+    statement of an arm's state — the probe arm's own name-mention node pins that its
+    name may appear outside `eval/` and `tests/` in this doc alone — and it was graded
+    by nothing:
+
+    1. the row says the arm has never run while the artifact it names resolves — the
+       false "Built, never run — no artifact exists" and "the first live two-engine
+       pass is owed" that survived two re-reads of this page;
+    2. the row names an artifact that resolves and has stopped saying anything about
+       whether the arm ran — the slow half, where a correction is deleted and leaves
+       a published output with no claim in front of it.
+    """
+    fails: list[str] = []
+    for arm, row in sorted(arms_run_state_rows(text).items()):
+        if not row["resolved"]:
+            continue                      # nothing to point at, nothing to contradict
+        if row["unrun"]:
+            phrase, _sentence = row["unrun"][0]
+            span, resolved = row["resolved"][0][0], row["resolved"][0][1]
+            fails.append(f"`{arm}` row says {phrase!r} but the artifact it names "
+                         f"{span} resolves at {resolved} — either the row states when "
+                         "the pass happened, with its date in the same sentence, or "
+                         "the artifact it is pointing at is not this arm's output")
+        elif not row["measured"]:
+            span, resolved = row["resolved"][0][0], row["resolved"][0][1]
+            fails.append(f"`{arm}` row names the artifact {span}, resolving at "
+                         f"{resolved}, and states nothing about whether the arm has "
+                         "run — name the pass and its date, or say what is owed")
+    return fails
+
+
+def arms_run_state_seed_row(text: str, arm: str, sentence: str) -> tuple[str, str]:
+    """The doc with ONE sentence injected into one row's second cell, plus that row.
+
+    The caller has to prove the edit landed: the arm has to still parse as a row, and
+    the sentence has to be in the line the reader sees.
+    """
+    _offset, line = arms_quantity_rows(text)[arm]
+    second_pipe = line.index("|", line.index("|") + 1) + 1
+    seeded = line[:second_pipe] + " " + sentence + " " + line[second_pipe:]
+    assert seeded.count("|") == line.count("|"), (
+        f"seeding `{arm}` changed the row's cell count, so the table would stop "
+        "parsing and the node would fail for the wrong reason")
+    new_text = text.replace(line, seeded, 1)
+    assert new_text != text, f"the `{arm}` row was not found to seed"
+    rows = arms_quantity_rows(new_text)
+    assert arm in rows and sentence in rows[arm][1], (
+        f"seeding `{arm}` did not land a readable row carrying the sentence")
+    assert set(rows) == set(arms_quantity_rows(text)), "seeding changed the arm inventory"
+    return new_text, seeded
+
+
+def arms_run_state_row_without_state(text: str, arm: str) -> tuple[str, str]:
+    """The doc with one row's MEASUREMENT sentences removed, and the row that remains.
+
+    Models the drift #4700 clause 3 prices: an edit that drops the dated state
+    sentence and leaves the artifact citation standing. Asserts the row still names
+    the artifact it named, because a "stateless" row built by deleting the citation
+    too would prove nothing about the mirror direction.
+    """
+    _offset, line = arms_quantity_rows(text)[arm]
+    kept = [s for s in arms_sentences(line) if not _ARMS_MEASURED_MARK.search(s)]
+    stripped = " ".join(kept)
+    assert stripped != line, f"the `{arm}` row carried no measurement sentence to delete"
+    new_text = text.replace(line, stripped, 1)
+    assert new_text != text, "the row could not be found to rewrite"
+    row = arms_run_state_rows(new_text)[arm]
+    before = [span for span, _path, _sent in arms_artifact_citations(line)]
+    after = [span for span, _path, _sent in row["artifacts"]]
+    assert after == before, (
+        f"deleting `{arm}`'s measurement sentence deleted its artifact citation too, so "
+        "the row left standing names no artifact and would prove nothing")
+    assert row["resolved"], (
+        f"deleting `{arm}`'s measurement sentence deleted its artifact citation too; "
+        "this seed needs a row whose citation sits in its own sentence")
+    assert not row["unrun"] and not row["measured"], (
+        f"`{arm}` still states a run state after the deletion, so it cannot drive "
+        "the mirror direction")
+    return new_text, stripped
+
+
+def arms_rows_lacking_artifact_citation(text: str) -> list[str]:
+    """Rows naming no data-root artifact at all: the honest home for a seeded claim.
+
+    Selected, never named. #3581's round spent a gate learning that the probe arm's
+    own node — `test_nothing_outside_eval_and_tests_imports_the_probe` — greps the tree
+    for that arm's name and allows it in `architecture/measurement.md` alone, so a dict
+    key, docstring or comment naming it here turns that node red. Every target in this
+    section therefore comes out of the parsed table, never from a literal.
+    """
+    return sorted(arm for arm, row in arms_run_state_rows(text).items()
+                  if not row["artifacts"])
+
+
+def test_an_arms_row_that_says_its_arm_never_ran_has_no_artifact():
+    """#4700 clause 1, as shipped: no row claims a first pass over a file that exists.
+
+    The page's own review log records what this prices — two rows published a
+    measurement as owed for the 51 days between the pass that produced it
+    (2026-10-09) and the rewrite that retired the sentence (c6036084, 2026-11-29),
+    and the 2026-10-30 re-read of the same rows did not catch either, because the
+    only nodes over
+    this table read arm NAMES (:213) and CORPUS SIZES (:258). A row's run state had no
+    node at all, which is the one claim in the table with the power to stop a fresh
+    session going and look.
+
+    Green here is a claim about a non-empty set: the two rows that name a published
+    artifact are asserted to exist and to resolve, so this cannot be green because the
+    extractor found nothing to read.
+    """
+    text = _text("measurement.md")
+    fails = arms_run_state_failures(text)
+    assert fails == [], f"measurement.md §The arms disagrees with its artifacts: {fails}"
+
+    rows = arms_run_state_rows(text)
+    artifact_rows = sorted(a for a, r in rows.items() if r["resolved"])
+    assert len(artifact_rows) == 2, (
+        f"{len(artifact_rows)} rows ({artifact_rows}) name a published artifact that "
+        f"resolves; this guard's graded surface is those rows' run state, so a new one "
+        "is the guard admitting a new subject — state its run state, and say here")
+    for arm in artifact_rows:
+        row = rows[arm]
+        assert row["resolved"] and (row["measured"] or row["unrun"]), (
+            f"the `{arm}` row names an artifact but states no run state, so the green "
+            "above would be resting on an empty set")
+
+
+def test_claiming_an_arm_never_ran_while_its_artifact_resolves_fails_the_guard(
+        tmp_path, monkeypatch):
+    """#4700 clause 1's teeth: the phrase is priced by the FILE, not by the phrase.
+
+    One row gains the retired sentence and a data-root artifact citation. With the
+    artifact absent the guard stays green — "no artifact exists" is then true, and a
+    node that failed on the words would make an honest absence claim impossible to
+    publish. Create the file and the same text is red, naming the arm and the resolved
+    path, which is the exact false claim this item was filed for: "Built, never run —
+    no artifact exists", printed beside a 105,380-byte artifact dated 2026-10-09.
+    """
+    text = _text("measurement.md")
+    assert arms_run_state_failures(text) == [], (
+        "the page already disagrees with its artifacts, so the failure below would "
+        "prove nothing")
+    target = arms_rows_lacking_artifact_citation(text)
+    assert target, "every arms row already names an artifact, so there is no clean row to seed"
+    arm = target[0]
+    seeded, _line = arms_run_state_seed_row(text, arm, _ARMS_UNRUN_SENTENCE)
+    arms_point_data_root_at(monkeypatch, tmp_path)
+
+    assert arms_run_state_failures(seeded) == [], (
+        "the seeded row went red with its artifact created nowhere — the guard is "
+        f"pricing {_ARMS_UNRUN_SENTENCE!r} as a phrase, not the claim against the file")
+
+    control = tmp_path / "eval" / "arms-run-state-zzz-control" / "rows.jsonl"
+    control.parent.mkdir(parents=True)
+    control.write_text('{"seeded": true}\n', encoding="utf-8")
+    fails = arms_run_state_failures(seeded)
+    assert len(fails) == 1, f"creating the artifact produced {len(fails)} failures: {fails}"
+    assert fails[0].startswith(f"`{arm}`"), fails
+    assert str(control) in fails[0], (
+        f"the failure does not name the resolved path: {fails[0]}")
+
+
+def test_the_run_state_guard_asks_the_data_root_the_process_points_at(
+        tmp_path, monkeypatch):
+    """#4700 clause 2: `$LLOYD_DATA/...` is resolved off the data root, not the tree.
+
+    The resolution has to be the one the path-citation sweep already uses, or an
+    artifact under the data root is "missing" inside every automod gate, where
+    `Path.home()` is a symlink farm and the checkout holds no runtime data at all. So
+    the artifact is created ONLY in a stand-in data root, and the failure has to name
+    that path — while the same relative path is asserted absent from this checkout.
+    A guard reading the worktree could not have found it, and a guard reading any one
+    hardcoded root would fail on a box that moved `LLOYD_DATA`.
+
+    The stand-in goes in through `arms_point_data_root_at`, which rebinds BOTH data-root
+    bindings the resolver consults — `ENV_DATA_ROOT` and the `data` entry of
+    `CITATION_ROOTS`, the fixed production `ACCOUNT_HOME/lloyd-data` — so the green half
+    of this claim (the node above, with the file created nowhere) is green because no
+    root holds the file, and not because the box's real data root stayed in the candidate
+    list answering for it.
+    """
+    text = _text("measurement.md")
+    arm = arms_rows_lacking_artifact_citation(text)[0]
+    seeded, _line = arms_run_state_seed_row(text, arm, _ARMS_UNRUN_SENTENCE)
+    rel = _ARMS_RUN_STATE_CONTROL[len("$LLOYD_DATA/"):]
+    assert not (ROOT / rel).exists(), (
+        f"{rel} exists in the checkout, so this control would pass for a guard that "
+        "only ever looked at the tree")
+    arms_point_data_root_at(monkeypatch, tmp_path)
+    control = tmp_path / rel
+    control.parent.mkdir(parents=True, exist_ok=True)
+    control.write_text('{"seeded": true}\n', encoding="utf-8")
+
+    fails = arms_run_state_failures(seeded)
+    assert fails and fails[0].startswith(f"`{arm}`"), fails
+    assert str(control) in fails[0], (
+        f"the failure names {fails[0]!r}, not the stand-in data root's copy — the "
+        "lookup did not honour the data root the process was pointed at")
+
+
+def test_an_arms_row_naming_a_resolved_artifact_has_to_say_whether_it_ran(
+        tmp_path, monkeypatch):
+    """#4700 clause 3, both directions: silence about an artifact is also a report.
+
+    The shipped half is the two rows whose outputs are published outside the repo, each
+    carrying a dated state sentence — the shape the page reached by correcting itself.
+    Then the drift, seeded twice: a row handed an artifact citation and no state
+    sentence, and the real row with its measurement sentences deleted so only the
+    citation stands. Both go red; neither is a phrase match, since neither says
+    anything at all about running.
+    """
+    text = _text("measurement.md")
+    rows = arms_run_state_rows(text)
+    artifact_rows = sorted(a for a, r in rows.items() if r["resolved"])
+    assert artifact_rows and all(rows[a]["measured"] for a in artifact_rows), (
+        f"rows {artifact_rows} name a resolving artifact without a dated state "
+        "sentence, so the shipped table is not the shape the guard was written against")
+
+    arm = arms_rows_lacking_artifact_citation(text)[0]
+    seeded, _line = arms_run_state_seed_row(
+        text, arm, f"The raw rows sit at `{_ARMS_RUN_STATE_CONTROL}`.")
+    arms_point_data_root_at(monkeypatch, tmp_path)
+    assert arms_run_state_failures(seeded) == [], (
+        "a row naming an artifact that does not exist is already reported; only a "
+        "resolved artifact may be")
+    control = tmp_path / "eval" / "arms-run-state-zzz-control" / "rows.jsonl"
+    control.parent.mkdir(parents=True, exist_ok=True)
+    control.write_text('{"seeded": true}\n', encoding="utf-8")
+    fails = arms_run_state_failures(seeded)
+    assert len(fails) == 1 and fails[0].startswith(f"`{arm}`"), (
+        f"an artifact resolved with no state sentence left the guard green: {fails}")
+
+    # The deletion seed is about the SHIPPED rows, whose artifacts live in the box's
+    # real data root, so the stand-in comes back out before it runs: with
+    # `arms_point_data_root_at` still installed, `DATA_ROOT` is out of the candidate
+    # list, `arms-final.jsonl` resolves nowhere, and a real row would read as naming no
+    # artifact at all — the mirror direction would go green for want of a subject.
+    monkeypatch.undo()
+
+    dated = sorted(a for a in artifact_rows
+                   if any(not _ARMS_MEASURED_MARK.search(sent)
+                          for _span, path, sent in rows[a]["artifacts"] if path))
+    assert dated, (
+        "no artifact-bearing row keeps its citation in a sentence of its own, so the "
+        "deletion seed has nothing to delete and clause 3's second half is ungraded")
+    drifted, _stripped = arms_run_state_row_without_state(text, dated[0])
+    mirror = [f for f in arms_run_state_failures(drifted) if f.startswith(f"`{dated[0]}`")]
+    assert mirror, (
+        f"deleting {dated[0]!r}'s measurement sentence left the guard green, so a "
+        "correction that is merely deleted still publishes an arm with no state")
+
+
+def test_the_run_state_guard_prices_the_arms_rows_and_not_the_review_log(
+        tmp_path, monkeypatch):
+    """#4700 clause 4: the window is §The arms, because the log quotes the retired text.
+
+    §Review log carries the very phrases this guard prices — it records them as the
+    claims that were found false, dated and closed, which is a record and not a
+    standing claim, exactly as #3581 ruled for the copies of graded figures the log
+    keeps. Green over that copy is therefore a statement about the extractor's window,
+    not about the extractor, so the same phrase is put where the window DOES look: with
+    an artifact on disk, a row carrying it goes red while the log's copy does not.
+    Without the artifact created the seeded row would be green too, and that green
+    would prove only that the test had built nothing.
+    """
+    text = _text("measurement.md")
+    assert arms_run_state_failures(text) == [], (
+        "the page disagrees with its artifacts already, so the comparison below is "
+        "green-for-the-wrong-reason")
+    log = _section(text, "Review log")
+    quoted = [p for p in _ARMS_UNRUN_PHRASES if p in log]
+    assert "never run" in quoted and "no artifact exists" in quoted, (
+        f"the review log quotes {quoted}; this node is only a window if the retired "
+        "phrases are really in the doc outside §The arms")
+    inside = _section(text, "The arms")
+    raw = [p for p in _ARMS_UNRUN_PHRASES if p in inside]
+    assert raw == ["is owed"], (
+        f"§The arms carries {raw} as raw text; the only run-state wording the shipped "
+        "table states sits inside a sentence naming its own measurement date, and a "
+        "new one means the table, not the window, is what is green")
+
+    control = tmp_path / "eval" / "arms-run-state-zzz-control" / "rows.jsonl"
+    control.parent.mkdir(parents=True, exist_ok=True)
+    control.write_text('{"seeded": true}\n', encoding="utf-8")
+    arms_point_data_root_at(monkeypatch, tmp_path)
+    seeded, _line = arms_run_state_seed_row(
+        text, arms_rows_lacking_artifact_citation(text)[0], _ARMS_UNRUN_SENTENCE)
+    assert arms_run_state_failures(seeded), (
+        "the same phrase inside a row changed nothing with its artifact on disk, so "
+        "the review log's green is an empty extractor and not a window")
+
+
+def test_the_arms_run_state_guard_prices_run_state_and_nothing_else():
+    """#4700 clause 5's kin: the graded set, the boundary, and that it can fail.
+
+    Three things have to hold for the nodes above to be guards. (1) The graded
+    surface is the run-state phrases and nothing else — the DATES and rates inside a
+    measured sentence are #3581's excluded history, and a node that priced them would
+    fail on the calendar, so a measured sentence's figures are moved here and the
+    guard has to stay green. (2) The shape of the table the comment beside the
+    quantity guard now states — nineteen rows, four of them carrying a graded corpus
+    size, fifteen that do not — is re-derived here rather than trusted, because that
+    comment's own previous version stated seventeen and thirteen and named a phrase no
+    row contains. (3) The set of phrases is the set #4700 names, so a fifth run-state
+    wording cannot join by accident.
+    """
+    text = _text("measurement.md")
+    assert _ARMS_UNRUN_PHRASES == ("never run", "never been run",
+                                  "no artifact exists", "is owed")
+
+    rows = arms_run_state_rows(text)
+    assert len(rows) == 19, (
+        f"§The arms has {len(rows)} rows; the comment beside `_ARMS_QUANTITY_SITES` "
+        "and this node both state nineteen — an arm added or dropped moves both")
+    sized = {m["arm"] for m in arms_quantity_matches(text)}
+    assert len(sized) == 4 and len(rows) - len(sized) == 15, (
+        f"{sorted(sized)} carry a graded size; the comment states four of nineteen")
+    assert not [a for a, r in rows.items() if r["unrun"]], (
+        "a row states an unmeasured run state; the guard above should already be red")
+
+    arm = sorted(a for a, r in rows.items() if r["resolved"] and r["measured"])[0]
+    _offset, line = arms_quantity_rows(text)[arm]
+    moved = next(s for s in arms_sentences(line) if _ARMS_MEASURED_MARK.search(s))
+    figures = re.findall(r"\d+\.\d+", moved)
+    assert figures, (
+        f"no decimal figure inside {moved!r}, so the assertion below would prove "
+        "nothing about the dated half being out of scope")
+    token = figures[0]
+    falsified = moved.replace(token, token[:-1] + str((int(token[-1]) + 1) % 10), 1)
+    assert falsified != moved, f"moving {token} inside the measured sentence changed nothing"
+    dated = text.replace(moved, falsified, 1)
+    assert arms_run_state_failures(dated) == arms_run_state_failures(text), (
+        "moving a figure inside a row's MEASURED sentence changed the run-state "
+        "guard, which prices whether the arm ran and not what it measured")
+
+    seeded, _line = arms_run_state_seed_row(text, arm, _ARMS_UNRUN_SENTENCE)
+    assert any(f.startswith(f"`{arm}`") for f in arms_run_state_failures(seeded)), (
+        "seeding a run-state claim into a row that names a resolving artifact left "
+        "the guard green, so nothing above can fail")
 
 
 # --------------------------------------------------------------------------- #
