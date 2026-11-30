@@ -5187,7 +5187,21 @@ STALE_COLLECTION_COUNT = "15" + " collections"
 #: `779f94bf`, `git merge-base --is-ancestor 018c66f0 HEAD` exits 1, so
 #: `test_the_executable_surface_anchor_is_reachable_from_main` is red on `main` today with
 #: no #4701 diff present — a #4702 owed leg, not a red this round introduces.
-RUN_EVAL_CODE_ANCHOR = "6e045fb8"
+#: #4715 moves it an eleventh time, and for behaviour again: the report-only arm's absence
+#: now counts itself (`skill_arm_absent_streak`, `skill_arm_absent_streaks_before`,
+#: `_skill_arm_relabel`, and the streak argument `skill_arm_line` takes) and the `#4399`
+#: comment above `SKILL_ARM_KEY` is re-typed line-for-line, so the executable surface has
+#: new bytes and the anchor has to name the commit that carries them. It names `a862ab3a`,
+#: the #4715 change commit, stamped one commit later for the self-naming reason above, and
+#: `git diff --name-only HEAD~1 HEAD -- eval/run_eval.py` is empty across the two. The stamp
+#: it replaces, `d07e24ed`, was that same change commit BEFORE `automod_start`'s resume
+#: rebased the branch onto live main: a rebase rewrites shas just as a squash does, so the
+#: old name stopped being an ancestor of HEAD — in this worktree `git merge-base
+#: --is-ancestor d07e24ed HEAD` exits 1 where the same command on `a862ab3a` exits 0 and
+#: `git show a862ab3a:eval/run_eval.py` is byte-identical here. So the hop is structural:
+#: the squashed landing owes it again at the landed `main` commit (precedent `c6c07ab0`),
+#: and until then the leg reads red as it already reads on `main` today (`6e045fb8`).
+RUN_EVAL_CODE_ANCHOR = "a862ab3a"
 
 #: Two lines of the #1599 block that were already correctly dated on 2026-10-22 and
 #: that #3166's one-sentence edit leaves byte-identical. Quoted in full because

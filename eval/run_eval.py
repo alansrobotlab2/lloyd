@@ -2528,8 +2528,8 @@ def attach_episodic_floor_leg(out: dict, *, memory_dir: Path | str | None = None
 #     `retrieval_gate()` keeps every `--skill-arm` night in its non-regression pool; and
 #     `skill_hit_at_1` is absent from `workers/sources/automod_regression.py::ARMED_METRICS`,
 #     so a collapse in it cannot move a promotion verdict. Both halves are pinned in
-#     tests; #4399's step 6 says two nightly runs are watched before the number counts
-#     as a trend line, and until then nothing may gate on it.
+#     tests; #4399's step 6 two-night watch is DISCHARGED, not owed: four nightly points
+#     2026-11-26..29 each carry 0.7222 over 54 labelled turns, and still nothing gates on it.
 SKILL_ARM_KEY = "skill_hit_at_1"
 SKILL_ARM_NAME_KEY = "skill_arm_name"
 SKILL_ARM_NOTE_KEY = "skill_arm_note"
@@ -2581,33 +2581,33 @@ def attach_skill_arm(summary: dict, *, enabled: bool,
     byte-comparable with the nightly series since 2026-09-23, where no `skill`-bearing
     key exists. A `null` on an unasked arm would also read as "scored, found nothing".
 
-    When enabled, the key is always present and its value is null on any failure —
-    `score()`'s own `rate()` already returns None over a zero labelled population, so the
-    three shapes that mean "no verdict" all land as null and none of them as 0.0.
-    `skill_arm_note` carries why, because an absent number nobody can explain gets
-    re-measured by hand at 06:30.
+    When enabled the key is always present and null on any failure — `score()`'s own
+    `rate()` returns None over a zero labelled population, so the three shapes that mean
+    "no verdict" all land as null and none as 0.0 — `skill_arm_note` carries why, because
+    an absent number nobody can explain gets re-measured by hand at 06:30, and
+    `skill_arm_absent_streak` (#4715) counts how many nights running it has been null.
+    Counting happens here rather than in `main`, whose statements between this call and
+    `write_text` are a byte-pinned projection window.
     """
     if not enabled:
         return False
     overall = summary["overall"]
     try:
         report = score_skill_arm(queries_path)
+        hit1 = report.get("hit@1")
+        labelled = report.get("labelled_turns")
+        note = (None if hit1 is not None else
+                f"the scorer published no hit@1: {labelled} labelled turn(s) in the corpus, "
+                f"so there is no denominator to divide by")
     except Exception as exc:  # noqa: BLE001 — a report-only arm never fails the run
-        overall[SKILL_ARM_KEY] = None
-        overall[SKILL_ARM_LABELLED_KEY] = None
-        overall[SKILL_ARM_NAME_KEY] = SKILL_ARM_NAME
-        overall[SKILL_ARM_NOTE_KEY] = (
-            f"{type(exc).__name__}: {exc}"[:400] or type(exc).__name__)
-        return True
-    hit1 = report.get("hit@1")
-    labelled = report.get("labelled_turns")
+        hit1 = labelled = None
+        note = f"{type(exc).__name__}: {exc}"[:400] or type(exc).__name__
     overall[SKILL_ARM_KEY] = hit1
     overall[SKILL_ARM_LABELLED_KEY] = labelled
     overall[SKILL_ARM_NAME_KEY] = SKILL_ARM_NAME
-    overall[SKILL_ARM_NOTE_KEY] = (
-        None if hit1 is not None else
-        f"the scorer published no hit@1: {labelled} labelled turn(s) in the corpus, so "
-        f"there is no denominator to divide by")
+    overall[SKILL_ARM_NOTE_KEY] = note
+    overall[SKILL_ARM_ABSENT_STREAK_KEY] = skill_arm_absent_streak(
+        EVAL_BASELINES_DIR, current_null=hit1 is None)
     return True
 
 
@@ -2618,13 +2618,13 @@ def skill_arm_line(overall: dict) -> str:
     scored" and "the arm scored zero hits" are different facts and only one of them is a
     pass, so the failure prints the word `absent` and the reason, never
     `skill_hit_at_1=0`. The denominator rides on the line for the same reason #763 put
-    `(n=50/81)` on the others — a rate without its population is a rate somebody
-    extrapolates from.
+    `(n=50/81)` on the others. From the second consecutive absent night (#4715) the absent
+    spelling also carries the re-label instruction; both spellings are otherwise byte-fixed.
     """
     value = overall.get(SKILL_ARM_KEY)
     if value is None:
         note = overall.get(SKILL_ARM_NOTE_KEY) or "the arm reported no value"
-        return f"         skill arm: skill=absent ({note})"
+        return f"         skill arm: skill=absent ({note}){_skill_arm_relabel(overall)}"
     return (f"         skill arm: skill={value}  "
             f"(hit@1 over {overall.get(SKILL_ARM_LABELLED_KEY)} labelled turns, "
             f"arm={overall.get(SKILL_ARM_NAME_KEY)})")
@@ -3092,7 +3092,7 @@ def main() -> int:
     # Nothing between here and `write_text` reads what it writes — the arm scores a
     # different corpus (`eval/skill_match_queries.yaml`) through a different scorer, and
     # its one failure mode that could reach the run, an embedder that never answers, is
-    # caught into a null by `attach_skill_arm`.
+    # caught into a null by `attach_skill_arm`, which also counts it (#4715).
     attach_skill_arm(summary, enabled=bool(args.skill_arm))
     out_path = EVAL_BASELINES_DIR / f"{args.label}-{datetime.now().strftime('%Y%m%d-%H%M%S')}.json"
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -3857,6 +3857,94 @@ def gold_leakage_line(overall: dict) -> str:
             f"all_terms={overall['gold_all_terms_present_count']}  "
             f"below_0.40={overall['gold_overlap_below_040_count']}  "
             f"n={n}/{total}")
+
+# ── #4715: routing a skill-arm absence ─────────────────────────────────────────
+# Appended after `main` for the same reason as the #4336 block above: nothing here may move a
+# line `architecture/` cites by number (`skill_arm_line` and `main` resolve these names at call
+# time, so living here costs nothing). `skill_arm_absent_streak` reads a baselines directory;
+# nothing in this block is consulted by `matches_production_defaults` or by the ceiling table.
+
+#: `summary.overall`'s key for how many consecutive newest nightly artifacts report the skill
+#: arm as null, the night being written included. Deliberately not a member of `ARMED_METRICS`
+#: (`workers/sources/automod_regression.py`), so it cannot move a promotion verdict, and
+#: deliberately not a ceiling-table field either: it counts NIGHTS, not turns, and #4399's
+#: report-only ruling is the only thing its value is allowed to do.
+SKILL_ARM_ABSENT_STREAK_KEY = "skill_arm_absent_streak"
+
+#: Two. One null night is a bad night; the second consecutive one is a stale label nobody has
+#: acted on — and the nightly's own acceptance (a Bash call, an artifact-name regex, and the
+#: `matches_production_defaults` line) passes on an absent arm, so nothing else in the loop
+#: would notice. This is the bound the #4399 owed-check ruling set for an absence to have an
+#: owner, and the only reason the count exists.
+SKILL_ARM_ABSENT_STREAK_ESCALATES_AT = 2
+
+
+def skill_arm_absent_streak(baselines_dir=None, *, current_null: bool) -> int:
+    """How many consecutive newest `nightly-*.json` artifacts in `baselines_dir` report null.
+
+    `baselines_dir` defaults to `EVAL_BASELINES_DIR`, the directory this run writes into; a
+    caller under test passes a fixture. `None` resolves here rather than at the call site so
+    a test that monkeypatches `EVAL_BASELINES_DIR` and one that passes a directory see the
+    same rule.
+
+    `current_null` is the night being written, and it counts: the first absent night is a
+    streak of 1, the next one 2. It is the ONLY night counted from inside a run —
+    `attach_skill_arm` walks before `main` reaches `write_text`, so the artifact describing
+    this night is not on disk to be walked and cannot be counted twice. The answer is 0 as
+    soon as the arm scores — and 0 is written anyway, because a key that says "the walk ran
+    and found nothing" is a different fact from a key that is missing.
+
+    **A night with no `skill_hit_at_1` key at all STOPS the count; it does not extend it.** The
+    arm reached main at `01766790` (2026-11-25), so `nightly-20261122` through
+    `nightly-20261125` carry no such key. Reading a missing key as null — the shape of a
+    `.get(k) is None` test — walks straight through every pre-landing night and prints the
+    escalation forever against a healthy arm. A missing key means "this corpus predates the
+    arm"; a null means "the arm refused", and only the second is what this counts.
+
+    An unreadable artifact stops the walk on the same principle: an unreadable night is an
+    unknown one, not an absent arm.
+    """
+    if not current_null:
+        return 0
+    root = Path(baselines_dir) if baselines_dir is not None else EVAL_BASELINES_DIR
+    n = 1  # the night being written
+    for path in sorted(root.glob("nightly-*.json"), reverse=True):
+        try:
+            overall = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            break
+        overall = (overall.get("summary") or {}).get("overall") or {}
+        if SKILL_ARM_KEY not in overall:
+            break
+        if overall[SKILL_ARM_KEY] is not None:
+            break
+        n += 1
+    return n
+
+
+def _skill_arm_relabel(overall: dict) -> str:
+    """The instruction the absent line gains from the second consecutive absence. Otherwise "".
+
+    At streak 0 or 1 this returns the empty string, so both spellings of the arm line stay
+    byte-identical to the format strings that shipped before #4715 — the skill quotes them
+    "exact, spaces included", and `tests/test_retrieval_eval_skill_ci_contract.py` compares
+    them character-for-character rather than trusting the sentence that says so.
+
+    What it names is whatever `summary.overall.skill_arm_note` recorded, which is all an absence
+    can name: a stale-label refusal carries the offending label (`score_skill_arm` raises with
+    `e.g. <label>`), but an unreadable corpus or an embedder that never answers carries exception
+    text with no label in it. Pointing at the note is the strongest instruction both paths can
+    honour. Nothing else in the nightly sees an absent arm, so this line IS the routing.
+    """
+    streak = overall.get(SKILL_ARM_ABSENT_STREAK_KEY)
+    if not isinstance(streak, int) or streak < SKILL_ARM_ABSENT_STREAK_ESCALATES_AT:
+        return ""
+    return (f"  → RE-LABEL OWED: the skill arm has now been absent {streak} nightly artifacts "
+            f"running. `eval/skill_match_queries.yaml` names a skill that no longer resolves; "
+            "re-label it against `active_skill_names()` before the arm means anything again "
+            "(the runbook is `skills/retrieval-eval/SKILL.md`). Why this night refused, as "
+            f"the artifact recorded it: {overall.get(SKILL_ARM_NOTE_KEY) or 'no note'}.")
+
 
 if __name__ == "__main__":
     sys.exit(main())

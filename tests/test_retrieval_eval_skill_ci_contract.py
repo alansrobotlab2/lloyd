@@ -715,3 +715,222 @@ def test_the_page_prints_the_gold_leakage_line_the_skill_quotes_byte_for_byte(ca
     assert page[emitted[0]] == quoted[0], (
         f"the printed line and the line the skill quotes are not the same bytes:\n"
         f"  printed: {page[emitted[0]]!r}\n  quoted:  {quoted[0]!r}")
+
+
+def test_the_skill_quotes_both_arm_spellings_character_for_character():
+    """Clause 4 (#4715): the 'exact, spaces included' sentence is enforced, not asserted.
+
+    `SKILL.md`'s `--skill-arm` paragraph says the arm line "is exact, spaces included" and then
+    quotes two spellings — the scored one with its two spaces before `(hit@1`, and
+    `skill arm: skill=absent (<why>)`. Until now nothing compared those bytes to anything:
+    `grep -rn "spaces included" tests/` found one unrelated hit, and the literal inside
+    `tests/test_eval_skill_arm.py` compares a copy against itself. So the sentence was a claim
+    about a seam, and the seam was free to move — #4715 is the proof, since it appends a tail to
+    the absent spelling and a skill that had quoted the OLD full line would then be quoting a
+    line nobody prints.
+
+    The comparison runs the shipped `skill_arm_line` over a fixture `overall` for the scored
+    spelling, and reads the absent spelling out of the same function with the key nulled, so
+    neither side is a string this test wrote. The skill's absent quote carries `<why>` where the
+    code carries the note, so that span is aligned before the bytes are compared.
+    """
+    # Checkable from this file alone, no diff to read: `grep -n "skill arm: skill="
+    # eval/run_eval.py` lands on `skill_arm_line`'s two format strings — the absent one at the
+    # `return` that ends the streak branch, the scored one on the `return` below it, which
+    # carries the two spaces before `(hit@1` — and the same grep in
+    # `~/obsidian/skills/retrieval-eval/` lands on the quoted spellings: `SKILL.md` quotes the
+    # scored line and the `(<why>)` form, `label-agreement-history.md` quotes the ESCALATED
+    # line. Run it with `pytest tests/test_retrieval_eval_skill_ci_contract.py -k
+    # both_arm_spellings`: one node, no GPU, and it skips only when the vault skill is absent.
+    import eval.run_eval as ev
+
+    printed_scored = ev.skill_arm_line({ev.SKILL_ARM_KEY: 0.7222,
+                                        ev.SKILL_ARM_LABELLED_KEY: 54,
+                                        ev.SKILL_ARM_NAME_KEY: "tool_embed_w2"})
+    printed_absent = ev.skill_arm_line({ev.SKILL_ARM_KEY: None,
+                                        ev.SKILL_ARM_NOTE_KEY: "<why>"})
+    quoted = re.findall(r"`( +skill arm: skill=[^`\n]*)`", TEXT)
+    assert len(quoted) == 2, (
+        f"the paragraph must quote both spellings, found {len(quoted)}: {quoted}")
+    q_scored, q_absent = quoted
+    assert q_scored == printed_scored, (
+        f"the scored quote and the printed line are not the same bytes:\n"
+        f"  quoted:  {q_scored!r}\n  printed: {printed_scored!r}")
+    assert q_absent == printed_absent, (
+        f"the absent quote and the printed line are not the same bytes where the note is "
+        f"placeholdered:\n  quoted:  {q_absent!r}\n  printed: {printed_absent!r}")
+    # The tail #4715 appends must live OUTSIDE the quoted span, or the skill would be quoting a
+    # line nobody prints from the second absent night onward.
+    escalated = ev.skill_arm_line({ev.SKILL_ARM_KEY: None, ev.SKILL_ARM_NOTE_KEY: "<why>",
+                                   "skill_arm_absent_streak": 2})
+    assert escalated.startswith(q_absent), (escalated, q_absent)
+    assert escalated != q_absent, "streak 2 must add something"
+    # The runbook sibling quotes the ESCALATED line in a fenced block; it must be the bytes the
+    # code prints at streak 2, or the recovery section instructs a line nobody writes.
+    escalated_block = [ln for ln in TEXT.splitlines()
+                       if ln.startswith("         skill arm: skill=absent (")]
+    assert len(escalated_block) == 1, escalated_block
+    assert escalated_block[0] == escalated, (
+        f"the sibling's fenced escalation and the printed line differ:\n"
+        f"  runbook: {escalated_block[0]!r}\n  printed: {escalated!r}")
+    # And the sentence that claims all this is still in the file, or this node grades nothing.
+    assert "exact, spaces included" in TEXT, (
+        "the skill no longer claims the quote is exact, so this node has no claim to enforce")
+
+
+#: The two framings #4715 retires, and the two facts that replaced them. Both surfaces —
+#: the skill's `--skill-arm` paragraph and the comment block above `SKILL_ARM_KEY` in
+#: `eval/run_eval.py` — carried them, and the code twin is why this file, which already
+#: reads the vault, is the one that grades the pair.
+ARM_WATCH_DISCHARGED_AT = "2026-11-26..29"
+ARM_COST_MEASURED = "18.9 s"
+#: Every wording that presents the watch or the timing check as owed NOW. #4399 owed leg 2 was
+#: the watch ("two nightly runs are watched … until then nothing may gate on it", at
+#: `eval/run_eval.py:2531-2532` at triage) and leg 3 the cost ("~150 ms-per-turn … the live
+#: timing check is what #4399 owes after landing", at `SKILL.md:87-88`).
+#:
+#: Deliberately absent: "two nightly points". `label-agreement-history.md` says "#4399 step 6
+#: asked for two nightly points before the number counted as a trend line. There are four —",
+#: which is the retirement itself, in the past tense; a ban on the words would go red on the
+#: sentence that closes the claim. What makes that sentence history is its past-tense verb, so
+#: the node checks for that instead of banning the noun phrase.
+ARM_OWED_FRAMINGS = ("owes after landing", "~150 ms",
+                     "two nightly runs are watched", "until then nothing may gate on it")
+
+
+def test_the_arm_watch_and_cost_are_stated_as_settled_not_owed():
+    """Clause 3 (#4715): nothing published still calls #4399's watch or its timing check owed.
+
+    Two sentences said the arm was provisional. The skill's paragraph said the number stayed
+    outside the gate's metrics "**until it has two nightly points**", and said its embed cost
+    "is not priced by the ceiling above — the live timing check is what #4399 owes after
+    landing". Both were ruled discharged by the owed-check pass of 2026-11-29
+    (`20261129_155022_owedcheck_34e2`), and the measurement behind each is in the artifacts
+    that pass names: `nightly-20261126/27/28/29-*.json` each carry `skill_hit_at_1` 0.7222
+    over `skill_arm_labelled_turns` 54 — four points, not the two the watch asked for — and
+    the whole 54-turn labelled corpus cost **18.9 s** of wall clock, measured 2026-11-29,
+    against the ~150 ms-per-turn figure the paragraph had carried as unpriced.
+
+    #4715 re-typed them in place (vault commit `501e4eb2d`) and re-typed the code twin the
+    item did not name, because a retired claim that survives in a comment is a claim that
+    stays published. The re-type had to fit: `scripts/automod/vault_round.py`'s
+    `SKILL_BODY_CHAR_CAP` is 12,000 and this page's body by that module's own
+    `_skill_desc_and_body` is over it (61,953 chars on disk after the edit, 61,965 before),
+    so the land-time refuse predicate `new_body > CAP and new_body > old_body` fires on any
+    growth — the paragraph had to come out net-neutral or shorter, and came out 12 chars
+    shorter. Verify: `pytest tests/test_retrieval_eval_skill_ci_contract.py -k
+    watch_and_cost_are_stated_as_settled`.
+    """
+    import subprocess
+
+    from scripts.automod.vault_round import SKILL_BODY_CHAR_CAP, _skill_desc_and_body
+
+    def _sentences(text: str) -> list[str]:
+        return [s.strip() for s in re.split(r"(?<=[.!?])\s+", text) if s.strip()]
+
+    # ── the skill's paragraph states both facts as settled ──────────────────────────
+    cost_main = [s for s in _sentences(SKILL_MAIN) if ARM_COST_MEASURED in s]
+    assert len(cost_main) == 1, (
+        f"`SKILL.md` — the page the nightly is told to run — must state the arm's cost as "
+        f"measured exactly once; found {len(cost_main)}: {cost_main}")
+    # The runbook sibling restates the same figure with the nightly beside it, so the rule over
+    # the whole folder is not "once" but "never without its denominator and its date".
+    cost = [s for s in _sentences(TEXT) if ARM_COST_MEASURED in s]
+    for sentence in cost:
+        flat = " ".join(sentence.split())
+        assert "54" in flat and "2026-11-29" in flat, (
+            f"a stated cost with no denominator and date: {flat!r}")
+    # "two nightly points" survives only as the thing that was asked for, and only there.
+    asked = [s for s in _sentences(TEXT) if "two nightly points" in s]
+    assert len(asked) == 1 and "asked for" in asked[0], (
+        f"the retired watch must appear only as history — found {asked}")
+    watch = [s for s in _sentences(TEXT) if "discharged" in s.lower()]
+    assert len(watch) == 1, (
+        f"the paragraph must state #4399's watch as discharged, exactly once — found "
+        f"{len(watch)}: {watch}")
+    assert "four nightly points" in watch[0] and ARM_WATCH_DISCHARGED_AT in watch[0], (
+        f"the discharge sentence must name the four points it rests on: {watch[0]!r}")
+
+    # ── and neither surface still says owed ─────────────────────────────────────────
+    for framing in ARM_OWED_FRAMINGS:
+        assert framing not in TEXT, (
+            f"{framing!r} is back in the skill folder the nightly reads ({SKILL.parent}): "
+            "#4399 owed legs 2 and 3 were settled on 2026-11-29 on four points at 0.7222 "
+            "over 54 turns and 18.9 s measured, so this wording is a claim that work is "
+            "still owed when it is not")
+
+    # ── the code twin: the comment block above `SKILL_ARM_KEY` ─────────────────────
+    lines = (ROOT / "eval" / "run_eval.py").read_text(encoding="utf-8").splitlines()
+    # The constant's NAME, not its value: `ev.SKILL_ARM_KEY` is the string the artifact keys
+    # on ("skill_hit_at_1"), which is not what the assignment line starts with.
+    declares = [k for k, ln in enumerate(lines) if ln.startswith("SKILL_ARM_KEY = ")]
+    assert len(declares) == 1, (
+        f"expected one `SKILL_ARM_KEY = ` declaration in eval/run_eval.py, found {declares} — "
+        "with no single assignment there is no comment block above it to read")
+    at = declares[0]
+    start = at
+    while start > 0 and lines[start - 1].startswith("#"):
+        start -= 1
+    block = "\n".join(lines[start:at])
+    assert "DISCHARGED" in block and ARM_WATCH_DISCHARGED_AT in block, (
+        "the comment block above SKILL_ARM_KEY no longer records the watch as discharged, "
+        "so the code is the one surface still publishing the retired claim")
+    for framing in ARM_OWED_FRAMINGS:
+        assert framing not in block, (
+            f"{framing!r} is back above `SKILL_ARM_KEY = ` at eval/run_eval.py:{at + 1}")
+    # 27 lines, which is what the re-type preserved: `SKILL_ARM_KEY` sits above the
+    # `architecture/autonomy-jobs.md` line citations that
+    # `tests/test_eval_ceiling_fields.py::CITED_PROSE_LINES` reads by number (128 / 2844 /
+    # 3097), so one added comment line moves two of them and the growth pin with them.
+    assert at - start == 27, (
+        f"the block above SKILL_ARM_KEY is {at - start} lines, not the 27 it was re-typed "
+        "into; the item's line-for-line rule is what keeps the cited line numbers below it "
+        "reading true")
+
+    # ── the size ceiling the re-type had to respect, and the delta it posted ────────
+    body_chars = _skill_desc_and_body((SKILL.parent / "SKILL.md")
+                                      .read_text(encoding="utf-8"))[1]
+    assert body_chars > SKILL_BODY_CHAR_CAP, (
+        f"this page's body is {body_chars} chars against a cap of "
+        f"{SKILL_BODY_CHAR_CAP}; the growth refusal at land time is armed only while it is "
+        "over, and if that stops being true the paragraph is free to grow again")
+    top = subprocess.run(["git", "-C", str(SKILL.parent), "rev-parse", "--show-toplevel"],
+                         capture_output=True, text=True)
+    if top.returncode:
+        pytest.skip(f"{SKILL.parent} is not in a git work tree, so the char delta of the "
+                    "#4715 edit cannot be read here — the cap leg above is the live guard")
+    # Resolve both sides before asking how they relate. Under the gate's `isolate_home` a
+    # round home is a symlink farm (`<round>/home/obsidian -> /home/<user>/obsidian`), so the
+    # folder arrives through the link while git reports the PHYSICAL toplevel:
+    # `Path.relative_to` raised `ValueError: '…/SM_20261130_093914/home/obsidian/skills/…' is
+    # not in the subpath of '/home/alansrobotlab/obsidian'` in this node's first gate run
+    # (tests rung, 2026-11-30), and a node that crashes where it should grade is worse than
+    # the missing pin it replaced. Resolved, the two are the same tree and the leg runs.
+    root = Path(top.stdout.strip()).resolve()
+    here = SKILL.parent.resolve()
+    rel = os.path.relpath(str(here), str(root))
+    if rel.startswith(".."):
+        pytest.skip(f"{here} is not under the git root {root}, so this is a fixture folder "
+                    "rather than the vault — the cap leg above is the live guard here")
+    rel = f"{rel}/SKILL.md" if rel != "." else "SKILL.md"
+    sha = subprocess.run(["git", "-C", str(root), "log", "-1", "--format=%H",
+                          "--grep", "#4715", "--", rel],
+                         capture_output=True, text=True).stdout.strip()
+    assert sha, f"no commit touching {rel} mentions #4715, so the edit was never landed"
+    before, after = (_subprocess_body(root, sha, rel, parent) for parent in ("^", ""))
+    assert after <= before, (
+        f"the #4715 edit grew {rel} from {before} to {after} chars, on a page already over "
+        f"the {SKILL_BODY_CHAR_CAP}-cap — the vault route refuses that, so it reached here "
+        "by some route that does not")
+
+
+def _subprocess_body(root: Path, sha: str, rel: str, parent: str) -> int:
+    """Body chars of `rel` at `sha<parent>`, by the vault route's own loader."""
+    import subprocess
+
+    from scripts.automod.vault_round import _skill_desc_and_body
+
+    proc = subprocess.run(["git", "-C", str(root), "show", f"{sha}{parent}:{rel}"],
+                          capture_output=True, text=True)
+    assert proc.returncode == 0, f"`git show {sha}{parent}:{rel}` failed: {proc.stderr[:200]}"
+    return _skill_desc_and_body(proc.stdout)[1]

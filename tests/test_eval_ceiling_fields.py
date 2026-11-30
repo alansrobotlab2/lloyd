@@ -1796,11 +1796,14 @@ def test_the_harness_stays_line_count_neutral_for_cited_prose():
     gains a keyword-only `pool=`, the `summarize` gold block becomes one `overall.update(...)`
     behind the same comment, and `print_table` prints two gold-side lines where it printed one),
     so 3,578 → 3,862 and no `architecture/` citation moved.
+    #4715's absent-arm streak appended after `main` the same way again (3,862 → 3,950), and
+    nothing above `main` grew, so `:128`, `:2844` and `:3097` still point where they should.
     Every `architecture/` citation therefore still lands, and only this total moved.
     """
     lines = SCRIPT.read_text(encoding="utf-8").splitlines()
-    assert len(lines) == 3862, (
-        f"eval/run_eval.py is {len(lines)} lines, not the 3,862 #4701 left it at by "
+    assert len(lines) == 3950, (
+        f"eval/run_eval.py is {len(lines)} lines, not the 3,950 #4715 left it at by appending "
+        "the absent-arm streak after `main`, on top of the 3,862 #4701 left it at by "
         "appending its 284-line gold-leakage block after `main`, on top of the 3,578 #4702 "
         "left (every `architecture/` line citation and this list were "
         "re-numbered to 3,131 on 2026-11-25, when #4399's "

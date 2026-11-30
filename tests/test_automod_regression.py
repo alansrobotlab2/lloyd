@@ -91,8 +91,9 @@ def test_the_skill_arm_metric_is_not_in_the_compared_set():
     The arm has no baseline history and no measured noise floor of its own — its corpus
     is `eval/skill_match_queries.yaml`, not the retrieval gold set `ZERO_NOISE`'s
     fingerprint describes. An armed metric graded against a σ measured on a different
-    question set is #1352's unjustified floor, and #4399's own step 6 says two nightly
-    runs are watched before the number counts as a trend line. The gate compares
+    question set is #1352's unjustified floor — and #4399's step 6 two-night watch is
+    discharged anyway (four nightly points, 2026-11-26..29), which changes nothing here:
+    discharging a watch is not a reason to arm a metric. The gate compares
     `ARMED_METRICS` and nothing else, so staying out of that tuple is the whole of what
     keeps an untrended arm from moving a promotion verdict.
     """
@@ -114,6 +115,42 @@ def test_a_skill_arm_collapse_cannot_move_a_promotion_verdict():
     assert not regressed, reasons
     assert reasons == []
     assert "skill_hit_at_1" not in detail, sorted(detail)
+
+
+def test_the_absent_streak_is_not_a_compared_metric_either():
+    """#4715 clause 5: `skill_arm_absent_streak` may not join `ARMED_METRICS`.
+
+    The streak the arm line gains counts NIGHTS, not turns, and it exists only to route a
+    standing absence to a human. Arming it would put a promotion verdict one stale label away
+    from a re-label nobody has done yet — the opposite of what #4399's report-only ruling is
+    for, and the same mistake `test_the_skill_arm_metric_is_not_in_the_compared_set` keeps the
+    rate from making. Pinned three ways: membership of `ARMED_METRICS`, a behavioural collapse
+    of the key alone through `R.evaluate`, and the absence of the name from the gate module
+    that reads that tuple.
+
+    Where both sides are, so this node is checkable from this file alone: `ARMED_METRICS` is
+    the tuple opened at `workers/sources/automod_regression.py:128` and closed on the next
+    line — seven names, ending `doc_recall_avg` — read by `evaluate` at its
+    `for key in ARMED_METRICS:`; the producer is `attach_skill_arm` in `eval/run_eval.py`,
+    which writes the key into `summary.overall`. To run only this: `pytest
+    tests/test_automod_regression.py -k absent_streak_is_not_a_compared_metric` — no GPU, and
+    no artifact read.
+    """
+    assert "skill_arm_absent_streak" not in R.ARMED_METRICS
+    cur = base(); cur["skill_arm_absent_streak"] = 7
+    was = base(); was["skill_arm_absent_streak"] = 0
+    regressed, reasons, detail = R.evaluate(cur, was, ZERO_NOISE)
+    assert not regressed, reasons
+    assert reasons == []
+    assert "skill_arm_absent_streak" not in detail, sorted(detail)
+    gate = (Path(__file__).resolve().parent.parent
+            / "workers" / "sources" / "automod_regression.py").read_text(encoding="utf-8")
+    assert "skill_arm_absent_streak" not in gate
+    # And the producer does publish it, so the two halves are pinned together rather than
+    # both quietly agreeing on a key neither side writes.
+    harness = (Path(__file__).resolve().parent.parent
+               / "eval" / "run_eval.py").read_text(encoding="utf-8")
+    assert "skill_arm_absent_streak" in harness
 
 
 def test_the_regression_source_never_names_the_skill_arm_metric():

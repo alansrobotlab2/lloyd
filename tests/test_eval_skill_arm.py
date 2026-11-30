@@ -453,3 +453,282 @@ def test_the_corpus_the_arm_scores_is_the_one_the_scorer_ships():
     import eval.run_eval as ev
     assert ev.SKILL_ARM_QUERIES == ROOT / "eval" / "skill_match_queries.yaml"
     assert ev.SKILL_ARM_QUERIES.is_file()
+
+
+# ══ #4715: routing an absence, so a second null night has an owner ══════════════
+#
+# #4399 shipped the disclosure ("Report the value, attribute nothing to it, gate nothing on
+# it") and the refusal (`check_labels` exits 2), but nothing between the refusal and a human:
+# task 82's acceptance is `tool_called: Bash`, two regexes over the ARTIFACT NAME and the
+# `matches_production_defaults` line, and all three pass on an absent arm. So one retired
+# skill made the scorer exit 2 and the nightly could read `skill=absent` forever. The streak
+# is what turns "forever" into "two nights, then an instruction on the line".
+#
+# Every node here runs on a planted baselines directory under tmp_path with the embedder
+# stubbed by the module's own fixture: no GPU, and NO READ of ~/lloyd-data/eval/baselines.
+
+#: The note a stale-label refusal records, as `score_skill_arm` raises it — `f"{n} stale skill
+#: label(s) in {path}, e.g. {label}"`. The escalation has to be able to carry a label, and this
+#: is the only failure shape that has one, so it is the one the fixtures use.
+STALE_NOTE = ("1 stale skill label(s) in /home/alansrobotlab/lloyd/eval/skill_match_queries.yaml"
+              ", e.g. retired-skill")
+
+
+def _nights(dirpath, *keys):
+    """Plant `nightly-*.json` artifacts, oldest first, each carrying the given key.
+
+    A key of `MISSING` writes an artifact with NO `skill_hit_at_1` key at all — the shape of a
+    pre-`01766790` night, which is the case a `.get(k) is None` test cannot tell from a null.
+    """
+    dirpath.mkdir(parents=True, exist_ok=True)
+    for i, key in enumerate(keys):
+        overall = {"turn_count": 100}
+        if key is not MISSING:
+            overall["skill_hit_at_1"] = key
+            overall["skill_arm_labelled_turns"] = 54
+        (dirpath / f"nightly-202611{20 + i:02d}-202611{20 + i:02d}-060507.json").write_text(
+            json.dumps({"summary": {"overall": overall}}), encoding="utf-8")
+    return dirpath
+
+
+MISSING = object()
+
+
+def test_the_streak_counts_null_nights_and_stops_at_a_key_that_is_absent(tmp_path):
+    """Clause 1: nulls count, a scored night ends it, and a MISSING key ends it too.
+
+    The middle case is the one that would burn the escalation forever. `nightly-20261122`
+    through `nightly-20261125` carry no `skill_hit_at_1` at all — the arm reached main at
+    `01766790` on 2026-11-25 — so a walk that reads "no key" as "null" walks off the end of
+    the history and prints the re-label instruction on every future night with a healthy arm.
+    A missing key means the corpus predates the arm; only a null means the arm refused.
+    """
+    import eval.run_eval as ev
+    streak = ev.skill_arm_absent_streak
+    # Nothing on disk at all: the night being written is the whole streak.
+    empty = _nights(tmp_path / "empty")
+    assert streak(empty, current_null=True) == 1
+    assert streak(empty, current_null=False) == 0, "a scored night is not a streak"
+    # Two null nights already published, so this one is the third.
+    two = _nights(tmp_path / "two", 0.7222, None, None)
+    assert streak(two, current_null=True) == 3
+    assert streak(two, current_null=False) == 0
+    # A scored night in between ends it, newest-first: only the one null above counts.
+    broken = _nights(tmp_path / "broken", None, None, 0.7222, None)
+    assert streak(broken, current_null=True) == 2
+    # And the design trap: an older night with NO KEY stops the walk rather than extending it.
+    prelanding = _nights(tmp_path / "pre", MISSING, MISSING, None, None)
+    assert streak(prelanding, current_null=True) == 3, (
+        "the walk must stop AT the keyless night and still count the two nulls above it")
+    keyless_top = _nights(tmp_path / "top", None, MISSING)
+    assert streak(keyless_top, current_null=True) == 1, (
+        "newest night carries no key: nothing is known about it, so nothing extends")
+    # An unreadable artifact is an unknown night, not an absent arm.
+    corrupt = _nights(tmp_path / "corrupt", None, None)
+    (corrupt / "nightly-20261120-20261120-060507.json").write_text("{not json", encoding="utf-8")
+    assert streak(corrupt, current_null=True) == 2, (
+        "the newest null counts, then the unreadable older night stops the walk")
+
+
+def test_the_streak_counts_this_night_once_and_the_walk_sees_only_written_nights(tmp_path):
+    """Clause 1: the current night is the `+1`, and the artifact in flight is not counted twice.
+
+    There is no `exclude` parameter because none is needed: `attach_skill_arm` runs BEFORE
+    `main` reaches `write_text`, so the night being written does not exist on disk while the
+    walk runs and `current_null` is the only place it can come from. The 2-then-3 pair below is
+    what pins it: a later refactor that moves the counting after the write sees its own night on
+    disk and answers 3 here, a night early. What the pair CANNOT see is a walk that writes, so
+    the directory is listed on both sides of a call — the streak is a read over the nightly
+    series, and a counter that left a file behind in `EVAL_BASELINES_DIR` would be picked up as
+    a night by the next run and count an absence that never happened.
+    """
+    import eval.run_eval as ev
+    nights = _nights(tmp_path / "one", 0.7222, None)
+    own = tmp_path / "one" / "nightly-20261201-20261201-060507.json"
+    assert ev.skill_arm_absent_streak(nights, current_null=True) == 2
+    listed = sorted(p.name for p in nights.iterdir())
+    ev.skill_arm_absent_streak(nights, current_null=True)
+    assert sorted(p.name for p in nights.iterdir()) == listed, (
+        "the walk is read-only: counting a standing absence may not write a night into, or "
+        "rename one out of, the series it is counting")
+    own.write_text(json.dumps({"summary": {"overall": {"skill_hit_at_1": None}}}),
+                   encoding="utf-8")
+    assert ev.skill_arm_absent_streak(nights, current_null=True) == 3, (
+        "once written it is a night like any other, and the same night written twice by hand "
+        "is the double-count the ordering above prevents")
+
+
+def test_the_writer_counts_the_night_it_is_writing_from_the_default_directory(
+        tmp_path, monkeypatch, fake_search, fixture_queries):
+    """Clause 1's seam: `attach_skill_arm` writes the streak, with no directory handed to it.
+
+    `main` never passes the helper a path — the statements between `attach_skill_arm` and
+    `write_text` are the window
+    `tests/test_eval_corpus_guard.py::test_the_re_stamp_moved_no_executable_line_of_the_eval_harness`
+    projects, and a new statement in that window is a changed executable line — so the walk has
+    to resolve `EVAL_BASELINES_DIR` when it runs, not when the module was imported. This points
+    that global at a fixture directory and reads the key back off the summary; a default bound
+    at import time would walk the real baselines and no fixture would ever be seen.
+
+    Both edges are asserted: two written null nights plus the night being refused now is 3, and
+    a scored arm is 0 written as a key, not omitted.
+    """
+    import eval.run_eval as ev
+    stale = tmp_path / "stale.yaml"
+    stale.write_text(yaml.safe_dump({"records": [
+        {"id": "sx1", "turn": FIXTURE_TURN, "expected_skills": ["retired-skill"]},
+    ]}), encoding="utf-8")
+    monkeypatch.setattr(ev, "EVAL_BASELINES_DIR", _nights(tmp_path / "two", None, None))
+    summary = {"overall": {}}
+    assert ev.attach_skill_arm(summary, enabled=True, queries_path=stale) is True
+    assert summary["overall"][ev.SKILL_ARM_KEY] is None
+    assert summary["overall"]["skill_arm_absent_streak"] == 3, (
+        "the two planted null nights plus the one being refused now")
+
+    monkeypatch.setattr(ev, "EVAL_BASELINES_DIR", _nights(tmp_path / "three", None, None))
+    scored = {"overall": {}}
+    ev.attach_skill_arm(scored, enabled=True, queries_path=fixture_queries)
+    assert scored["overall"][ev.SKILL_ARM_KEY] == ev.score_skill_arm(fixture_queries)["hit@1"], (\
+        "the stubbed scorer's own number, not one this test invented")
+    assert scored["overall"]["skill_arm_absent_streak"] == 0, (
+        "a scored arm writes 0 rather than no key: 'the walk ran and found nothing' is a "
+        "different fact from a missing key")
+
+    monkeypatch.setattr(ev, "EVAL_BASELINES_DIR", tmp_path / "never-written")
+    bare = {"overall": {}}
+    ev.attach_skill_arm(bare, enabled=True, queries_path=fixture_queries)
+    assert bare["overall"]["skill_arm_absent_streak"] == 0, (
+        "a baselines directory that does not exist yet is an empty history, not an error")
+
+
+def test_the_absent_line_stays_itself_until_the_second_absent_night():
+    """Clause 2: streak 0 and 1 print exactly the two spellings that shipped before #4715.
+
+    The skill quotes both lines "exact, spaces included", so the empty tail is not a style
+    choice — a first null night must read like every null night ever printed, and only the
+    second one adds an instruction. The scored line is asserted byte-for-byte against the
+    literal this file already pins, with no streak field present at all.
+    """
+    import eval.run_eval as ev
+    scored = {ev.SKILL_ARM_KEY: 0.5, ev.SKILL_ARM_LABELLED_KEY: 2, ev.SKILL_ARM_NAME_KEY: "tool"}
+    for streak in (None, 0, 1):
+        with_streak = dict(scored, skill_arm_absent_streak=streak)
+        assert ev.skill_arm_line(with_streak) == (
+            "         skill arm: skill=0.5  (hit@1 over 2 labelled turns, arm=tool)")
+    absent = {ev.SKILL_ARM_KEY: None, ev.SKILL_ARM_NOTE_KEY: STALE_NOTE}
+    for streak in (None, 0, 1):
+        assert ev.skill_arm_line(dict(absent, skill_arm_absent_streak=streak)) == (
+            f"         skill arm: skill=absent ({STALE_NOTE})"), (
+            "the prefix, the two-space indent and the parenthesis are what SKILL.md quotes")
+    assert ev._skill_arm_relabel({ev.SKILL_ARM_KEY: None}) == ""
+    assert ev._skill_arm_relabel({"skill_arm_absent_streak": 1}) == ""
+
+
+def test_the_second_absent_night_prints_the_relabel_instruction():
+    """Clause 2: at streak 2 the line keeps its prefix and names what the note recorded.
+
+    `skill=absent` alone has no owner: the nightly's acceptance passes on it, and the skill's
+    only instruction was "report it, attribute nothing". From the second consecutive absence
+    the line itself carries what to do. It points at `skill_arm_note` rather than at "the
+    label" because a stale-label refusal is the only failure that HAS a label — an unreadable
+    corpus or an embedder that never answers carries exception text with none, so an
+    instruction that demanded one would be unprintable on exactly the nights it is needed.
+    """
+    import eval.run_eval as ev
+    line = ev.skill_arm_line({ev.SKILL_ARM_KEY: None, ev.SKILL_ARM_NOTE_KEY: STALE_NOTE,
+                             "skill_arm_absent_streak": 3})
+    assert line.startswith(f"         skill arm: skill=absent ({STALE_NOTE})"), line
+    assert "RE-LABEL OWED" in line
+    assert "3 nightly artifacts" in line, "the count it escalates on is the count it prints"
+    assert "eval/skill_match_queries.yaml" in line
+    assert "active_skill_names()" in line
+    assert "skills/retrieval-eval/SKILL.md" in line, "the line has to say where the runbook is"
+    assert line.endswith(f"the artifact recorded it: {STALE_NOTE}.")
+    # A failure with no label in it still prints, and still says what it pointed at.
+    unlabelled = ev.skill_arm_line({ev.SKILL_ARM_KEY: None,
+                                    ev.SKILL_ARM_NOTE_KEY: "embed endpoint unreachable",
+                                    "skill_arm_absent_streak": 2})
+    assert "RE-LABEL OWED" in unlabelled
+    assert "embed endpoint unreachable" in unlabelled
+    # The no-note night, pinned to its exact bytes at both ends: the prefix falls back to
+    # `the arm reported no value` and the tail to `no note`, and neither is a substring test.
+    no_note = ev.skill_arm_line({ev.SKILL_ARM_KEY: None, "skill_arm_absent_streak": 2})
+    assert no_note.startswith("         skill arm: skill=absent (the arm reported no value)"), \
+        no_note
+    assert no_note.endswith("as the artifact recorded it: no note."), no_note
+    assert ev.SKILL_ARM_ABSENT_STREAK_ESCALATES_AT == 2
+
+
+def _arm_refusing(monkeypatch):
+    """Stand the skill-arm scorer in for an embedder that never answers (#4399's shape)."""
+    import eval.run_eval as ev
+
+    def refuse(*a, **k):
+        raise RuntimeError("embedder did not answer")
+
+    monkeypatch.setattr(ev, "score_skill_arm", refuse)
+
+
+def test_the_first_absent_night_writes_a_streak_and_prints_no_escalation(tmp_path, monkeypatch,
+                                                                        capsys):
+    """Clauses 1+2 across the real seam, healthy side of the threshold.
+
+    Everything above is one function in one process; what reaches a human is the artifact and
+    stdout from `main`. This drives the shipped driver with the arm refusing and an empty
+    baselines directory: the artifact must carry the streak at 1, and the printed line must
+    still be the pre-#4715 absent spelling with no instruction on it.
+    """
+    _arm_refusing(monkeypatch)
+    blob = _drive_a_nightly(tmp_path, monkeypatch, "nightly-current", ["--skill-arm"])
+    page = capsys.readouterr().out.splitlines()
+    overall = blob["summary"]["overall"]
+    assert overall["skill_hit_at_1"] is None
+    assert overall["skill_arm_absent_streak"] == 1, (
+        "the fixture baselines dir held no prior nightly, so this night is the whole streak")
+    arm = [ln for ln in page if "skill arm:" in ln]
+    assert len(arm) == 1, page
+    assert arm[0].startswith("         skill arm: skill=absent (")
+    assert "re-label" not in arm[0], "a FIRST absence must not escalate"
+
+
+def test_a_second_absent_night_escalates_through_the_real_driver(tmp_path, monkeypatch, capsys):
+    """Clause 2 through `main`: one null night already on disk, this one refusing, so 2.
+
+    The walk sees the planted night and `current_null` adds the one being scored, landing on
+    the threshold exactly. The tail names the reason the stub produced, which is all an absence
+    can name, and it rides AFTER the byte-fixed prefix the skill quotes.
+    """
+    _nights(tmp_path / "baselines", None)
+    _arm_refusing(monkeypatch)
+    blob = _drive_a_nightly(tmp_path, monkeypatch, "nightly-current", ["--skill-arm"])
+    page = capsys.readouterr().out.splitlines()
+    overall = blob["summary"]["overall"]
+    assert overall["skill_arm_absent_streak"] == 2
+    arm = [ln for ln in page if "skill arm:" in ln]
+    assert len(arm) == 1, page
+    assert "embedder did not answer" in arm[0], (
+        "the printed instruction must name what skill_arm_note recorded")
+    assert "  → RE-LABEL OWED: the skill arm has now been absent 2 nightly artifacts " \
+        "running." in arm[0], arm[0]
+
+
+def test_the_scored_line_a_nightly_writes_is_untouched_by_the_streak(tmp_path, monkeypatch,
+                                                                    capsys, fake_search):
+    """Clause 5 for the live path: a scoring arm prints the SAME bytes and a streak of 0.
+
+    The arm scores today (0.7222 over 54 labelled turns), so the only nightly that runs this
+    code at first is a healthy one. Its printed line is compared to the line `skill_arm_line`
+    builds from its own artifact rather than to a literal, so the claim is that the streak
+    changed nothing on the scored path, and its artifact carries 0 — a key that says the walk
+    ran and found nothing, not a missing key.
+    """
+    import eval.run_eval as ev
+    _nights(tmp_path / "baselines", None)          # a history, so the walk genuinely runs
+    blob = _drive_a_nightly(tmp_path, monkeypatch, "nightly-scored", ["--skill-arm"])
+    page = capsys.readouterr().out.splitlines()
+    overall = blob["summary"]["overall"]
+    assert overall["skill_hit_at_1"] is not None
+    assert overall["skill_arm_absent_streak"] == 0
+    arm = [ln for ln in page if "skill arm:" in ln]
+    assert arm == [ev.skill_arm_line(overall)], (arm, ev.skill_arm_line(overall))
+    assert "re-label" not in arm[0]
