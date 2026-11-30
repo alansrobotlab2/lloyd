@@ -669,6 +669,285 @@ def test_a_closed_row_lets_the_next_filing_through(tmp_path, board_factory):
         "suppressed by the row the last one closed")
 
 
+# ── #4722: an all-clear must not cool down the family it just cleared ────────────
+#
+# #4428 armed the cooldown on ANY exact-name row the board says is closed, and #3757 closes
+# one on every all-clear. Composed, those two guards produce the one case neither was
+# written for: a self-clearing incident leaves a closed row AND a fresh filing record
+# behind, so the next byte-identical outage of the same family inside
+# `BACKLOG_FILING_COOLDOWN_SECONDS` files nothing — silencing exactly the recurrence #3757
+# exists to let through.
+#
+# The pair is on the board. `backlog/4604-*.md` (`created: '2026-11-26T20:35:04.723536'`)
+# and `backlog/4641-*.md` (`created: '2026-11-27T14:58:56.374084'`) are 18 h 24 m apart,
+# each `completed` 8-9 s after it was created, and their bodies differ only in the
+# `HEAD is <sha>` line. That alert's body carries no wall-clock stamp, so with HEAD unmoved
+# between two outages of one program the two firings are byte-for-byte one filing — which
+# is all the cooldown keys on.
+
+
+def _self_cleared_filing(tmp_path: Path, board_factory):
+    """A delivered filing, then THIS guardian's own all-clear closing the row it filed.
+
+    Nothing is hand-written. The filing is a real `alert` fan-out whose POST the board
+    confirmed, so the digest in `BACKLOG_FILING_STATE_NAME` is the digest of the bytes that
+    crossed the wire; the close is a real `resolve` over the sealed incident, so whatever the
+    all-clear records into that file is what the running guardian records. The stand-in
+    MOVES the row it is named (`apply_closes`), so the board afterwards holds what #3757
+    leaves behind: an exact-name row outside `voiceloss.OPEN_STATUSES`.
+
+    Returns the board, the state dir, the `Notifier` that did both halves, and the
+    `description` bytes of the filing that landed. A node's second firing re-posts those
+    bytes verbatim, so "byte-identical recurrence" is something the node asserts rather than
+    something it claims.
+    """
+    board = board_factory(rows=[], apply_closes=True)
+    state_dir = tmp_path / "state"
+    n = _resolving_notifier(state_dir, board.url)
+
+    assert n.alert("error", SERVICE_DOWN_TITLE, BODY, needs_human=True)["backlog"] is True
+    assert [p for p in board.post_paths if p == CREATE_PATH] == [CREATE_PATH]
+    posted = board.posts[0]["description"]
+
+    board.rows = [{"id": 4604, "name": SERVICE_DOWN_NAME, "status": "draft"}]
+    n.resolve(SERVICE_DOWN_TITLE, NOTE)
+    assert board.rows[0]["status"] not in voiceloss.OPEN_STATUSES, (
+        "the all-clear did not take the row out of the OPEN set, so a node built on this "
+        "would be watching the plain open-copy guard rather than the cooldown")
+
+    return board, state_dir, n, posted
+
+
+def _creates(board) -> list[dict]:
+    """The bodies POSTed to `task-create`, i.e. the items that actually got filed."""
+    return [body for path, body in zip(board.post_paths, board.posts)
+            if path == CREATE_PATH]
+
+
+def test_an_all_clear_close_does_not_cool_down_the_family_it_just_cleared(
+        tmp_path, board_factory):
+    """#4722 clause 1: a row this guardian closed is no reason to stay silent.
+
+    This is the ordinary life of the service-down family: file, self-clear ten seconds
+    later, go down again. The second firing re-posts the first one's bytes, so the only
+    thing that could suppress it is #4428's cooldown — and that cooldown was armed by a
+    filing whose row the guardian itself closed, which is the case #4428's owed ruling says
+    must not silence anything. The record has to show WHY it filed, not merely that it did:
+    a `retracted_at` stamp in the entry that already existed, and no suppression booked.
+
+    Both stamps are `gstate.now_iso()` — `%Y-%m-%dT%H:%M:%SZ`, one clock, one format — so
+    comparing them as STRINGS is comparing them as times, which is why this node does not
+    reach for the module's own parser and agree with it.
+    """
+    board, state_dir, n, posted = _self_cleared_filing(tmp_path, board_factory)
+    stored = _filed_record(state_dir)["filed"][SERVICE_DOWN_NAME]
+    assert isinstance(stored.get("retracted_at"), str) and stored["retracted_at"].endswith("Z"), (
+        f"the all-clear left no `gstate.now_iso()` retraction stamp in the entry it "
+        f"decorated, so nothing tells this close from a person's: {stored}")
+    assert stored["retracted_at"] >= stored["filed_at"], (
+        f"the retraction `{stored['retracted_at']}` is older than the filing "
+        f"`{stored['filed_at']}` it is stamped over, so it spends nothing")
+
+    assert n._backlog_task(SERVICE_DOWN_TITLE, posted, "", "") is True, (
+        "a byte-identical refiring after the guardian's own all-clear filed nothing: the "
+        "close that was #3757's fix armed #4428's cooldown over the family it cleared")
+
+    creates = _creates(board)
+    assert len(creates) == 2, (
+        f"expected exactly one new filing on top of the first, got {len(creates)}")
+    assert creates[1]["description"] == creates[0]["description"], (
+        "the two creates are not the same bytes, so this node is not the recurrence #4722 "
+        "is about")
+    assert SERVICE_DOWN_NAME not in _record(state_dir).get("suppressed", {}), (
+        "the exemption filed AND booked a suppression: the record would read a filing that "
+        "was skipped")
+
+
+def test_a_close_the_guardian_did_not_post_still_cools_the_family_down(
+        tmp_path, board_factory):
+    """#4722 clause 2: the exemption is for the guardian's OWN close, and nobody else's.
+
+    One difference from clause 1's node, and it is the whole clause: the row moves to
+    `done` with no `resolve` anywhere, which is what a person closing it, or a landed fix
+    closing it, leaves behind. Nothing stamps a retraction, so the cooldown has to keep
+    working exactly as #4428 shipped it — four incidents re-filed the identical item
+    minutes after a CLOSED copy (#3227→#3231 at 42m37s, #3551→#3558 at 23m19s,
+    #1346→#1350 at 1h09m, #4239→#4244 at 23m16s), and a blanket exemption for closed rows
+    would put all four back on the board.
+    """
+    board = board_factory(rows=[])
+    state_dir = tmp_path / "state"
+    n = _resolving_notifier(state_dir, board.url)
+
+    assert n.alert("error", SERVICE_DOWN_TITLE, BODY, needs_human=True)["backlog"] is True
+    posted = board.posts[0]["description"]
+    board.rows = [{"id": 4239, "name": SERVICE_DOWN_NAME, "status": "done"}]
+
+    assert n._backlog_task(SERVICE_DOWN_TITLE, posted, "", "") is False, (
+        "a closed row nobody in the guardian closed let a byte-identical refiring through")
+
+    assert len(_creates(board)) == 1
+    rec = _record(state_dir)["suppressed"][SERVICE_DOWN_NAME]
+    assert {"count", "first_seen", "last_seen"} <= set(rec), (
+        "a cooldown suppression has to be countable in the same shape an open-row "
+        f"suppression is: {rec}")
+    assert rec["count"] == 1
+    assert "retracted_at" not in _filed_record(state_dir)["filed"][SERVICE_DOWN_NAME], (
+        "an absent retraction is what makes this the suppress half; if something stamped "
+        "one here, clause 1's exemption would apply to a person's close too")
+
+
+def test_the_filing_an_all_clear_exemption_let_through_re_arms_the_cooldown(
+        tmp_path, board_factory):
+    """#4722 clause 3: the exemption is spent by the filing it produced.
+
+    Without this the fix would be a mute pointed the other way: an all-clear would un-cool
+    the family permanently and every later identical firing would file, which is the harm
+    #4428 was built to stop. The re-arming is not a second mechanism — the delivered filing
+    rewrites the entry with a fresh `filed_at` and no `retracted_at`, which is why the node
+    asserts that key is gone before it asserts the second suppression. Nothing closes the
+    new row between the two firings, so the suppression below has one cause.
+    """
+    board, state_dir, n, posted = _self_cleared_filing(tmp_path, board_factory)
+
+    assert n._backlog_task(SERVICE_DOWN_TITLE, posted, "", "") is True
+    assert len(_creates(board)) == 2
+    assert "retracted_at" not in _filed_record(state_dir)["filed"][SERVICE_DOWN_NAME], (
+        "the delivered filing kept the retraction stamp on its own entry, so a third "
+        "identical firing would be exempted by a close that predates it")
+
+    assert n._backlog_task(SERVICE_DOWN_TITLE, posted, "", "") is False, (
+        "the guard did not re-arm: with no new close since, the third identical firing "
+        "inside the window is the duplicate #4428 exists to suppress")
+    assert len(_creates(board)) == 2
+    assert SERVICE_DOWN_NAME in _record(state_dir)["suppressed"]
+
+
+def test_a_restart_after_the_all_clear_still_files_the_byte_identical_refiring(
+        tmp_path, board_factory):
+    """#4722 clause 4: the exemption is a fact about the state dir, not about this process.
+
+    The guardian is a long-lived unit, but every promotion restarts it, and the outage that
+    matters can be the one after the restart. The notifier here has never seen the incident:
+    it is built over the same `state_dir` AFTER the stamp was written, and `_notifier` rather
+    than `_resolving_notifier` because only the backlog channel is under test — everything it
+    knows about the all-clear is bytes it reads back.
+    """
+    board, state_dir, _n, posted = _self_cleared_filing(tmp_path, board_factory)
+    fresh = _notifier(state_dir, board.url)
+
+    assert fresh._backlog_task(SERVICE_DOWN_TITLE, posted, "", "") is True, (
+        "a fresh Notifier over the same state dir suppressed the byte-identical refiring, "
+        "so the retraction is being held in memory instead of on disk")
+
+    assert len(_creates(board)) == 2
+
+
+def test_a_retraction_stamp_this_guardian_cannot_read_is_read_as_a_retraction(
+        tmp_path, board_factory):
+    """#4722 clause 5: an unreadable stamp costs the cooldown, never the channel.
+
+    Six states of one key, each over a closed exact-name row and a fresh filing record
+    whose digest matches these bytes. Two of them suppress. ABSENT is the important one: a
+    person or an automod landing closed that row, so there is no retraction and #4428 holds.
+    A stamp that PREDATES the filing suppresses too, because it belongs to an earlier
+    delivery and cannot speak for this row. A stamp that is not a date, one that is not a
+    string, one that is present-but-null, and one that lands in the SAME SECOND as the
+    filing all file — the last on the reading #4722 asks for ("at least as new"), and the
+    three unreadable ones on the guard's own standing rule: its docstring says every
+    inability to decide answers False and that "the only failure it must never produce is
+    silence", which is the same rule `_stamp_age_seconds` already applies to a corrupt
+    `filed_at`. A state dir per state, because a record written by one round would answer
+    the next.
+    """
+    now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    an_hour_ago = (datetime.now(timezone.utc) - timedelta(hours=1)
+                   ).strftime("%Y-%m-%dT%H:%M:%SZ")
+    states = (("absent", False), ("not a date", True),
+              ("not a string", True), ("present but null", True),
+              ("same second as the filing", True), ("predates the filing", False))
+    for i, (state, files) in enumerate(states):
+        state_dir = tmp_path / f"s{i}"
+        board = board_factory(rows=[{"id": 4641, "name": SERVICE_DOWN_NAME,
+                                    "status": "done"}])
+        n = _notifier(state_dir, board.url)
+        _note_filing(state_dir, SERVICE_DOWN_NAME, BODY, age_seconds=60)
+        path = state_dir / notify.BACKLOG_FILING_STATE_NAME
+        data = json.loads(path.read_text())
+        entry = data["filed"][SERVICE_DOWN_NAME]
+        if state == "not a date":
+            entry["retracted_at"] = "the day before yesterday"
+        elif state == "not a string":
+            entry["retracted_at"] = 1764460000
+        elif state == "present but null":
+            entry["retracted_at"] = None
+        elif state == "same second as the filing":
+            entry["retracted_at"] = entry["filed_at"]
+        elif state == "predates the filing":
+            entry["retracted_at"] = an_hour_ago
+            assert entry["retracted_at"] < entry["filed_at"] < now_iso
+        path.write_text(json.dumps(data))
+
+        assert n._backlog_task(SERVICE_DOWN_TITLE, BODY, "", "") is files, (
+            f"a retraction stamp in state {state!r} produced the wrong outcome; only an "
+            "ABSENT stamp means the close was not the guardian's")
+        assert len(_creates(board)) == (1 if files else 0), state
+
+
+def test_an_all_clear_with_no_filing_record_writes_no_filing_record(tmp_path,
+                                                                   board_factory):
+    """The exemption decorates a filing; it can never invent one.
+
+    `_retract_board_item` closes EVERY exact-name OPEN row, including one a person filed or
+    an older process filed, for which this guardian holds no `filed[<name>]` entry at all.
+    Stamping into a freshly created entry would put names in the filing record that were
+    never filings — the file the cooldown reads and `#4428`'s own witness of what it has
+    silenced. The row is closed either way: a missing record costs the exemption, never the
+    close.
+    """
+    board = board_factory(rows=[{"id": 3755, "name": SERVICE_DOWN_NAME,
+                                "status": "draft"}], apply_closes=True)
+    state_dir = tmp_path / "state"
+    n = _resolving_notifier(state_dir, board.url)
+    n.alert(LEVEL, SERVICE_DOWN_TITLE, BODY)
+
+    n.resolve(SERVICE_DOWN_TITLE, NOTE)
+
+    assert len(_closes(board)) == 1, (
+        "the close is #3757's property and must not depend on a filing record existing")
+    assert board.rows[0]["status"] not in voiceloss.OPEN_STATUSES
+    assert not (state_dir / notify.BACKLOG_FILING_STATE_NAME).exists(), (
+        "the all-clear created a filing record for a filing it never made")
+
+
+def test_a_retraction_stamp_that_cannot_be_written_does_not_cost_the_close(
+        tmp_path, board_factory, monkeypatch):
+    """The stamp is a record, so it may fail and must never raise or block.
+
+    `_note_backlog_filing` and `_note_backlog_skip` both state that a state dir which cannot
+    be written costs at most the record and must not cost the thing that already happened;
+    this is the same fail-safe on the third writer of the filing file. Here the write raises
+    `OSError`, which is what a read-only mount or a full disk looks like from here. The close
+    is a POST to another process and the seal is a note, so neither may inherit that failure.
+    """
+    import gstate
+
+    board, state_dir, n, _posted = _self_cleared_filing(tmp_path, board_factory)
+    board.rows = [{"id": 4605, "name": SERVICE_DOWN_NAME, "status": "draft"}]
+    n.alert(LEVEL, SERVICE_DOWN_TITLE, f"{BODY} (second incident)")
+
+    def boom(*a, **kw):
+        raise OSError("state dir is read-only")
+
+    monkeypatch.setattr(gstate, "write_json_atomic", boom)
+    n.resolve(SERVICE_DOWN_TITLE, NOTE)
+
+    assert len(_closes(board)) == 2, (
+        "a stamp write that raised took the close with it, so the row went on asserting a "
+        "down service and silencing the next filing")
+    assert board.rows[0]["status"] not in voiceloss.OPEN_STATUSES
+
+
 def _quoted_title() -> str:
     """The alert's own title, as it appears inside ANOTHER incident's body.
 

@@ -515,8 +515,11 @@ BACKLOG_FILING_COOLDOWN_SECONDS = 24 * 3600.0
 #: a pure record — `_note_backlog_skip`'s own docstring is explicit that reading it back
 #: would let a skip outlive the item that justified it. This file is the one place a filing
 #: IS an input, and only ever as an age plus a content digest of a filing this process made
-#: itself. That is also what keeps #3757's retraction honest: `resolve` closing a row is
-#: not a filing, so an all-clear writes nothing here and cannot silence its own family.
+#: itself. Which is why #3757's retraction has to be written HERE rather than inferred from
+#: the board: two writers touch this file, `_note_backlog_filing` on a delivery and
+#: `_note_backlog_retraction` on a close this process posted, and the second one is the only
+#: thing that tells an all-clear's close from a person's. Without `retracted_at` the cooldown
+#: armed on any closed row and silenced the recurrence the all-clear exists to un-mute (#4722).
 #: Never raises, and an unreadable or missing copy of it means FILE.
 BACKLOG_FILING_STATE_NAME = "backlog-filed.json"
 
@@ -532,16 +535,20 @@ def _filing_fingerprint(description: str) -> str:
     return hashlib.sha256(description.encode("utf-8", "replace")).hexdigest()
 
 
-def _stamp_age_seconds(stamp) -> float | None:
-    """How many seconds ago a `gstate.now_iso()` stamp was written, or None.
+def _stamp_instant(stamp) -> datetime | None:
+    """A `gstate.now_iso()` stamp as an aware UTC instant, or None when it is unreadable.
 
     `None` is the answer for anything this cannot read — a missing key, a non-string, an
-    unparseable date — and every `None` means "no cooldown, file". Both sides of this
-    comparison are UTC: `gstate.now_iso()` writes `datetime.now(timezone.utc) … + "Z"`, and
-    a stamp that carries no offset is treated as UTC too, because that is what every
-    front-matter stamp on this machine is (app/backlog_move.py:42-48). An unparseable stamp
-    is never guessed at: `now - <something invented>` is how a corrupt file silences a
-    channel for a day.
+    unparseable date. Both sides of every comparison below are UTC: `gstate.now_iso()` writes
+    `datetime.now(timezone.utc) … + "Z"`, and a stamp that carries no offset is treated as UTC
+    too, because that is what every front-matter stamp on this machine is
+    (app/backlog_move.py:42-48). An unparseable stamp is never guessed at.
+
+    This is the parser; `_stamp_age_seconds` is the one clock read built on top of it. Two
+    stamps are compared THROUGH here and never by comparing two ages, because `now_iso()` is
+    second-granular: two stamps written in one instant come back as equal STRINGS, while two
+    ages measured from them are taken at two different microseconds and can come back either
+    way round.
     """
     if not isinstance(stamp, str) or not stamp.strip():
         return None
@@ -554,6 +561,19 @@ def _stamp_age_seconds(stamp) -> float | None:
         return None
     if when.tzinfo is None:
         when = when.replace(tzinfo=timezone.utc)
+    return when
+
+
+def _stamp_age_seconds(stamp) -> float | None:
+    """How many seconds ago a `gstate.now_iso()` stamp was written, or None.
+
+    One clock read on top of `_stamp_instant`'s parsing, so the rules about what counts as
+    unreadable live in one place. Every `None` means "no cooldown, file": `now - <something
+    invented>` is how a corrupt file silences a channel for a day.
+    """
+    when = _stamp_instant(stamp)
+    if when is None:
+        return None
     return (datetime.now(timezone.utc) - when).total_seconds()
 
 
@@ -1517,11 +1537,26 @@ class Notifier:
         items only because the route wrote the actor for them.
 
         The row still LEAVES the OPEN set, and that is not incidental — it is #3757's
-        property, which `cc491a7a` shipped and which this round must not quietly trade
+        property, which `cc491a7a` shipped and which #4699's round was told not to trade
         away. `_open_duplicate_on_board` suppresses a filing while an exact-name row
         stands OPEN, so a close weakened into a comment would re-mute the next genuine
         outage of the same family. `tests/test_guardian_alert_dedupe.py::
         test_a_closed_row_lets_the_next_filing_through` pins both edges on one board.
+
+        Leaving the OPEN set, however, is only half of what a delivered close now records.
+        #4428 arrived after #3757 and armed its cooldown on ANY exact-name row the board
+        reports as closed, so a close that took a row out of the OPEN set also took the
+        family's next byte-identical firing with it — and that pair is on the board,
+        `backlog/4604`→`backlog/4641` at 18 h 24 m apart with bodies differing only in the
+        HEAD-sha line. So every close delivered here stamps the retraction into that name's
+        filing record (`_note_backlog_retraction`), which is what lets
+        `_recent_filing_matches` spend a cooldown it has already earned instead of arming a
+        new one. A stamp failure cannot undo the close, and a name this guardian never filed
+        gets no stamp at all.
+        `tests/test_guardian_alert_dedupe.py::
+        test_an_all_clear_close_does_not_cool_down_the_family_it_just_cleared` pins the
+        stamp, and `test_a_retraction_stamp_that_cannot_be_written_does_not_cost_the_close`
+        pins which of the two a failed write is allowed to cost.
 
         An unreadable board, an unimportable status vocabulary, or a row with no usable
         `id` all answer 0 and post nothing. That is the fail-closed direction for a
@@ -1554,6 +1589,10 @@ class Notifier:
                 continue                  # no addressable row: never post `id: null`
             if self._post_board_close(row_id, reason):
                 closed += 1
+                # Once per delivered close, and only once is needed: the stamp is one value
+                # per name, so a family with four duplicate rows (#2080's shape) writes the
+                # same instant four times rather than anything different.
+                self._note_backlog_retraction(name)
         return closed
 
     def _post_board_close(self, row_id: int, reason: str) -> bool:
@@ -1948,10 +1987,14 @@ class Notifier:
                              and not isinstance(row_id, bool)
                              and row_id > 0)
                 # Recorded only on the delivery, and recorded from the bytes that were
-                # posted (#4428). This is the sole writer of `BACKLOG_FILING_STATE_NAME`,
-                # which is what keeps #3757's retraction honest: `resolve` closing a row is
-                # not a filing, writes nothing here, so an all-clear can never arm a
-                # cooldown over its own family.
+                # posted (#4428). This is one of two writers of `BACKLOG_FILING_STATE_NAME`.
+                # It is the one that ARMS a cooldown: from this moment a byte-identical
+                # refiring of `item_name` inside `BACKLOG_FILING_COOLDOWN_SECONDS` suppresses
+                # whenever the board shows a closed row of that name. The other writer,
+                # `_note_backlog_retraction`, is what SPENDS one — #3757's all-clear closes
+                # the very row this filing created, and #4428 keys its suppression on any
+                # closed row, so without that second stamp the guardian's own clearance would
+                # cool down the family it just declared healthy (#4722).
                 if delivered:
                     self._note_backlog_filing(item_name, description)
                 return delivered
@@ -2015,13 +2058,17 @@ class Notifier:
         and the import failing answers False for the same reason everything else
         undecided does.
 
-        A CLOSED exact-name row suppresses on a stricter pair (#4428). It is not enough
-        that the row is `done` — #3757 puts it there so the NEXT real outage of the family
-        can file — so this branch also requires that this guardian filed that name inside
-        `BACKLOG_FILING_COOLDOWN_SECONDS` and that the `description` it posted digests the
-        same as this firing's. Byte equality is the whole point: `#4239` and `#4244` shared
+        A CLOSED exact-name row suppresses on a stricter trio (#4428, then #4722). It is not
+        enough that the row is `done` — #3757 puts it there so the NEXT real outage of the
+        family can file — so this branch also requires that this guardian filed that name
+        inside `BACKLOG_FILING_COOLDOWN_SECONDS` and that the `description` it posted digests
+        the same as this firing's. Byte equality is the whole point: `#4239` and `#4244` shared
         a title and differed only in the shadow paths each hour measured, and a cooldown
-        keyed on the name alone would have silenced the second of them.
+        keyed on the name alone would have silenced the second of them. And third, since
+        #4722: that this guardian did not close the row itself. `_retract_board_item` moves
+        one out of the OPEN set on every all-clear, so a closed row is also the residue of an
+        incident that went healthy, and suppressing on that would mute the exact recurrence
+        #3757 reopens the channel for. `_recent_filing_matches` is where all three are read.
 
         Every inability to decide answers False, and False means the alert files.
         That is the point: the only failure this guard can produce is a duplicate,
@@ -2052,23 +2099,40 @@ class Notifier:
                     and self._recent_filing_matches(name, description))
 
     def _recent_filing_matches(self, name: str, description: str) -> bool:
-        """True when THIS guardian posted `name` with these bytes inside the cooldown.
+        """True when THIS guardian posted `name` with these bytes inside the cooldown,
+        and has not since closed the row that filing created.
 
-        The record is `BACKLOG_FILING_STATE_NAME`, written only by `_note_backlog_filing`
-        on a delivery the board confirmed. Three things must hold and each one is a
-        different reason not to suppress: a filing recorded for THIS exact name, its stored
-        digest equal to this firing's, and its `gstate.now_iso()` stamp young enough.
+        Three things must hold and each one is a different reason not to suppress: a filing
+        recorded for THIS exact name, its stored digest equal to this firing's, and its
+        `gstate.now_iso()` stamp young enough. A fourth then has to survive: that the row is
+        still closed for the reason it was closed.
+
+        The record is `BACKLOG_FILING_STATE_NAME`, written by `_note_backlog_filing` on a
+        delivery the board confirmed and decorated by `_note_backlog_retraction` when this
+        process closes the row a filing of ours created (#4722). That decoration is what the
+        last branch below reads. #3757 moves an exact-name row out of the OPEN set on every
+        all-clear so the NEXT genuine outage of the family can file, and #4428 armed its
+        cooldown on ANY closed exact-name row; composed, those two guards silenced exactly
+        the recurrence #3757 exists to let through — the live pair `backlog/4604`→`backlog/4641`
+        is 18 h 24 m apart with bodies differing only in their `HEAD is <sha>` line. So a
+        retraction stamped at or after the filing SPENDS the cooldown instead of arming it,
+        and the filing that gets through rewrites the entry with a fresh `filed_at` and no
+        retraction, which is what re-arms the guard. A close this guardian did not post
+        (an absent `retracted_at`) is not a retraction, and the cooldown holds as shipped.
 
         The age is read from the guardian's own stamp and never from the board, because no
         route exposes a close instant (`_row_from` ships `completed` as a bool at
         `app/routers/backlog.py:458`, `?done_since=` is day-granular at :548) and the one
-        field that looks like one moves on every activity append. Both clocks here are the
-        same one — `gstate.now_iso()` on both sides of the write — so no conversion is
+        field that looks like one moves on every activity append. All the clocks here are
+        the same one — `gstate.now_iso()` on every side of every write — so no conversion is
         involved and none can drift.
 
         A missing file, bytes that are not JSON, an entry of the wrong shape, an absent or
-        unparseable stamp, an absent digest: all answer False, which files. A cooldown that
-        could be armed by corrupt state is a mute with extra steps.
+        unparseable `filed_at`, an absent digest: all answer False, which files. A cooldown
+        that could be armed by corrupt state is a mute with extra steps. An unreadable
+        `retracted_at` goes the same way on purpose: it answers False too, which files. Both
+        readings cost the cooldown and neither can silence the channel, which is the rule
+        `_open_duplicate_on_board` states for every inability to decide.
         """
         try:
             import gstate
@@ -2087,9 +2151,77 @@ class Notifier:
             if stored != _filing_fingerprint(description):
                 return False
             age = _stamp_age_seconds(prior.get("filed_at"))
-            return age is not None and age <= BACKLOG_FILING_COOLDOWN_SECONDS
+            if age is None or age > BACKLOG_FILING_COOLDOWN_SECONDS:
+                return False
+            # Presence, not truthiness: a key holding `null` is a stamp this cannot read,
+            # which is the fail-open half below, while a key that is not there at all is the
+            # one state that means "nobody in the guardian closed this row".
+            if "retracted_at" not in prior:
+                return True
+            # The two STAMPS are compared, never two ages. `now_iso()` is second-granular, so
+            # an incident that files and clears itself inside one second — the #3757 witness is
+            # ten seconds, a test's is four milliseconds — writes two EQUAL strings, and an
+            # age-vs-age comparison resolves that tie by the microseconds between its own two
+            # `now()` reads. That is a coin flip on the load-bearing case.
+            filed_at = _stamp_instant(prior.get("filed_at"))
+            retracted_at = _stamp_instant(prior.get("retracted_at"))
+            if filed_at is None or retracted_at is None:
+                return False
+            # Only a retraction that PREDATES this filing leaves the cooldown standing: such
+            # a stamp belongs to an earlier delivery, so this row was closed for some other
+            # reason. Equal or newer means this guardian closed the row this filing created.
+            return retracted_at < filed_at
         except Exception:
             return False
+
+    def _note_backlog_retraction(self, name: str) -> None:
+        """Spend the cooldown on the family this process just cleared (#4722).
+
+        One of two writers of `BACKLOG_FILING_STATE_NAME`, and the only one that creates no
+        entry: it decorates `filed[<name>]` with the instant this guardian closed the row
+        that filing created, and returns without writing when there is no such entry. That
+        asymmetry is load-bearing, not tidiness. `_retract_board_item` closes EVERY exact-name
+        OPEN row, including one a person filed or an older process filed, for which this
+        guardian holds no filing record at all; inventing an entry there would put names in
+        the file whose suppression the cooldown is decided from that were never filings, and
+        could not help anyway, since `_recent_filing_matches` requires a stored `hash` before
+        it looks at anything else.
+
+        Why it exists at all: #4428 arms its cooldown on ANY exact-name row the board says is
+        closed, and #3757 moves one out of the OPEN set on every all-clear. A self-clearing
+        incident therefore leaves BOTH inputs satisfied — a closed row and a fresh,
+        digest-matching filing — so the next byte-identical outage of the same family inside
+        `BACKLOG_FILING_COOLDOWN_SECONDS` files nothing. That is the recurrence #3757 was
+        written to un-mute, and it is reachable because a service-down body carries no
+        wall-clock stamp: its only variable is the HEAD sha. Recording the retraction is what
+        lets `_recent_filing_matches` tell "this family closed because the condition went
+        away" from "this family closed because someone worked the item".
+
+        Stamped from `gstate.now_iso()` — the same clock, the same format, as `filed_at` —
+        so the comparison that spends a cooldown is between two stamps this file wrote.
+
+        Never raises. A stamp that could not be written costs at most the exemption: the next
+        identical firing suppresses, which is the pre-existing behaviour rather than a new
+        harm, and it must not cost the close itself, which is what takes the row out of the
+        OPEN set. That is the same reason `_note_backlog_skip` and `_note_backlog_filing`
+        cannot raise.
+        """
+        try:
+            import gstate
+            path = self.state_dir / BACKLOG_FILING_STATE_NAME
+            data = gstate.read_json(path)
+            if not isinstance(data, dict):
+                return
+            filed = data.get("filed")
+            if not isinstance(filed, dict):
+                return
+            prior = filed.get(name)
+            if not isinstance(prior, dict):
+                return
+            prior["retracted_at"] = gstate.now_iso()
+            gstate.write_json_atomic(path, data)
+        except Exception:
+            return
 
     def _note_backlog_skip(self, name: str, *, unread: str | None = None) -> None:
         """Record that a filing for `name` was suppressed, in the guardian's state dir.
@@ -2167,15 +2299,29 @@ class Notifier:
         cannot be confused by a reader or by a later edit — and a node that wants the board
         unreadable still reads only `BACKLOG_SKIP_STATE_NAME`.
 
+        It is NOT the only writer of this file. `_note_backlog_retraction` decorates the
+        entry this method creates when this process later closes the row the filing made
+        (#4722), and that is the design rather than a drift from it: one file holding the
+        delivery, its digest, and whether the row it produced is still closed for the reason
+        it was closed. What the separation was for stays exactly as shipped — both writers
+        are in this class, so a `filed[<name>]` entry still describes only bytes this
+        guardian posted itself, and a row that a person or an automod landing closed on the
+        board leaves the entry untouched, which is the case that must keep cooling down.
+
         One entry per exact name, holding the digest of the posted `description`, the
         `gstate.now_iso()` stamp of the delivery, and how many times this name has been
         filed. The stamp is written second-granular because that is what `now_iso()`
         returns and what `_stamp_age_seconds` parses: one clock, one format, no offset for
         a reader to resolve.
 
-        Written only after the board confirmed a delivery, which is what makes #3757's
-        retraction survive this: `resolve` closing a row is not a filing and writes nothing
-        here, so an all-clear cannot arm a cooldown over the family it just cleared.
+        Written only after the board confirmed a delivery, and that is still the rule that
+        decides what the cooldown is keyed on — an age and a digest of bytes this process
+        actually posted. What it never was, and this is the correction #4722 exists for, is a
+        guarantee that an all-clear cannot cool a family down: `resolve` writing no digest of
+        its own did not stop the cooldown from firing, because #4428's second input is the
+        CLOSED ROW on the board, which is precisely what #3757's all-clear produces. The
+        retraction survives now because `_note_backlog_retraction` records the close and
+        `_recent_filing_matches` reads it, not because the file has one writer.
 
         Never raises. A record that could not be written costs at most the cooldown — the
         next identical firing files a duplicate — and must not cost the alert that already
