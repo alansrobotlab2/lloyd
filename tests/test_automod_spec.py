@@ -835,11 +835,34 @@ def test_the_denied_key_set_is_the_one_landed():
     assert not ok and "CONFIG_DENIED_KEYS" in reason and "`server.port`" in reason
 
 
-def test_comment_only_is_config_yaml_alone_and_unreadable_is_denied():
-    """`.gitignore` with only a comment changed is still denied: the exception
-    is for the one denied file the YAML check can judge."""
-    ok, _, buckets = _scope_with("# a\n", "# b\n", path=".gitignore")
-    assert not ok and buckets["denied"] == [".gitignore"]
+#: The committed ignore file, read once, for the #4721 lane. Every fixture that
+#: uses it is a real edit to these bytes; the only synthetic pair is the one
+#: named synthetic where it is used, because the committed file has no mid-line
+#: `#` to edit (`grep -v '^\\s*#' .gitignore | grep -c '#'` -> 0).
+_GI = (REPO_ROOT / ".gitignore").read_text(encoding="utf-8")
+_GI_LINES = _GI.splitlines(keepends=True)
+
+
+def test_either_comment_only_denied_file_is_admitted_and_unreadable_is_denied():
+    """Two denied files, two judges, one rule: only a comment moved (#4721).
+
+    This node used to read `test_comment_only_is_config_yaml_alone_and_unreadable_is_denied`
+    and assert the first leg below as a denial, which was true while
+    `COMMENT_ONLY_GLOBS` held `config.yaml` alone and the YAML scanner was the
+    only judge in the file. `.gitignore` now has a judge of its own
+    (`gitignore_comment_only_change`), so the two-path truth is: a comment-only
+    `.gitignore` diff is admitted, and a denied file whose two sides cannot be
+    read is still refused — `check_scope` cannot promote what it cannot see.
+    """
+    real = _GI
+    after = real.replace("# No trailing slash: a trailing-slash pattern is directory-only, and",
+                         "# No trailing slash: a trailing-slash pattern is directory-only, so",
+                         1)
+    assert after != real, "positive control: that comment line is in the committed file"
+    assert spec.gitignore_rule_lines(real) == spec.gitignore_rule_lines(after)
+    ok, reason, buckets = _scope_with(real, after, path=".gitignore")
+    assert ok, reason
+    assert buckets["comment_only"] == [".gitignore"] and buckets["denied"] == []
 
     def missing(_p):
         raise FileNotFoundError("HEAD:config.yaml")
@@ -5379,3 +5402,168 @@ def test_the_djev_note_records_the_installer_deletion_in_the_past_tense():
     for stale in ("still in the tree", "is outside an automod round's writable set",
                   "nothing supervises", "it is a script"):
         assert stale not in bullet, f"present-tense claim {stale!r} left in: {bullet}"
+
+
+# ---------------------------------------------------------------------------
+# the .gitignore comment lane (#4721): one denied file judged by its rule lines
+# ---------------------------------------------------------------------------
+#
+# `.gitignore` is `DENIED_GLOBS[0]` because it decides what the gate even sees,
+# and #4607 asked that a comment-only edit there be landable the way a
+# comment-only `config.yaml` edit already is. #4721 is the half a round can
+# land: the judge and the admission. The residual wording change at
+# `.gitignore:189-191` is deliberately NOT here, and could not be: the detached
+# gate imports `spec` from the live checkout, so while this lane is being landed
+# the judge that grades the diff is still the one that denies `.gitignore`
+# outright. That leg is owed-check's to file once the lane is on `main`, and it
+# is the reason no node below reads the commit's own file list — a test that
+# asserts a fact about one commit goes red the first time a person lands an
+# ignore-file edit by hand.
+#
+# Clause map: 1 (the judge's own truth table, and the same judge over the real
+# file) in
+# `test_the_gitignore_judge_admits_comments_and_refuses_every_rule_change` and
+# `test_the_gitignore_judge_judges_the_committed_file_by_its_real_lines`;
+# 2 (the admission through `check_scope`) in
+# `test_either_comment_only_denied_file_is_admitted_and_unreadable_is_denied`;
+# 3 (the guard still bites) in
+# `test_a_gitignore_rule_change_is_still_denied_through_check_scope` and
+# `test_a_gitignore_diff_with_no_readable_sides_is_denied`;
+# 4 (exactly one name moved) in
+# `test_the_comment_only_widening_moves_one_name_and_nothing_else`.
+
+#: A rule line appended to the committed file for the "a rule was added" arm.
+#: Not a pattern the file already carries, so the arm cannot pass by dedupe.
+_GI_NEW_RULE = "secrets/*.pem\n"
+
+
+@pytest.mark.parametrize("before, after, admitted, what", [
+    ("# cache\n__pycache__/\n", "# tool caches\n__pycache__/\n",
+     True, "a comment reworded"),
+    ("# a\n__pycache__/\n", "# a\n\n__pycache__/\n",
+     True, "a blank line inserted"),
+    ("__pycache__/\n", "  # indented, so still a comment\n__pycache__/\n",
+     True, "an indented comment added"),
+    ("__pycache__/\n", "__pycache__/\nbuild/\n",
+     False, "a rule line added"),
+    ("__pycache__/\nbuild/\n", "__pycache__/\n",
+     False, "a rule line deleted"),
+    ("a/\nb/\n", "b/\na/\n",
+     False, "two rules reordered"),
+    ("foo/ # keep\n", "foo/ # drop\n",
+     False, "a mid-line `#` changed"),
+    ("foo/\n", "foo/ \n",
+     False, "trailing whitespace added to a rule"),
+    ("!a/*.json\n", "!a/*.json\n!b/*.json\n",
+     False, "a negation added"),
+])
+def test_the_gitignore_judge_admits_comments_and_refuses_every_rule_change(
+    before, after, admitted, what,
+):
+    """Clause 1, as the predicate's own truth table.
+
+    Two arms are the ones a naive "does the line contain a `#`" split gets
+    wrong, and they are the reason this file has its own judge rather than
+    sharing the YAML one: `  # indented` is a comment because git reads the
+    FIRST non-space character, while `foo/ # keep` is one pattern whose NAME
+    contains a hash — so editing its comment edits a rule. The whitespace arm is
+    what "byte-identical" buys: layout inside a rule line is part of the rule.
+    """
+    ok, reason = spec.gitignore_comment_only_change(before, after)
+    assert ok is admitted, f"{what}: got ({ok}, {reason!r})"
+    assert reason, what
+
+
+def test_the_gitignore_judge_judges_the_committed_file_by_its_real_lines():
+    """Clause 1 again, over the bytes that actually decide what git carries.
+
+    The fixtures above are small enough to read; this one is the file, so the
+    two rule lines the item names are taken from their real positions — the
+    negation at `.gitignore:76` and the archive rule at `:192` — and asserted
+    to BE those lines before anything is judged, so a shuffle in the file fails
+    here naming the line rather than reading as a judge that broke.
+    """
+    assert len(_GI_LINES) == 192, f".gitignore is {len(_GI_LINES)} lines"
+    assert _GI_LINES[75] == "!eval/measurements/prefetch-cost-*-merged.json\n"
+    assert _GI_LINES[191] == "/architecture/.archive/\n"
+    rules = spec.gitignore_rule_lines(_GI)
+    assert all(line.strip() and not line.lstrip().startswith("#") for line in rules)
+    assert len(rules) >= 50, f"{len(rules)} rule lines: the extractor is eating rules"
+    assert spec.gitignore_comment_only_change(_GI, _GI) == (
+        True, "comments and blank lines only")
+    edited_negation = _GI.replace(_GI_LINES[75],
+                                  "!eval/measurements/*.json\n", 1)
+    assert spec.gitignore_comment_only_change(_GI, edited_negation)[0] is False
+    dropped_archive_rule = _GI.replace(_GI_LINES[191], "", 1)
+    assert spec.gitignore_comment_only_change(_GI, dropped_archive_rule)[0] is False
+
+
+@pytest.mark.parametrize("before, after, what", [
+    (_GI, _GI.replace("/architecture/.archive/\n", "", 1),
+     "the archive rule at .gitignore:192 deleted"),
+    (_GI, _GI.rstrip("\n") + "\n" + _GI_NEW_RULE, "a new rule line appended"),
+    (_GI, _GI.replace("!eval/measurements/prefetch-cost-*-merged.json",
+                      "!eval/measurements/prefetch-cost-*.json", 1),
+     "the negation at .gitignore:76 widened"),
+    ("foo/ # keep\n", "foo/ # drop\n",
+     "a mid-line `#` edited — synthetic, because the committed file carries no "
+     "non-comment line containing a `#` at all"),
+])
+def test_a_gitignore_rule_change_is_still_denied_through_check_scope(before, after, what):
+    """Clause 3: the reason `.gitignore` is denied survives the lane.
+
+    Rung 0 is the only thing between a round and this file, and the widened
+    lane must not one day read as "the ignore file is writable": every arm here
+    is a diff whose pattern set differs, in either direction.
+    """
+    assert before != after, what
+    ok, reason, buckets = _scope_with(before, after, path=".gitignore")
+    assert not ok, f"{what} was admitted: {reason}"
+    assert buckets["denied"] == [".gitignore"], what
+    assert buckets["comment_only"] == [], what
+    assert "comment-only edit to" in reason, reason
+
+
+def test_a_gitignore_diff_with_no_readable_sides_is_denied():
+    """Clause 3's other half: a lane judged on content admits nothing it cannot read.
+
+    Two callers reach that state. One passes no `contents` at all, the way every
+    pre-#4721 caller did, and gets the old refusal back; the other is the
+    gate's own `_both_sides`, which raises for a side that is not in a rev — a
+    deleted or newly added `.gitignore` is therefore never mistaken for a
+    comment edit.
+    """
+    ok, reason, buckets = spec.check_scope([".gitignore"])
+    assert not ok and buckets["denied"] == [".gitignore"], reason
+    assert buckets["comment_only"] == [], reason
+
+    def missing(_p):
+        raise FileNotFoundError("HEAD:.gitignore")
+    ok, reason, buckets = spec.check_scope([".gitignore"], contents=missing)
+    assert not ok and buckets["denied"] == [".gitignore"], reason
+    assert "cannot read both sides" in reason, reason
+
+
+def test_the_comment_only_widening_moves_one_name_and_nothing_else():
+    """Clause 4: one name joined, and the classification itself did not move.
+
+    `classify('.gitignore')` still answers `denied`: the lane is an exception
+    inside the denial, decided per diff, not a reclassification — which is why
+    the guard above cannot be satisfied by editing the tuple this one sits in.
+    And a name in `COMMENT_ONLY_GLOBS` with no judge registered would raise a
+    KeyError at rung 0 rather than fall back to a judge written for another
+    file's grammar, so the two names are pinned to agree.
+    """
+    assert spec.COMMENT_ONLY_GLOBS == ("config.yaml", ".gitignore")
+    assert set(spec.COMMENT_ONLY_CHECKS) == set(spec.COMMENT_ONLY_GLOBS)
+    assert spec.DENIED_GLOBS[0] == ".gitignore"
+    assert "config.yaml" in spec.DENIED_GLOBS, spec.DENIED_GLOBS
+    assert spec.classify(".gitignore") == "denied"
+    assert spec.classify("scripts/automod/spec.py") == "protected"
+    # The YAML file keeps both lanes out of the denial; the ignore file has one.
+    assert spec.COMMENT_ONLY_CHECKS["config.yaml"][0] is spec.comment_only_change
+    assert spec.COMMENT_ONLY_CHECKS["config.yaml"][1] is spec.config_value_change
+    assert spec.COMMENT_ONLY_CHECKS[".gitignore"][0] is (
+        spec.gitignore_comment_only_change)
+    assert spec.COMMENT_ONLY_CHECKS[".gitignore"][1] is None
+    assert spec.CONFIG_VALUE_GLOBS == frozenset({"config.yaml"})

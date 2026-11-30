@@ -6217,3 +6217,64 @@ def test_a_rung_with_no_lineage_dimension_writes_no_lineage_keys(tmp_path, monke
     row = [e for e in rows if e.get("rung") == "tests"][0]
     assert not [k for k in row if k.startswith("predating_")], sorted(row)
     assert "round_authored_share" not in row, sorted(row)
+
+
+# ---------------------------------------------------------------------------
+# The `.gitignore` comment lane, through the gate that has to honour it (#4721)
+# ---------------------------------------------------------------------------
+#
+# Clause 5: no line of `gate.py` changed for this lane. Preflight already hands
+# `check_scope` a `contents` callable — `_both_sides` at
+# `scripts/automod/gate.py:3231`, which reads `git show <base>:<path>` and
+# `git show HEAD:<path>`, and the one call that consumes it at
+# `scripts/automod/gate.py:3243` — so widening the tuple and registering a judge
+# in `spec` is all that reaches the live gate. That is also why both sides here
+# come out of two git revs rather than a lambda: the pair is what the rung
+# actually reads, and a lambda over two strings would be testing `check_scope`,
+# which `tests/test_automod_spec.py` already owns.
+
+#: The throwaway repo's ignore file at the base rev: two rules and two comments.
+_GI_BASE = "# caches\n__pycache__/\n\n# build\nbuild/\n"
+
+
+@pytest.mark.parametrize("after, bucket", [
+    # A comment reworded and a blank line inserted: no rule line moved.
+    ("# tool caches\n__pycache__/\n\n\n# build\nbuild/\n", "comment_only"),
+    ("# caches\n__pycache__/\n\n# build\n", None),                # a rule deleted
+    ("# caches\n__pycache__/\n\n# build\nbuild/\ndist/\n", None),  # a rule added
+])
+def test_preflight_lands_a_comment_only_gitignore_edit_and_no_other(
+    live_repo, tmp_path, monkeypatch, after, bucket,
+):
+    """A comment-only ignore edit clears rung 0; a rule edit does not.
+
+    The refusal arms are the ones that matter. This rung is the only thing
+    between a round and the file that decides what git carries, and it now
+    decides on content read out of two revisions — so the widened lane has to be
+    seen to leave a changed pattern set exactly as refused as it was, and must
+    not arm the drill either: a comment in an ignore file is not the rollback
+    path.
+    """
+    (live_repo / ".gitignore").write_text(_GI_BASE, encoding="utf-8")
+    git(live_repo, "add", "-A")
+    git(live_repo, "commit", "-q", "-m", "ignore")
+    base = git(live_repo, "rev-parse", "HEAD").stdout.strip()
+    wt = tmp_path / "wt"
+    git(live_repo, "worktree", "add", "-q", "-b", "automod/gi", str(wt), base)
+    (wt / ".gitignore").write_text(after, encoding="utf-8")
+    git(wt, "commit", "-q", "-am", "reword ignore comments")
+    g = _gate_for(live_repo, wt, base, monkeypatch)
+    ok, reason, data = g.rung_preflight()
+    assert ok is (bucket is not None), reason
+    if bucket is None:
+        assert "denied paths in diff" in reason, reason
+        assert data["buckets"]["denied"] == [".gitignore"], data["buckets"]
+        assert data["buckets"]["comment_only"] == [], data["buckets"]
+        return
+    assert data["buckets"]["comment_only"] == [".gitignore"], data["buckets"]
+    assert data["buckets"]["denied"] == [], data["buckets"]
+    # What the drill rung reads back: the recorded preflight buckets.
+    g.report.rungs.append(G.RungResult("preflight", True, reason, 0.0, data))
+    armed = G.spec.requires_drill(g.report.changed_paths,
+                                  buckets=g._preflight_buckets())
+    assert armed is False, data["buckets"]

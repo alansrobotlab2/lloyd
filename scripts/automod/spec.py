@@ -436,9 +436,9 @@ DENIED_GLOBS: tuple[str, ...] = (
 )
 
 # Denied paths a round may still change when the change is comment-only.
-# Verbatim names, never a glob: each entry must be a YAML file, because
-# `comment_only_change` is a YAML check.
-COMMENT_ONLY_GLOBS: tuple[str, ...] = ("config.yaml",)
+# Verbatim names, never a glob. Each name's judge is in `COMMENT_ONLY_CHECKS`
+# at the foot of this file: YAML, or for `.gitignore` its rule lines.
+COMMENT_ONLY_GLOBS: tuple[str, ...] = ("config.yaml", ".gitignore")
 
 
 def _yaml_tokens(text: str) -> list[tuple]:
@@ -772,30 +772,38 @@ def check_scope(paths: list[str], *, contents=None
     rollback drill (the `drill` rung), handled by the caller.
 
     `contents(path) -> (before, after)` lets a denied path in
-    `COMMENT_ONLY_GLOBS` through on content: `comment_only_change` first (the
-    path moves to the `comment_only` bucket), else `config_value_change` (the
-    path moves to `config_value`, which turns the drill on — see
-    `requires_drill`). Without it, or when both checks fail, the path stays
-    denied and the reason carries the key-level explanation.
+    `COMMENT_ONLY_GLOBS` through on content, judged by the pair registered for
+    that name in `COMMENT_ONLY_CHECKS`: its comment-only check first (the path
+    moves to the `comment_only` bucket), then a value change where the file has
+    a value judge (`config_value_change`, for YAML only — the path moves to
+    `config_value`, which turns the drill on; see `requires_drill`). Without it,
+    or when every judge refuses, the path stays denied and the reason carries the
+    key-level explanation. A file with no value judge — `.gitignore` — is refused
+    on its comment answer alone: there a rule line moved, and no lane ships one.
     """
     buckets = classify_all(paths)
     buckets["comment_only"] = []
     buckets["config_value"] = []
     why_not: list[str] = []
     for p in list(buckets["denied"]):
-        if contents is None or normalize(p) not in COMMENT_ONLY_GLOBS:
+        norm = normalize(p)
+        if contents is None or norm not in COMMENT_ONLY_GLOBS:
             continue
         try:
             before, after = contents(p)
         except Exception as exc:  # noqa: BLE001 — unreadable is not comment-only
             why_not.append(f"{p}: cannot read both sides: {exc}")
             continue
-        ok, why = comment_only_change(before, after)
+        comment_check, value_check = COMMENT_ONLY_CHECKS[norm]
+        ok, why = comment_check(before, after)
         if ok:
             buckets["denied"].remove(p)
             buckets["comment_only"].append(p)
             continue
-        ok, why_value, _changed = config_value_change(before, after)
+        if value_check is None:
+            why_not.append(f"{p}: {why}")
+            continue
+        ok, why_value, _changed = value_check(before, after)
         if ok:
             buckets["denied"].remove(p)
             buckets["config_value"].append(p)
@@ -815,7 +823,8 @@ def check_scope(paths: list[str], *, contents=None
     if buckets["denied"]:
         only = (f" A comment-only edit to {', '.join(COMMENT_ONLY_GLOBS)} is "
                 f"allowed, and so is a value change outside the denied keys "
-                f"(spec.CONFIG_DENIED_KEYS / CONFIG_DENIED_LEAVES); this one is "
+                f"(spec.CONFIG_DENIED_KEYS / CONFIG_DENIED_LEAVES) in "
+                f"{', '.join(sorted(CONFIG_VALUE_GLOBS))}; this one is "
                 f"not ({'; '.join(why_not)})." if why_not else "")
         return False, (f"denied paths in diff: {sorted(buckets['denied'])}.{only} "
                        f"{_MOVE}"), buckets
@@ -917,3 +926,83 @@ CONFIG_DENIED_KEYS = CONFIG_DENIED_KEYS + JUDGE_CONFIG_DENIED_KEYS
 #: change, and its shadow is the evidence it would be decided on.
 GATE_SELECTION_DENIED_KEYS: tuple[str, ...] = ("automod.gate.test_selection",)
 CONFIG_DENIED_KEYS = CONFIG_DENIED_KEYS + GATE_SELECTION_DENIED_KEYS
+
+
+# ---------------------------------------------------------------------------
+# the `.gitignore` comment lane (#4721), and the registry naming which judge
+# judges which denied name
+# ---------------------------------------------------------------------------
+#
+# This section sits below the last line-numbered citation into this file. There
+# are exactly three of those (`git grep -ho 'automod/spec\.py:[0-9]\+'` ->
+# `:138`, `:327`, and `check_scope` at `:766`, which T-24 in
+# `architecture/threat-model.md` cites), and inserting above one silently
+# un-anchors it — the same reason `ALLOWED_GLOBS` appends rather than
+# interleaves, recorded beside that tuple. Python binds these names at call
+# time, so living below `check_scope` costs nothing: the only thing that would
+# break is a caller at import time, and there is none.
+
+
+def gitignore_rule_lines(text: str) -> tuple[str, ...]:
+    """The rule lines of an ignore-file body, in order, byte-for-byte.
+
+    A line is a rule unless it is blank or its FIRST NON-SPACE character is
+    `#`, which is git's own reading: `  # cache` is a comment, while
+    `foo/ # keep` is one pattern whose name happens to contain a space and a
+    hash. Lines come back unstripped, so trailing whitespace on a rule is a
+    rule change and not layout.
+    """
+    return tuple(line for line in text.splitlines()
+                 if line.strip() and not line.lstrip().startswith("#"))
+
+
+def gitignore_comment_only_change(before: str, after: str) -> tuple[bool, str]:
+    """Is `before` -> `after` a change to comments and blank lines only?
+
+    `.gitignore`'s answer to `comment_only_change`, and it cannot BE that
+    function. Measured on the committed file, the YAML judge answers
+    `does not parse` for EVERY diff, comment-only ones included: line 20 is
+    `*.tsbuildinfo` and `*` opens a YAML alias, so the shared judge would refuse
+    a reworded comment forever and admit nothing. Where a body is simple enough
+    to parse, YAML reads the whole file as one plain scalar — it would be
+    comparing an accident of that grammar, not the pattern set git applies.
+    Either way the verdict has to come from a reader of this file's own grammar.
+
+    True only when the two sides' `gitignore_rule_lines` are byte-identical in
+    order, so what may move is a comment, an indented comment, or a blank line.
+    False when a rule is added, deleted or reordered, and false when a mid-line
+    `#` changed (`foo/ # keep` -> `foo/ # drop`): there the hash is part of the
+    pattern name, so the pattern itself changed.
+    """
+    before_rules, after_rules = (gitignore_rule_lines(before),
+                                 gitignore_rule_lines(after))
+    if before_rules == after_rules:
+        return True, "comments and blank lines only"
+    if len(before_rules) != len(after_rules):
+        return False, (f"a rule line was added or deleted ({len(before_rules)} "
+                       f"rule lines before, {len(after_rules)} after)")
+    # Same length and not equal, so some position differs: `next` cannot raise.
+    changed = next(i for i, (b, a) in enumerate(zip(before_rules, after_rules))
+                   if b != a)
+    return False, (f"rule line {changed + 1} changed, not only comments: "
+                   f"{before_rules[changed]!r} -> {after_rules[changed]!r}")
+
+
+#: The content judges for each name in `COMMENT_ONLY_GLOBS`, as the pair
+#: `check_scope` tries them: (comment-only check, value check or None). A name
+#: in the tuple with no entry here raises a KeyError at rung 0 rather than
+#: falling back to a judge written for another file's grammar; the pin in
+#: tests/test_automod_spec.py is what stops that ever being reached.
+COMMENT_ONLY_CHECKS: dict[str, tuple] = {
+    "config.yaml": (comment_only_change, config_value_change),
+    ".gitignore": (gitignore_comment_only_change, None),
+}
+
+#: The names with a second lane out of the denial: a value change inside the
+#: fence. Only a YAML file has one, because `config_value_change` is a YAML
+#: check — `.gitignore` does not appear here. Its rule lines are the whole of
+#: what the file does, so either a comment moved or a rule did, and there is no
+#: third answer to give rung 0.
+CONFIG_VALUE_GLOBS: frozenset[str] = frozenset(
+    name for name, (_comment, value) in COMMENT_ONLY_CHECKS.items()
+    if value is not None)
