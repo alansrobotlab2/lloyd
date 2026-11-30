@@ -1652,6 +1652,45 @@ SCRATCH_DIR_MAX_AGE_DAYS = 7
 #: triage are kept by exactly that, and go on the next tick if their producer never
 #: returns.
 REGISTERED_DIR_MAX_AGE_DAYS = 7
+#: The one name in this store that NO window above may ever age: `~/lloyd-work/.t/`, the
+#: per-round child `TMPDIR` root the promotion gate creates for every round it runs
+#: (`scripts/automod/gate.py`'s `CHILD_TMP_DIRNAME`, restated here because importing the
+#: promotion ladder into a cron-fired sweep is a heavier dependency than one directory
+#: name deserves — `test_the_child_tmp_names_are_the_ones_the_gate_declares` pins the two
+#: spellings against that file's source instead). #4697.
+#:
+#: The exemption is written in code, not left to the clock. `.t` is not a round id, so
+#: before #4697 the scratch window aged it on its OWN mtime, and that mtime is renewed by
+#: every gate run: the container read as `scratch <7d` forever while its children piled up
+#: underneath it — 82 of them and 713 MB on 2026-11-29, 59 past the horizon, the oldest 60
+#: days, 73 of them carrying no `.owner` and therefore invisible to the gate's own prune
+#: too. Aging a container on its own freshness is precisely how a young-but-fat store
+#: stays unbounded.
+#:
+#: The other edge is the dangerous one, and it is why this is an exemption rather than an
+#: accident of a busy producer. Pause automod for eight days and `.t`'s mtime goes quiet;
+#: the next `--apply` then reached `shutil.rmtree` on the WHOLE container — every other
+#: session's scratch and any in-flight gate's `TMPDIR` gone in one call, with no `.owner`
+#: read and no registration rail asked first. So this rung descends into the name and never
+#: ages it. What the children below it are bounded by is `SCRATCH_DIR_MAX_AGE_DAYS`: the
+#: same 7 days their `~/lloyd-work` siblings get, which is the horizon the item asked for.
+#:
+#: A string and not a `Path`, so the fixture's unredirected-store-root guard
+#: (`_unredirected_destructive_paths` in `tests/test_retention_sweep.py`) does not read it
+#: as one: the rung builds the path from the `root` it was already handed.
+CHILD_TMP_DIRNAME = ".t"
+#: The marker file the gate writes inside each child tmpdir naming the round home that
+#: owns it — gate.py's `_CHILD_TMP_OWNER`, same source-text guard as above.
+_CHILD_TMP_OWNER = ".owner"
+#: How many reclaimed `.t` children the report line names before collapsing to `(+N more)`.
+#: The count is the number an operator approves; the names are there so a `12 child tmp`
+#: can be traced to the round or the scratch that made them, which is the only way this
+#: store's residue ever gets attributed instead of just deleted. Same idiom, same reason as
+#: `FACTS_QUARANTINE_NAMES_SHOWN`. Eight is the size of the residue's head at filing:
+#: `gzwin`, `rev3849`, `retag-replay`, `mut2382`, `redcheck.RX1vXB` and the `1858-*` family
+#: accounted for 836 MB of the 916 MB apparent, so one line reaches the whole story on the
+#: store as it stands.
+CHILD_TMP_NAMES_SHOWN = 8
 #: Delete an `automod/<round_id>` branch this many days after the round settled — but
 #: only once its tip is an ancestor of `main`, which is the state that says the work is
 #: in the tree and is what makes an irreversible delete forensic-safe.
@@ -2085,6 +2124,125 @@ def _bytes_contain(path: Path, needles: list[bytes], chunk: int = 1 << 20) -> bo
         return False
 
 
+def _owner_claims_round(child: Path, work_root: Path) -> bool:
+    """Whether a child tmpdir's `.owner` marker still claims it for a round (#4697).
+
+    True — and therefore never reclaimed at any age — in three states:
+
+    * the marker names a directory inside `work_root`: that round's home is on disk, so
+      the round is live or its forensics have not yet been reclaimed, and either way its
+      `TMPDIR` is somebody's;
+    * the marker exists but cannot be read: the gate writes exactly one line, so a
+      permission error or an IO fault is not evidence that the round is gone. The gate's
+      own prune reads an unreadable marker the same way (`gate.py`'s
+      `continue  # no owner file: not ours to judge`), and a sweep that deletes harder
+      than the producer would be the worse of the two guards;
+    * the marker exists and is empty, which is the same partial-write case.
+
+    False — so the child is judged by its own age like an owner-less one — when there is
+    no marker at all, or it names a path that is gone, or a path OUTSIDE `work_root`.
+    The containment half matters on this box specifically: a marker written before the
+    two roots moved under `~/lloyd-data`, or by a checkout with a different `$HOME`,
+    names a directory that exists somewhere and means nothing here, and without the
+    check it would pin a stale tmpdir forever.
+    """
+    marker = child / _CHILD_TMP_OWNER
+    if not marker.is_file():
+        return False
+    try:
+        owner = marker.read_text(encoding="utf-8").strip()
+    except OSError:
+        return True
+    if not owner:
+        return True
+    claimed = Path(owner)
+    try:
+        return claimed.is_dir() and work_root.resolve() in claimed.resolve().parents
+    except OSError:
+        return False
+
+
+def _sweep_child_tmpdirs(child_root: Path, *, work_root: Path, apply: bool,
+                         now: float, registered: list[str]) -> dict:
+    """Bound the automod gate's per-round child `TMPDIR` root, one level deep (#4697).
+
+    Called for `~/lloyd-work/.t/` and for nothing else: the container is exempt from every
+    window in this store (see `CHILD_TMP_DIRNAME`), and what the windows could not reach
+    were its children. Each direct child is judged by the SAME clock its `~/lloyd-work`
+    siblings use — its own mtime against `SCRATCH_DIR_MAX_AGE_DAYS` — with one rail asked
+    first, the one the producer leaves for it: a child whose `.owner` marker still claims
+    it for a round home that exists is kept whatever its age, so a live round, a round
+    that settled yesterday, and the gate's own in-flight `TMPDIR` can never be taken from
+    under it. A child whose marker names a gone round home is reclaimed at exactly the age
+    an owner-less one is, which is the whole of the bound: the 73 owner-less children
+    measured at filing, 836 MB of the store's 916.
+
+    Nothing here keys on a name. The gate writes 10-hex children and refuses to delete any
+    other spelling (`_drop_child_tmpdir`'s pattern, which #4697 deliberately leaves
+    alone — a gate should not be deleting scratch it did not make), but 68 of the children
+    measured at filing were ad-hoc agent spellings (`gzwin`, `rev3849`, `retag-replay`,
+    `1858-base`), so a hex-only rule would leave the store exactly as unbounded as it is
+    now. What bounds a child is age plus the absence of an owner claim, the same complement
+    the scratch window above uses.
+
+    Every non-directory is passed over WITHOUT being counted or touched, which is a
+    deferral rather than an oversight: #4463's credential mode-tightening rail reads only
+    top-level entries of the work root and never enters here, and whether the loose files
+    at the top of `.t` ride 'tighten the mode, never delete' or the temp-dir rule is a
+    ruling #4697 owes, not a clause it settled.
+
+    Returns the counts and the reclaimed names `_worktree_line` prints; `reclaimed` is the
+    caller's to fold into its own total, because one report line covers both levels of this
+    store.
+    """
+    out = {"child_tmp_reclaimed": 0, "child_tmp_kept": 0, "child_tmp_owner": 0,
+           "registered": 0, "bytes": 0, "failed": 0, "why": "", "child_tmp_names": []}
+    try:
+        children = sorted(child_root.iterdir(), key=lambda p: p.name)
+    except OSError as exc:
+        # An unreadable root must not answer as an empty one — `0 reclaimed` here would
+        # read as "the bound held" over a store this rung never saw (#1644's `skip` rule,
+        # carried to the descent).
+        out["failed"] += 1
+        out["why"] = f"{child_root.name}: unreadable: {exc}"
+        return out
+    cutoff = now - SCRATCH_DIR_MAX_AGE_DAYS * 86400
+    for child in children:
+        try:
+            if child.is_symlink() or not child.is_dir():
+                continue
+            if _registered_under(child, registered):
+                # Rarest bucket here and still the rail that must come first: a
+                # registration is a checkout `git` believes in, and `rmtree` would leave
+                # the admin dir behind (#3003's hazard) whatever the temp-dir rule says.
+                out["registered"] += 1
+                continue
+            if _owner_claims_round(child, work_root):
+                out["child_tmp_owner"] += 1
+                continue
+            if child.stat().st_mtime > cutoff:
+                out["child_tmp_kept"] += 1
+                continue
+            size = _bytes_under(child)  # measured while it still exists
+            if apply:
+                try:
+                    shutil.rmtree(child)
+                except OSError as exc:
+                    print(f"  ! skip {child_root.name}/{child.name}: {exc}",
+                          file=sys.stderr)
+                    out["failed"] += 1
+                    out["why"] = out["why"] or f"{child.name}: {exc}"
+                    continue
+            out["child_tmp_reclaimed"] += 1
+            out["bytes"] += size
+            out["child_tmp_names"].append(child.name)
+        except OSError as exc:
+            print(f"  ! skip {child_root.name}/{child.name}: {exc}", file=sys.stderr)
+            out["failed"] += 1
+            out["why"] = out["why"] or f"{child.name}: {exc}"
+    return out
+
+
 def sweep_automod_worktrees(apply: bool, now: float, *, work_root: Path | None = None,
                             ledger: Path | None = None, current: Path | None = None,
                             repo: Path | None = None,
@@ -2109,6 +2267,18 @@ def sweep_automod_worktrees(apply: bool, now: float, *, work_root: Path | None =
     that case on the live box and is not `SM_`-prefixed, which is the bug in the old prefix
     test that short-circuited both rails for it before either was consulted.
 
+    One name is taken out of all three windows by hand: `CHILD_TMP_DIRNAME`, the gate's
+    child `TMPDIR` root. It is not a round and has no ledger row, so the scratch window
+    used to age the CONTAINER on its own mtime, which every gate run renews — the store
+    printed `scratch <7d` over 713 MB while 59 of its 82 children sat past the horizon and
+    nothing descended (#4697). Asking an age of a directory a live producer renews is the
+    shape of an unbounded store; the failure in the other direction is worse still, because
+    a paused automod lets that mtime go quiet for eight days and the next `--apply`
+    `rmtree`s the whole root with other sessions' scratch inside it. So the rung now
+    descends one level into that name and bounds the CHILDREN by the same window their
+    siblings get, and the container is never itself a candidate. See
+    `_sweep_child_tmpdirs` for the owner rail it asks before any age.
+
     Returns the counts the report line prints, with `skip` non-empty when the store
     could not be read at all. The keys are each a NAMED outcome, because the failure
     this rung has to avoid is a `0 reclaimed` that means four different things:
@@ -2126,6 +2296,17 @@ def sweep_automod_worktrees(apply: bool, now: float, *, work_root: Path | None =
                      `--apply`, due for removal in a dry run, exactly like
                      `reclaimed_scratch` above it, and never counted in `registered`
                      because it is not being kept
+      child_tmp_reclaimed
+                     a child of the gate's `~/lloyd-work/.t/` root past the scratch window
+                     with nothing claiming it — removed under `--apply`, due for removal in
+                     a dry run, counted in `reclaimed` and in `bytes`, and printed inside
+                     the reclaimed split as `child tmp`. NOT counted in
+                     `reclaimed_rounds`/`reclaimed_scratch`/`deregistered`, so those three
+                     plus this one still sum to `reclaimed` (#4697)
+      child_tmp_kept a `.t` child inside the scratch window — kept, its mtime says used
+      child_tmp_owner a `.t` child its `.owner` marker still claims for a round — kept at
+                     any age, which is what stops a live or just-settled round losing the
+                     `TMPDIR` its gate is writing into
       live           the round `current.json` names — never deleted, any age
       not_a_dir      a symlink or a plain file — never REMOVED by this rung, at any age;
                      a plain file's MODE may still be tightened below (#4463)
@@ -2144,6 +2325,8 @@ def sweep_automod_worktrees(apply: bool, now: float, *, work_root: Path | None =
     out = {"reclaimed": 0, "reclaimed_rounds": 0, "reclaimed_scratch": 0, "bytes": 0,
            "young": 0, "untracked": 0, "scratch_kept": 0, "registered": 0, "live": 0,
            "deregistered": 0,
+           "child_tmp_reclaimed": 0, "child_tmp_kept": 0, "child_tmp_owner": 0,
+           "child_tmp_names": [],
            "not_a_dir": 0, "failed": 0, "credential_tightened": 0, "skip": "", "why": ""}
     if not root.is_dir():
         return out
@@ -2199,6 +2382,20 @@ def sweep_automod_worktrees(apply: bool, now: float, *, work_root: Path | None =
                         print(f"  ! skip {dir.name}: {exc}", file=sys.stderr)
                         out["failed"] += 1
                 out["not_a_dir"] += 1
+                continue
+            if dir.name == CHILD_TMP_DIRNAME:
+                # Handled here, ahead of every window and every rail below, because this
+                # is the one name in the store that must never be aged at all — and the
+                # one whose contents no window could reach while it stood (#4697). Ask
+                # the container nothing; descend instead.
+                kids = _sweep_child_tmpdirs(dir, work_root=root, apply=apply, now=now,
+                                            registered=registered)
+                for key in ("child_tmp_reclaimed", "child_tmp_kept", "child_tmp_owner",
+                            "registered", "bytes", "failed"):
+                    out[key] += kids[key]
+                out["child_tmp_names"] += kids["child_tmp_names"]
+                out["reclaimed"] += kids["child_tmp_reclaimed"]
+                out["why"] = out["why"] or kids["why"]
                 continue
             if live is not None and dir.name == live:
                 out["live"] += 1
@@ -2601,6 +2798,28 @@ def _worktree_line(w: dict) -> str:
             f"{w['untracked']} no ledger row",
             f"{w['scratch_kept']} scratch <{SCRATCH_DIR_MAX_AGE_DAYS}d",
             f"{w['registered']} registered", f"{w['live']} live round"]
+    # #4697: the gate's child `TMPDIR` root prints its CHILDREN, not itself. The line used
+    # to be able to say `1 scratch <7d` over a container holding 82 of them, 59 past the
+    # horizon, because the container's own renewed mtime was the only age the rung asked —
+    # which is the same one state printed as another state that the paragraph above is
+    # about, one level down. Both child outcomes are named, reclaimed and kept alike, so
+    # the descent is legible from the line alone, and both print identically in either mode
+    # for the reason #3003 already states below.
+    if w["child_tmp_reclaimed"]:
+        # Inside the reclaimed split rather than among the kept counts: `reclaimed` means
+        # "removed (--apply) or due for removal (dry run)" here, and a child due for
+        # removal is work the operator is approving, not something being kept.
+        child_tmp = f", {w['child_tmp_reclaimed']} child tmp"
+    else:
+        child_tmp = ""
+    if w["child_tmp_kept"]:
+        kept.append(f"{w['child_tmp_kept']} child tmp "
+                    f"<{SCRATCH_DIR_MAX_AGE_DAYS}d")
+    if w["child_tmp_owner"]:
+        # Its own words, and not folded into `live round`: `live` is the one round
+        # `current.json` names, and what keeps these is the producer's own marker naming a
+        # round home that is still on disk, which is a wider set and a different promise.
+        kept.append(f"{w['child_tmp_owner']} child tmp owned by a round")
     if w["not_a_dir"]:
         kept.append(f"{w['not_a_dir']} not a directory")
     if w["credential_tightened"]:
@@ -2617,11 +2836,24 @@ def _worktree_line(w: dict) -> str:
         kept.append(f"{w['failed']} FAILED to remove"
                     + (f" ({w['why']})" if w["why"] else ""))
     deregistered = f", {w['deregistered']} deregistered" if w["deregistered"] else ""
-    return (f"  ~/lloyd-work round dirs >{WORKTREE_DIR_MAX_AGE_DAYS}d: "
+    line = (f"  ~/lloyd-work round dirs >{WORKTREE_DIR_MAX_AGE_DAYS}d: "
             f"{w['reclaimed']} reclaimed "
             f"({w['reclaimed_rounds']} round home, {w['reclaimed_scratch']} scratch"
-            f"{deregistered}), "
+            f"{deregistered}{child_tmp}), "
             f"{w['bytes'] / 1024 / 1024:.1f} MiB freed (kept: {', '.join(kept)})")
+    if w["child_tmp_names"]:
+        # The names ride the line, not a count of their own: 68 of the children at filing
+        # carried spellings no rule wrote (`gzwin`, `rev3849`, `1858-base`), and a bound
+        # that only prints `12 child tmp` deletes other people's scratch without ever
+        # telling anyone whose it was or what made it. Capped and totalled the way the
+        # snapshot store caps its candidate list, so the line stays one line whatever the
+        # residue, and prints the same in dry run as under `--apply` because the names are
+        # collected when an entry is judged, not when it is removed.
+        named = ", ".join(w["child_tmp_names"][:CHILD_TMP_NAMES_SHOWN])
+        extra = len(w["child_tmp_names"]) - CHILD_TMP_NAMES_SHOWN
+        line += (f" — reclaimed from ~/lloyd-work/{CHILD_TMP_DIRNAME}/: {named}"
+                 + (f" (+{extra} more)" if extra > 0 else ""))
+    return line
 
 
 def _branch_line(b: dict) -> str:

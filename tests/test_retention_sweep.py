@@ -4438,6 +4438,270 @@ def test_the_credential_count_rides_the_work_root_line_in_both_modes(rs, automod
     assert leak.is_file(), "the applied run deleted the file the line said it tightened"
 
 
+# ── #4697: `~/lloyd-work/.t/`, the gate's per-round child TMPDIR root ─────────
+#
+# Two processes own one directory and neither bounded it: `scripts/automod/gate.py` MAKES
+# `~/lloyd-work/.t/<10 hex>` and the `.owner` marker inside it, and this sweep is what has
+# to bound what is left behind. The seam is the on-disk convention, not a call — the gate's
+# prune reads the marker and drops only a child whose round home is gone, so an owner-less
+# child (73 of the 82 measured on 2026-11-29) is invisible to it, and the sweep aged the
+# CONTAINER on an mtime every gate run renews. So every node below seeds the fixture's
+# `.t` with the writer's real directory name and real marker filename, read from that file
+# by the first node rather than invented here.
+
+def _childtmp(rs, name: str, *, days: float = 8, size: int = 100,
+              owner: str | None = None) -> Path:
+    """One direct child of the fixture `~/lloyd-work/.t/`, as the gate leaves it.
+
+    Names below are NOT all the 10-hex form `_child_tmpdir` writes: 68 of the 82 children
+    measured at filing were ad-hoc agent spellings (`gzwin`, `rev3849`, `retag-replay`,
+    `1858-base`), and the bound must not care. `owner` writes the marker the gate writes —
+    pass it for a round's own tmpdir, omit it for the residue.
+    """
+    root = rs.AUTOMOD_WORK_ROOT / rs.CHILD_TMP_DIRNAME
+    root.mkdir(parents=True, exist_ok=True)
+    child = root / name
+    child.mkdir(parents=True)
+    (child / "payload.txt").write_text("x" * size)
+    if owner is not None:
+        (child / rs._CHILD_TMP_OWNER).write_text(owner, encoding="utf-8")
+    _backdate(child, days)
+    return child
+
+
+def test_the_child_tmp_names_are_the_ones_the_gate_that_writes_them_declares(rs):
+    """The seam: the sweep's two literals are the writer's, read from its source.
+
+    `gate.py` creates the root and the marker; the sweep descends into the root and reads
+    the marker. Nothing imports anything across that boundary, so if the gate ever renames
+    `.t` or `.owner` the sweep silently stops reclaiming — it would find no such directory,
+    report `0 child tmp`, and the store would be unbounded again while every node here
+    stayed green, because they seed the fixture's `.t` by the sweep's own spelling.
+
+    `gate.py` is a heavy import in a sweep that runs under cron, which is why the value is
+    restated rather than shared; that makes this node the only thing keeping the two
+    spellings honest.
+    """
+    gate = _SCRIPT.parent.parent / "automod" / "gate.py"
+    text = gate.read_text(encoding="utf-8")
+    for pattern, mine, label in ((r'^CHILD_TMP_DIRNAME = "(.*)"$',
+                                  rs.CHILD_TMP_DIRNAME, "the child tmp root"),
+                                 (r'^_CHILD_TMP_OWNER = "(.*)"$',
+                                  rs._CHILD_TMP_OWNER, "the owner marker")):
+        found = re.search(pattern, text, re.MULTILINE)
+        assert found, f"{gate} no longer declares {pattern}: {label} has no writer"
+        assert found.group(1) == mine, (
+            f"{gate.name} writes {found.group(1)!r} but the sweep bounds {mine!r}, so the "
+            f"rung finds nothing to descend into and reports a clean sweep over a store "
+            f"that keeps growing")
+
+
+def test_a_child_tmpdir_past_the_scratch_horizon_is_reclaimed_and_a_younger_one_is_kept(
+        rs, automod):
+    """Clause 1: a direct child of `~/lloyd-work/.t/` past `SCRATCH_DIR_MAX_AGE_DAYS` is
+    due in a dry run and deleted under `--apply`, with its bytes measured; one inside the
+    window is kept.
+
+    Two children, 8 days and 6 days, one constant either side of the same horizon the
+    `~/lloyd-work` siblings use — the clause asks for the SAME window, so the two
+    constants' equality is asserted first and the ages straddle it. Both sides are
+    necessary: a rule that only ever deletes takes a scratch dir a round created this
+    morning, and a rule that only ever keeps is the store as filed (59 children past the
+    horizon, oldest 60 d, 713 MB under one container the report called `scratch <7d`).
+
+    The byte count is asserted exactly, because `bytes` is what the line prints as freed
+    and an overcount would overstate what the operator approved.
+    """
+    assert rs.SCRATCH_DIR_MAX_AGE_DAYS == 7, "the horizon the clause names"
+    now = time.time()
+    aged = _childtmp(rs, "gzwin", days=8)
+    young = _childtmp(rs, "rev3849", days=6)
+
+    counted = rs.sweep_automod_worktrees(apply=False, now=now, repo=automod)
+    assert counted["reclaimed"] == 1 and counted["child_tmp_reclaimed"] == 1, counted
+    assert counted["bytes"] == 100, counted
+    assert counted["child_tmp_kept"] == 1, counted
+    assert counted["child_tmp_names"] == ["gzwin"], counted
+    assert aged.is_dir(), "a dry run deleted a child tmpdir"
+
+    out = rs.sweep_automod_worktrees(apply=True, now=now, repo=automod)
+    assert out["reclaimed"] == 1 and out["failed"] == 0, out
+    assert not aged.exists(), (
+        "an 8-day-old child tmpdir with no owner claim survived the sweep #4697 exists to "
+        "bound — this is the 713 MB store, one child at a time")
+    assert young.is_dir(), "a 6-day-old child, inside the window, was deleted"
+    assert (rs.AUTOMOD_WORK_ROOT / rs.CHILD_TMP_DIRNAME).is_dir(), out
+
+
+def test_a_child_tmpdir_whose_owner_round_home_exists_is_kept_at_any_age(rs, automod,
+                                                                        tmp_path):
+    """Clause 2: the marker is a rail, and it is a rail only while what it names exists.
+
+    Three children past the window, on one state, so the two halves of the clause are
+    graded against each other rather than each passing alone:
+
+    * one at 400 days whose `.owner` names a round home that is ON DISK — kept, and
+      counted in its own named bucket. 400 days is 57x the horizon on purpose: age says
+      delete, so the only thing that can keep it is the rail, and a node seeded young
+      would pass on a rung that never reads the marker at all. This is the gate's own
+      in-flight `TMPDIR` — the gate writes the marker immediately after `mkdir`
+      (`gate.py`, `_child_tmpdir`) and re-points it at the same path every round — and
+      taking it is the failure that breaks a run rather than freeing bytes.
+    * one at 8 days whose `.owner` names a round home that is GONE — reclaimed at the same
+      age as the next one, which has no marker. A settled round's tmpdir is the residue
+      the store is full of; holding it because a marker exists is what gate.py's prune
+      already declines to drop and what left 713 MB standing.
+    * one at 8 days whose `.owner` names a directory that exists but sits OUTSIDE the
+      work root — also reclaimed. A marker from a moved root or a different `$HOME` names
+      a real path and means nothing here, and without containment it pins a stale tmpdir
+      forever, which is the shape of a store that is never reclaimed.
+    """
+    now = time.time()
+    live_home = rs.AUTOMOD_WORK_ROOT / "SM_LIVE" / "home" / "lloyd"
+    live_home.mkdir(parents=True)
+    held = _childtmp(rs, "aabbccddee", days=400, owner=str(live_home))
+    gone = _childtmp(rs, "deadbeef00", days=8,
+                     owner=str(rs.AUTOMOD_WORK_ROOT / "SM_GONE" / "home" / "lloyd"))
+    ownerless = _childtmp(rs, "1858-base", days=8)
+    elsewhere = tmp_path / "other-tree"
+    elsewhere.mkdir()
+    stray = _childtmp(rs, "moved-root", days=8, owner=str(elsewhere))
+
+    counted = rs.sweep_automod_worktrees(apply=False, now=now, repo=automod)
+    assert counted["child_tmp_owner"] == 1, counted
+    assert counted["child_tmp_reclaimed"] == 3, counted
+    assert "aabbccddee" not in counted["child_tmp_names"], counted
+
+    out = rs.sweep_automod_worktrees(apply=True, now=now, repo=automod)
+    assert out["child_tmp_owner"] == 1 and out["failed"] == 0, out
+    assert held.is_dir(), (
+        "a round whose home is still on disk lost the TMPDIR its marker claims: the live "
+        "or recently-settled round is left writing into a deleted directory")
+    assert out["child_tmp_reclaimed"] == 3, out
+    assert not gone.exists(), (
+        "a marker naming a gone round home held its child forever, so the store is "
+        "bounded only until the first round ever settles")
+    assert not ownerless.exists(), out
+    assert not stray.exists(), (
+        "a marker naming a path outside the work root pinned a stale tmpdir forever")
+
+
+def test_a_registered_child_tmpdir_survives_however_stale_the_temp_rule_says(rs,
+                                                                            automod):
+    """The #3003 registration rail is asked at the child level too, before any age.
+
+    `git worktree add ~/lloyd-work/.t/<name>` is a legal thing to do inside this store — the
+    container is just a directory — and a bound that keyed on age plus a missing `.owner`
+    alone would `shutil.rmtree` a checkout `git` still believes in. That is #3003's exact
+    hazard one level down: the bytes go, the admin dir under `~/lloyd/.git/worktrees/` does
+    not, and the store's byte count is bounded while its registration count is not.
+
+    So the child walk asks the rails in the same order the container walk does — live, then
+    registered, then the marker, then the clock — and this node holds the middle one with
+    the worst possible inputs for the other two: a 400-day-old child carrying no marker at
+    all, so both the temp rule and the owner rail would let it go.
+    """
+    now = time.time()
+    child = _childtmp(rs, "check-42", days=400)
+
+    out = rs.sweep_automod_worktrees(apply=True, now=now, repo=automod,
+                                     registered=[str(child)])
+    assert out["reclaimed"] == 0 and out["child_tmp_reclaimed"] == 0, out
+    assert out["registered"] == 1, out
+    assert child.is_dir(), (
+        "a registered checkout inside the child TMPDIR root was rmtree'd and its admin dir "
+        "left behind, which is the half-bounded store #3003 was filed for")
+
+
+def test_the_child_tmp_root_is_never_reclaimed_however_quiet_its_own_mtime_is(rs,
+                                                                             automod):
+    """Clause 3: the container is exempt in code, and the exemption is not the children.
+
+    `.t` itself is backdated to 400 days with all its children young — the exact state a
+    week of paused automod produces, since nothing renews the root while the loop is
+    stopped. Before #4697 that was the dangerous edge rather than the harmless one: `.t`
+    is not a round id, so the scratch window aged the CONTAINER on that mtime and handed
+    the whole thing to `shutil.rmtree` — every other session's scratch and any in-flight
+    gate's `TMPDIR` gone in one call, with no `.owner` read and no registration rail asked
+    first (retention-sweep.py's `elif dir.stat().st_mtime > scratch_cutoff`, and
+    `grep -c 'CHILD_TMP|child_tmp'` over this file answered 0 at triage).
+
+    So the node asserts the directory exists AFTER an `--apply` and that the run reclaimed
+    nothing at all — a rung that kept `.t` by emptying it would satisfy `exists()` while
+    destroying what the clause is about. The empty-container case follows in the same
+    node, because `never` has to hold for the root the gate recreates on its next run too.
+    """
+    now = time.time()
+    root = rs.AUTOMOD_WORK_ROOT / rs.CHILD_TMP_DIRNAME
+    young = _childtmp(rs, "fresh-scratch", days=1)
+    _backdate(root, 400)
+
+    out = rs.sweep_automod_worktrees(apply=True, now=now, repo=automod)
+    assert out["reclaimed"] == 0 and out["failed"] == 0, out
+    assert root.is_dir(), (
+        "the child TMPDIR root itself was reclaimed — every other session's scratch under "
+        "it went with it, which is the worse half of #4697")
+    assert young.is_dir(), out
+    assert root in list(rs.AUTOMOD_WORK_ROOT.iterdir()), out
+
+    shutil.rmtree(young)
+    empty = rs.sweep_automod_worktrees(apply=True, now=now, repo=automod)
+    assert empty["reclaimed"] == 0 and empty["child_tmp_reclaimed"] == 0, empty
+    assert root.is_dir(), (
+        "an empty 400-day-old container was taken, so the exemption rides on the children "
+        "being there rather than on a rule about the name")
+
+
+def test_the_work_root_line_names_the_child_tmpdirs_it_reclaimed_and_kept(rs, automod,
+                                                                        capsys,
+                                                                        monkeypatch):
+    """Clause 4: the line names the children it took and counts the ones it kept, in both
+    modes identically.
+
+    The report line is the only surface an operator of the nightly task reads before
+    approving `--apply`, and this store's line was the reason the store survived: one aged
+    container printed `1 scratch <7d`, which is a statement about the CONTAINER and says
+    nothing about the 82 entries inside it. So the assertions are that the aged child's
+    NAME appears on the line, that the young ones are counted as their own bucket, and that
+    the container is no longer inside `scratch <7d` at all (`0 scratch <7d`, asserted
+    because the fixture's work root holds nothing else).
+
+    The dry-run and `--apply` lines are then required to be byte-identical, which is the
+    contract every other bucket in this line keeps: the numbers an operator approves must
+    be the numbers that were done.
+    """
+    _say_this_tree_is_production(rs, monkeypatch, rs._TREE)
+    aged = _childtmp(rs, "gzwin", days=8)
+    _childtmp(rs, "rev3849", days=1)
+    _childtmp(rs, "retag-replay", days=6)
+    live_home = rs.AUTOMOD_WORK_ROOT / "SM_LIVE" / "home" / "lloyd"
+    live_home.mkdir(parents=True)
+    held = _childtmp(rs, "aabbccddee", days=400, owner=str(live_home))
+
+    monkeypatch.setattr("sys.argv", ["retention-sweep.py"])
+    assert rs.main() == 0, "a dry run must exit 0 (#1415)"
+    dry = capsys.readouterr().out
+    line = _store_line(dry, "lloyd-work round dirs")
+    assert "1 child tmp" in line, line
+    assert "2 child tmp <7d" in line, line
+    assert "1 child tmp owned by a round" in line, line
+    assert "gzwin" in line, (
+        f"the reclaimed child is counted but not named, so nobody can tell whose scratch "
+        f"the sweep took: {line}")
+    assert "0 scratch <7d" in line, (
+        f"the container is back in the bucket that reported it alone for two months: "
+        f"{line}")
+    assert "1 reclaimed (0 round home, 0 scratch, 1 child tmp)" in line, line
+
+    monkeypatch.setattr("sys.argv", ["retention-sweep.py", "--apply"])
+    assert rs.main() == 0
+    applied = _store_line(capsys.readouterr().out, "lloyd-work round dirs")
+    assert applied == line, (
+        f"one state, one line:\n  dry:     {line}\n  applied: {applied}")
+    assert not aged.exists(), applied
+    assert held.is_dir(), applied
+
+
 def test_a_branch_goes_only_at_thirty_days_and_only_when_its_tip_is_in_main(rs,
                                                                            automod):
     """Clause 4: the 30-day arm requires `git merge-base --is-ancestor <tip> main`; an
