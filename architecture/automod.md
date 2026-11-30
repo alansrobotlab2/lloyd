@@ -2364,8 +2364,13 @@ A green `tests` rung is not always a green tree since 2026-09-24: the rung
 passes over failures that reproduce at the round's base (§4.2b). The grader is
 told their ids ("fail here and at base; not this diff's; a clause leaning on
 one is at most `partial`"), and `parse_review` enforces it — a `met` whose
-`test_node_id` is one of them, or sits in a file that holds one, is
-downgraded, whatever `how_verified` says (`_cites_pre_existing`).
+`test_node_id` names one of them is downgraded, whatever `how_verified` says,
+and so is a citation naming no node at all (a bare file path, or a suite run
+whose first token is such a file) whose file holds one. Since #4717 the veto
+reads a `path::node` citation by that node and not by its file: the node a
+round authored is measured green by the very rung it cites, so it may back a
+`met` even in a file that holds a pre-existing red — the shape that refused
+every clause of SM_20261129_235356 (`_cites_pre_existing`).
 
 **Termination.** Three bounds end the author/grader loop: two graded
 refusals of distinct commits per round (a grader timeout and a duplicate
@@ -3076,7 +3081,9 @@ Things that decide whether it works:
   being wrong the other way lands a change nobody checked.
 - **The grader is told** (§4.5): the review prompt lists the pre-existing ids,
   and `parse_review(pre_existing_failures=…)` never lets a `met` stand on a
-  node in the set or in a file that holds one, whatever `how_verified` says.
+  node in the set, nor on a citation that names no node at all whose file holds
+  one, whatever `how_verified` says. A `path::node` citation is judged by that
+  node (#4717).
   The residual risk is a `met` on a different changed-test node while the
   clause really depends on a red unchanged test — the same residual as before.
 

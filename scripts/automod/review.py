@@ -3590,11 +3590,12 @@ def _every_cited_node_measured_red(cited, pre_existing_failures, changed_paths) 
 
     Per node, not per file (#3550 clause 3): one cited node the `tests` rung did not
     report at the round's base keeps the clause blocking, because that is a node the round
-    could have turned green and did not. The file-wide read `_cites_pre_existing` uses for
-    a `met` is the wrong scope here — it would excuse a whole clause because one of its
-    nodes shares a file with a red one — so this is deliberately the narrower test. An
-    empty citation list is never excused: a clause that cites nothing owes its evidence to
-    the rails above, not to the base.
+    could have turned green and did not. `_cites_pre_existing` judges ONE citation and asks
+    whether it rests on the base; this judges a CLAUSE, which may cite several, and every one
+    of them has to be measured red before the clause stops being the round's to close — a
+    clause is never excused because one cited node shares a file with a red one. An empty
+    citation list is never excused: a clause that cites nothing owes its evidence to the
+    rails above, not to the base.
 
     A cited node inside a file the diff DID change is never excused either, for the mirror
     reason: that file is the round's own work, so a clause resting on a red node in it is a
@@ -3612,18 +3613,38 @@ def _every_cited_node_measured_red(cited, pre_existing_failures, changed_paths) 
 
 
 def _cites_pre_existing(node: str, pre_existing) -> bool:
-    """Whether a `test_node_id` leans on a test that already fails at the
-    round's base: the node itself, or any node in a file that holds one (a
-    file-level run of that file is red whatever this diff does). The `tests`
-    rung passes on such failures since 2026-09-24 — they are not this diff's —
-    so a clause resting on one has been verified by nothing."""
+    """Whether a `test_node_id` leans on a test that already fails at the round's base,
+    judged by what the citation NAMES (#4717).
+
+    A citation carrying `::` names one node, and only that node's own failure is borrowed
+    evidence. The `tests` rung passes on such failures since 2026-09-24 — they are not this
+    diff's — so a node absent from that list has been measured green by the very rung the
+    round is citing, whatever shares its file. Reading a `::` citation as its FILE is what
+    refused all five clauses of SM_20261129_235356: the grader called every one `met` on its
+    merits, each carried `how_verified: ran`, the `tests` rung of the same report had booked
+    that file's red node as #4710's, and each clause came back `partial` with `cites a test
+    that fails at base too` — so no node a round authored could back a `met` in the one file
+    it had written its tests in.
+
+    A citation with no `::` names no node, and what it claims is the file: a bare
+    `tests/test_x.py`, or a suite-level run whose first token is one. A file holding a node
+    red at base is red end to end whatever this diff does, so THAT read stays file-wide. A
+    bare function name is not such a citation when it can be helped — `_bare_node_target`
+    resolves it to `path::name` first (#2177), which is why resolution runs before this veto;
+    a name no changed file defines carries no `::` and keeps the file arm, so the narrowing
+    does not open #2177 clause 3's hole."""
     if not node or not pre_existing:
         return False
     pre = {str(n) for n in pre_existing}
-    files = {n.split("::", 1)[0] for n in pre}
     cited = node.strip()
     file_part = _trim_citation_prefix((cited.split("::", 1)[0].strip().split() or [""])[0])
-    return cited in pre or file_part in pre or file_part in files
+    if cited in pre or file_part in pre:
+        # The node itself, or the file recorded as failing in its own right (a collection
+        # error reaches `pre_existing_failures` as a bare path, and then every node the
+        # file could yield is red at base).
+        return True
+    # Only a citation that names no node borrows its file's colour.
+    return "::" not in cited and file_part in {n.split("::", 1)[0] for n in pre}
 
 
 #: The words a contract uses to say that a file received no edit. Deliberately a
@@ -3694,17 +3715,23 @@ def _node_rail(node: str, *, worktree: Path, changed: set[str], how: str,
     can pin the absence of an edit (#4420, `_clause_claims_file_unchanged`). It is
     a hold like the others and is recorded under `accepted`.
 
-    A node in `pre_existing` — or in a file that holds one — never holds,
-    whatever `how` says, and that veto sits above every hold here including
-    #4420's: it fails at base with the diff absent, and the tests rung passed
-    over it, not through it.
+    A citation the pre-existing veto answers True for never holds, whatever `how` says,
+    and that veto sits above every hold here including #4420's: it fails at base with the
+    diff absent, and the tests rung passed over it, not through it. What it answers True
+    for is per citation, not per file (#4717): the node a `path::name` citation names, when
+    THAT node is in `pre_existing`, and — for a citation naming no node, a bare file path
+    or a suite run — any node in the file it names. So the green node this diff authored
+    reaches the changed-file hold even in a file that holds a node the base already reports
+    red, while a claim to have RUN such a file still borrows nothing.
     """
     if not node:
         return False, ""
     # Resolve a bare function name to `file::name` BEFORE the pre-existing veto:
     # that veto compares against full `path::name` ids, so an unresolved bare name
     # slips past it and a clause resting on a test that already fails at base would
-    # be waved through by the very leniency added here (#2177 clause 3).
+    # be waved through by the very leniency added here (#2177 clause 3). Since #4717 the
+    # comparison is per node, which makes resolving first the ONLY way a bare citation of
+    # a red node is caught at all.
     target = _bare_node_target(node, worktree=worktree, changed=changed)
     if _cites_pre_existing(target, pre_existing):
         return False, ""
@@ -3798,8 +3825,10 @@ def parse_review(obj, *, worktree: Path, changed_tests: list[str],
     is keyed on the diff the gate computed, never on a flag a caller could pass.
 
     `pre_existing_failures` is the tests rung's list of node ids that fail at
-    base too: a `met` whose node is one of them, or sits in a file with one, is
-    downgraded to `partial` (`_cites_pre_existing`).
+    base too: a `met` whose `test_node_id` NAMES one of them is downgraded to
+    `partial`, and so is a citation that names no node at all whose file holds one
+    (`_cites_pre_existing`). A `path::node` citation naming a node absent from the
+    list is not borrowed evidence, whichever file it lives in (#4717).
 
     `clause_texts` is the graded contract's own clause texts. It reached only the
     sha rail at first, as the third way a cited commit can be corroborated
@@ -3992,9 +4021,12 @@ def parse_review(obj, *, worktree: Path, changed_tests: list[str],
                                                 pre_existing=pre_existing_failures,
                                                 clause_texts=clause_texts)
                 # The same resolution the rail just applied, so a bare name that
-                # resolves into a file holding a pre-existing failure is reported as
-                # resting on that failure and not as a node nobody can find — the two
-                # reasons say opposite things about the diff (#2177 clause 3).
+                # resolves onto a pre-existing failure is reported as resting on that
+                # failure and not as a node nobody can find — the two reasons say
+                # opposite things about the diff (#2177 clause 3). One function decides
+                # both sides, so the verdict and this explanation cannot drift, and a
+                # name that resolves onto a GREEN node in a red-leaning file now gets
+                # neither reason (#4717).
                 if not node_holds and _cites_pre_existing(
                         _bare_node_target(node, worktree=worktree, changed=changed),
                         pre_existing_failures):

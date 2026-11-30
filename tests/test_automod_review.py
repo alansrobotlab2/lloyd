@@ -440,7 +440,11 @@ def test_the_absence_hold_does_not_also_waive_a_missing_evidence_path(wt):
     ("tests/test_old.py::test_before", "ran"),     # the failing node itself
     ("tests/test_old.py::test_before", "read"),
     ("tests/test_old.py", "ran"),                  # a file-level run of its file
-    ("tests/test_old.py::test_other", "ran"),      # a sibling in the same red file
+    # A GREEN sibling in that same file used to be the fourth row here. It is not any more:
+    # a citation naming `tests/test_old.py::test_other` names a node the base never reported
+    # failing, and `test_a_node_qualified_citation_of_a_green_node_is_not_borrowed_evidence`
+    # pins that such a citation is judged by its own node (#4717). The three rows above are
+    # the shapes that still borrow: the red node itself, and a citation naming no node.
 ])
 def test_a_met_on_a_node_that_fails_at_base_does_not_stand(wt, node, how):
     """Since 2026-09-24 the tests rung passes over failures that reproduce at
@@ -531,10 +535,10 @@ def test_one_cited_node_the_rung_did_not_measure_keeps_the_clause_blocking(wt):
     """#3550 clause 3: the exemption is per NODE, so it never covers the round's work.
 
     Two cited nodes, one file: `test_before` is measured red at base, `test_after` is not.
-    The file-wide read `_cites_pre_existing` uses for a `met` would call this whole clause
-    red-leaning and excuse it; the leniency is deliberately the narrower test, so the clause
-    stays a blocking `partial` and no `pre-existing:` prefix is written over the grader's
-    reason. `test_a_changed_test_beside_an_unrelated_red_file_still_stands` pins the mirror
+    One red node must not excuse a clause whose other cited node the round could have turned
+    green, so this leniency is deliberately the narrower test — EVERY cited node has to be
+    measured red — and the clause stays a blocking `partial` with no `pre-existing:` prefix
+    written over the grader's reason. `test_a_changed_test_beside_an_unrelated_red_file_still_stands` pins the mirror
     half — a green test the diff itself changed is not covered either.
     """
     parsed = RV.parse_review(
@@ -549,6 +553,95 @@ def test_one_cited_node_the_rung_did_not_measure_keeps_the_clause_blocking(wt):
     assert blocking, parsed["clauses"]
     assert clause["verdict"] == "partial", clause
     assert not clause["note"].startswith("pre-existing:"), clause["note"]
+
+
+# ── #4717: a citation naming a node is judged by THAT node, not by its file ───
+
+
+def test_a_node_qualified_citation_of_a_green_node_is_not_borrowed_evidence(wt):
+    """#4717 clause 1: the named falsifier, beside the half of it that must not move.
+
+    `tests/test_old.py::test_after` names a node the `tests` rung never reported failing;
+    only its FILE holds one. Reading that citation as its file is what refused every clause
+    of SM_20261129_235356: the grader called all five `met` on their merits, the rung
+    downgraded every one with `test_node_id cites a test that fails at base too`, and the
+    `tests` rung of that same report had already passed the round over the four failures it
+    booked as #4710's. The cited node was green and had been run.
+
+    The red node itself is the second assertion and stays refused — that is
+    `test_the_leniency_never_upgrades_a_met_resting_on_a_node_red_at_base`'s shape, and a
+    narrowing that stopped it would let any round buy a `met` by citing a file the base
+    already reports red.
+    """
+    assert RV._cites_pre_existing("tests/test_old.py::test_after",
+                                 {"tests/test_old.py::test_before"}) is False
+    assert RV._cites_pre_existing("tests/test_old.py::test_before",
+                                 {"tests/test_old.py::test_before"}) is True
+    # A node in a file the base never reported is nobody's borrowed evidence either.
+    assert RV._cites_pre_existing("tests/test_other.py::test_after",
+                                 {"tests/test_old.py::test_before"}) is False
+    holds, _reason = RV._node_rail("tests/test_old.py::test_after", worktree=wt,
+                                   changed={"tests/test_x.py"}, how="ran", tests_passed=True,
+                                   pre_existing={"tests/test_old.py::test_before"})
+    assert holds is True, ("the veto must not stand in front of a green node: it reaches the "
+                           "existing-test-ran hold like any other outside-the-diff node")
+
+
+def test_a_met_on_a_node_this_diff_authored_beside_a_red_sibling_stands(wt):
+    """#4717 clause 2: SM_20261129_235356's refusal, replayed on this fixture.
+
+    That round authored a node in `tests/test_autonomy_jobs_doc_claims.py`, a file its own
+    diff changed, which also held #4710's red `test_validate_tasks_emits_no_doc_membership_
+    warning_for_any_id`. The clause cited the authored node with `how_verified: ran`, the
+    `tests` rung passed the round over the red sibling, and the clause came back `partial`
+    anyway — so no node that round authored could back a `met`, in the one file it had
+    written tests in. Here the authored node is `tests/test_x.py::test_it` and the answer
+    must be `met`, with no downgraded row naming a base failure.
+
+    The last assertion is the one that keeps this from being a loosening: aim the same
+    clause at the red sibling and the veto still fires with the pre-existing reason.
+    """
+    (wt / "tests" / "test_x.py").write_text(
+        "def test_it():\n    assert 1\n\n\ndef test_already_red_at_base():\n    assert 0\n")
+    red = {"tests/test_x.py::test_already_red_at_base"}
+
+    def grade(node_id):
+        return RV.parse_review(
+            _obj(verdict="met", how_verified="ran", test_node_id=node_id),
+            worktree=wt, changed_tests=["tests/test_x.py"], n_clauses=1, tests_passed=True,
+            changed_paths=["app/x.py", "tests/test_x.py"], pre_existing_failures=red)
+
+    c = grade("tests/test_x.py::test_it")["clauses"][0]
+    assert c["verdict"] == "met", c
+    assert not any("fails at base" in d for d in c.get("downgraded", [])), c
+    assert RV.decide_with_entries(grade("tests/test_x.py::test_it"), [])["blocking"] == []
+    r = grade("tests/test_x.py::test_already_red_at_base")["clauses"][0]
+    assert r["verdict"] == "partial", r
+    assert any("fails at base" in d for d in r["downgraded"]), r
+
+
+@pytest.mark.parametrize("citation", [
+    "tests/test_old.py",                    # a bare path: honestly "I ran the file"
+    "tests/test_old.py -k test_before",     # a suite-level run of that same file
+])
+def test_a_citation_that_names_no_node_is_still_judged_by_its_file(wt, citation):
+    """#4717 clause 3: the file-wide read survives exactly where it is honest.
+
+    `tests/test_old.py` with no `::` claims a file-level run, and a file holding a node red
+    at base is red end to end whatever this diff does, so the downgrade note stays; a suite
+    run's first token is that same file for the same reason. This is the arm the narrowing
+    must NOT touch, and it is why the rule is keyed on the citation's shape rather than
+    dropping the file read outright.
+    """
+    assert RV._cites_pre_existing(citation, {"tests/test_old.py::test_before"}) is True
+    parsed = RV.parse_review(_obj(test_node_id=citation, how_verified="ran"), worktree=wt,
+                             changed_tests=["tests/test_x.py"], n_clauses=1,
+                             tests_passed=True, changed_paths=["app/x.py", "tests/test_x.py"],
+                             pre_existing_failures={"tests/test_old.py::test_before"})
+    c = parsed["clauses"][0]
+    assert c["verdict"] == "partial", c
+    assert c["downgraded"] == ["test_node_id cites a test that fails at base too "
+                              "(pre-existing, not this diff's)"], c
 
 
 def test_a_clause_downgraded_for_its_own_evidence_is_not_excused_by_the_red_set(wt):
@@ -811,24 +904,31 @@ def test_a_changed_test_file_the_tree_does_not_hold_resolves_nothing(wt):
     assert c["downgraded"] == ["test_node_id not in a test file this diff changed"], c
 
 
-def test_a_bare_name_resolving_into_a_red_file_carries_the_pre_existing_reason(wt):
+def test_a_bare_name_resolving_onto_a_node_red_at_base_carries_the_pre_existing_reason(wt):
     """Bare-name resolution is applied BEFORE the pre-existing veto, on both sides of
     it, or the leniency eats the veto: that veto compares node ids against full
-    `path::name` strings, so a bare name never matched one, and a clause resting on a
-    file the `tests` rung only passed OVER would start standing as met — verified by
-    a test that fails at base with this diff absent.
+    `path::name` strings, so a name that resolves nowhere matches none of them, and a
+    clause resting on a test the `tests` rung only passed OVER would start standing as
+    met — verified by a node that fails at base with this diff absent.
 
     Two things are asserted, not one: the veto fires, and it fires with the
     PRE-EXISTING reason. The changed-file reason would say the opposite thing — that
     no test could be located — on a node that was just located successfully.
+
+    What this cites changed with #4717. The veto reads a citation that names a node by
+    THAT node now, so a resolution that lands on a green node is not refused merely
+    because its file holds another red one; that is the last assertion, on the same two
+    nodes, and it is the #4706 shape — the round whose authored test sat in a file with
+    #4710's red node in it. Citing the red node by its bare name is the shape that still
+    refuses, and it refuses because resolution happened first.
     """
     (wt / "tests" / "test_x.py").write_text(
         "def test_it():\n    assert 1\n\n\ndef test_already_red():\n    assert 0\n")
     red = {"tests/test_x.py::test_already_red"}
-    assert RV._node_rail("test_it", worktree=wt, changed={"tests/test_x.py"}, how="ran",
-                         tests_passed=True, pre_existing=red)[0] is False
-    parsed = RV.parse_review(_obj(test_node_id="test_it", how_verified="ran"), worktree=wt,
-                             changed_tests=["tests/test_x.py"], n_clauses=1,
+    assert RV._node_rail("test_already_red", worktree=wt, changed={"tests/test_x.py"},
+                         how="ran", tests_passed=True, pre_existing=red)[0] is False
+    parsed = RV.parse_review(_obj(test_node_id="test_already_red", how_verified="ran"),
+                             worktree=wt, changed_tests=["tests/test_x.py"], n_clauses=1,
                              tests_passed=True, changed_paths=["app/x.py", "tests/test_x.py"],
                              pre_existing_failures=red)
     c = parsed["clauses"][0]
@@ -838,8 +938,18 @@ def test_a_bare_name_resolving_into_a_red_file_carries_the_pre_existing_reason(w
     assert not any("not in a test file" in d for d in c["downgraded"]), c
     assert "accepted" not in c
     # The counterfactual: the red list, and nothing else, is what refused it.
-    assert _met(wt, test_node_id="test_it",
+    assert _met(wt, test_node_id="test_already_red",
                 how_verified="ran")["verdict"] == "met"
+    # And its green sibling in that same red-leaning file, cited the same bare way, holds:
+    # resolved to `tests/test_x.py::test_it`, a node no rung measured red (#4717).
+    assert RV._node_rail("test_it", worktree=wt, changed={"tests/test_x.py"}, how="ran",
+                         tests_passed=True, pre_existing=red)[0] is True
+    green = RV.parse_review(_obj(test_node_id="test_it", how_verified="ran"), worktree=wt,
+                            changed_tests=["tests/test_x.py"], n_clauses=1, tests_passed=True,
+                            changed_paths=["app/x.py", "tests/test_x.py"],
+                            pre_existing_failures=red)["clauses"][0]
+    assert green["verdict"] == "met", green
+    assert not any("fails at base" in d for d in green.get("downgraded", [])), green
 
 
 @pytest.mark.parametrize("node", ["tests/test_gone.py::test_x", "tests/test_gone.py",
