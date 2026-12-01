@@ -4840,14 +4840,18 @@ THREAT_AUTOMOD_ANCHORS = (
     # and `test_the_admission_changes_no_verdict_but_the_two_paths_it_grants` in
     # tests/test_automod_spec.py, which admits a re-pointed citation only when every file
     # it points into is in the same diff.
-    # `rung_review` aged twice on the way here: 4529 until #4678's predating wiring
-    # landed its import, constants and floor/ruling helpers above the second reader, and
-    # 5052 until this round put the newly-forbidden node ids into `_predating_ruling`'s
-    # blame, 9 lines higher. The T-24 and T-25 cells carry the same number this tuple
-    # grades, so a move owes both the cells and this line in the same commit.
+    # `rung_review` aged three times on the way here: 4529 until #4678's predating wiring
+    # landed its import, constants and floor/ruling helpers above the second reader,
+    # 5052 until #4695 put the newly-forbidden node ids into `_predating_ruling`'s blame,
+    # 9 lines higher, and 5202 until #4742 grew `rung_tests` by a net 23 lines (30 added,
+    # 7 removed, all four hunks between :4528 and :4609) to refuse a quarantine retirement
+    # and heal the floor from the ledger — every one of them above the second reader. The
+    # T-24 and T-25 cells carry the same number this tuple grades, so a move owes both the
+    # cells and this line in the same commit; #4742's first attempt moved the two cells to
+    # 5225 and left THIS line on 5202, which is what the next round's suite caught.
     ("scripts/automod/spec.py:766", "check_scope"),     # what classifies the diff
     (GATE_LADDER_SPAN, "run"),                          # the ladder itself (B11)
-    ("scripts/automod/gate.py:5202", "rung_review"),    # the second reader
+    ("scripts/automod/gate.py:5225", "rung_review"),    # the second reader
 )
 
 #: The numbers those rows carried, which sit in definitions unrelated to them.

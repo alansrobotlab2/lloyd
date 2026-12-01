@@ -1055,30 +1055,46 @@ RETIRE_PRODUCED = "produced nodes in this run"
 def retirements(evidence: dict, floor: dict) -> list[dict]:
     """Floor records this run legitimately leaves behind, each with its reason.
 
-    A floor record that stops being true is only news if the run can say WHY. Three
-    observations earn it: the forbidden node RAN and PASSED, its own file is in the
-    round's diff (quarantine), or a forbidden file produced nodes. Anything else keeps
-    the ban — a node that merely vanished from the report, or one that went RED instead
-    of being skipped, is a disappearance and a worse problem, not a retirement. The
-    records ride the durable event, so the advance stays auditable against a round whose
-    `gate.json` is long gone.
+    A floor record that stops being true is only news if the run can say WHY. For a NODE
+    exactly one observation earns it: the forbidden node RAN AND PASSED. Everything else
+    keeps the ban — a node that merely vanished from the report, one that went RED, and,
+    since #4742, one the run watched SKIP. The records ride the durable event, so the
+    advance stays auditable against a round whose `gate.json` is long gone.
+
+    **Why the node leg has no quarantine arm (#4742).** #4678 retired a floor node whose
+    own file was in the round's diff, on the theory that such a node is "no longer
+    predating evidence". That is true of the round's COUNT and false of the floor's
+    MEMORY: quarantine is exactly what hides a skipped node from `unexercised_nodes` (the
+    lineage loop sets a touched file aside before that list is built), so the three tests
+    that used to earn the record — not unexercised, not failed, my file was touched — were
+    satisfied by a node the run had seen SKIP. `tests/test_eval_ceiling_fields.py` carries
+    four nodes skipped by a LANDED commit whose reason names `LLOYD_CI`, which nothing on
+    this box sets; the round that edited that file (SM_20261130_093914) retired them, the
+    floor went 37 → 33, and every round based on that commit has been refused at the
+    `tests` rung for its own permanent skips ever since — `predating_new_unexercised_total:
+    4`, `predating_inherited_skips: 0`. A hole a round did not dig is a hole the floor
+    keeps, and `quarantined_unexercised_nodes` is where the run says it saw one.
+
+    The FILE leg keeps its quarantine arm, deliberately and asymmetrically: an absent test
+    file never reappears in a successor's loss list (`_loss_files` needs a predating node
+    to carry it), so the floor is that file's only record and a round that edited it is
+    the only witness that ever speaks for it (#4678 clause 3).
     """
     if not floor.get("usable"):
         return []
     touched = set(evidence.get("touched_files") or ())
     watched = evidence.get("watched") or {}
     unexercised = set(evidence.get("unexercised_nodes") or ())
+    hidden = set(evidence.get("quarantined_unexercised_nodes") or ())
     absent = set(evidence.get("absent_files") or ())
     out: list[dict] = []
     for node in floor.get("loss_nodes") or ():
-        if node in unexercised or watched.get(node) == "failed":
-            continue                      # still unexercised, or red: the ban stands
-        own = node.split("::")[0]
-        if watched.get(node) == "passed":
-            out.append({"kind": "node", "id": node, "reason": RETIRE_PASSED})
-        elif own in touched:
-            out.append({"kind": "node", "id": node,
-                        "reason": f"{own} {RETIRE_QUARANTINED}"})
+        # `hidden` is belt-and-braces beside the `watched` test, and earns its place only
+        # for a caller that hands in evidence assembled without `watch`: the rung always
+        # passes it, so `watched.get(node) != "passed"` is what refuses in practice.
+        if node in unexercised or node in hidden or watched.get(node) != "passed":
+            continue                      # not observed running green: the ban stands
+        out.append({"kind": "node", "id": node, "reason": RETIRE_PASSED})
     for path in floor.get("absent_files") or ():
         if path in absent:
             continue                       # still produces no node: the ban stands
@@ -1097,6 +1113,14 @@ def apply_retirement(floor: dict, records) -> tuple[dict, list[dict]]:
     reason, or naming a record the floor does not hold, is skipped rather than trusted —
     which is what makes replaying the same landed round twice a no-op instead of a way
     to widen the floor by writing the same retirement into a longer history.
+
+    A NODE record retired on quarantine grounds is skipped on the same footing (#4742),
+    and it is guarded here as well as at the minting site because this is the second write
+    surface: `reconcile` replays `predating_retired_nodes` of every landed round NEWER than
+    the floor's own, so every quarantine record the ledger already holds stays live and
+    re-poisons any floor whose `round_id` rotates out from under it. Guarding only
+    `retirements` would fix the next round and leave the store wrong forever. The FILE leg
+    is untouched — its quarantine arm is the only witness an absent file ever has.
     """
     nodes, files = set(floor["loss_nodes"]), set(floor["absent_files"])
     applied: list[dict] = []
@@ -1104,6 +1128,8 @@ def apply_retirement(floor: dict, records) -> tuple[dict, list[dict]]:
         if not isinstance(rec, dict) or not rec.get("reason"):
             continue
         ident = str(rec.get("id") or "")
+        if rec.get("kind") == "node" and RETIRE_QUARANTINED in str(rec.get("reason")):
+            continue                       # a hole, not a retirement: see `retirements`
         if rec.get("kind") == "node" and ident in nodes:
             nodes.discard(ident)
             applied.append(rec)
@@ -1111,6 +1137,52 @@ def apply_retirement(floor: dict, records) -> tuple[dict, list[dict]]:
             files.discard(ident)
             applied.append(rec)
     return {"loss_nodes": sorted(nodes), "absent_files": sorted(files)}, applied
+
+
+def quarantine_poison(by_round: dict, landed) -> dict[str, str]:
+    """Nodes a landed round retired from the floor while its own row says they ran not.
+
+    ``{node_id: the round that retired it}``, oldest landed round first, for records whose
+    reason is the node quarantine reason AND which that same round published in
+    ``predating_quarantined_unexercised_nodes`` — its own words that the node did not run.
+    A row that later retires the node with a different reason settles it: by then somebody
+    has observed the node running green, and the heal must not drag it back.
+
+    This exists because the floor's only direction is DOWN. #4742 stops `retirements`
+    minting the record and `apply_retirement` honouring it, but the ledger is append-only
+    and already holds every record the old code wrote, so a repair that only stopped the
+    minting would leave the poisoned floor standing until a human edited it. The round
+    that poisoned it also recorded the holes, one key away from the retirement that hid
+    them: the two lines are in the same row, and `reconcile` reads both.
+    """
+    poison: dict[str, str] = {}
+    settled: set[str] = set()
+    for rid in reversed(list(landed or ())):        # landed is newest first: replay oldest
+        row = by_round.get(rid) or {}
+        if not row or row.get("ok") is False or row.get("partial"):
+            continue
+        if row.get("predating_status") not in (CLEAN, LOSSES):
+            continue                                # `unevaluated` cannot indict anything
+        retired = row.get("predating_retired_nodes")
+        if not isinstance(retired, list) or not retired:
+            continue
+        if row.get("predating_quarantined_unexercised_truncated"):
+            continue                    # a capped list cannot prove a node was in it
+        hidden = row.get("predating_quarantined_unexercised_nodes")
+        hidden_set = {str(h) for h in hidden} if isinstance(hidden, list) else set()
+        for rec in retired:
+            if not isinstance(rec, dict) or rec.get("kind") != "node":
+                continue
+            ident = str(rec.get("id") or "")
+            if not ident:
+                continue
+            if RETIRE_QUARANTINED in str(rec.get("reason") or ""):
+                if ident in hidden_set:
+                    poison[ident] = rid
+            else:
+                settled.add(ident)
+                poison.pop(ident, None)
+    return {n: r for n, r in poison.items() if n not in settled}
 
 
 def reconcile(state_dir: Path | str, rows) -> dict:
@@ -1125,6 +1197,15 @@ def reconcile(state_dir: Path | str, rows) -> dict:
       cannot seed it, and neither can a row with no figures on it.
     * **Advance** — retirements from every landed round newer than the one that last
       wrote the floor, applied oldest first, each skipped unless it changes a set.
+
+    A third move is possible and is the only one that goes UP (#4742): **heal**. A node a
+    landed round retired on quarantine grounds while its own row recorded it as
+    unexercised was never a retirement, and `quarantine_poison` names it from the same row
+    the damage came in. The floor's `round_id` is KEPT, not advanced — `reconcile` replays
+    the retirements of every landed round newer than the floor's, so moving the id back
+    would replay every retirement on record and moving it forward would replay none of
+    them and freeze whatever else the ledger holds. Seeding cannot need the heal:
+    `loss_set_of` already unions the quarantined hole list into the seed.
 
     Between those, the floor is returned exactly as recorded, and the rung's subset test
     runs against it.
@@ -1163,11 +1244,26 @@ def reconcile(state_dir: Path | str, rows) -> dict:
                                    f"of {rid}, which was promoted and settled")
         if not floor["usable"]:
             break
+    if floor["usable"]:
+        poison = quarantine_poison(by_round, landed)
+        held = set(floor["loss_nodes"])
+        missing = sorted(n for n in poison if n not in held)
+        if missing:
+            src = sorted({poison[n] for n in missing})
+            floor = write_floor(
+                state_dir, round_id=floor["round_id"],
+                loss_nodes=list(floor["loss_nodes"]) + missing,
+                absent_files=floor["absent_files"],
+                reason=f"re-admitted {len(missing)} node(s) retired on quarantine grounds "
+                       f"by {', '.join(src)}, whose own row records them as unexercised "
+                       "(#4742); the floor's round_id is kept so the replay above does "
+                       "not restart")
     return floor
 
 
 __all__ = ["predating_evidence", "summary_line", "to_event",
            "load_floor", "write_floor", "floor_path", "reconcile", "retirements",
-           "apply_retirement", "landed_round_ids", "loss_set_of", "tests_rows_by_round",
+           "apply_retirement", "quarantine_poison", "landed_round_ids", "loss_set_of",
+           "tests_rows_by_round",
            "FLOOR_FILENAME", "FLOOR_SCHEMA", "MAX_RETIREMENTS",
            "CLEAN", "LOSSES", "UNEVALUATED"]

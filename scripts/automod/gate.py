@@ -4528,11 +4528,13 @@ class Gate:
                   and not counts.get("predating_unexercised_truncated"))
         if usable:
             # A record this run legitimately leaves behind, published with its reason
-            # (`predating.retirements`: it ran and passed, or its own file is in this
-            # round's diff and its nodes are quarantined). That list is the ONLY thing
-            # that ever advances the floor, and only once this round's landing settles,
-            # so a round cannot loosen the floor by being green -- it has to land, and
-            # say what it retired.
+            # (`predating.retirements`: a NODE only if it ran and passed, a FILE also if
+            # this round's diff quarantined it). That list is the ONLY thing that ever
+            # advances the floor, and only once this round's landing settles, so a round
+            # cannot loosen the floor by being green -- it has to land, and say what it
+            # retired. The node leg has had no quarantine arm since #4742: the arm is what
+            # deleted four permanently-skipped nodes from the floor, and the floor is the
+            # only place a quarantined skip is ever written down again.
             counts["predating_retired_nodes"] = [
                 {k: str(v)[:120] for k, v in rec.items()}
                 for rec in PR.retirements(ev, floor)[:PR.MAX_RETIREMENTS]]
@@ -4545,12 +4547,23 @@ class Gate:
                         if n not in excused and not _inherited(n)]
             new_absent = [f for f in absent
                           if f not in excused_absent and f not in hidden_paths]
+            # A hole the grading store already holds is inherited in the plainest sense
+            # there is (#4742). The floor IS the record of "this node was already not
+            # running", so a node it names is not this round's loss — but it must still be
+            # COUNTED and NAMED, because `predating_new_unexercised_total: 0` with nothing
+            # beside it is a figure no reader can audit, and the residue being 0 is exactly
+            # the claim a reviewer needs to be able to check. The floor round's id travels
+            # with it for the same reason: the round acting on this line is not the round
+            # that can still open the floor file.
+            recorded = ([n for n in unexercised if n in base["unexercised"]]
+                        if counts.get("predating_floor_round") else [])
             inherited = [n for n in unexercised if n not in base["unexercised"]
                          and _inherited(n)]
             inherited_absent = [f for f in absent if f not in base["absent_files"]
                                 and f not in hidden_files and f in hidden_paths]
-            counts["predating_inherited_skips"] = len(inherited) + len(inherited_absent)
-            counts["predating_inherited_skip_nodes"] = inherited[:50]
+            counts["predating_inherited_skips"] = (len(inherited) + len(inherited_absent)
+                                                   + len(recorded))
+            counts["predating_inherited_skip_nodes"] = (recorded + inherited)[:50]
             counts["predating_new_unexercised"] = new_loss[:PREDATING_LOSS_NODE_CAP]
             counts["predating_new_unexercised_total"] = len(new_loss)
             counts["predating_new_absent_files"] = new_absent[:50]
@@ -4564,6 +4577,15 @@ class Gate:
             # exists is a hole nobody could see, so a silent subtraction would just move
             # the blindness somewhere quieter. The number, the round it came from, and the
             # reason it had to be excused all go in the note the reviewer reads.
+            # The floor-recorded holes get their own sentence, with their own why, and
+            # are NOT folded into the clause below: that one excuses a hole the baseline
+            # could not see, and this one excuses a hole the store says out loud. A
+            # reader who is told the wrong why goes looking in the wrong round (#4742).
+            recorded_note = (
+                "; excused " + f"{len(recorded)} predating node(s)"
+                + (f" ({', '.join(sorted(recorded)[:5])})" if recorded else "")
+                + f" the loss floor of {base['round']} already records as unexercised") if (
+                recorded and not counts.get("predating_unexercised_truncated")) else ""
             excused_parts = []
             if inherited:
                 excused_parts.append(
@@ -4586,6 +4608,7 @@ class Gate:
                 excused_note = ("; the baseline round's own hidden-hole list was "
                                 "truncated, so that term was not applied and only its "
                                 "recorded hole set was subtracted")
+            excused_note = recorded_note + excused_note
             if new_loss or new_absent:
                 files = sorted({n.split("::")[0] for n in new_loss} | set(new_absent))
                 # The two populations are named apart and each with its own count,

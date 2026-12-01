@@ -779,3 +779,277 @@ def test_a_truncated_flag_on_the_floor_unuses_it_and_the_seed_arm_buries_the_rou
     assert seeded["loss_nodes"] == ["tests/test_other.py::test_a"], seeded
     assert not [n for n in seeded["loss_nodes"]
                 if "test_eval_ceiling_fields" in n], seeded
+
+
+# ---------------------------------------------------------------------------
+# THE PREDATING-LOSS FLOOR outlives the round that wrote it, so what may retire a
+# record from it is narrower than what one round may excuse for its own count
+# (#4678 clause 3, #4742).
+#
+# `tests/test_eval_ceiling_fields.py` carries four nodes that skip by a commit that
+# LANDED (`c7597be2`): the skip reason says "retrieval eval needs a live engine and
+# LLOYD_CI=1; nothing sets LLOYD_CI on this box", which is a permanent skip here, not
+# a transient one. The round that edited that file — SM_20261130_093914 — published
+# those four as `predating_retired_nodes` with reason "… is in this round's diff, so
+# its nodes are quarantined and no longer predating evidence", `apply_retirement`
+# honoured the record because it had a reason, and the floor shrank from 37 forbidden
+# nodes to 33. Every round based on that commit has been refused at the `tests` rung
+# for those same four as "newly forbidden" since — `predating_inherited_skips: 0`,
+# `predating_floor_round: SM_20261130_093914`, round SM_20261201_054004 among them.
+# The real ids are the fixtures below because a fix to that hole has to be pinned
+# against the node ids that are actually being refused.
+# ---------------------------------------------------------------------------
+
+CEILING_FILE = "tests/test_eval_ceiling_fields.py"
+CEILING_NODES = [
+    f"{CEILING_FILE}::test_baseline_carries_ceiling_label_agreement_and_normalized",
+    f"{CEILING_FILE}::test_no_artifact_emits_ceiling_null_with_a_reason",
+    f"{CEILING_FILE}::test_raw_values_unchanged_by_the_ceiling",
+    f"{CEILING_FILE}::test_seed_side_anchorless_fields_present_and_unmodified",
+]
+#: The quarantine reason SM_20261130_093914 really published for those four nodes,
+#: byte-for-byte in shape: `retirements` prefixed the file to `RETIRE_QUARANTINED`.
+POISON_REASON = f"{CEILING_FILE} {PR.RETIRE_QUARANTINED}"
+#: The 33 nodes the poisoned floor still forbids, stand-ins for the real residue.
+OTHER_HOLES = [f"tests/test_other_{i}.py::test_hole_{i}" for i in range(33)]
+
+
+def _floor(round_id: str, loss_nodes: list[str], absent_files: list[str] = ()) -> dict:
+    """A usable loss floor in the shape `load_floor` returns."""
+    return {"usable": True, "round_id": round_id, "loss_nodes": list(loss_nodes),
+            "absent_files": list(absent_files), "reason": "seeded"}
+
+
+def _tests_event(round_id: str, *, unexercised, hidden, retired, ok=True) -> dict:
+    """One durable `rung=tests` row: the hole lists, the retirements, and their green.
+
+    `predating_quarantined_unexercised_nodes` is written always, empty included, because
+    that is what `predating.to_event` writes, and because a row that omits it is the
+    row `quarantine_poison` must refuse to read as evidence of anything.
+    """
+    return {"round_id": round_id, "rung": "tests", "ok": ok,
+            "predating_status": PR.LOSSES,
+            "predating_total": len(unexercised) or 1,
+            "predating_unexercised_nodes": list(unexercised),
+            "predating_absent_files": [],
+            "predating_quarantined_unexercised_nodes": list(hidden),
+            "predating_quarantined_absent_files": [],
+            "predating_retired_nodes": list(retired)}
+
+
+def test_a_quarantined_floor_node_the_run_saw_skip_is_never_retired(tmp_path):
+    """Clause 1: a node the run SKIPPED stays forbidden, whatever its file's line does.
+
+    `tests/test_touched.py` is in this round's diff and its predating node
+    `test_epsilon` carries a committed `@pytest.mark.skip` — the exact shape of the four
+    `LLOYD_CI` skips above. Quarantine hides that skip from `unexercised_nodes` (the
+    lineage loop sets a touched file aside before the list is built), so #4678's node leg
+    saw "not unexercised, not failed, my file was touched" and retired it. A file in the
+    diff makes its nodes unanswerable as predating EVIDENCE; it does not make a hole the
+    run observed stop being a hole, and the floor is the only place a quarantined skip is
+    ever written down again.
+    """
+    root, base, changed, report = _quarantine_repo(tmp_path, extra_new_tests=1)
+    epsilon = "tests/test_touched.py::test_epsilon"
+    ev = PR.predating_evidence(root, base, changed, report, watch={epsilon})
+    assert epsilon not in ev["unexercised_nodes"], ev
+    assert ev["quarantined_unexercised_nodes"] == [epsilon], ev
+    assert ev["watched"][epsilon] == "skipped", ev
+    recs = PR.retirements(ev, _floor("SEEDER", [epsilon]))
+    assert recs == [], f"a skipped node was retired: {recs}"
+    # And the reason is not merely absent from the record list: publishing it at all is
+    # what poisoned the floor, because `apply_retirement` honours any non-empty reason.
+    assert not [r for r in recs if r.get("kind") == "node"], recs
+
+
+def test_a_vanished_floor_node_in_a_file_the_round_edited_is_not_retired_either(tmp_path):
+    """Clause 1's other half: absence from the report is still not an observation.
+
+    The same node, now deleted outright by the round's own edit. It is nowhere in the
+    report, so nothing says it ran; #4678 retired it on the quarantine reason anyway.
+    `retirements` leaves the ban in place for a node it cannot say anything about, which
+    is the same polarity the untouched-file case has always had (#4678 clause 3: green
+    alone advances nothing).
+    """
+    root, base, changed, report = _quarantine_repo(tmp_path, extra_new_tests=1)
+    epsilon = "tests/test_touched.py::test_epsilon"
+    ev = PR.predating_evidence(root, base, changed, report,
+                               watch={"tests/test_touched.py::test_gone"})
+    assert ev["watched"] == {}, ev            # the node is nowhere in the report
+    assert ev["quarantined_unexercised_nodes"] == [epsilon], ev
+    assert PR.retirements(ev, _floor("SEEDER", ["tests/test_touched.py::test_gone"])) == []
+
+
+def test_a_ledger_retirement_on_quarantine_grounds_cannot_shrink_a_floor(tmp_path):
+    """Clause 2: the SECOND write surface — a reason already in the ledger is replayed.
+
+    `reconcile` advances the floor by replaying `predating_retired_nodes` of every landed
+    round newer than the floor's own, so a fix that only stops `retirements` minting the
+    record leaves every record it ever minted live: the poisoned row outlives any floor
+    whose `round_id` rotates out. Hence the guard on the consumer too.
+
+    The file leg is deliberately untouched and asserted unchanged: an absent test FILE
+    never reappears in a successor's loss list (`_loss_files` needs a predating node to
+    carry it), so the floor is that file's only record and a round that edited it is the
+    only witness — there, the quarantine reason is the whole mechanism (#4678 clause 3).
+    """
+    out, applied = PR.apply_retirement(_floor("SEEDER", CEILING_NODES,
+                                              ["tests/test_old.py"]), [
+        {"kind": "node", "id": CEILING_NODES[0], "reason": POISON_REASON},
+        {"kind": "node", "id": CEILING_NODES[1], "reason": PR.RETIRE_PASSED},
+        {"kind": "file", "id": "tests/test_old.py",
+         "reason": f"tests/test_old.py {PR.RETIRE_QUARANTINED}"},
+    ])
+    # Of the four, only the one retired as `ran and passed in this run` comes off; the
+    # quarantine record's node is still forbidden, and the floor keeps its order.
+    assert out["loss_nodes"] == [CEILING_NODES[0], CEILING_NODES[2],
+                                 CEILING_NODES[3]], out
+    assert out["absent_files"] == [], "the file leg changed, and it was not up for it"
+    # The refusal is visible as a refusal, not silent: the quarantine record is the one
+    # of the three that is absent from what was applied.
+    assert [r["id"] for r in applied] == [CEILING_NODES[1], "tests/test_old.py"], applied
+
+
+def test_a_poisoned_floor_heals_from_the_durable_ledger_alone(tmp_path):
+    """Clause 3: 33 -> 37 with the round_id kept, from the ledger and no hand edit.
+
+    The live store reads `round_id: SM_20261130_093914`, `loss_nodes: 33`, reason
+    "advanced by 4 retirement record(s) of SM_20261130_093914". That same round's durable
+    row contradicts the shrink by itself: it publishes those four ids in
+    `predating_quarantined_unexercised_nodes` — the run recorded them as not running —
+    while retiring them as "no longer predating evidence". So `reconcile` re-admits a node
+    a landed round retired on quarantine grounds while its own row says it did not run.
+
+    The `round_id` is KEPT, which the owed repair also insists on: `reconcile` replays the
+    retirements of every landed round NEWER than the floor's, so moving the id backwards
+    would replay every retirement on record, and moving it forwards would replay none of
+    them and freeze whatever else the ledger holds.
+    """
+    state = tmp_path / "state"
+    poison = [{"kind": "node", "id": n, "reason": POISON_REASON} for n in CEILING_NODES]
+    rows = [_tests_event("SM_20261130_093914", unexercised=OTHER_HOLES,
+                         hidden=CEILING_NODES, retired=poison),
+            *_landed_rows("SM_20261130_093914", "aaaaaaaa")]
+    PR.write_floor(state, round_id="SM_20261130_093914", loss_nodes=OTHER_HOLES,
+                   absent_files=[],
+                   reason="advanced by 4 retirement record(s) of SM_20261130_093914")
+
+    out = PR.reconcile(state, rows)
+    assert len(out["loss_nodes"]) == 37, len(out["loss_nodes"])
+    assert sorted(n for n in out["loss_nodes"] if n.startswith(CEILING_FILE)) == \
+        sorted(CEILING_NODES), out
+    assert out["round_id"] == "SM_20261130_093914", out
+    # The WHY is read where it is written: `load_floor` returns its own summary
+    # ("recorded by the durable event of …") for `reason`, so the returned figure can never
+    # show the heal's account of itself, and the floor file is the record a later reader
+    # actually has.
+    stored = json.loads((state / PR.FLOOR_FILENAME).read_text())
+    assert stored["round_id"] == "SM_20261130_093914", stored
+    assert "re-admitted 4 node(s)" in stored["reason"], stored["reason"]
+    assert "SM_20261130_093914" in stored["reason"], stored["reason"]
+
+    # Idempotent: the heal reads the ledger, and the ledger has not changed — so the second
+    # reconcile writes nothing at all, in any field, including the reason.
+    again = PR.reconcile(state, rows)
+    assert len(again["loss_nodes"]) == 37, again
+    assert json.loads((state / PR.FLOOR_FILENAME).read_text()) == stored, again
+
+
+def test_the_heal_does_not_undo_a_retirement_a_later_round_earned(tmp_path):
+    """Clause 3's edge: a node re-run and PASSED downstream is not dragged back in.
+
+    Same poisoned floor, plus a later landed round whose own row retires one of the four
+    with `RETIRE_PASSED` — the one observation that legitimately leaves a floor record
+    behind. The heal re-admits the other three and leaves that one alone, so closing the
+    poison cannot turn the floor into a one-way ratchet that nothing can ever shrink.
+    """
+    state = tmp_path / "state"
+    rows = [
+        _tests_event("SM_20261130_093914", unexercised=OTHER_HOLES,
+                     hidden=CEILING_NODES,
+                     retired=[{"kind": "node", "id": n, "reason": POISON_REASON}
+                              for n in CEILING_NODES]),
+        *_landed_rows("SM_20261130_093914", "aaaaaaaa"),
+        _tests_event("SM_LATER", unexercised=OTHER_HOLES, hidden=[],
+                     retired=[{"kind": "node", "id": CEILING_NODES[0],
+                               "reason": PR.RETIRE_PASSED}]),
+        *_landed_rows("SM_LATER", "bbbbbbbb"),
+    ]
+    PR.write_floor(state, round_id="SM_20261130_093914", loss_nodes=OTHER_HOLES,
+                   absent_files=[], reason="seeded")
+    out = PR.reconcile(state, rows)
+    assert len(out["loss_nodes"]) == 36, out["loss_nodes"]
+    assert CEILING_NODES[0] not in out["loss_nodes"], out
+    assert all(n in out["loss_nodes"] for n in CEILING_NODES[1:]), out
+
+
+def test_the_poison_replay_that_would_re_shrink_a_floor_is_refused(tmp_path):
+    """Clause 2 through `reconcile`: the bad row cannot re-poison a healed floor.
+
+    The floor here is un-poisoned and sits at an OLDER round, so the poison row IS newer
+    and `reconcile` does replay it — which is the path a hand repair of `loss_nodes`
+    alone would fall back out of the moment the floor's `round_id` rotated. `apply_retirement`
+    refuses the reason, so the four nodes stay forbidden and the heal has nothing to add.
+    """
+    state = tmp_path / "state"
+    rows = [_tests_event("SM_20261130_093914", unexercised=OTHER_HOLES,
+                         hidden=CEILING_NODES,
+                         retired=[{"kind": "node", "id": n, "reason": POISON_REASON}
+                                  for n in CEILING_NODES]),
+            *_landed_rows("SM_20261130_093914", "aaaaaaaa")]
+    PR.write_floor(state, round_id="SM_OLD", loss_nodes=[*OTHER_HOLES, *CEILING_NODES],
+                   absent_files=[], reason="seeded")
+    out = PR.reconcile(state, rows)
+    assert len(out["loss_nodes"]) == 37, out["loss_nodes"]
+    assert out["round_id"] == "SM_OLD", out
+
+
+def test_a_floor_node_the_run_ran_green_is_still_retired(tmp_path):
+    """Clause 4: the floor still advances on the one observation that earns it.
+
+    The round adds a test to a predating file WITHOUT touching the predating node in it,
+    and the floor forbids five untouched nodes, that predating node, and one node of a
+    file that is gone from the report entirely. The six the run saw PASS are retired, each
+    with `RETIRE_PASSED`; the seventh stays, because nothing in the run speaks for it.
+    Credit is therefore not lost for a node inside a quarantined file — which is what
+    #4678's node quarantine was wrongly taking away — while the floor still only ever
+    shrinks by observation and never by inference.
+    """
+    root, base = _mkrepo(tmp_path, BASE_FILES)
+    (root / "tests/test_touched.py").write_text(
+        HEADER + "def test_epsilon():\n    assert 1\n    assert 2\n"
+                 "    assert 3\n    assert 4\n\ndef test_round_own():\n    assert 1\n",
+        encoding="utf-8")
+    _sh(root, "add", "-A")
+    _sh(root, "commit", "-qm", "candidate")
+    report = _run_pytest(root, "advance.xml")
+    changed = ["tests/test_touched.py"]
+    # Node ids as the store carries them: `<file>::<junit name>`, with no class segment —
+    # `TestGamma.test_in_class` is `tests/test_keep.py::test_in_class` on the floor.
+    keep = [f"tests/test_keep.py::{n}" for n in
+            ("test_alpha", "test_beta", "test_in_class",
+             "test_delta[1]", "test_delta[2]")]
+    epsilon = "tests/test_touched.py::test_epsilon"
+    gone = "tests/test_gone.py::test_old"
+
+    ev = PR.predating_evidence(root, base, changed, report,
+                               watch={*keep, epsilon, gone})
+    assert ev["status"] == PR.CLEAN, ev
+    # `predating_total` counts only the untouched file: quarantine takes the round's own
+    # file out of the predating population, and that is the figure the rung's share is
+    # taken over. It is not the floor's population — epsilon is on the floor below, and
+    # whether it may come off is a separate question with a separate answer.
+    assert ev["predating_total"] == KEEP_NODES, ev
+    assert ev["unexercised_nodes"] == [], ev
+    assert ev["quarantined_unexercised_nodes"] == [], ev   # epsilon RAN, in a touched file
+    assert ev["watched"][epsilon] == "passed", ev          # and the run says so
+
+    recs = PR.retirements(ev, _floor("SEEDER", [*keep, epsilon, gone]))
+    assert {r["id"] for r in recs} == {*keep, epsilon}, recs
+    assert all(r["reason"] == PR.RETIRE_PASSED for r in recs), recs
+    assert gone not in {r["id"] for r in recs}, recs
+
+    # And the retirement actually shrinks a real floor, by exactly those six records.
+    out, applied = PR.apply_retirement(_floor("SEEDER", [*keep, epsilon, gone]), recs)
+    assert out["loss_nodes"] == [gone], out
+    assert len(applied) == 6, applied

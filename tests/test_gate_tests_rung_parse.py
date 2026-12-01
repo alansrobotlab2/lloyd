@@ -1308,3 +1308,111 @@ def test_a_node_the_baseline_ran_green_still_refuses_however_wide_the_excusal_is
     assert ok is False, detail
     assert "1 predating test file(s) produced no node at all" in detail, detail
     assert "tests/test_untouched.py" in detail, detail
+
+
+# ---------------------------------------------------------------------------
+# #4742 — THE FLOOR IS WHAT EXCUSES A PERMANENT SKIP, not the baseline.
+#
+# `tests/test_eval_ceiling_fields.py` carries four nodes that skip by a LANDED commit
+# (`c7597be2`; the reason names `LLOYD_CI`, which nothing on this box sets). They were
+# in the loss floor until the round that edited that file, SM_20261130_093914, retired
+# them on quarantine grounds — `predating_retired_nodes`, reason "… is in this round's
+# diff, so its nodes are quarantined and no longer predating evidence" — and
+# `apply_retirement` honoured the record because it had a reason. Since then every round
+# based on that commit is refused for them: SM_20261201_054004's `tests` rung reported
+# `predating_new_unexercised_total: 4`, `predating_inherited_skips: 0`,
+# `predating_floor_round: SM_20261130_093914`. The two tests below are that refusal and
+# its fix, on the same run: the floor holding 33 nodes charges the round four holes it
+# did not dig, the floor holding all 37 excuses them by name.
+# ---------------------------------------------------------------------------
+
+CEILING_FILE = "tests/test_eval_ceiling_fields.py"
+CEILING_NODES = [
+    f"{CEILING_FILE}::test_baseline_carries_ceiling_label_agreement_and_normalized",
+    f"{CEILING_FILE}::test_no_artifact_emits_ceiling_null_with_a_reason",
+    f"{CEILING_FILE}::test_raw_values_unchanged_by_the_ceiling",
+    f"{CEILING_FILE}::test_seed_side_anchorless_fields_present_and_unmodified",
+]
+#: The four nodes as the base tree carries them, skipped at run time by `LLOYD_CI`.
+CEILING_SOURCE = "import pytest\n" + "".join(
+    f"@pytest.mark.skip(reason='retrieval eval needs LLOYD_CI=1')\n"
+    f"def {n.split('::')[1]}():\n    assert 1\n\n" for n in CEILING_NODES)
+#: The 33 holes the poisoned floor still forbids: stand-ins for the live residue.
+OTHER_HOLES = [f"tests/test_other_{i}.py::test_hole_{i}" for i in range(33)]
+
+
+def _ceiling_run(tmp_path, monkeypatch, *, floor_nodes: list[str]):
+    """A whole-suite run that leaves the four ceiling nodes skipped, over a given floor.
+
+    The round's diff is `src/core.py` alone, so nothing about that test file is this
+    round's doing: the lineage rule sees the file untouched and puts all four skips into
+    `predating_unexercised_nodes` — which is the honest report, and the one the floor has
+    to be able to absorb. Returns `(ok, detail, data)`.
+    """
+    monkeypatch.setitem(BASE_TEST_FILES, CEILING_FILE, CEILING_SOURCE)
+    report = _junit(tmp_path / "ceiling.xml", [
+        ("tests.test_untouched", "test_alpha", "passed"),
+        ("tests.test_untouched", "test_beta", "passed"),
+        ("tests.test_touched", "test_gamma", "passed"),
+    ] + [(f"tests.{CEILING_FILE.split('/')[1][:-3]}", n.split("::")[1], "skipped")
+         for n in CEILING_NODES])
+    g = _ready_lineage_gate(tmp_path, monkeypatch, changed=["src/core.py"],
+                            reports=[report])
+    PR.write_floor(tmp_path / "state", round_id="SM_20261130_093914",
+                   loss_nodes=list(floor_nodes), absent_files=[],
+                   reason="seeded")
+    counts = {"collected": 7, "passed": 3, "tests_skipped": 4, "failed": 0,
+              "errors": 0, "xfailed": 0, "skipped": 0}
+    ok, detail, data = g._tests_pass(counts, None, {})
+    return ok, detail, data
+
+
+def test_a_ceiling_skip_the_floor_does_not_hold_is_charged_to_the_round(tmp_path,
+                                                                       monkeypatch):
+    """The refusal as it stands: 33 floor nodes, four of the suite's holes missing.
+
+    This is the state of `predating-loss-floor.json` on this box, reproduced so the fix
+    has a before-side: the rung refuses and the numbers are the ones SM_20261201_054004
+    reported, including `predating_inherited_skips: 0` — the accounting that would have
+    excused them found nothing to excuse, because the floor no longer mentioned them.
+    """
+    ok, detail, data = _ceiling_run(tmp_path, monkeypatch, floor_nodes=OTHER_HOLES)
+    assert ok is False, detail
+    assert "4 predating test node(s) did not run" in detail, detail
+    assert "differential against SM_20261130_093914" in detail, detail
+    assert "newly forbidden node(s) (4)" in detail, detail
+    assert data["predating_new_unexercised_total"] == 4, data
+    assert data["predating_inherited_skips"] == 0, data
+    assert data["predating_floor_round"] == "SM_20261130_093914", data
+    # The prose matches the figure: a refusal that quietly excused while still charging the
+    # round would be the same blindness one line quieter (#4711 clause 3).
+    assert "excused" not in detail, detail
+
+
+def test_a_ceiling_skip_the_floor_holds_is_inherited_and_passes_by_name(tmp_path,
+                                                                       monkeypatch):
+    """Clause 5: with the four holes back in the floor the residue is 0 and it passes.
+
+    The same run, the same refusal-ready state of the box, one difference: the floor
+    holds all 37 nodes. Then `predating_new_unexercised_total` is 0, the four ids are
+    counted in `predating_inherited_skips` and named in the rung's own detail — the
+    figures have to be readable off `gate.json`, because the round that has to act on
+    them is not the round that can still open the floor file — and the rung passes.
+    """
+    ok, detail, data = _ceiling_run(tmp_path, monkeypatch,
+                                    floor_nodes=[*OTHER_HOLES, *CEILING_NODES])
+    assert ok is True, detail
+    assert data["predating_new_unexercised_total"] == 0, data
+    assert data["predating_new_unexercised"] == [], data
+    assert data["predating_inherited_skips"] == 4, data
+    assert sorted(data["predating_inherited_skip_nodes"]) == sorted(CEILING_NODES), data
+    for node in CEILING_NODES:
+        assert node in detail, f"{node} is not named in the rung note: {detail}"
+    assert "loss floor recorded by SM_20261130_093914" in detail, detail
+    # The ids are not merely listed beside a bare `0`: the note has to say WHY they are
+    # excused, and say it as the floor's own record. #4711's sentence ("the baseline round
+    # also left them unexercised without recording") is the wrong why here — a hole the
+    # store names out loud is not a hole the baseline could not see, and a reader told the
+    # wrong why goes looking in the wrong round (#4742).
+    assert "already records as unexercised" in detail, detail
+    assert "also left unexercised without recording" not in detail, detail
