@@ -3,8 +3,10 @@
 `ResearchStore.stats()["missing_artifacts"]` reports every topic row whose note is gone
 from disk, and until #4273 only a chat `research_stats` call or the CLI ever read it.
 `workers.fleet_watchdog._check_research_artifacts` is the deterministic reader: through
-`app.research_store`, recorded every run, alerting only when the count rises above the
-last record, naming the paths that went missing since.
+`app.research_store`, recorded every run, alerting whenever the missing set gained a
+path the last record did not name — whatever the count did on the way there, which is
+what #4743 widened out of #4273's count-rise gate — and naming the newly-missing paths
+under a first sentence that states which way the count actually moved.
 
 The registry here is the real `ResearchStore`, on the scratch path
 `tests/conftest.py::_isolate_research_store` gives every test; the queue is a scratch
@@ -49,6 +51,20 @@ def _lose(path: str) -> None:
     with s._connect() as conn:
         conn.execute("UPDATE topics SET status='archived', artifact_path=? WHERE id=?",
                      (path, tid))
+
+
+def _restore(path: str) -> None:
+    """A note stops being missing — the missing set loses this path.
+
+    Seen from the watch, a `research_store recover` (#4723) is exactly this movement:
+    the row stops naming a path that is gone. Clearing `artifact_path` performs that
+    movement without writing a note into the scratch tree, and it is the same shape the
+    pre-existing clause-4 fall case uses.
+    """
+    s = research_store.store()
+    with s._connect() as conn:
+        conn.execute("UPDATE topics SET artifact_path=NULL WHERE artifact_path=?",
+                     (path,))
 
 
 def _record(queue) -> dict:
@@ -111,9 +127,79 @@ async def test_a_rise_alerts_with_both_counts_and_only_the_new_paths(queue, sent
                                         "/nonexistent/research/new-2.md"]
 
 
-async def test_a_tie_or_a_fall_alerts_nothing_and_still_rewrites_the_record(queue, sent):
-    """Clause 4: no alert unless the count rose, and the record follows every run, so
-    the next comparison is against this run and not a stale high-water mark."""
+async def test_a_level_count_that_gained_a_newly_missing_note_alerts(queue, sent):
+    """#4743 clause 1: the swap the count hides.
+
+    `{count:2, paths:[a,b]}` then `{count:2, paths:[a,d]}` — b's note comes back and d's
+    goes inside one window — is no rise, so the old gate printed nothing while a note
+    really was missing. Since #4723 made `research_store recover` the routine way to put
+    a note back, the restore half is one command and this window is ordinary.
+    """
+    _lose("/nonexistent/research/a.md")
+    _lose("/nonexistent/research/b.md")
+    await fw._check_research_artifacts(queue, now=NOW)
+
+    _lose("/nonexistent/research/d.md")
+    _restore("/nonexistent/research/b.md")
+    out = await fw._check_research_artifacts(queue, now=_later(7))
+
+    assert out is not None, "the 7 h window is outside the 6 h cadence, so it ran"
+    assert out["previous"]["count"] == out["current"]["count"] == 2, out
+    assert out["new_paths"] == ["/nonexistent/research/d.md"], out
+    assert out["alerted"] is True, out
+    assert len(sent) == 1, sent
+    msg = sent[0]
+    assert "/nonexistent/research/d.md" in msg, msg
+    assert "/nonexistent/research/b.md" not in msg, (
+        "the restored path left the missing set — re-listing it sends a reader to a "
+        "note that is back on disk")
+    assert "rose" not in msg, f"a level count must not be reported as a rise: {msg}"
+    assert "python -m app.research_store recover" in msg, msg
+
+
+async def test_a_falling_count_that_still_gained_a_newly_missing_note_alerts(queue, sent):
+    """#4743 clause 1's hardest case, and why the rule is one condition not two.
+
+    `{count:3, [a,b,c]}` → `{count:2, [a,d]}`: two notes back, one gone. The count FELL,
+    so "alert on a swap but not on a fall" cannot be satisfied at the same time as "alert
+    when a note went missing" — a lost note would go silent for the arithmetic reason
+    that two others came back. The satisfiable rule is the one here: a newly-missing path
+    fires, and the body says "fell" because that is what the numbers did.
+    """
+    _lose("/nonexistent/research/a.md")
+    _lose("/nonexistent/research/b.md")
+    _lose("/nonexistent/research/c.md")
+    await fw._check_research_artifacts(queue, now=NOW)
+
+    _lose("/nonexistent/research/d.md")
+    _restore("/nonexistent/research/b.md")
+    _restore("/nonexistent/research/c.md")
+    out = await fw._check_research_artifacts(queue, now=_later(7))
+
+    assert out is not None, "the 7 h window is outside the 6 h cadence, so it ran"
+    assert out["previous"]["count"] == 3 and out["current"]["count"] == 2, out
+    assert out["alerted"] is True, out
+    assert out["new_paths"] == ["/nonexistent/research/d.md"], out
+    assert len(sent) == 1, sent
+    msg = sent[0]
+    assert "fell from 3 to 2" in msg, msg
+    assert "rose" not in msg, f"a falling count must not be reported as a rise: {msg}"
+    assert "/nonexistent/research/d.md" in msg, msg
+    assert "python -m app.research_store recover" in msg, msg
+
+
+async def test_no_newly_missing_path_alerts_nothing_and_still_rewrites_the_record(queue,
+                                                                                 sent):
+    """Clause 2 (#4743) and #4273's clause 4 together: silence means `new_paths` is
+    empty.
+
+    Under #4273 this node's docstring read "no alert unless the count rose". The count is
+    no longer the trigger, so what still holds here is the other half of that clause: an
+    unchanged set alerts nothing, and so does a fall made only of notes coming back —
+    that fall is a row clearing `artifact_path`, which removes a path from the missing
+    set and adds none. The record follows every run either way, so the next comparison is
+    against this run and not a stale high-water mark.
+    """
     _lose("/nonexistent/research/x.md")
     _lose("/nonexistent/research/y.md")
     await fw._check_research_artifacts(queue, now=NOW)
@@ -182,3 +268,42 @@ def test_the_alarm_body_names_a_runnable_restore_command():
     assert '"recover"' in inspect.getsource(research_store._main), (
         "the alarm names a subcommand `python -m app.research_store` does not register")
     assert callable(research_store.recover)
+
+
+def test_the_alarm_body_states_the_direction_the_two_counts_show():
+    """#4743 clause 3: the first sentence takes its verb from the two counts.
+
+    "rose from N to M" only when M>N. A level or falling fire names both counts and the
+    newly-missing paths and claims no rise — a body that printed "rose from 3 to 2" would
+    be a worse alarm than the silence it replaced, because the magnitude is what a reader
+    triages first. All three branches keep #4723's restore command and list only the
+    paths that are newly missing.
+    """
+    rise = fw._research_artifact_message(
+        {"count": 1, "paths": ["/r/old.md"]},
+        {"count": 3, "paths": ["/r/old.md", "/r/a.md", "/r/b.md"]},
+        ["/r/a.md", "/r/b.md"])
+    level = fw._research_artifact_message(
+        {"count": 2, "paths": ["/r/a.md", "/r/b.md"]},
+        {"count": 2, "paths": ["/r/a.md", "/r/d.md"]},
+        ["/r/d.md"])
+    fall = fw._research_artifact_message(
+        {"count": 3, "paths": ["/r/a.md", "/r/b.md", "/r/c.md"]},
+        {"count": 2, "paths": ["/r/a.md", "/r/d.md"]},
+        ["/r/d.md"])
+
+    assert "rose from 1 to 3" in rise, rise
+    assert "rose" not in level, f"a level fire may not claim a rise: {level}"
+    assert "count level" in level and "2 missing now, 2 at the last check" in level, level
+    assert "rose" not in fall, f"a falling fire may not claim a rise: {fall}"
+    assert "fell from 3 to 2" in fall, fall
+
+    for label, msg, news in (("rise", rise, ("/r/a.md", "/r/b.md")),
+                             ("level", level, ("/r/d.md",)),
+                             ("fall", fall, ("/r/d.md",))):
+        assert "python -m app.research_store recover" in msg, label
+        after = msg.split("Missing now")[1]
+        for path in news:
+            assert path in after, (label, path)
+        assert "/r/old.md" not in after, (
+            f"{label}: a path missing at the baseline is not news")

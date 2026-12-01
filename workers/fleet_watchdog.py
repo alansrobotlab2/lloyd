@@ -28,10 +28,12 @@ Eight steps live here, and none of them is about enqueuing:
   answered. It is the one seat here that reaches the engine, and only for `/version`, so
   its position in the tick is what keeps a slow answer off the stall alarms' path. A
   detector, not an alarm: it adds no stall assertion and no throughput class;
-- the research-artifact watch (#4273), `_check_research_artifacts`, on its own 6 h
-  cadence: the scheduled reader `app.research_store`'s `stats()["missing_artifacts"]`
-  never had, which records the count and paths every run and alerts when the count
-  rises above the last recorded one, naming the paths that went missing since.
+- the research-artifact watch (#4273, gate widened by #4743), `_check_research_artifacts`,
+  on its own 6 h cadence: the scheduled reader `app.research_store`'s
+  `stats()["missing_artifacts"]` never had, which records the count and paths every run
+  and alerts whenever a path has newly gone missing since the last record, whatever the
+  count did — a note restored and another lost inside one window holds the count level
+  while a note still goes missing.
 
 This is the fleet-watch seat's roster of record (#3516). The steps are decided in one
 place, `tick()`, and `tests/test_fleet_watchdog.py` derives them from its source and
@@ -2700,12 +2702,18 @@ async def _check_engine_build(queue: WorkQueue, *, now=None, runner=None,
 # deterministic reader: no model, no free worker slot needed, on the same seat as the
 # other alarms.
 #
-# The rule is a delta against the previous run, not an absolute floor. The payload names
-# paths but not the status of the row behind each one, so a reader cannot tell a lost
-# `written` note from one of the legacy `archived` corpus rows that also names a note;
-# a rise is the one statement the payload supports on its own. The record is rewritten
-# on EVERY run — a fall or a tie included — so the next run compares against this one
-# and a note restored by hand does not leave a stale high-water mark behind.
+# The rule is a delta against the previous run, not an absolute floor, and since #4743
+# the delta that fires is a path newly naming nothing — NOT a count that rose. The count
+# hides the case that matters: `research_store recover` (#4723) makes a restore routine,
+# so one note put back and another lost inside one 6 h window leaves `count` exactly
+# level while the path set changes, and only the new path says a note went missing. The
+# payload still names paths without the status of the row behind each one, so a reader
+# cannot tell a lost `written` note from one of the legacy `archived` corpus rows that
+# also names a note — which is why the alarm says "notes missing from disk" and not
+# "written notes lost", and why the alarm body has to name the direction the two counts
+# actually moved rather than assume a rise (#4743 clause 3). The record is rewritten on
+# EVERY run — a fall or a tie included — so the next run compares against this one and a
+# note restored by hand does not leave a stale high-water mark behind.
 
 #: Six hours, the engine-build arm's cadence: the thing watched moves when a note is
 #: deleted, and the clause bound is a day.
@@ -2732,10 +2740,30 @@ def _research_missing_artifacts() -> dict:
 
 
 def _research_artifact_message(previous: dict, current: dict, new_paths: list[str]) -> str:
+    """The alarm body, whose first sentence follows the two counts instead of assuming.
+
+    #4743: the fire condition is a newly-missing path, and a path can be newly missing
+    while the count ties (a restore and a loss in the same window) or falls. The old
+    body hardcoded "rose from N to M", so the first swap alarm would have read "rose
+    from 3 to 2" — a reader triages the magnitude of an alarm before reading its paths,
+    and a body that names the wrong direction is worse than the silence it replaced. So
+    the verb is chosen by `current` against `previous`, "rose" only when it truly rose,
+    and every branch names both counts and the newly-missing paths.
+    """
+    prev, cur = int(previous["count"]), int(current["count"])
+    if cur > prev:
+        moved = f"notes missing from disk rose from {prev} to {cur} since the last check"
+    elif cur == prev:
+        moved = (f"the set of notes missing from disk changed with the count level: "
+                 f"{cur} missing now, {prev} at the last check — so at least one note "
+                 "stopped being missing and at least one newly is")
+    else:
+        moved = (f"notes missing from disk fell from {prev} to {cur} since the last "
+                 f"check, while {len(new_paths)} note(s) that were present then went "
+                 "missing inside the window")
     shown = "\n".join(f"- {p}" for p in new_paths) or "- (none newly named)"
     return (
-        f"Research registry: notes missing from disk rose from {previous['count']} to "
-        f"{current['count']} since the last check. Missing now and not at the last "
+        f"Research registry: {moved}. Missing now and not at the last "
         f"check:\n{shown}\n\nEach is a topic row whose `artifact_path` no longer "
         "exists (`python -m app.research_store stats` lists them all). To put one back "
         "from the copy taken when its row settled, run `python -m app.research_store "
@@ -2746,11 +2774,13 @@ def _research_artifact_message(previous: dict, current: dict, new_paths: list[st
 
 async def _check_research_artifacts(queue: WorkQueue, *, now=None,
                                     reader=None) -> dict | None:
-    """Read the missing-artifact count on its cadence; alert a person when it rises.
+    """Read the missing-artifact set on its cadence; alert when a note newly went missing.
 
-    Returns `{"previous", "current", "new_paths", "alerted"}` when the check ran, None
-    when the cadence said not yet or the registry could not be read. The first run has
-    no baseline: it records what it saw and alerts nothing.
+    The trigger is `new_paths` being non-empty — a path missing now that the last record
+    did not name — whatever the count did on the way there (#4743). Returns
+    `{"previous", "current", "new_paths", "alerted"}` when the check ran, None when the
+    cadence said not yet or the registry could not be read. The first run has no
+    baseline: it records what it saw and alerts nothing.
     """
     import json
 
@@ -2798,9 +2828,12 @@ async def _check_research_artifacts(queue: WorkQueue, *, now=None,
         return {"previous": None, "current": current, "new_paths": [], "alerted": False}
     before = set(previous.get("paths") or [])
     new_paths = [p for p in current["paths"] if p not in before]
-    rose = current["count"] > int(previous["count"])
-    if rose:
+    # One condition, not two (#4743): a newly-missing path is the finding whether the
+    # count rose to it, arrived level with a restore, or fell past it. Silence means
+    # `new_paths` is empty — an unchanged set, or a fall made only of restores.
+    fire = bool(new_paths)
+    if fire:
         await _alert(_research_artifact_message(previous, current, new_paths))
     return {"previous": {"count": int(previous["count"]),
                          "paths": list(previous.get("paths") or [])},
-            "current": current, "new_paths": new_paths, "alerted": rose}
+            "current": current, "new_paths": new_paths, "alerted": fire}

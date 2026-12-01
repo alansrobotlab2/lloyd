@@ -177,10 +177,13 @@ and never an absent field, which is #3085's rule applied to a count that could
 otherwise disappear. Since #4273 the count also has a scheduled, model-free reader:
 `workers/fleet_watchdog.py::_check_research_artifacts`, a step of the fleet-watch
 seat (`WorkerPool._watch_fleet`) on a 6 h cadence, reads it through `stats()`,
-records `{count, paths}` every run under its own queue watermark, and alerts when
-the count rises above the last record, naming the paths missing since. It alarms on
-a rise rather than on `written`-status paths because the payload carries no status
-per path.
+records `{count, paths}` every run under its own queue watermark, and alerts whenever
+a path has newly gone missing since the last record, naming those paths. The trigger
+is the path set and not the count (#4743): once `recover` made a restore routine, one
+note put back and another lost inside a single 6 h window held the count exactly level
+while a note still went missing, and a count-rise gate prints nothing for the one
+window a reader most needs to see. It alarms on a newly-missing path rather than on
+`written`-status paths because the payload carries no status per path.
 
 The other half of #3190 is on the write side, and it is a rule about *where* a
 card may land rather than what is in it. `workers/sources/deep_research.py::note_path_for`
