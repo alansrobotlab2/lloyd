@@ -490,6 +490,49 @@ first, which are exactly the baseline a "did this regress?" comparison needs.
 above honest: it runs the shipped script over a planted `eval/baselines/` and refuses any
 store path this module resolves that lands on or under it.
 
+Also deliberately NOT a store, and REPORTED rather than held silently: $LLOYD_DATA/eval-out/
+and the numeric $LLOYD_DATA/eval/<id>/ run dirs — the observation-compression corpora and
+every trial the eval harness has run since. Unlike `eval/baselines/` above, this class was
+never declined and then held: it was named by nothing. `git grep -n "eval-out" -- scripts/`
+returns nothing at base 034799c7 and `git log -S'eval-out'` has exactly one commit,
+`2efe09c8` (#4508, the note that published the corpus) — no row, no rail and no report-only
+line ever covered it, so the table below read as a complete inventory of the data root while
+over 4 GB of it went uncounted. Measured 2026-11-30 by this census over the production data
+root, and re-read identically by `find -type f`: `eval-out/` 14 files / 1,261,709,474 bytes,
+of which `observation-compression-corpus.yaml` is 1,245,716,690 and the 200-row corpus beside
+it 11,646,966; and 22 numeric run dirs holding 161,253 files / 3,260,290,208 bytes, the
+digits rule keeping `eval/1456-seeding/` (9 files / 458,019 bytes) out of that total, which is
+the rule's first real work on this box. The largest run dir is `eval/3076/` at 49 files /
+2,178,875,740 bytes, whose `idx/arm.sqlite` (1,091,276,800) and `idx/control.sqlite`
+(1,080,836,096) are the side
+indices `tests/test_eval_corpus_guard.py`'s `TRIAL_DIR` opens read-only in
+`test_the_3076_side_index_ab_artifacts_record_what_the_note_claims`. The other reader is
+`tests/test_observation_compression_eval.py`, whose
+`test_the_note_header_names_every_row_id_with_its_corpus_path_and_size` publishes both
+corpus sizes above from those paths — but builds its own corpus in a tmp dir, so what it
+pins is the note's figures rather than the bytes on disk, which is weaker than "pins the
+file" and is stated here as the weaker thing it is. Held at any age, and REPORT ONLY: the
+census counts the class and deletes nothing in either mode, because these are eval evidence
+a published note cites by size, an age window would drop the largest arm first, and there is
+no rebuild path for a corpus the extractor that wrote it no longer runs. Pressure is not the
+argument either — `df` puts this filesystem at 47% used with 2.0 T free, and the 1 GB revisit
+trigger above belongs to `eval/baselines/`, which measures 73,318,485 bytes, 7% of that
+bound — so this census is not a step toward a deleter, and the route for bytes worth dropping
+stays the one above: a copy under `~/obsidian/backlog/data/`, never a delete here. `tests/`
+holds both halves: a planted `eval-out/` file and a planted `eval/9999/idx/arm.sqlite` must
+survive the shipped `--apply` byte-identical beside decoy stores the sweep DOES own, and no
+module-level path this script resolves may land on or under either class — the same rail as
+above, pinned to these two shapes rather than to all of `eval/` because `eval/baselines/`,
+`eval/tool-quality/` (store 17) and `eval/measurements/` already have their own rulings. One
+shape note, because it is a convention and not a taste: the census rides store 17's printed
+line as a segment instead of becoming a 34th, because every indented line `main()` prints IS
+a store to this file's report selector, and a 34th would force a recount of
+`skills/retention-sweep/SKILL.md` and task #79's numbered enumeration for a class this sweep
+cannot bound. And #4206's headline, quoted by the item that opened this one, was never a
+largest-store claim: `~/lloyd-data/rssc/2026-11/video.mp4` measures 3,480,159,138 bytes,
+larger than anything it named, so it was an inventory-completeness claim — which is what
+this paragraph is finishing.
+
 The rows below are the stores added after the numbered list above stopped being kept up to
 date (4-6, 14 and 24 onwards have no entry there at all); the bounded ones state the constant
 that bounds them, and the two report-only stores say so in as many words. `test_the_script_row_names_the_store_and_both_constants` pins the last one:
@@ -4835,7 +4878,8 @@ TOOL_QUALITY_DIR = DATA_ROOT / "eval" / "tool-quality"
 TOOL_QUALITY_STORE_LABEL = "eval/tool-quality/"
 
 
-def sweep_tool_quality(apply: bool, *, path: Path | None = None) -> dict:
+def sweep_tool_quality(apply: bool, *, path: Path | None = None,
+                       data_root: Path | None = None) -> dict:
     """Count the tool-quality store. `apply` is accepted and ignored, on purpose.
 
     `app/tool_quality.py` writes one `YYYY-MM-DD.json` per run, deletes its own rows
@@ -4855,7 +4899,12 @@ def sweep_tool_quality(apply: bool, *, path: Path | None = None) -> dict:
     """
     store = Path(path) if path is not None else TOOL_QUALITY_DIR
     out = {"apply": bool(apply), "present": False, "files": 0, "bytes": 0,
-           "oldest": None, "other": 0}
+           "oldest": None, "other": 0,
+           # The census that rides this line (#4741), taken BEFORE the absent-store return
+           # below: `eval/tool-quality/` is absent on this box, which is the ordinary state,
+           # and a report that lost the eval evidence line whenever the store it rides is
+           # missing would be an inventory with a hole in exactly the case it is usually run.
+           "evidence": _eval_evidence_census(data_root)}
     try:
         entries = sorted(store.iterdir())
     except OSError:
@@ -4882,6 +4931,15 @@ def sweep_tool_quality(apply: bool, *, path: Path | None = None) -> dict:
     return out
 
 
+#: How a second ruling is attached to a printed store line: a space, a pipe, a space, never a
+#: leading indent. Two spaces anywhere in the first column of this report's indented block
+#: makes the line its own store to `tests/test_retention_sweep.py::_store_report_lines`, which
+#: is the count `skills/retention-sweep/SKILL.md` and task #79 both enumerate — so a segment
+#: that broke onto its own line would cost a recount to describe bytes this sweep cannot
+#: bound (#4741). #4427's store 32 line uses the same separator for the same reason.
+EVAL_SEGMENT_SEPARATOR = " | "
+
+
 def _tool_quality_line(p: dict) -> str:
     """The count, the age and the bytes, and on the line who holds the window.
 
@@ -4897,10 +4955,165 @@ def _tool_quality_line(p: dict) -> str:
             " this sweep deletes nothing here")
     if p["other"]:
         tail += f" ({p['other']} non-file entr{'y' if p['other'] == 1 else 'ies'} not counted)"
-    if not p["files"]:
-        return f"{label}: 0 files, no dated file, 0 B" + tail
-    oldest = p["oldest"] or "no dated file"
-    return f"{label}: {p['files']} files, oldest {oldest}, {p['bytes']} B" + tail
+    head = (f"{label}: 0 files, no dated file, 0 B" if not p["files"]
+            else f"{label}: {p['files']} files, oldest {p['oldest'] or 'no dated file'}, "
+                 f"{p['bytes']} B")
+    return head + tail + EVAL_SEGMENT_SEPARATOR + _eval_evidence_segment(p["evidence"])
+
+
+# The eval corpus/trial class, counted by the line above and bounded by nobody (#4741)
+# ---------------------------------------------------------------------------
+
+#: The two shapes, held as STRINGS and a compiled pattern rather than as module-level `Path`s.
+#: That is clause 5's own rail deciding the data model: a `Path` constant naming `eval-out/`
+#: would be a path this module resolves, which is precisely what
+#: `test_no_store_the_sweep_resolves_lands_on_the_eval_corpus_or_a_trial_dir` refuses
+#: in `tests/test_retention_sweep.py`, and that node's decoy proves the guard can see such a
+#: constant at all. The census
+#: reaches both shapes by joining them onto the data root at call time, so the class is
+#: described here without anything in this module pointing at it.
+EVAL_OUT_NAME = "eval-out"
+EVAL_RUNS_PARENT_NAME = "eval"
+#: A run dir is all digits: `3076`, `1486`. The digits rule is also what keeps the eval
+#: neighbours that ALREADY have rulings out of the class without an exclusion list to drift —
+#: `baselines`, `tool-quality` and `measurements` are not digits, and neither is the real
+#: `1456-seeding`, so a re-spelled settled directory cannot quietly join the census.
+EVAL_RUN_DIR_RE = re.compile(r"^\d+$")
+
+#: How many run dirs the line names, largest first. A reporting shape, not a threshold: there
+#: is no age, count or byte figure at which anything in this class changes, because it has no
+#: delete. #3168's lesson — a printed top-N that silently truncated and read as a total — is
+#: why the class total is printed beside the names rather than replaced by them.
+EVAL_EVIDENCE_NAMES_SHOWN = 3
+
+#: The census's own words, spelled once so the printed segment and the guard that reads the
+#: printed line cannot drift apart.
+EVAL_EVIDENCE_SEG_LABEL = "eval evidence"
+EVAL_EVIDENCE_RULING = "REPORT ONLY, held at any age"
+
+
+def _tree_census(top: Path) -> tuple[int, int, int]:
+    """`(files, bytes, other)` under `top`: recursive, read-only, and never symlink-following.
+
+    Not `rglob` + `stat` for one reason and not for a speed reason. A symlink inside a trial
+    dir is an A/B run pointing at a tree that is not this class's; following it would charge
+    those bytes to the census, and a census that charges the wrong bytes is the exact
+    misreading this paragraph exists to prevent. A socket or a fifo is counted as `other`
+    rather than as a file with 0 bytes, so the file count stays an inventory of evidence.
+    """
+    files = size = other = 0
+    stack = [top]
+    while stack:
+        current = stack.pop()
+        try:
+            entries = list(os.scandir(current))
+        except OSError:
+            other += 1
+            continue
+        for entry in entries:
+            try:
+                if entry.is_symlink():
+                    other += 1
+                elif entry.is_dir(follow_symlinks=False):
+                    stack.append(Path(entry.path))
+                elif entry.is_file(follow_symlinks=False):
+                    files += 1
+                    size += entry.stat(follow_symlinks=False).st_size
+                else:
+                    other += 1
+            except OSError:
+                other += 1
+    return files, size, other
+
+
+def _eval_evidence_census(data_root: Path | None = None) -> dict:
+    """Count the eval corpus/trial class: `$LLOYD_DATA/eval-out/` and the run dirs beneath
+    `$LLOYD_DATA/eval/`. Reads; never creates; deletes nothing in either mode.
+
+    The census is the whole contribution — the class had no row, no count and no byte total
+    on the report an operator approves `--apply` from, which is how over 4 GB measured
+    2026-11-30 stayed off an inventory that read as complete. Two classes are counted
+    SEPARATELY rather than as one number because they are two different things that happen to
+    share a root: a published corpus a note cites by size, and per-trial side indices a green
+    guard opens read-only. One total would let either grow silently into the other's figure.
+
+    An absent class says `absent` and is not created, the rule every other reported store
+    holds: a census that `mkdir`ed what it counts leaves the report unable to tell "nothing
+    here" from "not yet", and on this root the difference is gigabytes.
+    """
+    root = DATA_ROOT if data_root is None else Path(data_root)
+    out_dir = root / EVAL_OUT_NAME
+    present = out_dir.is_dir() and not out_dir.is_symlink()
+    out_files, out_bytes, out_other = _tree_census(out_dir) if present else (0, 0, 0)
+
+    run_dirs: list[tuple[str, int, int]] = []
+    run_other = 0
+    eval_dir = root / EVAL_RUNS_PARENT_NAME
+    try:
+        children = sorted(os.scandir(eval_dir), key=lambda e: e.name)
+    except OSError:
+        children = []
+    for entry in children:
+        if not EVAL_RUN_DIR_RE.match(entry.name):
+            continue
+        try:
+            if not entry.is_dir(follow_symlinks=False):
+                run_other += 1
+                continue
+        except OSError:
+            run_other += 1
+            continue
+        files, size, other = _tree_census(Path(entry.path))
+        run_dirs.append((entry.name, files, size))
+        run_other += other
+
+    run_files = sum(f for _n, f, _b in run_dirs)
+    run_bytes = sum(b for _n, _f, b in run_dirs)
+    named = sorted(run_dirs, key=lambda t: (-t[2], t[0]))[:EVAL_EVIDENCE_NAMES_SHOWN]
+    return {
+        "out_present": present,
+        "out_files": out_files,
+        "out_bytes": out_bytes,
+        "out_other": out_other,
+        "run_dirs": len(run_dirs),
+        "run_files": run_files,
+        "run_bytes": run_bytes,
+        "run_other": run_other,
+        "named": named,
+    }
+
+
+def _eval_evidence_segment(ev: dict) -> str:
+    """The census as one segment of store 17's line: the counts, the ruling, and the two
+    tests that read these bytes.
+
+    Ridden on the tool-quality line rather than printed as its own line because every indented
+    line `main()` prints IS a store to this file's own report selector and to
+    `skills/retention-sweep/SKILL.md`'s table: a 34th line would force a recount of the skill
+    and of task #79's numbered enumeration to describe a class this sweep does not bound.
+    #4427's move on store 32's line is the precedent — a ruling's subject as a segment.
+
+    The tail names its readers rather than saying `see tests`: the item's whole complaint was
+    that nothing told a reader where to go and look before calling the class scratch, and a
+    pointer an operator can follow from the terminal is the thing that answers it. No action
+    verb appears anywhere — not `would delete`, not `freed` — because there is no second tense
+    of this line to print.
+    """
+    out = (f"{EVAL_OUT_NAME}/ "
+           + (f"{ev['out_files']} file(s) {ev['out_bytes']} B" if ev["out_present"]
+              else "absent (never created here)"))
+    runs = (f"{EVAL_RUNS_PARENT_NAME}/<id>/ {ev['run_dirs']} run dir(s), "
+            f"{ev['run_files']} file(s), {ev['run_bytes']} B")
+    if ev["named"]:
+        runs += " (" + ", ".join(f"{EVAL_RUNS_PARENT_NAME}/{n}/ {f} file(s) {b} B"
+                                 for n, f, b in ev["named"]) + ")"
+    other = ev["out_other"] + ev["run_other"]
+    tail = (" — read back only by tests/test_observation_compression_eval.py"
+            " and tests/test_eval_corpus_guard.py;"
+            " this sweep touches neither class in either mode")
+    if other:
+        tail += f" ({other} non-file entr{'y' if other == 1 else 'ies'} not counted)"
+    return f"{EVAL_EVIDENCE_SEG_LABEL}, {EVAL_EVIDENCE_RULING}: {out}; {runs}{tail}"
 
 
 # Store 18: the injection-canary corpus (#2862) — the 20th line the report prints, the
@@ -7528,7 +7741,7 @@ def main() -> int:
     # Called in both modes like every store here, and `apply` is what proves the point:
     # the argument is accepted and never read, so an applied run reaches this store with
     # the same code path a dry run does (#2472 clause 2).
-    tool_q = sweep_tool_quality(args.apply)
+    tool_q = sweep_tool_quality(args.apply, data_root=DATA_ROOT)
     # Counted in both modes and printed in both: the number an operator approves `--apply`
     # against is the same number that decides whether the corpus is past its reporting
     # bound, and a store that only spoke in a dry run would be unreadable in the run that

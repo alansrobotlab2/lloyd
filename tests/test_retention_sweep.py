@@ -5623,6 +5623,454 @@ def test_the_shipped_apply_run_leaves_every_planted_baselines_file_in_place(tmp_
         assert not named, f"the sweep reported an eval/baselines store: {named}"
 
 
+# ── #4741: the eval corpus/trial class is counted, and bounded by nobody ─────
+#
+# `$LLOYD_DATA/eval-out/` (the observation-compression corpora) and the numeric
+# `$LLOYD_DATA/eval/<id>/` run dirs were named by nothing under `scripts/` at base 034799c7:
+# `git grep -n "eval-out" -- scripts/` is empty there, `git grep -ln "eval-out"` returns one
+# file (`tests/test_observation_compression_eval.py`), and `git log -S'eval-out'` has exactly
+# one commit, 2efe09c8, the note publisher. The sweep's only eval paths were `TOOL_QUALITY_DIR`
+# (store 17) and the tree-relative `INJECTION_CANARY_DIR`, so the class had no row, no count
+# and no byte total on the report an operator approves `--apply` from. Measured over the
+# production data root on 2026-11-30: `eval-out/` 14 files / 1,261,709,474 B, of which
+# `observation-compression-corpus.yaml` alone is 1,245,716,690 B; and 22 numeric run dirs
+# holding 161,253 files / 3,260,290,208 B, the largest `eval/3076` at 49 files /
+# 2,178,875,740 B — the two side indices `tests/test_eval_corpus_guard.py`'s `TRIAL_DIR`
+# opens read-only. (`find eval/[0-9]*` reads 161,262 / 3,260,748,227 over the same tree: the
+# glob also catches `eval/1456-seeding/`, 9 files / 458,019 B, which is not a run dir and the
+# digits rule in the module keeps out. Both instruments agree on the 22 dirs themselves.)
+# `df` put the data filesystem at 47% used with 2.0 T free, so the gap was never pressure: it
+# was an inventory that did not name them. #4206's headline reads as a largest-store claim and
+# was not one — `~/lloyd-data/rssc/2026-11/video.mp4` measures 3,480,159,138 B, larger than
+# any store it named.
+#
+# What the class is: eval evidence two green tests read, so the fix is a census that deletes
+# nothing — never an age window, which would drop the corpus a published note cites. And the
+# census RIDES store 17's printed line instead of becoming store 34, because every indented
+# line `main()` prints is a store to `_store_report_lines`: a 34th would force
+# `skills/retention-sweep/SKILL.md`'s "33 stores"/"33 in all" wording and task #79's numbered
+# enumeration to be recounted, which clause 3 of this item forbids. That is #4427's move on
+# store 32's line — a ruling's subject as a segment, not a store.
+
+#: The docstring heading of the new paragraph, spelled here so a finder matches the
+#: paragraph and not the word "eval" wherever it appears.
+_EVAL_EVIDENCE_HEADING = "Also deliberately NOT a store, and REPORTED"
+
+#: The two tests that read these bytes. Named by path because the census line's whole
+#: promise is telling a reader where to go and look before anyone calls 4.5 GB scratch.
+_EVAL_EVIDENCE_READERS = ("tests/test_observation_compression_eval.py",
+                          "tests/test_eval_corpus_guard.py")
+
+#: The action words a REPORT ONLY segment must not carry. Store 17's own line node (#2472
+#: clause 1) holds its line to this set; the census shares the line, so it shares the ban —
+#: a segment that reads as an approval item is the exact misreading the item refused.
+_EVAL_EVIDENCE_FORBIDDEN = ("would", "deleted", "delete ", "freed", "pruned", "removed",
+                            "archived", "gzipped", "collected")
+
+
+#: The planted payloads, named because the census node asserts the byte totals these carry
+#: and a second copy of a literal in an assertion is a number that can drift from the file.
+_EVAL_CORPUS = b"corpus:\n  rows: 200\n" * 7
+_EVAL_SMALL = b"rows: 200\n"
+_EVAL_TRIAL = b"SQLite format 3\x00" + b"\x00" * 4096
+_EVAL_CONF = b"collections: {}\n"
+_EVAL_NIGHT = b'{"queries": 86}\n'
+
+
+def _eval_evidence_paths(obj, data_root: Path) -> list[str]:
+    """Names of `obj`'s `Path` attributes that are `eval-out/`, sit under it, or sit on or
+    under a numeric `eval/<id>/` run dir.
+
+    `_paths_landing_on`'s shape — every `Path` the module holds, exemptions by name only —
+    with a second rule the baselines rail does not need: the trial directories are named by
+    their SHAPE, an `eval` segment followed by an all-digits one, because there are 22 of them
+    on this box and a rail that listed `3076` by hand would cover the one the item happened to
+    name. The digits rule is also what keeps the three settled rulings out without a list:
+    `baselines`, `tool-quality` and `measurements` are not digits, so no exclusion set can
+    drift as they change.
+    """
+    hits = []
+    for name, value in vars(obj).items():
+        if not isinstance(value, Path) or name.startswith("__") or name in NON_TARGET_PATHS:
+            continue
+        if value == data_root / "eval-out" or data_root / "eval-out" in value.parents:
+            hits.append(name)
+            continue
+        parts = value.parts
+        if any(parts[i] == "eval" and i + 1 < len(parts) and parts[i + 1].isdigit()
+               for i in range(len(parts))):
+            hits.append(name)
+    return sorted(hits)
+
+
+def _eval_evidence_paragraph(doc: str) -> str:
+    """The module docstring's eval corpus/trial paragraph, cut on its own heading.
+
+    `_exclusion_paragraph`'s and `_baselines_hold_paragraph`'s shape for the same reason:
+    slice to the paragraph's blank-line terminator, so a qualifier pushed down into the
+    numbered store list below changes this finder's output instead of leaving it
+    reassuringly unchanged.
+    """
+    start = doc.find(_EVAL_EVIDENCE_HEADING)
+    assert start >= 0, (
+        "the sweep's docstring no longer carries the paragraph that records `eval-out/` "
+        "and the numeric `eval/<id>/` run dirs as reported-but-unbounded")
+    rest = doc[start:]
+    end = rest.find("\n\n")
+    assert end > 0, "the eval corpus/trial paragraph runs to the end of the docstring"
+    return rest[:end]
+
+
+def _eval_evidence_line(out: str) -> str:
+    """The one printed line carrying the census, and only one.
+
+    Singular rather than a first match, exactly as `_tool_quality_report_line` does it: two
+    census segments would be two byte totals for one class on one report.
+    """
+    hits = [ln for ln in out.splitlines() if "eval evidence" in ln]
+    assert len(hits) == 1, f"expected exactly one census segment, got {hits}"
+    return hits[0]
+
+
+def _plant_eval_evidence(root: Path, *, days: float = 0.0) -> dict:
+    """Plant the class plus its two ruled neighbours under `root`, and describe what was planted.
+
+    `eval-out/observation-compression-corpus.yaml` and `eval/9999/idx/arm.sqlite` are the
+    two shapes the item names, at the sizes they have in production (the corpus at its real
+    1,245,716,690 would make every node here allocate 1.2 GB, so the census is proven over a
+    payload of known size instead — the numbers a node asserts are the numbers it planted).
+    `eval/baselines/` and `eval/tool-quality/` are planted alongside as the neighbours that
+    ALREADY have rulings, so a census that swept all of `eval/` is caught here rather than
+    praised by a green.
+    """
+    planted = {
+        "eval-out/observation-compression-corpus.yaml": _EVAL_CORPUS,
+        "eval-out/obs-comp-corpus-200rows.yaml": _EVAL_SMALL,
+        "eval/9999/idx/arm.sqlite": _EVAL_TRIAL,
+        "eval/9999/idx/conf/arm.yml": _EVAL_CONF,
+        "eval/9999/data/eval/baselines/nightly-2026-01-01.json": _EVAL_NIGHT,
+        "eval/baselines/nightly-2026-01-08.json": _EVAL_NIGHT,
+        "eval/tool-quality/2026-01-09.json": b'{"tools": {}}\n',
+    }
+    made = {}
+    for rel, payload in planted.items():
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(payload)
+        if days:
+            _backdate(path, days)
+        made[rel] = (payload, path.stat().st_mtime)
+    return made
+
+
+def test_the_eval_evidence_census_counts_both_classes_and_nothing_else(tmp_path, monkeypatch):
+    """Clause 1's measurement half: one census over both classes, files and bytes, and the
+    two eval neighbours that already have rulings are NOT in it.
+
+    The counts are the ones this fixture planted, read back from the census dict rather than
+    off the rendered string, because the assertion that has to survive a wording change is
+    the arithmetic: 2 corpora in `eval-out/`, 3 files in `eval/9999/` (the sidecar `idx/`
+    pair and the `data/eval/baselines/` night, both INSIDE the run dir and both counted),
+    and neither `eval/baselines/` nor `eval/tool-quality/`, which are store 17 and the
+    #3908 hold respectively. The nested `data/eval/baselines/` is the trap the other way: a
+    path with `baselines` in it that belongs to this class because it sits under `eval/9999/`.
+    """
+    mod = _load(monkeypatch, lloyd_data=tmp_path / "data")
+    root = tmp_path / "data"
+    _plant_eval_evidence(root)
+
+    ev = mod._eval_evidence_census(root)
+
+    assert ev["out_present"] is True
+    assert ev["out_files"] == 2, ev
+    assert ev["out_bytes"] == len(_EVAL_CORPUS) + len(_EVAL_SMALL), ev
+    assert ev["run_dirs"] == 1, ev
+    assert ev["run_files"] == 3, ev
+    assert ev["run_bytes"] == len(_EVAL_TRIAL) + len(_EVAL_CONF) + len(_EVAL_NIGHT), ev
+    assert [n for n, _f, _b in ev["named"]] == ["9999"], ev["named"]
+    # The neighbours: counted by their own stores, never inside this class's totals.
+    assert ev["out_other"] == 0 and ev["run_other"] == 0, ev
+    assert (root / "eval" / "baselines" / "nightly-2026-01-08.json").is_file()
+
+
+def test_the_eval_evidence_census_reports_an_absent_class_and_creates_nothing(tmp_path,
+                                                                             monkeypatch):
+    """A data root with no eval evidence reports it as absent and stays as it was.
+
+    The same rule store 17 and store 32 hold: a census that `mkdir`s what it only counts
+    leaves the report unable to tell "nothing here" from "not yet", and on the production
+    root the difference is 4.5 GB.
+    """
+    mod = _load(monkeypatch, lloyd_data=tmp_path / "data")
+    root = tmp_path / "data"
+    root.mkdir(parents=True)
+    before = sorted(p.name for p in root.iterdir())
+
+    ev = mod._eval_evidence_census(root)
+
+    assert ev["out_present"] is False and ev["out_files"] == 0, ev
+    assert ev["run_dirs"] == 0 and ev["run_bytes"] == 0, ev
+    assert sorted(p.name for p in root.iterdir()) == before, (
+        "counting eval evidence created some of it")
+
+
+def test_the_eval_evidence_segment_says_report_only_and_names_both_readers(tmp_path,
+                                                                          monkeypatch):
+    """Clause 2's line half: REPORT ONLY in as many words, both readers named, both classes'
+    counts printed, and no verb anywhere that claims an action.
+
+    The forbidden-word loop is store 17's own guard extended to the segment now sharing its
+    line: `collected` and `archived` are the two that would read as coverage of a class this
+    sweep deliberately does not touch.
+    """
+    mod = _load(monkeypatch, lloyd_data=tmp_path / "data")
+    root = tmp_path / "data"
+    _plant_eval_evidence(root)
+
+    seg = mod._eval_evidence_segment(mod._eval_evidence_census(root))
+    flat = " ".join(seg.split())
+
+    assert "REPORT ONLY" in seg, seg
+    for reader in _EVAL_EVIDENCE_READERS:
+        assert reader in seg, f"the census does not name the test that reads these bytes: {seg}"
+    assert "eval-out/" in seg, seg
+    assert "eval/<id>/" in seg, seg
+    assert "2 file" in seg, seg
+    for token in ("9999",):
+        assert token in seg, f"the largest run dir is not named, so 3076 never prints: {seg}"
+    for word in _EVAL_EVIDENCE_FORBIDDEN:
+        assert word not in flat.lower(), f"{word!r} claims an action: {seg}"
+
+    absent = " ".join(mod._eval_evidence_segment(
+        mod._eval_evidence_census(root / "nowhere")).split())
+    assert "absent" in absent and "0 file" in absent, absent
+    for word in _EVAL_EVIDENCE_FORBIDDEN:
+        assert word not in absent.lower(), absent
+
+
+def test_the_census_rides_store_17s_line_and_costs_no_34th_store_line(rs, monkeypatch,
+                                                                      capsys):
+    """Clause 3's mechanism: the census is a segment of the tool-quality line, and the report
+    still prints 33 store lines.
+
+    The two halves are one claim with its sign flipped — the census reaching the report and
+    the store census not growing — so they are read off ONE `main()` run, the same
+    `_store_report_lines` selector every count comparison in this file uses.
+    """
+    out = _dry_run_report(rs, monkeypatch, capsys)
+    line = _eval_evidence_line(out)
+
+    assert "tool-quality rows" in line, (
+        f"the census is on its own line, which is a 34th store line: {line}")
+    assert len(_store_report_lines(out)) == 33, (
+        f"the census cost a store line: {_store_report_lines(out)}")
+
+
+def test_the_census_costs_no_recount_of_the_skill_or_the_task_description(rs, _store_report):
+    """Clause 3: the two prose surfaces that count stores are left exactly as they were.
+
+    `test_the_skill_says_twenty_stores_and_its_table_has_a_row_per_report_line` and
+    `test_the_task_description_names_every_store_the_sweep_prints` already hold the skill
+    table and task #79's enumeration against the printed lines; what this node adds is the
+    other half of "unedited" — the census prose must not have been pushed onto those surfaces
+    to make the counts line up again. A census that reached the skill table would be a store
+    the sweep does not bound, described as one that does.
+    """
+    skill = rs.vault_root() / "skills" / "retention-sweep" / "SKILL.md"
+    if not skill.is_file():
+        pytest.skip(f"the vault skill is not reachable from here: {skill}")
+    text = skill.read_text(encoding="utf-8")
+
+    assert len(_store_report) == 33, _store_report
+    assert "33 stores" in text and "33 in all" in text, (
+        "the skill's store count moved, so the census became a 34th store")
+    assert "eval-out" not in text, "the census reached the skill's store wording"
+    assert "observation-compression" not in text, "the census reached the skill's store wording"
+
+    front = _task79_front_matter(rs)
+    if front is None:
+        pytest.skip("task #79's front matter is not reachable from here")
+    description = front[1]
+    assert "eval-out" not in description, "the census reached task #79's enumeration"
+    _assert_description_names_the_reported_stores(description, _store_report, "task #79")
+
+
+def test_the_shipped_apply_run_leaves_every_planted_eval_evidence_file_in_place(tmp_path):
+    """Clauses 1 and 4: the shipped script run the way cron runs it counts the class in both
+    modes and leaves every planted byte of it on disk in `--apply`.
+
+    Two decoy stores the sweep DOES own ride along so a run that deleted nothing at all cannot
+    satisfy a survivor: `groundskeeper-queue.json` past its 30-day window (a plain unlink) and
+    a conversation session 200 days inactive, which is past `SESSION_ARCHIVE_AGE_DAYS` = 90 —
+    the widest window in the script, so a planted file no rule could have reached is a planted
+    file 400 days old. The two eval neighbours with their own rulings are planted too, and the
+    census segment has to be BYTE-IDENTICAL between the dry run and the apply: this class has
+    no second tense, because it has no delete, and a line that changes between the two runs is
+    a line an operator reads as something to approve.
+    """
+    py3 = shutil.which("python3")
+    if not py3:
+        pytest.skip("no bare python3 to prove the no-venv path against")
+    root = tmp_path / "data"
+    root.mkdir(parents=True)
+    planted = _plant_eval_evidence(root, days=400)
+
+    queue = root / "_pipeline" / "groundskeeper-queue.json"
+    queue.parent.mkdir(parents=True, exist_ok=True)
+    queue.write_bytes(b"x" * 2048)
+    _backdate(queue, 31)
+    sessions = root / "sessions"
+    sessions.mkdir(parents=True, exist_ok=True)
+    # Aged on `last_active`, not mtime: `_session_age_days` reads the field because mtime
+    # lies, and a decoy aged by utime alone would sit inside the window it is meant to prove.
+    session = _write_session(sessions, "chat-2025-05-01-fixture", 200)
+
+    env = dict(os.environ)
+    env["LLOYD_DATA"] = str(root)
+    env["LLOYD_VAULT_ROOT"] = str(tmp_path / "no-vault")
+
+    def run(*args):
+        return subprocess.run([py3, str(_SCRIPT), *args], capture_output=True,
+                              text=True, env=env, cwd="/", timeout=180)
+
+    dry = run()
+    assert dry.returncode == 0, dry.stderr[-800:]
+    applied = run("--apply")
+    assert applied.returncode == _APPLY_STATUS_FROM_A_WORKTREE, applied.stderr[-800:]
+
+    # The two owned decoys moved, or nothing here was tested.
+    assert not queue.exists(), "this run deleted nothing at all, so the census surviving it " \
+                               "is not evidence that the sweep would leave the corpus alone"
+    assert not session.exists(), "the 90-day session store did not run, so the apply that " \
+                                "left the eval bytes alone proved nothing about a delete pass"
+    assert session.with_suffix(".json.gz").is_file(), "the session vanished without archiving"
+
+    for rel, (payload, mtime) in planted.items():
+        path = root / rel
+        assert path.is_file(), f"the sweep deleted eval evidence: {rel}"
+        assert path.read_bytes() == payload, f"eval evidence was rewritten, not left: {rel}"
+        assert path.stat().st_mtime == mtime, f"a store touched its mtime: {rel}"
+
+    dry_seg = _eval_evidence_line(dry.stdout)
+    applied_seg = _eval_evidence_line(applied.stdout)
+    assert dry_seg == applied_seg, (
+        f"the census changed tense between modes: {dry_seg!r} vs {applied_seg!r}")
+    assert "eval-out/" in dry_seg and "eval/9999" in dry_seg, dry_seg
+    # Not `== 33`: an empty tmp root skips the stores that need a vault or an automod round to
+    # speak of (30 lines here, measured), and the 33 claim is the `rs` fixture's, pinned by the
+    # node above. What THIS root can prove about the census's cost is the mode-invariance the
+    # other nodes cannot: the shipped `--apply` prints exactly the lines the dry run printed,
+    # so the census added a segment to neither mode's report and a line to neither's either.
+    dry_lines = _store_report_lines(dry.stdout)
+    applied_lines = _store_report_lines(applied.stdout)
+    assert len(applied_lines) == len(dry_lines) == 30, (
+        f"the shipped run's store census moved: apply {len(applied_lines)} vs dry "
+        f"{len(dry_lines)} — this fixture root measured 30 lines at base")
+
+
+def test_no_store_the_sweep_resolves_lands_on_the_eval_corpus_or_a_trial_dir(tmp_path,
+                                                                            monkeypatch):
+    """Clause 5: no module-level `Path` the sweep resolves is `eval-out/` or sits under a
+    numeric `eval/<id>/` run dir — the baselines rail's shape, copied.
+
+    Pinned to those two classes and NOT to all of `eval/`, because `eval/` holds
+    `baselines/` (held, `af3859c6`), `tool-quality/` (store 17) and `measurements/` (store
+    18): an assertion that swept the whole parent would collide with three settled rulings
+    and read as a bug in the rail the first time one of them moved. The negative controls are
+    in the decoy: the stand-in module carries a tool-quality path and a baselines path that
+    must NOT be named, and the two that must be named are the corpus and a side index.
+    """
+    mod = _load(monkeypatch, lloyd_data=tmp_path / "data")
+    out_dir = mod.DATA_ROOT / "eval-out"
+
+    resolved = {name for name, value in vars(mod).items()
+                if isinstance(value, Path) and not name.startswith("__")}
+    assert {"SESSIONS_DIR", "TASKS_DIR", "TOOL_QUALITY_DIR", "WORKERS_DB"} <= resolved, (
+        f"the enumeration found only {sorted(resolved)}: too few to be the sweep's stores, "
+        "so a green below would be an empty scan rather than an absence")
+    assert _eval_evidence_paths(mod, mod.DATA_ROOT) == [], (
+        "a path the sweep resolves now points at the eval evidence this script counts and "
+        f"must never reach: {_eval_evidence_paths(mod, mod.DATA_ROOT)}")
+    # `eval/tool-quality/` is a store the sweep DOES resolve, under `eval/` — so a rail that
+    # swept the whole parent would name it, and this is the line that says which rail this is.
+    assert (mod.TOOL_QUALITY_DIR.parent.name == "eval"
+            and not _eval_evidence_paths(mod, mod.DATA_ROOT)), mod.TOOL_QUALITY_DIR
+
+    decoy = types.SimpleNamespace(
+        EVAL_OUT_DIR=out_dir / "observation-compression-corpus.yaml",
+        TRIAL_DB=mod.DATA_ROOT / "eval" / "3076" / "idx" / "arm.sqlite",
+        TOOL_QUALITY_DIR=mod.DATA_ROOT / "eval" / "tool-quality",
+        EVAL_BASELINES_DIR=mod.DATA_ROOT / "eval" / "baselines" / "nightly.json",
+        CANARY=mod.DATA_ROOT / "eval" / "measurements" / "injection-canary" / "rows.jsonl",
+        SESSIONS_DIR=mod.DATA_ROOT / "sessions")
+    named = _eval_evidence_paths(decoy, mod.DATA_ROOT)
+    assert len(named) == 2 and named[0].startswith("EVAL_OUT_DIR"), (
+        f"the rail does not see the two paths it exists to refuse: {named}")
+    assert any(n.startswith("TRIAL_DB") for n in named), named
+
+
+def test_the_eval_evidence_paragraph_sits_beside_the_baselines_hold(rs):
+    """Clause 2's prose half, and clause 6: the ruling is recorded beside the other eval
+    hold, dated, with its readers, its measured size, and why it costs no store line.
+
+    Position is the point. `_exclusion_paragraph` takes the FIRST "Deliberately NOT a store"
+    match and belongs to the trajectory corpus, so a paragraph filed ABOVE it would be
+    graded by a finder reading a different ruling — and the ordering the eval note depends on
+    (adjacency to the baselines paragraph, which is what tells a widening pass that `eval/`
+    is not covered just because it is named twice) would be gone. The #4206 correction rides
+    here because #4206 is CLOSED and its headline is prose on a done item: the one place a
+    round can put it is the paragraph that quotes it.
+    """
+    doc = rs.__doc__ or ""
+    flat = " ".join(_eval_evidence_paragraph(doc).split())
+
+    assert doc.index(_EVAL_EVIDENCE_HEADING) > doc.index("Deliberately NOT a store"), (
+        "the eval evidence paragraph is above the trajectory exclusion")
+    assert doc.index(_HOLD_HEADING) < doc.index(_EVAL_EVIDENCE_HEADING), (
+        "the paragraph is not beside the eval/baselines hold it belongs to")
+
+    assert "REPORT ONLY" in flat, flat[:200]
+    for reader in _EVAL_EVIDENCE_READERS:
+        assert reader in flat, f"the paragraph does not name its reader: {reader}"
+    assert "test_the_3076_side_index_ab_artifacts_record_what_the_note_claims" in flat, (
+        "the paragraph cites the guard file without naming the node that opens the trial "
+        "bytes, which is the citation that survives a line-number drift")
+    assert "observation-compression-corpus.yaml" in flat, flat[:200]
+    assert "1,245,716,690" in flat, "the corpus size the note publishes is not stated"
+    assert "2026-11-30" in flat, "the paragraph's measurement is undated"
+    assert "2efe09c8" in flat, "the paragraph does not record that no commit ever bounded it"
+    assert "3,480,159,138" in flat and "inventory" in flat.lower(), (
+        "#4206's headline is quoted without the rssc video that falsifies it as a "
+        "largest-store claim")
+    assert "34" in flat or "store line" in flat.lower(), (
+        "the paragraph does not say why the census rides another line")
+    assert "never" in flat.lower() and ("delete" in flat.lower() or "deletes" in flat.lower()), (
+        "the paragraph does not refuse a delete for this class")
+
+
+def test_the_eval_evidence_rail_finder_sees_a_planted_path_and_ignores_a_named_sibling(
+        tmp_path):
+    """The rail's own instrument, checked before its green means anything.
+
+    `_paths_landing_on` needed a decoy module to prove it could see a baselines constant at
+    all; this node does the same job for `_eval_evidence_paths` on the two failure modes a
+    numeric-name rule can have: a run-dir path spelled one segment at a time rather than by a
+    join, and a non-numeric `eval/` child whose NAME starts with digits (`1456-seeding` is a
+    real directory on this box) and must never be named however it is spelled.
+    """
+    root = tmp_path / "data"
+
+    spelled = types.SimpleNamespace(
+        A=Path(str(root / "eval-out" / "corpus.yaml")),
+        B=root.joinpath("eval").joinpath("3076").joinpath("idx"),
+        C=root / "eval" / "1456-seeding" / "seed.json",
+        D=root / "eval" / "raw" / "0001.json")
+    named = _eval_evidence_paths(spelled, root)
+    assert named == ["A", "B"], (
+        f"a non-numeric eval child was named, or a joined-path run dir was missed, so the "
+        f"rail either claims three settled rulings' directories or refuses none: {named}")
+
+
 # ── #1837: the branch line names the settled decision, not an open item ──────
 #
 # The ruling on unreachable `automod/*` tips is made — never deleted, they are the sole

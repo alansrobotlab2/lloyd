@@ -1363,7 +1363,7 @@ the only monitor in the fleet with authority to act on what it finds.
 The retention sweep has since deleted it: store 10 unlinks `groundskeeper-queue.json`
 and `groundskeeper-writes.jsonl` from the `_pipeline` store directory past
 `GROUNDSKEEPER_QUEUE_MAX_AGE_DAYS = 30`
-(`scripts/groundskeeper/retention-sweep.py:684`, three lines below where it sat before #4674's run-logs store landed above it), added by `d24c7ecd` (#1574) —
+(`scripts/groundskeeper/retention-sweep.py:727`, moved again by #4741's eval-evidence paragraph landing above it), added by `d24c7ecd` (#1574) —
 measured 2026-10-26, again 2026-10-29 and again 2026-11-27,
 `ls ~/lloyd-data/_pipeline/groundskeeper*`
 returns no such file, so #36 no longer produces anything at all. The other member
