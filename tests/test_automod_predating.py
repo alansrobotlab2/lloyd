@@ -584,3 +584,198 @@ def test_an_unreadable_report_blanks_the_quarantined_share_rather_than_zeroing_i
     assert event["quarantined_nodes"] is None, event
     assert event["quarantined_share"] is None, event
     assert 0 not in (event["quarantined_nodes"], event["quarantined_share"]), event
+
+
+# ---------------------------------------------------------------------------
+# THE FLOOR'S KEY SPACE (#4754).
+#
+# A loss floor is a set of node STRINGS and the `tests` rung grades a run by
+# subtracting it: `excused` is the floor's `loss_nodes` unioned with the newest green
+# run's hidden holes (`scripts/automod/gate.py:4542`) and `new_loss` is every node this
+# run left unexercised that is not in `excused` (`gate.py:4544`). The only producer of
+# the strings a floor must match is this module, which builds each id as
+# `f"{rel}::{name}"` (`predating.py:516`) out of a junit `<testcase>`'s own `name`.
+#
+# Only a PERMANENT skip belongs on a floor. Recording an id excuses it for every round
+# that follows, including the runs where the node does execute, so a node that skips on
+# a condition that sometimes clears must stay off the floor and take the refusal. The
+# node in tests/test_cited_identifier_verification.py that fetches the two frozen PR
+# records is that case: it skips when api.github.com answers nothing to the run — no
+# route, or the anonymous hourly budget spent — and its own docstring says a refusal is
+# not evidence about a record (:336-358). It is deliberately not on the floor, so a
+# round whose suite runs inside such a window is refused on it and the next round is
+# not; that asymmetry is the rail working, and it is why the #4754 repair names four
+# ids rather than every node the refusing run reported.
+#
+# That single fact is the mechanism behind the #4754 repair, and it fails silently: a
+# permanent skip can be excused by recording its id on the floor, and if the id is
+# spelled any other way the subtraction matches nothing — the store reports no problem
+# and the hole stays open for every round that follows. Four such ids sat unrecorded
+# while every round based at 034799c7 was refused on them; 18 refusals and ~10.1
+# suite-hours of `tests` rung had gone by the time #4754 was confirmed, on an item whose
+# own one action was a state-directory edit no round may take
+# (`skills/automod-change-own-code/SKILL.md`, Boundaries: never hand-edit
+# `~/.local/state/lloyd-automod/`). What belongs in the repo is the coverage that says
+# what a floor key has to be, and what writing the wrong shape costs.
+# ---------------------------------------------------------------------------
+
+#: The four node ids #4754 recorded on the floor, copied byte-for-byte out of the
+#: `tests` rung of `~/.local/state/lloyd-automod/rounds/SM_20261201_054004/gate.json`
+#: under key `predating_unexercised_nodes`. That rung reported
+#: `predating_new_unexercised_total: 4` and `predating_inherited_skips: 0` against a
+#: floor whose `round_id` was `SM_20261130_093914` and whose `loss_nodes` held 33 — a
+#: strict subset of those 37, so the residue was exactly these four and nothing else.
+#: They skip because nothing on this box sets `LLOYD_CI`
+#: (`tests/test_eval_ceiling_fields.py:67-91`), which is why no landing can retire them
+#: by running them.
+_CEIL = "tests/test_eval_ceiling_fields.py::"
+FOUR_CEILING_SKIPS = [
+    _CEIL + "test_baseline_carries_ceiling_label_agreement_and_normalized",
+    _CEIL + "test_no_artifact_emits_ceiling_null_with_a_reason",
+    _CEIL + "test_raw_values_unchanged_by_the_ceiling",
+    _CEIL + "test_seed_side_anchorless_fields_present_and_unmodified",
+]
+
+
+def _landed_rows(round_id: str, commit: str) -> list[dict]:
+    """The two ledger rows that make a landing SETTLE, as the live store writes them.
+
+    `promoted` names the round and the commit; `settled` is the guardian's word that the
+    observation window closed on it. `predating.landed_round_ids` requires both, so a
+    round under observation cannot move the floor.
+    """
+    return [{"round_id": round_id, "event": "promoted", "commit": commit},
+            {"event": "settled", "commit": commit}]
+
+
+def test_a_floor_key_that_is_not_the_reports_own_spelling_excuses_nothing(tmp_path):
+    """Clause 1: a floor key must be the BARE `<file>::<test>` id the report produces.
+
+    A class-encapsulated test arrives as `classname="tests.test_form.TestGated"` with
+    `name="test_gated_one"`, and `predating_evidence` publishes it as
+    `tests/test_form.py::test_gated_one` — the class lives in the classname, and the id
+    is `f"{rel}::{name}"` (`predating.py:516`), so it is dropped. That is the key space
+    a floor is subtracted against.
+
+    The two wrong spellings below are the ones a hand repair reaches for, because both
+    are what a terminal shows: the dotted nodeid and the `Class::`-segmented form. Each
+    is a perfectly well-formed string, `write_floor` accepts it, `load_floor` calls the
+    floor usable, and the rung's set difference never matches the node — so the repair
+    reads as done, the hole stays open, and the next 18 rounds pay for it. `write_floor`
+    cannot catch this, because catching it needs the run's report, which the store never
+    sees. That is why this assertion sits on the report side of the seam.
+    """
+    root, base = _mkrepo(tmp_path, {
+        "tests/test_form.py": HEADER + (
+            "@pytest.mark.skip(reason='needs LLOYD_CI, set nowhere on this box')\n"
+            "class TestGated:\n    def test_gated_one(self):\n        assert 1\n"),
+        "conftest.py": "import pytest\n",
+    })
+    ev = PR.predating_evidence(root, base, ["src.py"], _run_pytest(root, "floorform.xml"))
+    reported = ev["unexercised_nodes"]
+    assert reported == ["tests/test_form.py::test_gated_one"], reported
+
+    wrong = ["tests/test_form.py::TestGated::test_gated_one",
+             "tests.test_form.TestGated.test_gated_one"]
+    for i, spelling in enumerate(wrong):
+        state = tmp_path / f"state-{i}"
+        PR.write_floor(state, round_id="SM_FORM", loss_nodes=[spelling],
+                       absent_files=[], reason="hand repair")
+        floor = PR.load_floor(state)
+        assert floor["usable"] is True, floor            # the store cannot tell
+        assert reported[0] not in floor["loss_nodes"], spelling
+        # And the store is not merely storing it oddly: the id it holds is the wrong one.
+        assert floor["loss_nodes"] == [spelling], floor
+
+
+def test_recording_a_permanent_skip_clears_the_residue_and_the_floor_holds(tmp_path):
+    """Clauses 1-2: what the store must do for the #4754 repair to work, and keep working.
+
+    Three legs, all through the real writer and the real reader, because the repair's
+    durability claim is about `reconcile` and nothing else.
+
+    * Before: a floor missing the four leaves EXACTLY those four as the residue a
+      successor is refused on — the shape of all 18 refusals.
+    * After: adding them leaves nothing, and the recorded `round_id` survives two
+      consecutive `reconcile` calls. That second part is what makes the edit durable
+      rather than one-round: `reconcile` only replays landed rounds NEWER than the
+      floor's own `round_id` (`predating.py:1146`), so changing the id would put the
+      floor back on a path that replays every retirement on record.
+    * Shape: the stored payload keeps the five keys a usable floor has — `write_floor`
+      builds the payload itself, so it cannot introduce the `*_truncated` key that would
+      send the next reader down the SEED arm (see the test below) — and every key stays a
+      single-`::` id, the form the report side of the seam produces.
+    """
+    state = tmp_path / "state"
+    rows = _landed_rows("SM_20261130_093914", "c" * 40)
+    recorded = ["tests/test_other.py::test_a", "tests/test_other.py::test_b"]
+    published = sorted(set(recorded) | set(FOUR_CEILING_SKIPS))
+
+    PR.write_floor(state, round_id="SM_20261130_093914", loss_nodes=recorded,
+                   absent_files=[], reason="the floor as recorded, 2 of 6")
+    before = PR.reconcile(state, rows)
+    assert before["loss_nodes"] == recorded, before
+    assert sorted(set(published) - set(before["loss_nodes"])) == FOUR_CEILING_SKIPS, before
+
+    out = PR.write_floor(state, round_id=before["round_id"],
+                         loss_nodes=sorted(set(recorded) | set(FOUR_CEILING_SKIPS)),
+                         absent_files=before["absent_files"],
+                         reason="#4754: recorded four permanent LLOYD_CI skips")
+    assert out["usable"] is True, out
+    assert len(out["loss_nodes"]) == 6, out
+    assert sorted(set(published) - set(out["loss_nodes"])) == [], out
+    assert all(n.count("::") == 1 for n in out["loss_nodes"]), out
+
+    first, second = PR.reconcile(state, rows), PR.reconcile(state, rows)
+    assert first["loss_nodes"] == published, first
+    assert second["loss_nodes"] == published, second
+    assert second["round_id"] == "SM_20261130_093914", second
+    raw = json.loads(PR.floor_path(state).read_text(encoding="utf-8"))
+    assert sorted(raw) == ["absent_files", "loss_nodes", "reason", "round_id",
+                           "schema"], sorted(raw)
+    assert raw["schema"] == 1 and raw["absent_files"] == [], raw
+
+
+def test_a_truncated_flag_on_the_floor_unuses_it_and_the_seed_arm_buries_the_round_id(
+        tmp_path):
+    """Clause 2: the one key a hand repair must never add, and what adding it really costs.
+
+    `load_floor` refuses a floor carrying `loss_nodes_truncated` or
+    `absent_files_truncated` (`predating.py:913`) — a truncated set cannot support a
+    subset test — and an unusable floor sends `reconcile` down its SEED arm
+    (`predating.py:1135-1143`), which rewrites the file from the newest LANDED round's
+    durable event, `round_id` included. So a repair that shortens a long list and admits
+    shortening it does not just stop working: it replaces the floor's audit identity,
+    which is the id every refusal line since has named, with some later round's. The
+    refusal the fleet was reading said `differential against SM_20261130_093914`; after
+    this leg it would name a round nobody was talking about.
+
+    That is the reason #4754's edit goes through `write_floor` rather than an edit of the
+    bytes: its payload has exactly the five keys a usable floor has, so the key that
+    unuses the store cannot be introduced by the writer at all.
+    """
+    state = tmp_path / "state"
+    PR.write_floor(state, round_id="SM_20261130_093914",
+                   loss_nodes=FOUR_CEILING_SKIPS, absent_files=[],
+                   reason="the four recorded, 4 of 4")
+    path = PR.floor_path(state)
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    payload["loss_nodes_truncated"] = True
+    path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+
+    unusable = PR.load_floor(state)
+    assert unusable["usable"] is False, unusable
+    assert "truncated" in unusable["reason"], unusable
+    assert unusable["loss_nodes"] == [], unusable
+
+    seeder = {"round_id": "SM_LATER", "rung": "tests", "ok": True,
+              "predating_status": PR.LOSSES, "predating_total": 9,
+              "predating_unexercised_nodes": ["tests/test_other.py::test_a"],
+              "predating_absent_files": [],
+              "predating_quarantined_unexercised_nodes": [],
+              "predating_quarantined_absent_files": []}
+    seeded = PR.reconcile(state, [seeder, *_landed_rows("SM_LATER", "d" * 40)])
+    assert seeded["round_id"] == "SM_LATER", seeded
+    assert seeded["loss_nodes"] == ["tests/test_other.py::test_a"], seeded
+    assert not [n for n in seeded["loss_nodes"]
+                if "test_eval_ceiling_fields" in n], seeded
