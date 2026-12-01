@@ -182,3 +182,81 @@ def test_a_dry_run_writes_nothing(regen_store):
     out = rg.run(apply=False)
     assert out["planned"] > 0 and out["written"] == 0
     assert regen_store.aliases.count() == before
+
+
+# ── #4764: --apply refuses the built-in store; a copy needs no flag ────────────
+#
+# Until now the only thing between `--apply` and the live store was a sentence in
+# the script's own docstring: 3,373 planned rows (2026-12-01 `--gold-check`) and one
+# command away from a 327-row table that `entity_naming.normalize` resolves every
+# name through. The guard is `run()`'s — so an in-process caller is covered as much
+# as the CLI — and it keys on the env-immune `app.paths.VAULT_KG_DB_DEFAULT`, NOT on
+# `app.paths.VAULT_KG_DB`: `app/paths.py:328` makes that constant BE `LLOYD_KG_DB`
+# whenever the env names a copy, so a guard written against it refuses the copy
+# route too, which is every measurement in this file.
+
+REGEN_SCRIPT = (Path(__file__).resolve().parent.parent
+                / "scripts" / "memory" / "regenerate_aliases.py")
+
+
+def test_the_live_store_refusal_reaches_an_in_process_caller(regen_store, monkeypatch):
+    """`run(apply=True)` is refused where the CLI would be, and writes nothing, so
+    importing the module is not a way past the guard; `allow_live_store=True` is the
+    lift; a dry-run is never refused because it writes nothing either way."""
+    from app import paths
+    rg = _regen_module()
+    monkeypatch.setattr(paths, "VAULT_KG_DB_DEFAULT", Path(regen_store.path))
+    before = regen_store.aliases.count()
+    with pytest.raises(rg.LiveStoreRefusal) as refused:
+        rg.run(apply=True)
+    assert "LLOYD_KG_DB" in str(refused.value), (
+        f"the refusal does not name the copy route: {refused.value}")
+    assert regen_store.aliases.count() == before, "the refused apply wrote alias rows"
+    dry = rg.run(apply=False)
+    assert dry["planned"] > 0 and dry["written"] == 0, dry
+    assert regen_store.aliases.count() == before, "a dry-run wrote alias rows"
+    out = rg.run(apply=True, allow_live_store=True)
+    assert out["written"] == out["planned"] > 0, out
+    assert regen_store.aliases.count() == before + out["written"]
+
+
+def test_the_built_in_path_is_the_only_thing_the_guard_reads(regen_store):
+    """The same store, one line apart in the environment: with
+    `VAULT_KG_DB_DEFAULT` left at the real built-in this fixture is a copy, so the
+    un-flagged write proceeds and every row it stamps is `regen:<rule>`. This is the
+    arm that fails if the guard keys on `VAULT_KG_DB` instead."""
+    from app import paths
+    rg = _regen_module()
+    assert Path(regen_store.path).resolve() != Path(paths.VAULT_KG_DB_DEFAULT).resolve()
+    out = rg.run(apply=True)
+    rows = [r for r in regen_store.aliases.rows() if r["origin"].startswith("regen:")]
+    assert out["written"] == len(rows) > 0, out
+    assert {r["origin"].split(":", 1)[0] for r in rows} == {"regen"}
+    assert {r["origin"].split(":", 1)[1] for r in rows} <= set(rg.RULES)
+
+
+def test_a_copy_needs_no_flag_on_the_command_line(tmp_path):
+    """Clause 3 across the process boundary: `LLOYD_KG_DB` at a copy is not the
+    built-in, so `--apply` exits 0 and writes there — the route the docstring's Usage
+    block documents, and the one a guard keyed on `VAULT_KG_DB` would refuse."""
+    import os
+    import subprocess
+    copy = tmp_path / "kg-copy.sqlite"
+    st = kg_store.KGStore(copy)
+    for n in ["Causal Agent Replay (CAR)", "Qwen3.8-Flash-Next", "SWE-bench", "SWE bench"]:
+        st.entities.register(n)
+    st.close()
+    env = dict(os.environ, LLOYD_KG_DB=str(copy))
+    res = subprocess.run([sys.executable, str(REGEN_SCRIPT), "--apply"],
+                         cwd=str(tmp_path), env=env, capture_output=True, text=True,
+                         timeout=300)
+    assert res.returncode == 0, (res.stdout[-500:], res.stderr[-1500:])
+    out = json.loads(res.stdout)
+    assert out["store"] == str(copy), out
+    assert out["written"] == out["planned"] > 0, out
+    opened = kg_store.KGStore(copy)
+    try:
+        rows = opened.aliases.rows()
+        assert rows and all(r["origin"].startswith("regen:") for r in rows), rows
+    finally:
+        opened.close()

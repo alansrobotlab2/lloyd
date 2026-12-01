@@ -56,15 +56,29 @@ and that is a decision, not an omission. The evidence:
 The punct class is mostly harvested already, by the scheduled
 ``entity-resolution-sweep.py --apply --tiers CASE,PUNCT`` (``origin="sweep"``).
 Re-test the decision with ``--gold-check`` as the registry grows; it opens the store
-read-only and writes nothing. At what ``gold_relevant_rows`` a full 09-25-style A/B
-earns its cost is Alan's ruling, and arming a recurring job is his too; until then
-``--apply`` is for a copy (``LLOYD_KG_DB``), never the live store.
+read-only and writes nothing. A full 09-25-style A/B is earned at
+``gold_relevant_rows >= 8`` AND ``gold_queries_reachable >= 8`` — the threshold
+#4034's owed-check settled on 2026-12-01. Arming a recurring job is Alan's ruling
+and stays his.
+
+``--apply`` refuses the live store. When the store it resolves IS the built-in
+``app.paths.VAULT_KG_DB_DEFAULT``, ``run()`` raises ``LiveStoreRefusal`` and the CLI
+exits 2 naming the copy route below, so writing the live one takes an explicit
+``--allow-live-store`` (``allow_live_store=True`` in-process). That is the standing
+"never the live store" rule turned into code rather than prose, and the reason it
+needed to be: ``--gold-check`` read 3,373 planned rows on 2026-12-01 against the
+live table's 327, and every one of them would land in the alias map
+``app.entity_naming.normalize`` resolves names through. A copy needs no flag, which
+is how every measurement above was taken —
+``LLOYD_KG_DB=/path/copy.sqlite regenerate_aliases.py --apply`` behaves exactly as
+it did before the guard existed.
 
 Usage:
   regenerate_aliases.py                       # dry-run, report to stdout
   regenerate_aliases.py --report out.json     # dry-run, full report
   regenerate_aliases.py --gold-check          # read-only: planned vs gold-relevant rows
   LLOYD_KG_DB=/path/copy.sqlite regenerate_aliases.py --apply --report out.json
+  regenerate_aliases.py --apply --allow-live-store   # the refused write, opted into
 """
 from __future__ import annotations
 
@@ -167,9 +181,63 @@ def _kind_for(rule: str) -> str:
     return {"punct": "punct", "paren-strip": "suffix", "paren-acronym": "semantic"}[rule]
 
 
-def run(apply: bool, report: Path | None = None) -> dict:
+#: The CLI flag, and the ``run()`` keyword, that lifts the live-store refusal.
+LIVE_STORE_FLAG = "--allow-live-store"
+
+
+class LiveStoreRefusal(RuntimeError):
+    """``--apply`` was asked to write the built-in knowledge-graph store (#4764).
+
+    Raised by :func:`run` before anything is planned or written, so an in-process
+    caller is refused exactly as the CLI is; ``main`` turns it into exit 2. It is a
+    ``RuntimeError``, not a ``StoreUnavailable``: the store is reachable and
+    writable, which is precisely the problem.
+    """
+
+
+def _refuse_applying_to_the_live_store(st) -> None:
+    """Refuse an apply whose target IS the built-in store, whichever route reached it.
+
+    Compared against ``app.paths.VAULT_KG_DB_DEFAULT``, read lazily here, and NOT
+    against ``app.paths.VAULT_KG_DB``: ``app/paths.py:328`` makes that constant BE
+    ``LLOYD_KG_DB`` whenever the environment names a copy, and the store this script
+    opens is ``VAULT_KG_DB`` by definition — so a guard written against it refuses
+    the copy route as well, which is how every measurement this docstring records
+    was taken. The built-in is the env-immune constant, which is also what
+    ``agent_mcp/fact_improvement.py``'s ``isolated`` audit key compares against.
+
+    Lazy because ``app.kg_store._default_path`` is bound at import: a hermetic test
+    points the store with ``kg_store.configure(fixture)`` and moves the built-in to
+    the same fixture with ``monkeypatch.setattr(app.paths, "VAULT_KG_DB_DEFAULT", ...)``.
+    A module-level ``from app.paths import VAULT_KG_DB_DEFAULT`` would bind at exec
+    time and let that patch miss, so the guard would guard a path nobody is using.
+    """
+    from app import paths
+    built_in = Path(paths.VAULT_KG_DB_DEFAULT)
+    if Path(st.path).resolve() != built_in.resolve():
+        return
+    raise LiveStoreRefusal(
+        f"refusing to write {Path(st.path).resolve()}: that IS the built-in "
+        f"knowledge-graph store ({built_in}), whose alias table "
+        "``app.entity_naming.normalize`` resolves every name through. Measure on a "
+        "copy first — ``LLOYD_KG_DB=/path/copy.sqlite regenerate_aliases.py --apply`` "
+        f"— or pass {LIVE_STORE_FLAG} (``allow_live_store=True`` in-process) to write "
+        "this one."
+    )
+
+
+def run(apply: bool, report: Path | None = None,
+        allow_live_store: bool = False) -> dict:
+    """Plan the rule-derived rows, and write them when ``apply``.
+
+    A dry-run never touches the live store because it writes nothing at all; an
+    ``apply`` against the built-in is refused unless ``allow_live_store`` says so
+    (``_refuse_applying_to_the_live_store``).
+    """
     from app.kg_store import store
     st = store()
+    if apply and not allow_live_store:
+        _refuse_applying_to_the_live_store(st)
     before = st.aliases.count()
     existing = set(st.aliases.all_lower()) - {n.lower() for n in st.entities.all()}
     p = plan(st.entities.all(), existing)
@@ -278,6 +346,10 @@ def main(argv=None) -> int:
     ap.add_argument("--report", type=Path, help="write the full plan/report JSON here")
     ap.add_argument("--gold-check", action="store_true",
                     help="read-only: print planned_rows and gold_relevant_rows; writes nothing")
+    ap.add_argument("--allow-live-store", action="store_true",
+                    help="with --apply: write the built-in store too. Without it an "
+                         "--apply aimed at that store exits 2; a LLOYD_KG_DB copy never "
+                         "needs this.")
     ap.add_argument("--gold", type=Path, default=DEFAULT_GOLD,
                     help="gold query file for --gold-check (default: %(default)s)")
     args = ap.parse_args(argv)
@@ -292,7 +364,15 @@ def main(argv=None) -> int:
             print(f"relevant: {row['surface']!r} -> {row['canonical']!r} "
                   f"({row['rule']}) in {', '.join(row['queries'])}")
         return 0
-    print(json.dumps(run(args.apply, args.report), indent=1))
+    try:
+        out = run(args.apply, args.report, allow_live_store=args.allow_live_store)
+    except LiveStoreRefusal as refusal:
+        # Exit 2 is already this script's "fix the command" code — argparse gives it
+        # for `--gold-check --apply` — so one tool has one shape of refusal. The
+        # reason goes to stderr with the copy route in it, not into a traceback.
+        print(f"regenerate_aliases: {refusal}", file=sys.stderr)
+        return 2
+    print(json.dumps(out, indent=1))
     return 0
 
 

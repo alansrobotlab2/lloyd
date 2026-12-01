@@ -27,7 +27,7 @@ from agent_mcp import retrieval  # noqa: E402
 
 from tests._live_data import (KG_ENTITY_FLOOR, require_live_data,
                               require_live_entity_volume, require_live_volume)
-from app.paths import production_data_root  # noqa: E402
+from app.paths import KG_DB_RELATIVE, production_data_root  # noqa: E402
 
 # `_pipeline/` is gitignored, so a git worktree — the automod round this runs in —
 # has neither `kg.sqlite` nor a fact tree. Same rule `app/uptake.py:lloyd_root` and
@@ -1010,3 +1010,89 @@ def test_the_alias_records_carry_the_decided_state_with_both_counts():
         assert "deliberately unscheduled" in text, where
         assert "3,065 planned rows" in text, where
         assert "1 of 86 gold queries reachable" in text, where
+
+
+# ── #4764: the live-store guard, across the CLI boundary ───────────────────────
+#
+# `tests/test_entity_linking.py` holds the in-process arms of this guard. What this
+# file holds is the process boundary — `--apply` as a user runs it — and the record
+# that says the guard exists, because the sentence it replaces WAS the enforcement
+# and a reader of the script must meet the mechanism, not the exhortation.
+#
+# The built-in store in these nodes is always a fixture: a data root of tmp_path's,
+# which is what `app.data_root` rule 1 (`LLOYD_DATA`) makes the script's
+# `VAULT_KG_DB_DEFAULT`. The live file is never opened here — a round has no business
+# writing it, and #4764's post-landing check against the real store is owed to the
+# owed-check job, not to a test.
+
+
+def _apply_cli(env: dict, cwd: Path, *extra: str) -> subprocess.CompletedProcess:
+    return subprocess.run([sys.executable, str(REGEN_SCRIPT), "--apply", *extra],
+                          cwd=str(cwd), env=env, capture_output=True, text=True,
+                          timeout=300)
+
+
+def _built_in_fixture(tmp_path: Path) -> tuple[Path, Path]:
+    """A data root of its own, so the script's BUILT-IN store is this file."""
+    root = tmp_path / "data"
+    db = root / KG_DB_RELATIVE
+    db.parent.mkdir(parents=True)
+    st = ks.KGStore(db)
+    try:
+        for name in ("Causal Agent Replay (CAR)", "Qwen3.8-Flash-Next", "SWE bench"):
+            st.entities.register(name)
+    finally:
+        st.close()
+    return root, db
+
+
+def _alias_state(db: Path) -> list[tuple[str, str, str]]:
+    st = ks.KGStore(db)
+    try:
+        return sorted((r["surface"], r["canonical"], r["origin"]) for r in st.aliases.rows())
+    finally:
+        st.close()
+
+
+def test_apply_refuses_the_built_in_store_and_names_the_copy_route(tmp_path):
+    """Un-flagged `--apply` against the store the script resolves as its built-in
+    exits 2, names the `LLOYD_KG_DB` copy route, and leaves the alias table exactly
+    as it found it; `--allow-live-store` is the only thing that writes it."""
+    root, db = _built_in_fixture(tmp_path)
+    env = dict(os.environ, LLOYD_DATA=str(root))
+    env.pop("LLOYD_KG_DB", None)
+    before = _alias_state(db)
+    assert before == [], "the fixture store did not start with an empty alias table"
+    res = _apply_cli(env, tmp_path)
+    assert res.returncode == 2, (res.stdout[-500:], res.stderr[-1500:])
+    assert "LLOYD_KG_DB" in res.stderr, (
+        f"exit 2 without naming the copy route: {res.stderr[-800:]}")
+    assert str(db) in res.stderr, f"the refusal does not name the store it refused: {res.stderr}"
+    assert _alias_state(db) == before, "the refused --apply wrote alias rows"
+    flagged = _apply_cli(env, tmp_path, "--allow-live-store")
+    assert flagged.returncode == 0, (flagged.stdout[-500:], flagged.stderr[-1500:])
+    out = json.loads(flagged.stdout)
+    assert out["written"] == out["planned"] > 0, out
+    after = _alias_state(db)
+    assert len(after) == out["written"], (len(after), out)
+    assert all(origin.startswith("regen:") for _s, _c, origin in after), after
+
+
+def test_the_docstring_states_the_guard_it_now_enforces():
+    """The reopen threshold is settled (#4034's owed-check, 2026-12-01) and the guard
+    is code, so the docstring records both instead of exhorting: the refusal, the
+    flag that lifts it, the copy route that needs no flag, and the numbers. Every
+    string #4034 pins in `__doc__` is held by
+    ``test_the_regenerator_docstring_records_that_it_is_deliberately_unscheduled``."""
+    doc = _regen_module().__doc__ or ""
+    guard = [p for p in doc.split("\n\n") if "refuses the live store" in p]
+    assert guard, f"the docstring states no guard: {doc[-1000:]}"
+    stated = guard[0]
+    assert "--allow-live-store" in stated, stated
+    assert "LiveStoreRefusal" in stated, "the guard does not name what it raises"
+    assert "LLOYD_KG_DB" in stated, "the guard sentence does not name the copy route"
+    for settled in ("gold_relevant_rows >= 8", "gold_queries_reachable >= 8"):
+        assert settled in doc, f"the settled reopen threshold {settled!r} is not recorded"
+    assert "earns its cost is Alan's ruling" not in doc, (
+        "the docstring still defers the reopen threshold to Alan")
+    assert "Alan's ruling" in doc, "arming a recurring job must stay Alan's ruling"
