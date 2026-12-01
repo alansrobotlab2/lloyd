@@ -762,6 +762,26 @@ _DATED_ARTEFACT = re.compile(r"\d{4}-\d{2}-\d{2}|\d{4}_\d{2}_\d{2}|\d{8}|YYYY|MM
 _ABS_OPERAND_RE = re.compile(
     r"(?<![\w/.~$@-])(/[A-Za-z0-9][A-Za-z0-9._@+-]*(?:/[A-Za-z0-9._@+-]+)*)")
 
+#: The shell builtins that move every later command ON THE SAME LINE into a new
+#: directory, which is what gives a relative operand a base worth resolving. `cd`
+#: alone is the whole class on this box's skills; `pushd` is included because a skill
+#: that uses it means the same claim, and `popd` takes no target.
+_CD_TOKENS = frozenset({"cd", "pushd"})
+
+#: A `cd` target wearing a single pair of quotes: the same directory by another
+#: spelling, and `cd "$DIR"` is already refused by `_cd_target` for a real reason.
+_QUOTE_EDGE_RE = re.compile(r"^['\"]|['\"]$")
+
+#: A command's argument that names a SCRIPT by a path relative to the line's `cd`
+#: target: path-safe characters, at least one path separator or a bare filename, and
+#: a `.py`/`.sh` tail — the only shapes that are an executable the skill claims to
+#: run. Nothing looser is usable: loosened to `^.+$` and re-run over the 208 active
+#: skills, the same scan returns 182 rows across 30 of them, and the samples are a
+#: flag (`~/lloyd/--json`, `~/lloyd/-o`), a line continuation (`~/lloyd/\`), a quoted
+#: expansion (`~/lloyd/"$OUT"`) and a bare word (`~/lloyd/noop`) — never a script.
+_REL_SCRIPT_OPERAND_RE = re.compile(
+    r"^\.?/?(?:[A-Za-z0-9._@+-]+/)*[A-Za-z0-9._@+-]+\.(?:py|sh)$")
+
 #: Shell segment boundaries. `2>&1`'s `&` is protected because it is not preceded
 #: by whitespace; a bare trailing `&` (background) is a boundary too.
 _SEGMENT_RE = re.compile(r"\s*(?:&&|\|\||[|;])\s*|\s&+\s*")
@@ -786,9 +806,32 @@ def _fence_lang(line: str) -> str:
     return m.group(1).lower() if m else ""
 
 
+def _cd_target(tail: str) -> str | None:
+    """The one literal directory a `cd` at this point in the line moves into, else None.
+
+    A following command's relative operand has a base only when this answers. So:
+    quotes are stripped and a leading `~` expanded, because both spell the same real
+    directory; anything relative, expanded, globbed or elided returns None rather than
+    a guessed base — the skill is naming a location this box cannot resolve, and a
+    resolved-against-the-wrong-root operand would report a file the skill never
+    claimed. `cd -` and a bare `cd` (to `$HOME`) are in the same refusing class: the
+    target is a shell state, not a path in the text.
+    """
+    m = re.match(r"\s+([^\s|;&<>]+)", tail)
+    if not m:
+        return None
+    raw = _QUOTE_EDGE_RE.sub("", m.group(1))
+    probe = raw[1:] if raw.startswith("~") else raw
+    if len(probe) < 2 or not probe.startswith("/"):
+        return None
+    if _FIELD_NOISE.search(probe):
+        return None
+    return str(Path(raw).expanduser())
+
+
 def dead_command_operands(content: str,
                           box_root: Path | None = None) -> list[dict]:
-    """Absolute operands a command in this skill reads and that are not on disk.
+    """Operands a command in this skill reads and that are not on disk.
 
     One dict per (line, path): `{kind, path, line_no, command, known_stale}` —
     `line_no` and `command` are the point, because the repair is a one-line edit
@@ -798,14 +841,55 @@ def dead_command_operands(content: str,
     `/home/user/…` example home) are out of scope for the reason in the section
     comment above. Read-only: nothing here opens a file for writing, and the scan
     never touches the skills tree it reports on.
+
+    Two spellings of the same claim are in scope. An absolute operand is read as
+    written. A script-shaped operand (`.py`/`.sh`) is also read against a `cd` target
+    taken EARLIER ON THE SAME LINE, because `cd ~/lloyd && python rel/x.py` and
+    `python /home/…/lloyd/rel/x.py` tell the reader to run one file, and for six
+    weeks the first form was invisible: `wiki-compile-sweep` (retired 2026-12-01,
+    vault commit 71c6afcde, #4761) ordered
+    `_pipeline/memory-graph/sweep_triangles.py` as its Step 1 under such a `cd` while
+    the script existed at neither root, and #661's corpus gate answered `[]`. The
+    width is deliberate and measured on this box: loosen `_REL_SCRIPT_OPERAND_RE` to
+    `^.+$`,
+    re-run the scan over the 208 records `iter_active_skills()` yields, and the corpus
+    returns 182 rows across 30 skills — a `sed` program, a `SKILL_DIR/scripts/…`
+    expansion and an `…/` elision among them — where `.py`/`.sh` under a same-line
+    `cd` returns 0. `~`-rooted operands remain a separate blind spot (#4761 records
+    it): `_ABS_OPERAND_RE`'s lookbehind refuses a `/` after a `~`, so a `~`-spelled
+    path is still unchecked, and only the base of a `cd` learns `expanduser` here.
     """
     root = str(Path(box_root) if box_root else Path.home())
     stats: dict[str, bool] = {}
     out: list[dict] = []
     seen: set[tuple[int, str]] = set()
+
+    def is_claim(path: str, after_redirect: bool) -> bool:
+        """True when this operand is a read of a file this box does not have.
+
+        One measurement, used by both spellings, so a row cannot depend on which
+        regex found the path. The dated class is read off the path BELOW the box
+        root, never off the root itself: `~` resolves wherever the caller's HOME
+        points, and a home whose own name carries a digit run — the gate's round home
+        `…/lloyd-work/SM_20261121_015006/home`, a `pytest-123456` temp dir — would
+        otherwise excuse every operand the run inspects, which is exactly how all
+        five clause nodes went red in the gate on 2026-11-20 while passing at a real
+        HOME. What the skill told the reader to open is the tail; the tail is what
+        gets judged. One stat per path serves every line that names it.
+        """
+        if after_redirect or _TEMPLATE_PATHS.search(path):
+            return False
+        if path != root and not path.startswith(root + "/"):
+            return False
+        rel = path[len(root) + 1:] if len(path) > len(root) else path
+        if _DATED_ARTEFACT.search(rel):
+            return False
+        return not stats.setdefault(path, Path(path).exists())
+
     for line_no, ctx in command_contexts(content, shell_fences_only=True):
         text = _PROMPT_RE.sub("", ctx)
         text = _TRAILING_COMMENT_RE.sub(" ", text)
+        cwd: str | None = None
         for segment in _SEGMENT_RE.split(text):
             tokens = list(re.finditer(r"\S+", segment))
             i = 0
@@ -815,9 +899,13 @@ def dead_command_operands(content: str,
                 i += 1
             if i >= len(tokens):
                 continue
-            if tokens[i].group(0).rsplit("/", 1)[-1] not in _READ_COMMANDS:
-                continue
+            verb = tokens[i].group(0).rsplit("/", 1)[-1]
             tail = segment[tokens[i].end():]
+            if verb in _CD_TOKENS:
+                cwd = _cd_target(tail)
+                continue
+            if verb not in _READ_COMMANDS:
+                continue
             fields = [(m.start(), m.end()) for m in re.finditer(r"\S+", tail)]
             expansions = [(m.start(), m.end())
                           for m in _EXPANSION_RE.finditer(tail)]
@@ -829,24 +917,30 @@ def dead_command_operands(content: str,
                 if not holder:
                     continue
                 field = tail[holder[0][0]:holder[0][1]]
-                if _FIELD_NOISE.search(field) or _TEMPLATE_PATHS.search(path):
+                if _FIELD_NOISE.search(field):
                     continue
-                # The dated class is read off the path BELOW the box root, never off
-                # the root itself. `~` resolves wherever the caller's HOME points, and
-                # a home whose own name carries a digit run — the gate's round home
-                # `…/lloyd-work/SM_20261121_015006/home`, a `pytest-123456` temp dir —
-                # would otherwise excuse every operand the run inspects, which is
-                # exactly how all five clause nodes went red in the gate on
-                # 2026-11-20 while passing at a real HOME. What the skill told the
-                # reader to open is the tail; the tail is what gets judged.
-                rel = path[len(root) + 1:] if len(path) > len(root) else path
-                if _DATED_ARTEFACT.search(rel):
+                after_redirect = tail[:m.start(1)].rstrip().endswith(
+                    (">", ">&", ">|", ">>"))
+                if not is_claim(path, after_redirect):
                     continue
-                if tail[:m.start(1)].rstrip().endswith((">", ">&", ">|", ">>")):
+                if (line_no, path) in seen:
                     continue
-                if path != root and not path.startswith(root + "/"):
+                seen.add((line_no, path))
+                out.append({"kind": "command-operand", "path": path,
+                            "line_no": line_no, "command": ctx.strip(),
+                            "known_stale": ""})
+            if cwd is None:
+                continue
+            for m in re.finditer(r"\S+", tail):
+                field = m.group(0)
+                if not _REL_SCRIPT_OPERAND_RE.match(field):
                     continue
-                if stats.setdefault(path, Path(path).exists()):
+                if any(a <= m.start() < b for a, b in expansions):
+                    continue
+                after_redirect = tail[:m.start()].rstrip().endswith(
+                    (">", ">&", ">|", ">>"))
+                path = str(Path(cwd) / field)
+                if not is_claim(path, after_redirect):
                     continue
                 if (line_no, path) in seen:
                     continue
@@ -864,8 +958,9 @@ def check_script_paths(content: str, skill_dir: Path | None = None,
 
     Two shapes, one row: a `~/lloyd/…` repo citation resolved against
     `repo_root` (the class `KNOWN_ABSENT_SCRIPTS` carries dated debt for), and an
-    absolute operand a command in the skill reads — see
-    `dead_command_operands`, which never consults that ledger.
+    operand a command in the skill reads — absolute, or a script named relative to
+    the same line's `cd` target; see `dead_command_operands`, which never consults
+    that ledger.
     """
     repo_root = repo_root or Path(__file__).resolve().parents[1]
     out: list[dict] = []

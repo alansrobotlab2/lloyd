@@ -572,6 +572,170 @@ def test_no_dead_command_operand_survives_in_the_live_skill_library():
             f"{done.stderr.strip()[:200]}")
 
 
+def test_a_script_relative_to_a_same_line_cd_is_reported_as_a_missing_operand(tmp_path):
+    """`cd <dir> && python rel/missing.py` is the shape #661's check could not see.
+
+    The command names its script by a path relative to a directory the very same
+    line moves into, so `dead_command_operands` — which reads only absolute
+    operands — answered `[]` for it while the absolute spelling of the identical
+    instruction reported. Whole-record comparison again: `path` here is the
+    RESOLVED one, because the skill never writes the absolute path and the reader
+    has to be told which file the instruction actually asked for. `line_no` and
+    `command` say which line to edit; `known_stale` stays empty, since this class
+    has no dated-debt ledger to hide behind.
+    """
+    skill_lint = _load_skill_lint()
+    body = _BODY_PREFIX + _fenced([f"cd {tmp_path} && python rel/missing.py"])
+
+    hits = _operand_hits(skill_lint.check_script_paths(
+        body, skill_dir=tmp_path, repo_root=tmp_path, box_root=tmp_path))
+    assert hits == [{"kind": "command-operand",
+                     "path": str(tmp_path / "rel" / "missing.py"),
+                     "line_no": 7,
+                     "command": f"cd {tmp_path} && python rel/missing.py",
+                     "known_stale": ""}], (
+        f"`cd <dir> && python rel/missing.py` must resolve against that line's cd "
+        f"target and report path + line + command: {hits}")
+
+    # A script that IS beside the cd target is not a defect, or the rule would
+    # charge every `cd ~/lloyd && python scripts/foo.py` in the library.
+    (tmp_path / "rel").mkdir(parents=True)
+    (tmp_path / "rel" / "here.py").write_text("pass\n", encoding="utf-8")
+    live = _operand_hits(skill_lint.check_script_paths(
+        _BODY_PREFIX + _fenced([f"cd {tmp_path} && python rel/here.py"]),
+        skill_dir=tmp_path, repo_root=tmp_path, box_root=tmp_path))
+    assert live == [], (
+        f"a script that exists under the cd target is not a missing one: {live}")
+
+    # …and the box-root scope still applies, so a scratch root the scan has no
+    # claim on stays out of scope exactly as it does for the absolute class. The
+    # positive arm above is not passing because the scope was widened to `tmp_path`.
+    outside = _operand_hits(skill_lint.check_script_paths(
+        _BODY_PREFIX + _fenced(
+            ["cd /tmp/4761-not-the-box-root && python rel/missing.py"]),
+        skill_dir=tmp_path, repo_root=tmp_path, box_root=tmp_path))
+    assert outside == [], (
+        f"an operand under a cd target outside the box root is out of scope, as "
+        f"the absolute class has always treated it: {outside}")
+
+
+def test_the_cd_relative_rule_stays_script_shaped_and_same_line(tmp_path):
+    r"""The width is the whole difference between one finding and 182.
+
+    Measured over the live corpus at this commit: loosen `_REL_SCRIPT_OPERAND_RE` to
+    `^.+$`, re-run `dead_command_operands` over every `iter_active_skills()` body, and
+    the scan returns 182 rows across 30 skills — a flag (`~/lloyd/--json`), a line
+    continuation (`~/lloyd/\`), a quoted expansion (`~/lloyd/"$OUT"`) and a bare word
+    (`~/lloyd/noop`) among the samples. The shipped `.py`/`.sh` shape returns 0 there.
+    So the restrictions are pinned as assertions, not left to a comment: classes
+    1-7 below must stay silent and both control arms, one per script shape, must
+    report at their own lines. A scan that went blind would satisfy the silence for
+    the wrong reason, which is the failure mode the control is here to forbid.
+    """
+    skill_lint = _load_skill_lint()
+    body = _BODY_PREFIX + _fenced([
+        "# 1 a non-script operand: a text file, a sed program, a glob",
+        f"cd {tmp_path} && cat notes.md",
+        f"cd {tmp_path} && sed -i 's/^# //' notes.md",
+        f"cd {tmp_path} && ls *.py",
+        "# 2 the base is unknown: an expanded cd, or a cd on its own line",
+        "cd $SKILL_DIR && python rel/missing.py",
+        f"cd {tmp_path}",
+        "python rel/missing.py",
+        "# 3 a dated example, an elision, a redirect's write target, a $VAR operand",
+        f"cd {tmp_path} && cat rel/x-2026-09-20.py",
+        f"cd {tmp_path} && cat rel/…/x.py",
+        f"cd {tmp_path} && cat > rel/out.py",
+        f"cd {tmp_path} && tail -3 rel/x-$STAMP.py",
+        "# the controls — both script shapes, both absent, both under the cd target",
+        f"cd {tmp_path} && python rel/missing.py",
+        f"cd {tmp_path} && bash sub/run.sh",
+    ])
+
+    hits = _operand_hits(skill_lint.check_script_paths(
+        body, skill_dir=tmp_path, repo_root=tmp_path, box_root=tmp_path))
+    assert [(h["path"], h["line_no"]) for h in hits] == [
+            (str(tmp_path / "rel" / "missing.py"), 21),
+            (str(tmp_path / "sub" / "run.sh"), 22)], (
+        "only the two control arms may be reported: a non-script operand, an "
+        "unknown base, a `cd` from another line, a dated example, an elision, a "
+        f"redirect target and a $VAR operand are all shapes this rule must not "
+        f"reach — and if the controls are missing, it is blind, not restrained: {hits}")
+
+
+def test_the_retired_wiki_compile_sweep_phantom_is_now_visible_to_the_guard():
+    """The instruction this round exists for, read out of the file it is written in.
+
+    `wiki-compile-sweep` (retired 2026-12-01, vault commit 71c6afcde, #4761) orders
+    `_pipeline/memory-graph/sweep_triangles.py` under a `cd ~/lloyd` taken on the same
+    line, and that script exists at neither root
+    (`find ~/lloyd ~/lloyd-data -name 'sweep_triangles*'` is empty). Until this round
+    `check_script_paths` returned `[]` for the whole file, which is how the phantom
+    survived #661's corpus gate while its only invoker sat archived.
+
+    Two halves, and both are needed. First: the guard now SEES the shape in a real
+    body, at the line the instruction sits on — the corpus scan below cannot pass
+    for the wrong reason, because this proves the matcher reaches a cd-relative
+    operand in live prose. Second: it is not CHARGED, because the skill is retired
+    (#4582's 2026-11-26 person close ruled the compiled-representation pass
+    unfunded), and `lint()` walks only `iter_active_skills()` — a retired skill is
+    counted, never failed. Half one alone would ship the defect; half two alone
+    would ship a blind guard.
+    """
+    from agent_mcp.skills import find_active_skill, iter_active_skills
+
+    skill_lint = _load_skill_lint()
+    skill_dir = SKILLS_DIR / "wiki-compile-sweep"
+    body = (skill_dir / "SKILL.md").read_text(encoding="utf-8", errors="replace")
+    step = [(n, txt.strip()) for n, txt in enumerate(body.splitlines(), 1)
+            if "sweep_triangles.py" in txt and txt.strip().startswith("cd ")]
+    assert step, (
+        "wiki-compile-sweep no longer carries the `cd … && python …` step this "
+        "witness was built on, so the cd-relative arm of the corpus scan has lost "
+        "its real-body control — re-point it at another skill or retire this one")
+    line_no, command = step[0]
+    dead = (Path.home() / "lloyd" / "_pipeline" / "memory-graph"
+            / "sweep_triangles.py")
+    assert not dead.exists(), (
+        f"{dead} has appeared, so this body no longer holds a phantom and the "
+        "witness would be reporting a hit that is not a finding")
+
+    hits = _operand_hits(skill_lint.check_script_paths(body, skill_dir=skill_dir))
+    assert hits == [{"kind": "command-operand", "path": str(dead),
+                     "line_no": line_no, "command": command, "known_stale": ""}], (
+        f"the cd-relative phantom must report as exactly one operand row naming "
+        f"line {line_no} (`{command}`): {hits}")
+
+    assert find_active_skill("wiki-compile-sweep") is None, (
+        "the retired skill is still being served, so an activation still burns the "
+        "command this round proved dead")
+    assert "wiki-compile-sweep" not in {r.name for r in iter_active_skills()}, (
+        "the retired skill is still in the walker `lint()` walks, so its phantom "
+        "would land in the live `missing_script` bucket")
+
+
+def test_the_missing_script_bucket_is_empty_with_the_retirement_in_place():
+    """`lint()`'s own `missing_script` bucket is empty over the whole live corpus.
+
+    The two corpus nodes above ask `check_script_paths` a question; this one asks
+    `lint()`, because that is the report the nightly publishes and the bucket the
+    vault land's `validated` field carries. It is the clause-3 instrument: the
+    cd-relative arm may add a row to a skill only by making the bucket non-empty
+    here, and the skill this round retired cannot rescue the number either way —
+    `lint()` walks `iter_active_skills()`, and `retired` is in `_QUARANTINE_STATUSES`
+    (wiki-compile-sweep, retired 2026-12-01, vault commit 71c6afcde, #4761), so it
+    reaches only the counted-never-failed quarantined tally.
+    `test_the_exempt_set_stays_empty` is the companion that proves the bucket is
+    clean because nothing is broken, not because something was allowlisted.
+    """
+    skill_lint = _load_skill_lint()
+    report = skill_lint.lint()
+    assert report["missing_script"] == [], (
+        f"the `missing_script` bucket holds {len(report['missing_script'])} row(s), "
+        "so the widened guard reached another live skill: "
+        f"{report['missing_script'][:4]}")
+
+
 def test_the_scan_writes_nothing_under_the_skills_tree(tmp_path):
     """Report-only, per #882's 2026-10-03 ruling for this surface: the scan names
     an offender, it never repairs one. A digest of the whole skills tree — every

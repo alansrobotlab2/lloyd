@@ -34,6 +34,7 @@ if str(ROOT) not in sys.path:
 import agent_mcp._shared as shared                     # noqa: E402
 from agent_mcp import facts as facts_mod               # noqa: E402
 from agent_mcp import retrieval                        # noqa: E402
+from agent_mcp import skills as skills_mod             # noqa: E402
 from agent_mcp import fact_improvement as fi           # noqa: E402
 from app import kg_store                               # noqa: E402
 
@@ -497,13 +498,29 @@ def _load_skill_lint():
     return skill_lint
 
 
-def _scan_corpus(skill_lint, skills_dir: Path):
-    """(skills scanned, {skill: [absent paths not in the ledger]})."""
+def _scan_corpus(skill_lint, skills_dir: Path,
+                 include_quarantined: bool = False):
+    """(skills scanned, {skill: [absent paths not in the ledger]}, skipped names).
+
+    A folder whose `SKILL.md` the loader quarantines is skipped, and the skipped names
+    come back so the caller can prove the skip is the loader's decision rather than a
+    list someone typed. Why it has to be skipped: `lint()` walks
+    `agent_mcp.skills.iter_active_skills()`, so a retired skill reaches only the
+    counted-never-failed quarantined tally, while a walk of the folder tree here reads
+    every retired `SKILL.md` too, and #4657 ruled a quarantined file's dead path
+    permanently unactionable noise. `include_quarantined` lifts the skip so the caller
+    can MEASURE what the skip suppresses instead of asserting it: the node below uses
+    it to name the one folder whose charge the skip is holding back.
+    """
     offenders: dict[str, list[str]] = {}
     scanned = 0
+    skipped: list[str] = []
     for entry in sorted(skills_dir.iterdir()):
         skill_file = entry / "SKILL.md"
         if not skill_file.is_file():
+            continue
+        if not include_quarantined and skills_mod.is_quarantined_skill_file(skill_file):
+            skipped.append(entry.name)
             continue
         scanned += 1
         # The folder, as the lint reads it (#624): a spilled skill cites from its
@@ -514,7 +531,7 @@ def _scan_corpus(skill_lint, skills_dir: Path):
                 skill_dir=entry, repo_root=ROOT):
             if not hit["known_stale"]:
                 offenders.setdefault(entry.name, []).append(hit["path"])
-    return scanned, offenders
+    return scanned, offenders, skipped
 
 
 def test_no_shipped_skill_names_an_absent_repo_script():
@@ -530,15 +547,66 @@ def test_no_shipped_skill_names_an_absent_repo_script():
     denominator is asserted too: scanning zero skills, or one, is not a corpus
     (194 `SKILL.md` files live here as of 2026-09-19), so the floor is well below
     any real tree and above an empty one.
+
+    Since #4761 the scan drops the folders the loader quarantines, so the denominator
+    has to be pinned from both sides or "skipped the retired ones" is indistinguishable
+    from "skipped whatever was convenient": 219 skill folders with 11 quarantined sat
+    here on 2026-12-01, so 208 are scanned. The four asserts below are that partition and
+    its cost — skipped equals what the loader's own predicate reports, the two halves sum
+    to every folder on disk, at least one folder is actually being skipped so the branch
+    is exercised rather than vacuously correct, and re-running the scan with the skip
+    lifted charges exactly one folder, named here by the path it is charged for. A
+    hand-picked exclusion list fails the first, a scan that skipped everything fails the
+    second and the floor, and a skip that suppresses nothing — or something other than
+    the folder it was written for — fails the fourth.
     """
     skill_lint = _load_skill_lint()
     skills_dir = Path.home() / "obsidian" / "skills"
     assert skills_dir.is_dir(), (
         f"{skills_dir} is absent — this rule's subject is the shipped skill "
         "corpus, and a scan that ran over nothing is not a pass")
-    scanned, offenders = _scan_corpus(skill_lint, skills_dir)
+    scanned, offenders, skipped = _scan_corpus(skill_lint, skills_dir)
     assert scanned >= 20, f"only {scanned} skills scanned; that is not a corpus"
     assert not offenders, offenders
+
+    folders = [entry for entry in skills_dir.iterdir()
+               if (entry / "SKILL.md").is_file()]
+    quarantined = {entry.name for entry in folders
+                   if skills_mod.is_quarantined_skill_file(entry / "SKILL.md")}
+    assert quarantined, (
+        "no skill folder under the served root is quarantined, so the skip in "
+        f"`_scan_corpus` was never exercised over {len(folders)} folders — a branch "
+        "that has run over nothing cannot be trusted to skip only the retired ones"
+    )
+    assert set(skipped) == quarantined, (
+        f"the scan skipped {sorted(set(skipped) - quarantined)} that the loader does "
+        f"not quarantine and scanned {sorted(quarantined - set(skipped))} that it "
+        "does: the exclusion has to be the loader's quarantine decision, not a list "
+        "of names someone typed next to a finding they wanted gone"
+    )
+    assert scanned + len(skipped) == len(folders), (
+        f"{scanned} scanned + {len(skipped)} skipped != {len(folders)} folders with a "
+        "`SKILL.md`: folders left the scan entirely, which is a narrowed corpus "
+        "reported as a clean one"
+    )
+
+    # And what the skip suppresses is measured, not asserted in prose: with the skip
+    # lifted over the same folders by the same call, exactly one skill is charged and it
+    # is `wiki-compile-sweep` — retired 2026-12-01, vault commit 71c6afcde, #4761 — for
+    # the script its Step 1 orders relative to that line's `cd`. Lift the flag in a
+    # future round and this is the node that says what the skip was holding back.
+    _, unfiltered, _ = _scan_corpus(skill_lint, skills_dir, include_quarantined=True)
+    assert set(unfiltered) == {"wiki-compile-sweep"}, (
+        f"lifting the quarantine skip charges {unfiltered}, not exactly the one skill the "
+        "skip exists for: either a live skill has a dead command operand, which is a real "
+        "finding this assert must not bury, or the skip no longer matches the loader"
+    )
+    assert unfiltered["wiki-compile-sweep"] == [
+        str(Path.home() / "lloyd/_pipeline/memory-graph/sweep_triangles.py")
+    ], ("the charge the skip holds back is not the cd-relative Step 1 script of "
+        "wiki-compile-sweep, retired 2026-12-01, vault commit 71c6afcde, #4761 — the "
+        "guard's cd-relative arm is not reaching the retired file, so the skip is "
+        "suppressing something else")
 
 
 def test_the_absent_script_ledger_only_carries_drift_still_cited():
