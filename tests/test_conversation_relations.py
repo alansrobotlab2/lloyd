@@ -3554,3 +3554,274 @@ def test_a_reverse_order_copy_of_an_approved_pair_merges_into_the_one_row(
     assert rows[0]["status"] == "approved" and rows[0].get("edge_id"), (
         f"the reverse-order copy un-stamped the approval: {rows[0]}")
     assert cr.count_file_approval_stamps() == 1
+
+
+# ── #4755: --stats prints the Stage-2 gate figure ────────────────────────────
+#
+# `--stats` printed `By classification: {'llm': N, 'co-access': M}`, a CUMULATIVE
+# count over every night, while the Stage-2 gate asks about pending rows whose
+# weight clears 0.5 — and `aggregate_weight` lives inside `evidence`, not at the
+# row's top level. So task #51's operator derived it from the JSON, a first pass
+# of `p.get('aggregate_weight')` returned None on all 2183 rows, and the nightly
+# reported `unclassified >=0.5: 0`: a clean-looking false zero that skips Stage 2
+# and silently stops the edge set growing. Each test below names its #4755 clause.
+
+_STAGE2_GATE_RE = re.compile(
+    r"^Stage-2 gate: (\d+) co-access rows with evidence\.aggregate_weight "
+    r">= (\S+) cumulative, of which (\d+) pending", re.M)
+
+
+def _coaccess_proposal(**over):
+    """An unclassified Stage-1 proposal, with `aggregate_weight` inside `evidence`
+    exactly where `cmd_incremental` writes it (#4755). `aggregate_weight=` is
+    therefore routed INTO `evidence`, not onto the row: a fixture that set it at
+    the top level would be writing the spelling the naive derivation reads and
+    that no live row carries, and every gate count below would be wrong. A test
+    that wants the top-level spelling says so with a literal dict."""
+    p = {"source": "knowledge/a.md", "target": "knowledge/b.md",
+         "status": "pending", "type": "related-to", "confidence": 0.35,
+         "reason": "", "signal_strength": "moderate",
+         "classification_source": "co-access",
+         "evidence": {"co_access_count": 2, "session_count": 2,
+                      "aggregate_weight": 0.7,
+                      "sessions": ["20260910_010203_abc"]},
+         "proposed_at": "2026-09-10T01:01:01+00:00"}
+    weight = over.pop("aggregate_weight", None)
+    p.update(over)
+    if weight is not None:
+        p["evidence"]["aggregate_weight"] = weight
+    return p
+
+
+def _stage2_gate_line(out):
+    """The one gate line in `--stats` output, as its three figures, or fail."""
+    assert len(re.findall(r"^Stage-2 gate:", out, re.M)) == 1, (
+        f"the gate figure must be exactly one line per run — two would let a "
+        f"grep -c read as one and an awk take the first:\n{out}")
+    m = _STAGE2_GATE_RE.search(out)
+    assert m, (f"no Stage-2 gate figure in --stats output; step 2 of "
+               f"conversation-relation-linking has nothing to read:\n{out}")
+    return m.groups()
+
+
+def test_stats_prints_the_stage2_gate_line_even_with_no_proposals(
+        cr, tmp_path, monkeypatch, capsys):
+    """Clause 1: the line prints on every run, including an empty proposals file,
+    where both figures are 0 and the threshold 0.5 is named in the text. A line
+    that only prints when there is something to report is indistinguishable from
+    the false zero it replaces — `grep -c` returns 0 either way."""
+    monkeypatch.setattr(cr, "PROPOSALS_FILE", _stage2_props(tmp_path, []))
+
+    cr.cmd_stats()
+
+    out = capsys.readouterr().out
+    over, threshold, pending = _stage2_gate_line(out)
+    assert (over, threshold, pending) == ("0", "0.5", "0"), (
+        "an empty proposals file must print 0 over threshold and 0 pending, and "
+        f"name the threshold value itself, got {(over, threshold, pending)}")
+
+
+def test_the_gate_line_counts_over_threshold_rows_and_pending_ones_separately(
+        cr, tmp_path, monkeypatch, capsys):
+    """Clause 2 + 4: two figures on one line. Three pending co-access rows at
+    0.4 / 0.5 / 1.2 and one pending `llm` row at 1.2 give pending-figure 2 — the
+    threshold is `>=`, so 0.5 clears it and 0.4 does not, and a row Stage 2 has
+    already classified is not an unclassified candidate however heavy it is. Two
+    terminal rows over threshold (skipped-no-context, rejected) are in the
+    cumulative figure and NOT in the pending one, which is the number Stage 2
+    would act on: on the live file 2026-12-01 all 221 over-threshold co-access
+    rows are terminal, so the cumulative 221 reads as work waiting when the real
+    figure is 0."""
+    monkeypatch.setattr(cr, "PROPOSALS_FILE", _stage2_props(tmp_path, [
+        _coaccess_proposal(target="knowledge/under.md", aggregate_weight=0.4),
+        _coaccess_proposal(target="knowledge/exactly.md",
+                           aggregate_weight=0.5),
+        _coaccess_proposal(target="knowledge/heavy.md", aggregate_weight=1.2),
+        _coaccess_proposal(target="knowledge/typed.md", aggregate_weight=1.2,
+                           classification_source="llm"),
+        _coaccess_proposal(target="knowledge/dead-a.md", aggregate_weight=1.2,
+                           status="skipped-no-context"),
+        _coaccess_proposal(target="knowledge/dead-b.md", aggregate_weight=1.2,
+                           status="rejected"),
+    ]))
+
+    cr.cmd_stats()
+
+    out = capsys.readouterr().out
+    over, threshold, pending = _stage2_gate_line(out)
+    assert (over, threshold, pending) == ("4", "0.5", "2"), (
+        f"4 rows clear 0.5 (0.4 excluded, the llm row excluded), of which 2 are "
+        f"pending; the skipped-no-context and rejected rows belong to the "
+        f"cumulative figure only, got {(over, threshold, pending)}:\n{out}")
+
+
+def test_the_printed_pending_figure_is_the_batch_cmd_classify_would_take(
+        cr, tmp_path, monkeypatch, capsys):
+    """Clause 3: one predicate, both readers. 41 pending over-threshold co-access
+    rows — one more than MAX_CLASSIFY_PER_RUN, so the figure printed by --stats
+    is the pre-cap candidate count, not what one run happens to drain. The same
+    rows go to `cmd_classify`, whose candidate list is captured at the point it
+    is built: the printed pending figure must EQUAL that list's length, or the
+    line is a second opinion about the gate rather than the gate."""
+    rows = [_coaccess_proposal(source=f"knowledge/src-{i}.md",
+                               aggregate_weight=0.6)
+            for i in range(41)]
+    monkeypatch.setattr(cr, "PROPOSALS_FILE",
+                        _stage2_props(tmp_path, rows))
+    monkeypatch.setattr(cr, "resolve_llm_target",
+                        lambda *a, **k: ("http://127.0.0.1:9/v1", "test-model"))
+    taken = []
+
+    def capture(candidates):
+        taken.extend(candidates)
+        return [], 0, 0            # terminal-empty: Stage 2 stops after the capture
+
+    monkeypatch.setattr(cr, "prune_unclassifiable", capture)
+
+    cr.cmd_classify()
+    capsys.readouterr()
+    cr.cmd_stats()
+
+    over, threshold, pending = _stage2_gate_line(capsys.readouterr().out)
+    assert len(taken) == 41, (
+        "Stage 2 was offered all 41 rows before the per-run cap of "
+        f"{cr.MAX_CLASSIFY_PER_RUN}, got {len(taken)}")
+    assert (over, threshold, pending) == ("41", "0.5", "41"), (
+        f"the printed pending figure must equal that 41-row candidate list, got "
+        f"{(over, threshold, pending)}")
+    assert int(pending) == len(taken), (
+        f"the line printed {pending} while Stage 2 built a list of {len(taken)}: "
+        f"two predicates reading the gate can disagree, which is the bug")
+
+
+def test_a_weight_held_outside_evidence_counts_for_neither(
+        cr, tmp_path, monkeypatch, capsys):
+    """Clause 3's other edge: the weight Stage 2 acts on is the one Stage 1
+    saves, inside `evidence`. A row carrying `aggregate_weight` only at the top
+    level — the spelling a naive derivation reads, and the one that produced the
+    false zero — is counted by NEITHER figure and is not offered to Stage 2
+    either. The live file has 0 of 2183 rows with a top-level weight, so a
+    predicate that ORed the two spellings would invent candidates Stage 2 then
+    mis-scores with `p['evidence']['aggregate_weight']`."""
+    rows = [
+        {"source": "knowledge/a.md", "target": "knowledge/b.md",
+         "status": "pending", "type": "related-to", "confidence": 0.35,
+         "reason": "", "classification_source": "co-access",
+         "aggregate_weight": 5.0,
+         "evidence": {"co_access_count": 2, "sessions": ["20260910_010203_abc"]}},
+        {"source": "knowledge/a.md", "target": "knowledge/c.md",
+         "status": "pending", "type": "related-to", "confidence": 0.35,
+         "reason": "", "classification_source": "co-access",
+         "aggregate_weight": 5.0, "evidence": None},
+        _coaccess_proposal(target="knowledge/d.md", aggregate_weight=0.9),
+    ]
+    monkeypatch.setattr(cr, "PROPOSALS_FILE", _stage2_props(tmp_path, rows))
+    monkeypatch.setattr(cr, "resolve_llm_target",
+                        lambda *a, **k: ("http://127.0.0.1:9/v1", "test-model"))
+    taken = []
+    monkeypatch.setattr(cr, "prune_unclassifiable",
+                        lambda candidates: (taken.extend(candidates),
+                                            ([], 0, 0))[1])
+
+    cr.cmd_classify()
+    capsys.readouterr()
+    cr.cmd_stats()
+
+    over, threshold, pending = _stage2_gate_line(capsys.readouterr().out)
+    assert (over, threshold, pending) == ("1", "0.5", "1"), (
+        f"only the row with 0.9 inside evidence is a candidate, got "
+        f"{(over, threshold, pending)}")
+    assert [p["target"] for p in taken] == ["knowledge/d.md"], (
+        f"Stage 2 was handed the top-level-weight rows, which it cannot score: "
+        f"{[p['target'] for p in taken]}")
+
+
+def test_a_non_numeric_weight_counts_for_neither_and_raises_nothing(
+        cr, tmp_path, monkeypatch, capsys):
+    """Clause 3's third edge: a weight that is present but not a real number is
+    counted by NEITHER figure, and one such row must not kill the nightly. A
+    `float(weight)` gate would accept the string `"0.9"` and the bool `True`, and
+    Stage 2 would then multiply its own un-coerced copy of that value in its
+    confidence blend (`p["evidence"]["aggregate_weight"]`) and raise mid-batch —
+    the same mid-night death the old inline predicate had on `evidence: null`.
+    So the gate is a type test. Six unusable shapes go in — the key absent from
+    `evidence`, the string `"0.9"`, `True`, an explicit null, a one-element list,
+    and a weight held only at the row's top level — and only the 0.7 sitting
+    inside `evidence` is counted and offered to Stage 2."""
+    rows = [
+        _coaccess_proposal(target="knowledge/absent.md"),
+        _coaccess_proposal(target="knowledge/string.md",
+                           aggregate_weight="0.9"),
+        _coaccess_proposal(target="knowledge/bool.md", aggregate_weight=True),
+        _coaccess_proposal(target="knowledge/null.md", aggregate_weight=0.9),
+        _coaccess_proposal(target="knowledge/list.md",
+                           aggregate_weight=[0.9]),
+        _coaccess_proposal(target="knowledge/top-level.md",
+                           aggregate_weight=0.9),
+        _coaccess_proposal(target="knowledge/kept.md", aggregate_weight=0.7),
+    ]
+    # Three of those shapes are ones the helper cannot express through
+    # `aggregate_weight=`, so they are set directly: the absent key (the helper's
+    # default is a real weight, so the key is deleted after building), the
+    # explicit null that `dict.get` hands back as `None` rather than as its
+    # default, and the top-level-only spelling the naive derivation reads. The
+    # other three — the string, the bool and the one-element list — do go through
+    # the helper, which stores whatever it is handed.
+    del rows[0]["evidence"]["aggregate_weight"]                 # absent key
+    rows[3]["evidence"]["aggregate_weight"] = None              # explicit null
+    rows[5]["aggregate_weight"] = 5.0                    # top-level-only weight
+    del rows[5]["evidence"]["aggregate_weight"]
+    monkeypatch.setattr(cr, "PROPOSALS_FILE", _stage2_props(tmp_path, rows))
+    monkeypatch.setattr(cr, "resolve_llm_target",
+                        lambda *a, **k: ("http://127.0.0.1:9/v1", "test-model"))
+    taken = []
+    monkeypatch.setattr(cr, "prune_unclassifiable",
+                        lambda candidates: (taken.extend(candidates),
+                                            ([], 0, 0))[1])
+
+    cr.cmd_classify()                      # must not raise on any of these
+    capsys.readouterr()
+    cr.cmd_stats()
+
+    over, threshold, pending = _stage2_gate_line(capsys.readouterr().out)
+    assert (over, threshold, pending) == ("1", "0.5", "1"), (
+        f"only the 0.7 inside evidence is a real weight over the threshold; the "
+        f"absent key, the string, the bool, the null, the list and the "
+        f"top-level-only 5.0 are all excluded, got {(over, threshold, pending)}")
+    assert [p["target"] for p in taken] == ["knowledge/kept.md"], (
+        f"Stage 2 was handed rows whose weight it cannot multiply: "
+        f"{[p['target'] for p in taken]}")
+
+
+def test_the_cli_stats_output_prints_the_gate_line_end_to_end(tmp_path):
+    """The seam #4755 actually crosses: skill step 2 runs this script as a
+    subprocess and reports what stdout says, and the item's acceptance check is
+    the child's stdout piped through `grep -c 'Stage-2 gate'`. So the figure has
+    to survive argparse and the child's own `LLOYD_DATA` resolution, not just an
+    in-process call on a monkeypatched module global."""
+    props = [
+        _coaccess_proposal(aggregate_weight=0.6),
+        _coaccess_proposal(target="knowledge/c.md", aggregate_weight=3.0,
+                           status="skipped-no-context"),
+        _coaccess_proposal(target="knowledge/d.md", aggregate_weight=0.2),
+    ]
+    data_root = tmp_path / "data"
+    (data_root / "_pipeline").mkdir(parents=True)
+    (data_root / "_pipeline" / "conversation-relation-proposals.json").write_text(
+        json.dumps({"watermark": {}, "stats": {}, "proposals": props}),
+        encoding="utf-8")
+    env = dict(os.environ, LLOYD_DATA=str(data_root))
+
+    r = subprocess.run([sys.executable, str(SCRIPT), "--stats"], env=env, cwd=ROOT,
+                       capture_output=True, text=True, timeout=120)
+
+    assert r.returncode == 0, r.stderr
+    # The item's acceptance check, in its own shape: `--stats | grep -c
+    # 'Stage-2 gate'` returns 1. Counted here the way grep -c counts it — matching
+    # LINES, not occurrences — because the figure must be 1 and not 2.
+    grep_c = sum(1 for line in r.stdout.splitlines() if "Stage-2 gate" in line)
+    assert grep_c == 1, (f"`--stats | grep -c 'Stage-2 gate'` returned {grep_c} on "
+                         f"this child's stdout, not 1:\n{r.stdout}")
+    assert _stage2_gate_line(r.stdout) == ("2", "0.5", "1"), (
+        "two co-access rows clear 0.5 and one of them is pending; the child "
+        f"printed something else: {r.stdout}")

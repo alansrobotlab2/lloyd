@@ -1948,15 +1948,79 @@ def _abort_unresolved_target(exc: LlmTargetUnresolved) -> NoReturn:
     raise SystemExit(1)
 
 
+def stage2_gate(proposals: list[dict]) -> tuple[list[dict], list[dict]]:
+    """The Stage-2 gate as one measurement: ``(over_threshold, pending)``.
+
+    ``over_threshold`` is every row with ``classification_source == 'co-access'``
+    whose ``evidence.aggregate_weight`` clears ``LLM_CLASSIFY_THRESHOLD``, whatever
+    its status. ``pending`` is the subset with ``status == 'pending'`` — exactly
+    the list ``cmd_classify`` builds before its prune and before the
+    ``MAX_CLASSIFY_PER_RUN`` cap, which is why both readers call this one function
+    instead of each spelling the predicate (#4755).
+
+    The weight is read from inside ``evidence`` because that is where Stage 1
+    writes it and where the classifier reads it. It is deliberately NOT ORed with
+    a top-level ``aggregate_weight``: no live row carries one (0 of 2183 measured
+    2026-12-01), and Stage 2 scores a candidate with
+    ``p["evidence"]["aggregate_weight"]``, so a row whose weight sits only at the
+    top level is not scoreable and must not be counted. That nesting is also why
+    the figure is printed rather than derived: an operator reading the JSON with
+    ``p.get('aggregate_weight')`` gets ``None`` on every row and a clean-looking
+    ``unclassified >=0.5: 0``, which reads as "nothing to classify", skips Stage 2,
+    and silently stops the edge set growing. A weight that is not a real number —
+    an absent key, an explicit null, a string like ``"0.9"``, a bool — is excluded
+    from BOTH figures, and a row with ``evidence: null`` counts for neither figure
+    rather than raising.
+
+    It is a type test and not a ``float(weight)`` coercion because Stage 2 scores a
+    candidate by multiplying its own copy of this value in
+    (``p["evidence"]["aggregate_weight"]`` in ``cmd_classify``'s confidence blend).
+    A string weight passes a coerced comparison here and is then handed to a
+    multiply that raises, so a permissive gate is how one malformed row kills
+    Stage 2 mid-night while reporting a count it cannot act on.
+    """
+    over_threshold: list[dict] = []
+    pending: list[dict] = []
+    for p in proposals:
+        if p.get("classification_source") != "co-access":
+            continue
+        evidence = p.get("evidence") or {}
+        weight = evidence.get("aggregate_weight")
+        # `bool` first: it is an `int` subclass, and `True >= 0.5` would otherwise
+        # read a JSON `true` as a weight of 1.0.
+        if isinstance(weight, bool) or not isinstance(weight, (int, float)):
+            continue
+        if weight < LLM_CLASSIFY_THRESHOLD:
+            continue
+        over_threshold.append(p)
+        if p.get("status") == "pending":
+            pending.append(p)
+    return over_threshold, pending
+
+
+def format_stage2_gate(proposals: list[dict]) -> str:
+    """The one-line Stage-2 gate figure, printed by ``--stats`` (#4755).
+
+    Step 2 of the ``conversation-relation-linking`` skill asks whether any
+    unclassified co-access proposal clears 0.5. The cumulative
+    ``By classification: {'co-access': N}`` count cannot answer it — that number
+    includes terminal rows, so on 2026-12-01 it showed 221 candidates waiting when
+    the classifier's own predicate found 0 (every one is ``skipped-no-context``).
+    So this line gives both readings, and the pending one is what Stage 2 acts on.
+    """
+    over_threshold, pending = stage2_gate(proposals)
+    return (f"Stage-2 gate: {len(over_threshold)} co-access rows with "
+            f"evidence.aggregate_weight >= {LLM_CLASSIFY_THRESHOLD} cumulative, "
+            f"of which {len(pending)} pending "
+            f"(pending is the figure Stage 2 would act on)")
+
+
 def cmd_classify():
     """Stage 2: LLM-classify unclassified high-weight proposals."""
     data = load_proposals()
-    candidates = [
-        p for p in data["proposals"]
-        if p.get("classification_source") == "co-access"
-        and p.get("evidence", {}).get("aggregate_weight", 0) >= LLM_CLASSIFY_THRESHOLD
-        and p.get("status") == "pending"
-    ]
+    # One predicate with `--stats`' printed gate figure (#4755): the pending
+    # count the nightly reads is the length of this list, not a second opinion.
+    _, candidates = stage2_gate(data["proposals"])
 
     if not candidates:
         print("Stage 2: No candidates above LLM threshold. Nothing to classify.")
@@ -2076,6 +2140,12 @@ def cmd_stats():
     # `By status` alone cannot tell a dead-end pool from an untouched one —
     # both are just `pending` — so this line splits the two (#1364).
     print(format_acceptance_band(proposals))
+    # And the figure Stage 2's own gate asks about, printed rather than derived,
+    # because the weight it gates on is nested inside `evidence` (#4755). It is
+    # OUTSIDE the `if proposals:` below so an empty pool still prints it: a run
+    # that printed no line at all is indistinguishable from the false zero this
+    # replaces, and `grep -c` returns 0 for both.
+    print(format_stage2_gate(proposals))
 
     if proposals:
         print("\nTop 10 by confidence:")
