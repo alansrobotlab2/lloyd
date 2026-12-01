@@ -19,6 +19,17 @@ through the harness's own MCPPool so this exercises the same path the
 agent does. It used to hand-roll the SSE protocol — a GET stream in a
 listener thread, ids matched by hand — which was the third hand-rolled
 MCP client in this repo and broke the moment the transport changed.
+
+Every call carries a session id (#4766). `agent_mcp/main.py` refuses a
+state-changing call that arrives with no `lloyd/session_id` `_meta` — the #1053
+gate — and only `browser_screenshot` and `browser_snapshot` are read-only, so of
+this script's 31 browser calls the 27 that can change state were all refused and
+the run ended `Failed: 15` (measured 2026-12-01). The gate's own comment says the
+honest answer is to give a writer a session, not to reopen the hole, so this
+script names one: `resolve_session_id()` inherits `LLOYD_SESSION_ID` when a
+parent turn exported one (#3768) and otherwise mints `smoke-browser-mcp-<uuid8>`.
+`tests/test_smoke_browser_coverage.py` pins that the facade forwards it, so a
+green-looking `Failed: 15` cannot come back by deleting one keyword.
 """
 
 import asyncio
@@ -27,6 +38,7 @@ import os
 import re
 import sys
 import tempfile
+import uuid
 from pathlib import Path
 
 from app.harness.mcp_pool import (
@@ -36,6 +48,34 @@ from app.harness.mcp_pool import (
 )
 
 TIMEOUT = 30.0
+
+#: Prefix of a minted session id, used when the run inherits none (#4766).
+SMOKE_SESSION_PREFIX = "smoke-browser-mcp-"
+
+
+def resolve_session_id(env=None):
+    """The `lloyd/session_id` this run carries, inherited or minted (#4766).
+
+    Inherit `LLOYD_SESSION_ID` when a parent turn exported one — `#3768` stamps it
+    into a non-sandboxed Bash child, so a smoke run launched from an ordinary
+    session is attributed to that session — and otherwise mint one, so a run from
+    a bare shell is still attributed to *something* the change ledger can name.
+
+    Either way it is ONE id for the whole run, resolved at import: a fresh id per
+    call would be 27 separate writers, which attributes nothing and is exactly
+    what the #1053 gate exists to prevent. Takes `env` as an argument rather than
+    reading the process environment inline so the test file can ask it about both
+    arms without touching `os.environ`.
+    """
+    env = os.environ if env is None else env
+    inherited = (env.get("LLOYD_SESSION_ID") or "").strip()
+    if inherited:
+        return inherited
+    return f"{SMOKE_SESSION_PREFIX}{uuid.uuid4().hex[:8]}"
+
+
+#: Resolved once, at import, so all 27 state-changing calls name the same writer.
+SMOKE_SESSION_ID = resolve_session_id()
 
 results = []
 
@@ -52,17 +92,68 @@ _loop: asyncio.AbstractEventLoop | None = None
 
 
 def call_tool(name, args=None, timeout=TIMEOUT):
-    """Synchronous facade so the test bodies below stay unchanged."""
+    """Synchronous facade so the test bodies below stay unchanged.
+
+    Single choke-point for the session (#4766): every one of the 31 calls in this
+    file goes through here, so `session_id=SMOKE_SESSION_ID` on this one line is
+    what makes all of them attributable writers rather than 27 anonymous ones the
+    #1053 gate refuses. `MCPPool.call_tool` stamps it into `_meta["lloyd/session_id"]`
+    (`app/harness/mcp_pool.py:914`), the key `agent_mcp/main.py` reads.
+    """
     assert _loop is not None and _pool is not None
     try:
         return _loop.run_until_complete(
             asyncio.wait_for(
-                _pool.call_tool(name, args or {}, timeout_seconds=timeout),
+                _pool.call_tool(name, args or {}, timeout_seconds=timeout,
+                                session_id=SMOKE_SESSION_ID),
                 timeout=timeout + 5,
             )
         )
     except Exception as exc:
         return {"content": f'{{"error": "{exc}"}}', "is_error": True}
+
+
+#: ARIA roles whose element a ``browser_fill`` can put text into (#4766). Deliberately
+#: NOT ``search``: that is the word inside ordinary link names ("Search", "Google
+#: Search"), so accepting it turns a text field into a link click.
+TEXT_ROLES = ("textbox", "searchbox", "combobox")
+
+_LINE_REF = re.compile(r"\[([a-z]\d+)\]")
+_LINE_ROLE = re.compile(r"\s*-\s+([A-Za-z]+)\b")
+_LINE_NAME = re.compile(r'"([^"]*)"')
+
+
+def fill_target(snapshot_text, name=None):
+    """The first ref in an aria snapshot that belongs to a fillable control (#4766).
+
+    Reads the ROLE off each line ("- textbox \"Search\" [e12]") and returns the ref
+    only for a role in `TEXT_ROLES`, so a fill can never be aimed by where a ref
+    happens to sit in the snapshot order. That positional fallback — `refs2[0]` —
+    is what made these two steps fail on google.com, where the first ref is the
+    header's `link "About"`, and `browser_fill` on a link is "Element is not an
+    <input>". Returning None when no such line exists is the honest answer: the
+    caller reports a failure instead of typing into whatever ref came first.
+
+    `name`, when given, additionally requires the accessible name to contain it —
+    how the fill steps pick the input they injected rather than the page's own field,
+    so their DOM read-back proves the value reached the element they named.
+
+    `browser_snapshot` issues a ref only for a role in `agent_mcp/browser.py`'s
+    `_INTERACTIVE_ROLES`, and `textbox`/`searchbox`/`combobox` are all in that set,
+    so a ref is on the line this function is looking for.
+    """
+    for line in (snapshot_text or "").splitlines():
+        role = _LINE_ROLE.match(line)
+        if not role or role.group(1).lower() not in TEXT_ROLES:
+            continue
+        if name is not None:
+            found = _LINE_NAME.search(line)
+            if not found or name.lower() not in found.group(1).lower():
+                continue
+        ref = _LINE_REF.search(line)
+        if ref:
+            return ref.group(1)
+    return None
 
 
 def text_of(result):
@@ -192,14 +283,10 @@ try:
     r = call_tool("browser_snapshot", {})
     txt = text_of(r)
     refs2 = re.findall(r'\[([a-z]\d+)\]', txt)
-    # Look for search/combobox/textbox near a ref
-    for m in re.finditer(r'\[([a-z]\d+)\].*?(?:search|combobox|textbox)', txt, re.IGNORECASE):
-        search_ref = m.group(1)
-        break
-    if not search_ref:
-        for m in re.finditer(r'(?:search|combobox|textbox).*?\[([a-z]\d+)\]', txt, re.IGNORECASE):
-            search_ref = m.group(1)
-            break
+    # The fill target is chosen by ROLE (#4766). Both selectors used to take a ref by
+    # snapshot position, and on google.com the first ref is the header's link "About",
+    # which is what the two fill steps then tried to type into.
+    search_ref = fill_target(txt)
     ok = len(refs2) > 0
     report("browser_snapshot(google)", ok, f"refs={refs2[:8]}, search_ref={search_ref}")
     if not search_ref:
@@ -208,40 +295,64 @@ except Exception as e:
     report("browser_snapshot(google)", False, str(e))
 
 # =====================================================================
-# 7. browser_fill keystrokes=true -- type key by key (what browser_type did)
+# 7/8. browser_fill -- type into a real text input, two ways (#4766)
 # =====================================================================
-print("\n-- Test 7: browser_fill(keystrokes) --", flush=True)
-try:
-    target = search_ref or (refs2[0] if refs2 else None)
-    if target:
-        r = call_tool("browser_fill", {"ref": target, "value": "playwright test", "keystrokes": True})
-        txt = text_of(r)
-        ok = not is_error(r)
-        report("browser_fill(keystrokes)", ok, f"typed_into ref={target}")
-        if not ok:
-            print(f"    Response: {txt[:400]}", flush=True)
-    else:
-        report("browser_fill(keystrokes)", False, "No search ref found")
-except Exception as e:
-    report("browser_fill(keystrokes)", False, str(e))
+# Both steps used to fill `search_ref or refs2[0]`: when the page offered no
+# role-matching ref they typed into whichever ref came FIRST in the snapshot, which
+# on google.com is `link "About"` — "Element is not an <input>", and the step fails
+# for a reason that has nothing to do with browser_fill. So the target is now a text
+# input this script puts on the page itself, the way the upload step (#4348) already
+# injects its own <input type=file> rather than trusting the page's markup: create it,
+# re-snapshot, take its ref BY ROLE, fill, then read the value back from the DOM and
+# require it to be what was typed. A PASS therefore says text reached an <input>, not
+# that some call returned without an error string.
+#: Base accessible name of the inputs these steps inject. Each step appends its own
+#: suffix, because two inputs sharing one name make `querySelector` read back the
+#: OTHER step's value — and the fill lands on the second occurrence.
+FILL_LABEL = "lloyd smoke fill"
+_FILL_INJECT = ("(() => { const i = document.createElement('input'); i.type = 'text'; "
+                "i.setAttribute('aria-label', '{LABEL}'); "
+                "document.body.appendChild(i); "
+                "return i.tagName + ':' + i.getAttribute('aria-label'); })()")
+_FILL_READ = ("(() => { const i = document.querySelector("
+              "'input[aria-label=\"{LABEL}\"]'); "
+              "return i ? i.value : 'MISSING'; })()")
 
-# =====================================================================
-# 8. browser_fill -- fill search box (uses "ref" param, clears+replaces)
-# =====================================================================
+
+def drive_fill(name, value, keystrokes, label):
+    """One browser_fill step: role-picked ref, typed value, DOM read-back as proof.
+
+    The label does double duty: it is how `fill_target` picks the input this step
+    injected rather than the page's own field, and it is the selector the read-back
+    uses, so the two cannot disagree about which element is being proven. Two inputs
+    sharing one name would make the read-back return the OTHER step's value.
+    """
+    try:
+        injected = call_tool("browser_evaluate",
+                            {"script": _FILL_INJECT.replace("{LABEL}", label)})
+        made = not is_error(injected) and "INPUT:" in text_of(injected)
+        target = fill_target(text_of(call_tool("browser_snapshot", {})), label)
+        if not made or not target:
+            report(name, False,
+                   f"injected={made}, role-picked ref={target} — no text input to "
+                   f"fill, and no positional ref is filled instead (#4766)")
+            return
+        r = call_tool("browser_fill",
+                      {"ref": target, "value": value, "keystrokes": keystrokes})
+        read_back = call_tool("browser_evaluate",
+                             {"script": _FILL_READ.replace("{LABEL}", label)})
+        landed = value in text_of(read_back)
+        report(name, not is_error(r) and landed,
+               f"typed_into ref={target} (injected input), value_in_dom={landed}")
+    except Exception as e:
+        report(name, False, str(e))
+
+
+print("\n-- Test 7: browser_fill (keystrokes) --", flush=True)
+drive_fill("browser_fill(keystrokes)", "playwright test", True, f"{FILL_LABEL} keystrokes")
+
 print("\n-- Test 8: browser_fill --", flush=True)
-try:
-    target = search_ref or (refs2[0] if refs2 else None)
-    if target:
-        r = call_tool("browser_fill", {"ref": target, "value": "hello world"})
-        txt = text_of(r)
-        ok = not is_error(r)
-        report("browser_fill", ok, f"filled ref={target}")
-        if not ok:
-            print(f"    Response: {txt[:400]}", flush=True)
-    else:
-        report("browser_fill", False, "No search ref found")
-except Exception as e:
-    report("browser_fill", False, str(e))
+drive_fill("browser_fill", "hello world", False, f"{FILL_LABEL} once")
 
 # =====================================================================
 # 9. browser_press -- press Escape
