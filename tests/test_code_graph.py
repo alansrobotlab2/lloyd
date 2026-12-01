@@ -610,6 +610,248 @@ async def test_status_on_a_root_with_no_graph(tmp_path):
     assert out["exists"] is False and out["nodes"] == 0
 
 
+# ── cold-build cache seeding (#4756) ────────────────────────────────────────
+#
+# A fresh automod worktree has no graph of its own, and graphify keeps its
+# per-file AST extraction cache inside *that tree's* store directory, so the
+# first build re-extracted every one of the ~2,000 files. Measured on
+# 2026-12-01: root 21:55:41 -> graph.json 21:58:23, 162 s wall clock against
+# the 120 s `refresh_timeout_s` budget — which is why `graph_*` calls inside a
+# round worktree paid 120 s and refused with "timed out after 120.0s" (8
+# refusals across 7 autocode sessions on 2026-11-30). The cache keys are
+# portable: graphify hashes sha256(content + b"\x00" + the file's path
+# relative to the root it was extracted from, lowercased), so two checkouts of
+# one tree hold byte-identical keys. The fix is to start a cold build from a
+# sibling store's cache.
+
+_FAKE_AST_DIR = "cache/ast/v0.9.56-s2"      # graphify's v{version}-s{schema} layout
+
+
+class _FakeGraphify:
+    """A stand-in graphify that reports what it was handed at startup.
+
+    Clause 1 is a claim about what the *child process* sees, so the stand-in is
+    a real program and not a patched `asyncio`: `refresh` execs it, and it
+    appends one JSON line per call recording its argv, `GRAPHIFY_OUT`, the
+    entries under `$GRAPHIFY_OUT/cache/ast/`, whether a `stat-index.json` sits
+    beside them, and whether the store already held a graph. On `update` it
+    then writes `graph.json`, which is what a real build leaves behind.
+    """
+
+    def __init__(self, tmp_path: Path, doc: dict):
+        self.log = tmp_path / "graphify-calls.jsonl"
+        doc_path = tmp_path / "graphify-graph-doc.json"
+        doc_path.write_text(json.dumps(doc), encoding="utf-8")
+        self.binary = tmp_path / "fake-graphify"
+        self.binary.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, os, sys\n"
+            "from pathlib import Path\n"
+            f"DOC = json.loads(Path({str(doc_path)!r}).read_text(encoding='utf-8'))\n"
+            f"log = Path({str(self.log)!r})\n"
+            "out = Path(os.environ['GRAPHIFY_OUT'])\n"
+            "ast = out / 'cache' / 'ast'\n"
+            "files = [p for p in ast.rglob('*') if p.is_file()] if ast.is_dir() else []\n"
+            "rec = {'argv': sys.argv[1:], 'graphify_out': str(out),\n"
+            "       'ast_entries': sorted(p.name for p in files),\n"
+            "       'ast_bytes': sum(p.stat().st_size for p in files),\n"
+            "       'stat_index': (out / 'cache' / 'stat-index.json').is_file(),\n"
+            "       'graph_existed': (out / 'graph.json').is_file()}\n"
+            "with log.open('a', encoding='utf-8') as fh:\n"
+            "    fh.write(json.dumps(rec) + '\\n')\n"
+            "if 'update' in sys.argv[1:]:\n"
+            "    (out / 'graph.json').write_text(json.dumps(DOC), encoding='utf-8')\n",
+            encoding="utf-8")
+        self.binary.chmod(0o755)
+
+    def calls(self) -> list[dict]:
+        if not self.log.exists():
+            return []
+        return [json.loads(line) for line in self.log.read_text().splitlines() if line]
+
+
+def _donor_store(name: str = "donor", *, ast_entries: int = 3,
+                 stat_index: bool = True, graph: bool = True) -> Path:
+    """A sibling store as a finished build leaves it, for seeding to read from.
+
+    It carries no `root` file on purpose: `_prune_orphans` deletes a store whose
+    recorded tree is gone, and a fixture store has no tree to record.
+    """
+    d = CG.CODE_GRAPH_DIR / name
+    ast = d / _FAKE_AST_DIR
+    ast.mkdir(parents=True, exist_ok=True)
+    for i in range(ast_entries):
+        (ast / f"{i:064x}.json").write_text(
+            json.dumps({"nodes": [], "edges": [], "source_file": f"pkg/f{i}.py"}),
+            encoding="utf-8")
+    if stat_index:
+        # Keys are the DONOR tree's absolute paths — useless, and worse than
+        # useless if copied, so seeding must leave it behind.
+        (d / "cache" / "stat-index.json").write_text(
+            json.dumps({"/donor/tree/pkg/a.py": {"hashes": {"pkg/a.py": "a" * 64}}}),
+            encoding="utf-8")
+    if graph:
+        (d / "graph.json").write_text(json.dumps(_graph_doc(commit="d0n0r" * 8)),
+                                      encoding="utf-8")
+    (d / "manifest.json").write_text(json.dumps({"files": {}}), encoding="utf-8")
+    return d
+
+
+def _donor_entries(donor: Path) -> set[str]:
+    return {p.name for p in (donor / _FAKE_AST_DIR).iterdir()}
+
+
+@pytest.fixture
+def cold_repo(tmp_path):
+    """A committed git tree with no graph at all — what a new SM_* worktree is."""
+    root = tmp_path / "worktree"
+    (root / "pkg").mkdir(parents=True)
+    (root / "pkg" / "a.py").write_text("def a():\n    pass\n")
+    (root / "pkg" / "b.py").write_text("def b():\n    pass\n")
+    _git(root.parent, "init", "-q", str(root))
+    _git(root, "config", "user.email", "t@example.com")
+    _git(root, "config", "user.name", "t")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-q", "-m", "init")
+    return root
+
+
+async def test_a_cold_build_seeds_its_ast_cache_from_a_sibling_store(
+        tmp_path, cold_repo, monkeypatch):
+    """Clause 1: graphify starts with a non-empty cache/ast/ in its output dir."""
+    from app.config import CONFIG
+    head = _git(cold_repo, "rev-parse", "HEAD").stdout.strip()
+    donor = _donor_store()
+    fake = _FakeGraphify(tmp_path, doc=_graph_doc(commit=head))
+    monkeypatch.setitem(CONFIG, "code_graph", {"graphify_bin": str(fake.binary)})
+
+    result = await CG.refresh(cold_repo)
+
+    assert "error" not in result, result
+    build = fake.calls()[0]
+    assert build["graphify_out"] == str(CG.graph_dir_for(cold_repo))
+    assert build["ast_entries"] == sorted(_donor_entries(donor)), \
+        "the child process saw no seeded AST cache"
+    assert build["ast_bytes"] > 0
+    assert result["seeded_ast_cache"] == {"entries": 3, "from": donor.name}
+
+
+async def test_seeding_copies_the_ast_cache_and_never_the_stat_index(
+        tmp_path, cold_repo, monkeypatch):
+    """Clause 2: only cache/ast/** moves; stat-index keys are the donor's paths."""
+    from app.config import CONFIG
+    head = _git(cold_repo, "rev-parse", "HEAD").stdout.strip()
+    donor = _donor_store()
+    fake = _FakeGraphify(tmp_path, doc=_graph_doc(commit=head))
+    monkeypatch.setitem(CONFIG, "code_graph", {"graphify_bin": str(fake.binary)})
+
+    result = await CG.refresh(cold_repo)
+
+    assert "error" not in result, result
+    out_dir = CG.graph_dir_for(cold_repo)
+    seeded = sorted(p.relative_to(out_dir / "cache").as_posix()
+                    for p in (out_dir / "cache").rglob("*") if p.is_file())
+    assert seeded == [f"ast/v0.9.56-s2/{name:064x}.json" for name in range(3)]
+    assert not (out_dir / "cache" / "stat-index.json").exists(), \
+        "its keys are the donor tree's absolute paths"
+    assert not (out_dir / "manifest.json").exists()
+    # What landed is the donor's extraction, byte for byte.
+    first = f"{0:064x}.json"
+    assert (out_dir / _FAKE_AST_DIR / first).read_text(encoding="utf-8") \
+        == (donor / _FAKE_AST_DIR / first).read_text(encoding="utf-8")
+    # And the child saw the cache without the index.
+    assert fake.calls()[0]["stat_index"] is False
+
+
+async def test_the_seeded_build_writes_its_own_graph_and_never_touches_the_donor_s(
+        tmp_path, cold_repo, monkeypatch):
+    """Clause 3: the graph stays per-tree; only the extraction cache is reused."""
+    from app.config import CONFIG
+    head = _git(cold_repo, "rev-parse", "HEAD").stdout.strip()
+    donor = _donor_store()
+    donor_graph = (donor / "graph.json").read_bytes()
+    fake = _FakeGraphify(tmp_path, doc=_graph_doc(commit=head))
+    monkeypatch.setitem(CONFIG, "code_graph", {"graphify_bin": str(fake.binary)})
+
+    result = await CG.refresh(cold_repo)
+
+    assert "error" not in result, result
+    out_dir = CG.graph_dir_for(cold_repo)
+    assert out_dir != donor
+    assert json.loads((out_dir / "graph.json").read_text())["built_at_commit"] == head
+    assert (donor / "graph.json").read_bytes() == donor_graph
+    assert result["root"] == str(cold_repo)
+    assert result["built_at_commit"] == head
+    assert result["nodes"] == len(_graph_doc()["nodes"])
+    assert fake.calls()[0]["graph_existed"] is False
+
+
+async def test_a_cold_build_with_no_donor_cache_runs_graphify_unchanged(
+        tmp_path, cold_repo, monkeypatch):
+    """Clause 4: no donor store -> same argv, same GRAPHIFY_OUT, one build."""
+    from app.config import CONFIG
+    head = _git(cold_repo, "rev-parse", "HEAD").stdout.strip()
+    fake = _FakeGraphify(tmp_path, doc=_graph_doc(commit=head))
+    monkeypatch.setitem(CONFIG, "code_graph", {"graphify_bin": str(fake.binary)})
+
+    result = await CG.refresh(cold_repo)
+
+    assert "error" not in result, result
+    calls = fake.calls()
+    assert [c["argv"] for c in calls] == [
+        ["update", str(cold_repo), "--no-cluster"],
+        ["cluster-only", str(cold_repo), "--no-label", "--no-viz"]]
+    assert {c["graphify_out"] for c in calls} == {str(CG.graph_dir_for(cold_repo))}
+    assert all(c["ast_entries"] == [] and c["ast_bytes"] == 0 for c in calls)
+    assert not (CG.graph_dir_for(cold_repo) / "cache").exists()
+    # Same result dict as before the change: no seeding key appears.
+    assert set(result) == {"root", "built_at_commit", "previous_commit",
+                           "nodes", "edges", "seconds"}
+
+
+async def test_a_sibling_store_with_no_ast_entries_is_not_a_donor(
+        tmp_path, cold_repo, monkeypatch):
+    """Clause 4's other arm: a store whose build timed out has an empty cache.
+
+    Five of the six SM_* store dirs under ~/lloyd-data/code-graph/ looked like
+    this on 2026-12-01 — `root` plus `.rebuild.lock` and nothing else.
+    """
+    from app.config import CONFIG
+    head = _git(cold_repo, "rev-parse", "HEAD").stdout.strip()
+    _donor_store(ast_entries=0, stat_index=False, graph=False)
+    fake = _FakeGraphify(tmp_path, doc=_graph_doc(commit=head))
+    monkeypatch.setitem(CONFIG, "code_graph", {"graphify_bin": str(fake.binary)})
+
+    result = await CG.refresh(cold_repo)
+
+    assert "error" not in result, result
+    assert fake.calls()[0]["ast_entries"] == []
+    assert "seeded_ast_cache" not in result
+
+
+async def test_a_root_that_already_has_a_graph_pays_no_seeding_copy(
+        tmp_path, repo, monkeypatch):
+    """Clause 5: both the refresh() and the ensure_graph() path skip seeding."""
+    from app.config import CONFIG
+    head = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    _donor_store()
+    fake = _FakeGraphify(tmp_path, doc=_graph_doc(commit=head))
+    monkeypatch.setitem(CONFIG, "code_graph", {"graphify_bin": str(fake.binary)})
+
+    # ensure_graph(): the graph is at a dead commit, so it does rebuild.
+    _write_graph(repo, _graph_doc(commit="deadbeef" * 5))
+    CG._CACHE.clear()
+    entry, _st, notes = await CG.ensure_graph(repo)
+    assert entry is not None, notes
+    assert fake.calls(), "ensure_graph did not rebuild the stale graph"
+
+    # refresh(force=True): a rebuild asked for by name, on the same warm root.
+    assert "error" not in await CG.refresh(repo, force=True)
+
+    assert all(c["ast_entries"] == [] for c in fake.calls()), fake.calls()
+    assert not (CG.graph_dir_for(repo) / "cache" / "ast").exists()
+
+
 # ── implementation constraints ──────────────────────────────────────────────
 
 def test_module_never_blocks_the_loop_with_subprocess_run():

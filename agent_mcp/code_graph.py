@@ -542,6 +542,109 @@ async def binary_version() -> str:
 # Refresh
 # ---------------------------------------------------------------------------
 
+#: graphify's per-file AST extraction cache, relative to its output directory
+#: (which `refresh` pins to this tree's store dir with `GRAPHIFY_OUT`). An
+#: entry's name is sha256(file content + b"\x00" + the file's path relative to
+#: the root it was extracted from, lowercased) — `file_hash` in graphify's
+#: cache.py — and its payload carries relativized `source_file` and ids. Both
+#: halves are therefore portable across checkouts: two worktrees of one tree
+#: hold byte-identical keys for identical files, and an entry written under one
+#: root replays under another.
+AST_CACHE_SUBPATH = "cache/ast"
+
+
+def _store_freshness(store: Path, ast_dir: Path) -> float:
+    """How recently this store said something about live code.
+
+    `graph.json` when it exists — a finished build — else the cache directory,
+    which a build writes into as it goes. Either is newer than the tree the
+    store was built from.
+    """
+    stamps: list[float] = []
+    for p in (store / GRAPH_FILENAME, ast_dir):
+        try:
+            stamps.append(p.stat().st_mtime)
+        except OSError:
+            pass
+    return max(stamps, default=0.0)
+
+
+def _ast_cache_donor(out_dir: Path) -> Path | None:
+    """The sibling store whose AST cache a cold build should start from.
+
+    Newest build wins: the most recently finished graph shares the most file
+    content with a tree cut from the same HEAD, and one donor is enough to
+    cover the case this exists for. A store whose `cache/ast/` holds no entries
+    is not a donor — that is the shape of every worktree build that timed out
+    (on 2026-12-01, 5 of the 6 `SM_*` store dirs under the data root were just
+    `root` plus `.rebuild.lock`), so seeding costs nothing when there is
+    nothing to reuse.
+    """
+    best: Path | None = None
+    best_stamp = 0.0
+    try:
+        entries = list(os.scandir(CODE_GRAPH_DIR))
+    except OSError:
+        return None
+    for e in entries:
+        if not e.is_dir(follow_symlinks=False):
+            continue
+        store = Path(e.path)
+        if store == out_dir:
+            continue
+        ast_dir = store / AST_CACHE_SUBPATH
+        if not ast_dir.is_dir() or not any(p.is_file() for p in ast_dir.rglob("*")):
+            continue
+        stamp = _store_freshness(store, ast_dir)
+        if stamp > best_stamp:
+            best, best_stamp = store, stamp
+    return best
+
+
+def _seed_ast_cache(out_dir: Path) -> tuple[int, str]:
+    """Fill `out_dir`'s AST cache from a donor store. Returns (entries, donor).
+
+    Hardlinked rather than copied: the live checkout's cache is 704 MB across
+    7,057 entries, and reading and writing that would put tens of seconds on
+    the very critical path this exists to shorten. Sharing an inode is safe
+    because graphify never writes an entry in place — `save_cached` uses
+    `mkstemp` + `os.replace`, which detaches the link before it changes a byte.
+    `os.link` answers EXDEV when the two stores are not on one filesystem
+    (`/tmp` is tmpfs here, which is where every test store lives), so a real
+    copy is the fallback rather than the assumption.
+
+    Only `cache/ast/**` moves: never `graph.json`, never `manifest.json`, and
+    never the stat index beside it. `stat-index.json` maps the DONOR tree's
+    absolute paths to digests (`abs_key = str(resolved)` in cache.py), so copied
+    in it is dead weight at best and a memo of paths this tree does not have at
+    worst. Leaving it behind costs re-hashing ~2,000 files — file reads, not the
+    re-extraction that seeding buys back.
+    """
+    donor = _ast_cache_donor(out_dir)
+    if donor is None:
+        return 0, ""
+    src = donor / AST_CACHE_SUBPATH
+    dst = out_dir / AST_CACHE_SUBPATH
+    seeded = 0
+    for entry in src.rglob("*"):
+        if not entry.is_file():
+            continue
+        target = dst / entry.relative_to(src)
+        if target.exists():
+            continue
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                os.link(entry, target)
+            except OSError:
+                shutil.copy2(entry, target)
+            seeded += 1
+        except OSError:
+            # A cache is never worth aborting a build over: whatever could not
+            # be seeded is simply re-extracted, as it would have been anyway.
+            continue
+    return seeded, donor.name
+
 
 async def refresh(root: Path, *, force: bool = False) -> dict:
     """Rebuild the graph for `root`. Returns a result dict (may carry `error`)."""
@@ -573,6 +676,19 @@ async def refresh(root: Path, *, force: bool = False) -> dict:
                 os.path.realpath(key) + "\n", encoding="utf-8")
         except OSError as exc:
             return {"error": f"cannot create the graph directory {out_dir}: {exc}"}
+        # A root with no graph of its own is about to extract the whole tree.
+        # Measured on 2026-12-01 for a fresh automod worktree: 162 s wall clock
+        # against the 120 s budget, so the call refused with a timeout the
+        # caller could not have avoided and the round fell back to Grep anyway
+        # (#4756). Seed from a sibling store first — the keys are portable, so
+        # a hit is only ever an entry for identical content at the same
+        # relative path. Off the loop: it walks ~7,000 entries.
+        seeded, donor = 0, ""
+        if before is None:
+            seeded, donor = await asyncio.to_thread(_seed_ast_cache, out_dir)
+            if seeded:
+                logger.info("code_graph: seeded %d AST cache entr(ies) for %s "
+                            "from %s", seeded, key, donor)
         # graphify reads GRAPHIFY_OUT once at import; an absolute path moves its
         # graph, manifest and AST cache out of the tree it is describing.
         env = {**os.environ, "GRAPHIFY_OUT": str(out_dir)}
@@ -613,6 +729,10 @@ async def refresh(root: Path, *, force: bool = False) -> dict:
         "edges": entry.n_edges,
         "seconds": round(time.monotonic() - started, 1),
     }
+    if seeded:
+        # Only on a build that actually reused something: a cold build with no
+        # donor returns exactly the dict it always did.
+        result["seeded_ast_cache"] = {"entries": seeded, "from": donor}
     if not entry.built_at_commit:
         # `cluster-only` stamps the commit from the tree it is given. graphify's
         # fallback asks the output directory's parent, which out here is not a
