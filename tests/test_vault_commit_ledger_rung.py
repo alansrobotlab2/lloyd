@@ -883,3 +883,255 @@ def test_a_foreign_unrepresentable_addition_is_scoped_the_same_way(vault):
     assert r.returncode == 0, r.stderr
     assert _committed(vault) == ["backlog/9-item.md"], _committed(vault)
     assert _staged(vault) == [MEMORY_REL]
+
+
+# ───────────────────────────── #4753: the fourth reading keys on the ROW, not on the index
+#
+# Everything above reads the INDEX: a line removed (`stranded_rows`), a line added whose anchor
+# no row can ever carry (`unrepresentable_additions`), a line added whose row is missing
+# (`unrowed_additions`, report-only by #3818). None of the three reads a row's own `anchor:`
+# field, and that is the gap vault `f39224e4d` walked through on 2026-11-26. Measured over that
+# commit's own two blobs with `memory_ledger.py`'s own join, it added a `memory-md-ledger` row
+# anchored at 58 characters and a `user-md-ledger` row anchored at 59, against `ANCHOR_CHARS`
+# 60 — neither value is any loaded line's anchor, so both rows were whole-tree orphans at
+# arrival — while the census printed their index lines as unrowed and BOTH doors committed.
+# `6518222d5` (#4596) re-pointed them by hand five days later. The nodes below add that
+# reading's refusal at both doors, leave #3818's census print-only, and pin the one arm that
+# must stay quiet: an anchor already wrong at HEAD is not this commit's finding.
+#
+# The fixture is that landing's shape, derived from `anchor_of` rather than copied: an index
+# line, the row for it, and an anchor truncated below the canonical length.
+
+#: A loaded line whose row is about to be added with an anchor that is NOT `anchor_of` it.
+ORPHAN_LINE = ("- [project] (2026-01-09) **A row anchor truncated below anchor_of is no "
+               "anchor at all** -> topics/short-anchor\n")
+
+#: The shipped shape: `anchor_of`'s 60 characters cut to 58, which is one character of hook
+#: short of what the index yields. `memory_ledger.py status` counts a row anchored here as an
+#: orphan row, and `retire` refuses to archive it while it is undispositioned (#2415).
+TRUNCATED = ML.anchor_of(ORPHAN_LINE)[:ML.ANCHOR_CHARS - 2].rstrip()
+
+#: Two additions whose row anchors are exactly `anchor_of` them: clause 4's passing commits.
+LAWFUL_A = ("- [project] (2026-01-10) **A row written with its line lands at both doors** "
+            "-> topics/lawful-a\n")
+LAWFUL_B = ("- [project] (2026-01-11) **The second lawful pair lands at the in-process "
+            "door** -> topics/lawful-b\n")
+
+
+def _stage_orphan_pair(vault: Path) -> str:
+    """`f39224e4d` staged: the index line, and its row anchored BELOW `anchor_of`.
+
+    The index line is staged too, so neither existing reading has anything to say: no line is
+    removed, the added line's anchor is perfectly representable, and the one instrument that
+    sees the mismatch is #3818's census, which prints and commits — the exact state that let
+    the real commit through.
+    """
+    (vault / MEMORY_REL).write_text(_memory() + ORPHAN_LINE)
+    (vault / MEMORY_LEDGER_REL).write_text(_memory_ledger() + _row(TRUNCATED))
+    _git(vault, "add", "--", MEMORY_REL, MEMORY_LEDGER_REL)
+    return TRUNCATED
+
+
+def _stage_lawful_pair(vault: Path, line: str) -> str:
+    """Append `line` and a row whose anchor IS `anchor_of(line)`, both staged."""
+    (vault / MEMORY_REL).write_text((vault / MEMORY_REL).read_text() + line)
+    (vault / MEMORY_LEDGER_REL).write_text(
+        (vault / MEMORY_LEDGER_REL).read_text() + _row(ML.anchor_of(line)))
+    _git(vault, "add", "--", MEMORY_REL, MEMORY_LEDGER_REL)
+    return ML.anchor_of(line)
+
+
+@pytest.fixture()
+def door_two_vault(vault, monkeypatch):
+    """The same git vault with `vault_round` pointed at it, ledger included.
+
+    `_land` reads `VAULT` for every git call and appends a `vault_land` row on the way out, so
+    both are redirected — or the node lands against the live `~/obsidian` and writes its
+    refusal into the real promotions ledger. `loader_errors` is stubbed because this fixture's
+    index and ledger carry no `segment:` front matter; every node here asserts the OUTCOME it
+    is about — a commit that really lands, or a refusal that names the offending anchor — so a
+    stub cannot hide a wrong verdict (#777 is the record of a door pinned through a mock that
+    covered the one line that mattered).
+    """
+    from scripts.automod import state as S, vault_round as V
+    monkeypatch.setattr(V, "VAULT", vault)
+    monkeypatch.setattr(S, "LEDGER_PATH", vault.parent / "ledger.jsonl")
+    monkeypatch.setattr(V, "loader_errors", lambda paths: [])
+    return vault
+
+
+def test_the_fixture_anchor_is_truncated_below_anchors_own(vault):
+    """The fixture must be the shipped defect, or every node below proves nothing.
+
+    Derived from `ML.ANCHOR_CHARS` and `anchor_of` rather than hand-copied (#2212's rule), so
+    if `anchor_of` grows the node goes red instead of the fixture silently becoming lawful.
+    """
+    assert 0 < len(TRUNCATED) < ML.ANCHOR_CHARS, (len(TRUNCATED), ML.ANCHOR_CHARS)
+    assert TRUNCATED != ML.anchor_of(ORPHAN_LINE)
+    _stage_orphan_pair(vault)
+    assert TRUNCATED not in {ML.anchor_of(e) for e in ML.loaded_entries(
+        _git(vault, "show", f":{MEMORY_REL}").stdout)}, "the fixture row now joins a line"
+    assert [r["anchor"] for r in LSF.anchorless_row_additions(vault)] == [TRUNCATED], \
+        "the reading does not see the shape this file is about"
+
+
+def test_an_added_ledger_row_whose_anchor_no_index_line_yields_is_refused_at_door_one(vault):
+    """Clause 1, at the bash door: exit 1, no commit, and nothing unstaged.
+
+    Today this commit lands clean — that is the reproduction. The census below prints its
+    count of the same mismatch and commits, which is #3818's withheld ruling, and is why this
+    is a second reading and not a change of that one's level.
+    """
+    _stage_orphan_pair(vault)
+    before = _head(vault)
+
+    r = _run_wrapper(vault, "nightly: knowledge write with its ledger row")
+
+    assert r.returncode == 1, f"the door let the orphan row through: {r.stdout}{r.stderr}"
+    assert "ANCHORLESS LEDGER ROW" in r.stderr, r.stderr
+    assert MEMORY_LEDGER_REL in r.stderr, f"the file to edit is not named: {r.stderr}"
+    assert TRUNCATED in r.stderr, f"the offending anchor is not named: {r.stderr}"
+    assert "THIS diff" in r.stderr, r.stderr
+    # The report-only census still reports, at the same level, in the same run.
+    assert ("UNROWED INDEX ADDS (report only, nothing is refused): this commit adds 1 "
+            "loaded index line(s) with no ledger row") in r.stderr, r.stderr
+    assert _head(vault) == before, "a refusal must not commit anything"
+    assert _staged(vault) == sorted([MEMORY_REL, MEMORY_LEDGER_REL]), \
+        f"the door unstaged the caller's work: {_staged(vault)}"
+
+
+def test_door_two_refuses_the_same_added_row_and_reverts_nothing(door_two_vault):
+    """Clause 2, at the in-process door — the one `f39224e4d`'s shape actually uses.
+
+    `land()` has its own `git add` and its own `git commit` and never calls the wrapper, so a
+    bash-only rung waves it through; and NOTHING is reverted, because the row's re-anchoring is
+    the fix and `revert_paths` would check HEAD out over the caller's own work (#3589's shape).
+    """
+    from scripts.automod import vault_round as V
+    _stage_orphan_pair(door_two_vault)
+    before = _head(door_two_vault)
+
+    with pytest.raises(V.VaultRoundError) as exc:
+        V._land([MEMORY_REL, MEMORY_LEDGER_REL], "nightly: knowledge write 2026-12-01")
+
+    assert "ANCHORLESS LEDGER ROW" in str(exc.value), str(exc.value)
+    assert MEMORY_LEDGER_REL in str(exc.value) and TRUNCATED in str(exc.value), str(exc.value)
+    assert _head(door_two_vault) == before, "door two committed anyway"
+    assert TRUNCATED in (door_two_vault / MEMORY_LEDGER_REL).read_text(), \
+        "the second door reverted the caller's row instead of refusing it"
+    assert _staged(door_two_vault) == sorted([MEMORY_REL, MEMORY_LEDGER_REL]), \
+        _staged(door_two_vault)
+
+
+def test_re_pointing_a_live_rows_anchor_to_one_no_line_yields_is_refused(vault, capsys):
+    """Clause 3's first half: the anchor EDIT is the same defect as the added row.
+
+    The row exists at HEAD with a lawful anchor; only its `anchor:` changes. Multiset
+    difference is what makes that this commit's finding — the new value has no HEAD copy — and
+    the counts go in the message so the claim is checkable rather than asserted.
+    """
+    anchor = _stage_lawful_pair(vault, LAWFUL_A)
+    assert _run_wrapper(vault, "knowledge write: a line and its row").returncode == 0, \
+        "the lawful pair did not commit, so there is no row here to re-point"
+
+    text = (vault / MEMORY_LEDGER_REL).read_text()
+    assert text.count(_row(anchor)) == 1, "the committed row is not the row this node wrote"
+    (vault / MEMORY_LEDGER_REL).write_text(text.replace(_row(anchor), _row(TRUNCATED)))
+    _git(vault, "add", "--", MEMORY_LEDGER_REL)
+    before = _head(vault)                              # HEAD now holds the lawful row
+
+    recs = LSF.anchorless_row_additions(vault)
+    assert [r["anchor"] for r in recs] == [TRUNCATED], recs
+    assert (recs[0]["rows_head"], recs[0]["rows_staged"]) == (0, 1), recs
+    assert LSF.main(["--vault", str(vault)]) == 1
+    err = capsys.readouterr().err
+    assert "0 at HEAD, 1 in the staged ledger" in err, err
+    assert _head(vault) == before, "a refused re-point must not commit either"
+
+
+def test_editing_a_rows_why_field_is_not_an_anchor_edit(vault):
+    """Clause 3's second half: a row edited only outside its `anchor:` stays committable.
+
+    `why:`, `checked:`, `origin:` and `retire_when:` change on every review pass. A reading
+    that keyed on the row's TEXT would refuse those, which is the freeze #2415 owed ruling 2
+    withheld; keying on the parsed anchor and comparing multisets is what keeps them lawful.
+    """
+    anchor = _stage_lawful_pair(vault, LAWFUL_A)
+    assert _run_wrapper(vault, "knowledge write: a line and its row").returncode == 0
+
+    text = (vault / MEMORY_LEDGER_REL).read_text()
+    (vault / MEMORY_LEDGER_REL).write_text(text.replace(
+        _row(anchor), _row(anchor).replace("why: fixture row",
+                                          "why: fixture row, re-checked against the tree")))
+    _git(vault, "add", "--", MEMORY_LEDGER_REL)
+
+    assert LSF.anchorless_row_additions(vault) == [], "a non-anchor edit was read as a re-point"
+    before = _head(vault)
+    r = _run_wrapper(vault, "ledger review: one row's why")
+    assert r.returncode == 0, f"a lawful row edit was refused: {r.stdout}{r.stderr}"
+    assert _head(vault) != before, "the edit never reached HEAD"
+    assert "why: fixture row, re-checked" in _git(
+        vault, "show", f"HEAD:{MEMORY_LEDGER_REL}").stdout
+
+
+def test_a_row_added_with_its_own_index_line_passes_both_doors_and_commits(vault,
+                                                                          door_two_vault):
+    """Clause 4: the healthy shape 215 of the 226 historical adds already look like.
+
+    Measured, not asserted: replaying this reading over the 82 vault commits that touched either
+    ledger (226 rows added or re-anchored) leaves 215 joining an index line at arrival, so they
+    pass; the 11 that do not are the 11/226 firing rate this module's own docstring publishes
+    beside the reading. A rail that refused the 215 would refuse the writer it exists to serve — so
+    both the bash wrapper and `land()` must commit the pair, and the second door's success is what
+    proves the first door's refusal above was about the anchor and not about staged ledger rows in
+    general.
+    """
+    from scripts.automod import vault_round as V
+    _stage_lawful_pair(vault, LAWFUL_A)
+    before = _head(vault)
+
+    r = _run_wrapper(vault, "nightly: knowledge write 2026-12-01")
+    assert r.returncode == 0, f"the lawful pair was refused at door one: {r.stdout}{r.stderr}"
+    assert _committed(vault) == sorted([MEMORY_REL, MEMORY_LEDGER_REL]), _committed(vault)
+    assert ML.anchor_of(LAWFUL_A) in _git(vault, "show", f"HEAD:{MEMORY_LEDGER_REL}").stdout
+
+    _stage_lawful_pair(vault, LAWFUL_B)
+    out = V._land([MEMORY_REL, MEMORY_LEDGER_REL], "nightly: knowledge write 2026-12-02")
+    assert _head(vault) != before, "door two committed nothing"
+    assert out is not None
+    assert ML.anchor_of(LAWFUL_B) in _git(vault, "show", f"HEAD:{MEMORY_LEDGER_REL}").stdout, \
+        "the second lawful pair never reached HEAD"
+
+
+def test_an_anchor_already_wrong_at_head_is_not_this_commits_finding(vault, capsys):
+    """Clause 5: the exemption arm, which the live vault needs and the tree cannot show.
+
+    The fixture ships `DEAD_ANCHOR`'s row undispositioned at HEAD with its index line already
+    gone — the same whole-tree orphan state `memory_ledger.py status` prints — so the reading
+    must report NOTHING while no row arrives with the diff, and must still name the surplus
+    when the diff adds a second copy of that very anchor. The surplus, not the copy: that is
+    what makes every one of these findings repairable by the next commit and none of them a
+    freeze on somebody else's history.
+    """
+    assert DEAD_ANCHOR not in {ML.anchor_of(e) for e in ML.loaded_entries(
+        (vault / MEMORY_REL).read_text())}, "the fixture's stranded row is not an orphan"
+    assert LSF.anchorless_row_additions(vault) == [], \
+        "an untouched ledger with an orphan at HEAD fired anyway"
+
+    # A lawful edit to THAT ledger — the file is staged, the orphan row is not the finding.
+    (vault / MEMORY_LEDGER_REL).write_text(
+        _memory_ledger().replace("why: fixture row", "why: fixture row, reviewed"))
+    _git(vault, "add", "--", MEMORY_LEDGER_REL)
+    assert LSF.anchorless_row_additions(vault) == []
+    assert LSF.main(["--vault", str(vault)]) == 0, capsys.readouterr().err
+
+    # The same anchor ADDED by the diff IS the diff's finding, and only the extra copy.
+    (vault / MEMORY_LEDGER_REL).write_text(_memory_ledger() + _row(DEAD_ANCHOR))
+    _git(vault, "add", "--", MEMORY_LEDGER_REL)
+    recs = LSF.anchorless_row_additions(vault)
+    assert [r["anchor"] for r in recs] == [DEAD_ANCHOR], recs
+    assert (recs[0]["rows_head"], recs[0]["rows_staged"]) == (1, 2), recs
+    assert recs[0]["ledger"] == MEMORY_LEDGER_REL and recs[0]["index"] == MEMORY_REL, recs
+    assert LSF.main(["--vault", str(vault)]) == 1, "the surplus copy was not refused"
+    err = capsys.readouterr().err
+    assert "1 at HEAD, 2 in the staged ledger" in err, err

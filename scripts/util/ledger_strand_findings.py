@@ -61,6 +61,34 @@ nightly while undispositioned rows sit in the backlog, which is the outcome that
 refused. Printing is what the ledger does with an unruled requirement; the two refusals
 above are for the two shapes where a later commit cannot repair it.
 
+#4753 adds the fourth reading, a REFUSAL, and it is the one reading that keys on the LEDGER:
+a row this commit ADDS — or whose `anchor:` it re-points — to an anchor no line of the staged
+index yields. The three readings above all read the INDEX (a line removed, a line added no row
+can carry, a line added with no row); none of them reads a row's own `anchor:` field, and that
+is the gap vault `f39224e4d` walked through on 2026-11-26. It added two rows carrying anchors
+of 58 and 59 characters against `ANCHOR_CHARS` 60, so both were whole-tree orphans at arrival,
+and the only thing that noticed was `memory_ledger.py status`, five days later, fixed by hand
+in `6518222d5` (#4596). `unrowed_additions` already sees that exact mismatch from the other
+side — it skips an added index line whose `anchor_of` is in the staged row set, and because the
+mismatch is symmetric it would have printed both of those lines as "unrowed" and committed — so
+this is the refusal counterpart of a detection that already exists, the same join inverted and
+read from the row side.
+
+Pre-flight over the corpus, replayed with this module's own parsers before landing: the 82 vault
+commits that touched either ledger (120 commit-then-ledger reads) added or re-anchored 226 rows,
+and 11 of those anchored to a string no index line yields — an 11/226 firing rate, `f39224e4d`
+among them, and all eleven are STILL non-joins against today's live index, so every one of the
+eleven is the defect and none is a line that merely arrived in a later commit. Zero offenders
+stand at HEAD today (`memory_ledger.py status` prints `orphan rows: 0` for both ledgers), which is
+what keeps a refusal from freezing the vault — the arm #2415's owed ruling 2 worried about has no
+live example, only the fixture's.
+
+Why refuse it when it is the repairable shape: a wrong anchor CAN be re-pointed later, which
+argues for a fourth census, and the answer is the one this module already gives. The report that
+existed printed, and printed three weeks before `085f714b` stranded seven rows; and an orphan
+row is unreachable from the index, so no later writer ever meets it to repair it — the fix
+`6518222d5` made was a human reading a status line and going looking.
+
 One matcher, two doors (#2468 is what guarding one and calling it coverage costs):
 `scripts/util/vault-commit.sh` runs this as a subprocess after its `git add` — that
 door is bash and has no interpreter to share — and `scripts/automod/vault_round.py`'s
@@ -94,7 +122,8 @@ warning, its path written to stdout, and exit 0 if the caller's own paths are cl
 the wrapper then commits without it and leaves it staged. Without `--paths` (a human,
 a bare call, the `vault_round` door) every finding refuses, as before.
 
-Exit 0 when no staged line is stranded; exactly 1 when at least one is, whatever the
+Exit 0 when nothing is stranded, nothing unrepresentable is added and no added row is
+anchorless; exactly 1 when any of the three is, whatever the
 count — `#3236`'s sibling returns `1 + n`, which its bash caller reads as "the rung
 itself failed" (`vault-commit.sh` treats anything past 1 as a broken check), so a
 counting exit code here would turn a genuine two-row refusal into a shrug; and 3 when
@@ -393,6 +422,108 @@ def addition_refusal_text(rec: dict) -> str:
             "that reached here edited the file directly.")
 
 
+def anchorless_row_additions(vault: str | Path) -> list[dict]:
+    """Ledger rows this STAGED diff ADDS or RE-ANCHORS whose anchor no index line yields.
+
+    The fourth reading (#4753) and the refusal counterpart of `unrowed_additions`: that census
+    builds `{r["anchor"] for r in ledger_rows(staged ledger)}` and skips an added INDEX line
+    whose `anchor_of` is in it. The mismatch is symmetric, so read from the row side the same
+    join names the defect nobody acted on — at vault `f39224e4d` (2026-11-26) the census would
+    have printed the two added lines as unrowed and committed, and the commit ran, leaving two
+    rows anchored at 58 and 59 characters against `ANCHOR_CHARS` 60 which `memory_ledger.py
+    status` counted as orphans until `6518222d5` (#4596) re-pointed them by hand.
+
+    Diff-relative by multiset, the same discipline as the other three readings. A row is this
+    commit's finding only when the staged ledger carries its anchor MORE times than HEAD does,
+    which is exactly the two shapes that arrive new: a row added, and a row whose `anchor:` was
+    re-pointed (its old anchor was that row's only copy, so the new value has no HEAD instance).
+    A row carried through untouched is equal on both sides and never fires, so a bad anchor
+    already standing at HEAD cannot freeze the file it sits in — #2415's owed ruling 2, and the
+    reason `test_the_matcher_reports_only_what_the_commit_adds` seeds its fixture past the door.
+    `rows_head`/`rows_staged` in the record are those two counts, so the message's claim that
+    the surplus is the diff's is checkable and not asserted.
+
+    Compared normalised to normalised, because `ledger_rows` stores `_norm(_anchor_field(...))`
+    and `anchor_of` normalises the same way: the PARSED row anchor is tested as parsed, never
+    the raw field text, or the guard false-fires on every pre-#1730 row that wrapped its anchor
+    in backticks.
+
+    The finding is keyed on the LEDGER, not on the loaded index: the ledger is the path the diff
+    changes and the file the writer has to edit, so #4382's scope split refuses a job that
+    declared that ledger for its own defect, and warns-and-excludes one that staged a ledger
+    edit it never declared. Keying on the index instead would let any job that declared only
+    `lloyd/MEMORY.md` ship an orphan row.
+
+    An ABSENT staged index says nothing rather than refusing everything: with no index in the
+    tree there is no line for a row to join and nothing to repair, and the commit that DELETES a
+    loaded index is `stranded_rows`'s, whose join runs against that same file.
+    """
+    v = Path(vault)
+    ml = _load_memory_ledger()
+    changed = _changed_paths(v)
+    out: list[dict] = []
+    for name in sorted(ml.LEDGERS):
+        loaded_rel = f"{INDEX_DIR}/{name}"
+        led_rel = ledger_rel(name, ml)
+        if led_rel not in changed:
+            # Diff-relative by construction: this ledger is not in this commit, so no row it
+            # holds arrived with it, whatever orphans the file already carries.
+            continue
+        staged_index = _blob(v, loaded_rel, staged=True)
+        if staged_index is None:
+            continue                       # no index in this tree to join against
+        allowed = {a for a in (ml.anchor_of(e)
+                               for e in ml.loaded_entries(staged_index)) if a}
+        rows_head: Counter = Counter(
+            r["anchor"] for r in ml.ledger_rows(_blob(v, led_rel, staged=False) or ""))
+        rows_staged: Counter = Counter(
+            r["anchor"] for r in ml.ledger_rows(_blob(v, led_rel, staged=True) or ""))
+        for anchor in sorted(rows_staged - rows_head):
+            if anchor in allowed:
+                continue                   # joins a loaded line, which is the whole job of it
+            out.append({"ledger": led_rel, "index": loaded_rel, "anchor": anchor,
+                        "archive": archive_rel(name, ml), "anchor_chars": ANCHOR_CHARS,
+                        "rows_head": rows_head[anchor], "rows_staged": rows_staged[anchor],
+                        "defect": "ANCHORLESS LEDGER ROW"})
+    return out
+
+
+def row_anchor_refusal_text(rec: dict) -> str:
+    """Refuse a row this diff adds or re-anchors to an anchor no loaded line yields.
+
+    The same shape as `refusal_text` and `addition_refusal_text`, at column 0 (#1070), and it
+    names the LEDGER first because that is the file to edit. It carries the two counts rather
+    than a sentence about them: a reader who sees `0 at HEAD, 1 in the staged ledger` can check
+    the diff-relative claim themselves, which is what #3589's whole design rests on. And like
+    `addition_refusal_text` it names a repair this very commit can make — retype the anchor as
+    `anchor_of` of the line, or disposition the row — because #2838's ruling is that a refusal
+    whose advice cannot be followed is a defect.
+    """
+    return ("ANCHORLESS LEDGER ROW REFUSED: this commit adds a ledger row whose `anchor:` "
+            "matches no line of the staged index.\n"
+            f"  ledger:     {rec['ledger']}\n"
+            f"  index file: {rec['index']}\n"
+            f"  anchor:     {rec['anchor']!r}\n"
+            f"  rows:       {rec['rows_head']} at HEAD, {rec['rows_staged']} in the staged "
+            "ledger — the surplus is what THIS diff adds, which is the only kind of finding "
+            "this reading makes (#3589's diff-relative rule)\n"
+            "  why:        the index line is the only thing that reaches a row. A row whose "
+            "anchor no loaded line yields is unreachable the moment this commit lands: "
+            "`scripts/memory/memory_ledger.py status` counts it as an orphan row, `retire` "
+            "refuses to archive it while it is undispositioned (#2415), and no later writer "
+            "ever meets it to repair it — which is why this is refused at the door rather than "
+            "printed like the #3818 census.\n"
+            f"  fix:        set the row's `anchor:` to what `app/ledger_anchor.py`'s "
+            f"`anchor_of` prints for the index "
+            f"line it documents — the first {rec['anchor_chars']} characters of the line with "
+            "its bullet marker dropped and runs of whitespace collapsed — and derive it rather "
+            "than count characters by hand, since a prefix one short is exactly this defect "
+            "(vault `6518222d5` re-pointed the two 2026-11-26 rows this rail now refuses that "
+            f"way, #4596). Or, if the line it documented is gone, disposition the row: delete "
+            f"it, or move it to {rec['archive']} with a reason naming the line that went "
+            "(#2415). Nothing is unstaged and nothing is committed.")
+
+
 def unrowed_additions(vault: str | Path) -> list[dict]:
     """Loaded index lines the STAGED diff ADDS that are representable and have NO row.
 
@@ -517,6 +648,16 @@ def findings(vault: str | Path) -> tuple[list[str], str]:
         pass
     except Exception as exc:  # noqa: BLE001
         unread = f"addition check failed: {type(exc).__name__}: {exc}"
+    # #4753: the row-side reading, folded into THIS pair rather than returned beside it, so
+    # both doors refuse it through the two lines they already run — `vault_round.py::land()`
+    # calls nothing but `findings`, and `vault-commit.sh` reads nothing but this exit code.
+    try:
+        lines += [row_anchor_refusal_text(r) for r in anchorless_row_additions(vault)]
+    except StrandCheckUnavailable:
+        pass                                # same cause as above, said once
+    except Exception as exc:  # noqa: BLE001
+        extra = f"row-anchor check failed: {type(exc).__name__}: {exc}"
+        unread = f"{unread}; {extra}" if unread else extra
     return lines, unread
 
 
@@ -568,13 +709,23 @@ def split_by_scope(records: list[dict], declared: list[str]) -> tuple[list[dict]
 
 
 def _loaded_of(rec: dict) -> str:
-    """A strand record names its file `loaded`, an addition record `file`."""
-    return rec.get("loaded") or rec.get("file") or ""
+    """The path #4382 scopes a finding by.
+
+    A strand record names it `loaded`, an addition record `file`, and a row-anchor record
+    (#4753) the LEDGER it diffed: that is the file the diff changes and the file a scoped
+    commit has to leave out, so scoping a row finding on the loaded index would refuse a job
+    for a file it never touched while its own bad row rode along in the commit."""
+    return rec.get("loaded") or rec.get("file") or rec.get("ledger") or ""
 
 
 def foreign_text(rec: dict) -> str:
-    """The warning line for a finding in a loaded file outside the caller's declared paths."""
-    return (f"LEDGER STRAND (another job's, not this commit's): {_loaded_of(rec)} is "
+    """The warning line for a finding in a file outside the caller's declared paths.
+
+    The leading token is the reading's own (#3729's naming rule, applied to the warning and
+    not only to the refusal): a job handed `LEDGER STRAND` goes looking for an index line it
+    deleted, and a job whose staged ledger row joins nothing deleted nothing."""
+    kind = rec.get("defect") or "LEDGER STRAND"
+    return (f"{kind} (another job's, not this commit's): {_loaded_of(rec)} is "
             f"staged with a ledger defect this caller did not declare writing — it stays "
             f"staged and is left OUT of this commit, owed by whichever job staged it "
             f"(#4382). Anchor: {rec['anchor']!r}.")
@@ -621,6 +772,17 @@ def main(argv: list[str] | None = None) -> int:
         print(f"LEDGER STRAND CHECK FAILED (not a clean read): "
               f"{type(exc).__name__}: {exc}", file=sys.stderr)
         return 3
+    # #4753: the row-side reading, with the same unavailable-guard. A HEAD this tool could not
+    # read must not leave the two verdicts above standing as a clean read of a third shape.
+    try:
+        row_adds = anchorless_row_additions(vault)
+    except StrandCheckUnavailable as exc:
+        print(f"LEDGER STRAND CHECK FAILED (not a clean read): {exc}", file=sys.stderr)
+        return 3
+    except Exception as exc:  # noqa: BLE001
+        print(f"LEDGER STRAND CHECK FAILED (not a clean read): "
+              f"{type(exc).__name__}: {exc}", file=sys.stderr)
+        return 3
     # #3818: the report-only census, printed before the verdict either way and on its own
     # stderr line. It NEVER changes the exit code — clause 5's whole shape is rc 0 with a
     # printed count — and an unreadable census is said out loud rather than read as a
@@ -635,9 +797,11 @@ def main(argv: list[str] | None = None) -> int:
     # caller's own findings — the ones that still refuse — and the rest are warned.
     records, foreign_records = split_by_scope(records, declared)
     additions, foreign_additions = split_by_scope(additions, declared)
-    foreign = foreign_records + foreign_additions
+    row_adds, foreign_row_adds = split_by_scope(row_adds, declared)
+    foreign = foreign_records + foreign_additions + foreign_row_adds
     if args.json:
         print(json.dumps(records + [{"addition": rec} for rec in additions]
+                         + [{"anchorless_row": rec} for rec in row_adds]
                          + [{"foreign": rec} for rec in foreign],
                          ensure_ascii=False, indent=2))
     for rec in foreign:
@@ -647,7 +811,7 @@ def main(argv: list[str] | None = None) -> int:
         # line — the bash door reads it and nothing else is printed there in this mode.
         for loaded in dict.fromkeys(_loaded_of(r) for r in foreign):
             print(loaded)
-    if not records and not additions:
+    if not records and not additions and not row_adds:
         return 0
     for rec in records:
         print(refusal_text(rec), file=sys.stderr)
@@ -661,6 +825,13 @@ def main(argv: list[str] | None = None) -> int:
         # for a line it deleted and find nothing to reinstate.
         print(f"UNREPRESENTABLE ANCHOR: {len(additions)} loaded index line(s) ADDED whose "
               f"anchor no ledger row can ever carry.", file=sys.stderr)
+    for rec in row_adds:
+        print(row_anchor_refusal_text(rec), file=sys.stderr)
+    if row_adds:
+        # Third name, same reason: the file to edit is the LEDGER, and the repair is to
+        # retype a row's `anchor:`, not to reinstate an index line or write a new row.
+        print(f"ANCHORLESS LEDGER ROW: {len(row_adds)} row(s) this commit adds or re-anchors "
+              f"to an anchor no staged index line yields.", file=sys.stderr)
     return 1
 
 
