@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Score a tool-observation compressor by the decision it still permits (#3850).
 
-    # harvest the pinned corpus (needs the real sessions dir; the frontier run's job)
+    # harvest the pinned corpus (needs the real sessions dir; the frontier run's job).
+    # --skips-out records the four skip buckets + `scanned` for `report --skips` (#4738)
     .venvs/lloyd/bin/python eval/run_observation_compression_eval.py harvest \
-        --min-bytes 8000 --out eval/measurements/observation-compression-corpus.yaml
+        --min-bytes 8000 --skips-out <skips.json> \
+        --out eval/measurements/observation-compression-corpus.yaml
 
     # score one arm of every row against a live engine. `--floor <measured spread>` is
     # what makes `preserves the action` a comparison; with no flag the report says the
@@ -535,6 +537,34 @@ def save_corpus(rows: Sequence[CorpusRow], path: Path) -> Path:
     for wrote, read in zip(rows, loaded):
         if read.observation != wrote.observation or read.next_action != wrote.next_action:
             raise ValueError(f"corpus round-trip changed row {wrote.row_id}")
+    return path
+
+
+def save_skips(got: Harvest, path: Path, *, beside: Path | None = None) -> Path:
+    """Write one harvest pass's skip tally as the JSON `report --skips` reads.
+
+    The object is `HarvestSkips.as_dict()` — the four `HARVEST_SKIP_REASONS` counts in
+    their tested order — plus `scanned`, the number that turns four loose counts into
+    the identity `scanned == rows + the four buckets` the CLI prints. `load_skips`
+    reads the four buckets by name and ignores the extra key, so a note published from
+    this file gains the four real numbers and nothing else changes.
+
+    The tally used to exist only as that printed line: `report --skips` shipped reading
+    a file nothing wrote, and the counts were lost on every run since (#3850, #3967,
+    #4395, #4508). Both halves read one `Harvest`, so the artefact and the printed line
+    — including a `SKIP TALLY BROKEN` run, whose broken numbers are recorded as broken
+    rather than tidied — cannot become two accounts of one pass.
+
+    A bare `path` (no directory component) lands beside `beside`, the corpus the same
+    run wrote: the two files are one run's outputs, and where they sit must not depend
+    on the directory `main` happened to be invoked from.
+    """
+    path = Path(path)
+    if beside is not None and path.parent == Path("."):
+        path = Path(beside).parent / path
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({**got.skips.as_dict(), "scanned": got.scanned},
+                               indent=2) + "\n", encoding="utf-8")
     return path
 
 
@@ -2021,10 +2051,13 @@ def load_run_records(path) -> list[dict]:
 def load_skips(spec) -> dict:
     """`HarvestSkips.as_dict()` read back from a file; {} when no file was passed.
 
-    `harvest` prints its four buckets and writes none of them anywhere, so the only route
-    for a tally into a note is a JSON object the operator saved. Omitting it is legal and
-    prints four named gaps; NAMING a file that is not there is a typo, and a typo that
-    quietly published gaps would hide the tally the note is asking for.
+    The file is the one `harvest --skips-out` writes (`save_skips`), which carries the
+    four buckets plus `scanned` — a key this reader ignores, since it renders the four
+    by name. Before that flag the tally existed only on stdout and the only route into a
+    note was a JSON object the operator saved by hand, which is how the counts were lost
+    across #3850/#3967/#4395/#4508. Omitting the flag is legal and prints four named
+    gaps; NAMING a file that is not there is a typo, and a typo that quietly published
+    gaps would hide the tally the note is asking for.
     """
     if not spec:
         return {}
@@ -2324,6 +2357,10 @@ def main(argv: Sequence[str] | None = None) -> int:  # pragma: no cover - CLI
     h.add_argument("--min-bytes", type=int, default=MIN_OBSERVATION_BYTES)
     h.add_argument("--max-rows", type=int, default=0)
     h.add_argument("--out", required=True)
+    h.add_argument("--skips-out", default="",
+                   help="also write the skip tally (`HarvestSkips.as_dict()` + `scanned`) "
+                        "as JSON here, the file `report --skips` reads; a bare name lands "
+                        "beside --out; omit it and nothing is written")
 
     s = sub.add_parser("score", help="score arms against a live engine")
     s.add_argument("--corpus", required=True)
@@ -2363,7 +2400,7 @@ def main(argv: Sequence[str] | None = None) -> int:  # pragma: no cover - CLI
                     help="the corpus YAML that run scored; the note prints its path and "
                          "byte size beside every published row id")
     rp.add_argument("--skips", default="",
-                    help="a JSON HarvestSkips.as_dict() from the harvest run; omit it and "
+                    help="the JSON the harvest run wrote with --skips-out; omit it and "
                          "the note prints a named gap per bucket")
     rp.add_argument("--floor", type=float, required=True,
                     help="agreement floor from the full-arm self-consistency repeats; "
@@ -2418,6 +2455,10 @@ def main(argv: Sequence[str] | None = None) -> int:  # pragma: no cover - CLI
         # count prints even when it is short of 40, because "fewer than 40 exist at
         # this band" IS the result the owed check asks for.
         out = save_corpus(rows, Path(args.out))
+        # The corpus and the tally are one run's two outputs: the YAML is what was
+        # pinned, this is what it cost. Passing no --skips-out writes no file at all.
+        if args.skips_out:
+            save_skips(got, Path(args.skips_out), beside=out)
         print(f"harvested {len(rows)} rows (min {args.min_bytes} bytes) -> {out}")
         # Every scanned row is accounted for by name, so a yield that is short says
         # WHICH requirement cost it. The tally is printed as an identity and

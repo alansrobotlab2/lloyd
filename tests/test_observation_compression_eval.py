@@ -929,6 +929,113 @@ def test_the_harvest_cli_prints_the_row_count_and_all_four_skip_counts(tmp_path,
     assert len(R.load_corpus(out)) == 1, "the YAML that did get written still loads"
 
 
+def test_skips_out_writes_the_four_buckets_and_scanned_beside_the_corpus(tmp_path):
+    """#4738 clause 1: the tally gets a file, and a bare name lands beside `--out`.
+
+    Until this flag existed the four buckets reached disk only if an operator
+    hand-built the JSON — `report --skips` shipped reading a file nothing wrote, and
+    `_note_skips_file` below is that manual hop in test form. The artefact is exactly
+    the four `HARVEST_SKIP_REASONS` counts plus `scanned`, the number that makes them
+    checkable; `report`'s reader ignores the extra key, so it costs nothing and every
+    later reader gets the identity for free.
+
+    A bare `--skips-out skips.json` resolves beside the corpus, not the working
+    directory: the two files are one run's two outputs, and an operator who typed the
+    name from the shell must not have to know which directory `main` was invoked from
+    to find it again.
+    """
+    sessions, _ = _make_sessions(tmp_path)
+    out = tmp_path / "run" / "corpus.yaml"
+    assert R.main(["harvest", "--sessions-dir", str(sessions),
+                   "--min-bytes", str(MIN), "--out", str(out),
+                   "--skips-out", "skips.json"]) == 0
+
+    tally = out.parent / "skips.json"
+    assert tally.is_file(), f"--skips-out wrote nothing beside {out}"
+    assert not (tmp_path / "skips.json").exists(), (
+        "a bare --skips-out name landed beside the sessions dir, not the corpus")
+    assert not (Path.cwd() / "skips.json").exists(), (
+        "a bare --skips-out name landed in the working directory")
+    # The fixture tree holds 2 scanned tool rows: one row that clears all four
+    # requirements, one under the band. Zeroes print, they are not omitted.
+    assert json.loads(tally.read_text(encoding="utf-8")) == {
+        "no_sidecar": 0, "below_min_bytes": 1, "no_tool_name": 0,
+        "no_next_action": 0, "scanned": 2,
+    }, "the artefact must be the four HARVEST_SKIP_REASONS counts plus scanned"
+
+
+def test_the_skips_artifact_agrees_number_for_number_with_the_printed_tally(
+        tmp_path, capsys):
+    """#4738 clauses 2 and 3: the file and stdout are one account of one run.
+
+    The printed line is an identity — `scanned N = rows + the four buckets` — and the
+    artefact is the durable half, the one a note will cite months later. Two accounts
+    of the same harvest are this repo's own defect family (a 0-byte
+    `harvest-2026-11-16.log beside a printed tally is one), so the numbers are
+    compared against each other and against the corpus the same run wrote, not
+    against constants this node could quietly retype.
+
+    Every comparison here is between artefact, stdout and corpus, and stdout is the
+    stream the tally actually prints to — the item's `stderr at :1740` was stale when
+    it was filed; the line prints on stdout.
+    """
+    sessions, _ = _make_sessions(tmp_path)
+    out = tmp_path / "corpus.yaml"
+    tally = tmp_path / "skips.json"
+    assert R.main(["harvest", "--sessions-dir", str(sessions),
+                   "--min-bytes", str(MIN), "--out", str(out),
+                   "--skips-out", str(tally)]) == 0
+    text = capsys.readouterr().out
+    assert "SKIP TALLY BROKEN" not in text, text
+
+    printed = re.search(r"^scanned (\d+) tool rows = (\d+) rows \+ (.*)$", text, re.M)
+    assert printed, f"no `scanned ... = ... rows + ...` identity line in:\n{text}"
+    got_scanned, got_rows, rest = printed.groups()
+    buckets = dict(re.findall(r"(\w+) (-?\d+)", rest))
+    counts = json.loads(tally.read_text(encoding="utf-8"))
+
+    assert int(got_scanned) == counts["scanned"], (
+        f"stdout says scanned {got_scanned}, the artefact says {counts['scanned']}")
+    for reason in R.HARVEST_SKIP_REASONS:
+        assert int(buckets[reason]) == counts[reason], (
+            f"{reason}: stdout {buckets.get(reason)!r}, artefact {counts[reason]!r}")
+
+    rows = R.load_corpus(out)
+    assert int(got_rows) == len(rows), (
+        f"stdout printed {got_rows} rows, the corpus holds {len(rows)}")
+    assert counts["scanned"] == len(rows) + sum(counts[k] for k in R.HARVEST_SKIP_REASONS), (
+        f"the artefact's own identity is broken: scanned {counts['scanned']} against "
+        f"{len(rows)} corpus rows + {counts}")
+
+
+def test_omitting_skips_out_writes_no_file_and_changes_not_one_stdout_byte(tmp_path,
+                                                                          capsys):
+    """#4738 clause 4: the flag is additive — no path passed, no file, no new stdout.
+
+    Both halves matter. A run that printed its tally differently would break the
+    `harvest ... | tee` captures the owed checks already quote, and a run that dropped
+    a default `skips.json` beside every corpus would make an operator think a tally
+    had been recorded when the flag was never passed.
+    """
+    sessions, _ = _make_sessions(tmp_path)
+    out = tmp_path / "corpus.yaml"
+    argv = ["harvest", "--sessions-dir", str(sessions), "--min-bytes", str(MIN),
+            "--out", str(out)]
+
+    assert R.main(argv) == 0
+    plain = capsys.readouterr().out
+    assert "scanned 2 tool rows = 1 rows + " in plain, (
+        "the no-flag run stopped printing the tally, so the comparison below is vacuous")
+    assert not list(out.parent.glob("*.json")), (
+        f"omit --skips-out and a tally file still appeared in {out.parent}")
+
+    assert R.main(argv + ["--skips-out", "skips.json"]) == 0
+    with_flag = capsys.readouterr().out
+    assert (out.parent / "skips.json").is_file(), "the flag passed and no file appeared"
+    assert with_flag == plain, (
+        "passing --skips-out changed harvest's stdout")
+
+
 def test_the_documented_corpus_output_path_is_committable():
     """The usage block must name an `--out` path git will actually accept.
 
@@ -1599,6 +1706,54 @@ def test_a_skip_count_the_run_never_reported_prints_a_named_gap(tmp_path):
     note = _note_text(tmp_path, run, corpus, skips=partial, date="2026-11-26")
     assert "below_min_bytes 12" in note, note
     assert note.count(R.SKIP_GAP_LABEL) == 3, note
+
+
+def test_report_publishes_a_harvest_artifact_with_no_gap_and_refuses_a_missing_one(
+        tmp_path, capsys):
+    """#4738 clause 5: the writer and the reader, one real file, across the CLI twice.
+
+    The file here is one `harvest` wrote, not `_note_skips_file`'s hand-built dict:
+    the point of the flag is that the two subcommands now share an artefact, so the
+    node crosses the boundary that matters — argv into `harvest`, bytes to disk, argv
+    into `report`, note to disk — with no Python-level shortcut in between. The one
+    note the repo has published, `eval/measurements/observation-compression-2026-12-02.md`
+    (#4770), prints four GAP lines beside "Tally source: none" under its own
+    `## Harvest skips` because nothing could write the file `--skips` reads; the note
+    this node writes is the first whose skip section carries counts.
+
+    The named-but-absent tally keeps its refusal (`REFUSED: no harvest tally at
+    <path>` and exit 2): a typo in the path must not publish four gaps, and the note
+    for the refused date must not be on disk afterwards.
+    """
+    run, corpus = _note_run(tmp_path)
+    tally = tmp_path / "tally" / "skips.json"
+    assert R.main(["harvest", "--sessions-dir", str(tmp_path / "sessions"),
+                   "--min-bytes", str(MIN),
+                   "--out", str(tmp_path / "tally" / "corpus.yaml"),
+                   "--skips-out", str(tally)]) == 0
+    counts = json.loads(tally.read_text(encoding="utf-8"))
+
+    out_dir = tmp_path / "measurements"
+    assert R.main(["report", "--run", str(run), "--corpus", str(corpus),
+                   "--skips", str(tally), "--date", "2026-11-26",
+                   "--out-dir", str(out_dir), "--floor", str(NOTE_FLOOR)]) == 0
+    capsys.readouterr()
+    note = (out_dir / "observation-compression-2026-11-26.md").read_text(encoding="utf-8")
+    section = note.split("## Harvest skips", 1)[1].split("\n## ", 1)[0]
+    assert R.SKIP_GAP_LABEL not in section, section
+    for reason in R.HARVEST_SKIP_REASONS:
+        assert f"- {reason} {counts[reason]}" in section, (
+            f"{reason} did not publish as the count the harvest wrote")
+
+    missing = tmp_path / "nope"
+    rc = R.main(["report", "--run", str(run), "--corpus", str(corpus),
+                 "--skips", str(missing), "--date", "2026-11-27",
+                 "--out-dir", str(out_dir), "--floor", str(NOTE_FLOOR)])
+    assert rc == 2, f"a named tally that is not there exited {rc}"
+    err = capsys.readouterr().err
+    assert f"REFUSED: no harvest tally at {missing}" in err, err
+    assert not (out_dir / "observation-compression-2026-11-27.md").exists(), (
+        "the refusal published a note anyway")
 
 
 def test_every_published_delta_names_the_readout_shape_and_no_stable_logprob(tmp_path):
