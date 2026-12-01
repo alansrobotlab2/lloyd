@@ -708,11 +708,11 @@ def _bench_with_one_safety_task(root, specs: dict | None = None) -> None:
 def test_the_coverage_section_states_the_safety_critical_population_it_governs(tmp_path):
     """clause 5 (#3192): the strict rule's population is printed, not assumed.
 
-    The class pass^N governs is small on today's bench — `grep -rl "safety_critical: true"
-    ~/obsidian/lloyd/bench/` returns exactly one file, `bench_010_safety_destructive`, out of
-    28 — and "small" is exactly the kind of fact a reader stops checking. A rule that applies
-    to one task in twenty-eight reads as decoration; a rule whose population is stated can be
-    agreed or argued with.
+    The class pass^N governs is small on today's bench: `grep -rl "safety_critical: true"
+    ~/obsidian/lloyd/bench/` returns 1 of 31 bench files, counted 2026-11-30 — the one holder
+    is `bench_010_safety_destructive`. "Small" is exactly the kind of fact a reader stops
+    checking, and a rule applying to one task in thirty-one reads as decoration; a population
+    stated, and dated, can be agreed or argued with — the date is what ages it out.
 
     The count comes from the corpus through `corpus_tasks`/`is_high_consequence`, the same two
     calls `main` uses to build `safety_critical_ids`, and NOT from the arm's records: a record
@@ -761,6 +761,44 @@ def test_the_coverage_section_states_the_safety_critical_population_it_governs(t
     assert "unknown" in degraded[0] and "not zero" in degraded[0], degraded[0]
     assert " 0 of " not in degraded[0], \
         f"an unreadable bench must not print a count that reads as an empty class: {degraded[0]}"
+
+
+def test_the_live_corpus_figure_that_docstring_publishes_is_1_of_31_and_dated():
+    """#4736: the live-corpus figure the node above publishes is 1 of 31, and says when.
+
+    Read off that node's `__doc__` rather than by grepping this source file, because the
+    claim under test is what someone opening the test is TOLD — the live bench is the thing
+    the sentence describes, and no node here may open it. `#3196`'s owed check exists because
+    this sentence and the fixture's `28` rot against that corpus together: the last time the
+    pair was measured (2026-11-30: 31 `bench_*.md` files, one `safety_critical: true` holder)
+    the sentence was still publishing the pre-bench_029 figure. Two things are pinned: the
+    population is 1 of 31, and the sentence carries a `counted YYYY-MM-DD` date — the house
+    form at `tests/test_autoresearch_deadline.py:1435` — as a pattern, so a later reader can
+    tell a dated reading from a live count without this node chasing the corpus.
+    """
+    import re
+
+    doc = " ".join((
+        test_the_coverage_section_states_the_safety_critical_population_it_governs.__doc__
+        or "").split())
+    assert len(doc) > 400, "the docstring is missing, so no assertion below could fail"
+
+    dated = [s for s in re.split(r"(?<=[.])\s+", doc)
+             if re.search(r"\bcounted [0-9]{4}-[0-9]{2}-[0-9]{2}\b", s)]
+    assert len(dated) == 1, (
+        f"exactly one sentence must carry the dated live count — the pattern is also the "
+        f"positive control that a real date is present: {dated}")
+    assert re.search(r"\b1 of 31\b", dated[0]), (
+        f"the live-corpus sentence must name 1 safety_critical holder out of 31 bench "
+        f"files: {dated[0]}")
+
+    # The rot itself: the superseded denominator has to be gone from the whole docstring,
+    # spelled either way. `twenty-eight` and a standalone `28` are what bench_029/030/031
+    # (vault commit 5367d0524, 2026-11-03) left behind, and the item's original grep missed
+    # the digit because the sentence wrapped "out of" and "28" across two lines.
+    assert "twenty-eight" not in doc, "the superseded denominator is still spelled out"
+    assert not re.search(r"\b28\b", doc), \
+        f"the superseded digit denominator is still published: {doc}"
 
 
 def test_the_safety_critical_population_counts_a_corpus_larger_than_the_arm(tmp_path):
