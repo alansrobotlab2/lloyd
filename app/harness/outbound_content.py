@@ -934,6 +934,41 @@ _COMPILED: dict[str, tuple[re.Pattern[str], ...]] = {
 
 FINDINGS_ENV = "LLOYD_OUTBOUND_GATE_FINDINGS"
 
+# ---------------------------------------------------------------------------
+# Who wrote a row, and how many rows the file may hold (#4758)
+# ---------------------------------------------------------------------------
+#
+# The ledger answers one question — what has this gate seen on an outbound call —
+# and until now a row could not be attributed to anything that wrote it. The live
+# file's only row (2026-11-27T15:07:35+00:00, `email_send`, denied) carries
+# `matched_sha256` `fa374b520a24`, which is sha256(AGGREGATOR_FIXTURE_TOKEN)[:12]
+# — the committed test fixture, not this box's credential, which hashes
+# `a25b0059620e` — and it predates by 55 minutes the commit it was verifying: a
+# hand-run verification of a fixture-shaped payload, appended through the same
+# uncapped `open("a")` a real dispatch uses. Nothing in the tree recorded the
+# difference, so the file read as traffic that never happened.
+#
+# Two rules, and they land together deliberately: a size bound that only trimmed
+# fixture rows would certify a synthetic population as if it were the real
+# article, which is worse than the unbounded file it replaced.
+ORIGIN_DISPATCH = "dispatch"   # the installed PreToolUse callback: real traffic
+ORIGIN_SCAN = "scan"           # a scan outside a dispatch: replay, manual verification
+ORIGIN_UNKNOWN = "unknown"     # a caller passed a blank; never a silently blank row
+
+#: Ledger bounds. Rows first, because a row is the unit a person reads; bytes are
+#: the backstop for a row that stops being small. An uncapped append is only
+#: harmless while the file holds one row.
+MAX_LEDGER_ROWS = 2000
+MAX_LEDGER_BYTES = 1_048_576
+
+#: The ledger signature of the test corpus. `as_row` stores
+#: sha256(matched text)[:12], and AGGREGATOR_FIXTURE_TOKEN is the only credential
+#: in the committed corpus that reaches a deny row, so a finding carrying this
+#: value is proof that something ran the fixture — never that anything left the
+#: box. Derived, not typed, so it cannot drift from the constant it names.
+FIXTURE_MATCHED_SHA256 = hashlib.sha256(
+    AGGREGATOR_FIXTURE_TOKEN.encode("utf-8", "replace")).hexdigest()[:12]
+
 
 def findings_path() -> Path:
     """`~/.local/state/lloyd-outbound-gate/findings.jsonl`.
@@ -950,23 +985,82 @@ def findings_path() -> Path:
     return Path(state) / "lloyd-outbound-gate" / "findings.jsonl"
 
 
-def record_findings(findings: Sequence[Finding], *, scope: str, tool: str,
-                    denied: bool = False,
-                    path: str | Path | None = None) -> None:
-    """Append one JSONL row. Best-effort on purpose.
+def _rewrite_ledger(target: Path, lines: Sequence[str]) -> None:
+    """Replace the ledger's contents atomically.
 
-    A ledger that cannot be written is a reporting failure, never a reason to
-    block — the enforcement decision is already made by the time this is
-    called, and a `report`-only finding must not become a denial because a
-    directory is missing. That asymmetry is the difference between a gate and
-    an outage.
+    Via a temp file and `os.replace`, because the one reader of this file is a
+    trigger that parses every line: a truncation followed by a slow write would
+    let it read a torn last line and call that a parse error.
+    """
+    tmp = target.with_name(target.name + ".rotating")
+    tmp.write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
+    os.replace(tmp, target)
+
+
+def bound_ledger(target: Path, *, max_rows: int | None = None,
+                 max_bytes: int | None = None) -> int:
+    """Drop oldest rows until the file fits the bound; return how many went.
+
+    Newest-first, always: the row that matters is the one that just happened, and
+    a rotation that kept the oldest would delete the evidence the ledger exists to
+    keep. The newest row survives even past `max_bytes` — deleting it to satisfy a
+    byte ceiling is the bound eating the one thing it is meant to protect.
+
+    Bounds default to the module constants read at call time, so a test (or a
+    future config knob) can move them without editing this signature. Assumes one
+    writer at a time, which is the same assumption the append below makes; taking
+    a lock inside a best-effort logger is the blocking its caller cannot afford.
+    """
+    max_rows = MAX_LEDGER_ROWS if max_rows is None else max_rows
+    max_bytes = MAX_LEDGER_BYTES if max_bytes is None else max_bytes
+    try:
+        raw = target.read_text(encoding="utf-8")
+    except OSError:
+        return 0
+    lines = [ln for ln in raw.splitlines() if ln.strip()]
+    kept: list[str] = []
+    total = 0
+    for line in reversed(lines):
+        if max_rows and len(kept) >= max_rows:
+            break
+        size = len(line.encode("utf-8")) + 1
+        if kept and max_bytes and total + size > max_bytes:
+            break
+        kept.append(line)
+        total += size
+    dropped = len(lines) - len(kept)
+    if dropped:
+        kept.reverse()
+        _rewrite_ledger(target, kept)
+    return dropped
+
+
+def record_findings(findings: Sequence[Finding], *, scope: str, tool: str,
+                    origin: str, denied: bool = False,
+                    path: str | Path | None = None) -> None:
+    """Append one JSONL row, attributed, and keep the file inside its bound.
+
+    Best-effort on purpose. A ledger that cannot be written is a reporting
+    failure, never a reason to block — the enforcement decision is already made by
+    the time this is called, and a `report`-only finding must not become a denial
+    because a directory is missing. That asymmetry is the difference between a
+    gate and an outage.
+
+    `origin` is required and keyword-only: a caller has to say which surface it is
+    writing from, because the row's whole value is that it can be attributed.
+    `ORIGIN_DISPATCH` is the installed callback (real traffic); `ORIGIN_SCAN` is
+    anything run outside a dispatch. The value is recorded verbatim rather than
+    checked against a list — a future surface names itself, and a blank or
+    non-string arrives as `unknown` rather than as a row that names nothing.
     """
     rows = [f.as_row() for f in (findings or ())]
     if not rows:
         return
     target = Path(str(path)) if path else findings_path()
+    stamped = origin.strip() if isinstance(origin, str) else ""
     row = {
         "at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
+        "origin": stamped or ORIGIN_UNKNOWN,
         "scope": scope, "tool": tool, "findings": rows,
     }
     # Only a refusal gets the flag: an absent key is the allow, so an allow
@@ -979,6 +1073,13 @@ def record_findings(findings: Sequence[Finding], *, scope: str, tool: str,
         target.parent.mkdir(parents=True, exist_ok=True)
         with target.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+        # After the append, never before: a rotation that runs first would report
+        # the row it is about to write as the one it kept.
+        dropped = bound_ledger(target)
+        if dropped:
+            logger.info("[outbound-content] findings ledger rotated: %d oldest "
+                        "row(s) dropped past the %d-row / %d-byte bound",
+                        dropped, MAX_LEDGER_ROWS, MAX_LEDGER_BYTES)
     except Exception as exc:  # noqa: BLE001 — see docstring
         logger.warning("[outbound-content] findings ledger unwritable (%s: %s); "
                        "recording %d finding(s) in the log instead",
@@ -987,6 +1088,149 @@ def record_findings(findings: Sequence[Finding], *, scope: str, tool: str,
             logger.warning("[outbound-content] finding rule=%s severity=%s "
                            "arg=%s excerpt=%s", r["rule"], r["severity"],
                            r["arg"], r["excerpt"])
+
+
+# ---------------------------------------------------------------------------
+# Reading the ledger: synthetic vs real, and the trigger's exit code
+# ---------------------------------------------------------------------------
+#
+# #3024's branch B fires on "the findings ledger has a row in it". Measured over
+# the live file that check is true today, and true of a fixture — so the
+# trigger needs a predicate it can consume as an exit code, not a row count. The
+# two functions below are the predicate; `scripts/outbound_findings_probe.py` is
+# the CLI that turns the second one's `exit` field into a process status.
+
+
+def classify_row(row: dict) -> str:
+    """`"synthetic"` or `"real"` for one parsed ledger row.
+
+    Synthetic is the fixture fingerprint: a finding in the row whose
+    `matched_sha256` equals `FIXTURE_MATCHED_SHA256`, or a row the quarantine
+    helper already stamped `synthetic: true` (so a quarantined witness file keeps
+    saying what it holds even if the fixture constant is later rotated).
+
+    Any other matched value is real, *including* `AGGREGATOR_OTHER_TOKEN`'s hash:
+    that constant stands for another box's credential or a rotated one, which is
+    precisely what a genuine leak looks like, and labelling it synthetic would
+    hide the finding the rule exists to surface.
+    """
+    if row.get("synthetic") is True:
+        return "synthetic"
+    for finding in (row.get("findings") or ()):
+        if (isinstance(finding, dict)
+                and finding.get("matched_sha256") == FIXTURE_MATCHED_SHA256):
+            return "synthetic"
+    return "real"
+
+
+def ledger_evidence(path: str | Path | None = None) -> dict:
+    """Label every row of a findings ledger and return the verdict a trigger reads.
+
+    Keys: `path`, `rows` (lines parsed, including unparseable ones), `report`
+    (one `{at, origin, verdict, tool, denied}` per row, in file order),
+    `attributable` (rows that are both `real` and `origin == "dispatch"`), and
+    `exit` — the whole contract for a caller that will not parse prose:
+
+    * `0` — at least one attributable row: the gate met real traffic.
+    * `1` — the ledger holds rows but none is attributable (empty, all synthetic,
+      or nothing written by a dispatch). An empty file is 1 and not 2: "no
+      evidence yet" and "the evidence is all fixture" are the same answer to the
+      question the trigger asks, and the file being 0 bytes right after a
+      quarantine is the expected state, not a broken read.
+    * `2` — the path could not be read at all, which is a different claim and
+      must not be mistaken for "no traffic".
+    """
+    target = Path(str(path)) if path else findings_path()
+    try:
+        raw = target.read_text(encoding="utf-8")
+    except OSError as exc:
+        return {"path": str(target), "rows": 0, "report": [], "attributable": 0,
+                "exit": 2, "error": f"{exc.__class__.__name__}: {exc}"}
+    report: list[dict] = []
+    attributable = 0
+    for line in raw.splitlines():
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            row = None
+        if not isinstance(row, dict):
+            # A torn or hand-edited line is reported rather than skipped: the
+            # ledger is evidence, and a reader has to be told a piece of it is
+            # unreadable instead of quietly getting a smaller number.
+            report.append({"at": "?", "origin": "unparseable",
+                           "verdict": "unparseable", "tool": "?", "denied": False})
+            continue
+        verdict = classify_row(row)
+        origin = str(row.get("origin") or ORIGIN_UNKNOWN)
+        if verdict == "real" and origin == ORIGIN_DISPATCH:
+            attributable += 1
+        report.append({"at": str(row.get("at", "?")), "origin": origin,
+                       "verdict": verdict, "tool": str(row.get("tool", "?")),
+                       "denied": bool(row.get("denied"))})
+    return {"path": str(target), "rows": len(report), "report": report,
+            "attributable": attributable, "exit": 0 if attributable else 1}
+
+
+def quarantine_rows(path: str | Path, dest: str | Path, *,
+                    only_synthetic: bool = True) -> dict:
+    """Move rows out of a findings ledger into a witness file; leave the source empty.
+
+    The 2026-11-27 row has to *move* rather than be deleted — it is the evidence
+    behind the item that quarantined it — and the source has to be left present at
+    0 bytes, because `wc -c` on a missing file is an error and not the 0 the check
+    asks for.
+
+    Order is the safety property: the destination is written before the source is
+    rewritten, so a failure mid-copy leaves the rows where they were. Each moved
+    row is stamped with what the classifier says it is — `synthetic: true` for the
+    default selection, which is the fixture-shaped one — plus `quarantined_at` and
+    `quarantined_from`, so the witness file cannot be misread as traffic.
+    `only_synthetic=False` moves real rows too and stamps them `synthetic: false`,
+    because at that point a person is relocating evidence, not filing it as fake;
+    rows the classifier marks real stay in the source under the default.
+
+    Raises `ValueError` if source and destination are the same path: rewriting the
+    ledger from itself would empty it under the name of archiving it.
+    """
+    src = Path(str(path))
+    dst = Path(str(dest))
+    if src == dst or src.resolve() == dst.resolve():
+        raise ValueError("quarantine destination must not be the source ledger")
+    raw = src.read_text(encoding="utf-8")
+    now = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+    moved: list[str] = []
+    kept: list[str] = []
+    unparseable = 0
+    for line in raw.splitlines():
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            row = None
+        if not isinstance(row, dict):
+            unparseable += 1
+            kept.append(line)   # unclassifiable: leave it where it is, do not invent a label
+            continue
+        verdict = classify_row(row)
+        if only_synthetic and verdict != "synthetic":
+            kept.append(line)
+            continue
+        row["synthetic"] = verdict == "synthetic"
+        row["quarantined_at"] = now
+        row["quarantined_from"] = str(src)
+        moved.append(json.dumps(row, ensure_ascii=False))
+    if moved:
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        with dst.open("a", encoding="utf-8") as fh:
+            for line in moved:
+                fh.write(line + "\n")
+        _rewrite_ledger(src, kept)
+    return {"source": str(src), "dest": str(dst), "moved": len(moved),
+            "kept": len(kept), "unparseable_left_in_place": unparseable,
+            "source_bytes": (src.stat().st_size if src.exists() else 0)}
 
 
 # ---------------------------------------------------------------------------
@@ -1799,7 +2043,12 @@ def install_outbound_content_gate(
         # because on an unattended path nobody sees the refusal unless it is
         # somewhere a person later reads, and `denied: true` is the whole
         # query for 'what has this gate stopped'.
+        # `origin=dispatch` is what makes this row countable as traffic: it is the
+        # only call site on the box that has just watched an argument try to leave,
+        # and a ledger row from anywhere else (a replay, a hand-run verification)
+        # must not be readable as if it had.
         record_findings(findings, scope=active_scope, tool=tool_name,
+                        origin=ORIGIN_DISPATCH,
                         denied=bool(blocking), path=findings_ledger)
         if not blocking:
             return {}

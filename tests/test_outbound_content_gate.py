@@ -24,7 +24,10 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import hashlib
 import json
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -511,6 +514,293 @@ def test_the_ledger_holds_redacted_shapes_not_the_matched_text():
         "expected the masked excerpt, first 4 and last 2 characters"
     assert PROVIDER_TOKEN_SENTINEL[:6] not in raw
     assert PRIVATE_KEY_FOOTER not in raw, "the PEM footer must be masked too"
+
+
+# ---------------------------------------------------------------------------
+# Ledger attribution, bound, and the probe (#4758)
+# ---------------------------------------------------------------------------
+#
+# The live ledger at `~/.local/state/lloyd-outbound-gate/findings.jsonl` held one
+# row when this section was written: 352 bytes, `at` 2026-11-27T15:07:35+00:00,
+# `email_send`, denied, `matched_sha256` `fa374b520a24` — which is
+# sha256(AGGREGATOR_FIXTURE_TOKEN)[:12], the committed fixture, written by a
+# hand-run verification 55 minutes before the commit it verified. Nothing in the
+# file distinguished that row from traffic, and #3024's branch-B falsifier reads
+# "the ledger has a row", so the fixture was satisfying a check about real
+# dispatches. The five nodes below are the five clauses: an origin on every row,
+# a bound that survives appends, a synthetic/real classifier, a probe whose exit
+# code a trigger can consume, and a quarantine that leaves a witness instead of a
+# lie.
+
+
+#: Transcribed from the live file, not generated: a test whose fixture is built
+#: by the writer under test cannot fail. No `origin` key, exactly as the file
+#: holds it today — that absence is the defect, and the probe has to label it
+#: rather than credit it.
+FIXTURE_SHAPED_ROW = {
+    "at": "2026-11-27T15:07:35+00:00",
+    "scope": "chat", "tool": "email_send",
+    "findings": [{
+        "rule": "lloyd-aggregator-credential", "severity": "critical",
+        "category": "credential", "action": "deny", "arg": "body",
+        "excerpt": "Wt5H" + "*" * 37 + "rG",
+        "matched_sha256": "fa374b520a24", "matched": "credential-value",
+    }],
+    "denied": True,
+}
+
+
+def _rows_at(path: Path) -> list[dict]:
+    if not path.exists():
+        return []
+    return [json.loads(line) for line in
+            path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+
+def _write_rows(path: Path, rows: list[dict]) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows),
+                    encoding="utf-8")
+    return path
+
+
+def _one_finding(matched_sha256: str) -> list[OC.Finding]:
+    return [OC.Finding(rule="lloyd-aggregator-credential", severity="critical",
+                       category="credential", action="deny", arg="body",
+                       excerpt=OC.redact(OC.AGGREGATOR_OTHER_TOKEN),
+                       matched_sha256=matched_sha256,
+                       matched="credential-value")]
+
+
+def test_every_ledger_row_names_the_origin_that_wrote_it():
+    """Clause 1: attribution is a required argument, not a convention.
+
+    Three readings, because the defect was a row that named nothing:
+    the installed callback's row says `dispatch`; a caller naming `scan` is
+    recorded as `scan` and nothing else; and a caller that cannot name one
+    arrives as `unknown` rather than as a blank, which is the row shape that
+    made the live file unreadable as evidence.
+    """
+    assert OC.ORIGIN_DISPATCH == "dispatch" and OC.ORIGIN_SCAN == "scan"
+
+    out = _fire(_content_only(scope=AUTONOMY), "email_send",
+                DENY_PAYLOADS["private-key-material"], scope=AUTONOMY)
+    assert _decision(out) == "deny", out
+    rows = _rows_at(Path(OC.findings_path()))
+    assert len(rows) == 1, rows
+    assert rows[0]["origin"] == "dispatch", \
+        "the installed callback is the only producer of traffic rows on this box"
+
+    ledger = Path(OC.findings_path())
+    OC.record_findings(_one_finding("0" * 12), scope=WORKER, tool="email_reply",
+                       origin=OC.ORIGIN_SCAN, path=ledger)
+    rows = _rows_at(ledger)
+    assert len(rows) == 2, rows
+    assert rows[1]["origin"] == "scan", \
+        f"origin is recorded verbatim, got {rows[1]['origin']!r}"
+    assert "denied" not in rows[1], "an allow-shaped record keeps its default"
+
+    OC.record_findings(_one_finding("1" * 12), scope=WORKER, tool="email_reply",
+                       origin="   ", path=ledger)
+    assert _rows_at(ledger)[2]["origin"] == "unknown", \
+        "a blank origin is not an absent one: the row still has to name something"
+
+    with pytest.raises(TypeError):
+        OC.record_findings(_one_finding("2" * 12), scope=WORKER,
+                           tool="email_reply", path=ledger)
+    assert len(_rows_at(ledger)) == 3, \
+        "origin is keyword-only and required, so a new caller cannot omit it"
+
+
+def test_the_ledger_is_bounded_and_rotation_keeps_the_newest_rows(monkeypatch):
+    """Clause 2: the file cannot grow without limit, and trimming is newest-first.
+
+    The shipped numbers are asserted as numbers because "bounded" is not a mood:
+    2000 rows and 1 MiB. Then both bounds are exercised at a size a test can
+    reach, and each assertion checks all three claims at once — the count is
+    capped, the newest row is present, the oldest is gone.
+    """
+    assert (OC.MAX_LEDGER_ROWS, OC.MAX_LEDGER_BYTES) == (2000, 1_048_576)
+    ledger = Path(OC.findings_path())
+
+    monkeypatch.setattr(OC, "MAX_LEDGER_ROWS", 3)
+    for i in range(5):
+        OC.record_findings(_one_finding(f"{i:012x}"), scope=WORKER,
+                           origin=OC.ORIGIN_SCAN,
+                           tool=f"email_tool_{i}", path=ledger)
+    tools = [r["tool"] for r in _rows_at(ledger)]
+    assert len(tools) == 3, tools
+    assert tools == ["email_tool_2", "email_tool_3", "email_tool_4"], \
+        "rotation keeps the newest three rows and drops the two oldest"
+    assert "email_tool_0" not in tools, "the oldest row is the one that goes"
+
+    # The byte bound, with the row bound lifted so bytes are what trims.
+    monkeypatch.setattr(OC, "MAX_LEDGER_ROWS", 10_000)
+    ledger.unlink()
+    for i in range(5):
+        OC.record_findings(_one_finding(f"{i:012x}"), scope=WORKER,
+                           origin=OC.ORIGIN_SCAN,
+                           tool=f"email_tool_{i}", path=ledger)
+    one_row = len(json.dumps(_rows_at(ledger)[0])) + 1
+    monkeypatch.setattr(OC, "MAX_LEDGER_BYTES", one_row * 2)
+    assert OC.bound_ledger(ledger) >= 1
+    size = ledger.stat().st_size
+    assert size <= one_row * 2, \
+        f"the file is {size} bytes past a {one_row * 2}-byte bound"
+    kept = [r["tool"] for r in _rows_at(ledger)]
+    assert kept[-1] == "email_tool_4", "the newest row survives the byte bound"
+    assert kept[0] != "email_tool_0", "the oldest row is what the bytes gave up"
+
+
+def test_a_fixture_shaped_row_is_classified_synthetic_and_any_other_match_is_real():
+    """Clause 3: the fixture fingerprint separates itself from traffic.
+
+    `fa374b520a24` is pinned as a literal because it is the value the live file
+    carries and the value the item quotes — if the derivation of
+    FIXTURE_MATCHED_SHA256 ever stopped producing it, the classifier would be
+    calling the row that dirtied the ledger real. Both directions are fed, plus
+    one round trip: a row written by `record_findings` from a scan of the fixture
+    token classifies as synthetic, so writer and classifier cannot drift apart.
+    """
+    other = hashlib.sha256(OC.AGGREGATOR_OTHER_TOKEN.encode("utf-8")).hexdigest()
+    assert OC.FIXTURE_MATCHED_SHA256 == "fa374b520a24"
+    assert OC.FIXTURE_MATCHED_SHA256 != other[:12], \
+        "the other stand-in must stay real, or a rotated credential reads as fake"
+
+    assert OC.classify_row(FIXTURE_SHAPED_ROW) == "synthetic"
+    assert OC.classify_row({**FIXTURE_SHAPED_ROW, "findings": [
+        {**FIXTURE_SHAPED_ROW["findings"][0], "matched_sha256": other[:12]}]}) \
+        == "real", "only the fixture's own hash is synthetic"
+    assert OC.classify_row({**FIXTURE_SHAPED_ROW, "findings": [
+        {**FIXTURE_SHAPED_ROW["findings"][0], "matched_sha256": ""}]}) \
+        == "real", "a finding with no value match is real traffic"
+    assert OC.classify_row(dict(FIXTURE_SHAPED_ROW, synthetic=True)) == "synthetic", \
+        "a quarantined witness file keeps saying what it holds"
+
+    ledger = _write_rows(Path(OC.findings_path()), [])
+    written = OC.scan_outbound_payload({"body": OC.AGGREGATOR_FIXTURE_TOKEN},
+                                       token_value=OC.AGGREGATOR_FIXTURE_TOKEN)
+    assert written and written[0].matched_sha256 == OC.FIXTURE_MATCHED_SHA256
+    OC.record_findings(written, scope=WORKER, tool="email_send",
+                       origin=OC.ORIGIN_SCAN, path=ledger)
+    assert OC.classify_row(_rows_at(ledger)[0]) == "synthetic", \
+        "a row the real writer produced from the fixture is caught by the classifier"
+
+
+def test_the_probe_reports_each_row_and_exits_non_zero_without_a_real_dispatch_row(tmp_path):
+    """Clause 4, in-process: the label per row, and the exit code's three states.
+
+    1 with rows but nothing attributable, 0 once a dispatch+real row exists, 2
+    when the path cannot be read — and 1 for the empty file a quarantine leaves,
+    which is "no evidence yet" rather than "unreadable".
+    """
+    ledger = _write_rows(tmp_path / "findings.jsonl", [FIXTURE_SHAPED_ROW])
+    ev = OC.ledger_evidence(ledger)
+    assert ev["exit"] == 1, ev
+    assert ev["rows"] == 1 and ev["attributable"] == 0
+    assert ev["report"][0]["verdict"] == "synthetic", ev["report"]
+    assert ev["report"][0]["origin"] == "unknown", \
+        "a pre-attribution row names no origin, and 'unknown' is what the probe says"
+
+    _write_rows(ledger, [FIXTURE_SHAPED_ROW,
+                         {**FIXTURE_SHAPED_ROW, "origin": "dispatch",
+                          "findings": [{**FIXTURE_SHAPED_ROW["findings"][0],
+                                        "matched_sha256": "a" * 12}]}])
+    ev = OC.ledger_evidence(ledger)
+    assert ev["exit"] == 0 and ev["attributable"] == 1, ev
+
+    _write_rows(ledger, [{**FIXTURE_SHAPED_ROW, "origin": "scan",
+                          "findings": [{**FIXTURE_SHAPED_ROW["findings"][0],
+                                        "matched_sha256": "b" * 12}]}])
+    assert OC.ledger_evidence(ledger)["exit"] == 1, \
+        "a real row found outside a dispatch is still not traffic"
+
+    assert OC.ledger_evidence(_write_rows(ledger, []))["exit"] == 1, \
+        "an empty ledger is no evidence, not a broken read"
+    assert OC.ledger_evidence(tmp_path / "absent.jsonl")["exit"] == 2, \
+        "a path that cannot be read is a different claim than an empty one"
+
+
+def test_the_probe_script_exit_code_is_what_a_trigger_reads(tmp_path):
+    """Clause 4 across the boundary a consumer actually stands on: a subprocess exit.
+
+    #3024's branch B is a check that reads a status, not a parse of this module,
+    so the CLI is the seam. Three invocations: fixture-only is non-zero, the
+    quarantine verb moves it and reports it, and a dispatch+real row is zero.
+    """
+    def run(*argv: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [sys.executable, "-m", "scripts.outbound_findings_probe", *argv],
+            cwd=str(REPO), capture_output=True, text=True, timeout=120)
+
+    ledger = _write_rows(tmp_path / "findings.jsonl", [FIXTURE_SHAPED_ROW])
+    out = run("check", str(ledger))
+    assert out.returncode == 1, (out.returncode, out.stdout, out.stderr)
+    assert "origin=unknown" in out.stdout and "synthetic" in out.stdout, out.stdout
+    assert "NO ATTRIBUTABLE TRAFFIC" in out.stdout, out.stdout
+
+    dest = tmp_path / "quarantined.jsonl"
+    out = run("quarantine", str(ledger), "--dest", str(dest))
+    assert out.returncode == 0, (out.returncode, out.stdout, out.stderr)
+    assert "quarantined 1 row" in out.stdout, out.stdout
+    assert run("check", str(dest)).returncode == 1, \
+        "the quarantined witness file must not read as traffic — this is #3024's "  \
+        "falsifier re-pointed at the probe instead of a row count"
+
+    _write_rows(ledger, [{**FIXTURE_SHAPED_ROW, "origin": "dispatch",
+                          "findings": [{**FIXTURE_SHAPED_ROW["findings"][0],
+                                        "matched_sha256": "c" * 12}]}])
+    out = run("check", str(ledger))
+    assert out.returncode == 0, (out.returncode, out.stdout, out.stderr)
+    assert "ATTRIBUTABLE TRAFFIC" in out.stdout, out.stdout
+
+
+def test_the_quarantine_helper_stamps_the_fixture_row_and_leaves_the_source_at_zero_bytes(tmp_path):
+    """Clause 5: the fixture moves out and the source is left present and empty.
+
+    `st_size == 0` is what the clause's `wc -c` measures, and the file has to
+    still exist for that to return 0 rather than an error. Traffic stays put, a
+    re-run is inert, and asking for the source as the destination is refused
+    rather than silently truncating the ledger under the name of archiving it.
+    """
+    src = _write_rows(tmp_path / "findings.jsonl", [FIXTURE_SHAPED_ROW])
+    dest = tmp_path / "vault" / "findings.jsonl"
+
+    result = OC.quarantine_rows(src, dest)
+    assert result["moved"] == 1 and result["kept"] == 0, result
+    assert src.exists() and src.stat().st_size == 0, \
+        "the live path must be present at 0 bytes: wc -c on a missing file is an error"
+    moved = _rows_at(dest)
+    assert len(moved) == 1, moved
+    assert moved[0]["synthetic"] is True, moved[0]
+    assert moved[0]["findings"][0]["matched_sha256"] == "fa374b520a24", \
+        "the witness keeps the bytes that identify it"
+    assert moved[0]["quarantined_from"] == str(src) and moved[0]["quarantined_at"]
+    assert OC.classify_row(moved[0]) == "synthetic"
+    assert OC.ledger_evidence(dest)["exit"] == 1, \
+        "the quarantined row, alone, cannot satisfy a check for traffic"
+
+    inert = OC.quarantine_rows(src, dest)
+    assert inert["moved"] == 0 and _rows_at(dest) == moved, \
+        "a second run over an emptied source must not duplicate the witness"
+
+    with pytest.raises(ValueError):
+        OC.quarantine_rows(src, src)
+
+    traffic = {**FIXTURE_SHAPED_ROW, "origin": "dispatch",
+               "findings": [{**FIXTURE_SHAPED_ROW["findings"][0],
+                             "matched_sha256": "d" * 12}]}
+    mixed = _write_rows(tmp_path / "mixed.jsonl", [FIXTURE_SHAPED_ROW, traffic])
+    result = OC.quarantine_rows(mixed, tmp_path / "mixed-dest.jsonl")
+    assert result["moved"] == 1 and result["kept"] == 1, result
+    assert _rows_at(mixed) == [traffic], "a dispatch row is not quarantined away"
+    assert OC.ledger_evidence(mixed)["exit"] == 0
+
+    untouched = _write_rows(tmp_path / "real-only.jsonl", [traffic])
+    before = untouched.stat().st_size
+    result = OC.quarantine_rows(untouched, tmp_path / "real-dest.jsonl")
+    assert result["moved"] == 0 and untouched.stat().st_size == before, \
+        "with nothing synthetic to move, the source is not rewritten at all"
 
 
 @pytest.mark.parametrize("label,args", BENIGN_CORPUS,
