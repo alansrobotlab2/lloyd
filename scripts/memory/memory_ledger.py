@@ -272,7 +272,77 @@ def status(memories_dir: Path) -> dict:
             "stalest_checked": [r["anchor"] for r in unchecked[:10]],
             "duplicate_anchors": sorted({a for a in entries if entries.count(a) > 1}),
         }
+    report[LEDGERS_KEY] = ledger_room(memories_dir)
     return report
+
+
+#: The key under which `status` reports the ledgers' own room (#4775). One name, because
+#: the print loop and `retire`'s orphan tally both have to know which entry of the report
+#: is not a loaded file — and a caller that iterates `status()` must skip it.
+LEDGERS_KEY = "ledgers"
+
+#: The marker `status` appends to a ledger line whose free bytes are under one row.
+#: Advisory, like `CURATE`: it never changes the exit code, because a report that
+#: fails over its own size would fail the job that reads it to decide what to free.
+LEDGER_MARKER = "-> RETIRE ROWS"
+
+#: Why the marker names retirement and nothing else. `memory_ceiling`'s own refusal
+#: message forbids splitting a live ledger, because `status()` here reads exactly one
+#: ledger per loaded file: rows written to a second live file would be invisible to
+#: `orphan rows` and to `curate:` while both kept asking for them. So the only route
+#: the marker can honestly point at is fewer rows in THIS file.
+LEDGER_MARKER_WHY = (
+    "  the next row write here is refused by the ledger's own ceiling; free it with"
+    " `memory_ledger.py retire` (rows whose loaded index line is gone), or a curator"
+    " pass that rules each row's `retire_when:`")
+
+
+def ledger_room(memories_dir: Path) -> list[dict]:
+    """Every ledger's OWN bytes against its OWN derived bound, size first.
+
+    The instrument #4775 asks for. `status` measured only the loaded files, and the
+    ledger is the file the write guard refuses: `memory_ceiling.topic_size_error`
+    refuses a row write into a ledger over `topic_ceiling(stem)` — 4 x MEMORY.md's own
+    ceiling, derived by #2212 — while nothing in the report said how close that file
+    was, so the first notice was the refusal inside whatever job needed the write.
+    `memory_write_warning` cannot cover it either: its own docstring says "Topic files
+    and every other path answer None".
+
+    The threshold is each ledger's own mean row size (its bytes / its row count, from
+    the same read), not a byte literal and not the retired 24,576 B figure — rows run
+    700-1,400 B, so a fixed number is too early on one ledger and too late on another,
+    and that one is 24% of today's derived bound. A ledger with no rows has no mean, so
+    it is never tight.
+
+    `memories_dir` is the directory `status` was given, and the ledgers live one level
+    under it in `memory/` — the same join `status` (:244) and `retire` (:459) use, so
+    the two can never point at different files. `MEMORY_LEDGERS` is {stem: loaded
+    file}, and the stem keys both lookups: the file is `<stem>.md`, the bound is
+    `topic_ceiling(stem)`.
+    """
+    out: list[dict] = []
+    from app import memory_ceiling as mc
+    for stem, loaded in mc.MEMORY_LEDGERS.items():
+        path = memories_dir / "memory" / f"{stem}.md"
+        bound = mc.topic_ceiling(stem)
+        if not path.exists():
+            # A ledger that does not exist yet has no size to run out. Reported as
+            # `missing` so a caller can tell that from a measurement, and never as a
+            # zero-byte file with all its bound free.
+            out.append({"ledger": stem, "loaded_file": loaded, "bound": bound,
+                        "bytes": None, "headroom": None, "rows": 0,
+                        "mean_row": None, "missing": True, "tight": False})
+            continue
+        text = path.read_text(encoding="utf-8")
+        size = len(text.encode("utf-8"))
+        rows = len(ledger_rows(text))
+        mean_row = round(size / rows) if rows else None
+        headroom = bound - size
+        out.append({"ledger": stem, "loaded_file": loaded, "bound": bound,
+                    "bytes": size, "headroom": headroom, "rows": rows,
+                    "mean_row": mean_row, "missing": False,
+                    "tight": mean_row is not None and headroom < mean_row})
+    return out
 
 
 #: Where retired rows go: beside the curator's other archives (§3 of the curation
@@ -379,8 +449,12 @@ def retire(memories_dir: Path, *, dry_run: bool = False, force: bool = False,
     from datetime import date
     stamp = today or date.today().isoformat()
     # One measurement for the guard and for the report: `status`'s own orphan set.
+    # `status` also publishes the ledger-room list under LEDGERS_KEY, which is not a
+    # loaded-file record: skipping it here is what keeps `retire` reading a report whose
+    # shape #4775 changed.
     orphan_counts = {name: len(rec.get("orphan_rows") or [])
-                     for name, rec in status(memories_dir).items()}
+                     for name, rec in status(memories_dir).items()
+                     if name != LEDGERS_KEY}
     report = {}
     for name, ledger_name in LEDGERS.items():
         loaded, lpath = memories_dir / name, memories_dir / "memory" / ledger_name
@@ -485,7 +559,30 @@ def main(argv=None) -> int:
     if args.json:
         print(json.dumps(rep, indent=1, ensure_ascii=False))
         return 0
+    ledgers = rep.get(LEDGERS_KEY) or []
+    for entry in ledgers:
+        stem = entry["ledger"]
+        if entry["missing"]:
+            # Reported, not skipped: a ledger that is not there has no line to warn on,
+            # and silence here would read as "measured, roomy".
+            print(f"{stem}: missing (no ledger file for {entry['loaded_file']})")
+            continue
+        # One line per live ledger, beside the loaded-file lines and never instead of
+        # them: those measure the index a curator curates, this measures the file the
+        # write guard refuses, and #4775's complaint is that only the first was ever
+        # measured. `bound` is `memory_ceiling.topic_ceiling`'s derived product, so the
+        # number itself appears nowhere in this script.
+        print(f"{stem}: {entry['bytes']} / {entry['bound']} B (headroom "
+              f"{entry['headroom']}, bound is its derived ledger ceiling), "
+              f"{entry['rows']} rows"
+              + (f", one row is ~{entry['mean_row']} B"
+                 if entry["mean_row"] is not None else ", no rows yet")
+              + (f"  {LEDGER_MARKER}" if entry["tight"] else ""))
+        if entry["tight"]:
+            print(f"  {stem}: {LEDGER_MARKER_WHY.strip()}")
     for name, r in rep.items():
+        if name == LEDGERS_KEY:
+            continue
         if r.get("missing"):
             print(f"{name}: missing")
             continue

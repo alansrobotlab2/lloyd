@@ -142,6 +142,14 @@ def _ledger_counts(root: Path) -> tuple[dict, str]:
 def _ledger_view(counts: dict) -> dict:
     view = {}
     for name, rep in counts.items():
+        # `status()` also publishes the ledgers' OWN room (#4775), and that entry is a
+        # list of per-ledger measurements, not a per-loaded-file record: reading it as
+        # one is an `AttributeError` on `.get`, which the try/except in `_ledger_counts`
+        # would have turned into `orphan rows unread` — the silent-absence shape #2415
+        # filed this report for. Skipping it keeps this view the pre-#4775 shape and
+        # leaves the strict `>` bound check below untouched, as that item directs.
+        if not isinstance(rep, dict):
+            continue
         view[name] = ({"missing": True} if rep.get("missing") else
                       {"bytes": rep["bytes"], "entries": rep["entries"],
                        "rows": rep["rows"], "orphan_rows": len(rep["orphan_rows"])})

@@ -951,3 +951,46 @@ def test_the_same_staged_strand_is_refused_by_the_door_and_reported_by_this_chec
     assert counts_of(block_line(output_of(res), "MEMORY.md")) == (2, 2), (
         "with the line deleted and the row live, this check should report both the "
         f"pre-existing orphan and the new one: {output_of(res)}")
+
+
+def _load_ledger():
+    """The sibling instrument, by path, the way the validator itself loads it."""
+    spec = importlib.util.spec_from_file_location("ml_for_orphans", LEDGER_SCRIPT)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_the_validator_survives_the_ledger_room_entry_status_now_publishes(tmp_path):
+    """#4775: `status()` gained a list-valued entry, and this reader walks its report.
+
+    The boundary crossed here is the validator's lazy by-path import of `memory_ledger`
+    and its walk over the dict `status()` returns. #4775 added `LEDGERS_KEY` — a LIST of
+    per-ledger measurements — to that dict, so a reader that assumes every entry is a
+    per-loaded-file record dies on `.get`, and the `try` in `_ledger_counts` turns the
+    death into `orphan rows unread (AttributeError: …)`: the silent-absence shape #2415
+    exists to prevent, and it reads as a ledger that was empty.
+
+    Three things are asserted, weakest first: that the new entry really is in the status
+    report (so this is not a test of a fixture that never exercised the change), that the
+    validator's own read returns counts with no unread reason, and that the shipped
+    subprocess still prints a real `ledger:` suffix over `--json` with the orphan count
+    present. The last is the one that matters to a fold, which quotes stdout.
+    """
+    ml = _load_ledger()
+    root = make_root(tmp_path)
+    assert ml.LEDGERS_KEY in ml.status(root), "the fixture did not exercise #4775"
+
+    vmi = _load_validator()
+    counts, unread = vmi._ledger_counts(root)
+    assert unread == "", f"the read died instead of counting: {unread}"
+    assert sorted(vmi._ledger_view(counts)) == ["MEMORY.md", "USER.md"], counts
+
+    res = validate(root)
+    assert res.returncode == 0, output_of(res)
+    assert "unread" not in res.stdout, res.stdout
+    # The shipped suffix, against the fixture's own truth rather than a constant, and the
+    # summary line still carries its `ledger:` clause.
+    assert counts_of(block_line(res.stdout, "MEMORY.md")) == truth(root, "MEMORY.md"), \
+        res.stdout
+    assert "ledger:" in summary_line(res.stdout), res.stdout

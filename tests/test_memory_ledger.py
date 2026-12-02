@@ -8,6 +8,7 @@ that enforce the ceiling.
 
 Run: .venvs/lloyd/bin/python -m pytest tests/test_memory_ledger.py
 """
+import ast
 import importlib.util
 import json
 import re
@@ -1079,3 +1080,247 @@ def test_a_row_stamped_2026_11_01_never_heads_stalest_checked_over_one_stamped_2
     # anchor is live, so its holding both names is what says so), in date order.
     assert rep["rows"] == 2 and rep["orphan_rows"] == [], rep
     assert rep["stalest_checked"] == [stale, fresh], rep["stalest_checked"]
+
+
+# ---------------------------------------------------------------------------
+# #4775 — THE LEDGER'S OWN ROOM IS MEASURED, AND IT WARNED BEFORE THE REFUSAL.
+#
+# `memory-md-ledger.md` sits at 102,305 B against a derived bound of 102,400 B
+# (`LEDGER_MULTIPLIER` 4 x MEMORY.md's 25,600 B, #2212): 95 B of headroom against a
+# mean row of ~1,003 B, so the next row write is refused TODAY. Nothing said so.
+# `status` derived every figure from the LOADED file
+# (`memory_ceiling(name)` / `tight_limit(name)`, scripts/memory/memory_ledger.py:240-266)
+# and opened the ledger only for `ledger_rows()`, so its report ended with
+# `MEMORY.md: 19319 / 25600 B … 102 ledger rows` and exit 0; and `memory_write_warning`
+# answers None for a topic path by design ("Topic files and every other path answer
+# None"), so the #4121 headroom rung cannot cover a ledger either. The refusal, when it
+# came, arrived as `topic_size_error` inside whatever job needed the write.
+#
+# The five nodes below are the five clauses: the line, the derived threshold, the
+# wording of the marker, its advisory exit code, and its coverage of every ledger.
+# ---------------------------------------------------------------------------
+
+PAD_LINE = "prose that is not a row, added to spend bytes: " + "z" * 80
+
+
+def _ledger_dir(tmp_path, sizes: dict[str, int | None]):
+    """A vault-shaped dir with one row-set per ledger, each sized to `sizes[stem]` bytes.
+
+    A size of None leaves the ledger file absent. Row lines are `ml._row`-shaped and
+    prose padding (never matched by `ledger_rows`) makes up the rest, so a caller can ask
+    for a file just under whatever `topic_ceiling` derives for that stem without writing
+    the bound — or any other bound — into this file.
+    """
+    d = tmp_path / "lloyd"
+    (d / "memory").mkdir(parents=True)
+    (d / "USER.md").write_text(USER, encoding="utf-8")
+    (d / "MEMORY.md").write_text(MEMORY_HEAD, encoding="utf-8")
+    for stem, size in sizes.items():
+        if size is None:
+            continue
+        text = "".join(_row(f"#fix {stem} row {i}") for i in range(4))
+        pad = PAD_LINE + "\n"
+        while len(text.encode()) + len(pad) < size:
+            text += pad
+        pad_len = size - len(text.encode())
+        assert pad_len >= 0, f"{stem}: cannot build a {size} B ledger from 4 rows"
+        (d / "memory" / f"{stem}.md").write_text(text + pad[:pad_len], encoding="utf-8")
+    return d
+
+
+def _ledger_lines(text: str, stem: str) -> list[str]:
+    return [ln for ln in text.splitlines() if ln.startswith(f"{stem}:")]
+
+
+def test_status_reports_each_ledger_size_bound_and_remaining_bytes(tmp_path):
+    """Clause 1, both halves: the line carries three figures, and none is a literal.
+
+    The figures are the ledger's own bytes, the bound `memory_ceiling.topic_ceiling`
+    derives for that stem, and the bytes between them — asserted against the function
+    rather than against a number, because #2212's whole point is that the bound is
+    derived (4 x MEMORY.md's ceiling), and a test that hardcoded 102,400 would go green
+    while the script drifted off that derivation.
+
+    The second half is the mechanical form of "no byte literal for the ledger bound
+    written into the script": the file is parsed and every NUMERIC literal in its code is
+    collected, then compared against every bound the derivation can produce for a live
+    ledger, the flat topic ceiling it must not be measured against, and the retired
+    24,576 B trigger. Literals and not prose, because the file's comments may name a
+    retired figure precisely to explain why it is retired — a prose grep would fault the
+    very sentence that keeps the number from coming back. The forbidden set is computed
+    from the constants, so it cannot silently age.
+    """
+    from app import memory_ceiling as mc
+    from app.prompt_surface import MEMORY_MD_CEILING_BYTES
+    d = _ledger_dir(tmp_path, {"memory-md-ledger": 4_000, "user-md-ledger": 2_000})
+
+    rep = ml.status(d)[ml.LEDGERS_KEY]
+    assert [e["ledger"] for e in rep] == list(mc.MEMORY_LEDGERS), rep
+    for entry in rep:
+        want_bound = mc.topic_ceiling(entry["ledger"])
+        on_disk = len((d / "memory" / f"{entry['ledger']}.md").read_bytes())
+        assert entry["bytes"] == on_disk, entry
+        assert entry["bound"] == want_bound, entry
+        assert entry["headroom"] == want_bound - on_disk, entry
+
+    src = ast.parse((ROOT / "scripts" / "memory" / "memory_ledger.py").read_text())
+    literals = {node.value for node in ast.walk(src)
+                if isinstance(node, ast.Constant) and isinstance(node.value, int)
+                and not isinstance(node.value, bool)}
+    forbidden = {mc.TOPIC_FILE_CEILING_BYTES, 24_576, MEMORY_MD_CEILING_BYTES,
+                 mc.LEDGER_MULTIPLIER * MEMORY_MD_CEILING_BYTES}
+    forbidden |= {mc.topic_ceiling(stem) for stem in mc.MEMORY_LEDGERS}
+    clash = sorted(literals & forbidden)
+    assert not clash, (
+        f"{clash} is written into memory_ledger.py as a numeric literal; a ledger's bound "
+        "must come from `topic_ceiling(stem)`, which derives it as LEDGER_MULTIPLIER x "
+        "MEMORY.md's ceiling — the flat TOPIC_FILE_CEILING_BYTES reads 3x too small for a "
+        "ledger, and 24,576 is 24% of today's derived bound (#2212)")
+
+
+def test_the_marker_fires_under_one_row_of_headroom_and_not_above(tmp_path, capsys):
+    """Clause 2: the threshold is that ledger's OWN mean row size, both edges.
+
+    Tight edge: a ledger with 4 rows and only 10 B of headroom against its derived
+    bound. Its mean row is bound-scale, 10 B is under it, and the marker must fire —
+    this is exactly the live `memory-md-ledger` shape (95 B free, ~1,003 B per row).
+
+    Loose edge: the same bound, a small file, thousands of bytes free, no marker. One
+    bound and one fixture helper for both, so the only variable is the headroom.
+
+    The threshold is asserted as arithmetic against the published figures rather than
+    against a constant, and the same run is checked in the printed report, because the
+    item's complaint is about what a reader SEES, not about a dict field.
+    """
+    from app import memory_ceiling as mc
+    bound = mc.topic_ceiling("memory-md-ledger")
+    tight = _ledger_dir(tmp_path / "t", {"memory-md-ledger": bound - 10,
+                                         "user-md-ledger": 2_000})
+    rep = ml.status(tight)[ml.LEDGERS_KEY]
+    near, roomy = rep[0], rep[1]
+    assert near["headroom"] == 10 and near["rows"] == 4, near
+    assert near["mean_row"] == round(near["bytes"] / near["rows"]), near
+    assert near["tight"] is True, near
+    assert roomy["headroom"] > roomy["mean_row"], roomy
+    assert roomy["tight"] is False, roomy
+
+    capsys.readouterr()
+    assert ml.main(["status", "--memories-dir", str(tight)]) == 0
+    printed = capsys.readouterr().out
+    near_line = _ledger_lines(printed, "memory-md-ledger")
+    assert len(near_line) == 1 and ml.LEDGER_MARKER in near_line[0], printed
+    roomy_line = _ledger_lines(printed, "user-md-ledger")
+    assert len(roomy_line) == 1 and ml.LEDGER_MARKER not in roomy_line[0], printed
+
+
+def test_the_marker_text_names_the_route_and_the_refusal_and_never_a_split(tmp_path,
+                                                                           capsys):
+    """Clause 3: the marker points only at the actuator that exists.
+
+    `memory_ceiling`'s own refusal message forbids splitting a live ledger, because
+    `status()` reads exactly one ledger per loaded file — rows in a second live file
+    would be invisible to `orphan rows` and `curate:` while both kept asking for them.
+    So the marker must name retirement (rows whose loaded index line is gone, and the
+    curator's `retire_when:` ruling) and the refusal it predicts, and must never tell
+    the reader to split the file or open another one. Both the wording and the printed
+    line are graded, and the forbidden wording is searched as stems ("split", "second",
+    "another", "new") so a paraphrase cannot slip past a whole-phrase check.
+    """
+    from app import memory_ceiling as mc
+    bound = mc.topic_ceiling("memory-md-ledger")
+    d = _ledger_dir(tmp_path, {"memory-md-ledger": bound - 10, "user-md-ledger": 2_000})
+    capsys.readouterr()
+    assert ml.main(["status", "--memories-dir", str(d)]) == 0
+    out = capsys.readouterr().out
+
+    assert "retire" in ml.LEDGER_MARKER_WHY.lower(), ml.LEDGER_MARKER_WHY
+    assert "index line is gone" in ml.LEDGER_MARKER_WHY, ml.LEDGER_MARKER_WHY
+    assert "refus" in ml.LEDGER_MARKER_WHY.lower(), ml.LEDGER_MARKER_WHY
+    lines = _ledger_lines(out, "memory-md-ledger")
+    assert len(lines) == 1, out
+    assert ml.LEDGER_MARKER in lines[0], lines
+    why = [ln for ln in out.splitlines() if "memory-md-ledger" in ln
+           and "retire" in ln.lower() and "index line" in ln]
+    assert why, out
+    for bad in ("split", "second", "another", "new ", "copy", "move the ledger"):
+        assert bad not in (ml.LEDGER_MARKER_WHY.lower() + " " + " ".join(why).lower()), (
+            f"the marker says `{bad}`, and that route does not exist: splitting a live "
+            "ledger or opening a second one hides its rows from this very report")
+
+
+def test_status_exits_zero_while_a_ledger_marker_is_firing(tmp_path, capsys):
+    """Clause 4: the marker is advisory, like CURATE, and never a failure.
+
+    `status` is run by the job that has to decide what to free — the knowledge-write
+    step and the nightly curation pass — so a non-zero exit for a file whose size the
+    reader can already see would stop the pass that could fix it. The exit is asserted
+    with the marker demonstrably on stdout and in the data, and again from a real
+    subprocess, since "exit 0" is a claim about the process, not about a return value.
+    """
+    from app import memory_ceiling as mc
+    bound = mc.topic_ceiling("memory-md-ledger")
+    d = _ledger_dir(tmp_path, {"memory-md-ledger": bound - 10, "user-md-ledger": 2_000})
+    rep = ml.status(d)[ml.LEDGERS_KEY]
+    assert any(e["tight"] for e in rep), rep
+    capsys.readouterr()
+    assert ml.main(["status", "--memories-dir", str(d)]) == 0
+    assert ml.LEDGER_MARKER in capsys.readouterr().out
+
+    proc = subprocess.run([sys.executable, str(ROOT / "scripts" / "memory"
+                                               / "memory_ledger.py"),
+                           "status", "--memories-dir", str(d)],
+                          capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stderr
+    assert ml.LEDGER_MARKER in proc.stdout, proc.stdout
+
+
+def test_every_ledger_in_the_map_gets_its_own_line_and_its_own_marker(tmp_path,
+                                                                      capsys):
+    """Clause 5: coverage is the whole map, not the one file that hurt first.
+
+    Two states of the same map are graded. With only `memory-md-ledger` near its bound,
+    that stem's line carries the marker and `user-md-ledger`'s line does not — a report
+    that printed one ledger line for both, or moved the marker onto the wrong file,
+    fails here. With BOTH near their bounds, each gets its own line and its own marker,
+    which is what `user-md-ledger` needs before it hits its own (different, because
+    differently derived) wall.
+
+    The count is asserted against `memory_ceiling.MEMORY_LEDGERS` rather than the two
+    names, so a third ledger joining the map owes this line no edit: it is measured and
+    reported by the same loop. An absent ledger is reported as missing rather than as a
+    0-byte file with all its bound free.
+    """
+    from app import memory_ceiling as mc
+    assert len(ml.LEDGERS) == len(mc.MEMORY_LEDGERS), (
+        "`memory_ledger.LEDGERS` and `memory_ceiling.MEMORY_LEDGERS` disagree about the "
+        "map, so the loop below grades a different surface than the guard enforces")
+
+    one = _ledger_dir(tmp_path / "one", {"memory-md-ledger":
+                                         mc.topic_ceiling("memory-md-ledger") - 10,
+                                         "user-md-ledger": 2_000})
+    capsys.readouterr()
+    assert ml.main(["status", "--memories-dir", str(one)]) == 0
+    out = capsys.readouterr().out
+    assert len(_ledger_lines(out, "memory-md-ledger")) == 1, out
+    assert len(_ledger_lines(out, "user-md-ledger")) == 1, out
+    assert any(ml.LEDGER_MARKER in ln for ln in _ledger_lines(out, "memory-md-ledger"))
+    assert not any(ml.LEDGER_MARKER in ln for ln in _ledger_lines(out, "user-md-ledger"))
+
+    both = _ledger_dir(tmp_path / "both",
+                       {stem: mc.topic_ceiling(stem) - 10 for stem in mc.MEMORY_LEDGERS})
+    rep = ml.status(both)[ml.LEDGERS_KEY]
+    assert len(rep) == len(mc.MEMORY_LEDGERS), rep
+    assert [e["tight"] for e in rep] == [True] * len(rep), rep
+    capsys.readouterr()
+    assert ml.main(["status", "--memories-dir", str(both)]) == 0
+    out2 = capsys.readouterr().out
+    for stem in mc.MEMORY_LEDGERS:
+        assert any(ml.LEDGER_MARKER in ln for ln in _ledger_lines(out2, stem)), (
+            f"{stem} is at its bound and printed no marker")
+    assert out2.count(ml.LEDGER_MARKER) == len(mc.MEMORY_LEDGERS), out2
+
+    absent = _ledger_dir(tmp_path / "absent", {"memory-md-ledger": 2_000,
+                                               "user-md-ledger": None})
+    missing = [e for e in ml.status(absent)[ml.LEDGERS_KEY] if e["missing"]]
+    assert [e["ledger"] for e in missing] == ["user-md-ledger"], missing
+    assert missing[0]["bytes"] is None and missing[0]["tight"] is False, missing
