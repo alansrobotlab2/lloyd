@@ -2766,3 +2766,294 @@ def test_a_man_section_row_reaches_the_reviewer_unflagged():
     assert ser.name_shape_review_flag("fanotify(7)", "fanotify") is None
     row = {"canonical": "fanotify", "variant": "fanotify(7)", "action": "merge"}
     assert ser.filter_artifact_proposals([row]) == [row]
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# #4782 clauses 1-2: a clipped table cell never becomes the durable name, and a
+# pair with no clean name at all is withheld from the record.
+#
+# Measured on 2026-12-02, before this change: 6 of task #67's 16 proposals named a
+# live `...`-suffixed dir, 5 of those with the clipped name in `canonical` —
+# `'Eyal Bl...' <- 'Eyal Bl'`, `'Safia Abda...' <- 'Safia Abda'`, `'Matt Dai...' <-
+# 'Matt Dai'`, `'Krishna Prasad S...' <- 'Krishna Prasad S'`, `'Kay Malco...' <-
+# 'Kay Malco'` — every one `verdict=same` at conf 0.95-1.0 with
+# `guard_reason: null, review_flag: null`. The durable record holds 8 such rows, 6
+# truncated-canonical. Nothing before this block could have caught it: the pass had
+# ZERO hits for `entity_naming`, so it held no name-shape test of any kind.
+# ══════════════════════════════════════════════════════════════════════════
+
+# The five truncated-canonical pairs exactly as today's run wrote them.
+TRUNCATED_CANONICAL_PAIRS = [
+    ("Eyal Bl...", "Eyal Bl"),
+    ("Safia Abda...", "Safia Abda"),
+    ("Matt Dai...", "Matt Dai"),
+    ("Krishna Prasad S...", "Krishna Prasad S"),
+    ("Kay Malco...", "Kay Malco"),
+]
+
+
+def _facts_that_favour_the_clip(monkeypatch):
+    """`count_facts` hands every `...` name a 100-file lead over its twin.
+
+    The clause says the direction holds "even when the truncated side scores
+    higher", and on the live tree that lead is real but small — `Eyal Bl...` holds
+    7 fact files against `Eyal Bl`'s 3 (measured 2026-12-02 with
+    `ls "$R/$name" | wc -l`) — so the test asserts the invariant with a lead no
+    future re-measurement of the live tree can quietly shrink to zero. Nothing here
+    reads the live facts root: `entity_degree` is pinned to 0 so the only signal is
+    the one this helper sets.
+    """
+    monkeypatch.setattr(ser, "count_facts",
+                        lambda e: 100 if e.endswith("...") else 1)
+    monkeypatch.setattr(ser, "entity_degree", lambda e, n: 0)
+
+
+def test_a_clipped_name_never_wins_canonical_when_the_other_side_is_clean(monkeypatch):
+    """clause 1 — the clean name is `canonical`, at any score, in either order."""
+    _facts_that_favour_the_clip(monkeypatch)
+    for clipped, full in TRUNCATED_CANONICAL_PAIRS:
+        for order in ((clipped, full), (full, clipped)):
+            assert ser.pick_canonical(*order, {}) == (full, clipped), order
+
+
+def test_the_ellipsis_arm_returns_before_the_score_arms_are_called(monkeypatch):
+    """clause 1 — pinned structurally, not just by an outcome it could tie.
+
+    `count_facts` and `entity_degree` raise here, so the arm passes only if it
+    answers before either is reached. That is the difference between this clause
+    and a tie-break tweak: the 2026-12-02 rows are the score arm's doing — the
+    clipped side had the facts (7 against 3), and the old ordering had no name-shape
+    test at all to overrule it.
+    """
+    def _boom(*a, **k):
+        raise AssertionError("the score arms must not run for a clipped pair")
+
+    monkeypatch.setattr(ser, "count_facts", _boom)
+    monkeypatch.setattr(ser, "entity_degree", _boom)
+    assert ser.pick_canonical("Alpha System...", "Beta System", {}) == (
+        "Beta System", "Alpha System...")
+
+
+def test_the_direction_holds_whichever_way_the_lengths_fall(monkeypatch):
+    """clause 1 — the arm is the shipped predicate, not a length rule in disguise.
+
+    `Kay Malco...` (12 characters) is LONGER than both its twins (`Kay Malcolm` 11,
+    `Kay Malco` 9), so an ordering that trusted the shorter name would agree there by
+    accident. `Safia Abd...` (12) is SHORTER than its completion `Safia Abdalla` (13),
+    and that is the shape a shorter-name rule gets WRONG: it would mint the clip as the
+    durable name. The two pairs therefore point opposite ways for a length rule and the
+    same way for this arm, which asks `is_ellipsis_truncated_name` and nothing else —
+    asserted as calls, because `len()` of two string literals is a fact about this file
+    and cannot fail. `count_facts` and `entity_degree` are pinned equal so no score can
+    be the reason either.
+    """
+    monkeypatch.setattr(ser, "count_facts", lambda e: 5)
+    monkeypatch.setattr(ser, "entity_degree", lambda e, n: 0)
+    assert ser.is_ellipsis_truncated_name("Kay Malco...") is True
+    assert ser.is_ellipsis_truncated_name("Kay Malcolm") is False
+    assert ser.is_ellipsis_truncated_name("Safia Abd...") is True
+    assert ser.is_ellipsis_truncated_name("Safia Abdalla") is False
+    assert ser.pick_canonical("Kay Malco...", "Kay Malcolm", {}) == (
+        "Kay Malcolm", "Kay Malco...")
+    assert ser.pick_canonical("Kay Malco...", "Kay Malco", {}) == (
+        "Kay Malco", "Kay Malco...")
+    assert ser.pick_canonical("Safia Abd...", "Safia Abdalla", {}) == (
+        "Safia Abdalla", "Safia Abd...")
+
+
+def test_a_pair_with_no_ellipsis_keeps_the_old_ordering(monkeypatch):
+    """clause 1 — the arm is a guard on one shape, not a reordering."""
+    _facts_that_favour_the_clip(monkeypatch)
+    # Neither name carries `...`, so the helper gives both 1 fact: tied scores,
+    # shorter name, then alpha — the ordering that shipped, unchanged.
+    assert ser.pick_canonical("Nightly Reflection", "Nightly reflection", {}) == (
+        "Nightly Reflection", "Nightly reflection")
+    # 11 characters against 12: the shorter name wins the tie, as it always did.
+    assert ser.pick_canonical("Zeta System", "Alpha System", {}) == (
+        "Zeta System", "Alpha System")
+    # A higher score still wins when neither side is clipped.
+    monkeypatch.setattr(ser, "count_facts", lambda e: 9 if e == "Beta" else 1)
+    assert ser.pick_canonical("Alpha", "Beta", {}) == ("Beta", "Alpha")
+
+
+def test_a_pair_whose_two_names_are_both_clipped_is_withheld(capsys):
+    """clause 2 — withheld from the returned set, and the count line printed.
+
+    `'Kathryn Grayson Na...' <- 'Kathryn Grayson N...'` at conf 0.98 is the row
+    today\'s durable record holds: two truncations of one person, so no arm of any
+    ordering can produce a clean name and the pair must not be redirected.
+    """
+    both = {"canonical": "Kathryn Grayson Na...", "variant": "Kathryn Grayson N...",
+            "action": "merge", "confidence": 0.98}
+    assert ser.is_both_truncated_pair("Kathryn Grayson Na...",
+                                      "Kathryn Grayson N...") is True
+    assert ser.filter_both_truncated_proposals([both]) == []
+    assert "withheld 1 both-names-truncated proposal(s)" in capsys.readouterr().out
+
+
+def test_a_single_clipped_name_is_kept_and_the_two_count_lines_share_a_shape(capsys):
+    """clauses 1-2 together — one clean side is a direction fix, never a withhold."""
+    capsys.readouterr()
+    one = {"canonical": "Eyal Bl...", "variant": "Eyal Bl", "action": "merge",
+           "confidence": 0.95}
+    both = {"canonical": "Kathryn Grayson Na...", "variant": "Kathryn Grayson N...",
+            "action": "merge", "confidence": 0.98}
+    assert ser.filter_both_truncated_proposals([one, both]) == [one], (
+        "a pair with one clean name must survive the withhold")
+    withheld_line = capsys.readouterr().out
+    assert "withheld 1 both-names-truncated proposal(s)" in withheld_line
+    assert ser.filter_artifact_proposals([{"canonical": "README.md",
+                                           "variant": "README",
+                                           "action": "merge"}]) == []
+    artifact_line = capsys.readouterr().out
+    assert "withheld 1 artifact-shaped proposal(s)" in artifact_line
+    # One shape, one count slot, one trailing clause: only the class word differs.
+    shape = r"withheld (\d+) [a-z-]+ proposal\(s\) from "
+    assert re.search(shape, withheld_line), withheld_line
+    assert re.search(shape, artifact_line), artifact_line
+    assert re.search(shape, withheld_line).group(1) == "1"
+    assert re.search(shape, artifact_line).group(1) == "1", (
+        "a run that withheld one pair must not report two, in either line")
+
+
+def test_a_both_clipped_pair_reaches_none_of_the_three_outputs(tmp_path):
+    """clause 2 — dated run log, cumulative record and latest pointer alike.
+
+    The filter runs BEFORE `emit_proposals`, which is the order `main()` uses, and
+    the source is read below to pin it: a withhold sitting after the writer would
+    let the row into all three files, and a test that only exercised the writer
+    would still pass while the reviewer kept seeing clipped canonicals.
+    """
+    dated = tmp_path / "semantic-proposals-2026-12-02.jsonl"
+    cumulative = tmp_path / "semantic-proposals-cumulative.jsonl"
+    latest = tmp_path / "semantic-proposals-latest.jsonl"
+    both = {"canonical": "Kathryn Grayson Na...", "variant": "Kathryn Grayson N...",
+            "action": "merge", "confidence": 0.98, "reason": "x", "evidence": {}}
+    clean = {"canonical": "Nightly Reflection", "variant": "Nightly reflection",
+             "action": "merge", "confidence": 0.95, "reason": "y", "evidence": {}}
+    kept = ser.filter_both_truncated_proposals([both, clean])
+    assert [r["canonical"] for r in kept] == ["Nightly Reflection"]
+    counts = ser.emit_proposals(kept, run_log=dated, cumulative=cumulative,
+                                latest=latest, now_iso="2026-12-02T12:00:00+00:00",
+                                neighbors={})
+    assert counts["run"] == 1
+    for p in (dated, cumulative, latest):
+        rows = [json.loads(l) for l in
+                p.read_text(encoding="utf-8").splitlines() if l.strip()]
+        assert [r for r in rows if ser.is_both_truncated_pair(
+            r["canonical"], r["variant"])] == [], p
+        assert any(r["canonical"] == "Nightly Reflection" for r in rows), (
+            f"{p.name}: the withhold took the clean row with it")
+    src = Path(__file__).resolve().parents[1] / "scripts" / "memory" / \
+        "semantic-entity-resolution.py"
+    body = src.read_text(encoding="utf-8")
+    assert (body.index("proposals = filter_artifact_proposals(proposals)")
+            < body.index("proposals = filter_both_truncated_proposals(proposals)")
+            < body.index("counts = emit_proposals(proposals")), (
+        "the withhold must sit between the artifact filter and the writer")
+
+
+def test_the_sweep_reads_back_exactly_the_direction_the_emitter_wrote(tmp_path, monkeypatch):
+    """clauses 1-2 across the process seam: #67 writes, the sweep reads, nothing else joins them.
+
+    The gap the review named is that both fixes live in #67's process, while the merge a
+    person approves is built by `entity-resolution-sweep.py`, which reaches this run only
+    through `semantic-proposals-latest.jsonl`: `load_semantic_proposals` reads that file
+    and `surface_semantic_proposals` puts the rows into `plan["semantic_proposals"]`
+    verbatim. A withhold that ran only over the emitter's own return value, or a direction
+    fix that did not survive the JSON round-trip, would keep every node above green while
+    the sweep went on being handed `'Eyal Bl...' <- 'Eyal Bl'` — the row whose approval is
+    a rename of a real person to a clip of them. So this writes through the real emitter
+    and reads back through the real loader, and asserts what the downstream reviewer is
+    actually handed: no row whose `canonical` is a clip, and no both-clipped row at all.
+    """
+    # Pinned to the shape the live tree had on 2026-12-02, where the clip OUTSCORED
+    # its clean name 7 fact files to 3 and that is what put it in `canonical`: without
+    # this the pair below is decided by a tie-break and the node would not be crossing
+    # the seam under clause 1's hard case.
+    monkeypatch.setattr(ser, "count_facts",
+                        lambda e: 7 if e == "Eyal Bl..." else 3)
+    monkeypatch.setattr(ser, "entity_degree", lambda e, n: 0)
+    dated = tmp_path / "semantic-proposals-2026-12-02.jsonl"
+    cumulative = tmp_path / "semantic-proposals-cumulative.jsonl"
+    latest = tmp_path / "semantic-proposals-latest.jsonl"   # the one name the sweep reads
+    rows = [
+        # as 2026-12-02 emitted them: the clip in `canonical`, guard_reason and
+        # review_flag both null — and one pair with no clean name to be found.
+        {"canonical": "Eyal Bl...", "variant": "Eyal Bl", "action": "merge",
+         "confidence": 0.95, "reason": "r", "evidence": {}},
+        {"canonical": "Kathryn Grayson Na...", "variant": "Kathryn Grayson N...",
+         "action": "merge", "confidence": 0.98, "reason": "r", "evidence": {}},
+        {"canonical": "Nightly Reflection", "variant": "Nightly reflection",
+         "action": "merge", "confidence": 0.99, "reason": "r", "evidence": {}},
+    ]
+    directed = []
+    for r in rows:      # main()'s order: the direction fix, then the withhold, then write
+        canon, variant = ser.pick_canonical(r["canonical"], r["variant"], {})
+        directed.append({**r, "canonical": canon, "variant": variant})
+    kept = ser.filter_both_truncated_proposals(directed)
+    ser.emit_proposals(kept, run_log=dated, cumulative=cumulative, latest=latest,
+                       now_iso="2026-12-02T12:00:00+00:00", neighbors={})
+
+    seen = sweep.load_semantic_proposals(tmp_path)
+    # Sorted by confidence, and every pair landed the right way round: the clean name
+    # first, the clip second, in the file the sweep will merge FROM.
+    assert [(r["canonical"], r["variant"]) for r in seen] == [
+        ("Nightly Reflection", "Nightly reflection"),
+        ("Eyal Bl", "Eyal Bl...")], seen
+    assert [r for r in seen
+            if ser.is_ellipsis_truncated_name(r["canonical"])] == [], seen
+    assert [r for r in seen
+            if ser.is_both_truncated_pair(r["canonical"], r["variant"])] == [], seen
+
+    # The same rows the plan a person reads is built from, not just the loader's list.
+    surfaced, never = sweep.surface_semantic_proposals(
+        tmp_path, seen_path=tmp_path / "seen.jsonl", now="2026-12-02T12:00:00+00:00")
+    assert never == 2, "both rows are new to the sweep, so both are surfaced"
+    assert [(r["canonical"], r["variant"]) for r in surfaced] == [
+        ("Nightly Reflection", "Nightly reflection"),
+        ("Eyal Bl", "Eyal Bl...")], surfaced
+
+
+def test_the_sweep_s_cluster_path_never_receives_a_clipped_name():
+    """The other half of the named seam: the sweep merges from its OWN picker too.
+
+    `entity-resolution-sweep.py` has a second `pick_canonical` (`:300`, the
+    degree/existing-dir/slug/length ordering used by `build_plan`), and it contains no
+    name-shape test either. Handed the live pair directly it answers the CLIP:
+    `Safia Abd...` is 12 characters and its completion `Safia Abdalla` is 13, so the
+    shorter-name arm picks the truncation — the witness is the assert below, not an
+    argument. What keeps the sweep's own merges clean is not its ordering but the line
+    above the clustering, `if not looks_like_junk_entity(e)`, which drops every clipped
+    name from the candidate set before any picker runs. That exclusion is therefore
+    load-bearing for clause 1 as well, and this node pins it on the plan itself: edges
+    that name three clipped entities produce a plan whose entity list carries none of
+    them.
+
+    Deliberately NOT changed here: re-ordering the sweep's picker would be a second
+    name-shape rewrite in the same diff, wider than any #4782 clause asks for, and it
+    would leave the exclusion unguarded for every other caller. Recorded on the item.
+    """
+    edges = [
+        {"source": "Safia Abd...", "target": "Safia Abdalla",
+         "type": "related_to", "active": True},
+        {"source": "Eyal Bl...", "target": "Eyal Bl",
+         "type": "related_to", "active": True},
+        {"source": "Kay Malco...", "target": "Kay Malcolm",
+         "type": "related_to", "active": True},
+        {"source": "Safia Abdalla", "target": "Nightly Reflection",
+         "type": "related_to", "active": True},
+    ]
+    existing = {"Safia Abd...", "Safia Abdalla", "Eyal Bl...", "Eyal Bl",
+                "Kay Malco...", "Kay Malcolm", "Nightly Reflection"}
+    assert sweep.pick_canonical(["Safia Abd...", "Safia Abdalla"], {}, existing) == (
+        "Safia Abd..."), ("witness: the sweep's picker is not the guard — its "
+                          "shorter-name arm prefers the 12-char clip to the 13-char name")
+    plan = sweep.build_plan(edges, existing)
+    assert sorted(plan["all_entities"]) == [
+        "Eyal Bl", "Kay Malcolm", "Nightly Reflection", "Safia Abdalla"], (
+        "a clipped name reached the sweep's clustering, where its picker would keep it")
+    assert [n for n in plan["all_entities"]
+            if ser.is_ellipsis_truncated_name(n)] == []
+    assert [m for m in (plan["safe_merges"] or [])
+            if ser.is_ellipsis_truncated_name(str(m))] == []

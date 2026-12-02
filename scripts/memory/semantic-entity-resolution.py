@@ -71,6 +71,7 @@ from app.paths import VAULT_FACTS_ROOT as FACTS_ROOT
 from app.paths import PIPELINE_DIR  # noqa: E402
 
 from app.kg_store import store as _kg_store  # noqa: E402
+from app.entity_naming import is_ellipsis_truncated_name  # noqa: E402  (#4782)
 
 PIPELINE_ROOT = PIPELINE_DIR / "memory-graph"
 # The UTC date, like every `judged_at`/`proposed_at` written into these files.
@@ -1080,7 +1081,21 @@ def name_shape_review_flag(a: str, b: str) -> str | None:
 
 
 def pick_canonical(a: str, b: str, neighbors: dict[str, set[str]]) -> tuple[str, str]:
-    """Return (canonical, variant)."""
+    """Return (canonical, variant).
+
+    #4782 clause 1: a clipped table cell is never the durable name. When exactly
+    one side is refused by `is_ellipsis_truncated_name`, that side is the variant,
+    decided BEFORE the score arms — the score is what put `Eyal Bl...` in
+    `canonical` over `Eyal Bl` on 2026-12-02, because `facts + degree` favoured the
+    7-fact truncated dir over the 3-fact prefix dir. The ordering below contains no
+    name-shape test at all (`Kay Malcolm` is even LONGER than `Kay Malco...`, so
+    the shorter-name arm could not choose it either), which is how approving such a
+    row became approving a rename of a real person to a truncation of them.
+    """
+    ell_a = is_ellipsis_truncated_name(a)
+    ell_b = is_ellipsis_truncated_name(b)
+    if ell_a != ell_b:
+        return (b, a) if ell_a else (a, b)
     deg_a = entity_degree(a, neighbors)
     deg_b = entity_degree(b, neighbors)
     facts_a = count_facts(a)
@@ -1124,6 +1139,37 @@ def filter_artifact_proposals(proposals: list[dict]) -> list[dict]:
         kept.append(p)
     if dropped:
         print(f"[info] withheld {dropped} artifact-shaped proposal(s) from the record")
+    return kept
+
+
+def is_both_truncated_pair(a: str, b: str) -> bool:
+    """Do BOTH names of this pair end in an ellipsis? (#4782 clause 2)
+
+    `pick_canonical` fixes the direction when one side is clean; here there is no
+    clean side to fix it with. `'Kathryn Grayson Na...' <- 'Kathryn Grayson N...'`
+    at conf 0.98 is two clipps of one person, so every arm of the ordering keeps an
+    ellipsis whichever way the row points. Such a pair is withheld, not redirected.
+    """
+    return is_ellipsis_truncated_name(a) and is_ellipsis_truncated_name(b)
+
+
+def filter_both_truncated_proposals(proposals: list[dict]) -> list[dict]:
+    """Withhold a `same` pair whose two names are both ellipsis-truncated.
+
+    Same route and same reporting as `filter_artifact_proposals`: it runs over
+    proposals that were actually emitted, and `main` calls it before any of the
+    three output files is opened, so a withheld pair lands in none of them — the
+    dated run log, the cumulative record, or the `latest` pointer.
+    """
+    kept: list[dict] = []
+    dropped = 0
+    for p in proposals:
+        if is_both_truncated_pair(*_proposal_key(p)):
+            dropped += 1
+            continue
+        kept.append(p)
+    if dropped:
+        print(f"[info] withheld {dropped} both-names-truncated proposal(s) from the record")
     return kept
 
 
@@ -1771,6 +1817,7 @@ def main() -> int:
     # No artifact-named row may reach the sweep from any path, including
     # `--from-candidates` / `--replay`, which skip candidate generation (#729).
     proposals = filter_artifact_proposals(proposals)
+    proposals = filter_both_truncated_proposals(proposals)
     proposals.sort(key=lambda p: -p["confidence"])
     counts = emit_proposals(proposals, run_log=PROPOSAL_LOG,
                             cumulative=PROPOSAL_CUMULATIVE, latest=PROPOSAL_LATEST,
