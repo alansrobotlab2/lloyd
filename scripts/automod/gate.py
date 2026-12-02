@@ -4514,16 +4514,43 @@ class Gate:
         # it excuses anything in a file that round itself edited, coarser than the
         # node-level rule and exactly as coarse as that baseline's blind spot.
         hidden_paths = set(baseline.get("quarantine_files") or ())
+        # The holes the baseline DID report, and which the floor never absorbed (#4728).
+        # `base` is the floor whenever there is one, and the floor moves by retirements
+        # alone (`predating.reconcile`: a node that ran green, or a file this round's diff
+        # quarantined), which only ever REMOVES ids — so a hole a landed green round
+        # published in its own list can never enter the floor, and no later round can
+        # retire it either (retiring needs the node to have run green, and it did not). A
+        # refusal writes no green run, so the round has no route to forgiveness either: that
+        # is a hole nothing on the box can ever excuse, which is how SM_20261130_163350 was
+        # refused at base e3698f1c on four `LLOYD_CI` skips 22 minutes after
+        # SM_20261130_160959 landed past the same rail — that landing retired the coarse
+        # `quarantine_files` arm which had covered them. Subtracting the baseline's own
+        # published list is the weaker claim of the two excusals: #4711 forgives a hole that
+        # round COULD NOT report, this one forgives a hole it STATED, in the very document
+        # this differential is reading. Neither forgives a node that ran and passed there.
+        # A missing list is not an empty one: `_predating_baseline` answers `None` for a
+        # pre-#4548 row, and folding `None` would raise, so the fold is skipped and the
+        # floor alone is what gets subtracted.
+        published_nodes = (set(baseline["unexercised"])
+                           if baseline.get("unexercised") is not None else set())
+        published_files = (set(baseline["absent_files"])
+                           if baseline.get("absent_files") is not None else set())
 
         def _inherited(node_id: str) -> bool:
             """Whether this node was already a hole as far as the baseline could tell."""
             return (node_id in hidden_nodes
                     or node_id.split("::")[0] in hidden_paths)
-        # The differential needs BOTH sides whole: a baseline whose id list was
-        # capped, a baseline whose hidden-hole list was capped, and a report whose own
-        # list was capped, cannot each be subtracted.
+        # The differential needs EVERY side whole: a baseline whose id list was
+        # capped, a baseline whose hidden-hole list was capped, a baseline whose own
+        # published hole list was capped (#4728 — that list is subtracted now too, and a
+        # capped one would silently forgive the ids that did not fit, which is the exact
+        # direction that lets a round skip its way to green a batch of files at a time),
+        # and a report whose own list was capped, cannot each be subtracted. With any of
+        # them partial the rung falls to the count rail, which is the honest outcome: the
+        # evidence cannot support a set difference.
         usable = (base.get("unexercised") is not None and not base.get("truncated")
                   and base.get("absent_files") is not None
+                  and not baseline.get("truncated")
                   and not baseline.get("quarantine_truncated")
                   and not counts.get("predating_unexercised_truncated"))
         if usable:
@@ -4538,11 +4565,14 @@ class Gate:
             counts["predating_retired_nodes"] = [
                 {k: str(v)[:120] for k, v in rec.items()}
                 for rec in PR.retirements(ev, floor)[:PR.MAX_RETIREMENTS]]
-            # `excused` is the baseline's reported hole set plus what its quarantine hid
-            # from it (#4711); `new_loss` is the residue, so a node that RAN GREEN in the
-            # baseline and is skipped now is in neither set and is still named below.
-            excused = set(base["unexercised"]) | hidden_nodes
-            excused_absent = set(base["absent_files"]) | hidden_files
+            # `excused` is the floor's hole set plus the three things the baseline knew
+            # about that the floor may lack: what its quarantine hid from its own lists
+            # (#4711) and what it published but never got into the floor (#4728);
+            # `new_loss` is the residue, so a node that RAN GREEN in the baseline and is
+            # skipped now is in none of those sets and is still named below.
+            excused = set(base["unexercised"]) | hidden_nodes | published_nodes
+            excused_absent = (set(base["absent_files"]) | hidden_files
+                              | published_files)
             new_loss = [n for n in unexercised
                         if n not in excused and not _inherited(n)]
             new_absent = [f for f in absent
@@ -4582,16 +4612,37 @@ class Gate:
                          and _inherited(n)]
             inherited_absent = [f for f in absent if f not in base["absent_files"]
                                 and f not in hidden_files and f in hidden_paths]
+            # A hole excused ONLY by the baseline's published list is invisible to
+            # `_inherited`, which knows the quarantine arms and nothing else, so without a
+            # population of its own it falls out of `new_loss` AND out of `inherited` — the
+            # count stays 0 and the hole goes dark, which is the blindness #4711 clause 3
+            # exists to prevent. It is booked and named beside the other three populations,
+            # and kept as a separate list because the four have different excuses: what the
+            # floor holds, what the baseline could not see, what the base commit already
+            # marked, and what the baseline stated out loud.
+            published_loss = [n for n in unexercised
+                              if n not in base["unexercised"] and not _inherited(n)
+                              and n in published_nodes]
+            published_absent = [f for f in absent
+                                if f not in base["absent_files"]
+                                and f not in hidden_files and f not in hidden_paths
+                                and f in published_files]
             counts["predating_inherited_skips"] = (len(inherited) + len(inherited_absent)
-                                                   + len(recorded) + len(base_inherited))
+                                                   + len(recorded) + len(base_inherited)
+                                                   + len(published_loss)
+                                                   + len(published_absent))
             counts["predating_inherited_skip_nodes"] = (
-                recorded + inherited + base_inherited)[:50]
-            # Published apart as well as folded in, so a reader can tell WHICH of the three
-            # terms excused a node: the floor's record, the baseline's hidden hole and this
-            # base-blob marker are three different whys, and a figure that averages them
-            # cannot be audited back to a commit.
+                recorded + inherited + base_inherited + published_loss)[:50]
+            # Published apart as well as folded in, so a reader can tell WHICH of the four
+            # terms excused a node: the floor's record, the baseline's hidden hole, this
+            # base-blob marker and the baseline's own published list are four different
+            # whys, and a figure that averages them cannot be audited back to a commit.
             counts["predating_base_inherited_skips"] = len(base_inherited)
             counts["predating_base_inherited_skip_nodes"] = base_inherited[:50]
+            counts["predating_published_skips"] = (len(published_loss)
+                                                   + len(published_absent))
+            counts["predating_published_skip_nodes"] = (published_loss
+                                                        + published_absent)[:50]
             counts["predating_new_unexercised"] = new_loss[:PREDATING_LOSS_NODE_CAP]
             counts["predating_new_unexercised_total"] = len(new_loss)
             counts["predating_new_absent_files"] = new_absent[:50]
@@ -4655,7 +4706,29 @@ class Gate:
                 excused_note = ("; the baseline round's own hidden-hole list was "
                                 "truncated, so that term was not applied and only its "
                                 "recorded hole set was subtracted")
-            excused_note = recorded_note + base_note + excused_note
+            # The fourth excuse says its own reason, because the one above is false for it:
+            # a folded hole is one the baseline PUBLISHED, having quarantined nothing, so a
+            # note that attributed it to that round's quarantine would send the reader to a
+            # diff that does not hold it. This segment can only fire when a floor graded the
+            # run (with the baseline as `base`, its own list is subtracted twice over and
+            # `published_loss` is empty by construction), so naming the floor is always true.
+            published_parts = []
+            if published_loss:
+                published_parts.append(f"{len(published_loss)} predating node(s)"
+                                       f" ({', '.join(sorted(published_loss)[:5])})")
+            if published_absent:
+                published_parts.append(
+                    f"{len(published_absent)} predating test file(s)"
+                    f" ({', '.join(sorted(published_absent)[:5])})")
+            published_note = (
+                "; excused " + " and ".join(published_parts) + " that the baseline round "
+                f"{baseline['round']} published in its own hole list, which the loss floor "
+                f"{base['round']} never absorbed — the floor advances only on retirements "
+                "of a settled round, or on a re-seed, so a hole a landed green round "
+                "records is unforgivable by every later round until one of those happens "
+                "unless it is folded here"
+                if published_parts else "")
+            excused_note = recorded_note + base_note + excused_note + published_note
             if new_loss or new_absent:
                 files = sorted({n.split("::")[0] for n in new_loss} | set(new_absent))
                 # The two populations are named apart and each with its own count,
@@ -4685,15 +4758,40 @@ class Gate:
                 return blame, (f"{len(new_loss)} node(s) newly unexercised, "
                                f"{len(new_absent)} predating test file(s) newly silent; "
                                f"rail: {rail}" + excused_note + dec_note)
+            # "already so in the floor round" is the sentence for a hole the floor carries.
+            # A folded hole is already so in the BASELINE row and not in the floor, so the
+            # sentence names whichever of the two actually holds it.
+            already = (f"already so in {base['round']}"
+                       if not published_parts else
+                       f"already recorded as such by {base['round']} or by the newest green "
+                       f"full run {baseline['round']}")
             note = (f"{PR.summary_line(ev)}; {len(unexercised)} predating node(s) "
                     f"unexercised and {len(absent)} predating file(s) silent, every one "
-                    f"of them already so in {base['round']}; rail: {rail}"
+                    f"of them {already}; rail: {rail}"
                     + excused_note + dec_note)
             return "", note
 
         ceiling = _skip_ceiling(exclude_round=self.round_id)[0]
-        rail = (f"no predating baseline on record, so the count rail was applied "
-                f"instead of the differential: {ceiling}, the rung's own derived skip "
+        # Name WHICH side was missing or partial: the count rail fires for four different
+        # holes in the evidence and "no predating baseline on record" is true of exactly one
+        # of them. A reader told their own list was capped knows to widen the cap; one told
+        # there is no baseline goes looking for a run that is sitting on disk.
+        partial = []
+        if base.get("unexercised") is None or base.get("absent_files") is None:
+            partial.append("no predating baseline on record")
+        elif base.get("truncated"):
+            partial.append(f"the hole set recorded by {base['round']} was capped")
+        if counts.get("predating_floor_round") and baseline.get("truncated"):
+            partial.append(f"the hole list published by the newest green full run "
+                           f"{baseline['round']} was capped")
+        if baseline.get("quarantine_truncated"):
+            partial.append("the hidden-hole list of the newest green full run was capped")
+        if counts.get("predating_unexercised_truncated"):
+            partial.append("this round's own hole list was capped")
+        rail = (", ".join(partial or ["the differential was unusable"])
+                + ", so the count rail was applied "
+                "instead of the differential: "
+                f"{ceiling}, the rung's own derived skip "
                 "ceiling")
         if counts["predating_losses"] > ceiling:
             files = list(ev.get("loss_files") or []) + absent

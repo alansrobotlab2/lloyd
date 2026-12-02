@@ -563,7 +563,10 @@ def _junit(path: Path, cases: list[tuple[str, str, str]]) -> Path:
 
 def _prior_full_run(state: Path, unexercised: list[str], absent: list[str],
                     round_id: str = "SM_PRIOR_FULL",
-                    changed_paths: list[str] | None = None) -> Path:
+                    changed_paths: list[str] | None = None,
+                    hidden: list[str] | None = None,
+                    hidden_absent: list[str] | None = None,
+                    unex_truncated: bool = False) -> Path:
     """A previous round's `gate.json`, holding the last full run's lineage block.
 
     `changed_paths` is that round's own diff, which the report carries at its top level
@@ -577,15 +580,31 @@ def _prior_full_run(state: Path, unexercised: list[str], absent: list[str],
     a REFUSAL rather than a refusal of every round on a box that is missing chromium:
     a node that was already not running before this round is not this round's doing, and
     only the previous run's own recorded list can say so.
+
+    `hidden`/`hidden_absent` are that round's #4711 quarantine lists. Written as a PAIR or
+    not at all, because the pair is what `predating.to_event` writes and what
+    `_predating_baseline` reads: their presence is what makes the row `quarantine_precise`,
+    and leaving them out is the pre-#4711 shape that forces the coarser file-granular arm.
+    `hidden=[], hidden_absent=[]` is therefore a distinct fixture from omitting them -- it is
+    the state that retired the coarse arm on 2026-11-30 and re-opened the four `LLOYD_CI`
+    skips, so a test that means that state has to write those two empty lists.
+    `unex_truncated` is the row's own admission that `predating_unexercised_nodes` was capped,
+    which makes the set unusable as a subtraction.
     """
     out = state / "rounds" / round_id
     out.mkdir(parents=True, exist_ok=True)
+    data: dict = {
+        "predating_status": "losses",
+        "predating_unexercised_nodes": list(unexercised),
+        "predating_absent_files": list(absent)}
+    if unex_truncated:
+        data["predating_unexercised_truncated"] = True
+    if hidden is not None and hidden_absent is not None:
+        data["predating_quarantined_unexercised_nodes"] = list(hidden)
+        data["predating_quarantined_absent_files"] = list(hidden_absent)
     report = {
         "round_id": round_id,
-        "rungs": [{"name": "tests", "ok": True, "data": {
-            "predating_status": "losses",
-            "predating_unexercised_nodes": list(unexercised),
-            "predating_absent_files": list(absent)}}],
+        "rungs": [{"name": "tests", "ok": True, "data": data}],
     }
     if changed_paths is not None:
         # Written only when asked for: a report with no `changed_paths` key is the state
@@ -600,6 +619,9 @@ def _ready_lineage_gate(tmp_path, monkeypatch, *, changed, reports, only=None,
                         baseline: tuple[list[str], list[str]] | None = None,
                         baseline_diff: list[str] | None = None,
                         baseline_round: str = "SM_PRIOR_FULL",
+                        baseline_hidden: tuple[list[str], list[str]] | None = None,
+                        baseline_unex_truncated: bool = False,
+                        floor: dict | None = None,
                         ceiling: int = 40):
     """A `Gate` ready for `_tests_pass`, with the two pytest rails held still.
 
@@ -646,13 +668,26 @@ def _ready_lineage_gate(tmp_path, monkeypatch, *, changed, reports, only=None,
     monkeypatch.setattr(G.S, "STATE_DIR", state)
     monkeypatch.setattr(G.S, "ROUNDS_DIR", state / "rounds")
     monkeypatch.setattr(G.S, "LEDGER_PATH", state / "promotions.jsonl")
+    if floor is not None:
+        # A usable loss floor, given as the dict `_predating_floor` returns. Patched rather
+        # than written because what these tests grade is WHICH record the subtraction reads
+        # (the floor, or the newest green row's own lists) — the store's own lifecycle is
+        # driven through the real reader by the floor tests above. An empty `loss_nodes`
+        # list is the shape that bites here: a hole the floor does not hold is precisely the
+        # hole it can never absorb, because `reconcile` only ever removes ids.
+        monkeypatch.setattr(G, "_predating_floor", lambda: dict(floor))
     if baseline is not None:
         # `baseline_diff` is that prior round's own diff (#4711) -- the only trace a
         # pre-#4711 report leaves of what its quarantine excused -- and `baseline_round`
         # names it, so a test can put the real round id from a live refusal in the note
-        # it then asserts on.
+        # it then asserts on. `baseline_hidden` is its #4711 pair, and
+        # `baseline_unex_truncated` its admission that the hole list was capped (#4728).
         _prior_full_run(state, baseline[0], baseline[1],
-                        changed_paths=baseline_diff, round_id=baseline_round)
+                        changed_paths=baseline_diff, round_id=baseline_round,
+                        hidden=None if baseline_hidden is None else baseline_hidden[0],
+                        hidden_absent=None if baseline_hidden is None
+                        else baseline_hidden[1],
+                        unex_truncated=baseline_unex_truncated)
     return g
 
 
@@ -660,6 +695,9 @@ def _lineage_gate(tmp_path, monkeypatch, *, changed, reports, only=None,
                   baseline: tuple[list[str], list[str]] | None = None,
                   baseline_diff: list[str] | None = None,
                   baseline_round: str = "SM_PRIOR_FULL",
+                  baseline_hidden: tuple[list[str], list[str]] | None = None,
+                  baseline_unex_truncated: bool = False,
+                  floor: dict | None = None,
                   ceiling: int = 40):
     """Run the rung over a `_ready_lineage_gate` and return `(ok, detail, data)`.
 
@@ -668,7 +706,10 @@ def _lineage_gate(tmp_path, monkeypatch, *, changed, reports, only=None,
     """
     g = _ready_lineage_gate(tmp_path, monkeypatch, changed=changed, reports=reports,
                             only=only, baseline=baseline, baseline_diff=baseline_diff,
-                            baseline_round=baseline_round, ceiling=ceiling)
+                            baseline_round=baseline_round,
+                            baseline_hidden=baseline_hidden,
+                            baseline_unex_truncated=baseline_unex_truncated,
+                            floor=floor, ceiling=ceiling)
     counts = {"collected": 3 + len(reports), "passed": 3, "tests_skipped": 0,
               "failed": 0, "errors": 0, "xfailed": 0, "skipped": 0}
     return g._tests_pass(counts, only, {})
@@ -1733,3 +1774,190 @@ def test_the_probe_reads_a_real_base_blob_at_every_route_a_skip_marker_arrives_b
     assert out[UNPARSABLE_NODE] is False, out
     early = PR.skip_marks_at_base(root, base, [MARKED_EXPLICIT])
     assert early == {MARKED_EXPLICIT: False}, early
+# --- A HOLE THE FLOOR LACKS BUT THE BASELINE PUBLISHED (#4728) ----------------
+# Clause: a predating hole that the newest green full row PUBLISHED in its own
+# `predating_unexercised_nodes` / `predating_absent_files`, and which the loss floor does not
+# hold, is excused as inherited instead of charged to the next round as newly forbidden.
+#
+# The trap is structural, not transient. `predating.reconcile` moves the floor by two routes
+# only -- a seed from a landed round's full loss set, and an advance built from
+# `predating_retired_nodes`, which only ever REMOVES ids -- so a hole the floor lacks can
+# never enter it. A round cannot retire such a hole either (retiring needs the node to have
+# run green, or the node's file in that round's diff), and a refusal writes no green row, so
+# the baseline never moves either. Nothing on the box could ever forgive one.
+#
+# The live instance is SM_20261130_163350, refused at base e3698f1c on four `LLOYD_CI` skips
+# in tests/test_eval_ceiling_fields.py (gate.json: `predating_new_unexercised_total: 4`,
+# `predating_inherited_skips: 0`) 22 minutes after SM_20261130_160959 (#4723) landed past the
+# same rail (`predating_inherited_skips: 4`, `predating_new_unexercised_total: 0`). That
+# landing installed a PRECISE green full row whose empty #4711 quarantine lists retired the
+# coarse `quarantine_files` arm which had been covering the four, and the floor
+# (SM_20261130_093914, 33 nodes) names none of them.
+
+FLOOR_WITHOUT_THE_HOLE = {
+    "usable": True, "round_id": "SM_FLOOR",
+    "loss_nodes": ["tests/test_legacy.py::test_old_skip"], "absent_files": [],
+    "reason": "seeded", "source": "durable"}
+
+
+def test_a_hole_the_floor_lacks_but_the_baseline_published_is_excused(tmp_path, monkeypatch):
+    """Clause 1: the baseline's own published hole is folded, not charged to this round.
+
+    The live refusal in miniature. `tests/test_untouched.py::test_beta` skips in a file this
+    round did not change; the newest green full row PUBLISHES it in
+    `predating_unexercised_nodes` and quarantines nothing (both #4711 lists present and empty,
+    which is what retires the file-granular arm); the floor holds one unrelated node and not
+    this one. As shipped, the rung subtracted the floor plus the quarantine-hidden lists and
+    nothing else, so a hole the last landed round recorded -- and itself got excused for --
+    came back as newly forbidden: 4 such nodes on the live box, 1 here. Folding the
+    baseline's published list leaves the new-loss total at 0 and the rung green.
+    """
+    report = _junit(tmp_path / "01-parallel-full.xml", [
+        ("tests.test_untouched", "test_alpha", "passed"),
+        ("tests.test_untouched", "test_beta", "skipped"),
+        ("tests.test_touched", "test_gamma", "passed"),
+    ])
+    ok, detail, data = _lineage_gate(
+        tmp_path, monkeypatch, changed=["src/core.py"], reports=[report],
+        baseline=(["tests/test_untouched.py::test_beta"], []),
+        baseline_hidden=([], []),
+        baseline_round="SM_20261130_160959",
+        floor=FLOOR_WITHOUT_THE_HOLE)
+    assert ok is True, detail
+    assert data["predating_new_unexercised_total"] == 0, data
+    assert data["predating_new_unexercised"] == [], data
+    assert data["predating_new_absent_files"] == [], data
+    # Graded against the floor, not the moving baseline: the fold is a third term in the
+    # subtraction, not a substitute for the record the rail is measured against.
+    assert "differential against the loss floor recorded by SM_FLOOR" in detail, detail
+    assert ("already recorded as such by SM_FLOOR or by the newest green full run "
+            "SM_20261130_160959") in detail, detail
+
+
+def test_a_silent_predating_file_the_baseline_published_is_excused_too(tmp_path, monkeypatch):
+    """Clause 2: the file arm folds the same way, or the rail reopens one arm over.
+
+    `tests/test_untouched.py` contributed no node at all here -- the on-disk shape of a
+    module-level `pytest.importorskip` -- the newest green row published exactly that in
+    `predating_absent_files`, and the floor's absent list is empty. Zero such files exist on
+    the live box today (`absent 0` in the live baseline), so this arm is latent rather than
+    firing; a one-sided fix would leave the identical trap sitting one arm over, waiting for
+    the first predating file to go silent behind a floor that never heard of it.
+    """
+    report = _junit(tmp_path / "01-parallel-full.xml", [
+        ("tests.test_touched", "test_gamma", "passed"),
+    ])
+    ok, detail, data = _lineage_gate(
+        tmp_path, monkeypatch, changed=["src/core.py"], reports=[report],
+        baseline=([], ["tests/test_untouched.py"]),
+        baseline_hidden=([], []),
+        baseline_round="SM_20261130_160959",
+        floor=FLOOR_WITHOUT_THE_HOLE)
+    assert ok is True, detail
+    assert data["predating_new_absent_files"] == [], data
+    assert data["predating_new_unexercised_total"] == 0, data
+    assert data["predating_inherited_skips"] == 1, data
+    assert "excused 1 predating test file(s) (tests/test_untouched.py)" in detail, detail
+    assert "SM_20261130_160959" in detail, detail
+
+
+def test_a_node_the_baseline_ran_green_is_still_refused_beside_a_folded_hole(tmp_path,
+                                                                            monkeypatch):
+    """Clause 3: the fold excuses a recorded hole, never a node the baseline ran green.
+
+    The clause-1 fixture with one change: `tests/test_untouched.py::test_alpha` is skipped
+    where that row shows it passing. It is in no floor, in no hole list and in no quarantine,
+    so nothing excuses it and the refusal still names it by id while the folded hole beside it
+    is booked as inherited in the same note. A fold that swallowed this would leave the rail
+    unable to fail, which is the whole purpose the differential exists for.
+    """
+    report = _junit(tmp_path / "01-parallel-full.xml", [
+        ("tests.test_untouched", "test_alpha", "skipped"),
+        ("tests.test_untouched", "test_beta", "skipped"),
+        ("tests.test_touched", "test_gamma", "passed"),
+    ])
+    ok, detail, data = _lineage_gate(
+        tmp_path, monkeypatch, changed=["src/core.py"], reports=[report],
+        baseline=(["tests/test_untouched.py::test_beta"], []),
+        baseline_hidden=([], []),
+        baseline_round="SM_20261130_160959",
+        floor=FLOOR_WITHOUT_THE_HOLE)
+    assert ok is False, detail
+    assert data["predating_new_unexercised_total"] == 1, data
+    assert data["predating_new_unexercised"] == [
+        "tests/test_untouched.py::test_alpha"], data
+    assert data["predating_inherited_skips"] == 1, data
+    assert "1 predating test node(s) did not run" in detail, detail
+    assert "newly forbidden node(s) (1): tests/test_untouched.py::test_alpha" in detail, detail
+    # The folded hole is booked on the same row as the refusal it did not cause, so the
+    # figures name both populations — one node this round lost, one it inherited. (A refusal
+    # carries the blame line, not the pass note, so the booking is graded on the counts.)
+    assert data["predating_inherited_skip_nodes"] == [
+        "tests/test_untouched.py::test_beta"], data
+
+
+def test_a_hole_folded_from_the_baseline_list_is_still_booked_and_named(tmp_path,
+                                                                        monkeypatch):
+    """Clause 4: the fold excuses the hole and never hides it.
+
+    The same run as clause 1, graded on its reporting. `_inherited()` knows only the
+    quarantine arms, so a hole excused solely by the baseline's published list falls out of
+    `new_loss` and out of `inherited` both unless it has a population of its own: the count
+    would stay 0 and the hole would go dark, which is the exact blindness #4711 clause 3
+    exists to prevent. The note is graded too -- it must not attribute this excuse to that
+    round's quarantine, because this baseline quarantined nothing and published the hole
+    instead, and a reader sent to a diff that does not hold the skip learns nothing.
+    """
+    report = _junit(tmp_path / "01-parallel-full.xml", [
+        ("tests.test_untouched", "test_alpha", "passed"),
+        ("tests.test_untouched", "test_beta", "skipped"),
+        ("tests.test_touched", "test_gamma", "passed"),
+    ])
+    ok, detail, data = _lineage_gate(
+        tmp_path, monkeypatch, changed=["src/core.py"], reports=[report],
+        baseline=(["tests/test_untouched.py::test_beta"], []),
+        baseline_hidden=([], []),
+        baseline_round="SM_20261130_160959",
+        floor=FLOOR_WITHOUT_THE_HOLE)
+    assert ok is True, detail
+    assert data["predating_inherited_skips"] == 1, data
+    assert data["predating_inherited_skip_nodes"] == [
+        "tests/test_untouched.py::test_beta"], data
+    assert "excused 1 predating node(s)" in detail, detail
+    assert "tests/test_untouched.py::test_beta" in detail, detail
+    assert "published in its own hole list" in detail, detail
+    assert "SM_FLOOR never absorbed" in detail, detail
+    assert "its own diff quarantined" not in detail, detail
+
+
+def test_a_capped_baseline_hole_list_is_never_folded(tmp_path, monkeypatch):
+    """Clause 5: a baseline that admits its own list was capped cannot be subtracted from.
+
+    The clause-1 fixture with `predating_unexercised_truncated` on the row. A cap means the
+    ids that did not fit are unlabelled, so folding the partial set forgives precisely the
+    holes nobody can see -- the direction that lets a suite skip its way to green one batch of
+    files at a time. The rung therefore applies no differential at all and falls to its own
+    derived skip ceiling, and says which of its lists was capped rather than claiming there
+    was no baseline to read.
+    """
+    report = _junit(tmp_path / "01-parallel-full.xml", [
+        ("tests.test_untouched", "test_alpha", "passed"),
+        ("tests.test_untouched", "test_beta", "skipped"),
+        ("tests.test_touched", "test_gamma", "passed"),
+    ])
+    ok, detail, data = _lineage_gate(
+        tmp_path, monkeypatch, changed=["src/core.py"], reports=[report],
+        baseline=(["tests/test_untouched.py::test_beta"], []),
+        baseline_hidden=([], []),
+        baseline_round="SM_20261130_160959",
+        baseline_unex_truncated=True,
+        floor=FLOOR_WITHOUT_THE_HOLE)
+    assert ok is True, detail
+    assert "count rail was applied" in detail, detail
+    assert ("the hole list published by the newest green full run SM_20261130_160959 was "
+            "capped") in detail, detail
+    # Nothing of the differential ran: no subtraction, so no new-loss total, and no fold
+    # either -- the hole is graded by the count, not excused by a list it cannot trust.
+    assert "differential against" not in detail, detail
+    assert "predating_new_unexercised_total" not in data, data
+    assert "predating_inherited_skips" not in data, data
