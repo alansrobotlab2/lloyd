@@ -1682,8 +1682,53 @@ FLOOR_UNMEASURED_LABEL = "UNMEASURED (no full-arm self-consistency spread was su
 #: printing beside it, measured or not.
 FLOOR_UNMEASURED_VERDICT = "agreement floor UNMEASURED: no budget is named"
 
+#: The voice for a floor the publisher STIPULATED: supplied as a bar for the publication,
+#: not derived from >=3 same-arm repeats of the full arm. It is deliberately not
+#: `an agreement floor of X`, the voice `floor_clause` reserves for a measured figure,
+#: because #4770's own triage found the only two publishes `report` could reach with a
+#: required numeric `--floor` were both false: `0.9` printed in the measured voice asserted
+#: a measurement no artifact supports, and `0.0` named a preserving budget for every arm on
+#: agreement that is 0.000 across all nine cells. A stipulated floor still decides the
+#: budgets — it is a real threshold, just an unmeasured one — so this changes the VOICE and
+#: not the arithmetic, and the provenance line beside it says what it is.
+FLOOR_STIPULATED_VOICE = "a stipulated agreement floor of {}"
 
-def frontier(agg: dict, *, floor: float | None, baseline: str = RUNG4) -> dict:
+#: A note whose floor no cell reached but whose `beats rung 4` claims print anyway, because
+#: `_dominates` reads ΔCE and never the floor. #4507 ruled exactly this headline down ("the
+#: frontier's published headline does not stand as a result — only rung4_truncate clears the
+#: noise floor") on a run whose every cell posts agreement 0.000; `report --floor`'s own help
+#: calls a silently-zero floor bad because it "would publish a compressor that agrees on
+#: nothing as preserving the action", and a matched-budget line printed under a floor nothing
+#: reached is that same publication in a second voice. So the note says which axis decided it.
+FLOOR_UNCLEARED_DOMINANCE_LINE = (
+    "no cell in this run reached the agreement floor, so every `beats {}` verdict above is "
+    "ΔCE at an agreement tie and none of them says a compression preserved the recorded "
+    "action")
+
+
+def same_arm_repeat_tally(records: Sequence[dict]) -> dict:
+    """How often each `(row_id, compressor, budget)` cell appears in one run record.
+
+    The agreement floor is supposed to come from scoring the same arm more than once and
+    taking the spread, so the question a publisher must be able to ask of a run record is
+    whether it holds any repeat at all. `{"records": 432, "cells": 432,
+    "max_multiplicity": 1}` — the Nov-26 frontier record's shape — is the answer
+    "none", and stating it is cheaper and safer than asserting a measurement the artifact
+    cannot show. `#4507` measured the full-arm self-consistency spread a single run does
+    hold (every record re-scores its own full arm), but that spread is in NATS, and this
+    floor is compared against an agreement RATE — the two are not the same quantity.
+    """
+    cells: dict[tuple, int] = {}
+    for rec in records:
+        key = (str(rec.get("row_id")), str(rec.get("compressor")),
+               float(rec.get("budget") or 0.0))
+        cells[key] = cells.get(key, 0) + 1
+    return {"records": len(records), "cells": len(cells),
+            "max_multiplicity": max(cells.values()) if cells else 0}
+
+
+def frontier(agg: dict, *, floor: float | None, baseline: str = RUNG4,
+             floor_provenance: str = "") -> dict:
     """Per compressor: the smallest budget whose agreement clears `floor`.
 
     `floor` is the full-arm self-consistency spread measured by the frontier run's
@@ -1695,8 +1740,16 @@ def frontier(agg: dict, *, floor: float | None, baseline: str = RUNG4) -> dict:
     zero is a separate decision on each surface, and that is precisely how #4508 came to
     guard the published note (`report --floor` is required) while `score`'s stdout kept
     defaulting to 0.0 and naming a budget off a flag nobody passed (#4768).
+
+    `floor_provenance` says WHERE a supplied floor came from when it did not come from
+    repeats: non-empty means the number is a STIPULATED bar and the string is the reason the
+    publisher gives for stipulating it. It changes no arithmetic — a stipulated floor
+    clears budgets exactly as a measured one does — only the voice every renderer must use
+    for it, which `floor_stipulated` carries so that, as with measured/unmeasured, no
+    surface decides the provenance for itself (#4770 clause 2).
     """
     measured = floor is not None
+    stipulated = measured and bool(floor_provenance)
     per: dict[str, dict] = {}
     for (compressor, budget), a in sorted(agg.items()):
         rate = a.get("agreement_rate")
@@ -1709,7 +1762,10 @@ def frontier(agg: dict, *, floor: float | None, baseline: str = RUNG4) -> dict:
         if compressor == baseline:
             continue
         entry["beats_baseline"] = _dominates(entry, per.get(baseline, {}))
-    return {"floor": floor, "floor_measured": measured, "compressors": per}
+    return {"floor": floor, "floor_measured": measured,
+            "floor_stipulated": stipulated,
+            "floor_provenance": floor_provenance if stipulated else "",
+            "compressors": per}
 
 
 def _dominates(entry: dict, baseline_entry: dict) -> bool:
@@ -1777,15 +1833,25 @@ def span_route_line(agg: dict) -> str:
 
 
 def floor_clause(fr: dict) -> str:
-    """`an agreement floor of 0.05`, or the named absence of one — off the flag, once.
+    """`an agreement floor of 0.05`, the stipulated voice, or the named absence — once.
 
     The note names the floor in its header sentence and `render_report` names it in its
     headline; both branch on `frontier()`'s own `floor_measured` rather than testing the
     number where they sit. A predicate per surface is what let #4508 guard the publishing
     door and leave `score`'s stdout naming a budget off a default of 0.0 (#4768).
+
+    Three states, because a supplied number has two possible histories and the measured
+    voice is only true of one of them: no floor at all, a floor measured from same-arm
+    repeats, and a floor stipulated for the publication (`#4770` clause 2). The third
+    prints `FLOOR_STIPULATED_VOICE`, which shares no substring with the measured
+    `an agreement floor of X` — a reader who skims cannot mistake a bar someone chose for
+    a spread something showed.
     """
-    return (f"an agreement floor of {fr['floor']}" if fr["floor_measured"]
-            else f"an agreement floor that was {FLOOR_UNMEASURED_LABEL}")
+    if not fr["floor_measured"]:
+        return f"an agreement floor that was {FLOOR_UNMEASURED_LABEL}"
+    if fr.get("floor_stipulated"):
+        return FLOOR_STIPULATED_VOICE.format(fr["floor"])
+    return f"an agreement floor of {fr['floor']}"
 
 
 def render_report(agg: dict, *, floor: float | None) -> str:
@@ -1996,7 +2062,8 @@ def no_op_counts(records: Sequence[dict]) -> dict:
 
 
 def render_note(records: Sequence[dict], *, corpus, skips: dict | None = None,
-                floor: float | None, date: str, run_path=None) -> str:
+                floor: float | None, date: str, run_path=None, skips_source=None,
+                floor_provenance: str = "") -> str:
     """The note's full text, from the records a run produced and nothing else.
 
     `floor` is the full-arm self-consistency spread from the frontier run's same-arm
@@ -2006,6 +2073,15 @@ def render_note(records: Sequence[dict], *, corpus, skips: dict | None = None,
     preserving budget under no threshold would be the worse version of the same lie
     `score`'s stdout told (#4768). The `report` CLI cannot reach that state — its `--floor`
     is required — so this is the renderer being honest for every caller, not the door.
+    `floor_provenance` is `frontier()`'s: non-empty declares the supplied floor a STIPULATED
+    bar with that stated reason, which the note prints in `FLOOR_STIPULATED_VOICE` beside
+    the repeat tally read off these very records (#4770 clause 2).
+
+    `skips_source` names the harvest run the `skips` tally came from — normally the file
+    `--skips` pointed at. A count with no named harvest is the defect this section exists to
+    prevent, so a non-empty tally without a source is a refusal rather than a silent
+    attribution (#4770 clause 3).
+
     Nothing here measures: the numbers come from `aggregate()` and `frontier()`, the two
     functions `score`'s stdout already uses, and the measured/unmeasured verdict comes from
     `frontier()`'s own flag, so the published note and the terminal output cannot become
@@ -2018,9 +2094,10 @@ def render_note(records: Sequence[dict], *, corpus, skips: dict | None = None,
             "and two corpora sit in the eval output directory")
     size = src.stat().st_size
     agg = aggregate(records)
-    fr = frontier(agg, floor=floor)
+    fr = frontier(agg, floor=floor, floor_provenance=floor_provenance)
     front = fr.get("compressors", {})
     measured = fr["floor_measured"]
+    stipulated = fr["floor_stipulated"]
     noop = no_op_counts(records)
 
     # Clause 5's refusal, checked before a single line is built: the rung-4 mean is the
@@ -2034,9 +2111,27 @@ def render_note(records: Sequence[dict], *, corpus, skips: dict | None = None,
                 "`tokens_retained_pct`, so its no-op count is unknown and its mean cannot "
                 "be published")
 
+    repeats = same_arm_repeat_tally(records)
+    provenance_lines = [
+        f"- Agreement floor provenance: **STIPULATED, not measured.** "
+        f"{fr['floor_provenance']}",
+        f"  The evidence for that is this artifact's own shape: {repeats['records']} "
+        f"record(s) over {repeats['cells']} distinct `(row_id, compressor, budget)` "
+        f"cell(s), max multiplicity {repeats['max_multiplicity']}, so it holds no repeat of "
+        "any arm that a spread of agreement could be taken from.",
+    ] if stipulated else []
+
     row_ids = sorted({str(r["row_id"]) for r in records if r.get("row_id")})
     routes = sorted({str(r["engine_route"]) for r in records if r.get("engine_route")})
     counts = skips or {}
+    if counts and not skips_source:
+        # Clause 3's structural half: the note may print a skip count only if it can say
+        # which harvest produced it. A tally handed over in memory with no file and no name
+        # is a number attached to no run, which is what the four named gaps replace.
+        raise ReportRefused(
+            "a harvest tally with no named source: pass `skips_source` (the file "
+            "`--skips` read, or a name for the harvest run), or pass no tally at all and "
+            "the note prints four named gaps")
 
     lines: list[str] = [
         f"# Observation compression: the budget frontier — {date}",
@@ -2052,6 +2147,7 @@ def render_note(records: Sequence[dict], *, corpus, skips: dict | None = None,
         f"- Engine route(s): {', '.join(f'`{r}`' for r in routes) or NOT_RECORDED}",
         f"- Readout shape: {READOUT_SHAPE}",
         f"- {NO_STABLE_LOGPROB_LINE}",
+        *provenance_lines,
         "",
         f"## Pinned rows ({len(row_ids)})",
         "",
@@ -2065,11 +2161,22 @@ def render_note(records: Sequence[dict], *, corpus, skips: dict | None = None,
     for rid in row_ids:
         lines.append(f"| `{rid}` | `{src}` | {size:,} |")
 
+    # The section's own attribution, and the reason it cannot be one fixed sentence: the
+    # #4770 triage found that a publish-date re-harvest cannot reproduce the tally for a
+    # corpus cut months earlier, because `harvest` reads live `*.json` session records and
+    # retention has gzipped most of that tree (38 live against 4,013 archived in the pinned
+    # Sep-2026 range). So the old line asserted a re-derivation on the publish date while
+    # printing four gaps — the false measurement in the sentence rather than the number.
     lines += ["", "## Harvest skips", "",
-              "The four buckets `HarvestSkips.as_dict()` prints, re-derived by running",
-              "`harvest` against the sessions directory on the publish date. A bucket with",
-              "no tally prints as a named gap and never as 0, because 0 is the claim that",
-              "the harvest skipped nothing.", ""]
+              "The four buckets `HarvestSkips.as_dict()` prints. A bucket with no tally",
+              "prints as a named gap and never as 0, because 0 is the claim that the harvest",
+              "skipped nothing.", ""]
+    if counts:
+        lines.append(f"- Tally source: `{skips_source}` — the harvest run this tally came "
+                     "from. Every count below is that run's, and no other.")
+    else:
+        lines.append("- Tally source: none. `report` was given no harvest tally, so this "
+                      "section publishes no count for any bucket and claims no harvest ran.")
     for reason in HARVEST_SKIP_REASONS:
         value = counts.get(reason)
         lines.append(f"- {reason} {_fig(value, '{}') if value is not None else SKIP_GAP_LABEL}")
@@ -2082,7 +2189,11 @@ def render_note(records: Sequence[dict], *, corpus, skips: dict | None = None,
               "route is the weaker measurement, which is why the tally is published above",
               "the verdicts and not in a footnote."]
 
-    reached = (f"full arm reached the floor {floor}." if measured else
+    reached = (f"full arm reached a STIPULATED floor of {floor} — a bar this publication "
+               "adopted, not a spread it measured, so clearing it is a comparison against "
+               "an unmeasured threshold (see the provenance line above)."
+               if stipulated else
+               f"full arm reached the floor {floor}." if measured else
                f"full arm reached a floor that was {FLOOR_UNMEASURED_LABEL}, so this "
                "section names no budget.")
     lines += ["", "## Frontier", "",
@@ -2100,9 +2211,12 @@ def render_note(records: Sequence[dict], *, corpus, skips: dict | None = None,
             lines.append(f"- {compressor}: {FLOOR_UNMEASURED_VERDICT}")
             continue
         clear = entry.get("clearing_budget")
-        lines.append(f"- {compressor}: smallest preserving budget: {clear:.2f}"
-                     if clear is not None
-                     else f"- {compressor}: no budget reached the floor {floor}")
+        if clear is not None:
+            lines.append(f"- {compressor}: smallest preserving budget: {clear:.2f}")
+        elif stipulated:
+            lines.append(f"- {compressor}: no budget reached the stipulated floor {floor}")
+        else:
+            lines.append(f"- {compressor}: no budget reached the floor {floor}")
     beaten = False
     for compressor in COMPRESSORS:
         entry = front.get(compressor)
@@ -2113,6 +2227,14 @@ def render_note(records: Sequence[dict], *, corpus, skips: dict | None = None,
         lines.append(f"- {compressor}: beats {RUNG4} at matched budget: {beats}")
     if not beaten:
         lines.append(f"- {NO_PRESERVING_BUDGET_LINE}")
+    elif measured and not any(e.get("clearing_budget") is not None
+                              for e in front.values() if e):
+        # A `beats` line survives a floor nothing reached, because `_dominates` compares ΔCE
+        # and never reads the floor. On the Nov-26 run that gap is the difference between a
+        # result and an artefact of the tie: every cell posts agreement 0.000, so each arm
+        # ties rung 4 on the ranking axis and wins only on ΔCE — inside the spread #4507
+        # measured off the same record. The note has to say which axis decided it.
+        lines.append(f"- {FLOOR_UNCLEARED_DOMINANCE_LINE.format(RUNG4)}")
 
     lines += ["", "## Per-budget cells", "",
               "`ΔCE mean` is the candidate arm's action-span cross-entropy minus the full",
@@ -2141,29 +2263,40 @@ def render_note(records: Sequence[dict], *, corpus, skips: dict | None = None,
                 f", mean retained {_fig(cell.get('mean_tokens_retained'), '{:.0f}')} chars"
                 f" ({READOUT_SHAPE})")
 
+    # Three faithful-details rules, all of them clause 5: the command block must RE-RUN to
+    # the bytes above. `--skips` is printed only when a tally was actually published, or a
+    # reader who copy-pasted it would hand the note a tally it never had and call the
+    # differing file the same measurement. A stipulated floor is reproduced with its
+    # provenance verbatim, because the provenance is printed in the header and dropping it
+    # would re-render the same number in the measured voice. And an unmeasured floor is
+    # never reproduced as a number: the command that published this note took a floor, and a
+    # reader who re-ran it with `None` would get a different file and call it a check.
+    repro_skips = " --skips <skips.json>" if counts else ""
+    repro_floor = (f"--floor {floor} --floor-stipulated '{fr['floor_provenance']}'"
+                   if stipulated else
+                   f"--floor {floor if measured else '<the measured spread>'}")
     lines += ["", "## Reproduce", "", "```",
               "eval/run_observation_compression_eval.py score --corpus <corpus.yaml> \\",
               "    --compressor <name> --budget <frac> --out <run.jsonl>   # once per arm",
               "eval/run_observation_compression_eval.py harvest --out <corpus.yaml> \\",
               "    # prints the scanned row count and the four skip buckets; save",
-              "    # HarvestSkips.as_dict() as <skips.json> for the line below",
+              "    # HarvestSkips.as_dict() as <skips.json> for the line below -- a note",
+              "    # prints a count only beside the run it came from, or prints gaps",
               "eval/run_observation_compression_eval.py report --run <run.jsonl> \\",
-              # An unmeasured floor is never reproduced as a number: the command that
-              # published this note took a floor, and a reader who re-ran it with `None`
-              # would get a different file and call it the same measurement.
-              f"    --corpus <corpus.yaml> --skips <skips.json> "
-              f"--floor {floor if measured else '<the measured spread>'}",
+              f"    --corpus <corpus.yaml>{repro_skips} {repro_floor}",
               "```", ""]
     return "\n".join(lines)
 
 
 def write_note(run, corpus, *, out_dir=None, skips=None, floor: float | None,
-               date: str = "") -> Path:
+               date: str = "", floor_provenance: str = "") -> Path:
     """Render the note and put it in `eval/measurements/`, returning the path written.
 
     `floor` is `render_note`'s, including `None` for a floor nobody measured; the `report`
     CLI keeps that argument required, so an unmeasured note only reaches disk through a
-    caller that asked for it by name.
+    caller that asked for it by name. `floor_provenance` is `render_note`'s stipulation
+    reason, and `skips_source` is implicit here: the tally's own file path, which is the
+    only attribution a `--skips` publish can honestly give.
 
     The text is complete before anything touches disk, so a `ReportRefused` leaves no
     half-note behind. `date` defaults to today in UTC — the note's filename is a citation
@@ -2173,7 +2306,8 @@ def write_note(run, corpus, *, out_dir=None, skips=None, floor: float | None,
     counts = load_skips(skips)
     stamp = date or datetime.now(timezone.utc).date().isoformat()
     text = render_note(records, corpus=corpus, skips=counts, floor=floor, date=stamp,
-                       run_path=Path(run))
+                       run_path=Path(run), skips_source=Path(skips) if skips else None,
+                       floor_provenance=floor_provenance)
     target = Path(out_dir) if out_dir else NOTE_DIR
     target.mkdir(parents=True, exist_ok=True)
     path = target / f"{NOTE_STEM}-{stamp}.md"
@@ -2235,6 +2369,17 @@ def main(argv: Sequence[str] | None = None) -> int:  # pragma: no cover - CLI
                     help="agreement floor from the full-arm self-consistency repeats; "
                          "required, because a silently-zero floor would publish a "
                          "compressor that agrees on nothing as preserving the action")
+    rp.add_argument("--floor-stipulated", default=None, nargs="?", const="",
+                    metavar="PROVENANCE",
+                    help="declare that --floor was STIPULATED for this publication rather "
+                         "than measured from >=3 same-arm repeats, and say why in "
+                         "PROVENANCE. The note then prints the number in "
+                         f"{FLOOR_STIPULATED_VOICE.format('<value>')}"
+                         " beside the repeat tally read off the run record, never in the "
+                         "measured voice, and the Reproduce block carries the provenance "
+                         "verbatim so a re-run is byte-identical (avoid apostrophes). "
+                         "Omit it only when the floor really was measured: this flag is "
+                         "what keeps an adopted bar from reading as a measurement (#4770)")
     rp.add_argument("--date", default="", help="YYYY-MM-DD stamp; defaults to today (UTC)")
     rp.add_argument("--out-dir", default="", help=f"default {NOTE_DIR}")
 
@@ -2242,11 +2387,21 @@ def main(argv: Sequence[str] | None = None) -> int:  # pragma: no cover - CLI
 
     if args.cmd == "report":
         try:
+            if args.floor_stipulated is not None and not args.floor_stipulated.strip():
+                # `--floor-stipulated` with no PROVENANCE is the worst case this flag can
+                # receive: the operator reached for the honesty switch and got the DEFAULT,
+                # which is the measured voice. Refusing is the only answer that cannot ship
+                # an unexplained number.
+                raise ReportRefused(
+                    "--floor-stipulated needs a PROVENANCE: say why the floor is a "
+                    "stipulated bar (what it is a bar for, and why no repeat measured it). "
+                    "A bare flag would publish the number in the measured voice anyway")
             printed = write_note(
                 Path(args.run), Path(args.corpus),
                 out_dir=Path(args.out_dir) if args.out_dir else None,
                 skips=Path(args.skips) if args.skips else None,
-                floor=args.floor, date=args.date)
+                floor=args.floor, date=args.date,
+                floor_provenance=args.floor_stipulated or "")
         except ReportRefused as exc:
             print(f"REFUSED: {exc}", file=sys.stderr)
             return 2

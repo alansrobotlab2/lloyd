@@ -2024,3 +2024,309 @@ def test_an_explicit_zero_floor_still_names_a_clearing_budget_on_both_doors(
     assert R.FLOOR_UNMEASURED_LABEL not in note, note
     for c in R.COMPRESSORS:
         assert f"- {c}: smallest preserving budget: {R.BUDGETS[0]:.2f}" in note, c
+
+
+# ---------------------------------------------------------------------------
+# #4770 — publishing the frontier note from the landed run record, honestly
+# ---------------------------------------------------------------------------
+#
+# The item is a publication, so it has two seams this block crosses: the CLI's flags
+# arriving at the bytes on disk (`report --floor-stipulated` must be able to change the
+# VOICE of a number `report --floor` supplies, and refuse to when it has no reason to
+# change it with), and the committed note being re-derivable from the artifact it cites
+# rather than from this file's own strings. Both are exercised below against
+# `eval/measurements/observation-compression-2026-12-02.md`, which is repo content.
+
+#: The run record and the corpus the published note cites. `~/lloyd-data/eval-out/` is
+#: REPORT ONLY to the retention sweep and held at any age (#4741), so this is the
+#: artifact's durable home and not a scratch directory. A node below that cannot read it
+#: means the published note has stopped being re-derivable, which is exactly what the
+#: note's own Reproduce block promises against.
+EVAL_OUT = Path.home() / "lloyd-data" / "eval-out"
+FRONTIER_RUN = EVAL_OUT / "obs-comp-frontier-48-k0-2026-11-26.jsonl"
+FRONTIER_CORPUS = EVAL_OUT / "obs-comp-corpus-200rows.yaml"
+CORPUS_200ROWS_BYTES = 11_646_966
+
+PUBLISHED_DATE = "2026-12-02"
+PUBLISHED_NOTE = (ROOT / "eval" / "measurements"
+                  / f"observation-compression-{PUBLISHED_DATE}.md")
+PINNED_48 = (ROOT / "eval" / "measurements"
+             / "observation-compression-frontier-sample-48.txt")
+
+#: The bar `report` was given and the reason published beside it, verbatim as passed. No
+#: apostrophes: the note's Reproduce block quotes it in single quotes.
+PUBLISHED_FLOOR = "0.9"
+PUBLISHED_PROVENANCE = (
+    "The agreement floor was not measured: this record holds no repeat of any arm, and "
+    "the full-arm self-consistency spread item 4507 measured off it is in nats, a "
+    "different quantity from a rate, so no spread of agreement exists to derive a floor "
+    "from. 0.9 is adopted here as the bar meaning nine of ten scored rows must keep the "
+    "recorded next action")
+
+needs_frontier_artifacts = pytest.mark.skipif(
+    not (FRONTIER_RUN.is_file() and FRONTIER_CORPUS.is_file()),
+    reason=f"the published note cites {FRONTIER_RUN} and {FRONTIER_CORPUS}; both live in "
+    "eval-out, which the retention sweep holds at any age, so a skip here means the run "
+    "record or its corpus has actually gone missing and the note can no longer be re-run")
+
+
+def _published_note_text() -> str:
+    assert PUBLISHED_NOTE.is_file(), (
+        f"{PUBLISHED_NOTE.relative_to(ROOT)} is not on disk: this item is a publication, "
+        "so the committed note IS the thing under test")
+    return PUBLISHED_NOTE.read_text(encoding="utf-8")
+
+
+def _report_of_published_inputs(out_dir: Path) -> int:
+    """Re-run the exact `report` the committed note's Reproduce block documents."""
+    return R.main(["report", "--run", str(FRONTIER_RUN), "--corpus", str(FRONTIER_CORPUS),
+                   "--floor", PUBLISHED_FLOOR, "--floor-stipulated", PUBLISHED_PROVENANCE,
+                   "--date", PUBLISHED_DATE, "--out-dir", str(out_dir)])
+
+
+@needs_frontier_artifacts
+def test_the_published_note_is_tracked_and_names_all_48_rows_with_their_corpus():
+    """#4770 clause 1: the note is repo content and its header makes every id re-checkable.
+
+    Tracked, not merely present: an untracked file in a working tree is a note nobody can
+    check out, and the item's premise was that the render existed only in scratch. Then the
+    header table: each of the 48 pinned ids on a line that also names the corpus file and
+    its byte size, because a row id with no file beside it cannot be re-cut and the two
+    corpora in that directory share a name pattern.
+    """
+    tracked = subprocess.run(["git", "ls-files", "--error-unmatch",
+                              str(PUBLISHED_NOTE.relative_to(ROOT))],
+                             cwd=ROOT, capture_output=True, text=True)
+    assert tracked.returncode == 0, (
+        f"`git ls-files --error-unmatch` says {PUBLISHED_NOTE.name} is not tracked: "
+        f"{tracked.stderr.strip()}")
+    assert FRONTIER_CORPUS.stat().st_size == CORPUS_200ROWS_BYTES, (
+        "the corpus the note cites has changed size, so the note's byte figure is stale")
+
+    note = _published_note_text()
+    pinned = [ln.strip() for ln in PINNED_48.read_text(encoding="utf-8").splitlines()
+              if ln.strip() and not ln.startswith("#")]
+    assert len(pinned) == 48, f"the pinned sample holds {len(pinned)} ids, not 48"
+    tabled = re.findall(r"^\| `([^`]+)` \| `[^`]*` \| ", note, re.M)
+    assert sorted(tabled) == sorted(pinned), (
+        "the note's row-id table is not the pinned sample: "
+        f"missing {sorted(set(pinned) - set(tabled))}, extra "
+        f"{sorted(set(tabled) - set(pinned))}")
+    for line in note.splitlines():
+        if line.startswith("| `"):
+            assert str(FRONTIER_CORPUS) in line and f"{CORPUS_200ROWS_BYTES:,}" in line, line
+
+
+@needs_frontier_artifacts
+def test_rerunning_report_on_the_same_jsonl_floor_and_date_reproduces_the_note(tmp_path):
+    """#4770 clause 5: the committed .md is what its own Reproduce command renders.
+
+    Rendered twice into two directories, then compared to the committed bytes. The pair of
+    fresh renders pins determinism (no timestamp, no dict order, no cwd leaking into the
+    text); the comparison to the committed file pins that what shipped is that render and
+    not a hand-edit of it, which is the only way a measurement note stays a measurement.
+    """
+    assert len(_records(FRONTIER_RUN)) == 432, (
+        "the run record is no longer the 432-cell artifact the note was published from")
+    first, second = tmp_path / "a", tmp_path / "b"
+    for out in (first, second):
+        assert _report_of_published_inputs(out) == 0, "report refused to re-render"
+        assert (out / PUBLISHED_NOTE.name).is_file()
+    re_rendered = (first / PUBLISHED_NOTE.name).read_bytes()
+    assert re_rendered == (second / PUBLISHED_NOTE.name).read_bytes(), (
+        "`report` is not deterministic across two runs of one command")
+    assert re_rendered == PUBLISHED_NOTE.read_bytes(), (
+        "the committed note is not the bytes `report` renders from the same JSONL, floor "
+        "and date — it was edited after rendering, or the renderer moved")
+
+
+def test_a_stipulated_floor_never_takes_the_measured_voice(tmp_path):
+    """#4770 clause 2: a supplied floor has two histories and one voice belongs to only one.
+
+    `frontier()` used to answer "was a floor supplied", which let a bar someone ADOPTED
+    print as `an agreement floor of 0.9` — the voice #4507 earned by scoring the full arm
+    repeatedly and taking the spread. #4770's triage found the only two publishes that left
+    were both false: `0.9` in that voice asserted a measurement no artifact supports, and
+    `0.0` named a smallest preserving budget for every arm on agreement that is 0.000. So a
+    stipulated floor gets its own voice AND its own flag, and the arithmetic is untouched:
+    adopting a bar changes how it is named, never which budget clears it.
+    """
+    run, corpus = _note_run(tmp_path, cand_nll_by_compressor={
+        R.RUNG4: 1.5, R.EXTRACTIVE: 1.2, R.SUMMARY: 2.5})
+    agg = R.aggregate(_records(run))
+
+    measured = R.frontier(agg, floor=NOTE_FLOOR)
+    assert measured["floor_measured"] is True and measured["floor_stipulated"] is False
+    assert R.floor_clause(measured) == f"an agreement floor of {NOTE_FLOOR}", (
+        "a floor with no provenance stopped printing in the measured voice, which is the "
+        "voice a measured floor is entitled to")
+
+    adopted = R.frontier(agg, floor=NOTE_FLOOR, floor_provenance="a bar for this note")
+    assert adopted["floor_measured"] is True and adopted["floor_stipulated"] is True
+    assert adopted["floor_provenance"] == "a bar for this note"
+    assert R.floor_clause(adopted) == f"a stipulated agreement floor of {NOTE_FLOOR}"
+    assert R.floor_clause(adopted) != R.floor_clause(measured), (
+        "the stipulated voice and the measured voice are the same sentence")
+    assert ({c: e["clearing_budget"] for c, e in adopted["compressors"].items()}
+            == {c: e["clearing_budget"] for c, e in measured["compressors"].items()}), (
+        "declaring a floor stipulated changed which budget clears it: provenance is a "
+        "statement about the number, not a different threshold")
+    assert R.frontier(R.aggregate(_records(run)), floor=None)["floor_stipulated"] is False
+
+    note = _note_text(tmp_path, run, corpus, floor=NOTE_FLOOR,
+                      floor_provenance="a bar for this note", date="2026-11-26")
+    assert f"a stipulated agreement floor of {NOTE_FLOOR}" in note, note
+    assert "an agreement floor of" not in note, (
+        "a stipulated floor reached the note in the measured voice anyway")
+    assert "STIPULATED, not measured" in note and "a bar for this note" in note
+    assert "max multiplicity 1" in note, (
+        "the note asserts a stipulation without the artifact shape that shows why: the "
+        "same-arm repeat tally read off these very records")
+    assert R.FLOOR_UNMEASURED_LABEL not in note
+
+    unprovenanced = _note_text(tmp_path, run, corpus, floor=NOTE_FLOOR, date="2026-11-26")
+    assert f"at an agreement floor of {NOTE_FLOOR}." in unprovenanced
+    # Scoped to the renderings, not the whole file: this fixture's own tmp path carries
+    # this node's name, so a substring sweep over the text would flag the directory.
+    assert R.FLOOR_STIPULATED_VOICE.format(NOTE_FLOOR) not in unprovenanced
+    assert "STIPULATED, not measured" not in unprovenanced, (
+        "a floor with no stated provenance was labelled as one, which grants the label "
+        "to every publish that forgets to pass it")
+    assert "- Tally source: none" in unprovenanced
+
+
+def test_report_publishes_a_stipulated_floor_only_with_a_stated_reason(tmp_path, capsys):
+    """#4770 clause 2, across the CLI seam: the flag reaches the bytes, or the run refuses.
+
+    Three doors, all of them the ones an operator actually stands at. A bare
+    `--floor-stipulated` is the worst input this flag can receive — the honesty switch
+    reached for and left empty, which would print the number in the measured voice anyway
+    — so it exits 2 and writes nothing. With a reason the note lands carrying that reason
+    and the stipulated voice. And `--floor` is still required, so the new flag cannot become
+    the way a floorless note reaches disk (#4768).
+    """
+    run, corpus = _note_run(tmp_path)
+    out = tmp_path / "measurements"
+
+    assert R.main(["report", "--run", str(run), "--corpus", str(corpus),
+                   "--date", "2026-11-26", "--out-dir", str(out), "--floor", "0.9",
+                   "--floor-stipulated"]) == 2, (
+        "an empty --floor-stipulated published, in the measured voice it exists to avoid")
+    assert "--floor-stipulated needs a PROVENANCE" in capsys.readouterr().err
+    assert not (out / "observation-compression-2026-11-26.md").exists(), (
+        "the refusal still wrote a note")
+
+    rc = R.main(["report", "--run", str(run), "--corpus", str(corpus),
+                 "--date", "2026-11-26", "--out-dir", str(out), "--floor", "0.9",
+                 "--floor-stipulated", "adopted as the bar for this note"])
+    assert rc == 0, capsys.readouterr().err
+    text = (out / "observation-compression-2026-11-26.md").read_text(encoding="utf-8")
+    assert "a stipulated agreement floor of 0.9" in text
+    assert "an agreement floor of" not in text
+    assert "adopted as the bar for this note" in text
+    assert "--floor-stipulated 'adopted as the bar for this note'" in text, (
+        "the Reproduce block dropped the provenance, so re-running it would render the "
+        "same number in the measured voice and be called the same measurement")
+
+    with pytest.raises(SystemExit) as got:
+        R.main(["report", "--run", str(run), "--corpus", str(corpus),
+                "--out-dir", str(out)])
+    assert got.value.code == 2
+    assert "--floor" in capsys.readouterr().err, (
+        "`report` no longer requires a floor: the stipulation door opened the floorless one")
+
+
+def test_a_skip_count_never_prints_without_the_harvest_it_came_from(tmp_path):
+    """#4770 clause 3: a count needs its run named, and four gaps need no run at all.
+
+    `harvest` enumerates live `*.json` session records, and retention has gzipped most of
+    the tree the Nov-16 corpus was cut from (38 live against 4,013 archived in the pinned
+    Sep-2026 range), so a publish-date re-harvest describes a nearly-empty directory and not
+    the harvest that made the corpus. The section used to assert that re-derivation in its
+    own prose while printing gaps; now the attribution is per-tally. A non-empty tally with
+    no named source is refused rather than silently attributed, a tally from a file prints
+    that file, and a publish with no tally claims no harvest ran.
+    """
+    run, corpus = _note_run(tmp_path)
+    counts = R.HarvestSkips(no_sidecar=0, below_min_bytes=12, no_tool_name=2,
+                            no_next_action=3).as_dict()
+    with pytest.raises(R.ReportRefused) as got:
+        R.render_note(_records(run), corpus=corpus, skips=counts, floor=NOTE_FLOOR,
+                      date="2026-11-26")
+    assert "no named source" in str(got.value), got.value
+    assert "harvest" in str(got.value).lower(), got.value
+
+    named = tmp_path / "harvest-2026-11-16.json"
+    named.write_text(json.dumps(counts), encoding="utf-8")
+    with_tally = _note_text(tmp_path, run, corpus, skips=named, date="2026-11-26")
+    assert f"- Tally source: `{named}`" in with_tally, with_tally
+    for reason in R.HARVEST_SKIP_REASONS:
+        assert f"{reason} {counts[reason]}" in with_tally, reason
+    assert R.SKIP_GAP_LABEL not in with_tally
+
+    gaps = _note_text(tmp_path, run, corpus, skips=None, date="2026-11-26")
+    assert "- Tally source: none" in gaps, gaps
+    assert gaps.count(R.SKIP_GAP_LABEL) == 4, gaps
+    for reason in R.HARVEST_SKIP_REASONS:
+        assert f"{reason} {R.SKIP_GAP_LABEL}" in gaps, reason
+    assert "re-derived by running" not in gaps, (
+        "the section went back to claiming a publish-date re-harvest it did not run")
+
+
+@needs_frontier_artifacts
+def test_the_published_note_states_the_floor_verdict_it_can_support():
+    """#4770 clause 4: no preserving budget is named on 0.000-agreement data, and the
+    matched-budget verdicts say which axis decided them.
+
+    Every one of the 432 cells posts agreement 0.000, so under the adopted 0.9 bar no arm
+    clears it and `no budget reached the stipulated floor 0.9` is the only per-compressor
+    statement the record supports. What it does support is a ΔCE comparison, and `_dominates`
+    reads ΔCE and never the floor — so two arms print `beats rung4_truncate: True` on a
+    complete agreement tie. #4507 ruled that exact headline down (only rung-4 clears the
+    noise floor; the win is inside the measured spread), and `report --floor`'s own help
+    calls a silently-zero floor bad because it publishes a compressor that agrees on nothing
+    as preserving the action. The note therefore prints the explicit verdict line, so a
+    reader cannot lift the two `True`s out as a result.
+    """
+    note = _published_note_text()
+    for compressor in R.COMPRESSORS:
+        assert (f"- {compressor}: no budget reached the stipulated floor "
+                f"{PUBLISHED_FLOOR}" in note), compressor
+    assert "smallest preserving budget" not in note, (
+        "a preserving budget was named under a floor no cell reached")
+    assert R.FLOOR_UNCLEARED_DOMINANCE_LINE.format(R.RUNG4) in note, (
+        "the matched-budget verdicts printed without the line saying they are ΔCE at an "
+        "agreement tie")
+    assert R.FLOOR_UNMEASURED_LABEL not in note, (
+        "a floor was supplied for this publish; calling it UNMEASURED in that same voice "
+        "is #4768's refusal for a different state than this one")
+
+
+def test_a_stipulated_zero_floor_still_names_budgets_and_says_it_was_adopted(tmp_path):
+    """#4770 clause 2's arithmetic boundary: the flag is a voice, never a veto.
+
+    A floor of 0.0 is cleared by every cell of any run, whatever agreement those cells post,
+    which is why #4768 made `report --floor` required instead of defaulted. An operator who
+    now stipulates 0.0 therefore still gets a smallest preserving budget for all three arms —
+    the flag must not quietly suppress a verdict it was only given to name honestly. What the
+    flag guarantees is that the number cannot read as a measurement: stipulated voice, stated
+    reason, and the record's own repeat tally beside it. This node pins that pair together so
+    a later edit cannot keep the budget lines and drop the disclosure.
+    """
+    run, corpus = _note_run(tmp_path)
+    assert all(a["agreement_rate"] == 1.0
+               for a in R.aggregate(_records(run)).values()), (
+        "this fixture's arms stopped agreeing on every row, which is the shape that makes "
+        "a 0.0 floor name a budget for all three arms")
+    out = tmp_path / "m"
+    assert R.main(["report", "--run", str(run), "--corpus", str(corpus),
+                   "--date", "2026-11-26", "--out-dir", str(out), "--floor", "0.0",
+                   "--floor-stipulated", "adopted with no spread to derive it from"]) == 0
+    note = (out / "observation-compression-2026-11-26.md").read_text(encoding="utf-8")
+    for compressor in R.COMPRESSORS:
+        assert (f"- {compressor}: smallest preserving budget: {R.BUDGETS[0]:.2f}"
+                in note), compressor
+    assert "a stipulated agreement floor of 0.0" in note
+    assert "an agreement floor of" not in note
+    assert "adopted with no spread to derive it from" in note
+    assert "max multiplicity 1" in note
