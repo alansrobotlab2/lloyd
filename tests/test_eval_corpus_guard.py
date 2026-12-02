@@ -5201,7 +5201,29 @@ STALE_COLLECTION_COUNT = "15" + " collections"
 #: `git show a862ab3a:eval/run_eval.py` is byte-identical here. So the hop is structural:
 #: the squashed landing owes it again at the landed `main` commit (precedent `c6c07ab0`),
 #: and until then the leg reads red as it already reads on `main` today (`6e045fb8`).
-RUN_EVAL_CODE_ANCHOR = "a862ab3a"
+#:
+#: #4710 moves it a twelfth time, and moves only the stamp. No line of `eval/run_eval.py`
+#: differs between `7e8fb5dc` and this tree, so the executable projection and both corpus
+#: function bodies below are `7e8fb5dc`'s own bytes — this round changes no harness code, it
+#: repairs the name that points at them. It names `7e8fb5dc`, the landed `main` commit that
+#: #4715's `a862ab3a` became when the landing squashed it: exactly the owed leg the two
+#: paragraphs above predict, and the same one #4606 paid (`af6d7213`). One commit is enough
+#: here for the reason #4606 gave — a stamp naming an ALREADY-landed sha cannot be rewritten
+#: by the landing of the commit that carries it, which is what made the eighth and tenth
+#: stamps fragile.
+#:
+#: That the old name was past hop-behind is measured, not assumed: at this round's base
+#: `5081625d`, `git merge-base --is-ancestor a862ab3a HEAD` exits 1 AND
+#: `git for-each-ref --contains a862ab3a --format='%(refname)'` prints nothing at all, so
+#: #4715's round ref had already been rotated away by `ledger.py::_rotate_refs` when this was
+#: read and the only thing keeping the `git show` assertions below green was a loose object
+#: that `git cat-file -t a862ab3a` still resolves. That is #4580's shape one rotation further
+#: along: the projection green, the lineage the prose asserted already gone, and the
+#: reachability node the only thing reading the difference.
+#: Verify: `git merge-base --is-ancestor 7e8fb5dc HEAD` exits 0;
+#: `git diff 7e8fb5dc HEAD -- eval/run_eval.py` is empty;
+#: `git log -1 --format=%h 7e8fb5dc` prints the short sha this constant carries.
+RUN_EVAL_CODE_ANCHOR = "7e8fb5dc"
 
 #: Two lines of the #1599 block that were already correctly dated on 2026-10-22 and
 #: that #3166's one-sentence edit leaves byte-identical. Quoted in full because
