@@ -25,6 +25,7 @@ that actually explains why the vanished twelve cannot be accounted for.
 from __future__ import annotations
 
 import re
+from datetime import datetime, timedelta
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -654,3 +655,193 @@ def test_the_name_date_gap_the_sentence_records_is_still_the_store():
     assert named(r"202609(2[2-9]|30)"), (
         "the post-window flank is empty as well, so the discontinuity §8 records "
         "is no longer bounded by anything")
+
+
+# ---------------------------------------------------------------------------
+# #4732 — the rotation window is a reading, and a reading rots
+# ---------------------------------------------------------------------------
+#
+# The page said "oldest backup dated 2026-11-05, measured 2026-11-16, about eleven
+# days of traffic". Re-measured 2026-11-30 with
+# `ls -la --time-style=full-iso ~/lloyd-data/logs/server.log*`: eleven files
+# (`server.log` plus `.1`–`.10`), oldest `server.log.10` at mtime
+# 2026-11-21 07:42:55 -0800, so the window reached 9 days back and the backup the
+# page named by date was no longer in the store. The span is a box state traffic
+# volume moves — :486's own docstring says the owed-check re-derives it — so what
+# these nodes hold is not a permanent number. They hold that both window figures
+# carry ONE reading date, that the reach is stated in digits the ceiling node
+# accepts, that the page says which property of the store the reach is read off,
+# and that the quoted access line is a well-formed id inside the window it is
+# quoted from. None of them reads `~/lloyd-data/logs/`, on purpose: a reach figure
+# ages a day every day and a quoted id leaves the window when its file rotates, so
+# a node that measured either would redden the suite for a fact owed-check has not
+# reached yet. Those two are same-day readings, and the commands that re-derive
+# them are named in the messages.
+
+
+def _bound_sentences(para: str) -> list[str]:
+    """The rotation/backup sentence set, selected exactly as the #4114 ceiling node
+    above selects it (`"rotation" in s or "backup" in s`), so a sentence added to
+    that set is graded by both files without either one re-deciding the boundary.
+    """
+    return [s for s in _sentences(para) if "rotation" in s or "backup" in s]
+
+
+def test_the_window_carries_one_reading_date_and_no_backup_that_rotated_out():
+    """Clauses 1 and 2. A named backup date is the most rot-prone thing a page can
+    write: it is a filename's mtime, and the rotation moves it on its own. The
+    2026-11-16 reading named `2026-11-05`, and by 2026-11-30 no retained file
+    carried that date — the oldest was `server.log.10`, closed 2026-11-21. What has
+    to survive a re-date is the pairing: the absence and the reach are one `ls` of
+    one directory on one day, so two different reading dates in the same two
+    sentences mean one of them is already stale.
+    """
+    s8 = _flat(_section("8. The history split"))
+    assert "2026-11-05" not in s8, (
+        "§8 names a backup by a date the store no longer holds — re-derive with "
+        "`ls -la --time-style=full-iso ~/lloyd-data/logs/server.log*` and re-date "
+        "both figures together, because a named backup outside the window reads as "
+        "evidence and measures the reader's span wrong (#4732)")
+    para = _census_paragraph()
+    bound = _bound_sentences(para)
+    assert bound, "the paragraph stopped bounding the witness by rotation"
+    joined = " ".join(bound)
+    measured = re.search(r"[Mm]easured (20\d\d-\d\d-\d\d)", joined)
+    assert measured, (
+        "the reach lost the day it was measured; the span moves with traffic "
+        "volume, so an undated reach is unreadable a week later: " + joined[:220])
+    read = re.search(r"read on (20\d\d-\d\d-\d\d)", joined)
+    assert read, (
+        "the absence sentence lost its read date; it names the same eleven "
+        "rotations the reach is measured over: " + joined[:220])
+    assert read.group(1) == measured.group(1), (
+        "the window figures disagree about when they were read — the absence on "
+        f"{read.group(1)}, the reach {measured.group(1)}. One directory listing "
+        "answers both, so they are re-dated together or one is stale (#4732)")
+    reach = re.search(r"~?(\d+) days", joined)
+    assert reach, (
+        "the reach left the digits-only form: the ceiling node above accepts "
+        "'eleven days' or ~?<n> days, and the number is what a reader of a "
+        "nine-day gap actually needs. Re-derive it as floor(now - mtime of the "
+        "oldest file in that ls): " + joined[:220])
+
+
+def test_the_rotation_sentences_anchor_the_reach_on_the_oldest_mtime():
+    """Clause 4. The reach has to say what it was read off, because the obvious
+    anchor is not there: uvicorn writes bare `INFO: ip:port - "METHOD path
+    HTTP/1.1" status` lines, so nothing inside a backup dates it. Measured 2026-11-30,
+    `grep -c -E '20[0-9][0-9]-[0-9][0-9]-[0-9][0-9][T ][0-9][0-9]:[0-9][0-9]'
+    server.log.10` returned 0 — no timestamp in the whole oldest file. A reader who
+    assumes access lines are timestamped reaches for a date that is not in the bytes
+    and reads the window as longer than it is.
+    """
+    para = _census_paragraph()
+    bound = _bound_sentences(para)
+    assert bound, "the paragraph stopped bounding the witness by rotation"
+    anchored = [s for s in bound if "mtime" in s]
+    assert anchored, (
+        "the rotation sentence set no longer names the anchor: the window's reach "
+        "comes from the oldest backup's mtime because a uvicorn access line carries "
+        "no timestamp at all, and without that sentence a reader looks for a date "
+        "inside the log and finds none (#4732): " + " ".join(bound)[:240])
+    claim = " ".join(anchored)
+    assert "oldest backup" in claim, claim[:220]
+    assert re.search(r"[Nn]o timestamp", claim), (
+        "the anchor sentence has to give the reason, not just the field: " + claim[:220])
+    assert "access line" in claim, (
+        "the reason is a property of the access line, so the sentence that states "
+        "it has to name it: " + claim[:220])
+    assert "only anchor" in claim, (
+        "the sentence has to close the alternative off, or a reader keeps looking: "
+        + claim[:220])
+
+
+def test_the_quoted_access_line_keeps_its_reading_date_and_sits_in_the_window():
+    """Clause 5. The path-side half of the asymmetry rests on one quoted access
+    line, and the line is a live-data claim: the 2026-11-16 reading quoted
+    `20261115_080153_iv1967`, and on 2026-11-30 `grep -c 20261115_080153_iv1967`
+    returned 0 in every one of the eleven retained files — the quoted traffic had
+    rotated out, so "this very router's retained traffic already shows the shape"
+    was false as written while still looking like a quotation. What a test can hold
+    without reading the log store is the shape of that claim: exactly one quoted
+    line, one well-formed session id in it, the day it was read on beside it, and
+    an id whose name-date falls inside the window the same paragraph states. That
+    the id is *still* in `~/lloyd-data/logs/server.log*` is the same-day reading the
+    reach figure travels with, and one grep re-derives both.
+    """
+    para = _census_paragraph()
+    quoted = [s for s in _sentences(para) if "PATCH /api/sessions/" in s]
+    assert len(quoted) == 1, (
+        f"the paragraph carries {len(quoted)} quoted PATCH access lines; the "
+        "asymmetry rests on one example, and each one is a live-data claim that "
+        "has to be re-derived at every re-date")
+    sent = quoted[0]
+    ids = re.findall(r"PATCH /api/sessions/(\d{8}_\d{6}_[A-Za-z0-9]+)/metadata", sent)
+    assert len(ids) == 1, f"the quoted line names {len(ids)} session ids: {sent[:220]}"
+    assert re.search(r"\b20\d\d-\d\d-\d\d\b", sent), (
+        "the quoted access line lost the day it was read from the store. The "
+        "sentence claims retained traffic shows the shape, and that is true only "
+        "as at a date — as the 2026-11-16 quotation proved by going stale: "
+        + sent[:220])
+    id_day = datetime.strptime(ids[0][:8], "%Y%m%d").date()
+    bound = _bound_sentences(para)
+    assert bound, "the paragraph stopped bounding the witness by rotation"
+    joined = " ".join(bound)
+    measured = re.search(r"[Mm]easured (20\d\d-\d\d-\d\d)", joined)
+    reach = re.search(r"~?(\d+) days", joined)
+    assert measured and reach, (
+        "the window figures this example has to sit inside are gone: " + joined[:220])
+    read_day = datetime.strptime(measured.group(1), "%Y-%m-%d").date()
+    assert read_day - timedelta(days=int(reach.group(1))) <= id_day <= read_day, (
+        f"the quoted id is named {id_day} while the paragraph's own window runs "
+        f"from {read_day - timedelta(days=int(reach.group(1)))} to {read_day}, so "
+        "the example cannot be inside the traffic it is quoted from — re-point it "
+        "at an id that greps in the retained files (#4732)")
+
+
+def test_the_stated_reach_is_the_gap_between_the_two_dates_the_paragraph_carries():
+    """Clause 2 and the second half of clause 1: the digits and the two dates in the
+    same sentence set have to agree with each other.
+
+    Neither figure here is re-derivable from the page — the reach comes from an
+    `ls -la --time-style=full-iso ~/lloyd-data/logs/server.log*` and the close date
+    from the same listing — so the only thing a test can hold without reading the
+    live store (which it must not: a reach pinned to today reddens tomorrow, and a
+    quoted id leaves the window when its file rotates) is their agreement. The 2026-11-16
+    reading stated `2026-11-05` and `eleven days` together and both were true that
+    day; by 2026-11-30 the date had rotated out while the digits kept reading like
+    evidence. One date arithmetic on the page's own two dates catches that pairing
+    whatever the store is doing: the reach is the gap between them, and the only ISO
+    dates the bound sentence set may carry are those two.
+    """
+    para = _census_paragraph()
+    bound = _bound_sentences(para)
+    assert bound, "the paragraph stopped bounding the witness by rotation"
+    joined = " ".join(bound)
+    measured = re.search(r"[Mm]easured (20\d\d-\d\d-\d\d)", joined)
+    closed = re.search(r"closed (?:on |)(20\d\d-\d\d-\d\d)", joined)
+    assert measured and closed, (
+        "the reach needs both of its dates on the page to be checkable at all: the "
+        "day it was measured and the day the oldest backup closed — " + joined[:240])
+    read_day = datetime.strptime(measured.group(1), "%Y-%m-%d").date()
+    closed_day = datetime.strptime(closed.group(1), "%Y-%m-%d").date()
+    reach = re.search(r"~?(\d+) days", joined)
+    assert reach, (
+        "the reach is not in the digits-only form the ceiling node above accepts "
+        "('eleven days' or ~?<n> days), so nothing here can be compared to the two "
+        "dates the same sentence names: " + joined[:240])
+    days = int(reach.group(1))
+    assert abs((read_day - closed_day).days - days) <= 1, (
+        f"the paragraph says {days} days of traffic but carries the dates "
+        f"{closed_day} (oldest backup closed) and {read_day} (measured), a gap of "
+        f"{(read_day - closed_day).days} — one day of tolerance is the floor of a "
+        "same-instant subtraction, more than that and the reach is a figure the "
+        "page's own dates do not support (#4732)")
+    extra = sorted({d for d in re.findall(r"\b20\d\d-\d\d-\d\d\b", joined)
+                    if d not in (measured.group(1), closed.group(1))})
+    assert not extra, (
+        f"the bound sentences name {extra}, dates outside the "
+        f"{closed_day} to {read_day} window they state — a backup dated outside the "
+        "window it is bounding reads to a reader as retained evidence of a longer "
+        "span, which is how the 2026-11-05 figure survived four weeks of rotation "
+        "(#4732)")

@@ -422,19 +422,25 @@ peer address, status — into `~/lloyd-data/logs/server.log`, the
 supervisor-captured stdout. The two routes are not equal witnesses. On the DELETE
 route the session id rides in the path, so its access line is a per-session record
 of which transcript went; this very router's retained traffic already shows the
-shape — `INFO: 127.0.0.1:42964 - "PATCH
-/api/sessions/20261115_080153_iv1967/metadata HTTP/1.1" 200 OK`. On the clear route
+shape, on the same 2026-12-01 reading the window figures below carry —
+`INFO: 127.0.0.1:54834 - "PATCH
+/api/sessions/20261130_140836_iva967/metadata HTTP/1.1" 200 OK`. On the clear route
 the id is in the request body, so the line names the route and never the session,
 and the handler answers `{"success": true}` whether or not a file was there, so
 even its 200 says nothing about a transcript. What is genuinely unwitnessed is the
 clear route alone, and only as to *which* session. No call to either route appears
-in any of the eleven rotations read on 2026-11-16. Nor is the record durable: that
+in any of the eleven rotations read on 2026-12-01. Nor is the record durable: that
 log and its ten `.N` backups are capped at `stdout_logfile_maxbytes=10MB` each
 (`agent-services/supervisor/conf.d/lloyd-backend.conf:49`), so the whole window is
-11 files of ~10 MB — oldest backup dated 2026-11-05, measured 2026-11-16, about
-eleven days of traffic, and an in-handler `logger` call would expire in the same
-rotation. That span, not the absence of a record, is why the twelve below can never
-be accounted for from here; this page records the emptiness and the missing witness
+11 files of ~10 MB — measured 2026-12-01, the oldest backup `server.log.10` closed
+on 2026-11-23, about 8 days of traffic. That reach is read off the oldest backup's
+mtime, not off its contents: a uvicorn access line carries no timestamp at all —
+0 ISO timestamps anywhere in `server.log.10` — so mtime is the only anchor for how
+far back the window reaches, and a reader who assumes a timestamped line computes a
+span longer than the bytes hold. An in-handler `logger` call would expire in the
+same rotation. That span, not the absence of a record, is why the twelve below can
+never be accounted for from here; this page records the emptiness and the missing
+witness
 and asserts no cause for the vanished twelve, one of which,
 `20260917_105134_autocode_029c`, exists under no suffix at all (#2651). The
 name-date witness is thinner than it looks: measured 2026-10-18 on the *name* date of every
