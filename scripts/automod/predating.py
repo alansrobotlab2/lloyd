@@ -19,8 +19,13 @@ fixes its polarity -- "only an INCREASE is reported" -- so weakening a
 pre-existing assertion, which is a DECREASE, is invisible to it by construction.
 `_tests_pass`' removed-file check judges EXISTENCE, and a file that survives with
 one assertion deleted exists perfectly. Lineage is the third axis and it needs no
-judgement of the test's text at all: it asks only whether the node existed before
-the round touched the file it lives in.
+judgement of the test's text: it asks only whether the node existed before the
+round touched the file it lives in. `skip_marks_at_base` is the one place where
+this module does read a test's text, and it reads only the BASE blob's decorators
+-- not to grade the round's editing, which stays the rung's, but to answer a
+question lineage cannot: WHOSE mark is this. A node can exist at base, in a file
+the round never touched, and still have been unmarked there, and those two states
+look identical to every other fact this module publishes.
 
 Three facts, all read from the run the rung already makes plus the base commit's
 own blobs -- no second pytest run, no model call, no network:
@@ -51,6 +56,15 @@ adds one legitimate test to a 200-node file quarantines those 199 predating node
 from the credit. Measured on the live tree 2026-11-24, the median round touched
 0.47% of the predating nodes (p90 1.21%, max 1.97% of 23,240 nodes), which is why
 file-level is the v1 and node-level is the v2 the item defers.
+
+A fourth fact, published by the caller and not by `predating_evidence`, because
+it is a question about a HOLE rather than about the run: `skip_marks_at_base` says
+which of a set of skipped node ids already carried a skip marker in the base
+commit's blob (#4783). Three counts and two excused terms is what the rung used to
+publish -- `predating_unexercised`, `predating_absent`, `predating_failed`, the
+floor-seed record's term and the baseline round's hidden-hole term -- and this adds
+a third excused term, `predating_base_inherited_skips`, with its own count and its
+own node list, for the skip a landing introduced and nobody ever recorded.
 
 `status` is the measurement's own shape, not a verdict:
 
@@ -226,6 +240,136 @@ def _test_functions(src: str) -> list[tuple[str, bool]]:
                           module_marked or any(m in src_decorators
                                                for m in EXCLUDED_MARKS)))
     return found
+
+
+#: The marks that make a node come back as `skipped`. `skipif` and `skip` are the two
+#: the item names; `xfail` rides along because `--junitxml` reports an xfail with the
+#: SAME `skipped` tag (`_read_report`: "which is what pytest writes for a skip AND for an
+#: xfail"), so a probe that recognised only the first two would newly refuse a predating
+#: node that has been xfailed since before the round existed — a fresh false refusal
+#: dressed up as a safety check.
+SKIP_CAUSING_MARKS: tuple[str, ...] = ("mark.skip", "mark.xfail")
+
+#: The in-body calls that skip a node with no decorator on it at all — half of what
+#: #4783 clause 2 calls "the `pytest.skip` this round added", and invisible to a probe
+#: that reads decorators only.
+SKIP_CALLS: tuple[str, ...] = ("pytest.skip", "pytest.xfail", "self.skipTest")
+
+
+def _call_root(expr: ast.expr) -> str:
+    """The dotted head of a call expression: `a.b(c)(d)` -> `a.b`, `name` -> `name`, else "".
+
+    A decorator and a call are both compared by their head rather than their whole text
+    because the same mark reaches a function three ways: spelled out
+    (`@pytest.mark.skipif(cond, reason=…)`), through an alias
+    (`@needs_frontier_artifacts`), and with arguments on the alias
+    (`@needs_gpu(reason=…)`).
+    """
+    node: ast.AST = expr
+    while isinstance(node, ast.Call):
+        node = node.func
+    return (ast.unparse(node)
+            if isinstance(node, (ast.Attribute, ast.Name)) else "")
+
+
+def _carries_skip(text: str) -> bool:
+    """Whether this source text spells one of `SKIP_CAUSING_MARKS`."""
+    return any(mark in text for mark in SKIP_CAUSING_MARKS)
+
+
+def _skip_marked_functions(src: str) -> dict[str, bool] | None:
+    """`{function_name: skip_marked}` for every `test*` def in `src`; None if unparsable.
+
+    A function counts as skip-marked when THIS text carries a mark that makes it report
+    `skipped`, by any of the three routes a marker actually arrives by: spelled out on
+    the function, bound to a module-level alias (`needs_frontier_artifacts =
+    pytest.mark.skipif(not (FRONTIER_RUN.is_file() and FRONTIER_CORPUS.is_file()), …)`,
+    the exact line the node that started #4783 carries at
+    `tests/test_observation_compression_eval.py:2071-2075`), or module-wide through
+    `pytestmark`. A function with no mark but a body that calls `pytest.skip()` is marked
+    too, by the same reading.
+
+    Deliberately narrow, because this function decides what a round is NOT charged for:
+    an alias IMPORTED from elsewhere is not in `aliases` and so reports unmarked, and a
+    marker assembled by a helper the file calls (`skip_unless(ARTIFACT)`) reports unmarked
+    unless the helper's own text is in this file. Every miss lands on the "still refused"
+    side, which is the side #4685 and #4711 were filed to keep the gate on. Where a name
+    is defined twice in one file the LAST definition wins, because that is the one Python
+    binds and the one whose marker decides whether the node runs.
+    """
+    try:
+        tree = ast.parse(src)
+    except (SyntaxError, ValueError, RecursionError):
+        return None
+    aliases: set[str] = set()
+    module_skip = False
+    assigns = [(node.targets, node.value) for node in tree.body
+               if isinstance(node, ast.Assign)]
+    while True:
+        grew = False
+        for targets, value in assigns:
+            names = {t.id for t in targets if isinstance(t, ast.Name)}
+            if names <= aliases or not _carries_skip(ast.unparse(value)):
+                continue
+            if "pytestmark" in names:
+                module_skip = True
+            aliases |= names
+            grew = True
+        if not grew:
+            break
+    marked: dict[str, bool] = {}
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) \
+                or not node.name.startswith("test"):
+            continue
+        hit = module_skip or any(_carries_skip(ast.unparse(d))
+                                 or _call_root(d) in aliases
+                                 for d in node.decorator_list)
+        if not hit:
+            hit = any(isinstance(c, ast.Call) and _call_root(c) in SKIP_CALLS
+                      for c in ast.walk(node))
+        marked[node.name] = hit
+    return marked
+
+
+def skip_marks_at_base(worktree: Path | str, base: str,
+                       node_ids: list[str]) -> dict[str, bool]:
+    """`{node_id: whether the BASE blob of its file already marks it skipped}` (#4783).
+
+    The question the `tests` rung's differential could not ask, and the reason a round
+    was refused for a skip a LANDED commit wrote: `excused` is built from prior rounds'
+    published hole lists only, and a node a landing ADDS, already marked, reaches none of
+    them — `predating.py`'s own quarantine counts a node only if the name existed at base
+    (`predating_evidence`: "a node the round wrote in a file it also edited is
+    round-authored, not excused predating evidence"), so the round that planted the skip
+    recorded it nowhere and every later round pays for it.
+
+    Three things keep this from being a widening:
+
+    * Nothing is excused that this function cannot SEE. An unreadable blob, an unparsable
+      blob, and a name the base blob does not carry all return False — the same rule the
+      quarantine count obeys two hundred lines above ("An unreadable or unparsable base
+      blob proves nothing, so nothing is counted"), and the reason a rename past the rail
+      (#4685) stays refused: the new name is absent at base, so False.
+    * Parametrised ids are matched on the function name (`test_x[a]` -> `test_x`), the
+      same strip the quarantine rule uses, so a param id cannot dodge the compare.
+    * The caller applies it only to files OUTSIDE the round's diff, so the blob it reads
+      is the blob at head too: a round that added a marker to a file touched it in, and
+      that file's nodes are quarantined evidence, not predating evidence.
+    """
+    out: dict[str, bool] = {}
+    per_file: dict[str, dict[str, bool] | None] = {}
+    for node_id in node_ids:
+        rel, _, name = str(node_id).partition("::")
+        if not rel or not name:
+            out[node_id] = False
+            continue
+        if rel not in per_file:
+            src = _blob(Path(worktree), base, rel)
+            per_file[rel] = _skip_marked_functions(src) if src is not None else None
+        fns = per_file[rel]
+        out[node_id] = bool(fns and fns.get(name.split("[")[0], False))
+    return out
 
 
 def _read_report(path: Path) -> tuple[list[dict], str]:

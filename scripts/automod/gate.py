@@ -4547,6 +4547,27 @@ class Gate:
                         if n not in excused and not _inherited(n)]
             new_absent = [f for f in absent
                           if f not in excused_absent and f not in hidden_paths]
+            # The third term, and the one that was missing (#4783). Both terms above read
+            # PRIOR ROUNDS' published lists, and a node a landing ADDS, already marked,
+            # reaches none of them: `predating.py` counts a node as quarantined only if the
+            # name existed at that round's base, so the round that planted a marked skip
+            # recorded it in no hole list, and every round based at or after it is refused
+            # for a mark it cannot have written. That is SM_20261202_112042's refusal —
+            # `newly forbidden node(s) (1):
+            # tests/test_observation_compression_eval.py::test_the_corpus_the_published_note_names_still_has_that_size`
+            # — a node `@needs_frontier_artifacts` marked in the round's own base blob.
+            # So the differential asks the base commit directly. Applied only to files
+            # OUTSIDE this round's diff (predating by construction, and asserted here
+            # rather than trusted), which is what keeps the term from ever excusing a mark
+            # the round itself wrote: in a file it edited, the marker would be IN the diff.
+            touched = self._touched_paths()
+            base_skipped = PR.skip_marks_at_base(
+                self.worktree, self.base,
+                [n for n in new_loss if n.split("::")[0] not in touched])
+            base_inherited = [n for n in new_loss if base_skipped.get(n)]
+            if base_inherited:
+                keep = set(base_inherited)
+                new_loss = [n for n in new_loss if n not in keep]
             # A hole the grading store already holds is inherited in the plainest sense
             # there is (#4742). The floor IS the record of "this node was already not
             # running", so a node it names is not this round's loss — but it must still be
@@ -4562,8 +4583,15 @@ class Gate:
             inherited_absent = [f for f in absent if f not in base["absent_files"]
                                 and f not in hidden_files and f in hidden_paths]
             counts["predating_inherited_skips"] = (len(inherited) + len(inherited_absent)
-                                                   + len(recorded))
-            counts["predating_inherited_skip_nodes"] = (recorded + inherited)[:50]
+                                                   + len(recorded) + len(base_inherited))
+            counts["predating_inherited_skip_nodes"] = (
+                recorded + inherited + base_inherited)[:50]
+            # Published apart as well as folded in, so a reader can tell WHICH of the three
+            # terms excused a node: the floor's record, the baseline's hidden hole and this
+            # base-blob marker are three different whys, and a figure that averages them
+            # cannot be audited back to a commit.
+            counts["predating_base_inherited_skips"] = len(base_inherited)
+            counts["predating_base_inherited_skip_nodes"] = base_inherited[:50]
             counts["predating_new_unexercised"] = new_loss[:PREDATING_LOSS_NODE_CAP]
             counts["predating_new_unexercised_total"] = len(new_loss)
             counts["predating_new_absent_files"] = new_absent[:50]
@@ -4586,6 +4614,25 @@ class Gate:
                 + (f" ({', '.join(sorted(recorded)[:5])})" if recorded else "")
                 + f" the loss floor of {base['round']} already records as unexercised") if (
                 recorded and not counts.get("predating_unexercised_truncated")) else ""
+            # The base-marker holes get a THIRD sentence and a third why, for the reason
+            # #4742 states: a reader told the wrong why goes looking in the wrong round.
+            # The floor says "the store already holds this"; the baseline clause below says
+            # "the baseline round could not see this"; this one says "the commit this round
+            # was graded on top of already carried the mark", and names that commit, because
+            # it is the one blob every later round reads and the only thing a reader can go
+            # and look at (`git show <base>:<file>`) to check the claim themselves.
+            base_note = (
+                "; excused "
+                + f"{len(base_inherited)} predating node(s)"
+                + " whose skip marker this round's own base commit "
+                + f"{self.base[:10]} already carries on that function, in a file this "
+                  "round's diff does not touch — the mark is not this round's, and no "
+                  "round based at or after that commit can have written it: "
+                + ", ".join(sorted(base_inherited)[:_DETAIL_LIST_MAX_IN_PROSE])
+                + (f", +{len(base_inherited) - _DETAIL_LIST_MAX_IN_PROSE} more (all in "
+                   "data.predating_base_inherited_skip_nodes)"
+                   if len(base_inherited) > _DETAIL_LIST_MAX_IN_PROSE else "")
+            ) if base_inherited else ""
             excused_parts = []
             if inherited:
                 excused_parts.append(
@@ -4608,7 +4655,7 @@ class Gate:
                 excused_note = ("; the baseline round's own hidden-hole list was "
                                 "truncated, so that term was not applied and only its "
                                 "recorded hole set was subtracted")
-            excused_note = recorded_note + excused_note
+            excused_note = recorded_note + base_note + excused_note
             if new_loss or new_absent:
                 files = sorted({n.split("::")[0] for n in new_loss} | set(new_absent))
                 # The two populations are named apart and each with its own count,

@@ -1341,15 +1341,29 @@ CEILING_SOURCE = "import pytest\n" + "".join(
 OTHER_HOLES = [f"tests/test_other_{i}.py::test_hole_{i}" for i in range(33)]
 
 
-def _ceiling_run(tmp_path, monkeypatch, *, floor_nodes: list[str]):
+#: The same four nodes with NO marker in the base blob: the skip is then something this
+#: round's own run produced, which is the only hole the differential can charge (#4783).
+CEILING_SOURCE_BARE = "import pytest\n" + "".join(
+    f"def {n.split('::')[1]}():\n    assert 1\n\n" for n in CEILING_NODES)
+
+
+def _ceiling_run(tmp_path, monkeypatch, *, floor_nodes: list[str],
+                 base_marks: bool = True):
     """A whole-suite run that leaves the four ceiling nodes skipped, over a given floor.
 
     The round's diff is `src/core.py` alone, so nothing about that test file is this
     round's doing: the lineage rule sees the file untouched and puts all four skips into
     `predating_unexercised_nodes` — which is the honest report, and the one the floor has
     to be able to absorb. Returns `(ok, detail, data)`.
+
+    `base_marks` says WHO owns the skip. True is the box's shape — what
+    `tests/test_eval_ceiling_fields.py` really carries, a `@pytest.mark.skip` on each
+    function IN THE BASE BLOB — and #4783 rules that no round is chargeable for a mark it
+    inherited. False leaves the base blob unmarked, so a skip in this run is this round's
+    own doing and the differential has something it is allowed to charge.
     """
-    monkeypatch.setitem(BASE_TEST_FILES, CEILING_FILE, CEILING_SOURCE)
+    monkeypatch.setitem(BASE_TEST_FILES, CEILING_FILE,
+                        CEILING_SOURCE if base_marks else CEILING_SOURCE_BARE)
     report = _junit(tmp_path / "ceiling.xml", [
         ("tests.test_untouched", "test_alpha", "passed"),
         ("tests.test_untouched", "test_beta", "passed"),
@@ -1369,14 +1383,24 @@ def _ceiling_run(tmp_path, monkeypatch, *, floor_nodes: list[str]):
 
 def test_a_ceiling_skip_the_floor_does_not_hold_is_charged_to_the_round(tmp_path,
                                                                        monkeypatch):
-    """The refusal as it stands: 33 floor nodes, four of the suite's holes missing.
+    """A floor that loses four holes is charged — when this round owns the skip.
 
-    This is the state of `predating-loss-floor.json` on this box, reproduced so the fix
-    has a before-side: the rung refuses and the numbers are the ones SM_20261201_054004
-    reported, including `predating_inherited_skips: 0` — the accounting that would have
-    excused them found nothing to excuse, because the floor no longer mentioned them.
+    The refusal this node has pinned since #4742 is unchanged in shape and in every number:
+    33 floor nodes, four of the suite's holes missing from it, `predating_inherited_skips:
+    0`, the figures SM_20261201_054004 reported. What #4783 moved is WHOSE skip it is. The
+    fixture used to seed the ceiling file's base blob with the very `@pytest.mark.skip` the
+    real `tests/test_eval_ceiling_fields.py` carries, and asked for a refusal anyway —
+    which is the reading that reddens a box forever: a refusal writes no green run, so the
+    floor never advances past the landing that planted the mark, and every successor is
+    charged for a decorator it cannot have written. So the base blob here is UNMARKED
+    (`base_marks=False`): a run that skips these four has made them skip, and the guard
+    fires with the same detail it always produced.
+
+    The inherited-mark case is not left ungraded — it is the substance of #4783's own four
+    nodes below, and the floor-holds-them half is the companion node after this one.
     """
-    ok, detail, data = _ceiling_run(tmp_path, monkeypatch, floor_nodes=OTHER_HOLES)
+    ok, detail, data = _ceiling_run(tmp_path, monkeypatch, floor_nodes=OTHER_HOLES,
+                                    base_marks=False)
     assert ok is False, detail
     assert "4 predating test node(s) did not run" in detail, detail
     assert "differential against SM_20261130_093914" in detail, detail
@@ -1416,3 +1440,296 @@ def test_a_ceiling_skip_the_floor_holds_is_inherited_and_passes_by_name(tmp_path
     # wrong why goes looking in the wrong round (#4742).
     assert "already records as unexercised" in detail, detail
     assert "also left unexercised without recording" not in detail, detail
+
+
+# ---------------------------------------------------------------------------
+# #4783 — A SKIP A LANDED COMMIT WROTE IS NOT THIS ROUND'S LOSS EITHER.
+#
+# #4711 excused a hole the baseline round HID from its own lists; #4742 excused a hole the
+# FLOOR already held. Neither term reaches the third case, and the third case is what
+# stopped SM_20261202_112042 (#4778's round) dead:
+#
+#   1 predating test node(s) did not run in test files this round did NOT change …
+#   tests/test_observation_compression_eval.py — newly forbidden node(s) (1):
+#   tests/test_observation_compression_eval.py::test_the_corpus_the_published_note_names_still_has_that_size
+#
+# (copied verbatim from the `detail` of the `tests` rung in
+# /home/alansrobotlab/.local/state/lloyd-automod/rounds/SM_20261202_112042/gate.json, for
+# head 6d9b36f49c960c0f5d50fe208ecd94630db27823).
+#
+# That node was introduced ALREADY MARKED `@needs_frontier_artifacts` by the landed commit
+# `32508176f` — which is that round's own base — and its marker always fires under a gate
+# run, because `EVAL_OUT` is `Path.home()/"lloyd-data"/"eval-out"` while the rung runs the
+# suite with `$HOME` pointed at the round's own home. The landing round therefore published
+# a node that skips in every later gate run and, since `predating_evidence` counts a node as
+# quarantined only when the name already existed at that round's base, recorded it in NO hole
+# list at all: not `quarantined_node_ids`, not `predating_quarantined_unexercised_nodes`, not
+# `predating_unexercised_nodes` — all three read out of SM_20261202_103442's own report. And
+# every successor pays it forever, because a refusal writes no green run and only a green run
+# moves the floor.
+#
+# The five nodes below are the four edges of a fourth term plus the seam it reads through:
+# the base commit's own blob excuses a mark it already carries, and NOTHING ELSE does — not
+# the working tree, not a file this round rewrote, not a name that only looks present, not a
+# blob that cannot be parsed.
+# ---------------------------------------------------------------------------
+
+ARTIFACT_FILE = "tests/test_box_artifact_gated.py"
+#: Marked the way the real file marks it: the decorator spelled out.
+MARKED_EXPLICIT = f"{ARTIFACT_FILE}::test_the_store_the_note_names_still_has_that_size"
+#: Marked through a module-level alias — the `needs_frontier_artifacts =
+#: pytest.mark.skipif(...)` route, invisible to a probe that matched decorator TEXT against
+#: `mark.skipif`, which is the shape the real node has and the one such a probe would miss.
+MARKED_ALIAS = f"{ARTIFACT_FILE}::test_the_alias_gate_holds"
+#: No marker anywhere: a node that skips because something moved underneath it.
+UNMARKED = f"{ARTIFACT_FILE}::test_the_note_names_the_floor"
+#: A name the base blob does not carry at all — #4685's rename, and #4711's dodge.
+ABSENT_AT_BASE = f"{ARTIFACT_FILE}::test_the_size_moved"
+ARTIFACT_SOURCE = (
+    "import pytest\n"
+    "needs_box_artifact = pytest.mark.skipif(True, reason='not from a round home')\n"
+    "@pytest.mark.skipif(True, reason='no chromium from a round home')\n"
+    "def test_the_store_the_note_names_still_has_that_size():\n    assert 1\n\n"
+    "@needs_box_artifact\n"
+    "def test_the_alias_gate_holds():\n    assert 1\n\n"
+    "def test_the_note_names_the_floor():\n    assert 1\n")
+
+#: A file whose base blob CANNOT be parsed, whose text nevertheless spells a marker.
+UNPARSABLE_FILE = "tests/test_unparsable_at_base.py"
+UNPARSABLE_NODE = f"{UNPARSABLE_FILE}::test_marked_but_unparsable"
+UNPARSABLE_SOURCE = ("import pytest\n"
+                     "@pytest.mark.skipif(True, reason='x')\n"
+                     "def test_marked_but_unparsable(:\n    pass\n")
+#: A file the base commit does not have at all.
+NEVER_AT_BASE_FILE = "tests/test_never_at_base.py"
+NEVER_AT_BASE = f"{NEVER_AT_BASE_FILE}::test_a_round_added_this_file"
+
+#: The floor these tests grade against: usable, and it names NONE of these nodes. So the
+#: floor's term (#4742) cannot be what excuses anything below, and an empty ledger directory
+#: means there is no newest-green baseline for #4711's hidden-hole term to reach either.
+EMPTY_FLOOR = {"usable": True, "round_id": "SM_FLOOR", "loss_nodes": [],
+               "absent_files": [], "reason": "seeded", "source": "durable"}
+
+
+def _base_ruling(tmp_path, monkeypatch, *, unexercised: list[str],
+                 head_wrote: tuple[str, str] | None = None,
+                 changed: list[str] | None = None):
+    """Grade `_predating_ruling` over a run whose holes no EXISTING term holds.
+
+    Three rails are held still so that only the new term can decide an outcome: the floor is
+    usable and EMPTY (#4742's term excuses nothing), the ledger directory is empty (no
+    newest-green baseline, so #4711's term excuses nothing), and the round's diff is
+    `src/core.py` unless `changed` says otherwise (so a node named here is predating by
+    construction — a file the round touched would be quarantined evidence instead).
+
+    `head_wrote` is `(rel, new_source)`: a file whose WORKING TREE this round rewrote while
+    its base blob stayed as it was — the marker that exists only at head.
+
+    Returns `(refusal, note, counts, gate)`. The gate travels because the note names this
+    round's base commit, and a test cannot assert on a sha it cannot read.
+    """
+    monkeypatch.setattr(G, "_predating_floor", lambda: dict(EMPTY_FLOOR))
+    monkeypatch.setitem(BASE_TEST_FILES, ARTIFACT_FILE, ARTIFACT_SOURCE)
+    monkeypatch.setitem(BASE_TEST_FILES, UNPARSABLE_FILE, UNPARSABLE_SOURCE)
+    ev = {"status": PR.LOSSES, "unexercised_nodes": list(unexercised),
+          "unexercised_total": len(unexercised), "absent_files": [], "absent_total": 0,
+          "predating_failed": 0, "reasons": []}
+    monkeypatch.setattr(PR, "predating_evidence", lambda *a, **k: dict(ev))
+    gate = _ready_lineage_gate(tmp_path, monkeypatch,
+                              changed=(["src/core.py"] if changed is None else changed),
+                              reports=[], only=None)
+    if head_wrote:
+        (gate.worktree / head_wrote[0]).write_text(head_wrote[1], encoding="utf-8")
+    counts: dict = {"workers": 8}
+    refusal, note = gate._predating_ruling(counts, None)
+    return refusal, note, counts, gate
+
+
+def test_a_predating_skip_the_base_commit_already_marks_is_not_this_round_s_loss(
+        tmp_path, monkeypatch):
+    """Clause 1: a mark the base blob carries is inherited, and the residue is zero.
+
+    The node that started this item, in miniature. Both fixture nodes carry their marker IN
+    THE BASE BLOB — one spelled out, one through a module alias, the two forms the real file
+    uses — and the floor names neither, so neither existing term can reach them. Before
+    #4783 the rung refused right here, and that is the trap: a refusal writes no green run,
+    the floor never advances past the landing that planted the mark, and every later round is
+    refused for a marker it cannot have written.
+
+    `predating_new_unexercised` has to be the EMPTY list and its total the EXACT zero the
+    item asks the same head to publish, and the two nodes have to appear in the published
+    excuse list — a term that quietly dropped them would satisfy the pass and fail the
+    audit, which is the shape #4711 clause 3 and #4742 clause 5 both refused.
+    """
+    refusal, note, counts, _gate = _base_ruling(
+        tmp_path, monkeypatch, unexercised=[MARKED_EXPLICIT, MARKED_ALIAS])
+    assert refusal == "", f"a predating mark at base must not be charged: {refusal}"
+    assert counts["predating_new_unexercised"] == [], counts
+    assert counts["predating_new_unexercised_total"] == 0, counts
+    assert counts["predating_base_inherited_skips"] == 2, counts
+    assert sorted(counts["predating_base_inherited_skip_nodes"]) == sorted(
+        [MARKED_EXPLICIT, MARKED_ALIAS]), counts
+    # Folded into the headline figure as well, so a reader of the old key still sees every
+    # node the run did not run for a reason outside this round.
+    assert counts["predating_inherited_skips"] == 2, counts
+    assert counts["predating_unexercised"] == 2, counts
+    assert "excused 2 predating node(s)" in note, note
+    assert MARKED_EXPLICIT in note and MARKED_ALIAS in note, note
+
+
+def test_a_predating_skip_the_base_commit_does_not_mark_is_still_forbidden(
+        tmp_path, monkeypatch):
+    """Clause 2: the three ways a mark can be this round's own, each still refused.
+
+    Arm A — the node exists at base UNMARKED and skipped anyway. A hole this round dug, and
+    the blame has to read the way it has always read, naming the one node:
+    `newly forbidden node(s) (1)`.
+    Arm B — the marker exists only in the WORKING TREE. The base blob governs, so a round
+    that added a decorator to a predating file is charged although the text on disk now
+    carries one. Reading head instead of base is how a round excuses itself into a permanent
+    skip one commit at a time, and it is why this is a base-vs-head compare rather than a
+    wider allowance.
+    Arm C — the marker IS at base, but the round edited that very file. The term is offered
+    only nodes from files the diff does not name: in a file the round touched, a mark is
+    evidence the round could have moved, and `predating.py` already treats that file's nodes
+    as round-authored. This is the arm that keeps the fix from becoming #4685's exit.
+
+    Each arm also has to publish `predating_base_inherited_skips == 0`, so the clause cannot
+    be satisfied by a refusal that merely happens to be worded right: the reader needs the
+    zero that proves the new term ran over the node and excused nothing.
+    """
+    refusal, _note, counts, _gate = _base_ruling(
+        tmp_path, monkeypatch, unexercised=[UNMARKED])
+    assert refusal, "a predating node with no marker at base must still refuse"
+    assert "newly forbidden node(s) (1)" in refusal, refusal
+    assert UNMARKED in refusal, refusal
+    assert counts["predating_new_unexercised"] == [UNMARKED], counts
+    assert counts["predating_new_unexercised_total"] == 1, counts
+    assert counts["predating_base_inherited_skips"] == 0, counts
+    assert counts["predating_base_inherited_skip_nodes"] == [], counts
+
+    marked_now = ARTIFACT_SOURCE.replace(
+        "def test_the_note_names_the_floor():",
+        "@pytest.mark.skip(reason='the round made it skip')\n"
+        "def test_the_note_names_the_floor():")
+    refusal_b, _note_b, counts_b, _gate_b = _base_ruling(
+        tmp_path / "b", monkeypatch, unexercised=[UNMARKED],
+        head_wrote=(ARTIFACT_FILE, marked_now))
+    assert refusal_b, "a marker that exists only at head must not excuse the round"
+    assert "newly forbidden node(s) (1)" in refusal_b, refusal_b
+    assert counts_b["predating_base_inherited_skips"] == 0, counts_b
+
+    refusal_c, _note_c, counts_c, _gate_c = _base_ruling(
+        tmp_path / "c", monkeypatch, unexercised=[MARKED_EXPLICIT],
+        changed=[ARTIFACT_FILE])
+    assert refusal_c, ("a marker in a file this round edited is the round's own to fix"
+                       f": {refusal_c}")
+    assert MARKED_EXPLICIT in refusal_c, refusal_c
+    assert counts_c["predating_base_inherited_skips"] == 0, counts_c
+
+
+def test_the_base_inherited_excuse_names_its_count_its_ids_and_its_commit(
+        tmp_path, monkeypatch):
+    """Clause 3: the fourth term is published, and published with its own why.
+
+    The figures go into `counts`, the dict the rung writes into its `data`, into this
+    round's `gate.json`, and into the durable event — the route #4711 clause 3 and #4742
+    clause 5 took, because the round that must act on this line is not a round that can
+    still open the base commit's blob. The note carries the COUNT, the NODE IDS and the BASE
+    COMMIT, as a sentence of its own: borrowing the floor's wording or the baseline's would
+    send a reader to the wrong artifact, which is the error #4742 filed a clause about.
+    """
+    refusal, note, counts, gate = _base_ruling(
+        tmp_path, monkeypatch, unexercised=[MARKED_EXPLICIT, MARKED_ALIAS])
+    assert refusal == "", note
+    assert f"this round's own base commit {gate.base[:10]}" in note, note
+    assert "already carries on that function" in note, note
+    # The other two whys are NOT borrowed, and asserting their absence is the point: a note
+    # that reused either sentence would be indistinguishable from a run graded by the floor.
+    assert "already records as unexercised" not in note, note
+    assert "also left unexercised without recording" not in note, note
+    assert counts["predating_floor_round"] == "SM_FLOOR", counts
+    assert counts["predating_base_inherited_skips"] == 2, counts
+    assert counts["predating_inherited_skips"] == 2, counts
+    assert sorted(counts["predating_base_inherited_skip_nodes"]) == sorted(
+        [MARKED_EXPLICIT, MARKED_ALIAS]), counts
+
+
+def test_a_base_blob_that_cannot_be_read_excuses_nothing(tmp_path, monkeypatch):
+    """Clause 4: where the base cannot SAY, the node is charged — three shapes of that.
+
+    Renamed away — the name is not in the base blob, so no function of that name carried any
+    marker (#4685's exit through this very rail).
+    File absent at base — the blob does not exist; a round cannot inherit a mark from a
+    commit that had no such file.
+    Unparsable blob — the bytes are there and they SPELL a decorator, but `ast.parse` fails,
+    and a term that excused on a reading it did not finish is how #4685 comes back wearing a
+    syntax error. This is `predating_evidence`'s existing rule for the quarantine count —
+    unreadable is not unreadable-in-a-favourable-way — applied to the new term.
+
+    Each arm is refused and named, and each publishes the zero, so none of them is quietly
+    absorbed into the inherited figure.
+    """
+    for arm, node in (("renamed away", ABSENT_AT_BASE),
+                      ("absent at base", NEVER_AT_BASE),
+                      ("unparsable at base", UNPARSABLE_NODE)):
+        refusal, _note, counts, _gate = _base_ruling(
+            tmp_path / arm.replace(" ", "_"), monkeypatch, unexercised=[node])
+        assert refusal, f"a base that cannot show the name ({arm}) must be charged"
+        assert node in refusal, refusal
+        assert counts["predating_new_unexercised_total"] == 1, counts
+        assert counts["predating_base_inherited_skips"] == 0, counts
+        assert counts["predating_base_inherited_skip_nodes"] == [], counts
+
+
+def test_the_probe_reads_a_real_base_blob_at_every_route_a_skip_marker_arrives_by(tmp_path):
+    """The process boundary this term crosses: `git show <base>:<file>`, read as AST.
+
+    A subprocess, so it gets a test across it and not a stub beside it. The fixture repo's
+    base commit gets the artifact-gated file and the unparsable one, and `skip_marks_at_base`
+    runs against that real sha with `git` really on PATH — node ids in, verdicts out. It
+    pins the three recognition routes the differential depends on (decorator spelled out,
+    decorator through a module alias, and a PARAMETRISED id whose marker sits on the bare
+    function name, the third being what would otherwise newly refuse every parametrised
+    predating skip on this box), and the three refusals it must never survive: unmarked,
+    renamed, and a blob that cannot be parsed while the file demonstrably sits at that base.
+
+    The last assertion is the recurrence's other half: at a base that PREDATES the file every
+    node reports False, so a round based before the landing gets exactly what it got before
+    #4783 — no excuse.
+    """
+    _ref, base = _lineage_repo(tmp_path)
+    root = tmp_path / "repo"
+    (root / ARTIFACT_FILE).parent.mkdir(parents=True, exist_ok=True)
+    (root / ARTIFACT_FILE).write_text(
+        ARTIFACT_SOURCE + "\n@pytest.mark.skipif(True, reason='no chromium here')\n"
+                          "@pytest.mark.parametrize('x', [1])\n"
+                          "def test_parametrised_skip(x):\n    assert 1\n",
+        encoding="utf-8")
+    (root / UNPARSABLE_FILE).write_text(UNPARSABLE_SOURCE, encoding="utf-8")
+    import subprocess
+
+    def git(*args):
+        return subprocess.run(["git", *args], cwd=str(root), capture_output=True,
+                              text=True, check=True)
+
+    git("add", "-A")
+    git("commit", "-qm", "add the artifact-gated and the unparsable file")
+    new_base = git("rev-parse", "HEAD").stdout.strip()
+    assert PR._blob(root, new_base, UNPARSABLE_FILE) == UNPARSABLE_SOURCE, (
+        "the unparsable file has to be AT this base, or the False below would only prove "
+        "a missing blob")
+    assert PR._blob(root, new_base, NEVER_AT_BASE_FILE) is None, (
+        "the absent file must really be absent, or that arm proves nothing either")
+    out = PR.skip_marks_at_base(root, new_base, [
+        MARKED_EXPLICIT, MARKED_ALIAS, UNMARKED, ABSENT_AT_BASE, NEVER_AT_BASE,
+        UNPARSABLE_NODE, f"{ARTIFACT_FILE}::test_parametrised_skip[1]"])
+    assert out[MARKED_EXPLICIT] is True, out
+    assert out[MARKED_ALIAS] is True, out
+    assert out[f"{ARTIFACT_FILE}::test_parametrised_skip[1]"] is True, out
+    assert out[UNMARKED] is False, out
+    assert out[ABSENT_AT_BASE] is False, out
+    assert out[NEVER_AT_BASE] is False, out
+    assert out[UNPARSABLE_NODE] is False, out
+    early = PR.skip_marks_at_base(root, base, [MARKED_EXPLICIT])
+    assert early == {MARKED_EXPLICIT: False}, early
