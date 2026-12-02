@@ -4319,6 +4319,23 @@ def settled_landings(ledger: Path) -> list[dict]:
     `workers/sources/autocode._vault_landed_since` reads the same one at turn end
     so the close lands before the reconcile on either route.
 
+    **A land that committed after its turn ended is a landing too** (#4734). The
+    `vault_commits` on a finished row is a snapshot taken at turn end, and
+    `automod_vault_land` runs detached long past the 120 s handback that ends the
+    turn (#4730: `guards.seconds: 2534.6`, of which `lock_wait_s: 1634.4`), so its
+    commit can post-date the row that is supposed to name it. Such a turn reported
+    `vault_commits: []` and reached no branch here — the promotion branch needs a
+    promotion, and #2691's needs a REFUSED land — so the item stayed open, the
+    `owed` entry claiming "committed in the working tree only" stayed standing, and
+    the work was re-offered to triage after it had committed. `late_vault_landing`
+    resolves the item's newest successful land off the ledger when the snapshot is
+    empty, so every downstream rule (surface, grading, `#575`'s guarantee that a
+    reported outcome is never overridden, the reverted filter) applies to it exactly
+    as it applies to a land the turn did name. That is why the fix belongs here and
+    not in a new caller: the sweep already had a caller and already fired on #4730 —
+    `_housekeeping_passes` ran `close_settled_items` 12 minutes after that land
+    committed — and saw nothing, because this join had nothing to resolve.
+
     **On that branch a `not_met` is not a refusal about the work** (#3186). Every
     other vault branch lets a usable non-`met` report silence the second reader —
     #575's guarantee — and this one did too, until it was read that way against the
@@ -4415,6 +4432,26 @@ def settled_landings(ledger: Path) -> list[dict]:
                         "outcome": stand_in if pregate else (outcome if usable else stand_in),
                         "vault": False})
             continue
+        if not vault:
+            # #4734: `vault_commits` is a SNAPSHOT the finalizer wrote when its turn
+            # ended, so a land that committed after the turn finished is absent from
+            # it and the turn reads as one that committed nothing. #4730's land
+            # committed at 19:58:57Z, 36 minutes after its `phase: finished` row
+            # (19:22:39Z, `vault_commits: []`), and the 900s housekeeping pass 12
+            # minutes after that still closed nothing — not because the sweep had no
+            # caller (it did, and it ran) but because this join had nothing to
+            # resolve the item from. Read the item's own newest SUCCESSFUL land off
+            # the ledger instead: same event, same writer as the snapshot, one field
+            # the finalizer could not have known. Only a land that post-dates the
+            # finished row counts, so an empty snapshot beside an older land stays
+            # exactly as unexplained as it was, and the #2691 branch below keeps
+            # every item it used to take — its newest land is a REFUSAL by
+            # definition, and this one requires `ok: true` with a commit.
+            late = late_vault_landing(vault_rows(), int(d["item_id"]),
+                                      session_id=str(d.get("session_id") or "") or None,
+                                      after_ts=float(d.get("ts") or 0.0))
+            if late is not None:
+                vault = [str(late["commit"])]
         if not vault:
             # #2691: no commit of its own, but HEAD already holds every path the
             # land named — a concurrent job's pre-flight snapshot committed the
@@ -4616,6 +4653,63 @@ def vault_review_outcome(ledger: Path, vault_commits: list[str], *,
 #: vault review had graded the whole contract `met`. A committed landing carries
 #: no `kind` at all, so `row.get("kind")` tells the two apart.
 HELD_BY_HEAD = "held_by_head"
+
+
+def late_vault_landing(rows, item_id: int, *, session_id: str | None = None,
+                       after_ts: float = 0.0) -> dict | None:
+    """The #4734 landing for one item: its newest SUCCESSFUL `vault_land` that
+    post-dates `after_ts`, or None when the item has no such row.
+
+    `automod_vault_land` can outlive the turn that called it. The land runs
+    detached past its 120 s handback (#4730's `vault_land` row carries
+    `guards.seconds: 2534.6`, `guards.lock_wait_s: 1634.4` against
+    `LAND_LOCK_MAX_WAIT = 2 * 3600.0`), so the finalizer that writes the
+    implement row's `vault_commits` has already put `[]` on the record by the
+    time the commit exists. `settled_landings` reads that snapshot, and with
+    `vault == []` a committed landing reached no branch at all — not the
+    promotion branch, and not #2691's, which exists for a land that was
+    REFUSED. This is the read that closes that gap: the same `vault_land`
+    event, the same writer, keyed by `item_id` instead of by a sha the turn
+    never got to name.
+
+    What has to hold, read over `rows` (any iterable of ledger events; the one
+    caller passes `settled_landings`' `vault_land`/`vault_review` window):
+
+      * `event: vault_land`, `ok: true`, and a non-empty `commit` — an
+        `ok: false` refusal is #2691's shape and belongs to
+        `held_by_head_landing`, which this never takes over;
+      * its `ts` is STRICTLY later than `after_ts`, the finished row's own
+        stamp. A land that pre-dates the turn's end was available to the
+        finalizer, so an empty snapshot beside it stays the unexplained thing
+        it has always been rather than being explained by a row the writer had
+        already seen;
+      * attribution is the same rule `held_by_head_landing` uses: a row naming
+        an item belongs to that item alone, and a row naming NO item is
+        borrowed only when the session matches. A continued session carries
+        several items, and borrowing another item's landing to close this one
+        is the false close this route must not make.
+
+    The newest qualifying row wins, ties going to the later row, so a land that
+    was itself reverted and re-landed resolves to the re-land. Whether the
+    commit is still on `main` is NOT this predicate's question: a reverted land
+    is filtered downstream by `vault_review_outcome`'s `reverted` set, exactly
+    as a land named in a snapshot is.
+    """
+    sid = str(session_id or "")
+    best: dict | None = None
+    best_key = (after_ts, float("-inf"))
+    for i, e in enumerate(rows):
+        if e.get("event") != "vault_land" or not e.get("ok") or not e.get("commit"):
+            continue
+        if not (e.get("item_id") == item_id or (
+                e.get("item_id") is None and bool(sid)
+                and str(e.get("session_id") or "") == sid)):
+            continue
+        key = (float(e.get("ts") or 0.0), float(i))
+        if key[0] <= after_ts or key <= best_key:
+            continue
+        best, best_key = e, key
+    return best
 
 
 def held_by_head_landing(rows, item_id: int, *, session_id: str | None = None) -> dict | None:

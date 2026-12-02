@@ -449,11 +449,22 @@ async def execute(item: QueueItem) -> dict[str, Any]:
                 "meta": {"session_id": run.get("session_id")}}
 
     result: dict = {}
+    retracted: list[dict] = []
     if apply:
         result = await asyncio.to_thread(
             O.apply_verdict, owing.item.path, owing.entries, parsed["entries"],
             item_id=owing.item.id, session_id=str(run.get("session_id") or ""),
             spawn_cap=int(p.get("spawn_cap", DEFAULT_SPAWN_CAP)))
+        # #4734: the one debt no session has to be told about. A `kind: path` entry
+        # states a fact about a git tree — "committed in the working tree only" — and
+        # a commit can arrive after it was written (#4730's landed 36 minutes later,
+        # and the entry has asserted the false thing ever since). The pass measures an
+        # entry before ruling on it, so the measurement goes here: deterministic, no
+        # model in the loop, and it runs AFTER `apply_verdict` so an entry this pass
+        # already settled or re-dated is not written twice. A dry run writes nothing
+        # at all, so the retract is inside the same `apply` gate as the verdict.
+        retracted = await asyncio.to_thread(
+            O.settle_committed_path_entries, owing.item.path)
         outside = [a for a in parsed["entries"] if a["outcome"] == "outside"]
         if outside:
             try:
@@ -487,6 +498,12 @@ async def execute(item: QueueItem) -> dict[str, Any]:
                     "outcomes": [{"n": a["n"], "outcome": a["outcome"]} for a in parsed["entries"]],
                     "result": {k: result.get(k) for k in
                                ("remaining", "filed", "moved", "amended", "carrier_guard")},
+                    # #4734: how many `kind: path` entries this pass wrote off because
+                    # HEAD holds what they said was never committed. The sha is on the
+                    # item's `owed_settled` evidence; the count is what makes the
+                    # retraction countable over a week of passes, and a zero on every
+                    # row is the signal that the rule never fired.
+                    "path_retracted": len(retracted),
                     "collided": collided,
                     "session_id": run.get("session_id"), "summary": parsed["summary"]})
     counts: dict[str, int] = {}
@@ -498,6 +515,12 @@ async def execute(item: QueueItem) -> dict[str, Any]:
                         + ", ".join(f"{v} {k}" for k, v in sorted(counts.items()))
                         + (f"; filed {result.get('filed')}" if result.get("filed") else "")
                         + (f"; item {result['moved']}" if result.get("moved") else "")
+                        # #4734: say the retraction out loud — an entry written off on
+                        # git's word, not on the model's, must be visible in the run
+                        # that did it or it reads as an unexplained disappearance.
+                        + (f"; retracted {len(retracted)} path entr"
+                           + ("y" if len(retracted) == 1 else "ies")
+                           + " a later commit falsified" if retracted else "")
                         + (f"; answers collide on {', '.join(f'#{n}' for n in collided)}, "
                            f"held owed" if collided else "")
                         + f" — {parsed['summary']}"),

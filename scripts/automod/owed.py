@@ -512,6 +512,173 @@ def add_owed(path: Path, whats: list[str], *, kind: str = "check", activity: str
                                 activity=activity or ("owed: " + "; ".join(e["what"] for e in new))[:600])
 
 
+#: The one shape a `kind: path` owed entry is written in. `backlog.human_paths_owed`
+#: renders ``apply `<path>`: <reason>`` and BOTH producers route through it — the
+#: landing sweep's `add_owed(..., kind="path")` and `backlog.record_human_paths` —
+#: so the backticked token is the path the debt is about, and an entry that names no
+#: path (a hand-written one, or the `apply \`None\`` shape #1909 fixed) is left alone.
+_PATH_ENTRY = re.compile(r"^apply\s+`(?P<path>[^`]+)`\s*:", re.IGNORECASE)
+
+#: `git log -1 --format=%cI` for one path: the sha, and its committer time in strict
+#: ISO 8601 with a zone. Git renders that zone TWO ways for the same instant — `Z`
+#: when the commit's stored offset is +0000 (`GIT_COMMITTER_DATE=…+00:00`, and any
+#: commit made in a UTC-shelled process) and `±HH:MM` when it came from a named zone
+#: (`2026-11-30T11:58:57-08:00` is how #4730's land prints out of `~/obsidian`). A
+#: reader that accepted only one form would silently never fire on the other half of
+#: history, so both are matched and normalised here.
+_HEAD_COMMIT = re.compile(r"^(?P<sha>[0-9a-f]{7,40})\|(?P<when>\d{4}-\d{2}-\d{2}"
+                          r"[T ]\d{2}:\d{2}:\d{2}(?:Z|[+\-]\d{2}:?\d{2}))$")
+
+
+def path_entry_path(entry: dict) -> str:
+    """The path a `kind: path` owed entry names, or "" when it names none.
+
+    Only a `kind: path` row is read at all: a `check` or `decide` entry can quote a
+    filename in its prose and mean something else by it, and this measurement is what
+    decides whether a debt gets written off."""
+    from scripts.automod import backlog as B
+    if str(entry.get("kind") or "") != "path":
+        return ""
+    m = _PATH_ENTRY.match(_text(entry.get("what")))
+    return B.usable_path(m.group("path")) if m else ""
+
+
+def _board_instant(value: Any) -> datetime | None:
+    """A board stamp as an aware UTC instant, reading a naive stamp as UTC exactly
+    as `_due` and `recheck_date` do — the store's stamps are naive UTC (#1517), and
+    a reader that guessed a local zone would move an entry's due date by hours."""
+    text = str(value or "").strip().replace("Z", "+00:00")
+    if not text:
+        return None
+    try:
+        at = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    return at if at.tzinfo else at.replace(tzinfo=timezone.utc)
+
+
+def _head_commit(root: Path, rel: str) -> tuple[str, datetime] | None:
+    """The newest commit touching `rel` under `root` and its committer time, or None
+    when git has never seen that path (or `root` is not a tree at all)."""
+    try:
+        p = subprocess.run(["git", "-C", str(root), "log", "-1", "--format=%H|%cI", "--", rel],
+                           capture_output=True, text=True, timeout=15)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+    m = _HEAD_COMMIT.match((p.stdout or "").strip())
+    if p.returncode != 0 or not m:
+        return None
+    when = m.group("when").replace("T", " ").replace("Z", "+00:00")
+    try:
+        return m.group("sha"), datetime.fromisoformat(when)
+    except ValueError:
+        return None
+
+
+def _path_is_clean(root: Path, rel: str) -> bool:
+    """Whether the working tree holds `rel` exactly as HEAD holds it."""
+    try:
+        p = subprocess.run(["git", "-C", str(root), "status", "--porcelain", "--", rel],
+                           capture_output=True, text=True, timeout=15)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return False
+    return p.returncode == 0 and not (p.stdout or "").strip()
+
+
+def path_entry_falsified_by_head(entry: dict, *, roots: list[Path] | None = None) -> dict:
+    """Proof that git has falsified a `kind: path` owed entry, or `{}`.
+
+    The debt reads ``apply `<path>`: committed in the working tree only … HEAD is
+    still <sha>`` — a claim about the tree, booked by a finalizer that could not
+    commit. #4730's was written at 19:22:39Z and became false at 19:58:57Z, when the
+    land that turn had asked for finally committed (`31b9e4c57`); nothing re-read git
+    afterwards, so the owed job was still told to make a commit that had happened.
+    This is the re-reading the standing ruling asks for — read git, not the
+    transport, and never inherit a landed-state sentence.
+
+    Returns `{path, sha, committed, root}` when ALL of these hold, and `{}` otherwise
+    (fail owed: an entry nobody can disprove stays a debt):
+
+      * the entry is `kind: path` and names a path (`path_entry_path`);
+      * git knows a commit that touched that path, in the vault or in the Lloyd
+        checkout — the roots a `human_paths` report can name;
+      * that commit post-dates the entry's own `since`. A commit older than the debt
+        is the commit the debt was written about, not one that discharged it; an
+        entry with no `since` cannot be placed against history, so it stays owed;
+      * the path is clean in that tree. A dirty path is the entry's own claim still
+        being true: bytes are sitting in the working tree that HEAD does not hold.
+    """
+    rel = path_entry_path(entry)
+    if not rel:
+        return {}
+    since = _board_instant(entry.get("since"))
+    if since is None:
+        return {}
+    from app import paths
+    for root in (roots if roots is not None else [paths.VAULT_ROOT, paths.LLOYD_HOME]):
+        hit = _head_commit(Path(root), rel)
+        if hit is None or hit[1] < since:
+            continue
+        if not _path_is_clean(Path(root), rel):
+            continue
+        return {"path": rel, "sha": hit[0],
+                "committed": hit[1].astimezone(timezone.utc).isoformat(),
+                "root": str(root)}
+    return {}
+
+
+def settle_committed_path_entries(path: Path, *, roots: list[Path] | None = None) -> list[dict]:
+    """Write off a `kind: path` owed entry that HEAD has since falsified; return what
+    was retracted.
+
+    Moving it, not filtering it: the entry is a sentence about the tree, and an entry
+    that merely stopped being *offered* would leave the item asserting in front matter
+    that its bytes were never committed — the shape #4730 is cited for. It goes to
+    `owed_settled` with the commit that disproved it as the evidence, the same
+    `{what, outcome, at, evidence}` row shape `apply_verdict`'s `settled` arm writes,
+    so the owed board and the item's own history agree.
+
+    Recorded entries only (`_recorded`), never a read-time derivation: #2055's rule
+    that a derivation must not become front matter as a side effect of a write. An
+    entry the owed pass has already answered is gone from `owed` before this runs, so
+    a settle is never double-booked; an answer of `recheck` on a claim git has
+    falsified is discarded on purpose — a date cannot be owed on a commit that
+    exists.
+    """
+    from scripts.automod import backlog as B
+    fm, _ = B._split_frontmatter(path.read_text(encoding="utf-8"))
+    have = _recorded(fm)
+    keep: list[dict] = []
+    retracted: list[dict] = []
+    for e in have:
+        proof = path_entry_falsified_by_head(e, roots=roots)
+        if not proof:
+            keep.append(e)
+            continue
+        why, cut = _bounded(
+            f"git falsifies the entry's claim: HEAD holds `{proof['path']}` at "
+            f"{proof['sha'][:12]}, committed {proof['committed']}, after this entry was "
+            f"booked at {e.get('since')}; `git -C {proof['root']} status --porcelain -- "
+            f"{proof['path']}` is empty")
+        record = {"what": e["what"], "outcome": "settled", "at": _stamp(), "evidence": why}
+        if cut:
+            record["artifact"] = str(path)
+        retracted.append(record)
+    if not retracted:
+        return []
+    settled = [dict(r) for r in (fm.get(SETTLED_KEY) or []) if isinstance(r, dict)]
+    settled.extend(_compact(r) for r in retracted)
+    B.update_frontmatter(
+        path, {OWED_KEY: [_compact(e) for e in keep], SETTLED_KEY: settled},
+        activity=("owed-check: retracted "
+                  + str(len(retracted)) + " kind:path owed entr"
+                  + ("y" if len(retracted) == 1 else "ies")
+                  + " that a later commit falsified: "
+                  + "; ".join(f"{r['what']} -> "
+                              + str(_text(r["evidence"], 160)) for r in retracted))[:600])
+    return retracted
+
+
 def _compact(e: dict) -> dict:
     return {k: v for k, v in e.items() if v not in ("", None, 0)}
 
@@ -926,11 +1093,11 @@ hold_note = _hold_note
 # for a reader to notice it. The routes, named by symbol because the line numbers under
 # them move (`backlog.py`, this commit):
 #
-#   * the landing sweep's `_close_settled_items` `if close:` hold — :5034;
-#   * the member-fold in that same sweep — :5097;
-#   * `desired_statuses`' met-landing branch — :5975;
+#   * the landing sweep's `_close_settled_items` `if close:` hold — :5128;
+#   * the member-fold in that same sweep — :5191;
+#   * `desired_statuses`' met-landing branch — :6069;
 #   * `record_verdict`'s RETIRING branch, which reaches `done` on a `stale`/
-#     `already_done` triage with no landing and no sha behind it at all — :7765.
+#     `already_done` triage with no landing and no sha behind it at all — :7859.
 #
 # The first three are the met-landing routes `hand_run_pending`'s docstring enumerates
 # beside this one; the retiring branch is a fourth road, and the only thing it asks of
@@ -945,8 +1112,8 @@ hold_note = _hold_note
 # unguarded met-landing routes (50 came through owed-check), and 296 of those 448 named
 # a step no OPEN item names today, so a widened guard would have held 296 met-landing
 # closes in one month. And a held met-landing does not rest; it goes back to work:
-# `desired_statuses` answers it `out[iid] = ("draft", …)` at :5977, reached from the
-# `hand_run_pending` call at :5975, which returns the item to the pool the dispatcher
+# `desired_statuses` answers it `out[iid] = ("draft", …)` at :6071, reached from the
+# `hand_run_pending` call at :6069, which returns the item to the pool the dispatcher
 # serves. That is what made it a capability removed, not a caution added — and it is
 # also why #3017 is not the precedent to copy: that widening followed a death measured
 # on the sweep's OWN route (#2998), while #3812 and #4008/#4009 are owed-check's route
