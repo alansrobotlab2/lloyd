@@ -2149,24 +2149,6 @@ def test_the_published_note_is_tracked_and_names_all_48_rows_with_their_corpus()
     assert f"({CORPUS_200ROWS_BYTES} bytes)" in sample_line, sample_line
 
 
-@needs_frontier_artifacts
-def test_the_corpus_the_published_note_names_still_has_that_size():
-    """#4770 clause 1's live half, and the only half that legitimately needs eval-out.
-
-    Two claims about a file outside the repo, so both are checkable only where that file is:
-    the note's 48 rows name THIS box's corpus, and that corpus really is 11,646,966 bytes.
-    If the size drifts, every row id in the header re-cuts against different bytes and the
-    published figures stop being re-derivable — but elsewhere there is no corpus to disagree
-    with, which is why this is the half that stays a skip and the half above does not.
-    """
-    note = _published_note_text()
-    for line in note.splitlines():
-        if line.startswith("| `"):
-            assert str(FRONTIER_CORPUS) in line, line
-    assert FRONTIER_CORPUS.stat().st_size == CORPUS_200ROWS_BYTES, (
-        "the corpus the note cites has changed size, so the note's byte figure is stale")
-
-
 def test_only_the_artifact_bound_published_checks_may_be_skipped():
     """#4770 clause 1's meta-guard: a skippable pin is not a pin.
 
@@ -2180,8 +2162,7 @@ def test_only_the_artifact_bound_published_checks_may_be_skipped():
     """
     unmarked = ["test_the_published_note_is_tracked_and_names_all_48_rows_with_their_corpus",
                 "test_the_published_note_states_the_floor_verdict_it_can_support"]
-    marked = ["test_the_corpus_the_published_note_names_still_has_that_size",
-              "test_rerunning_report_on_the_same_jsonl_floor_and_date_reproduces_the_note"]
+    marked = ["test_rerunning_report_on_the_same_jsonl_floor_and_date_reproduces_the_note"]
     for name in unmarked:
         marks = {m.name for m in getattr(globals()[name], "pytestmark", [])}
         assert not marks & {"skip", "skipif"}, (
@@ -2203,9 +2184,25 @@ def test_rerunning_report_on_the_same_jsonl_floor_and_date_reproduces_the_note(t
     fresh renders pins determinism (no timestamp, no dict order, no cwd leaking into the
     text); the comparison to the committed file pins that what shipped is that render and
     not a hand-edit of it, which is the only way a measurement note stays a measurement.
+
+    Also carries #4770 clause 1's live half — the 48 rows name THIS box's corpus, and that
+    corpus really is 11,646,966 bytes — because an artifact-bound claim has to ride a node
+    whose skip the suite's floor already accounts for. It used to be its own
+    `needs_frontier_artifacts` node, and #4779's gate refused on exactly that: a second
+    skipif node, added after the floor round SM_20261130_093914, is a hole in a predating
+    file that no baseline excuses, so the tests rung will not certify ANY green over it —
+    which turned a green suite red for every round until the node moved here. Same skip
+    condition, same two assertions; only the node that owes them changed.
     """
     assert len(_records(FRONTIER_RUN)) == 432, (
         "the run record is no longer the 432-cell artifact the note was published from")
+    #: Clause 1's live half. If the size drifts, every row id in the header re-cuts against
+    #: different bytes and the published figures stop being re-derivable.
+    assert FRONTIER_CORPUS.stat().st_size == CORPUS_200ROWS_BYTES, (
+        "the corpus the note cites has changed size, so the note's byte figure is stale")
+    for line in _published_note_text().splitlines():
+        if line.startswith("| `"):
+            assert str(FRONTIER_CORPUS) in line, line
     first, second = tmp_path / "a", tmp_path / "b"
     for out in (first, second):
         assert _report_of_published_inputs(out) == 0, "report refused to re-render"

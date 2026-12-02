@@ -639,8 +639,12 @@ def test_a_stamp_after_the_cut_is_kept_and_one_on_the_cited_day_is_a_violation()
 # failure #3200's "prove it with a command" guard is supposed to prevent rather than
 # cause. The nodes below therefore do NOT retype 40, `1f6bf5c7` or `ec468e3f` — they run
 # the same commands and demand the docstring match whatever git answers, so the sentence
-# can no longer outlive the fact.
+# can no longer outlive the fact. #4779 later moved the UNIT of the sha comparison from
+# git's auto-abbreviated `%h` (a function of the object count, which crossed 8 digits to 9
+# and reddened a claim about history that had not moved) to full shas resolved through
+# `_full_sha`: which commits touched the paths is the fact, how git spells them is not.
 
+import inspect as _inspect
 import re as _re
 import subprocess as _sp
 
@@ -654,6 +658,19 @@ def _git(*args: str) -> str:
     """One git call in THIS tree, at whatever HEAD the test suite is running on."""
     return _sp.run(["git", "-C", str(ROOT), *args], capture_output=True,
                    text=True, check=True).stdout
+
+
+def _full_sha(rev: str) -> str:
+    """`rev` as the full 40-hex sha git identifies it by.
+
+    #4779 is why this exists. `--format=%h` is git's AUTO-abbreviation: its width is a
+    function of how many objects the store holds, so the day this repo crossed from 8 hex
+    digits to 9 the keying node below compared `1f6bf5c7e` to the 8-character constant and
+    went red on a history that had not changed one commit. `rev-parse` answers the question
+    the claim actually asks — which commit, not how git happens to spell it — and an
+    unambiguous prefix resolves whatever width the store has grown to.
+    """
+    return _git("rev-parse", "--verify", f"{rev}^{{commit}}").strip()
 
 
 def _diff_hunks() -> list[str]:
@@ -676,17 +693,24 @@ def test_the_docstring_no_longer_claims_an_empty_diff():
 
 
 def test_the_docstring_s_keys_to_the_commits_git_names():
-    """Every shas the sentence cites are the shas `git log`/`git diff` answer with.
+    """Every shas the sentence cites are the commits `git log`/`git diff` answer with.
 
     Not "the docstring mentions 1f6bf5c7" — the node asks git which commits after
     `ec468e3f` touched either module, and requires that exact set to be what the sentence
     leans on. A commit added or reverted means the sentence is stale again, and this is the
     test that says so.
+
+    #4779 changed the comparison's UNIT, not its verdict: `%H` resolved through `_full_sha`,
+    where it used to be `%h` against a fixed-length literal, because `%h`'s width is a
+    function of the object store's size and this repo crossed 8 digits to 9 — the claim held
+    and the string compare went red. Which commits touched the two modules is the fact; the
+    prose citation stays the 8-character `1f6bf5c7` the docstring carries, since a prefix is
+    what a human reads and git resolves it to the same commit at any width.
     """
     doc = P.__doc__ or ""
-    commits = _git("log", "--format=%h", f"{_IDENTITY_FLOOR}..HEAD",
+    commits = _git("log", "--format=%H", f"{_IDENTITY_FLOOR}..HEAD",
                    "--", *_COMPACTION_PATHS).split()
-    assert commits == [_FLIP_COMMIT], (
+    assert commits == [_full_sha(_FLIP_COMMIT)], (
         f"git now names {commits} as the commits after {_IDENTITY_FLOOR} that touched "
         f"{_COMPACTION_PATHS}; the docstring is keyed to {_FLIP_COMMIT} and has to be "
         "re-keyed to the new set")
@@ -695,6 +719,99 @@ def test_the_docstring_s_keys_to_the_commits_git_names():
     flip = _git("log", "-1", "--format=%aI %s", _FLIP_COMMIT)
     assert "2026-10-31" in flip and "microcompact_reduction_sidecar" in flip, flip
     assert "2026-10-31" in doc, "the sentence lost the date the flip landed on"
+
+
+#: The rendering widths #4779's breakage spans. `core.abbrev=<n>` pins git to each of them
+#: instead of leaving the width to the store: 8 is the width `_FLIP_COMMIT` is spelled in,
+#: 9 the width git answered with on its own the day the keying node went red.
+_ABBREV_WIDTHS = (6, 7, 8, 9, 12, 40)
+
+
+def test_the_keying_claim_holds_at_every_width_git_may_render():
+    """#4779 clause 2: the node passes for the right reason, and cannot be re-fragilised.
+
+    The red this round exists for was not a history change at all. `git log --format=%h
+    ec468e3f..HEAD -- app/compaction.py app/compaction_state.py` printed `1f6bf5c7e` where
+    the constant spells `1f6bf5c7`, because auto-abbreviation lengthens with the object
+    count — 66,819 packed objects in this store at filing, and it only ever grows, so the
+    old string compare was a red with a scheduled date rather than a claim about history.
+
+    So the question is asked once per width: `core.abbrev=<n>` forces the rendering at 6, 7,
+    8, 9, 12 and 40 digits, and the answer must still be exactly the one flip commit at each.
+    Then the node checks its own guard: the keying node must ask git with `%H`, and a third
+    arm records that at git's own width the rendering is no longer byte-equal to the
+    constant while still resolving to the same commit. Put a literal comparison back and
+    this node goes red on the width the store is already sitting on.
+    """
+    for width in _ABBREV_WIDTHS:
+        rendered = _git("-c", f"core.abbrev={width}", "log", "--format=%h",
+                        f"{_IDENTITY_FLOOR}..HEAD", "--", *_COMPACTION_PATHS).split()
+        assert [_full_sha(sha) for sha in rendered] == [_full_sha(_FLIP_COMMIT)], (
+            f"at core.abbrev={width} git renders {rendered}, which resolves to a different "
+            "set of commits than the docstring is keyed to — that half is a real staleness "
+            "claim and belongs in the keying node")
+    #: The arm that records the defect itself: at git's OWN auto width the rendering is not
+    #: byte-equal to the constant (9 digits against 8), yet it is the same commit. That
+    #: pair is the measurement saying #4779 needed a fix rather than a re-labelled pass.
+    #: Auto-abbreviation lengthens with the object count and does not shorten, so 9 is a
+    #: permanent record of the width at filing — if a re-packed store ever brings 8 back,
+    #: this arm goes red and the answer is to drop it, not to restore the literal compare.
+    auto = _git("log", "--format=%h", f"{_IDENTITY_FLOOR}..HEAD",
+                "--", *_COMPACTION_PATHS).split()
+    assert auto != [_FLIP_COMMIT], (
+        f"git rendered {auto}, byte-equal to the 8-character constant: the store's auto "
+        "width came back to 8 and this arm's premise moved — delete this arm")
+    assert [_full_sha(sha) for sha in auto] == [_full_sha(_FLIP_COMMIT)], (
+        f"git's own rendering {auto} no longer resolves to {_FLIP_COMMIT}, so the history "
+        "claim itself moved and the keying node is the thing to re-key")
+    src = _inspect.getsource(test_the_docstring_s_keys_to_the_commits_git_names)
+    assert '_git("log", "--format=%H"' in src, (
+        "the keying node no longer asks git for full shas, so the comparison is again "
+        "whatever width the object store happens to imply")
+    assert '_git("log", "--format=%h"' not in src, (
+        "the keying node asks for `%h` again: its width is a property of the object store, "
+        "so comparing it to a fixed-length literal is a red that schedules itself")
+
+
+#: Nodes in this file at #4779's filing (32508176f): 21, one of them red — measured by
+#: `git show 32508176f:tests/test_summary_length_attribution_probe.py | grep -c '^def test_'`
+#: and by the suite's own `1 failed, 20 passed` at that base. This round adds 2 (the width
+#: node and this one), so it leaves 23 behind, and 23 is the floor: the file may grow, and a
+#: count below the one this round certified means a node was deleted or renamed away, which is
+#: what deleting an inconvenient red looks like from here.
+_MIN_NODES = 23
+
+
+def test_the_green_is_a_pass_and_not_an_opt_out():
+    """#4779 clause 2: this file goes green by passing, never by standing down.
+
+    A red that cannot be fixed has two cheap endings, and both leave the suite reporting
+    success: a marker (`skip`, `skipif`, `xfail`, or `live_vault`/`fault_injection`, which the
+    gate's `-m` selection drops out of the run entirely), or deleting the node. So read the
+    markers off the collected functions and count the nodes, and neither is available for the
+    claim above — the one that says the compaction path did not move inside the cited windows
+    — to survive on.
+
+    Measured after this round's fix, across all 23 nodes this file collects: 0 marked, 0
+    skipped, 0 deselected under the gate's own
+    `-m "not live_vault and not fault_injection"` — the same 23 that pass, not 21 passing and
+    2 stood down.
+    """
+    banned = {"skip", "skipif", "xfail", "live_vault", "fault_injection"}
+    nodes = {name: obj for name, obj in globals().items()
+             if name.startswith("test_") and callable(obj)}
+    assert len(nodes) >= _MIN_NODES, (
+        f"this file holds {len(nodes)} test functions, fewer than the {_MIN_NODES} #4779 left "
+        "behind (21 at its filing plus the 2 it added): a node was deleted or renamed away, "
+        "which is how a red disappears without being fixed")
+    for name in ("test_the_docstring_s_keys_to_the_commits_git_names",
+                 "test_the_keying_claim_holds_at_every_width_git_may_render"):
+        assert name in nodes, f"{name} is gone from the module that pins it"
+    for name, obj in nodes.items():
+        marks = {m.name for m in getattr(obj, "pytestmark", [])}
+        assert not marks & banned, (
+            f"{name} now carries {sorted(marks & banned)}, which removes a claim about the "
+            "cited windows from the run instead of answering it")
 
 
 def test_the_diff_is_comment_only_which_is_why_the_five_windows_still_share_a_build():
