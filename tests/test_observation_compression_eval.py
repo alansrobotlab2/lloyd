@@ -30,7 +30,7 @@ import re
 import subprocess
 import shutil
 import sys
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import pytest
 
@@ -2044,7 +2044,8 @@ def test_an_explicit_zero_floor_still_names_a_clearing_budget_on_both_doors(
 #: note's own Reproduce block promises against.
 EVAL_OUT = Path.home() / "lloyd-data" / "eval-out"
 FRONTIER_RUN = EVAL_OUT / "obs-comp-frontier-48-k0-2026-11-26.jsonl"
-FRONTIER_CORPUS = EVAL_OUT / "obs-comp-corpus-200rows.yaml"
+CORPUS_200ROWS_NAME = "obs-comp-corpus-200rows.yaml"
+FRONTIER_CORPUS = EVAL_OUT / CORPUS_200ROWS_NAME
 CORPUS_200ROWS_BYTES = 11_646_966
 
 PUBLISHED_DATE = "2026-12-02"
@@ -2063,6 +2064,10 @@ PUBLISHED_PROVENANCE = (
     "from. 0.9 is adopted here as the bar meaning nine of ten scored rows must keep the "
     "recorded next action")
 
+#: Decorates ONLY the nodes whose assertion reads one of those two files: a missing artifact
+#: makes THOSE claims unverifiable, never false. It must not decorate a node that reads only
+#: tracked content — which is how the re-offer for #4770 clause 1 happened, and
+#: `test_only_the_artifact_bound_published_checks_may_be_skipped` below refuses it.
 needs_frontier_artifacts = pytest.mark.skipif(
     not (FRONTIER_RUN.is_file() and FRONTIER_CORPUS.is_file()),
     reason=f"the published note cites {FRONTIER_RUN} and {FRONTIER_CORPUS}; both live in "
@@ -2084,15 +2089,18 @@ def _report_of_published_inputs(out_dir: Path) -> int:
                    "--date", PUBLISHED_DATE, "--out-dir", str(out_dir)])
 
 
-@needs_frontier_artifacts
 def test_the_published_note_is_tracked_and_names_all_48_rows_with_their_corpus():
     """#4770 clause 1: the note is repo content and its header makes every id re-checkable.
 
-    Tracked, not merely present: an untracked file in a working tree is a note nobody can
-    check out, and the item's premise was that the render existed only in scratch. Then the
-    header table: each of the 48 pinned ids on a line that also names the corpus file and
-    its byte size, because a row id with no file beside it cannot be re-cut and the two
-    corpora in that directory share a name pattern.
+    Deliberately UNMARKED — no `needs_frontier_artifacts` — and the node below exists to keep
+    it that way. Everything this reads is tracked (the note itself and the pinned sample), so
+    this is the half of clause 1 a bare checkout can always re-check; leaving it behind an
+    artifact gate meant the item's one repo-side claim could go green by being skipped, which
+    is what the re-offer came back for. Tracked, not merely present: an untracked file in a
+    working tree is a note nobody can check out, and the item's premise was that the render
+    existed only in scratch. Then the header table: each of the 48 pinned ids on a line that
+    also names the corpus file and its byte size, because a row id with no file beside it
+    cannot be re-cut and the two corpora in that directory share a name pattern.
     """
     tracked = subprocess.run(["git", "ls-files", "--error-unmatch",
                               str(PUBLISHED_NOTE.relative_to(ROOT))],
@@ -2100,8 +2108,16 @@ def test_the_published_note_is_tracked_and_names_all_48_rows_with_their_corpus()
     assert tracked.returncode == 0, (
         f"`git ls-files --error-unmatch` says {PUBLISHED_NOTE.name} is not tracked: "
         f"{tracked.stderr.strip()}")
-    assert FRONTIER_CORPUS.stat().st_size == CORPUS_200ROWS_BYTES, (
-        "the corpus the note cites has changed size, so the note's byte figure is stale")
+    #: And not merely STAGED. `ls-files` reads the index, so a file someone `git add`ed but
+    #: never committed passes it while a fresh clone of HEAD has no such file — the exact
+    #: scratch-note state the item's premise was about. `ls-tree` answers for HEAD's tree.
+    committed = subprocess.run(["git", "ls-tree", "--name-only", "HEAD", "--",
+                                str(PUBLISHED_NOTE.relative_to(ROOT))],
+                               cwd=ROOT, capture_output=True, text=True)
+    assert committed.stdout.strip() == str(PUBLISHED_NOTE.relative_to(ROOT)), (
+        f"`git ls-tree HEAD` for {PUBLISHED_NOTE.name} returned "
+        f"{committed.stdout.strip()!r} (rc {committed.returncode}): the note is not in the "
+        "committed tree, so it is not repo content yet")
 
     note = _published_note_text()
     pinned = [ln.strip() for ln in PINNED_48.read_text(encoding="utf-8").splitlines()
@@ -2112,9 +2128,71 @@ def test_the_published_note_is_tracked_and_names_all_48_rows_with_their_corpus()
         "the note's row-id table is not the pinned sample: "
         f"missing {sorted(set(pinned) - set(tabled))}, extra "
         f"{sorted(set(tabled) - set(pinned))}")
+    rows = re.findall(r"^\| `[^`]+` \| `([^`]+)` \| ([\d,]+) \|$", note, re.M)
+    assert len(rows) == 48, f"{len(rows)} tabled rows, not 48"
+    paths = {path for path, _ in rows}
+    figures = {figure for _, figure in rows}
+    #: Host-independent on purpose: the note records an absolute path, so comparing it to
+    #: this box's `Path.home()` would make a tracked-content check fail on any other machine.
+    #: What a bare checkout CAN re-check is that one and the same absolute corpus is named on
+    #: every one of the 48 rows, by the name the item names, beside one and the same byte
+    #: figure — and that `Path.home()`-derived equality lives in the gated node below.
+    assert len(paths) == 1, f"the table names {sorted(paths)}, not one corpus"
+    named = paths.pop()
+    assert named.startswith("/"), f"{named} is not an absolute path"
+    assert PurePosixPath(named).name == CORPUS_200ROWS_NAME, named
+    assert figures == {f"{CORPUS_200ROWS_BYTES:,}"}, figures
+    #: The size claim agreed between the TWO tracked files that carry it, with no eval-out
+    #: read: the note prints it comma-grouped in its table, the sample records it bare in
+    #: its header comment. Two renderings of one number, both checkable from a bare checkout.
+    sample_line = PINNED_48.read_text(encoding="utf-8").splitlines()[1]
+    assert f"({CORPUS_200ROWS_BYTES} bytes)" in sample_line, sample_line
+
+
+@needs_frontier_artifacts
+def test_the_corpus_the_published_note_names_still_has_that_size():
+    """#4770 clause 1's live half, and the only half that legitimately needs eval-out.
+
+    Two claims about a file outside the repo, so both are checkable only where that file is:
+    the note's 48 rows name THIS box's corpus, and that corpus really is 11,646,966 bytes.
+    If the size drifts, every row id in the header re-cuts against different bytes and the
+    published figures stop being re-derivable — but elsewhere there is no corpus to disagree
+    with, which is why this is the half that stays a skip and the half above does not.
+    """
+    note = _published_note_text()
     for line in note.splitlines():
         if line.startswith("| `"):
-            assert str(FRONTIER_CORPUS) in line and f"{CORPUS_200ROWS_BYTES:,}" in line, line
+            assert str(FRONTIER_CORPUS) in line, line
+    assert FRONTIER_CORPUS.stat().st_size == CORPUS_200ROWS_BYTES, (
+        "the corpus the note cites has changed size, so the note's byte figure is stale")
+
+
+def test_only_the_artifact_bound_published_checks_may_be_skipped():
+    """#4770 clause 1's meta-guard: a skippable pin is not a pin.
+
+    The re-offer's defect was structural, not textual. `test_the_published_note_is_tracked…`
+    did check tracked-ness and the 48-row header, but it wore `needs_frontier_artifacts`, so
+    on a tree whose eval-out was missing the suite printed `3 skipped`, exit green, and the
+    item's own outcome had to report clause 1 not met — the clause had no observable check
+    left. Read each published-note node's markers off the function object itself (the same
+    `pytestmark` attribute pytest reads) and refuse any skip or skipif on the one that reads
+    only tracked content. Re-add the gate there and this node goes red on the spot.
+    """
+    unmarked = ["test_the_published_note_is_tracked_and_names_all_48_rows_with_their_corpus",
+                "test_the_published_note_states_the_floor_verdict_it_can_support"]
+    marked = ["test_the_corpus_the_published_note_names_still_has_that_size",
+              "test_rerunning_report_on_the_same_jsonl_floor_and_date_reproduces_the_note"]
+    for name in unmarked:
+        marks = {m.name for m in getattr(globals()[name], "pytestmark", [])}
+        assert not marks & {"skip", "skipif"}, (
+            f"{name} pins committed repo content but now carries {sorted(marks)}: a clause "
+            "about content in the tree cannot be pinned by a check that can vanish into a "
+            "skip — that is how clause 1 came back not met")
+    for name in marked:
+        marks = {m.name for m in getattr(globals()[name], "pytestmark", [])}
+        assert "skipif" in marks, (
+            f"{name} asserts against files under eval-out and must say so, or a missing "
+            "artifact becomes a false red instead of an honest skip")
 
 
 @needs_frontier_artifacts
@@ -2273,10 +2351,13 @@ def test_a_skip_count_never_prints_without_the_harvest_it_came_from(tmp_path):
         "the section went back to claiming a publish-date re-harvest it did not run")
 
 
-@needs_frontier_artifacts
 def test_the_published_note_states_the_floor_verdict_it_can_support():
     """#4770 clause 4: no preserving budget is named on 0.000-agreement data, and the
     matched-budget verdicts say which axis decided them.
+
+    Unmarked for the clause 1 reason: every string it compares lives in the committed note or
+    in the module under test, so nothing here depends on eval-out, and
+    `test_only_the_artifact_bound_published_checks_may_be_skipped` now refuses a skip on it.
 
     Every one of the 432 cells posts agreement 0.000, so under the adopted 0.9 bar no arm
     clears it and `no budget reached the stipulated floor 0.9` is the only per-compressor
