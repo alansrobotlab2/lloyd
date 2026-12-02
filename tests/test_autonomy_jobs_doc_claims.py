@@ -293,6 +293,15 @@ WATCH_JOBS = {
     # changes what is measured or where the artifact lands, which is what #100 resolves.
     109: ("daily", "behaviour_exhibit", "behaviour-exhibit-YYYY-MM-DD.jsonl",
           "never add `--out`"),
+    # #4765 2026-12-02, read off ~/obsidian/autonomy/113-funnel-census-weekly.md and
+    # skills/funnel-census-weekly/SKILL.md the day it was filed. The round that gave the
+    # instrument index's `funnel_census` arm its `scheduled_by` had to roster the writer
+    # here too: `validate_tasks.py`'s DOC_MEMBERSHIP fires on a live task file that no
+    # membership table names. §Measure is closed to it by the 2026-10-17 placement ruling
+    # — that is what MEASURE_IDS_AT_RULING below grades — so §Watch holds it, on the
+    # reading #100 and #101 got and for the same reason: it appends one dated artifact and
+    # files nothing. `status: draft` is no bar, for the standing reason above.
+    113: ("weekly", "workers.db", "funnel-<date>.json", "never pass `--days`"),
 }
 
 #: Every `depends_on` edge the fleet declares, as the wiring diagram's parent ─► child
@@ -10355,7 +10364,7 @@ def _watch_tier_paragraph() -> str:
     paragraph" must not be satisfiable by the same words somewhere else in the file.
     """
     text = _text()
-    start = text.find("**Five of the sixteen are not report-only")
+    start = text.find("**Five of the seventeen are not report-only")
     assert start >= 0, "the paragraph naming the unattended-writer five is not in the document"
     return text[start:].split("\n\n", 1)[0]
 

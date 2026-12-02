@@ -460,11 +460,11 @@ INSTRUMENTS: tuple[Instrument, ...] = (
                    "and not averaged",
         cadence_days=7,
         hand_run_by_ruling=False,
-        scheduled_by=None,
+        scheduled_by="autonomy/113-funnel-census-weekly.md",
         averageable=False,
         consumer=Consumer("scripts/funnel_census.py",
-                          "writes the census; #2507's round finding is that nothing "
-                          "schedules it and nothing reads one census against the "
+                          "writes the census weekly on the cadence scheduled_by "
+                          "names (#4765); nothing reads one census against the "
                           "next",
                           compares_rows=False),
         ci95_path="stages[surfaced].ci95",

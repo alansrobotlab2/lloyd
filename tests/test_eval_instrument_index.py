@@ -2618,3 +2618,230 @@ def test_no_gate_promotion_or_rollback_path_reads_the_claim_audit_store():
         text = path.read_text(encoding="utf-8")
         offenders.extend(f"{rel}: {n}" for n in needles if n in text)
     assert offenders == [], f"something outside the writer reads the claim audit: {offenders}"
+
+
+# ── #4765: the census arm gets the writer its cadence already claimed ─────────
+#
+# `funnel_census` declared `cadence_days=7` with `scheduled_by=None` while nothing on
+# this box ran `scripts.funnel_census`: its store's newest artifact was
+# `funnel-2026-10-18.json`, so the daily row called the arm `stale` and named it in
+# `dead_or_stale` with "(scheduled_by=no task file)". Measured 2026-12-01 by building
+# the row over the real stores (`--out-dir /tmp`, nothing recorded): `status=stale`,
+# `age_days=45`, that exact detail string. The 0.06 weight was never the loss — the arm
+# is `averageable=False`, so it sits in `totals.excluded` whatever its age — the loss is
+# a cadence published as a fact and honoured by nobody. #4238's owed-check pass ruled
+# "Schedule funnel_census at its declared 7 d cadence" on 2026-12-01, and this section
+# pins the execution: the arm names `autonomy/113-funnel-census-weekly.md`, that file
+# says weekly and writes under the data root, and no other arm's shape moved.
+
+#: The note the arm carried until #4765, kept verbatim because the absence check below
+#: needs a needle it can be shown to catch: the row republished this sentence every day
+#: and the first half of it was false by the time #4765 landed.
+CENSUS_NOTE_BEFORE_4765 = ("writes the census; #2507's round finding is that nothing "
+                           "schedules it and nothing reads one census against the next")
+
+#: Arms that declare a cadence nothing honours, named so the guard below is satisfiable
+#: on the day it is written. #4765's triage measured the pair: `tool_quality` is
+#: `cadence_days=7`, `hand_run_by_ruling=False`, `scheduled_by=None` with weight 0.13 —
+#: the identical shape one arm above the census — and the item forbids changing another
+#: arm in this diff, so a guard over every arm would be red on its first run. Whether
+#: `tool_quality` gets a writer or stays listed here is the cadence ruling owed on
+#: #4765, not a decision this file may make silently.
+CADENCE_UNSCHEDULED_ALLOW_LIST = frozenset({"tool_quality"})
+
+
+def _is_autonomy_task_file(value) -> bool:
+    """Whether a `scheduled_by` is spelled like a vault task file: `autonomy/<id>-<slug>.md`.
+    Structural rather than regex because the check has to run on a value that may be
+    None, and because the only thing it must catch is a name that could not resolve."""
+    if not isinstance(value, str) or not value.startswith("autonomy/"):
+        return False
+    stem = value[len("autonomy/"):]
+    if not stem.endswith(".md") or "-" not in stem:
+        return False
+    return stem.split("-", 1)[0].isdigit()
+
+
+def test_the_census_arm_names_the_weekly_writer_and_its_note_stops_denying_it():
+    """#4765 clauses 1 and 3, hermetically: the field moved, the cadence did not, and
+    the sentence the row republished daily is gone.
+
+    `cadence_days=7` and `hand_run_by_ruling=False` are asserted as UNCHANGED because
+    the fix is a writer, not a weaker deadline: an arm that reached green by dropping
+    its cadence to 30 d or by raising the hand-run flag would satisfy nothing. The hand
+    is what the 2026-09-12 `automod_scorecard` ruling refused for the same reason.
+    """
+    arm = _instr("funnel_census")
+
+    assert arm.scheduled_by == "autonomy/113-funnel-census-weekly.md", arm.scheduled_by
+    assert _is_autonomy_task_file(arm.scheduled_by), arm.scheduled_by
+    assert arm.cadence_days == 7, "a scheduled writer, not a longer grace"
+    assert arm.hand_run_by_ruling is False, "the arm is scheduled, not hand-run by ruling"
+    assert arm.averageable is False and arm.weight == 0.06, (
+        "this round names a writer; the unit-honesty exclusion and the weight are "
+        "not its to touch")
+
+    how = " ".join(arm.consumer.how.split())
+    assert "nothing schedules" not in how and "nothing runs" not in how, (
+        f"the arm's consumer still denies that anything schedules it: {how}")
+    # Positive control for that absence: the retired sentence, run through the same
+    # needles, so the check above is known to catch the wording it was written for.
+    retired = " ".join(CENSUS_NOTE_BEFORE_4765.split())
+    assert "nothing schedules" in retired, (
+        "the control itself no longer carries the phrase, so the absence above is "
+        "unmeasured rather than proven")
+
+    assert "weekly" in how.lower() and "#4765" in how, (
+        f"the note must state what now runs it and when: {how}")
+    assert "nothing reads one census against the next" in how, (
+        "the reading half of #2507's finding is still true — the arm stays tier 1 "
+        "because no consumer compares two censuses, and the note must keep saying so")
+
+
+@pytest.mark.live_vault
+def test_every_named_writer_file_exists_in_the_production_vault():
+    """The existence half of the guard below, against the live vault — the route
+    `test_the_claim_audit_arm_names_a_task_file_that_exists_in_the_vault` established.
+
+    It is marked `live_vault` for the same reason that one is: the vault is rewritten
+    by nightly jobs no round controls, so the gate runs `-m "not live_vault"` and this
+    assertion fires on the board instead of on an unrelated author.
+    """
+    from app import paths
+
+    named = sorted({a.scheduled_by for a in EII.all_instruments()
+                    if _is_autonomy_task_file(a.scheduled_by)})
+    assert named == ["autonomy/101-gate-to-land-lag-daily-record.md",
+                     "autonomy/109-behaviour-exhibit-daily.md",
+                     "autonomy/113-funnel-census-weekly.md",
+                     "autonomy/82-nightly-retrieval-eval.md",
+                     "autonomy/86-nightly-iv-metrics-series.md",
+                     "autonomy/97-landed-outcomes-daily-record.md"], named
+    for rel in named:
+        assert (paths.PRODUCTION_VAULT / rel).is_file(), rel
+
+
+@pytest.mark.live_vault
+def test_the_census_writer_task_file_is_weekly_and_writes_where_the_writer_declares():
+    """#4765 clause 2, read through the real loader's parse of the real task file.
+
+    Two halves matter. `frequency: weekly` is the cadence the arm declares:
+    `FREQUENCY_INTERVALS` in `app/autonomy.py` maps it to 604800 s, exactly
+    `cadence_days=7`, so the scheduler's period and the staleness bound are one number
+    held in two places. And the `--out-dir` must be the writer's own declared default
+    under the PRODUCTION data root — the constant `funnel_census` exports, not a
+    re-typed path — because `resolve_out_dir` refuses a target inside the checkout and
+    a worker tree anchors `app.paths.DATA_ROOT` inside its own checkout, so a task that
+    relied on the default would exit 2 on the refusal instead of writing a census.
+    """
+    import yaml
+
+    from app import paths
+    from scripts import funnel_census as FC
+
+    arm = _instr("funnel_census")
+    task = paths.PRODUCTION_VAULT / arm.scheduled_by
+    assert task.is_file(), task
+
+    text = task.read_text(encoding="utf-8")
+    assert text.startswith("---\n"), f"{task} has no front matter"
+    fm = yaml.safe_load(text.split("\n---\n", 1)[0][len("---\n"):])
+    assert fm["frequency"] == "weekly", fm["frequency"]
+    assert str(fm["id"]) == task.stem.split("-", 1)[0], (
+        "the front-matter id must match the filename prefix the scheduler indexes on")
+
+    command = " ".join(str(fm["command"]).split())
+    assert ".venvs/lloyd/bin/python -m scripts.funnel_census" in command, command
+    assert "--out-dir" in command, f"the command relies on the default: {command}"
+    out = command.split("--out-dir", 1)[1].split()[0]
+    want = (paths.PRODUCTION_DATA_ROOT / Path(*FC.FUNNEL_ARTIFACT_SUBDIR)).resolve()
+    assert Path(out).resolve() == want, f"{out} is not the writer's declared home {want}"
+
+    assert FC.resolve_out_dir(out) == want, (
+        "the writer refuses the very directory its own task names")
+    with pytest.raises(FC.CensusWriteRefused):
+        # Positive control: the refusal clause 2 relies on is reachable, so the
+        # explicit --out-dir above is doing work and not restating a default.
+        FC.resolve_out_dir(str(paths.LLOYD_HOME / "eval" / "funnel"))
+
+
+def test_an_arm_with_a_declared_cadence_names_a_writer_or_sits_in_the_allow_list():
+    """#4765 clause 4: a declared cadence is a promise, so an arm that makes one and
+    names no writer is a defect the suite now refuses.
+
+    The allow-list is what makes the guard satisfiable on day one (see its block):
+    `tool_quality` carries the same unscheduled shape and this diff may not touch it.
+    Listing it is not permanent shelter — an allow-listed arm must still carry the
+    UNSCHEDULED shape, so the day someone names its writer the list itself goes red and
+    has to be emptied. The covered-count assertion is the positive control: every arm
+    the publisher runs declares a cadence and none is hand-run today, so no arm can
+    slip the filter and with it the assertion.
+    """
+    covered, allow_listed = [], []
+    for arm in EII.all_instruments():
+        if arm.cadence_days is None or arm.hand_run_by_ruling:
+            continue
+        covered.append(arm.key)
+        if arm.key in CADENCE_UNSCHEDULED_ALLOW_LIST:
+            allow_listed.append(arm.key)
+            assert arm.scheduled_by is None, (
+                f"{arm.key} is allow-listed as unscheduled but names "
+                f"{arm.scheduled_by!r} — remove it from the allow list")
+            continue
+        assert arm.scheduled_by, (
+            f"{arm.key} declares a {arm.cadence_days} d cadence with "
+            "scheduled_by=None: a deadline nothing honours, the shape #4765 ends")
+        assert (_is_autonomy_task_file(arm.scheduled_by)
+                or (ROOT / arm.scheduled_by).is_file()), (
+            f"{arm.key} names {arm.scheduled_by!r}, which is neither a vault task "
+            "file nor a repo path that exists")
+
+    assert len(covered) == len(EII.all_instruments()), (
+        "the guard silently skipped arms: the filter does not cover the whole set")
+    assert set(allow_listed) == set(CADENCE_UNSCHEDULED_ALLOW_LIST), (
+        f"the allow-list names {sorted(CADENCE_UNSCHEDULED_ALLOW_LIST)} but "
+        f"{sorted(allow_listed)} actually carry that shape")
+
+
+#: Every arm of the ruled table plus the claim-audit arm as #4765 found them:
+#: `(weight, cadence_days, hand_run_by_ruling)`. `scheduled_by` is deliberately not in
+#: the tuple — naming a writer is the one thing this round is allowed to move, and a
+#: snapshot that froze it would make the round's own diff red.
+_ARM_SHAPE_AT_4765 = {
+    "retrieval_nightly": (0.37, 1, False),
+    "iv_metrics": (0.26, 1, False),
+    "landed_outcomes": (0.18, 1, False),
+    "tool_quality": (0.13, 7, False),
+    "funnel_census": (0.06, 7, False),
+    "gate_to_land_lag": (0.0, 1, False),
+    "behaviour_exhibit": (0.0, 1, False),
+    "claim_audit": (0.0, 1, False),
+}
+
+
+def test_only_the_census_writers_name_moved_and_the_weights_still_sum_to_one(tmp_path):
+    """#4765 clause 5: no other arm's weight, cadence or flag moved, and the row still
+    prints `weights_sum_declared` 1.0.
+
+    Checked as a snapshot of all eight non-fitness arms rather than as a diff of one,
+    because the clause forbids a change to any of them: an edited weight here would
+    change the published composite and no other node in this file would notice, since
+    the retirement arithmetic test above derives the same numbers from #4169 and #4656
+    and would have to be edited alongside it. The fitness arms are excluded because
+    their shapes come from `eval/fitness/manifest.yaml` and are pinned by their own
+    section.
+    """
+    arms = {a.key: a for a in EII.INSTRUMENTS}
+    arms.update({a.key: a for a in EII.claim_audit_instruments()})
+    assert set(arms) == set(_ARM_SHAPE_AT_4765), (
+        "the snapshot no longer covers the same arms the table declares")
+
+    for key, want in _ARM_SHAPE_AT_4765.items():
+        arm = arms[key]
+        assert (arm.weight, arm.cadence_days, arm.hand_run_by_ruling) == want, (
+            f"{key} changed shape in the round that was only meant to name a writer")
+
+    row, _, _ = _row(tmp_path, GOOD_VALUES)
+    assert row["weights_sum_declared"] == 1.0, (
+        "the index's own honesty field: this is the number that printed 0.94 for 65 "
+        "days when an arm left the table without its share moving")
