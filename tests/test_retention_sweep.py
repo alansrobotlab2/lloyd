@@ -178,6 +178,13 @@ def rs(tmp_path, monkeypatch):
         # fixture refuses to let a `*_ROOT` constant that deletes reach the real filesystem.
         # Unregistered, every node in this file would error rather than run.
         ("FACTS_SNAPSHOT_ROOT", "vault-derived", True),
+        # #4767's two new arms walk the SAME root as the two entries above, and each gets its
+        # OWN constant in the script for the reason that comment gives: the fixture registers a
+        # store by CONSTANT NAME, so two globs sharing one constant could not be aimed at
+        # different trees by a test. Unregistered, every node that seeds a `kg-quarantine-*`
+        # or `entity-vectors.prev-*` name would be writing into the live data root.
+        ("KG_QUARANTINE_ROOT", "vault-derived", True),
+        ("ENTITY_VECTORS_PREV_ROOT", "vault-derived", True),
         # Store 18, the injection-canary corpus (#2862). The one store in this file that
         # lives in the CHECKED-OUT TREE, so unlike every entry above it there IS a real
         # directory at `eval/measurements/injection-canary/` in the very repo these tests
@@ -2062,14 +2069,14 @@ def test_the_skill_says_twenty_stores_and_its_table_has_a_row_per_report_line(
     rows = _skill_table_rows(text)
 
     report = _store_report
-    assert len(report) == 33, f"the sweep prints {len(report)} store lines: {report}"
+    assert len(report) == 35, f"the sweep prints {len(report)} store lines: {report}"
     _assert_table_rows_match_report(rows, report, "skills/retention-sweep/SKILL.md")
     # "29 stores", not "29 unbounded-growth stores": the 28th store is held by ruling and
     # measured, so the skill's description bounds 28 of the 29 and a phrase that said
     # otherwise would be a count paid for with a falsehood (#4060).
-    assert "33 stores" in text, (
+    assert "35 stores" in text, (
         "the skill's description states a store count other than 32")
-    assert "33 in all" in text, "the skill's body states a store count other than 33"
+    assert "35 in all" in text, "the skill's body states a store count other than 35"
 
     pair_row = next((ln for store, ln in rows.items()
                      if "groundskeeper-queue.json" in store), None)
@@ -2174,7 +2181,7 @@ def test_the_skill_says_twenty_stores_and_its_table_has_a_row_per_report_line(
     assert "automod stores: REFUSED" in flat, (
         "the skill never says what a non-production run prints in place of the two rows")
     # Thirty, not twenty-nine: the three automod rungs collapse into one refusal line, so a
-    # refused run prints 33 - 3 = 30 store lines, and this sentence has gone stale on every
+    # refused run prints 35 - 3 = 32 store lines, and this sentence has gone stale on every
     # store that prints outside the guard (#3789, #3951, #4060, #4205, #4206 and #4592 each
     # moved it). #4592's snapshot store joins that set for the same reason as the journals:
     # an undo tree past its horizon and outside the newest 7 is a reclaim the refusal does
@@ -2183,8 +2190,8 @@ def test_the_skill_says_twenty_stores_and_its_table_has_a_row_per_report_line(
     # exists to protect a shared `refs` store has nothing to say about. Re-derive it by
     # counting the stores that print outside `if refusal`, never by copying the previous
     # number.
-    assert "thirty store lines plus that line" in flat, (
-        "the skill does not say that a refusal run reports thirty stores by design: "
+    assert "thirty-two store lines plus that line" in flat, (
+        "the skill does not say that a refusal run reports thirty-two stores by design: "
         "the three automod rungs collapse into one refusal line, and every data-root "
         "store — #3789's safety denials, #4205's ceiling reports, #4206's fact write-gate "
         "journal, #4592's facts-snapshot trees and #4674's pipeline run logs among them — "
@@ -2358,7 +2365,7 @@ _STORE_COUNT_WORDS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six
                       # #4674 added the thirty-third store (the data pipeline's Step 1 run logs
                       # under `_pipeline/run-logs/`, with the `data_pipeline.last_log` pointer
                       # held outside the newest-14 keep).
-                      "33": 33,
+                      "33": 33, "34": 34, "35": 35,
 
                       "1": 1, "2": 2, "3": 3, "4": 4,
                       "5": 5, "6": 6, "7": 7, "8": 8, "9": 9, "10": 10, "11": 11,
@@ -2422,7 +2429,7 @@ def test_the_line_rule_counts_both_automod_stores_the_suffix_test_missed(
     # unread report files), #4206 the thirtieth (the fact write-gate's decision journal) and
     # #4592 the thirty-first (the `facts-snapshot-*` undo trees sharing store 18's root), so
     # the census this guard compares prose against moved 24 → 25 → 26 → 27 → 28 → 29 → 30 → 31.
-    assert len(_store_report) == 33, (
+    assert len(_store_report) == 35, (
         f"the sweep prints {len(_store_report)} store lines, not the 31 its report "
         f"has had since #4592 added the facts-snapshot store: {_store_report}")
 
@@ -2572,16 +2579,16 @@ def test_an_indented_report_line_is_a_store_whatever_it_ends_in():
         f"the rule counted a line that is not a store: {report}")
 
 
-def test_a_run_outside_the_production_checkout_reports_twenty_eight_stores_and_one_refusal_line(
+def test_a_run_outside_the_production_checkout_reports_thirty_two_stores_and_one_refusal_line(
         rs, monkeypatch, capsys):
     """The other direction of the same rule: a refused rung prints one refusal line, and
     that line is not a store.
 
     Outside the production checkout all three automod rungs collapse into
-    `  automod stores: REFUSED: …`, so a reader holding that output sees twenty-four store
-    lines while the skill says 23 — and SKILL.md now says so in those words. This
+    `  automod stores: REFUSED: …`, so a reader holding that output sees thirty-two store
+    lines while the skill's table lists 35 — and SKILL.md now says so in those words. This
     pins the fact that sentence describes, so the note cannot rot into the reassuring half
-    (just "23", which makes every sandbox run look like it lost three stores) or the
+    (a bare number, which makes every sandbox run look like it lost three stores) or the
     alarming half ("the sweep is broken"). `test_an_automod_rung_refuses_outside_the_production_checkout`
     owns the predicate itself and the `NOT_PRODUCTION_EXIT` half; what is new here is the
     COUNT, which is the number a report is written from.
@@ -2590,7 +2597,7 @@ def test_a_run_outside_the_production_checkout_reports_twenty_eight_stores_and_o
     the predicate's original reason (a worktree shares the live repo's refs) does not
     literally cover it, but a tree that is not the live checkout has no business deciding
     to compress the loop's own audit trail, and one guard that covers all three stores is
-    the rule. A refused run therefore still prints twenty-eight store lines plus one refusal
+    the rule. A refused run therefore still prints thirty-two store lines plus one refusal
     line: neither the pytest basetemp root #2418 added, the tool-quality store #2472 added,
     nor the injection-canary corpus #2862 added is one of the three guarded stores, so all
     three print here whatever the tree is, and the last two of those are asserted below
@@ -2601,7 +2608,7 @@ def test_a_run_outside_the_production_checkout_reports_twenty_eight_stores_and_o
     out = _dry_run_report(rs, monkeypatch, capsys, refused=True)
     report = _store_report_lines(out)
 
-    assert len(report) == 30, f"a refusal run should report thirty stores: {report}"
+    assert len(report) == 32, f"a refusal run should report thirty-two stores: {report}"
     assert any("tool-quality rows" in ln for ln in report), (
         f"the reported-only store vanished from a refused run, so a sandbox reader cannot "
         f"tell a store that never deletes from a store that went missing: {report}")
@@ -2813,7 +2820,7 @@ def test_the_task_description_names_every_store_the_sweep_prints(
 
     items = _assert_description_names_the_reported_stores(description, _store_report,
                                                           "autonomy/79-retention-sweep.md")
-    assert len(items) == len(_store_report) == 33, (
+    assert len(items) == len(_store_report) == 35, (
         f"the guard compared {len(items)} items against {len(_store_report)} lines")
 
     # Clause 5 of #1835: the two stores the self-modification loop leaves behind it are
@@ -5851,7 +5858,7 @@ def test_the_eval_evidence_segment_says_report_only_and_names_both_readers(tmp_p
 def test_the_census_rides_store_17s_line_and_costs_no_34th_store_line(rs, monkeypatch,
                                                                       capsys):
     """Clause 3's mechanism: the census is a segment of the tool-quality line, and the report
-    still prints 33 store lines.
+    still prints 35 store lines.
 
     The two halves are one claim with its sign flipped — the census reaching the report and
     the store census not growing — so they are read off ONE `main()` run, the same
@@ -5862,7 +5869,7 @@ def test_the_census_rides_store_17s_line_and_costs_no_34th_store_line(rs, monkey
 
     assert "tool-quality rows" in line, (
         f"the census is on its own line, which is a 34th store line: {line}")
-    assert len(_store_report_lines(out)) == 33, (
+    assert len(_store_report_lines(out)) == 35, (
         f"the census cost a store line: {_store_report_lines(out)}")
 
 
@@ -5881,8 +5888,8 @@ def test_the_census_costs_no_recount_of_the_skill_or_the_task_description(rs, _s
         pytest.skip(f"the vault skill is not reachable from here: {skill}")
     text = skill.read_text(encoding="utf-8")
 
-    assert len(_store_report) == 33, _store_report
-    assert "33 stores" in text and "33 in all" in text, (
+    assert len(_store_report) == 35, _store_report
+    assert "35 stores" in text and "35 in all" in text, (
         "the skill's store count moved, so the census became a 34th store")
     assert "eval-out" not in text, "the census reached the skill's store wording"
     assert "observation-compression" not in text, "the census reached the skill's store wording"
@@ -5956,16 +5963,16 @@ def test_the_shipped_apply_run_leaves_every_planted_eval_evidence_file_in_place(
     assert dry_seg == applied_seg, (
         f"the census changed tense between modes: {dry_seg!r} vs {applied_seg!r}")
     assert "eval-out/" in dry_seg and "eval/9999" in dry_seg, dry_seg
-    # Not `== 33`: an empty tmp root skips the stores that need a vault or an automod round to
-    # speak of (30 lines here, measured), and the 33 claim is the `rs` fixture's, pinned by the
+    # Not `== 35`: an empty tmp root skips the stores that need a vault or an automod round to
+    # speak of (30 lines here at base, 32 with #4767's two arms, measured), and the 35 claim is the `rs` fixture's, pinned by the
     # node above. What THIS root can prove about the census's cost is the mode-invariance the
     # other nodes cannot: the shipped `--apply` prints exactly the lines the dry run printed,
     # so the census added a segment to neither mode's report and a line to neither's either.
     dry_lines = _store_report_lines(dry.stdout)
     applied_lines = _store_report_lines(applied.stdout)
-    assert len(applied_lines) == len(dry_lines) == 30, (
+    assert len(applied_lines) == len(dry_lines) == 32, (
         f"the shipped run's store census moved: apply {len(applied_lines)} vs dry "
-        f"{len(dry_lines)} — this fixture root measured 30 lines at base")
+        f"{len(dry_lines)} — this fixture root measured 30 lines at base and 32 with #4767's two arms")
 
 
 def test_no_store_the_sweep_resolves_lands_on_the_eval_corpus_or_a_trial_dir(tmp_path,
@@ -9647,8 +9654,8 @@ def test_the_skill_carries_one_row_for_the_quarantine_store_naming_its_age_const
     # typography while the thing it is for — does the skill count what the sweep prints —
     # went ungraded. The count itself is checked against the printed lines by the
     # table-row node and by `test_the_task_description_names_every_store_the_sweep_prints`.
-    assert "33 stores" in front, front[:200]
-    assert "33 in all" in text, "the skill's body states a count other than 33"
+    assert "35 stores" in front, front[:200]
+    assert "35 in all" in text, "the skill's body states a count other than 35"
     rows = _skill_table_rows(text)
     # Selected on the row's OWN head cell — the path it is a row about — not across the body.
     # #4592's snapshot store is the other tenant of this same root, and its acceptance clause
@@ -10757,7 +10764,7 @@ def test_the_injection_canary_count_path_has_no_way_to_change_the_store(rs):
 def test_the_injection_canary_store_prints_twelfth_last_and_survives_the_refusal(
         rs, monkeypatch, capsys):
     """#2862 clause 4, re-pointed by #2924, #3188, #3209, #3379, #3499 and #3789: a refused
-    run prints twenty-eight lines and a production run prints 31, with the canary line
+    run prints thirty-two lines and a production run prints 35, with the canary line
     TWELFTH-LAST in both.
 
     Twelfth-last is not a demotion, it is the pin that the append order is intact.
@@ -10774,7 +10781,7 @@ def test_the_injection_canary_store_prints_twelfth_last_and_survives_the_refusal
     The refused run is the other half: this store answers to `_TREE`, not to the
     production check, so a run from a worktree or sandbox counts it anyway — the corpus
     is a tracked directory present in every checkout, and refusing the deletions elsewhere
-    says nothing about it. That is why the count is 28 (31 less the three automod rungs that
+    says nothing about it. That is why the count is 32 (35 less the three automod rungs that
     collapse into one refusal line) and why the line still appears after the refusal. The
     ceiling store answers to `DATA_ROOT` and survives the same guard for the same reason;
     `test_the_ceiling_sample_store_prints_sixth_last_and_survives_the_refusal`
@@ -10782,17 +10789,17 @@ def test_the_injection_canary_store_prints_twelfth_last_and_survives_the_refusal
     """
     _canary_store(Path(rs.INJECTION_CANARY_DIR).parents[2], windows=2)
     lines = _canary_lines(_canary_run(rs, monkeypatch, capsys, False))
-    assert len(lines) == 33, f"a production run prints 33 store lines: {lines}"
+    assert len(lines) == 35, f"a production run prints 35 store lines: {lines}"
     # #3499 appended the memory-graph store below it, #3789 the safety-denial store below
     # that, #3951 the kg index residue and #4060 the held rounds store, so this line sits
     # twelve from the end.
-    assert lines[-(14)].split(":")[0].strip().startswith("injection-canary corpus"), lines[-(14)]
+    assert lines[-(16)].split(":")[0].strip().startswith("injection-canary corpus"), lines[-(16)]
 
     monkeypatch.setattr(rs, "automod_rung_refusal", lambda tree=None: _REFUSAL_SENTENCE)
     refused = _canary_lines(_canary_run(rs, monkeypatch, capsys, False))
-    assert len(refused) == 30, (
-        f"a refused run prints thirty store lines plus the refusal: {refused}")
-    assert refused[-(14)].split(":")[0].strip().startswith("injection-canary corpus"), refused[-(14)]
+    assert len(refused) == 32, (
+        f"a refused run prints thirty-two store lines plus the refusal: {refused}")
+    assert refused[-(16)].split(":")[0].strip().startswith("injection-canary corpus"), refused[-(16)]
 
 
 # ── #2924 store 19 (the 21st printed line): the ceiling's sample rows ──────────
@@ -11021,12 +11028,12 @@ def test_the_ceiling_sample_store_prints_seventh_last_and_survives_the_refusal(r
     """
     _ceiling_seed(rs, [_ceiling_row(3.0, unit="live.unit")])
     report = _store_report_lines(_dry_run_report(rs, monkeypatch, capsys))
-    assert len(report) == 33, f"a production run prints 33 store lines: {report}"
-    assert report[-(13)].split(":")[0].strip().startswith("ceiling sample rows"), report[-(13)]
+    assert len(report) == 35, f"a production run prints 35 store lines: {report}"
+    assert report[-(15)].split(":")[0].strip().startswith("ceiling sample rows"), report[-(15)]
 
     refused = _store_report_lines(_dry_run_report(rs, monkeypatch, capsys, refused=True))
-    assert len(refused) == 30, f"a refused run prints thirty store lines: {refused}"
-    assert refused[-(13)].split(":")[0].strip().startswith("ceiling sample rows"), refused[-(13)]
+    assert len(refused) == 32, f"a refused run prints thirty-two store lines: {refused}"
+    assert refused[-(15)].split(":")[0].strip().startswith("ceiling sample rows"), refused[-(15)]
 
 
 # ── #3188 store 20 (the 22nd printed line): the canary fold's tool-call captures ──
@@ -11219,12 +11226,12 @@ def test_the_capture_store_prints_sixth_last_and_survives_the_refusal(rs, monkey
     """
     _capture(rs, "kv-bfloat16", days=40)
     report = _store_report_lines(_dry_run_report(rs, monkeypatch, capsys))
-    assert len(report) == 33, f"a production run prints 33 store lines: {report}"
-    assert report[-(12)].split(":")[0].strip().startswith("canary tool-call captures"), report[-(12)]
+    assert len(report) == 35, f"a production run prints 35 store lines: {report}"
+    assert report[-(14)].split(":")[0].strip().startswith("canary tool-call captures"), report[-(14)]
 
     refused = _store_report_lines(_dry_run_report(rs, monkeypatch, capsys, refused=True))
-    assert len(refused) == 30, f"a refused run prints thirty store lines: {refused}"
-    assert refused[-(12)].split(":")[0].strip().startswith("canary tool-call captures"), refused[-(12)]
+    assert len(refused) == 32, f"a refused run prints thirty-two store lines: {refused}"
+    assert refused[-(14)].split(":")[0].strip().startswith("canary tool-call captures"), refused[-(14)]
 
 
 # ── #3209 store 21 (the 23rd printed line): the per-session Bash scratch dirs ──────────
@@ -12028,16 +12035,16 @@ def test_the_temp_store_line_prints_third_last_and_survives_the_refusal(rs, monk
     # "one candidate" rather than "the one candidate was held because it is the newest".
     monkeypatch.setattr(rs, "TMP_SCRATCH_KEEP_DIRS", 0)
     report = _store_report_lines(_dry_run_report(rs, monkeypatch, capsys))
-    assert len(report) == 33, f"a production run prints 33 store lines: {report}"
-    last = report[-(10)]
+    assert len(report) == 35, f"a production run prints 35 store lines: {report}"
+    last = report[-(12)]
     assert last.split(":")[0].strip().startswith("/tmp scratch dirs"), last
     assert "1 would delete" in last, last
     assert "inode(s) candidate" in last, last
     assert victim.is_dir(), "the dry run deleted"
 
     refused = _store_report_lines(_dry_run_report(rs, monkeypatch, capsys, refused=True))
-    assert len(refused) == 30, f"a refused run prints thirty store lines: {refused}"
-    assert refused[-(10)].split(":")[0].strip().startswith("/tmp scratch dirs"), refused[-(10)]
+    assert len(refused) == 32, f"a refused run prints thirty-two store lines: {refused}"
+    assert refused[-(12)].split(":")[0].strip().startswith("/tmp scratch dirs"), refused[-(12)]
 
 
 def test_the_temp_root_constant_is_the_system_temp_dir_and_is_registered(rs, tmp_path,
@@ -12359,12 +12366,15 @@ def test_the_memory_graph_horizon_is_one_constant_quoted_in_the_store_and_regist
     # #3789 appended the safety-denial store below it. What that clause was for — the store is
     # registered and prints in the appended tail, not inserted among items 1-24 — is unchanged;
     # only the offset moves, one place per store appended below it since: #3789, #3951, #4060,
-    # #4205, #4206 and now #4592's snapshot store, which is why this reads seventh-to-last.
-    assert lines.index(mg[0]) == len(lines) - 9, (
-        "the store does not print seventh-to-last, the slot #3499's append left it in once "
+    # #4205, #4206, #4592's snapshot store, #4674's run logs and now #4767's two arms, which is
+    # why this reads eleventh-to-last. This node's list is every indented line of the report,
+    # `data root:` header included, so its offset runs one ahead of the store-line-only lists.
+    assert lines.index(mg[0]) == len(lines) - 11, (
+        "the store does not print eleventh-to-last, the slot #3499's append left it in once "
         "#3789 appended the safety-denial store, #3951 the kg index residue store, #4060 "
         "the held rounds store, #4205 the ceiling report store, #4206 the fact write-gate "
-        "journal and #4592 the facts-snapshot store below it: task 79's numbered enumeration "
+        "journal, #4592 the facts-snapshot store, #4674 the pipeline run logs and #4767 the "
+        "kg-quarantine and entity-vectors.prev stores below it: task 79's numbered enumeration "
         "is matched to these lines positionally")
 
 
@@ -13970,7 +13980,7 @@ def test_the_skill_row_names_the_shape_record_and_the_substring_the_line_prints_
     # a second count, is what fails here — a store added by someone else moves ONE number, and
     # both of the guards named above move with it.
     flat = text.replace("\n", " ")
-    assert flat.count("33 stores") == 1 and "33 in all" in flat, (
+    assert flat.count("35 stores") == 1 and "35 in all" in flat, (
         "the store counts moved off the shipped 30: the shape record must fold into store 26's "
         "existing line, not become a store of its own")
     assert "31 stores" not in flat and "29 stores" not in flat and "28 stores" not in flat, (
@@ -14676,12 +14686,12 @@ def test_main_prints_the_index_residue_line_as_the_twenty_eighth_store(rs, capsy
     lines = _store_report_lines(capsys.readouterr().out)
     kg = [l for l in lines if "kg index residue" in l]
     assert len(kg) == 1, f"expected exactly one index-residue line in {lines}"
-    # #4060 appended the held-rounds line below this one, so the kg line is second-to-last
-    # now — still the 27th store, and still behind every line task 79 enumerates positionally.
-    assert kg[0] == lines[-(7)], (
-        f"the store is not fourth-to-last, so the positional enumeration moved: {lines[-5:]}")
+    # #4060's held-rounds line, #4427's data-root tmp, #4674's run-log store and #4767's two
+    # vault-derived arms all landed below it, so the residue line sits ninth-from-the-end now.
+    assert kg[0] == lines[-(9)], (
+        f"the store is not ninth-to-last (lines[-(9)]), so something moved below it: {lines[-10:]}")
     assert "no store yet" in kg[0], kg[0]
-    assert len(lines) == 33, f"a run prints {len(lines)} store lines: {lines}"
+    assert len(lines) == 35, f"a run prints {len(lines)} store lines: {lines}"
 
     argv.append("--apply")
     rs.main()
@@ -15157,17 +15167,17 @@ def test_the_ceiling_report_store_prints_last_and_survives_the_refusal(rs, _stor
     """
     _ceiling_report(rs, "lloyd-bash-ceiling-8111-aaaa9999.report", days=30)
     report = _store_report_lines(_dry_run_report(rs, monkeypatch, capsys))
-    assert len(report) == 33, f"a production run prints 33 store lines: {report}"
-    assert report[-(5)].split(":")[0].strip().startswith("ceiling report files"), report[-(5)]
-    assert f">{rs.CEILING_REPORT_MAX_AGE_DAYS}d" in report[-(5)], report[-(5)]
+    assert len(report) == 35, f"a production run prints 35 store lines: {report}"
+    assert report[-(7)].split(":")[0].strip().startswith("ceiling report files"), report[-(7)]
+    assert f">{rs.CEILING_REPORT_MAX_AGE_DAYS}d" in report[-(7)], report[-(7)]
     assert [ln.split(":")[0].strip() for ln in report[:-1]] == \
         [ln.split(":")[0].strip() for ln in _store_report[:-1]], (
         "appending the 29th line moved one of items 1-28, which task 79's enumeration is "
         "matched to by index")
 
     refused = _store_report_lines(_dry_run_report(rs, monkeypatch, capsys, refused=True))
-    assert len(refused) == 30, f"a refused run prints thirty store lines: {refused}"
-    assert refused[-(5)].split(":")[0].strip().startswith("ceiling report files"), refused[-(5)]
+    assert len(refused) == 32, f"a refused run prints thirty-two store lines: {refused}"
+    assert refused[-(7)].split(":")[0].strip().startswith("ceiling report files"), refused[-(7)]
 def test_the_report_the_writer_actually_writes_is_the_file_this_store_reclaims(rs, tmp_path):
     """#4205: the process boundary the store exists to sit on, crossed for real.
 
@@ -15520,9 +15530,9 @@ def test_the_write_gate_line_is_the_last_store_line_and_survives_the_refusal(
     reason registering the store does anything for a file that had, until now, no bound.
     """
     report = _store_report_lines(_dry_run_report(rs, monkeypatch, capsys))
-    assert len(report) == 33, f"a production run prints 33 store lines: {report}"
-    assert report[-(4)].split(":")[0].strip().startswith("fact-write-gate rows"), report[-(4)]
-    assert f">{rs.FACT_WRITE_GATE_ARCHIVE_AGE_DAYS}d" in report[-(4)], report[-(4)]
+    assert len(report) == 35, f"a production run prints 35 store lines: {report}"
+    assert report[-(6)].split(":")[0].strip().startswith("fact-write-gate rows"), report[-(6)]
+    assert f">{rs.FACT_WRITE_GATE_ARCHIVE_AGE_DAYS}d" in report[-(6)], report[-(6)]
     assert [ln.split(":")[0].strip() for ln in report[:-1]] == \
         [ln.split(":")[0].strip() for ln in _store_report[:-1]], (
         "appending the 30th line moved one of items 1-29, which task 79's enumeration "
@@ -15530,8 +15540,8 @@ def test_the_write_gate_line_is_the_last_store_line_and_survives_the_refusal(
 
     monkeypatch.setattr(rs, "automod_rung_refusal", lambda tree=None: _REFUSAL_SENTENCE)
     refused = _store_report_lines(_dry_run_report(rs, monkeypatch, capsys, refused=True))
-    assert len(refused) == 30, f"a refused run prints thirty store lines: {refused}"
-    assert refused[-(4)].split(":")[0].strip().startswith("fact-write-gate rows"), refused[-(4)]
+    assert len(refused) == 32, f"a refused run prints thirty-two store lines: {refused}"
+    assert refused[-(6)].split(":")[0].strip().startswith("fact-write-gate rows"), refused[-(6)]
 
 
 def test_the_write_gate_window_constant_states_the_floor_under_it():
@@ -15978,10 +15988,10 @@ def test_the_store_prints_exactly_one_line_naming_each_candidate_with_its_bytes(
     _snap_seed(rs.FACTS_SNAPSHOT_ROOT, _SNAP_OLD)
     out = _dry_run_report(rs, monkeypatch, capsys)
     report = _store_report_lines(out)
-    assert len(report) == 33, report
+    assert len(report) == 35, report
     mine = [line for line in report if "facts snapshot dirs" in line]
     assert len(mine) == 1, mine
-    assert report[-3] == mine[0], "the #4592 store line is not third-to-last (#4427 and #4674 appended below it)"
+    assert report[-5] == mine[0], "the #4592 store line is not third-to-last (#4427 and #4674 and #4767 appended below them)"
     assert mine[0] == (
         "facts snapshot dirs (facts-snapshot-* >30d, keep newest 7): 2 dir(s), 4 KiB "
         "candidate — facts-snapshot-20261017T143100Z 2 KiB/1f, "
@@ -16053,11 +16063,11 @@ def test_the_script_row_and_the_shipped_skill_table_each_gained_one_row(rs):
         pytest.skip(f"the vault skill is not reachable from here: {skill}")
     text = skill.read_text(encoding="utf-8")
     rows = _skill_table_rows(text)
-    assert len(rows) == 33, [k[:60] for k in rows]
+    assert len(rows) == 35, [k[:60] for k in rows]
     mine = [row for row in rows.values() if "facts-snapshot-*" in row]
     assert len(mine) == 1, mine
     assert "FACTS_SNAPSHOT_MAX_AGE_DAYS" in mine[0] and "FACTS_SNAPSHOT_KEEP" in mine[0], mine[0]
-    assert "33 stores" in text and "33 in all" in text, text[:300]
+    assert "35 stores" in text and "35 in all" in text, text[:300]
 
 
 def test_the_retag_skill_still_owns_the_number_seven(rs):
@@ -16340,9 +16350,9 @@ def test_the_data_root_tmp_store_survives_the_refusal_and_prints_outside_the_loo
     appended the run-log store behind it, so the claim kept here is the one that still holds:
     the line is in both reports, and a refused run does not lose it."""
     report = _store_report_lines(_dry_run_report(rs, monkeypatch, capsys))
-    assert len(report) == 33 and report[-2].startswith("data-root tmp"), report[-2]
+    assert len(report) == 35 and report[-4].startswith("data-root tmp"), report[-2]
     refused = _store_report_lines(_dry_run_report(rs, monkeypatch, capsys, refused=True))
-    assert len(refused) == 30 and refused[-2].startswith("data-root tmp"), refused[-2]
+    assert len(refused) == 32 and refused[-4].startswith("data-root tmp"), refused[-2]
     body = " ".join((rs.__doc__ or "")[(rs.__doc__ or "").index("32. "):].split())
     assert "DATA_ROOT_TMP_MAX_AGE_HOURS = 24" in body, body[:300]
     assert "`_scratch`, `scratch`, `_tmp_reviewprobe`" in body, body[:400]
@@ -16621,8 +16631,8 @@ def test_the_run_log_line_prints_once_last_and_the_published_counts_agree_on_33(
     table row all say 33 — the row being the cell an operator reads to learn which directory this
     bound reaches.
     """
-    assert len(_store_report) == 33, _store_report
-    assert _store_report[-1].startswith(_PRL_LABEL), _store_report[-1]
+    assert len(_store_report) == 35, _store_report
+    assert _store_report[-3].startswith(_PRL_LABEL), _store_report[-1]
     assert sum(1 for ln in _store_report if ln.startswith("pipeline run logs")) == 1
 
     doc = rs.__doc__ or ""
@@ -16637,17 +16647,17 @@ def test_the_run_log_line_prints_once_last_and_the_published_counts_agree_on_33(
         pytest.skip(f"the vault skill is not reachable from here: {skill}")
     text = skill.read_text(encoding="utf-8")
     rows = _skill_table_rows(text)
-    assert len(rows) == 33, [k[:60] for k in rows]
+    assert len(rows) == 35, [k[:60] for k in rows]
     mine = [row for key, row in rows.items() if "run-logs" in key]
     assert len(mine) == 1, mine
     assert "data-pipeline-run-*" in mine[0], mine[0]
     assert "PIPELINE_RUN_LOG_MAX_AGE_DAYS" in mine[0], mine[0]
     assert "PIPELINE_RUN_LOG_KEEP_NEWEST" in mine[0], mine[0]
-    assert "33 stores" in text and "33 in all" in text, text[:300]
+    assert "35 stores" in text and "35 in all" in text, text[:300]
 
     fm = _task79_front_matter(rs)
     if fm is not None:
-        assert "33 stores are reported" in fm[0], fm[0][:400]
+        assert "35 stores are reported" in fm[0], fm[0][:400]
 
 
 # ── #4674 clause 5: the fleet page's store count, and the one line citation this arm moves ───
@@ -16716,3 +16726,806 @@ def test_the_fleet_page_states_the_store_count_the_sweep_prints_and_its_citation
         f"the page cites retention-sweep.py:{anchor.group(1)} for "
         f"GROUNDSKEEPER_QUEUE_MAX_AGE_DAYS, which is defined at :{where} — line citations "
         f"into a file this arm edits have to be re-pointed in the same commit")
+
+
+# ---------------------------------------------------------------------------
+# #4767: the two siblings of the vault-derived root — `kg-quarantine-<tag>.sqlite` with its
+# `-wal`/`-shm`, and `entity-vectors.prev-<YYYYMMDD>/`. Store 31's glob comment named both as
+# matching nothing from #2557 onward; these are the arms that made that sentence false, and the
+# nodes below are the ones that would have reddened while it stood. The shape is store 31's own:
+# a frozen `now` because the seeded tags are fixed calendar dates, a helper that seeds a name
+# set, and an assertion on live BYTES rather than on names.
+# ---------------------------------------------------------------------------
+
+#: The instant every node below pretends is "now": the date #4767 was triaged and its
+#: measurements taken. Frozen rather than `time.time()` because the tags seeded below are fixed
+#: calendar dates — a live clock would age them a little more every day and the day the seeded
+#: "68 days" crosses a node's own expectation is the day that node reddens for no reason.
+_NEW_NOW = datetime(2026, 12, 1, tzinfo=timezone.utc).timestamp()
+
+#: The quarantine trio `kg_rebuild freeze` actually left on this box on 2026-09-23, and a
+#: second, newer one, so the keep rail has something to keep and something to cut.
+_KGQ_OLD = "20260923T070837Z"
+_KGQ_NEWER = "20261001T000000Z"
+
+#: One inside the 30-day horizon, for the node that measures the horizon half of the
+#: conjunction alone: 6 days before `_NEW_NOW`.
+_KGQ_FRESH = "20261125T000000Z"
+
+#: A second one inside the horizon at 20 days, for the node that reaches the THIRD bucket of
+#: the ranking loop. With keep=1 the newest tag is consumed by the keep rail, so a bucket
+#: that is neither "kept" nor "past the horizon" needs a name that is both younger than 30
+#: days and older than the newest — two tags cannot produce it, which is why the conjunction
+#: node alone never exercised it (#4767's review finding).
+_KGQ_IN_WINDOW = "20261111T000000Z"
+
+#: The `.prev-` dir on the box (a hand rename from the 2026-09-25 entity-anchoring work, 66
+#: days before `_NEW_NOW`) plus a newer one and one inside the horizon.
+_PREV_OLD = "20260926"
+_PREV_NEWER = "20261020"
+_PREV_FRESH = "20261125"
+
+#: 20 days before `_NEW_NOW`: inside the horizon, outside the newest-1. The third tag the
+#: held-inside-the-horizon bucket needs, for the reason named on `_KGQ_IN_WINDOW` above.
+_PREV_IN_WINDOW = "20261111"
+
+
+def _kgq_seed(root: Path, tags, *, size: int = 4096, sidecars=True) -> "list[Path]":
+    """Seed one `kg-quarantine-<tag>.sqlite` per tag, each with a `-wal` and a `-shm`.
+
+    The sidecars are seeded by default because SQLite leaves them and the whole reason the
+    suffix is inside the name rule is that they exist: on this box the `-shm` of the real trio
+    carries an mtime 55 days NEWER than the database it belongs to, so a node that seeded only
+    the `.sqlite` could not tell a rule that ages a sidecar with its database from one that
+    ages it separately. Returns the database paths, oldest tag first.
+    """
+    made = []
+    for tag in tags:
+        db = root / f"kg-quarantine-{tag}.sqlite"
+        db.write_bytes(b"k" * size)
+        if sidecars:
+            for suffix in ("-wal", "-shm"):
+                (root / f"{db.name}{suffix}").write_bytes(b"s" * size)
+        made.append(db)
+    return made
+
+
+def _prev_seed(root: Path, tags, *, files: int = 2, size: int = 2048) -> "list[Path]":
+    """Seed one populated `entity-vectors.prev-<YYYYMMDD>` directory per tag."""
+    made = []
+    for tag in tags:
+        d = root / f"entity-vectors.prev-{tag}"
+        d.mkdir(parents=True, exist_ok=True)
+        for i in range(files):
+            (d / f"part{i}.npy").write_bytes(b"v" * size)
+        made.append(d)
+    return made
+
+
+# --- clause 1: the kg-quarantine arm -----------------------------------------------------
+
+def test_an_old_kg_quarantine_database_goes_with_its_sidecars_and_a_dry_run_touches_nothing(rs):
+    """Clause 1: apply unlinks the tag-old database AND its `-wal`/`-shm` in one action; a
+    dry run deletes nothing (#1415).
+
+    Two tag-dated trios are seeded, both past the horizon, so the newest-1 rail keeps one and
+    the older one is the candidate. The assertion that matters is the SIDECAR half: a rule that
+    unlinked the `.sqlite` and left `-wal`/`-shm` standing would satisfy a candidates/removed
+    count and still leave the orphan this store exists to prevent, so the node checks the three
+    names of the removed set are all gone and the three of the kept set are all present.
+    """
+    root = rs.KG_QUARANTINE_ROOT
+    old, newer = _kgq_seed(root, (_KGQ_OLD, _KGQ_NEWER))
+
+    dry = rs.sweep_kg_quarantine(False, _NEW_NOW)
+    assert dry["present"] and not dry["unreadable"], dry
+    assert [r["path"].name for r in dry["candidates"]] == [old.name], dry["candidates"]
+    assert (dry["removed"], dry["freed"], dry["dbs"]) == (0, 0, 2), dry
+    assert dry["kept_newest"] == 1 and dry["bytes"] == old.stat().st_size * 3, dry
+    assert old.exists() and newer.exists(), "a dry run deleted a quarantine database"
+    assert (root / f"{old.name}-wal").exists() and (root / f"{old.name}-shm").exists(), \
+        "a dry run touched a sidecar"
+
+    out = rs.sweep_kg_quarantine(True, _NEW_NOW)
+    assert out["removed"] == 1 and out["freed"] == out["bytes"], out
+    assert out["sidecars"] == 4, "the four seeded sidecar files were not all seen"
+    for name in (old.name, f"{old.name}-wal", f"{old.name}-shm"):
+        assert not (root / name).exists(), f"{name} survived the apply"
+    for name in (newer.name, f"{newer.name}-wal", f"{newer.name}-shm"):
+        assert (root / name).exists(), f"the newest quarantine set was deleted: {name}"
+    for present in root.iterdir():
+        if present.name.startswith("kg-quarantine-") and present.name.endswith(("-wal", "-shm")):
+            assert (root / present.name[:-4]).exists(), (
+                f"{present.name} outlived its database")
+    # The wal of the deleted pair has no database now, and the line says so in the column a
+    # person reads: an unparseable TAG and an ORPHANED sidecar are different problems, and
+    # conflating them is how a stale name stops being findable in the log.
+    assert "orphan sidecar(s) HELD" not in rs._kg_quarantine_line(out), \
+        rs._kg_quarantine_line(out)
+
+
+def test_the_kg_quarantine_horizon_and_the_keep_are_a_conjunction_and_not_either_half(rs):
+    """Clause 1: a database past 30 days but INSIDE the newest-1 survives; a database outside
+    the keep but INSIDE 30 days survives; only a name failing both survives nothing.
+
+    This is store 31's argument inherited: the single trio on this box is 69 days old AND the
+    newest of its glob, so a horizon-only rule would have deleted the one readable copy of the
+    graph the swap replaced on the run that arrived to bound it.
+    """
+    root = rs.KG_QUARANTINE_ROOT
+    _kgq_seed(root, (_KGQ_OLD,))
+    only = rs.sweep_kg_quarantine(True, _NEW_NOW)
+    assert only["candidates"] == [] and only["kept_newest"] == 1, only
+    assert (root / f"kg-quarantine-{_KGQ_OLD}.sqlite").exists(), \
+        "a horizon-only rule deleted the newest quarantine database"
+
+    _kgq_seed(root, (_KGQ_FRESH,))          # newest now: the old trio leaves the keep rail
+    aged = rs.sweep_kg_quarantine(False, _NEW_NOW)
+    assert [r["path"].name for r in aged["candidates"]] == [f"kg-quarantine-{_KGQ_OLD}.sqlite"]
+
+    root2 = root / "fresh-only"
+    root2.mkdir()
+    _kgq_seed(root2, (_KGQ_FRESH, _KGQ_OLD), sidecars=False)
+    inside = rs.sweep_kg_quarantine(True, _NEW_NOW, root=root2, keep=2)
+    assert inside["candidates"] == [] and inside["kept_newest"] == 2, inside
+    assert (root2 / f"kg-quarantine-{_KGQ_OLD}.sqlite").exists(), \
+        "the keep rail reached inside the horizon and deleted a young database"
+
+
+def test_a_kg_quarantine_inside_the_horizon_outside_the_keep_is_counted_in_the_held_arm(rs):
+    """Clause 1's third bucket, which the conjunction node never reached: a database that is
+    OUTSIDE the newest-1 rail and YOUNGER than the horizon is held by the horizon half alone,
+    counted in the bucket the line prints as `N held <30d`, and survives an APPLY.
+
+    #4767's review named this arm (`out["over_age"]`) as the one branch of the ranking loop
+    no node exercised: the conjunction node seeds either two past-horizon trios or a pair with
+    keep=2, and in both of those the bucket stays zero — a zero that would also be what a
+    deleted `elif` leaves behind, so the branch could rot or be removed and every node here
+    would stay green. Three tags are needed to reach it: the newest, one inside the horizon,
+    one past it. 20261111 is 20 days before `_NEW_NOW`, and `1 held <30d` is the figure an
+    operator reads to know the sweep looked at a young quarantine and did not delete it, so
+    the printed line is asserted alongside the dict.
+    """
+    root = rs.KG_QUARANTINE_ROOT
+    _kgq_seed(root, (_KGQ_FRESH, _KGQ_IN_WINDOW, _KGQ_OLD))   # 6d, 20d, 69d at _NEW_NOW
+
+    dry = rs.sweep_kg_quarantine(False, _NEW_NOW)
+    assert (dry["dbs"], dry["kept_newest"], dry["over_age"]) == (3, 1, 1), dry
+    assert [r["path"].name for r in dry["candidates"]] == [f"kg-quarantine-{_KGQ_OLD}.sqlite"], \
+        dry["candidates"]
+    line = rs._kg_quarantine_line(dry)
+    assert "of 3 tag-dated db(s), 1 kept as the newest 1, 1 held <30d" in line, line
+
+    out = rs.sweep_kg_quarantine(True, _NEW_NOW)
+    assert (out["removed"], out["over_age"]) == (1, 1), out
+    assert (root / f"kg-quarantine-{_KGQ_IN_WINDOW}.sqlite").exists(), (
+        "the horizon half of the conjunction was dropped and a 20-day-old quarantine database "
+        "was deleted because it was not the newest")
+    assert (root / f"kg-quarantine-{_KGQ_FRESH}.sqlite").exists()
+    assert rs._kg_quarantine_line(out).count("1 held <30d") == 1, rs._kg_quarantine_line(out)
+
+
+def test_an_entity_vectors_prev_inside_the_horizon_outside_the_keep_is_counted_in_the_held_arm(
+        rs):
+    """Clause 2's third bucket for the second store, same measurement: outside newest-1,
+    inside 30 days, held and printed as `1 held <30d`, and present after an APPLY.
+
+    Store 35's own conjunction node seeds one past-horizon dir plus one inside it with keep=1,
+    which ranks the inside one as the newest and so also leaves the bucket at zero. Three tags
+    reach it here, and the node asserts the count the line publishes rather than only the
+    internal figure, because `held <30d` is the only one of the two that a daily report reader
+    ever sees.
+    """
+    root = rs.ENTITY_VECTORS_PREV_ROOT
+    _prev_seed(root, (_PREV_FRESH, _PREV_IN_WINDOW, _PREV_OLD))   # 6d, 20d, 66d
+
+    dry = rs.sweep_entity_vectors_prev(False, _NEW_NOW)
+    assert (dry["dirs"], dry["kept_newest"], dry["over_age"]) == (3, 1, 1), dry
+    assert [r["path"].name for r in dry["candidates"]] == \
+        [f"entity-vectors.prev-{_PREV_OLD}"], dry["candidates"]
+    assert "1 held <30d" in rs._entity_vectors_prev_line(dry), \
+        rs._entity_vectors_prev_line(dry)
+
+    out = rs.sweep_entity_vectors_prev(True, _NEW_NOW)
+    assert (out["removed"], out["over_age"]) == (1, 1), out
+    assert (root / f"entity-vectors.prev-{_PREV_IN_WINDOW}").exists(), (
+        "a .prev- dir inside the horizon was deleted for being outside the keep rail")
+    assert (root / f"entity-vectors.prev-{_PREV_FRESH}").exists()
+
+
+def test_a_kg_quarantine_tag_that_will_not_parse_is_held_and_counted_apart(rs):
+    """Clause 1: an unparseable tag is HELD and counted apart; so is a name the rule does not
+    cover; and a sidecar with no database beside it is held rather than aged on its own name.
+
+    `20261332T070837Z` is month 13, day 32: shaped exactly like `kg_rebuild`'s `_stamp()` and
+    naming no instant, which is the difference between an unparseable tag and an absent one. The
+    orphan sidecar is the state this box would be in after a hand delete of the database, and
+    its own mtime is the misleading measurement the item names — 55 days newer than the database
+    it belonged to — so ageing it separately would delete the wrong file first.
+    """
+    root = rs.KG_QUARANTINE_ROOT
+    _kgq_seed(root, (_KGQ_OLD, _KGQ_NEWER))
+    (root / "kg-quarantine-20261332T070837Z.sqlite").write_bytes(b"x" * 64)
+    (root / "kg-quarantine-20261332T070837Z.sqlite-wal").write_bytes(b"x" * 64)
+    (root / "kg-quarantine-notes.txt").write_text("not a store")
+
+    out = rs.sweep_kg_quarantine(True, _NEW_NOW)
+    assert out["unparseable"] == 2 and out["other_name"] == 1, out["held"]
+    assert out["orphan_sidecar"] == 0, out["held"]
+    assert (root / "kg-quarantine-20261332T070837Z.sqlite").exists()
+    assert (root / "kg-quarantine-20261332T070837Z.sqlite-wal").exists()
+    assert (root / "kg-quarantine-notes.txt").exists()
+    assert {h["name"] for h in out["held"]} == {
+        "kg-quarantine-20261332T070837Z.sqlite",
+        "kg-quarantine-20261332T070837Z.sqlite-wal", "kg-quarantine-notes.txt"}, out["held"]
+
+    (root / "kg-quarantine-20261332T070837Z.sqlite").unlink()
+    orphan = rs.sweep_kg_quarantine(True, _NEW_NOW, root=root)
+    assert orphan["orphan_sidecar"] == 1, orphan["held"]
+    assert (root / "kg-quarantine-20261332T070837Z.sqlite-wal").exists(), \
+        "an orphaned sidecar was aged on its own name and deleted"
+
+
+def test_the_kg_quarantine_arm_reads_its_root_as_store_31_does_and_never_creates_it(rs,
+                                                                                   tmp_path):
+    """Clause 1's root: the arm walks the SAME root store 31 walks, has its OWN constant so a
+    test can aim it elsewhere, and an absent root is reported absent and never created."""
+    assert rs.KG_QUARANTINE_ROOT == rs.FACTS_SNAPSHOT_ROOT, (
+        "the arm is no longer over the root store 31 walks")
+    assert rs.KG_QUARANTINE_GLOB == "kg-quarantine-*"
+    assert rs.KG_QUARANTINE_MAX_AGE_DAYS == 30 and rs.KG_QUARANTINE_KEEP == 1
+    missing = tmp_path / "vault-derived-absent"
+    out = rs.sweep_kg_quarantine(True, _NEW_NOW, root=missing)
+    assert out["present"] is False and out["removed"] == 0, out
+    assert not missing.exists(), "the sweep created a root that does not exist (#1415)"
+
+
+# --- clause 2: the entity-vectors.prev arm ----------------------------------------------
+
+def test_an_old_entity_vectors_prev_outside_the_newest_one_goes_and_the_others_stay(rs):
+    """Clause 2: apply rmtree's a `.prev-` dir past 30 days AND outside the newest 1; the
+    newest and anything inside the horizon stay; a dry run deletes nothing."""
+    root = rs.ENTITY_VECTORS_PREV_ROOT
+    old, newer, fresh = _prev_seed(root, (_PREV_OLD, _PREV_NEWER, _PREV_FRESH))
+
+    dry = rs.sweep_entity_vectors_prev(False, _NEW_NOW)
+    assert dry["present"] and dry["dirs"] == 3, dry
+    assert [r["path"].name for r in dry["candidates"]] == [newer.name, old.name], \
+        dry["candidates"]
+    assert dry["kept_newest"] == 1, dry
+    assert (dry["removed"], dry["freed"]) == (0, 0), dry
+    assert old.exists(), "a dry run deleted a .prev- directory"
+
+    out = rs.sweep_entity_vectors_prev(True, _NEW_NOW)
+    assert out["removed"] == 2 and out["freed"] == out["bytes"], out
+    assert not old.exists() and not newer.exists() and fresh.exists(), sorted(
+        p.name for p in root.iterdir())
+
+
+def test_an_entity_vectors_prev_ages_on_its_name_tag_and_never_on_its_mtime(rs):
+    """Clause 2: age comes ONLY from the `<YYYYMMDD>` name tag — backdating or refreshing an
+    mtime changes nothing in either direction.
+
+    The mtime of `entity-vectors.prev-20260926` is 2026-09-25 and its tag says 20260926: the two
+    differ by a day on this box, and any rule that consulted the filesystem would be deciding on
+    a number a `touch` owns. `cp -al` and a restore renew an mtime, which is why stores 18 and
+    31 read the name and why this one does too.
+    """
+    root = rs.ENTITY_VECTORS_PREV_ROOT
+    old, newer = _prev_seed(root, (_PREV_OLD, _PREV_NEWER))
+    _backdate(old, 1.0)                          # a fresh mtime on a stale name
+    dry = rs.sweep_entity_vectors_prev(False, _NEW_NOW)
+    assert [r["path"].name for r in dry["candidates"]] == [old.name], dry["candidates"]
+    out = rs.sweep_entity_vectors_prev(True, _NEW_NOW)
+    assert out["removed"] == 1, out
+    assert not old.exists(), "an mtime fallback held a tag-old directory alive"
+
+    revived = _prev_seed(root, ["19990101"])[0]
+    _backdate(revived, 1.0)                      # young mtime, ancient tag: the tag decides
+    aged = rs.sweep_entity_vectors_prev(False, _NEW_NOW)
+    names = [r["path"].name for r in aged["candidates"]]
+    assert names == [revived.name], aged["candidates"]
+
+
+def test_an_entity_vectors_prev_tag_that_will_not_parse_is_held_apart_from_one_with_no_tag(rs):
+    """Clause 2: a name with no tag at all and a name whose eight digits name no calendar day
+    are both HELD, and counted in different columns."""
+    root = rs.ENTITY_VECTORS_PREV_ROOT
+    _prev_seed(root, (_PREV_OLD, _PREV_NEWER))
+    (root / "entity-vectors.prev-hand").mkdir()
+    (root / "entity-vectors.prev-20261332").mkdir()          # month 13, day 32
+    (root / "entity-vectors.prev-notes.txt").write_text("a file, not a dir")
+
+    out = rs.sweep_entity_vectors_prev(True, _NEW_NOW)
+    assert out["untagged"] == 1, out["held"]
+    assert out["unparseable"] == 1, out["held"]
+    assert out["not_a_dir"] == 1, out["held"]
+    for name in ("entity-vectors.prev-hand", "entity-vectors.prev-20261332",
+                 "entity-vectors.prev-notes.txt"):
+        assert (root / name).exists(), f"{name} was deleted for resembling the store"
+    assert (root / f"entity-vectors.prev-{_PREV_NEWER}").exists()
+
+
+def test_a_symlink_named_like_a_prev_dir_is_skipped_and_never_followed(rs, tmp_path):
+    """Clause 2: a symlink is skipped without being followed — its target survives, and so
+    does the link, in both modes."""
+    root = rs.ENTITY_VECTORS_PREV_ROOT
+    outside = tmp_path / "someone-elses-vectors"
+    outside.mkdir()
+    (outside / "vectors.npy").write_bytes(b"n" * 512)
+    link = root / "entity-vectors.prev-20260926"
+    link.symlink_to(outside)          # absolute: a relative target would resolve INSIDE root
+    _prev_seed(root, (_PREV_NEWER,))            # give the keep a real directory to keep
+
+    for apply in (False, True):
+        out = rs.sweep_entity_vectors_prev(apply, _NEW_NOW)
+        assert out["held_link"] == 1, out["held"]
+        assert out["dirs"] == 1 and out["kept_newest"] == 1, out
+        assert out["candidates"] == [] and out["removed"] == 0, out
+        assert outside.exists() and (outside / "vectors.npy").exists(), \
+            "the sweep followed a symlink into a tree it does not own"
+    assert link.is_symlink(), "the sweep unlinked a symlink"
+    assert link.exists(), "following the link destroyed its target"
+
+
+# --- clause 3: neither arm reaches the live stores beside them ---------------------------
+
+def test_the_two_new_arms_never_reach_the_live_stores_beside_them(rs):
+    """Clause 3: with the live `kg.sqlite` trio, a populated `entity-vectors/`, a `facts/`
+    file, a `facts-snapshot-*` dir and a `facts-quarantine-*` dir seeded beside OLD candidates
+    of both new stores, an APPLY removes only the candidates and leaves every live BYTE as it
+    found it.
+
+    Bytes, not names: store 31's own never-reach node asserts bytes for the same reason — a
+    sweep that truncated a live file and left its name standing would pass a name check, and the
+    live `kg.sqlite` here is the 219 MB the item names. Both arms run with their WIRED constants
+    (no `root=`), which is what makes this the process boundary between the module's constants,
+    the fixture's redirect, and the delete. `test_the_snapshot_glob_reaches_neither_the_live_tree_nor_the_quarantine_nor_kg`
+    holds the same ground for store 31's glob and must stay green beside this one.
+    """
+    root = rs.FACTS_SNAPSHOT_ROOT
+    live = {}
+    for name in ("kg.sqlite", "kg.sqlite-wal", "kg.sqlite-shm"):
+        p = root / name
+        p.write_bytes(b"L" * (8192 if name == "kg.sqlite" else 512))
+        live[name] = p.read_bytes()
+    vectors = root / "entity-vectors" / "vectors.npy"
+    vectors.parent.mkdir(exist_ok=True)
+    vectors.write_bytes(b"V" * 4096)
+    live["entity-vectors/vectors.npy"] = vectors.read_bytes()
+    facts = root / "facts" / "a" / "b.md"
+    facts.parent.mkdir(parents=True, exist_ok=True)
+    facts.write_text("# live fact")
+    live["facts/a/b.md"] = facts.read_bytes()
+    for snap in ("facts-snapshot-20261017T143113Z", "facts-quarantine-20261001T000000Z"):
+        d = root / snap
+        d.mkdir(exist_ok=True)
+        (d / "payload.bin").write_bytes(b"P" * 1024)
+        live[f"{snap}/payload.bin"] = (d / "payload.bin").read_bytes()
+
+    _kgq_seed(root, (_KGQ_OLD, _KGQ_NEWER))
+    _prev_seed(root, (_PREV_OLD, _PREV_NEWER))
+
+    kg = rs.sweep_kg_quarantine(True, _NEW_NOW)
+    prev = rs.sweep_entity_vectors_prev(True, _NEW_NOW)
+    assert kg["removed"] == 1 and prev["removed"] == 1, (kg, prev)
+
+    for rel, before in live.items():
+        p = root / rel
+        assert p.exists(), f"{rel} went missing across the two new arms' apply"
+        assert p.read_bytes() == before, f"{rel} was rewritten across the two new arms' apply"
+    assert (root / f"kg-quarantine-{_KGQ_NEWER}.sqlite").exists()
+    assert (root / f"entity-vectors.prev-{_PREV_NEWER}").exists()
+
+
+# --- clause 4: the report lines ----------------------------------------------------------
+
+def test_each_new_store_prints_one_line_that_is_word_identical_dry_and_applied(rs, monkeypatch,
+                                                                              capsys):
+    """Clause 4: one new indented line each, a header row that repeats the name rule, and the
+    same words in both modes except the candidate/freed figure and the verb.
+
+    The word-identity rule is store 32's (#4427) and for its reason: a line that reads one way
+    in the log the operator reads every day and another way in the run that actually deleted is
+    a report that teaches nothing about what the next `--apply` will do.
+
+    Two states are needed, and only one of them can be reached from a single tree. The
+    byte-identical half is the ZERO-CANDIDATE state, because an apply that deletes changes what
+    the next line counts — #4592 established that for store 31 and excluded it from the shipped
+    dry/apply node for exactly this reason — so the unseeded fixture root is compared whole. The
+    word-identity-with-a-live-candidate half then compares two roots seeded IDENTICALLY, one read
+    dry and one applied, which is the only way to see the same state on both sides of a deletion.
+    """
+    # (a) the header row and exactly one line per store, from `main()`'s own output
+    dry = _store_report_lines(_dry_run_report(rs, monkeypatch, capsys))
+    kg = [ln for ln in dry if "kg-quarantine-*" in ln]
+    prev = [ln for ln in dry if "entity-vectors.prev-*" in ln]
+    assert len(kg) == 1 and len(prev) == 1, (kg, prev)
+    assert kg[0].startswith("kg quarantine dbs (kg-quarantine-* >30d, keep newest 1)"), kg[0]
+    assert prev[0].startswith(
+        "entity-vectors prev dirs (entity-vectors.prev-* >30d, keep newest 1)"), prev[0]
+
+    # (b) the zero-candidate state — what this box prints for a second member of either glob —
+    # is word-identical between the modes apart from the verb, the one state an apply can never
+    # show twice because deleting changes what the next line counts (#4592).
+    monkeypatch.setattr("sys.argv", ["retention-sweep.py", "--apply"])
+    capsys.readouterr()
+    rs.main()
+    applied = _store_report_lines(capsys.readouterr().out)
+    for ln in dry:
+        if "kg-quarantine-*" in ln or "entity-vectors.prev-*" in ln:
+            label = ln.split(" (")[1].split(" ")[0]
+            mate = [a for a in applied if label in a]
+            assert len(mate) == 1, (label, applied)
+            assert ln.split("; ")[-1].endswith("candidate") and \
+                mate[0].split("; ")[-1].endswith("freed"), (ln, mate[0])
+            assert ln.rsplit("; ", 1)[0] == mate[0].rsplit("; ", 1)[0], (ln, mate[0])
+
+    # (c) with a LIVE candidate on both sides, only the figure tail moves
+    for tag, seed, sweep, line in (
+            ("kgq", lambda r: _kgq_seed(r, (_KGQ_OLD, _KGQ_NEWER)), rs.sweep_kg_quarantine,
+             rs._kg_quarantine_line),
+            ("prev", lambda r: _prev_seed(r, (_PREV_OLD, _PREV_NEWER)),
+             rs.sweep_entity_vectors_prev, rs._entity_vectors_prev_line)):
+        before, after = rs.KG_QUARANTINE_ROOT.parent / f"{tag}-before", \
+            rs.KG_QUARANTINE_ROOT.parent / f"{tag}-after"
+        before.mkdir(parents=True, exist_ok=True)
+        after.mkdir(parents=True, exist_ok=True)
+        seed(before)
+        seed(after)
+        d_line = line(sweep(False, _NEW_NOW, root=before))
+        a_line = line(sweep(True, _NEW_NOW, root=after))
+        d_head, d_tail = d_line.rsplit("; ", 1)
+        a_head, a_tail = a_line.rsplit("; ", 1)
+        assert d_head == a_head, (
+            f"the {tag} line says something different once it has deleted: {d_line!r} vs "
+            f"{a_line!r}")
+        assert d_tail.endswith("candidate") and a_tail.endswith("freed"), (d_tail, a_tail)
+        assert d_tail.split(" ")[0] == a_tail.split(" ")[0], (
+            f"the {tag} apply did not remove the candidate the dry run named: {d_line!r} vs "
+            f"{a_line!r}")
+        oldest = (_KGQ_OLD if tag == "kgq" else _PREV_OLD)
+        stem = (f"kg-quarantine-{oldest}" if tag == "kgq" else f"entity-vectors.prev-{oldest}")
+        assert any(p.name.startswith(stem) for p in before.iterdir()), \
+            "the dry-run root lost its candidate without an apply"
+        assert not any(p.name.startswith(stem) for p in after.iterdir()), \
+            "the apply named a candidate and deleted nothing"
+
+
+def test_each_new_store_line_reports_a_hold_and_not_an_empty_store_on_this_boxs_shape(
+        rs, monkeypatch, capsys):
+    """Clause 4's other half, measured on the shape this box is ACTUALLY in: each glob holds
+    ONE member — the two artifacts on disk, `kg-quarantine-20260923T070837Z` and
+    `entity-vectors.prev-20260926` — each past the horizon, and the printed line says both
+    things at once: that a member exists and is kept, and that zero bytes are candidates.
+
+    #4767's review named the first version of this node for reading an UNSEEDED root, which
+    proves only that an empty store prints zero. `0 db(s), 0 KiB candidate` is the identical
+    sentence for "nothing matched" and for "one 48 MB directory is being held", and that
+    ambiguity is precisely what the item's findings said the contract exists to dispel: as
+    specced the first applying run frees 0 bytes including the 48 MB, and the operator who
+    filed it has to be able to tell a hold from a clean root off the line alone.
+
+    So the measurement is the line `main()` prints (the surface the operator reads, not the
+    dict), taken over a seeded root, and the node then reads the SAME two lines over an
+    emptied root as its own control. The `of 1 tag-dated db(s), 1 kept as the newest 1`
+    prefix is the half that carries the distinction, and the control is what makes this
+    node able to fail: were that prefix ever dropped, the hold and the empty store would
+    print alike and the assertion below would be the thing that says so.
+    """
+    _kgq_seed(rs.KG_QUARANTINE_ROOT, (_KGQ_OLD,))
+    _prev_seed(rs.ENTITY_VECTORS_PREV_ROOT, (_PREV_OLD,))
+    lines = _store_report_lines(_dry_run_report(rs, monkeypatch, capsys))
+    kg = [ln for ln in lines if "kg-quarantine-*" in ln][0]
+    prev = [ln for ln in lines if "entity-vectors.prev-*" in ln][0]
+    assert "of 1 tag-dated db(s), 1 kept as the newest 1, 0 held <30d" in kg, kg
+    assert "0 db(s), 0 KiB candidate" in kg, kg
+    assert "of 1 tag-dated dir(s) (2 file(s)), 1 kept as the newest 1, 0 held <30d" in prev, prev
+    assert "0 dir(s), 0 KiB candidate" in prev, prev
+
+    # The control, in the same node so the two readings are never held apart: with the sole
+    # member gone the tail is UNCHANGED and only the prefix moves, which is the ambiguity
+    # this node exists to close.
+    (rs.KG_QUARANTINE_ROOT / f"kg-quarantine-{_KGQ_OLD}.sqlite").unlink()
+    for suffix in ("-wal", "-shm"):
+        (rs.KG_QUARANTINE_ROOT /
+         f"kg-quarantine-{_KGQ_OLD}.sqlite{suffix}").unlink()
+    shutil.rmtree(rs.ENTITY_VECTORS_PREV_ROOT / f"entity-vectors.prev-{_PREV_OLD}")
+    empty = _store_report_lines(_dry_run_report(rs, monkeypatch, capsys))
+    kg0 = [ln for ln in empty if "kg-quarantine-*" in ln][0]
+    prev0 = [ln for ln in empty if "entity-vectors.prev-*" in ln][0]
+    assert "of 0 tag-dated db(s), 0 kept as the newest 1" in kg0, kg0
+    assert "of 0 tag-dated dir(s) (0 file(s)), 0 kept as the newest 1" in prev0, prev0
+    assert kg0.endswith("0 db(s), 0 KiB candidate") and \
+        prev0.endswith("0 dir(s), 0 KiB candidate"), (kg0, prev0)
+    assert kg0.rsplit("; ", 1)[-1] == kg.rsplit("; ", 1)[-1], (
+        "the candidate/freed tail was supposed to be the only part that does not move, and "
+        f"it did between the seeded and the emptied root: {kg!r} vs {kg0!r}")
+
+
+def test_the_only_member_of_each_new_glob_is_kept_whatever_its_age(rs):
+    """The zero-candidate result the item predicted, measured on seeded artifacts.
+
+    One `kg-quarantine-20260923T070837Z` trio and one `entity-vectors.prev-20260926` dir — the
+    two names on the box — are each 60+ days old at `_NEW_NOW` and each the ONLY tag-dated member
+    of its glob, so both are kept by the newest-1 rail and an applying run frees 0 bytes. This is
+    why the contract had to say out loud that the first apply reclaims nothing: whoever filed the
+    48 MB expected it back on the first run, and the keep rail is the reason he does not get it.
+    """
+    _kgq_seed(rs.KG_QUARANTINE_ROOT, (_KGQ_OLD,))
+    _prev_seed(rs.ENTITY_VECTORS_PREV_ROOT, (_PREV_OLD,))
+    kg = rs.sweep_kg_quarantine(True, _NEW_NOW)
+    prev = rs.sweep_entity_vectors_prev(True, _NEW_NOW)
+    assert (kg["dbs"], kg["kept_newest"], kg["candidates"], kg["removed"], kg["freed"]) == (
+        1, 1, [], 0, 0), kg
+    assert (prev["dirs"], prev["kept_newest"], prev["candidates"], prev["removed"],
+            prev["freed"]) == (1, 1, [], 0, 0), prev
+    assert (rs.KG_QUARANTINE_ROOT / f"kg-quarantine-{_KGQ_OLD}.sqlite").exists()
+    assert (rs.ENTITY_VECTORS_PREV_ROOT / f"entity-vectors.prev-{_PREV_OLD}").exists()
+
+
+def test_a_kg_quarantine_sidecar_is_never_aged_on_its_own_mtime(rs):
+    """The measurement that forced the suffix into the name rule: a sidecar whose OWN mtime is
+    young is deleted with its database and kept with it, never decided by its own timestamp.
+
+    On this box `kg-quarantine-20260923T070837Z.sqlite-shm` carries mtime 2026-11-16, 55 days
+    NEWER than the database it belongs to (2026-09-22). A rule that consulted mtime would have
+    spared that database forever, and a rule that aged a sidecar separately would have orphaned a
+    `-wal` from a database still being read.
+    """
+    root = rs.KG_QUARANTINE_ROOT
+    old, newer = _kgq_seed(root, (_KGQ_OLD, _KGQ_NEWER))
+    _backdate(old, 1.0)                                  # young mtime on an ancient tag
+    _backdate(newer, 1.0)
+    for suffix in ("-wal", "-shm"):
+        _backdate(root / f"{newer.name}{suffix}", 55.0)   # the box's real numbers
+
+    dry = rs.sweep_kg_quarantine(False, _NEW_NOW)
+    assert [r["path"].name for r in dry["candidates"]] == [old.name], dry["candidates"]
+    out = rs.sweep_kg_quarantine(True, _NEW_NOW)
+    assert out["removed"] == 1, out
+    for suffix in ("-wal", "-shm"):
+        assert not (root / f"{old.name}{suffix}").exists(), f"{suffix} of the candidate survived"
+        assert (root / f"{newer.name}{suffix}").exists(), f"the kept database lost its {suffix}"
+
+
+def test_the_two_new_lines_print_last_and_the_published_counts_agree_on_35(rs, _store_report):
+    """The 34th and 35th lines are the two new ones, the store count is one number, and the
+    repo doc says it too (clause 5)."""
+    report = list(_store_report)
+    assert len(report) == 35, report
+    assert report[-2].startswith("kg quarantine dbs"), report[-2]
+    assert report[-1].startswith("entity-vectors prev dirs"), report[-1]
+
+    doc = (_SCRIPT.parents[2] / "architecture" / "autonomy-jobs.md").read_text(encoding="utf-8")
+    row = [ln for ln in doc.splitlines() if ln.startswith("| #79 ")][0]
+    assert f"over the {len(_store_report)} stores it now bounds" in row, row[:200]
+    assert f"{len(_store_report)} lines measured" in row, row[:400]
+
+    # The vault half of the count is asserted outright, not behind an `if` (#4767's review
+    # named a silent conditional block here): a brace of asserts that simply does not run
+    # reports as a pass, whereas the skip form this file already uses for an away vault
+    # reports as a skip, which is the honest shape of "the vault was not reachable". The
+    # triage for this item records the same point from the other side — the vault half is
+    # NOT skipped on this box, and that is what makes a code-only round go red.
+    skill = rs.vault_root() / "skills" / "retention-sweep" / "SKILL.md"
+    if not skill.is_file():
+        pytest.skip(f"the vault skill is not reachable from here: {skill}")
+    text = skill.read_text(encoding="utf-8")
+    assert "35 stores" in text and "35 in all" in text, text[:300]
+    fm = _task79_front_matter(rs)
+    assert fm is not None, (
+        "task #79's front matter is unreadable from the vault, so the count the daily worker "
+        "is dispatched with is unpinned while the doc and skill say 35")
+    assert "35 stores are reported" in fm[0], fm[0][:400]
+    flat = " ".join(fm)
+    assert "Report all 35 lines." in flat, flat[-200:]
+
+
+def test_the_skill_carries_one_row_per_new_store_naming_its_constants(rs, _store_report):
+    """Clause 5's other half: each new store has its own row in the operator's procedure, and
+    the row names the constant it is bounded by."""
+    skill = rs.vault_root() / "skills" / "retention-sweep" / "SKILL.md"
+    if not skill.is_file():
+        pytest.skip(f"the vault skill is not reachable from here: {skill}")
+    text = skill.read_text(encoding="utf-8")
+    rows = _skill_table_rows(text)
+    report = list(_store_report)
+    _assert_table_rows_match_report(rows, report, str(skill.relative_to(rs.vault_root())))
+    mine = [k for k in rows if "kg-quarantine-" in k]
+    assert len(mine) == 1, mine
+    assert "KG_QUARANTINE_MAX_AGE_DAYS" in rows[mine[0]] and "KG_QUARANTINE_KEEP" in rows[
+        mine[0]], rows[mine[0]]
+    mine = [k for k in rows if "entity-vectors.prev-" in k]
+    assert len(mine) == 1, mine
+    assert "ENTITY_VECTORS_PREV_MAX_AGE_DAYS" in rows[mine[0]] and "ENTITY_VECTORS_PREV_KEEP" \
+        in rows[mine[0]], rows[mine[0]]
+
+    # The control, which is what makes the asserts above a check rather than a reading. The
+    # live skill has 35 rows against 35 printed lines, so a green run here cannot tell the
+    # guard's agreement from the guard's absence — the same argument
+    # `test_the_cadence_guard_refuses_a_skill_that_disagrees_with_the_task` makes about the
+    # cadence pair, applied to the two rows this round added. Dropping each new row in turn
+    # from a SPLICE of the shipped text (not a typed-out copy, so neither plant can go stale
+    # when the prose is reworded) has to redden the very assertion that is green above, and
+    # the unedited text has to stay green beside them.
+    for key in ([k for k in rows if "kg-quarantine-" in k]
+                + [k for k in rows if "entity-vectors.prev-" in k]):
+        row_line = next(ln for ln in text.splitlines() if key in ln)
+        spliced = text.replace(row_line, "", 1)
+        assert spliced != text, f"the plant found no row line containing {key!r} to delete"
+        with pytest.raises(AssertionError, match="report"):
+            _assert_table_rows_match_report(_skill_table_rows(spliced), report,
+                                            f"control: {key} row deleted")
+    with pytest.raises(AssertionError):
+        _assert_table_rows_match_report(rows, report[:-1], "control: one line deleted")
+    _assert_table_rows_match_report(rows, report, "control: the shipped pair")
+
+
+def test_no_report_line_claims_the_vault_derived_root_is_fully_bounded(rs, _store_report):
+    """Clause 6: while a name in that root has no arm, no line may say the root is bounded.
+
+    `store-backups/` — 178 files and roughly 11 GB of `kg-stranded-*` and daily `kg-v4-*`
+    database copies, five writers, and excluded from the backup tarball by
+    `scripts/pre-reimage-backup.sh` — is still in that root with no glob, and whether it joins
+    this family is the ruling #4767 left owed. A sweep that printed "vault-derived root fully
+    bounded" beside that would be the landed-state-rot class with a stamp on it: every later
+    reader would believe the root and stop looking.
+    """
+    lines = list(_store_report)
+    joined = " ".join(lines).lower()
+    # The banned claim is the WORD "bounded" asserted of the root, in any of its phrasings:
+    # store 31's line and store 35's line both sit beside an unbounded sibling in the same
+    # directory, so the guard that #4767's clause (e) needs has to catch `bounded`, not only
+    # the one spelling `fully bounded` that the item named.
+    assert "bounded" not in joined, [ln for ln in lines if "bounded" in ln.lower()]
+    assert "store-backups" not in joined, (
+        "the line names the unbounded sibling as though naming it bounded it")
+
+
+def test_store_18_no_longer_sends_the_kg_quarantine_siblings_to_a_run_that_deletes_nothing(rs):
+    """#4767's review finding by name: store 18's own docstring still said the `kg-quarantine-*`
+    files "match no glob here, so they are deleted by no run", and owed their horizon to #2557.
+    Store 34 falsified that sentence on the very commit that armed the glob, and the falsified
+    half is the one a reader acts on: someone who reads store 18 concludes nobody deletes those
+    trios and re-files the work store 34 already does, which is the landed-state-rot class this
+    file keeps being written about.
+
+    Two instruments because prose fails in two directions. The banned phrases are searched
+    across the WHOLE module, so the claim cannot survive by relocating into a comment — a
+    docstring-only assert would go green the moment somebody moved the sentence. And the
+    replacement sentence is pinned to NAME its owner (`store 34`) and the item that armed it
+    (#4767), so what stands where the lie was is a pointer a reader can follow rather than a
+    convenient silence. Store 31's glob comment carries the sibling sentence too and is pinned
+    the same way, because the same re-write touched both and only one of them was named.
+
+    The `#2557` prohibition is narrow on purpose: that item's live ruling is the 90-day hold on
+    a quarantined FACTS tree, and it is still named where it belongs —
+    `FACTS_QUARANTINE_HOLD_RULING_DAYS`, a few lines above this docstring. What must not
+    survive is store 18 pointing the KG quarantine's horizon at a ruling that was never about
+    it, since since #4767 that horizon has an owner and a number.
+    """
+    src = _SCRIPT.read_text(encoding="utf-8")
+    doc = rs.sweep_facts_quarantine.__doc__ or ""
+    assert doc, "store 18's sweep lost the docstring this node reads"
+
+    for banned in ("match no glob here", "deleted by no run"):
+        assert banned not in src, (
+            f"{banned!r} is still in the module; store 34's `KG_QUARANTINE_GLOB` makes it "
+            "false, and a reader who believes it re-files work that is already shipped")
+        assert banned not in doc, banned
+
+    assert "store 34" in doc and "#4767" in doc, (
+        f"store 18 disclaims the siblings without naming who bounds them now: {doc}")
+    assert "#2557" not in doc, (
+        "store 18 still sends the kg-quarantine horizon to #2557, whose ruling is the 90-day "
+        f"hold on a quarantined facts tree: {doc}")
+
+    assert "stores 34 and 35" in src, (
+        "store 31's glob comment stopped naming the arms that bound its two named siblings, so "
+        "the one surviving sentence about them says nothing about who owns them")
+    assert "#2557" in src.split("FACTS_QUARANTINE_HOLD_RULING_DAYS =")[0].rsplit(
+        "# store 18", 1)[-1] or "FACTS_QUARANTINE_HOLD_RULING_DAYS" in src, (
+        "the #2557 reference was deleted rather than corrected: it belongs on the 90-day hold "
+        "constant, where a reader looking for the ruling should still find it")
+
+
+def test_a_symlink_named_like_a_quarantine_database_is_held_and_never_followed(rs, tmp_path):
+    """Clause 2's fourth held shape for store 34, named by #4767's review of the previous
+    round: the store's own docstring promises that a matched name which is not a readable
+    database — "or is a symlink" — is HELD and counted in `held_link`, and no node seeded one.
+
+    The distinction is not cosmetic. Store 35 holds a symlink because the artifact it bounds
+    is a directory tree and `shutil.rmtree` would walk through the link into whatever it
+    points at; store 34's action on a matched name is `path.unlink()`, which on a symlink
+    removes only the link, so a planted `kg-quarantine-<old tag>.sqlite ->
+    /elsewhere/live.sqlite` survives no matter how the name rule behaves. The store's
+    response is to hold the link and COUNT it, and the only witness for that response is
+    this node: the `held_link` counter had no seeding, so its arithmetic was an unexercised
+    line and the docstring's promise was a docstring.
+
+    The target therefore lives OUTSIDE the store's root, with its bytes read back after the
+    APPLY, and the link is asserted present as well — the held-by-response shape. Deleting
+    the `link.is_symlink()` arm and letting the name fall through to the database arms leaves
+    a link whose `st_size` is the target's, in the ranking, ageable, and reported as `held
+    unreadable` if the `stat()` happens to fail: either way the counter this node reads goes
+    to zero and the failure is loud, which is what the review asked to be made loud.
+    """
+    root = tmp_path / "vault-derived"
+    root.mkdir(exist_ok=True)
+    dbs = _kgq_seed(root, [_KGQ_OLD, _KGQ_NEWER])
+    outside = tmp_path / "outside-live.sqlite"
+    outside.write_bytes(b"THE TARGET'S BYTES")
+    before = outside.read_bytes()
+    link = root / f"kg-quarantine-{_KGQ_FRESH}.sqlite"
+    link.symlink_to(outside)
+
+    dry = rs.sweep_kg_quarantine(False, _NEW_NOW, root=root)
+    assert dry["held_link"] == 1, dry
+    assert dry["dbs"] == 2, dry
+    assert [c["path"].name for c in dry["candidates"]] == [dbs[0].name], dry
+    assert link.is_symlink() and dbs[0].exists(), "a dry run deletes nothing"
+
+    # The counter counts links and nothing else: with the link taken out of the fixture the
+    # same sweep finds the same one candidate and `held_link` goes to zero, so the bucket
+    # cannot be collecting tags, non-databases or unreadable names alongside links.
+    link.unlink()
+    plain = rs.sweep_kg_quarantine(False, _NEW_NOW, root=root)
+    assert plain["held_link"] == 0, plain
+    assert [c["path"].name for c in plain["candidates"]] == [dbs[0].name], plain
+    link.symlink_to(outside)
+
+    out = rs.sweep_kg_quarantine(True, _NEW_NOW, root=root)
+    assert out["held_link"] == 1, out
+    assert outside.is_file() and outside.read_bytes() == before, (
+        "the sweep resolved a quarantine-named symlink and acted on its TARGET")
+    assert link.is_symlink(), "holding a link must leave the link itself standing"
+    assert dbs[0].exists() is False and dbs[1].exists(), out
+
+
+def test_the_name_store_34_globs_is_the_name_kg_rebuild_swaps_the_kg_into(rs):
+    """The one process boundary this pair of stores crosses, pinned from both sides.
+
+    Store 34 has no scheduled writer of its own — `kg_rebuild` is attended and unscheduled
+    (`rebuild-state.json` `frozen_at` 2026-09-23, and no job or unit names it), which is
+    exactly why #4767's findings say the arm must be armed BEFORE the next swap rather than
+    proven by one. The name is therefore produced in one file and matched in another, and a
+    format change on either side silently unbounds the store: a swap that writes
+    `kg-quarantine-2026-09-23T070837Z.sqlite` is invisible to `KG_QUARANTINE_DB_RE`, keeps
+    0 bytes are reclaimed, and every count stays green.
+
+    So this node reads the WRITER — `scripts/memory/kg_rebuild.py`'s swap, which stamps one
+    `ts` and renames the live `kg.sqlite` to `kg-quarantine-<ts>.sqlite` — extracts the
+    `strftime` pattern it stamps that name with and the pattern store 34 parses a tag with,
+    and asserts they are the same string. It then builds a name the writer's way and pushes
+    it through the store's own matcher, sidecar rule and age function. The second half is
+    what makes the first half mean something: two identical literals in two files would
+    still leave a store that could not parse either.
+    """
+    import datetime as _dt
+
+    writer = (_SWEEP_TREE / "scripts" / "memory" / "kg_rebuild.py").read_text(encoding="utf-8")
+    named = re.search(
+        r'strftime\("([^"]+)"\)\s*\n\s*quarantine = [^\n]*facts-quarantine-\{ts\}"\s*\n'
+        r'\s*old_db = [^\n]*kg-quarantine-\{ts\}\.sqlite"', writer)
+    assert named, (
+        "kg_rebuild's swap no longer stamps the quarantine names from one strftime into a "
+        "`kg-quarantine-{ts}.sqlite` rename, so store 34's name rule needs re-reading before "
+        "anything claims it bounds that artifact")
+    writer_fmt = named.group(1)
+
+    swept = re.search(r'_name_tag_age_days\(m\.group\(1\), "([^"]+)", now\)',
+                      _SCRIPT.read_text(encoding="utf-8"))
+    assert swept, "store 34 no longer parses its tag with a literal strftime pattern"
+    assert writer_fmt == swept.group(1), (
+        f"the swap writes a `{writer_fmt}` tag and store 34 parses `{swept.group(1)}`, so a "
+        "quarantined kg trio would match no glob and nothing would ever reclaim it")
+
+    stamp = _dt.datetime(2026, 9, 23, 7, 8, 37, tzinfo=_dt.timezone.utc)
+    db_name = f"kg-quarantine-{stamp.strftime(writer_fmt)}.sqlite"
+    assert rs.KG_QUARANTINE_DB_RE.match(db_name), db_name
+    assert rs.KG_QUARANTINE_SIDECAR_RE.match(db_name + "-shm"), db_name
+    assert rs.KG_QUARANTINE_SIDECAR_RE.match(db_name + "-wal"), db_name
+    tag = rs.KG_QUARANTINE_DB_RE.match(db_name).group(1)
+    age = rs._name_tag_age_days(tag, writer_fmt, _NEW_NOW)
+    assert age is not None and age > 0, (tag, age)

@@ -566,6 +566,34 @@ that bounds them, and the two report-only stores say so in as many words. `test_
     `holds nothing`, `no watermark file`. A symlink is counted and never followed, a non-file
     is left alone, and an absent store is reported and never created: the skill's launch block
     owns that mkdir (#4674).
+34. `$LLOYD_DATA/_pipeline/vault-derived/kg-quarantine-<YYYYMMDD>T<HHMMSS>Z.sqlite` and its
+    `-wal`/`-shm` sidecars — the database `scripts/memory/kg_rebuild.py cmd_swap` renames aside
+    to keep the pre-swap graph, in the SAME root stores 18 and 31 walk. Deleted only when its
+    name tag puts it past `KG_QUARANTINE_MAX_AGE_DAYS = 30` days AND it is outside the newest
+    `KG_QUARANTINE_KEEP = 1` tag-dated database. Age comes from the tag and never from mtime.
+    A sidecar has no age of its own: it is unlinked in the SAME action as its database, so none
+    outlives it, and a sidecar with no database beside it is HELD rather than aged on a name
+    whose file is gone — the reason is on the box, where
+    `kg-quarantine-20260923T070837Z.sqlite-shm` carries mtime 2026-11-16, 55 days newer than
+    the database it belongs to. A tag shaped right but naming no calendar moment is HELD and
+    counted apart, as is a name the glob matches and the name rules do not; symlinks are skipped
+    and never followed. The prefix is why the LIVE `kg.sqlite` trio cannot be reached. The arm
+    exists before it is needed: the writer is attended and unscheduled (no job or unit names
+    `kg_rebuild`; `rebuild-state.json` froze 2026-09-23), the 2026-09-23 swap left 440 KB, and
+    the live `kg.sqlite` measured 219,246,592 bytes at 2026-12-01 — so the next swap leaves
+    roughly 220 MB in a name that had no pruner (#4767).
+35. `$LLOYD_DATA/_pipeline/vault-derived/entity-vectors.prev-<YYYYMMDD>/` — the dated rename of
+    the live entity-vector index, same root again. The SAME conjunction: past
+    `ENTITY_VECTORS_PREV_MAX_AGE_DAYS = 30` by the `<YYYYMMDD>` name tag AND outside the newest
+    `ENTITY_VECTORS_PREV_KEEP = 1`, age from the tag NEVER from mtime, a symlink skipped and
+    never followed (a `.prev-` name pointed at the live `entity-vectors/` is the cheap way to
+    delete what job #111 exists to rebuild), an untagged or unparseable name HELD and counted
+    apart, and a matched name that is not a directory left alone. This glob has NO recurring
+    writer: job #111 runs `scripts/memory/build_entity_vectors.py`, which `tmp.replace`s files
+    inside `entity-vectors/` and never renames a directory aside, so on this box the keep holds
+    the one member (`entity-vectors.prev-20260926/`, 48 MB at 2026-12-01) and the arm reclaims
+    nothing — which is why whether it should instead age on the horizon alone is a ruling #4767
+    left owed, not a clause this file decides.
 
 Usage:
     retention-sweep.py            # dry run — report only
@@ -4465,11 +4493,15 @@ def sweep_facts_quarantine(apply: bool, now: float,
 
     The root is the vault-derived directory and the glob is `facts-quarantine-*`, which
     is why the live facts tree is untouchable here rather than protected by anything:
-    `facts` does not match that glob. Same reason the `kg-quarantine-<tag>.sqlite` (and
-    its `-wal`/`-shm`) siblings `kg_rebuild.py:912` renames beside the directory are not
-    a store of theirs — they match no glob here, so they are deleted by no run, and the
-    question of whether they need their own horizon belongs on #2557, not in a second
-    rule with a second number.
+    `facts` does not match that glob. The `kg-quarantine-<tag>.sqlite` (and its
+    `-wal`/`-shm`) siblings `kg_rebuild.py:912` renames beside the directory share this
+    root and share no rule with it: they are store 34's `KG_QUARANTINE_GLOB` since #4767,
+    aged on their own name tag by store 34's own horizon and keep, not by this store's
+    `FACTS_QUARANTINE_MAX_AGE_DAYS`. Nothing here reaches them and nothing of theirs
+    reaches here — `test_the_two_new_arms_never_reach_the_live_stores_beside_them` reads
+    a `facts-quarantine-*` directory's bytes back across an APPLY of both new arms. The
+    pending ruling named a few lines above this docstring is the 90-day hold on a
+    quarantined FACTS TREE, a question with one owner and no analogue in store 34.
 
     `apply` false reads everything and writes nothing — no `mkdir`, no rename, no
     unlink — and still computes each candidate's byte total, because the dry run is the
@@ -4617,13 +4649,18 @@ FACTS_SNAPSHOT_ROOT = DATA_ROOT / "_pipeline" / "vault-derived"
 
 #: The glob, and it is this store's ALONE. The same root holds `facts/` — the live tagged
 #: fact tree, the largest directory under the data root — store 18's `facts-quarantine-*/`,
-#: the `kg-quarantine-<tag>.sqlite` sibling store 18's walker names and explicitly does NOT
-#: take (#2557), and `entity-vectors.prev-<YYYYMMDD>/`, the dated rename of a live store
-#: that matches nothing. A glob widened to `facts-*` would reach the live tree and a month
+#: the `kg-quarantine-<tag>.sqlite` sibling and `entity-vectors.prev-<YYYYMMDD>/`, the dated
+#: rename of a live store. The last two were named here as matching nothing from #2557 until
+#: #4767 gave each an arm of its own — stores 34 and 35 — so what this comment claims now is
+#: only that THIS glob reaches none of them, which is the narrower and still-true statement.
+#: A glob widened to `facts-*` would reach the live tree and a month
 #: of quarantine content that is a different store's to decide about, so
-#: `test_facts_snapshot_sweep_never_reaches_the_live_tree_the_quarantine_or_kg` pins the
+#: `test_the_snapshot_glob_reaches_neither_the_live_tree_nor_the_quarantine_nor_kg` pins the
 #: bytes of each of those three beside an APPLY. Bounding this glob does not bound the
-#: root: those siblings are still unbounded, and #2557's item still owns one of them.
+#: root: `store-backups/` — 178 files and ~11 GB of `kg-stranded-*` and daily `kg-v4-*`
+#: database copies at 2026-12-01 — still matches no glob in this file, and whether it joins
+#: this family is a ruling #4767 left owed. No line this sweep prints may call the root
+#: fully bounded while a name in it has no arm.
 FACTS_SNAPSHOT_GLOB = "facts-snapshot-*"
 
 #: How far back a snapshot is owed at all: 30 days — the same horizon store 18 gives the other
@@ -7678,6 +7715,437 @@ def _pipeline_run_logs_line(p: dict) -> str:
             f"{size / 1024:.0f} KiB {unit}{tail}{keep}")
 
 
+# ---------------------------------------------------------------------------
+# #4767: the two siblings store 31's glob comment used to name as matching nothing. Each
+# gets its OWN root constant, for the reason recorded above `FACTS_SNAPSHOT_ROOT`: the test
+# fixture registers a store in its tmp_path by CONSTANT NAME, so two globs sharing one
+# constant cannot be aimed at different trees — and each gets its own report line, APPENDED
+# after store 33's for the positional reason every store since #2862 records.
+# ---------------------------------------------------------------------------
+
+#: Store 34 (#4767): the swapped-out knowledge graph. `scripts/memory/kg_rebuild.py
+#: cmd_swap` renames the pre-swap database aside as `kg-quarantine-<run tag>.sqlite` (its
+#: own comment: "Swap in the rebuilt store, keeping the previous one quarantined"), and
+#: SQLite leaves a `-wal` and a `-shm` beside it. Nothing in this file had ever deleted one.
+#: The writer is ATTENDED and unscheduled — `rebuild-state.json` carries
+#: `frozen_at: 2026-09-23T04:24:46Z` and no autonomy job or unit names `kg_rebuild` — which
+#: is the reason to arm the glob before the next swap rather than after it: the 2026-09-23
+#: swap dropped a 440 KB trio because the graph then held 30 entities and 705 facts, while
+#: the live `kg.sqlite` measures 219,246,592 bytes at 2026-12-01, so the next swap leaves
+#: roughly 220 MB in a name no pruner reached.
+KG_QUARANTINE_ROOT = DATA_ROOT / "_pipeline" / "vault-derived"
+
+#: The glob. Its prefix is the whole of the reason it cannot reach the live `kg.sqlite`
+#: trio: no name the engine writes begins `kg-quarantine-`, and
+#: `test_the_two_new_arms_never_reach_the_live_stores_beside_them` seeds the live trio,
+#: `entity-vectors/`, `facts/`, a `facts-snapshot-*` dir and a `facts-quarantine-*` dir
+#: beside old candidates of both new stores and reads the live BYTES back after an APPLY.
+KG_QUARANTINE_GLOB = "kg-quarantine-*"
+
+#: 30 days — the horizon every other delete store in this file takes, including store 18's
+#: `facts-quarantine-*` two names away in the same root.
+KG_QUARANTINE_MAX_AGE_DAYS = 30
+
+#: Keep the newest ONE tag-dated quarantine database. The swap's purpose is to leave a
+#: readable copy of the graph it replaced, so the newest is the only one with a reader: a
+#: bad swap rolls back to it, and anything older is a second copy of a graph a third graph
+#: has already superseded. One is also the smallest keep that still makes the conjunction
+#: meaningful rather than decorative.
+KG_QUARANTINE_KEEP = 1
+
+#: The name rules, and the `-wal`/`-shm` suffix is IN the pattern rather than absent from
+#: it: a sidecar is aged WITH its database and never on its own name. On this box
+#: `kg-quarantine-20260923T070837Z.sqlite-shm` carries mtime 2026-11-16 — 55 days NEWER than
+#: the database it belongs to, dated 2026-09-22 — so a rule that aged a sidecar separately,
+#: or fell back to mtime anywhere, would either delete the pair in the wrong order or leave
+#: an orphaned sidecar behind its database. The tag shape is `kg_rebuild`'s own
+#: `_stamp()` — `%Y%m%dT%H%M%SZ` — and a name shaped like the tag but naming an impossible
+#: date (`20261332T070837Z`) parses to nothing and is HELD.
+KG_QUARANTINE_DB_RE = re.compile(r"^kg-quarantine-(\d{8}T\d{6}Z)\.sqlite$")
+KG_QUARANTINE_SIDECAR_RE = re.compile(r"^kg-quarantine-(\d{8}T\d{6}Z)\.sqlite-(?:wal|shm)$")
+
+#: A name that matches the glob and neither rule — `kg-quarantine-notes.sqlite`, a stray
+#: directory — is HELD and counted apart, never deleted for resembling the store. The
+#: suffix a sidecar carries, used to name the database it belongs to: SQLite spells both
+#: `-wal` and `-shm` four characters long, so the owner is this name minus its last four.
+KG_QUARANTINE_SIDECAR_SUFFIX_LEN = 4
+
+
+def _name_tag_age_days(tag: str, fmt: str, now) -> "float | None":
+    """The age in days a NAME tag names, or None when it names no UTC instant.
+
+    The only way in is the name: mtime is never consulted, exactly as in store 18's
+    `facts_quarantine_age` and store 31's `_facts_snapshot_age`, because a copied or touched
+    tree carries a fresh mtime and an mtime fallback would let `touch` buy a stale directory
+    forever. A tag whose digits are shaped right but name no calendar moment — `20261332` is
+    month 13, day 32 — parses to nothing, which is the event that puts a name in the HELD
+    column instead of the aged one. `now` takes a `datetime` or an epoch float, the same
+    tolerance `_facts_snapshot_age` carries for the same reason: the call site has a
+    `datetime` and the tests read better passing the instant.
+    """
+    try:
+        stamp = datetime.strptime(tag, fmt).replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+    now_ts = now.timestamp() if isinstance(now, datetime) else float(now)
+    return (now_ts - stamp.timestamp()) / 86_400.0
+
+
+def sweep_kg_quarantine(apply: bool, now, *, root: "Path | None" = None,
+                        max_age_days: "int | None" = None, keep: "int | None" = None,
+                        quiet: bool = False) -> dict:
+    """Bound the `kg-quarantine-*.sqlite` trios in the vault-derived root (#4767 clause 1).
+
+    A database is a candidate only when BOTH arms hold: its name tag puts it past
+    `KG_QUARANTINE_MAX_AGE_DAYS` AND it is outside the newest `KG_QUARANTINE_KEEP` tag-dated
+    set. Age comes from the tag and never from mtime — the same rule store 18 and store 31
+    run in this root, and the only one that survives a `cp` or a `touch`. The `-wal` and
+    `-shm` files belong to their database's decision: they are removed in the same action,
+    so no sidecar outlives its database, and a sidecar with no database beside it is HELD
+    and counted apart rather than aged on its own name. A symlink is skipped and never
+    followed; a name that matches neither rule is HELD. An absent root is reported absent
+    and never created, and a dry run deletes nothing (#1415).
+    """
+    root = KG_QUARANTINE_ROOT if root is None else Path(root)
+    days = KG_QUARANTINE_MAX_AGE_DAYS if max_age_days is None else int(max_age_days)
+    keep = KG_QUARANTINE_KEEP if keep is None else int(keep)
+    out = {"apply": bool(apply), "root": root, "present": False,
+           "unreadable": False, "max_age_days": days, "keep": keep,
+           "dbs": 0, "kept_newest": 0, "over_age": 0, "sidecars": 0, "removed": 0,
+           "unparseable": 0, "other_name": 0, "orphan_sidecar": 0, "held_link": 0,
+           "not_a_file": 0, "refused": 0, "bytes": 0, "freed": 0,
+           "candidates": [], "held": []}
+    try:
+        out["present"] = root.is_dir() and not root.is_symlink()
+    except OSError:
+        out["present"] = False
+    if not out["present"]:
+        return out
+    try:
+        matches = sorted(root.glob(KG_QUARANTINE_GLOB), key=lambda p: p.name)
+    except OSError:
+        out["unreadable"] = True
+        return out
+
+    dbs: dict[str, dict] = {}
+    held_dbs: set[str] = set()
+    side_rows: list[tuple[str, Path, int]] = []
+    for entry in matches:
+        try:
+            st = entry.lstat()
+        except OSError:
+            continue                            # vanished mid-walk
+        if entry.is_symlink():
+            out["held_link"] += 1               # never followed, never removed
+            out["held"].append({"name": entry.name, "bytes": 0, "why": "symlink"})
+            continue
+        if not entry.is_file():
+            out["not_a_file"] += 1
+            out["held"].append({"name": entry.name, "bytes": 0, "why": "not a file"})
+            continue
+        m = KG_QUARANTINE_DB_RE.match(entry.name)
+        if m:
+            age = _name_tag_age_days(m.group(1), "%Y%m%dT%H%M%SZ", now)
+            if age is None:
+                # shaped like the tag, naming an impossible date: HELD, counted apart, and
+                # its NAME remembered so a `-wal` beside it is held as half of a held pair
+                # rather than as an orphan whose database has gone missing.
+                out["unparseable"] += 1
+                held_dbs.add(entry.name)
+                out["held"].append({"name": entry.name, "bytes": st.st_size,
+                                    "why": "unparseable tag"})
+                continue
+            out["dbs"] += 1
+            dbs[entry.name] = {"path": entry, "bytes": st.st_size, "age": age,
+                               "sidecars": [], "sidecar_bytes": 0}
+            continue
+        if entry.name.endswith(("-wal", "-shm")):
+            out["sidecars"] += 1
+            if KG_QUARANTINE_SIDECAR_RE.match(entry.name) is None:
+                out["unparseable"] += 1
+                out["held"].append({"name": entry.name, "bytes": st.st_size,
+                                    "why": "unparseable tag"})
+                continue
+            # The sidecar carries NO age of its own: SQLite writes it beside a database
+            # whose name dates it, so the owner is this name minus its four-character
+            # suffix and the decision is that database's, never this name's.
+            side_rows.append((entry.name[:-KG_QUARANTINE_SIDECAR_SUFFIX_LEN], entry,
+                              st.st_size))
+            continue
+        out["other_name"] += 1                  # matches the glob, is not a quarantine db
+        out["held"].append({"name": entry.name, "bytes": st.st_size, "why": "not a name rule"})
+
+    for owner, path, size in side_rows:
+        row = dbs.get(owner)
+        if row is None and owner in held_dbs:
+            # Its database is HERE, held because its tag names no instant. An undated PAIR is
+            # held in the unparseable column rather than split across two: `…20261332T070837Z
+            # .sqlite-wal` sitting in the orphan column would tell the reader its database was
+            # deleted, when the truth is that nobody can date either half.
+            out["unparseable"] += 1
+            out["held"].append({"name": path.name, "bytes": size, "why": "unparseable tag"})
+            continue
+        if row is None:
+            # Its database is gone or was never here: an orphan is HELD, never aged on its
+            # own name, because the name that would date it is the name of a file that no
+            # longer exists to be deleted beside it.
+            out["orphan_sidecar"] += 1
+            out["held"].append({"name": path.name, "bytes": size,
+                                "why": "sidecar with no database"})
+            continue
+        row["sidecars"].append(path)
+        row["sidecar_bytes"] += size
+
+    # NEWEST FIRST, which on ages means ASCENDING: the smallest age is the newest database,
+    # so the keep rail is the `keep` smallest ages and a candidate is a row that is BOTH past
+    # the horizon AND outside that rail.
+    ranked = sorted(dbs.values(), key=lambda r: r["age"])
+    for rank, row in enumerate(ranked):
+        if rank < keep:
+            out["kept_newest"] += 1
+        elif row["age"] <= days:
+            out["over_age"] += 1
+        else:
+            out["candidates"].append(row)
+
+    for row in list(out["candidates"]):
+        total = row["bytes"] + row["sidecar_bytes"]
+        out["bytes"] += total
+        if not apply:
+            continue
+        for path in [row["path"], *row["sidecars"]]:
+            try:
+                path.unlink()
+            except OSError as exc:
+                out["refused"] += 1
+                out["candidates"].remove(row)
+                print(f"  ! skip {row['path'].name}: {exc}", file=sys.stderr)
+                break
+        else:
+            out["removed"] += 1
+            out["freed"] += total
+    if apply:
+        out["candidates"] = []
+    if not quiet and out["removed"]:
+        print(f"  kg-quarantine: removed {out['removed']} database set(s), "
+              f"freed {out['freed'] / (1024 * 1024):.1f} MB")
+    return out
+
+
+def _kg_quarantine_line(p: dict) -> str:
+    """One report line, word-identical in dry run and apply except the figures (#4767 clause 4).
+
+    The line ENDS in the candidate/freed pair, like the run-log line before it: this file's
+    own report selector has recognised those two words since #1861, and a store whose line
+    ended in a new phrase would drop out of the census that guard reads without a single
+    assertion firing. Every note therefore goes BEFORE the numbers, including the refusal
+    count, so the wording of the tail never depends on what the run happened to hit.
+    """
+    label = (f"  kg quarantine dbs ({KG_QUARANTINE_GLOB} >{p['max_age_days']}d, "
+             f"keep newest {p['keep']})")
+    if not p["present"]:
+        head = "no vault-derived root (absent, never created)"
+    elif p["unreadable"]:
+        head = "vault-derived root unreadable, left alone"
+    else:
+        head = (f"of {p['dbs']} tag-dated db(s), {p['kept_newest']} kept as the newest "
+                f"{p['keep']}, {p['over_age']} held <{p['max_age_days']}d")
+        notes = []
+        if p["sidecars"]:
+            notes.append(f"{p['sidecars']} sidecar(s) aged with their database")
+        if p["orphan_sidecar"]:
+            notes.append(f"{p['orphan_sidecar']} orphan sidecar(s) HELD")
+        if p["unparseable"]:
+            notes.append(f"{p['unparseable']} name(s) with an unparseable tag HELD")
+        if p["other_name"]:
+            notes.append(f"{p['other_name']} name(s) outside the name rule HELD")
+        if p["held_link"]:
+            notes.append(f"{p['held_link']} symlink(s) held (never followed)")
+        if p["not_a_file"]:
+            notes.append(f"{p['not_a_file']} non-file(s) left alone")
+        if p["refused"]:
+            notes.append(f"{p['refused']} could not be removed, left in place")
+        head += "".join(f", {note}" for note in notes)
+    n = p["removed"] if p["apply"] else len(p["candidates"])
+    unit = "freed" if p["apply"] else "candidate"
+    size = p["freed"] if p["apply"] else p["bytes"]
+    return f"{label}: {head}; {n} db(s), {size / 1024:.0f} KiB {unit}"
+
+
+#: Store 35 (#4767): the dated rename of the live entity-vector index.
+#: `entity-vectors.prev-<YYYYMMDD>/` is what a hand-rolled rebuild leaves behind when it
+#: moves the old index aside, and `entity-vectors.prev-20260926/` — 48 MB on disk at
+#: 2026-12-01 — is one such rename from the 2026-09-25 entity-anchoring work. Job #111 runs
+#: `scripts/memory/build_entity_vectors.py`, which writes `tmp.replace(out / "vectors.npy")`
+#: and never renames a directory aside, so this arm has NO recurring writer today: with
+#: keep-newest-1 it reclaims nothing until a second `.prev-` appears, and whether the glob
+#: should instead age on the horizon alone is a ruling #4767 left owed rather than a clause
+#: this file gets to make. It is armed because an unbounded name with no pruner is how the
+#: 48 MB got here, and a bounded one with a hold is not.
+ENTITY_VECTORS_PREV_ROOT = DATA_ROOT / "_pipeline" / "vault-derived"
+
+#: The glob. The `.prev-` in the middle is what keeps the LIVE index out of it:
+#: `entity-vectors/` is what job #111 serves and no name the job writes begins
+#: `entity-vectors.prev-`.
+ENTITY_VECTORS_PREV_GLOB = "entity-vectors.prev-*"
+
+#: 30 days, and keep the newest ONE — the same conjunction as store 34, for the same reason:
+#: a rename aside is a rollback copy, and the newest is the only one with a reader.
+ENTITY_VECTORS_PREV_MAX_AGE_DAYS = 30
+ENTITY_VECTORS_PREV_KEEP = 1
+
+#: The name rule: `<YYYYMMDD>` and nothing else, so age comes from the tag and NEVER from
+#: mtime — a hardlinked or `cp -a`'d tree carries a fresh mtime the same way store 31's
+#: snapshots do, and `touch`-ing a `.prev-` dir would otherwise buy it forever. A name with
+#: no tag after the prefix, and a tag shaped wrong, are HELD apart from each other: the
+#: first is the prefix standing alone, the second is somebody's own rename this rule cannot
+#: date.
+ENTITY_VECTORS_PREV_RE = re.compile(r"^entity-vectors\.prev-(\d{8})$")
+ENTITY_VECTORS_PREV_PREFIX = "entity-vectors.prev-"
+
+
+def sweep_entity_vectors_prev(apply: bool, now, *, root: "Path | None" = None,
+                              max_age_days: "int | None" = None,
+                              keep: "int | None" = None,
+                              quiet: bool = False) -> dict:
+    """Bound `entity-vectors.prev-*` in the vault-derived root (#4767 clause 2).
+
+    The same conjunction as store 34 — past `ENTITY_VECTORS_PREV_MAX_AGE_DAYS` by the name
+    tag AND outside the newest `ENTITY_VECTORS_PREV_KEEP` — with age derived ONLY from the
+    `<YYYYMMDD>` tag and never from mtime. A symlink is skipped and never followed, which
+    matters most in this store: a `.prev-` name pointed at the live `entity-vectors/` tree
+    would otherwise be an easy way to delete the index job #111 exists to rebuild. An
+    untagged or unparseable name is HELD and counted apart, a matched name that is not a
+    directory is left alone, and an absent root is reported and never created.
+    """
+    root = ENTITY_VECTORS_PREV_ROOT if root is None else Path(root)
+    days = (ENTITY_VECTORS_PREV_MAX_AGE_DAYS if max_age_days is None
+            else int(max_age_days))
+    keep = ENTITY_VECTORS_PREV_KEEP if keep is None else int(keep)
+    out = {"apply": bool(apply), "root": root, "present": False,
+           "unreadable": False, "max_age_days": days, "keep": keep,
+           "dirs": 0, "kept_newest": 0, "over_age": 0, "removed": 0,
+           "untagged": 0, "unparseable": 0, "held_link": 0, "not_a_dir": 0,
+           "refused": 0, "bytes": 0, "freed": 0, "files": 0,
+           "candidates": [], "held": []}
+    try:
+        out["present"] = root.is_dir() and not root.is_symlink()
+    except OSError:
+        out["present"] = False
+    if not out["present"]:
+        return out
+    try:
+        matches = sorted(root.glob(ENTITY_VECTORS_PREV_GLOB), key=lambda p: p.name)
+    except OSError:
+        out["unreadable"] = True
+        return out
+
+    ranked: list[dict] = []
+    for entry in matches:
+        if entry.is_symlink():
+            out["held_link"] += 1               # never followed, never removed
+            out["held"].append({"name": entry.name, "bytes": 0, "why": "symlink"})
+            continue
+        if not entry.is_dir():
+            out["not_a_dir"] += 1
+            out["held"].append({"name": entry.name, "bytes": 0, "why": "not a directory"})
+            continue
+        m = ENTITY_VECTORS_PREV_RE.match(entry.name)
+        if m is None:
+            # Nothing after the prefix, or a tail that is not eight digits: somebody's own
+            # rename, which this rule cannot date at all. Store 31's split is the one this
+            # file already teaches and the reason to keep the two columns apart — an
+            # UNTAGGED name says "a person made this", an UNPARSEABLE one says "a writer
+            # meant to date this and its date is impossible", and an operator reading the
+            # line acts on those differently.
+            out["untagged"] += 1
+            out["held"].append({"name": entry.name, "bytes": 0, "why": "no tag"})
+            continue
+        age = _name_tag_age_days(m.group(1), "%Y%m%d", now)
+        if age is None:
+            # eight digits that name no calendar day: HELD, counted apart
+            out["unparseable"] += 1
+            out["held"].append({"name": entry.name, "bytes": 0, "why": "tag will not parse"})
+            continue
+        # `_facts_snapshot_size` counts every LINK, not every unique inode, and it is the
+        # right figure here rather than merely a convenient one: a `.prev-` rename is a
+        # `mv` of the index that was live, so its files have one link each and the sum is
+        # what the delete frees; should a future `.prev-` be `cp -al`'d instead, the number
+        # is the apparent total, which is the figure store 31 publishes for exactly such a
+        # tree in this same root, and the two lines stay comparable.
+        bytes_, count = _facts_snapshot_size(entry)
+        out["dirs"] += 1
+        out["files"] += count
+        ranked.append({"path": entry, "bytes": bytes_, "age": age})
+
+    # NEWEST FIRST on ages means ASCENDING, the same ordering store 34 ranks by.
+    ranked.sort(key=lambda r: r["age"])
+    for rank, row in enumerate(ranked):
+        if rank < keep:
+            out["kept_newest"] += 1
+        elif row["age"] <= days:
+            out["over_age"] += 1
+        else:
+            out["candidates"].append(row)
+
+    for row in list(out["candidates"]):
+        out["bytes"] += row["bytes"]
+        if not apply:
+            continue
+        try:
+            shutil.rmtree(row["path"])
+        except OSError as exc:
+            out["refused"] += 1
+            out["candidates"].remove(row)
+            print(f"  ! skip {row['path'].name}: {exc}", file=sys.stderr)
+            continue
+        out["removed"] += 1
+        out["freed"] += row["bytes"]
+    if apply:
+        out["candidates"] = []
+    if not quiet and out["removed"]:
+        print(f"  entity-vectors prev: removed {out['removed']} dir(s), "
+              f"freed {out['freed'] / (1024 * 1024):.1f} MB")
+    return out
+
+
+def _entity_vectors_prev_line(p: dict) -> str:
+    """One report line, word-identical in dry run and apply except the figures (#4767 clause 4).
+
+    Same tail discipline as store 34 — the line ends in the candidate/freed pair so this
+    file's own census selector keeps seeing it, and every note goes before the numbers. The
+    keep count prints even at zero candidates because on this box the arm protects the ONE
+    member of its glob, and a line that said only `0 dir(s)` would read as an empty store
+    rather than as a hold that fired.
+    """
+    label = (f"  entity-vectors prev dirs ({ENTITY_VECTORS_PREV_GLOB} "
+             f">{p['max_age_days']}d, keep newest {p['keep']})")
+    if not p["present"]:
+        head = "no vault-derived root (absent, never created)"
+    elif p["unreadable"]:
+        head = "vault-derived root unreadable, left alone"
+    else:
+        head = (f"of {p['dirs']} tag-dated dir(s) ({p['files']} file(s)), "
+                f"{p['kept_newest']} kept as the newest {p['keep']}, "
+                f"{p['over_age']} held <{p['max_age_days']}d")
+        notes = []
+        if p["untagged"]:
+            notes.append(f"{p['untagged']} name with no tag HELD")
+        if p["unparseable"]:
+            notes.append(f"{p['unparseable']} name(s) whose tag will not parse HELD")
+        if p["held_link"]:
+            notes.append(f"{p['held_link']} symlink(s) held (never followed)")
+        if p["not_a_dir"]:
+            notes.append(f"{p['not_a_dir']} non-dir(s) left alone")
+        if p["refused"]:
+            notes.append(f"{p['refused']} could not be removed, left in place")
+        head += "".join(f", {note}" for note in notes)
+    n = p["removed"] if p["apply"] else len(p["candidates"])
+    unit = "freed" if p["apply"] else "candidate"
+    size = p["freed"] if p["apply"] else p["bytes"]
+    return f"{label}: {head}; {n} dir(s), {size / 1024:.0f} KiB {unit}"
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--apply", action="store_true",
@@ -7897,8 +8365,14 @@ def main() -> int:
         print(_branch_line(branches))
         # Printed only here, inside the same guard that refused the other two: the fold
         # rewrites the loop's own audit trail, so a run from a round's worktree or a
-        # sandbox declines it too and still prints eleven store lines plus one refusal
-        # line.
+        # sandbox declines it too. The refused shape therefore collapses these three
+        # lines into the single `automod stores:` refusal line, so it always runs three
+        # behind the production count: thirty-two store lines plus that one against
+        # thirty-five today, and thirty against thirty-three until #4767 added the two
+        # vault-derived stores, which moved both figures. Both are pinned in
+        # tests/test_retention_sweep.py: `-k reports_thirty_two_stores` runs the node
+        # for the refused shape, and the `== 35` count nodes in that file carry the
+        # production figure.
         print(_ledger_line(ledger_rows))
     # Printed LAST, and outside the refusal guard: this store lives in `_TREE`, so a run
     # from a round's worktree or a sandbox counts it just as a production run does — the
@@ -8000,6 +8474,21 @@ def main() -> int:
     # #3379, #3499, #3789, #3951, #4060, #4205, #4206, #4592 and #4427 — and this line is the
     # 33rd.
     print(_pipeline_run_logs_line(sweep_pipeline_run_logs(args.apply, now)))
+    # Stores 34 and 35 (#4767): the two siblings store 31's glob comment used to name as
+    # matching nothing. Printed LAST and outside the refusal guard like the twelve lines above
+    # them: both are data-root stores that DELETE, and the guard declines a deletion that
+    # could name a production checkout's refs, which a file under the root
+    # `resolve_data_root_for_tree` has already decided this tree may reach is not (#1415).
+    # Appending rather than inserting keeps items 1-33 of task 79's enumeration where the
+    # positional guard reads them — #2862's reason, inherited through #2924, #3188, #3209,
+    # #3379, #3499, #3789, #3951, #4060, #4205, #4206, #4592, #4427 and #4674 — and these are
+    # the 34th and 35th lines. Neither line claims the root they share with stores 18 and 31
+    # is fully bounded, because `store-backups/` in that same root still matches no glob and
+    # whether it joins this family is the ruling #4767 left owed;
+    # `test_no_report_line_claims_the_vault_derived_root_is_fully_bounded` pins that rather
+    # than trusting the wording.
+    print(_kg_quarantine_line(sweep_kg_quarantine(args.apply, now)))
+    print(_entity_vectors_prev_line(sweep_entity_vectors_prev(args.apply, now)))
     if refusal and args.apply:
         return NOT_PRODUCTION_EXIT
     return 0
