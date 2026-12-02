@@ -3825,3 +3825,250 @@ def test_the_cli_stats_output_prints_the_gate_line_end_to_end(tmp_path):
     assert _stage2_gate_line(r.stdout) == ("2", "0.5", "1"), (
         "two co-access rows clear 0.5 and one of them is pending; the child "
         f"printed something else: {r.stdout}")
+
+
+# ── #4778: one unusable Stage-2 reply costs one pair, not the batch ───────────
+
+def _batch_proposal(source_skill: str, target_skill: str, tmp_path: Path) -> dict:
+    """One Stage-2 candidate plus the session that makes it classifiable.
+
+    The session is written here rather than by the caller because the two are one
+    fact: `prune_unclassifiable` terminalises a proposal whose session file is gone
+    or holds no window, so a batch built from proposals alone would reach
+    `cmd_classify` empty and every assertion below would pass vacuously.
+    """
+    key = f"20261203_010101_{source_skill}"
+    _session_file(tmp_path,
+                  _asked(f"compare {source_skill} with {target_skill}"),
+                  _skills_read(source_skill),
+                  _skills_read(target_skill, call_id="call_2"),
+                  _answered("both came up in the same task"),
+                  key=key)
+    return _needle_test_proposal(f"skills/{source_skill}/SKILL.md",
+                                 f"skills/{target_skill}/SKILL.md", key)
+
+
+def _scripted_llm(monkeypatch, cr, replies: dict, probe=None) -> dict:
+    """A fake `/chat/completions` that answers each pair with its OWN reply.
+
+    `_capturing_llm` answers every pair with the same well-shaped object, which is
+    precisely why the rest of this file never reached #4778: the nightly dies only
+    when one reply is shaped differently from the others. Here the answer is chosen
+    by which document path appears in the prompt, so a test can give the middle pair
+    a malformed answer and the outer two good ones.
+
+    `probe` runs with the request body BEFORE the answer is produced. That ordering
+    is the whole point of it: it is the only way to see the proposals file as it
+    stood at the instant a pair was requested, which is what clause 3 asks.
+    """
+    captured = {"calls": []}
+
+    class FakeResp:
+        def __init__(self, content: str):
+            self._content = content
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self):
+            return json.dumps({"choices": [{"message": {"content": self._content}}]}).encode()
+
+    def fake_urlopen(req, timeout=None):
+        body = json.loads(req.data.decode())
+        if probe is not None:
+            probe(body)
+        captured["calls"].append({"url": req.full_url, "body": body})
+        prompt = json.dumps(body)
+        content = next((txt for needle, txt in replies.items() if needle in prompt),
+                       json.dumps({"type": "related-to", "reason": "read together",
+                                   "confidence": 0.8}))
+        return FakeResp(content)
+
+    monkeypatch.setattr(cr.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(cr, "resolve_llm_target",
+                        lambda: ("http://127.0.0.1:1/v1/chat/completions", "fixture-model"))
+    return captured
+
+
+def _stage2_batch(cr, tmp_path, monkeypatch, proposals):
+    """Wire a proposals file of `proposals` into a fresh module instance."""
+    monkeypatch.setattr(cr, "LLOYD_SESSIONS", tmp_path)
+    props = tmp_path / "proposals.json"
+    props.write_text(json.dumps({"watermark": {}, "stats": {},
+                                 "proposals": proposals}), encoding="utf-8")
+    monkeypatch.setattr(cr, "PROPOSALS_FILE", props)
+    return props
+
+
+# ── clauses 1 and 2: the reply parser's two array shapes ─────────────────────
+
+def test_parse_classification_adopts_the_first_object_of_an_array_reply(cr):
+    """Clause 1: `[{...}]` is a verdict the model gave, and it must come back as one.
+
+    `json.loads` accepts an array without complaint, so the `JSONDecodeError`
+    fallback — which does go looking for a nested object — is never reached for this
+    shape and `parsed.get` was called on a `list`. The nightly's run 2026-12-03 died
+    that way twice in a row, at the sixth proposal of a 24-proposal batch, and lost
+    the five classifications it had already printed.
+
+    The fold is asserted in the same node because it is the clause: the array element
+    says `depends-on` and the store's canonical spelling is `depends_on`, so a fix
+    that unwrapped the array and dropped the verdict's type would still leave this
+    node green only by losing the relation #1161 clause 3 exists to keep.
+    """
+    got = cr.parse_classification(
+        '[{"type": "depends-on", "reason": "the same refactor", "confidence": 0.9}]')
+
+    assert got == {"type": "depends_on", "reason": "the same refactor",
+                   "confidence": 0.9}, got
+    # A preamble element is not a verdict; the object after it is. Taking element
+    # zero rather than the first object would have made this reply a skip.
+    assert cr.parse_classification(
+        '["scanning", {"type": "related-to", "reason": "opened together",'
+        ' "confidence": 0.6}]') == {"type": "related_to",
+                                    "reason": "opened together", "confidence": 0.6}
+    # Fences travel with the array shape too, since the same model emits them: the
+    # fence strip runs before `json.loads`, so the array inside one is still reached.
+    # `supersedes` is the type here because it survives the fold unchanged and is in
+    # `VALID_RELATION_TYPES`; a type outside that set is not a spelling problem and
+    # falls back to the default, which would test the fallback instead.
+    assert cr.parse_classification(
+        '```json\n[{"type": "supersedes", "reason": "r", "confidence": 0.7}]\n```'
+    )["type"] == "supersedes"
+
+
+def test_parse_classification_returns_none_for_a_reply_that_carries_no_object(cr):
+    """Clause 2: no object in the reply is not a crash, it is the same skip prose
+    already gets.
+
+    All five shapes below parsed past `json.loads` and reached `parsed.get` as a
+    non-dict, so each one raised `AttributeError` out of `cmd_classify`'s loop. The
+    caller's `if not result: … continue` is the existing, correct handling — which is
+    why the fix returns None instead of inventing a default verdict: a reply that
+    states nothing must not become an edge.
+    """
+    for text in ("[]", '["related_to"]', "[42, true]", "0.9", '"related_to"'):
+        assert cr.parse_classification(text) is None, (
+            f"a reply holding no object must be a skip, not a raised {text!r}")
+
+
+# ── clause 3: the row is durable before the next request goes out ────────────
+
+def test_a_classified_row_is_on_disk_before_the_next_pair_is_requested(
+        cr, tmp_path, monkeypatch):
+    """Clause 3: the save is per row, so the rows before a bad reply survive it.
+
+    The pair that answers badly here is deliberately one whose reply was ALREADY a
+    skip before this fix — prose with no JSON in it, which `parse_classification`
+    returned `None` for at base and still does — so nothing in this node can pass on
+    the parser change. What it measures is when the file was written: the probe reads
+    the proposals file at each request, and the assertion is about the state visible
+    at request three.
+
+    At base the cadence was a save every tenth classified row plus one after the
+    loop, so a batch of three persisted everything only at the end. That is what made
+    #4778 cost 5 classifications instead of 0: the run died at row 6 of 24, between
+    the first save point and the last, and `classification_source` still read
+    `llm: 1962, co-access: 247` byte-identical to before it started.
+    """
+    first = _batch_proposal("codebase-inspection", "requesting-code-review", tmp_path)
+    second = _batch_proposal("arxiv", "discord", tmp_path)
+    third = _batch_proposal("songsee", "pokemon-player", tmp_path)
+    props = _stage2_batch(cr, tmp_path, monkeypatch, [first, second, third])
+
+    seen = []
+
+    def probe(body):
+        rows = json.loads(props.read_text())["proposals"]
+        seen.append({r["source"]: r["classification_source"] for r in rows})
+
+    calls = _scripted_llm(
+        monkeypatch, cr,
+        {"skills/arxiv/SKILL.md": "I cannot compare these two documents."},
+        probe=probe)
+
+    cr.cmd_classify()
+
+    asked = [json.dumps(c["body"]) for c in calls["calls"]]
+    order = [next(name for name in ("codebase-inspection", "arxiv", "songsee")
+                  if name in body) for body in asked]
+    assert order == ["codebase-inspection", "arxiv", "songsee"], (
+        f"the probe's reading is only meaningful in batch order, got {order}")
+    assert seen[2]["skills/codebase-inspection/SKILL.md"] == "llm", (
+        "the first row was still `co-access` on disk when the third pair was "
+        "requested, so a death at pair three still loses row one")
+    assert seen[2]["skills/songsee/SKILL.md"] == "co-access", (
+        "the row being asked about is already `llm` before its answer arrived, so "
+        "the probe is reading a write that has not happened")
+
+
+# ── clause 4: the batch survives the reply, and says how much it did ─────────
+
+def test_one_array_reply_costs_one_pair_and_the_batch_still_prints_its_total(
+        cr, tmp_path, monkeypatch, capsys):
+    """Clause 4, across the CLI seam: `--classify` returns normally, which is the
+    shell's exit 0, and prints the total the crashing night never printed.
+
+    The middle pair answers `["related_to"]` — an array holding no object, so
+    clause 2's None and the caller's skip are what the run does with it. At base the
+    `AttributeError` propagated out of `main()` and the interpreter exited 1, which is
+    the `EXIT=1` the item records; going through `main` rather than `cmd_classify` is
+    what pins that claim instead of paraphrasing it.
+
+    The cost of the bad reply is then exactly one row: the other two are classified
+    and durable, and the skipped pair is left `pending` for a later night rather than
+    terminalised, which is the existing behaviour for a reply that said nothing.
+    """
+    first = _batch_proposal("codebase-inspection", "requesting-code-review", tmp_path)
+    second = _batch_proposal("arxiv", "discord", tmp_path)
+    third = _batch_proposal("songsee", "pokemon-player", tmp_path)
+    props = _stage2_batch(cr, tmp_path, monkeypatch, [first, second, third])
+    calls = _scripted_llm(monkeypatch, cr,
+                          {"skills/arxiv/SKILL.md": '["related_to"]'})
+    monkeypatch.setattr(sys, "argv", ["conversation_relations.py", "--classify"])
+
+    cr.main()                              # must not raise: raising is the exit 1
+
+    out = capsys.readouterr().out
+    assert len(calls["calls"]) == 3, (
+        "the run stopped asking after the bad reply, so the total below is a "
+        "count of a truncated batch")
+    assert "Classified: 2/3" in out, out
+    rows = {r["source"]: r for r in json.loads(props.read_text())["proposals"]}
+    assert rows["skills/codebase-inspection/SKILL.md"]["classification_source"] == "llm"
+    assert rows["skills/songsee/SKILL.md"]["classification_source"] == "llm"
+    assert rows["skills/arxiv/SKILL.md"]["classification_source"] == "co-access", (
+        "the pair whose reply said nothing was written as if it had been classified")
+    assert rows["skills/arxiv/SKILL.md"]["status"] == "pending"
+
+
+def test_an_array_reply_that_holds_an_object_lands_the_row_it_meant(
+        cr, tmp_path, monkeypatch, capsys):
+    """The shape the live model actually answers with, end to end.
+
+    Clause 1 grades the parser and clause 4 grades the batch, but the nightly failure
+    was an array WITH a verdict in it, so the pairing is what the 2026-12-03 batch
+    needed: `[{...}]` is harvested, not skipped. Asserting the weighted confidence
+    here as well is the check that the unwrapped element was really fed through the
+    same path as an object reply — 0.9 from the model against the row's 0.9
+    aggregate weight is 0.81, and 0.81 is over the 0.7 line that promotes the row to
+    `strong`.
+    """
+    first = _batch_proposal("codebase-inspection", "requesting-code-review", tmp_path)
+    second = _batch_proposal("arxiv", "discord", tmp_path)
+    props = _stage2_batch(cr, tmp_path, monkeypatch, [first, second])
+    _scripted_llm(monkeypatch, cr, {
+        "skills/arxiv/SKILL.md": json.dumps(
+            [{"type": "depends-on", "reason": "one refactor", "confidence": 0.9}])})
+
+    cr.cmd_classify()
+
+    out = capsys.readouterr().out
+    assert "Classified: 2/2" in out, out
+    row = [r for r in json.loads(props.read_text())["proposals"]
+           if r["source"] == "skills/arxiv/SKILL.md"][0]
+    assert (row["type"], row["classification_source"]) == ("depends_on", "llm"), row
+    assert row["confidence"] == 0.81 and row["signal_strength"] == "strong", row

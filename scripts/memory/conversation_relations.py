@@ -787,6 +787,33 @@ def classify_relationship(doc_a: str, doc_b: str, context: str,
     return parse_classification(text)
 
 
+def _classification_object(payload) -> Optional[dict]:
+    """The object a reply is answering with, or None when it carries no object.
+
+    A Stage-2 reply is one verdict, so one object is what the parser needs — but
+    `json.loads` accepts whatever shape the model chose, and `"[{...}]"` parses
+    cleanly, so the `JSONDecodeError` fallback in `parse_classification` (which does
+    go looking for a nested object) is never reached for it and the verdict sits one
+    level down. Item #4778: the nightly then died on `parsed.get` with `'list' object
+    has no attribute 'get'`, and because `classify_relationship` returns this from
+    outside its `urlopen` handler and the batch loop has no handler either, that one
+    reply cost every row the run had already classified and printed.
+
+    The first *object* of an array is taken, not the first element: a model that
+    prepends a preamble string still gave a verdict. Anything holding no object —
+    `[]`, `["related_to"]`, a bare `0.9` — states nothing, so it comes back None and
+    the caller's existing `if not result` skip treats it as the no-verdict it is
+    rather than inventing a default one.
+    """
+    if isinstance(payload, dict):
+        return payload
+    if isinstance(payload, list):
+        for item in payload:
+            if isinstance(item, dict):
+                return item
+    return None
+
+
 def parse_classification(text: str) -> Optional[dict]:
     """Turn a Stage-2 model reply into a proposal verdict, or None if it is not
     one.
@@ -815,6 +842,10 @@ def parse_classification(text: str) -> Optional[dict]:
                 return None
         else:
             return None
+
+    parsed = _classification_object(parsed)
+    if parsed is None:
+        return None
 
     rel_type = canonical_edge_type(str(parsed.get("type", ""))) or DEFAULT_RELATION_TYPE
     if rel_type not in VALID_RELATION_TYPES:
@@ -2093,9 +2124,17 @@ def cmd_classify():
         print(f"  Classified: {p['source']} --[{p['type']}]--> {p['target']} "
               f"(conf={p['confidence']})")
 
-        # Incremental save so a timeout/kill mid-batch never loses classified work
-        if classified % 10 == 0:
-            save_proposals(data)
+        # Persist before the next request goes out. The cadence here was a save
+        # every tenth classified row plus one after the loop, so a run that ended
+        # between those two points kept nothing: #4778 died at row 6 of a 24-row
+        # batch on one malformed reply and lost the 5 classifications it had
+        # already printed, with `classification_source` left byte-identical to
+        # before the run. `save_proposals` is a `commit_lock` read-merge followed by
+        # an `atomic_write_text`, so one write per row re-opens neither #3364's torn
+        # read nor the lost-update race with `--approve-strong` (89e1904a6); the cost
+        # is one 1.9 MB file rewritten per row, under 76 MB across a night at the
+        # MAX_CLASSIFY_PER_RUN cap of 40.
+        save_proposals(data)
 
     save_proposals(data)
     print(f"  Classified: {classified}/{len(candidates)}")
