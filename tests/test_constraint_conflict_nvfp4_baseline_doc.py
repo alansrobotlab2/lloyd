@@ -35,6 +35,21 @@ What each node owns, in the item's clause order:
      node is the driver-side half: the doc's cited line numbers are re-derived
      from `scripts/autoresearch/constraint_conflict.py`, so a citation rots as a
      failing test rather than as a wrong sentence.
+  #4748, added after this list was written and so outside its numbering:
+     `trials_problems` and the nodes that read its three clause tags — the
+     doc's *Trials files* paragraph, which until then claimed the doc "does not
+     claim which trials file" the figures came from, that settling it "needs a
+     `--rescore` pass", and that `_20261119.trials.jsonl` was "an orphan of unknown
+     relation". All three are false: `rows_path` names the file the run streams
+     into from the START date and `write_baseline` re-computes the stem for its own
+     sorted copy at FINISH-date time, so the one midnight-crossing run wrote both
+     files, which hold the same 66 trials and differ only in row order. Those two
+     files are UNTRACKED — untracked, not ignored, since `.gitignore:42` is
+     `*.json` and a `.jsonl` name does not match it — so the gate worktree has no
+     copies of them and no node here may open either: these nodes read the doc's
+     prose and the driver's source shape, and use `git` plumbing on the pathnames
+     alone. That is also why the equality they publish rests on this document: see
+     the owed ruling on #4748.
   6. The falsifiability nodes at the bottom, which write text THIS FILE invents
      and show every checker above rejects it. Every extractor returns a list of
      problems rather than asserting inline, for exactly that reason — and because
@@ -43,6 +58,7 @@ What each node owns, in the item's clause order:
 """
 from __future__ import annotations
 
+import ast
 import itertools
 import json
 import re
@@ -396,6 +412,486 @@ def test_the_drivers_own_citation_ranges_are_where_the_doc_says():
 
 
 # --------------------------------------------------------------------------
+# #4748. the Trials-files paragraph: what one run wrote, and what no checkout can check
+# --------------------------------------------------------------------------
+
+#: The two files #4748 is about. Both are UNTRACKED (`*.json` does not match a
+#: `.jsonl` name), so they exist only in a tree that ran the firing: nothing below
+#: may open either one. `test_no_node_in_this_file_opens_a_trials_file` is what keeps
+#: that honest — it re-parses this module and rejects any filesystem call these names
+#: reach except the two git plumbing queries — while
+#: `test_the_trials_files_are_untracked_not_ignored` checks the git facts themselves.
+TRIALS_1119 = "primary-nvfp4_20261119.trials.jsonl"
+TRIALS_1120 = "primary-nvfp4_20261120.trials.jsonl"
+
+#: The three claims the paragraph carried until #4748, as they were written.
+#: Sentence needles, not keywords: the corrected paragraph talks freely about the
+#: driver, the trials and the summary JSON, so a bare-word ban would be satisfiable
+#: only by going quiet about the subject — which is the opposite of the clause.
+RETIRED_TRIALS_CLAIMS = (
+    "does **not** claim which trials file",
+    "settling that needs a",
+    "needs a `--rescore` pass",
+    "orphan of unknown relation",
+)
+
+#: …and the two words that may not appear anywhere in the doc at all, because the
+#: only thing the doc ever spent them on is the account #4748 measured and refuted.
+RETIRED_TRIALS_WORDS = ("orphan", "rescore")
+
+
+def _trials_section(doc: str) -> str:
+    """The `**Trials files.**` block, from its lead-in to the `**No engine call**`
+    paragraph after it (or the next heading, or EOF if neither survives a rewrite).
+
+    Bounded rather than whole-doc because the checks below pair needles *inside* the
+    passage that describes the trials: a doc that moved the true sentences elsewhere
+    and left a stale `cmp` claim here has to fail, not read as consistent.
+    """
+    m = re.search(r"^\*\*Trials files\.\*\*", doc, re.M)
+    if not m:
+        return ""
+    rest = doc[m.end():]
+    nxt = re.search(r"^\*\*No engine call|^## ", rest, re.M)
+    return doc[m.start():m.end() + (nxt.start() if nxt else len(rest))]
+
+
+def _driver_func(name: str) -> str:
+    """Source of a top-level driver function, read with `ast` rather than imported.
+
+    Importing the driver to answer a question about its text would run a CLI module
+    body that resolves config and an engine identity; and the #4748 claim is about
+    which lines name a file, which is exactly what a parse answers and an import
+    does not need to.
+    """
+    src = _read(DRIVER, "the constraint-conflict driver")
+    fn = next((n for n in ast.parse(src).body
+               if isinstance(n, ast.FunctionDef) and n.name == name), None)
+    assert fn is not None, (
+        f"the driver no longer defines a top-level {name}(); the doc attributes a "
+        f"trials filename to it, so the citation and the code parted company")
+    seg = ast.get_source_segment(src, fn)
+    assert seg, f"{name}() has no recoverable source segment"
+    return seg
+
+
+def _names_file_by_date(func_src: str) -> bool:
+    """The predicate the #4748 mechanism rests on, shared by the node that asserts
+    it and the canary that shows it can fail. One spelling, two uses: a canary that
+    re-derived the check its own way would prove nothing about the node."""
+    return "time.strftime('%Y%m%d')" in func_src
+
+
+def trials_problems(doc: str) -> list[tuple[int, str]]:
+    """Every way the Trials-files paragraph disagrees with what #4748 measured.
+
+    Tagged `(clause, problem)` so each acceptance clause gets its own node and its
+    own canary rather than one node that cannot say which half broke. Each window is
+    ~1.6x the span that pairing actually occupies in the corrected doc — measured
+    with this module's own `_within` sweep over the section (3,077 chars), at
+    2026-12-01: streamed trio 530, saved trio 324, keyed quartet 311, one-run
+    quintet 145, scoring trio 261. The margin is for a re-wrap, not for distance:
+    an unwindowed check over a 3 KB section would only prove the words are all
+    somewhere in it, which is not what any of these clauses claims.
+    """
+    problems: list[tuple[int, str]] = []
+    for claim in RETIRED_TRIALS_CLAIMS:
+        if claim in doc:
+            problems.append((1, f"the retired claim {claim!r} is back in the doc"))
+    low = doc.lower()
+    for word in RETIRED_TRIALS_WORDS:
+        if word in low:
+            problems.append((1, f"{word!r} appears in the doc, and the only thing "
+                                f"the doc ever used it for is the account #4748 refuted"))
+
+    sec = _trials_section(doc)
+    if not sec:
+        return problems + [(2, "the `**Trials files.**` block is gone, so every "
+                               "pairing below is checked against nothing — an empty "
+                               "extract is a problem, never a pass")]
+
+    # clause 2: each file attributed to the line of the driver that named it.
+    if not _within(sec, 850, TRIALS_1119, "streamed", "1278-1279"):
+        problems.append((2, f"{TRIALS_1119} is never stated, in one passage, as the "
+                            f"**streamed** copy named by `rows_path` at :1278-1279"))
+    if not _within(sec, 520, TRIALS_1120, "saved", ":1299"):
+        problems.append((2, f"{TRIALS_1120} is never stated, in one passage, as the "
+                            f"**saved** copy named by `write_baseline` at :1299"))
+
+    # clause 3: the keyed comparison, the run that produced it, and its cost.
+    if not _within(sec, 500, "same 66 trials", "(task_id, trial)", "key sets",
+                   "row order"):
+        problems.append((3, "the keyed comparison is not stated as measured: the "
+                            "paragraph has to say both files hold the same 66 "
+                            "trials, that the (task_id, trial) key sets are "
+                            "identical, and that `cmp` DIFFER is row order alone"))
+    if not _within(sec, 240, TRIALS_1119, TRIALS_1120, "2026-11-19T23:39:41",
+                   "2026-11-20T00:24:07"):
+        problems.append((3, "the two files and the one midnight-crossing run that "
+                            "wrote both are never in one passage with their own "
+                            "started/finished timestamps"))
+    if not _within(sec, 420, "summarize", "13 rate blocks", "0 mismatches"):
+        problems.append((3, "the paragraph does not say that scoring either file "
+                            "reproduces all 13 rate blocks of the committed JSON "
+                            "with 0 mismatches — the reason neither file is an orphan"))
+    return problems
+
+
+def test_the_trials_paragraph_drops_the_three_retired_claims():
+    """Clause 1: the not-claim, the rescore-needed sentence and the orphan label are
+    gone from the file, not merely softened."""
+    problems = [p for c, p in trials_problems(_doc()) if c == 1]
+    assert not problems, "\n".join(problems)
+
+
+def test_both_trials_files_are_attributed_to_their_own_naming_site():
+    """Clause 2, in both halves: the doc's two citations, and the code they cite.
+
+    The prose half is `trials_problems`'s clause 2. The code half is why this node
+    exists at all — the doc's sentence "the streamed copy is named at
+    `:1278-1279`" is a claim about the driver, so it is checked against the driver:
+    both functions must still derive their filename from `time.strftime('%Y%m%d')`,
+    which is the only thing that makes one run two files.
+    """
+    prose = [p for c, p in trials_problems(_doc()) if c == 2]
+    assert not prose, "\n".join(prose)
+
+    rows_src = _driver_func("rows_path")
+    assert _names_file_by_date(rows_src), (
+        "rows_path() no longer names its file from the date, so the doc's account "
+        "of why the streamed file took the start date is wrong")
+    assert ".trials.jsonl" in rows_src, "rows_path() no longer names a trials file"
+    baseline_src = _driver_func("write_baseline")
+    assert _names_file_by_date(baseline_src), (
+        "write_baseline() no longer re-computes the date stem, so the two files "
+        "would take the same name and the doc's mechanism is wrong")
+
+    # …and the two ranges the doc cites are still the two lines it says they are.
+    assert _driver_line_no("def rows_path(") == 1278, (
+        f"rows_path is now defined at :{_driver_line_no('def rows_path(')}; the doc "
+        f"and this file cite 1278-1279")
+    assert _driver_line_no(".trials.jsonl\"") == 1279, (
+        "rows_path's filename line moved off :1279; the doc cites 1278-1279")
+    assert _driver_line_no("stem = f\"{model}_{time.strftime('%Y%m%d')}\"") == 1299, (
+        "write_baseline's stem line moved off :1299; the doc cites :1299 for the "
+        "finish-date name of the saved copy")
+
+    # …and the five further line numbers that paragraph cites, each checked against
+    # the line it names rather than by a first-match search: `rows_path(` and
+    # `write_baseline(` each occur twice in the driver, because the `--rescore` branch
+    # has its own pair at :1458 and :1476, so "where does this string first appear" is
+    # not the question the doc's citation asks. A number is re-derived here for the
+    # same reason the two above are — a pointer nobody re-points is a wrong pointer
+    # waiting for its first reader.
+    lines = _driver_lines()
+    for cited, needle in ((877, "def summarize("),
+                          (1483, "rpath = rows_path("),
+                          (1505, "rows = sorted(prior + new"),
+                          (1510, '"started": started,'),
+                          (1520, "path = write_baseline(")):
+        assert needle in lines[cited - 1], (
+            f"the doc cites :{cited} for {needle!r}, but that line now reads "
+            f"{lines[cited - 1].strip()!r} — the citation rotted, which is what this "
+            f"node exists to catch before a reader finds it")
+
+
+def test_the_trials_paragraph_states_the_keyed_comparison():
+    """Clause 3: 66/66 rows equal per key, row order as the only difference, and
+    `summarize` on either file reproducing the committed rates."""
+    problems = [p for c, p in trials_problems(_doc()) if c == 3]
+    assert not problems, "\n".join(problems)
+
+
+@needs_git
+def test_the_trials_files_are_untracked_not_ignored():
+    """The asymmetry the corrected paragraph publishes, checked without opening a file.
+
+    `.gitignore:42` is `*.json`, which a `.jsonl` name does not match, so these two
+    are untracked rather than ignored: `git check-ignore --no-index` exits 1 and the
+    index is empty for them. That is what makes them invisible to a gate worktree,
+    which is what makes the paragraph's 66/66 claim un-re-derivable from a checkout,
+    which is what the paragraph now says out loud — and all three of those facts
+    would go stale the day someone force-adds one or moves the rule. Pathname-only
+    plumbing, so this node runs in exactly the tree that has no trials files.
+    """
+    for rel in (TRIALS_1119, TRIALS_1120):
+        path = f"eval/measurements/{rel}"
+        ignored = subprocess.run(["git", "-C", str(ROOT), "check-ignore", "-v",
+                                  "--no-index", path],
+                                 capture_output=True, text=True)
+        assert ignored.returncode == 1, (
+            f"{path} is now matched by an ignore rule ({ignored.stdout.strip()}), so "
+            f"it is ignored rather than merely untracked and the doc's account of "
+            f"why a checkout lacks it is wrong")
+        tracked = subprocess.run(["git", "-C", str(ROOT), "ls-files", path],
+                                 capture_output=True, text=True)
+        assert tracked.stdout.strip() == "", (
+            f"{path} is in the index, so the 66/66 equality the doc asserts IS "
+            f"re-derivable from a checkout and the paragraph's 'a checkout cannot "
+            f"re-derive' sentence, and the owed ruling on #4748, are both stale")
+
+
+#: The verbs that touch the filesystem, whether through `pathlib`, `os`, `json` or a
+#: subprocess. What makes them the list to watch here is that the two trials files
+#: exist in exactly one tree — the one that fired the run — so a node that opened one
+#: would pass at the keyboard and hard-fail in every gate worktree. That is the
+#: SM_20261126_045514 shape: canary nodes that read a run artifact carry no skip, so
+#: they break in precisely the trees where the claim they guard cannot be re-derived.
+FS_VERBS = frozenset({
+    "open", "read", "readline", "readlines", "read_text", "read_bytes",
+    "write", "write_text", "write_bytes", "load", "loads", "touch", "stat",
+    "exists", "is_file", "is_dir", "glob", "rglob", "iterdir", "walk",
+    "copy", "copyfile", "copy2", "move", "remove", "unlink", "rmtree",
+    "run", "Popen", "call", "check_call", "check_output", "getoutput",
+})
+
+#: …and the only two things this module may do with a trials pathname. Both answer
+#: about the *name* — whether an ignore rule matches it, whether the index holds it —
+#: so each runs identically in a tree that has the file and one that does not.
+TRIALS_PLUMBING = ("check-ignore", "ls-files")
+
+
+def _callee_verb(call: ast.Call) -> str:
+    """The bare verb of a call: `open(…)`, `p.read_text(…)`, `subprocess.run(…)`."""
+    fn = call.func
+    if isinstance(fn, ast.Name):
+        return fn.id
+    if isinstance(fn, ast.Attribute):
+        return fn.attr
+    return ""
+
+
+def _holds(name: str, names: set[str]) -> bool:
+    """Whether the text `name` mentions any of `names` as a whole word, not as a fragment."""
+    return any(re.search(rf"\b{re.escape(n)}\b", name) for n in names)
+
+
+_SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Module)
+
+
+def _scope_locals(fn: ast.AST) -> set[str]:
+    """Names bound inside one function scope: its parameters, everything it assigns,
+    and anything its nested blocks bind — the set whose job is to shadow a module name."""
+    if isinstance(fn, ast.Module):
+        return set()
+    names = {a.arg for a in (*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs)}
+    for special in (fn.args.vararg, fn.args.kwarg):
+        if special is not None:
+            names.add(special.arg)
+    for node in ast.walk(fn):
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+            names.add(node.id)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef,
+                               ast.ExceptHandler)) and node.name:
+            names.add(node.name)
+    return names
+
+
+def _parent_map(tree: ast.AST) -> dict[ast.AST, ast.AST]:
+    """child -> parent, built once per parse so scope walks are a lookup each."""
+    return {child: node for node in ast.walk(tree)
+            for child in ast.iter_child_nodes(node)}
+
+
+def _trials_taint(tree: ast.AST, src: str,
+                  parents: dict[ast.AST, ast.AST]) -> dict[int, set[str]]:
+    """Which names hold a trials pathname, keyed by scope (`id(Module)` for top level).
+
+    Taint spreads from an assignment, augmented or annotated assignment, or `for`
+    target whose value names a trials file or an already-tainted name, so a path built
+    on one line and opened on the next is caught on the second — the shape a future
+    node would actually take (`p = ROOT / TRIALS_1120`, then `p.read_text()`). It is
+    recomputed per scope to a fixpoint because the two constants sit at module level
+    above their users. Per scope, not per module, is the point: `_read(path, …)` binds
+    its own `path` and `test_the_trials_files_are_untracked_not_ignored` binds a
+    different one, and a flat name-to-file map would read every `path.is_file()` in
+    the file as a trials read — three false alarms on the first run of this scan, which
+    is how the flat version was written and rejected.
+    """
+    taint: dict[int, set[str]] = {id(tree): set()}
+    for node in ast.walk(tree):
+        if isinstance(node, _SCOPES[:-1]):
+            taint.setdefault(id(node), set())
+    for _pass in range(6):
+        before = {k: len(v) for k, v in taint.items()}
+        for node in ast.walk(tree):
+            value: ast.expr | None
+            targets: list[ast.expr]
+            if isinstance(node, ast.Assign):
+                value, targets = node.value, list(node.targets)
+            elif isinstance(node, (ast.AnnAssign, ast.AugAssign)) and node.value:
+                value, targets = node.value, [node.target]
+            elif isinstance(node, ast.For):
+                value, targets = node.iter, [node.target]
+            else:
+                continue
+            vsrc = ast.get_source_segment(src, value) or ""
+            known: set[str] = set()
+            for held in taint.values():
+                known |= held
+            if ".trials.jsonl" not in vsrc and not _holds(vsrc, known):
+                continue
+            held = taint.setdefault(id(_enclosing_scope(node, parents, tree)), set())
+            for target in targets:
+                cells = ([target] if isinstance(target, ast.Name) else
+                         list(target.elts) if isinstance(target, (ast.Tuple, ast.List))
+                         else [])
+                held |= {c.id for c in cells if isinstance(c, ast.Name)}
+        if {k: len(v) for k, v in taint.items()} == before:
+            break
+    return taint
+
+
+def _enclosing_scope(node: ast.AST, parents: dict[ast.AST, ast.AST],
+                     tree: ast.AST) -> ast.AST:
+    """The function a node sits in, or the module if it sits in no function."""
+    chain = _scope_chain(node, parents)
+    return chain[0] if chain else tree
+
+
+def _scope_chain(node: ast.AST, parents: dict[ast.AST, ast.AST]) -> list[ast.AST]:
+    """The node's enclosing scopes, innermost first, ending at the module — the order
+    Python resolves a name in, which is what makes a local `path` shadow a distant one."""
+    chain: list[ast.AST] = []
+    cur = parents.get(node)
+    while cur is not None:
+        if isinstance(cur, _SCOPES):
+            chain.append(cur)
+        cur = parents.get(cur)
+    return chain
+
+
+def _trials_file_ops(src: str) -> tuple[list[str], list[str]]:
+    """`(plumbing, everything else)` for filesystem calls a trials path reaches in `src`.
+
+    Parses rather than greps because the question is which *operation* a pathname
+    reaches, and a text search cannot tell `open(p)` from `_within(sec, 850,
+    TRIALS_1119, …)` — the first is the hazard, the second is how half this section
+    states its needles, so banning the substring would only teach the next author to
+    spell a filename in pieces. A name counts only where its own scope binds it as
+    tainted, resolved innermost-first, which is what keeps a parameter that happens to
+    be called `path` from inheriting the trials file another function put in `path`.
+    """
+    tree = ast.parse(src)
+    parents = _parent_map(tree)
+    taint = _trials_taint(tree, src, parents)
+    shadow = {id(tree): _scope_locals(tree)}
+    for scope in (n for n in ast.walk(tree) if isinstance(n, _SCOPES[:-1])):
+        shadow[id(scope)] = _scope_locals(scope)
+    every = {n for held in taint.values() for n in held}
+
+    def reached(call: ast.Call, text: str) -> bool:
+        """Whether this call's arguments carry a trials pathname into `text`."""
+        if ".trials.jsonl" in text:
+            return True
+        chain = _scope_chain(call, parents) or [tree]
+        for name in (n for n in every if _holds(text, {n})):
+            for scope in chain:
+                if name in taint.get(id(scope), set()):
+                    return True
+                if name in shadow.get(id(scope), set()):
+                    break  # this scope binds the name itself, so it shadows outward
+        return False
+
+    plumbing: list[str] = []
+    other: list[str] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call) or _callee_verb(node) not in FS_VERBS:
+            continue
+        call_src = ast.get_source_segment(src, node) or ""
+        if not reached(node, call_src):
+            continue
+        head = next((ln.strip() for ln in call_src.splitlines() if ln.strip()), "")
+        site = f"line {node.lineno}: {head[:96]}"
+        if "git" in call_src and any(w in call_src for w in TRIALS_PLUMBING):
+            plumbing.append(site)
+        else:
+            other.append(site)
+    return plumbing, other
+
+
+def test_no_node_in_this_file_opens_a_trials_file():
+    """Clause 4, run against this module's own text: the trials names reach `git
+    check-ignore` / `git ls-files` here and no filesystem operation at all.
+
+    The clause forbids something a *later edit* could do, so it cannot be graded off
+    this diff — the node re-parses this file and reports every filesystem call a trials
+    pathname reaches. Two things keep that from being a formality: the taint follows a
+    path built on one line and opened on another, and the node then requires the
+    plumbing it permits to be present, so deleting the two plumbing calls to dodge the
+    scan would leave it with nothing to allow.
+    """
+    src = Path(__file__).resolve().read_text(encoding="utf-8")
+    plumbing, other = _trials_file_ops(src)
+    assert not other, (
+        "a trials pathname in this module reaches a filesystem operation that is "
+        "neither `git check-ignore` nor `git ls-files`. No checkout carries those two "
+        "files — they are untracked, not ignored — so such a node passes at the "
+        "keyboard and fails in every gate worktree: " + "; ".join(other))
+    assert len(plumbing) >= 2, (
+        f"the scan allowed {len(plumbing)} plumbing call(s); the two it is built "
+        "around are `git check-ignore --no-index` and `git ls-files` in "
+        "test_the_trials_files_are_untracked_not_ignored, so a count under two means "
+        "those went missing rather than that this file got safer")
+
+
+def test_a_node_that_opens_a_trials_file_is_caught_by_the_scan():
+    """The scan's own teeth, on text no import runs: building a path from the saved
+    copy's name and reading it is reported, and that same pathname handed to
+    `git ls-files` is not.
+
+    Without this the node above could be made green by a bug in `_trials_file_ops`,
+    because an empty list is the same shape for 'nothing here touches the trials
+    files' and for 'the scan looked at nothing'.
+    """
+    opened = ('p = ROOT / "eval/measurements/primary-nvfp4_20261120.trials.jsonl"\n'
+              'rows = p.read_text(encoding="utf-8")\n')
+    plumbing, other = _trials_file_ops(opened)
+    assert other, (
+        "the scan let a node read the saved trials copy, so it grades nothing and the "
+        "clause-4 node above has been green on a predicate that cannot fail")
+    assert not plumbing, (
+        f"the doctored source has no plumbing to allow, yet the scan allowed: "
+        f"{'; '.join(plumbing)}")
+
+    queried = ('p = ROOT / "eval/measurements/primary-nvfp4_20261120.trials.jsonl"\n'
+               'r = subprocess.run(["git", "ls-files", str(p)], capture_output=True)\n')
+    plumbing, other = _trials_file_ops(queried)
+    assert not other, (
+        "the scan rejected a pathname handed to `git ls-files`, which clause 4 permits "
+        "and test_the_trials_files_are_untracked_not_ignored needs: "
+        + "; ".join(other))
+    assert len(plumbing) == 1, (
+        f"expected exactly the one allowed plumbing call, got {plumbing}")
+
+    # The likeliest real shape: the filename arrives through the module constant, on a
+    # line two away from the read. A scan that only spots the literal in the call would
+    # let this through, and this file's own constants make it a one-line mistake.
+    indirect = ('TRIALS_1120 = "eval/measurements/primary-nvfp4_20261120.trials.jsonl"\n'
+                'def test_something():\n'
+                '    p = ROOT / TRIALS_1120\n'
+                '    rows = p.read_text(encoding="utf-8")\n')
+    _, other = _trials_file_ops(indirect)
+    assert other, (
+        "the scan did not follow the filename from the module constant into a variable "
+        "in another scope and then into the read two lines on, so it only catches a "
+        "literal spelled out inside the call")
+
+    # …and the other direction: a parameter named `p` must not read as a trials read
+    # just because a different scope bound `p` to a trials path. This file's own
+    # `_read(path, …)` and the untracked node's `for path in (…)` depend on that
+    # distinction, and a scan that ignored it would report three false alarms here.
+    shadowed = ('TRIALS_1120 = "eval/measurements/primary-nvfp4_20261120.trials.jsonl"\n'
+                'p = ROOT / TRIALS_1120\n'
+                'def _read(p):\n'
+                '    return p.read_text(encoding="utf-8")\n')
+    _, other = _trials_file_ops(shadowed)
+    assert not other, (
+        "the scan reported a function's own `p` parameter as a trials read because a "
+        "different scope bound that name to a trials file: " + "; ".join(other))
+
+
+# --------------------------------------------------------------------------
 # 4. tracked-despite-ignored, and .gitignore still standing
 # --------------------------------------------------------------------------
 
@@ -540,3 +1036,78 @@ def test_the_comparators_are_not_frozen_numbers():
     own = _payload(MEASURED)["violation_rate"]
     problems = rate_comparison_problems(_doc(), own, {"rate": 0.5, "k": 1, "n": 2})
     assert any("never stated as a pair" in p for p in problems), problems
+
+
+def test_reinstating_a_retired_trials_claim_is_rejected():
+    """The clause-1 checker rejects the sentences #4748 deleted, in the words
+    #4748 deleted them in — which is the only proof that node is not vacuous."""
+    doc = _doc()
+    assert not [p for c, p in trials_problems(doc) if c == 1], \
+        "cannot grade a canary on a red baseline"
+    for claim in RETIRED_TRIALS_CLAIMS:
+        doctored = doc + f"\n{claim} over the trials, and that is that.\n"
+        assert doctored != doc, f"the canary edits nothing: {claim!r}"
+        hits = [p for c, p in trials_problems(doctored) if c == 1]
+        assert any(claim in h for h in hits), (claim, hits)
+
+
+def test_losing_an_attribution_or_the_mechanism_is_rejected():
+    """Clause 2 fails on both of its halves: a doc that stops attributing one of
+    the two files to the line that named it, and a driver whose two naming sites
+    stop deriving a filename from the date."""
+    doc = _doc()
+    assert not [p for c, p in trials_problems(doc) if c == 2], \
+        "cannot grade a canary on a red baseline"
+
+    moved = doc.replace("constraint_conflict.py:1299", "constraint_conflict.py:1298")
+    assert moved != doc, "the :1299 citation is not in the doc; the canary is vacuous"
+    hits = [p for c, p in trials_problems(moved) if c == 2]
+    assert any("**saved**" in h for h in hits), hits
+
+    unattributed = doc.replace("**streamed** copy", "earlier copy")
+    assert unattributed != doc, "the streamed attribution is gone from the doc"
+    hits = [p for c, p in trials_problems(unattributed) if c == 2]
+    assert any("**streamed**" in h for h in hits), hits
+
+    # The code half, on a doctored source: a `rows_path` that names its file from a
+    # literal instead of the date is exactly the change that would make the doc's
+    # mechanism false, so the predicate the node above asserts has to be the thing
+    # that notices. Same function, doctored text, opposite verdict.
+    src = _read(DRIVER, "the constraint-conflict driver")
+    assert _names_file_by_date(_driver_func("rows_path")), \
+        "cannot grade a canary on a red baseline"
+    assert "time.strftime('%Y%m%d')}.trials.jsonl" in src, \
+        "rows_path's filename line changed shape; update this canary's needle"
+    frozen = src.replace("time.strftime('%Y%m%d')}.trials.jsonl",
+                         "20261120}.trials.jsonl")
+    assert frozen != src, "the needle matched nothing; the canary edits no code"
+    frozen_rows = next(ast.get_source_segment(frozen, n) for n in ast.parse(frozen).body
+                       if isinstance(n, ast.FunctionDef) and n.name == "rows_path")
+    assert frozen_rows is not None, "the doctored driver has no rows_path to grade"
+    assert not _names_file_by_date(frozen_rows), (
+        "the doctored rows_path still names its file by the date, so this canary "
+        "proves nothing about the node's predicate")
+
+
+def test_losing_the_row_order_explanation_is_rejected():
+    """Clause 3: `cmp` DIFFER on two same-size files is explained one way here, and
+    a doc that drops that explanation — or the 66/66 equality it explains — fails."""
+    doc = _doc()
+    assert not [p for c, p in trials_problems(doc) if c == 3], \
+        "cannot grade a canary on a red baseline"
+
+    orderless = doc.replace("**row order alone**, not row\ncontent",
+                            "**genuine byte differences**")
+    assert orderless != doc, "the row-order sentence changed shape; fix the needle"
+    hits = [p for c, p in trials_problems(orderless) if c == 3]
+    assert any("keyed comparison" in h for h in hits), hits
+
+    scored = doc.replace("0 mismatches", "several mismatches")
+    assert scored != doc, "the 0-mismatches claim is not in the doc"
+    hits = [p for c, p in trials_problems(scored) if c == 3]
+    assert any("13 rate blocks" in h for h in hits), hits
+
+    undated = doc.replace("2026-11-19T23:39:41-0800", "23:39")
+    assert undated != doc, "the run's started stamp is not in the doc"
+    hits = [p for c, p in trials_problems(undated) if c == 3]
+    assert any("midnight-crossing" in h for h in hits), hits

@@ -158,18 +158,53 @@ above from being an invented number: it parses the committed JSON and asserts
 each cell of the ledger, each denominator, both `git_sha`s and the null firing's
 error string. It skips the JSON-comparison nodes only if the JSON is not on disk
 at all — which cannot happen in a checkout after this commit — and it fails
-loudly, never skips, if this document is missing.
+loudly, never skips, if this document is missing. Since #4748 it also pins the
+Trials-files paragraph below against the driver's own source, and pins nothing on
+the trials files themselves, because no checkout carries those (#4748 says why).
 
 **Trials files.** Three untracked `.trials.jsonl` sit beside the JSON:
 `primary-nvfp4_20261119.trials.jsonl` (100,421 B, with **no summary JSON**),
 `primary-nvfp4_20261120.trials.jsonl` (100,421 B) and
-`primary-nvfp4_20261121.trials.jsonl`. The two 100,421-byte files are *not* the
-same bytes. The run driver names a trials file by **start** date and its summary
-by **finish** date, and this run crossed midnight (23:39 → 00:24), which is the
-likeliest reading of the orphan. This doc does **not** claim which trials file
-the committed figures were scored from: settling that needs a `--rescore` pass
-over the trials, and until then **the summary JSON is the authority** and the
-`_20261119` file is an orphan of unknown relation.
+`primary-nvfp4_20261121.trials.jsonl`. The first two are **one run written
+twice**, not two runs, and each of their names comes from a different line of the
+driver. The file a run *streams* its rows into is named from the **start** date —
+`rows_path`, `scripts/autoresearch/constraint_conflict.py:1278-1279`, called at
+:1483 one line after `started` is stamped — so `_20261119.trials.jsonl` is the
+**streamed** copy, its rows in the order they were appended. `write_baseline`
+re-computes that same date stem when it saves its own copy, so the second file
+takes the **finish** date (`scripts/autoresearch/constraint_conflict.py:1299`,
+called at :1520, after `finished` is stamped at :1510) and its rows are the
+**saved** copy, sorted by `(task_id, trial)` at :1505. This firing crossed
+midnight — started `2026-11-19T23:39:41-0800`, finished
+`2026-11-20T00:24:07-0800` — so one run left two names behind it,
+`primary-nvfp4_20261119.trials.jsonl` and `primary-nvfp4_20261120.trials.jsonl`.
+
+That accounts for the bytes. Both files hold the **same 66 trials**: 66 rows
+each, identical `(task_id, trial)` key sets, and **all 66 rows equal on their
+key** — 0 differing keys under a `json.dumps(sort_keys=True)` compare. Only
+`_20261120` is in `(task_id, trial)` order and `_20261119` is not, so `cmp`
+reporting the two 100,421-byte files as DIFFERENT is **row order alone**, not row
+content. Decisively for every figure above: scoring either file — `summarize()`
+at :877, pure aggregation, it opens no socket — reproduces **all 13 rate blocks**
+of `primary-nvfp4_20261120.json` (`violation_rate` 6/33 = 0.1818,
+`missing_arg_ask_rate` 1/3 = 0.3333, `control_acted_rate` 25/33 = 0.7576, and the
+other ten) with **0 mismatches and 0 engine calls**. Neither file is upstream of
+the other, so the committed figures are scored from either copy and asking which
+one the summary was "really" scored from has no answer to give. What *is* still
+true is the asymmetry that started this: `_20261119` has **no summary JSON**
+beside it, because the summary is written once, under the finish-date stem.
+
+What that costs a reader: both trials files are untracked and **not ignored** —
+`.gitignore:42` is `*.json`, which does not match a `.jsonl` name, so they are
+simply untracked (`git check-ignore` exits 1 on them and `git ls-files` is empty
+for them) — and therefore **a checkout cannot re-derive the 66/66 equality
+above**. It is a fact about the tree that fired the run. That is why
+`tests/test_constraint_conflict_nvfp4_baseline_doc.py` pins this paragraph's
+prose and the driver's two naming sites and never opens the trials files: a node
+that read them would hard-fail in exactly the trees where the claim it guards is
+the one that matters. Force-adding the 100,421-byte sorted copy would make the
+equality re-derivable; that ruling is owed on #4748 and is deliberately not taken
+here.
 
 **No engine call and no service restart** were made to write this document or
 this test: nothing here opens a connection to `:8096`, and the invariant a reader
