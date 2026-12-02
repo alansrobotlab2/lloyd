@@ -301,6 +301,22 @@ WATCH_JOBS = {
     # — that is what MEASURE_IDS_AT_RULING below grades — so §Watch holds it, on the
     # reading #100 and #101 got and for the same reason: it appends one dated artifact and
     # files nothing. `status: draft` is no bar, for the standing reason above.
+    # #4727 2026-12-02, read off ~/obsidian/autonomy/112-loaded-memory-dose-rate-daily-record.md
+    # the day it was rostered. Cadence is that file's own `frequency: daily`; the read is the
+    # one command its description states verbatim, `python
+    # scripts/maintenance/loaded_memory_dose_rate.py --record`, whose script name is the
+    # strongest substring that identifies the read in the doc's cell; the write is the
+    # artifact that file names in its own `regex` objective check,
+    # `loaded-memory-dose-rate.jsonl`; the prohibition is the ban that file spells out in
+    # capitals — "`--record` is the ONLY flag this job may ever pass, and `--vault` in
+    # particular must NEVER be added" — because `--vault` redirects the vault the script
+    # MEASURES while `record_path()` still follows `scripts/automod/state.py`'s STATE_DIR, so
+    # a reading taken from a copy lands in the live journal and, on the `(date, file)` dedup,
+    # claims that UTC date's slot against the day's real reading. §Watch's placement, not
+    # §Measure's: #112 scores no fleet arm, it measures its own surface's dose, and §Measure
+    # is closed to it by the 2026-10-17 placement ruling that MEASURE_IDS_AT_RULING grades.
+    112: ("daily", "loaded_memory_dose_rate.py", "loaded-memory-dose-rate.jsonl",
+          "`--vault` in particular must NEVER be added"),
     113: ("weekly", "workers.db", "funnel-<date>.json", "never pass `--days`"),
 }
 
@@ -4386,7 +4402,7 @@ def test_each_watch_entry_states_its_schedule_its_reads_its_writes_and_a_prohibi
     The schedule is checked against the cadence `WATCH_JOBS` pins rather than against
     a run record, for the reason #1102 states: #86 said "every night" while a later
     hand typed `frequency: weekly`, and the cell is the only place the two can be
-    caught disagreeing. For fourteen of the fifteen jobs that pin IS the `frequency:`
+    caught disagreeing. For seventeen of the eighteen jobs that pin IS the `frequency:`
     its task file declares, read off it by #2630; the exception is #105, whose pin
     follows the module's `CADENCE` because the module is the artifact the cadence
     executes at — the task's `command:` runs that module, so its stated cadence is
@@ -10358,14 +10374,25 @@ def _id_order(ids) -> str:
 
 
 def _watch_tier_paragraph() -> str:
-    """The paragraph that splits §Watch the machinery's sixteen into the two tiers.
+    """The paragraph that splits §Watch the machinery's members into the two tiers.
 
     Scoped the way `_parked_job_section()` scopes §#68: a phrase checked "in the tier
     paragraph" must not be satisfiable by the same words somewhere else in the file.
+
+    The locator spells no count, and not for style. It read `**Five of the sixteen are`,
+    then `**Five of the seventeen are` — a sentence whose number the roster moves every
+    time the group gains a member — so a membership round that touched neither the bound
+    nor the five would have had `start` come back -1 and every sentence-scoped probe below
+    read the whole tail of the document instead of one paragraph. #4727's rostering of #112
+    is exactly such a round. The `are not report-only` tail is what makes the phrase unique;
+    the count is the thing that changes, so the locator stops quoting it.
     """
     text = _text()
-    start = text.find("**Five of the seventeen are not report-only")
+    start = text.find("**Five of the")
     assert start >= 0, "the paragraph naming the unattended-writer five is not in the document"
+    assert "are not report-only" in text[start:start + 80], (
+        "`**Five of the` opens something other than the tier paragraph, so the "
+        "sentence-scoped probes below would be reading the wrong paragraph")
     return text[start:].split("\n\n", 1)[0]
 
 
@@ -10471,6 +10498,130 @@ def test_109_s_report_only_row_is_placed_by_the_filing_test_not_by_an_arm():
     assert any("index" in s.lower() for s in earned), (
         "the neither-earns-nor-denies sentence no longer names the index, so it reads as a "
         "general remark about tiers instead of the answer to the arm argument")
+
+
+def test_the_watch_tier_paragraph_spells_the_split_the_two_tables_count():
+    """#4727 clause 5: the numbers the tier paragraph spells are the tables' own split.
+
+    `_watch_tier_paragraph()` used to find its paragraph by quoting it — first
+    `**Five of the sixteen are`, then `**Five of the seventeen are` — so those numbers
+    were pinned only by sitting inside the find string. #4727 made the locator quote no
+    count, because a rostering round moves it and a `-1` from `str.find` would have sent
+    every sentence-scoped probe below reading the whole tail of the document instead of
+    one paragraph. That leaves the arithmetic asserted nowhere unless this node asserts
+    it, so each number below is derived from the membership tables and the group heading
+    and none is typed here.
+
+    Three claims, one per number the paragraph spells:
+
+      * `**Five of the eighteen are not report-only` — the first word is the §Watch ids
+        the unattended-writer tier row names, the second is the group's own size;
+      * `the report-only thirteen` — the §Watch ids the report-only tier row names;
+      * `5 + 13 is the eighteen the heading counts` — the two tiers summed against the
+        heading, which is the doc's own way of saying the split is exhaustive.
+    """
+    text = _text()
+    headings = [ln for ln in text.splitlines() if ln.startswith(WATCH_HEADING)]
+    assert len(headings) == 1, (
+        f"{WATCH_HEADING!r} opens {len(headings)} headings; the group whose tier split "
+        "this node grades is no longer locatable by its own heading")
+    watch = _ids(headings[0])
+    tiers = _tiers_from(text)
+    unattended = [j for j in watch if j in tiers[DURABLE_TIER]]
+    report_only = [j for j in watch if j in tiers["Reports only"]]
+    assert len(unattended) + len(report_only) == len(watch), (
+        f"§Watch holds {len(watch)} ids but its two tiers name {len(unattended)} + "
+        f"{len(report_only)}: the paragraph's sum cannot be checked against a split that "
+        "leaves members outside both rows")
+
+    flat = _flat(_watch_tier_paragraph())
+    bound = re.search(r"\*\*(\w+) of the ([\w-]+) are not report-only", flat, re.I)
+    assert bound, (
+        "no sentence opens the paragraph with `**<count> of the <count> are not "
+        f"report-only`, so the bound the tables count is unstated: {flat[:90]!r}")
+    assert _num(bound.group(1)) == len(unattended), (
+        f"the paragraph bounds the group at {bound.group(1)} unattended writers while the "
+        f"unattended-writer tier row names {len(unattended)} §Watch members "
+        f"{_id_order(unattended)}")
+    assert _num(bound.group(2)) == len(watch), (
+        f"the paragraph says the group is {bound.group(2)} strong while "
+        f"{WATCH_HEADING.strip()} lists {len(watch)} ids")
+
+    report_word = re.search(r"the report-only ([\w-]+)", flat, re.I)
+    assert report_word, "the paragraph no longer names the report-only count as a word"
+    assert _num(report_word.group(1)) == len(report_only), (
+        f"the paragraph calls them `the report-only {report_word.group(1)}` while the "
+        f"report-only tier row names {len(report_only)} §Watch members "
+        f"{_id_order(report_only)}")
+
+    totalled = re.search(r"(\w+) \+ (\w+) is the ([\w-]+) the heading counts", flat, re.I)
+    assert totalled, (
+        "the paragraph no longer states the sum against the heading, which is the "
+        "sentence that made an exhaustive split checkable by a reader as well as by a node")
+    assert (_num(totalled.group(1)), _num(totalled.group(2)), _num(totalled.group(3))) \
+        == (len(unattended), len(report_only), len(watch)), (
+        f"the paragraph's `{totalled.group(0)}` disagrees with the tables: "
+        f"{len(unattended)} unattended + {len(report_only)} report-only of {len(watch)} "
+        "heading members")
+
+
+#: The §Watch ids whose four `WATCH_JOBS` probes a node re-derives from the live task
+#: file instead of trusting the comment above them. #112 is the first, because #4727
+#: rostered it and a re-typed constant is not a pin. The other members cannot join yet:
+#: measured 2026-12-02 over `~/obsidian/autonomy/`, #93's write artefact and #97's read
+#: appear in the doc's cell but not in their task file, and #99 #105 #107 #109 #113 each
+#: carry a prohibition the pinned probe does not quote verbatim. Joining is therefore a
+#: per-id act of reading, which is why this is a set and not a comprehension over
+#: `WATCH_JOBS`.
+PROVENANCE_GRADED_WATCH_IDS = frozenset({112})
+
+
+@live_vault
+def test_the_probes_a_watch_entry_pins_still_trace_to_their_task_file():
+    """#4727 clause 5: the graded probes are the task file's own words, re-derived.
+
+    `WATCH_JOBS` is typed on the reason its own header gives: a check that opened the
+    task directory is a `live_vault` read the gate deselects (`pytest.ini:13-18`), so the
+    four phrases were never re-derived and a later hand could re-type them off the doc's
+    own cell — doc and constant agreeing with each other and with nothing — and every
+    node would stay green while the task file said something else. For the ids in
+    `PROVENANCE_GRADED_WATCH_IDS` that route is closed: the cadence is that file's
+    `frequency:` line, and the read, the artefact and the prohibition must occur in the
+    file with hard wraps collapsed (#112's `--vault` ban wraps inside the phrase, so it
+    matches only flattened, which is how the doc's own sentences are matched everywhere
+    above). `@live_vault` for the marker's stated reason — the board is not this round's
+    to control — and the item's acceptance check runs it explicitly under
+    `-m live_vault`.
+    """
+    tasks_dir = _task_dir()
+    assert PROVENANCE_GRADED_WATCH_IDS, "no watch entry's provenance is graded at all"
+    assert PROVENANCE_GRADED_WATCH_IDS <= set(WATCH_JOBS), (
+        f"{sorted(PROVENANCE_GRADED_WATCH_IDS - set(WATCH_JOBS))} are graded for "
+        "provenance but are not §Watch members, so this node checks a constant no row uses")
+
+    for job in sorted(PROVENANCE_GRADED_WATCH_IDS):
+        cadence, reads, writes, prohibition = WATCH_JOBS[job]
+        files = sorted(tasks_dir.glob(f"{job}-*.md"))
+        assert len(files) == 1, (
+            f"{tasks_dir} holds {len(files)} files for job #{job}; the probes below are "
+            "traceable only to one named task file, so retire the entry with its file "
+            "rather than leaving a row no run executes")
+        raw = files[0].read_text(encoding="utf-8")
+        declared = re.search(r"(?m)^frequency:\s*(\S+)\s*$", raw)
+        assert declared, (
+            f"{files[0].name} declares no `frequency:` line, so the cadence pinned in "
+            f"WATCH_JOBS[{job}] — {cadence!r} — has no source left to check")
+        assert declared.group(1) == cadence, (
+            f"{files[0].name} declares `frequency: {declared.group(1)}` but WATCH_JOBS"
+            f"[{job}] pins {cadence!r}, which is the #1102 drift this file says the cell "
+            "is the only place to catch")
+        body = _flat(raw)
+        for label, probe in (("read", reads), ("artefact", writes), ("prohibition", prohibition)):
+            assert probe in body, (
+                f"#{job}'s {label} probe {probe!r} is no longer a phrase of "
+                f"{files[0].name}. The doc's row and this constant would still agree with "
+                "each other while the task the scheduler runs said something else — "
+                "re-read the task file and move both, or retire the entry")
 
 
 def test_the_read_back_conjunct_s_consequence_names_the_rows_the_index_actually_scores():
