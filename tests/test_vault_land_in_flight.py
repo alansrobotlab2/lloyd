@@ -18,7 +18,12 @@ Pinned here, against a scratch state dir:
 * the marker lives beside the ledger, so isolating `LEDGER_PATH` isolates it;
 * and, from #4628 below, that a caller is not made to wait for the land at all: past
   `agent_mcp.automod.VAULT_LAND_HANDBACK_SECONDS` the handler answers with this
-  marker and the land runs on to its own ledger row.
+  marker and the land runs on to its own ledger row;
+* and, from #4763 at the end, that that answer tells the caller how long a land
+  actually takes — derived from the ledger's `guards.seconds` at the instant the
+  answer is built, the same figure in its `land_duration` key, its in-progress
+  sentence and the refusal text, so a below-maximum elapsed on a live pid reads as a
+  land in progress and only a gone pid or an elapsed past that maximum says stalled.
 
 The finalizer's half is in `tests/test_automod_review.py` (#4583 section), and the
 second-call refusal across the MCP dispatch seam is in `tests/test_automod_hardening.py`.
@@ -27,6 +32,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import threading
 import time
@@ -429,3 +435,248 @@ async def test_a_land_with_no_marker_key_is_not_detached(_scratch_state, monkeyp
     assert waited > BOUND, "a land with no marker key was detached from its caller"
     assert out["ok"] is True and out["commit"] == "deadbeef", out
     assert not list(S.VAULT_LAND_DIR.glob("*.json")), "a keyless land wrote a marker"
+
+
+# ─── #4763: the handback names how long a land actually takes ──────────────────
+#
+# The bound hands the caller back at 120 s and tells it `elapsed_s`; until #4763 it said
+# nothing about what a land costs, so the only duration in the answer was
+# `handback_bound_s` — the WAIT bound, a fraction of an ordinary land. A run holding
+# `elapsed_s: 499` therefore read "over the bound" where the ledger said "well under the
+# slowest land", and #4762 is the result: filed high-priority with "13+ min later" in its
+# body and "Cycle complete; land stalled." in its activity log, over a land that wrote its
+# `vault_land` row 900 s after it opened.
+#
+# So the reference is DERIVED at answer time off the ledger's own `guards.seconds`, in
+# `state.vault_land_duration_stats`, and appears as one shared clause in the payload key,
+# the in-progress sentence and the refusal text. No node below asserts a duration that is
+# written into the code, and one of them edits a seeded ledger row to prove it: the answer
+# moves with the row, which no hardcoded figure could do.
+#
+# `_live_marker` monkeypatches `state._proc_start_epoch` to None. That is the module's own
+# fail-open arm — `_vault_land_marker_live` returns True when a process start time cannot
+# be read — and it stands in for nothing under test: liveness still rests on a real, live
+# pid, and without it a marker could not be back-dated past the age of the pytest process
+# itself, which is exactly the elapsed these nodes have to set.
+
+MEDIAN_LABEL = re.compile(r"median of ([\d.]+) s")
+AT_MOST_LABEL = re.compile(r"at most ([\d.]+) s")
+#: The words that tell a caller to go and file a defect. None of them belongs in an answer
+#: about a land inside its measured maximum with a live pid — that is the sentence #4762
+#: wrote about a healthy land, and the payload is where it decided to write it.
+STALL_WORDS = ("stall", "stuck", "hung")
+#: The three durations every answer node below seeds: median 300.0, p90 and max 900.0.
+SEED_SECONDS = (100.0, 300.0, 900.0)
+
+
+def _seed_lands(*seconds):
+    """Ledger `vault_land` rows with these `guards.seconds`, oldest first."""
+    for s in seconds:
+        S.append_event({"event": "vault_land", "ok": True, "item_id": 4763,
+                        "guards": {"seconds": s}})
+
+
+def _live_marker(item_id, monkeypatch, *, age_s=0.0):
+    """A marker this process owns, back-dated by `age_s`: a land genuinely in flight."""
+    monkeypatch.setattr(S, "_proc_start_epoch", lambda pid: None)
+    S.write_vault_land_marker(item_id=item_id, paths=["backlog/4763-item.md"])
+    path = S.vault_land_marker_path(item_id=item_id)
+    rec = json.loads(path.read_text(encoding="utf-8"))
+    rec["started_at"] = time.time() - age_s
+    path.write_text(json.dumps(rec), encoding="utf-8")
+    live = S.vault_land_in_progress(item_id=item_id)
+    assert live is not None, "the fixture's own marker did not read as a live land"
+    return live
+
+
+def _answer(item_id, *, waited_s=120.4):
+    """The answer a run is holding at the moment it decides, from the real builder."""
+    import agent_mcp.automod as AM
+    return AM._handback_answer(S, paths=["backlog/4763-item.md"], item_id=item_id,
+                               session_id="s4763", waited_s=waited_s)
+
+
+def _said(out, *keys) -> str:
+    """Every sentence the answer writes for the caller to read, joined for word checks."""
+    return " ".join(str(out[k]) for k in keys)
+
+
+def test_the_duration_reference_is_derived_from_the_ledger_and_n_zero_safe():
+    """Clause 1: `{n, median_s, p90_s, max_s}` off `guards.seconds`, or `{"n": 0}`.
+
+    The n=0 arm is the one that matters: #4763's rule is that a stall needs a measured
+    maximum to be past, so a ledger with no history must yield no reference at all rather
+    than a zero, which would make every land past its maximum.
+    """
+    assert S.vault_land_duration_stats() == {"n": 0}, \
+        "an empty ledger must report no reference, not a zero median to be exceeded"
+    # A row that is not a land, and lands whose duration cannot be read, are no numbers.
+    S.append_event({"event": "gate", "rung": "tests", "guards": {"seconds": 5.0}})
+    S.append_event({"event": "vault_land", "ok": False})
+    S.append_event({"event": "vault_land", "ok": True, "guards": {"seconds": None}})
+    S.append_event({"event": "vault_land", "ok": True, "guards": "not a dict"})
+    S.append_event({"event": "vault_land", "ok": True, "guards": {"seconds": True}})
+    S.append_event({"event": "vault_land", "ok": True, "guards": {"seconds": "900"}})
+    _seed_lands(*SEED_SECONDS)
+    assert S.vault_land_duration_stats() == {"n": 3, "median_s": 300.0, "p90_s": 900.0,
+                                             "max_s": 900.0}
+
+
+def test_the_reference_reads_the_newest_twenty_lands_and_no_further(tmp_path):
+    """The window is the newest 20 rows, so a land that stopped being slow stops counting.
+
+    The 9999.0 s row is the oldest in the file: if the window were "everything", or the
+    rows were taken in the wrong order, `max_s` would be 9999.0 and a caller would be told
+    no land is ever past its maximum.
+    """
+    ledger = tmp_path / "promotions.jsonl"
+    rows = [{"event": "vault_land", "ok": True, "guards": {"seconds": 9999.0}}]
+    rows += [{"event": "vault_land", "ok": True, "guards": {"seconds": float(i)}}
+             for i in range(1, 26)]
+    ledger.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    assert S.vault_land_duration_stats(ledger) == {"n": 20, "median_s": 15.5,
+                                                   "p90_s": 23.0, "max_s": 25.0}
+
+
+def test_the_handback_key_and_the_in_progress_sentence_both_carry_the_derived_median(
+        monkeypatch):
+    """Clause 2: the figure is in the payload AND the sentence, and moves with the ledger.
+
+    499 s is #4762's own elapsed against a 900.0 s maximum: the state that was filed as a
+    defect. The second half of this node rewrites the seeded 300.0 s row to 700.0 s and
+    re-reads the answer — the only check that the 300.0 asserted in the first half came
+    from the ledger rather than from a literal in the code.
+    """
+    _seed_lands(*SEED_SECONDS)
+    _live_marker(4763, monkeypatch, age_s=499.0)
+    out = _answer(4763)
+    assert out["land_duration"] == {"n": 3, "median_s": 300.0, "p90_s": 900.0,
+                                    "max_s": 900.0}, out["land_duration"]
+    assert MEDIAN_LABEL.search(out["no_commit_yet"]), out["no_commit_yet"]
+    assert float(MEDIAN_LABEL.search(out["no_commit_yet"]).group(1)) == 300.0
+    assert AT_MOST_LABEL.search(out["no_commit_yet"]), out["no_commit_yet"]
+
+    ledger = S.LEDGER_PATH
+    ledger.write_text(ledger.read_text(encoding="utf-8").replace('"seconds": 300.0',
+                                                                 '"seconds": 700.0'),
+                      encoding="utf-8")
+    moved = _answer(4763)
+    assert moved["land_duration"]["median_s"] == 700.0, moved["land_duration"]
+    assert float(MEDIAN_LABEL.search(moved["no_commit_yet"]).group(1)) == 700.0, \
+        "the sentence kept the old median after the ledger moved"
+
+
+def test_the_handback_and_the_refusal_text_carry_the_same_figure_as_the_key(monkeypatch):
+    """Clause 3: one number, three surfaces — the key, `in_flight`, and the refusal.
+
+    `in_flight` is `state.vault_land_in_flight_text` verbatim and that function is also
+    what `vault_round.land()` raises at a second caller, so reading the figure out of both
+    is what shows the two surfaces cannot drift: a run that saw one and re-read the other
+    would have two answers to the same question.
+    """
+    _seed_lands(*SEED_SECONDS)
+    live = _live_marker(4763, monkeypatch, age_s=499.0)
+    out = _answer(4763)
+    refusal = S.vault_land_in_flight_text(live)
+    for label, key in ((MEDIAN_LABEL, "median_s"), (AT_MOST_LABEL, "max_s")):
+        in_answer = float(label.search(out["in_flight"]).group(1))
+        in_refusal = float(label.search(refusal).group(1))
+        assert in_answer == out["land_duration"][key] == in_refusal, (
+            key, in_answer, in_refusal, out["land_duration"], refusal)
+
+
+def test_a_live_marker_under_the_measured_maximum_reads_as_a_land_in_progress(monkeypatch):
+    """Clause 4: 499 s on a live marker under a 900.0 s maximum earns no stall wording.
+
+    This is the exact state #4762 decided about, and the answer it earned said the land was
+    still running — which it was, for another 400 s.
+    """
+    _seed_lands(*SEED_SECONDS)
+    _live_marker(4763, monkeypatch, age_s=499.0)
+    out = _answer(4763)
+    assert out["land_status"] == "in_progress", out
+    assert 499.0 <= out["elapsed_s"] < out["land_duration"]["max_s"], out
+    assert out["commit"] is None and out["landed"] is False, out
+    words = [w for w in STALL_WORDS if w in _said(out, "no_commit_yet", "next", "in_flight")]
+    assert not words, f"stall wording {words} on a live land inside its maximum: {_said(out)}"
+    assert "no vault commit has happened yet" in out["no_commit_yet"], out
+    assert "Do not call automod_vault_land again" in out["next"], out
+
+
+def test_a_live_marker_reads_as_in_progress_with_no_land_history_at_all(monkeypatch):
+    """Clause 4's n=0 arm: no reference is not a reference that has been exceeded.
+
+    1800 s is over the historical median and over the wait bound by 15x, and with no land
+    yet in the ledger there is nothing measured for it to be past — so the answer still
+    reads as a land in progress, and says plainly that it has no duration to judge by.
+    """
+    live = _live_marker(4763, monkeypatch, age_s=1800.0)
+    assert S.vault_land_over_measured_maximum(live) is False
+    out = _answer(4763)
+    assert out["land_duration"] == {"n": 0, "median_s": None, "p90_s": None, "max_s": None}
+    assert out["land_status"] == "in_progress", out
+    words = [w for w in STALL_WORDS if w in _said(out, "no_commit_yet", "next", "in_flight")]
+    assert not words, f"stall wording {words} with no measured maximum to be past"
+    assert MEDIAN_LABEL.search(out["no_commit_yet"]) is None, \
+        "an n=0 answer invented a median"
+    assert "no measured duration" in out["no_commit_yet"], out["no_commit_yet"]
+    assert "Do not call automod_vault_land again" in out["next"], out
+
+
+def test_a_live_marker_past_the_measured_maximum_is_the_one_elapsed_that_says_stalled(
+        monkeypatch):
+    """Clauses 4 and 5: past 900.0 s on a live pid, the word and the refusal both stand.
+
+    2800 s is past the maximum the ledger records, so this is the elapsed that earns the
+    word — and the marker is live, so the paths are still owned and a retry is still
+    refused. The two stalls in this file differ in exactly that second half.
+    """
+    _seed_lands(*SEED_SECONDS)
+    _live_marker(4763, monkeypatch, age_s=2800.0)
+    out = _answer(4763)
+    assert out["land_status"] == "over_measured_maximum", out
+    assert out["elapsed_s"] > out["land_duration"]["max_s"], out
+    assert "stalled" in out["no_commit_yet"], out["no_commit_yet"]
+    assert "stall" in out["in_flight"], \
+        "the refusal a second caller gets stayed polite while the answer called it stalled"
+    assert "Do not call automod_vault_land again" in out["next"], \
+        "a live marker still owns these paths, so a retry must stay refused"
+
+
+def test_a_dead_marker_promises_no_row_and_says_a_fresh_land_is_not_refused(monkeypatch):
+    """Clause 5: the other stall asks the opposite thing of the caller.
+
+    #4762 asserted a stalled land "holds the per-item in-flight marker, so a later run
+    cannot land these paths either". The code refutes it — `vault_land_in_progress` answers
+    None once the pid is gone — so this answer must not promise a `vault_land` row a dead
+    thread cannot write, and must send the caller to make the call again.
+    """
+    _seed_lands(*SEED_SECONDS)
+    dead = _dead_pid()
+    S.write_vault_land_marker(item_id=4763, paths=["backlog/4763-item.md"], pid=dead)
+    assert S.vault_land_in_progress(item_id=4763) is None
+    out = _answer(4763)
+    assert out["land_status"] == "marker_process_gone", out
+    said = _said(out, "no_commit_yet", "next", "in_flight")
+    assert "no `vault_land` row will be written" in out["no_commit_yet"], out
+    assert "will write its own `vault_land` row" not in said, \
+        f"a dead land was still promised a row: {said}"
+    assert "Call automod_vault_land again" in out["next"], out["next"]
+    assert str(dead) in said, "the answer did not name the pid it judged gone"
+
+
+def test_a_land_thread_that_never_wrote_its_marker_is_still_reported_as_running(
+        monkeypatch):
+    """The grace window: a live thread with no marker is neither a stall nor a dead land.
+
+    `land()` writes its marker as its first act, so this is a sub-second window the bound
+    can land inside. The answer keeps the retry refusal (the thread owns the paths) and
+    claims no marker, because there is none to claim.
+    """
+    out = _answer(4763, waited_s=120.4)
+    assert out["land_status"] == "in_progress", out
+    assert "had not written its in-flight marker" in out["no_commit_yet"], out
+    assert "could not be read" in out["in_flight"], out["in_flight"]
+    assert "Do not call automod_vault_land again" in out["next"], out
+    words = [w for w in STALL_WORDS if w in _said(out, "no_commit_yet", "next", "in_flight")]
+    assert not words, f"stall wording {words} on a thread this process is still running"

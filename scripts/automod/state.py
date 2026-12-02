@@ -1804,17 +1804,118 @@ def vault_land_in_progress(*, item_id=None, session_id: str | None = None,
     return out
 
 
-def vault_land_in_flight_text(rec: dict) -> str:
-    """One sentence for a caller holding a live marker: what is running, and that a
-    second call now is not safe."""
+#: How many of the newest ledgered lands the duration reference reads. The same window
+#: `gate_duration_stats` takes for a gate: long enough to be a distribution, short enough
+#: that a change in what a land costs shows up within a few lands.
+VAULT_LAND_STATS_WINDOW = 20
+
+
+def vault_land_duration_stats(ledger: Path | None = None,
+                             *, last: int = VAULT_LAND_STATS_WINDOW) -> dict:
+    """How long a vault land takes now: `{n, median_s, p90_s, max_s}` over the newest
+    `last` of them, or `{"n": 0}` with no history.
+
+    A number a run is told has to be measured where it is read — the shape
+    `backlog.gate_duration_stats` established for the gate. A caller handed back at
+    `agent_mcp.automod.VAULT_LAND_HANDBACK_SECONDS` holds its own `elapsed_s` and nothing
+    to compare it against: the only durations in the tree were a prose comment inside the
+    module that answers it, invisible to the run reading the answer. #4762 was filed 499 s
+    into a land that committed at 900 s, its body claiming "13+ min later", because the
+    one figure the run could see was the 120 s wait bound.
+
+    The duration is `guards.seconds`, the leg the land measures about itself, taken from
+    every `vault_land` row that carries a numeric one. A refused land stays in the
+    population: the land a caller is waiting on may yet be refused, and its cost comes
+    off the same legs. The reference is derived here on every call rather than written
+    down anywhere, because the median is a cap artefact and not a centre — 900.0 s is
+    `vault_guards.PROBE_BUDGET_CEILING_S`, and a large band of rows clamp there — which is
+    why the spread comes back with it and why a stall is judged against `max_s` and never
+    against the median.
+    """
+    secs: list[float] = []
+    for row in ledger_rows(ledger or LEDGER_PATH):
+        if row.get("event") != "vault_land":
+            continue
+        guards = row.get("guards")
+        value = guards.get("seconds") if isinstance(guards, dict) else None
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0:
+            secs.append(float(value))
+    recent = secs[-max(1, int(last)):]
+    if not recent:
+        return {"n": 0}
+    ordered = sorted(recent)
+    mid = len(ordered) // 2
+    median = ordered[mid] if len(ordered) % 2 else (ordered[mid - 1] + ordered[mid]) / 2
+    return {"n": len(ordered),
+            "median_s": round(median, 1),
+            "p90_s": round(ordered[min(len(ordered) - 1,
+                                        int(0.9 * (len(ordered) - 1) + 0.5))], 1),
+            "max_s": round(ordered[-1], 1)}
+
+
+def vault_land_duration_note(stats: dict | None = None,
+                             ledger: Path | None = None) -> str:
+    """The derived duration as one clause, so every surface a run reads states it alike.
+
+    The labels `median of` and `at most` are load-bearing: `tests/test_vault_land_in_flight.py`
+    reads the figure back out of a sentence a caller is holding and compares it to the
+    payload key, which is the only way to show the handback and the refusal cannot
+    disagree. Keep them, and keep the numbers out of this function's own text — they come
+    from `vault_land_duration_stats`, and a literal here would be the second unmeasured
+    figure #4763 is about.
+    """
+    st = vault_land_duration_stats(ledger) if stats is None else stats
+    if not st or not st.get("n"):
+        return ("the ledger holds no finished `vault_land` row yet, so there is no "
+                "measured duration to compare this land against")
+    return (f"the last {st['n']} ledgered lands took a median of {st['median_s']} s "
+            f"(p90 {st['p90_s']} s) and at most {st['max_s']} s")
+
+
+def vault_land_over_measured_maximum(rec: dict, stats: dict | None = None,
+                                     ledger: Path | None = None) -> bool:
+    """Whether a live marker has run past the slowest land the ledger records.
+
+    The only verdict elapsed time alone can give: a below-maximum elapsed on a live
+    marker is a land still working, because the long leg is `lock_wait_s` — the probe
+    queued behind another round's gate tests, named by the marker's own
+    `tests_lock_holder` — and not the land's own compute. With no history this is False:
+    there is nothing measured to be past, and an absent reference is not evidence of a
+    stall, which is the asymmetry #4763 exists to hold.
+    """
+    st = vault_land_duration_stats(ledger) if stats is None else stats
+    top = st.get("max_s") if st else None
+    if not st or not st.get("n") or top is None:
+        return False
+    try:
+        return float(rec.get("elapsed_s")) > float(top)
+    except (TypeError, ValueError):
+        return False
+
+
+def vault_land_in_flight_text(rec: dict, stats: dict | None = None) -> str:
+    """One sentence for a caller holding a live marker: what is running, how long a land
+    normally takes, and that a second call now is not safe."""
     who = (f"item #{rec['item_id']}" if rec.get("item_id") is not None
            else f"session {rec.get('session_id') or '?'}")
     lock = rec.get("tests_lock_holder") or {}
     queue = (f"; the gate's tests lock is held by {lock.get('owner') or lock.get('pid')}, "
              f"which the code-agreement probe queues behind" if lock else "")
-    return (f"a vault land for {who} is already in flight (started {rec.get('started_iso')}, "
+    st = vault_land_duration_stats() if stats is None else stats
+    head = (f"a vault land for {who} is already in flight (started {rec.get('started_iso')}, "
             f"{rec.get('elapsed_s')} s ago, stage: {rec.get('stage')}{queue}; paths: "
             f"{', '.join(rec.get('paths') or [])[:300]}). Do not call it again: it will "
             f"write its own `vault_land` row to promotions.jsonl when it finishes, and "
-            f"`git -C ~/obsidian log -1 -- <path>` shows its commit. A land can outlast the "
-            f"tool-call ceiling, so a timed-out call is usually this one, still running.")
+            f"`git -C ~/obsidian log -1 -- <path>` shows its commit. ")
+    if vault_land_over_measured_maximum(rec, st):
+        return head + (f"This land is past the slowest land the ledger records — "
+                       f"{vault_land_duration_note(st)} — which is the one elapsed that "
+                       f"says stalled: read the queue above, and if nothing is queued ahead "
+                       f"of it this land is hung and not waiting.")
+    if st and st.get("n"):
+        return head + (f"A land can outlast the tool-call ceiling, so a timed-out call is "
+                       f"usually this one, still running. {vault_land_duration_note(st)}, "
+                       f"so this elapsed is a land in progress.")
+    return head + ("A land can outlast the tool-call ceiling, so a timed-out call is "
+                   f"usually this one, still running. {vault_land_duration_note(st)}; its "
+                   "live marker is what proves it is running, and this land has one.")

@@ -246,6 +246,11 @@ def _err(message: str) -> str:
 #: and the land runs on to its own ledger row. 120 s is a fifth of the ceiling it exists
 #: to precede and under a tenth of the tightest cap that reaches it, so an ordinary land
 #: is always the thing handed back and never the caller.
+#:
+#: #4763: what a land costs belongs to the caller, not only to this constant — and it
+#: moves with the queue, so `_handback_answer` derives it from the ledger on every answer
+#: (`state.vault_land_duration_stats`) instead of quoting the dated cohort above. These
+#: figures stay the provenance for the bound and are no longer the number a run decides by.
 VAULT_LAND_HANDBACK_SECONDS = 120.0
 
 
@@ -264,9 +269,97 @@ def _handback_answer(S, *, paths, item_id, session_id, waited_s) -> dict:
     next move is to report the item as landed. `next` is this answer's own instruction;
     `in_flight` carries `state.vault_land_in_flight_text` verbatim, the sentence a
     refused second call gets, so the two surfaces cannot disagree about what is running.
+
+    `land_duration` is what #4763 found missing: the measured duration of a land, derived
+    from the promotions ledger at the instant this answer is built, sitting beside the
+    `elapsed_s` it has to be read against. Before it the only duration a run could see
+    was `handback_bound_s` — the 120 s WAIT bound, a fraction of an ordinary land — so a
+    run holding `elapsed_s: 499` read "over the bound" where the ledger said "under the
+    median", wrote "land stalled" into its own activity log, and filed a high-priority
+    defect about a land that committed 400 s later. The same derived clause appears in
+    `no_commit_yet` and in `in_flight`, so no run can read one figure here and another
+    there. The key's own line moves with this function's length; find it with
+    `git grep -n '"land_duration"' agent_mcp/automod.py`.
+
+    `land_status` is the verdict that reference licenses, derived here rather than left to
+    the reader, because both sides of the judgement have to read one measurement:
+    `in_progress` for a live marker under the measured maximum — including a ledger with
+    no history at all, where there is nothing measured to be past — `over_measured_maximum`
+    once the elapsed exceeds the slowest land the ledger records, and `marker_process_gone`
+    when the marker's pid is not running. Only the last two are stalls, and they ask
+    opposite things of the caller: a live land still owns these paths and a retry is
+    refused, while a dead land owns nothing and will write no row, so the caller is told to
+    call again.
     """
     rec = _live_vault_land_marker(S, item_id=item_id, session_id=session_id) or {}
+    raw = S.read_vault_land_marker(item_id=item_id, session_id=session_id) or {}
+    # One measurement, read once, sent to the three places a run reads at this moment:
+    # the `land_duration` key beside `elapsed_s` in the payload below, `no_commit_yet`,
+    # and `in_flight` — which is the sentence a refused retry is refused with.
+    st = S.vault_land_duration_stats()
+    note = S.vault_land_duration_note(st)
     who = (f"item #{item_id}" if item_id is not None else f"session {session_id}")
+    elapsed = rec.get("elapsed_s", "?")
+    if rec:
+        over = S.vault_land_over_measured_maximum(rec, st)
+        status = "over_measured_maximum" if over else "in_progress"
+    elif raw:
+        status = "marker_process_gone"
+    else:
+        status = "in_progress"
+
+    keep_waiting = (
+        "Do not call automod_vault_land again for these paths: the in-flight land "
+        "commits them exactly once, and a second call now is refused. Read the "
+        "outcome from git, not from a retry — `git -C ~/obsidian log -1 -- <path>`. "
+        "And do not report the item as landed from this answer: the row is the record.")
+    if status == "marker_process_gone":
+        no_commit = (
+            f"no vault commit has happened yet, and none is coming from the attempt you "
+            f"started: its marker for {who} names pid {raw.get('pid')}, which is no longer "
+            f"running. A dead land's marker blocks nothing "
+            f"(`state.vault_land_in_progress` answers None once the pid is gone), and no "
+            f"`vault_land` row will be written for the attempt that died.")
+        nxt = (
+            "Call automod_vault_land again for these paths if you still want them "
+            "committed: the dead marker does not refuse a fresh land. Read the outcome from "
+            "git either way — `git -C ~/obsidian log -1 -- <path>` — and do not report the "
+            "item as landed from this answer: the row is the record.")
+        in_flight = (f"the land for {who} is not running: its marker names pid "
+                     f"{raw.get('pid')}, which is gone, and `git -C ~/obsidian log -1 -- "
+                     f"<path>` shows whether it committed before it died.")
+    elif not rec:
+        no_commit = (
+            f"no vault commit has happened yet: the land thread for {who} is alive in "
+            f"lloyd-mcp {round(waited_s, 1)} s after the call but had not written its "
+            f"in-flight marker yet, and {note}. A land that has not reached its marker has "
+            f"reached nothing else either. Your turn is yours again; the land is not "
+            f"cancelled and will write its own `vault_land` row to promotions.jsonl.")
+        nxt = keep_waiting
+        in_flight = (f"the marker for {who} could not be read; the land thread is "
+                     "still running and owns these paths")
+    elif status == "over_measured_maximum":
+        no_commit = (
+            f"no vault commit has happened yet: the land for {who} has been running "
+            f"{elapsed} s, past the slowest land the ledger records ({note}). That is the "
+            f"one elapsed that earns the word stalled, so check `tests_lock_holder` in the "
+            f"marker below — with nothing queued ahead of it this land is hung and not "
+            f"waiting. Its marker is live, so it still owns these paths and a fresh call is "
+            f"refused, and the row it writes when it finishes is still the record.")
+        nxt = keep_waiting
+        in_flight = S.vault_land_in_flight_text(rec, st)
+    else:
+        no_commit = (
+            f"no vault commit has happened yet: the land for {who} is still running in "
+            f"lloyd-mcp {elapsed} s after it started, and "
+            + (f"{note}, so that is a land in progress" if st.get("n")
+               else f"{note}; the live marker pid is the evidence this answer has")
+            + ". The long leg of a land is its code-agreement probe waiting for the gate's "
+              "tests lock, not its own compute. Your turn is yours again; the land is not "
+              "cancelled and will write its own `vault_land` row to promotions.jsonl.")
+        nxt = keep_waiting
+        in_flight = S.vault_land_in_flight_text(rec, st)
+
     return {
         "vault_land_in_flight": True,
         "landed": False,
@@ -278,20 +371,13 @@ def _handback_answer(S, *, paths, item_id, session_id, waited_s) -> dict:
         "stage": rec.get("stage") or "committing",
         "paths": rec.get("paths") or [str(p) for p in paths],
         "elapsed_s": rec.get("elapsed_s"),
+        "land_status": status,
+        "land_duration": {"n": st.get("n", 0), "median_s": st.get("median_s"),
+                          "p90_s": st.get("p90_s"), "max_s": st.get("max_s")},
         "marker": rec,
-        "no_commit_yet": (
-            f"no vault commit has happened yet: the land for {who} is still running in "
-            f"lloyd-mcp {rec.get('elapsed_s', '?')} s after it started, which is why this "
-            "answer carries no commit sha. Your turn is yours again; the land is not "
-            "cancelled and will write its own `vault_land` row to promotions.jsonl."),
-        "next": (
-            "Do not call automod_vault_land again for these paths: the in-flight land "
-            "commits them exactly once, and a second call now is refused. Read the "
-            "outcome from git, not from a retry — `git -C ~/obsidian log -1 -- <path>`. "
-            "And do not report the item as landed from this answer: the row is the record."),
-        "in_flight": (S.vault_land_in_flight_text(rec) if rec else
-                      f"the marker for {who} could not be read; the land thread is "
-                      "still running and owns these paths"),
+        "no_commit_yet": no_commit,
+        "next": nxt,
+        "in_flight": in_flight,
     }
 
 
