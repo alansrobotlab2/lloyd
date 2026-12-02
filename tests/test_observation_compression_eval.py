@@ -1868,3 +1868,159 @@ def test_the_frontier_sample_is_a_seeded_stratified_draw_that_reproduces(tmp_pat
     assert len(ids) == len(set(ids)) == 48 and ids == sorted(ids)
     assert all(re.fullmatch(r"\d{8}_\d{6}_\w+#chatcmpl-tool-[0-9a-f]+", i) for i in ids)
     assert "seed='4507'" in pinned.read_text(encoding="utf-8")
+
+
+# ---------------------------------------------------------------------------
+# #4768 — an unmeasured agreement floor may not name a clearing budget
+# ---------------------------------------------------------------------------
+#
+# #4508 guarded the PUBLISHING door (`report --floor` is required) and left the other
+# surface — `score`'s stdout — defaulting to 0.0. A silently-zero floor is cleared by any
+# arm whose agreement rate is a number at all, so a run scored with no flag measured
+# printed `extractive: smallest preserving budget: 0.1` in the same characters a run
+# scored against a measured same-arm spread does. A guard on one of two surfaces is not a
+# guard. The predicate is therefore shared, not duplicated: `frontier()` carries the one
+# flag, and each surface prints what that flag says. Every scripted arm below emits the
+# recorded call, so its agreement rate is 1.000 — precisely the rate that clears a
+# silently-zero floor, and the reason the unguarded line mattered.
+
+def test_score_without_floor_says_the_agreement_floor_is_unmeasured(tmp_path, monkeypatch,
+                                                                    capsys):
+    """#4768 clause 1: no `--floor`, no clearing budget, on the CLI's own stdout.
+
+    `score` runs both compressors with no floor flag, which before this change defaulted
+    to 0.0; every scripted arm agrees on every row, so the old default printed
+    `extractive: smallest preserving budget: 0.25 | beats rung4_truncate at matched
+    budget: ...` off a threshold nobody measured. The report now names the floor as
+    unmeasured and prints neither `smallest preserving budget` nor `no budget cleared the
+    floor` for any compressor. The matched-budget dominance claim is not a floor claim —
+    `_dominates` never reads `floor` — so it keeps printing, and the run record and exit
+    code are untouched: the guard is on the verdict, not on the scoring.
+    """
+    rows, corpus = _three_row_corpus(tmp_path)
+    _patched_client(monkeypatch, rows)
+    rc, out = _score(tmp_path, "nofloor", corpus, "--compressor", R.EXTRACTIVE)
+    printed = capsys.readouterr().out
+    assert rc == 0, "an unmeasured floor refused the run rather than the verdict"
+    assert out.is_file(), "the guard stopped the run record being written"
+
+    assert "agreement floor" in printed.lower(), printed
+    assert "unmeasured" in printed.lower(), f"score named no unmeasured floor:\n{printed}"
+    for compressor in (R.RUNG4, R.EXTRACTIVE):
+        for ln in printed.splitlines():
+            if ln.startswith(f"{compressor}:"):
+                assert "smallest preserving budget" not in ln, ln
+                assert "no budget cleared the floor" not in ln, ln
+    assert "smallest preserving budget" not in printed, printed
+    assert "no budget cleared the floor" not in printed, printed
+    assert f"beats {R.RUNG4} at matched budget:" in printed, (
+        "the floor-free dominance claim went missing along with the floor claim")
+    assert "ΔCE nats" in printed and "rows of records ->" in printed, (
+        "the report stopped reporting: the guard took the table with the verdict")
+
+
+def test_score_with_an_explicit_floor_prints_the_clearing_budget_exactly_as_before(
+        tmp_path, monkeypatch, capsys):
+    """#4768 clause 2: a measured floor changes nothing, byte for byte.
+
+    `--floor 1.0` over arms that all agree at 1.000 is the shape #4508 published, so the
+    characters must not move: the rung-4 line is exactly
+    `rung4_truncate: smallest preserving budget: 0.25` with no suffix at all, and the
+    other arm's line keeps its ` | beats rung4_truncate at matched budget: <bool>`
+    suffix, with the header naming the floor above them. Budget 0.25 is the only one this
+    run scores, so it is the clearing budget — the lowest budget scored, not the lowest on
+    the module's axis.
+    """
+    rows, corpus = _three_row_corpus(tmp_path)
+    _patched_client(monkeypatch, rows)
+    rc, _out = _score(tmp_path, "floor1", corpus, "--compressor", R.EXTRACTIVE,
+                      "--floor", "1.0")
+    printed = capsys.readouterr().out
+    assert rc == 0
+    assert ("next-action agreement floor (full-arm self-consistency): 1.0" in printed), printed
+    rung4_line = next(ln for ln in printed.splitlines() if ln.startswith(f"{R.RUNG4}: "))
+    assert rung4_line == f"{R.RUNG4}: smallest preserving budget: {R.BUDGETS[1]}", rung4_line
+    ext_line = next(ln for ln in printed.splitlines()
+                    if ln.startswith(f"{R.EXTRACTIVE}: "))
+    prefix = (f"{R.EXTRACTIVE}: smallest preserving budget: {R.BUDGETS[1]}"
+              f" | beats {R.RUNG4} at matched budget: ")
+    assert ext_line.startswith(prefix), ext_line
+    assert ext_line[len(prefix):] in ("True", "False"), ext_line
+
+
+def test_frontier_reports_one_floor_measured_flag_and_both_renderers_read_it(tmp_path):
+    """#4768 clause 3: one flag in `frontier()`'s result, one sentence on both surfaces.
+
+    `frontier()` used to return only `{floor, compressors}`, so each renderer tested the
+    number for itself and the two could reach opposite verdicts about whether a threshold
+    existed — which is how `score` came to name a budget while `report` refused to. Now
+    the result says whether the floor was measured: `floor=None` is unmeasured,
+    `floor=0.0` is a MEASURED zero, and over records whose every cell agrees at 1.000 the
+    first prints the shared unmeasured sentence with no budget on stdout and in the note,
+    while the second names the smallest budget on both.
+    """
+    run, corpus = _note_run(tmp_path, cand_nll_by_compressor={
+        R.RUNG4: 1.5, R.EXTRACTIVE: 1.2, R.SUMMARY: 2.5})
+    agg = R.aggregate(_records(run))
+
+    unmeasured = R.frontier(agg, floor=None)
+    assert unmeasured["floor_measured"] is False, unmeasured["floor_measured"]
+    assert unmeasured["floor"] is None
+    assert all(e["clearing_budget"] is None
+               for e in unmeasured["compressors"].values()), (
+        "frontier() computed a clearing budget for itself under an unmeasured floor")
+
+    measured_zero = R.frontier(agg, floor=0.0)
+    assert measured_zero["floor_measured"] is True, (
+        "a measured 0.0 read as unmeasured: the guard is on absence, not on the value")
+    assert all(e["clearing_budget"] == R.BUDGETS[0]
+               for e in measured_zero["compressors"].values()), (
+        "every cell here agrees at 1.000, so the smallest budget clears a measured 0.0")
+
+    skips = _note_skips_file(tmp_path)
+    for surface, name in ((R.render_report(agg, floor=None), "stdout"),
+                          (_note_text(tmp_path, run, corpus, floor=None, skips=skips,
+                                      date="2026-11-26"), "note")):
+        assert R.FLOOR_UNMEASURED_LABEL in surface, f"{name} names no unmeasured floor"
+        assert "smallest preserving budget" not in surface, name
+        assert "no budget cleared the floor" not in surface, name
+
+    stdout_measured = R.render_report(agg, floor=0.0)
+    note_measured = _note_text(tmp_path, run, corpus, floor=NOTE_FLOOR, skips=skips,
+                              date="2026-11-26")
+    assert R.FLOOR_UNMEASURED_LABEL not in stdout_measured
+    assert R.FLOOR_UNMEASURED_LABEL not in note_measured
+    for c in R.COMPRESSORS:
+        assert f"{c}: smallest preserving budget: {R.BUDGETS[0]}" in stdout_measured, c
+        assert f"- {c}: smallest preserving budget: {R.BUDGETS[0]:.2f}" in note_measured, c
+
+
+def test_an_explicit_zero_floor_still_names_a_clearing_budget_on_both_doors(
+        tmp_path, monkeypatch, capsys):
+    """#4768 clause 4: the guard is on the flag's ABSENCE, never on the value 0.0.
+
+    A deterministic engine measures a self-consistency spread of 0.0, and
+    `report --floor 0.0` already publishes through #4508's required-flag door today — a
+    guard written as `if floor:` would un-publish exactly that case and print an
+    unmeasured sentence about a number the operator supplied. So an explicit 0.0 must name
+    a clearing budget on `score`'s stdout and must still write the note through `report`,
+    at the smallest budget its records scored.
+    """
+    rows, corpus = _three_row_corpus(tmp_path)
+    _patched_client(monkeypatch, rows)
+    rc, _out = _score(tmp_path, "floor0", corpus, "--floor", "0.0")
+    printed = capsys.readouterr().out
+    assert rc == 0
+    assert f"{R.RUNG4}: smallest preserving budget: {R.BUDGETS[1]}" in printed, printed
+
+    run, note_corpus = _note_run(tmp_path)
+    out_dir = tmp_path / "measurements"
+    rc = R.main(["report", "--run", str(run), "--corpus", str(note_corpus),
+                 "--date", "2026-11-26", "--out-dir", str(out_dir), "--floor", "0.0"])
+    assert rc == 0, "report refused a floor of 0.0, which is a measured floor"
+    note_path = out_dir / "observation-compression-2026-11-26.md"
+    assert note_path.is_file(), "an explicit 0.0 floor wrote no note"
+    note = note_path.read_text(encoding="utf-8")
+    assert R.FLOOR_UNMEASURED_LABEL not in note, note
+    for c in R.COMPRESSORS:
+        assert f"- {c}: smallest preserving budget: {R.BUDGETS[0]:.2f}" in note, c

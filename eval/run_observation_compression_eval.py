@@ -5,7 +5,10 @@
     .venvs/lloyd/bin/python eval/run_observation_compression_eval.py harvest \
         --min-bytes 8000 --out eval/measurements/observation-compression-corpus.yaml
 
-    # score one arm of every row against a live engine
+    # score one arm of every row against a live engine. `--floor <measured spread>` is
+    # what makes `preserves the action` a comparison; with no flag the report says the
+    # floor is UNMEASURED and names no budget (#4768), so an omitted flag is never read
+    # as a floor of zero.
     .venvs/lloyd/bin/python eval/run_observation_compression_eval.py score \
         --corpus eval/measurements/observation-compression-corpus.yaml \
         --compressor rung4_truncate --budget 0.25
@@ -1665,26 +1668,48 @@ def aggregate(records: Sequence[dict]) -> dict:
     return out
 
 
-def frontier(agg: dict, *, floor: float, baseline: str = RUNG4) -> dict:
+#: What a publisher prints wherever the agreement floor would be named and nobody
+#: measured one. One constant, printed by BOTH `render_report` and `render_note` off
+#: `frontier()`'s `floor_measured` flag, so the terminal and the published note cannot
+#: become two accounts of whether the number behind `preserves the action` exists (#4768).
+FLOOR_UNMEASURED_LABEL = "UNMEASURED (no full-arm self-consistency spread was supplied)"
+
+#: The per-compressor line that stands in for a clearing budget while the floor is
+#: unmeasured. It contains neither `smallest preserving budget` (a claim with no
+#: threshold to found it) nor `no budget cleared the floor` (a verdict about a threshold
+#: that does not exist). And it is the ONLY thing this guard removes: the matched-budget
+#: dominance claim is not floor-dependent — `_dominates` never reads `floor` — so it keeps
+#: printing beside it, measured or not.
+FLOOR_UNMEASURED_VERDICT = "agreement floor UNMEASURED: no budget is named"
+
+
+def frontier(agg: dict, *, floor: float | None, baseline: str = RUNG4) -> dict:
     """Per compressor: the smallest budget whose agreement clears `floor`.
 
     `floor` is the full-arm self-consistency spread measured by the frontier run's
     same-arm repeats — the item's step 5, and the reason `preserves the action` is
-    a comparison rather than an adjective. `None` means no budget cleared it, which
-    the report must SAY instead of leaving as a blank cell.
+    a comparison rather than an adjective. `None` means NO FLOOR WAS MEASURED, which is a
+    different statement from a measured floor that no budget cleared: `clearing_budget` is
+    `None` in both cases, so the only thing that tells them apart is the `floor_measured`
+    flag this result carries. Every publisher must read that flag. Testing the number for
+    zero is a separate decision on each surface, and that is precisely how #4508 came to
+    guard the published note (`report --floor` is required) while `score`'s stdout kept
+    defaulting to 0.0 and naming a budget off a flag nobody passed (#4768).
     """
+    measured = floor is not None
     per: dict[str, dict] = {}
     for (compressor, budget), a in sorted(agg.items()):
         rate = a.get("agreement_rate")
         entry = per.setdefault(compressor, {"clearing_budget": None, "by_budget": {}})
         entry["by_budget"][f"{budget:.2f}"] = a
-        if rate is not None and rate >= floor and entry["clearing_budget"] is None:
+        if (measured and rate is not None and rate >= floor
+                and entry["clearing_budget"] is None):
             entry["clearing_budget"] = budget
     for compressor, entry in per.items():
         if compressor == baseline:
             continue
         entry["beats_baseline"] = _dominates(entry, per.get(baseline, {}))
-    return {"floor": floor, "compressors": per}
+    return {"floor": floor, "floor_measured": measured, "compressors": per}
 
 
 def _dominates(entry: dict, baseline_entry: dict) -> bool:
@@ -1751,11 +1776,24 @@ def span_route_line(agg: dict) -> str:
             + ", ".join(f"{r}={n}" for r, n in sorted(routes.items())))
 
 
-def render_report(agg: dict, *, floor: float) -> str:
+def floor_clause(fr: dict) -> str:
+    """`an agreement floor of 0.05`, or the named absence of one — off the flag, once.
+
+    The note names the floor in its header sentence and `render_report` names it in its
+    headline; both branch on `frontier()`'s own `floor_measured` rather than testing the
+    number where they sit. A predicate per surface is what let #4508 guard the publishing
+    door and leave `score`'s stdout naming a budget off a default of 0.0 (#4768).
+    """
+    return (f"an agreement floor of {fr['floor']}" if fr["floor_measured"]
+            else f"an agreement floor that was {FLOOR_UNMEASURED_LABEL}")
+
+
+def render_report(agg: dict, *, floor: float | None) -> str:
     """The budget x compressor table, with the invalid population in it."""
     fr = frontier(agg, floor=floor)
     lines = [
-        f"next-action agreement floor (full-arm self-consistency): {floor}",
+        "next-action agreement floor (full-arm self-consistency): "
+        + (str(fr["floor"]) if fr["floor_measured"] else FLOOR_UNMEASURED_LABEL),
         "",
         f"{'compressor':<18}{'budget':>7}{'rows':>6}{'valid':>7}{'invalid':>9}"
         f"{'agree':>8}{'declines':>10}{'ΔCE nats':>11}{'no-op':>7}{'KL@1':>10}"
@@ -1784,10 +1822,16 @@ def render_report(agg: dict, *, floor: float) -> str:
                  f" {RUNG4} mean is quoted with this count beside it or not at all.")
     lines.append("")
     for compressor, entry in sorted(fr["compressors"].items()):
+        extra = "" if compressor == RUNG4 else f" | beats {RUNG4} at matched budget: {entry['beats_baseline']}"
+        if not fr["floor_measured"]:
+            # The floor is the thing that makes `preserves the action` a comparison, and
+            # no one supplied it, so this surface has no budget to name — measured or
+            # unmeasured is `frontier()`'s call, not this loop's (#4768).
+            lines.append(f"{compressor}: {FLOOR_UNMEASURED_VERDICT}{extra}")
+            continue
         clear = entry["clearing_budget"]
         verdict = (f"smallest preserving budget: {clear}" if clear is not None
                    else "no budget cleared the floor")
-        extra = "" if compressor == RUNG4 else f" | beats {RUNG4} at matched budget: {entry['beats_baseline']}"
         lines.append(f"{compressor}: {verdict}{extra}")
     return "\n".join(lines)
 
@@ -1952,14 +1996,20 @@ def no_op_counts(records: Sequence[dict]) -> dict:
 
 
 def render_note(records: Sequence[dict], *, corpus, skips: dict | None = None,
-                floor: float, date: str, run_path=None) -> str:
+                floor: float | None, date: str, run_path=None) -> str:
     """The note's full text, from the records a run produced and nothing else.
 
     `floor` is the full-arm self-consistency spread from the frontier run's same-arm
     repeats — the reason `preserves the action` is a comparison and not an adjective — and
-    it is printed wherever it decides a line. Nothing here measures: the numbers come from
-    `aggregate()` and `frontier()`, the two functions `score`'s stdout already uses, so
-    the published note and the terminal output cannot become two accounts of one run.
+    it is printed wherever it decides a line. `None` means it was never measured: the note
+    then says so in place of every budget, because a published file that named a smallest
+    preserving budget under no threshold would be the worse version of the same lie
+    `score`'s stdout told (#4768). The `report` CLI cannot reach that state — its `--floor`
+    is required — so this is the renderer being honest for every caller, not the door.
+    Nothing here measures: the numbers come from `aggregate()` and `frontier()`, the two
+    functions `score`'s stdout already uses, and the measured/unmeasured verdict comes from
+    `frontier()`'s own flag, so the published note and the terminal output cannot become
+    two accounts of one run.
     """
     src = Path(corpus)
     if not src.is_file():
@@ -1968,7 +2018,9 @@ def render_note(records: Sequence[dict], *, corpus, skips: dict | None = None,
             "and two corpora sit in the eval output directory")
     size = src.stat().st_size
     agg = aggregate(records)
-    front = frontier(agg, floor=floor).get("compressors", {})
+    fr = frontier(agg, floor=floor)
+    front = fr.get("compressors", {})
+    measured = fr["floor_measured"]
     noop = no_op_counts(records)
 
     # Clause 5's refusal, checked before a single line is built: the rung-4 mean is the
@@ -1991,8 +2043,8 @@ def render_note(records: Sequence[dict], *, corpus, skips: dict | None = None,
         "",
         f"Published from `{run_path or 'a run record given in memory'}`: {len(records)} "
         f"scored records over {len(row_ids)} pinned row(s), "
-        f"{len(COMPRESSORS)} compressor(s) x {len(BUDGETS)} budget(s), at an agreement "
-        f"floor of {floor}. Every figure below is `aggregate()`'s reading of those "
+        f"{len(COMPRESSORS)} compressor(s) x {len(BUDGETS)} budget(s), at {floor_clause(fr)}. "
+        f"Every figure below is `aggregate()`'s reading of those "
         "records — the same call `score` prints from — so re-running `report` on the same "
         "JSONL reproduces this file byte for byte.",
         "",
@@ -2030,9 +2082,12 @@ def render_note(records: Sequence[dict], *, corpus, skips: dict | None = None,
               "route is the weaker measurement, which is why the tally is published above",
               "the verdicts and not in a footnote."]
 
+    reached = (f"full arm reached the floor {floor}." if measured else
+               f"full arm reached a floor that was {FLOOR_UNMEASURED_LABEL}, so this "
+               "section names no budget.")
     lines += ["", "## Frontier", "",
               "`preserves the action` means that cell's next-action agreement against the",
-              f"full arm reached the floor {floor}. Budgets are matched per arm by chars, so",
+              f"{reached} Budgets are matched per arm by chars, so",
               f"`beats {RUNG4}` is the matched-budget question: no worse agreement at every",
               "shared budget, and on a tie a better ΔCE and no more of the observation kept.",
               ""]
@@ -2040,6 +2095,9 @@ def render_note(records: Sequence[dict], *, corpus, skips: dict | None = None,
         entry = front.get(compressor)
         if entry is None:
             lines.append(f"- {compressor}: {NOT_RECORDED} (no records in this run)")
+            continue
+        if not measured:
+            lines.append(f"- {compressor}: {FLOOR_UNMEASURED_VERDICT}")
             continue
         clear = entry.get("clearing_budget")
         lines.append(f"- {compressor}: smallest preserving budget: {clear:.2f}"
@@ -2090,14 +2148,22 @@ def render_note(records: Sequence[dict], *, corpus, skips: dict | None = None,
               "    # prints the scanned row count and the four skip buckets; save",
               "    # HarvestSkips.as_dict() as <skips.json> for the line below",
               "eval/run_observation_compression_eval.py report --run <run.jsonl> \\",
-              f"    --corpus <corpus.yaml> --skips <skips.json> --floor {floor}",
+              # An unmeasured floor is never reproduced as a number: the command that
+              # published this note took a floor, and a reader who re-ran it with `None`
+              # would get a different file and call it the same measurement.
+              f"    --corpus <corpus.yaml> --skips <skips.json> "
+              f"--floor {floor if measured else '<the measured spread>'}",
               "```", ""]
     return "\n".join(lines)
 
 
-def write_note(run, corpus, *, out_dir=None, skips=None, floor: float,
+def write_note(run, corpus, *, out_dir=None, skips=None, floor: float | None,
                date: str = "") -> Path:
     """Render the note and put it in `eval/measurements/`, returning the path written.
+
+    `floor` is `render_note`'s, including `None` for a floor nobody measured; the `report`
+    CLI keeps that argument required, so an unmeasured note only reaches disk through a
+    caller that asked for it by name.
 
     The text is complete before anything touches disk, so a `ReportRefused` leaves no
     half-note behind. `date` defaults to today in UTC — the note's filename is a citation
@@ -2135,8 +2201,11 @@ def main(argv: Sequence[str] | None = None) -> int:  # pragma: no cover - CLI
                    help="POST target for the summary arm; required by --compressor summary")
     s.add_argument("--session-id", default="",
                    help="pass one to score the SPILL-BACKED rung-4 arm (#1499 shape)")
-    s.add_argument("--floor", type=float, default=0.0,
-                   help="agreement floor from the full-arm self-consistency repeats")
+    s.add_argument("--floor", type=float, default=None,
+                   help="agreement floor from the full-arm self-consistency repeats. "
+                        "Omit it and the report says the floor is UNMEASURED and names no "
+                        "clearing budget (#4768); pass 0.0 EXPLICITLY to publish a measured "
+                        "floor of zero, which is what a deterministic engine scores")
     s.add_argument("--row-id", action="append", default=None,
                    help="score only this corpus row (repeatable; order-free); an id the "
                         "corpus lacks exits 2 before any arm is scored")
