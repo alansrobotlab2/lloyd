@@ -288,3 +288,16 @@ dependencies and preferred hours; skills as markdown files; session
 distillation into a user model; nightly consolidation; a backlog with
 automated triage; tool-call captions; progressive tool disclosure; a local
 cloned voice.
+
+**A mechanism Lloyd measured and did not keep is recorded under `architecture/`, not in
+the backlog.** The items that ran those measurements are closed, and a closed item owns
+nothing an intake pass can compare against. The surviving record is the table headed
+"What was measured and not kept" — `architecture/retrieval.md` §4 for retrieval — plus the
+inline rejections inside the page that owns the mechanism, like `architecture/djev.md`
+§2.2 and §8.1. Before filing an idea whose claim is that a mechanism is untried, grep the
+architecture docs for it (`grep -ci <mechanism> architecture/*.md`), and when a row or a
+sentence matches, cite it in the item **by file and row** — "retrieval.md §4, the djev
+tournament row, whose own cell names where its measurement was recorded" — instead of
+calling the mechanism new. Quote the row's numbers from the row, not from here: this brief
+is not where a measurement is kept, and nothing refreshes a figure copied into it. A
+rejection carries numbers; "no open item covers it" does not.

@@ -342,7 +342,7 @@ facts-only topic recalls that skip semantic seeds. `eval/measurements/recall-top
 |---|---|---|
 | djev on top of the cross-encoder (#1335) | +0.054 MRR, [−0.002, +0.112], +0.5 s | slower, gain not clear |
 | wider djev canvas, deeper pools (#1345) | 44 rows +0.011 hit (noise), 92 rows −0.115 | djev's listwise order degrades with N |
-| djev tournament over 64 rows | hit −0.046, MRR −0.035, 1.4 s | worse and 2.7× slower |
+| djev tournament over 64 rows | hit −0.046, MRR −0.035, 1.4 s | worse and 2.7× slower (#1353). No `eval/measurements/` artifact survives this run, so the measurement's only surviving record is that closed item's body: `~/obsidian/backlog/1353-recall-first-stage-2026-09-21-or-keyword-leg-and-q.md` §"Measured, not kept" — "Tournament ranking over 64 rows: worse on every metric, 2.7× slower" — which landed this table in `dd21c88e0` |
 | djev collection routing (3 variants) | all within ±0.023, +50 ms | slower, no gain; the static floors already cover it |
 | vector leg fed the raw question | MRR −0.015, NDCG −0.015 | no gain |
 | query-type routing | per-category oracle, fitted after the fact, only 0.28 → 0.32 MRR on 11–20 queries a cell | cannot beat noise; not built |

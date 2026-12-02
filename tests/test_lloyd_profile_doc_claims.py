@@ -446,3 +446,125 @@ def test_only_the_hardware_bullet_moved_and_standing_problem_7_stands():
     assert len(numbered) == 9, f"expected nine standing problems, found {len(numbered)}"
     assert _standing_problem(7).startswith("7. Inference efficiency on 24 GB"), (
         "standing problem 7's own wording moved; this item leaves it alone")
+
+
+# ── #4788: the inventory tells a proposer where a MEASURED rejection lives ─────
+#
+# This section is the brief's "do not re-propose as new" list, and until now it was a
+# list of capabilities only. That is the wrong half of the answer for the idea
+# generator that reads it: what gets filed is not "Lloyd has a knowledge graph" but
+# "Lloyd has never ranked its recall pool with a bracket", and a capability list
+# cannot answer that question — #4787 was filed from precisely this section's
+# silence, describing the bracket as "a third mechanism, untried" while
+# `architecture/retrieval.md` §4 had priced it at hit −0.046 / MRR −0.035 / 2.7×
+# slower ten weeks earlier. The backlog cannot answer it either, because the items
+# that ran those measurements are `status: done`, and as #4787 itself wrote, "Those
+# items are closed, so they own nothing." What the brief can do is name the surface
+# that does own them and say what a match obliges: cite the row, do not call the
+# mechanism new.
+#
+# So these nodes pin the *instruction*, and one of them proves the pointer resolves
+# into the tree it sends a reader to. A brief that says "check the architecture docs"
+# without naming the table is a hint — and a hint is what was missing.
+
+
+def _prior_art_problems(section: str) -> list[str]:
+    """The five obligations the clause has to state, as a predicate so the control
+    node can plant their absence on the section as it stood before this round."""
+    low = " ".join(section.lower().split())
+    flat = " ".join(section.split())
+    # The two phrases a reader is told to grep are checked per LINE, not over the
+    # joined section: the clause instructs a `grep`, and a phrase a rewrap splits
+    # across a newline is invisible to the very command the clause hands out. This is
+    # how the section read at first pass — correct prose, ungreppable — so the check
+    # is shaped like the use.
+    lines = [ln.lower() for ln in section.splitlines()]
+    problems = []
+    if not any("measured and not kept" in ln for ln in lines):
+        problems.append("no single line of the section names the table a measured "
+                        "rejection lands in ('measured and not kept'), so the grep the "
+                        "clause hands out finds neither this brief nor the table")
+    if "architecture/retrieval.md" not in flat:
+        problems.append("the section names no file to grep, so it is a hint and not a "
+                        "step")
+    if "grep" not in low:
+        problems.append("the section does not tell the reader to search anything")
+    if "untried" not in low:
+        problems.append("the clause never binds to the claim it exists to test — that a "
+                        "mechanism is untried")
+    if not any("by file and row" in ln for ln in lines):
+        problems.append("the section does not say on one greppable line what a match "
+                        "obliges, so 'I checked and it looks different' is a legal outcome")
+    if "closed" not in low:
+        problems.append("the section does not say why the backlog cannot answer the "
+                        "question: the items that measured it are closed")
+    return problems
+
+
+def test_the_inventory_tells_a_proposer_where_a_measured_rejection_is_recorded():
+    """Clause 1: the do-not-re-propose list now carries the prior-art step."""
+    section = _section_body(
+        PROFILE.read_text(encoding="utf-8", errors="replace"),
+        "## Things Lloyd already does (do not re-propose as new)")
+    problems = _prior_art_problems(section)
+    assert problems == [], "the brief under-informs the idea generator:\n  " + \
+        "\n  ".join(problems)
+
+
+def test_an_inventory_that_only_lists_capabilities_would_pass_nothing():
+    """The control: the section as it stood at triage — capabilities, full stop —
+    fails every one of the obligations."""
+    text = PROFILE.read_text(encoding="utf-8", errors="replace")
+    section = _section_body(
+        text, "## Things Lloyd already does (do not re-propose as new)")
+    assert _prior_art_problems(section) == [], (
+        "the live section already fails, so this control seeds nothing")
+    bare = section.split("**A mechanism Lloyd measured")[0]
+    assert bare != section, (
+        "the clause is not the paragraph this control strips, so deleting the whole "
+        "instruction would go unnoticed")
+    problems = _prior_art_problems(bare)
+    assert len(problems) == 6, (
+        f"the capability-only list failed only {len(problems)} of the six obligations, "
+        "so at least one is satisfied from outside the clause")
+
+
+def test_the_two_docs_the_inventory_points_at_carry_the_rejections_it_promises():
+    """The seam between the brief and the tree it sends a reader into.
+
+    The clause tells a proposer to expect the retrieval table in
+    `architecture/retrieval.md` and an inline rejection in `architecture/djev.md`;
+    both promises are checked against those files, so the brief cannot route a reader
+    to a page that does not hold what it promised.
+    """
+    text = PROFILE.read_text(encoding="utf-8", errors="replace")
+    assert "architecture/retrieval.md" in text and "architecture/djev.md" in text, (
+        "the clause must name both pages: it cites §4 on one and inline rejections on "
+        "the other")
+    retrieval = (ARCH / "retrieval.md").read_text(encoding="utf-8", errors="replace")
+    assert "## 4. What was measured and not kept" in retrieval, (
+        "the brief points at a retrieval table that has changed heading, so a "
+        "proposer grepping the phrase the brief quotes now finds nothing")
+    djev = DJEV.read_text(encoding="utf-8", errors="replace")
+    assert "measured and rejected" in djev.lower(), (
+        "the brief promises an inline rejection on the djev page; the page states none, "
+        "so the promise is stale on arrival")
+    assert "tournament" in djev.lower(), (
+        "the rejection that motivated this clause is off the djev page again — the "
+        "state #4787 was filed from")
+
+
+def test_the_new_clause_states_no_figure_the_brief_cannot_refresh():
+    """#2331's rule, applied to the paragraph #4788 adds: no measured decimal in the
+    brief, because nothing re-reads it.
+
+    The numbers belong on the doc row, which names the run behind them; the brief's
+    job is to route a reader there. Repeating a delta here would create a second copy
+    with no owner, which is the failure class this file exists to catch.
+    """
+    section = _section_body(
+        PROFILE.read_text(encoding="utf-8", errors="replace"),
+        "## Things Lloyd already does (do not re-propose as new)")
+    clause = section.split("**A mechanism Lloyd measured", 1)[1]
+    assert not re.search(r"[−-]0\.\d+|\b0\.\d+\b", clause), (
+        f"the clause carries a measured decimal: {clause!r}")

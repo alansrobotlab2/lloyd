@@ -2249,3 +2249,182 @@ def test_the_max_log_mb_passage_describes_the_bound_the_code_enforces():
     assert _cap_passage_problems(widened, **facts), (
         "the doc could claim a backup ceiling the module does not implement and this "
         "node would stay green")
+
+# ── #4788: the bracket ranking that was measured and rejected is on THIS page ──
+#
+# `architecture/retrieval.md` §4 prices a djev tournament over 64 rows at hit
+# −0.046, MRR −0.035, 2.7× slower, and until this round that row was the
+# mechanism's only record anywhere in the tree: `grep -ci tournament
+# architecture/djev.md` returned 0 while this page carried the *other* rejection
+# (#1345's canvas widening, §2.2) and every latency number a cost estimate needs.
+# The reader of a "should we rank by bracket?" question opens this page, finds #1345,
+# and concludes the bracket is a third mechanism, untried — which is verbatim what
+# backlog #4787 wrote into its Risks section on 2026-12-02, ten weeks after the row
+# landed. The cost of a rejection that lives in one table row in another file is
+# therefore not cosmetic: it is a re-run of a measured experiment. #4788's fix is to
+# put the rejection where the question is asked, and these nodes keep the two pages
+# saying the same numbers, because a copy that drifts is how a second page becomes
+# the source of a wrong answer.
+#
+# §7 is this page's own measurement record, and clause 2 requires it untouched; the
+# last node here pins the sentences it rests on, so a "helpful" rewording in this
+# round's diff that also tidied §7 goes red.
+
+RETRIEVAL_DOC = ROOT / "architecture" / "retrieval.md"
+SEC_8_1 = "### 8.1 djev ranks the recall (#1336, 2026-09-21)"
+NOT_KEPT_HEADING = "## 4. What was measured and not kept"
+
+#: The two figures of the bracket's loss, keyed by the metric they are deltas of.
+_TOURNAMENT_DELTA = re.compile(r"(hit|MRR)\s*[−-]\s*(0\.\d+)", re.IGNORECASE)
+_TOURNAMENT_SLOWER = re.compile(r"(\d+(?:\.\d+)?)×\s*slower")
+
+#: Sentences §7 has always carried. They are pinned verbatim because clause 2 is a
+#: "do not disturb" clause, and the only way to check one over prose is to name the
+#: prose. Each is a measured quantity with its units, not a connective.
+_SEC_7_MEASUREMENTS = (
+    "The least-squares fit is **35.5 ms fixed + 1.2 ms per extra decision**.",
+    "1,016 ms four at a time (4.0/s)",
+    "Throughput falls from 6,778 to 3,732 tok/s",
+    "doc_hit +0.023 (2/0), MRR +0.007",
+)
+
+#: §2.2's rejection of the wider canvas — the one this page already had, and the
+#: reason a reader of a ranking question left believing the page listed its rejections.
+_CANVAS_REJECTION = "**Widening `CANVAS` was measured and rejected (#1345, 2026-09-21).**"
+
+
+def _flat7(text: str) -> str:
+    """Whitespace-collapsed, typographic-minus-normalised prose."""
+    return " ".join(text.replace("\u2212", "-").split())
+
+
+def _sec_8_1(text: str) -> str:
+    """§8.1 up to the next `### ` heading; asserts the heading still exists."""
+    if SEC_8_1 not in text:
+        raise AssertionError(f"{SEC_8_1!r} is not a heading any more, so the section "
+                             "that describes the served ranker has moved")
+    rest = text.split(SEC_8_1, 1)[1]
+    body = rest.split("\n### ", 1)[0]
+    assert body.strip(), "§8.1 has no body"
+    return body
+
+
+def _rejection_problems(sec81: str) -> list[str]:
+    """What this page must say about the bracket, as a predicate so the control node
+    can plant its absence rather than assert the same regex twice."""
+    flat = _flat7(sec81)
+    low = flat.lower()
+    problems = []
+    if "tournament" not in low:
+        problems.append("§8.1 never uses the word the next proposer will grep for "
+                        "('tournament')")
+    if "worse on every metric" not in low:
+        problems.append("§8.1 does not say the bracket lost on every metric, which is "
+                        "the finding #4787 re-filed against")
+    for label, figure in (("hit", "0.046"), ("MRR", "0.035")):
+        if not _TOURNAMENT_DELTA.search(sec81):
+            problems.append(f"§8.1 states no {label} delta for the bracket")
+        elif f"{label.lower()} -{figure}" not in _flat7(sec81).lower():
+            problems.append(f"§8.1's rejection does not carry {label} -{figure}")
+    if not _TOURNAMENT_SLOWER.search(sec81):
+        problems.append("§8.1 states the loss but not the cost, so the row cannot be "
+                        "used to decline a re-run")
+    if ("architecture/retrieval.md" not in sec81 or "§4" not in sec81
+            or "what was measured and not kept" not in low):
+        # The heading number and its title are checked apart: the page cites the
+        # section as `§4 "What was measured and not kept"`, and a predicate that
+        # demanded the heading's exact `4. …` spelling would grade typography.
+        problems.append("§8.1 does not cross-reference the table the row lives in "
+                        "(`architecture/retrieval.md` §4, What was measured and not kept)")
+    return problems
+
+
+def test_the_recall_ranking_page_records_the_tournament_rejection():
+    """Clause 2: this page now names the bracket, its measured loss, its cost, and
+    the table it came out of."""
+    problems = _rejection_problems(_sec_8_1(DOC.read_text(encoding="utf-8",
+                                                           errors="replace")))
+    assert problems == [], "§8.1 under-reports the rejected ranking:\n  " + \
+        "\n  ".join(problems)
+
+
+def test_the_tournament_claim_shows_itself_failing_on_a_page_that_only_lists_the_win():
+    """The control: strip the rejection paragraph and the node above bites.
+
+    Without this, "§8.1 mentions tournaments" could be satisfied by any future
+    sentence, including one advertising the bracket as untried — the exact opposite
+    of what the clause is for.
+    """
+    doc = DOC.read_text(encoding="utf-8", errors="replace")
+    sec81 = _sec_8_1(doc)
+    assert _rejection_problems(sec81) == [], (
+        "the real section already fails, so the control below seeds nothing")
+    stripped = re.sub(r"- \*\*A bracket over the pool.*?rebuilding a reorder\.",
+                      "", sec81, flags=re.DOTALL)
+    assert stripped != sec81, (
+        "the rejection is not the paragraph this control removes, so its deletion "
+        "would go unnoticed")
+    assert _rejection_problems(stripped), (
+        "a §8.1 with no bracket rejection at all still passes, so the clause is "
+        "pinned by nothing")
+
+
+def test_the_two_pages_agree_on_the_tournament_numbers():
+    """The seam: one measurement, two files, extracted from both and compared — never
+    compared to a literal transcribed into this test.
+
+    #4787 nominated MRR as the judge of a re-run, so an MRR delta that drifts
+    between the table and this page is the figure a future round will price its
+    re-implementation with.
+    """
+    doc = _flat7(_sec_8_1(DOC.read_text(encoding="utf-8", errors="replace")))
+    retrieval = RETRIEVAL_DOC.read_text(encoding="utf-8", errors="replace")
+    assert NOT_KEPT_HEADING in retrieval, (
+        "architecture/retrieval.md no longer has the §4 table this page points at")
+    row = [ln for ln in retrieval.splitlines()
+           if ln.startswith("|") and "tournament" in ln.lower()]
+    assert len(row) == 1, (
+        f"§4 has {len(row)} tournament rows; the cross-reference has no single target")
+    flat_row = _flat7(row[0])
+    # Compared as SETS of (metric, figure): the §4 row states the cost twice, once in
+    # its own verdict and once quoting #1353's wording, and a repeated figure is not a
+    # disagreement. What must not differ is which figures are asserted at all.
+    here = sorted({(m.lower(), f) for m, f in _TOURNAMENT_DELTA.findall(doc)})
+    there = sorted({(m.lower(), f) for m, f in _TOURNAMENT_DELTA.findall(flat_row)})
+    assert here and here == there, (
+        f"the two pages disagree on the bracket's deltas: this page {here}, "
+        f"§4 {there}")
+    slower_here = set(_TOURNAMENT_SLOWER.findall(doc))
+    slower_there = set(_TOURNAMENT_SLOWER.findall(flat_row))
+    assert slower_here and slower_here == slower_there, (
+        f"the two pages disagree on how much slower it was: {slower_here} vs "
+        f"{slower_there}")
+
+    planted = doc.replace("hit -0.046", "hit -0.040")
+    assert planted != doc, "the seeded figure is not in this page, so it controls nothing"
+    assert sorted({(m.lower(), f) for m, f in _TOURNAMENT_DELTA.findall(planted)}) != there, (
+        "a page quoting a different hit delta than the table still agrees with it, "
+        "so the comparison is decorative")
+
+
+def test_section_sevens_measurements_and_the_canvas_rejection_are_untouched():
+    """Clause 2's other half: adding a rejection to §8.1 left §7's measurements and
+    §2.2's #1345 rejection exactly as they were.
+
+    The new paragraph belongs in the section that describes the served ranker, so §7
+    staying free of the word is asserted too: a second copy of the finding down in
+    the measurements section is a second thing to keep in sync for no gain.
+    """
+    text = DOC.read_text(encoding="utf-8", errors="replace")
+    sec7 = _section(text, "## 7. What the measurements said")
+    flat7 = _flat7(sec7)
+    missing = [s for s in _SEC_7_MEASUREMENTS if _flat7(s) not in flat7]
+    assert not missing, (
+        "§7 lost measurement sentences this round had no reason to touch:\n  "
+        + "\n  ".join(missing))
+    assert "tournament" not in sec7.lower(), (
+        "the bracket rejection was written into §7 as well as §8.1; one copy is the "
+        "rule, two are a drift waiting to happen")
+    assert _flat7(_CANVAS_REJECTION) in _flat7(_section(text, "## 2. Serving")), (
+        "§2.2's #1345 rejection is gone, and with it the one prior rejection this "
+        "page has always carried")

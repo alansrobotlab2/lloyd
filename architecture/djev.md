@@ -1100,6 +1100,17 @@ has to match it (Alan: equal accuracy plus throughput is a win).
   documents as collection-240 did (phase 0 on #1336). One 128-token canvas holds
   32 rank rows, so djev ranks at most 32 (`rank(max_n=32)`, capped at
   `CANVAS_CHUNK_QUESTIONS`).
+- **A bracket over the pool — ranking by "tournament", head-to-head over cohorts —
+  was measured the same day and rejected: worse on every metric, hit −0.046 and
+  MRR −0.035, at 2.7× slower** (1.4 s against this seam's 0.52 s p50). A bracket
+  trades one listwise read for a cohort call per round, and `MAX_SEQS=1` (§2.2)
+  serialises them, so its latency grows with the bracket's depth: #1474's own arms
+  price two calls on the same engine at 1,016 ms over 48 rows and 1,266 ms over 64.
+  Its record is the row in `architecture/retrieval.md` §4 "What was measured and not
+  kept", the table every rejected retrieval mechanism lands in. That row was the
+  mechanism's only record anywhere in this tree until #4788 wrote it here too, and
+  the bracket was re-filed as untried work on 2026-12-02 for exactly that reason.
+  Grep that table before rebuilding a reorder.
 - **On the same ≤32 rows, djev beat qmd's cross-encoder** (87-query pinned eval):
   doc_hit 0.471 vs 0.425 (+0.046 [+0.011, +0.092]), NDCG@10 0.274 vs 0.214
   (+0.060 [+0.004, +0.114]), 0.51 s vs 1.04 s per recall. Full-length
