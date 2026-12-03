@@ -674,6 +674,14 @@ def _status(backlog_dir, iid):
     return item.status, item.tags
 
 
+def _activity(backlog_dir, iid):
+    """An item's activity-log lines, oldest first — the surface a routed finding is
+    supposed to leave its trace on."""
+    item = B.item_by_id(iid)
+    fm, _ = B._split_frontmatter(item.path.read_text(encoding="utf-8"))
+    return [str(e) for e in (fm.get("activity_log") or [])]
+
+
 def test_a_full_pool_holds_a_confirmation_instead_of_pausing(backlog_dir, ledger, monkeypatch):
     """The first cut returned before the turn and stopped retirements with the
     confirmations. Now the turn runs, and only the move into up_next waits."""
@@ -1091,3 +1099,467 @@ def test_a_retiring_verdict_on_a_red_carrier_is_recorded_as_not_closed(
         row["close_refused"]
     assert B._split_frontmatter(path.read_text())[0]["status"] == "draft", \
         "the carrier closed anyway"
+
+
+# ---------------------------------------------------------------------------
+# #4804 — a routed finding may not come to rest in an inert item
+# ---------------------------------------------------------------------------
+
+import pathlib  # noqa: E402
+
+
+
+def _stub_spawned(monkeypatch, verdict, spawned):
+    """The turn files nothing new and cites `spawned` on `SPAWNED:` — the shape of a
+    verdict that routes a finding to an item that already exists."""
+    async def turn(prompt, **kw):
+        return {"text": (f"VERDICT: {verdict}\nSURFACE: code\nCHECK: grep -n x app.py\n"
+                         f"EVIDENCE: e\nACCEPTANCE: none\n"
+                         f"SPAWNED: {', '.join(str(s) for s in spawned)}\n"),
+                "session_id": "s", "stop_reason": "stop", "num_turns": 3, "errors": []}
+
+    monkeypatch.setattr(C, "run_prompt_in_session", turn)
+
+
+def _stub_write_surface(monkeypatch, backlog_dir, verdict, merge_into):
+    """As `_stub_spawned`, but the turn performs the append through the MCP backlog
+    writer first.
+
+    The verifier's job is to catch what the triage turn's `backlog_write_task` call left
+    on disk, so the pre-landing bytes have to be that writer's bytes —
+    `agent_mcp.backlog._handle_write` with `description_mode="append"`, the handler behind
+    the tool — and not a hand-written file that merely looks similar.
+
+    That handler resolves its board through its OWN module-level `BACKLOG_DIR`
+    (`agent_mcp/backlog.py:38`), which conftest's autouse guard does not patch: the guard
+    moves `scripts.automod.backlog.BACKLOG_DIR`, the global the loop's writers and
+    `refuse_live_board_write` are wired to, so an unpatched call here would append into
+    the house vault's #4743 and #4804 rather than the fixture. `tests/test_backlog_id_collision.py::colliding_board`
+    is the precedent for pointing both lanes at one dir; the board route's
+    `_BACKLOG_DIR` is not wired because this stub only ever calls the MCP handler."""
+    from agent_mcp import backlog as MCP
+
+    monkeypatch.setattr(MCP, "BACKLOG_DIR", pathlib.Path(backlog_dir))
+
+    async def turn(prompt, **kw):
+        written = MCP._handle_write({"task_id": int(merge_into),
+                                     "description_mode": "append",
+                                     "description": "## Findings (autotriage)"})
+        assert json.loads(written)["success"] is True, written
+        return {"text": (f"VERDICT: {verdict}\nSURFACE: code\nCHECK: grep -n x app.py\n"
+                         f"EVIDENCE: e\nACCEPTANCE: none\nSPAWNED: {merge_into}\n"),
+                "session_id": "s", "stop_reason": "stop", "num_turns": 3, "errors": []}
+
+    monkeypatch.setattr(C, "run_prompt_in_session", turn)
+
+
+def _stub_created_spawn(monkeypatch, backlog_dir, verdict, name):
+    """The turn files one new item through the MCP create route and cites its id.
+
+    What makes an id a *spawn* is mechanical, not self-reported: `split_claimed` compares
+    each cited id against the max id read before the turn (`B.max_item_id`), so a file that
+    already exists is `merged` however young it looks, and only an id the turn itself
+    minted is `spawned`. That is why this stub creates **during** the turn instead of
+    writing a file up front — the claim under test is the quarantine on a freshly minted
+    id, and the first cut of this node pre-wrote #41, which `split_claimed` therefore
+    filed as a merge and the verifier armed on the ordinary pre-existing path.
+    `agent_mcp.backlog.BACKLOG_DIR` is patched for the same reason as in
+    `_stub_write_surface`: without it this create lands on the house board."""
+    from agent_mcp import backlog as MCP
+
+    monkeypatch.setattr(MCP, "BACKLOG_DIR", pathlib.Path(backlog_dir))
+
+    async def turn(prompt, **kw):
+        wrote = MCP._handle_write({"name": name, "description": "The handoff body.",
+                                   "board": "lloyd", "tags": ["spawned-by-triage"]})
+        payload = json.loads(wrote)
+        assert payload["success"] is True, wrote
+        assert payload["created"] is True, \
+            f"a create the board folded into an existing item tests the merge door: {wrote}"
+        return {"text": (f"VERDICT: {verdict}\nSURFACE: code\nCHECK: grep -n x app.py\n"
+                         f"EVIDENCE: e\nACCEPTANCE: none\nSPAWNED: {payload['task_id']}\n"),
+                "session_id": "s", "stop_reason": "stop", "num_turns": 3, "errors": []}
+
+    monkeypatch.setattr(C, "run_prompt_in_session", turn)
+
+
+def _rows(ledger):
+    """Every ledger row in the fixture's file, oldest first."""
+    return [json.loads(l) for l in pathlib.Path(ledger).read_text(encoding="utf-8")
+            .splitlines() if l]
+
+
+def _triage_row(ledger, iid):
+    return next(r for r in _rows(ledger) if r.get("event") == "backlog_triage"
+                and r.get("item_id") == iid)
+
+
+def _triaged(ledger, iid, *, spent=False):
+    """Ledger evidence that `iid` has been triaged — and, with `spent`, that its one
+    unattended attempt was refused and the loop parked it `draft` for that reason. That
+    is #4743's shape at the moment #4771's findings landed on it, and the parking
+    `desired_statuses` re-derives from the ledger on every autocode poll."""
+    conf = (datetime.now(timezone.utc) - timedelta(days=310)).isoformat()
+    S.append_event({"event": "backlog_triage", "item_id": iid, "verdict": "confirmed",
+                    "at": conf}, path=ledger)
+    if spent:
+        S.append_event({"event": "backlog_implement", "item_id": iid, "phase": "failed",
+                        "outcome": "spent",
+                        "at": (datetime.now(timezone.utc) - timedelta(days=309)).isoformat()},
+                       path=ledger)
+
+
+def _owed(backlog_dir, iid):
+    """The owed entries on disk for one item — the tracked-ask half of a refusal."""
+    from scripts.automod import owed as O
+    path = next(pathlib.Path(backlog_dir).glob(f"{iid}-*.md"))
+    fm, _ = B._split_frontmatter(path.read_text(encoding="utf-8"))
+    return [e["what"] for e in O.entries_of(fm, derived=False)]
+
+
+
+
+def test_a_finding_routed_onto_a_draft_item_re_opens_it(backlog_dir, ledger, monkeypatch):
+    """#4771's survivors were appended onto #4743 while it sat `draft` — its one
+    unattended attempt spent, a status `DISPATCH_STOPPING_STATUSES` excludes from the
+    pool exactly as `done` does — and nothing re-told anyone the finding was live for 16
+    hours. The verdict cites that target on `SPAWNED:` and the turn performs the append
+    through `agent_mcp.backlog._handle_write`; the verifier moves the item into the pool
+    and the ledger keeps it there against the next status poll."""
+    _ready(backlog_dir, ledger, 40)
+    write_item(backlog_dir, 7, days_old=300)
+    write_item(backlog_dir, 9, days_old=300, status="draft", name="The real owner")
+    _triaged(ledger, 9, spent=True)
+    assert B.desired_statuses(S.LEDGER_PATH)[9][0] == "draft", \
+        "the fixture is the state the re-open has to beat: the pass wants it parked"
+    _stub_write_surface(monkeypatch, backlog_dir, "stale", 9)
+    out = asyncio.run(M.execute(_QItem({"group_triage": False, "implement_pool_floor": 40})))
+    assert out["status"] == "success"
+    # The append really landed on the fixture board, not on the house vault's copy of
+    # the same id — the reason this stub patches `agent_mcp.backlog.BACKLOG_DIR` at all.
+    assert "## Findings (autotriage)" in (backlog_dir / "9-the-real-owner.md").read_text(), \
+        "the write surface the seam test claims to cross wrote somewhere else"
+
+    assert _status(backlog_dir, 9)[0] == "up_next", \
+        "the finding is on a file but not on a board"
+    body = " ".join((backlog_dir / "9-the-real-owner.md").read_text(encoding="utf-8").split())
+    assert "#7" in body, "the activity line must name the item that routed it here"
+    assert "reopened" in body.lower(), body[-400:]
+    # The arm has to outlive the pass that re-derives the parking from the ledger.
+    assert B.desired_statuses(S.LEDGER_PATH)[9][0] == "up_next", \
+        "the status pass still wants it parked, so the write would be undone"
+    B.reconcile_statuses(S.LEDGER_PATH, None)
+    assert _status(backlog_dir, 9)[0] == "up_next", \
+        "the status pass undid the re-open on its first poll"
+
+
+def test_a_paused_target_is_declined_and_booked_not_half_armed(backlog_dir, ledger,
+                                                                monkeypatch):
+    """#4804's acceptance names `paused` beside `draft`, and the measured answer for that
+    arm is decline-plus-demand, never an arm.
+
+    The mechanism, probed rather than reasoned about. `reopen_item` books its
+    `phase: reopened` ledger row (`scripts/automod/backlog.py:6456`) *before* anything that
+    can fail, and the two writers that would move or annotate the file — `set_status` and
+    `note_item` — both look their target up through `open_items`, which keeps only
+    `OPEN_STATUSES` = `PIPELINE_STATUSES - {"done"}` (`app/backlog_status.py:43,56`);
+    `paused` is in none of those four, so neither can see the item by id. Running the arm
+    here would therefore book a ledger row asserting a re-open over a file that stays
+    `paused` and write no activity line at all — a receipt the next poll cannot correct.
+    So the helper declines a `paused` target ahead of `reopen_item`, and this node pins
+    that ordering four ways: no re-open row in the ledger for the target at all, no
+    activity line, the file still `paused`, and the id under `findings_reopen_refused`
+    rather than `findings_reopened`. What reaches a person instead is the owed entry on the
+    target's own file — `add_owed` works by path, so unlike the note and the move it is not
+    blinded by the status — the same queue that re-armed #4743 at 2026-12-02T18:04:12."""
+    _ready(backlog_dir, ledger, 40)
+    write_item(backlog_dir, 7, days_old=300)
+    write_item(backlog_dir, 9, days_old=300, status="paused", name="Parked owner")
+    _triaged(ledger, 9, spent=True)
+    _stub_spawned(monkeypatch, "stale", [9])
+    asyncio.run(M.execute(_QItem({"group_triage": False, "implement_pool_floor": 40})))
+
+    row = _triage_row(ledger, 7)
+    assert row["findings_reopened"] == [], "the naive arm would have booked this row"
+    assert row["findings_reopen_refused"] == [9]
+    assert _status(backlog_dir, 9)[0] == "paused", "the human's park was overwritten"
+    assert not [r for r in _rows(ledger) if r.get("event") == "backlog_implement"
+                and r.get("item_id") == 9 and r.get("phase") == "reopened"], \
+        "a `reopened` row over a file that stayed `paused` is the false receipt the decline " \
+        "runs ahead of `reopen_item` to prevent — the half-arm the first attempt shipped"
+    assert "reopened" not in " ".join(_activity(backlog_dir, 9)), \
+        "the note writer cannot reach a `paused` item by id, so any re-open wording here " \
+        "would be prose asserting a move this writer never made"
+    assert _owed(backlog_dir, 9) and "#7" in _owed(backlog_dir, 9)[0], \
+        "the demand is the only thing here that reaches a person"
+
+
+def test_a_target_queued_for_its_second_triage_is_left_in_that_pool(backlog_dir, ledger,
+                                                                    monkeypatch):
+    """The scoping premise, measured with the pool's own predicate rather than asserted.
+
+    The mark is booked below and the state is then read through the same two functions the
+    verifier consults: a `backlog_retriage` mark voids the verdict it carries — that voiding
+    is what `triaged_ids` does with the mark — and with the verdict voided the item
+    is a `draft` item with no verdict left on it, which is the shape `triage_pool` selects
+    that decides whether a body gets read at all. It answers True here, so the appended
+    finding has a reader and no arm is owed; arming it would be a status write on a file the
+    ledger holds no current verdict for, and a demand would ask a person for what the next
+    pass is about to do.
+
+    So this node grades three absences — no status write, no refusal, no owed entry — which
+    is also the only reading under which `findings_reopen_refused` keeps its meaning: a list
+    that carried targets with readers could not be the "stranded, needs a person" list
+    owed-check reads."""
+    _ready(backlog_dir, ledger, 40)
+    write_item(backlog_dir, 7, days_old=300)
+    write_item(backlog_dir, 9, days_old=300, status="draft", name="Queued owner")
+    _triaged(ledger, 9)
+    S.append_event({"event": "backlog_retriage", "item_id": 9, "round_id": "SM_X"},
+                   path=ledger)
+    _stub_spawned(monkeypatch, "stale", [9])
+    asyncio.run(M.execute(_QItem({"group_triage": False, "implement_pool_floor": 40})))
+
+    assert _status(backlog_dir, 9)[0] == "draft", "armed anyway: the pass will undo it"
+    row = _triage_row(ledger, 7)
+    assert row["findings_reopened"] == [] and row["findings_reopen_refused"] == [], \
+        "this target has a reader — the re-triage turn reads its body — so it is neither " \
+        "re-armed nor refused; it is left in the pool that owns it"
+    assert _owed(backlog_dir, 9) == [], \
+        "a mark alone leaves the verdict on file and the next triage reads it, so an owed " \
+        "demand here asks a person for something the machine is already about to do"
+    verdicts = B.triaged_ids(S.LEDGER_PATH)
+    assert 9 not in verdicts, \
+        "the mark must void the verdict; if it does not, the skip rests on a verdict this " \
+        "item still has, and the premise this node exists to check has changed"
+    assert B.item_by_id(9).status == B.TRIAGE_POOL_STATUS, \
+        "`triage_pool` selects an untriaged item only under this status; if the mark parked " \
+        "it somewhere else, nothing will read the body and the silent pass-over below would " \
+        "be the bug this node exists to catch"
+    assert B.desired_statuses(S.LEDGER_PATH).get(9) is None, \
+        "no verdict on the record after the mark, so the status pass has no opinion to wait on"
+    assert not any("routed a surviving finding" in line for line in
+                   _activity(backlog_dir, 9)), \
+        "the pass-over is silent by design, and a note here would be the untracked prose " \
+        "the owed entry exists to replace"
+
+
+def test_a_never_triaged_draft_target_is_left_to_the_pool_that_reads_it(backlog_dir, ledger,
+                                                                        monkeypatch):
+    """The scoping call, pinned rather than asserted in a comment: a `draft` item with no
+    terminal triage verdict is autotriage's OWN work — `triage_pool` selects an item
+    exactly when it is untriaged and `draft`, so the finding is read on the next pass no
+    matter what this verifier does.
+
+    Two consequences, both graded here. Arming it would be a write the next status poll
+    unwinds (no `reopen_item` row is possible: an untriaged item has no implement attempt
+    on record) AND would hand the implement pool an item with no contract. So the verifier
+    passes over it without even a note, and `findings_reopen_refused` stays empty because
+    an empty refusal list is the true statement "there was nothing to refuse" — the owed
+    queue is for a finding with no reader, and this one has one. If owed-check ever finds
+    such a target stranded, this is the node to widen, and the refusal it books is the
+    evidence that decides it."""
+    _ready(backlog_dir, ledger, 40)
+    write_item(backlog_dir, 7, days_old=300)
+    write_item(backlog_dir, 9, days_old=300, status="draft", name="Unread owner")
+    _stub_spawned(monkeypatch, "stale", [9])
+    asyncio.run(M.execute(_QItem({"group_triage": False, "implement_pool_floor": 40})))
+
+    assert _status(backlog_dir, 9)[0] == "draft"
+    assert B.desired_statuses(S.LEDGER_PATH).get(9) is None, \
+        "the pass has no opinion here, so the reason to leave it is pool ownership"
+    assert _triage_row(ledger, 7)["findings_reopen_refused"] == [], \
+        "a target with a reader is not a refusal"
+    assert _owed(backlog_dir, 9) == [], \
+        "an owed demand on a target the triage pool already reads is noise that trains a " \
+        "reader to ignore the queue"
+
+
+def test_a_cluster_verdict_re_opens_the_item_it_routes_onto(backlog_dir, ledger,
+                                                            monkeypatch):
+    """The second door, enforced where the cluster verdict is finalised. `_execute_group`
+    is called directly — the same call `execute` makes — with a group verdict whose
+    spawned/merged ids name a pre-existing `draft` target. An append
+    (`description_mode="append"`) or a create the board merged into (`merged_into`) both
+    report that id in `merged`, which is the only list the predicate reads."""
+    for i in range(1000, 1004):
+        write_item(backlog_dir, i, days_old=200, name=f"Old thing {i}")
+    write_item(backlog_dir, 1004, days_old=200, status="draft", name="Draft owner")
+    # `spent`, exactly as the single route's fixture: without an implement attempt on
+    # record there is no spend for `reopen_item` to forgive, and the verifier refuses
+    # rather than write an arm the next status poll unwinds.
+    _triaged(ledger, 1004, spent=True)
+
+    # `parse_group_verdict` takes `run["structured"]` — the finalizer's `GroupVerdict`,
+    # whose per-item list sits under the key `items` and whose routing field is the
+    # top-level `spawned` — and only degrades to the last `GROUP_VERDICTS:` block when that
+    # is absent or unusable; `run["text"]` is read too, for the umbrella's `kept:` line. An
+    # answer in the single-triage wire format parses to no verdicts at all, and
+    # `_execute_group` then writes an INCOMPLETE row and returns early, so the assertions on
+    # that row below are also the proof that the route under test actually ran.
+    async def fake(prompt, **kw):
+        return {"text": "GROUP_VERDICTS:\n"
+                        + "".join(f"#{i} stale — nothing left to do\n" for i in range(1000, 1004)),
+                "structured": {"items": [{"item_id": i, "verdict": "stale",
+                                          "surface": "code",
+                                          "evidence": "grep -n x app.py -> no hits",
+                                          "duplicate_of": 0, "spawned": []}
+                                         for i in range(1000, 1004)],
+                               "umbrella": None,
+                               "spawned": [1004], "notes": ""},
+                "structured_error": "", "num_turns": 6, "session_id": "T-g",
+                "session_file": None, "stop_reason": "stop", "errors": []}
+
+    # `_execute_group` imports the turn runner function-locally from
+    # `workers.sources._common`, so that module is the only object a patch reaches — and
+    # this node needs one: conftest's guard wraps the real runner and refuses an unstubbed
+    # call, because a triage test with no stub of its own once made a real model call that
+    # could write the live backlog (#4813, from #4816).
+    monkeypatch.setattr(C, "run_prompt_in_session", fake)
+
+    cluster = {"id": "c1", "members": [1000, 1001, 1002, 1003], "kind": "text",
+               "score": 0.6, "label": "stale cluster"}
+    members = [i for i in B.all_items(None) if i.id in cluster["members"]]
+    asyncio.run(M._execute_group(_QItem({}), cluster, members))
+
+    assert _status(backlog_dir, 1004)[0] == "up_next"
+    # The durability half, asserted for the cluster route and not only for the single
+    # route: the file saying `up_next` is worth nothing if the next status pass still
+    # re-derives `draft` from the spent attempt, which is what a bare write does.
+    assert B.desired_statuses(S.LEDGER_PATH)[1004][0] == "up_next", \
+        "the group verdict moved the file but booked no ledger row, so the pass parks it again"
+    body = " ".join((backlog_dir / "1004-draft-owner.md").read_text(encoding="utf-8").split())
+    assert "group triage c1" in body and "#1000" in body, \
+        "the line must name the cluster and the members the finding came from"
+    # The cluster's own row, not the item's: a reader of the ledger has to be able to
+    # tell what the group verdict re-armed without opening every member file.
+    grows = [r for r in _rows(ledger) if r.get("event") == "backlog_group_triage"
+             and r.get("cluster_id") == "c1"]
+    assert grows, "the group verdict wrote no ledger row"
+    assert grows[-1]["findings_reopened"] == [1004], grows[-1]
+    assert grows[-1]["findings_reopen_refused"] == [], grows[-1]
+
+
+def test_the_triage_row_records_which_targets_it_re_opened(backlog_dir, ledger, monkeypatch):
+    """The run row carries the re-open outcome per target, read from the row and not from
+    the item: an id under `findings_reopened` was armed, one under
+    `findings_reopen_refused` was left where it is and got an owed entry, and two empty
+    lists mean every target was already dispatchable. Both arms go through a real
+    verdict."""
+    _ready(backlog_dir, ledger, 40)
+    write_item(backlog_dir, 7, days_old=300)
+    write_item(backlog_dir, 9, days_old=300, status="draft", name="Draft owner")
+    _triaged(ledger, 9, spent=True)
+    write_item(backlog_dir, 11, days_old=300, status="up_next", name="Armed owner")
+    write_item(backlog_dir, 21, days_old=300, status="done", name="Closed owner")
+    _stub_spawned(monkeypatch, "stale", [9, 11, 21])
+    asyncio.run(M.execute(_QItem({"group_triage": False, "implement_pool_floor": 40})))
+
+    row = _triage_row(ledger, 7)
+    assert row["findings_reopened"] == [9], row
+    assert row["findings_reopen_refused"] == [21], row
+    assert _status(backlog_dir, 21)[0] == "done", "a closed target was forced open"
+    assert any("#7" in w for w in _owed(backlog_dir, 21)), \
+        "the refused target's finding has to be a tracked ask"
+
+    # Empty lists are the answer "nothing was inert": an already-dispatchable target is
+    # not reported as re-opened.
+    write_item(backlog_dir, 8, days_old=290)
+    _stub_spawned(monkeypatch, "stale", [11])
+    asyncio.run(M.execute(_QItem({"group_triage": False, "implement_pool_floor": 40})))
+    row = _triage_row(ledger, 8)
+    assert row["findings_reopened"] == [] and row["findings_reopen_refused"] == [], row
+
+
+def test_a_triaged_target_with_no_attempt_on_record_is_booked_not_armed(backlog_dir, ledger,
+                                                                        monkeypatch):
+    """The second refusal arm, reached through a real verdict: a `draft` item that WAS
+    confirmed — so it is past the triage pool's reader test and genuinely needs an arm —
+    but has never had an implement attempt. `reopen_item` raises `ValueError` on exactly
+    that record (`scripts/automod/backlog.py:6453`), because with no spend on file the
+    ledger can hold no `phase: reopened` row, and `desired_statuses` would therefore still
+    read the item as parked and walk a bare status write back on the next poll.
+
+    So the refusal is booked rather than the arm attempted: `findings_reopen_refused`
+    carries the id, an owed entry naming #7 lands on the target, the file stays `draft`,
+    and no re-open row is written — `reopen_item` raises before it appends anything, which
+    is the ordering this node pins from the other side of the `paused` node."""
+    _ready(backlog_dir, ledger, 40)
+    write_item(backlog_dir, 7, days_old=300)
+    write_item(backlog_dir, 9, days_old=300, status="draft", name="Unattempted owner")
+    _triaged(ledger, 9)          # a confirmed verdict, and no implement row at all
+    assert 9 in B.triaged_ids(S.LEDGER_PATH), \
+        "the fixture must be past the reader test, or this node reaches the wrong arm"
+    _stub_spawned(monkeypatch, "stale", [9])
+    asyncio.run(M.execute(_QItem({"group_triage": False, "implement_pool_floor": 40})))
+
+    row = _triage_row(ledger, 7)
+    assert row["findings_reopened"] == [] and row["findings_reopen_refused"] == [9], row
+    assert _status(backlog_dir, 9)[0] == "draft", "the status was moved without a ledger row"
+    assert not [r for r in _rows(ledger) if r.get("event") == "backlog_implement"
+                and r.get("item_id") == 9], "a re-open row was booked for an unattempted item"
+    assert _owed(backlog_dir, 9) and "#7" in _owed(backlog_dir, 9)[0], \
+        "a target this writer cannot arm still has to hand the finding to someone"
+
+
+def test_an_item_the_verdict_created_is_still_left_to_the_pool_logic(backlog_dir, ledger,
+                                                                     monkeypatch):
+    """The predicate is about a target that already existed. A fresh spawn is `draft` by
+    creation and the holding and pool logic arms it afterwards; re-arming it in the
+    verifier would strip the implement pool's floor off an item the floor exists to hold.
+
+    The create happens inside the stubbed turn, so the cited id sits above the pre-turn
+    `max_item_id` and `split_claimed` files it as a spawn — the row's own `spawned` and
+    `merged` lists below are the proof that this node reached the quarantine rather than
+    the pre-existing path, which is what the first cut of this node did not do."""
+    _ready(backlog_dir, ledger, 40)
+    write_item(backlog_dir, 7, days_old=300)
+    _stub_created_spawn(monkeypatch, backlog_dir, "confirmed",
+                        "Fresh spawn minted by the triage turn")
+    asyncio.run(M.execute(_QItem({"group_triage": False, "implement_pool_floor": 40})))
+
+    row = _triage_row(ledger, 7)
+    assert len(row["spawned"]) == 1 and row["merged"] == [], row
+    new_id = row["spawned"][0]
+    assert new_id > row["id_floor"], \
+        "an id at or below the floor is a pre-existing target, and this node would be " \
+        "testing the merge door while reading as the spawn quarantine"
+    assert _status(backlog_dir, new_id)[0] == "draft", "the verifier armed a brand-new item"
+    assert new_id not in row["findings_reopened"] + row["findings_reopen_refused"], \
+        "a spawn is neither armed nor refused here; the pool logic owns it"
+
+
+def test_the_verifier_only_moves_items_that_exist(ledger):
+    assert M.reopen_for_routed_findings([4242], triaged_id=7) == {
+        "reopened": [], "reopen_refused": []}
+
+
+def test_the_verifier_names_a_target_it_will_not_re_arm(ledger, backlog_dir):
+    """`done` is terminal for `B.set_status`/`_apply_status`, so this writer never forces
+    a closed item open. The refusal is named, and the finding is booked as an owed entry
+    on the target rather than left as prose."""
+    write_item(backlog_dir, 21, days_old=300, status="done", name="Closed owner")
+    assert M.reopen_for_routed_findings([21], triaged_id=7) == {
+        "reopened": [], "reopen_refused": [21]}
+    assert _status(backlog_dir, 21)[0] == "done"
+    assert any("#7" in w for w in _owed(backlog_dir, 21))
+
+
+def test_the_triage_prompt_states_the_target_predicate():
+    step6 = M.PROMPT_HEAD[M.PROMPT_HEAD.index("6. **Put every finding where it will be"):]
+    assert "dispatchable" in step6, step6
+    assert "`up_next` or `in_progress`" in step6
+    assert "merged_into" in step6
+    assert "re-opened" in step6, "the prompt must name the re-open, not just the append"
+    assert "never appended into and left inert" in step6, step6
+    assert "terminal for the loop" in step6, "the done arm must not read like a re-open"
+    assert "findings_reopen_refused" in step6 and "owed entry" in step6, \
+        "the prompt has to say what becomes of a target the verifier declines"
+    # One writer, not two. An instruction to move the status from inside the turn would
+    # leave no `phase: reopened` row, and a target the turn had already moved reads as
+    # dispatchable to the verifier — so `findings_reopened` would go empty on a run that
+    # re-armed something, which is the reader-facing claim clause 4 makes.
+    assert "Do not write that status yourself" in step6, step6
+    assert "the re-open is the post-turn verifier's write" in step6, step6
+    assert "walks the item back to `draft`" in step6, step6
+

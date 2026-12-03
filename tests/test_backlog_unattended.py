@@ -7551,3 +7551,39 @@ def test_a_null_round_id_item_with_nothing_live_is_released_and_still_re_triaged
             if e.get("event") == "backlog_retriage"][-1]
     assert mark["item_id"] == 9405 and not mark.get("round_id"), \
         "the mark a round-less item gets carries no round"
+
+
+
+# ---------------------------------------------------------------------------
+# #4804 clause 4 — a triage re-open onto a spent-and-parked item must outlive the pass
+# ---------------------------------------------------------------------------
+
+def test_a_re_opened_triage_target_survives_the_status_pass(isolated):
+    """A triage verdict routes a surviving finding onto an item the loop had parked
+    `draft` because its one unattended attempt was spent. A bare status write is walked
+    back on the next poll: `desired_statuses` re-derives the spend from the ledger, not
+    from the file. So the re-open must be the one that books a `backlog_implement`
+    `phase: reopened` row — the same writer owed-check uses — because that row, after
+    the spend, is what the pass reads as `offered again` instead of `draft`."""
+    from workers.sources import autotriage as AT
+
+    p = write_item(isolated, 9, days_old=300, name="Draft owner")
+    _spent_after_review(9)
+    B.reconcile_statuses(S.LEDGER_PATH, None)
+    assert _fm(p).get("status") == "draft", "the pass parked the spent item"
+    assert B.desired_statuses(S.LEDGER_PATH).get(9, ("draft",))[0] == "draft", \
+        "the fixture must reproduce the parked state the re-open has to beat"
+
+    assert AT.reopen_for_routed_findings([9], triaged_id=4804) == {
+        "reopened": [9], "reopen_refused": []}
+    assert _fm(p).get("status") == "up_next"
+    rows = [json.loads(l) for l in S.LEDGER_PATH.read_text(encoding="utf-8").splitlines() if l]
+    assert [r for r in rows if r.get("event") == "backlog_implement"
+            and r.get("item_id") == 9 and r.get("phase") == "reopened"], \
+        "the re-open has to be the ledger-backed one, or the next pass unmakes it"
+    want = B.desired_statuses(S.LEDGER_PATH).get(9)
+    assert want[0] == "up_next", f"the pass still wants it parked: {want}"
+
+    B.reconcile_statuses(S.LEDGER_PATH, None)
+    assert _fm(p).get("status") == "up_next", \
+        "the finding the verdict routed here is off the board again"

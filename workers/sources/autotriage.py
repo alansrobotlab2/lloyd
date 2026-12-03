@@ -312,7 +312,29 @@ never sees, and 80 of the first 100 confirmed triages filed one.
 finding that survives it needs another home, in this order. An open item that \
 already covers it — one a create's `similar` names, or one you found — gets \
 it appended (`task_id=N, description_mode="append"`), and N goes under \
-SPAWNED. Else this item's parent from `<origin>`, if still open, the same \
+SPAWNED. That target must be **dispatchable** \
+(`up_next` or `in_progress`): a finding appended into an inert item is on a file, not \
+on a board, which is how #4771's two survivors sat on #4743 unread for 16 hours while \
+it sat in `draft`. So a `draft` target must be **re-opened** — moved to `up_next` with \
+an activity line naming #{item_id} — never appended into and left inert, and the same \
+applies to a target a create merges into via `merged_into`. **Do not write that status \
+yourself**: the re-open is the post-turn verifier's write, made through `reopen_item` so \
+the ledger carries the row that keeps it; a `status: up_next` from you leaves no such \
+row, and the next status pass walks the item back to `draft` inside a tick. Append the \
+finding, cite N under SPAWNED, and the verifier arms it on the record. A `done` item is \
+not a home at all — `done` is terminal for the loop's writer — so that finding goes to a \
+different open item or into a new one. The verifier applies the same predicate to what \
+you actually wrote, and an arm it cannot make durable is refused rather than half-made: \
+a cited `draft` target with a confirmed verdict and a spent implement attempt is \
+re-opened **on the record** (whose ledger row is the only arm the next status pass does \
+not walk back); a `draft` target with no verdict yet is passed over because the triage \
+pool reads it regardless; a target queued for the second triage its refused round needs, \
+a `done` target, a `paused` one (a human parked it, and the loop's writer cannot reach \
+that status to overturn it), and one the board writer refuses are never forced. Every \
+declined target is named in the run row as `findings_reopen_refused` and gets an **owed \
+entry** on its own file naming #{item_id}, which is the ask owed-check discharges — a \
+note in a body is not. \
+Else this item's parent from `<origin>`, if still open, the same \
 way. Only when neither exists, file **at most {spawn_cap} new item** with \
 `backlog_write_task` (board `lloyd`, no `task_id`, tag `spawned-by-triage`), \
 first line "Split from #{item_id} during automod triage on <date>", written as \
@@ -1030,6 +1052,150 @@ def _claiming(fn):
     return run
 
 
+#: The statuses that make an item nobody's future work. `draft` and `paused` are
+#: `app.autonomy.DISPATCH_STOPPING_STATUSES` — the loop dispatches only from
+#: `up_next` — and `done` is terminal. A finding appended into one of these is on a
+#: file, not on a board: #4771's two survivors were appended onto #4743 while it sat
+#: in `draft`, and nothing said the finding was still live for 16 hours.
+NON_DISPATCHABLE = ("draft", "paused", "done")
+
+
+def reopen_for_routed_findings(ids, *, triaged_id: int, triaged_label: str = "") -> dict:
+    """Arm each cited item that cannot be dispatched, and report what could not be.
+
+    Asked after the turn, from the disk state, so it covers both write surfaces (the
+    MCP tool and the board route) and both routing doors (an explicit
+    `description_mode="append"` and a write-time `merged_into`) — both of which
+    `split_claimed` reports in `merged`, the only list the caller passes: a
+    newly-filed item is `draft` by creation and the holding and pool logic arms it on
+    purpose, which is the quarantine that keeps a spawn storm from feeding itself.
+
+    **An arm is only worth writing if it outlives the pass that re-derives the parking**,
+    so `reopen_item` is the arm and its `backlog_implement` `phase: reopened` row is the
+    durable half: `desired_statuses` reads a spend back out of the ledger on every
+    autocode poll (`reconcile_statuses` runs from `workers/sources/autocode.py` roughly
+    every 900 s), and a bare status write is walked back within a tick — a write that
+    reads as a fix and un-makes itself silently is the same stranding with extra steps.
+    `reopen_item` raises `ValueError` when the target has no implement attempt on record,
+    which is precisely a target whose arm would be that walk-back, so the same guard that
+    makes the row possible is the test for whether to write at all.
+
+    Four shapes cannot be armed from here. Each is named in `reopen_refused` and gets an
+    **owed entry** on its own file — the tracked ask owed-check discharges, which is what
+    re-armed #4743 at 2026-12-02T18:04:12 — rather than a note in a body, and each is
+    declined **before** `reopen_item` is called, because that function books its
+    `phase: reopened` row first and only then reaches anything that can fail: a decline
+    that ran through it would leave a ledger row claiming a re-open over a file whose
+    status never moved, which is the false receipt this route exists to avoid.
+
+    - `done`: `_apply_status` makes it terminal for the loop's own writer, and whether a
+      closed item may be re-armed at all is the promotion ledger's ruling to make from the
+      ids this route accumulates.
+    - `paused`: a human parked it, and the loop cannot overturn that from here.
+      `set_status` and `note_item` both look their target up through `open_items`, which
+      keeps only `OPEN_STATUSES` = `PIPELINE_STATUSES - {"done"}`
+      (`app/backlog_status.py:43,56`) — and `paused` is in none of those four, so the writer
+      cannot see the item by id at all. Reaching the file by path instead would move a
+      status the loop's recorder keeps no row for, and reaching it through `reopen_item`
+      first would book the row without the move.
+    - a target with no implement attempt on record, which is `reopen_item`'s own
+      `ValueError` and precisely the arm the next status poll would walk back.
+    - a move the board writer itself refused.
+
+    A fifth shape is skipped without a word, and the test is the *reader*, not the status:
+    no verdict on file AND (`status == TRIAGE_POOL_STATUS`, the status `triage_pool` selects
+    an untriaged item under, OR a `backlog_retriage` mark, which is what voids a verdict in
+    `triaged_ids` and so makes the item the re-triage queue's by construction). Either way a
+    machine pass reads this body, so arming it would be a write the next poll unwinds AND a
+    hand-off to the implement pool of an item with no contract, and booking a demand would
+    ask a person for what that pass is about to do. An untriaged `paused` item reaches the
+    decline above instead — nothing reads it, in no pool and never offered, so its finding
+    is genuinely stranded however young its verdict record.
+    """
+    from scripts.automod import backlog as B, owed as O
+    from scripts.automod import state as S
+
+    who = triaged_label or f"autotriage #{triaged_id}"
+    why = (f"offered again — reopened: {who} routed a surviving finding onto this "
+           f"item while it was not dispatchable")
+    marks = B.retriage_marks(S.LEDGER_PATH)
+    verdicts = B.triaged_ids(S.LEDGER_PATH)
+    items = {i.id: i for i in B.all_items(None)}
+    reopened, refused = [], []
+
+    def _refuse(item, tid: int, because: str) -> None:
+        """Leave the target in the pool that owns it, say so on it, book the debt."""
+        if not B.note_item(
+                tid, f"{who} routed a surviving finding onto this item while it sat in "
+                     f"`{item.status}`; not re-armed because {because}. The owed entry "
+                     f"booked with this line is the ask: read the finding and either "
+                     f"confirm this item into a contract or route it onward"):
+            # The note writer looks items up through `open_items`, so for a status that is
+            # in none of the pools it cannot reach the file at all. Logged rather than
+            # silent: the owed entry below is then the ONLY trace, and a reader of the run
+            # row should not have to guess that the body line they expect is missing.
+            logger.info("routed-finding note could not reach #%s (status %s); the owed "
+                        "entry is the only trace", tid, item.status)
+        if not O.add_owed(
+                item.path,
+                [f"read the finding {who} routed onto this item and route it onward, or "
+                 f"confirm this item into a contract so it can take the work"],
+                kind="check",
+                activity=f"owed: {who} routed a surviving finding here while the item "
+                         f"was inert, and this writer will not re-arm it"):
+            # `add_owed` drops a `what` that `names_a_demand` rejects and returns False,
+            # so a refusal that booked no ask would be the silent case this whole
+            # function exists to close. The id stays in `refused` either way: the row
+            # reports the routing decision, not the success of the write.
+            logger.error("backlog #%s: the refusal to re-arm #%s booked no owed entry, "
+                         "so the routed finding has no owner", triaged_id, tid)
+        refused.append(tid)
+
+    for tid in sorted({int(i) for i in ids}):
+        item = items.get(tid)
+        if item is None or item.status not in NON_DISPATCHABLE:
+            continue
+        if item.status == "done":
+            # Checked before the verdict filter: `done` excludes an item from every
+            # pool, judged or not, so a finding on it is unreachable either way.
+            _refuse(item, tid, "`done` is terminal for the loop's own writer")
+            continue
+        if item.status == "paused":
+            # Declined ahead of `reopen_item`, not after it. That function books its
+            # `phase: reopened` row before anything that can fail, and the writer that
+            # would move the file (`set_status`, via `open_items`, which keeps only
+            # `OPEN_STATUSES` at `app/backlog_status.py:56`) cannot see a `paused` item by
+            # id at all — so running the arm here would leave a ledger row asserting a
+            # re-open over a file a human parked, a claim the next poll could not correct.
+            _refuse(item, tid, "`paused` is a human's park and this writer cannot reach "
+                               "that status to overturn it")
+            continue
+        if tid not in verdicts and (item.status == B.TRIAGE_POOL_STATUS or tid in marks):
+            # No verdict on file AND a pass scheduled to read this body, which is the only
+            # kind of inertness that needs nothing: `triage_pool` selects an untriaged
+            # `draft` item, and a `backlog_retriage` mark is what voids a verdict in
+            # `triaged_ids`, so a marked item is the re-triage queue's by construction.
+            # Arming either is a write the next poll unwinds AND hands the implement pool
+            # an item with no contract, and an owed demand would ask a person for what a
+            # machine pass is about to do. Silent on purpose: the finding has a reader,
+            # only the status is inert, and that status belongs to the pool holding it.
+            # A `paused` target never reaches this filter: the decline above books it
+            # first, because no pool reads a parked item whatever its verdict record.
+            continue
+        try:
+            B.reopen_item(tid, why)
+        except ValueError:
+            _refuse(item, tid, "it has no implement attempt on record, so the ledger has "
+                               "no spend to forgive and a status write alone would be "
+                               "walked back by the next pass")
+            continue
+        if B.set_status(tid, "up_next", why):
+            reopened.append(tid)
+        else:
+            _refuse(item, tid, "the board writer refused the move")
+    return {"reopened": reopened, "reopen_refused": refused}
+
+
 @_claiming
 async def execute(item: QueueItem, claim) -> dict[str, Any]:
     """Triage one item in a real session, and never mistake running out of
@@ -1312,6 +1478,20 @@ async def execute(item: QueueItem, claim) -> dict[str, Any]:
     # that says it appended three findings and appended none reads as none.
     after = B.load_item(candidate.path)
     findings_appended = B.count_findings(candidate.body, after.body if after else candidate.body)
+    # A routed finding is owned only if the item holding it can be dispatched. Asked
+    # here, after the turn and off the disk, because both write surfaces and both
+    # routing doors arrive at the same file.
+    # `merged`, and never `spawned`: `split_claimed` puts a pre-existing target in
+    # `merged` and a newly filed item in `spawned`, and a fresh item is `draft` by
+    # creation, which the holding and pool logic arms on purpose. Re-opening those
+    # would defeat the quarantine that keeps a spawn storm from feeding itself.
+    reopen = reopen_for_routed_findings(list(merged), triaged_id=candidate.id)
+    if reopen["reopened"]:
+        logger.info("backlog #%s: re-opened %s to up_next so a routed finding is owned",
+                    candidate.id, reopen["reopened"])
+    if reopen["reopen_refused"]:
+        logger.warning("backlog #%s: findings routed onto non-dispatchable %s, which "
+                       "this writer will not re-arm", candidate.id, reopen["reopen_refused"])
     # Asked again now, not at the start: a triage turn runs for many minutes,
     # and rounds land and take items in the meantime.
     hold = False
@@ -1360,6 +1540,8 @@ async def execute(item: QueueItem, claim) -> dict[str, Any]:
                     "name": candidate.name[:200], "age_days": candidate.age_days,
                     "spawn_cap": spawn_cap, "spawned_over_cap": over_cap,
                     "findings_appended": findings_appended,
+                    "findings_reopened": reopen["reopened"],
+                    "findings_reopen_refused": reopen["reopen_refused"],
                     "verdict": parsed["verdict"], "surface": surface,
                     # The stated label survives only when it was changed, so a reader
                     # of the ledger can always recover what the turn said (#3988
@@ -1476,6 +1658,27 @@ async def _execute_group(item: QueueItem, cluster: dict, members: list) -> dict[
                 v["evidence"] = (v.get("evidence") or "") + " (umbrellas are off; kept)"
         parsed["umbrella"] = {**parsed["umbrella"], "item_id": 0}
     spawned, merged = B.split_claimed(parsed["spawned"], id_floor=id_floor, self_id=0)
+    # The same predicate on the same surface: a cluster verdict routes surviving
+    # findings onto pre-existing items too, by append or by `merged_into`, and a finding
+    # folded into a `draft` umbrella is as unowned as one appended into it. `self_id=0`
+    # here, so every cited pre-existing id lands in `merged`, which is what the single
+    # route passes too.
+    # The members themselves are not candidates: their disposition is whatever
+    # `record_group_verdict` is about to write from this same verdict — a retirement
+    # closes the item, a fold parks it under the umbrella, and a `keep` deliberately
+    # leaves it untriaged for the single-item pass. Re-arming one here would be this
+    # verifier overruling the verdict it is recording, so the item this predicate
+    # protects is the one outside the judged set.
+    names = ", ".join(f"#{i}" for i in member_ids)
+    reopen = reopen_for_routed_findings(
+        [i for i in merged if i not in set(member_ids)], triaged_id=0,
+        triaged_label=f"group triage {cid} over {names}")
+    if reopen["reopened"]:
+        logger.info("group %s: re-opened %s to up_next so a routed finding is owned",
+                    cid, reopen["reopened"])
+    if reopen["reopen_refused"]:
+        logger.warning("group %s: findings routed onto non-dispatchable %s, which this "
+                       "writer will not re-arm", cid, reopen["reopen_refused"])
     umbrella = None
     uid = int(parsed["umbrella"].get("item_id") or 0)
     if uid and uid > id_floor:
@@ -1502,7 +1705,13 @@ async def _execute_group(item: QueueItem, cluster: dict, members: list) -> dict[
                                            "unjudged": parsed["unjudged"],
                                            # A run that could not fold binds nothing
                                            # for the clusterer (`group_triaged_ids`).
-                                           "form_umbrellas": form_umbrellas})
+                                           "form_umbrellas": form_umbrellas,
+                                           # Which cited targets this verdict had to
+                                           # re-arm, and which it refused: empty lists
+                                           # are the answer "nothing was inert".
+                                           "findings_reopened": reopen["reopened"],
+                                           "findings_reopen_refused":
+                                               reopen["reopen_refused"]})
     summary = (f"group triage {cid}: {result['duplicates']} duplicate(s) closed, "
                f"{result['retired']} retired, {result['folded']} folded"
                + (f" into #{result['umbrella_id']}" if result.get("umbrella_id") else "")
