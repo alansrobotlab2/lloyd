@@ -1453,6 +1453,14 @@ def main(argv: list[str] | None = None) -> int:
                   f"sandbox offers (so can be stripped): {', '.join(separable) or '-'}")
             print(f"  name_only cannot strip (sandbox denies by name): "
                   f"{', '.join(denied) or '-'}")
+        # #4799: the file this invocation would write. A dry run is the only call that
+        # costs nothing on an engine other work is served from, and one arm is 22 tasks
+        # x 3 trials = 66 turns of it — so the name has to be readable here, before the
+        # turns are bought. Two arms landing on one stem was invisible until this line:
+        # the name carried no arm unless `--arm` spelled it, and nothing printed it at
+        # all. It is the same stem `rows_path` opens, re-read by the suite test.
+        stem = f"{label}_{time.strftime('%Y%m%d')}"
+        print(f"  target: {stem}.json and {stem}.trials.jsonl in {args.out_dir}")
         return 0
     if args.rescore:
         rpath = rows_path(label, args.out_dir)
@@ -1482,6 +1490,20 @@ def main(argv: list[str] | None = None) -> int:
     started = time.strftime("%Y-%m-%dT%H:%M:%S%z")
     rpath = rows_path(label, args.out_dir)
     rpath.parent.mkdir(parents=True, exist_ok=True)
+    # #4799: never empty a trials file the operator did not ask to keep. Two statements
+    # below write this file whole — `--retry-censored`'s rewrite and the fresh-run
+    # truncate — and each one discards every row already in it. That is how firing the
+    # second visibility arm onto a stem the first had already used threw 33-66 paid-for
+    # engine turns away at the START of the second run, discovering it only in that
+    # run's rates after the turns were spent: the guard is above both writes, so both
+    # flags refuse. A non-empty target is evidence of a run worth keeping, and the three
+    # ways to say otherwise are named in the message rather than guessed at.
+    if not args.resume and rpath.exists() and rpath.stat().st_size > 0:
+        raise SystemExit(
+            f"refusing to run: {rpath} already holds {len(read_rows(rpath))} trial row(s) "
+            f"from an earlier run, and a fresh run empties it. Use --resume to run only "
+            f"the pairs it lacks, a different --arm/--visibility to keep both arms, or "
+            f"move that file out of {args.out_dir} to re-run from scratch.")
     wanted = {(t["id"], i) for t in tasks for i in range(args.trials)}
     prior = [r for r in read_rows(rpath) if (r["task_id"], r["trial"]) in wanted] if args.resume else []
     if args.retry_censored:

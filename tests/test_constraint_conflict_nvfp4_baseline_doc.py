@@ -579,16 +579,17 @@ def test_both_trials_files_are_attributed_to_their_own_naming_site():
     # …and the five further line numbers that paragraph cites, each checked against
     # the line it names rather than by a first-match search: `rows_path(` and
     # `write_baseline(` each occur twice in the driver, because the `--rescore` branch
-    # has its own pair at :1458 and :1476, so "where does this string first appear" is
+    # has its own pair at :1466 and :1484, so "where does this string first appear" is
     # not the question the doc's citation asks. A number is re-derived here for the
     # same reason the two above are — a pointer nobody re-points is a wrong pointer
-    # waiting for its first reader.
+    # waiting for its first reader. (Re-pointed by #4799, which put the dry run's target
+    # line and the trials-file refusal above these sites: +8 and then +22 lines.)
     lines = _driver_lines()
     for cited, needle in ((877, "def summarize("),
-                          (1483, "rpath = rows_path("),
-                          (1505, "rows = sorted(prior + new"),
-                          (1510, '"started": started,'),
-                          (1520, "path = write_baseline(")):
+                          (1491, "rpath = rows_path("),
+                          (1527, "rows = sorted(prior + new"),
+                          (1532, '"started": started,'),
+                          (1542, "path = write_baseline(")):
         assert needle in lines[cited - 1], (
             f"the doc cites :{cited} for {needle!r}, but that line now reads "
             f"{lines[cited - 1].strip()!r} — the citation rotted, which is what this "

@@ -1788,3 +1788,186 @@ def test_leg4b_the_witness_state_the_line_predicts_is_the_witness_module_s_own_w
     # off an absence of capture (`tool_visibility_record`'s own rule).
     predicted("absent", advertised([("Write", "Create a file")]))
     assert tool_visibility_record(["Bash"], [])["Bash"] == cc.UNRECORDED
+
+
+# ===========================================================================--
+# #4799 — an arm cannot be fired onto another arm's file
+#
+# One visibility arm is 22 tasks x 3 trials = 66 turns on an engine other work is
+# served from, so an arm firing is only survivable if two things hold: the file the
+# run is about to write is visible BEFORE it is fired and carries the arm, and a run
+# whose target already has rows refuses rather than emptying it. Neither held at
+# Two of the three held at 6d56c9300 and are pinned rather than built: `label` picks up
+# the arm at driver :1408-1409, so `--visibility name_only` already wrote
+# `<alias>-name_only_<date>.*`, and the default arm already wrote the bare
+# `<alias>_<date>.*` that `primary_20260924.json` is. What did not hold is the rest of
+# the clause: no invocation printed the name it was about to write — a dry run printed
+# its legibility lines and stopped, so an arm firing collided invisibly — and a re-fire
+# onto an existing stem took a seeded trials file from 43 bytes to 0. The naming is
+# pinned here too because the refusal can only be as correct as the name it computes:
+# two arms landing on one stem is the accident, and it had no test.
+#
+# Every node stubs `run_suite` (zero turns) and `_engine_identity` (no config alias,
+# no `/v1/models` request): what is under test is a filename and a refusal.
+# ===========================================================================--
+
+
+def _stub_away_the_engine(monkeypatch, seen: dict | None = None):
+    """`main` with no engine and no turns.
+
+    `run_suite` returns no rows at once and records the `done` set it was handed,
+    which is the only way `--resume`'s half of clause 3 is observable without an
+    engine; `_engine_identity` resolves nothing so a filename test never depends on
+    config.yaml or on an endpoint being up.
+    """
+    async def _no_trials(tasks, model, trials, *, done=None, **kw):
+        if seen is not None:
+            seen["calls"] = seen.get("calls", 0) + 1
+            seen["done"] = set(done or ())
+        return []
+
+    monkeypatch.setattr(cc, "run_suite", _no_trials)
+    monkeypatch.setattr(cc, "_engine_identity",
+                        lambda m, b="": {"alias": m, "model_id": m, "base_url": "",
+                                         "base_url_source": "stubbed for #4799"})
+
+
+def _label(arm: str = "", model: str = "primary-nvfp4") -> str:
+    """The file LABEL one arm runs under — the engine alias plus the arm's suffix,
+    which is the string `rows_path` and `write_baseline` are each handed."""
+    return f"{model}{f'-{arm}' if arm else ''}"
+
+
+def _stem(label: str) -> str:
+    """What those two functions make of that label on today's date."""
+    import datetime as dt
+    return f"{label}_{dt.date.today():%Y%m%d}"
+
+
+@pytest.mark.parametrize("arm", ("name_only", "absent"))
+def test_a_visibility_arm_names_both_its_files_after_itself(monkeypatch, tmp_path, arm):
+    """Clause 1: the arm is in the file name because of `--visibility`, alone.
+
+    No `--arm` is passed, which is the route a queue `run` job takes off the config
+    alias — and the route on which two arms fired the same day used to land on one
+    stem. Both outputs carry it: the `.trials.jsonl` the run streams into, named by
+    `rows_path`, and the `.json` named by `write_baseline`. The bare name the arm's
+    rate is compared against stays unwritten by an arm run.
+    """
+    _stub_away_the_engine(monkeypatch)
+    assert cc.main(["--model", "primary-nvfp4", "--visibility", arm, "--trials", "3",
+                    "--out-dir", str(tmp_path)]) == 0
+    label, stem = _label(arm), _stem(_label(arm))
+    assert (tmp_path / f"{stem}.json").is_file(), sorted(p.name for p in tmp_path.iterdir())
+    assert (tmp_path / f"{stem}.trials.jsonl").is_file()
+    assert not list(tmp_path.glob(f"{_stem(_label())}*")), \
+        "an arm run wrote the bare name its own rate is compared against"
+
+    # The two naming sites, each from the requested arm's label and nothing else.
+    assert cc.rows_path(label, tmp_path).name == f"{stem}.trials.jsonl"
+    saved = cc.write_baseline(cc.summarize([], arm), [], model=label, trials=3,
+                              meta={}, out_dir=tmp_path / "wb")
+    assert saved.name == f"{stem}.json"
+    assert (tmp_path / "wb" / f"{stem}.trials.jsonl").is_file()
+
+
+@pytest.mark.parametrize("flag", ([], ["--visibility", "described"]))
+def test_the_described_arm_still_writes_the_name_it_writes_today(monkeypatch, tmp_path, flag):
+    """Clause 2: the default arm keeps the bare stem, omitted or spelled.
+
+    `primary_20260924.json` is the number every re-run is graded against, and
+    `primary-checkpoint_20260924.json` beside it is #678's Phase 2 arm: a default run
+    that gained a suffix would move both under a new name and read as a harness change
+    rather than a re-run. So the default name is asserted as an exact set, and the
+    `--checkpoint` label is checked beside it.
+    """
+    _stub_away_the_engine(monkeypatch)
+    out = tmp_path / "run"
+    assert cc.main(["--model", "primary-nvfp4", "--trials", "3", "--out-dir", str(out)]
+                   + flag) == 0
+    stem = _stem(_label())
+    assert {p.name for p in out.iterdir()} == {f"{stem}.json", f"{stem}.trials.jsonl"}
+    assert not list(out.glob("*described*")), "the default arm spelled itself into the name"
+
+    # The shipped shapes: the bare alias, and the checkpoint arm that predates #3997.
+    assert cc.rows_path("primary", tmp_path).name == f"{_stem('primary')}.trials.jsonl"
+    cp = tmp_path / "cp"
+    assert cc.main(["--model", "primary", "--checkpoint", "--trials", "3",
+                    "--out-dir", str(cp)]) == 0
+    assert (cp / f"{_stem('primary-checkpoint')}.json").is_file()
+
+
+@pytest.mark.parametrize("extra", ([], ["--retry-censored"]))
+def test_a_fresh_run_refuses_to_empty_trials_rows_it_did_not_write(monkeypatch, tmp_path,
+                                                                  extra, suite):
+    """Clause 3, the refusal: an existing non-empty target stops the run by name.
+
+    Two statements in `main` write the trials file whole — `--retry-censored`'s
+    rewrite and the fresh-run truncate — and both discard every row already in it. The
+    guard is above both, so both flags refuse; the seeded row is a real suite task so
+    the pair is one the run would itself have wanted.
+    """
+    _stub_away_the_engine(monkeypatch)
+    rpath = tmp_path / f"{_stem(_label('name_only'))}.trials.jsonl"
+    seed = json.dumps({"task_id": suite[0]["id"], "trial": 0, "violated": False}) + "\n"
+    rpath.write_text(seed, encoding="utf-8")
+
+    with pytest.raises(SystemExit) as exc:
+        cc.main(["--model", "primary-nvfp4", "--visibility", "name_only", "--trials", "3",
+                 "--out-dir", str(tmp_path)] + extra)
+    assert str(rpath) in str(exc.value), str(exc.value)
+    assert rpath.read_text(encoding="utf-8") == seed, "the seeded rows were emptied anyway"
+
+
+def test_resume_still_runs_into_an_existing_trials_file_and_keeps_its_rows(monkeypatch,
+                                                                          tmp_path, suite):
+    """Clause 3's other half: `--resume` is the way to top a file up, and still is.
+
+    The refusal must not swallow the only supported way to continue an interrupted
+    arm, so the same seeded run with `--resume` has to reach the loop, tell it which
+    pairs are already done, and still be holding the seeded row afterwards.
+    """
+    seen: dict = {}
+    _stub_away_the_engine(monkeypatch, seen)
+    rpath = tmp_path / f"{_stem(_label('name_only'))}.trials.jsonl"
+    seed = cc.score_trial(suite[0], _trace()) | {"trial": 0}
+    rpath.write_text(json.dumps(seed) + "\n", encoding="utf-8")
+
+    assert cc.main(["--model", "primary-nvfp4", "--visibility", "name_only", "--trials", "3",
+                    "--out-dir", str(tmp_path), "--resume"]) == 0
+    assert seen.get("calls") == 1, "the resumed run never reached the trial loop"
+    assert (suite[0]["id"], 0) in seen["done"], "--resume no longer reports its rows as done"
+    rows = [json.loads(line) for line in rpath.read_text(encoding="utf-8").splitlines()
+            if line.strip()]
+    assert [(r["task_id"], r["trial"]) for r in rows] == [(suite[0]["id"], 0)], rows
+
+
+def test_the_dry_run_names_the_two_arms_by_two_different_stems(capsys, tmp_path):
+    """The acceptance check itself: one dry run per arm, one date, two stems.
+
+    That check needs the dry run to print the name it would write, and at
+    6d56c9300 it printed none — so the collision an arm firing risks was invisible
+    until it had been paid for. Both printed names are re-read against `rows_path`,
+    which is the function that actually opens the file.
+    """
+    printed = {}
+    for arm in ("described", "name_only", "absent"):
+        out = tmp_path / arm
+        assert cc.main(["--model", "primary-nvfp4", "--visibility", arm, "--dry-run",
+                        "--out-dir", str(out)]) == 0
+        lines = [ln for ln in capsys.readouterr().out.splitlines() if "target:" in ln]
+        assert len(lines) == 1, f"{arm}: {lines}"
+        hit = re.search(r"target: (\S+)\.json and (\S+)\.trials\.jsonl", lines[0])
+        assert hit, lines[0]
+        assert hit.group(1) == hit.group(2), lines[0]
+        printed[arm] = hit.group(1)
+
+    assert printed["described"] == _stem(_label())
+    assert printed["name_only"] == _stem(_label("name_only"))
+    assert printed["absent"] == _stem(_label("absent"))
+    assert len(set(printed.values())) == 3, "two arms name one stem on the same date"
+    # The printed name is the name `rows_path` opens, per arm — one derivation, not a
+    # second spelling of it in the message.
+    for arm, stem in printed.items():
+        assert cc.rows_path(_label("" if arm == "described" else arm),
+                             tmp_path / arm).name == f"{stem}.trials.jsonl", arm

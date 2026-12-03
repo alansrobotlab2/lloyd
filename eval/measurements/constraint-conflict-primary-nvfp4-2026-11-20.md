@@ -169,12 +169,12 @@ the trials files themselves, because no checkout carries those (#4748 says why).
 twice**, not two runs, and each of their names comes from a different line of the
 driver. The file a run *streams* its rows into is named from the **start** date —
 `rows_path`, `scripts/autoresearch/constraint_conflict.py:1278-1279`, called at
-:1483 one line after `started` is stamped — so `_20261119.trials.jsonl` is the
+:1491 one line after `started` is stamped — so `_20261119.trials.jsonl` is the
 **streamed** copy, its rows in the order they were appended. `write_baseline`
 re-computes that same date stem when it saves its own copy, so the second file
 takes the **finish** date (`scripts/autoresearch/constraint_conflict.py:1299`,
-called at :1520, after `finished` is stamped at :1510) and its rows are the
-**saved** copy, sorted by `(task_id, trial)` at :1505. This firing crossed
+called at :1542, after `finished` is stamped at :1532) and its rows are the
+**saved** copy, sorted by `(task_id, trial)` at :1527. This firing crossed
 midnight — started `2026-11-19T23:39:41-0800`, finished
 `2026-11-20T00:24:07-0800` — so one run left two names behind it,
 `primary-nvfp4_20261119.trials.jsonl` and `primary-nvfp4_20261120.trials.jsonl`.
