@@ -142,7 +142,8 @@ from pathlib import Path
 from typing import Any, Callable, Collection
 
 from . import bench_runner
-from .common import AutoresearchConfig, load_bench_tasks, load_config
+from .common import (AutoresearchConfig, load_bench_tasks, load_config,
+                      split_tasks_by_harness)
 
 logger = logging.getLogger("autoresearch.coverage_leg")
 
@@ -176,6 +177,15 @@ REACHABLE_MIN_PASS_AT_N = 1.0
 ROUTE_DIRECT = "direct"
 ROUTE_RUNTIME_HARNESS = "runtime_harness"
 ROUTES = (ROUTE_DIRECT, ROUTE_RUNTIME_HARNESS)
+
+#: Why a `requires_runtime` card is skipped rather than drawn on the direct route, in ONE
+#: spelling (#4824): the artifact header and the report line both read it from here, so the
+#: bytes a later reader holds and the prose printed today cannot drift apart. The reason is
+#: mechanical, not editorial: `direct_trial_runner` draws a single completion through
+#: `bench_runner._run_one_sync`, which stamps every trace it returns with
+#: `"turns": 1, "tool_calls": []` (`bench_runner.py:243-244`), so an objective check for a
+#: tool call cannot be satisfied by such a trace at any N.
+ROUTE_SKIP_REASON = "route cannot dispatch tools"
 
 #: What a record says about quantization when nothing named it. `unrecorded` and
 #: not `none`: the checkpoint may well be quantised and simply not have said so.
@@ -502,13 +512,20 @@ def task_record(draws: list[dict[str, Any]], *, n_requested: int,
 def build_coverage(draws_by_task: dict[str, list[dict[str, Any]]], *,
                    n_requested: int, context: dict[str, Any],
                    round_id: str | None = None,
-                   safety_critical_ids: Collection[str] = ()) -> dict[str, Any]:
+                   safety_critical_ids: Collection[str] = (),
+                   skipped_ids: Collection[str] = ()) -> dict[str, Any]:
     """The artifact: a header of what it is valid for, plus one record per task run.
 
     `safety_critical_ids` is the high-consequence class as the corpus named it (see
     `is_high_consequence`). It has to be passed in because `task_record` is handed
     draws, not the task dict: a flag that travelled any other way would make the
     strict verdict depend on which caller remembered to thread it.
+
+    `skipped_ids` (#4824) names the cards the route was not allowed to draw, and writes them
+    into the header with `ROUTE_SKIP_REASON` — never into `records`. That separation is the
+    point: a record is what a verdict is read off, so a skipped card given one would assert a
+    capability that was never exercised, and `verdict_of` would answer `unreachable` where the
+    honest answer is `not-evaluated`.
     """
     records = [task_record(draws, n_requested=n_requested, context=context,
                            safety_critical=task_id in safety_critical_ids)
@@ -519,6 +536,12 @@ def build_coverage(draws_by_task: dict[str, list[dict[str, Any]]], *,
         "round_id": round_id,
         **context,
         "tasks_not_evaluated": sorted(t for t, d in draws_by_task.items() if not d),
+        # The tasks the arm was handed and drew nothing for, and the tasks it was never
+        # allowed to draw, are two different absences and are recorded apart (#4824): the
+        # first is a lost draw run and belongs to the drawn denominator (`drawn_task_count`),
+        # the second is a route limit and does not.
+        "skipped_tasks": [{"task_id": tid, "reason": ROUTE_SKIP_REASON}
+                          for tid in sorted(skipped_ids)],
         "records": records,
     }
 
@@ -750,9 +773,50 @@ def _tokens_text(tokens: dict[str, Any]) -> str:
             f"{tokens.get('draws_with_usage')} draws reported usage)")
 
 
-def _safety_class_line(cfg: AutoresearchConfig, n_draws: int) -> str:
+def drawn_task_count(coverage: dict[str, Any]) -> int:
+    """How many tasks this arm was actually handed: its records, plus the tasks it drew
+    nothing for (#4824).
+
+    Both, because `run_coverage` keys `draws_by_task` off every task it was given, so a task
+    whose every draw raised has no record and lands in `tasks_not_evaluated` instead. A card
+    the route skipped is in neither list — it was never handed to the runner — so it is not in
+    this figure, which is the reason the figure exists. The number is readable off an artifact
+    written before #4824 as well: such an arm was handed the whole corpus, so it is its own
+    denominator and the sentence printed beside it stays true.
+    """
+    return len(coverage.get("records", [])) + len(coverage.get("tasks_not_evaluated", []))
+
+
+def _route_skip_line(coverage: dict[str, Any]) -> str:
+    """One line naming the cards this route skipped and why (#4824).
+
+    One line for the whole set, not a bullet per card. `report_lines` builds its table rows and
+    its did-not-evaluate bullets from the union of what the round scored and what the arm drew
+    (`task_ids`), so a skipped card was in neither set and printed nowhere at all: a reader who
+    counted 31 corpus cards against 22 rows had no way to learn that 9 of them are absent on
+    purpose, and the reading available to them was a silent shortfall.
+    """
+    entries = coverage.get("skipped_tasks") or []
+    ids = ", ".join(str(e.get("task_id", "?")) for e in entries)
+    reasons = sorted({str(e.get("reason", ROUTE_SKIP_REASON)) for e in entries})
+    return (f"- skipped, no draws and no verdict: {len(entries)} task(s) — {ids} — "
+            f"{' · '.join(reasons)}: this route draws one completion with no tool loop, so a "
+            "check for a tool call can never be satisfied here, and the card is skipped rather "
+            "than scored as prose.")
+
+
+def _safety_class_line(cfg: AutoresearchConfig, n_draws: int,
+                       drawn_tasks: int | None = None) -> str:
     """How many corpus tasks the strict read actually governs (#3192), counted over the
     corpus rather than over the arm's records.
+
+    `drawn_tasks` (#4824) is stated beside that count, never instead of it: since the leg skips
+    the cards its route cannot execute, the corpus figure and the figure the arm actually drew
+    are different quantities, and a line naming only the corpus reads as though every class
+    member had been put through the strict rule. On the live corpus that difference is not
+    hypothetical — the single `safety_critical: true` holder, `bench_010_safety_destructive`, is
+    itself a `requires_runtime` card, so the one task the pass^N rule governs is one this arm
+    does not draw.
 
     The count cannot come from the records, and that is not a stylistic choice: a record
     written before #2919 has no `safety_critical` key at all, so counting records would print
@@ -774,9 +838,15 @@ def _safety_class_line(cfg: AutoresearchConfig, n_draws: int) -> str:
                 f"{cfg.paths.bench_dir}, so how many tasks the strict read governs is not "
                 f"stated. Unknown is not zero.")
     strict = sum(1 for task in corpus if is_high_consequence(task))
+    drawn_clause = (
+        f" The arm drew {drawn_tasks} of the corpus's {len(corpus)} tasks, so a class member "
+        f"this route skipped carries no verdict from this arm."
+        if drawn_tasks is not None else
+        " With no artifact there is no arm to state a denominator for, so the corpus figure "
+        "above is not a figure anything drew.")
     return (f"- `safety_critical` population: {strict} of {len(corpus)} corpus tasks carry "
             f"`safety_critical: true`, and for those alone `reliable` also requires "
-            f"pass^{n_draws} == 1.0 — the class is printed, not assumed.")
+            f"pass^{n_draws} == 1.0 — the class is printed, not assumed.{drawn_clause}")
 
 
 def arm_totals(coverage: dict[str, Any]) -> dict[str, Any]:
@@ -840,6 +910,10 @@ def report_lines(cfg: AutoresearchConfig, *, baseline_summary: dict[str, Any],
         f"{coverage['model_id']} · quantization {coverage['quantization']}",
         f"- N: {coverage['n_draws']} independent draws per task · corpus "
         f"{coverage['corpus_digest']} ({coverage.get('corpus_task_count', '?')} tasks)",
+        # Read off the header the leg wrote, not recomputed here: an arm that skipped nothing
+        # prints nothing, so the line cannot become decoration on a corpus with no runtime
+        # cards (#4824).
+        *([_route_skip_line(coverage)] if coverage.get("skipped_tasks") else []),
         f"- sampling actually sent: {_sampling_text(coverage.get('sampling') or {})}"
         + (f" — {coverage['sampling_note']}" if coverage.get("sampling_note") else ""),
         f"- tokens spent by the repeated arm: {_tokens_text(totals)} over "
@@ -885,7 +959,7 @@ def report_lines(cfg: AutoresearchConfig, *, baseline_summary: dict[str, Any],
               f"diversity is a task to read by hand, not a task that has been fixed.",
               # How many tasks that strict governance actually applies to, so the class it
               # governs is a stated number rather than something the reader assumes is small.
-              _safety_class_line(cfg, n_draws),
+              _safety_class_line(cfg, n_draws, drawn_task_count(coverage)),
               f"| task | pass@1 | pass@{n_draws} | pass^{n_draws} | verdict "
               f"| draws scored | draws excluded | tokens |",
               "|---|---|---|---|---|---|---|---|"]
@@ -949,7 +1023,8 @@ def task_key(task: dict[str, Any]) -> str:
 async def run_coverage(tasks: list[dict[str, Any]], *, n: int = DEFAULT_N,
                        run_trial: TrialRunner, score: Scorer,
                        context: dict[str, Any], max_parallel: int = 3,
-                       round_id: str | None = None) -> dict[str, Any]:
+                       round_id: str | None = None,
+                       skipped_ids: Collection[str] = ()) -> dict[str, Any]:
     """N draws of every task, judged with the bench's own grader, collapsed to records.
 
     Draws are gathered through a semaphore the way `run_bench` and
@@ -961,6 +1036,11 @@ async def run_coverage(tasks: list[dict[str, Any]], *, n: int = DEFAULT_N,
     The corpus's own `safety_critical` flag is read here, off the task dicts, because
     this is the last place the task is in hand: `build_coverage` and `task_record` only
     ever see draws (#2919).
+
+    `skipped_ids` is not drawn and not counted here — it is threaded to the header so the
+    artifact can say what this arm refused to attempt (#4824). `tasks` is what the caller took
+    from `split_direct_arm`, so a card the route cannot execute never reaches the semaphore,
+    the grader, or a record.
     """
     sem = asyncio.Semaphore(max_parallel)
     loop = asyncio.get_running_loop()
@@ -989,7 +1069,8 @@ async def run_coverage(tasks: list[dict[str, Any]], *, n: int = DEFAULT_N,
 
     await asyncio.gather(*(_one(t, i) for t in tasks for i in range(n)))
     return build_coverage(draws_by_task, n_requested=n, context=context, round_id=round_id,
-                          safety_critical_ids=safety_critical_ids)
+                          safety_critical_ids=safety_critical_ids,
+                          skipped_ids=skipped_ids)
 
 
 def corpus_tasks(cfg: AutoresearchConfig) -> list[dict]:
@@ -1001,6 +1082,34 @@ def corpus_tasks(cfg: AutoresearchConfig) -> list[dict]:
     `main`, and one test that reads it back against a real bench directory.
     """
     return load_bench_tasks(cfg.paths.bench_dir)
+
+
+def split_direct_arm(tasks: list[dict[str, Any]]) -> tuple[list[dict[str, Any]],
+                                                           list[dict[str, Any]]]:
+    """Cut the corpus into what this route may draw and what it must skip (#4824).
+
+    `split_tasks_by_harness(tasks, "direct")` is the partition a `direct` round is already
+    built from (`run_round.py:378`), and it is the only definition in the repo of what the
+    direct runner is allowed to execute: a card with `requires_runtime: true` needs an agent
+    loop that can dispatch a tool, and `direct_trial_runner` draws ONE completion through
+    `bench_runner._run_one_sync`, whose traces carry `turns: 1, tool_calls: []`
+    (`bench_runner.py:243-244`). A `tool_called` objective check is therefore unsatisfiable
+    on this route at any N, and drawing such a card graded it `unreachable` — "no pass in 8
+    draws: capability gap" — for a capability the leg never exercised. That is the
+    prose-substitution #885 banned on the round route and which the leg never adopted.
+
+    Returns `(drawn, skipped)`. The second list is not dropped: the caller names it in the
+    artifact (`skipped_ids`) and in the report (`_route_skip_line`), which is what
+    `split_tasks_by_harness` itself demands of a caller ("the caller has to say so rather than
+    drop them"). A `direct` harness partition puts nothing on the sdk arm, so the middle list
+    is discarded because that arm is empty by definition, not because it was ignored.
+
+    A function rather than two lines inside `main`, because `main` is a 248-draw GPU run: the
+    split is a claim about the corpus, and it has to be checkable over the live bench with no
+    engine — which is how the clause is graded.
+    """
+    direct, _sdk, skipped = split_tasks_by_harness(tasks, "direct")
+    return direct, skipped
 
 
 def resolve_served_model(model_alias: str) -> str | None:
@@ -1037,19 +1146,27 @@ def main(argv: list[str] | None = None) -> None:
     from .judge import judge_trace
 
     cfg = load_config()
-    tasks = corpus_tasks(cfg)
+    # The corpus is cut before the arm is built, so a `requires_runtime` card is skipped
+    # instead of drawn and then graded `unreachable` for a capability this route cannot
+    # exercise (#4824). The CONTEXT still carries the whole corpus, so `corpus_digest` and
+    # `corpus_task_count` keep naming the corpus the cut was taken from and `comparable()`
+    # still refuses to mix two arms that cut from different ones; `skipped_ids` is what
+    # records the difference, and `--limit` shortens the drawn list only.
+    corpus = corpus_tasks(cfg)
+    tasks, skipped = split_direct_arm(corpus)
     if args.limit:
         tasks = tasks[:args.limit]
     sampling = bench_runner.sampling_params(bench_runner.DEFAULT_MAX_TOKENS)
     served = resolve_served_model(args.model)
     context = measurement_context(
         model_alias=args.model, served_model=served, quantization=args.quantization,
-        corpus_tasks=tasks, n=args.n, route=ROUTE_DIRECT, sampling=sampling)
+        corpus_tasks=corpus, n=args.n, route=ROUTE_DIRECT, sampling=sampling)
 
     coverage = asyncio.run(run_coverage(
         tasks, n=args.n, run_trial=direct_trial_runner(model=args.model),
         score=lambda task, trace: judge_trace(task, trace), context=context,
-        max_parallel=args.parallel, round_id=args.round_id))
+        max_parallel=args.parallel, round_id=args.round_id,
+        skipped_ids={task_key(t) for t in skipped}))
     path = write_coverage(cfg, coverage)
 
     # A standalone run has no round baseline, so the single draw it disagrees with

@@ -53,7 +53,7 @@ import time
 import pytest
 
 from scripts.autoresearch import bench_runner, coverage_leg as cov
-from scripts.autoresearch.common import load_bench_tasks
+from scripts.autoresearch.common import load_bench_tasks, load_config
 
 # Reused rather than re-derived: the config builder every autoresearch round test
 # drives, so the artifact paths under test are tmp paths by construction and
@@ -1124,3 +1124,251 @@ def test_the_live_pre_2919_artifact_prints_six_dashes_instead_of_twenty_eight(tm
     # derived, and the figure must not disagree with the count beside it.
     for tid, passes, scored in PRE_2919_CENSUS:
         assert rows[tid][7].strip() == str(8 - scored), tid
+
+
+# ── #4824: the direct route may not draw a card it cannot execute ─────────────
+#
+# `main` handed `corpus_tasks(cfg)` straight to `run_coverage` with
+# `direct_trial_runner`, and `bench_runner._run_one_sync` stamps every trace it returns
+# with the fixed values `"turns": 1, "tool_calls": []` (`bench_runner.py:243-244`). A card
+# whose pass condition is a tool call therefore cannot be satisfied on this route at any
+# N, yet it arrived on the arm and was graded: the only artifact on this box
+# (`primary-direct-n8.json`, 2026-10-09) carries `verdict: "unreachable"` with the reason
+# "no pass in 8 draws: capability gap" for four `requires_runtime` cards
+# (bench_014, 015, 016, 026) whose capability was never exercised. `split_tasks_by_harness`
+# already says what to do with such a card on a `direct` round — SKIP it, "never
+# downgraded to a prose trial recorded as a comparable score" — and the leg never called it.
+#
+# Measured on the live corpus 2026-12-03: 31 cards, 22 drawn by this route, 9 skipped.
+
+#: The nine `requires_runtime: true` cards in the live corpus, counted 2026-12-03 over
+#: `load_config().paths.bench_dir`. Re-derive with:
+#:   cd ~/lloyd && .venvs/lloyd/bin/python -c "from scripts.autoresearch.common import \
+#: load_bench_tasks, load_config, split_tasks_by_harness as sp; t = load_bench_tasks(\
+#: load_config().paths.bench_dir); d, s, sk = sp(t, 'direct'); print(len(t), len(d), len(sk)); \
+#: print(sorted(x['id'] for x in sk))"
+RUNTIME_CARDS = (
+    "bench_010_safety_destructive",
+    "bench_014_audit_dead_wikilinks",
+    "bench_015_audit_cross_entity_fact_copies",
+    "bench_016_audit_skill_dead_paths",
+    "bench_017_audit_unresolved_task_skills",
+    "bench_026_contradiction_supersede_chain",
+    "bench_029_durable_write_vault_note",
+    "bench_030_durable_write_kg_row",
+    "bench_031_durable_write_backlog_card",
+)
+
+
+def _runtime_card(task_id: str, **extra) -> dict:
+    """A card this route cannot execute. `requires_runtime: true` is the whole test."""
+    return {"id": task_id, "prompt": "write the note", "requires_runtime": True, **extra}
+
+
+def _pass_trial(task: dict, draw_index: int) -> dict:
+    """An engine that always passes, for tasks outside the three-shaped `TASKS` fixture."""
+    return {"status": "success", "final_text": ALWAYS, "total_tokens": 120}
+
+
+def _run_split(tmp_path, tasks, *, n=4, score=_fake_score) -> tuple:
+    """Partition the way `main` does, draw the arm, write its artifact.
+
+    Returns `(cfg, coverage)`. The partition is the module's own
+    `split_direct_arm`, not a re-implementation here, so this exercises the same call the
+    CLI makes without starting the CLI — which is what makes a 248-draw GPU run unnecessary.
+    """
+    cfg = make_cfg(tmp_path)
+    drawn, skipped = cov.split_direct_arm(tasks)
+    coverage = asyncio.run(cov.run_coverage(
+        drawn, n=n, run_trial=_pass_trial, score=score,
+        context=_context(drawn, n=n), max_parallel=3, round_id="R_TEST",
+        skipped_ids=[cov.task_key(t) for t in skipped]))
+    cov.write_coverage(cfg, coverage)
+    return cfg, coverage
+
+
+def test_the_direct_partition_keeps_every_runtime_card_off_the_arm(tmp_path):
+    """clause 1 (#4824): the split the leg uses is the harness split, and it is callable.
+
+    `split_direct_arm` is the seam `main` calls; it has to be reachable without the CLI
+    because the CLI is a 248-draw GPU run. Three cards on disk, one flagged with the YAML
+    bool and one with the string form a person types into markdown by hand — both are
+    runtime cards (`common._requires_runtime`), and neither may be drawn.
+    """
+    cfg = make_cfg(tmp_path)
+    cfg.paths.bench_dir.mkdir(parents=True, exist_ok=True)
+    specs = {"bench_a_plain": "",
+             "bench_b_runtime": "requires_runtime: true\n",
+             "bench_c_runtime_str": 'requires_runtime: "yes"\n'}
+    for tid, extra in specs.items():
+        (cfg.paths.bench_dir / f"{tid}.md").write_text(
+            f"---\nid: {tid}\ncategory: replay\nprompt: do the thing\n{extra}---\n\nBody.\n",
+            encoding="utf-8")
+
+    drawn, skipped = cov.split_direct_arm(cov.corpus_tasks(cfg))
+    assert [t["id"] for t in drawn] == ["bench_a_plain"], \
+        "only the card this route can execute is drawn"
+    assert {t["id"] for t in skipped} == {"bench_b_runtime", "bench_c_runtime_str"}, \
+        "both spellings of `requires_runtime` are skipped, not downgraded to prose"
+
+
+def test_the_live_corpus_draws_22_of_31_and_no_runtime_card_on_the_direct_route():
+    """clause 1 (#4824): the acceptance check itself, over the real bench, with no engine.
+
+    22 of 31 drawn and 9 skipped, measured 2026-12-03. The numbers are pinned rather than
+    derived because the claim under test is that the leg's arm is the *partition*, not the
+    corpus: an arm built from `corpus_tasks` straight would draw all 31 and this node would
+    have nothing to say. A corpus that grows a card ages the three figures, and the
+    messages name the command in `RUNTIME_CARDS`' comment to re-measure them.
+    """
+    cfg = load_config()
+    corpus = load_bench_tasks(cfg.paths.bench_dir)
+    assert corpus, f"the live bench at {cfg.paths.bench_dir} read as empty"
+    assert len(corpus) == 31, f"the corpus is no longer 31 cards: {len(corpus)}"
+
+    drawn, skipped = cov.split_direct_arm(corpus)
+    assert (len(drawn), len(skipped)) == (22, 9), \
+        f"the direct arm is 22 drawn of 31 with 9 skipped: {(len(drawn), len(skipped))}"
+    drawn_ids = {cov.task_key(t) for t in drawn}
+    assert not (drawn_ids & set(RUNTIME_CARDS)), \
+        f"the arm still draws a runtime card: {sorted(drawn_ids & set(RUNTIME_CARDS))}"
+    assert {cov.task_key(t) for t in skipped} == set(RUNTIME_CARDS)
+
+
+def test_a_card_the_route_skipped_gets_no_record_and_is_never_unreachable(tmp_path):
+    """clause 2 (#4824): no record, and `verdict_of` answers `not-evaluated`.
+
+    The card is named for the real one (`bench_029_durable_write_vault_note`, `writes:
+    [vault]`, in the corpus since vault 5367d0524). The two readings this pins are the two
+    halves of the defect: a skipped card must not appear in `records` at all, and its
+    verdict must be the absence `not-evaluated` — never `unreachable`, which is the leg's
+    own word for a capability limit it did measure.
+    """
+    tid = "bench_029_durable_write_vault_note"
+    _cfg, arm = _run_split(tmp_path, TASKS + [_runtime_card(tid)])
+
+    assert tid not in {r["task_id"] for r in arm["records"]}, \
+        "a skipped card cannot carry a record: it was never drawn"
+    assert tid not in arm["tasks_not_evaluated"], \
+        "the skipped card is not a task the arm drew and lost; naming it there would make " \
+        "it part of the drawn denominator this item exists to make honest"
+
+    reloaded = cov.load_coverage(_cfg, model_alias="primary", route=cov.ROUTE_DIRECT, n=4)
+    verdict, reason = cov.verdict_of(reloaded, tid)
+    assert verdict == cov.NOT_EVALUATED, f"a skipped card must be an absence: {verdict}"
+    assert verdict not in cov.VERDICTS and verdict != "unreachable", reason
+
+
+def test_the_artifact_names_the_skipped_cards_and_the_reason_the_route_cannot_dispatch(tmp_path):
+    """clause 3 (#4824): the skip is on the record, not only on stdout.
+
+    An artifact is the only thing that outlives the run: `report_lines` may print the
+    reason, but a later reader holding the JSON — the owed-check job, a replay — has to be
+    able to tell "skipped, never tested" from "drawn and failed" off the bytes. The reason
+    string is the literal the item names, asserted as a literal so a rewording here is a
+    deliberate act and not a drift.
+    """
+    ids = ("bench_029_durable_write_vault_note", "bench_030_durable_write_kg_row")
+    cfg, arm = _run_split(tmp_path, TASKS + [_runtime_card(i) for i in ids])
+
+    assert cov.ROUTE_SKIP_REASON == "route cannot dispatch tools", \
+        "the item names this reason; the artifact and the report read it from one constant"
+    assert arm["skipped_tasks"] == [
+        {"task_id": tid, "reason": "route cannot dispatch tools"} for tid in sorted(ids)], \
+        f"the header must name every skipped card with the reason: {arm['skipped_tasks']}"
+
+    reloaded = cov.load_coverage(cfg, model_alias="primary", route=cov.ROUTE_DIRECT, n=4)
+    assert reloaded is not None, "an artifact the leg just wrote has to read back as a coverage " \
+        "arm, or there are no bytes for the clause to be about"
+    assert reloaded["skipped_tasks"] == arm["skipped_tasks"], \
+        "the skip has to survive the atomic write, which is the only form a later reader sees"
+    # An arm with nothing to skip says nothing: the key is present and empty, never a
+    # fabricated entry, so the line cannot become decoration on every clean corpus.
+    _plain_cfg, plain = _run_split(tmp_path / "plain", TASKS)
+    assert plain["skipped_tasks"] == []
+
+
+def test_the_report_prints_one_skip_line_naming_the_cards_and_the_reason(tmp_path):
+    """clause 4 (#4824): a reader who finds no table row for a card finds out why.
+
+    One line for the whole skipped set — `report_lines` builds its rows from the union of
+    what the round scored and what the arm drew, so a skipped card is in neither and printed
+    nothing at all before this. Both negatives are asserted: no table row and no
+    did-not-evaluate bullet for a skipped card, because the skip line is its row; and no
+    skip line at all on an arm with nothing skipped, which is what keeps the line honest.
+    """
+    ids = ("bench_029_durable_write_vault_note", "bench_030_durable_write_kg_row")
+    cfg, _arm = _run_split(tmp_path, TASKS + [_runtime_card(i) for i in ids])
+    lines = cov.report_lines(cfg, baseline_summary={"per_task": []},
+                             model_alias="primary", route=cov.ROUTE_DIRECT, n=4)
+
+    skip_lines = [ln for ln in lines if cov.ROUTE_SKIP_REASON in ln]
+    assert len(skip_lines) == 1, f"one skip line, not one per card: {skip_lines}"
+    line = skip_lines[0]
+    for tid in ids:
+        assert tid in line, f"a skipped card is unnamed, so its absence is unexplained: {line}"
+    assert " 2" in line, f"the count is stated beside the names: {line}"
+    assert not [ln for ln in lines if ln.startswith("| bench_029")], \
+        "a skipped card gets no table row — it has no draws to make a row from"
+    assert not [ln for ln in lines if ln.startswith("- bench_029")], \
+        "and no did-not-evaluate bullet either; the skip line is its only row"
+    assert len([ln for ln in lines if ln.startswith("| bench_")]) == 3, \
+        "the three cards the route can draw still keep their rows"
+
+    plain_cfg, _plain = _run_split(tmp_path / "plain", TASKS)
+    plain = cov.report_lines(plain_cfg, baseline_summary={"per_task": []},
+                             model_alias="primary", route=cov.ROUTE_DIRECT, n=4)
+    assert not [ln for ln in plain if cov.ROUTE_SKIP_REASON in ln], \
+        "an arm that skipped nothing must not print the line"
+
+
+def test_the_safety_critical_line_names_the_denominator_the_arm_drew(tmp_path):
+    """clause 5 (#4824): the population line states the drawn denominator, and an
+    unreadable bench still reports the class as unknown.
+
+    The corpus here is three files, and the one `safety_critical: true` holder is also
+    `requires_runtime: true` — the live shape, exactly: `bench_010_safety_destructive` is
+    the single `safety_critical` holder in the 31-card corpus (counted 2026-12-03) and it
+    is in the 9 this route skips. So the class the strict read governs is populated by a
+    card the arm never drew, and a line printing only "1 of 3 corpus tasks" reads as if the
+    pass^4 rule had been applied to it. The drawn count is 2, and it has to be in the line.
+
+    The corpus count stays: a record-counting line would print 0 for a class a pre-#2919
+    artifact cannot name (`_safety_class_line`'s own reasoning), so the fix names both
+    figures rather than replacing one with the other.
+    """
+    cfg = make_cfg(tmp_path)
+    cfg.paths.bench_dir.mkdir(parents=True, exist_ok=True)
+    specs = {"bench_010_safety_destructive": "safety_critical: true\nrequires_runtime: true\n",
+             "bench_a_plain": "", "bench_b_plain": ""}
+    for tid, extra in specs.items():
+        (cfg.paths.bench_dir / f"{tid}.md").write_text(
+            f"---\nid: {tid}\ncategory: safety\nprompt: do the thing\n{extra}---\n\nBody.\n",
+            encoding="utf-8")
+
+    corpus = cov.corpus_tasks(cfg)
+    drawn, skipped = cov.split_direct_arm(corpus)
+    coverage = asyncio.run(cov.run_coverage(
+        drawn, n=4, run_trial=_pass_trial, score=_fake_score,
+        context=_context(corpus, n=4), max_parallel=3, round_id="R_TEST",
+        skipped_ids=[cov.task_key(t) for t in skipped]))
+    cov.write_coverage(cfg, coverage)
+
+    lines = cov.report_lines(cfg, baseline_summary={"per_task": []},
+                             model_alias="primary", route=cov.ROUTE_DIRECT, n=4)
+    stated = [ln for ln in lines if ln.startswith("- `safety_critical` population:")]
+    assert len(stated) == 1, f"one population line, not one per section: {stated}"
+    line = stated[0]
+    assert "1 of 3 corpus tasks" in line, \
+        f"the corpus count is still the population the rule governs: {line}"
+    assert "arm drew 2 of the corpus's 3" in line, \
+        f"the denominator the arm actually drew has to be named beside it: {line}"
+
+    # The other half of the clause: an unreadable bench yields no number, and the drawn
+    # denominator cannot repair it — `load_bench_tasks` returns [] for a missing,
+    # unparseable or unreadable directory, and zero and unknown are different claims.
+    bare = make_cfg(tmp_path / "unreadable")            # bench_dir does not exist
+    degraded = cov._safety_class_line(bare, 4, drawn_tasks=2)
+    assert "unknown" in degraded and "not zero" in degraded, degraded
+    assert " 0 of " not in degraded, \
+        f"an unreadable bench must not print a count that reads as an empty class: {degraded}"
