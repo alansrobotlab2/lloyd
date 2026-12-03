@@ -22,7 +22,7 @@ live file, and 82 of 82 are in the pool** — so a node satisfied by the live fi
 not merely weaker, it is reading a file that no longer contains its subject at all.
 Streaming the whole pool costs 0.35 s (measured), which is why this guard reads all of it.
 
-The other **7** extracts are not store bytes at all and are exempted by name, in
+The other **8** extracts are not store bytes at all and are exempted by name, in
 `NON_VERBATIM_CUTS`, for what they are (a rollup, a compact re-serialisation, a projected
 cut, a derived join). Their exemptions are not free: `_corpus_findings` asserts of an
 exempted extract that it is genuinely SHORT in the pool, so the allow-list cannot be used
@@ -47,7 +47,7 @@ enough. `_promotion_extract_findings` (`tests/test_failure_ledger_witness.py:810
 `*.????-*promotions.jsonl`, and in `fnmatch` the tail of that pattern is LITERAL: it ends at
 `promotions.jsonl`, so it reaches the `-lloyd-automod-promotions.jsonl` family and cannot
 reach the `-promotions-witness.jsonl` family at all — including
-`2026-10-08.2383-promotions-witness.jsonl`, which is one of the 7 cuts and has to be
+`2026-10-08.2383-promotions-witness.jsonl`, which is one of the 8 cuts and has to be
 reachable for its exemption to be checkable. This file's corpus pattern widens that one
 `-` and covers both families; `test_the_corpus_glob_reaches_every_dated_promotions_extract`
 pins the superset relation, and its family rail means a THIRD suffix family landing is a
@@ -153,9 +153,12 @@ _NOT_STORE_BYTES = "not store bytes"
 #: describing a cut.
 _CUT_KINDS = ("rollup", "re-serialis", "projection", "derived join")
 
-#: The seven extracts that are not store bytes, by item id, each with what it is instead.
-#: Measured 2026-11-08 against the pool, all seven are genuinely short in it — and the
-#: corpus check re-asserts that on every run, so an entry cannot outlive its justification.
+#: The eight extracts that are not store bytes, by item id, each with what it is instead.
+#: Each was measured short in the pool the day its entry was written (#3924's set on
+#: 2026-11-08, `4610` on 2026-12-03) — and the corpus check re-asserts that shortness on
+#: every run, so an entry cannot outlive its justification. The count in the first line is
+#: pinned against this dict by the allow-list node, because a figure nobody recomputes is
+#: what let this sentence keep saying seven after the eighth cut landed.
 NON_VERBATIM_CUTS: dict[str, str] = {
     "2383": "A per-round gate summary shaped `{created_at, guards, item_id, ok}` that the "
             "ledger never emits: 0 of its 25 lines are store bytes, and the pool holds no "
@@ -178,6 +181,10 @@ NON_VERBATIM_CUTS: dict[str, str] = {
     "3684": "Says it in its own first line: `Whole rows of the store cannot be shipped: ... "
             "this file is a DERIVED JOIN, not an excerpt`. 0 of its 1,744 lines are store "
             "bytes — a derived join, not store bytes.",
+    "4610": "A five-key projection of the `backlog_implement` rows in the #4610 window "
+            "(`ts, item_id, phase, round_id, surface`, no `event` key), a shape the ledger "
+            "never emits: 0 of its 1,328 lines are store bytes — a projection of store "
+            "rows, not store bytes.",
 }
 
 #: Wording no exemption may rest on. The 14-day fold only removes rows from the live file,
@@ -560,7 +567,10 @@ def test_the_non_verbatim_allow_list_is_exactly_the_cuts_and_each_names_a_live_f
     the live ledger today. The fold only removes rows, so an allow-list that could grow on
     that basis would absorb the four still-live-complete extracts (3367, 3683, 3619, 3461)
     one at a time and leave the guard checking nothing while still counting 33 files. The
-    fourth assertion names those four on purpose: they are checked, not excused.
+    fourth assertion names those four on purpose: they are checked, not excused. Its last
+    block turns the same rail on this file's prose — every count the docstring and the
+    dict's `#:` header state about the list recomputes from `len(NON_VERBATIM_CUTS)`, which
+    is what #4815 found missing when the eighth cut landed under a sentence saying seven.
     """
     data = _data_dir(vault_root())
     ids = {_ITEM_ID.match(name).group(1) for name in
@@ -569,10 +579,12 @@ def test_the_non_verbatim_allow_list_is_exactly_the_cuts_and_each_names_a_live_f
     assert missing == [], (
         f"NON_VERBATIM_CUTS exempts {missing}, which the corpus glob no longer finds: an "
         "exemption for a file that has gone is a lie that keeps the node green")
-    assert set(NON_VERBATIM_CUTS) == {"2383", "2759", "2992", "3205", "3753", "3756", "3684"}, (
-        f"the allow-list is {sorted(NON_VERBATIM_CUTS)}, not the seven cuts #3924 measured "
-        "as not-store-bytes on 2026-11-08 — an exemption added here has to be argued with a "
-        "sentence about the file, not with a run that came out short")
+    assert set(NON_VERBATIM_CUTS) == {"2383", "2759", "2992", "3205", "3753", "3756",
+                                      "3684", "4610"}, (
+        f"the allow-list is {sorted(NON_VERBATIM_CUTS)}, not the eight cuts measured as "
+        "not-store-bytes (#3924's set on 2026-11-08, plus `4610` on 2026-12-03) — an "
+        "exemption added here has to be argued with a sentence about the file, not with a run "
+        "that came out short")
 
     for item_id, reason in sorted(NON_VERBATIM_CUTS.items()):
         assert _NOT_STORE_BYTES in reason, (
@@ -592,6 +604,42 @@ def test_the_non_verbatim_allow_list_is_exactly_the_cuts_and_each_names_a_live_f
     assert not (live_complete & set(NON_VERBATIM_CUTS)), (
         "an extract that still matches the live ledger today has been exempted, which is the "
         "specific rot this assertion is here for")
+
+    # The list's own length is also prose, and it is stated in three places: the docstring's
+    # `The other **N** extracts` sentence, the 2383 discovery story's `one of the N cuts`, and
+    # the spelled figure in the `#:` header above the dict. All three are quoted by a reader
+    # who never runs pytest, and none of them was recomputed by anything before #4815 — which
+    # is how the file kept saying seven cuts beside an eighth entry. Each now recomputes from
+    # `len(NON_VERBATIM_CUTS)`, so a ninth cut has to widen this node's dict and its prose in
+    # the same edit or the node names which sentence went slack.
+    n = len(NON_VERBATIM_CUTS)
+    doc = sys.modules[__name__].__doc__ or ""
+    stated = [int(m.group(1)) for m in re.finditer(r"\*\*(\d+)\*\* extracts", doc)]
+    assert stated and set(stated) == {n}, (
+        f"the module docstring states {stated} extracts exempted as cuts while "
+        f"`NON_VERBATIM_CUTS` holds {n}: the exempt count a reader quotes without running "
+        "pytest is this file's own prose, and only this assertion keeps it the same number "
+        "as the dict")
+    assert f"one of the {n} cuts" in doc, (
+        f"the docstring's 2383 discovery story no longer reads `one of the {n} cuts`, so its "
+        f"count has drifted from the {n} entries the list actually holds")
+    spelled = {1: "one", 2: "two", 3: "three", 4: "four", 5: "five", 6: "six", 7: "seven",
+               8: "eight", 9: "nine", 10: "ten", 11: "eleven", 12: "twelve"}
+    word = spelled.get(n)
+    assert word, (
+        f"the spelled-number map stops at 12 and the allow-list holds {n}: extend `spelled`, "
+        "do not drop the assertion — a count that stops being checkable is the failure this "
+        "block exists to catch")
+    header = re.search(r"^#: The (\w+) extracts that are not store bytes",
+                       Path(__file__).read_text(), re.MULTILINE)
+    assert header, (
+        "`NON_VERBATIM_CUTS`'s `#:` header no longer opens with `The <number> extracts that "
+        "are not store bytes`, so the count standing next to the dict is no longer one this "
+        "node can check")
+    assert header.group(1) == word, (
+        f"the header above `NON_VERBATIM_CUTS` says `The {header.group(1)} extracts` and the "
+        f"dict holds {n}: the sentence beside the list and the list itself have to be one "
+        "number, recomputed here rather than retyped")
 
 
 # ── clause 4: the controls — the guard can see the difference, and can fail ─
