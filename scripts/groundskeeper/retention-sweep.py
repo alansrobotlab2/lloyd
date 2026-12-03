@@ -6915,6 +6915,204 @@ def _ceiling_reports_line(p: dict) -> str:
             f"{p['bytes'] / 1024:.0f} KiB {unit}{tmp}{tail}")
 
 
+# ── store 29's second arm: the ceiling SCOPES' residue (#4807) ────────────────
+#
+# `agent_mcp/_resource_ceiling.py` runs every Bash call inside a transient scope in
+# lloyd.slice, and a transient unit's *failed* record is kept by systemd until somebody
+# clears it. #4807 makes units fail on purpose — a scope that outlived its call is now capped
+# by `RuntimeMaxSec=` and ends `failed` with `Result=timeout`, which is what turns a permanent
+# leak into a visible one — so the clearer is not a separate improvement, it is the half that
+# makes the cap shippable. Measured on this box 2026-12-03, before any of it shipped: 1205
+# `lloyd-bash-ceiling*` units in `failed` out of 1210 failed units total (1043 of them
+# `Result=success`, i.e. ordinary non-zero exits, 162 `oom-kill`), 1209 transient fragments
+# under /run/user/1000/systemd/transient/, and `systemctl --user is-system-running` answering
+# `degraded`. Nothing had ever cleared any of it — `git grep -n "reset-failed\|systemctl" --`
+# this file returned zero matches before this section — and `reset-failed` is a refused harness
+# verb (`app/harness/safety.py:220`), so no interactive session can clear it either. This arm
+# is the only route the box has.
+#
+# Uniquely among the stores here, the thing being swept is not a path: it is state in the live
+# user manager, which no `rs`-fixture redirect can aim somewhere safe. So the read is a
+# read-only `systemctl --user list-units`, safe from any process, and the write is guarded
+# twice over — by `--apply` like every deletion, and by `CEILING_UNIT_RESET_ENABLED`, which the
+# test suite switches off because a pytest run clearing a real unit of the live manager is the
+# one failure mode of this arm that no redirected path could undo.
+CEILING_UNIT_ALLOW_PREFIX = _CEILING_MODULE.UNIT_PREFIX + "-"   # from the module, never retyped
+CEILING_UNIT_ALLOW_SUFFIX = ".scope"
+#: Units per `reset-failed` invocation. systemd takes them in one command, but a bounded batch
+#: keeps a refused call attributable to a known 200 names instead of to the whole residue.
+CEILING_UNIT_RESET_BATCH = 200
+CEILING_UNIT_TIMEOUT_S = 30
+#: The `rs` fixture sets this False for the whole suite. A module attribute rather than an env
+#: var, because what it guards is not a path and so is not redirectable by the table there.
+CEILING_UNIT_RESET_ENABLED = True
+
+
+def is_ceiling_unit(name: str) -> bool:
+    """Is `name` a transient scope the Bash resource ceiling created? True or False.
+
+    This predicate is the entire safety of the arm: it is what keeps a routine retention tick
+    from clearing a failed unit somebody is mid-way through diagnosing. `_resource_ceiling`
+    names its units `<UNIT_PREFIX>-<pid>-<8 hex>.scope`, so the prefix comes FROM the module
+    (a string copied here would be wrong the day the prefix changes, and wrong quietly) and the
+    shape must be complete — prefix, then `-`, then something, then `.scope`.
+
+    False is a unit this sweep will never put on a command line, whatever else is true of it.
+    That is not hypothetical: the failed list on this box right now contains
+    `app-com.microsoft.VSCode-8290.scope`, `lloyd-4807-probe-a.scope` and
+    `lloyd-triage-detach.scope` — hand-made transient scopes whose failed record a human
+    planted and may still want to read. A `.service` or `.timer` never matches either, and
+    neither does anything merely *mentioning* the prefix, because `unit_names` reads column 0
+    and no description column.
+    """
+    if not (name.startswith(CEILING_UNIT_ALLOW_PREFIX)
+            and name.endswith(CEILING_UNIT_ALLOW_SUFFIX)):
+        return False
+    middle = name[len(CEILING_UNIT_ALLOW_PREFIX):-len(CEILING_UNIT_ALLOW_SUFFIX)]
+    # `<prefix>-.scope` is a name this module cannot produce. A list row that short means the
+    # output is not the shape this parses, and an unexpected shape stops rather than resets.
+    return bool(middle)
+
+
+def unit_names(raw: str) -> list[str]:
+    """Column 0 of each `list-units` row. Blank rows are skipped, and so is a row whose first
+    column is still a bullet or a `*` marker: naming a unit by a punctuation character on a
+    `reset-failed` command line would be a wrong name, not a no-op."""
+    names = []
+    for line in raw.splitlines():
+        cols = line.split()
+        if not cols or cols[0] in ("\u25cf", "*"):
+            continue
+        names.append(cols[0])
+    return names
+
+
+def systemctl_user(args: list[str]) -> tuple[int, str]:
+    """One `systemctl --user …` call as `(exit code, stdout)`; `(-1, "")` if it could not run.
+
+    A subprocess from this script — the same shape `agent-services/guardian/guardian.py:3480`
+    uses to talk to systemd, and the only shape available, since the harness refuses
+    `reset-failed` and `stop` as Bash-tool verbs. Never raises: a bench arm with no user
+    manager gets `(-1, "")`, which the caller reports as a skipped arm rather than as a clean
+    box. `-1` is not a systemd exit code, so the two cases cannot be confused downstream.
+    """
+    import subprocess
+    try:
+        proc = subprocess.run(["systemctl", "--user", *args],
+                              capture_output=True, text=True,
+                              timeout=CEILING_UNIT_TIMEOUT_S, check=False)
+    except Exception as exc:                                      # noqa: BLE001
+        # TimeoutExpired, FileNotFoundError, OSError — all one answer: the manager did not
+        # talk, so nothing is known about the box and nothing on it was changed. The reason
+        # goes back in the second slot rather than to a logger, because this script has no
+        # logger at all (it prints, and its report is the artifact) and a swallowed exception
+        # here is a failure nobody downstream could read.
+        return -1, f"could not run: {type(exc).__name__}"
+    if proc.returncode != 0:
+        # stderr is carried, not dropped: the caller publishes it, so `reset-failed` refusing
+        # a unit is a line in the report rather than a number that happens not to have moved.
+        return proc.returncode, (proc.stderr or "").strip()[:200]
+    return proc.returncode, proc.stdout or ""
+
+
+def sweep_ceiling_unit_residue(apply: bool, now: float, *, runner=None) -> dict:
+    """Every unit the user manager holds in `failed`, filtered to the ceiling's, then cleared.
+    Report dict.
+
+    `runner` is the injectable boundary — the same `(args) -> (rc, stdout)` shape as
+    `systemctl_user`, resolved from this module at call time so a node can monkeypatch the
+    module attribute instead of passing a fake — because the thing on the other side is this
+    box's live user manager, which no test may mutate. A node hands it a canned `list-units`
+    answer containing ceiling scopes plus the hand-made neighbours that must survive, and
+    asserts exactly which names reached a `reset-failed` command line and in how many batches.
+
+    The `list-units` flags are load-bearing: `--plain` because without it every row is prefixed
+    by a bullet (U+25CF) and column 0 is that bullet, making the difference between parsing
+    unit names and parsing punctuation; `--no-legend` because the header row and the trailing
+    count are not units.
+
+    Dry run reads, counts, changes nothing, and says `to reset-failed` rather than
+    `reset-failed`. Applied run issues `systemctl --user reset-failed <names>` in batches of
+    `CEILING_UNIT_RESET_BATCH`. `reset-failed` is silent on success, so the exit code is the
+    only verdict available: a batch that exits non-zero is counted in `residue_errors` and NOT
+    in `residue_reset`, so the line never reports a clear systemd refused.
+
+    The number this owes is a count of units whose failure record was cleared, not a claim
+    about the box being clean: `reset-failed` forgets the failure record, and a unit still
+    loaded in memory keeps whatever state it has. That is why the clause is a count and a
+    `skipped` reason, and never the word `clean`.
+    """
+    out = {"residue_ran": True, "residue_matched": 0, "residue_reset": 0,
+           "residue_batches": 0, "residue_errors": 0, "residue_other_failed": 0,
+           "residue_would_reset": 0}
+    if not CEILING_UNIT_RESET_ENABLED:
+        out["residue_skipped"] = "disabled for this process"
+        return out
+    # Resolved here rather than as a default argument so a node that monkeypatches
+    # `rs.systemctl_user` is patching the function this arm actually calls.
+    call = runner or systemctl_user
+    rc, raw = call(["list-units", "--all", "--failed", "--no-legend", "--plain"])
+    if rc != 0:
+        # `(-1, "")` and a non-zero exit both mean the manager would not say, which is NOT the
+        # same box as one with nothing failed: reporting an unanswered question as `0` is the
+        # false green a `degraded` box would read into a clean one. So the reason is carried.
+        out["residue_skipped"] = f"systemctl list-units rc={rc}"
+        return out
+    names = unit_names(raw)
+    ours = [n for n in names if is_ceiling_unit(n)]
+    out["residue_matched"] = len(ours)
+    out["residue_other_failed"] = len(names) - len(ours)
+    if not ours:
+        return out
+    if not apply:
+        out["residue_would_reset"] = len(ours)
+        return out
+    for i in range(0, len(ours), CEILING_UNIT_RESET_BATCH):
+        batch = ours[i:i + CEILING_UNIT_RESET_BATCH]
+        out["residue_batches"] += 1
+        # `call`, never `runner`: the scheduled `--apply` tick is `main()`'s call and
+        # passes no runner at all, so a reset loop aimed at `runner` raises
+        # TypeError: NoneType is not callable on the live box — and because this arm's
+        # clause is appended to store 29's line, the tick loses those plan-ledger lines
+        # with it. Every test injected a runner, which is exactly why none of them saw it.
+        code, _ = call(["reset-failed", *batch])
+        if code == 0:
+            out["residue_reset"] += len(batch)
+        else:
+            out["residue_errors"] += 1
+    return out
+
+
+def _ceiling_residue_clause(p: dict) -> str:
+    """Store 29's residue clause, appended to that store's own line. "" when the arm did not run.
+
+    It rides store 29's line instead of becoming line 36 for two reasons. The residue is the
+    residue *of* that store — the scopes whose reports store 29 unlinks — and the row↔line
+    agreement test (#3539/#3789) counts lines against the skill's rows, so a new line would
+    make the single ceiling row wrong while a clause inside it is exactly what that row can
+    describe. The wording names the verb `reset-failed` rather than paraphrasing it as
+    "cleared", because a responder reading the line needs the string to look up in
+    `systemctl(1)` — and carries the count of other failed units left alone, which is the
+    evidence that the allow-list held.
+    """
+    if not p.get("residue_ran"):
+        return ""
+    if p.get("residue_skipped"):
+        return f"; ceiling residue: skipped ({p['residue_skipped']})"
+    stem = CEILING_UNIT_ALLOW_PREFIX.rstrip("-")
+    if not p["residue_matched"]:
+        # The one form that reads as a clean bill, so it is only ever printed when the manager
+        # answered and named nothing of ours — distinct from the `skipped` form above, which is
+        # what a box that could not say gets.
+        return f"; ceiling residue: no failed {stem}*.scope units"
+    if p["residue_would_reset"]:
+        return (f"; ceiling residue: {p['residue_would_reset']} failed {stem}*.scope"
+                f" to reset-failed, {p['residue_other_failed']} other failed unit(s) untouched")
+    return (f"; ceiling residue: {p['residue_reset']} failed {stem}*.scope reset-failed in"
+            f" {p['residue_batches']} batch(es), {p['residue_errors']} errors,"
+            f" {p['residue_other_failed']} other failed unit(s) untouched")
+
+
 # ── #4206: the fact write-gate's decision journal ───────────────────────────
 # `agent_mcp/fact_write_gate.py::log_decision` appends one row per ASKED fact write,
 # under no lock and with no retention of its own: the writer's last two statements are
@@ -8252,6 +8450,21 @@ def main() -> int:
     # checkout's refs, and `resolve_data_root_for_tree` has already decided which root this
     # tree may reach (#1415).
     ceiling_reports = sweep_ceiling_reports(args.apply, now)
+    # #4807: and the residue of the units those reports were named for. Run unconditionally,
+    # like the report sweep itself — a box whose report dir is absent can still be holding a
+    # thousand failed scopes, which is exactly the state this box was in on 2026-12-03. Its
+    # counters ride store 29's line (see `_ceiling_residue_clause` for why not a line of its
+    # own), so the plan ledger's 35 rows and the report's 35 lines still agree.
+    # A tick launched from inside a test run must not be able to clear a real unit: this
+    # variable is set for a running test and inherited by every subprocess a node spawns, and
+    # those subprocess ticks are how this script is exercised. The scheduled tick has no such
+    # variable and always runs the arm.
+    ceiling_units = (sweep_ceiling_unit_residue(args.apply, now)
+                     if "PYTEST_CURRENT_TEST" not in os.environ
+                     else {"residue_ran": False, "residue_skipped": "pytest-launched tick",
+                           "residue_matched": 0, "residue_reset": 0, "residue_batches": 0,
+                           "residue_errors": 0, "residue_other_failed": 0,
+                           "residue_would_reset": 0})
 
     # Store 30 (#4206), the fact write-gate's decision journal. A DATA_ROOT file that
     # ARCHIVES, so it sits outside the automod refusal like the two journal folds it is
@@ -8443,7 +8656,11 @@ def main() -> int:
     # Appending rather than inserting keeps items 1-28 of task 79's enumeration where the
     # positional guard reads them — #2862's reason, inherited through #2924, #3188, #3209,
     # #3379, #3499, #3789, #3951 and #4060 — and this line is the 29th.
-    print(_ceiling_reports_line(ceiling_reports))
+    # #4807: one line, two clauses. The store's own line is unchanged — its suffix, its table
+    # position and the historical-row classifier that reads its tail are all pinned elsewhere —
+    # and the residue clause is appended at the call site, so a node that builds the line from a
+    # hand-made dict without residue keys still gets exactly the line it asserts.
+    print(_ceiling_reports_line(ceiling_reports) + _ceiling_residue_clause(ceiling_units))
     # Store 30 (#4206), printed LAST and outside the refusal guard like the ten lines above
     # it. It is a data-root journal that ARCHIVES, and the guard refuses deletions that could
     # name a production checkout's refs, which a file under the root

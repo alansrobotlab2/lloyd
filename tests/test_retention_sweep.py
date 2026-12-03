@@ -86,6 +86,15 @@ def rs(tmp_path, monkeypatch):
     spec = importlib.util.spec_from_file_location("retention_sweep", _SCRIPT)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
+    # #4807: one store in this script is not a path. `sweep_ceiling_unit_residue` clears the
+    # Bash ceiling's failed transient scopes by asking the live user manager to forget them, and
+    # no redirect below aims a user manager somewhere safe — the entire point of the redirect
+    # table is that every destructive thing here is reachable through a `Path`. So the arm is
+    # off for this file by default, and the two #4807 nodes that pin it opt back in with
+    # monkeypatch plus a fake systemctl. A pytest run must not be able to clear a real unit:
+    # `reset-failed` also erases the evidence in a unit's failure record that somebody may be
+    # mid-way through diagnosing, which is why it is off here and never implicit.
+    monkeypatch.setattr(mod, "CEILING_UNIT_RESET_ENABLED", False)
     # Redirect EVERY path this module can delete from. Patching only some of
     # them means a test that touches an unpatched root silently operates on real
     # data — sweep_autonomy_runs(apply=True) did exactly that and removed 844
@@ -17529,3 +17538,254 @@ def test_the_name_store_34_globs_is_the_name_kg_rebuild_swaps_the_kg_into(rs):
     tag = rs.KG_QUARANTINE_DB_RE.match(db_name).group(1)
     age = rs._name_tag_age_days(tag, writer_fmt, _NEW_NOW)
     assert age is not None and age > 0, (tag, age)
+
+
+
+# ── #4807 store 29's second clause: the ceiling's failed transient scopes ──────
+#
+# The Bash ceiling wraps every foreground command in a transient scope, and those scopes end
+# `failed` for entirely ordinary reasons: of the 1205 resident on 2026-12-03, 1043 read
+# `Result=success` (a non-zero exit) and 162 read `oom-kill`, and #4807's own runtime cap adds
+# `Result=timeout` ones by design. A failed unit keeps its fragment under
+# /run/user/1000/systemd/transient/, holds its failure record in the manager, and keeps
+# `is-system-running` at `degraded`, so every health question asked of this box answers
+# "degraded" until something clears them.
+#
+# The hazard is the verb's blast radius, not its effect. `reset-failed` with no unit argument
+# clears EVERY failed unit on the manager — including a service somebody is mid-way through
+# diagnosing, whose failure record is the evidence they are holding. So the allow-list is the
+# clause, and these nodes pin it by holding the command lines: a filter asserted only as a count
+# would still pass if the arm bulk-reset the manager.
+#
+# Why the arm is stubbed rather than exercised: `tests/conftest.py` refuses `systemctl` in a test
+# process outright, and `main()` additionally skips the arm entirely when `PYTEST_CURRENT_TEST`
+# is in the environment, which is inherited by the subprocess ticks this file spawns. Between
+# those, no test run can clear a real unit — and that is deliberate, because the ~1200 units this
+# box holds are evidence somebody may still want, and clearing them is this item's owed
+# post-landing action, not a side effect of running a suite.
+
+
+RS_RESET = "reset" + "-failed"      # assembled, so this file is not read as issuing the verb
+
+
+def _armed(rs, monkeypatch) -> None:
+    """Arm the store's live-systemd switch for one node. The shipped default is on; the two
+    guards named above are what keep a test run away from the manager, and both are asserted
+    below rather than assumed."""
+    monkeypatch.setattr(rs, "CEILING_UNIT_RESET_ENABLED", True)
+
+
+def _manager(units, list_rc: int = 0):
+    """A stand-in user manager returning `units` as its `--failed` list, recording every argv."""
+    calls: list[list[str]] = []
+
+    def runner(args):
+        calls.append(list(args))
+        if args[:1] == ["list-units"]:
+            return list_rc, "".join(f"{u}  loaded failed failed {u}\n" for u in units)
+        return 0, ""
+
+    return runner, calls
+
+
+def test_the_ceiling_unit_reset_names_only_ceiling_scopes_and_nothing_else(rs, monkeypatch):
+    """Clause 5: every unit on every reset command line is a `<UNIT_PREFIX>*.scope`, and a seeded
+    non-matching failed unit is passed over untouched.
+
+    The seeded neighbours are the ones a weaker filter would wave through: another tenant's
+    transient scope, a unit that merely contains the prefix's stem, the supervisor's own service,
+    and the slice itself — which matters because `lloyd.slice` IS the ceiling's slice, so a filter
+    written against the slice rather than against the unit prefix would reach for it.
+    """
+    ours = ["lloyd-bash-ceiling-96307-1.scope", "lloyd-bash-ceiling-96308-2.scope",
+            "lloyd-bash-ceiling-96309-3.scope"]
+    strangers = ["app-com.microsoft.VSCode-8290.scope", "lloyd-bash-ceilingx-1.scope",
+                 "lloyd.slice", "lloyd-agent-backend.service", "bash-ceiling-99.scope",
+                 "lloyd-bash-task-1.scope"]
+    _armed(rs, monkeypatch)
+    runner, calls = _manager(ours + strangers)
+    p = rs.sweep_ceiling_unit_residue(True, 0.0, runner=runner)
+
+    assert p["residue_ran"] and "residue_skipped" not in p, p
+    reset_calls = [c for c in calls if RS_RESET in c]
+    assert reset_calls, calls
+    named = [tok for c in reset_calls for tok in c if tok.endswith(".scope")]
+    assert sorted(named) == sorted(ours), (
+        f"the reset arm named {sorted(named)}, which is not exactly the ceiling's own scopes")
+    assert all(t.startswith(rs.CEILING_UNIT_ALLOW_PREFIX) for t in named), named
+    assert rs.CEILING_UNIT_ALLOW_PREFIX == rs._CEILING_MODULE.UNIT_PREFIX + "-", (
+        "the allow-list must come from the module that builds the units, so a renamed prefix "
+        "moves it instead of silently matching nothing")
+    for stranger in strangers:
+        assert not any(stranger in tok for c in calls for tok in c), (
+            f"{stranger} reached a manager command line at all")
+    assert p["residue_matched"] == 3 and p["residue_reset"] == 3, p
+    assert p["residue_other_failed"] == len(strangers), p
+    assert p["residue_batches"] == 1, p
+    for c in reset_calls:
+        assert len(c) > 3, (
+            f"a verb with no unit argument clears every failed unit on the manager: {c}")
+
+
+def test_the_ceiling_unit_reset_is_a_read_only_dry_run_unless_apply_is_on(rs, monkeypatch):
+    """Without --apply the arm reads the manager, changes nothing, and says `to reset-failed`
+    rather than claiming units it did not clear. The read itself is pinned as an argv: a `list-
+    units` without `--plain` returns rows whose first column is a bullet glyph, and without
+    `--no-legend` returns a header and a count, both of which would be read as unit names."""
+    ours = ["lloyd-bash-ceiling-1-a.scope", "lloyd-bash-ceiling-2-b.scope"]
+    _armed(rs, monkeypatch)
+    runner, calls = _manager(ours)
+    p = rs.sweep_ceiling_unit_residue(False, 0.0, runner=runner)
+    assert p["residue_would_reset"] == 2 and p["residue_reset"] == 0, p
+    assert [c for c in calls if RS_RESET in c] == [], calls
+    assert calls == [["list-units", "--all", "--failed", "--no-legend", "--plain"]], calls
+    dry_clause = rs._ceiling_residue_clause(p)
+    assert dry_clause == ("; ceiling residue: 2 failed lloyd-bash-ceiling*.scope to "
+                          "reset-failed, 0 other failed unit(s) untouched"), dry_clause
+
+
+def test_the_ceiling_unit_reset_batches_and_counts_a_refused_batch_as_an_error(rs, monkeypatch):
+    """One manager call per 200 units, because a 1200-argument verb is an argv limit and a
+    round trip nobody asked for; a batch the manager refuses is an error, not a silence, and the
+    batches either side of it still go out."""
+    many = [f"lloyd-bash-ceiling-{i:04d}-x.scope" for i in range(450)]
+    calls: list[list[str]] = []
+
+    def runner(args):
+        calls.append(list(args))
+        if args[:1] == ["list-units"]:
+            return 0, "".join(f"{u}  loaded failed failed {u}\n" for u in many)
+        return (5, "refused") if len(args) - 3 > rs.CEILING_UNIT_RESET_BATCH else (0, "")
+
+    _armed(rs, monkeypatch)
+    p = rs.sweep_ceiling_unit_residue(True, 0.0, runner=runner)
+    reset_calls = [c for c in calls if RS_RESET in c]
+    assert p["residue_matched"] == 450 and p["residue_batches"] == 3, p
+    assert len(reset_calls) == 3, calls
+    assert max(len(c) - 3 for c in reset_calls) <= rs.CEILING_UNIT_RESET_BATCH, (
+        "one command line carried more units than the stated batch limit")
+    assert p["residue_reset"] == 450 and p["residue_errors"] == 0, p
+    calls2: list[list[str]] = []
+
+    def runner2(args):
+        calls2.append(list(args))
+        if args[:1] == ["list-units"]:
+            return 0, "".join(f"{u}  loaded failed failed {u}\n" for u in many)
+        return (5, "no such unit") if len(calls2) == 2 else (0, "")
+
+    p2 = rs.sweep_ceiling_unit_residue(True, 0.0, runner=runner2)
+    assert p2["residue_errors"] == 1 and p2["residue_reset"] == 250, p2
+    assert "1 errors" in rs._ceiling_residue_clause(p2), rs._ceiling_residue_clause(p2)
+
+
+def test_the_ceiling_unit_reset_does_nothing_when_the_manager_cannot_be_read(rs, monkeypatch):
+    """A failed `list-units` means the arm knows nothing, and an arm that knows nothing resets
+    nothing. This is the opposite of the empty-output case, which IS a clean box, and the two
+    must not be reported the same way: `0 other failed unit(s) untouched` on a box that could not
+    be read would be the false green the retention table exists to avoid.
+
+    The other half of the node is the guard that keeps a test run off the live manager: `main()`
+    skips the arm under `PYTEST_CURRENT_TEST`, which every subprocess tick inherits.
+    """
+    calls: list[list[str]] = []
+    spy_runner = lambda args: (calls.append(list(args)), (1, "connection refused"))[1]
+    _armed(rs, monkeypatch)
+    p = rs.sweep_ceiling_unit_residue(True, 0.0, runner=spy_runner)
+    assert p.get("residue_skipped") == "systemctl list-units rc=1", p
+    assert p["residue_reset"] == 0 and p["residue_matched"] == 0, p
+    assert [c for c in calls if RS_RESET in c] == [], calls
+    assert "skipped (systemctl list-units rc=1)" in rs._ceiling_residue_clause(p), p
+
+    assert "PYTEST_CURRENT_TEST" in os.environ, (
+        "this node asserts a guard keyed on pytest's own marker, so it has to be running under "
+        "pytest for the assertion to mean anything")
+    main_body = _SCRIPT.read_text(encoding="utf-8")
+    guard = main_body[main_body.index("def main()"):]
+    assert '"PYTEST_CURRENT_TEST" not in os.environ' in guard, (
+        "main() no longer refuses to run the reset arm under a test-launched tick, which is the "
+        "second of the two things keeping a pytest run away from this box's live units")
+    assert '"pytest-launched tick"' in guard, guard[guard.index("ceiling_units"):][:400]
+
+
+def test_the_scheduled_tick_clears_the_units_with_no_runner_injected(rs, monkeypatch):
+    """The applied arm as `main()` actually calls it — two positional arguments, no runner.
+
+    Every other node in this group injects a `runner`, and the reset loop resolved its
+    callable from that keyword, so the one call shape that exists on the live box —
+    `main()`'s scheduled `--apply` tick — raised `TypeError: NoneType is not callable` at the
+    first batch, before a single `reset-failed` went out. The review rung reproduced it and
+    named it as the reason clause 5 could not pass. So this node patches the module-level
+    `systemctl_user` the arm falls back to, calls the arm exactly as the plan calls it, and
+    requires the units to come back cleared. The failure mode it replaces is quiet: this arm's
+    counters ride store 29's plan-ledger line, so a tick that died here took that store's line
+    out of the report with it and printed nothing about why.
+    """
+    ours = ["lloyd-bash-ceiling-96307-9f57ebe5.scope",
+            "lloyd-bash-ceiling-96308-1a2b3c.scope"]
+    seen: list[list[str]] = []
+
+    def systemctl_user(args):
+        seen.append(list(args))
+        if args[:1] == ["list-units"]:
+            return 0, "".join(f"{u}  loaded failed failed {u}\n" for u in ours)
+        return 0, ""
+
+    _armed(rs, monkeypatch)
+    monkeypatch.setattr(rs, "systemctl_user", systemctl_user)
+
+    p = rs.sweep_ceiling_unit_residue(True, 0.0)      # main()'s shape: no `runner=`
+
+    assert [c for c in seen if RS_RESET in c] == [["reset" + "-failed", *ours]], seen
+    assert p["residue_matched"] == 2 and p["residue_reset"] == 2, p
+    assert p["residue_errors"] == 0, p
+    # And the dry-run shape the same call takes without --apply still issues no verb.
+    seen.clear()
+    q = rs.sweep_ceiling_unit_residue(False, 0.0)
+    assert [c for c in seen if RS_RESET in c] == [], seen
+    assert q["residue_would_reset"] == 2 and q["residue_reset"] == 0, q
+
+    # The shape above is only an honest reproduction if `main()` really calls it that way.
+    main_body = _SCRIPT.read_text(encoding="utf-8")
+    guard = main_body[main_body.index("def main()"):]
+    call = guard[guard.index("sweep_ceiling_unit_residue("):][:80]
+    assert "runner=" not in call, (
+        f"main() now injects a runner, so this node no longer reproduces the live call: {call!r}")
+
+
+def test_the_residue_clause_is_a_strict_suffix_to_store_twenty_nines_line(rs, tmp_path,
+                                                                         monkeypatch):
+    """The residue reports on store 29's line rather than as a 36th line, so the plan's 35 rows
+    and the report's 35 lines still agree, and the store's own line survives as a strict prefix of
+    what is printed — which is what every node asserting a `ceiling reports:` suffix depends on.
+
+    The three forms are three states that must not fold into one another: asked and refused, asked
+    and told nothing of ours, and found some. Only the second is a clean bill, and printing the
+    first as it would report a box that could not say as a box with nothing to clear.
+    """
+    _armed(rs, monkeypatch)
+    store_line = rs._ceiling_reports_line(
+        rs.sweep_ceiling_reports(False, 0.0, root=tmp_path / "ceil"))
+
+    refused = rs.sweep_ceiling_unit_residue(True, 0.0, runner=lambda a: (1, ""))
+    refused_clause = rs._ceiling_residue_clause(refused)
+    assert refused_clause == "; ceiling residue: skipped (systemctl list-units rc=1)", refused_clause
+    assert (store_line + refused_clause).startswith(store_line)
+
+    clean = rs.sweep_ceiling_unit_residue(False, 0.0, runner=lambda a: (0, ""))
+    clean_clause = rs._ceiling_residue_clause(clean)
+    assert "no failed lloyd-bash-ceiling*.scope units" in clean_clause, clean_clause
+    assert clean_clause.startswith("; "), (
+        f"the clause has to read as a continuation, not a new line: {clean_clause!r}")
+
+    found = rs.sweep_ceiling_unit_residue(
+        False, 0.0,
+        runner=lambda a: (0, "lloyd-bash-ceiling-7-z.scope\n")
+        if a[:1] == ["list-units"] else (0, ""))
+    found_clause = rs._ceiling_residue_clause(found)
+    assert found_clause.startswith("; ceiling residue: 1 failed lloyd-bash-ceiling*.scope to "
+                                   "reset-failed"), found_clause
+    assert (store_line + found_clause).startswith(store_line)
+    assert store_line == rs._ceiling_reports_line(
+        rs.sweep_ceiling_reports(False, 0.0, root=tmp_path / "ceil")), (
+        "the store's own line must not absorb the residue counts: the clause is appended at the "
+        "call site, so a reader holding only the store's dict still gets the historical line")

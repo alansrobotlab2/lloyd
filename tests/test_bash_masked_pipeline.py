@@ -396,15 +396,35 @@ def _spy_spawns(monkey: "pytest.MonkeyPatch", *, sandboxed: bool = False):
     """
     import asyncio as aio
     import contextvars
+    import time
 
     import agent_mcp.builtin_bash as bb
 
-    seen: "list[list[str]]" = []
+    class _Spawns(list):
+        """The argvs the spy recorded, plus the deadline each `apply` call was given."""
+        pass
+
+    seen = _Spawns()
+    seen.deadlines = []
     real_exec = aio.create_subprocess_exec
 
     async def spy(*argv, **kwargs):
         seen.append(list(argv))
         return await real_exec(*argv, **kwargs)
+
+    def _apply(argv, deadline_s=None):
+        # #4807 clause 2: a bounded foreground call hands `apply` its own wall-clock
+        # budget, because that is what the scope's `-p RuntimeMaxSec=` derives from.
+        # The fake used to be `lambda argv: (argv, None)` — arity 1 — pinning the
+        # signature `apply(argv)` that is gone: `builtin_bash.py`'s sandboxed arm now
+        # calls `apply(sb_argv, time.monotonic() + timeout_s)`, so the old fake raised
+        # TypeError and the spawn never happened. Accepting the argument silently
+        # would let the budget stop arriving and this file stay green, so it asserts.
+        assert isinstance(deadline_s, float) and deadline_s > time.monotonic(), (
+            "the sandboxed arm must hand apply() its deadline, got "
+            f"{deadline_s!r} — without it the ceiling cannot derive RuntimeMaxSec")
+        seen.deadlines.append(deadline_s)
+        return argv, None
 
     monkey.setattr(aio, "create_subprocess_exec", spy)
     if sandboxed:
@@ -417,7 +437,7 @@ def _spy_spawns(monkey: "pytest.MonkeyPatch", *, sandboxed: bool = False):
                        lambda: (True, ""), raising=False)
         monkey.setattr(bb._tool_sandbox, "bwrap_argv",
                        lambda command, cwd: ["/bin/sh", "-c", command])
-        monkey.setattr(bb._resource_ceiling, "apply", lambda argv: (argv, None))
+        monkey.setattr(bb._resource_ceiling, "apply", _apply)
     return seen
 
 
@@ -454,9 +474,12 @@ def test_the_sandboxed_path_is_handed_the_same_wrapped_text():
     runs bwrap — a difference no caller could see coming, and the reason the wrapper
     is composed once, above the branch.
     """
+    import time
+
     monkey = pytest.MonkeyPatch()
     try:
         seen = _spy_spawns(monkey, sandboxed=True)
+        started = time.monotonic()
         out = asyncio.run(_bash({"command": "false | true", "timeout": 30000}))
     finally:
         monkey.undo()
@@ -466,6 +489,17 @@ def test_the_sandboxed_path_is_handed_the_same_wrapped_text():
     assert "__lloyd_ps=$PIPESTATUS __lloyd_rc=$?" in handed
     assert "exit $__lloyd_rc" in handed
     assert NOTE_PREFIX in out
+    # #4807 clause 2 across the process boundary this file exists to cover: the bwrap
+    # arm is the one a caller cannot tell apart from the plain arm, and it must hand
+    # the ceiling the SAME budget. `apply` receives `monotonic() + timeout_s` — the
+    # grace is added downstream in runtime_cap_sec, not here — so against when the
+    # test started the call the deadline sits at the call's own 30 s, give or take the
+    # milliseconds the call spends getting there.
+    assert len(seen.deadlines) == 1, seen.deadlines
+    lead = seen.deadlines[0] - started
+    assert 25.0 <= lead <= 35.0, (
+        f"the sandboxed arm handed apply() a deadline {lead:.2f}s out; the call asked "
+        "for 30000 ms, so it must hand ~30 s and not some other budget")
 
 
 def test_a_command_with_no_pipe_is_never_wrapped_at_the_spawn():

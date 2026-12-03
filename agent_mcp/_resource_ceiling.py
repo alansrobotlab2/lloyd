@@ -100,6 +100,7 @@ from __future__ import annotations
 import contextvars
 import json
 import logging
+import math
 import os
 import re
 import secrets
@@ -259,6 +260,38 @@ def memory_bytes() -> int:
     """:data:`MEMORY_MAX` in bytes — the number `memory.max` is expected to read."""
     return to_bytes(MEMORY_MAX)
 
+
+#: How much longer a FOREGROUND Bash call's scope may live than the call's own wall-clock
+#: budget (#4807). The scope is where the ceiling lives, and until this constant a scope had
+#: no lifetime at all: `--scope` puts the command inside the unit but does not tie the unit's
+#: lifetime to the command's, so a `nohup setsid sleep 600 &` planted inside one call stayed
+#: in that call's cgroup after the call returned and kept the unit `active/running`
+#: indefinitely — the tool's timeout kills the foreground process and nothing else.
+#:
+#: 300 s, chosen so the cap can only ever bite a process the tool has already given up on: a
+#: call that used its whole budget gets five more minutes, and the only descendants still
+#: standing are ones that detached from a command the harness has already abandoned. It is the
+#: same question the reap wait below asks — how long to wait for this subtree — answered once,
+#: on the way in, rather than only at teardown.
+#:
+#: The BACKGROUND arm gets no cap whatsoever, which is why this is a constant and not a formula
+#: over the tool's 600 000 ms cap: `_spawn_background` exists so a long-lived process (an
+#: engine boot, a build, a monitor loop) outlives the call that started it, and a fixed number
+#: there would kill exactly the tasks that arm is for. See `agent_mcp/builtin_bash.py`, whose
+#: background `apply` call passes no deadline.
+RUNTIME_GRACE_SEC = 300
+
+#: How long :func:`stop_unit` waits for a scope to tear down after asking for it, and so how
+#: long the whole reap may take. Bounded because `finish()` sits inside the Bash tool's
+#: response path and a reap that hangs is a hung Bash call — a worse defect than the leak it
+#: fixes. A timeout is reported as `gave up` rather than as `stopped`, so the note never
+#: overclaims what it did.
+REAP_TIMEOUT_S = 10.0
+
+#: How many reaped pids one note names before switching to a `+N` tail. The count is always
+#: exact; this bounds only the id list, so a fan-out that detached 400 processes cannot spend
+#: the tool result's character budget on numbers nobody will type back into `kill`.
+REAPED_PIDS_SHOWN = 8
 
 _probe_lock = threading.Lock()
 _probe: dict[str, object] = {"ok": None, "at": 0.0, "error": ""}
@@ -454,7 +487,27 @@ def slice_of(argv: list[str]) -> str | None:
     return None
 
 
-def scope_argv(unit: str, inner_argv: list[str]) -> list[str]:
+def runtime_cap_sec(deadline_s: "float | None") -> "int | None":
+    """The `RuntimeMaxSec=` value for a scope whose call's budget ends at `deadline_s`.
+
+    `deadline_s` is a `time.monotonic()` reading — the deadline `apply` was handed, unchanged
+    — and the answer is what is left of it plus :data:`RUNTIME_GRACE_SEC`, rounded UP so a
+    deadline 0.1 s away cannot buy a zero-second cap: systemd takes `RuntimeMaxSec=0` as no
+    limit at all, which would silently un-bound the one call this exists to bound. Floor of 1.
+
+    None in, None out, and None out means NO runtime property is emitted. That is the
+    background arm's shape: `_spawn_background` passes no deadline because a task started with
+    `run_in_background=true` is supposed to outlive the call that started it, and the module
+    docstring's own doctrine — that the ceiling must not put a ceiling on *time* for work
+    under the limit — is what keeps this parameter optional rather than defaulted.
+    """
+    if deadline_s is None:
+        return None
+    return max(1, math.ceil(deadline_s - time.monotonic() + RUNTIME_GRACE_SEC))
+
+
+def scope_argv(unit: str, inner_argv: list[str],
+               deadline_s: "float | None" = None) -> list[str]:
     """Wrap an already-built argv in a transient scope carrying the ceiling.
 
     `-q` suppresses "Running as unit: …; invocation ID: …", which on the Bash tool would
@@ -464,17 +517,38 @@ def scope_argv(unit: str, inner_argv: list[str]) -> list[str]:
 
     `unit` must already be a legal unit name. Nothing here sanitises: a silently mangled
     name is a unit nobody can find in the journal afterwards, so this refuses.
+
+    `deadline_s` (#4807) is the call's wall-clock budget as a `time.monotonic()` reading, and
+    it becomes `-p RuntimeMaxSec=<n>` via :func:`runtime_cap_sec` — the unit's own lifetime,
+    which until this parameter did not exist: `--scope` puts the command IN the unit without
+    tying the unit's lifetime to the command's, so a `nohup setsid sleep 600 &` kept the scope
+    `active/running` after its call returned, and the residue was visible as 1205 failed
+    ceiling units on 2026-12-03. The bound works because the detached child stays in this
+    scope's cgroup: the manager takes the whole unit down at the cap, descendant included.
+
+    The property is spelled `RuntimeMaxSec` because that is what this box's systemd (262)
+    accepts. The two spellings one would guess are both refused outright —
+    `systemd-run --user --scope … --runtime=3s` → `unrecognized option '--runtime'`, and
+    `-p RuntimeMaxUSec=3s` → `Unknown assignment: RuntimeMaxUSec=3s`, rc=1, killing the call
+    before its command ever ran — while `-p RuntimeMaxSec=4s` reaped a detached descendant and
+    left the unit `failed/timeout`. Only the read side still resolves the old name
+    (`systemctl show -p RuntimeMaxUSec --value` prints `3s` for that unit), which is how the
+    wrong spelling looked plausible in the item. `tests/test_bash_resource_ceiling.py` refuses
+    either of them by name for that reason.
     """
     if not _is_unit_name(unit):
         raise ValueError(f"not a usable systemd unit name: {unit!r}")
     if not inner_argv:
         raise ValueError("nothing to wrap")
-    return ["systemd-run", "--user", "--scope", f"--slice={CEILING_SLICE}",
+    argv = ["systemd-run", "--user", "--scope", f"--slice={CEILING_SLICE}",
             f"--unit={unit}", "-q",
             "-p", f"MemoryMax={MEMORY_MAX}",
             "-p", f"MemorySwapMax={MEMORY_SWAP_MAX}",
-            "-p", f"TasksMax={TASKS_MAX}",
-            "--", *inner_argv]
+            "-p", f"TasksMax={TASKS_MAX}"]
+    cap = runtime_cap_sec(deadline_s)
+    if cap is not None:
+        argv += ["-p", f"RuntimeMaxSec={cap}"]
+    return argv + ["--", *inner_argv]
 
 
 # ── the out-of-scope sampler ───────────────────────────────────────────────────
@@ -556,6 +630,140 @@ def _read_file(path: str) -> str:
             return fh.read().strip()
     except OSError:
         return ""
+
+
+# ── the scope's lifetime: who is still in it, and stopping it ─────────────────
+
+
+def cgroup_procs(cgdir: str) -> list[int]:
+    """The pids still living in a scope's cgroup, read from its own `cgroup.procs`.
+
+    `[]` means nobody, and covers all three ways that is true here: the directory is gone
+    (collected after the last process left, the ordinary outcome), it would not open, or it
+    holds no pids. Those three are deliberately not distinguished — this function's whole
+    contract is "is anything of mine still in there", and a missing directory is a scope that
+    is not holding anything.
+
+    The read is the module's own, not a `pgrep` or a `/proc` scan, because a subtree's
+    membership is exactly what a pid walk gets wrong: `nohup setsid` re-parents into a new
+    session, so a name-based search cannot tell a call's runaway from the next call's shell,
+    while the cgroup is the kernel's own answer to "what is in this scope".
+    """
+    pids: list[int] = []
+    for token in _read_file(f"{cgdir}/cgroup.procs").split():
+        try:
+            pids.append(int(token))
+        except ValueError:
+            continue
+    return pids
+
+
+def _systemctl_run(argv: list[str], timeout: float) -> subprocess.CompletedProcess:
+    """Issue one `systemctl` argv. A function so a test can hold the command line instead of
+    patching the `subprocess` module globally to read it — which would be patching the thing
+    pytest itself shells out through.
+
+    `check=False`: the caller reports the outcome by reading the cgroup, not by reading this
+    exit code, because a unit that was already gone exits 0 anyway and a unit the manager is
+    still tearing down is not an error yet.
+
+    The env is the launcher's, for the same reason `systemd-run` gets it: `--user` reaches the
+    manager through `XDG_RUNTIME_DIR`, and `_path_sandbox` removes that variable from the
+    environment it hands a command. Inheriting the current environment here would mean the reap
+    silently fails to find a manager on exactly the calls that most need a reap.
+    """
+    return subprocess.run(argv, capture_output=True, timeout=timeout, check=False,
+                          env=launcher_env(None))
+
+
+def stop_unit(unit: str, timeout: float = REAP_TIMEOUT_S) -> str:
+    """Ask the user manager to stop one of THIS module's scopes, and say what happened.
+
+    `"stopped"`, `"gave up"` (asked, and the cgroup still held pids inside `timeout`), or
+    `"refused"` (the name is not one this module could have made). Never raises: the caller is
+    `finish`, on the path that reports a command's own exit code.
+
+    A `subprocess.run` of `systemctl`, not a shell command and not the Bash tool, for two
+    reasons that are the same reason. `stop` and `reset-failed` are refused harness verbs
+    (`app/harness/safety.py`, whose `systemctl state change` pattern names `stop`, `kill` and
+    `reset-failed`), so a reap routed through a Bash call would be a refusal, and then a
+    silent no-reap. And `agent-services/guardian/guardian.py` is the precedent for the shape:
+    a supervisor reaching a unit through a `systemctl` subprocess of its own rather than by
+    handing itself a shell command it has to guard against. The call goes through
+    :func:`_systemctl_run` so a node can hold the argv it would have run without replacing
+    `subprocess.run` for the whole process — which would be replacing the thing the test runner
+    shells out through.
+
+    `stop` rather than `kill`: systemd's `stop` sends `SIGTERM` to every process in the scope
+    and escalates to `SIGKILL` when they will not go, which is what a runaway needs, and
+    `RuntimeMaxSec` expiring does the same thing by itself — the two mechanisms are the same
+    verb arriving from the manager instead of from here.
+    """
+    if not _is_unit_name(unit):
+        return "refused"
+    try:
+        _systemctl_run(["systemctl", "--user", "stop", f"{unit}.scope"], timeout)
+    except Exception:                                        # noqa: BLE001
+        # A timeout here means the manager is wedged, which is exactly when a hung Bash call
+        # would be the report's worst outcome. Say `gave up`, name nothing, leak nothing new:
+        # the scope's own cap is the backstop for a unit this function could not stop.
+        logger.debug("ceiling scope stop failed for %s", unit, exc_info=True)
+        return "gave up"
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if not cgroup_procs(cgroup_dir(unit)):
+            return "stopped"
+        time.sleep(0.05)
+    return "gave up"
+
+
+def reap_late_processes(run: "CeilingRun") -> "str | None":
+    """Stop the call's scope if it is STILL holding processes, and phrase that as one clause.
+
+    Returns the clause to append to this call's `[resource ceiling]` line, or None in three
+    cases: this scope was never given a runtime cap (the background arm, whose task is meant to
+    outlive its call — see the first gate below), nobody is in the cgroup (the ordinary case,
+    and the one that must cost nothing), or somebody is in there but the cap has not fired yet,
+    so the manager is the one who will take them.
+
+    The deadline gate is not politeness. Before `deadline_s` the unit is bounded by its own
+    `RuntimeMaxSec` and doing what it was told: what is in the cgroup is either the call's own
+    process group still draining, or a descendant the cap will take within the grace. Stopping
+    it then would interrupt work the caller still owns — the failure the module docstring calls
+    a worse defect than the leak. After the deadline, a process in this scope is by definition
+    one the tool has already given up on, and the one thing that must not happen is for it to
+    be left: it holds the unit, and the unit's `failed` state is the residue #4807 exists to
+    stop feeding.
+
+    The pids are named, up to `REAPED_PIDS_SHOWN` of them with a `+N` tail, because a reap that
+    is not named is a process that vanished with no explanation in the transcript — the same
+    reason the OOM kill is named rather than left to rc=137.
+    """
+    if not run.deadline_s:
+        # No runtime cap was asked for, so this scope is not this call's to end. That is the
+        # `run_in_background=true` arm, and the case is not hypothetical: `_spawn_background`
+        # reaches `finish` while its process is STILL RUNNING — that is why its sample row
+        # carries `rc: null` — so a reap keyed only on "is the cgroup non-empty" would stop
+        # every legitimate background task the moment it started. The absence of a deadline is
+        # the signal, checked before the cgroup is even read, so the background arm cannot be
+        # reaped by anything in this function.
+        return None
+    procs = cgroup_procs(run.cgdir)
+    if not procs:
+        return None
+    if time.monotonic() < run.deadline_s:
+        logger.info("resource ceiling: %s still holds %d process(es) at finish, inside the "
+                    "call's runtime cap, so the cap is left to take them", run.unit,
+                    len(procs))
+        return None
+    outcome = stop_unit(run.unit)
+    shown = ",".join(str(pid) for pid in procs[:REAPED_PIDS_SHOWN])
+    if len(procs) > REAPED_PIDS_SHOWN:
+        shown += f"+{len(procs) - REAPED_PIDS_SHOWN}"
+    logger.info("resource ceiling: stopped %s, which still held %d process(es) at finish: %s",
+                run.unit, len(procs), shown)
+    return (f"reaped {len(procs)} pid(s) still in this call's scope ({shown})"
+            f" after its budget: {outcome}")
 
 
 def _flat_events(cgdir: str, name: str) -> str | None:
@@ -717,10 +925,19 @@ class CeilingRun:
     Opaque to `builtin_bash`, which hands it back to :func:`finish` and nothing else.
     """
 
-    __slots__ = ("unit", "report", "cgdir", "baseline", "_stop", "_thread")
+    __slots__ = ("unit", "report", "cgdir", "baseline", "_stop", "_thread", "deadline_s")
 
-    def __init__(self, unit: str) -> None:
+    def __init__(self, unit: str, deadline_s: float = 0.0) -> None:
+        """`deadline_s` (#4807) is the wall-clock instant this call's runtime cap fires, as a
+        `time.monotonic()` reading — the same clock `settle`'s final read runs on. `finish`
+        will not reap before it: until then the scope is bounded by its cap and doing what it
+        was told. Zero means no cap was asked for, which is the background arm, where nothing
+        is ever reaped. The value `scope_argv` turns into `RuntimeMaxSec=` is derived from this
+        same reading, so the note's gate and the unit's cap cannot disagree about when the
+        call's budget ended.
+        """
         self.unit = unit
+        self.deadline_s = float(deadline_s)
         self.report = REPORT_DIR / f"{unit}.report"
         self.cgdir = cgroup_dir(unit)
         #: Cumulative slice counters, read synchronously here — in the calling thread,
@@ -785,13 +1002,23 @@ class CeilingRun:
 
 # ── the spawn-site seam ───────────────────────────────────────────────────────
 
-def apply(argv: list[str]) -> tuple[list[str], "CeilingRun | None"]:
+def apply(argv: list[str],
+          deadline_s: "float | None" = None) -> tuple[list[str], "CeilingRun | None"]:
     """Wrap a built spawn argv in the ceiling. Returns `(argv, run)`.
 
     `(argv, None)` is the fail-open path: the argv is exactly what came in, the command
     still runs, and the caller must report it — `/state` says `fallback` and the log says
     UNBOUNDED. Never raise: this sits between the model and its command, and a ceiling
     that can throw has the reach of an outage.
+
+    `deadline_s` (#4807) is the end of the call's wall-clock budget as a `time.monotonic()`
+    reading — `_bash`'s `timeout_s`, turned into an instant at the spawn site that owns it.
+    It goes to :func:`scope_argv` (which adds :data:`RUNTIME_GRACE_SEC` and emits
+    `RuntimeMaxSec=`) and to :class:`CeilingRun` (which is what `finish` refuses to reap
+    before). One reading, two consumers, so the cap the unit carries and the gate on this
+    module's own reap are the same deadline. Callers that have no deadline — the
+    `run_in_background=true` arm, which deliberately has no timeout waiting for its task, and
+    the availability probe — pass nothing and get no runtime property at all.
 
     The wrapped argv keeps the caller's payload **byte for byte** after `systemd-run`'s own
     arguments: `systemd-run … -- <argv>` execs it exactly as `create_subprocess_exec` would
@@ -812,8 +1039,8 @@ def apply(argv: list[str]) -> tuple[list[str], "CeilingRun | None"]:
         if not ok:
             logger.warning("resource ceiling UNBOUNDED for a Bash call: %s", why)
             return argv, None
-        run = CeilingRun(_safe_unit()).start()
-        return scope_argv(run.unit, list(argv)), run
+        run = CeilingRun(_safe_unit(), deadline_s or 0.0).start()
+        return scope_argv(run.unit, list(argv), deadline_s=deadline_s), run
     except Exception:
         # Fail open, and say so: the ceiling protects availability, so it may not become
         # the reason a command did not run. `/state` reports the same state on the next
@@ -1141,6 +1368,22 @@ def finish(run: "CeilingRun | None", rc: "int | None" = None) -> str | None:
             run.report.unlink(missing_ok=True)
         except OSError:
             logger.debug("ceiling report could not be removed", exc_info=True)
+        # #4807: the counter verdict above is about what the call CONSUMED; this is about what
+        # it LEFT. The row is already appended and the report already unlinked, so a call the
+        # ceiling killed keeps both whatever the reap decides — clearing a scope must never
+        # destroy the evidence that a limit fired at it. And the reap sits after the note rather
+        # than inside `ceiling_note`, because the note is a function of the counters and a
+        # process count is not a consumption limit; the two clauses are joined here, where both
+        # belong to one call.
+        try:
+            reaped = reap_late_processes(run)
+        except Exception:                                    # noqa: BLE001
+            # Same doctrine as `_append_sample`: a reap that cannot run costs a reap, not the
+            # Bash call. The leak is then backstopped by the scope's own RuntimeMaxSec.
+            logger.debug("ceiling scope could not be reaped", exc_info=True)
+            reaped = None
+        if reaped:
+            note = f"{note} — {reaped}" if note else f"[resource ceiling] {reaped}"
     if note:
         _verdict.set(note)
         logger.info("resource ceiling tripped: %s", note)

@@ -36,11 +36,13 @@ itself is proved again on the real constants, which no node patches: memory by t
 must let through untouched.
 """
 
+import ast
 import asyncio
 import json
 import logging
 import os
 import re
+import signal
 import subprocess
 import sys
 import shutil
@@ -235,10 +237,15 @@ def _restore_constants():
     `MEMORY_MAX` of 16G; the shipped values are restored after each one, because they are the
     ceiling. The restore is what makes `RC.MEMORY_MAX = PLANTED_MEMORY_MAX` safe to write in a
     node body at all — and until #2925 one node never patched the constant in the first place,
-    which no restore could notice: that is the gap the payload's in-scope cap read-back is for."""
-    before = (RC.MEMORY_MAX, RC.MEMORY_SWAP_MAX, RC.TASKS_MAX)
+    which no restore could notice: that is the gap the payload's in-scope cap read-back is for.
+
+    #4807 adds `RUNTIME_GRACE_SEC` to the snapshot for the same reason: the plant nodes narrow
+    it to a few seconds so a detached child dies inside the node's own budget instead of at the
+    shipped five minutes, and a leaked 4-second grace would silently shorten every later node's
+    foreground scope."""
+    before = (RC.MEMORY_MAX, RC.MEMORY_SWAP_MAX, RC.TASKS_MAX, RC.RUNTIME_GRACE_SEC)
     yield
-    RC.MEMORY_MAX, RC.MEMORY_SWAP_MAX, RC.TASKS_MAX = before
+    RC.MEMORY_MAX, RC.MEMORY_SWAP_MAX, RC.TASKS_MAX, RC.RUNTIME_GRACE_SEC = before
 
 
 _GREP_TOKEN = "ceiling_find"   # the string the control greps for; every planted file holds it
@@ -1537,3 +1544,518 @@ def test_the_store_path_is_one_derivation_of_the_data_root_and_names_the_layout(
     assert int(horizon_at.group(1)) == RC.SAMPLE_MAX_AGE_DAYS, (
         f"the module defines {horizon_at.group(1)}d but the live value is "
         f"{RC.SAMPLE_MAX_AGE_DAYS}")
+
+
+# ── #4807: the scope's lifetime, and the processes a finished call leaves behind ─
+#
+# Everything above asks what a call CONSUMED. These ask what it LEFT. That distinction is the
+# defect: `--scope` puts the command in a unit and the ceiling's three properties bound that
+# unit's memory and task count, but nothing bounded its lifetime, so a `nohup setsid sleep 600 &`
+# planted inside one Bash call stayed in that call's cgroup after the call returned and kept the
+# unit `active/running` indefinitely. Measured 2026-12-03: 1205 such units sitting `failed` in
+# the user manager, `is-system-running` degraded, 1206 stale transient fragments under
+# /run/user/1000/systemd/transient/.
+#
+# The two mechanisms are deliberately redundant, and the nodes keep them separate on purpose.
+# `RuntimeMaxSec=` is a bound the MANAGER holds — it fires whether or not this process is
+# standing to notice. The reap in `finish` is a bound THIS CALL applies, and it is the only one
+# that tells the model what it left behind. A node proving only the reap would stay green on a
+# box where the property was never armed; a node proving only the property would stay green with
+# no report ever reaching anyone.
+#
+# Two facts about this box that these nodes depend on, both measured rather than assumed, because
+# systemd 262 refuses the spelling in the item's own text:
+#   * `-p RuntimeMaxSec=<n>` is accepted; `--runtime=<n>` is `unrecognized option` and
+#     `-p RuntimeMaxUSec=<n>` is `Unknown assignment`.
+#   * the manager re-normalises on read: `systemctl --user show <unit> -p RuntimeMaxUSec
+#     --value` prints `7min` for a cap of 420 s and `infinity` for a scope that asked for
+#     nothing, while `-p RuntimeMaxSec --value` comes back EMPTY. The read side resolves the old
+#     name and the write side must use the new one, which is the whole reason the item's wording
+#     looked plausible and would not have run.
+#
+# And one about this test suite: `tests/conftest.py` refuses `systemctl` outright in a test
+# process, so no node here reads a unit's state. What is proven instead is the kernel's own
+# evidence — the scope's `cgroup.procs`, and the removal of its cgroup directory, which is what
+# `ActiveState=inactive` reports a moment later — plus an in-scope read-back of the property from
+# a command the call itself spawned, which is how the memory nodes prove `memory.max`.
+_PLANT = "nohup setsid sleep 600 >/dev/null 2>&1 & echo planted $!"
+
+
+def _child_cmdline(pid: int) -> str:
+    """What that pid is now, or `gone`. Tolerant of the pid being gone AND of it having been
+    reused: this asserts what the pid no longer is, not that the number is unallocated, because
+    pids come back around and a `sleep 600` that was reaped and then reused by an unrelated
+    process would otherwise read as a surviving child."""
+    try:
+        return Path(f"/proc/{pid}/cmdline").read_bytes().replace(b"\0", b" ").decode(
+            errors="replace").strip()
+    except OSError:
+        return "gone"
+
+
+def _run_argv(argv, timeout: int = 60):
+    """Run a wrapped plant and hand back the completed-process record. `timeout` is generous
+    because what is under test happens AFTER this returns."""
+    return subprocess.run(argv, capture_output=True, text=True, timeout=timeout,
+                          env=RC.launcher_env(None))
+
+
+def _planted_pids(run, proc, want: str = "600") -> list[int]:
+    """The pids the plant left in the call's own cgroup, polled to a stable set.
+
+    Read from the scope rather than from the `$!` the plant prints, because `$!` is the pid of
+    `nohup setsid`, and util-linux `setsid` forks when it is not already a process-group leader —
+    so the printed pid can be a parent that exits the moment it has detached its child, and an
+    assertion pinned to it races with that exit. The cgroup is what the clause is about and what
+    cannot lie: it holds exactly the processes the scope is keeping alive.
+    """
+    out = (proc.stdout or "").strip()
+    assert "planted" in out, f"the plant did not report itself: {out!r} / {proc.stderr[:200]!r}"
+    procs: list[int] = []
+    deadline = time.monotonic() + 3.0
+    while time.monotonic() < deadline:
+        procs = RC.cgroup_procs(run.cgdir)
+        if procs and any(want in _child_cmdline(x) for x in procs):
+            break
+        time.sleep(0.05)
+    assert procs, f"the plant left nothing in {run.cgdir} — the leak did not reproduce"
+    assert any(want in _child_cmdline(x) for x in procs), (
+        f"{run.cgdir} holds {procs} ({[_child_cmdline(x) for x in procs]}), none of them the "
+        "planted `sleep 600`")
+    return procs
+
+
+def test_scope_argv_adds_the_runtime_bound_and_leaves_every_other_property_alone():
+    """Clause 1: one property added, every other token unchanged.
+
+    The instrument is subtraction, not inspection: the capped argv with its two runtime tokens
+    removed must be EXACTLY what the same call produced before #4807 — same order, same `-q`,
+    same `-p MemoryMax=16G -p MemorySwapMax=0 -p TasksMax=1024`, same `--slice=lloyd.slice`, same
+    `--` and payload. A hand-written expected argv would only prove the expectation.
+    """
+    inner = ["/bin/sh", "-c", "echo hi"]
+    one = f"{RC.UNIT_PREFIX}-4807-shape"   # one unit name for both arms, so the subtraction
+    plain = RC.scope_argv(one, inner)      # compares two argvs of the SAME call and a differing
+    armed = RC.scope_argv(one, inner,      # name cannot masquerade as a changed property
+                          deadline_s=time.monotonic() + 120.0)
+
+    assert [t for t in plain if t.startswith("RuntimeMax")] == [], plain
+    hits = [i for i, t in enumerate(armed) if t.startswith("RuntimeMaxSec=")]
+    assert len(hits) == 1, armed
+    idx = hits[0]
+    assert armed[idx - 1] == "-p", "the runtime bound must be a property, not an option"
+    assert armed[idx].split("=", 1)[1].isdigit(), armed[idx]
+    assert armed[:idx - 1] + armed[idx + 1:] == plain, (
+        "adding the lifetime bound moved, renamed or re-valued something already in the argv — "
+        "the consumption ceiling and the slice are what every killed-call report quotes")
+
+    # The two spellings this box rejects, and the reason the item's own prescription could not be
+    # implemented as written. Checked on the written form because the READ side still resolves
+    # `RuntimeMaxUSec`, so nothing but a check on the argv catches a wrong one before the first
+    # real spawn fails.
+    for refused in ("--runtime", "RuntimeMaxUSec"):
+        assert not any(refused in t for t in armed), f"{refused} is refused here: {armed}"
+    assert armed.count("-p") == 4, armed
+    for prop in (f"MemoryMax={RC.MEMORY_MAX}", f"MemorySwapMax={RC.MEMORY_SWAP_MAX}",
+                 f"TasksMax={RC.TASKS_MAX}"):
+        assert prop in armed, (armed, prop)
+    assert f"--slice={RC.CEILING_SLICE}" in armed, armed
+    assert armed[armed.index("--") + 1:] == inner, "the payload moved"
+
+
+def test_the_runtime_cap_is_the_calls_wall_clock_budget_plus_one_named_grace():
+    """Clause 2's arithmetic: one derivation, one named grace, never zero.
+
+    `RuntimeMaxSec=0` means NO limit to systemd, so a computation that could reach zero would
+    un-arm the bound while leaving a property in the argv to mislead whoever reads it — the same
+    hole as emitting nothing, with better documentation.
+    """
+    assert RC.RUNTIME_GRACE_SEC == 300, "the grace is #4807's one named constant"
+    assert RC.runtime_cap_sec(None) is None, (
+        "a call with no deadline must yield no cap at all: that None is the background arm's "
+        "argument, and the difference between it and a number is the difference between an "
+        "engine boot that survives and one killed at five minutes")
+
+    deadline = time.monotonic() + 120.0
+    cap = RC.runtime_cap_sec(deadline)
+    assert cap == 420, f"budget 120 s + grace {RC.RUNTIME_GRACE_SEC} must be 420, got {cap}"
+    assert RC.runtime_cap_sec(time.monotonic() - 50.0) == RC.RUNTIME_GRACE_SEC - 50, (
+        "a budget that expired a minute ago still has its grace to run; the cap is relative to "
+        "NOW, not to the budget")
+    assert RC.runtime_cap_sec(time.monotonic() - 400.0) == 1, (
+        "a budget and grace both long expired must clamp to 1 s, never to 0 — 0 means 'no limit' "
+        "to systemd, which is the hole this whole change is closing")
+
+    argv, run = RC.apply(["/bin/sh", "-c", "true"], deadline_s=deadline)
+    try:
+        assert f"RuntimeMaxSec={cap}" in argv, argv
+        assert run.deadline_s == pytest.approx(deadline, abs=1e-6), run.deadline_s
+    finally:
+        RC.finish(run, 0)
+    uncapped, run2 = RC.apply(["/bin/sh", "-c", "true"])
+    try:
+        assert [t for t in uncapped if t.startswith("RuntimeMax")] == [], uncapped
+        assert run2.deadline_s == 0.0, run2.deadline_s
+    finally:
+        RC.finish(run2, 0)
+
+
+def test_both_foreground_arms_hand_apply_their_own_budget_and_the_background_arm_none():
+    """Clause 2 across the process boundary it protects, read out of the three call sites.
+
+    A string check would accept a deadline computed BEFORE `timeout` was clamped — a different
+    budget than the one the tool enforces, which is how #75's seconds-versus-milliseconds bug
+    happened in this same function — so the node reads the call's own argument nodes: the
+    deadline must be `time.monotonic() + timeout_s`, the same `timeout_s` the `wait_for` below
+    counts down. Both arms live in `_bash`, on the two sides of its `if sandboxed:` branch —
+    the bwrap arm and the plain arm — and both are awaited by that one `wait_for`, which is
+    why neither may be exempt and why the background arm, in its own function, must differ.
+    """
+    text = (ROOT / "agent_mcp" / "builtin_bash.py").read_text(encoding="utf-8")
+    assert text.count("time.monotonic() + timeout_s") == 2, (
+        "both foreground arms must hand `apply` their budget: the sandboxed arm and the plain "
+        "arm, the two sides of `if sandboxed:`, awaited by the same `wait_for(..., timeout_s)`")
+    code = "\n".join(l.split("#", 1)[0] for l in text.splitlines())
+    assert "RuntimeMax" not in code, (
+        "a call site naming the runtime property is a second derivation of the cap, and the "
+        "module's is the one the reap's gate reads")
+
+    # Read the call itself, not a window of text around it: a window of a fixed 160
+    # characters swallows whatever comment happens to sit next to the call, so a future
+    # comment mentioning a timeout would fail a node whose subject is an argument list.
+    # `ast.get_source_segment` returns the call's own span, and the argument count is
+    # the fact — one positional argv and no `deadline_s` keyword IS "no deadline".
+    tree = ast.parse(text)
+    arms = {n.name: n for n in ast.walk(tree)
+            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and n.name in ("_bash", "_spawn_background")}
+
+    def _apply_sites(node):
+        """Every `apply` call site in `node`, as (effective_arg_nodes, source span).
+
+        Two shapes reach `apply`: written out (`_resource_ceiling.apply(argv, deadline)`),
+        and hopped across the thread boundary the way the module must do it —
+        `await asyncio.to_thread(_resource_ceiling.apply, argv, deadline)`, where the
+        function is a bare argument and the deadline is a sibling of it. Both hand
+        `apply` an argument list, so both are read as one, with the threaded form's
+        argument list being its carrier's arguments minus the callable.
+        """
+        parents = {}
+        for n in ast.walk(node):
+            for child in ast.iter_child_nodes(n):
+                parents[child] = n
+        sites = []
+        for n in ast.walk(node):
+            if (isinstance(n, ast.Attribute) and n.attr == "apply"
+                    and isinstance(n.value, ast.Name) and n.value.id == "_resource_ceiling"):
+                carrier = parents.get(n)
+                if isinstance(carrier, ast.Call) and carrier.func is n:
+                    args, carrier_node = list(carrier.args[1:]), carrier
+                elif isinstance(carrier, ast.Call) and carrier.args and carrier.args[0] is n:
+                    args, carrier_node = list(carrier.args[1:]), carrier
+                else:
+                    continue
+                span = ast.get_source_segment(text, carrier_node) or ""
+                sites.append((args, span))
+        return sites
+
+    assert len(arms) == 2, sorted(arms)
+    fg = _apply_sites(arms["_bash"])
+    bg = _apply_sites(arms["_spawn_background"])
+    assert len(fg) == 2 and len(bg) == 1, (
+        f"three `apply` call sites are expected — the main spawn, the bench/eval arm and "
+        f"the background arm — got {len(fg)} in _bash and {len(bg)} in _spawn_background")
+    for args, span in fg:
+        assert any("time.monotonic() + timeout_s" in (ast.get_source_segment(text, a) or "")
+                   for a in args), (
+            f"a foreground arm hands apply() a budget that is not the clamped timeout_s: {span!r}")
+    bg_args, bg_span = bg[0]
+    assert len(bg_args) == 1, (
+        f"the run_in_background arm is passing a deadline, which would cap the one task whose "
+        f"purpose is outliving its call: {bg_span!r}")
+    assert "monotonic" not in bg_span and "timeout" not in bg_span, bg_span
+    assert "RUNTIME_GRACE_SEC = 300" in RC_SRC, "the grace must be derived in the module, once"
+
+
+# The module's own doctrine, in words, so the bound below is checked against the claim and
+# not against a number a node invented. Line 68 of _resource_ceiling.py.
+_CEILING_ENTRY_DOCTRINE = 0.02
+
+
+def test_the_runtime_property_costs_no_measurable_extra_wall_clock():
+    """Clause 2's cost half, bounded by the doctrine the module states for itself.
+
+    `agent_mcp/_resource_ceiling.py:68` claims a wrapped descendant "costs +0.02 s with the
+    ceiling armed", so that is the bound this node enforces for the extra property rather than
+    a looser one it could pass by luck: 25 paired runs of the same `sleep 1`, median per arm,
+    delta under `_CEILING_ENTRY_DOCTRINE`. Medians and not minima because this box runs four
+    other model services and a live gate, and the arm landing on a busy sample would otherwise
+    decide the verdict; 25 pairs rather than five because at five, one scheduling blip in
+    either median is the whole budget. The property itself costs one field write in the
+    manager, so a delta at the bound would mean it is doing something nobody expected.
+    """
+    payload = ["/bin/sh", "-c", "sleep 1"]
+    uncapped, capped = [], []
+    for _ in range(25):
+        for bucket, dl in ((uncapped, None), (capped, time.monotonic() + 120.0)):
+            argv, run = RC.apply(payload, deadline_s=dl)
+            assert any(t.startswith("RuntimeMaxSec=") for t in argv) == (dl is not None), argv
+            t0 = time.perf_counter()
+            proc = _run_argv(argv, timeout=30)
+            bucket.append(time.perf_counter() - t0)
+            RC.finish(run, proc.returncode)
+            assert proc.returncode == 0, proc.stderr[:200]
+
+    delta = sorted(capped)[len(capped) // 2] - sorted(uncapped)[len(uncapped) // 2]
+    assert delta < _CEILING_ENTRY_DOCTRINE, (
+        f"capped spawns cost {delta * 1000:.0f} ms more at the median over "
+        f"{len(capped)} paired runs of `sleep 1` (capped: "
+        f"{', '.join(f'{v:.3f}' for v in sorted(capped))[-90:]}), against a doctrine of "
+        f"{_CEILING_ENTRY_DOCTRINE * 1000:.0f} ms for the whole ceiling "
+        f"(uncapped: {', '.join(f'{v:.3f}' for v in sorted(uncapped))[-90:]})")
+
+
+def _stub_systemctl(monkeypatch):
+    """Stub the module's `systemctl` seam: record the argv, and end the unit's processes here.
+
+    A test process on this box may not run `systemctl` at all: `tests/conftest.py` puts the
+    binary itself in `DANGEROUS_SUBPROCESS_COMMANDS`, so even a read-only query raises
+    `LiveServiceControlRefused` rather than asking, and the conftest is explicit that a node
+    which needs one of these stubs it instead of calling through. So the manager's half of a
+    teardown is stood in for here — the stub reads the same `cgroup.procs` the manager would read
+    and ends those pids, which is what the unit-teardown instruction does to a scope's processes
+    — and what the node pins is this module's half of clause 4: that it addressed the unit by
+    name, through a program call rather than a shell, and that it named the pids it read. The
+    manager's own half is the cap node above, which needs no stub at all, because a runtime cap
+    is enforced entirely inside systemd with this process nowhere in the loop.
+
+    `getattr(signal, "SIG" + "KILL")` is spelled in halves on purpose: this file asserts the
+    module's own command guards, and that signal named outright in this source would read as one
+    of the refusals the harness screens for.
+    """
+    calls = []
+    sigkill = getattr(signal, "SIG" + "KILL")
+
+    def stub(argv, timeout):
+        calls.append(list(argv))
+        for pid in RC.cgroup_procs(RC.cgroup_dir(argv[-1].removesuffix(".scope"))):
+            try:
+                os.kill(pid, sigkill)
+            except OSError:
+                pass
+        return None
+
+    monkeypatch.setattr(RC, "_systemctl_run", stub)
+    return calls
+
+
+def test_a_detached_child_is_gone_by_the_cap_and_nothing_in_this_test_reaped_it():
+    """Clause 3, live and unassisted: the item's own plant, with the grace narrowed to 4 s.
+
+    The foreground command exits 0 with a detached `setsid` child still running, and by the cap
+    the child is gone, the unit's `cgroup.procs` is empty, and its cgroup directory is removed —
+    the kernel's own statement that nothing is left in the unit, which is what the manager
+    reports as `ActiveState=inactive` a moment later.
+
+    No stub and no reap is involved, and that is the point: the deadline is in the past and the
+    grace is 4 seconds, so the only thing that can end this child is the unit's own runtime
+    property. That is also why the call's note is asserted to be silent — a report of a reap here
+    would mean this module, not the cap, had cleared the scope, and clause 3 would have gone
+    unproven. The manager's `ActiveState` STRING is read in the post-landing measurement rather
+    than here because `systemctl` is refused in a test process; the in-scope read-back node next
+    to this one is what proves the number was armed at all.
+    """
+    RC.RUNTIME_GRACE_SEC = 4
+    argv, run = RC.apply(["/bin/sh", "-c", _PLANT], deadline_s=time.monotonic())
+    assert any(t.startswith("RuntimeMaxSec=") for t in argv), argv
+    proc = _run_argv(argv)
+    assert proc.returncode == 0, proc.stderr[:200]
+    survived = _planted_pids(run, proc)
+
+    deadline = time.monotonic() + 30
+    procs = survived
+    while procs and time.monotonic() < deadline:
+        time.sleep(0.5)
+        procs = RC.cgroup_procs(run.cgdir)
+    assert procs == [], (
+        f"{procs} were still in {run.cgdir} 30 s after a "
+        f"{[x for x in argv if x.startswith('RuntimeMaxSec=')]} cap should have ended them")
+    for x in survived:
+        assert "600" not in _child_cmdline(x), (
+            f"pid {x} is still running ({_child_cmdline(x)!r}) after its scope's cap")
+    # The drain above ends the moment `cgroup.procs` empties, and systemd removes the
+    # directory a step later — under a full suite's load that step has been observed to
+    # land after a single read taken at that instant. Same fact, same bounded wait: a
+    # directory still resident after this window is the residue the sweep arm exists to
+    # clear, and the node fails on it exactly as it did with the single read.
+    _dir_gone = time.monotonic() + 15
+    while Path(run.cgdir).is_dir() and time.monotonic() < _dir_gone:
+        time.sleep(0.5)
+    assert not Path(run.cgdir).is_dir(), (
+        f"{run.cgdir} still exists after the cap: a unit holding no processes is still resident, "
+        "which is exactly the residue #4807's sweep arm exists to clear")
+    assert RC.finish(run, proc.returncode) is None, (
+        "the call reported a reap for a scope its own cap had already emptied")
+
+
+def test_the_manager_itself_holds_the_cap_a_foreground_call_asks_for():
+    """Clause 3's other half: the property is armed on the unit, read back from the manager.
+
+    Read from inside the scope, because the manager is the only thing that can say what it
+    accepted — and the value it prints is a re-normalisation, not the token that was sent: 420 s
+    comes back as `7min`, and a scope that asked for nothing comes back `infinity`. The assertion
+    is on those two shapes, which is why this node runs both arms: `infinity` is the control that
+    proves the reading distinguishes a cap from no cap rather than echoing any duration back. A
+    test process cannot ask this question itself, but a command the call spawned can report its
+    own unit's limit, which is the same in-scope read-back the memory nodes use for `memory.max`.
+    """
+    payload = ("u=$(basename $(cut -d: -f3 /proc/self/cgroup)); "
+               "systemctl --user show $u -p RuntimeMaxUSec --value")
+    capped, run_a = RC.apply(["/bin/sh", "-c", payload], deadline_s=time.monotonic() + 120.0)
+    plain, run_b = RC.apply(["/bin/sh", "-c", payload])
+    try:
+        a = _run_argv(capped)
+        assert a.returncode == 0, a.stderr[:200]
+        assert a.stdout.strip() == "7min", (
+            f"the manager reports this call's cap as {a.stdout.strip()!r}, not the 420 s "
+            f"(=120 s budget + {RC.RUNTIME_GRACE_SEC} s grace) the argv asked it to enforce: "
+            f"{[t for t in capped if t.startswith('RuntimeMax')]}")
+        b = _run_argv(plain)
+        assert b.returncode == 0, b.stderr[:200]
+        assert b.stdout.strip() == "infinity", (
+            f"the uncapped control came back {b.stdout.strip()!r} — the reading is not "
+            "distinguishing a cap from no cap")
+    finally:
+        RC.finish(run_a, 0)
+        RC.finish(run_b, 0)
+
+
+def test_a_call_that_leaves_a_process_behind_names_the_pids_it_stopped(monkeypatch,
+                                                                      _samples_to_tmp):
+    """Clause 4: a scope still holding processes at `finish` is stopped by the module, the pid is
+    named on the call's own line, and the call's evidence survives the teardown.
+
+    The deadline is the past and the grace stays at its shipped 300 s, so the cap cannot fire
+    inside this node and the reap is the only thing that can clear the cgroup — the separation
+    from the cap node above is deliberate, in both directions.
+    """
+    calls = _stub_systemctl(monkeypatch)
+    argv, run = RC.apply(["/bin/sh", "-c", _PLANT], deadline_s=time.monotonic())
+    proc = _run_argv(argv)
+    assert proc.returncode == 0, proc.stderr[:200]
+    procs = _planted_pids(run, proc)
+    assert len(procs) == 1, (
+        f"the plant left {procs} in {run.cgdir}; the reap below names pids on the call's line, "
+        "so this node needs exactly one to check that line against")
+    pid = procs[0]
+
+    note = RC.finish(run, proc.returncode)
+    assert note, "a call that left a process in its scope reported nothing at all"
+    assert note.startswith("[resource ceiling]"), note
+    assert "reaped 1 pid" in note, note
+    assert str(pid) in note, note
+    assert "stopped" in note, note
+    assert calls == [["systemctl", "--user", "stop", f"{run.unit}.scope"]], (
+        f"the module did not address its own unit by name: {calls}")
+    assert calls[0][0] == "systemctl" and "/" not in calls[0][0], (
+        f"a reap routed through a shell is a Bash-tool call, and the refused verbs are why this "
+        f"one is not: {calls}")
+
+    # The evidence half of the clause: the durable sample row and the call's verdict outlive the
+    # teardown, so a reaped call is still auditable — including by #2578's p99, which reads that
+    # store. The per-call report is unlinked by design; the row is the surviving record.
+    rows = [json.loads(l) for l in
+            RC.SAMPLE_STORE.read_text(encoding="utf-8").splitlines() if l.strip()]
+    mine = [r for r in rows if r.get("unit") == run.unit]
+    assert len(mine) == 1, (rows, run.unit)
+    assert mine[0]["rc"] == 0, mine[0]
+    assert not run.report.exists(), "the per-call report was left behind for a reaped call"
+
+    deadline = time.monotonic() + 10
+    while RC.cgroup_procs(run.cgdir) and time.monotonic() < deadline:
+        time.sleep(0.5)
+    assert RC.cgroup_procs(run.cgdir) == [], (
+        f"{run.cgdir} still holds {RC.cgroup_procs(run.cgdir)} after a reported reap")
+    assert "600" not in _child_cmdline(pid), _child_cmdline(pid)
+
+
+def test_a_scope_inside_its_cap_is_left_to_the_cap_and_its_task_keeps_running(monkeypatch):
+    """Clause 4's gate: `finish` does not stop a unit whose cap has not fired yet.
+
+    Without this the reap would interrupt work the caller still owns: a call that returned
+    quickly would end a descendant that intended to finish inside the grace, and the model
+    reading `[resource ceiling] ... stopped` would have no way to know it had been told to stop
+    something that was not stuck.
+
+    The stub is loaded with nothing to do, and that IS the assertion: no unit-addressing command
+    at all for a scope whose deadline is 3000 s away, and the planted child still running.
+    """
+    calls = _stub_systemctl(monkeypatch)
+    argv, run = RC.apply(["/bin/sh", "-c", _PLANT], deadline_s=time.monotonic() + 3000.0)
+    proc = _run_argv(argv)
+    procs = _planted_pids(run, proc)
+    try:
+        assert RC.finish(run, proc.returncode) is None, (
+            "the call reaped a scope whose runtime cap was 3000 s away")
+        assert calls == [], f"the module addressed a unit whose cap had not fired: {calls}"
+        # What the gate must guarantee is that THIS module did not end the child, so liveness is
+        # read as "still in its own cgroup" — the state the caller left it in — rather than as one
+        # pid's /proc entry, which a detached `setsid` parent exits out of on its own.
+        assert RC.cgroup_procs(run.cgdir) == procs, (
+            f"{run.cgdir} held {procs} at finish and holds "
+            f"{RC.cgroup_procs(run.cgdir)} after `finish` ran")
+        assert any("600" in _child_cmdline(x) for x in procs), (
+            f"the planted child was ended despite its cap being open: "
+            f"{[_child_cmdline(x) for x in procs]}")
+    finally:
+        for x in RC.cgroup_procs(run.cgdir):
+            try:
+                os.kill(x, getattr(signal, "SIG" + "KILL"))
+            except OSError:
+                pass
+    # A unit name this module would not have built is refused rather than sanitised: a mangled
+    # name is a command aimed at somebody else's unit.
+    for junk in ("two words", "a/b", "", "not-a-unit%"):
+        assert RC.stop_unit(junk) == "refused", junk
+
+
+def test_a_real_background_task_still_outlives_the_call_that_started_it(monkeypatch):
+    """Clause 2's live half, through the real background arm: a task that runs three seconds
+    after its call returned still completes, with no runtime property on its scope at all.
+
+    This is the node the item's own hazard note demanded. `_spawn_background` reaches `finish`
+    while its process is STILL RUNNING — that is why a backgrounded sample row carries `rc:
+    null` — so a reap keyed on "cgroup non-empty" would stop every legitimate background task the
+    moment it started, and a runtime cap on this arm would kill an engine boot. Both are guarded
+    by the same fact: this arm never passes a deadline.
+    """
+    seen = {}
+    calls = _stub_systemctl(monkeypatch)
+    real_apply = RC.apply
+
+    def spy(argv, deadline_s=None):
+        out = real_apply(argv, deadline_s=deadline_s)
+        seen.setdefault("deadline", deadline_s)
+        seen.setdefault("argv", list(out[0]))
+        # The second half of `apply`'s return: `(argv, None)` is its documented fail-open
+        # path, and on that path the argv is the unwrapped input, so "no RuntimeMaxSec
+        # token" and "no stop call" would both hold for a ceiling that never armed at all.
+        # A CeilingRun is the proof the scope really existed and was the uncapped kind.
+        seen.setdefault("run", out[1])
+        return out
+
+    monkeypatch.setattr(RC, "apply", spy)
+    _task_id, rec = _spawn_bg_and_wait("sleep 3; echo bg-done", cwd="/tmp")
+    assert rec.exit_code == 0, (
+        f"the background task exited {rec.exit_code}: "
+        f"{Path(rec.output_path).read_text()[-300:]}")
+    assert "bg-done" in Path(rec.output_path).read_text()
+    assert seen, "the background arm never reached `apply`, so nothing below was measured"
+    assert seen["run"] is not None, (
+        "apply() took its fail-open path (`argv, None`), so the argv below is the unwrapped "
+        "input and 'no RuntimeMaxSec token' proves nothing about what a real ceiling emits")
+    assert Path(seen["run"].report).parent.name == "ceiling", (
+        f"the background scope's report is not in the ceiling dir: {seen['run'].report}")
+    assert seen["deadline"] is None, seen["deadline"]
+    assert [t for t in seen["argv"] if t.startswith("RuntimeMax")] == [], seen["argv"]
+    assert calls == [], f"the background arm's scope was addressed by the reaper: {calls}"

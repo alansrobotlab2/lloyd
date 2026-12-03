@@ -82,6 +82,7 @@ import json
 import logging
 import os
 import signal
+import time
 from typing import Any
 
 from mcp.types import Tool
@@ -343,8 +344,14 @@ async def _bash(args: dict[str, Any]) -> str:
             # A bench or eval arm is not exempt — it is the path where a command runs on
             # the box's own resources while a grader waits, and the item scopes the
             # ceiling to "bench/eval arms included".
+            # #4807: the deadline is read here, where `timeout_s` is in scope, because
+            # `apply`/`scope_argv` have no idea what budget the caller decided on — and this
+            # arm is awaited by the same `wait_for(…, timeout_s)` below, so the same number is
+            # the right cap. A detached descendant therefore cannot outlive a budget the tool
+            # has already spent.
             sb_argv, ceiling_report = _resource_ceiling.apply(
-                _tool_sandbox.bwrap_argv(exec_command, cwd))
+                _tool_sandbox.bwrap_argv(exec_command, cwd),
+                time.monotonic() + timeout_s)
             proc = await asyncio.create_subprocess_exec(
                 *sb_argv,
                 stdout=asyncio.subprocess.PIPE,
@@ -379,8 +386,15 @@ async def _bash(args: dict[str, Any]) -> str:
             # read-only binds AND gets a bound on what its subtree may consume. The
             # ceiling is the other half of what this module's docstring says it is for:
             # a runaway command is not destructive-shaped, so no string guard sees it.
+            # #4807: and the deadline that makes the scope's lifetime finite. Until this line
+            # the ceiling bounded memory and tasks but never time, so a `nohup setsid sleep 600
+            # &` planted in one call stayed in that call's cgroup after the call returned and
+            # kept its unit `active/running` forever — the leak, and the source of the 1205
+            # failed ceiling units measured on 2026-12-03. `timeout_s` is this call's own
+            # wall-clock budget (:265), the same value the `wait_for` below counts down, and
+            # `RUNTIME_GRACE_SEC` is the module's single named grace on top of it.
             sb_argv, ceiling_report = await asyncio.to_thread(
-                _resource_ceiling.apply, sb_argv)
+                _resource_ceiling.apply, sb_argv, time.monotonic() + timeout_s)
             proc = await asyncio.create_subprocess_exec(
                 *sb_argv,
                 stdout=asyncio.subprocess.PIPE,
@@ -726,6 +740,16 @@ async def _spawn_background(command: str, description: str, cwd: str | None = No
         # the *record*, not the process tree, and nothing else bounded its consumption.
         # The scope is the same one a foreground call gets; `apply` does not add
         # `--die-with-parent`, which the path sandbox already withheld here.
+        #
+        # #4807 adds the deadline to the two FOREGROUND arms and pointedly not here: no number
+        # is available to pass (this path has no `timeout_s`, and the comment above is the
+        # reason — nothing is waiting for this task), and a fixed cap would kill exactly the
+        # work this arm exists for, including an engine boot or a monitor loop started with
+        # `run_in_background=true`. `apply`'s second argument is therefore `None` by omission,
+        # which is what makes `scope_argv` emit no `RuntimeMaxSec=` at all — and the same
+        # absence is what keeps `finish`'s reap off this scope, since a background task is
+        # still running when `finish` is called for it. A detached background task is bounded by
+        # MemoryMax/TasksMax, as before, and by nothing in time, as before.
         sb_argv, _ceiling_report = await asyncio.to_thread(
             _resource_ceiling.apply, sb_argv)
         proc = await asyncio.create_subprocess_exec(
