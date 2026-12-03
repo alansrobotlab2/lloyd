@@ -320,6 +320,14 @@ def pre_replay_block(round_id: str, *, rounds_dir: "Path | None" = None) -> "dic
     the worktree, so it carries the six figures and their status, and the full sample list
     stays in `pre_replay.json` beside it.
 
+    Which shape was read is itself part of the answer, under `projection`: `cli` for what
+    `behaviour_exhibit --candidate` writes, `manual` for a hand-replayed report whose figures
+    live in `rows[]` (#4796: the hand replay of the #4634 credential guard published
+    0/40850 beside a 1/1 control and projected as six nulls, because a mapping with no
+    `candidate` key is neither `absent` — somebody did run it — nor `unreadable` — the file
+    parsed), and `unknown` for a mapping that is neither, which now says so by name instead
+    of returning the same silent nulls.
+
     It is read at report time and consulted by no rung, which is the whole of #4074 step 5:
     publish the rate beside the verdict for ten qualifying rounds before anyone is allowed
     to refuse on it.
@@ -333,6 +341,11 @@ def pre_replay_block(round_id: str, *, rounds_dir: "Path | None" = None) -> "dic
             raise ValueError(f"expected a mapping, got {type(rep).__name__}")
     except (OSError, ValueError) as exc:
         return f"unreadable: {type(exc).__name__}: {exc}"
+    if not isinstance(rep.get("candidate"), dict):
+        # A hand-replayed report, or one in a shape this reader has never seen: both are
+        # projected by `alt_shape_preplay_block` at the foot of this module, where #4796's
+        # code lives so that no line number above this one moves.
+        return alt_shape_preplay_block(rep, path)
     cand = rep.get("candidate") or {}
     cor = rep.get("corpus") or {}
     ctl = rep.get("planted_control") or {}
@@ -354,6 +367,7 @@ def pre_replay_block(round_id: str, *, rounds_dir: "Path | None" = None) -> "dic
         "measured_at": rep.get("measured_at"),
         "report_path": str(path),
         "gated_on": None,
+        "projection": PREPLAY_SHAPE_CLI,
     }
 
 
@@ -3058,6 +3072,11 @@ class Gate:
             # only appeared on green gates would be missing on exactly the rounds whose
             # check was most worth measuring. Reading it changes no verdict (#4074 step 5).
             self.report.pre_replay = pre_replay_block(self.round_id)
+            # Spoken once per round, whatever the diff added. A round that proposed no check
+            # and so ran no replay has to be countable as an absent one, or #4074 step 5's
+            # tally of qualifying rounds is a count kept over silence. The line is the block
+            # read aloud and no rung reads its text: `gated_on` is in it for that reason.
+            print(pre_replay_report_line(self.report.pre_replay))
             self.end_live_strays()
             # A gate that stopped before the review rung judged nothing: the
             # prefetch leaves no event and spends no attempt.
@@ -6667,3 +6686,258 @@ def _name_flinched(ids: list[str], history: dict[str, int], runs: int) -> str:
     """`_name_ids` over the flinched nodes, each with its own count beside it."""
     return _name_ids([f"{n} ({history.get(n, 0)} of the last {runs} full runs)"
                       for n in ids])
+
+
+# ── pre-flight reports the CLI reader cannot express ─────────────────────────
+# These live at the foot of the module for the same reason the three functions above it
+# do: `architecture/*.md` anchors sentences into this file by line number, and
+# `tests/test_architecture_coverage_doc_claims.py` refuses an anchor that stops landing
+# inside the definition its own sentence names. Appending here moves no anchor above.
+#
+# Why a second shape exists at all. `behaviour_exhibit --candidate` scores a TURN-level
+# predicate over the session store, so a rule about a single tool argument — "does this
+# Bash call's args carry the aggregator credential" — cannot be written as a candidate spec
+# in the first place. SM_20261127_142043 replayed that predicate by hand over the same
+# corpus the shipped scan reads and published its own report: 0 firings over 40,850
+# recorded tool arguments, and 1 firing over 1 planted synthetic argument. The old reader
+# projected all of that as nulls, because its only two other answers are `absent` (nobody
+# ran a replay) and `unreadable` (somebody ran one and the artifact was lost), and neither
+# is true here. That null block is why #4074 step 5's corpus sat at zero usable rows across
+# 3,049 `gate.json` files while a real replay sat unread in the round directory beside it.
+
+#: The manual report's populations. One row each, per the shape SM_20261127_142043 wrote.
+PREPLAY_MANUAL_ROWS_KEY = "rows"
+
+#: The accepted NAMES for the planted-control row, matched against its `id` or `units` with
+#: punctuation folded to spaces. `planted control` is what SM_20261127_142043's
+#: `id: "planted-control"` folds to; a bare `planted` is accepted as the whole name for a
+#: report that labels its control row with nothing else.
+PREPLAY_CONTROL_NAMES = ("planted control", "control", "planted")
+
+#: How many of an unrecognised report's top-level keys the refusal names, so a reader can
+#: fix the artifact without opening it. Sorted, so the line is stable across runs.
+PREPLAY_UNKNOWN_KEYS_SHOWN = 8
+
+#: The three shapes a block can name. `projection` is the block saying which one it read:
+#: a figure with no shape beside it cannot be audited, because the two shapes disagree
+#: about what a zero means (see `_manual_preplay_block`).
+PREPLAY_SHAPE_CLI = "cli"
+PREPLAY_SHAPE_MANUAL = "manual"
+PREPLAY_SHAPE_UNKNOWN = "unknown"
+
+#: The one line the gate prints per round, before which every state word sits. Greppable by
+#: design: #4074 step 5's qualifying-round tally is a count over these lines.
+PREPLAY_LINE_PREFIX = "pre-flight:"
+
+
+def preplay_skeleton(*, projection: str, status: "str | None", report_path: str) -> dict:
+    """A block with every figure key present and every figure None.
+
+    All three projections start here, because the round record is read BY KEY:
+    `tests/test_automod_gate.py` asserts each name in `PRE_REPLAY_FIELDS` is in the block
+    whatever the artifact said, and a shape that omitted a key would read as a broken reader
+    rather than as a report that could not answer. `gated_on` is None in every one of them.
+    """
+    return {
+        "predicate_path": None, "candidate_id": None, "in_git_index": None,
+        "source": None, "corpus_fingerprint": None, "units_scanned": None,
+        "matches": None, "firing_rate": None, "status": status,
+        "planted_control": {"ok": None, "status": None, "traces": []},
+        "representability": None, "tree": None, "cache_hit": None,
+        "measured_at": None, "report_path": report_path, "gated_on": None,
+        "projection": projection,
+    }
+
+
+def row_count(value) -> "int | None":
+    """A manual row's `n` or `fired` as an int, or None when it is not a count.
+
+    The one manual report on disk writes `n` as an int and `fired` as a STRING (`"0"`,
+    `"1"`), and its `firing_rate` as the string `"0/40850"` — so the obvious parser,
+    `float(row["firing_rate"])`, dies on the exact artifact this branch exists to read, and
+    the rate is derived from the two counts instead. A value that is neither an int nor an
+    int-shaped string returns None, never 0: a 0 here would publish a measured-looking
+    firing rate that nobody measured.
+    """
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        return int(value) if value.is_integer() else None
+    if isinstance(value, str):
+        text = value.strip()
+        try:
+            return int(text)
+        except ValueError:
+            pass
+        try:
+            got = float(text)
+        except ValueError:
+            return None
+        return int(got) if got.is_integer() else None
+    return None
+
+
+def is_planted_control_row(row: dict) -> bool:
+    """Whether a hand-replayed row IS the planted control, judged on its `id` and `units`.
+
+    Two ways to get this wrong, failing in opposite directions. The per-row `planted` key
+    cannot be the test: in SM_20261127_142043 it is free prose ("a synthetic Bash argument
+    carrying the committed stand-in under the header") and it stands on the 40,850-record
+    row, so keying on its presence would take the corpus for the control and publish a
+    firing rate of 1.0. But matching the word anywhere is the worse error: a scanned row
+    whose units read "recorded tool arguments, planted stand-ins excluded" would then BE the
+    control, and its 40,850 units would leave the denominator without a sound — the same
+    mixed-population error this function exists to prevent, caused by its own test. So the
+    NAME is what counts: `id` or `units` has to begin with one of `PREPLAY_CONTROL_NAMES`,
+    which is what a control row does and a measured population does not. A report that names
+    its control some other way gets `planted_control.ok: null` and a status saying none was
+    found, which is visible, and never silently loses units.
+    """
+    for key in ("id", "units"):
+        text = re.sub(r"[^a-z0-9]+", " ", str(row.get(key) or "").lower()).strip()
+        if any(text == name or text.startswith(name + " ")
+               for name in PREPLAY_CONTROL_NAMES):
+            return True
+    return False
+
+
+def alt_shape_preplay_block(rep: dict, path: Path) -> dict:
+    """Project a report that is not the CLI's own shape. Never raises."""
+    rows = rep.get(PREPLAY_MANUAL_ROWS_KEY)
+    if isinstance(rows, list):
+        return manual_preplay_block(rep, rows, path)
+    return unknown_preplay_block(rep, path)
+
+
+def manual_preplay_block(rep: dict, rows: list, path: Path) -> dict:
+    """Project a hand-replayed report, whose figures live in `rows[]` — one row per population.
+
+    `units_scanned` sums `n` over the NON-control rows only. SM_20261127_142043 scanned
+    40,850 recorded tool arguments and one planted synthetic argument: two different units,
+    so 40,851 is a denominator no rate was computed on, and a reader who recomputes the
+    published fraction from the block's halves gets `0/40851` — the mixed-population error
+    `app/behaviour_exhibit.py` refuses by withholding the rate wholesale.
+
+    A manual zero IS published, which is where this shape deliberately differs from the CLI
+    one. `behaviour_exhibit` nulls a zero rate because for a *proposed* predicate, matching
+    nothing means the instrument never showed it can catch anything. A hand replay of a
+    guard that is already shipped is answering the opposite question — would it have blocked
+    an argument it should not have — and its report says so in its own rows
+    (`"firing_rate": "0/40850"`). The projection reproduces the fraction the row published
+    rather than inventing a withhold policy for somebody else's artifact, and it withholds
+    on the one condition the CLI reader withholds on too: no control that fired, no rate.
+
+    The control is derived, not read: this shape has no `planted_control` mapping, so the
+    row that names the control (`is_planted_control_row`) with `fired >= 1` is what makes it
+    `ok`. No such row is `ok: None` with a status that says the report carried no control —
+    never `ok: False`, which would accuse an instrument of failing a test it was never given.
+    """
+    block = preplay_skeleton(projection=PREPLAY_SHAPE_MANUAL, status="measured",
+                             report_path=str(path))
+    parsed = [(row_count(r.get("n")), row_count(r.get("fired")), r)
+              for r in rows if isinstance(r, dict)]
+    control = [(n, f, r) for n, f, r in parsed if is_planted_control_row(r)]
+    scanned = [(n, f, r) for n, f, r in parsed if not is_planted_control_row(r)]
+
+    ns = [n for n, _f, _r in scanned]
+    fires = [f for _n, f, _r in scanned]
+    units = sum(ns) if ns and all(v is not None for v in ns) else None
+    matches = sum(fires) if fires and all(v is not None for v in fires) else None
+    block["units_scanned"] = units
+    block["matches"] = matches
+    # `units` is 0 here only for an empty or wholly unreadable scan, and a 0 denominator has
+    # no rate: `None`, not the 0.0 that a truthiness test would have let through.
+    block["firing_rate"] = (round(matches / units, 6)
+                            if units and matches is not None else None)
+    block["measured_at"] = rep.get("ts") or rep.get("measured_at")
+    # The hand report's two prose fields are its own caveats — what was replayed, and that
+    # the corpus was needles-only — and they are the difference between 0/40850 meaning
+    # "the guard is safe" and meaning "the guard was never offered a live credential".
+    block["instrument"] = rep.get("instrument")
+    block["instrument_state"] = rep.get("state")
+
+    if len(control) > 1:
+        # Two populations claim to be the control. Choosing the first would decide the
+        # denominator by row order, and the rate would look like a measurement. The figures
+        # stay, the rate is withheld, and the row names say which two the report has to fix.
+        block["planted_control"] = {
+            "ok": None,
+            "status": (f"{len(control)} rows name the planted control: "
+                       f"{[str(r.get('id') or r.get('units')) for _n, _f, r in control]}"),
+            "traces": []}
+        block["status"] = ("instrument failure: more than one row names the planted control, "
+                           "so no denominator can be chosen between them")
+        block["firing_rate"] = None
+    elif control:
+        n, fired, row = control[0]
+        ok = fired is not None and fired >= 1
+        block["planted_control"] = {
+            "ok": ok,
+            "status": ("fired" if ok else
+                       ("DID NOT FIRE" if fired is not None else "unreadable `fired`")),
+            "traces": [{"name": str(row.get("id") or row.get("units") or "planted-control"),
+                        "matched": fired, "n": n,
+                        "firing_rate": row.get("firing_rate")}]}
+        if not ok:
+            block["status"] = ("instrument failure: the planted control row did not fire, "
+                               "so this predicate cannot catch the thing it claims to catch")
+    else:
+        block["planted_control"] = {
+            "ok": None, "status": "no planted-control row in the report", "traces": []}
+        block["status"] = ("instrument failure: the report names no planted-control row, so "
+                           "its rate is unmeasured rather than zero")
+    if units is None or matches is None:
+        block["status"] = (f"unreadable row counts: `n` or `fired` is not a count in "
+                           f"{len(parsed)} row(s)")
+    elif not block["planted_control"]["ok"]:
+        # One rule across both shapes: a published rate means a control that fired. The
+        # counts stay, because they are what an unproven instrument is evidence OF, and the
+        # withhold is what stops a never-tested predicate's zero from being summed into
+        # #4074 step 5's tally as though it were a measurement of safety.
+        block["firing_rate"] = None
+    return block
+
+
+def unknown_preplay_block(rep: dict, path: Path) -> dict:
+    """Name a report that is neither shape, instead of projecting it as silence.
+
+    Before #4796 a mapping with no `candidate` key produced the same all-null block as one
+    whose `candidate` was present but empty, so "the replay found nothing" and "the gate has
+    never seen this artifact" were one shape in `gate.json`. The figures stay null — there is
+    nothing honest to fill — but `projection: "unknown"` and a status naming the keys present
+    make it a fact about the document rather than a fact about the corpus.
+    """
+    keys = sorted(str(k) for k in rep)[:PREPLAY_UNKNOWN_KEYS_SHOWN]
+    return preplay_skeleton(
+        projection=PREPLAY_SHAPE_UNKNOWN,
+        status=(f"unrecognised report shape: no `candidate` mapping and no "
+                f"`{PREPLAY_MANUAL_ROWS_KEY}[]` list — top-level keys present: {keys}"),
+        report_path=str(path))
+
+
+def pre_replay_report_line(block: "dict | str") -> str:
+    """One line naming this round's pre-flight state, for the log and for no verdict.
+
+    Printed from `Gate.run`'s `finally` exactly once per round, whatever the diff: every
+    state has to be countable, including `absent`, because the only thing #4074 step 5 needs
+    before it can rule on a firing-rate bar is a tally of how many rounds published one.
+    Nothing parses this line — the block itself is the record — so `gated_on` is restated
+    here to keep the publish-only rule in front of anyone reading a gate's stdout.
+    """
+    if isinstance(block, str):
+        # The two string states carry the publish-only clause too. `absent` is the state a
+        # reader is most likely to assume cost something — no pre-flight ran, so maybe the
+        # round was refused for that — and it is the state #4074 step 5 has to count.
+        return f"{PREPLAY_LINE_PREFIX} {block} gated_on=None"
+    projection = block.get("projection") or PREPLAY_SHAPE_UNKNOWN
+    ctl = block.get("planted_control")
+    ctl_state = "not-supplied"
+    if isinstance(ctl, dict):
+        ctl_state = {True: "ok", False: "did-not-fire"}.get(ctl.get("ok"), "not-supplied")
+    line = (f"{PREPLAY_LINE_PREFIX} {projection} units_scanned={block.get('units_scanned')} "
+            f"firing_rate={block.get('firing_rate')} planted={ctl_state} gated_on=None")
+    if projection == PREPLAY_SHAPE_UNKNOWN:
+        line += f" status={block.get('status')}"
+    return line

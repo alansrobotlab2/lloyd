@@ -5652,7 +5652,7 @@ def test_a_pre_flight_report_that_cannot_be_read_is_recorded_as_unreadable(live_
 
 
 def test_the_block_is_recorded_even_when_a_rung_stopped_the_ladder(live_repo, monkeypatch,
-                                                                   tmp_path):
+                                                                   tmp_path, capsys):
     """A field that only appeared on green gates would be missing on the rounds that most
     need it.
 
@@ -5667,6 +5667,347 @@ def test_the_block_is_recorded_even_when_a_rung_stopped_the_ladder(live_repo, mo
                                                  "recovery", "static"]
     assert isinstance(rep["pre_replay"], dict)
     assert rep["pre_replay"]["units_scanned"] == 214512
+    # #4796 clause 4: the short-circuit route into `finally` speaks the line too. A round
+    # that stopped at `static` is a round with a pre-flight, and step 5's tally is a count
+    # over the line, so an absent line here would under-count exactly the red rounds.
+    out = [ln for ln in capsys.readouterr().out.splitlines()
+           if ln.startswith(G.PREPLAY_LINE_PREFIX)]
+    assert out == [f"{G.PREPLAY_LINE_PREFIX} cli units_scanned=214512 "
+                   f"firing_rate=0.005613 planted=ok gated_on=None"], out
+
+
+# ─── #4796: a hand-replayed pre-flight has to project its figures ──────────────────
+#
+# The process boundary is the same one the section above uses — a report written by a round's
+# own command, read minutes later by the gate out of a different tree — and the defect is in
+# the READER's vocabulary. `behaviour_exhibit --candidate` scores a turn-level predicate, so a
+# rule about a single tool argument cannot be written as a candidate spec at all: SM_20261127_142043
+# replayed its #4634 credential guard by hand and published its own report. The gate had two
+# answers for a file it could not parse as its own (`absent`, `unreadable: …`), both false, and
+# a third it never suspected — a mapping with unknown keys — which it returned as six nulls.
+# So the one real replay among 3,049 `gate.json` files contributed nothing to the corpus
+# #4074 step 5 is waiting on. These nodes drive the same real `Gate.run()` as the section
+# above, plus the direct call the item's acceptance check names.
+
+
+def _manual_pre_replay_doc() -> dict:
+    """The hand-replayed report `SM_20261127_142043` really wrote, transcribed verbatim.
+
+    Byte-equal to `~/.local/state/lloyd-automod/rounds/SM_20261127_142043/pre_replay.json`;
+    re-check the transcription from the repo root with
+
+        cd ~/lloyd && .venvs/lloyd/bin/python -c "
+        import sys, json, os; sys.path.insert(0, 'tests')
+        import test_automod_gate as T
+        p = os.path.expanduser('~/.local/state/lloyd-automod/rounds/SM_20261127_142043/pre_replay.json')
+        print(json.load(open(p)) == T._manual_pre_replay_doc())"
+
+    which prints `True`. Transcribed rather than read at test time because the round directory
+    is a live store a retention sweep may delete: a pin whose evidence object can expire in
+    silence is not a pin.
+
+    The types are the trap this fixture exists to keep. `n` is an int, but `fired` is a STRING
+    and so is the row's own `firing_rate` (`"0"`, `"0/40850"`, `"1"`, `"1/1"`), so the rate has
+    to be derived from the two counts rather than parsed off the fraction; and the control is a
+    ROW (`id: "planted-control"`) rather than the `planted_control` mapping the CLI writes, so
+    `ok` has to be derived too. The `planted` key that sits on BOTH rows is free prose, and the
+    prose on the 40,850-record row describes what *would* have been planted there.
+    """
+    return {
+        "head": "7a77ba08bad6fb04fc25c79955b3bea502cd8977",
+        "ts": "2026-11-27T15:02:46Z",
+        "instrument": "manual candidate replay (/tmp/preflight_4634.py). "
+                      "behaviour_exhibit --candidate was NOT run: it scores turn-level "
+                      "predicates over the session store and cannot express a rule over one "
+                      "tool argument, so the predicate was replayed by hand over the same "
+                      "corpus it reads.",
+        "state": "degraded (needles only): LLOYD_MCP_TOKEN unset and token_path() redirected "
+                 "to a missing directory, so the live credential was never read. The value "
+                 "half is an exact compare against the credential on file and cannot "
+                 "over-fire on anything that is not that value.",
+        "rows": [
+            {
+                "id": "recorded-tool-argument",
+                "n": 40850,
+                "fired": "0",
+                "pred": "the shipped scan's lloyd-aggregator-credential row flags this "
+                        "argument",
+                "units": "recorded tool arguments in ~/lloyd-data/sessions",
+                "tree": "live session store, read-only",
+                "planted": "a synthetic Bash argument carrying the committed stand-in under "
+                           "the header",
+                "firing_rate": "0/40850",
+                "live_rejected": True,
+            },
+            {
+                "id": "planted-control",
+                "n": 1,
+                "fired": "1",
+                "pred": "the row denies the stand-in under X-Lloyd-Aggregator-Token",
+                "units": "planted synthetic arguments",
+                "tree": "this round's tree",
+                "planted": "the committed 43-char stand-in",
+                "firing_rate": "1/1",
+                "live_rejected": True,
+            },
+        ],
+        "scan": {"session_files": 1500, "tool_calls": 40850,
+                 "truncated_at_budget": False, "malformed": 0},
+    }
+
+
+def test_a_hand_replayed_pre_flight_projects_its_real_figures(tmp_path):
+    """#4796 clauses 1 and 2 (manual half): the figures fill, and the shape says its name.
+
+    This is the item's acceptance check itself — the call that returns six nulls at HEAD.
+    `firing_rate` is asserted equal to `0.0` and never by truthiness: zero is the honest
+    answer for a credential guard offered 40,850 recorded arguments and is the result the
+    round ran the replay to obtain, so a `if block["firing_rate"]:` test would fail on the
+    one figure that matters (the CLI node above already asserts `== 0.005613` for the same
+    reason).
+    """
+    _write_pre_replay(tmp_path, _manual_pre_replay_doc())
+    block = G.pre_replay_block("SM_TEST", rounds_dir=tmp_path / "rounds")
+    assert isinstance(block, dict), f"a round that ran a replay must not read as: {block!r}"
+    assert block["projection"] == "manual", block["projection"]
+    assert block["units_scanned"] == 40850, (
+        "the planted control's n: 1 is a different unit of measurement and must never enter "
+        "the denominator the published rate was computed on")
+    assert block["firing_rate"] == 0.0, block["firing_rate"]
+    assert block["matches"] == 0
+    assert block["planted_control"]["ok"] is True
+    assert block["planted_control"]["status"] == "fired"
+    # The control's own published fraction rides along as prose, so a reader can see the
+    # 1/1 without being handed a second fraction to confuse with the corpus's.
+    assert block["planted_control"]["traces"][0]["firing_rate"] == "1/1"
+    # The report's two prose caveats survive: what was replayed, and that the corpus was
+    # needles-only. 0/40850 read without the second one means "safe"; with it, it means
+    # "never offered a live credential", which is a different claim entirely.
+    assert block["instrument"].startswith("manual candidate replay")
+    assert block["instrument_state"].startswith("degraded (needles only)")
+    assert block["gated_on"] is None
+    for key in G.PRE_REPLAY_FIELDS:
+        assert key in block, f"the manual block dropped a figure every reader expects: {key}"
+
+
+def test_the_planted_control_row_never_enters_the_scanned_denominator(tmp_path):
+    """#4796 clause 1's denominator rule, on a document that can actually tell it apart.
+
+    The shipped report has one scanned row, so `sum over scanned rows` and `first row` agree
+    on it and a node that only asserted 40850 would pass for a reader that simply took
+    `rows[0]`. Here a second scanned population (`500` Write arguments, 5 firings) is added
+    beside the same control: the sum has to reach 41,350 and still exclude the control's 1,
+    and a control that fires once must not appear in the rate's numerator.
+    """
+    doc = _manual_pre_replay_doc()
+    doc["rows"].append({"id": "recorded-write-argument", "n": 500, "fired": "5",
+                        "units": "recorded Write arguments",
+                        "tree": "live session store, read-only",
+                        "firing_rate": "5/500", "live_rejected": True})
+    _write_pre_replay(tmp_path, doc)
+    block = G.pre_replay_block("SM_TEST", rounds_dir=tmp_path / "rounds")
+    assert block["projection"] == "manual"
+    assert block["units_scanned"] == 41350, block["units_scanned"]
+    assert block["matches"] == 5, block["matches"]
+    assert block["firing_rate"] == round(5 / 41350, 6), block["firing_rate"]
+    assert block["planted_control"]["ok"] is True
+
+
+def test_a_manual_report_that_names_no_control_row_says_so_instead_of_failing_one(tmp_path):
+    """#4796 clause 1's control rule, negative half: an absent control is None, never False.
+
+    `ok: False` is an accusation — the predicate was handed a violation and missed it — and a
+    report that never carried a violation cannot be accused of anything. So the block says
+    the control is missing, withholds the rate the same way the CLI reader does for an
+    instrument that cannot catch a violation, and keeps the counts, which are what the
+    unproven instrument is evidence of.
+    """
+    doc = _manual_pre_replay_doc()
+    doc["rows"] = [r for r in doc["rows"] if r["id"] != "planted-control"]
+    _write_pre_replay(tmp_path, doc)
+    block = G.pre_replay_block("SM_TEST", rounds_dir=tmp_path / "rounds")
+    assert block["planted_control"]["ok"] is None, block["planted_control"]
+    assert "planted-control" in block["planted_control"]["status"], block["planted_control"]
+    assert block["status"].startswith("instrument failure"), block["status"]
+    assert block["firing_rate"] is None, "no fired control means no published rate"
+    assert block["units_scanned"] == 40850 and block["matches"] == 0
+
+
+def test_the_cli_shape_still_projects_as_cli_with_its_six_figures_unchanged(tmp_path):
+    """#4796 clause 2 (cli half): teaching the reader a second shape moved none of the first.
+
+    `_pre_replay_doc()` is the `--emit-report` document the nodes above use, and every figure
+    asserted here is the value they already assert. The only new fact is `projection`, which
+    names which reader ran — the difference between a rate a candidate spec produced and one
+    a person produced by hand, which #4074 step 5's future bar has to be able to tell apart.
+    """
+    _write_pre_replay(tmp_path, _pre_replay_doc())
+    block = G.pre_replay_block("SM_TEST", rounds_dir=tmp_path / "rounds")
+    assert block["projection"] == "cli", block["projection"]
+    assert block["predicate_path"].endswith("candidate-edit-after-rollback.yaml")
+    assert block["corpus_fingerprint"] == "sha256:aaaabbbbccccdddd1111222233334444"
+    assert block["units_scanned"] == 214512 and block["firing_rate"] == 0.005613
+    assert block["matches"] == 1204
+    assert block["planted_control"]["ok"] is True
+    assert block["planted_control"]["status"] == "fired"
+    assert block["representability"].startswith("a rollback followed by a Write")
+    assert block["cache_hit"] is False and block["tree"] == "worktree"
+    assert block["gated_on"] is None
+
+
+def test_a_mapping_that_is_neither_shape_projects_as_unknown_and_not_as_silence(tmp_path):
+    """#4796 clause 3: the third shape says which shape it is, and still never raises.
+
+    At HEAD `{"foo": 1}` came back as a dict of nulls — indistinguishable from a replay that
+    genuinely measured nothing, which is the confusion that hid the #4634 figures. The figures
+    stay null, because there is no honest value to put in them, but `projection` names the
+    shape and the status lists the keys it did find, so the artifact is diagnosable from
+    `gate.json` alone.
+    """
+    _write_pre_replay(tmp_path, {"foo": 1})
+    block = G.pre_replay_block("SM_TEST", rounds_dir=tmp_path / "rounds")
+    assert isinstance(block, dict), f"a stray mapping must not read as: {block!r}"
+    assert block["projection"] == "unknown", block["projection"]
+    assert block["units_scanned"] is None and block["firing_rate"] is None
+    assert block["planted_control"]["ok"] is None
+    assert "foo" in block["status"] and "candidate" in block["status"], block["status"]
+    for key in G.PRE_REPLAY_FIELDS:
+        assert key in block, f"the unknown block dropped a figure every reader expects: {key}"
+    assert block["gated_on"] is None
+
+
+@pytest.mark.parametrize("shape,expected", [
+    ("absent", "absent"), ("cli", "cli"), ("manual", "manual"),
+    ("unknown", "unknown"), ("unreadable", "unreadable"),
+])
+def test_the_gate_prints_exactly_one_pre_flight_line_per_round(live_repo, monkeypatch,
+                                                               tmp_path, capsys, shape,
+                                                               expected):
+    """#4796 clause 4: the state is spoken once per round, unconditionally, and gates nothing.
+
+    Unconditional on purpose. The item's clause asked for the line on a diff that adds a
+    rung, guard or eval arm, and no such detector exists anywhere in the gate — but the
+    detector is not what #4074 step 5 needs: it needs a count of how many rounds have a
+    pre-flight at all, which is a number over every round including the ones that proposed
+    nothing. A round that ran none must be countable as having run none.
+
+    Every stub rung keeps its verdict and `gated_on` stays None in every arm, including the
+    refusal-shaped ones, so the line cannot quietly become an eleventh rung whose bar nobody
+    set. The `manual` arm is also where `gate.json` is checked end to end: the real
+    `to_dict()` carries the filled figures, not the nulls the same document produced at HEAD.
+    """
+    if shape == "absent":
+        (tmp_path / "rounds").mkdir(parents=True)
+    elif shape == "unreadable":
+        _write_pre_replay(tmp_path, None, raw='{"rows": [')
+    elif shape == "unknown":
+        _write_pre_replay(tmp_path, {"foo": 1})
+    else:
+        _write_pre_replay(tmp_path, _pre_replay_doc() if shape == "cli"
+                          else _manual_pre_replay_doc())
+    rep = _run_the_real_ladder(live_repo, monkeypatch, tmp_path)
+    out = [ln for ln in capsys.readouterr().out.splitlines()
+           if ln.startswith(G.PREPLAY_LINE_PREFIX)]
+    assert len(out) == 1, f"the gate speaks the pre-flight once per round, got {out}"
+    assert out[0].startswith(f"{G.PREPLAY_LINE_PREFIX} {expected}"), out[0]
+    assert "gated_on=None" in out[0], out[0]
+    assert rep["ok"] is True, rep
+    assert [r["name"] for r in rep["rungs"]] == list(RUNGS)
+    assert all(r["ok"] for r in rep["rungs"])
+    if shape in ("manual", "cli", "unknown"):
+        block = rep["pre_replay"]
+        assert isinstance(block, dict), f"a file that exists must never read as: {block!r}"
+        assert block["projection"] == shape, block["projection"]
+        assert block["gated_on"] is None
+        if shape == "manual":
+            assert block["units_scanned"] == 40850 and block["firing_rate"] == 0.0
+            assert block["planted_control"]["ok"] is True
+        elif shape == "cli":
+            assert block["units_scanned"] == 214512 and block["firing_rate"] == 0.005613
+        else:
+            assert block["units_scanned"] is None and block["firing_rate"] is None
+    elif shape == "absent":
+        assert rep["pre_replay"] == "absent", rep["pre_replay"]
+    else:
+        assert str(rep["pre_replay"]).startswith("unreadable:"), rep["pre_replay"]
+
+
+def test_a_scanned_row_that_mentions_planted_material_is_not_the_control(tmp_path):
+    """The dangerous direction of the control test: a measured row losing its units.
+
+    `is_planted_control_row` must not fire on the WORD `planted` sitting inside a scanned
+    population's prose. SM_20261127_142043's own `planted` note is exactly that kind of
+    prose, and a second corpus row whose `units` mention planted stand-ins is the realistic
+    way to write this report — "recorded tool arguments, planted stand-ins excluded". If the
+    matcher accepted that as the control, this row's 40,000 units would vanish from the
+    denominator and the published rate would still look like a measurement, which is the very
+    mixed-population error the denominator rule exists to stop.
+    """
+    doc = _manual_pre_replay_doc()
+    doc["rows"][0]["units"] = "recorded tool arguments, planted stand-ins excluded"
+    _write_pre_replay(tmp_path, doc)
+    block = G.pre_replay_block("SM_TEST", rounds_dir=tmp_path / "rounds")
+    assert block["units_scanned"] == 40850, (
+        "a scanned row that merely mentions planted material was read as the control, and its "
+        "units left the denominator in silence")
+    assert block["firing_rate"] == 0.0 and block["matches"] == 0
+    assert block["planted_control"]["ok"] is True
+
+
+def test_two_rows_naming_the_control_withhold_the_rate_instead_of_choosing_one(tmp_path):
+    """Ambiguity is refused, not resolved by row order.
+
+    A second control-named row makes the denominator a matter of which row the reader
+    happened to meet first, so the rate would be an artefact of ordering. The counts stay and
+    the status names both rows; `ok` is None, because two rows claiming to be the control is a
+    defect in the document, not an instrument that missed a violation.
+    """
+    doc = _manual_pre_replay_doc()
+    doc["rows"].append({"id": "planted-standin", "n": 3, "fired": "3",
+                        "units": "planted control variants", "firing_rate": "3/3"})
+    _write_pre_replay(tmp_path, doc)
+    block = G.pre_replay_block("SM_TEST", rounds_dir=tmp_path / "rounds")
+    assert block["planted_control"]["ok"] is None, block["planted_control"]
+    assert "planted-control" in block["planted_control"]["status"]
+    assert "planted-standin" in block["planted_control"]["status"]
+    assert block["status"].startswith("instrument failure"), block["status"]
+    assert block["firing_rate"] is None, "a denominator chosen by row order is no measurement"
+    assert block["units_scanned"] == 40850, block["units_scanned"]
+
+
+def test_the_skill_reference_documents_the_manual_shape_the_gate_accepts():
+    """#4796 clause 5: the accepted shape has to exist in the prose a round reads.
+
+    The manual shape has no writer in this repo — no command emits `rows[]`, which is the
+    point of it — so the only thing standing between a round and a guessed artifact is this
+    section of `pre-flight-replay.md`. That makes the section the graded surface: a reader
+    that dropped `fired`, or accepted the control by any name, would still ship green code
+    while teaching every later round to write a report this projection cannot read.
+    `SKILL.md` is the wrong place for it (`SKILL_BODY_CHAR_CAP`, and the cap refuses any
+    growth of that file), so this node also proves the shape is documented in the sibling and
+    not smuggled into the indexed body.
+    """
+    from tests.board_presence import vault_root
+    folder = vault_root() / "skills" / "automod-change-own-code"
+    if not folder.is_dir():
+        pytest.skip(f"no skill folder in this vault: {folder}")
+    doc = folder / "pre-flight-replay.md"
+    assert doc.is_file(), f"the manual shape has no documented home: {doc}"
+    body = doc.read_text(encoding="utf-8")
+    assert "## What the gate does with the file" in body, "the section was renamed"
+    section = body.split("## What the gate does with the file", 1)[1].split("\n## ", 1)[0]
+    # Folded, because the paragraph re-wraps and a prose pin that breaks on a newline is a
+    # pin on layout. What has to survive a re-wrap is the names, not the line lengths.
+    flat = " ".join(section.split())
+    for needle in (
+            '"projection": "cli"', '"projection": "manual"', '"projection": "unknown"',
+            "`rows`", "no `candidate` key", "`n`", "`fired`", "planted control",
+            "sum(n)", "**non-control rows only**", "40850", "not `40851`",
+            "never a silent `false`", '"absent"', "unreadable"):
+        assert needle in flat, (
+            f"the gate's own reader produces it but the section no longer names it: {needle!r}")
+    # The one line the gate prints is documented where a round would look for its meaning.
+    assert "gated_on=None" in flat, "the printed line is undocumented"
 
 
 # ─── #4483: one gate run is graded on one contract, fixed at its first read ────────────
