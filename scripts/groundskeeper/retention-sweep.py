@@ -5326,7 +5326,8 @@ def _injection_canary_line(p: dict) -> str:
 # printed lines, not that list.)
 # ---------------------------------------------------------------------------
 #
-# `<data root>/_pipeline/ceiling/ceiling-samples.jsonl` is the store #2924 created so the
+# `<data root>/_pipeline/ceiling-samples.jsonl` — one segment, NOT inside `ceiling/`, which
+# holds only the `.report` files (#4205's store 29) — is the store #2924 created so the
 # owed p99 re-derivation has a population: `agent_mcp/_resource_ceiling.py::finish` appends
 # exactly one row per completed Bash call — `ts`, `rc`, the peak RSS and peak task count of
 # that call's cgroup, the cap it ran under, and which of the two counters measured them —

@@ -210,8 +210,12 @@ def rs(tmp_path, monkeypatch):
         # by are that the sweep creates nothing where it prunes (#2354 — `_append_sample`
         # owns the mkdir) and that the absent case reports without raising. The one path
         # redirects the whole store; `_rewrite_live_ledger` writes its temp file beside it,
-        # so the graft lands in tmp too.
-        ("CEILING_SAMPLES_FILE", "ceiling/ceiling-samples.jsonl", False),
+        # so the graft lands in tmp too. Single segment because that IS the production
+        # shape: `samples_path` returns `<data root>/_pipeline/ceiling-samples.jsonl`, so
+        # the leaf's parent is the redirected root itself — nesting it under a `ceiling/`
+        # here would graft a path no root can produce through that resolver (store 29's
+        # `CEILING_REPORT_DIR` below is the directory that owns `ceiling/`).
+        ("CEILING_SAMPLES_FILE", "ceiling-samples.jsonl", False),
         # #3188's per-arm tool-call captures. The production root is
         # `<data root>/logs/services` — two segments — but the mkdir below has no
         # `parents=True`, so a two-segment name here would raise FileNotFoundError out of
@@ -286,8 +290,10 @@ def rs(tmp_path, monkeypatch):
         # #3188's capture store and #3499's memory-graph store use. Single segment for their
         # reason too: the mkdir below has no `parents=True`, and the production path
         # (`<data root>/_pipeline/ceiling`) is two segments deep. It is NOT the same directory
-        # as store 19's `CEILING_SAMPLES_FILE` above (that file sits one level UP, in
-        # `_pipeline/`), so the two redirects are independent by construction.
+        # as store 19's `CEILING_SAMPLES_FILE` above — in PRODUCTION that file sits one level
+        # UP, in `_pipeline/`, beside this directory rather than inside it — so the two
+        # redirects are independent by construction, and store 19's fixture leaf is the
+        # single segment `ceiling-samples.jsonl` for exactly that reason.
         ("CEILING_REPORT_DIR", "ceiling-reports", True),
         # Store 30 (#4206), the fact write-gate's decision journal. A FILE and deliberately
         # NOT created, for store 14's and store 26's reason: an absent journal is the state of
@@ -10815,7 +10821,8 @@ def test_the_injection_canary_store_prints_twelfth_last_and_survives_the_refusal
 #
 # `agent_mcp/_resource_ceiling.py` appends one row per completed Bash call — the peak RSS
 # and peak task count of that call's cgroup against the caps it ran under — into
-# `<data root>/_pipeline/ceiling/ceiling-samples.jsonl`. That store is the population
+# `<data root>/_pipeline/ceiling-samples.jsonl` — one segment, beside the `ceiling/` report
+# dir rather than inside it. That store is the population
 # #2578's owed p99 re-derivation is waiting on, and it exists because the same numbers used
 # to go only to a logger that reaches no file: `grep -c "resource ceiling sample"` over
 # `~/lloyd-data/logs/mcp.log`, its ten rotations and `logs/lloyd-agent-worker.log` is 0 in
@@ -10855,7 +10862,7 @@ def _ceiling_row(days_ago: float, *, unit: str = "unit.test", rc: int = 0,
 NOW_EPOCH = time.time()
 
 
-def test_the_sample_store_is_the_writers_own_path_and_horizon(rs):
+def test_the_sample_store_is_the_writers_own_path_and_horizon(rs, tmp_path):
     """Clause 5's mechanism, at the seam: the sweep prunes the file the WRITER writes, on
     the horizon the WRITER holds — both imported, neither restated.
 
@@ -10879,10 +10886,15 @@ def test_the_sample_store_is_the_writers_own_path_and_horizon(rs):
     assert rs._CEILING_MODULE.samples_path is RC.samples_path, (
         "the sweep holds its own copy of the path resolver instead of the writer's")
     assert rs.CEILING_SAMPLES_FILE.name == "ceiling-samples.jsonl", rs.CEILING_SAMPLES_FILE
-    # The fixture redirects the store under tmp_path, so the leaf it lands on is the
-    # writer's own `ceiling/` directory; the `_pipeline` leg of the layout is the writer's
-    # resolver's answer for an unredirected root, pinned by the assertion after this one.
-    assert rs.CEILING_SAMPLES_FILE.parent.name == "ceiling", rs.CEILING_SAMPLES_FILE
+    # The fixture grafts the leaf directly under tmp_path, which is the writer's ONE-segment
+    # shape, so the parent leg here is the redirected root itself and says nothing about the
+    # layout. Two things pin the layout instead: that the graft really is that single segment
+    # (so nobody can quietly re-nest it under a `ceiling/` directory and make the next line
+    # measure the fixture rather than the writer), and that the writer's resolver answers
+    # `_pipeline` for the very root this fixture redirects to — not just for the
+    # `/some/root` example after this one.
+    assert rs.CEILING_SAMPLES_FILE.parent == tmp_path, rs.CEILING_SAMPLES_FILE
+    assert RC.samples_path(tmp_path).parent.name == "_pipeline", RC.samples_path(tmp_path)
     # The resolver answers for any root, which is what lets the sweep hand it its own
     # `DATA_ROOT` (env, then tree, then home) and still land on the writer's layout.
     assert RC.samples_path(Path("/some/root")) == \
@@ -10901,6 +10913,66 @@ def test_the_sample_store_is_the_writers_own_path_and_horizon(rs):
     assert not rs.CEILING_SAMPLES_FILE.exists(), (
         "importing the sweep created the writer's store — #2354: absent means never "
         "measured, and `_append_sample` owns the mkdir")
+
+
+def test_the_prose_states_the_store_path_the_writer_resolves_to():
+    """#4733: the prose that tells a reader where this store lives states the path the
+    writer's resolver returns — and the expected spelling is DERIVED from that resolver, so
+    the sentence cannot rot away from the code again without reddening here.
+
+    Three statements in this repository put the row file one directory deeper than the
+    writer ever puts it: store 19's section comment in `scripts/groundskeeper/retention-sweep.py`,
+    the store-19 header comment in this file just above, and this file's own fixture redirect
+    leaf. `samples_path` returns `<root>/_pipeline/ceiling-samples.jsonl`, so the file's
+    parent leg is always `_pipeline`; the extra leg is store 29's report directory
+    (`REPORT_DIR`), which holds the `.report` files and nothing else. #4556 had already
+    corrected the vault's store table, which left the code contradicting the table a reader is
+    told to trust, and the fixture leaf was the load-bearing case: grafting the store two legs
+    deep is what let the assertion above pin the fixture's own directory instead of the
+    writer's layout. `git grep -n` for the nested spelling returned 3 hits before this item
+    and 0 after it.
+
+    Nothing here types the layout. The stated form is `<data root>/` plus whatever
+    `samples_path` puts under a root, and the forbidden form is built the same way — restating
+    either would recreate the two-owners-of-one-path failure this store already pins out
+    (#1444, and the `VOICE_TURNS_FILE` node's "built FROM the writer's own resolver, not
+    restated here"). The last block asks the resolver the question the `samples_path`
+    docstring answers — is the row file a SIBLING of the report directory or a child of it —
+    so that sentence is graded by behaviour rather than by its own wording.
+    """
+    probe = Path("/probe/root")
+    stated = "<data root>/" + RC.samples_path(probe).relative_to(probe).as_posix()
+    nested = RC.REPORT_DIR.name + "/" + RC.samples_path(probe).name
+    assert stated == "<data root>/_pipeline/ceiling-samples.jsonl", stated
+
+    sweep = _SCRIPT.read_text(encoding="utf-8")
+    own = Path(__file__).resolve().read_text(encoding="utf-8")
+    writer = Path(RC.__file__).resolve().read_text(encoding="utf-8")
+
+    # Store 19's section comment in the sweep, sliced between its own header and store 20's.
+    start = sweep.index("# Store 19:")
+    para = sweep[start:sweep.index("# Store 20 (", start)]
+    assert stated in para, (
+        "store 19's section comment no longer states the path `samples_path` returns, so a "
+        "reader following it would look in a directory that holds only `.report` files")
+    # This file's own store-19 header comment, up to the blank line that ends the block.
+    head = own.index("#2924 store 19")
+    assert stated in own[head:own.index("\n\n", head)], (
+        "this file's store-19 header no longer states the resolver's own path")
+
+    for name, text in (("scripts/groundskeeper/retention-sweep.py", sweep),
+                       ("tests/test_retention_sweep.py", own),
+                       ("agent_mcp/_resource_ceiling.py", writer)):
+        assert nested not in text, (
+            f"{name} re-nests the row store inside the report directory — the layout no root "
+            "can produce through `samples_path`, which is how #4733 started")
+
+    # The docstring's claim, asked of the resolver: the row file's parent is `_pipeline`, the
+    # same leg `REPORT_DIR` hangs off, and it is not the report directory itself — sibling,
+    # not child. One segment, exactly as the two comments above now say.
+    assert RC.samples_path(probe).parent == probe / "_pipeline", RC.samples_path(probe)
+    assert RC.REPORT_DIR.parent.name == RC.samples_path(probe).parent.name == "_pipeline"
+    assert RC.samples_path(probe).parent != RC.REPORT_DIR
 
 
 def test_the_sweep_prunes_ceiling_rows_past_the_horizon_and_keeps_every_other_kind(rs):
@@ -10944,8 +11016,15 @@ def test_the_sweep_prunes_ceiling_rows_past_the_horizon_and_keeps_every_other_ki
     survivors = [json.loads(l) for l in store.read_text().splitlines() if l.strip()]
     units = [r["unit"] for r in survivors]
     assert units == ["recent.unit", "undated.unit", "newest.unit"], units
-    assert not [p for p in store.parent.iterdir() if p != store], (
-        "the rewrite left a temp file beside the store")
+    # The scratch this routine can leave behind has exactly one name: `_rewrite_live_ledger`
+    # writes `.<leaf>.archiving` into `store.parent` and renames it over the store. Since the
+    # fixture's leaf now sits directly under the shared tmp root — production's own
+    # one-segment shape — "nothing else in this directory" is no longer a statement about the
+    # rewrite: every other store's redirect is legitimately in there. The store's own scratch
+    # is not, and a rename that failed after the write is what this catches.
+    assert not [p for p in store.parent.iterdir()
+                if p.name == f".{store.name}.archiving"], (
+        "the rewrite left its .archiving scratch beside the store")
     done = rs._ceiling_samples_line(applied)
     assert "pruned" in done and "would" not in done, done
     assert f"{applied['before']} \u2192 {applied['after']} bytes live" in done, done

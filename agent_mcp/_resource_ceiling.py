@@ -202,9 +202,10 @@ def samples_path(data_root: "str | os.PathLike[str] | None" = None) -> Path:
     `DATA_ROOT` by three rules (an env override, then the tree, then home) and then redirects
     it under a test; a sweep that pruned whatever root this module happened to import into
     would be pruning a tree its own report does not name — the mistake
-    `tests/test_retention_sweep.py`'s unredirected-paths guard exists to catch. Same layout as
-    `REPORT_DIR`, one file instead of a directory, and the sweep reaches the store through
-    this function rather than restating the layout.
+    `tests/test_retention_sweep.py`'s unredirected-paths guard exists to catch. One segment
+    shallower than `REPORT_DIR`, which is `_pipeline/ceiling/`: the row file sits directly in
+    `_pipeline/`, BESIDE that directory rather than inside it, and the sweep reaches the store
+    through this function rather than restating the layout.
     """
     root = _DATA_ROOT if data_root is None else Path(data_root)
     return root / "_pipeline" / "ceiling-samples.jsonl"
