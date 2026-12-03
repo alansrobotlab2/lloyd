@@ -3683,6 +3683,98 @@ def test_a_landing_clause_is_the_only_kind_of_clause_the_vault_grader_recognises
     assert RV.landing_clause_indices([]) == [] and RV.landing_clause_indices(None) == []
 
 
+# #4808 clause 5, verbatim from its front matter. Its only stated evidence is the
+# body of a commit a PASS has not yet created, so the command it cites prints
+# nothing at grading time: `git -C ~/obsidian log -1 --format=%B -- <path>` returns
+# an empty body while the archive is still untracked (21,520 B, `cmp` against
+# `~/lloyd-data/eval/baselines/skill_match_baseline.json` rc 0 — and clause 1 pins
+# those bytes byte-identical, so the file itself cannot carry the prose either).
+# Its refusal is the ledger row ts 1796300789.124956 / 2026-12-03T12:26:29Z:
+# clauses 1-4 `met`, clause 5 `unmet`, `reverted: []`, zero `vault_land` rows.
+CLAUSE_5_COMMIT_BODY = (
+    "The vault commit that adds the dated copy names #4611 (and this item #4808), "
+    "the runtime source path, and 75/51 -> 78/54 in its message (git -C ~/obsidian "
+    "log -1 --format=%B -- backlog/data/skill_match_baseline-2026-12-03.json)")
+
+
+def test_a_clause_whose_evidence_is_a_commit_message_body_is_a_landing_clause(isolated):
+    """The body of a commit that does not exist yet is not evidence the grader can
+    read, so such a clause joins the landing shapes and `land()` records it from the
+    sha it creates — while #955's bar holds: prose ABOUT a commit message is a
+    gradeable demand and stays with the reviewer."""
+    assert RV.landing_clause_indices([CLAUSE_5_COMMIT_BODY]) == [1]
+    # The caller this unblocks is the OTHER one: `vault_round.land()` asks the same
+    # shared classifier through `_landing_clause_indices`, so the clause the vault
+    # grader abstains for is the clause the land records against its sha. Read
+    # through a written item, not through the regex, because that is the call #4808
+    # makes on its next land.
+    write_item(isolated, 4808, clauses=["the dated archive is byte-identical to the "
+                                       "runtime baseline (cmp rc 0)", CLAUSE_5_COMMIT_BODY])
+    assert V._landing_clause_indices(4808) == [2]
+    graded = RV.landing_clause_indices(
+        CONTENT_CLAUSES + [LANDING_CLAUSE_972, LANDING_CLAUSE_993, CLAUSE_5_COMMIT_BODY])
+    assert graded == [4, 5, 6], graded
+
+
+def test_the_commit_message_prose_landing_clause_bar_holds_and_graded_stays_four_and_five():
+    """#955's false-positive bar, pinned in its own node so the widening cannot be
+    credited with it and a grader can grade it without re-reading clause 1's: a clause
+    that merely talks about a commit message is a demand the reviewer can grade from
+    the working tree, so it stays with the reviewer, and the exact-set assertion that
+    pinned that before this shape existed is unchanged."""
+    # The same demand `test_a_landing_clause_is_the_only_kind_of_clause_the_vault_grader
+    # _recognises` still makes untouched a few lines above: over three gradeable content
+    # clauses plus the #972 and #993 landing clauses, exactly indices 4 and 5 are
+    # landing. Re-stated here so this clause's pin does not depend on that node.
+    assert RV.landing_clause_indices(
+        CONTENT_CLAUSES + [LANDING_CLAUSE_972, LANDING_CLAUSE_993]) == [4, 5]
+    # "The commit message names the item, and the change was reviewed before commit."
+    # carries no `%B` placeholder, which is exactly why the new alternative cannot
+    # reach it: the shape needs the placeholder, not the words.
+    assert RV.landing_clause_indices([CONTENT_CLAUSES[2]]) == []
+    assert not RV.LANDING_CLAUSE_RX.search(CONTENT_CLAUSES[2])
+    # A cited commit read that does NOT ask for the message body stays gradable too:
+    # `--stat` answers from the tree the grader is standing in.
+    assert RV.landing_clause_indices(
+        ["The vault commit adds only the dated copy: git -C ~/obsidian log -1 --stat "
+         "-- backlog/data/skill_match_baseline-2026-12-03.json names its one path"]) == []
+
+
+def test_a_disclaimed_pre_post_line_outranks_the_commit_body_landing_clause():
+    """`LANDING_DISCLAIMED_RX` is tested second in `landing_clause_indices` on
+    purpose (#463 clause 4's hand-drawn line). An author who has already said which
+    half the reviewer grades keeps that clause in the reviewer's hands even when it
+    also cites the body command — otherwise the widening would quietly overrule a
+    drawn line."""
+    claimed = ("Pre-landing, graded by this review: the dated archive is byte-identical "
+               "to the runtime baseline (cmp rc 0). Post-landing, graded by the round "
+               "finalizer: the message, git -C ~/obsidian log -1 --format=%B -- "
+               "backlog/data/skill_match_baseline-2026-12-03.json")
+    assert RV.LANDING_CLAUSE_RX.search(claimed), (
+        "the new shape has to be present for the disclaimer to outrank it")
+    assert RV.landing_clause_indices([claimed]) == []
+
+
+def test_the_vault_prompt_landing_note_names_the_commit_body_shape(isolated):
+    """The note that tells the grader to answer `post_landing` also lists the shapes
+    it recognises. A clause caught only by the new alternative would be abstained-for
+    under a description that does not cover it, so the list names a commit-message-body
+    command beside `automod_vault_land`, a revertable sha and vault `main`."""
+    p = RV.build_vault_prompt(contract=_vault_contract(["the skill content is corrected",
+                                                       CLAUSE_5_COMMIT_BODY]),
+                              paths=["backlog/data/skill_match_baseline-2026-12-03.json"],
+                              diff="+x", vault=isolated, landing_clauses=[2])
+    assert "Clauses 2 have the landing itself as their subject" in p
+    assert "reads a commit message body" in p
+    assert "empty until the commit exists" in p
+    assert "`automod_vault_land`" in p and "revertable sha" in p and "vault `main`" in p
+    assert "answer `post_landing`" in p
+    # And the note stays where a landing clause is the reason: no clause, no note.
+    plain = RV.build_vault_prompt(contract=_vault_contract(["content only clause"]),
+                                 paths=["a.md"], diff="+x", vault=isolated)
+    assert "have the landing itself as their subject" not in plain
+
+
 def test_the_vault_prompt_tells_the_reviewer_the_commit_is_pending(isolated):
     """#425 attempt 1: "Nothing landed … No new sha" — the reviewer ran `git log`
     in the vault and refused a round for the state it was standing in. The prompt

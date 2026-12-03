@@ -1891,6 +1891,26 @@ def cancel_grader(session_id: str, *, backend: str | None = None, timeout: float
 # positive moves a gradeable clause out of the reviewer's hands, which is worse
 # than a false negative. These shapes all name the landing artefact — the tool,
 # the sha, the branch — rather than mentioning a commit in passing.
+#
+# The last shape is a clause whose only stated evidence is a COMMIT MESSAGE BODY:
+# `git … log … %B` prints nothing for a commit that a PASS has not yet created, so
+# it is unsatisfiable at the instant it is graded exactly as the artefact shapes
+# above are. #4808's clause 5 — "The vault commit that adds the dated copy names
+# #4611 … (git -C ~/obsidian log -1 --format=%B -- backlog/data/…)" — was refused on
+# it at attempt 1 with clauses 1-4 `met`, and the same gap cost #3621 attempt 1 on
+# 2026-10-31, where it was cleared by RE-WORDING the clause to name
+# `automod_vault_land` rather than by fixing the matcher (#3235 recorded the gap on
+# 2026-10-24). Requiring the `%B` placeholder is what keeps #955's bar: prose that
+# merely mentions a commit message — "The commit message names the item, and the
+# change was reviewed before commit." — has no placeholder in it and stays with the
+# reviewer. A cited `git show -s --format=%B`, or any body command that does not
+# spell `log`, is still unmatched (see #4817's findings).
+#
+# What widening does NOT buy: `vault_round.land()`'s post-commit grading derives
+# its verdict from the created commit's FILE LIST (`committed =
+# _committed_paths(sha)`, then `"met" if not missing else "unmet"`), never from the
+# message text, so a clause abstained-for under this shape is recorded against the
+# sha with its paths as witness and the message's CONTENT stays a human check.
 LANDING_CLAUSE_RX = re.compile(
     r"(?:"
     r"automod_vault_land"
@@ -1899,6 +1919,7 @@ LANDING_CLAUSE_RX = re.compile(
     r"|no repo commit"
     r"|lands? (?:on|to|into) (?:the )?vault ['`]?main"
     r"|lands? (?:as|in) one (?:revert(?:able|ible)|single)[^\n]{0,20}sha"
+    r"|git\b[^\n]{0,60}\blog\b[^\n]{0,60}%B"
     r")",
     re.IGNORECASE)
 # ...unless the clause says for itself which part the reviewer is to grade now.
@@ -1954,7 +1975,9 @@ def build_vault_prompt(*, contract: dict, paths: list[str], diff: str, vault: Pa
         idx = ", ".join(str(i) for i in landing)
         landing_note = (
             f"\nClauses {idx} have the landing itself as their subject (they name "
-            f"`automod_vault_land`, a revertable sha, or vault `main`). Do not grade "
+            f"`automod_vault_land`, a revertable sha, vault `main`, or a command that "
+            f"reads a commit message body, `git log … --format=%B`, whose output is "
+            f"empty until the commit exists). Do not grade "
             f"them as a defect of the text: answer `post_landing` with `evidence_path` "
             f"pointing at one of the changed files the landing would commit. The caller "
             f"records their verdict from the commit it creates, and a `retry` that names "
