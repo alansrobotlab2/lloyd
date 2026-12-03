@@ -1298,7 +1298,7 @@ has still not been run as of 2026-09-11.
   vLLM#57032 comment is not to be posted, and no counted day re-opens it.
 - **2026-10-09 is the newest day, as counted through 2026-10-19, on which all
   four acceptance-bar criteria hold.** That bound is no longer the page's
-  headline: as counted through 2026-11-26, 2026-11-26 clears all four, and that day
+  headline: as counted through 2026-12-02, 2026-12-02 clears all four, and that day
   now carries the page's headline — 2026-10-23 held that claim before it, as counted
   through 2026-10-24 — and what
   follows re-derives this day's own figures unchanged rather than restating them
@@ -1674,8 +1674,8 @@ has still not been run as of 2026-09-11.
   `close_on_settle` handover decision carried from #3089, and a better day moves none
   of the four marks made against 2026-09-25.
 
-- **2026-11-26 is the newest day, as counted through 2026-11-26, on which all four
-  acceptance-bar criteria hold.** Derived by `scripts.vllm_prefix_miss_window.derive`
+- **2026-11-26 cleared all four acceptance-bar criteria as counted through 2026-11-26, held the
+  page's headline until 2026-12-02 displaced it.** Derived by `scripts.vllm_prefix_miss_window.derive`
   over the extract committed as `tests/fixtures/vllm_prefix_miss_2026-11-26.json`,
   byte-identical to the standing daily job's copy and re-produced from the same service
   logs by the same invocation, at the gate `config.yaml` carries (0.60): 0 of the day's 7
@@ -1719,6 +1719,51 @@ has still not been run as of 2026-09-11.
   owed-check still owes the flip its ≥7 days of real ticks clearing both numbers and the
   `autocode.status_pipeline` / `close_on_settle` handover decision carried from #3089, and
   a better day moves none of the four marks made against 2026-09-25.
+
+- **2026-12-02 is the newest day, as counted through 2026-12-02, on which all four
+  acceptance-bar criteria hold.** Derived by `scripts.vllm_prefix_miss_window.derive` over the
+  extract committed as `tests/fixtures/vllm_prefix_miss_2026-12-02.json`, byte-identical to the
+  standing daily job's copy and re-produced from the same service logs by the same invocation, at
+  the gate `config.yaml` carries (0.60): 0 of the day's 4 chat turns carries a prefix miss, so (a)
+  holds over a population a person can point at rather than over zero of zero. Whether four chat
+  turns is enough to take this page's headline is a question this section has already answered:
+  #3693's 2026-11-07 ruling put on this page a day that cleared the bar on ONE chat turn, the
+  bar's only population requirement is non-zero chat, and 4 sits above that floor. What this day
+  does not do is win on volume: 300 turns is 74 fewer than the 374 that 2026-11-26 counted when it
+  held the headline, and the family's turn-count leader is still 2026-10-23's 496, so this
+  section makes no volume claim for this day at all. Its margin is the story: 82 misses and
+  9,617,472 re-prefilled tokens against §6.1's per-day 97 and 10.3M is 84.5% of the misses and
+  93.4% of the tokens, so (b) holds with 6.6% of the token budget left — thinner than
+  2026-11-26's 27.8%, 2026-11-18's 92.4%, 2026-11-10's 82.6%, 2026-11-11's 42.3% and
+  2026-10-23's 17.6%, and thicker only than 2026-10-09's 1.7%. A busy day that cleared on a nearly
+  spent budget, not a quiet one. `by_kind` puts 80 of the 82 misses and 9,406,807 of the 9,617,472
+  tokens in `autocode`, `autonomy` at 2 and 210,665, and ships no `chat` key at all, which is (a)
+  from the other side: none of the re-prefill this day spent belonged to the chat population (a) is
+  marked on. KV p50 0.152, so (c) holds with room, over 4,827 in-window engine status lines
+  (`derive`'s in-window count, not the 4,979 rows the extract stores, which carry the 3,600 s
+  lookback before the window opens plus one trailing interval). And **4 of 1,488 two-request
+  windows** run under the bar's 15 tok/s — 2 excluded as a cold engine still loading the model in
+  flight and 2 as a cold chunked prefill climbing across the line, so `derive`'s
+  `two_request_under_stall_not_cold` reports **0 counted against** — and (d) holds on those ruled
+  exclusions AND **was exercised**: four windows really reached the threshold and were adjudicated
+  against it, which is the shape 2026-11-26's bullet had and is not the empty-population zero
+  2026-11-18's reports. The day is 300 turns, 300 measured, 31 turns carrying the 82 misses, worst
+  turn 968,230 re-prefilled tokens. This bullet states **no pool, free-block or churn figure at
+  all**: the extract ships `pool_tokens` empty because the engine log carries no boot line inside
+  the window or its lookback, so `derive` has no measured pool and nothing to divide by, and the
+  free-pool arithmetic the neighbouring bullets quote is unspeakable for this day rather than
+  borrowed from a boot line this section has not pinned. Which build served the day is not a figure
+  the extract can produce, so this page names none. What this day does not do is replace anything:
+  2026-09-25 stays the counted reading the four criteria are marked against, and the
+  filing-condition evidence set is unmoved — `derive` gives 0 chat turns with a miss, so no event on
+  2026-12-02 meets the accepted-loss filing condition and the paragraphs above still count four
+  days. Nor did it reach either re-open trigger: 82 misses and 9,617,472 tokens sit inside §6.1's
+  per-day 97 and 10.3M, so trigger (ii) did not fire, and trigger (i) is not called at all, because
+  it is called on a chat turn carrying a miss and the day's 4 gap-joined misses at or over the gate
+  are not chat turns. Clearing the bar is a measurement, not a ruling, and this day settles nothing
+  by itself: owed-check still owes the flip its ≥7 days of real ticks clearing both numbers and the
+  `autocode.status_pipeline` / `close_on_settle` handover decision carried from #3089, and a better
+  day moves none of the four marks made against 2026-09-25.
 
 ## 11. Found on the way
 
