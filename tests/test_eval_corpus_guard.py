@@ -5220,10 +5220,50 @@ STALE_COLLECTION_COUNT = "15" + " collections"
 #: that `git cat-file -t a862ab3a` still resolves. That is #4580's shape one rotation further
 #: along: the projection green, the lineage the prose asserted already gone, and the
 #: reachability node the only thing reading the difference.
-#: Verify: `git merge-base --is-ancestor 7e8fb5dc HEAD` exits 0;
-#: `git diff 7e8fb5dc HEAD -- eval/run_eval.py` is empty;
-#: `git log -1 --format=%h 7e8fb5dc` prints the short sha this constant carries.
-RUN_EVAL_CODE_ANCHOR = "7e8fb5dc"
+#: Its own three checks, true of `7e8fb5dc` as the twelfth stamp's target: `git merge-base
+#: --is-ancestor 7e8fb5dc HEAD` exited 0 there, `git diff 7e8fb5dc HEAD -- eval/run_eval.py`
+#: was empty, and `git log -1 --format=%h 7e8fb5dc` printed the short sha that constant then
+#: carried. It is the newest stamp that carries the Verify block below.
+#:
+#: #4821 moves it a thirteenth time, and for behaviour again: `summary.overall` gains the
+#: `ceiling_breach` dict (`CEILING_BREACH_KEY` and `_publish_ratio_and_breach`, which takes
+#: over the ratio's final write inside `_normalize_against_ceiling`), and the agreement band
+#: between `AGREEMENT_VETO` and 0.90 prints `AMBIGUOUS_BAND_VERDICT` instead of naming the
+#: normalized gap. Everything new is appended after `main` and above the entry guard, and the
+#: two edits above `main` are single-line swaps, so the file's `architecture/` line citations
+#: still land and only the executable surface moved. It names `fb7ce41c0`, this round's change
+#: commit, stamped one commit later for the self-naming reason the eighth stamp gave — a stamp
+#: cannot name its own sha — and `git diff --name-only HEAD~1 HEAD -- eval/run_eval.py` is
+#: empty across the two, so the tree this file reads is `fb7ce41c0`'s bytes exactly.
+#:
+#: Two earlier rounds of this same item were refused for writing that name down before the
+#: lineage under it had settled, which is what the reachability node below exists for. The
+#: first stamped `25bdaa6b8` and `automod_start`'s resume rebase rewrote the commit it named;
+#: the second stamped `483eec396` and the landing's `promote._regate_after_move` rebase rewrote
+#: its own — each round's `tests` rung failed on this one node, and the second's report is
+#: `~/.local/state/lloyd-automod/rounds/SM_20261203_194926/gate.json`, the `rungs` entry named
+#: `tests`. Re-measured here at `fb7ce41c0`, both names are #4580's shape exactly as the
+#: twelfth-stamp paragraph above describes it: `git cat-file -e <sha>^{commit}` still exits 0
+#: for each, because a rewritten commit survives as a loose object for a while, while
+#: `git branch -a --contains <sha>` prints NOTHING for either one — where the same command on
+#: the twelfth stamp's `7e8fb5dc` prints `main` — and `git merge-base --is-ancestor <sha> HEAD`
+#: exits 1 for both.
+#: The projection assertions therefore stay green on an object no ref can reach, which is the
+#: asymmetry this node reads. A rebase rewrites shas just as a squash does, so a stamp taken
+#: before the LAST rebase is a stamp that cannot outlive it. This one is taken last, after the
+#: resume rebase had already run (the round's base `25906509` IS that rebase's output, and
+#: nothing of mine is rebased after it), which is what makes this round's own gate green by
+#: construction rather than by `main` happening to stand still for the length of a ladder.
+#:
+#: What it does not settle is the landing. `merge_round` arrives on `main` squashed, which
+#: rewrites `fb7ce41c0` the same way a rebase does, so the re-stamp at the landed `main` commit
+#: stays owed (precedent `c6c07ab0`, `af6d7213`, `7e8fb5dc`) and until it is paid this node
+#: reads red on `main` with no #4821 diff present — the leg the item records, not a red this
+#: round introduces.
+#: Verify: `git merge-base --is-ancestor fb7ce41c0 HEAD` exits 0;
+#: `git diff fb7ce41c0 HEAD -- eval/run_eval.py` is empty;
+#: `git log -1 --format=%h fb7ce41c0` prints the short sha this constant carries.
+RUN_EVAL_CODE_ANCHOR = "fb7ce41c0"
 
 #: Two lines of the #1599 block that were already correctly dated on 2026-10-22 and
 #: that #3166's one-sentence edit leaves byte-identical. Quoted in full because

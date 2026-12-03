@@ -1797,12 +1797,17 @@ def test_the_harness_stays_line_count_neutral_for_cited_prose():
     behind the same comment, and `print_table` prints two gold-side lines where it printed one),
     so 3,578 → 3,862 and no `architecture/` citation moved.
     #4715's absent-arm streak appended after `main` the same way again (3,862 → 3,950), and
-    nothing above `main` grew, so `:128`, `:2844` and `:3097` still point where they should.
+    #4821's `ceiling_breach` constant, `_publish_ratio_and_breach` and `AMBIGUOUS_BAND_VERDICT`
+    went after `main` too (3,950 → 4,000): above that line its diff is two single-line swaps —
+    the ratio publication becomes one call, and the ambiguous-band verdict becomes a name — so
+    `:128`, `:2844` and `:3097` still point where they should.
     Every `architecture/` citation therefore still lands, and only this total moved.
     """
     lines = SCRIPT.read_text(encoding="utf-8").splitlines()
-    assert len(lines) == 3950, (
-        f"eval/run_eval.py is {len(lines)} lines, not the 3,950 #4715 left it at by appending "
+    assert len(lines) == 4000, (
+        f"eval/run_eval.py is {len(lines)} lines, not the 4,000 #4821 left it at by appending its "
+        "`ceiling_breach` constant and helper after `main` — the two edits above that line are "
+        "single-line swaps — on top of the 3,950 #4715 left it at by appending "
         "the absent-arm streak after `main`, on top of the 3,862 #4701 left it at by "
         "appending its 284-line gold-leakage block after `main`, on top of the 3,578 #4702 "
         "left (every `architecture/` line citation and this list were "
@@ -3027,3 +3032,215 @@ def test_the_permanent_skip_reason_names_the_differential_it_defeats():
         f"sees a benign skip where the gate sees a hole: {CI_SKIP}")
     assert "#4711" in CI_SKIP, CI_SKIP
     assert "excused" in CI_SKIP and "newly forbidden" in CI_SKIP, CI_SKIP
+
+
+def test_a_published_over_ceiling_ratio_says_so_without_arithmetic():
+    """#4821: `summary.overall` carries a `ceiling_breach` dict whose keys are exactly the
+    metrics PUBLISHED above their ceiling, while the ratio itself is untouched.
+
+    Before this field an artifact's `1.2799` and its `0.7551` were the same kind of object: a
+    four-decimal float whose meaning — retrieval ABOVE its ceiling, or an ordinary position
+    under one — lived only in the reader's head. #2014 is what it looked like when a reader
+    got that arithmetic wrong on a nightly at 04:13 with no second source to check against,
+    and the 2026-10-01 reading of 1.2799 is the one that went wrong. A breach is a state, so
+    the value stays unclamped under its unchanged key and unchanged divisor and the STATE
+    goes beside it: a script branches on the dict instead of dividing, which is what the
+    clause asks for ("without arithmetic").
+
+    `doc_hit_rate` is the other half of the clause. Both metrics are published here from
+    matched populations — each half divides over 13 and 24 queries, so the #2014 guard lets
+    both through — and only the one whose score exceeds its ceiling is marked. So the dict is
+    not a flag on the artifact that reads "something here was over": a ratio published under
+    its ceiling stays unmarked beside one that is not. The ratio arithmetic itself is
+    `test_a_ratio_is_still_emitted_when_both_halves_cover_the_same_query_set`'s to pin; this
+    node re-asserts the two values only to prove the marker arrived WITHOUT clamping them.
+
+    The block after the asserts crosses the boundary instead of the function: it runs the same
+    publication through the merge `main` performs into `summary["overall"]`, because that dict
+    is the one the artifact JSON is written from, and it gets its at-ceiling case from a real
+    `summarize(records)` — `doc_hit_rate` is 1.0 over a 1.0 ceiling there, a value this fixture
+    could only invent, and inventing it as a literal would let a `>=` slip in unnoticed.
+    """
+    fields = {"entity_hit_rate": 0.652, "doc_hit_rate": 0.40,
+              "ceiling": {"entity_hit_rate": 0.5094, "doc_hit_rate": 0.5297,
+                          "kind": lac.CEILING_KIND,
+                          "n": {"entity_hit_rate": 13, "doc_hit_rate": 24}}}
+    overall = {"entity_hit_rate": 0.652, "doc_hit_rate": 0.40,
+               "ci95": {"entity_hit_rate": {"n": 13}, "doc_hit_rate": {"n": 24}}}
+
+    ev._normalize_against_ceiling(fields, overall)
+
+    assert fields[ev.CEILING_BREACH_KEY] == {"entity_hit_rate": True}, (
+        "the marker's keys must be exactly the breaching metrics: "
+        f"{fields[ev.CEILING_BREACH_KEY]}")
+    assert fields["entity_hit_rate_normalized"] == round(0.652 / 0.5094, 4) == 1.2799, \
+        "the marker is only honest if the value beside it is still the unclamped ratio"
+    assert fields["doc_hit_rate_normalized"] == round(0.40 / 0.5297, 4) == 0.7551
+    assert "entity_hit_rate" not in (fields.get("ceiling_notes") or {}), (
+        "a ratio published over its ceiling is a PUBLISHED one, so it must not also carry a "
+        f"withhold reason: {fields.get('ceiling_notes')}")
+
+    # The second half is the boundary, not the function. `main` fills these fields on a
+    # separate dict and then does `summary["overall"].update(_ceiling_fields)`
+    # (eval/run_eval.py:2976) — the object the artifact JSON is written from and the object
+    # `print_table` reads — so asserting only on the dict `_normalize_against_ceiling` mutates
+    # would leave that one line untraversed, and the clause is about what a consumer of
+    # `summary.overall` can see. `_printed_summary` mirrors that merge over a REAL
+    # `summarize(records)`: entity_hit_rate comes out 0.4 against a 0.30 ceiling (over), and
+    # doc_hit_rate comes out exactly 1.0 against a 1.0 ceiling (at it, which is not over it —
+    # the predicate is `>`), while `mrr_doc`, which has no ceiling at all here, keeps the null
+    # and the note the withheld node pins.
+    merged_fields = ev._ceiling_absent_fields("unused")
+    merged_fields["ceiling"] = {"kind": lac.CEILING_KIND,
+                                "entity_hit_rate": 0.30, "doc_hit_rate": 1.0,
+                                "n": {"entity_hit_rate": 10, "doc_hit_rate": 10}}
+    _records, merged = _printed_summary(merged_fields)
+    assert merged["overall"][ev.CEILING_BREACH_KEY] == {"entity_hit_rate": True}, (
+        "the marker did not survive the merge into `summary.overall`: "
+        f"{merged['overall'].get(ev.CEILING_BREACH_KEY)}")
+    assert merged["overall"]["entity_hit_rate_normalized"] == round(0.4 / 0.30, 4) == 1.3333
+    assert merged["overall"]["doc_hit_rate_normalized"] == 1.0, (
+        "a ratio AT its ceiling is 1.0 and is not a breach; clamping or a `>=` would put "
+        f"doc_hit_rate in the dict: {merged['overall'][ev.CEILING_BREACH_KEY]}")
+    assert set(merged["overall"][ev.CEILING_BREACH_KEY]) == {"entity_hit_rate"}, (
+        "the merged dict's keys must still be exactly the breaching metric")
+    assert merged["overall"]["mrr_doc_normalized"] is None and \
+        "mrr_doc" not in merged["overall"][ev.CEILING_BREACH_KEY] and \
+        "mrr_doc" in merged["overall"]["ceiling_notes"], (
+        "a metric with no ceiling reaches summary.overall as a null with its reason, "
+        "never as a breach")
+
+
+def test_a_withheld_ratio_is_never_marked_and_keeps_its_own_reason():
+    """`ceiling_breach` marks PUBLISHED ratios only, so the three arms that withhold one each
+    return a null carrying their existing `ceiling_notes` reason and write no marker.
+
+    The asymmetry is the point. The dict answers "did this published number come from above
+    its ceiling?", and a withheld number cannot answer that: #2014's 1.28 was computed across
+    two query sets and describes neither population, which is why the mismatch arm nulls the
+    value instead of publishing it. Written before the withhold checks rather than after them,
+    one artifact would assert `None` and a breach for the same metric at once — an instrument
+    contradicting itself on the page it exists to make trustworthy. Each arm gets its own
+    fixture because each `continue`s for a different reason, and the three reasons below are
+    the strings this file already pins elsewhere: the zero ceiling (#4285), the population
+    mismatch (#2014) and the absent divisor (#4603, whose `ceiling` block exists but computes
+    no value for this metric — the `artifact absent` arm belongs to the caller, not here).
+    """
+    def fixture(cap, ceil_n, score_n):
+        # An absent divisor is modelled as an EMPTY ceiling block, not as a block with a
+        # null in it: `_no_ceiling_reason` reads the block's own keys to decide which of
+        # its two sentences to write, so a `{entity_hit_rate: None}` would narrate a
+        # different arm than the one under test here.
+        ceiling = {} if cap is None else {
+            "entity_hit_rate": cap, "n": {"entity_hit_rate": ceil_n}}
+        return ({"entity_hit_rate": 0.652, "ceiling": ceiling},
+                {"entity_hit_rate": 0.652, "ci95": {"entity_hit_rate": {"n": score_n}}})
+
+    for label, (fields, overall), reason in [
+        ("zero ceiling", fixture(0.0, 13, 13),
+         "ceiling is 0.0; score/ceiling undefined"),
+        ("population mismatch", fixture(0.5094, 10, 13),
+         f"{ev.POPULATION_MISMATCH}: score over n=13 queries, ceiling over n=10"),
+        ("no divisor", fixture(None, 0, 13),
+         "no ceiling: the gold-label ceiling computes no value for entity_hit_rate"),
+    ]:
+        ev._normalize_against_ceiling(fields, overall)
+        assert ev.CEILING_BREACH_KEY not in fields, f"{label}: {fields}"
+        # `.get`, not `[...]`, because the three arms do not withhold identically: the
+        # absent-divisor and mismatch arms WRITE the ratio as None, while the zero-ceiling
+        # arm writes only its note and leaves the key to `summarize`'s preset of all 14
+        # ratios (#4603 is what made even those nulls carry a reason). Either way the ratio
+        # a reader of the page sees is null, and no marker arrives on any of the three.
+        assert fields.get("entity_hit_rate_normalized") is None, f"{label}: {fields}"
+        assert fields["ceiling_notes"]["entity_hit_rate"].startswith(reason), \
+            f"{label}: {fields['ceiling_notes']['entity_hit_rate']}"
+
+
+def test_the_ambiguous_band_points_at_the_raw_rate_and_not_at_the_ratio(capsys):
+    """#4821, the reading a human is handed. In the band between `AGREEMENT_VETO` (0.80) and
+    0.90 the page used to print "read the normalized gap, not the raw" — the one instruction
+    #4640 ruled out while the ceiling's `kind` is `gold_label_surrogate`.
+
+    That verdict was the only place on the page that assigned priority in prose, and it sent
+    the reporter to the number the same round's ruling had just disqualified: a menu-recall
+    floor bounds what a paraphrase could be OFFERED, not what retrieval deserved to find, so a
+    position on it cannot rank what to fix (Step 2b of `skills/retrieval-eval/SKILL.md`). The
+    replacement names the raw `entity_hit_rate` with its ci95, read beside
+    `entity_label_agreement_when_offered`, and states that the normalized ratio is NOT the
+    priority input while the kind is that surrogate.
+
+    Printed rather than returned, because the page is the surface the skill tells the reporter
+    to quote — the reason `test_the_agreement_verdict_line_names_both_readings` prints too. The
+    predicate reads the ALL-GOLD leg (`_ent`, the figure the line itself prints as
+    `=0.8462 all-gold`), so that leg is the one set inside the band; the offered-only leg stays
+    the artifact's recorded 0.7273 and is asserted present on the line, since a verdict that
+    names a number this page does not print is a pointer to nothing. The other two bands are
+    asserted here because clause 3 asks that they keep their meaning while this one changes.
+    """
+    ev.print_table(*_printed_summary(_veto_page_fields(0.8462, 0.7273)))
+    line = _verdict_line(capsys.readouterr().out)
+
+    assert lac.AGREEMENT_VETO == 0.80 and 0.80 < 0.8462 < 0.90, \
+        "the fixture must sit in the band this node is about"
+    assert "read the normalized gap" not in line, line
+    assert "entity_hit_rate" in line and "ci95" in line, line
+    assert "entity_label_agreement_when_offered" in line, line
+    assert "NOT the priority input" in line, line
+    assert lac.CEILING_KIND in line, f"the disqualification must name its own condition: {line}"
+    assert "entity_label_agreement_when_offered=0.7273" in line, line
+
+    ev.print_table(*_printed_summary(_veto_page_fields(0.55, 0.95)))
+    low = _verdict_line(capsys.readouterr().out)
+    ev.print_table(*_printed_summary(_veto_page_fields(0.95, 0.92)))
+    high = _verdict_line(capsys.readouterr().out)
+    assert "labels too ambiguous to call it a retrieval defect" in low, low
+    assert "labels hold; the entity hit rate stands as a retrieval result" in high, high
+    for other, arm in ((low, "below-0.80"), (high, "above-0.90")):
+        assert "NOT the priority input" not in other, \
+            f"the band this round changed leaked into the {arm} arm: {other}"
+        assert "read the normalized gap" not in other, \
+            f"the retired wording reappeared in the {arm} arm: {other}"
+
+
+def test_the_ceiling_cycle_order_still_loads_the_harness_and_both_new_names():
+    """#4821's one process boundary, pinned across it in the order that actually breaks.
+
+    `eval/label_agreement_ceiling.py:103` does `import eval.run_eval as ev` while this harness
+    reads `lac.*` — so whichever of the two is imported first is the one that gets to finish,
+    and a module-level read of `lac` inside `run_eval.py` is a load-order bomb that only the
+    other order detonates. The first shape of `AMBIGUOUS_BAND_VERDICT` was exactly that, an
+    f-string over `lac.CEILING_KIND`, and this round's first attempt was green in-process while
+    15 child nodes in `tests/test_eval_corpus_guard.py` and `tests/test_eval_ci_reporting.py`
+    failed.
+
+    Measured, not assumed, at `d2b781f69` (the commit one before this file's literal fix) in a
+    throwaway worktree: the child below exits 1 with `AttributeError: partially initialized
+    module 'eval.label_agreement_ceiling' has no attribute 'CEILING_KIND'` and prints nothing,
+    where at this tree it exits 0 and prints the two constants. The reverse order —
+    `import eval.run_eval` alone — exits 0 at BOTH commits, because `run_eval`'s own body
+    imports `lac` and lets it finish; that order is a test that cannot fail, so it is not the
+    one pinned. Nor is it reachable in-process here: this file imports `ev` at :52 before `lac`
+    at :53, which is the innocent order, and the subprocess pair higher in this file sits behind
+    `LLOYD_CI` and skips on this box. The child prints ASCII only because a gate box's child
+    locale can refuse the em dash the verdict carries, and a UnicodeEncodeError there would read
+    for the next reader exactly like this bug.
+    """
+    proc = subprocess.run(
+        [str(PY), "-c",
+         "import eval.label_agreement_ceiling as lac; "
+         "import eval.run_eval as ev; "
+         "print(ev.CEILING_BREACH_KEY, lac.CEILING_KIND); "
+         "v = ev.AMBIGUOUS_BAND_VERDICT; "
+         "print(all(('entity_hit_rate' in v, 'ci95' in v, "
+         "'entity_label_agreement_when_offered' in v, "
+         "'gold_label_surrogate' in v, 'read the normalized gap' not in v)))"],
+        cwd=str(ROOT), capture_output=True, text=True)
+    assert proc.returncode == 0, (
+        "`run_eval.py` cannot be loaded after `label_agreement_ceiling`, so every child that "
+        "imports the ceiling module first dies before `main` — a module-level read of `lac` is "
+        f"the cycle: {proc.stderr[-500:]}")
+    first, _, rest = proc.stdout.partition("\n")
+    assert first == f"ceiling_breach {lac.CEILING_KIND}", (
+        f"summary.overall's marker key or the ceiling kind moved: {proc.stdout!r}")
+    assert rest.strip() == "True", (
+        f"the ambiguous-band verdict lost a required name in the child: {proc.stdout!r}")

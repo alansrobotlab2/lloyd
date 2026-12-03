@@ -1808,7 +1808,7 @@ def _normalize_against_ceiling(fields: dict, overall: dict) -> None:
                 f"{POPULATION_MISMATCH}: score over n={score_n} queries, ceiling over "
                 f"n={ceil_n}; score/ceiling is not a position on one scale")
             continue
-        fields[f"{metric}_normalized"] = round(score / cap, 4)
+        _publish_ratio_and_breach(fields, metric, score, cap)
 
 
 def cf_pair_audit_fields() -> tuple[dict, str | None]:
@@ -2210,7 +2210,7 @@ def print_table(records: list[dict], summary: dict) -> None:
                     if _ent < lac.AGREEMENT_VETO else
                     "labels hold; the entity hit rate stands as a retrieval result"
                     if _ent > 0.90 else
-                    "labels partly ambiguous; read the normalized gap, not the raw")
+                    AMBIGUOUS_BAND_VERDICT)
         # Both readings on the line the verdict is printed on (#1938). The all-gold
         # rate is the figure `_verdict` above was computed on and the one #654's veto
         # is evaluated on; the offered-only rate beside it is diagnostic only. On the
@@ -3945,6 +3945,56 @@ def _skill_arm_relabel(overall: dict) -> str:
             "(the runbook is `skills/retrieval-eval/SKILL.md`). Why this night refused, as "
             f"the artifact recorded it: {overall.get(SKILL_ARM_NOTE_KEY) or 'no note'}.")
 
+
+#: `summary.overall`'s dict naming which PUBLISHED ratios came from `score > ceiling`
+#: (#4821). Keyed by metric, value `True`, built lazily exactly like `ceiling_notes` so a
+#: run that breached nothing publishes no key and every prior artifact's bytes are
+#: untouched. Before it, a published `1.2799` was byte-indistinguishable from an ordinary
+#: `0.7`: telling retrieval above its ceiling from an ordinary position meant dividing the
+#: value back out, which is arithmetic a machine reader does not do — and #2014 is what it
+#: looked like when a reader got that arithmetic wrong on a nightly with no second source
+#: to check it against. It is a STATE, never a threshold: #4640's standing prohibition
+#: keeps it out of every priority decision while the ceiling's `kind` is
+#: `gold_label_surrogate`, and nothing in this repo reads it as a gate input.
+CEILING_BREACH_KEY = "ceiling_breach"
+
+
+def _publish_ratio_and_breach(fields: dict, metric: str, score: float, cap: float) -> None:
+    """Publish `<metric>_normalized` and, when the score was above the ceiling, say so.
+
+    Split out so the caller stays one line — behaviour above the file's last cited line has
+    to be line-for-line, which is why the constants and helpers of #4603, #4702 and #4701
+    are appended here too.
+
+    Two things are deliberately NOT done. The value is not clamped to 1.0: a run that beat
+    its surrogate is a fact about the run, and binding it would delete the only visible
+    sign the artifact ever printed (`score/ceiling=1.2799`). And nothing here writes a
+    marker when a ratio is WITHHELD — the arms that withhold one `continue` in the caller,
+    so the withheld metric keeps its null and its `ceiling_notes` reason alone; a #2014
+    1.28 computed across two query sets says nothing about either population, and one
+    artifact must not assert `None` and a breach for the same metric at once.
+    """
+    fields[f"{metric}_normalized"] = round(score / cap, 4)
+    if score > cap:
+        fields.setdefault(CEILING_BREACH_KEY, {})[metric] = True
+
+
+#: The verdict line for the band between `AGREEMENT_VETO` (0.80) and 0.90, where the labels
+#: hold well enough to read the run but not well enough to call the rate a clean retrieval
+#: result (#4821). It used to send the reporter to "the normalized gap", which is the one
+#: instruction #4640 ruled out while the ceiling is `gold_label_surrogate`: a menu-recall
+#: floor bounds what a paraphrase could be OFFERED, not what retrieval deserved to find, so
+#: a position on it cannot rank what to fix (Step 2b, `skills/retrieval-eval/SKILL.md`).
+#: Lives here, not inline, for the same line-neutrality reason as `_publish_ratio_and_breach`
+#: — `print_table` is above the last cited line, and this is the page a human quotes. It is a
+#: LITERAL, not an f-string over `lac.CEILING_KIND`: `label_agreement_ceiling` imports this
+#: module at its line 103, so a module-level read of `lac` is a circular import and every
+#: child-process eval run dies at `run_eval.py` import (#2337 shape). If the kind is ever
+#: renamed, the two spellings are reconciled by a test, not by an import.
+AMBIGUOUS_BAND_VERDICT = (
+    "labels partly ambiguous; set priority from the raw entity_hit_rate with its ci95, read "
+    "beside entity_label_agreement_when_offered — the normalized ratio is NOT the priority "
+    "input while ceiling.kind is gold_label_surrogate")
 
 if __name__ == "__main__":
     sys.exit(main())

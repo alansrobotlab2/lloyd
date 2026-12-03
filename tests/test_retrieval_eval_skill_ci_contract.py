@@ -423,6 +423,37 @@ def test_step_four_windows_the_figures_that_retired_the_delta_rule():
         assert kept in bullet, f"the retirement conclusion lost {kept!r}"
 
 
+def test_the_ruling_that_the_ratio_is_not_the_ruler_is_written_and_the_old_wording_is_gone():
+    """#4821's prose half: the two strings that decide what a reporter is told to DO with a
+    normalized ratio, pinned on the file read at the moment of that decision.
+
+    #4640's ruling is an instruction, not a measurement — the gold-side surrogate stays a
+    menu-recall floor, so a position on it does not rank the work — and an instruction that
+    lives only in a closed item's text is a claim nobody re-derives. Its opposite was still
+    being printed by `eval/run_eval.py` until #4821: a report line telling the reporter to
+    "read the normalized gap, not the raw", so the skill and the runner disagreed on the same
+    page, one saying the ratio may not be the priority input and the other naming the gap to
+    read. The retired sentence is therefore pinned ABSENT in the same breath the surviving one
+    is pinned present, and the pair fails together if either half rots.
+
+    Asserted over `SKILL_MAIN`, not `TEXT`, for the #4060 reason in both directions: `TEXT`
+    unions the four siblings, so a presence claim would still read true if a `#4299`-style
+    spill moved the clause out of the main file, and an absence claim over the union could be
+    satisfied by the retired wording sitting in a sibling. Two files between them leave the
+    retired instruction nowhere in this tree: the runner's copy of it is pinned absent by
+    `tests/test_eval_ceiling_fields.py::test_the_ambiguous_band_points_at_the_raw_rate_and_not_at_the_ratio`.
+    """
+    assert "menu-recall floor" in SKILL_MAIN, (
+        "#4640's ruling is that the surrogate is a menu-recall floor, NOT an upper bound on "
+        "retrieval. If that phrase left SKILL.md, a published ratio has no written "
+        "interpretation and a reader is back to arithmetic — which is how #2014's 1.28 was "
+        "read as retrieval above its ceiling")
+    assert "re-prioritized against the normalized gap" not in SKILL_MAIN, (
+        "the retired instruction is back in the main file: it made the normalized gap the "
+        "thing to re-prioritize against, which #4640 ruled out while `ceiling.kind` is "
+        "gold_label_surrogate")
+
+
 # ── #4192: the section span spans the FOLDER, and keeps both its boundaries ────
 #
 # The three nodes below grade `tests/skill_folder.py` through this module's own reader, on
