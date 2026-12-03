@@ -2927,6 +2927,47 @@ _TASK96 = "autonomy/96-djev-name-prior-probe.md"
 _SKILL96 = "skills/djev-name-prior-probe/SKILL.md"
 
 
+def _task_as_read(raw: str) -> str:
+    """An autonomy task document as the dispatched run reads it, not as the bytes on disk.
+
+    The front matter of `autonomy/NN-*.md` is YAML and its long instructions are quoted
+    scalars, which whatever edits the file re-flows at eighty columns. YAML folds such a break
+    back into a single space, so the sentence a worker is graded on and the sentence on disk
+    are not the same string. #4776 is the proof: the nightly pass re-flowed
+    `autonomy/96-djev-name-prior-probe.md` on 2026-12-01 (vault `0c27c446f`) and put a hard
+    break between `Never call Edit` and `or Write`, reddening the node below over a def that
+    still prohibits both tools verbatim. The seam is the def's YAML parse: the dispatcher reads
+    these files through `parse_frontmatter_text` (`agent_mcp/_shared.py`, reached from
+    `app/autonomy.py`), whose first arm is plain `yaml.safe_load` — the arm used here — so a
+    folded scalar reaches this assertion by the route it reaches the run's own
+    `tool_not_called: Edit` and `tool_not_called: Write` checks.
+
+    Folding is the only reading that makes a PRESENCE check mean what it claims, and it is the
+    stronger reading on the absence side too: a forbidden phrase that a wrap split in two is
+    invisible to raw bytes while remaining one phrase to the run. One text, both halves.
+    """
+    import yaml  # module-scope would widen this file's import surface for one helper
+
+    head = re.match(r"^---\n(.*?)\n---\n", raw, re.S)
+    if not head:
+        return raw                       # no front matter: the bytes are the whole document
+    seen: list[str] = []
+
+    def walk(node) -> None:
+        if isinstance(node, str):
+            seen.append(node)
+        elif isinstance(node, dict):
+            for key, val in node.items():
+                seen.append(str(key))
+                walk(val)
+        elif isinstance(node, (list, tuple)):
+            for val in node:
+                walk(val)
+
+    walk(yaml.safe_load(head.group(1)))
+    return "\n".join(seen) + "\n" + raw[head.end():]
+
+
 def test_the_two_task_96_surfaces_name_the_data_root_the_probe_actually_writes_to():
     """The instruction a run reads, pinned to the constant that answers for it (#2455).
 
@@ -2936,8 +2977,14 @@ def test_the_two_task_96_surfaces_name_the_data_root_the_probe_actually_writes_t
     are the same paragraph — an edit that renames the report path by rewriting the Never
     list would leave the task free to `git add` the tracked corpus it is told to leave
     byte-for-byte alone.
+
+    The def is read through `_task_as_read`, so every sentence below is graded against the
+    folded text the scheduler hands the worker rather than against the line-break positions
+    some editor chose when it re-flowed the file: #4776 reddened this node on `Never call Edit
+    or Write` purely because a nightly pass had wrapped it, with the prohibition intact and
+    the two `tool_not_called` checks above it still machine-enforcing exactly that.
     """
-    task = (VAULT / "autonomy" / "96-djev-name-prior-probe.md").read_text()
+    task = _task_as_read((VAULT / "autonomy" / "96-djev-name-prior-probe.md").read_text())
     skill = (VAULT / "skills" / "djev-name-prior-probe" / "SKILL.md").read_text()
 
     # The shipped default and the code tree, one comparison, no literal home path here:
@@ -3005,6 +3052,28 @@ def test_the_two_task_96_surfaces_name_the_data_root_the_probe_actually_writes_t
                      'echo "EXIT=$?"',
                      "djev name prior probe: exit"):
         assert sentence in task, f"the task front matter lost its own words: {sentence}"
+
+
+def test_a_prohibition_the_yaml_editor_wrapped_still_reads_as_one_prohibition():
+    """`_task_as_read` is load-bearing, and this fixture is where that is proved.
+
+    Planted rather than read off the live def, because the re-flow that broke #4776 is not
+    something a test may wait an arbitrary number of nights to repeat: a `description:` whose
+    quoted scalar YAML folds across a hard break is ONE prohibition to the run graded on it and
+    TWO truncated fragments to a `read_text()`. The control carries the weight — without the
+    first assertion the fixture could satisfy the second by having been written on one line,
+    which is how a folding test ends up testing nothing.
+    """
+    raw = ("---\n"
+           "description: 'Never call Edit\n"
+           "  or Write, never add a flag'\n"
+           "---\n"
+           "# task 96 fixture\n")
+    assert "Never call Edit or Write" not in raw, (
+        "the fixture is unwrapped, so this node proves nothing about folding")
+    assert "Never call Edit or Write" in _task_as_read(raw), (
+        "the fold did not restore the sentence, so a re-flow of the live def reddens the "
+        "node above for the wrong reason again")
 
 
 # ---------------------------------------------------------------------------

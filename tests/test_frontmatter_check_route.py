@@ -78,6 +78,22 @@ def _section(skill: Path, anchor: str, before: int = 300, after: int = 3000) -> 
     return text[max(0, at - before):at + after]
 
 
+def _flat(text: str) -> str:
+    """The text with every run of whitespace collapsed to one space.
+
+    Skill prose wraps at eighty columns, so an assertion over raw bytes ties itself to wherever
+    the last editor happened to break a line — which is a fact about the file, not about the
+    instruction a run reads. `scripts/skill_lint.py::_line_cites` already rules this way for the
+    line-cite ban: it returns each match with its whitespace removed "so the wrapped `foo.py:` +
+    newline + `9999` and the plain `foo.py:9999` are one key and one exemption", because the
+    alternative is that a re-flow turns a compliant file into an offence or an offence into a
+    compliant file. This is the same instrument on the sentence side, and it matters twice over
+    here: the node that uses it asserts an ABSENCE, and a forbidden phrase split across a hard
+    break is invisible to a raw read while still being the sentence a worker is told.
+    """
+    return re.sub(r"\s+", " ", text)
+
+
 # ── what the scanner actually does, so the skills' sentences can be graded ──────
 
 def _fm_of(text: str) -> dict:
@@ -194,22 +210,66 @@ def test_the_data_pipeline_routes_the_check_to_the_committed_scanner():
     assert re.search(r"Required fields:\s*`tags` \(array\)", lines[0]), lines[0]
 
 
+#: How far past a mention of reusing the scratch file the scope has to appear, in
+#: whitespace-collapsed characters. Measured on the live skill, the current wording closes it
+#: at +66 and +21 from the section's two mentions ("…so reuse it, or absent, so write it fresh —
+#: and reuse it for the two mutators only"), so the number is never tight on the real sentence;
+#: its whole job is to keep the assertion local. The paragraph that carries those mentions is
+#: 2,298 collapsed characters and the graded section is 3,185, so an unwindowed
+#: `"mutator" in section` would be excused by any passing mention of the mutators anywhere in
+#: them — one word-presence test for the whole preamble, dressed as a coupling.
+REUSE_SCOPE_CHARS = 220
+
+
 def test_the_data_pipeline_no_longer_tells_a_run_to_take_its_count_from_tmp():
-    """The two lines the item names — `:698` ("written once to `/tmp/vault_fm_check.py`")
-    and `:706` ("Expect that path to already exist, and reuse it") — must no longer read as
-    an instruction to obtain a CHECK from a scratch file.
+    """The preamble ("written once to `/tmp/vault_fm_check.py`") and the instruction that
+    follows it about reusing that path must not read as a direction to obtain a CHECK, or a
+    COUNT, from a scratch file.
 
     Asserted as an absence with a reason attached, not as a diff: the file may still mention
     the path (the mutators live there), it may not send a count there.
+
+    Both halves read the section through `_flat`, and the second half binds a COUPLING rather
+    than a sentence. The reason is the history: the reuse instruction has been re-worded since
+    #1901 filed it — #4549 replaced "Expect that path to already exist, and reuse it" with
+    "Expect that path in either state — present, so reuse it, or absent, so write it fresh —
+    and reuse it for the two mutators only", to add the tmpfs measurement — and every one of
+    those wordings keeps the rule #1901 asked for. Pinning one spelling therefore reddened the
+    tree on 2026-12-01 (#4776) over a document that had not relaxed anything, while a
+    re-wording that quietly dropped the words "two mutators" would have passed it. What is
+    pinned now is that no mention of reusing the file goes unscoped, which is exactly the
+    difference between "reuse it for the two mutators only" and the bare "reuse it" the item
+    was filed against.
     """
-    step = _section(DATA_PIPELINE, "written once to `/tmp/vault_fm_check.py`")
+    step = _flat(_section(DATA_PIPELINE, "written once to `/tmp/vault_fm_check.py`"))
     forbidden = ["used two ways", "for the pre-write check, and run as a script"]
     for phrase in forbidden:
         assert phrase not in step, f"the preamble still says `{phrase}`"
-    reused = _section(DATA_PIPELINE, "Expect that path to already exist, and reuse it",
-                      before=80)
-    assert "mutator" in reused[:260].lower(), \
-        "the reuse instruction still does not say what may be reused"
+    reuses = [m.start() for m in re.finditer("reuse", step, re.I)]
+    assert reuses, (
+        "the preamble no longer tells a run anything about reusing `/tmp/vault_fm_check.py`, "
+        "so this node can no longer find the instruction it grades — re-point it, do not "
+        "delete it")
+    unscoped = [step[i:i + REUSE_SCOPE_CHARS] for i in reuses
+                if "mutator" not in step[i:i + REUSE_SCOPE_CHARS].lower()]
+    assert not unscoped, (
+        f"a reuse instruction in the preamble names nothing that may be reused, which is the "
+        f"#1901 wording: {unscoped[0]!r}")
+
+
+def test_a_wrap_inside_a_forbidden_phrase_still_fires_the_absence_check():
+    """`_flat` is what makes the absence half above a check rather than a coincidence.
+
+    A forbidden phrase is absent only to a reader of bytes if nobody has re-flowed the
+    paragraph since it was written: `used two` + newline + `ways` is the same instruction the
+    item was filed against and a string the raw read calls compliant. The control is the point
+    of the node — without it the fixture could satisfy the assertion by having been written on
+    one line, which is how a wrap test stops testing a wrap.
+    """
+    raw = ("It is one file, written once, and used two\n"
+           "   ways: for the pre-write check and for the mutators.")
+    assert "used two ways" not in raw, "the fixture is unwrapped, so it tests nothing"
+    assert "used two ways" in _flat(raw), "_flat did not close the wrap"
 
 
 # ── clause 5: the files the unfixed writer already produced ────────────────────
