@@ -3217,21 +3217,85 @@ _CAUSE_TOKEN = re.compile(r"(?<![\w-])(grader_defect|graded_wrong_input|spec_amb
                           r"real_unmet_work|grader_wrong_on_approved_work|`unknown`)(?![\w-])")
 
 
+def _cause_declared_in(text: str, rows: list[dict], fixed) -> dict:
+    """The keys ONE piece of text declares, or `{}` when it declares no complete pair.
+
+    Both halves are required of the text being read: a class in `fixed` named in it AND at
+    least one `cause_corpus.jsonl` `case_id` cited in it whole-token. When several classes
+    are named, the first one that is also the class of a cited row wins, else the first
+    named; `cause_rows` is every cited id, sorted, capped at 20.
+    """
+    named = [m.group(1).strip("`") for m in _CAUSE_TOKEN.finditer(text)]
+    cited = {r["case_id"]: r.get("cause_class") for r in rows if r.get("case_id") and re.search(
+        r"(?<![\w-])" + re.escape(r["case_id"]) + r"(?![\w-])", text)}
+    named = [c for c in named if c in fixed]
+    if not named or not cited:
+        return {}
+    cause = next((c for c in named if c in cited.values()), named[0])
+    return {"cause_class": cause, "cause_rows": sorted(cited)[:20]}
+
+
+def _spec_bound_item_id(spec_text: str) -> "int | None":
+    """The item this round's spec binds (`item: {id: N}`), or None when it binds nothing.
+
+    `round.start` writes that key only when it was given an `item_id`
+    (`scripts/automod/round.py:123-124`), so an item-less round has no second source. The
+    same join `backlog._round_bound_item` (`scripts/automod/backlog.py:3091`) makes, read
+    off the text in hand rather than off disk: a caller that handed `round_cause` a
+    `spec_text` gets the item THAT text names, not whatever the state dir holds. A spec
+    that will not parse binds nothing.
+    """
+    import yaml
+    try:
+        spec = yaml.safe_load(spec_text)
+        bound = (spec.get("item") or {}).get("id") if isinstance(spec, dict) else None
+        return None if bound is None else int(bound)
+    except Exception:  # noqa: BLE001 — an unreadable spec binds no item
+        return None
+
+
+def _bound_item_text(spec_text: str) -> str:
+    """The markdown of the item the spec binds, or `""` when there is none to read.
+
+    `backlog._item_path` is backlog's own item-N-to-file join (`{id}-*.md` under its
+    `BACKLOG_DIR`) — the same file the review rung and the clause-amendment route read. A
+    missing file, an unreadable one and a spec that binds nothing are all `""`, never a
+    raise: the item is a bookkeeping source and a landing is not refused over it.
+    """
+    item_id = _spec_bound_item_id(spec_text)
+    if item_id is None:
+        return ""
+    try:
+        from scripts.automod import backlog as B
+        path = B._item_path(item_id)
+        return "" if path is None else path.read_text(encoding="utf-8")
+    except Exception:  # noqa: BLE001 — no item file, or one that cannot be decoded
+        return ""
+
+
 def round_cause(round_id: str, spec_text: str | None = None) -> dict:
     """The `cause_class` / `cause_rows` keys for this round's `promoted` row, or `{}`.
 
     A review-area change is supposed to name the cause class it fixes and cite the
     `eval/review_calibration/cause_corpus.jsonl` rows that class came from, so the ledger
-    can count which classes the loop actually routed work to (#4026, #4281). The round's
-    spec — `run_spec.yaml`, whose `objective` is the goal the round was started with — is
-    where that is written before a landing; the round's own report is the implement turn's
-    finished row, which is appended after `promoted`, so it cannot feed this one.
+    can count which classes the loop actually routed work to (#4026, #4281). Two texts are
+    read for that declaration, in order: the round's own spec (`run_spec.yaml`, whose
+    `objective` is the goal it was started with) and, when the spec declares no complete
+    pair, the markdown of the backlog item the spec binds. The item is the source that has
+    a producer: `objective` is the free-text goal the round-opener typed
+    (`agent_mcp/automod.py:1122` → `scripts/automod/round.py:144`) and nothing copies item
+    text into it, while the item is exactly where the class a round set out to fix and the
+    corpus rows it came from are written (#4802). The round's own report is the implement
+    turn's finished row, appended after `promoted`, so it cannot feed this one.
 
-    Both halves are required: a class from `review_cause.FIXED_CAUSES` named in the spec
-    AND at least one corpus `case_id` cited in it. A class with no cited row, or a row with
-    no class, adds nothing, and so does a round with no spec. When several classes are
-    named, the first one that is also the class of a cited row wins, else the first named.
-    Never raises: a landing is not refused over a bookkeeping key.
+    The spec stays preferred: when both texts declare, the promoted row carries the spec's
+    class and the spec's own cited rows. Each source must carry BOTH halves on its own — a
+    class from `review_cause.FIXED_CAUSES` named in the text AND at least one corpus
+    `case_id` cited in it — so a class-only text, a row-only text, an item-less round, a
+    round with no spec, and a bound item whose file is missing or undecodable each append
+    nothing. When several classes are named, the first that is also the class of a cited
+    row wins, else the first named. Never raises: a landing is not refused over a
+    bookkeeping key.
     """
     try:
         from scripts.automod import review_cause as RC
@@ -3241,11 +3305,5 @@ def round_cause(round_id: str, spec_text: str | None = None) -> dict:
                 if ln.strip()]
     except Exception:  # noqa: BLE001 — no spec or no corpus: nothing is declared
         return {}
-    named = [m.group(1).strip("`") for m in _CAUSE_TOKEN.finditer(spec_text)]
-    cited = {r["case_id"]: r.get("cause_class") for r in rows if r.get("case_id") and re.search(
-        r"(?<![\w-])" + re.escape(r["case_id"]) + r"(?![\w-])", spec_text)}
-    named = [c for c in named if c in RC.FIXED_CAUSES]
-    if not named or not cited:
-        return {}
-    cause = next((c for c in named if c in cited.values()), named[0])
-    return {"cause_class": cause, "cause_rows": sorted(cited)[:20]}
+    return (_cause_declared_in(spec_text, rows, RC.FIXED_CAUSES)
+            or _cause_declared_in(_bound_item_text(spec_text), rows, RC.FIXED_CAUSES))

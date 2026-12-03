@@ -32,7 +32,7 @@ from pathlib import Path
 
 import pytest
 
-from scripts.automod import promote as P, round as R, state as S
+from scripts.automod import backlog as BL, promote as P, round as R, state as S
 
 ROOT = Path(__file__).resolve().parent.parent
 GUARDIAN = ROOT / "agent-services" / "guardian"
@@ -794,3 +794,55 @@ def test_4281_an_eager_landing_carries_the_cause_class_its_round_names(world, mo
     _land(rd)
     row = _rows("promoted")[-1]
     assert row["round_id"] == "SM_B" and "cause_class" not in row, row
+
+
+#: A `cause_corpus.jsonl` row that really carries `graded_wrong_input`; the item below
+#: cites it as the case it set out to fix.
+_ITEM_CASE = "cite-SM_20260913_233404-c1-path_outside_graded_tree"
+_ITEM_BODY = f"# Fix the citation rail\n\nCause class graded_wrong_input, row {_ITEM_CASE}.\n"
+
+
+def _board(tmp_path, monkeypatch, body: str):
+    """An isolated board holding item 4281 with `body` as its markdown, and nothing else."""
+    board = tmp_path / "backlog"
+    board.mkdir()
+    monkeypatch.setattr(BL, "BACKLOG_DIR", board)
+    (board / "4281-cause-class-item.md").write_text(body, encoding="utf-8")
+    return board
+
+
+@pytest.mark.parametrize("aware,writes_deferred", [(True, True), (False, False)])
+def test_4802_both_landing_paths_carry_what_the_bound_item_names(world, monkeypatch, tmp_path,
+                                                                aware, writes_deferred):
+    """#4802 clause 5: the same round — a spec naming no cause, an item that names
+    `graded_wrong_input` and cites `_ITEM_CASE` — lands `cause_class` and `cause_rows`
+    through the merge-only landing AND through the restarting one, so both `round_cause`
+    call sites are covered. Which site wrote the row is pinned by the row's own `deferred`
+    field: `True` on the train, absent on the eager path."""
+    _train(monkeypatch, aware=aware)
+    _board(tmp_path, monkeypatch, _ITEM_BODY)
+    rd = _round(world, "SM_A")
+    (S.ROUNDS_DIR / "SM_A").mkdir()
+    (S.ROUNDS_DIR / "SM_A" / "run_spec.yaml").write_text(
+        'objective: "Rewrite the citation rail"\nitem:\n  id: 4281\n', encoding="utf-8")
+    _land(rd)
+    row = _rows("promoted")[-1]
+    assert bool(row.get("deferred")) is writes_deferred, row
+    assert row["round_id"] == "SM_A" and row["cause_class"] == "graded_wrong_input", row
+    assert row["cause_rows"] == [_ITEM_CASE], row
+
+
+def test_4802_a_deferred_landing_with_nothing_declared_appends_no_key(world, monkeypatch,
+                                                                      tmp_path):
+    """#4802 clause 5's other arm, on the train: the item cites the row but names no class,
+    so neither half is complete on either side and the promoted row carries no key."""
+    _train(monkeypatch)
+    _board(tmp_path, monkeypatch, f"See {_ITEM_CASE} for the background.\n")
+    rd = _round(world, "SM_A")
+    (S.ROUNDS_DIR / "SM_A").mkdir()
+    (S.ROUNDS_DIR / "SM_A" / "run_spec.yaml").write_text(
+        'objective: "Rewrite the citation rail"\nitem:\n  id: 4281\n', encoding="utf-8")
+    _land(rd)
+    row = _rows("promoted")[-1]
+    assert row["deferred"] is True and row["round_id"] == "SM_A", row
+    assert "cause_class" not in row and "cause_rows" not in row, row

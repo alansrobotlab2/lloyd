@@ -1127,29 +1127,52 @@ def test_the_report_run_writes_carries_the_shape_block_capped_at_five(world, mon
 #
 # The rest of this file is the autoresearch post-promotion check; this block is the
 # automod one. A review-area round names the cause class it fixes and cites the
-# `eval/review_calibration/cause_corpus.jsonl` row it came from in its spec
-# (`run_spec.yaml`, whose `objective` is the goal it was started with). The landing then
-# hands `state.append_event` a `promoted` row with a `cause_class` KEY — the field the
-# falsifier counts by parsing each row, never by grepping prose. Every assertion below is
-# on the dict handed to `append_event`.
+# `eval/review_calibration/cause_corpus.jsonl` row it came from, in its spec
+# (`run_spec.yaml`, whose `objective` is the goal it was started with) or on the backlog
+# item its spec binds (#4802: the spec is the free-text goal the opener typed and has
+# never carried one, so the item is the source with a producer). The landing then hands
+# `state.append_event` a `promoted` row with a `cause_class` KEY — the field the falsifier
+# counts by parsing each row, never by grepping prose. Every assertion below is on the
+# dict handed to `append_event`.
 
 import subprocess as _sp
 
-from scripts.automod import promote as AP, review_cause as ARC, state as AS
+from scripts.automod import backlog as BL, promote as AP, review_cause as ARC, state as AS
 
 _CORPUS_ROW = "cite-SM_20260913_233404-c1-path_outside_graded_tree"   # graded_wrong_input
+#: The id every spec written by the `landing` fixture below binds, and the file name its
+#: planted markdown gets. A fixture-local number, not a live board item.
+_ITEM_ID = 4281
 
 
 def _g(repo, *args):
     return _sp.run(["git", "-C", str(repo), *args], capture_output=True, text=True, check=False)
 
 
+def _case_of(cause: str) -> str:
+    """A `cause_corpus.jsonl` case id that really carries this class (the corpus is data)."""
+    rows = (json.loads(ln) for ln in ARC.CORPUS_PATH.read_text(encoding="utf-8").splitlines()
+            if ln.strip())
+    return next(r["case_id"] for r in rows if r.get("cause_class") == cause)
+
+
 @pytest.fixture
 def landing(tmp_path, monkeypatch):
-    """A live repo, an isolated automod state dir, and a merge-only landing with every
-    side effect stubbed; `rows` collects what `append_event` was handed."""
+    """A live repo, an isolated automod state dir and an isolated backlog board, and a
+    merge-only landing with every side effect stubbed; `rows` collects what
+    `append_event` was handed.
+
+    `land(rid, objective, item=..., bind=...)`: `item` is the markdown of item
+    f"{_ITEM_ID}" — the id every spec here binds — written into the isolated board as
+    bytes or text, and `bind=False` writes a spec that binds no item at all. The board is
+    redirected so that the only item a landing here can read is one the test planted: the
+    live vault's #4281 is nobody's fixture data.
+    """
     state = tmp_path / "state"
     state.mkdir()
+    board = tmp_path / "backlog"
+    board.mkdir()
+    monkeypatch.setattr(BL, "BACKLOG_DIR", board)
     for name in ("STATE_DIR", "BROKEN_DIR", "ROUNDS_DIR"):
         monkeypatch.setattr(AS, name, state)
     for name, fn in (("CURRENT_PATH", "current.json"), ("LEDGER_PATH", "promotions.jsonl"),
@@ -1185,7 +1208,8 @@ def landing(tmp_path, monkeypatch):
         return real(event, **kw)
     monkeypatch.setattr(AS, "append_event", capture)
 
-    def land(rid: str, objective: str | None) -> dict:
+    def land(rid: str, objective: str | None, item: "str | bytes | None" = None,
+             *, bind: bool = True) -> dict:
         base = _g(live, "rev-parse", "HEAD").stdout.strip()
         wt = tmp_path / f"wt_{rid}"
         _g(live, "worktree", "add", "-q", "-b", f"automod/{rid}", str(wt), base)
@@ -1194,8 +1218,13 @@ def landing(tmp_path, monkeypatch):
         _g(wt, "commit", "-q", "-m", f"round {rid}")
         if objective is not None:
             (state / rid).mkdir()
-            (state / rid / "run_spec.yaml").write_text(
-                f"objective: {json.dumps(objective)}\nitem:\n  id: 4281\n", encoding="utf-8")
+            spec = f"objective: {json.dumps(objective)}\n"
+            if bind:
+                spec += f"item:\n  id: {_ITEM_ID}\n"
+            (state / rid / "run_spec.yaml").write_text(spec, encoding="utf-8")
+        if item is not None:
+            (board / f"{_ITEM_ID}-cause-class-item.md").write_bytes(
+                item if isinstance(item, bytes) else item.encode("utf-8"))
         AP.merge_round(rid, wt, base)
         promoted = [r for r in rows if r.get("event") == "promoted" and r["round_id"] == rid]
         assert len(promoted) == 1, rows
@@ -1235,6 +1264,64 @@ def test_4281_round_cause_picks_the_class_a_cited_row_carries():
         "cause_class": "unknown", "cause_rows": [unknown]}
     assert AP.round_cause("x", f"cause unknown, row {unknown}") == {}
     assert AP.round_cause("x", f"grader_defect {defect}x") == {}, "a case id is whole-token"
+
+
+# ── #4802: the spec-bound backlog item is `round_cause`'s second source ────────────────
+#
+# The spec arm above has never fired in production: `objective` is the free-text goal the
+# round-opener typed (`agent_mcp/automod.py:1122` → `scripts/automod/round.py:144`), and
+# the parse-scan at triage on 2026-12-03 found 0 rows carrying `cause_class` in 102,776.
+# The item a spec binds is where the class a round set out to fix and the corpus rows it
+# came from are actually written, so these four pin the second source, its precedence, and
+# the arms that must stay silent. Each lands through `AP.merge_round`, so the row asserted
+# is the one the deferred landing writes.
+
+def test_4802_a_bound_item_naming_a_class_lands_a_keyed_row(landing):
+    """Clause 1: the spec says nothing about causes; the item it binds names
+    `graded_wrong_input` and cites `_CORPUS_ROW`, and the promoted row carries both keys."""
+    row = landing("SM_ITEM_CAUSE", "Make the dashboard poll every 2 s.",
+                  item=f"# Fix the citation rail\n\nCause class graded_wrong_input, "
+                       f"corpus row {_CORPUS_ROW}.\n")
+    assert row["event"] == "promoted" and row["round_id"] == "SM_ITEM_CAUSE", row
+    assert row["cause_class"] == "graded_wrong_input", row
+    assert row["cause_rows"] == [_CORPUS_ROW], row
+
+
+def test_4802_the_spec_declared_class_wins_over_the_bound_items(landing):
+    """Clause 2: spec and item name different classes and cite different rows, and the
+    promoted row carries the spec's class with ONLY the rows the spec itself cited."""
+    spec_case = _case_of("grader_defect")
+    assert spec_case != _CORPUS_ROW, "the two sources must cite different rows"
+    row = landing("SM_SPEC_WINS", f"Close the grader_defect of {spec_case}.",
+                  item=f"cause graded_wrong_input, corpus row {_CORPUS_ROW}")
+    assert row["cause_class"] == "grader_defect", row
+    assert row["cause_rows"] == [spec_case], row
+
+
+def test_4802_an_incomplete_item_declaration_appends_no_key(landing):
+    """Clause 3: the item must carry both halves on its own — a class with no cited row and
+    a cited row with no class each append nothing — and an item-less round reads no item
+    however complete the one sitting on the board is."""
+    for rid, item, bind in (
+            ("SM_ITEM_CLASS", "cause graded_wrong_input, no row cited.", True),
+            ("SM_ITEM_ROW", f"see {_CORPUS_ROW}, no class named.", True),
+            ("SM_NO_ITEM_BOUND", f"cause graded_wrong_input, corpus row {_CORPUS_ROW}.", False)):
+        row = landing(rid, "Rewrite the citation rail.", item=item, bind=bind)
+        assert "cause_class" not in row and "cause_rows" not in row, (rid, row)
+
+
+def test_4802_an_unreadable_bound_item_never_blocks_the_landing(landing):
+    """Clause 4: a bound id with no file behind it, and an item file that is not UTF-8,
+    each append no key — and both landings still promote. The "still promotes" half is the
+    fixture's own `assert len(promoted) == 1`: a landing that stopped writing its row fails
+    there, and the `commit` assertion below is that the row it wrote names the commit."""
+    declaring = f"cause graded_wrong_input, corpus row {_CORPUS_ROW}."
+    for rid, item in (("SM_NO_ITEM_FILE", None),                       # bound id, empty board
+                      ("SM_UNDECODABLE", b"\xff\xfe\x00" + declaring.encode("utf-8"))):
+        row = landing(rid, "Rewrite the citation rail.", item=item)
+        assert row["event"] == "promoted" and row["round_id"] == rid, row
+        assert row["commit"], row
+        assert "cause_class" not in row and "cause_rows" not in row, (rid, row)
 
 
 # ── #4633 clause 5: a `## Promoted` block with no snapshot is not a landing record ──
