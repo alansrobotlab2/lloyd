@@ -64,6 +64,66 @@ def truncate_tool_result(text: str) -> str:
     return text
 
 
+#: What stands in for this box's aggregator credential inside a recorded tool
+#: result (#4822). Fixed text, and not a copy of anything: the row says a
+#: credential passed through, and says nothing about which one or how long it
+#: was. `app/harness/outbound_content.redact` keeps a 4-char head and a 2-char
+#: tail to tell one *finding* from another; a transcript needs no such
+#: distinguisher, and a partial value in a row rebuilt into the next turn's
+#: history would be half the leak the row is being fixed for.
+CREDENTIAL_MASK = "[masked-aggregator-credential]"
+
+
+def aggregator_credential() -> str:
+    """The credential on file, or `""` — the read the outbound gate already does.
+
+    `app.harness.outbound_content.read_token_for_scan` is the existing value
+    read: it resolves the path through `agent_mcp.aggregator_auth.token_path()`
+    (so `LLOYD_MCP_TOKEN_FILE` is honoured here exactly as by every other
+    consumer), calls `read_token(publish=False)` — the client form, which
+    never mints, because a mask that minted would create the secret it exists
+    to keep out of the record — and answers `""` for a missing, unreadable or
+    invalid file. A second needle here would be a second answer to "what is the
+    credential", which is the failure this module exists to prevent.
+
+    Nothing is cached, for the same reason `credential_state` caches nothing: a
+    credential rotated between two results must change the answer immediately,
+    so holding the old value to save one `open()` would reintroduce the leak on
+    every result written after the rotation.
+    """
+    try:
+        from app.harness.outbound_content import read_token_for_scan
+        return read_token_for_scan()
+    except Exception:  # noqa: BLE001 — an unreadable credential is a state, not an error
+        return ""
+
+
+def mask_credential(text: str) -> str:
+    """Replace this box's aggregator credential in a result's text, if present.
+
+    Exact-substring substitution and nothing else, which is what keeps the four
+    near-misses out of the blast radius: the header name on its own, the
+    documented `X-Lloyd-Aggregator-Token: $(cat ~/.local/state/lloyd/aggregator-token)`
+    idiom (`architecture/tools.md`), a different 43-character base64url run from
+    some other box or vendor, and the hex `sha256` of the value. None of those
+    *is* the value, so a result that quotes a fetch of the token file's docs, or
+    research about the header, is stored byte-for-byte as it came back — which
+    is the whole reason this is not a shape match. A credential-free result is
+    returned as the same object it came in, so a row with no credential is
+    recorded exactly as it was before this existed.
+
+    With no credential on file the text also comes back untouched: the mask
+    fails open on the *record*, never on the write, so a broken token file
+    cannot make a tool result undurable.
+    """
+    if not text:
+        return text
+    value = aggregator_credential()
+    if not value or value not in text:
+        return text
+    return text.replace(value, CREDENTIAL_MASK)
+
+
 def transcript_spill_enabled() -> bool:
     """`compaction.transcript_spill.enabled`, defaulting to on.
 
@@ -111,10 +171,22 @@ def shape_tool_result_for_transcript(
 
     `disallowed_tools` is the writing turn's deny list, so the block's
     recovery sentence offers only what that session can do (#1066).
+
+    Every case below runs on `mask_credential`'s output (#4822), which is why
+    the mask is here and not in the row writer: this one call is the only thing
+    the transcript row, the spill file `maybe_spill` is about to write, and the
+    pointer's preview all have in common, so the value cannot reach the
+    `<sid>.tool-results/` file by one branch and be masked by another. The
+    shaped string is also what the next turn's history is rebuilt from
+    (`app/routers/messages.py`, the `tool_result` branch), so a turn that read
+    the token file gets the placeholder back in its own history — which is the
+    documented working form anyway: `architecture/tools.md` tells a caller to
+    substitute the file at shell time, never to carry the literal.
     """
     from app.harness.tool_result_spill import PERSISTED_OUTPUT_TAG, maybe_spill
 
-    text = content if isinstance(content, str) else str(content or "")
+    text = mask_credential(
+        content if isinstance(content, str) else str(content or ""))
     if text.startswith(PERSISTED_OUTPUT_TAG):
         return text
     if not session_id or not call_id or not transcript_spill_enabled():

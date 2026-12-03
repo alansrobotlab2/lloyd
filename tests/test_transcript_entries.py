@@ -438,3 +438,190 @@ def test_an_assistant_entry_names_the_turn_that_wrote_it():
     named = te.build_assistant_text_entry("hi", timestamp="T", turn_id="abc123")
     assert named["turn_id"] == "abc123"
     assert "turn_id" not in te.build_assistant_text_entry("hi", timestamp="T")
+
+
+# ── #4822: the aggregator credential never reaches the record ──────────
+#
+# #4634 put the credential on the OUTBOUND argument path. The measured fan-out
+# is the other direction: over the 29,563 files in the session store on
+# 2026-12-03, 26 occurrences of the value sat in 9 plaintext session JSONs, 17
+# of them in `role:"tool"` results — a `Read` of the token file, an echoed
+# `token_env` dict, the body of a deleted scratch file, one header ValueError —
+# and `outbound_content.DIRECTIONS` is `("out",)`, whose own scope section says
+# the scanner "never sees a tool result". So the inbound half has to be closed
+# where the result is written down, which is this module.
+#
+# What is pinned: the value becomes a fixed placeholder in the row AND in the
+# spill file the same step writes; a credential-free result is byte-identical;
+# the read is the client form that never mints; and a near-miss (the header
+# name, the documented shell substitution, another box's token, the value's own
+# hash) is left exactly as it came back.
+
+#: 43 base64url characters — the minting form — and NOT the value on this box.
+FAKE_TOKEN = "Zq8Lm2TvXy4Nc6RhJk0PdSfAgBiDwEuOiCnMbVsKxY1"
+
+
+@pytest.fixture
+def credential_on_file(monkeypatch):
+    """Stand in for the credential on file at `agent_mcp.aggregator_auth.read_token`,
+    the one read the mask is allowed to make.
+
+    Patched at that module attribute rather than at the file, because
+    `read_token_for_scan` imports it lazily per call — which is what lets a
+    monkeypatch reach it and is also what makes the read per-result, never
+    cached. It answers the client form only: called with `publish=True` it
+    raises, because a mask that minted would create the secret it exists to
+    keep out of the record. `calls` is the list of `publish` arguments it
+    received, so a mint fails the asserting test rather than writing a file.
+    """
+    calls: list[bool] = []
+
+    def fake_read(publish: bool = True, **kw):
+        calls.append(publish)
+        assert publish is False, (
+            "the transcript mask asked read_token for publish=True — that mints "
+            "and writes a credential the client has no authority to create")
+        return FAKE_TOKEN
+
+    monkeypatch.setattr("agent_mcp.aggregator_auth.read_token", fake_read)
+    return calls
+
+
+def test_a_result_carrying_the_credential_is_recorded_with_a_placeholder(spill_dir,
+                                                                       credential_on_file):
+    """Clause 1: masked in the row, and nowhere in raw form."""
+    body = ('HTTP 200\n{"headers": {"X-Lloyd-Aggregator-Token": '
+            f'"{FAKE_TOKEN}"}}\n')
+    out = te.shape_tool_result_for_transcript(
+        body, call_id="c1", session_id=SID, tool_name="Bash")
+    assert FAKE_TOKEN not in out
+    assert te.CREDENTIAL_MASK in out
+    assert '"X-Lloyd-Aggregator-Token"' in out, (
+        "only the value is masked; the call's own shape stays readable")
+    row = te.build_tool_result_entry("c1", out, timestamp="T")
+    assert FAKE_TOKEN not in json.dumps(row)
+    assert not spill_dir.exists(), "a short result must not be spilled to dodge the mask"
+    # And the read that made it possible is the client form (clause 4).
+    assert credential_on_file, "the mask never read the credential it is masking"
+    assert all(p is False for p in credential_on_file)
+
+
+def test_a_credential_free_result_is_recorded_exactly_as_before(spill_dir,
+                                                               credential_on_file):
+    """Clause 1's other half, byte for byte: this changes nothing about a
+    result that holds no credential — the two shapes this module owns are a
+    verbatim short row and a `<persisted-output>` pointer whose file holds the
+    whole body."""
+    short = "x" * te.TOOL_RESULT_MAX_CHARS
+    assert te.shape_tool_result_for_transcript(
+        short, call_id="c1", session_id=SID) == short
+    full = _body(800)
+    out = te.shape_tool_result_for_transcript(
+        full, call_id="c2", session_id=SID, tool_name="Read")
+    assert (spill_dir / "c2.txt").read_text() == full
+    assert out == te.shape_tool_result_for_transcript(
+        full, call_id="c2", session_id=SID, tool_name="Read"), \
+        "shaping one credential-free body twice was not byte-identical"
+    row = te.build_tool_result_entry("c2", out, timestamp="T")
+    assert row["stats"]["persisted_path"] == str(spill_dir / "c2.txt")
+    assert row["stats"]["result_chars"] == len(out) < len(full)
+
+
+def test_a_spilled_result_is_masked_before_the_spill_file_is_written(spill_dir,
+                                                                    credential_on_file):
+    """Clause 2: the row is not the only leak. `maybe_spill` writes the body to
+    `<sid>.tool-results/<call_id>.txt` and keeps a pointer inline, so a mask on
+    the row alone would leave the value in that file — and the scan that checks
+    this fix has to read both, because on 2026-12-03 three sessions carried the
+    value in a spill file and not in their `.json` at all."""
+    full = (f"token file: {FAKE_TOKEN}\n" + _body(800)
+            + f"\nand again {FAKE_TOKEN}\n")
+    out = te.shape_tool_result_for_transcript(
+        full, call_id="c1", session_id=SID, tool_name="Read")
+    path = spill_dir / "c1.txt"
+    assert out.startswith("<persisted-output>"), "the body must be over the cap"
+    assert te.persisted_path_of(out) == str(path)
+    spilled = path.read_text()
+    assert FAKE_TOKEN not in spilled, "the spill file still holds the value"
+    assert te.CREDENTIAL_MASK in spilled
+    assert FAKE_TOKEN not in out, (
+        "the preview at the head of the body is where the value sat")
+    assert FAKE_TOKEN not in json.dumps(
+        te.build_tool_result_entry("c1", out, timestamp="T"))
+    assert _body(800) in spilled, "masking must not eat the rest of the result"
+
+
+def test_the_mask_never_mints_and_an_unreadable_credential_never_fails_the_write(
+        spill_dir, tmp_path, monkeypatch):
+    """Clause 4's second half, through the real read rather than a fake.
+
+    `read_token(publish=False)` answers `None` for a missing, unreadable or
+    invalid file (it swallows `OSError` and then applies its own validity test),
+    and `read_token_for_scan` answers `""` for one that raises. Either way the
+    mask has nothing to compare, so the result is stored unchanged — the
+    failure mode that matters is a broken token file making a tool result
+    undurable, which would be a worse outage than the leak this fixes."""
+    import agent_mcp.aggregator_auth as auth
+
+    monkeypatch.setenv(auth.TOKEN_ENV, "")
+    monkeypatch.setenv(auth.TOKEN_FILE_ENV, str(tmp_path / "absent-token"))
+    body = "credential at " + FAKE_TOKEN
+    assert te.shape_tool_result_for_transcript(
+        body, call_id="c1", session_id=SID) == body
+    # The spill path is undisturbed too: it still writes, and what it writes is
+    # the body as the tool returned it.
+    long_body = _body(800) + FAKE_TOKEN
+    out = te.shape_tool_result_for_transcript(
+        long_body, call_id="c2", session_id=SID, tool_name="Read")
+    assert out.startswith("<persisted-output>")
+    assert (spill_dir / "c2.txt").read_text() == long_body
+    row = te.build_tool_result_entry(
+        "c1", te.shape_tool_result_for_transcript(
+            body, call_id="c1", session_id=SID), timestamp="T")
+    assert row["content"][0]["text"] == body
+
+    def raiser(**kw):
+        raise OSError("token file unreadable")
+
+    monkeypatch.setattr(auth, "read_token", raiser)
+    assert te.shape_tool_result_for_transcript(
+        body, call_id="c3", session_id=SID) == body
+    assert te.aggregator_credential() == ""
+
+
+def test_the_header_the_substitution_another_box_s_token_and_the_hash_are_left_alone(
+        spill_dir, credential_on_file):
+    """Clause 5: four things that are about the credential and are not it.
+
+    A shape match here would fire on the documented call idiom
+    (`architecture/tools.md`: `X-Lloyd-Aggregator-Token:
+    $(cat ~/.local/state/lloyd/aggregator-token)`), on any other 43-character
+    base64url run, and on the hash a research result quotes while discussing
+    the leak — and would silently rewrite the docs and research results that
+    are the reason anyone can still diagnose this. Exact-substring substitution
+    on the value is what keeps all four intact."""
+    import hashlib
+
+    assert len(FAKE_TOKEN) == 43
+    other_box = FAKE_TOKEN[::-1]
+    assert len(other_box) == 43 and other_box != FAKE_TOKEN
+    digest = hashlib.sha256(FAKE_TOKEN.encode()).hexdigest()
+    prose = (
+        "The request must carry the header X-Lloyd-Aggregator-Token.\n"
+        "curl -H 'X-Lloyd-Aggregator-Token: "
+        "$(cat ~/.local/state/lloyd/aggregator-token)' "
+        "http://127.0.0.1:8101/mcp\n"
+        f"A different box mints {other_box} and this one mints 43 chars too.\n"
+        f"The sha256 of the leaked value is {digest}.\n")
+    out = te.shape_tool_result_for_transcript(
+        prose, call_id="c1", session_id=SID, tool_name="Bash")
+    assert out == prose, "a near-miss was rewritten"
+    assert te.CREDENTIAL_MASK not in out
+    # And the same call on a body that DOES carry the value masks only that:
+    # the four above survive beside the placeholder.
+    both = prose + f"But here it is: {FAKE_TOKEN}\n"
+    masked = te.shape_tool_result_for_transcript(
+        both, call_id="c2", session_id=SID, tool_name="Bash")
+    assert FAKE_TOKEN not in masked
+    assert other_box in masked and digest in masked
+    assert "$(cat ~/.local/state/lloyd/aggregator-token)" in masked

@@ -418,6 +418,68 @@ def test_an_unpaired_tool_row_omits_raw_chars_rather_than_guessing(store):
     assert row["stats"]["result_chars"] == 0
 
 
+#: 43 base64url characters — the minting form — and NOT the value on this box.
+FAKE_TOKEN = "Zq8Lm2TvXy4Nc6RhJk0PdSfAgBiDwEuOiCnMbVsKxY1"
+
+
+def test_a_recorded_run_keeps_the_credential_out_of_its_row_and_its_spill(store,
+                                                                          monkeypatch):
+    """#4822: the credential mask sits on the shared shaping step, so the
+    recorder shows it too — every surface a background run leaves.
+
+    This is the clause that decides where the mask has to live. A mask bolted
+    onto `app/routers/messages.py` would have covered the chat path and left
+    every unattended run leaking, and the unattended runs are exactly the
+    population that reads `~/.local/state/lloyd/aggregator-token` and curls the
+    aggregator with it: of the 26 occurrences measured across the session store
+    on 2026-12-03, the sessions carrying the value were `owedcheck`, `autotriage`
+    and `review` runs, not typed chats. Three of them carried it in a spill file
+    and not in their session JSON at all, so both halves are read back from disk
+    here, plus the event log the recorder writes alongside them.
+    """
+    from app import transcript_entries as te
+
+    calls: list[bool] = []
+
+    def fake_read(publish: bool = True, **kw):
+        calls.append(publish)
+        assert publish is False, (
+            "the transcript mask asked read_token for publish=True — that mints "
+            "and writes a credential the client has no authority to create")
+        return FAKE_TOKEN
+
+    monkeypatch.setattr("agent_mcp.aggregator_auth.read_token", fake_read)
+    # The spill module keeps its own SESSIONS_DIR; `store` pins the session
+    # writer only, so without this the spill would land in the real store.
+    monkeypatch.setattr("app.harness.tool_result_spill.SESSIONS_DIR",
+                        store / "sessions")
+    sid = "20261203_120000_autotriage_cccc"
+    body = f"aggregator-token: {FAKE_TOKEN}\n" + ("filler line\n" * 500)
+
+    _drive([
+        {"type": "tool_call", "call_id": "c1", "name": "Read",
+         "args_json": '{"file_path": "/home/alien/.local/state/lloyd/aggregator-token"}',
+         "summary": "Reading the token file"},
+        {"type": "tool_result", "call_id": "c1", "name": "Read",
+         "content": body, "is_error": False},
+        {"type": "result", "stop_reason": "stop", "num_turns": 1, "usage": {}},
+    ], session_id=sid)
+
+    row = next(m for m in _session(store)["messages"] if m["role"] == "tool")
+    assert FAKE_TOKEN not in json.dumps(row), "the transcript row kept the value"
+    # The row is this module's own 2 KB spill pointer, and the line the value
+    # sat on is inside its preview — so the pointer is masked as well as the
+    # file it points at.
+    assert "aggregator-token: " + te.CREDENTIAL_MASK in row["content"][0]["text"]
+    spilled = (store / "sessions" / f"{sid}.tool-results" / "c1.txt")
+    assert FAKE_TOKEN not in spilled.read_text(), "the spill file kept the value"
+    assert te.CREDENTIAL_MASK in spilled.read_text()
+    assert FAKE_TOKEN not in json.dumps(_events(store)), \
+        "the event log the run wrote alongside its transcript kept the value"
+    assert calls, "no credential read happened, so the mask proved nothing"
+    assert all(p is False for p in calls)
+
+
 def test_a_run_killed_mid_stream_still_leaves_what_it_had(store):
     """The #60 case, and the reason nothing is buffered until the `result`
     event: a run that ends badly is the run someone will want to read."""
