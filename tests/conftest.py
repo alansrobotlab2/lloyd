@@ -515,6 +515,214 @@ def _review_grader_cannot_reach_the_live_backend(monkeypatch):
     monkeypatch.setattr(RV, "backend_url", _refuse)
 
 
+#: The session-backed model runner, named once so this guard and
+#: `tests/test_model_runner_guard.py` cannot disagree about which function a test is
+#: being refused. Every session-backed source shares it: `autotriage`, `autocode`,
+#: `board_steward`, `owed_check`, `youtube_digest`, `deep_research`, `arch_review`,
+#: `bench_mine`.
+MODEL_RUNNER_NAME = "run_prompt_in_session"
+
+#: Captured per process on the guard's first install: the real runner. Kept because an
+#: identity check is the only way a test can tell the guard's raiser from somebody else's
+#: stub, and #4816's failure mode is exactly a stub that is quietly absent.
+_MODEL_RUNNER_ORIGINALS: dict = {}
+
+#: The production `httpx.AsyncClient` exactly as conftest IMPORT saw it: the class, plus the
+#: two dunders a test replaces when it takes the transport away from the live backend —
+#: `__init__` (to capture the request or inject a transport) and `__aenter__` (to make the
+#: request never return). Captured at import and not lazily: the guard's first install can
+#: already be inside a test whose own fixture had replaced the class, and a baseline taken
+#: then would make every later REAL call look authorised.
+_PRISTINE_ASYNC_CLIENT: tuple = ()
+
+
+def _capture_pristine_async_client() -> None:
+    """Record the untouched async client trio, once, from conftest import."""
+    global _PRISTINE_ASYNC_CLIENT
+    if _PRISTINE_ASYNC_CLIENT:
+        return
+    import httpx
+    _PRISTINE_ASYNC_CLIENT = (httpx.AsyncClient, httpx.AsyncClient.__init__,
+                              httpx.AsyncClient.__aenter__)
+
+
+_capture_pristine_async_client()
+
+
+def async_transport_is_production() -> bool:
+    """Would a call made right now build the production client and open a real socket?
+
+    This is the guard's whole opt-out, and it is one measurement rather than a roster of
+    exempt tests. The sanctioned ways of running the real function on purpose all take the
+    transport, by one of three means: the opt-in `worker_turn_post` fixture replaces the
+    CLASS; `tests/test_session_platform_checks.py::test_a_session_platform_turn_with_no_wakeup_target_wakes_no_one`
+    patches `__init__` and crosses an in-process `httpx.ASGITransport`; and
+    `tests/test_workers_sources.py::test_an_overrunning_turn_is_cancelled_in_the_backend`
+    and `tests/test_autocode_cancel.py::test_cancelling_a_running_round_sends_the_interrupt`
+    each patch `__aenter__` so the request never returns. Named by node, not by line,
+    because a line inside a test moves whenever the test above it grows. All three move at
+    least one of the three objects, so all three run unmodified; a test that touches none
+    of them has nothing between itself and the backend.
+
+    The class is compared first and on its own, so a replacement that does not define the
+    dunders (a lazy stub) is still read as taken transport instead of raising
+    `AttributeError` here — and an `AttributeError` is an `Exception`, which the sources'
+    `except Exception` around the turn would swallow into a quiet outcome.
+    """
+    if not _PRISTINE_ASYNC_CLIENT:
+        _capture_pristine_async_client()
+    import httpx
+    pristine_cls, pristine_init, pristine_aenter = _PRISTINE_ASYNC_CLIENT
+    client = httpx.AsyncClient
+    if client is not pristine_cls:
+        return False
+    return (getattr(client, "__init__", None) is pristine_init
+            and getattr(client, "__aenter__", None) is pristine_aenter)
+
+
+def model_runner_originals() -> tuple:
+    """The unpatched `(run_prompt_in_session, httpx.AsyncClient)` pair.
+
+    A test that wants to say "the guard replaced the function that was standing here" needs
+    the one that was standing here: an identity check is the only way to tell the guard's
+    raiser from somebody else's stub. Captured on the guard's first install, which is after
+    collection-time imports and before any test body — so it is the process's real runner,
+    not whatever some fixture is holding this minute. The client half is the import-time
+    baseline itself, which is the only honest answer for a class a fixture may have
+    replaced before this was ever called.
+    """
+    if not _MODEL_RUNNER_ORIGINALS:
+        from workers.sources import _common
+        _MODEL_RUNNER_ORIGINALS["runner"] = _common.run_prompt_in_session
+    return _MODEL_RUNNER_ORIGINALS["runner"], _PRISTINE_ASYNC_CLIENT[0]
+
+
+#: The modules currently holding the runner, cached against `len(sys.modules)` — see
+#: `_model_runner_binders` for why a rescan is needed and why it costs nothing.
+_MODEL_RUNNER_BINDER_CACHE: dict = {"count": -1, "names": ()}
+
+
+def _model_runner_binders(real):
+    """Every loaded module holding `real` under `MODEL_RUNNER_NAME`.
+
+    Two seams bind the runner and the guard has to stand in both. Sources that import it
+    inside the function body (`workers/sources/autotriage.py:1051`, `autocode.py:2895`,
+    `board_steward.py:1794`, `owed_check.py:399`) resolve it through `_common` at call
+    time, which is why their tests patch `C`. Three others bind it into their own
+    namespace at import — `arch_review.py:112`, `deep_research.py:41`,
+    `youtube_digest.py:77` — which is why THEIR tests patch the source module instead,
+    and a guard that patched only `_common` would leave that second family one call away
+    from the same live turn. (`bench_mine.py:96` also imports from `_common` at module
+    level, but its import list does not include this name, so it is not a holder — the
+    scan finds holders by the attribute they actually carry, which is why nothing here
+    keeps a roster.)
+
+    Scanned by object identity rather than kept as a written roster, so the next source
+    that binds the name at import is covered the moment it is imported and this file
+    cannot acquire a stale list. The result is cached against `len(sys.modules)`: an
+    import is the only way a new holder can appear, and this runs before every test in a
+    suite of 28,000, so the scan has to cost nothing while nothing is changing.
+    """
+    count = len(sys.modules)
+    if count != _MODEL_RUNNER_BINDER_CACHE["count"]:
+        _MODEL_RUNNER_BINDER_CACHE["count"] = count
+        _MODEL_RUNNER_BINDER_CACHE["names"] = tuple(
+            name for name, mod in list(sys.modules.items())
+            if getattr(mod, MODEL_RUNNER_NAME, None) is real)
+    return _MODEL_RUNNER_BINDER_CACHE["names"]
+
+
+def _model_runner_refusal(real, bound_on: str):
+    """The stub the guard installs: refuse, unless this test already owns the transport.
+
+    `bound_on` is the module this copy stands in, and that is why there is one copy per
+    holder: the line the message prints has to name the module the call resolves
+    through, because for the import-time family `monkeypatch.setattr(_common, ...)` —
+    the advice that is right for `autotriage` — would install a stub the call never
+    reads.
+
+    The one way through is `async_transport_is_production()` being false: the test has
+    replaced the client class or one of the two dunders the runner uses to open it, so the
+    call cannot reach a backend and the sanctioned uses that run this function ON PURPOSE
+    (`worker_turn_post`, the in-process `httpx.ASGITransport` crossing, the two
+    `__aenter__` timeout tests) keep running it, unmodified. Anything else is refused
+    before a session id is minted.
+    """
+    import functools
+
+    @functools.wraps(real)
+    async def _refuse(*args, **kwargs):
+        if not async_transport_is_production():
+            return await real(*args, **kwargs)
+        pytest.fail(
+            f"a test reached `{MODEL_RUNNER_NAME}` with no stub of its own. That is the "
+            "session-backed model runner: it mints a real session and POSTs "
+            "`/api/message/stream` to the live backend, where the turn runs with the "
+            "BACKEND's tools — so the backlog directory this run patched is invisible to "
+            "it, and the turn can file an item into Alan's board. That is how #4813 came "
+            "to exist: a round's own test run made the call (#4816). Install a stub "
+            f"before the call — monkeypatch.setattr({bound_on}, \"{MODEL_RUNNER_NAME}\", "
+            "fake) — or take its transport with the `worker_turn_post` fixture (or a "
+            "patched `httpx.AsyncClient`), which is how a test runs the real function on "
+            "purpose.")
+
+    return _refuse
+
+
+@pytest.fixture(autouse=True)
+def _no_test_reaches_the_model_through_the_session_runner(monkeypatch):
+    """A triage test that FORGETS its model stub must fail, not file an item.
+
+    `run_prompt_in_session` is how every session-backed worker source gets a turn: it
+    mints a session under the sessions dir and POSTs `/api/message/stream` to
+    `service_url("backend")` (`workers/sources/_common.py:1236`, `:1338`). The turn then
+    runs in the BACKEND process, with the backend's real tools and the backend's real
+    vault — so a test's `monkeypatch.setattr(B, "BACKLOG_DIR", tmp)` does not apply to
+    it. When `tests/test_autotriage.py::test_a_cluster_verdict_re_opens_the_item_it_
+    routes_onto` (on `automod/SM_20261203_110810`) defined a `fake` runner and never
+    installed it, four real sessions ran its rendered group prompt and one of them filed
+    item #4813 into the live board, 14 seconds after the round's commit
+    (`~/obsidian/backlog/4813-*.md` `created: '2026-12-03T11:55:40.482084'`).
+
+    That is why this is autouse and not a convention. The convention works — every
+    `group_triage: True` call site on main stubs the runner, and
+    `tests/test_backlog_sweep.py:367` is the pattern — and the convention held right up
+    until the one node that dropped the line. A guard that only exists in the tests that
+    remember it is not a guard: the exposure is the NEXT triage test.
+
+    Why `pytest.fail` and not a plain `RuntimeError`: the suite's own convention at
+    `tests/conftest.py` `_refuse` inside the review-backend guard — "raises BaseException
+    so a caller's broad `except Exception` cannot swallow the refusal" — which exists
+    because the sources around a turn are written broad: `workers/sources/autotriage.py`
+    carries `except Exception` with a `# noqa: BLE001` at `:998` and `:1064`, and
+    `workers/sources/board_steward.py` and `workers/sources/owed_check.py` carry the same
+    shape. A guard that raised an ordinary exception could therefore be turned into a
+    logged warning by the code surrounding the call, and the suite would report
+    `1 passed` on a model turn that never ran. `Failed` derives from `BaseException`, and
+    no code under `workers/` catches that.
+
+    Installed for every test, so it cannot be lost by import order or by a test selecting
+    a subset: it stands wherever the name is currently held (`_model_runner_binders`),
+    re-installed per test because `monkeypatch` restores what it moved, and always
+    OUTSIDE the test's own patch — conftest fixtures set up first, so a test that
+    installs its own stub wins and sees its fake called unchanged. A test that reaches
+    the runner with the real transport in place fails here.
+    """
+    try:
+        real, real_client = model_runner_originals()
+    except Exception:
+        return
+    if not callable(real):
+        return
+    names = set(_model_runner_binders(real))
+    names.add("workers.sources._common")
+    for name in sorted(names):
+        mod = sys.modules.get(name)
+        if mod is None:
+            continue
+        monkeypatch.setattr(mod, MODEL_RUNNER_NAME, _model_runner_refusal(real, name))
+
+
 #: The commands a test must never be allowed to execute (#1853). Chosen by COMMAND
 #: name, never by a later token: `app/harness/service_control.py:186` (systemctl) and
 #: `:202` (pkill/killall) reduce an argv to a verdict the same way on the production

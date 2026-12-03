@@ -269,9 +269,19 @@ def test_an_unreadable_config_resolves_to_off(monkeypatch):
     assert C.source_inner_voice("autocode") is False
 
 
-def test_an_unkeyed_session_source_gets_an_unobserved_session(monkeypatch, tmp_path):
+def test_an_unkeyed_session_source_gets_an_unobserved_session(monkeypatch, tmp_path,
+                                                               worker_turn_post):
     """#1015 clause 2: `inner_voice=None` on a source with no key creates the
-    session with both observer flags off."""
+    session with both observer flags off.
+
+    `worker_turn_post` is here because the node calls the real
+    `run_prompt_in_session` on purpose -- it patches `create_session` to record the flags
+    and asserts the created session, so stubbing the runner would test nothing -- and
+    #4816's suite-wide guard refuses an unstubbed call that still holds a production
+    transport. The fixture takes the transport (`httpx.AsyncClient`), which is the sanctioned
+    way to run that function for real: the mint and the flag bookkeeping are the code under
+    test, the backend POST is a collaborator.
+    """
     import asyncio
     from app import sessions_io
     from workers.sources import _common as C
