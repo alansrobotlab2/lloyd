@@ -887,11 +887,15 @@ def test_the_observed_scan_creates_the_directory_the_job_card_cites(box, tmp_pat
     scan writes, and a run is what takes it.
 
     The row says #99's outputs are "the synthesised per-site requirements and the merged
-    scan input under `~/lloyd-data/supply-chain/observed/`". The corpus path check in
-    `tests/test_architecture_coverage_doc_claims.py` can only grade a citation that is on
-    disk, and this box holds no such directory because #99 had run 0 times when the row
-    was written (`cffd22e6`, 2026-10-16) — so the exemption entry filed there rests on two
-    claims, pinned here so neither is an assertion about a directory nobody checked:
+    scan input under `~/lloyd-data/supply-chain/observed/`". This node was written on
+    2026-10-16 (`cffd22e6`) because #99 had run 0 times on that date: the corpus path
+    check in `tests/test_architecture_coverage_doc_claims.py` can only grade a citation
+    that is on disk, so the row sat behind a `generated:` exemption entry in that check.
+    #4335 deleted that entry (`e9ddb8c0e`, 2026-11-24) because the span now resolves, and
+    the check re-measures that on every run — the span sits in its
+    `DELETED_GENERATED_SPANS`, whose node fails on a box where the path is absent. So what
+    is pinned below is not the state of this box, which moved once under an undated
+    sentence, but the two claims about the code that hold whatever the directory holds:
 
       * the location, read against a runtime root planted in `tmp_path`. A module that
         moved the outputs into the checkout, or dropped a segment of the path the doc
@@ -925,6 +929,108 @@ def test_the_observed_scan_creates_the_directory_the_job_card_cites(box, tmp_pat
         f"a synthesised target sits outside the cited directory: {targets}")
     assert (out / inv.MERGED_SITE / "requirements.txt").is_file(), (
         "the merged scan input the row promises is not under the cited directory")
+
+
+def test_the_docstring_dates_its_zero_run_claim_and_names_the_deleted_exemption():
+    """#4798: the framing above stays history, and is never again a reading of this box.
+
+    The paragraph the node above opens with used to report, in the present tense and with
+    no date on it, that the cited directory did not exist on this box at all, and leaned on
+    an exemption entry #4335 had already deleted. Both halves went false on their own — the
+    weekly job writes under that path now, and the entry is gone from
+    `PATH_CITATION_EXEMPTIONS` — and nothing graded either, because a docstring asserts
+    nothing: the node stayed green while its prose misinformed whoever came next. That is
+    the rot #4335's own ceiling comment legislates against ("the fix is the sentence, not
+    an exemption entry"), and a file whose roots are all planted is the last place a box
+    state belongs.
+
+    Three pins, each able to fail with the code untouched. The zero-run claim must still
+    sit within one sentence's reach of its date — 260 characters of collapsed prose each
+    way — and of the words `was written`, so it reads as a reason the node exists and not
+    as what the box holds today; the two phrasings that carried the false reading stay
+    banned; and the doc-citation check's own exemption table, read off its AST, must hold
+    no string naming the span while `DELETED_GENERATED_SPANS` still names it. Nothing here
+    opens the data root: the box is the thing that rots, and a node measuring it would
+    rot beside the sentence it was written to correct.
+    """
+    import ast
+
+    doc = test_the_observed_scan_creates_the_directory_the_job_card_cites.__doc__
+    assert doc, "the node has no docstring, so the history this one pins is gone"
+    collapsed = " ".join(doc.split())
+
+    # The two readings that went false: a present-tense claim that the path is missing,
+    # and a pointer to an exemption entry that is no longer there. Banned over every
+    # docstring in this file, not just the one corrected, so the next author cannot put
+    # the same claim back somewhere else — and checked against docstrings rather than
+    # against the file's bytes, because the ban's own fragments are bytes in this file
+    # and a check that quotes its example can never go red.
+    this_file = ast.parse(Path(__file__).read_text(encoding="utf-8"))
+    docs = [ast.get_docstring(this_file)] + [
+        ast.get_docstring(n) for n in ast.walk(this_file)
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))]
+    for stale in ("no such directory", "exemption entry filed"):
+        hit = [" ".join(d.split()) for d in docs if d and stale in d]
+        assert not hit, (
+            f"{stale!r} is back in a docstring here — that phrase describes this box, "
+            f"and the state it describes changed once underneath it: {hit[:1]}")
+
+    anchor = collapsed.find("0 times")
+    assert anchor >= 0, (
+        "the docstring no longer says why the node was written, so there is no claim "
+        "left for the date below to date")
+    window = collapsed[max(0, anchor - 260): anchor + 260]
+    assert "2026-10-16" in window and "cffd22e6" in window, (
+        f"the zero-run claim lost its date and reads as a box state again: {window!r}")
+    assert "was written" in window, (
+        f"the zero-run claim is no longer framed as why the node exists: {window!r}")
+
+    dropped = collapsed.find("#4335")
+    assert dropped >= 0, (
+        "the docstring no longer names the round that deleted the exemption entry, so a "
+        "reader looks for an entry that is not there")
+    span_window = collapsed[max(0, dropped - 200): dropped + 320]
+    assert "deleted" in span_window and "resolves" in span_window, (
+        f"the exemption's fate is unexplained again: {span_window!r}")
+
+    claims = (Path(__file__).parent
+              / "test_architecture_coverage_doc_claims.py").read_text(encoding="utf-8")
+    table_strings: dict[str, list[str]] = {"PATH_CITATION_EXEMPTIONS": [],
+                                           "DELETED_GENERATED_SPANS": []}
+    for node in ast.parse(claims).body:
+        # The exemption table is annotated (`PATH_CITATION_EXEMPTIONS: dict[...] = {`),
+        # the deleted-spans list is not; a reader that handles only one of the two reads
+        # an empty table and calls that a clean bill of health.
+        if isinstance(node, ast.Assign):
+            targets = node.targets
+        elif isinstance(node, ast.AnnAssign):
+            targets = [node.target]
+        else:
+            continue
+        if len(targets) != 1 or not isinstance(targets[0], ast.Name):
+            continue
+        name = targets[0].id
+        value = node.value
+        if name in table_strings and value is not None:
+            # An annotated assignment can carry no value at all (`X: dict[...]`), and
+            # walking None is not the same as walking an empty table.
+            table_strings[name] += [n.value for n in ast.walk(value)
+                                    if isinstance(n, ast.Constant)
+                                    and isinstance(n.value, str)]
+
+    cited_span = "~/lloyd-data/supply-chain/observed/"
+    assert table_strings["PATH_CITATION_EXEMPTIONS"], (
+        "no exemption table was read, which would make the pin below vacuous — the "
+        "constant moved or was renamed, and this node has not followed")
+    named = [s for s in table_strings["PATH_CITATION_EXEMPTIONS"]
+             if cited_span.rstrip("/") in s]
+    assert named == [], (
+        f"the doc-citation check names {cited_span} in its exemption table again ({named}); "
+        "an entry filed there means the docstring's claim that #4335 deleted it is false, "
+        "and the node above is green over a sentence nobody corrected")
+    assert cited_span in table_strings["DELETED_GENERATED_SPANS"], (
+        f"{cited_span} left DELETED_GENERATED_SPANS, so nothing re-measures that the span "
+        "resolves — `now resolves` in the docstring above has no enforcement behind it")
 
 
 def test_the_snapshot_deletes_a_name_that_was_absent_rather_than_blanking_it():
