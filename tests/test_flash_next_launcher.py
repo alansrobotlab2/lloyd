@@ -715,7 +715,7 @@ def _canary_run(tmp_path: Path, *, run_rc: int, cmp_rc: int,
     (root / ".venvs/lloyd/bin").mkdir(parents=True, exist_ok=True)
     (root / "eval/engine_output/idle").mkdir(parents=True, exist_ok=True)
     (tmp_path / "tmpdir").mkdir(parents=True, exist_ok=True)
-    (root / "eval/engine_output/idle/20261111T020805Z_idle1110-5.json").write_text("{}\n")
+    (root / "eval/engine_output/idle/20261203T015558Z_idle1202-5.json").write_text("{}\n")
     payload = tmp_path / "cmp-payload.json"
     if cmp_payload is None:
         payload.write_text("not json at all\n", encoding="utf-8")
@@ -1058,7 +1058,7 @@ def test_the_canary_persists_one_verdict_line_naming_the_worst_prompt(tmp_path):
     assert v["arm"] == "fp8kv", v
     assert (v["run_rc"], v["compare_rc"]) == (0, 1), v
     assert v["decision"] == "past-floor", v
-    assert v["reference"] == str(root / "eval/engine_output/idle/20261111T020805Z_idle1110-5.json"), v
+    assert v["reference"] == str(root / "eval/engine_output/idle/20261203T015558Z_idle1202-5.json"), v
     assert v["record"] == "/tmp/arm-record.json", v
     assert v["diverged"] == CANARY_PAYLOAD_DIVERGED["diverged"], v
 
@@ -2100,3 +2100,36 @@ def test_the_window_is_stamped_above_every_step_the_sweep_runs():
         f"found {len(printed)}: {printed}")
     out = _bash_window(f'{stamps[0]}; echo "canary window: $CANARY_WINDOW"').stdout.strip()
     assert re.fullmatch(r"canary window: sweep-\d{8}T\d{6}Z-\d+", out), out
+
+
+# ── 2026-12-02: LM_HEAD_FP8=1 must put the head on an FP8 kernel ──────────────
+#
+# vLLM #70214 made `--quantization-config` targets reach the Qwen4Exp head; a build
+# without it accepts the target and leaves the head on BF16, so the boot is green on
+# every other row while the decode speed it was turned on for is gone. The loader's
+# backend table is the evidence, and its rows end in "\r" — the first cut of this
+# check anchored on `$`, missed the row on the real log, and read FAIL on a correct boot.
+_HEAD_A_B = FP8.replace("lm_only=0\n", "lm_only=0 lm_head_fp8=1\n", 1)
+_HEAD_ROW_FP8 = ("(EngineCore pid=1394498) INFO 12-02 17:53:46 [utils.py:415]   linear    |"
+                 "     1 | CutlassFP8ScaledMMLinearKernel       | language_model.lm_head\r\n")
+_HEAD_ROW_BF16 = ("(EngineCore pid=1394498) INFO 12-02 17:53:46 [utils.py:415]   linear    |"
+                  "   668 | unquantized [w=bfloat16]             | language_model.lm_head\r\n")
+
+
+def test_an_fp8_head_with_the_knob_on_passes_through_the_carriage_return(tmp_path):
+    r = _bootfacts(tmp_path, _HEAD_A_B + _HEAD_ROW_FP8)
+    assert r.returncode == 0, r.stdout
+    assert "ok    lm_head on CutlassFP8ScaledMMLinearKernel (LM_HEAD_FP8=1)" in r.stdout
+
+
+def test_a_bf16_head_with_the_knob_on_is_a_regression(tmp_path):
+    for tail in (_HEAD_ROW_BF16, ""):
+        r = _bootfacts(tmp_path, _HEAD_A_B + tail)
+        assert r.returncode == 1, r.stdout
+        assert "FAIL  LM_HEAD_FP8=1 but lm_head runs on" in r.stdout
+
+
+def test_a_boot_without_the_knob_is_not_asked_about_its_head(tmp_path):
+    r = _bootfacts(tmp_path, FP8 + _HEAD_ROW_BF16)
+    assert r.returncode == 0, r.stdout
+    assert "lm_head" not in r.stdout.split("regression asserts")[1]

@@ -67,8 +67,10 @@ lm_only=$(tail -n "+$start" "$LOG" | grep -a -m1 '^A/B config:' \
   | grep -o -E 'lm_only=[0-9]+' | cut -d= -f2)
 head_fp8=$(tail -n "+$start" "$LOG" | grep -a -m1 '^A/B config:' \
   | grep -o -E 'lm_head_fp8=[0-9]+' | cut -d= -f2)
-head_kernel=$(tail -n "+$start" "$LOG" | grep -a -E '\| *language_model\.lm_head *$' \
-  | head -1 | awk -F'|' '{gsub(/^ +| +$/, "", $3); print $3}')
+# vLLM's backend table rows end in a carriage return, so the anchor allows any
+# trailing whitespace, \r included.
+head_kernel=$(tail -n "+$start" "$LOG" | grep -a -E '\| *language_model\.lm_head[[:space:]]*$' \
+  | head -1 | awk -F'|' '{gsub(/^[ \r]+|[ \r]+$/, "", $3); print $3}')
 
 echo
 echo "=== regression asserts (boot from log line $start) ==="
