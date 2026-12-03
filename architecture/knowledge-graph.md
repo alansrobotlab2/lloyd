@@ -507,7 +507,7 @@ optionally expands through the graph.
 
 | Knob | Default | Why |
 |---|---|---|
-| `graph_rerank` | **False** | Measured 2026-09-04: off scores MRR 0.500 / NDCG@10 0.601; on scores 0.386–0.419 at every alpha tried, and is slower. Default-on since 2026-05-12 on a measurement never repeated after the graph was rebuilt |
+| `graph_rerank` | **False** | Measured 2026-09-04: off scores MRR 0.500 / NDCG@10 0.601; on scores 0.386–0.419 at every alpha tried, and is slower. Was default-on from 2026-05-12 to 2026-09-03 on a measurement never repeated after the graph was rebuilt; `59cd7bf` (2026-09-03) flipped the default off |
 | `rerank_alpha` | 0.3 | Only consulted when rerank is explicitly on |
 | `graph_top_k` / `graph_hops` | 5 / 1 | Historic |
 | `demote_daily_logs` | True | Daily notes match everything |
@@ -1011,3 +1011,29 @@ overlap heuristic firing on two facts phrased alike. Both tools now take
   than raising — the rule-7 invariant held only for a file that exists and will
   not open; closed by the entry above, same day); the duplicate-fact-stock
   finding merged into the open **#1144**.
+
+- **2026-12-03 — #4814 fixed: §Retrieval's `graph_rerank` row stopped asserting a
+  default it does not have.** The row's last sentence was present perfect about a period
+  that had ended, one line under a Default column reading **False** and a constant bound
+  to False (`RECALL_GRAPH_RERANK`), so a reader skimming the table took the rerank to be
+  served on — the misreading #1001 was filed for. This is the third copy of that
+  sentence: #1001 corrected the code comment (`166067e5d`, 2026-09-24) and
+  `architecture/memory.md`, was triaged into recording no clause for this row, and closed
+  with it standing. The row is dated history now — default-on 2026-05-12 → 2026-09-03,
+  flipped off by `59cd7bf` — and that was one event, not two: the commit introduced the
+  constant already False, deleted the read site that passed a literal True, and carried
+  the measurement labelled 2026-09-04 in its own message. The vault's
+  `architecture/knowledge-graph.md` carried the row byte-identically and is live-served
+  to recall (`vault_search.architecture: both`, and `RECALL_DJEV_FLOOR` gives the
+  `architecture` collection two guaranteed floor slots), so the copy went in the same
+  pass instead of being left as the surviving instance — #3354's failure mode again. The
+  2026-09-04 numbers, the +6-13% they overturned and the reason (never re-measured after
+  the graph was rebuilt) are unchanged. Pinned by `tests/test_kg_doc_claims.py`, four
+  nodes:
+  `::test_the_graph_rerank_row_dates_its_default_on_period`,
+  `::test_the_graph_rerank_row_agrees_with_the_constant_it_reports` — the Default column
+  against `RECALL_GRAPH_RERANK` parsed out of `agent_mcp/vault.py`, so a flip in the code
+  reddens the row instead of ageing it quietly —
+  `::test_the_vault_note_dates_the_graph_rerank_default_period`, and
+  `::test_the_graph_rerank_row_rejects_the_undated_wording_when_restored`, which splices
+  this row's old wording back and requires the predicates to refuse it.

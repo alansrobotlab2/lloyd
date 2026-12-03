@@ -950,3 +950,293 @@ def test_review_log_names_3354_and_the_three_sites():
         f"the entry pins {sorted(missing)}, which this module does not define — a pin "
         "to a node that does not exist is worse than no pin, because it closes the "
         "report that would have found the gap")
+
+
+# ── §Retrieval's knob table: the graph_rerank default is dated history, not a tense ──
+#
+# #1001's defect was a comment asserting a knob was default-on above a read of a constant
+# that said False. Its fix (`166067e5d`, 2026-09-24) turned that comment into a pointer to
+# the constant and the measurement block, and `architecture/memory.md`'s twin was corrected
+# the same way. This table row is the third copy of the sentence and the one nobody fixed:
+# its last sentence read as a live default one line under a Default column saying **False**.
+# It is also the copy a reader is likeliest to take on its own, because the table's whole
+# contract is that column.
+#
+# Nothing pinned this table before this section. `grep -n rerank tests/test_kg_doc_claims.py`
+# was empty, and no Python parses the markdown (`git grep -n "Knob" -- '*.py'` answers only
+# `scripts/retrieval/complement_warp.py` and its test), which is how a row written by
+# `0b3f00be1` (2026-09-03, kg phase 7) could go on describing a default that `59cd7bf` had
+# already flipped eleven hours earlier in the same day.
+
+RETRIEVAL_SECTION = "Retrieval"
+
+#: The row as it stood, byte-exact, for the falsification node below. Asserted absent
+#: from the document; quoted here only so the splice is the sentence and not a memory
+#: of it.
+DEAD_DEFAULT_ON_ROW = (
+    "| `graph_rerank` | **False** | Measured 2026-09-04: off scores MRR 0.500 / "
+    "NDCG@10 0.601; on scores 0.386–0.419 at every alpha tried, and is slower. "
+    "Default-on since 2026-05-12 on a measurement never repeated after the graph was "
+    "rebuilt |")
+
+#: The misleading part itself: present perfect about a period that ended. The dates
+#: around it are not the defect — undated-ness and tense are.
+DEAD_DEFAULT_ON = "Default-on since"
+
+#: The flip, which was ONE event and not two. `59cd7bfbb` (author and commit date
+#: 2026-09-03 21:04 -0700) introduced `RECALL_GRAPH_RERANK` already False, deleted the
+#: read site that passed a literal True, and carried in its own message the measurement
+#: labelled 2026-09-04 ("This reverses the 2026-05-12 default"). A row dating the period
+#: to 2026-09-04, or claiming a second flip that day, is wrong in a way no reader can
+#: check without the git log — hence the commit as well as the date.
+FLIP_COMMIT = "59cd7bf"
+FLIP_DATE = "2026-09-03"
+
+#: The measurement the row exists to carry. Each fragment is also in
+#: `agent_mcp/vault.py`'s constants block; a reword that drops one has quietly turned an
+#: evidenced default into an asserted one, which is the exact condition that let the
+#: 2026-05-12 default ride through a graph rebuild nobody re-measured.
+RERANK_MEASUREMENT = ("2026-09-04", "MRR 0.500", "NDCG@10 0.601", "0.386", "0.419",
+                      "slower")
+
+#: The neighbouring rows, quoted whole. "Change no other row" is ungradeable after the
+#: fact otherwise — no diff survives into the next reader's memory. If one of these knobs
+#: genuinely moves, its row changes IN THE SAME COMMIT as the constant it reports.
+OTHER_KNOB_ROWS = {
+    "rerank_alpha": "| `rerank_alpha` | 0.3 | Only consulted when rerank is explicitly on |",
+    "graph_top_k": "| `graph_top_k` / `graph_hops` | 5 / 1 | Historic |",
+    "demote_daily_logs": "| `demote_daily_logs` | True | Daily notes match everything |",
+}
+
+#: The module whose constant the Default column reports, parsed by `_graph_rerank_default`.
+VAULT_PY = ROOT / "agent_mcp" / "vault.py"
+
+
+def _knob_row(text: str, knob: str) -> str:
+    """One §Retrieval knob-table row, by the knob named in its leading cell.
+
+    Row-scoped rather than handed the section's text: the table packs one claim per row,
+    and `rerank_alpha`'s cell ("only consulted when rerank is explicitly on") is exactly
+    the true-but-adjacent prose that would excuse an undated default claim sitting in
+    `graph_rerank`'s row.
+    """
+    row = next((u for u in _units(_section(text, RETRIEVAL_SECTION))
+                if u.startswith("|") and f"`{knob}`" in u.strip().strip("|").split("|")[0]),
+               None)
+    assert row is not None, (
+        f"§{RETRIEVAL_SECTION} has no `{knob}` row. The knob is still read by "
+        "`agent_mcp/vault.py`, so a table missing it is wrong by omission — restore the "
+        "row rather than relax this matcher")
+    return row
+
+
+def _default_cell(row: str) -> str:
+    """The row's Default column, verbatim, as the skimming reader sees it."""
+    cells = [c.strip() for c in row.strip().strip("|").split("|")]
+    assert len(cells) == 3, (
+        f"§{RETRIEVAL_SECTION} rows are Knob | Default | Why; this one is not: {row!r}")
+    return cells[1]
+
+
+def _dated_provenance(row: str) -> str | None:
+    """The row's on-period bounded as history: past tense, closed by the flip commit.
+
+    Three requirements, each answering a different way the original got read. The past
+    tense is the half that stops the row asserting a live default. The flip commit is the
+    half that makes the period re-derivable from git instead of from someone's recollection
+    of it. The date is the half a reader greps for first, and it is what tells the
+    corrected row apart from an unsourced "it used to be on".
+    """
+    if (re.search(r"\b(was|were)\s+default-on\b", row, re.I)
+            and FLIP_COMMIT in row and FLIP_DATE in row):
+        return row
+    return None
+
+
+def _graph_rerank_default():
+    """`RECALL_GRAPH_RERANK`'s literal value, read out of `agent_mcp/vault.py`'s AST.
+
+    `ast` rather than an import because a doc test must not boot the retrieval stack —
+    module-level config reads and engine clients — to check a markdown cell. `ast` rather
+    than a grep because the text `RECALL_GRAPH_RERANK = False` also occurs inside prose
+    comments, including one this file's own defect class is about.
+    """
+    tree = ast.parse(VAULT_PY.read_text())
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant):
+            for target in node.targets:
+                if isinstance(target, ast.Name) and target.id == "RECALL_GRAPH_RERANK":
+                    return node.value.value
+    raise AssertionError(
+        "`agent_mcp/vault.py` no longer binds `RECALL_GRAPH_RERANK` to a literal, so "
+        "§Retrieval's Default column and every node in this section describe a constant "
+        "that does not exist — correct the row and these expectations together")
+
+
+def test_the_graph_rerank_row_dates_its_default_on_period():
+    """Clause 1. §Retrieval's `graph_rerank` row closed with an undated, present-perfect
+    default-on claim in the same row whose Default cell is **False** and whose constant is
+    `RECALL_GRAPH_RERANK = False` (`agent_mcp/vault.py:528`). #1001's triage recorded that
+    misreading and deliberately filed no clause for it, so the sentence outlived #1001's
+    own fix and the two code-side instances that did get one.
+
+    The dead form is asserted absent from the WHOLE file, not merely the row: the harm is
+    a reader meeting the phrase anywhere in this page and taking it as live, and a
+    row-scoped absence check would let the sentence migrate into the prose under the table.
+    """
+    text = _text()
+    row = _knob_row(text, "graph_rerank")
+    assert DEAD_DEFAULT_ON not in row, (
+        f"the row still carries {DEAD_DEFAULT_ON!r} — present perfect about a period that "
+        f"ended {FLIP_DATE}: {row[:200]!r}")
+    assert DEAD_DEFAULT_ON not in text, (
+        f"{DEAD_DEFAULT_ON!r} appears somewhere in architecture/knowledge-graph.md. This "
+        "file's Default column for the knob is **False**; an on-period may only appear "
+        "here as dated history")
+    assert _dated_provenance(row) is not None, (
+        "the row never states its on-period as dated history — past tense, naming "
+        f"`{FLIP_COMMIT}` and `{FLIP_DATE}`. Without the commit the period is a claim "
+        "nobody can re-derive; without the tense it is still a default claim: "
+        f"{row[:220]!r}")
+
+
+def test_the_graph_rerank_row_agrees_with_the_constant_it_reports():
+    """Clause 3's seam: the Default column against the code it reports, across the
+    doc/code boundary.
+
+    Every node above grades prose against prose, which is the arrangement that let this
+    sentence stand for three months — the table read fine, and only a reader who happened
+    to open `agent_mcp/vault.py` could tell. This node crosses the boundary: it parses
+    `RECALL_GRAPH_RERANK` out of the module, so a flip in the code turns the doc red
+    instead of turning it stale.
+    """
+    row = _knob_row(_text(), "graph_rerank")
+    cell = _default_cell(row)
+    constant = _graph_rerank_default()
+    assert constant is False, (
+        f"`RECALL_GRAPH_RERANK` is {constant!r}, not False. That is a decision and not "
+        "drift: the 2026-09-04 measurement, this row's wording and every node in this "
+        "section were written for the off default, so turning rerank on needs a new "
+        "measurement recorded in the row before this assertion moves")
+    assert cell.upper().strip("* ") == "FALSE", (
+        f"the Default column reads {cell!r} while `agent_mcp/vault.py` binds "
+        f"`RECALL_GRAPH_RERANK = {constant}`. That column is the half a reader skims, so "
+        "no prose sentence can overrule it in either direction")
+
+
+def test_the_graph_rerank_row_keeps_its_measurement_and_its_reason():
+    """Clause 3's substance half. A reword must not launder the evidence out of the row.
+
+    An off default with no numbers behind it reads as taste, and the reason this knob is
+    off at all is that the *previous* default rested on a measurement nobody repeated
+    after the graph was rebuilt — so the reason is load-bearing prose, not background.
+    """
+    row = _knob_row(_text(), "graph_rerank")
+    for frag in RERANK_MEASUREMENT:
+        assert frag in row, (
+            f"the row no longer carries {frag!r}. The figure is in "
+            "`agent_mcp/vault.py`'s constants block, and a default quoted without its "
+            "numbers is the unrepeatable kind that got flipped once already: " + row[:220])
+    assert re.search(r"never (?:repeated|re-?measured)[^.]*rebuilt", row, re.I), (
+        "the row lost the reason. The 2026-05-12 default stood on a measurement never "
+        "repeated after the graph was rebuilt, and that clause is what tells a reader why "
+        "a reported +6-13% MRR did not keep the knob on: " + row[:220])
+
+
+def test_the_other_retrieval_knob_rows_are_untouched():
+    """Clause 3's scope half, pinned rather than promised.
+
+    Three neighbours quoted whole: `rerank_alpha`, whose 0.3 is consulted only when rerank
+    is explicitly on and so is not a live default either; the graph-expansion pair; and the
+    daily-log demote. Without this, "change no other row" is a claim about a diff nobody
+    later holds.
+    """
+    for knob, expected in OTHER_KNOB_ROWS.items():
+        row = _knob_row(_text(), knob)
+        assert row == expected, (
+            f"the `{knob}` row changed in a pass that was about `graph_rerank`. If the "
+            "knob itself moved, change this expectation in the same commit as the "
+            "constant the row reports — a quiet neighbour is how an unpinned table "
+            f"drifts: {row[:180]!r}")
+
+
+def test_the_vault_note_dates_the_graph_rerank_default_period():
+    """Clause 2. The vault's fork of this page carried this row byte-identically, and the
+    fork is not inert: `config.yaml` sets `vault_search.architecture: both`, so
+    `architecture_collection_mode()` puts the qmd `architecture` collection over
+    `~/obsidian/architecture` alongside `lloyd-architecture` over this checkout in front of
+    every recall, and `RECALL_DJEV_FLOOR` gives `architecture` two guaranteed floor slots.
+    The stale row was reachable from the copy.
+
+    Graded on the note only while it is on disk: see `_vault_note`.
+    """
+    note = _vault_note()
+    if note is None:
+        pytest.skip(f"{VAULT_KG} is not on disk — see _vault_note for why that is a "
+                    "state and not a broken checkout")
+    assert DEAD_DEFAULT_ON not in note, (
+        f"{DEAD_DEFAULT_ON!r} appears in the vault note at all. Correcting this file and "
+        "leaving the fork is the exact shape of #3354's bug: the copy is the one "
+        "retrieval serves")
+    row = _knob_row(note, "graph_rerank")
+    assert _dated_provenance(row) is not None, (
+        "the vault copy's row is not dated history naming "
+        f"`{FLIP_COMMIT}` and `{FLIP_DATE}`: {row[:220]!r}")
+    assert _default_cell(row).upper().strip("* ") == "FALSE", (
+        "the vault copy's Default column no longer matches the constant it reports: "
+        + _default_cell(row))
+
+
+def test_the_graph_rerank_row_rejects_the_undated_wording_when_restored():
+    """Clause 4. The nodes above must be able to fail, so the pre-#4814 row is spliced
+    back byte-exactly and its predicates re-run — the instrument the acceptance check
+    proposed as a grep, made durable.
+
+    Spliced rather than re-typed from the item: a falsification written from a memory of
+    a sentence falsifies a different sentence.
+    """
+    text = _text()
+    restored = text.replace(_knob_row(text, "graph_rerank"), DEAD_DEFAULT_ON_ROW, 1)
+    assert DEAD_DEFAULT_ON in restored, "the splice did not take — nothing was tested"
+    row = _knob_row(restored, "graph_rerank")
+    assert DEAD_DEFAULT_ON in row, "the splice landed outside the row these nodes grade"
+    assert _dated_provenance(row) is None, (
+        "_dated_provenance passed the undated row, so it is not reading the tense or the "
+        "flip commit at all and clause 1's assertion is decorative")
+    assert not re.search(r"\b(was|were)\s+default-on\b", row, re.I), (
+        "the restored row states the period in the past tense after all, so the tense "
+        "half of the predicate has nothing to reject")
+
+
+def test_review_log_names_4814_and_both_copies():
+    """§Review log's own form again, as for #2641, #3221 and #3354: a dated bullet naming
+    what was stale, naming every copy that carried it, and ending `Pinned by …`.
+
+    #4814's defect was specifically one copy of a sentence corrected while its twin kept
+    serving it, so an entry that records only this file is the seed of the next instance
+    of the bug it is closing.
+    """
+    entry = next((e for e in _review_entries(_section(_text(), REVIEW_SECTION))
+                  if "#4814" in e), None)
+    assert entry is not None, (
+        "§Review log has no entry for #4814, so nothing records that the undated "
+        "default-on row was corrected in two places rather than one")
+    assert entry.startswith("- **2026-12-03"), (
+        "the #4814 entry must carry the date the correction was made, the way every "
+        "other entry in this section does: " + entry[:40])
+    for site in ("retrieval", "vault"):
+        assert site in entry.lower(), (
+            f"the entry names #4814 but never the {site} — two copies carried the row, "
+            "and an entry recording one leaves the other to be re-found")
+    assert "Pinned by" in entry and "tests/test_kg_doc_claims.py" in entry, (
+        "the entry does not follow the section's `Pinned by …` form naming this file, so "
+        "it reads as a claim rather than a checked one")
+    cited = set(re.findall(r"::(test_\w+)", entry))
+    assert cited, "the entry cites no test node by name, so its pin cannot resolve"
+    defined = {n.name for n in ast.walk(ast.parse(Path(__file__).read_text()))
+               if isinstance(n, ast.FunctionDef) and n.name.startswith("test_")}
+    missing = cited - defined
+    assert not missing, (
+        f"the entry pins {sorted(missing)}, which this module does not define — a pin to "
+        "a node that does not exist is worse than no pin, because it closes the report "
+        "that would have found the gap")
