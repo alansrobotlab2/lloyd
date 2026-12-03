@@ -5260,10 +5260,30 @@ STALE_COLLECTION_COUNT = "15" + " collections"
 #: stays owed (precedent `c6c07ab0`, `af6d7213`, `7e8fb5dc`) and until it is paid this node
 #: reads red on `main` with no #4821 diff present — the leg the item records, not a red this
 #: round introduces.
-#: Verify: `git merge-base --is-ancestor fb7ce41c0 HEAD` exits 0;
-#: `git diff fb7ce41c0 HEAD -- eval/run_eval.py` is empty;
-#: `git log -1 --format=%h fb7ce41c0` prints the short sha this constant carries.
-RUN_EVAL_CODE_ANCHOR = "fb7ce41c0"
+#: Its own three checks were true in the tree that stamped them and are not all true here:
+#: `git merge-base --is-ancestor fb7ce41c0 HEAD` exited 0 there and exits 1 at this round's
+#: base, `git diff fb7ce41c0 HEAD -- eval/run_eval.py` is empty in both trees, and
+#: `git log -1 --format=%h fb7ce41c0` printed the short sha that constant then carried. The
+#: bytes still match while the lineage is gone — the asymmetry the node below exists to read.
+#: It is the newest stamp that carries the Verify block below.
+#:
+#: #4825 moves it a fourteenth time, and moves only the stamp. No line of `eval/run_eval.py`
+#: differs between `40ed482ce` and this tree, so the executable projection and both corpus
+#: function bodies below are `40ed482ce`'s own bytes — this round changes no harness code, it
+#: repairs the name that points at them. It names `40ed482ce`, the landed `main` commit that
+#: #4821's `fb7ce41c0` became when `merge_round` squashed it: the owed leg the two paragraphs
+#: above predict, and the same leg #4606 and #4710 paid (`af6d7213`, `7e8fb5dc`). One commit
+#: is enough here for the reason #4606 gave — a stamp naming an ALREADY-landed sha cannot be
+#: rewritten by the landing of the commit that carries it, which is what made the eighth,
+#: tenth and thirteenth stamps fragile. Measured at this round's base `40ed482ce`:
+#: `git branch -a --contains fb7ce41c0` prints nothing while `git cat-file -e
+#: fb7ce41c0^{commit}` exits 0, so the retired name is #4580's shape again; and `main`'s tip
+#: `6970e208b` (#4824) touches no line of this path, so `40ed482ce` is still the newest commit
+#: carrying these bytes.
+#: Verify: `git merge-base --is-ancestor 40ed482ce HEAD` exits 0;
+#: `git diff 40ed482ce HEAD -- eval/run_eval.py` is empty;
+#: `git log -1 --format=%h 40ed482ce` prints the short sha this constant carries.
+RUN_EVAL_CODE_ANCHOR = "40ed482ce"
 
 #: Two lines of the #1599 block that were already correctly dated on 2026-10-22 and
 #: that #3166's one-sentence edit leaves byte-identical. Quoted in full because
@@ -5500,6 +5520,79 @@ def test_the_executable_surface_anchor_is_reachable_from_main():
         "re-stamp RUN_EVAL_CODE_ANCHOR at the landed commit that carries these bytes")
 
 
+def _anchor_history_block() -> list[str]:
+    """The contiguous `#:` block sitting directly above `RUN_EVAL_CODE_ANCHOR`, as raw lines.
+
+    Cut positionally — walk up from the unique assignment — rather than by keyword, so a
+    reworded history cannot step around the node that reads it. The blank lines PEP 8 requires
+    before a statement are stepped over and nothing else is, so an executable line inserted
+    between the prose and the constant stops the walk and the assert beside it fires rather
+    than a statement being swept into a block that is then asserted to be all comments. The
+    length floor is the shape of a guard that has quietly stopped guarding: thirteen stamps of
+    history is 194 lines as of this writing, and a block trimmed to three would still contain
+    any one string an assert went looking for.
+    """
+    lines = Path(__file__).read_text(encoding="utf-8").splitlines()
+    hits = [i for i, ln in enumerate(lines) if ln.startswith("RUN_EVAL_CODE_ANCHOR = ")]
+    assert len(hits) == 1, f"RUN_EVAL_CODE_ANCHOR is assigned {len(hits)} times in this file"
+    i = hits[0] - 1
+    while i >= 0 and lines[i].strip() == "":
+        i -= 1
+    end = i
+    while i >= 0 and lines[i].startswith("#:"):
+        i -= 1
+    block = lines[i + 1:end + 1]
+    assert len(block) > 150, (
+        f"the anchor's history block is down to {len(block)} lines — the node below reads "
+        "its tail, so a trimmed block would leave that read nothing to read")
+    return block
+
+
+def test_the_anchor_history_verifies_the_sha_the_constant_actually_carries():
+    """#4825 clause 1, the half the two nodes above cannot check: the prose and the constant
+    name the SAME commit.
+
+    Every assertion beside the anchor asks a question of `git show <constant>:eval/run_eval.py`,
+    so all of them keep passing after a stamp moves the constant past the block above it — the
+    reader is then handed a `Verify:` block whose commands are about a sha no guard uses. That
+    is the state this item was filed against: at `40ed482ce` the block's last three lines
+    verified `fb7ce41c0`, and the first of its three commands, `git merge-base --is-ancestor
+    fb7ce41c0 HEAD`, exits 1 there. The projection and the corpus-body nodes were green over
+    those bytes the whole time, which is why a stale *claim* is the one failure mode
+    `test_the_executable_surface_anchor_is_reachable_from_main` does not cover: it reads the
+    constant, never the sentence above it.
+
+    Two facts, both about the block this file owns. First, the trailing `Verify:` block names
+    the constant's own sha on every line, so the three commands a reader is told to run are
+    commands about the commit the guard actually resolves. Second, a stamp whose sha
+    `refs/heads/main` cannot reach — a round's own pre-landing commit, which is what #4580 and
+    #4821 each left behind — has to say in the block that the landing owes a re-stamp, because
+    that leg is what keeps leaving `main` red with no diff present, and an unremarked one is
+    invisible to whoever arrives next.
+    """
+    block = _anchor_history_block()
+    tail = block[-3:]
+    assert tail[0].startswith("#: Verify:"), (
+        f"the block's last three lines are no longer a Verify block: {tail!r}")
+    stale = [ln for ln in tail if RUN_EVAL_CODE_ANCHOR not in ln]
+    assert not stale, (
+        f"the Verify block above RUN_EVAL_CODE_ANCHOR still speaks of a sha other than "
+        f"{RUN_EVAL_CODE_ANCHOR}: {stale} — a stamp that moved the constant and left its "
+        "commands behind sends the reader to verify a commit no guard resolves")
+
+    landed = subprocess.run(
+        ["git", "-C", str(ROOT), "merge-base", "--is-ancestor",
+         RUN_EVAL_CODE_ANCHOR, "refs/heads/main"],
+        capture_output=True, text=True)
+    if landed.returncode != 0:
+        owed = [ln for ln in block if "owed" in ln]
+        assert owed, (
+            f"`{RUN_EVAL_CODE_ANCHOR}` is reachable from HEAD but not from `main`, so it is a "
+            "pre-landing stamp and `merge_round` will rewrite it: the block has to carry the "
+            "owed-re-stamp sentence the way #4821's does (`stays owed (precedent ...)`), or "
+            "the red this leaves on `main` arrives with nobody's note attached to it")
+
+
 def test_the_green_this_item_demands_is_a_pass_and_not_a_dodge():
     """#4606 clause 2, pinned rather than asserted by the author: this file's node count is
     its own, the named node carries no marker at all, and the gate's selection keeps every
@@ -5508,17 +5601,20 @@ def test_the_green_this_item_demands_is_a_pass_and_not_a_dodge():
     Four ways to make a red node stop being red without fixing it, and the item forbids each:
     `skip`, `skipif` or `xfail`; a `live_vault` or `fault_injection` mark, which the gate's
     `-m "not live_vault and not fault_injection"` would drop; deleting or renaming the node;
-    and a file-wide mark, which drops all 89 at once. So the node checks three facts:
+    and a file-wide mark, which drops all 90 at once. So the node checks three facts:
 
     - the named def is parsed out of this file's own source and has NO decorator, so there is
       no marker for the one node this item is about to hide behind;
-    - the gate's selection collects the same 89 nodes as no selection at all, which is what a
-      run that deselects nothing looks like — 89 is this file's full node count as of this
+    - the gate's selection collects the same 90 nodes as no selection at all, which is what a
+      run that deselects nothing looks like — 90 is this file's full node count as of this
       round and was 85 at the base the item was filed at, so a deletion moves the first
       number and a deselected mark the second. #4702 re-counts it on 2026-11-29 (86 → 89)
       for the three nodes its clauses 1 and 2 need — the paraphrase field's presence and id
       whitelist, the zero-content-word-overlap rule, and the unresolvable-gold failure —
       which is the same bookkeeping this node asks for, done in the commit that adds them;
+      #4825 re-counts it again on 2026-12-03 (89 → 90) for the one node its clause needs,
+      `test_the_anchor_history_verifies_the_sha_the_constant_actually_carries`, added in the
+      same commit that moves the stamp it pins;
     - the named node id is in the selected list, so "green" cannot mean "absent".
 
     The two conditional `pytest.skip` calls elsewhere in this file are precondition readings
@@ -5553,8 +5649,8 @@ def test_the_green_this_item_demands_is_a_pass_and_not_a_dodge():
         return int(found.group(1))
 
     selected = _collected("-m", "not live_vault and not fault_injection")
-    assert (selected, _collected()) == (89, 89), (
-        "this file must collect 89 nodes and the gate's selection must keep all 89: a "
+    assert (selected, _collected()) == (90, 90), (
+        "this file must collect 90 nodes and the gate's selection must keep all 90: a "
         "deleted node moves the second number, a mark the selection drops moves the first, "
         "and a node added here has to be counted here the way "
         "`test_the_harness_stays_line_count_neutral_for_cited_prose` counts the harness")
