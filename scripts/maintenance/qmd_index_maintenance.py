@@ -3468,9 +3468,14 @@ HAND_SWAP_COMMAND = ("python scripts/maintenance/qmd_index_maintenance.py"
 #: the build alone, for the copy that does not. It is printed on ONE path now: the detached
 #: spawn failing with an `OSError` (fork/exec limits, an un-writable log), which is the only
 #: remaining night on which a person is told to start a build. Check for a build in flight
-#: first (`pgrep -f qmd_index_maintenance`, or read the sentinel at
-#: `~/.cache/qmd/.rebuild-inflight.json` that #4654 added to the same directory); two at once
-#: share one embed lock.
+#: FIRST, and the check that can actually see one is `pgrep -f qmd_index_maintenance` — not
+#: the sentinel #4654 added at `~/.cache/qmd/.rebuild-inflight.json` in this same directory:
+#: `claim_rebuild_inflight` is called at three sites, every one of them inside this job's
+#: scheduled FRESH branch, so the sentinel can name a nightly's build and never a hand build,
+#: this command's own included. Neither is a copy on disk any help: `rebuild_side_copy` writes
+#: the copy's `.rebuild.json` BEFORE its first `qmd` step, so a copy that is half-embedded is
+#: exactly as visible to `side_copy_exists` as one that is finished. Two builds at once share
+#: one per-directory embed lock, and `pgrep` is the only thing that finds the second one.
 HAND_BUILD_COMMAND = ("python scripts/maintenance/qmd_index_maintenance.py"
                       " --rebuild-side-copy {name}")
 
@@ -3496,6 +3501,14 @@ def scheduled_side_copy_name(at: datetime) -> str:
 #: `started` at all — a selector reading marker contents would therefore take one branch
 #: under test and another in production, which is the class of naive-stamp bug `1c34bb38`
 #: already had to close once for #2119.
+#:
+#: What stays true after #4827 is the SELECTION rule: which copy to top up is still read off
+#: the NAME and nothing else. What changed is that a marker is now read for one purpose only —
+#: `held_copy_in_progress` asks, about the copy that has already been picked, whether its last
+#: stamp is recent enough to mean another process may still be writing it, and records a note
+#: — and both stamp shapes are handled, the naive `started` and the `built_utc`-only fallback
+#: to the file's mtime, so the split this comment warns about cannot reintroduce itself there.
+#: The test helper plants production's shape as of that item.
 HELD_SIDE_COPY_NAME_RE = re.compile(r"^rebuild-(\d{8})$")
 
 
@@ -3610,14 +3623,24 @@ def fresh_build_projection(vectors_live) -> dict | None:
 
 #: The in-flight sentinel for the two FRESH-build paths (#4654): one small JSON file,
 #: `{pid, name, started_iso}`, in the index directory. Its whole job is to answer a
-#: question the disk cannot otherwise answer — is a rebuild running RIGHT NOW? A
-#: marker-bearing copy is no help: `side_copy_exists` needs the `.rebuild.json` a build
-#: writes only when it FINISHES, so a copy mid-re-embed is invisible to
-#: `newest_held_side_copy`, and a second nightly beside it would mint a second copy
-#: sharing one per-directory embed lock (`~/.cache/qmd/.qmd-embed.lock`). Before this the
-#: only fence for that was a person typing `pgrep -f qmd_index_maintenance` before
-#: starting a build, which #4540's owed text spells out in those words — and once the
-#: nightly starts a build by itself there is no person at that terminal to type it.
+#: question the disk cannot otherwise answer — is a rebuild running RIGHT NOW, in a shape no
+#: other process would pick up as reusable? The marker beside a copy is NOT that answer, and
+#: #4827 took out the opposite claim this block used to make: `rebuild_side_copy` writes its
+#: `.rebuild.json` BEFORE its first `qmd` step (marker at :2879, first `qmd update` at :2886;
+#: the 2026-11-27 build's marker was born 0.104 s before its own database), so an in-progress
+#: copy IS visible to `side_copy_exists` and IS offered to a nightly by
+#: `newest_held_side_copy`. What the selector cannot hand back is a build whose copy is not a
+#: candidate yet at all — no database, or a name that is not date-shaped — and a second
+#: nightly beside THAT would mint a second copy sharing one per-directory embed lock
+#: (`~/.cache/qmd/.qmd-embed.lock`). Before this the only fence for that was a person typing
+#: `pgrep -f qmd_index_maintenance` before starting a build, which #4540's owed text spells out
+#: in those words — and once the nightly starts a build by itself there is no person at that
+#: terminal to type it. Two things this sentinel therefore does NOT cover, both measured: the
+#: exposure the marker guarantees, a nightly topping up a copy another process is still writing
+#: (`held_copy_in_progress`, reported and deliberately not stopped), and any HAND build at
+#: all — `claim_rebuild_inflight` is called only on the two fresh paths below, so this file
+#: can name a scheduled build and never a person's, and `pgrep` stays the only check that can
+#: see one.
 REBUILD_INFLIGHT_NAME = ".rebuild-inflight.json"
 
 #: A live sentinel older than this many budgets is REPORTED as stale, and nothing further
@@ -3687,6 +3710,110 @@ def rebuild_inflight_age_s(started_iso, now: datetime) -> float | None:
     except (TypeError, ValueError):
         return None
     return (now - started).total_seconds()
+
+
+#: The fallback bar for the one liveness question #4827 added to the top-up path: a copy whose
+#: database was written less than this many seconds ago counts as still being written, but ONLY
+#: when its marker cannot answer the question at all (no `started`, or one that will not parse).
+#: 900 s is a measured margin, not a guess — the three most recent top-ups ran 123.6 s
+#: (2026-12-01), 229.0 s (2026-12-03, `embed #1 rc=0 in 229s`) and 347.2 s (2026-11-28), so
+#: fifteen minutes is between two and seven times the longest write this route is known to make
+#: to a copy it already holds. The other arm's bar is no constant at all: it is
+#: `fresh_build_projection`, the same price the window guard pays, because the question is
+#: "could the build that made this copy still be running", and that is answered in the units a
+#: build is measured in rather than in a policy figure borrowed for the arithmetic.
+HELD_COPY_IN_PROGRESS_MTIME_S = 900
+
+
+def held_copy_in_progress(name: str, vectors_live=None,
+                          now: datetime | None = None) -> dict | None:
+    """Whether the copy a TOP-UP is about to take may still be being written, and what says so.
+
+    Why this function exists is the invariant #4654 wrote into the sentinel's comment block the
+    wrong way round. `rebuild_side_copy` stamps the copy's `.rebuild.json` BEFORE its first
+    `qmd` step (`marker.write_text` at :2879, the first `qmd update` at :2886), so
+    `side_copy_exists` — marker exists AND database exists — is true from the build's first
+    second, and `newest_held_side_copy` offers an in-progress copy exactly as readily as a
+    finished one. Disk agrees: the 2026-11-27 build's marker was born 0.104 s before its own
+    database, with no route report beside it because that build died mid-embed. The nightly's
+    exposure beside such a copy is therefore NOT a second copy minted next to it, which is the
+    shape the sentinel fences, but a CONCURRENT TOP-UP OF THE SAME FILE, and that one is
+    unfenced by design: `out["reused"]` is set above the call to `check_rebuild_inflight`,
+    which lives in the fresh branch alone. The 2026-11-28 report is the live witness —
+    `update rc=0 in 4s :: ... (7474 unique hashes need vectors)` and then `embed #1 rc=0 in
+    1803s` on the copy born 21:09:18 the previous evening — recorded as a plain `reused`.
+
+    Two readings, and only the fallback fires when the first cannot answer:
+
+      * the marker's `started`, which `rebuild_side_copy` writes NAIVE LOCAL
+        (`datetime.now().isoformat()`, live today as `"started": "2026-12-03T05:01:10.754007"`)
+        and re-writes at the START of every leg it runs — including a top-up's. It is anchored
+        by `rebuild_inflight_age_s`, the same `.astimezone()` shape that already reads the
+        sentinel's stamp, and read against this run's fresh-build projection: a stamp younger
+        than a build of this index would take is a build that may still be running.
+      * the copy's mtime, under `HELD_COPY_IN_PROGRESS_MTIME_S`, for the markers that carry
+        `built_utc` and no `started` at all — the older builds' shape, and this file's own test
+        helper's until #4827 planted the real one.
+
+    A readable `started` that says the build is over ENDS the question, and the mtime is not
+    consulted: falling through there would let a `cp`, a `touch` or any later read of the file
+    outrank the direct proof, and would report an ordinary held copy from an earlier night of a
+    dwell as though it were being worked. Which of the two decided is in `basis`.
+
+    The returned dict is a NOTE and nothing else. This function signals nothing — `os.kill`
+    stays the single signal-0 probe in this file — deletes nothing, claims no sentinel, and is
+    consulted by no decision: #4654 clause 2's no-kill rule stands, and the top-up still runs.
+    """
+    now = now or datetime.now().astimezone()
+    try:
+        marker_body = json.loads(side_marker_path(name).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        marker_body = {}
+    started_iso = marker_body.get("started") if isinstance(marker_body, dict) else None
+    started_age_s = rebuild_inflight_age_s(started_iso, now=now)
+
+    mtime_age_s = None
+    mtime_iso = None
+    try:
+        stamp = datetime.fromtimestamp(side_index_path(name).stat().st_mtime).astimezone()
+    except OSError:
+        stamp = None
+    if stamp is not None:
+        mtime_age_s = (now - stamp).total_seconds()
+        mtime_iso = stamp.isoformat()
+
+    projection = fresh_build_projection(vectors_live)
+    projected_s = None if projection is None else projection["projected_s"]
+    if started_age_s is not None:
+        # The stamp answers when it can, and its answer stands. An unparseable or absent one is
+        # what the mtime arm is for, so a readable stamp that says "finished" is never second-
+        # guessed by a timestamp somebody else could have moved.
+        if projected_s is None or started_age_s >= projected_s:
+            return None
+        basis, limit_s, age_s = "marker_started", projected_s, started_age_s
+    elif mtime_age_s is not None and mtime_age_s < HELD_COPY_IN_PROGRESS_MTIME_S:
+        basis, limit_s, age_s = ("copy_mtime", float(HELD_COPY_IN_PROGRESS_MTIME_S),
+                                 mtime_age_s)
+    else:
+        return None
+    whose_bar = ("the projection for a fresh build of this index" if basis == "marker_started"
+                 else "the fallback bar for a copy whose marker has no readable `started`")
+    return {"name": name, "basis": basis, "started": started_iso,
+            "age_s": round(age_s, 1), "copy_mtime": mtime_iso,
+            "copy_mtime_age_s": (None if mtime_age_s is None else round(mtime_age_s, 1)),
+            "limit_s": round(limit_s, 1),
+            "what_it_means": (
+                f"a copy last worked on {age_s:,.1f} s ago is inside the {limit_s:,.1f} s that "
+                f"{whose_bar} allows, so this top-up may be writing a database another process "
+                "is still embedding into. That is the shape the marker guarantees, not an "
+                "exception: `rebuild_side_copy` stamps it BEFORE its first `qmd` step, so a "
+                "half-built copy is exactly as visible to `newest_held_side_copy` as a finished "
+                "one, and no sentinel stands in the way — the sentinel is written only by the "
+                "nightly's two fresh paths, so it cannot name a build whose copy already looks "
+                "reusable, and it can never name a hand build at all. The two runs' `update` "
+                "legs meet at SQLite's file lock and their `embed` legs at the shared per-"
+                "directory `.qmd-embed.lock`. Nothing here stops either and nothing is "
+                "signalled: reported, not prevented.")}
 
 
 def check_rebuild_inflight(now: datetime | None = None) -> dict:
@@ -3959,9 +4086,19 @@ def scheduled_side_copy_build(started: datetime, vectors_live=None) -> dict:
         name = held
         out["name"] = name
         out["reused"] = name
+        # #4827: `reused` alone is honest only when the copy is finished, and this line cannot
+        # tell that on its own — `newest_held_side_copy` selected it on `side_copy_exists`,
+        # which the build's own first-second marker satisfies. So the stamp is read here and
+        # carried beside the reuse: the 2026-11-28 night recorded a plain `reused` over a
+        # 1,803 s embed into a copy born 21:09:18 the previous evening with no route report.
+        in_progress = held_copy_in_progress(name, vectors_live)
+        if in_progress:
+            out["resumed_in_progress"] = in_progress
         print(f"  side copy TOP-UP    {name}: a copy this route built earlier in this "
               f"capacity cycle is on disk, so that name is topped up under the route "
               f"rather than a fresh rebuild minted ({window['reason']})")
+        if in_progress:
+            print(f"  side copy RESUMED     {name}: {in_progress['what_it_means']}")
     else:
         # #4540's bound, in the FRESH branch only and after the held-copy lookup, so a
         # top-up of a copy that already exists is never held up by the price of a build it
@@ -3989,8 +4126,17 @@ def scheduled_side_copy_build(started: datetime, vectors_live=None) -> dict:
         # sits here — after the projection and the window, before either kind of start — so
         # a night that was never going to build does not touch it, and a night that is about
         # to build cannot get past it without a verdict in hand. The held top-up path above
-        # never reaches this line: it has a marker-bearing copy on disk, which is proof
-        # enough that no second copy is being minted beside anything.
+        # never reaches this line, and #4827 retired the reason this comment gave for that
+        # being safe: a marker-bearing copy is NOT proof that nothing is being written to it,
+        # since the marker is the first thing the build writes — the 2026-11-27 build stamped
+        # its 0.104 s before its own database existed. The top-up stays unfenced for a
+        # narrower and true reason: it cannot mint a SECOND copy beside anything, which is the
+        # disaster this fence is sized for. What it can do is write the SAME file another
+        # process is still embedding into — the shape the 2026-11-28 report shows — and that is
+        # reported by `held_copy_in_progress` above rather than stopped here. Reporting rather
+        # than refusing is deliberate: the copy is this route's own property and the only
+        # candidate the swap below has, and #4827's clause 3 is the same judgment made
+        # observable instead of enforced.
         fence = check_rebuild_inflight()
         if not fence["may_start"]:
             out["build_in_flight"] = fence

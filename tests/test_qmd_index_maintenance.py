@@ -31,6 +31,7 @@ what it must leave alone in THIS file is pinned below.
 """
 from __future__ import annotations
 
+import ast
 import contextlib
 import hashlib
 import importlib.util
@@ -7716,6 +7717,8 @@ def _local_wallclock(hour: int, minute: int = 0) -> datetime:
 
 def _scheduled_nightly(monkeypatch, tmp_path, capsys, *, at: datetime,
                        tty: bool = False, copy_present: str | None = None,
+                       marker_started: str | None = "DEFAULT",
+                       copy_age_s: float | None = None,
                        build_raises=None, spy: bool = True,
                        bare_copy: str | None = None,
                        shape: dict | None = None,
@@ -7732,6 +7735,17 @@ def _scheduled_nightly(monkeypatch, tmp_path, capsys, *, at: datetime,
     would have left it; `build_raises` makes the build itself fail. `shape` is the
     `inspect_index` snapshot — the 2026-10-20 approaching state unless a node names
     another, which is how the trigger's negative edge is reached at all.
+
+    `marker_started` and `copy_age_s` are the two #4827 knobs on HOW LONG AGO that copy was
+    last worked on, which is the only thing that distinguishes a finished copy from one
+    another process is still writing (`held_copy_in_progress`): `marker_started` is put into
+    the marker as its `started` stamp verbatim — pass a naive local
+    `datetime.now().isoformat()`, the shape `rebuild_side_copy` writes, or `None` for the
+    pre-`started` shape older builds carry — and its `"DEFAULT"` writes one day ago, a
+    finished copy from an earlier night of a dwell, so a node that never thinks about the
+    subject reads the ordinary night rather than accidentally witnessing the new one;
+    `copy_age_s` back-dates the copy's mtime (and the marker's) by that many seconds, which
+    is the only signal a marker with no readable `started` leaves.
 
     `rebuild_side_copy` is replaced by a spy that returns a passing verification,
     because a real re-embed is a 36-minute GPU job that writes 500 MB — what is under
@@ -7863,12 +7877,25 @@ def _scheduled_nightly(monkeypatch, tmp_path, capsys, *, at: datetime,
     if copy_present:
         # Written through the module's own path helpers, with INDEX already patched,
         # so the marker is exactly where `side_copy_exists` looks for it.
-        m.side_index_path(copy_present).write_bytes(b"\0" * 8)
-        m.side_marker_path(copy_present).write_text(json.dumps({
+        marker_body = {
             "built_utc": "2026-11-01T04:11:39+00:00",
             "verification": SCHEDULED_VERIFIED,
             "side_bytes": 481_000_000,
-            "swap_reclaimed_bytes": 1_675_615_728}), encoding="utf-8")
+            "swap_reclaimed_bytes": 1_675_615_728}
+        if marker_started == "DEFAULT":
+            # A finished copy from an earlier night of a dwell, which is what a node that
+            # has no opinion about liveness is describing. Read off the clock, never typed:
+            # this file's #2323 ban on naming a concrete dated candidate.
+            marker_body["started"] = (datetime.now() - timedelta(days=1)).isoformat()
+        elif marker_started is not None:
+            marker_body["started"] = marker_started
+        m.side_index_path(copy_present).write_bytes(b"\0" * 8)
+        m.side_marker_path(copy_present).write_text(json.dumps(marker_body),
+                                                    encoding="utf-8")
+        if copy_age_s is not None:
+            aged = (datetime.now() - timedelta(seconds=copy_age_s)).timestamp()
+            os.utime(m.side_index_path(copy_present), (aged, aged))
+            os.utime(m.side_marker_path(copy_present), (aged, aged))
     if bare_copy:
         # A database of that name with NO marker: somebody else's copy, which is the
         # state the date-derived name exists to never reach.
@@ -9423,11 +9450,16 @@ def test_a_live_sentinel_pid_holds_the_fresh_path_and_records_the_build_in_fligh
         monkeypatch, tmp_path, capsys):
     """Clause 2: a live pid in the sentinel means the next start spawns NOTHING.
 
-    The collision this fences is the one #4540's owed text warns about with `pgrep`:
-    `side_copy_exists` requires the `.rebuild.json` a build writes only when it FINISHES, so
-    a copy mid-re-embed is invisible to `newest_held_side_copy` and a second nightly would
-    mint a second copy sharing one per-directory embed lock. The pid here is this test
-    process's own, which is alive by construction — the same `os.kill(pid, 0)` the code makes.
+    The collision this fences is the one #4540's owed text warns about with `pgrep`, and
+    #4827 corrected what it actually is: a copy mid-re-embed is NOT invisible to
+    `newest_held_side_copy` — `rebuild_side_copy` writes the `.rebuild.json` BEFORE its first
+    `qmd` step, which `test_an_in_progress_copy_is_visible_before_its_first_qmd_step` now
+    measures, and the 2026-11-27 build's marker was born 0.104 s before its database — so the
+    selector cannot hand back only a build whose copy is not a candidate AT ALL: no database
+    yet, or a name that is not date-shaped. A nightly beside that would mint a second copy
+    sharing one per-directory embed lock, and that is what the sentinel is for. The pid here
+    is this test process's own, which is alive by construction — the same `os.kill(pid, 0)`
+    the code makes.
     """
     at = _local_wallclock(5, 1)
     other = "rebuild-20261201"
@@ -9802,3 +9834,286 @@ def test_a_fired_night_is_told_the_scheduled_route_will_not_run_for_it(monkeypat
     assert "records no `side_copy_swap` block" in text, text
     for phrase in ("side copy", "BY HAND", "swap", "Never in place"):
         assert phrase in text, f"{phrase!r} is a phrase another node's reader depends on"
+
+
+# #4827: the invariant #4654 wrote into the sentinel's comment block is the wrong way round.
+# `rebuild_side_copy` writes the copy's `.rebuild.json` marker at scripts/maintenance/
+# qmd_index_maintenance.py:2879 and its first `qmd update` at :2886, so from the first second
+# of a build `side_copy_exists` and `newest_held_side_copy` see the copy — measured on disk:
+# `rebuild-20261127`'s marker Birth 2026-11-27 21:09:18.727488054 against its database's
+# 21:09:18.831879495, 0.104 s earlier, with no route report beside it because it died
+# mid-embed. The nightly's real exposure beside such a copy is therefore not a second copy
+# minted next to it but a CONCURRENT TOP-UP of the same file: `out["reused"]` is set at :3961,
+# which is above `check_rebuild_inflight()` at :3994, and the 2026-11-28 night is the witness
+# (`update rc=0 in 4s :: ... (7474 unique hashes need vectors)`, then `embed #1 rc=0 in 1803s`
+# on the copy born the previous evening) recorded as a plain `reused`. What the sentinel does
+# fence is a build whose copy the selector cannot return at all — and it is written only by
+# the nightly's two FRESH paths (:4016, :4033, :4070), never by a hand build or a top-up, so
+# `pgrep -f qmd_index_maintenance` stays the only check that can see either of those.
+
+
+def test_an_in_progress_copy_is_visible_before_its_first_qmd_step(monkeypatch, tmp_path):
+    """Clause 1: the marker is written BEFORE any qmd step, so an in-progress copy is
+    already `side_copy_exists` — and already offered by `newest_held_side_copy` — at the
+    instant the build's first command runs.
+
+    The route is driven for real over a planted copy and observed from inside its own first
+    `_sh` call, which is the only way to ask the question the #4654 comment answered wrongly:
+    what does the disk look like while a build is running? `_FakeQmd` cannot stand in for
+    this leg — its `update` CREATES the database, which is the FRESH-build shape, while a
+    top-up's `qmd update` writes into a database that is already there — so the leg is
+    recorded, and the recording is the measurement.
+    """
+    _fq, _d = _side_env(monkeypatch, tmp_path)
+    tonight = f"rebuild-{datetime.now().astimezone():%Y%m%d}"
+    held = f"rebuild-{(datetime.now().astimezone() - timedelta(days=8)):%Y%m%d}"
+    # An earlier night's copy exactly as a finished build leaves it: a real vec0-shaped
+    # database with 40 non-orphan vectors (over the 32-vector floor `_side_env` measures off
+    # its live index) and this route's marker carrying production's `started` shape —
+    # `datetime.now().isoformat()`, naive local, no offset — from a day ago.
+    _vec0_index(m.side_index_path(held), chunks=1, chunk_slots=64, live=40, orphaned=0)
+    m.side_marker_path(held).write_text(json.dumps({
+        "name": held,
+        "started": (datetime.now() - timedelta(days=1)).isoformat(),
+        "floor_vectors_live": 32}), encoding="utf-8")
+
+    steps: list[list[str]] = []
+    seen: dict = {}
+
+    def top_up_sh(cmd, timeout, env=None):
+        if not seen:
+            seen["steps_before"] = list(steps)
+            seen["marker"] = m.side_marker_path(held).exists()
+            seen["db"] = m.side_index_path(held).exists()
+            seen["side_copy_exists"] = m.side_copy_exists(held)
+            seen["marker_mtime"] = m.side_marker_path(held).stat().st_mtime
+            seen["selected"] = m.newest_held_side_copy(before_name=tonight)
+            seen["started"] = json.loads(
+                m.side_marker_path(held).read_text(encoding="utf-8"))["started"]
+        steps.append([str(c) for c in cmd])
+        if "vsearch" in cmd:
+            return 0, '[{"hash": "h0_0"}]'
+        if "status" in cmd:
+            return 0, "Pending: 0"
+        return 0, "done"
+
+    monkeypatch.setattr(m, "_sh", top_up_sh)
+    before = datetime.now()
+    rep = m.rebuild_side_copy(held)
+
+    assert seen["steps_before"] == [], f"the observation was not of the first call: {seen}"
+    assert "update" in steps[0] and held in steps[0], steps[0]
+    assert seen["marker"] is True and seen["db"] is True, seen
+    # The write itself, not just the file's existence: `side_copy_exists` would also be
+    # satisfied by a marker this run never touched, so the timestamp is what proves the stamp
+    # lands BEFORE any qmd step rather than merely being on disk.
+    assert seen["marker_mtime"] >= before.timestamp(), (
+        f"the marker was last written at {seen['marker_mtime']} and the build started at "
+        f"{before.timestamp()}: this run did not stamp the copy before its first qmd call")
+    assert seen["side_copy_exists"] is True, (
+        "an in-progress copy read as absent: the retired prose said the marker is written "
+        "'only when it FINISHES', and the 2026-11-27 build's marker was born 0.104 s BEFORE "
+        "its database")
+    assert seen["selected"] == held, (
+        f"`newest_held_side_copy` did not offer the half-worked copy, so no nightly could "
+        f"ever top one up concurrently: {seen['selected']!r}")
+    stamp = datetime.fromisoformat(seen["started"])
+    assert stamp.tzinfo is None, (
+        "the marker's `started` is naive local in production and `held_copy_in_progress` "
+        f"anchors it as such; an offset-bearing plant would test the other branch: "
+        f"{seen['started']!r}")
+    assert stamp >= before, (
+        f"the stamp read at the first qmd step ({seen['started']!r}) predates the call that "
+        "was supposed to write it: a top-up re-stamps its copy at its own start, which is "
+        "the instant `resumed_in_progress` has to age — the live marker read "
+        "`\"started\": \"2026-12-03T05:01:10.754007\"` against a copy last written 05:04:59")
+    assert rep["verification"]["passed"] is True, rep["verification"]["failed"]
+
+
+def test_a_top_up_whose_marker_stamp_is_inside_the_build_window_says_resumed_in_progress(
+        monkeypatch, tmp_path, capsys):
+    """Clause 2's first arm: a top-up that takes a copy a build may still be writing records
+    `resumed_in_progress` carrying that stamp, beside the `reused` and not instead of it.
+
+    The marker's `started` is 60 s old and this run's fresh build projects to
+    60,505 x (4,272.0 / 78,980) = 3,272.7 s, so the stamp is younger than a build of this
+    index could still be taking and the copy cannot be certified finished. This is the
+    2026-11-28 shape — that night took `rebuild-20261127`, born 21:09:18 the previous evening
+    with no route report beside it, topped it up over 1,803 s of embed, and recorded a plain
+    `reused`.
+    """
+    at = _local_wallclock(5, 1)
+    held = f"rebuild-{(at - timedelta(days=1)):%Y%m%d}"
+    stamp = (datetime.now() - timedelta(seconds=60)).isoformat()
+
+    rc, report, out, _shell, builds, _err = _scheduled_nightly(
+        monkeypatch, tmp_path, capsys, at=at, copy_present=held, marker_started=stamp)
+    block = report["side_copy_build"]
+
+    assert builds == [held], builds
+    assert block["reused"] == held, f"the reuse itself went missing: {block}"
+    got = block["resumed_in_progress"]
+    assert got["started"] == stamp, f"the block did not carry the stamp it read: {got}"
+    assert got["basis"] == "marker_started", got
+    assert got["name"] == held, got
+    assert 55 <= got["age_s"] <= 65, got
+    projected = m.fresh_build_projection(OCT_20_SHAPE["vectors_live"])["projected_s"]
+    assert abs(got["limit_s"] - projected) < 0.5, (
+        f"the bar is this run's own fresh-build projection, 60,505 x the committed witness "
+        f"rate = {projected:,.1f} s, not a figure of the helper's own: {got}")
+    assert "projection" not in block, (
+        "the top-up recorded a fresh-build price it needed only internally: a `projection` "
+        f"beside `reused` is a number for a build that did not run: {block}")
+    assert "RESUMED" in out, out
+    assert rc == 0, rc
+
+
+def test_a_top_up_of_a_copy_whose_marker_has_no_started_falls_back_to_its_mtime(
+        monkeypatch, tmp_path, capsys):
+    """Clause 2's second arm: a marker with no readable `started` is aged on the copy's mtime.
+
+    Older builds — and this file's own fixture before #4827 — write `built_utc` and no
+    `started`, so the copy's own last write is the only signal there is, and the bar is
+    `HELD_COPY_IN_PROGRESS_MTIME_S` = 900 s: a measured margin, not a guess, because the
+    recent top-ups ran 123.6-347.2 s and the 2026-12-03 one 229 s, so fifteen minutes is
+    several times the longest write a top-up is known to take.
+    """
+    at = _local_wallclock(5, 1)
+    held = f"rebuild-{(at - timedelta(days=2)):%Y%m%d}"
+
+    rc, report, out, _shell, builds, _err = _scheduled_nightly(
+        monkeypatch, tmp_path, capsys, at=at, copy_present=held, marker_started=None)
+    block = report["side_copy_build"]
+
+    assert builds == [held], builds
+    assert block["reused"] == held, block
+    got = block["resumed_in_progress"]
+    assert got["basis"] == "copy_mtime", got
+    assert got["started"] is None, f"there was no stamp to carry, and one appeared: {got}"
+    assert got["limit_s"] == m.HELD_COPY_IN_PROGRESS_MTIME_S == 900, got
+    assert 0 <= got["copy_mtime_age_s"] < 900, got
+    assert "RESUMED" in out, out
+    assert rc == 0, rc
+
+
+def test_a_top_up_of_a_finished_held_copy_records_no_resumed_in_progress_and_nothing_else(
+        monkeypatch, tmp_path, capsys):
+    """Clause 3: the ordinary night is untouched — and a readable stamp outranks an mtime.
+
+    ARM ONE is night two of a dwell: `started` a day old, over the 3,272.7 s a fresh build of
+    this index projects to, and a copy last written two days ago. `reused` alone, exactly as
+    every pre-#4827 node described it, with no other key of the block moved — the fresh
+    branch's own keys (`built`, `sentinel`, `projection`, `detached`) stay absent from a
+    top-up, which is also what keeps #4654's `detached` reading honest.
+
+    ARM TWO is the shape the wording does not cover: `started` a day old but the copy's mtime
+    this instant. The mtime arm is a FALLBACK for a marker that cannot answer the question,
+    not a second reason to flag one, or a touched timestamp would outrank a stamp that says
+    the copy is finished.
+    """
+    at = _local_wallclock(5, 1)
+    held = f"rebuild-{(at - timedelta(days=8)):%Y%m%d}"
+    old = (datetime.now() - timedelta(days=1)).isoformat()
+
+    rc, report, _out, _shell, builds, _err = _scheduled_nightly(
+        monkeypatch, tmp_path / "finished", capsys, at=at, copy_present=held,
+        marker_started=old, copy_age_s=2 * 86400)
+    block = report["side_copy_build"]
+
+    assert builds == [held], builds
+    assert block["name"] == held and block["reused"] == held, block
+    assert "resumed_in_progress" not in block, (
+        f"an ordinary held copy was reported as still being worked: {block}")
+    assert block["build_launched"] is True, block
+    assert block["window"]["allowed"] is True, block
+    assert block["hand_step"] == m.HAND_SWAP_COMMAND.format(name=held), block
+    for absent in ("built", "sentinel", "projection", "detached", "refused", "failed",
+                   "skipped", "build_in_flight", "sentinel_reclaimed", "sentinel_released"):
+        assert absent not in block, f"{absent!r} appeared on a top-up night: {block}"
+    assert rc == 0, rc
+
+    _rc2, report2, _o2, _s2, builds2, _e2 = _scheduled_nightly(
+        monkeypatch, tmp_path / "touched", capsys, at=at, copy_present=held,
+        marker_started=old)
+    assert builds2 == [held], builds2
+    assert "resumed_in_progress" not in report2["side_copy_build"], (
+        f"a fresh mtime overrode a stamp that says the copy is finished: "
+        f"{report2['side_copy_build']}")
+
+
+def test_the_honest_resumed_note_added_no_fence_no_signal_and_moved_no_constant(
+        monkeypatch, tmp_path, capsys):
+    """Clause 5: the fix is a sentence and one report key — no fence, no signal, no constant.
+
+    Three things, each the property #4654 settled and this round must not disturb. The
+    constants are the ones the item names as immovable: `REBUILD_INFLIGHT_STALE_BUDGETS` = 2
+    and `SCHEDULED_BUILD_BUDGET_S` = 2,400, plus the new 900 s bar the mtime arm reads. The
+    signal rule is read off the file, not off a patch: `os.kill` appears exactly once in
+    `scripts/maintenance/qmd_index_maintenance.py` and it is the signal-0 liveness probe, so
+    there is still no route from a report key to a process. And `os.kill` is then made to
+    EXPLODE for a night whose top-up does fire `resumed_in_progress`: it completes anyway,
+    which is the behavioural half — the top-up path never probes a pid, before or after this
+    change, because the fence is on the fresh paths only (`test_a_live_sentinel_pid_holds_the_fresh_path_and_records_the_build_in_flight`
+    and `test_the_under_budget_fresh_build_holds_the_sentinel_for_its_whole_run_and_then_drops_it`
+    are what still prove those two paths fenced, and `test_the_marker_bearing_top_up_path_writes_no_sentinel`
+    is the pre-existing pin that this one writes no sentinel).
+    """
+    assert m.REBUILD_INFLIGHT_STALE_BUDGETS == 2, m.REBUILD_INFLIGHT_STALE_BUDGETS
+    assert m.SCHEDULED_BUILD_BUDGET_S == 2400, m.SCHEDULED_BUILD_BUDGET_S
+    assert m.HELD_COPY_IN_PROGRESS_MTIME_S == 900, m.HELD_COPY_IN_PROGRESS_MTIME_S
+
+    # Read off the AST, because the file and this helper both SAY `os.kill` and `signal` in
+    # prose about the rule, and a text scan would grade those sentences as if they were code.
+    tree = ast.parse(Path(m.__file__).read_text(encoding="utf-8"))
+    kills = [n for n in ast.walk(tree) if isinstance(n, ast.Call)
+             and isinstance(n.func, ast.Attribute) and n.func.attr == "kill"]
+    assert len(kills) == 1, (
+        f"`os.kill` appears at {[n.lineno for n in kills]}: this file may have exactly one "
+        "call to it, the signal-0 liveness probe in `_pid_is_live`")
+    assert kills[0].args and isinstance(kills[0].args[-1], ast.Constant) \
+        and kills[0].args[-1].value == 0, (
+        f"the one `os.kill` at line {kills[0].lineno} is no longer signal 0 — nothing here may "
+        "signal a build it did not start")
+
+    def _fn(name):
+        return next(n for n in tree.body
+                    if isinstance(n, ast.FunctionDef) and n.name == name)
+
+    def _callees(node):
+        return {n.func.id if isinstance(n.func, ast.Name) else n.func.attr
+                for n in ast.walk(node) if isinstance(n, ast.Call)}
+
+    helper = _callees(_fn("held_copy_in_progress"))
+    assert not (helper & {"kill", "unlink", "remove", "rmtree", "rename", "replace",
+                          "claim_rebuild_inflight", "check_rebuild_inflight", "system",
+                          "popen", "run", "check_output"}), (
+        f"`held_copy_in_progress` calls something with consequences: {sorted(helper)}. It was "
+        "born to describe a concurrent top-up, not to stop one")
+    # The fences are where #4654 left them: one verdict call on the fresh path, three claims
+    # (detached, in-process, and the retry after a reclaimed stale sentinel), and the new
+    # helper consulted from exactly one place — the top-up branch of the nightly block.
+    nightly = _callees(_fn("scheduled_side_copy_build"))
+    assert {"check_rebuild_inflight", "claim_rebuild_inflight", "held_copy_in_progress"} <= nightly
+    assert sum(1 for n in ast.walk(_fn("scheduled_side_copy_build"))
+               if isinstance(n, ast.Call)
+               and (n.func.id if isinstance(n.func, ast.Name) else n.func.attr)
+               == "held_copy_in_progress") == 1, (
+        "the honesty note is consulted more than once in the nightly block, which is where a "
+        "second decision would have crept in")
+
+    def boom(*a, **k):
+        raise AssertionError(f"the top-up path signalled a process: {a} {k}")
+
+    monkeypatch.setattr(os, "kill", boom)
+    at = _local_wallclock(5, 1)
+    held = f"rebuild-{(at - timedelta(days=1)):%Y%m%d}"
+    rc, report, _out, _shell, builds, _err = _scheduled_nightly(
+        monkeypatch, tmp_path, capsys, at=at, copy_present=held,
+        marker_started=(datetime.now() - timedelta(seconds=60)).isoformat())
+    block = report["side_copy_build"]
+
+    assert builds == [held], builds
+    assert "resumed_in_progress" in block, block
+    assert "sentinel" not in block and m.rebuild_inflight_path().exists() is False, (
+        f"the top-up claimed the sentinel the fresh paths own: {block}")
+    assert rc == 0, rc
