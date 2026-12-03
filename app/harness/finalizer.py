@@ -22,8 +22,8 @@ yields plain content with no tool parser attached, `response_format.type ==
 "json_schema"` maps to the guided decoder, and the grammar applies after
 `</think>` (`enable_in_reasoning` is False), so thinking can stay on.
 
-Re-verified 2026-11-15 on 0.33.0rc1.dev1148+g8f2ba935a
-------------------------------------------------------
+Re-verified 2026-12-02 on 0.35.0rc1.dev42+g44693d511
+----------------------------------------------------
 `tool_choice: "none"` with the tools array attached renders the same prompt as
 `"auto"` — 7,982 `prompt_tokens` against 7,639 with `tools` dropped, so the
 343 tokens of tool schema are still inside the prompt at `"none"` — and emits

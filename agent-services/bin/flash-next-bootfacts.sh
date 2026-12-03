@@ -45,6 +45,10 @@ grep -a -E "ERROR|Traceback|does not support|Falling back|falling back|not suppo
 # refuses every screenshot. The engine's own `non-default args` must carry a
 # non-zero `limit_mm_per_prompt` image count. A deliberate text-only arm
 # (LANGUAGE_MODEL_ONLY=1) passes with EXPECT_IMAGE_INPUT= (empty).
+# FP8 lm_head (2026-12-02): when the launcher says lm_head_fp8=1, the loader's
+# backend table must put the target head on an FP8 kernel. A build without
+# vLLM #70214 accepts the --quantization-config target and leaves the head on
+# BF16 — the speed is gone and nothing else in the log says so.
 # Exit status: 0 ok, 1 regression, 2 the boot has not logged its KV pool yet.
 EXPECT_KV_DTYPE="${EXPECT_KV_DTYPE-fp8}"
 EXPECT_KV_POOL_MIN="${EXPECT_KV_POOL_MIN-600000}"
@@ -61,6 +65,10 @@ images=$(tail -n "+$start" "$LOG" | grep -a -m1 'non-default args' \
   | grep -o -E "'limit_mm_per_prompt': \{[^}]*'image': [0-9]+" | grep -o -E '[0-9]+$')
 lm_only=$(tail -n "+$start" "$LOG" | grep -a -m1 '^A/B config:' \
   | grep -o -E 'lm_only=[0-9]+' | cut -d= -f2)
+head_fp8=$(tail -n "+$start" "$LOG" | grep -a -m1 '^A/B config:' \
+  | grep -o -E 'lm_head_fp8=[0-9]+' | cut -d= -f2)
+head_kernel=$(tail -n "+$start" "$LOG" | grep -a -E '\| *language_model\.lm_head *$' \
+  | head -1 | awk -F'|' '{gsub(/^ +| +$/, "", $3); print $3}')
 
 echo
 echo "=== regression asserts (boot from log line $start) ==="
@@ -94,6 +102,15 @@ if [[ -n "$EXPECT_IMAGE_INPUT" ]]; then
     echo "FAIL  no image input this boot (limit_mm_per_prompt image=${images:-<not set>}," \
          "lm_only=${lm_only:-?}) but models.primary.supports_vision is true — check" \
          "LANGUAGE_MODEL_ONLY=0/MM_IMAGES_PER_PROMPT in supervisor/conf.d/agent-llm-primary.conf"
+    rc=1
+  fi
+fi
+if [[ "$head_fp8" == "1" ]]; then
+  if [[ "$head_kernel" == *FP8* || "$head_kernel" == *Fp8* ]]; then
+    echo "ok    lm_head on $head_kernel (LM_HEAD_FP8=1)"
+  else
+    echo "FAIL  LM_HEAD_FP8=1 but lm_head runs on ${head_kernel:-<not logged>} —" \
+         "the build lacks vLLM #70214 or the target did not match"
     rc=1
   fi
 fi

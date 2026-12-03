@@ -140,7 +140,7 @@ rebuild changes one.
 
 | Venv | vLLM | Serves |
 |---|---|---|
-| `.venvs/vllm-flash-next-main-1110` | vLLM main + PDL patch (pinned in `SETUP.md`) | **live primary** since 2026-11-10 via `start-qwen38-flash-next.sh`; the conf pins it in `environment=`, so a dropped variable is the only way a script default is reached |
+| `.venvs/vllm-flash-next-main-1202` | vLLM main + PDL patch (pinned in `SETUP.md`) | **live primary** since 2026-12-02 via `start-qwen38-flash-next.sh`; the conf pins it in `environment=`, so a dropped variable is the only way a script default is reached |
 | `.venvs/vllm-qwen3.8` | nightly | Qwen3.8-27B-NVFP4 — **not installed** on this box; still `start-qwen3.8-27b-nvfp4.sh`'s default, whose guard prints `setup/setup-vllm-qwen3.8.sh` |
 | `.venvs/vllm-qwen38-flash-next` | 0.28.1rc1.dev188 + patches | Qwen3.8-Flash-Next-NVFP4 — **not installed** on this box; still `start-secondary.sh`'s vLLM-arm default, whose guard prints `setup/setup-vllm-qwen38-flash-next.sh` |
 | `.venvs/vllm-experimental` | 0.23.1rc1.dev1218 | Qwen3.5/3.6, 35B, 122B — **not installed** on this box; nothing on the slot serves them today |

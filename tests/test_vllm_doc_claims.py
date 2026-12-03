@@ -5577,9 +5577,9 @@ def test_the_setup_venv_table_marks_the_three_venvs_that_are_off_the_box():
             f"the {name} row does not say the venv is not installed: {rows[name]}"
     assert "(live primary)" not in rows["vllm-qwen3.8"], \
         "the absent venv is called the live primary again: " + rows["vllm-qwen3.8"]
-    live = rows["vllm-flash-next-main-1110"]
+    live = rows["vllm-flash-next-main-1202"]
     assert "live primary" in live and not ABSENT_MARK.search(live), \
-        "the label did not move to the build that earns it: -1110 is installed, is "\
+        "the label did not move to the build that earns it: -1202 is installed, is "\
         f"what agent-llm-primary.conf pins, and should carry no absent mark: {live}"
     lead_in = setup.read_text(encoding="utf-8").split("| Venv |")[0]
     assert "Two other model-specific venvs exist" not in lead_in, \
@@ -11024,7 +11024,7 @@ def test_section_1_fence_lists_exactly_the_flags_the_launcher_emits(tmp_path):
     the direction all three reviews hit (`--kv-cache-dtype fp8`, `--limit-mm-per-prompt`,
     `--long-prefill-token-threshold`); a doc that kept a flag the launcher no longer emits
     under the conf environment is the direction the 2026-10-21 review hit
-    (`--language-model-only`). Both are drift, so both are refusals. 26 flags agree today.
+    (`--language-model-only`). Both are drift, so both are refusals. 27 flags agree today.
 
     This lands green: the 2026-11-21 review commit `e735dbd5` had already put the flag it
     found missing into the fence, and `architecture/vllm.md` is untouched by this diff. The
@@ -11050,7 +11050,7 @@ def test_dropping_one_launcher_flag_from_the_s1_fence_fails_the_rail(tmp_path):
     exactly that flag; leave every flag in and the same comparison reports nothing.
 
     The failing doc text is built here, never written to disk — the fence under test stays
-    the shipped one, and the mutated one is a string made from it. All 26 flags are planted
+    the shipped one, and the mutated one is a string made from it. All 27 flags are planted
     rather than one: a rail that detects only `--long-prefill-token-threshold` is a rail
     fitted to the last finding, and the three reviews disagree about which flag that was. The
     report must name the deleted flag in `launcher_only` and nothing in `doc_only`, or a red
@@ -11082,9 +11082,9 @@ def test_dropping_one_launcher_flag_from_the_s1_fence_fails_the_rail(tmp_path):
             f"deleting {flag} from the fence produced doc_only={doc_only} "
             f"launcher_only={launcher_only}: the rail must name the deleted flag and nothing "
             "else")
-    assert len(launcher_flags) == 26, (
+    assert len(launcher_flags) == 27, (
         f"the launcher emits {len(launcher_flags)} flags under the conf environment while "
-        "this node's prose says all 26 are planted; correct the count here, not in the doc")
+        "this node's prose says all 27 are planted; correct the count here, not in the doc")
 
 
 def test_the_s1_rail_reads_the_confs_environment_not_the_launchers_defaults(tmp_path):
@@ -11178,7 +11178,10 @@ def test_the_rail_refused_the_fence_as_it_stood_before_the_2026_11_21_fix(tmp_pa
         f"the pre-fix fence advertised flags the launcher does not emit: {doc_only} — the "
         "review that filed this item found a missing flag, not an invented one, so a "
         "different failure here means the fence or the launcher moved again")
-    assert launcher_only == ["--long-prefill-token-threshold"], (
+    # Flags the launcher gained AFTER e735dbd5 are absent from that fence by
+    # construction, not by drift: --quantization-config is LM_HEAD_FP8=1 (2026-12-02).
+    added_since = {"--quantization-config"}
+    assert [f for f in launcher_only if f not in added_since] == ["--long-prefill-token-threshold"], (
         f"the rail reports {launcher_only} against the pre-fix fence; it must name exactly "
         "the flag e735dbd5 added, or the rail is not the guard this item claims")
 
@@ -11187,7 +11190,7 @@ def test_the_shipped_rail_node_fails_on_a_doc_copy_missing_one_flag(tmp_path, mo
     """Not just the comparison: the node itself raises, on a doc copy the test wrote.
 
     `test_dropping_one_launcher_flag_from_the_s1_fence_fails_the_rail` proves the helper's
-    arithmetic over all 26 flags; this proves the wiring above it, so that a red run of
+    arithmetic over all 27 flags; this proves the wiring above it, so that a red run of
     `test_section_1_fence_lists_exactly_the_flags_the_launcher_emits` is what an operator
     sees. The page is monkeypatched by module attribute — `architecture/vllm.md` is never
     written, and the copy carries every byte of it except the one flag-line. The same call

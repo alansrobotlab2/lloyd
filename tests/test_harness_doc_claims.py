@@ -1201,8 +1201,8 @@ def test_the_canary_registry_row_names_the_endpoint_state_as_what_sets_the_arm()
 #: The build the primary answers on `/version`, and the date the property was
 #: re-measured on it. Both come from the probe's own report, which prints the
 #: build it decided against.
-TC_NONE_BUILD = "0.33.0rc1.dev1148+g8f2ba935a"
-TC_NONE_MEASURED_ON = "2026-11-15"
+TC_NONE_BUILD = "0.35.0rc1.dev42+g44693d511"
+TC_NONE_MEASURED_ON = "2026-12-02"
 
 P6_HEADING = "### P6 — `tool_choice` levers"
 STRUCTURED_VERDICTS_HEADING = "### Structured verdicts (the finalizer)"

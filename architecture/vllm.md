@@ -27,7 +27,7 @@ One process, launched by `agent-services/bin/start-qwen38-flash-next.sh` under
 supervisord as `agent-llm-primary`. The live command line, verbatim:
 
 ```
-.venvs/vllm-flash-next-main-1110/bin/python -m vllm.entrypoints.cli.main serve
+.venvs/vllm-flash-next-main-1202/bin/python -m vllm.entrypoints.cli.main serve
                agent-services/llm/models/Inferact-Qwen3.8-Flash-Next-NVFP4
   --served-model-name Qwen3.8-Flash-Next-nvfp4 primary
   --port 8096 --host 127.0.0.1 --trust-remote-code
@@ -45,6 +45,7 @@ supervisord as `agent-llm-primary`. The live command line, verbatim:
   --kv-cache-memory-bytes 15569256448
   --limit-mm-per-prompt {"image": 20, "video": 0, "audio": 0}
   --mm-processor-kwargs {"max_pixels": 2119936}
+  --quantization-config {"targets":{"re:.*lm_head$":{"weight":"fp8_per_channel_static"}}}
   --max-num-batched-tokens 4096
   --long-prefill-token-threshold 2048
   --gdn-prefill-backend flashinfer --no-enable-flashinfer-autotune
@@ -66,8 +67,8 @@ fp8` is emitted from `KV_CACHE_DTYPE` (§3), and `--engram-config
 offload (§8) — on the older worker build the same request goes out as
 `VLLM_PLE_CPU_OFFLOAD=1` plus `--distributed-executor-backend mp` instead.
 
-vLLM main at `8f2ba935a` (the venv is dated 2026-11-10; the wheel reports
-`0.33.0rc1.dev1148+g8f2ba935a`) — a **main** build, not a release, a habit that
+vLLM main at `44693d511` (the venv is dated 2026-12-02; the wheel reports
+`0.35.0rc1.dev42+g44693d511`, a cu132 build) — a **main** build, not a release, a habit that
 started when the FP8 QSA path §3 depends on was newer than any release. The
 history: until 2026-09-17 that path was PR #55557 overlaid from a contributor's
 fork onto `0.28.1rc1.dev661+g6ee5bb0a0`; the PR merged as `dff1bde84dd6` on
@@ -134,10 +135,11 @@ carries the slot table and the identity probe in full.)
   `expect_kv_pool_tokens_min` are the same idea one level down (§3.1).
 - **The venvs it adapts to.** `start-qwen38-flash-next.sh` reads whichever
   `VLLM_VENV` names and changes the PLE spelling, the fp8 guard and the module
-  path accordingly. Three exist on this box today: `vllm-flash-next-main-1110`
+  path accordingly. Four exist on this box today: `vllm-flash-next-main-1202`
   (vLLM main, UVA offload — what `agent-llm-primary.conf` serves, a main build
-  since 2026-09-10, this venv since 11-10), `vllm-flash-next-main-1012` (the
-  10-12 `a98247ab` build, the first revert target) and `vllm-flash-next-main` (the
+  since 2026-09-10, this venv since 12-02), `vllm-flash-next-main-1110` (the
+  11-10 `8f2ba935` build, the first revert target), `vllm-flash-next-main-1012`
+  (the 10-12 `a98247ab` build) and `vllm-flash-next-main` (the
   09-17 `dff1bde` build). The third build the script can speak
   — the PLE-offload-worker build `vllm-qwen38-flash-next`, which was also its
   fallback default until #3136 — has been deleted, so the two-venv branch is
@@ -379,7 +381,7 @@ itself is unchanged. Quality sat at the noise floor.
 **The venv guard.** `start-qwen38-flash-next.sh` refuses `KV_CACHE_DTYPE=fp8`
 on a venv whose QSA kernel has no fp8 path (it greps for `IS_FP8` or, since
 the 11-10 build, `is_fp8` in `qsa.py`), rather than booting BF16 quietly. That refusal is why
-`VLLM_VENV=.venvs/vllm-flash-next-main-1110` and `KV_CACHE_DTYPE=fp8` must travel
+`VLLM_VENV=.venvs/vllm-flash-next-main-1202` and `KV_CACHE_DTYPE=fp8` must travel
 together.
 
 ### 3.1 Pinned and asserted, twice, from two sources
@@ -482,7 +484,7 @@ Every knob is an environment variable the launcher reads, so an arm is one
 
 | Knob | Default | Production | Notes |
 |---|---|---|---|
-| `VLLM_VENV` | `vllm-flash-next-main` (the 09-17 FP8 build) | **`vllm-flash-next-main-1110`** | which installed build to boot (dated per rebuild; `-1012` is the first revert target, the undated path the 09-17 build). The fallback used to name the BF16 worker build `vllm-qwen38-flash-next`, which is not installed — #3136 (`d2847a34`) moved it to a path that exists (§1) |
+| `VLLM_VENV` | `vllm-flash-next-main` (the 09-17 FP8 build) | **`vllm-flash-next-main-1202`** | which installed build to boot (dated per rebuild; `-1110` is the first revert target, `-1012` the one before, the undated path the 09-17 build). The fallback used to name the BF16 worker build `vllm-qwen38-flash-next`, which is not installed — #3136 (`d2847a34`) moved it to a path that exists (§1) |
 | `KV_CACHE_DTYPE` | *(empty = BF16)* | **`fp8`** | §3 |
 | `MAX_NUM_BATCHED_TOKENS` | *(empty = vLLM's 8192)* | **`4096`** | §5.1 |
 | `LONG_PREFILL_TOKEN_THRESHOLD` | *(empty = off)* | **`2048`** | §5.2: a long prefill's share of each step while another request is eligible |
@@ -490,14 +492,15 @@ Every knob is an environment variable the launcher reads, so an arm is one
 | `MODEL_DIR` | the NVFP4 checkpoint | default | the YaRN shadow is the alternative |
 | `MAX_NUM_SEQS` | `8` | default | |
 | `GPU_MEMORY_UTILIZATION` | `0.9345` | default | the headroom is vLLM's own prefill scratch, not the desktop's |
-| `KV_CACHE_MEMORY_BYTES` | `12348030976` | **`15569256448`** | pinned rather than derived; raised to 14.0 GiB 2026-09-15, to 14.5 GiB 2026-11-10 (the -1110 build's pool per byte is 3.7% smaller) |
+| `KV_CACHE_MEMORY_BYTES` | `12348030976` | **`15569256448`** | pinned rather than derived; raised to 14.0 GiB 2026-09-15, to 14.5 GiB 2026-11-10 (the -1110 build's pool per byte is 3.7% smaller). On -1202 the same bytes hold the same 840,330 tokens; a 258k cold prefill peaks at 94,317 MiB with `LM_HEAD_FP8=1` (3,570 free) and 95,099 without it (2,788 free), so the BF16 head on -1202 wants 14.0 GiB |
 | `MTP_ENABLED` / `MTP_TOKENS` | `1` / `3` | default | multi-token prediction, k=3 |
 | `GDN_PREFILL_BACKEND` | `flashinfer` | default | |
 | `FLASHINFER_AUTOTUNE` | `0` | default | |
 | `LANGUAGE_MODEL_ONLY` | `1` (text-only) | **`0`** | `0` loads the vision tower and replaces `--language-model-only` with `--limit-mm-per-prompt`, since 2026-09-23 (`7c7d6d69`). A conf that drops this line boots a text-only engine that still *claims* vision — §3.1's #1420 assert is the only thing that notices |
 | `MM_IMAGES_PER_PROMPT` | `0` (refuse images) | **`20`** | must stay ≥ `harness.images.max_outbound` (`config.yaml`, 20) — the count the harness evicts down to, so below it a screenshot-heavy turn dies at the engine and the harness never re-sends it |
 | `MM_MAX_PIXELS` | `2119936` (1456²) | default | bounds one image near 2.1k tokens; the same value the aux fallback uses |
-| `MOE_BACKEND` | *(empty)* | default | |
+| `MOE_BACKEND` | *(empty)* | default | auto resolves to FLASHINFER_CUTLASS; `flashinfer_b12x` killed the engine on 2026-09-08 (vllm#50189, still open 2026-12-02) and `flashinfer_cutedsl` is sm_100-only — the launcher's paragraph |
+| `LM_HEAD_FP8` | `0` | **`1`** | since 2026-12-02 (`-1202`, vLLM #70214): the BF16 head the checkpoint leaves unquantized is quantized online to FP8 per-channel. The drafter shares it, so it is read on the verify pass and each of the k=3 draft steps: 15.29 → 13.44 ms per decode step at one user, 20.73 → 18.89 at four, MTP tok/step −1 to −4%, 0.6 GiB of weights back as headroom. Quality and the rest of the measurement: the launcher's paragraph. §3.1's bootfacts fails a boot whose head did not land on an FP8 kernel |
 | `EXTRA_ARGS` / `ARM_ENV` | — | — | one-shot arm plumbing; since 2026-09-17 the arm file is sourced above **every** row of this table (it used to sit below the first five, so an arm could not move them and said nothing) |
 
 `--scheduling-policy priority` matters to the rest of the stack: the harness
@@ -1368,16 +1371,17 @@ has still not been run as of 2026-09-11.
   quoted against it and no other.
 
 - **The unannotated draft group.** `_warn_if_unannotated_eagle_mamba` — name the
-  function, not the line, because the file it lives in moves between builds: in
-  the venv the conf pins now (`vllm-flash-next-main-1110`, vLLM main
-  `8f2ba935a`) it sits in `v1/core/kv_cache_planning.py`, def 1068 and its
-  `logger.warning` 1091, with the one-sentence text below. The def 2190 /
+  function, not the line, because the file it lives in moves between builds: the
+  venv the conf pins now (`vllm-flash-next-main-1202`, vLLM main `44693d511`) has
+  no copy of it at all — neither the function nor its warning text is anywhere
+  in the installed package (checked 2026-12-02). In the `-1110` revert target
+  (vLLM main `8f2ba935a`) it sits in `v1/core/kv_cache_planning.py`, def 1068
+  and its `logger.warning` 1091, with the one-sentence text below. The def 2190 /
   warning 2215 this page quotes is the older
   `v1/core/kv_cache_utils.py`, in the `-main` (`dff1bde`) revert target; the
   2133/2166 this page used to quote is the
   `-0910` revert target's copy, and the kv_cache_utils.py in older
-  notes is the *worker* build's. It fires on every production boot, and in
-  this build it says only "Speculative decoding (method=mtp) is enabled but no
+  notes is the *worker* build's. On the `-1110` build it says only "Speculative decoding (method=mtp) is enabled but no
   KV cache group could be identified as the draft model's" — the older
   builds' "prefix-cache reuse across requests will be disabled" is not in
   its text. Reuse across requests is not off wholesale here: 4 of the day's

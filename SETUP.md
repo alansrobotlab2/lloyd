@@ -403,10 +403,11 @@ engine at the end of the instructions (#3136):
 |---|---|---|
 | `vllm-experimental` | 0.23.1rc1.dev1218 | Qwen3.5/3.6 family, 35B, 122B — **not installed**: nothing on either slot serves them today; `setup-vllm-experimental.sh` would rebuild it |
 | `vllm-laguna` | 0.25.1 | Laguna S 2.1 + DFlash draft — **not installed**, and no `setup/` script builds it: `bin/start-laguna-s-2.1-nvfp4-dflash.sh` prints the bare `uv venv … vllm==0.25.1` command that would |
-| `vllm-qwen3.8` | nightly | Qwen3.8-27B-NVFP4 — **not installed**: still the default in `bin/start-qwen3.8-27b-nvfp4.sh` (`setup-vllm-qwen3.8.sh` rebuilds it) and the 27B weights are off-box too, so that arm needs a build *and* a download; the live primary is `vllm-flash-next-main-1110` below |
+| `vllm-qwen3.8` | nightly | Qwen3.8-27B-NVFP4 — **not installed**: still the default in `bin/start-qwen3.8-27b-nvfp4.sh` (`setup-vllm-qwen3.8.sh` rebuilds it) and the 27B weights are off-box too, so that arm needs a build *and* a download; the live primary is `vllm-flash-next-main-1202` below |
 | `vllm-qwen38-flash-next` | 0.28.1rc1.dev188 + patches | Qwen3.8-Flash-Next-NVFP4 (125B MoE, PLE offload worker) — **not installed**: deleted, and still the default `VLLM_VENV` in `flash-next-gdn-sm12x-patch.py` and in `start-secondary.sh`; rebuild with `setup-vllm-qwen38-flash-next.sh` before pointing anything at it |
-| `vllm-flash-next-main-1110` | main @ `8f2ba935a5cb` + PDL patch | **live primary** since 2026-11-10: the same checkpoint on vLLM main, UVA PLE offload, FP8 KV cache, torch 2.14, FlashInfer 0.7.3 with prebuilt cubins + JIT cache |
-| `vllm-flash-next-main-1012` | main @ `a98247ab4db6` + PDL patch | served 2026-10-12 → 11-10; **first revert target** |
+| `vllm-flash-next-main-1202` | main @ `44693d5111df` + PDL patch | **live primary** since 2026-12-02: the same checkpoint on vLLM main, UVA PLE offload, FP8 KV cache, FP8 lm_head (`LM_HEAD_FP8=1`), torch 2.14 cu132, FlashInfer 0.7.6 with prebuilt cubins + the cu130 JIT cache |
+| `vllm-flash-next-main-1110` | main @ `8f2ba935a5cb` + PDL patch | served 2026-11-10 → 12-02; **first revert target** (drop `LM_HEAD_FP8` with it) |
+| `vllm-flash-next-main-1012` | main @ `a98247ab4db6` + PDL patch | served 2026-10-12 → 11-10; older revert target |
 | `vllm-flash-next-main` | main @ `dff1bde84dd6` + PDL patch | the 09-17 build, served 2026-09-17 → 10-12; older revert target, the launcher's fallback default |
 | `vllm-djev` | `0.29.1rc1.dev347+gdee37d891` + a 9-file overlay | **djev** since 2026-09-20: DiffusionGemma 26B-A4B NVFP4 structured reads on GPU 2 |
 
@@ -506,13 +507,24 @@ offload) instead and paused #53899 in its favour, so a plain wheel of main now
 serves this checkpoint on one card — that is the next venv. This one stays
 buildable as the known-good fallback the start script boots by default.
 
-### `vllm-flash-next-main-1110` — the same model on vLLM main, with FP8 KV
+### `vllm-flash-next-main-1202` — the same model on vLLM main, with FP8 KV
 
 ```bash
-bash agent-services/setup/setup-vllm-flash-next-main.sh   # builds .venvs/vllm-flash-next-main-1110
+bash agent-services/setup/setup-vllm-flash-next-main.sh   # builds .venvs/vllm-flash-next-main-1202
 ```
 
-**Rebuilt 2026-11-10** at `8f2ba935a5cb` (2026-11-09, `0.33.0rc1.dev1148+g8f2ba935a`;
+**Rebuilt 2026-12-02** at `44693d5111df` (2026-12-02, `0.35.0rc1.dev42+g44693d511`;
+torch 2.14.0+cu132, FlashInfer 0.7.6, transformers 5.24.1). Per-commit wheels are
+published for **cu132** only now, so the script's `WHEEL_CUDA` defaults to `cu132`
+(`WHEEL_CUDA=cu130` for the 11-10 pin and older); FlashInfer's JIT cache has no
+cu132 build and the cu130 one is installed (`FI_CUDA`). What reaches this card is
+in the script's header: in-place MTP draft metadata for the QSA indexer (#58449),
+FP8 Q for QSA with an FP8 KV cache (#70349), and the opt-in FP8 lm_head (#70214)
+that the conf turns on with `LM_HEAD_FP8=1` — together 16.10 → 13.44 ms per decode
+step at one user against -1110 (the launcher's `LM_HEAD_FP8` paragraph). The 11-10
+build stays at `.venvs/vllm-flash-next-main-1110` as the first revert target.
+
+The 11-10 build: rebuilt at `8f2ba935a5cb` (2026-11-09, `0.33.0rc1.dev1148+g8f2ba935a`;
 torch 2.14.0, FlashInfer 0.7.3, transformers 5.22.2). The script's header lists what it
 brings this card; two upstream renames were absorbed (the PDL patch now lands in
 `common/qsa_indexer.py`, and the fp8 marker the setup script and the launcher grep for
@@ -580,7 +592,7 @@ Serving it is the same start script with the venv pointed at it, and FP8 is a
 second knob:
 
 ```bash
-VLLM_VENV=~/lloyd/.venvs/vllm-flash-next-main-1110 KV_CACHE_DTYPE=fp8 bash agent-services/bin/start-qwen38-flash-next.sh
+VLLM_VENV=~/lloyd/.venvs/vllm-flash-next-main-1202 KV_CACHE_DTYPE=fp8 LM_HEAD_FP8=1 bash agent-services/bin/start-qwen38-flash-next.sh
 ```
 
 The script detects which offload implementation the venv carries and adapts

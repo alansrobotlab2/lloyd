@@ -1402,7 +1402,7 @@ def test_the_conf_offers_only_a_revert_target_that_is_on_the_box():
     if not REVERT_VENV.is_dir():
         pytest.skip(f"{REVERT_VENV} is not on this machine")
     # The serving pin is untouched by any of this.
-    assert _conf_env()["VLLM_VENV"].endswith("/.venvs/vllm-flash-next-main-1110")
+    assert _conf_env()["VLLM_VENV"].endswith("/.venvs/vllm-flash-next-main-1202")
 
 
 # ── #4449: a revert instruction may not name a venv without its KV byte pin ────────
@@ -1560,7 +1560,8 @@ def test_the_header_names_the_venvs_that_are_actually_installed():
     assert re.search(r"^# Venv:.*setup-vllm-flash-next-main\.sh", header, re.M), \
         "the header still points at the absent worker build's setup script as the "\
         "venv of record"
-    for name in ("vllm-flash-next-main-1110", "vllm-flash-next-main-1012", "vllm-flash-next-main"):
+    for name in ("vllm-flash-next-main-1202", "vllm-flash-next-main-1110", "vllm-flash-next-main-1012",
+                 "vllm-flash-next-main"):
         assert f".venvs/{name}" in header, \
             f"the header does not name the installed FP8 build {name}"
 

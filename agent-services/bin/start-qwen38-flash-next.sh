@@ -74,13 +74,16 @@ set -euo pipefail
 #   Stock `pip install vllm` has the qwen4_exp model but NO offload, and without
 #   offload this checkpoint needs ~170 GiB of VRAM.
 #
-# WHAT IS ON THE BOX (since the 2026-11-10 rebuild)
-#   serving  ~/lloyd/.venvs/vllm-flash-next-main-1110  setup-vllm-flash-next-main.sh
-#           vLLM main @ 8f2ba935a5cb (torch 2.14, FlashInfer 0.7.3), what the
-#           supervisor conf pins as VLLM_VENV and what production boots from.
-#   previous ~/lloyd/.venvs/vllm-flash-next-main-1012  setup-vllm-flash-next-main.sh
-#           vLLM main @ a98247ab4db6, served 2026-10-12 -> 11-10; the first
-#           revert target (the conf's VLLM_VENV line, then `round restart`).
+# WHAT IS ON THE BOX (since the 2026-12-02 rebuild)
+#   serving  ~/lloyd/.venvs/vllm-flash-next-main-1202  setup-vllm-flash-next-main.sh
+#           vLLM main @ 44693d5111df (torch 2.14 cu132, FlashInfer 0.7.6), what
+#           the supervisor conf pins as VLLM_VENV, with LM_HEAD_FP8=1.
+#   previous ~/lloyd/.venvs/vllm-flash-next-main-1110  setup-vllm-flash-next-main.sh
+#           vLLM main @ 8f2ba935a5cb, served 2026-11-10 -> 12-02; the first
+#           revert target (the conf's VLLM_VENV line with LM_HEAD_FP8 dropped,
+#           then `round restart`).
+#   older    ~/lloyd/.venvs/vllm-flash-next-main-1012  vLLM main @ a98247ab4db6,
+#           served 2026-10-12 -> 11-10.
 #   revert   ~/lloyd/.venvs/vllm-flash-next-main       setup-vllm-flash-next-main.sh
 #           vLLM main @ dff1bde84dd6 (built 2026-09-17): UVA PLE offload
 #           (#54371 — the GPU reads the pinned host table directly, so no
@@ -92,7 +95,7 @@ set -euo pipefail
 #           undated build: a fallback naming -1012 goes stale at the next
 #           rebuild, which is how the instruction deleted by #3136 rotted.
 #           Reverting to it also means KV_CACHE_MEMORY_BYTES=15032385536 (14.0
-#           GiB), never the 15569256448 (14.5 GiB) the conf pins for -1110: this
+#           GiB), never the 15569256448 (14.5 GiB) the conf pins for -1202: this
 #           build read 92,002 of 97,887 MiB at the 11.5 GiB default, which prices
 #           14.5 GiB at ~2,800 MiB free against the ~3,300 the conf calls safe,
 #           and no retained log has booted the pairing — arithmetic off those
@@ -223,7 +226,7 @@ fi
 # the conf's own header describes — so this is the line a rollback actually
 # runs. It is the undated FP8 build, which setup-vllm-flash-next-main.sh
 # rebuilds in place and which is the conf's named revert target; deliberately NOT
-# a dated path (-1012, -1110), because a fallback naming a dated build silently rots at
+# a dated path (-1012, -1110, -1202), because a fallback naming a dated build silently rots at
 # the next rebuild. It used to name the BF16 worker build
 # .venvs/vllm-qwen38-flash-next, which is not installed on this box: the
 # documented recovery ended at "vLLM venv not found" with nothing underneath
@@ -533,7 +536,31 @@ MM_MAX_PIXELS="${MM_MAX_PIXELS:-2119936}"
 # b12x's own README says it is "not intended to be used in production ...
 # For mission-critical use cases please use FlashInfer, CUTLASS or TRTLLM."
 # Revisit only if a checkpoint without activation scales ever lands here.
+# Re-checked 2026-12-02 on the -1202 build: #50189 and #49476 are still open
+# (#47365 closed not-planned, unfixed), and `flashinfer_cutedsl`, the other
+# named alternative, is gated to sm_100 (is_device_capability_family(100)) and
+# cannot run on this card at all. auto still resolves to FLASHINFER_CUTLASS.
 MOE_BACKEND="${MOE_BACKEND:-}"
+
+# FP8 lm_head (vLLM #70214, in the -1202 build and later). The checkpoint
+# leaves lm_head in BF16 (it is on ModelOpt's ignore list): 248,320 x 2,560,
+# 1.2 GiB read on the verify pass AND on each of the MTP drafter's k=3 steps,
+# because the drafter shares that head. LM_HEAD_FP8=1 quantizes it online to
+# FP8 per-channel at load (2.4 s) through the documented
+# `--quantization-config` targets route. MEASURED 2026-12-02 on -1202, pool
+# paused, 512-token fixed-length decode (scratch ab_probe):
+#   c1  15.29 -> 13.44 ms/step (-12%), 200 -> 224 tok/s (+12%)
+#   c4  20.73 -> 18.89 ms/step (-9%),  563 -> 623 tok/s (+11%)
+#   MTP tok/step 3.06 -> 2.94-3.02 (the drafter reads the FP8 head too)
+#   weights 74.99 -> 74.39 GiB; 258k cold prefill peak 95,099 -> 94,317 MiB
+#   (3,570 MiB free at the 14.5 GiB KV pin, where the BF16 head left 2,788)
+#   canary vs the BF16 head: 14/21 prompts token-identical, the 4 tool prompts
+#   among them; chat-path tool calls same tools 4/4; needle 12/12 to 258k;
+#   16-problem thinking probe 12/16 twice (stock 13/16; the flips are the
+#   near-cap problems and move between runs).
+# Requires a build carrying #70214: on an older one the target is accepted
+# and silently ignored (the head stays BF16), which bootfacts reports.
+LM_HEAD_FP8="${LM_HEAD_FP8:-0}"
 
 # GDN prefill kernel for the 36 linear-attention layers. Empty = auto, which
 # resolves to Triton/FLA on this card. 'flashinfer' needs the SM12x gate that
@@ -607,6 +634,9 @@ else
   fi
 fi
 [[ -n "$MOE_BACKEND" ]] && AB_ARGS+=(--moe-backend "$MOE_BACKEND")
+if [[ "$LM_HEAD_FP8" == "1" ]]; then
+  AB_ARGS+=(--quantization-config '{"targets":{"re:.*lm_head$":{"weight":"fp8_per_channel_static"}}}')
+fi
 [[ -n "$MAX_NUM_BATCHED_TOKENS" ]] && AB_ARGS+=(--max-num-batched-tokens "$MAX_NUM_BATCHED_TOKENS")
 [[ -n "$LONG_PREFILL_TOKEN_THRESHOLD" ]] && AB_ARGS+=(--long-prefill-token-threshold "$LONG_PREFILL_TOKEN_THRESHOLD")
 [[ -n "$GDN_PREFILL_BACKEND" ]] && AB_ARGS+=(--gdn-prefill-backend "$GDN_PREFILL_BACKEND")
@@ -639,7 +669,7 @@ fi
 echo "A/B config: venv=$VLLM_VENV ple=$PLE_IMPL kv_dtype=${KV_CACHE_DTYPE:-bf16}" \
      "max_num_seqs=$MAX_NUM_SEQS gpu_mem_util=$GPU_MEMORY_UTILIZATION" \
      "kv_bytes=${KV_CACHE_MEMORY_BYTES:-<fraction>} lm_only=$LANGUAGE_MODEL_ONLY" \
-     "moe=${MOE_BACKEND:-<auto>} gdn=${GDN_PREFILL_BACKEND:-<auto>}" \
+     "moe=${MOE_BACKEND:-<auto>} lm_head_fp8=$LM_HEAD_FP8 gdn=${GDN_PREFILL_BACKEND:-<auto>}" \
      "autotune=$FLASHINFER_AUTOTUNE mtp=$MTP_ENABLED/k=$MTP_TOKENS max_model_len=$MAX_MODEL_LEN" \
      "batched=${MAX_NUM_BATCHED_TOKENS:-<default>}"
 

@@ -2,9 +2,9 @@
 set -euo pipefail
 # vLLM *main* venv for Inferact/Qwen3.8-Flash-Next-NVFP4, with FP8 KV cache.
 #
-#   venv:  ~/lloyd/.venvs/vllm-flash-next-main-1110 (dated: a rebuild goes to a
+#   venv:  ~/lloyd/.venvs/vllm-flash-next-main-1202 (dated: a rebuild goes to a
 #          new path and the previous build stays as the revert target)
-#   start: VLLM_VENV=~/lloyd/.venvs/vllm-flash-next-main-1110 bin/start-qwen38-flash-next.sh
+#   start: VLLM_VENV=~/lloyd/.venvs/vllm-flash-next-main-1202 bin/start-qwen38-flash-next.sh
 #   model: setup/setup-qwen38-flash-next.sh (same checkpoint as the offload venv)
 #
 # WHY A SECOND VENV FOR THE SAME MODEL
@@ -62,7 +62,7 @@ set -euo pipefail
 #   health on first boot, 265 s on the second. supervisord's startsecs for
 #   agent-llm-primary must cover the cold case (see the .conf).
 PROJECT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-VLLM_VENV="${VLLM_VENV:-$HOME/lloyd/.venvs/vllm-flash-next-main-1110}"
+VLLM_VENV="${VLLM_VENV:-$HOME/lloyd/.venvs/vllm-flash-next-main-1202}"
 
 # Per-commit wheel index, keyed by full SHA — the `nightly` index rolls daily
 # and would not have this build next week.
@@ -136,8 +136,44 @@ VLLM_VENV="${VLLM_VENV:-$HOME/lloyd/.venvs/vllm-flash-next-main-1110}"
 # .venvs/vllm-flash-next-main-1012 as the revert target:
 #   BASE_SHA=a98247ab4db686ee03c66d5feb3c761e52a2f8ab
 #   VLLM_PIN=0.31.1rc1.dev260+ga98247ab4
-BASE_SHA="8f2ba935a5cb82f5fc231eea6b687a87443e88a6"
-VLLM_PIN="0.33.0rc1.dev1148+g8f2ba935a"
+#
+# REBUILT 2026-12-02 at 44693d5111df (main, 2026-12-02, the last commit touching
+# vllm/models/qwen4_exp at the time; inside v0.35.0rc1), 1,703 commits past the
+# 11-10 pin. Most Qwen4Exp work in that span is gated to sm_100/sm_90 or ROCm
+# (FlashInfer QSA prefill #69735, the HC fusions #70160/#70329/#70750, FP8 QSA
+# split-K #70187, HiSparse #59209) and does not run here. What reaches sm_120:
+#   #58449  the QSA indexer builder updates draft-decode metadata in place; the
+#           -1110 boot logged "QWEN4_EXP_QSA_INDEXER cannot update draft decode
+#           metadata in place; falling back" on every boot (MTP k=3)
+#   #70349  FP8 Q for QSA attention whenever the KV cache is FP8 — no flag, a
+#           numerics change (upstream: MRCR -0.011 +/- 0.007, NLL/GSM8K inside
+#           one SE); on this card at TP1 ~1.0x at 1-4 rows, 1.05-1.07x at 12-32
+#   #67725  MTP drafter pre-FC norms fused; #67728 QSA output zero fill dropped;
+#           #69122 HC expand via cat
+#   #66784  BUGFIX merged-linear alignment padding zero at cold start
+#   #68112  BUGFIX a speculative draft crossing </think> kept the JSON grammar
+#   #70214  opt-in FP8 lm_head via --quantization-config (0.59 GiB; not default)
+#   #62004  opt-in --use-replayssm GDN decode cache (not default)
+# CUDA TAG MOVED: per-commit wheels are published for cu132 only since late
+# November (none of the Qwen4Exp commits from 11-28 on has a cu130 directory),
+# so torch comes from the cu132 PyTorch index. FlashInfer publishes its JIT cache for cu130 and cu134 only;
+# the cu130 one is installed (CUDA 13.x minor-version compatibility), and a
+# kernel it cannot serve is JIT-compiled by the launcher as before.
+# FlashInfer 0.7.3 -> 0.7.6 with the wheel; torch stays 2.14.0 (+cu130 -> +cu132).
+# Breaking upstream changes crossed: #63830 removed mamba_cache_mode (the
+# launcher never passed it). The sm_120 PDL bug is still `major >= 9` upstream.
+#
+# Previous pin, the build this slot served 2026-11-10 -> 2026-12-02, kept at
+# .venvs/vllm-flash-next-main-1110 as the revert target:
+#   BASE_SHA=8f2ba935a5cb82f5fc231eea6b687a87443e88a6
+#   VLLM_PIN=0.33.0rc1.dev1148+g8f2ba935a  (cu130)
+BASE_SHA="44693d5111dff8a720b76311e4d81f28cb56be1d"
+VLLM_PIN="0.35.0rc1.dev42+g44693d511"
+# The CUDA tag of the per-commit wheel and of torch. The 11-10 and earlier pins
+# need cu130 (their cu132 directories do not exist).
+WHEEL_CUDA="${WHEEL_CUDA:-cu132}"
+# FlashInfer's JIT-cache index has no cu132 directory; see above.
+FI_CUDA="${FI_CUDA:-cu130}"
 
 echo "=== vLLM main venv for Qwen3.8-Flash-Next (UVA PLE offload + FP8 KV) ==="
 if [[ ! -x /opt/cuda/bin/nvcc ]]; then
@@ -158,8 +194,8 @@ uv pip install pip --python "$PY" >/dev/null
 echo ""
 echo "=== 1/3 Installing vLLM $VLLM_PIN (per-commit wheel) ==="
 "$PY" -m pip install "vllm==$VLLM_PIN" --pre \
-    --index-url "https://wheels.vllm.ai/$BASE_SHA/cu130" \
-    --extra-index-url https://download.pytorch.org/whl/cu130 \
+    --index-url "https://wheels.vllm.ai/$BASE_SHA/$WHEEL_CUDA" \
+    --extra-index-url "https://download.pytorch.org/whl/$WHEEL_CUDA" \
     --extra-index-url https://pypi.org/simple
 "$PY" -m pip install -q ninja hf_transfer huggingface_hub
 
@@ -171,11 +207,11 @@ echo "=== 1/3 Installing vLLM $VLLM_PIN (per-commit wheel) ==="
 # (architecture/vllm.md §8). Without them nothing breaks: the launcher's
 # CUDA_HOME/PATH exports still let FlashInfer JIT every kernel it needs.
 FI_VER="$("$PY" -c 'import importlib.metadata as m; print(m.version("flashinfer-python"))')"
-echo "=== 1b/3 FlashInfer prebuilt cubins + JIT cache ($FI_VER, cu130) ==="
+echo "=== 1b/3 FlashInfer prebuilt cubins + JIT cache ($FI_VER, $FI_CUDA) ==="
 "$PY" -m pip install -q "flashinfer-cubin==$FI_VER" --index-url https://flashinfer.ai/whl/ \
     || echo "  WARN: no flashinfer-cubin $FI_VER on flashinfer.ai — JIT at first boot instead"
-"$PY" -m pip install -q "flashinfer-jit-cache==$FI_VER+cu130" --index-url https://flashinfer.ai/whl/cu130 \
-    || echo "  WARN: no flashinfer-jit-cache $FI_VER+cu130 — JIT at first boot instead"
+"$PY" -m pip install -q "flashinfer-jit-cache==$FI_VER+$FI_CUDA" --index-url "https://flashinfer.ai/whl/$FI_CUDA" \
+    || echo "  WARN: no flashinfer-jit-cache $FI_VER+$FI_CUDA — JIT at first boot instead"
 SP="$("$PY" -c 'import sysconfig;print(sysconfig.get_paths()["purelib"])')"
 echo "site-packages: $SP"
 

@@ -304,7 +304,7 @@ ignores the other's field *silently*:
 
 | Engine | Reads | Ignores |
 |---|---|---|
-| vLLM (primary) — measured on 0.28; the build serving `:8096` today is `0.33.0rc1.dev1148+g8f2ba935a`, see [[vllm]] §10 | `reasoning` | `reasoning_content` |
+| vLLM (primary) — measured on 0.28; the build serving `:8096` today is `0.35.0rc1.dev42+g44693d511`, see [[vllm]] §10 | `reasoning` | `reasoning_content` |
 | llama.cpp (secondary, Qwen3.6) — measured when `secondary_enabled` was true | `reasoning_content` | `reasoning` |
 
 vLLM accepts both on the wire but only populates the template from
@@ -630,8 +630,8 @@ turn ends, restating its conclusion as a JSON object
   one finalizer): keeping tools reuses 177,600 of 180,068 tokens and takes
   1.19 s; dropping them reuses nothing and takes **25.00 s**. 21x, for one
   object. `eval/measurements/finalizer-2026-09-08.md` has the runs (vLLM
-  0.28.1, measured 2026-09-08). The property itself was re-measured 2026-11-15
-  on the build serving the primary today, `0.33.0rc1.dev1148+g8f2ba935a`:
+  0.28.1, measured 2026-09-08). The property itself was re-measured 2026-12-02
+  on the build serving the primary today, `0.35.0rc1.dev42+g44693d511`:
   `"none"` with a two-tool array attached renders the same 7,982-token prompt
   as `"auto"` and emits no tool call, against 7,639 with `tools` dropped — the
   343 tokens of tool schema are still inside the prompt at `"none"`.
@@ -1349,8 +1349,8 @@ byte-identical — the property the finalizer already relies on for `"none"`.
   column). No drain or budget anchor runs on that request. **Per engine**:
   `models` resolves to base URLs (`mcp_discovery.max_turns_wrapup_kwargs`) and
   the loop wraps up only when the run's own `base_url` is listed. Shipped
-  `[primary]`, and the property is measured on that engine as of 2026-11-15: the
-  build serving the primary is `0.33.0rc1.dev1148+g8f2ba935a`, on which `"none"`
+  `[primary]`, and the property is measured on that engine as of 2026-12-02: the
+  build serving the primary is `0.35.0rc1.dev42+g44693d511`, on which `"none"`
   with a two-tool array attached renders the same 7,982-token prompt as `"auto"`
   and emits no tool call, against 7,639 with `tools` dropped — 343 tokens of
   schema still rendered, so the wrap-up stays a byte-identical continuation of
