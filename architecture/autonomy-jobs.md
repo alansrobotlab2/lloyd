@@ -660,7 +660,8 @@ out by that same ruling: what it would claim is the qmd embedding index's own
 state, which none of the four check kinds can read —
 `EVIDENCE_PILOT_TASK_IDS = frozenset({24, 38, 39, 40, 42, 53, 56})`
 (`app/autonomy.py:3726`, not inside the verifier's own file, and pinned there by
-`tests/test_worker_evidence.py:686`), a literal frozenset so
+`test_the_pilot_is_the_reflection_chain_plus_the_digester_and_two_writers_and_nothing_else`
+in `tests/test_worker_evidence.py`), a literal frozenset so
 widening it is a change someone reads. The verifier is **stdlib-only and never
 LLM-judged**, because a model grading its own claims is the narration this
 replaces one layer up; and **a claim that cannot be evaluated is `insufficient`,
@@ -827,7 +828,7 @@ and re-enabled as #83 only once the skill could state the rules that prevent it:
 
 **Two linters enforce rule 4, and each carries a six-name exemption list of
 which three entries are this chain.**
-`tests/test_skill_tool_names.py:150` (`ALLOWED_TO_MENTION`) and
+`ALLOWED_TO_MENTION` (`tests/test_skill_tool_names.py`) and
 `scripts/skill_lint.py:392` (`PHANTOM_EXEMPT`) let `nightly-skills-management`,
 `trajectory-skill-mining` and `nightly-skill-consolidation` write the phantom
 names down, because their job is to say those names are not real. The same two
@@ -2237,8 +2238,10 @@ decide what gets worked on next.
 - **2026-10-12 — `stale`.** Re-verified against `3b438c45` and the live
   `~/obsidian/autonomy/`. The wiring holds: exactly the ten `depends_on` edges
   the diagram draws exist, and `EVIDENCE_PILOT_TASK_IDS` really is
-  `app/autonomy.py:2912` pinned at `tests/test_worker_evidence.py:686` (both numbers
-  retyped on 2026-10-14, the drift-in-place this file's own 2026-10-12 pass does to a
+  `app/autonomy.py:2912` pinned by
+  `test_the_pilot_is_the_reflection_chain_plus_the_digester_and_two_writers_and_nothing_else`
+  in `tests/test_worker_evidence.py` (both pointers retyped on 2026-10-14, the
+  drift-in-place this file's own 2026-10-12 pass does to a
   stale pointer: #2675 widened the roster to seven and wrote its per-id reasons above
   the definition, which moved it from 2818, and moved the pin's assert from 663).
   Membership does not: seven live tasks (#91–#97) have no entry here at all,

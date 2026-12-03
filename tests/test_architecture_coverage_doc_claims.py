@@ -17348,6 +17348,13 @@ def test_the_subliminal_page_names_the_command_that_decides_the_followup_arm():
 _PARITY_PIN_FILES = ("test_eval_scorer.py", "test_eval_corpus_guard.py")
 #: The wording the #3009 header used to carry; both pins assert the opposite.
 _REFUTED_PARITY_DIRECTION = "flag reads True for the graph-expanded arm"
+#: What the two pins actually assert, in the one wording this file grades. Both
+#: the header comment above and `architecture/memory.md` §4 now carry it, and it
+#: lives here once so the doc cannot state a direction the header's own rule
+#: retired — #4737 grades §4 against this same string for that reason.
+_PARITY_DIRECTION_SENTENCE = (
+    "`expand_graph_matches_production` reads False for the graph-expanded default "
+    "arm and True only for a `--no-graph` run")
 
 
 def _comment_block_3009(src: str) -> str:
@@ -17383,8 +17390,7 @@ def _parity_pin_comment_problems(block: str) -> list[str]:
             problems.append(f"no pinning node named in {name}")
     if _REFUTED_PARITY_DIRECTION in block:
         problems.append("the refuted direction is back")
-    if not ("`expand_graph_matches_production` reads False for the graph-expanded "
-            "default arm and True only for a `--no-graph` run") in block:
+    if _PARITY_DIRECTION_SENTENCE not in block:
         problems.append("the pins' direction (False by default, True only for "
                         "--no-graph) is not stated")
     return problems
@@ -17405,6 +17411,230 @@ def test_the_3009_header_cites_its_parity_pins_by_node_name():
     assert _parity_pin_comment_problems(ghost), "a node absent from its file passed"
     backwards = block + " so the " + _REFUTED_PARITY_DIRECTION + " today."
     assert _parity_pin_comment_problems(backwards), "the refuted direction passed"
+
+
+# ── #4737: an architecture doc cites a test by node name, never by line ──────
+#
+# #4259 fixed the pointer in the header comment above and generalised nothing. Its
+# sibling surface — `architecture/**`, the corpus this whole file exists to grade —
+# kept nine `path:NNN` cites into `tests/`, and `architecture/memory.md` §4 had
+# rotted in exactly the way the comment above had: it cited
+# `tests/test_eval_scorer.py:1404`, which is `default = cfg([])` — setup, asserting
+# nothing — 18 lines into `test_matches_production_defaults_never_claims_graph_parity`
+# (then at 1386), the node its sentence meant. A reader following the number lands on
+# a line that does not disagree with anything, so the doc reads as though the pin
+# does not exist. Nothing here saw it: `resolve_citation` asks only whether the PATH
+# exists, `unresolved_citations` then throws the line away (`for p, _ in cited`), and
+# `grep -n '[.]py:[[]' over this file returned zero matches — no shape check on a
+# numeric cite existed at all.
+#
+# Why refuse the spelling instead of checking the span. The anchor-span rule above
+# can ask "does this number fall inside a definition", and all nine of these cites
+# answered YES: `definition_spans` counts a module-level `X = …` as a span and a
+# `def` body as a span, so a number 18 lines into the wrong arm of the right node,
+# or on `ALLOWED_TO_MENTION = {` two lines below its own sentence, was graded and
+# passed. The span rule's own docstring says what its silence is for (a wrong anchor
+# that lands on a definition), and a test file is where that silence costs the most,
+# because the load-bearing thing a doc means about a test is the NODE — which has a
+# name, and a name survives an insertion above it. So the shape is banned outright,
+# over the whole glob: the same fix shape as #4718 (`cf06a316`), which put this ban
+# into `scripts/skill_lint.py` for `skills/*/SKILL.md` and so cannot reach a doc.
+
+#: A numbered cite into a test file: the family this rail owns. The character class
+#: is the acceptance grep's, character for character — `test_[a-z_0-9]*` then
+#: `.py:` then a digit — so the clause and the node ask the same question. Cites into
+#: NON-test files (`app/autonomy.py:2912`) belong to the span rule, and one of those
+#: is rotted too; recorded on #4737 rather than quietly folded in here.
+_NUMERIC_TEST_CITE = re.compile(r"test_[a-z_0-9]*\.py:[0-9]")
+
+#: `NAME` glued to a `.py`: the pair shape #4259 introduced and this round extended
+#: to the docs (`in`, `at`, or a parenthetical). Only a NODE-NAME-shaped `NAME` is
+#: resolved, and the reason is a sentence this corpus already contains:
+#: `architecture/infrastructure.md` writes "retries after `RETRY_SECONDS`
+#: (`tests/test_guardian_voice_loss_escalation.py`)", where the file named is where
+#: the behaviour is TESTED and the constant lives in
+#: `agent-services/guardian/voiceloss.py:113`. A bare identifier beside a test path
+#: is therefore ambiguous prose — "defined in" or "tested in" — and resolving it
+#: would flag correct sentences (`test_prefetch` and thirteen other module names in
+#: `architecture/ambient-context-injection.md` are the same reading). A `test_…`
+#: name has no second reading: a test node is defined in exactly one file, its own.
+#: Teaching the rule the module-vs-node distinction is owed before it can widen to
+#: every name, and is recorded on #4737 as such.
+_TEST_NODE_CITE = re.compile(r"`(test_\w+)`\s*(?:in\s+|at\s+|\()(`[\w/.-]*\.py`)")
+
+#: Six: every `test_…`-shaped pair the corpus carried when this rail shipped, all
+#: six of them a cite this round re-pointed out of a line number. A floor, not an
+#: equality — a doc gaining a node cite raises it — because the number is here to
+#: catch the extractor finding nothing, which is how a sweep over "every doc" passes
+#: while grading no doc.
+_DOC_TEST_NODE_FLOOR = 6
+
+
+def numeric_test_cites(text: str) -> list[tuple[int, str]]:
+    """`(line, span)` for every numbered cite into a test file that `text` carries."""
+    return [(text[:m.start()].count("\n") + 1, m.group(0))
+            for m in _NUMERIC_TEST_CITE.finditer(text)]
+
+
+def numeric_test_cite_report(texts: dict[str, str]) -> list[str]:
+    """A corpus's numbered test cites as `slug:line  span`, one per occurrence.
+
+    Reads a corpus handed to it rather than the one on disk, so the node below can
+    hand it a doctored corpus and watch the rail fire — the #4737 proof, and the
+    same reason `unexplained_citations` was factored out for the path half.
+    """
+    return sorted(f"{slug}:{line}  {span}"
+                  for slug, text in texts.items()
+                  for line, span in numeric_test_cites(text))
+
+
+def test_no_architecture_doc_cites_a_test_file_by_line_number():
+    """Clauses 1-3: the ban holds across the whole `ARCH_DOC_SURFACE` glob, and it
+    can fail — putting the rotted number back is reported, not swallowed.
+
+    The surface is `PATH_DOC_SLUGS`, the same `ARCH.glob("*.md")` the command sweep,
+    the span sweep and `workers/sources/arch_review.py::doc_slugs` read: a citation
+    is a citation wherever it is written, and a rail over four named docs is the
+    #1699 shape #2582 was filed against.
+    """
+    texts = {slug: _text(slug) for slug in PATH_DOC_SLUGS}
+    assert len(texts) == ARCH_DOC_SURFACE == len(PATH_DOC_SLUGS), (
+        f"the rail read {len(texts)} docs against a surface of "
+        f"{ARCH_DOC_SURFACE} and a glob of {len(PATH_DOC_SLUGS)}")
+    assert numeric_test_cite_report(texts) == [], (
+        "these architecture docs point into a test file by line number again: "
+        f"{numeric_test_cite_report(texts)}. A line number into a test file cannot "
+        "outlive the next insertion above the pin it names; cite the `def test_` "
+        "by name beside the file instead, as `memory.md` §4 now does.")
+    # Can this node fail? Re-create the defect #4737 was filed for: the number
+    # goes back onto the doc that rotted, in memory, over the same corpus.
+    rotted = dict(texts, **{"memory.md": texts["memory.md"].replace(
+        "`tests/test_eval_scorer.py`", "`tests/test_eval_scorer.py:1404`", 1)})
+    assert rotted["memory.md"] != texts["memory.md"], (
+        "memory.md no longer cites `tests/test_eval_scorer.py` as a code span, so "
+        "this mutation graded nothing — re-point it at whatever §4 cites now")
+    findings = numeric_test_cite_report(rotted)
+    assert len(findings) == 1 and findings[0].startswith("memory.md:"), (
+        f"re-adding the line number produced {findings}")
+
+
+def _doc_test_node_problems(texts: dict[str, str]) -> tuple[list[str], int]:
+    """`(problems, graded)` for every `test_…` name a doc cites beside a `.py`.
+
+    Resolves through `definition_spans`, the same AST walk the span rule uses, which
+    names a `def`, a `class` and a column-zero module binding alike — so a cite to a
+    module-level object would resolve here if the extractor ever handed it one. It
+    does not: `_TEST_NODE_CITE` takes `test_…`-shaped names only, so `SAME` and
+    `ALLOWED_TO_MENTION` — the two cites clause 2 re-points to a module-level
+    object's own name because no `def test_` encloses them — are unbanned by this
+    rail but not graded by it. What protects those two sentences is the ban on the
+    number, and teaching this resolver the module-versus-node distinction that would
+    let it weigh a bare identifier is owed on #4737, not claimed here.
+    """
+    problems: list[str] = []
+    graded = 0
+    for slug, text in texts.items():
+        for node, pathspan in _TEST_NODE_CITE.findall(text):
+            graded += 1
+            rel = pathspan.strip("`")
+            hit = resolve_citation(Path(rel))
+            if hit is None:
+                problems.append(f"{slug}: `{rel}` named beside `{node}` is no file")
+                continue
+            spans = definition_spans(hit)
+            if spans is None:
+                problems.append(f"{slug}: {rel} does not parse, so `{node}` is "
+                                "ungradeable rather than absent")
+                continue
+            if node not in {name for _lo, _hi, name in spans}:
+                problems.append(f"{slug}: `{node}` is not defined in {rel}")
+    return problems, graded
+
+
+def test_every_test_node_an_architecture_doc_names_is_a_def_in_the_file_beside_it():
+    """Clause 4: the names these re-cites introduce resolve in the files named
+    beside them, so a renamed node fails the suite instead of reading as a pin that
+    was never written.
+
+    Scoped by name shape, deliberately, to the family this rail introduced: six
+    pairs, every one of them a cite #4737 re-pointed. Widening it to every backticked
+    name beside a test path is the ruling owed on this item (three of the pre-existing
+    names in `harness.md` resolve to no `def test_` in `tests/` at all, and
+    `RETRY_SECONDS` is the module-cite reading above), and a rail opened on a citation
+    this round did not write would be a report about the wrong diff.
+    """
+    texts = {slug: _text(slug) for slug in PATH_DOC_SLUGS}
+    problems, graded = _doc_test_node_problems(texts)
+    assert problems == [], f"unresolved test-node citations: {problems}"
+    assert graded >= _DOC_TEST_NODE_FLOOR, (
+        f"the resolver graded only {graded} node citations; the corpus measured "
+        f"{_DOC_TEST_NODE_FLOOR} when this rail shipped, so this is names going "
+        "unread — a path that stopped resolving, or the extractor missing a shape")
+    # Can it fail? Rename the pin §4 cites to a node the file does not define —
+    # the drift a node-name cite is supposed to catch, which is the same failure
+    # a line number cannot. The count must not move, or the finding below would
+    # only prove the pair stopped being extracted at all.
+    ghost = dict(texts, **{"memory.md": texts["memory.md"].replace(
+        "test_matches_production_defaults_never_claims_graph_parity",
+        "test_matches_production_defaults_never_claims_graph_parities", 1)})
+    ghost_problems, ghost_graded = _doc_test_node_problems(ghost)
+    assert ghost_graded == graded, (
+        "the renamed cite was not graded, so the extractor is not the reason "
+        "whatever it reports fires")
+    assert ghost_problems, (
+        "a `test_…` name absent from the file named beside it passed: the rule "
+        "reads doc text but never the AST it exists to consult")
+    assert any("memory.md" in p for p in ghost_problems), ghost_problems
+    # And the scope holds on the two shapes this corpus actually writes, so "scoped"
+    # is the extractor's behaviour and not just this docstring's claim. A constant
+    # glued to the file where its behaviour is TESTED (`architecture/infrastructure.md`
+    # `RETRY_SECONDS`, defined in `agent-services/guardian/voiceloss.py`) and a list of
+    # test MODULE names (`architecture/ambient-context-injection.md`'s roster) are both
+    # correct prose, and neither may reach the resolver — resolving them is the
+    # module-versus-node ruling owed on #4737, not a finding this rail may make.
+    assert _TEST_NODE_CITE.findall(
+        "retries after `RETRY_SECONDS`\n"
+        "(`tests/test_guardian_voice_loss_escalation.py`)") == [], (
+        "a non-`test_` identifier sitting beside a test path was extracted, so the "
+        "resolver would grade a cite to where behaviour is tested as a definition")
+    assert _TEST_NODE_CITE.findall(
+        "(`test_prefetch`, `test_ambient_inject`, `test_session_queue`,\n"
+        "`tests/test_prefetch.py`)") == [], (
+        "a module-name roster was extracted; those names are files, not nodes, and "
+        "no `def test_prefetch` exists anywhere to resolve them against")
+
+
+def test_memory_doc_4_keeps_the_parity_direction_the_pins_assert():
+    """Clause 1's positive half and clause 5: §4 cites its pin by node name, and the
+    sentence still reads the way both pins assert it.
+
+    `_parity_claim_is_a_named_field` above already grades §4 for the FIELD (the
+    #3009 clause: a named field, not a false flag). This grades the two things
+    #4737 changed: the pointer is a node name in a named file, and the direction is
+    # spelled out rather than implied — because the whole reason a rotted line
+    # number was dangerous here is that a reader who cannot find the pin starts
+    # re-deriving the verdict, which is #3005.
+    """
+    body = _memory_section_4()
+    assert _PARITY_DIRECTION_SENTENCE in body, (
+        "§4 no longer states the pins' direction in the wording "
+        "_PARITY_DIRECTION_SENTENCE owns: " + body[:600])
+    assert _REFUTED_PARITY_DIRECTION not in body, "the refuted direction is back"
+    assert ("`test_matches_production_defaults_never_claims_graph_parity` in "
+            "`tests/test_eval_scorer.py`") in body, (
+        "§4 must name its pin by node and file together: that pair is what the "
+        "resolver above grades, and a node name with no file beside it is a "
+        "citation to nowhere")
+    assert not numeric_test_cites(_memory_section_4_raw()), (
+        "§4 carries a numbered cite into a test file again")
+    # Can it fail? Both directions the item was filed over, on the page's own text.
+    assert _PARITY_DIRECTION_SENTENCE not in body.replace(
+        "True only for a `--no-graph` run", "True for every arm"), (
+        "the direction check cannot notice the direction going")
+    assert numeric_test_cites(
+        _memory_section_4_raw().replace("`tests/test_eval_scorer.py`",
+                                       "`tests/test_eval_scorer.py:1404`", 1)), (
+        "the numeric-cite probe cannot see a number re-added to §4")
 
 
 # --------------------------------------------------------------------------- #

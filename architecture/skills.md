@@ -192,8 +192,10 @@ hardcoded set were deleted, because a fallback that silently re-derived the
 roots and re-spelled the set was a second definition nothing could see taking
 over, and `app/prefetch.py` has imported the module unconditionally all along —
 the wrapper protected a path that does not exist. `prompt_builder` holding no
-second list is now asserted: `tests/test_prompt_builder_overlay.py:207`
-checks `not hasattr(pb, "_QUARANTINE_STATUSES")` and that the alias *is* the
+second list is now asserted:
+`test_quarantine_vocabulary_matches_the_mcp_skills_module` in
+`tests/test_prompt_builder_overlay.py` checks
+`not hasattr(pb, "_QUARANTINE_STATUSES")` and that the alias *is* the
 walker's function. The check therefore pays the walker's real front-matter
 read, and since the 2026-11-09 cache that read is the cheap one:
 `is_quarantined_skill_file` asks `_frontmatter_of` (`agent_mcp/skills.py:201`),
@@ -531,7 +533,7 @@ are not real: `web-search-and-fetch`, `nightly-skills-management`,
 `trajectory-skill-mining`, `nightly-skill-consolidation`,
 `autonomy-task-diagnosis`, `pipeline-dispatch`. The two sets stay separate
 literals — `PHANTOM_EXEMPT` (`scripts/skill_lint.py:392`) and
-`ALLOWED_TO_MENTION` (`tests/test_skill_tool_names.py:150`) — because two
+`ALLOWED_TO_MENTION` (`tests/test_skill_tool_names.py`) — because two
 different checks may each decide to exempt a skill; what #4363 added is that each
 one is now bounded by the corpus of the gate that reads it, by
 `test_neither_phantom_exemption_set_outlives_the_corpus`, which extends to these

@@ -1451,9 +1451,11 @@ all — `_djev_shadow_dedupe` gates on the lexical `similar[:3]`, which
 conftest's `_isolate_backlog_dedupe` keeps supplying. Re-measured 2026-09-21
 08:19Z over the live log, 96 rows spanning 01:55:15Z→08:19:15Z: 36 of its 44
 `dedupe` rows carry one of the two fixture titles (32 ×
-"http_fetch error body says only the status code on a quarter of calls" at
-`tests/test_backlog_dedupe.py:61`, 4 × "graph_refresh is advertised but never
-called by any tool" at `tests/test_backlog_spawn_loop.py:792`), and 27 of its
+"http_fetch error body says only the status code on a quarter of calls", the first
+entry of `SAME` in `tests/test_backlog_dedupe.py`, 4 × "graph_refresh is advertised
+but never called by any tool" inside
+`test_a_review_write_is_merged_into_an_item_that_already_covers_it` in
+`tests/test_backlog_spawn_loop.py`), and 27 of its
 32 `rerank` rows carry an empty `meta` — the shape of `test_djev_shadow.py`'s
 direct `shadow(seam="rerank", state="s", questions={"q": {}})` calls. 63 fixture
 rows in a log six hours old, and `_write()` only appends: nothing rotates them

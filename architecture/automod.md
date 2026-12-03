@@ -3437,8 +3437,9 @@ that reconcile is a no-op by construction.
    never survived a window — quietly breaking the one invariant the
    promoter/guardian split exists to provide.
 1. **Write the rollback point and read it back.** Nothing is mutated until
-   `current.json` round-trips. This is the strict analogue of the xfail at
-   `tests/test_autoresearch_promotion.py:372`, which used to be an
+   `current.json` round-trips. This is the strict analogue of
+   `test_snapshot_current_prompts_raises_when_it_holds_no_prompt` in
+   `tests/test_autoresearch_promotion.py`, which used to be an
    xfail: `snapshot_current_prompts` mkdirs unconditionally, never verified the
    copy, and promoted anyway — which is why 26 of 83 historical promotions have
    no rollback point. **That half is fixed** (2026-09-08): the function now

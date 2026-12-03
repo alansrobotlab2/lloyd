@@ -359,9 +359,12 @@ this arm `expand_graph_matches_production` is False while
 (`7389a1fc`, 2026-09-22) removed `and not args.no_graph` from that conjunction — a
 `store_true` flag compared with its own absence, which could only ever switch the
 verdict off — and gave the knob its own field instead, as
-`tests/test_eval_scorer.py:1404` pins (the node is
-`expand_graph_matches_production`; the line number this sentence carried at the last
-review was 774, some 620 lines out, which is #4259). Production's own default,
+`test_matches_production_defaults_never_claims_graph_parity` in
+`tests/test_eval_scorer.py` pins: `expand_graph_matches_production` reads False for
+the graph-expanded default arm and True only for a `--no-graph` run. What this
+sentence pointed at that pin by, until #4737, was a line number, and the number it
+carried at the last review was 774, some 620 lines out — which is #4259.
+Production's own default,
 `RECALL_EXPAND_GRAPH = False` (`agent_mcp/vault.py:606`), is not a recent change
 either: that commit *named* the literal that was already there
 (`params.get("expand_graph", False)` → the constant), so nothing flipped, and what

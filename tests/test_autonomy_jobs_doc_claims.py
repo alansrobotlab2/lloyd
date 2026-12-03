@@ -6824,7 +6824,9 @@ CITATION_WINDOW = 320
 #: no longer does is punish an author for adding a true citation. Each annotation is
 #: the symbol that line defines, which is what the drift resolver checks it against.
 #:
-#: Eight pairs, not nine: #2820 removes `eval/djev_name_prior_probe.py:647` from #96's
+#: Six pairs, down from the eight #4737 found: two of them were numbered cites into
+#: `tests/`, a form that doc corpus now forbids (see the comment below the set), and
+#: #2820 had already removed `eval/djev_name_prior_probe.py:647` from #96's
 #: row. That citation was true the day `cffd22e6` wrote it and became false by an edit
 #: to the function it pointed into — #2820 inserts a helper above that line, which is
 #: exactly the way a `path:line` citation goes stale while the prose around it stays
@@ -6839,8 +6841,15 @@ CITATION_WINDOW = 320
 #: doc whose citation had just been corrected, which is the worst thing a witness can do.
 REQUIRED_CITATIONS = frozenset({
     "app/autonomy.py:3726",                        # EVIDENCE_PILOT_TASK_IDS. 2912→3112 when #4088's consumer re-drive block landed above it; 3112→3292 when #4135's pass-level hold did the same (181 lines); 3292→3420 when #4254's fleet-hold deduction landed above it (128 lines); 3420→3494 when #4304's once-per-occurrence catch-up marker landed above it (75 lines in, 1 out); 3494→3665 when #4299's chain-hold predicate and its two hold strings did the same (171 lines); 3665→3726 when #4622's cap notice and its trigger predicate landed above it (61 lines).
-    "tests/test_worker_evidence.py:686",           # the assert pinning that frozenset
-    "tests/test_skill_tool_names.py:150",          # ALLOWED_TO_MENTION
+    # The two `tests/…` pairs this set used to require are gone by ruling, not by
+    # accident, and are not to be re-added. #4737 re-cited the frozenset's pin as
+    # `test_the_pilot_is_the_reflection_chain_plus_the_digester_and_two_writers_and_nothing_else`
+    # in `tests/test_worker_evidence.py` and `ALLOWED_TO_MENTION` as a bare symbol in
+    # `tests/test_skill_tool_names.py`, because a numbered cite into a test file is now
+    # banned across `architecture/**` outright — `numeric_test_cites` in
+    # `tests/test_architecture_coverage_doc_claims.py` refuses the shape over the whole
+    # `ARCH_DOC_SURFACE` glob. Requiring a form the sibling corpus forbids would make
+    # the two rails mutually unsatisfiable, which is #4363's shape two files apart.
     "scripts/skill_lint.py:392",                   # PHANTOM_EXEMPT. 282→392 when #4374's BURIED_TRIGGER check landed above it (110 lines).
     "agent_mcp/skills.py:88",                      # _QUARANTINE_STATUSES
     "app/routers/backlog.py:969",                  # backlog_task_delete, re-pointed 850→870 by #3701 (its resolver gained a collision check above it), then 870→895 by #3410 (the module docstring gained a dated re-measurement line above it), then 895→904 on 2026-11-22 (task-create allocates its id under the shared lock, above it), then 904→931 by #4525 (both writers in this module now call app.backlog_status.resolve_status instead of checking the enum inline, and the shared guards land above it), then 931→969 by #4699 (`_status_move_reason` and the route's reason comment landed above it — 38 lines, `wc -l` over the two checkouts on 2026-11-29)
@@ -6996,14 +7005,20 @@ def test_every_live_prose_citation_resolves_to_the_symbol_beside_it():
     """#2633 clauses 1 and 3, and #2833 clause 1: every citation in the current prose
     points at its symbol, and a doc that GAINS a true citation stays green.
 
-    Ten citation instances over nine distinct `path:line` pairs in today's live prose
-    (`app/autonomy.py:3292` twice — §The functions and §Evidence pilot — then
-    `tests/test_worker_evidence.py:686`, `tests/test_skill_tool_names.py:150`,
-    `scripts/skill_lint.py:392`, `agent_mcp/skills.py:88`,
+    Eighteen citation instances over seventeen distinct `path:line` pairs in the live
+    prose at this commit (measured, not inherited: `_citation_drift(_live_prose())` on
+    `00f02420`'s tree), of which the six in `REQUIRED_CITATIONS` are the ones this
+    node requires — `app/autonomy.py:3726` twice, §The functions and §Evidence pilot,
+    plus `scripts/skill_lint.py:392`, `agent_mcp/skills.py:88`,
     `app/routers/backlog.py:969` (re-pointed from 904 by #4525, then to 969 by #4699),
-    `web/src/components/pages/BacklogPage.tsx:572`, `app/paths.py:278` from #2795, and
-    `eval/djev_name_prior_probe.py:647` from cffd22e6), the nine of them named in
-    `REQUIRED_CITATIONS`. The tenth distinct pair in the file — `app/autonomy.py:710`,
+    `web/src/components/pages/BacklogPage.tsx:572` and `app/paths.py:310` from #2795;
+    the other eleven distinct pairs are ordinary citations the drift resolver weighs
+    but does not require. Two pairs #2633's roster used to name are no longer in this
+    doc at all:
+    #4737 re-cited `tests/test_worker_evidence.py:686` and
+    `tests/test_skill_tool_names.py:150` by symbol, over a corpus-wide ban on the
+    numbered form into `tests/`, so requiring them would collide with that rail — see
+    the comment on `REQUIRED_CITATIONS`. The tenth distinct pair in the file — `app/autonomy.py:710`,
     the worker-evidence gate as numbered on 2026-09-12 — lives only in the dated
     §Review log and is out of scope by design, which is clause 3;
     `test_the_pilot_frozenset_citation_resolves_to_the_line_it_names` already forbids
