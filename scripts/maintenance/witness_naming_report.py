@@ -22,11 +22,19 @@ What it reports, over the vault's COMMITTED `backlog/data` files (`git ls-files`
     Each store is opened `mode=ro&immutable=1`, which creates no `-wal`/`-shm`.
   * text — every other dated non-`.md` artifact with no sibling note. A text file has
     no in-artifact stamp convention, so only the sibling arm can clear it; the two
-    figures are printed apart because which of them is "the report" is owed-check's to
-    rule from a first run's real output, not this module's.
+    figures print apart because one is the report and the other a tally of it.
   * sidecars — `-wal` / `-shm` / `-journal` files beside a tracked store, found by a
     directory scan (`os.listdir`), because the vault's `.gitignore` hides them from
     `git status` (`~/obsidian/.gitignore:48-49`, `:68-69`): a porcelain read counts 0.
+
+REPORT SCOPE, settled: #4262's owed-check run of 2026-11-30
+(`20261130_234244_owedcheck_617b`, logged 2026-12-01T07:45:12 in #4262's activity log,
+entry ending `follow_up: 4746`) ruled that the SQLite store arm IS the report. The text
+figure is a secondary tally, not a debt: text has no in-artifact stamp convention, so a
+sibling witness note is a text artifact's only remedy, and a tally of files that only a
+note could clear pins no debt. Its scoped figures — 22 flagged of 47 dated stores — are
+cited as that run's reading, never as a live count: the flagged number moves (stamped
+stores went 2→4 across 11-18→11-30); its full split lives in the entry named above.
 
 A sibling note is any committed `*-witness.md` or `*.witness.md` in the same directory
 that shares the artifact's `<date>.<id>` prefix, or whose own stem names the artifact

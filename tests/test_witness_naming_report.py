@@ -5,6 +5,7 @@ Every node builds its own temporary vault (a real git repo) so the report reads
 """
 from __future__ import annotations
 
+import ast
 import inspect
 import os
 import sqlite3
@@ -180,3 +181,88 @@ def test_the_tree_now_names_witness_meta_in_python():
     out = subprocess.run(["git", "-C", str(REPO), "grep", "-l", "witness_meta", "--", "*.py"],
                          capture_output=True, text=True).stdout
     assert "scripts/maintenance/witness_naming_report.py" in out.split()
+
+
+# ── #4746: the report's scope is a settled ruling, stated in the shipped docstring ──
+#
+# #4262's owed-check run of 2026-11-30 (`20261130_234244_owedcheck_617b`, logged
+# 2026-12-01T07:45:12 in #4262's activity log, entry ending `follow_up: 4746`) ruled
+# which of the two printed figures IS the report. The module — whose one and only
+# commit until this round was 671cb708 (2026-11-25) — shipped the sentence that ASKED
+# that question instead, so the one place the decision was meant to live kept
+# re-opening it for every later reader and round. These nodes read the shipped TEXT and
+# never call `report()`: the flagged-store count moves (stamped stores went 2→4 across
+# 11-18→11-30, #4262's own evidence), so a node that measured the live vault would go
+# red on an unrelated day with the ruling intact. Joined whitespace is the comparison
+# because the deferral wraps across two source lines: the item's own
+# `git grep -n 'owed-check.s to rule'` exits 1 on the UNEDITED file — the false green
+# its triage names — while the joined form below was True before the change.
+
+def _src_joined() -> str:
+    """The whole module, every run of whitespace collapsed to a single space."""
+    return " ".join(Path(W.__file__).read_text(encoding="utf-8").split())
+
+
+def _docstring_joined() -> str:
+    """Just the module docstring, joined — so a phrase living only in `render()`'s
+    f-strings cannot answer a question about what the DOCSTRING says. `assert` on the
+    `None` `ast.get_docstring` returns for a module with no docstring, so a stripped
+    docstring names itself as the failure instead of raising AttributeError here."""
+    doc = ast.get_docstring(ast.parse(
+        Path(W.__file__).read_text(encoding="utf-8")))
+    assert doc is not None, "the module has no docstring to state the ruling in"
+    return " ".join(doc.split())
+
+
+def test_the_docstring_stops_posing_the_settled_scope_question():
+    """Clause 1. Both halves of the deferral are gone, and the naming-ruling citation
+    the deferral sat under survives — so the edit deleted the question, not the
+    section. Asserted against the joined SOURCE text, as the clause words it."""
+    flat = _src_joined()
+    assert "which of them is" not in flat
+    assert "owed-check's to rule" not in flat
+    assert "#4022's owed-check, 2026-11-19" in flat, (
+        "line 4's citation is the ruling this module CHECKS, not the scope question; "
+        "a clause forbidding the string `owed-check` outright is unsatisfiable")
+
+
+def test_the_docstring_names_the_sqlite_store_arm_as_the_report():
+    """Clause 2. The ruling reads as a decision, asserted against module source text
+    rather than any live report count."""
+    doc = _docstring_joined()
+    assert "the SQLite store arm IS the report" in doc, doc[:600]
+
+
+def test_the_docstring_demotes_the_text_figure_and_gives_the_reason():
+    """Clause 3. Secondary tally, not a debt — and why: text has no in-artifact stamp
+    convention, so a sibling witness note is a text artifact's only remedy."""
+    doc = _docstring_joined()
+    assert "text figure is a secondary tally, not a debt" in doc, doc[:600]
+    assert ("text has no in-artifact stamp convention, so a sibling witness note is a "
+            "text artifact's only remedy") in doc, doc[:600]
+
+
+def test_the_docstring_dates_and_attributes_the_ruling_so_a_reader_can_re_derive_it():
+    """Clause 4. Attribution, date, and the run's scoped figures cited as THAT RUN'S,
+    which is what lets a later reader re-derive instead of re-open."""
+    doc = _docstring_joined()
+    assert "#4262's owed-check run of 2026-11-30" in doc, doc[:600]
+    assert "20261130_234244_owedcheck_617b" in doc, "the run id, to go read"
+    assert "22 flagged of 47 dated stores" in doc, doc[:600]
+
+
+def test_the_two_figures_still_print_apart_and_the_exit_code_is_still_zero(vault, capsys):
+    """Clause 5. The ruling is about SCOPE, not behaviour: `render()` still prints one
+    figure per arm under its own heading, the text heading still names the stamp
+    convention, and `main()` still returns 0. The no-writes and no-commit-door halves
+    of clause 5 stay pinned by `test_the_report_writes_nothing_and_no_commit_door_imports_it`."""
+    (vault / "backlog/data/2026-01-05.9-ledger.jsonl").write_text('{"a": 1}\n')
+    _commit(vault)
+
+    assert W.main(["--vault", str(vault)]) == 0
+    out = capsys.readouterr().out
+    assert "1 dated SQLite stores declare no capture instant" in out, out
+    assert "1 dated text artifacts have no sibling witness note" in out, out
+    assert "(text has no in-artifact stamp convention)" in out, out
+    assert out.index("declare no capture instant") < out.index(
+        "have no sibling witness note"), "the report arm still prints first"
