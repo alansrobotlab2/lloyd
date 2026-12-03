@@ -1407,19 +1407,24 @@ def fitness_instruments() -> tuple[Instrument, ...]:
 # eight arms whose weights a recorded ruling sums to 1.0 (#4169), and a report-only arm
 # joining it would re-open that ruling for no gain. Like `behaviour_exhibit` it carries
 # weight 0.0 and is never averaged: its scalar is a contradicted rate pooled over four
-# assertion kinds whose extraction precision has not been hand-measured yet (#4263's
-# human clause), and a rate whose instrument precision is unknown has no business moving
-# a composite. What it earns by being here is the line a dead store prints: a day with no
-# dated artifact reads `missing or stale: claim_audit` in the headline.
+# assertion kinds, and #4801 has now measured that extraction over 30 labelled responses
+# — precision 1.0 on its 11 proposals, recall 0.1279 against the 86 assertions those same
+# responses state (backlog/data/claim-audit-labels-2026-12-03.md). Perfect precision on
+# 11 observations makes the rate a floor on observed fabrication, not a share of it, and a
+# floor is not a fitness signal: the arm stays out of the composite. What it earns by
+# being here is the line a dead store prints: a day with no dated artifact reads
+# `missing or stale: claim_audit` in the headline.
 #
 # `scheduled_by` names `autonomy/109-behaviour-exhibit-daily.md`, the daily job that
 # already sweeps the same corpus with the same enumerator on the same `--days 7` mtime
 # window, two hours after #79's gzip pass and two before this index reads its stores —
 # the one existing task whose population and timing this audit's rows must match to be
-# comparable with the exhibit rates beside them. That task's prompt runs exactly one
-# command today; adding `python -m app.claim_trace_audit` to it is a vault edit to an
-# armed task, which is a person's (or owed-check's) step, not this module's. Until it is
-# made, the arm reads `missing` — the visible state this registration exists for.
+# comparable with the exhibit rates beside them. That prompt has run the audit since
+# #4263 registered this arm: its Step 3 is one call of
+# `python -m app.claim_trace_audit --days 7` and nothing else (vault 2341b617f, 111 s
+# after code commit e99885ffb, `autonomy/109-behaviour-exhibit-daily.md:59`), so
+# `scheduled_by` is a live wiring and the arm is measured daily, not a proposal awaiting
+# a person's edit to an armed task. The store being non-empty is the check.
 
 def _claim_audit_dir() -> Path:
     """The audit's store, through the constant its writer returns (`out_dir()`)."""
@@ -1437,8 +1442,14 @@ CLAIM_AUDIT_INSTRUMENT = Instrument(
     polarity="down",
     weight=0.0,
     weight_why="RULING (#4263): reported, never averaged. A floor on fabrication over "
-               "four trace-checkable claim shapes whose extraction precision is owed a "
-               "hand-labelled sample before any rate is trusted; nothing gates on it",
+               "four trace-checkable claim shapes. Extraction precision is measured, over "
+               "the 30 labelled responses of "
+               "backlog/data/claim-audit-labels-2026-12-03.jsonl: 1.0 on all 11 "
+               "assertions the extractor proposed, with recall 0.1279 — 11 of the 86 "
+               "assertions those same responses state (claim-audit-labels-2026-12-03.md). "
+               "So it detects cleanly and sees about one stated claim in eight, which "
+               "makes its contradicted rate a floor on observed fabrication rather than "
+               "a share of all of it. Nothing gates on it",
     cadence_days=1,
     hand_run_by_ruling=False,
     scheduled_by="autonomy/109-behaviour-exhibit-daily.md",

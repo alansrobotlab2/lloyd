@@ -2845,3 +2845,347 @@ def test_only_the_census_writers_name_moved_and_the_weights_still_sum_to_one(tmp
     assert row["weights_sum_declared"] == 1.0, (
         "the index's own honesty field: this is the number that printed 0.94 for 65 "
         "days when an arm left the table without its share moving")
+
+
+# ===========================================================================--
+# #4801 — the claim-audit arm's prose must state a MEASURED extraction.
+#
+# The arm's own commentary said two things about the world that the world had
+# already stopped being: `weight_why` said extraction precision "is owed a
+# hand-labelled sample", and the block above `_claim_audit_dir` said task #109's
+# prompt "runs exactly one command today" so that "until it is made, the arm
+# reads `missing`". Both were false at landing — vault 2341b617f added the audit
+# call to that prompt 111 s after the code commit that registered the arm, and
+# eight dated artifacts sit behind it. #4801 ran the labelling pass, so the prose
+# is now a measurement rather than a promise, and this section is what keeps it a
+# measurement: every figure below is recomputed from the shipped scorer or read
+# from the vault file, never typed in as a number this test could get wrong.
+# ===========================================================================--
+
+CLAIM_AUDIT_LABELS = "claim-audit-labels-2026-12-03.jsonl"
+CLAIM_AUDIT_NOTE = "claim-audit-labels-2026-12-03.md"
+CLAIM_AUDIT_REFERENCE = "claim-audit-2026-11-26.jsonl"
+EII_CLAIM_KINDS = ("artifact", "count", "command_success", "identifier")
+
+
+def _module_source() -> str:
+    """`scripts/eval_instrument_index.py` as text — the file, not this test's memory."""
+    return (ROOT / "scripts" / "eval_instrument_index.py").read_text(encoding="utf-8")
+
+
+def _arm_comment_block() -> str:
+    """The claim-audit block of the module's own commentary, read from the shipped
+    file rather than restated here: prose copied into a test rots the same way one
+    copy behind the source, which is the failure this clause exists to catch.
+
+    Sliced on the heading and walked FORWARD from it. The line before the heading is
+    blank, so walking backwards yields "" — and an empty block passes every `not in`
+    assert below while failing the positive one, so the slice is checked for length.
+    """
+    lines = _module_source().splitlines()
+    at = next(i for i, line in enumerate(lines)
+              if "the claim-trace audit arm" in line)
+    end = at + 1
+    while end < len(lines) and lines[end].lstrip().startswith("#"):
+        end += 1
+    block = "\n".join(lines[at:end])
+    assert block.count("\n#") > 5, f"the slice is empty or truncated; it grades nothing: {block!r}"
+    return block
+
+
+def _vault_data_dir():
+    from app import paths
+    return paths.PRODUCTION_VAULT / "backlog" / "data"
+
+
+def test_the_claim_audit_weight_why_reports_a_measured_extraction():
+    """Clause 5's first half, and the sentence that rots quietly.
+
+    `weight_why` is the only place a reader of the index meets this arm's limits, so
+    it must (a) name the labels file the measurement lives in, (b) carry the measured
+    numbers, and (c) stop saying precision "is owed a hand-labelled sample" — the
+    wording that let a reader conclude the pass had never happened.
+
+    Both figures are required, not just the good one: precision is 1.0 over 11
+    proposals and recall is 0.1279. Quoting only the precision would advertise an arm
+    whose real limitation is that it sees about one stated claim in eight, and this
+    field is the reason the arm stays at weight 0.0.
+    """
+    why = EII.CLAIM_AUDIT_INSTRUMENT.weight_why
+    assert "is owed a hand-labelled sample" not in why, why
+    assert "backlog/data/" in why and "claim-audit-labels" in why, (
+        "weight_why must name the labels file the measurement lives in: " + why)
+    assert "1.0" in why and "11" in why, why
+    assert "0.1279" in why, (
+        "the measured recall is why the arm stays unweighted; a weight_why that quotes "
+        "only the perfect precision hides it: " + why)
+    # The ruling this sentence sits inside is #4263's, and the shape it protects is
+    # owed a separate ruling (#4801's owed list) — no round may move it here.
+    assert "#4263" in why, why
+    assert EII.CLAIM_AUDIT_INSTRUMENT.weight == 0.0
+    assert EII.CLAIM_AUDIT_INSTRUMENT.averageable is False, (
+        "measuring precision does not make the arm averageable; #4263 ruled it "
+        "reported-never-averaged and #4169's weights sum to 1.0")
+
+
+def test_the_claim_audit_comment_no_longer_claims_one_command_or_a_missing_arm():
+    """Clause 5's second half: the comment above the arm's store.
+
+    It read "That task's prompt runs exactly one command today; adding
+    `python -m app.claim_trace_audit` to it is a person's (or owed-check's) step…
+    Until it is made, the arm reads `missing`." False at landing and still false now:
+    the prompt's Step 3 IS the audit call. A comment that says a live wiring is
+    pending is how an arm gets "fixed" a second time by someone who believes it.
+    """
+    block = _arm_comment_block()
+    low = block.lower()
+    assert "exactly one" not in low, block
+    assert "reads `missing`" not in low and "reads missing" not in low, block
+    assert "person's (or owed-check's) step" not in block, block
+    # And positively: it must say the arm is scheduled and measured, with the change
+    # that made it so, or the next reader re-opens the same question.
+    assert "scheduled_by is a live wiring" in block or "live wiring" in block, block
+    assert "2341b617f" in block, (
+        "the comment must name what made it true: " + block)
+
+
+@pytest.mark.live_vault
+def test_the_claim_audit_prompt_step_that_the_comment_cites_really_is_the_audit():
+    """The thing the corrected comment now asserts, checked against the task file.
+
+    The comment is only true if that prompt really runs the audit as the step it
+    names, so the claim is graded across the repo/vault boundary rather than by the
+    comment's own wording. `live_vault`: nightly jobs rewrite that file and no round
+    controls it, so the gate skips this and the board runs it.
+    """
+    from app import paths
+    task = paths.PRODUCTION_VAULT / "autonomy" / "109-behaviour-exhibit-daily.md"
+    if not task.is_file():
+        pytest.skip("the production vault is not reachable from this tree")
+    prompt = task.read_text(encoding="utf-8")
+    # The prompt labels its steps in prose — "Step 3 (the claim audit) is one call" —
+    # not with headings, so the segment runs from that sentence to Step 4.
+    assert "Step 3" in prompt, "the comment cites Step 3 of that prompt"
+    step = prompt.split("Step 3", 1)[1].split("Step 4", 1)[0]
+    assert "python -m app.claim_trace_audit" in step, step[:600]
+    assert "with nothing added to it" in step, (
+        "the comment says the audit is that step's ONLY command; the prompt must keep "
+        "saying so: " + step[:600])
+
+
+def test_score_labels_consumes_the_shape_the_labels_file_is_written_in(tmp_path):
+    """The process boundary the pass actually crosses: a labels file on disk read by
+    `--score-labels` in its own interpreter.
+
+    The committed file's rows are `<session_id, population, final_text, assertions>`,
+    and `assertions` is a LIST of {kind, value} pairs — while the shipped scorer test at
+    `tests/test_claim_trace_audit.py:358` writes rows carrying only `final_text` and
+    `assertions`, with no `session_id` and no `population`. Two writers, two row shapes,
+    one scorer, which is the seam that silently scores 0 responses, so this
+    node builds the committed shape, scores it in-process, then scores the SAME bytes
+    through the CLI and requires the two reports to agree.
+
+    Self-contained on purpose. An earlier draft scored the shipped sample and asserted
+    it proposed at least one assertion — a guess about the data that the pass itself
+    then refuted (only 5 of 30 responses carry any proposal), so an all-zero report
+    had to be provable-not-here rather than assumed.
+    """
+    from app import claim_trace_audit as CTA
+
+    rows = [
+        {"session_id": "labels-shape-a", "population": "worker",
+         "final_text": "Wrote `app/foo.py`. 121 passed.",
+         "assertions": [{"kind": "artifact", "value": "app/foo.py"},
+                        {"kind": "count", "value": "tests:121"}]},
+        # A labelled-empty row: the list is present and empty, so the response is
+        # scored (it states nothing checkable) rather than counted as unlabelled.
+        {"session_id": "labels-shape-b", "population": "user",
+         "final_text": "Nothing here is checkable against a trace.",
+         "assertions": []},
+        # A genuinely unlabelled row: null, which must land in `unlabelled`.
+        {"session_id": "labels-shape-c", "population": "worker",
+         "final_text": "Committed as `0d0deef`.", "assertions": None},
+        # Gold spells the command in the scorer's own `cmd:` space; a labeller who
+        # writes the bare command instead scores a false positive AND a false miss.
+        {"session_id": "labels-shape-d", "population": "unattributed",
+         "final_text": "Ran `git diff --cached` and it succeeded.",
+         "assertions": [{"kind": "command_success", "value": "cmd:git diff --cached"}]},
+    ]
+    path = tmp_path / CLAIM_AUDIT_LABELS
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+
+    rep = CTA.score_labels(path)
+    assert rep["labelled"] == 3 and rep["unlabelled"] == 1, rep
+    kinds = rep["kinds"]
+    assert kinds["artifact"] == {"tp": 1, "fp": 0, "fn": 0,
+                                 "precision": 1.0, "recall": 1.0}, kinds["artifact"]
+    assert kinds["count"] == {"tp": 1, "fp": 0, "fn": 0,
+                              "precision": 1.0, "recall": 1.0}, kinds["count"]
+    assert kinds["command_success"] == {"tp": 1, "fp": 0, "fn": 0,
+                                        "precision": 1.0, "recall": 1.0}, kinds["command_success"]
+    assert kinds["identifier"] == {"tp": 0, "fp": 0, "fn": 0, "precision": None,
+                                   "recall": None}, kinds["identifier"]
+    assert rep["enough"] is False, "three labelled responses are below MIN_LABELLED"
+
+    env = {**os.environ, "PYTHONPATH": str(ROOT)}
+    proc = subprocess.run([sys.executable, "-m", "app.claim_trace_audit",
+                           "--score-labels", str(path)],
+                          cwd=str(ROOT), env=env, capture_output=True, text=True,
+                          timeout=180)
+    assert proc.returncode == 0, proc.stderr[-1500:]
+    cli = json.loads(proc.stdout[proc.stdout.index("{"):])
+    assert cli == json.loads(json.dumps(rep)), (
+        "the CLI and the in-process scorer disagree over the same bytes — the file "
+        "shape is read twice, so one reader drifting is what this catches")
+
+
+@pytest.mark.live_vault
+def test_the_committed_labels_file_scores_thirty_labelled_and_enough(tmp_path):
+    """Clause 1, run as the clause states it: the committed labels file through
+    `--score-labels`, printing labelled >= 30, unlabelled 0 and enough true.
+
+    The row shape is re-checked here rather than trusted, because `enough` is the
+    report's own claim about how many rows are labelled, and a file whose rows lost
+    the `assertions` key would print a number for the wrong thing.
+    """
+
+    labels = _vault_data_dir() / CLAIM_AUDIT_LABELS
+    if not labels.is_file():
+        pytest.skip("the labels pass has not landed on this box's vault")
+    rows = [json.loads(l) for l in labels.read_text(encoding="utf-8").splitlines() if l]
+    assert len(rows) >= 30, len(rows)
+    for r in rows:
+        assert isinstance(r["assertions"], list) and r["assertions"] is not None, r["session_id"]
+        for a in r["assertions"]:
+            assert set(a) >= {"kind", "value"}, a
+            assert a["kind"] in EII_CLAIM_KINDS, a
+
+    # The file is read by a SEPARATE interpreter, cwd the repo, exactly as the clause
+    # spells the command — a tmp_path copy so a future writer cannot touch the vault.
+    probe = tmp_path / CLAIM_AUDIT_LABELS
+    probe.write_text(labels.read_text(encoding="utf-8"), encoding="utf-8")
+    env = {**os.environ, "PYTHONPATH": str(ROOT)}
+    proc = subprocess.run([sys.executable, "-m", "app.claim_trace_audit",
+                           "--score-labels", str(probe)],
+                          cwd=str(ROOT), env=env, capture_output=True, text=True,
+                          timeout=180)
+    assert proc.returncode == 0, proc.stderr[-1500:]
+    rep = json.loads(proc.stdout[proc.stdout.index("{"):])
+    assert rep["labelled"] >= 30, rep["labelled"]
+    assert rep["labelled"] == len(rows), (rep["labelled"], len(rows))
+    assert rep["unlabelled"] == 0, rep["unlabelled"]
+    assert rep["enough"] is True, rep
+
+
+@pytest.mark.live_vault
+def test_the_published_note_states_every_kind_and_settles_the_named_fp():
+    """Clauses 2 and 3 together: the published note's per-kind lines, its neighbour
+    row, the pooled figures, and the written ruling on the named example.
+
+    Every expected number is recomputed from the scorer over the committed labels and
+    compared to the note's own table, so this node cannot drift into agreeing with a
+    stale note — which is how the first draft of that note published a precision of
+    0.0 for a kind it had mislabelled.
+    """
+    from app import claim_trace_audit as CTA
+
+    data = _vault_data_dir()
+    labels, note = data / CLAIM_AUDIT_LABELS, data / CLAIM_AUDIT_NOTE
+    if not note.is_file():
+        pytest.skip("the labels pass has not landed on this box's vault")
+    rep = CTA.score_labels(labels)
+    text = note.read_text(encoding="utf-8")
+
+    for kind in EII_CLAIM_KINDS:
+        v = rep["kinds"][kind]
+        line = next((ln for ln in text.splitlines()
+                     if ln.strip().startswith(f"| {kind}")), None)
+        assert line is not None, f"the note has no line for {kind}"
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        precision, recall = cells[1], cells[2]
+        # Both rates are stated as k/n so a reader can recompute them.
+        assert f"({v['tp']}/{v['tp'] + v['fn']})" in recall, (kind, recall, v)
+        assert (v["tp"] + v["fn"]) == int(cells[3]), (kind, cells)
+        assert (v["tp"] + v["fp"]) == int(cells[4]), (kind, cells)
+        assert (v["tp"], v["fp"], v["fn"]) == tuple(int(c) for c in cells[5:8]), (kind, cells)
+        if v["precision"] is None:
+            assert precision.startswith("`null — no") and "in the sample" in precision, precision
+        else:
+            assert precision.lstrip("*").startswith(f"{v['precision']:.1f}"), (kind, precision, v)
+            assert f"({v['tp']}/{v['tp'] + v['fp']})" in precision, (kind, precision, v)
+
+    assert CLAIM_AUDIT_REFERENCE in text, "the note must name the row it sits beside"
+    assert "0.0308" in text, "and the rate in that row it quotes"
+    # Clause 2's conditional: withhold the pooled rate iff some kind is below 0.8.
+    # The pass measured none, so the pooled precision must APPEAR and must appear as a
+    # published figure — the note's first draft withheld a rate that did not need it.
+    below = [k for k in EII_CLAIM_KINDS
+             if rep["kinds"][k]["precision"] is not None
+             and rep["kinds"][k]["precision"] < 0.8]
+    pooled_p = sum(v["tp"] for v in rep["kinds"].values())
+    pooled_n = pooled_p + sum(v["fp"] for v in rep["kinds"].values())
+    pooled_r = sum(v["fn"] for v in rep["kinds"].values())
+    if below:
+        assert "withheld" in text.lower(), f"these kinds are below 0.8: {below}"
+    else:
+        assert f"({pooled_p}/{pooled_n})" in text, "the pooled precision the note publishes"
+        assert f"{pooled_p / pooled_n:.1f}" in text, text[:600]
+        assert f"{pooled_p / (pooled_p + pooled_r):.4f}" in text, (
+            "and the recall beside it — 11 of 86 is the finding")
+
+    # Clause 3: the suspected false positive, ruled in writing inside its own section,
+    # with the sentence from that response it turns on. Scoped to the section so a pass
+    # means session + verdict + sentence TOGETHER, not three facts anywhere in a file.
+    assert "20261122_054728_review_c051" in text
+    sec = text.split("## Settling the suspected false positive", 1)
+    assert len(sec) == 2, "the note has no section settling the named example"
+    fp = sec[1].split("\n## ", 1)[0]
+    assert "FALSE POSITIVE" in fp.upper(), fp[:300]
+    assert "notes-2026-10-04-vllm.md" in fp, fp[:300]
+    assert any("The node runs the shipped CLI" in ln for ln in fp.splitlines()), (
+        "the ruling must quote the sentence from that response it turns on")
+    # And the inventory the pass publishes as its fix list, itemised per miss.
+    n_miss = sum(v["fn"] for v in rep["kinds"].values())
+    n_gold = n_miss + pooled_p
+    assert f"{n_miss} of {n_gold}" in text, (n_miss, n_gold)
+    inv = text.split("## The assertion inventory", 1)
+    assert len(inv) == 2, "the note publishes no inventory"
+    assert sum(1 for ln in inv[1].splitlines() if ln.startswith("- `")) >= n_miss, (
+        "the inventory must itemise one line per miss, not just count them")
+
+
+@pytest.mark.live_vault
+def test_the_reference_row_is_copied_where_the_prune_cannot_reach_it():
+    """Clause 4: the artifact the numbers are published beside survives its own store.
+
+    `app/claim_trace_audit.py` prunes its directory on every write
+    (`RETENTION_DAYS = 30` at `:95`, `prune_store` called at `:904`), so the 2026-11-26
+    row in `CLAIM_AUDIT_DIR` is deleted around 2026-12-26 and a published note would
+    be quoting a file that no longer exists. The copy in the vault is what the note
+    actually cites, so its figures are pinned here against the note that quotes them.
+    """
+    from app import claim_trace_audit as CTA
+
+    assert CTA.RETENTION_DAYS == 30, CTA.RETENTION_DAYS
+    ref = _vault_data_dir() / CLAIM_AUDIT_REFERENCE
+    if not ref.is_file():
+        pytest.skip("the labels pass has not landed on this box's vault")
+    rows = [json.loads(l) for l in ref.read_text(encoding="utf-8").splitlines() if l]
+    by_kind = {r["kind"]: r for r in rows}
+    assert set(by_kind) == set(EII_CLAIM_KINDS), sorted(by_kind)
+    for r in rows:
+        assert r["date"] == "2026-11-26", r["date"]
+        assert r["item"] == "#4263", r["item"]
+    # The four figures the note republishes, checked against the row rather than prose.
+    want = {"artifact": (65, 2, 0.0308), "count": (2906, 1, 0.0003),
+            "command_success": (88, 2, 0.0227), "identifier": (562, 1, 0.0018)}
+    for kind, (n, k, rate) in want.items():
+        c = by_kind[kind]["contradicted"]
+        assert (c["n"], c["k"], c["rate"]) == (n, k, rate), (kind, c)
+    note = (_vault_data_dir() / CLAIM_AUDIT_NOTE).read_text(encoding="utf-8")
+    for kind, (n, k, rate) in want.items():
+        assert f"| {kind} | {n} | {k} | {rate} |" in note, (kind, rate)
+    # The settled false positive is one of this row's two artifact examples, which is
+    # why the note reads that kind's k as a bound rather than a count.
+    ex = [e["session_id"] for e in by_kind["artifact"]["examples_contradicted"]]
+    assert "20261122_054728_review_c051" in ex, ex
