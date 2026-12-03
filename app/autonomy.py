@@ -5652,6 +5652,28 @@ async def run_task(task_id, *, max_duration: int | None = None) -> dict:
         # scope: a scheduled run has no reviewer, and no autonomy entry point
         # binds `policy.current_scope`. It replaces this file's own gate arm.
         install_default_safety_hook(task_hooks, scope=grant_scope)
+        # The credential-read deny (#3524, armed for every source by #3949, and on
+        # THIS builder by #4726). `run_task` is the executor the `scheduled-task`
+        # source hands every scheduled job to — and the manual `/api/autonomy/run`
+        # route and the `autonomy_run_task` tool reach the same lines — so until this
+        # call existed, the turns whose identity is `autonomy-task:<id>` were the one
+        # recorded turn shape on this box with no read hook at all: `Read` has no path
+        # policy of its own (`agent_mcp/builtin_fs.py::_read` checks only
+        # absolute/exists/not-a-directory), the ceiling does not cover it either
+        # because the compiled `scheduled-task` envelope CONTAINS `Read`, `Grep` and
+        # `Glob`, and #3949's own docstring names this exact population as the reason
+        # it armed the deny for every source. `grant_scope` is what the deny is armed
+        # with because it is the identity this turn is recorded under — `create_session`
+        # above writes the same string into the session row's `source` — and it is the
+        # same string the floor, the grant gate and the content gate answer for.
+        # `secret_read_deny.carve_out_roots` keys only on
+        # `capabilities.UNTRUSTED_INGEST_SOURCES`, which this scope is not in, so the
+        # turn keeps `CREDENTIAL_CARVE_OUT_LABELS` exactly as an attended turn does;
+        # whether an unattended run should lose them is the ruling owed on #4726, not a
+        # decision this line makes. Ordered after the floor and before the grant gate
+        # so the catastrophic lane still answers first, as `turn_options.py` orders it.
+        from app.harness.secret_read_deny import install_secret_read_deny
+        install_secret_read_deny(task_hooks, source=grant_scope)
         install_policy_hook(task_hooks, scope=grant_scope)
         # The deterministic senses (stall rescue, repetition, failure
         # payloads), which the observer's opt-in used to gate. The session and

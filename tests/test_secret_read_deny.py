@@ -640,8 +640,9 @@ def test_the_guard_is_deliberately_outside_the_arm_matrix_roster():
     from `app/harness/main.py::main` whose body names an installer, and `tool_filter`
     is absent from it for exactly that reason (its installer runs per dispatch in
     `agent_mcp/builtin_task.py`). The credential-read deny is the same shape of case
-    — armed at the two seams that actually know the turn's source,
-    `TurnOptions.build()` and `run_direct_turn`, never from app main(), so there is
+    — armed at the four builders that know whose turn they are building
+    (`TurnOptions.build()`, `run_direct_turn`, `app/autonomy.py::run_task`, and the
+    `task:` child in `agent_mcp/builtin_task.py`), never from app main(), so there is
     no body for `_arms_in` to read and `architecture/guard-coverage.md` keeps saying
     four.
 
@@ -662,10 +663,13 @@ def test_the_guard_is_deliberately_outside_the_arm_matrix_roster():
     assert "derived, not curated" in lane, (
         "the module stopped recording why it is not a matrix row")
     # `GUARD_INSTALLERS` is the name-level input to that derivation: every installer
-    # the matrix can reach, by name. Ours is not among them, and the two calls that
-    # do arm it are the seams above.
+    # the matrix can reach, by name. Ours is not among them, and the four calls that
+    # do arm it are the builders named above.
     assert "install_secret_read_deny" not in str(m.GUARD_INSTALLERS), m.GUARD_INSTALLERS
-    for rel in ("app/routers/turn_options.py", "workers/sources/_common.py"):
+    # The roster the derivation node re-derives from the tree, not a two-name list
+    # repeated here: this node passing while a builder stood unarmed is how #4726's
+    # gap survived (#869's `GATE_ARM_POINTS` lesson, applied to this rail).
+    for rel in READ_DENY_ARM_POINTS:
         assert "install_secret_read_deny(" in (
             ROOT / rel).read_text(encoding="utf-8"), rel
 
@@ -897,3 +901,304 @@ def test_a_wrapped_call_that_does_carry_a_caption_earns_no_false_nudge():
     # The consequence of that nudge id, stated so the text is in this file: it is
     # the one call in the batch `_with_caption_nudge` decorates with `_CAPTION_NUDGE`.
     assert "carried no `summary`" in _CAPTION_NUDGE
+
+
+# ── #4726: the two builders that used to hand their turn an unhooked Read ───
+#
+# #3949 armed this rail for every source, but only two of the four production turn
+# builders called it. The other two build their own `HookRegistry` and never reached it:
+# `app/autonomy.py::run_task` — the executor `workers/sources/scheduled_task.py` hands
+# every scheduled task to, and which `app/routers/autonomy.py` and the
+# `autonomy_run_task` tool also call — and `agent_mcp/builtin_task.py`, which builds a
+# `task:` child's registry inside the aggregator process, so a `task:` subagent inherited
+# none of the rail its parent was armed with. Three things pin each of them below: the
+# source text counts the call, a registry assembled the way that builder assembles one
+# refuses a credential read when fired, and a derivation over the tree says no production
+# builder is left out of the roster.
+
+#: Every production turn builder that arms the rail. Asserted equal to the derivation in
+#: `test_the_arm_roster_equals_the_derived_set_of_turn_builders`, because #869's finding
+#: about the outbound gate's own `GATE_ARM_POINTS` was that a hand-maintained roster stops
+#: being true the day a fifth builder appears, and nothing in either file could see it.
+READ_DENY_ARM_POINTS: tuple[str, ...] = (
+    "app/routers/turn_options.py",    # every chat/ambient/flush/voice turn (#3949)
+    "workers/sources/_common.py",     # every in-process worker slot (#3524, #3949)
+    "app/autonomy.py",                # run_task, the scheduled-task executor (#4726)
+    "agent_mcp/builtin_task.py",      # a `task:` child's own turn (#4726)
+)
+
+#: The turn-building files deliberately outside the arm set: developer-launched benches
+#: that take no fetched input, so arming them buys no coverage (#4726 triage). Matched by
+#: PREFIX on purpose — a new bench under `eval/` falls under the same ruling for free,
+#: while a new builder under `app/`, `workers/` or `agent_mcp/` does not and fails the
+#: roster node instead.
+DEVELOPER_LAUNCHED_TURN_BUILDERS: tuple[str, ...] = (
+    "eval/", "scripts/autoresearch/bench_runner_sdk.py",
+)
+
+
+def _arm_state() -> tuple[set[str], set[str], set[str]]:
+    """(armed, unarmed, hook_argument_shapes) for every file that builds a turn.
+
+    Read from the syntax, not from a grep, for the reason `outbound_content._analyze`
+    gives for itself: co-locate the literals `HookRegistry()` and `RunOptions(` in a
+    comment and a prose-only file reads as an armed dispatch path. So this parses each
+    file under `outbound_content.PACKAGE_ROOTS` (the same bounded roots that finder uses,
+    which is what keeps it off `.venvs/`) and asks two questions of the AST: which
+    `RunOptions(...)` calls pass `hooks=<name>`, and does the file call
+    `install_secret_read_deny` on that name. Attribution by file, not by scope, is enough
+    for a roster claim and is stated so rather than implied.
+
+    The third return value is the finder's own blind spot made countable: a `hooks=`
+    argument that is not a plain name (a splat, a call, `None`) is attributed neither way,
+    so the roster node asserts the set is `{"name"}` and a new shape fails there rather
+    than slipping through unjudged.
+    """
+    import ast
+
+    from app.harness.outbound_content import _package_files
+
+    def _callee(call: ast.Call) -> str:
+        f = call.func
+        return getattr(f, "id", "") or getattr(f, "attr", "")
+
+    armed: set[str] = set()
+    unarmed: set[str] = set()
+    shapes: set[str] = set()
+    for rel, path in _package_files(ROOT):
+        try:
+            tree = ast.parse(path.read_text(encoding="utf-8", errors="replace"))
+        except (OSError, SyntaxError):
+            continue
+        registries = {
+            c.args[0].id
+            for c in ast.walk(tree)
+            if isinstance(c, ast.Call) and _callee(c) == "install_secret_read_deny"
+            and c.args and isinstance(c.args[0], ast.Name)
+        }
+        built = False
+        hit = False
+        for c in ast.walk(tree):
+            if not (isinstance(c, ast.Call) and _callee(c) == "RunOptions"):
+                continue
+            kw = next((k for k in c.keywords if k.arg == "hooks"), None)
+            if kw is None:
+                continue
+            built = True
+            if isinstance(kw.value, ast.Name):
+                shapes.add("name")
+                hit = hit or kw.value.id in registries
+            else:
+                shapes.add(type(kw.value).__name__)
+        if not built:
+            continue
+        (armed if hit else unarmed).add(rel)
+    return armed, unarmed, shapes
+
+
+def _window(rel: str, start: str, end: str) -> str:
+    """One builder's hook-building block, sliced out of a big file by its own endpoints.
+
+    `app/autonomy.py` is thousands of lines and names several installers, so an offset
+    taken over the whole file could be answered from a different function. The window runs
+    from the registry's construction to the `hooks=` argument that hands it to the turn,
+    which is the span the clause is actually about.
+    """
+    src = (ROOT / rel).read_text(encoding="utf-8")
+    lo, hi = src.index(start), src.index(end, src.index(start))
+    return src[lo:hi]
+
+
+def test_both_new_builders_call_the_installer_once_on_their_own_registry():
+    """Clause 1: counted in the source text — not zero, not two — on the registry they pass.
+
+    A count rather than an `in` test because #869's shape is a guard installed twice on
+    one path and not at all on another, and `"install_secret_read_deny" in text` is true
+    for both of those. Each file's window must call the installer exactly once, on the
+    same name it later passes as `hooks=`, so the arm is on the turn's registry rather
+    than on a second one nobody runs.
+    """
+    for rel, reg in (("app/autonomy.py", "task_hooks"),
+                     ("agent_mcp/builtin_task.py", "task_hooks")):
+        whole = (ROOT / rel).read_text(encoding="utf-8")
+        assert whole.count("install_secret_read_deny(") == 1, (
+            rel, whole.count("install_secret_read_deny("))
+        window = _window(rel, f"{reg} = HookRegistry()", "hooks=" + reg)
+        assert window.count(f"install_secret_read_deny({reg},") == 1, (rel, window)
+        assert f"install_secret_read_deny({reg}, source=" in window, (
+            f"{rel} arms without naming a source, which is the lenient scope decided by "
+            "carve_out_roots rather than by this builder")
+
+
+def test_the_autonomy_turn_arms_the_rail_between_the_floor_and_the_grant_gate(
+        credential_home, monkeypatch):
+    """Clause 2: a `run_task` registry, in `run_task`'s order, refuses a credential read.
+
+    The mirror is only trustworthy while it matches the builder, so the order is not
+    typed here — it is read out of `app/autonomy.py` between the registry's construction
+    and the `hooks=task_hooks` that hands it to the turn, and asserted to be floor → read
+    deny → policy → turn guards. Rearranging the builder, or dropping the arm, fails that
+    assertion in the same change that fires a different registry than the one this node
+    then drives.
+
+    Both the path arm and the pattern arm fire, and the refusal is the rail's marker
+    rather than an exception. `Glob(pattern="**/.env")` is resolved against the turn's
+    working directory — that is how `agent_mcp/builtin_fs.py::_glob` reads it — so it is
+    fired with the cwd at the scratch home, the one shape where the bare pattern does name
+    a credential root; the same call from the repo root is a no-op and is pinned as one
+    below, because a deny that over-reaches a benign glob is the failure this rail's
+    carve-out history exists to prevent.
+    """
+    from app.harness.policy import install_policy_hook
+    from app.harness.safety import install_default_safety_hook
+    from app.harness.turn_guards import install_turn_guards
+
+    scope = "autonomy-task:7"
+    window = _window("app/autonomy.py", "task_hooks = HookRegistry()",
+                     "hooks=task_hooks")
+    order = sorted(
+        ("install_default_safety_hook", "install_secret_read_deny",
+         "install_policy_hook", "install_turn_guards"),
+        key=lambda n: window.index(n + "("))
+    assert order == ["install_default_safety_hook", "install_secret_read_deny",
+                     "install_policy_hook", "install_turn_guards"], order
+
+    hooks = HookRegistry()
+    install_default_safety_hook(hooks, scope=scope)
+    install_secret_read_deny(hooks, source=scope)
+    install_policy_hook(hooks, scope=scope)
+    install_turn_guards(hooks, platform="autonomy", source="a nightly job")
+    assert any("_secret_read_pretool_cb" in n for n in _hook_names(hooks)), (
+        "the assembled registry carries no credential-read callback at all")
+
+    denied, reason = _fire(hooks, "Read",
+                           {"file_path": str(Path.home() / "lloyd" / ".env")})
+    assert denied and DENY_MARKER in reason, reason
+    denied, reason = _fire(hooks, "Grep", {"pattern": "SECRET",
+                                           "path": str(Path.home() / ".ssh")})
+    # `~/.ssh` is carved out for a source outside the untrusted fleet, and this scope is
+    # one: that is the ruling #4726 owes, so the node pins what ships rather than the
+    # tightening nobody has agreed to.
+    assert not denied, (reason, "the arm took the carve-out away, which is the scope "
+                           "ruling owed on #4726, not a call this diff makes")
+
+    home = Path.home()
+    # A scoped `monkeypatch.context()`, not `os.chdir` and not `monkeypatch.undo()`: the
+    # restore has to be the cwd this worker was started in, wherever the gate started it
+    # (not a return to this repo root), and `undo()` would also unwind the `HOME` the
+    # `credential_home` fixture set, taking the rest of this node's `Path.home()` with it.
+    with monkeypatch.context() as mr:
+        mr.chdir(home)
+        denied, reason = _fire(hooks, "Glob", {"pattern": "**/.env"})
+        assert denied and DENY_MARKER in reason, reason
+    denied, reason = _fire(hooks, "Glob", {"pattern": "**/.env", "path": str(home)})
+    assert denied and DENY_MARKER in reason, reason
+    denied, reason = _fire(hooks, "Glob", {"pattern": "**/.env"})
+    assert not denied, (
+        f"a `**/.env` glob resolved from the repo root was refused: {reason} — that call "
+        "reaches nothing under $HOME, so refusing it is a false positive on the shape a "
+        "job actually uses")
+
+    tracked = ROOT / "app" / "harness" / "secret_read_deny.py"
+    denied, reason = _fire(hooks, "Read", {"file_path": str(tracked)})
+    assert not denied, reason
+    assert tracked.read_text(encoding="utf-8").startswith('"""'), (
+        "the benign read this node refuses to deny does not return its bytes")
+
+
+def test_the_task_child_arms_the_rail_with_the_scope_that_crosses_the_meta_seam(
+        credential_home):
+    """Clause 3: a `task:` child refuses a credential read, armed from the value it already has.
+
+    A child's identity crosses `lloyd/grant_scope` in `_meta` and lands in
+    `current_parent_grant_scope`; this asserts the arm reads THAT variable — no new
+    contextvar was added, so the file must still declare exactly the five parent vars it
+    declared before — and that it is armed unconditionally, at the same indent as the
+    `grant_scope =` line rather than inside `if grant_scope:`, so a chat parent carrying an
+    empty scope is armed with the carve-out instead of left unhooked.
+
+    Then it fires a registry in the child's own order (floor → skill dispatch → policy →
+    read deny → turn guards) for each of the three shapes the seam can carry: an autonomy
+    parent's `autonomy-task:<id>`, a worker parent's `worker:<source>`, and a chat
+    parent's empty string. All three are refused `.env`, and none of the three is refused
+    the carved labels, which is what ships and what the owed ruling on #4726 would change.
+    """
+    from app.harness.policy import install_policy_hook
+    from app.harness.safety import install_default_safety_hook
+    from app.harness.secret_read_deny import carve_out_roots
+    from app.harness.skill_dispatch import install_skill_dispatch_hook
+    from app.harness.turn_guards import install_turn_guards
+
+    src = (ROOT / "agent_mcp/builtin_task.py").read_text(encoding="utf-8")
+    assert "current_parent_source" not in src, (
+        "a parent-source contextvar was added; the arm is meant to read the value that "
+        "already crosses the seam")
+    # depth + the five `current_parent_*` vars. The count is the no-new-var claim in the
+    # shape that cannot be satisfied by renaming a var until the name-check above passes.
+    assert src.count('ContextVar(') == 6, src.count('ContextVar(')
+    window = _window("agent_mcp/builtin_task.py", "task_hooks = HookRegistry()",
+                     "hooks=task_hooks")
+    arm_lines = [ln for ln in window.splitlines()
+                 if "install_secret_read_deny(task_hooks" in ln]
+    assert len(arm_lines) == 1, window
+    arm_indent = len(arm_lines[0]) - len(arm_lines[0].lstrip())
+    gate_indent = next(len(ln) - len(ln.lstrip()) for ln in window.splitlines()
+                       if ln.lstrip().startswith("grant_scope ="))
+    assert arm_indent == gate_indent, (
+        f"the arm sits at indent {arm_indent} against the scope read at {gate_indent}, "
+        "so a parent with no scope stops being armed at all")
+    assert "source=grant_scope" in arm_lines[0], arm_lines[0]
+
+    for scope in ("autonomy-task:7", "worker:youtube-digest", ""):
+        hooks = HookRegistry()
+        install_default_safety_hook(hooks)
+        install_skill_dispatch_hook(hooks)
+        if scope:
+            install_policy_hook(hooks, scope=scope)
+        install_secret_read_deny(hooks, source=scope)
+        install_turn_guards(hooks)
+        assert any("_secret_read_pretool_cb" in n
+                   for n in _hook_names(hooks)), scope
+        denied, reason = _fire(hooks, "Read",
+                               {"file_path": str(Path.home() / "lloyd" / ".env")})
+        assert denied and DENY_MARKER in reason, (scope, reason)
+        tracked = ROOT / "app" / "harness" / "secret_read_deny.py"
+        denied, reason = _fire(hooks, "Read", {"file_path": str(tracked)})
+        assert not denied, (scope, reason)
+        assert tracked.read_text(encoding="utf-8").startswith('"""')
+        assert carve_out_roots(scope) == carve_out_roots(""), (
+            scope, "the child lost the carve-out, which is the ruling owed on #4726")
+
+
+def test_the_arm_roster_equals_the_derived_set_of_turn_builders():
+    """Clause 4: the roster is re-derived, so a builder that omits the rail fails here.
+
+    The two-name list this node used to carry could only ever say something about the two
+    files it named: a fifth production builder — which is exactly what `app/autonomy.py`
+    and `agent_mcp/builtin_task.py` were to it — stayed invisible, and that blindness is
+    how the rail sat armed on two of four builders while its own docstring claimed every
+    source. So the derived set is now the subject and the roster is the claim: they must
+    be equal, every file that builds a turn and does not arm the rail must be one of the
+    developer-launched shapes the roster excludes by prefix, and no `hooks=` argument may
+    be a shape the derivation cannot attribute.
+    """
+    armed, unarmed, shapes = _arm_state()
+    assert armed == set(READ_DENY_ARM_POINTS), (
+        f"derived armed set {sorted(armed)} != roster {sorted(READ_DENY_ARM_POINTS)}")
+    assert shapes == {"name"}, (
+        f"a turn's `hooks=` argument stopped being a plain name ({sorted(shapes)}), and "
+        "this finder attributes coverage by name — extend it rather than trusting a "
+        "clean roster")
+    strays = {f for f in unarmed if not f.startswith(DEVELOPER_LAUNCHED_TURN_BUILDERS)}
+    assert not strays, (
+        f"{sorted(strays)} build a turn, pass a registry, and arm no credential-read "
+        "deny; either arm it there and add it to READ_DENY_ARM_POINTS in the same "
+        "change, or state why a turn that takes no fetched input is owed the rail")
+    # The developer-launched half of the same fact: named in the doc, absent from the
+    # arm set, and actually unarmed rather than armed and unmentioned.
+    assert "scripts/autoresearch/bench_runner_sdk.py" in unarmed
+    evals = {f for f in unarmed if f.startswith("eval/")}
+    assert evals, "no eval runner builds a turn, so the prefix exclusion is unmeasured"
+    assert not (set(READ_DENY_ARM_POINTS) & (evals | {
+        "scripts/autoresearch/bench_runner_sdk.py"})), (
+        "a developer-launched runner joined the arm roster; this round's scope says no")

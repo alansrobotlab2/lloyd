@@ -124,22 +124,31 @@ bans** row of `architecture/authority-surfaces.md` (#3828).
 A third guard refuses on this axis and is still not a row, and — unlike those two — not
 because of its axis: `app/harness/secret_read_deny.py` answers *does this read name a
 credential root*, reads the `path`/`pattern` argument values of `Read`, `Grep` and `Glob`
-(its `READ_TOOLS`), and refuses fail-closed from `install_secret_read_deny` at
-`app/routers/turn_options.py` and `workers/sources/_common.py` — armed for **every** source
+(its `READ_TOOLS`), and refuses fail-closed from `install_secret_read_deny`, which all
+four production turn builders now call — `app/routers/turn_options.py`,
+`workers/sources/_common.py`, `app/autonomy.py` (the `run_task` executor that
+`workers/sources/scheduled_task.py` hands every scheduled task to) and
+`agent_mcp/builtin_task.py` (a `task:` child's own registry) — armed for **every** source
 since #3949, with `carve_out_roots(source)` naming what an attended turn may still read. It
 is in prose because `tests/test_architecture_coverage_doc_claims.py`'s `GUARD_TABLE_ROWS`
 holds that table at seven rows, so an eighth guard is a red until the row and the count land
 together (#4726 carries that ask beside the thing this sentence exists to publish: where the
-guard is **not**). Both edges are one command — `git grep -n "install_secret_read_deny" --
+guard **is** armed, and by whom). The arm set is one command — `git grep -c "install_secret_read_deny(" --
 app/routers/turn_options.py workers/sources/_common.py app/autonomy.py
-agent_mcp/builtin_task.py` — and it prints the two arms above and **nothing** for the two
-builders that likewise construct their own `HookRegistry`: `app/autonomy.py`, which is the
-executor `workers/sources/scheduled_task.py` hands every scheduled task to, and
-`agent_mcp/builtin_task.py`, which builds a `task:` child's turn. On those two a credential
-root stays readable by exactly the three verbs this guard was written to watch, because the
-declared allow-list on that path is shadow unless an operator sets
-`LLOYD_SCHEDULED_CEILING_MODE=enforce` (`app/scheduled_ceiling.py`), and shadow means no
-allow-list at all.
+agent_mcp/builtin_task.py` — and it prints `1` for each of the four. The set is not kept here
+as a sentence a reader must trust: `READ_DENY_ARM_POINTS` in `tests/test_secret_read_deny.py`
+is asserted equal to a derivation over the tree's own `RunOptions(hooks=…)` call sites, so a
+builder that omits the rail is a failing node rather than a stale paragraph. Two claims this
+paragraph carried until #4726 was worked are withdrawn rather than left standing. That the
+last two builders named above handed a turn a `Read` with no rail on it is no longer true —
+they arm it, `app/autonomy.py` between the floor and the grant gate, the child from the
+scope that already crosses `_meta`. And the other claim — that the ceiling covering that
+path was in `shadow` mode, so nothing there was allow-listed — was false at the time it was
+written: `LLOYD_SCHEDULED_CEILING_MODE=enforce` is set in
+`lloyd-backend.conf` and `lloyd-mcp.conf`, and either way
+`capabilities.envelope_for("scheduled-task")` *contains* `Read`, `Grep` and `Glob`, so the
+ceiling was never the thing refusing a credential read — the arm is, which is why arming was
+the fix and a mode flip would not have been.
 
 ```
 git grep -n "install_default_safety_hook\|install_policy_hook\|install_outbound_content_gate\|_install_action_review" \
@@ -697,8 +706,10 @@ neither omission was in a file a reader would think to look in.
   re-read to notice the omission is the finding: the guard-arm matrix's
   `GUARD_INSTALLERS` roster names four installers, so the machine-checked half
   cannot see a fifth, and the two builders outside those two call sites
-  (`app/autonomy.py`, `agent_mcp/builtin_task.py`) still hand a turn an
-  unhooked `Read` while the ceiling sits in `shadow`. Filed #4726. No fenced block
+  (`app/autonomy.py`, `agent_mcp/builtin_task.py`) were arming no read deny at all —
+  the finding as filed under #4726, whose mechanism half has since landed: four of the
+  four builders call the installer and `READ_DENY_ARM_POINTS` in
+  `tests/test_secret_read_deny.py` pins the set against a derivation. Filed #4726. No fenced block
   was touched, so the stamped pairing still holds; §"How to read this page" is
   therefore **not** re-stamped — 20 blocks still pair at `4f248293`, and the
   commands added here are inline citations, not new blocks.

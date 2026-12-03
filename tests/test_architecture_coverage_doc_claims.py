@@ -18262,3 +18262,101 @@ def test_authority_ladder_is_one_table_and_the_shifted_citations_name_the_new_nu
     assert _created_entry_count(" ".join(created.group(0).split())) == 13, (
         "the dated created entry no longer says `All thirteen surfaces`; the live "
         "count moved to eighteen and the record did not")
+
+
+# --------------------------------------------------------------------------- #
+# guard-coverage.md — the credential-read deny's arm set (#4726, 2026-11-30).
+# The 2026-11-30 pass published that guard in the prose under the table and,
+# correctly at the time, said where it was NOT armed: `app/autonomy.py`, the
+# `run_task` executor every scheduled task runs through, and
+# `agent_mcp/builtin_task.py`, a `task:` child's builder. Both builders arm it
+# now, so those sentences are the page asserting something false about a rail
+# that exists — the worst kind of stale line, because a reader who trusts it
+# goes looking for a hole that has been closed.
+# --------------------------------------------------------------------------- #
+
+#: The sentence-fragments the page carried while the gap was real. Each is quoted
+#: rather than paraphrased because a check on a paraphrase is a check on the
+#: paraphrase: these are the strings that were on the page at `034799c7`, taken from
+#: it before the paragraph was rewritten.
+READ_DENY_GAP_SENTENCES: tuple[str, ...] = (
+    "unhooked `Read`",
+    "still hand a turn",
+    "prints the two arms",
+    "readable by exactly the three verbs",
+    "is shadow unless an operator sets",
+    "shadow means no",
+)
+
+#: The four builders the rewritten paragraph has to name. Derived from the code, not
+#: from this node: `READ_DENY_ARM_POINTS` in `tests/test_secret_read_deny.py` is what the
+#: arm set is pinned against, and this list is checked against THAT, so the page cannot
+#: be made true by editing this tuple.
+def _read_deny_arm_files() -> list[str]:
+
+    sys.path.insert(0, str(ROOT))
+    from tests.test_secret_read_deny import READ_DENY_ARM_POINTS
+
+    return sorted(READ_DENY_ARM_POINTS)
+
+
+def test_guard_coverage_no_longer_says_the_two_builders_hand_an_unhooked_read():
+    """source: the prose under `architecture/guard-coverage.md`'s guard table, and its stamp.
+    claim: no sentence on the page asserts that `app/autonomy.py` or
+           `agent_mcp/builtin_task.py` hand a turn a `Read` with no rail on it, nor that
+           the scheduled ceiling is in `shadow`; the paragraph names all four builders
+           that call `install_secret_read_deny` and points at `READ_DENY_ARM_POINTS`; the
+           table still parses to `GUARD_TABLE_ROWS` rows; the page's fenced blocks are
+           still the twenty stamped at `4f248293`, byte for byte, unre-stamped.
+    verdict: #4726 clause 5.
+
+    Two negatives and two controls. The negative is `READ_DENY_GAP_SENTENCES`, quoted from
+    the page at this item's base rather than paraphrased. Its control is that the
+    withdrawal is still on the page: the paragraph says in its own words that two claims
+    were withdrawn ("no longer true", "was false"), so the phrases being absent cannot be
+    answered by the paragraph having been deleted — which is the other way a page passes
+    this check while getting nothing written down. The second control is the arm set: the
+    paragraph must name every file `READ_DENY_ARM_POINTS` lists, and that tuple is itself
+    derived from the tree's `RunOptions(hooks=…)` call sites, so a fifth builder appears
+    here as a missing name rather than as a sentence nobody re-read.
+
+    The row stays out of the table and the stamp stays where it is, both for the reason the
+    page gives for itself: the eighth row is a separate ask (#4726's), and the inline
+    command this paragraph cites is an inline span, not a block — a new or edited block
+    would be a re-stamp, which this diff explicitly did not do.
+    """
+    text = _text("guard-coverage.md")
+    flat = " ".join(text.split())
+
+    for stale in READ_DENY_GAP_SENTENCES:
+        assert stale not in flat, (
+            f"the page still asserts {stale!r}; the rail is armed on all four builders, "
+            "so the line is now a claim about a hole that is closed")
+
+    # The controls: withdrawn rather than deleted, and complete about who arms it.
+    assert "no longer true" in flat and "was false" in flat, (
+        "the gap sentences are gone but nothing records that they were withdrawn, which "
+        "is a page that quietly rewrites its own findings")
+    arms = _read_deny_arm_files()
+    assert arms == ["agent_mcp/builtin_task.py", "app/autonomy.py",
+                    "app/routers/turn_options.py", "workers/sources/_common.py"], arms
+    for rel in arms:
+        assert rel in flat, (
+            f"{rel} arms the credential-read deny but the page no longer names it, so the "
+            "arm set on the page is smaller than the arm set in the code")
+    assert "READ_DENY_ARM_POINTS" in flat, (
+        "the paragraph stopped pointing at the derivation, leaving the roster a sentence "
+        "a reader has to trust")
+
+    # The collateral the item said not to spend: no eighth row, no touched block.
+    assert len(_guard_table_rows(text)) == GUARD_TABLE_ROWS, (
+        "the guard table moved off seven rows; the eighth row is #4726's other ask and "
+        "lands with the count, in one change, not as a side effect of this paragraph")
+    date, stamped, _rest = _newest_stamp(text)
+    assert (date, stamped) == ("2026-10-08", "4f248293"), (
+        f"the page was re-stamped at {stamped} ({date}); this change added no command "
+        "block and so has nothing to re-run")
+    assert len(_fenced_blocks(text)) == GUARD_COVERAGE_BLOCKS
+    assert _differing_blocks(_fenced_blocks(text), _fenced_blocks_at(stamped)) == [], (
+        "a fenced block differs from the stamped tree, which the stamp line above "
+        "asserts does not happen")

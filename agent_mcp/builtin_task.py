@@ -416,6 +416,22 @@ async def _task(args: dict[str, Any]) -> str:
     grant_scope = current_parent_grant_scope.get("")
     if grant_scope:
         install_policy_hook(task_hooks, scope=grant_scope)
+    # The credential-read deny (#3524, armed for every source by #3949, and on THIS
+    # builder by #4726). A `task:` child runs in the aggregator process and builds its
+    # own registry, so it inherited none of the rail its parent was armed with: the
+    # parent's `Read` was refused a credential root while the child's was not, and an
+    # injected page has to persuade only one of the two. No new contextvar is needed —
+    # `grant_scope` two lines above is the parent's identity already threaded across
+    # the `_meta` seam (`lloyd/grant_scope`, bound at `agent_mcp/main.py`), the same
+    # value the grant gate takes, so the child is armed for the turn it is actually
+    # borrowing. A chat parent carries nothing there and arrives as `""`, which
+    # `install_secret_read_deny` arms with the carve-out rather than skipping.
+    # What the child therefore has today is `CREDENTIAL_CARVE_OUT_LABELS` even under a
+    # worker parent, because a worker's scope is `worker:<source>` and
+    # `carve_out_roots` keys on bare `capabilities.UNTRUSTED_INGEST_SOURCES` names;
+    # tightening that is the scope ruling owed on #4726, not a call this line makes.
+    from app.harness.secret_read_deny import install_secret_read_deny
+    install_secret_read_deny(task_hooks, source=grant_scope)
     # The deterministic senses are not the observer: a subagent that stalls
     # on "Let me check…" or re-runs one grep five times is the common case,
     # and nothing about them needs a session. Platform left empty on purpose —
