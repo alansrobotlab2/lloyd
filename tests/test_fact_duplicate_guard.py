@@ -242,9 +242,20 @@ def test_a_declared_variant_spelling_cannot_smuggle_a_second_copy_in(tree):
 @pytest.mark.parametrize("failure", ["unreachable", "http_error", "timeout", "raises"])
 def test_a_failing_djev_leaves_the_write_exactly_as_today(tree, monkeypatch, failure):
     """With the write gate armed and djev failing every way it can, a
-    paraphrase is appended as an ordinary ADD — `app.djev.ask_sync` answers
+    near-paraphrase is appended as an ordinary ADD — `app.djev.ask_sync` answers
     None on unreachable / non-200 / timeout, and a raise inside the gate is
-    swallowed there — while a byte-identical re-add is still #499's refusal."""
+    swallowed there — while a byte-identical re-add is still #499's refusal.
+
+    The second write is a near-paraphrase that differs in ONE CONTENT WORD
+    (`decode`, where the stored row says `prefill`), not the bare voice flip this
+    node used until #4842. `fact_write_gate.same_claim` now refuses
+    `... against a cancel event during prefill` beside
+    `... against cancel_event during prefill` in Python, before djev is reached,
+    which is the whole point of a deterministic rule and is pinned by
+    `tests/test_fact_write_gate.py::a_voice_flip_is_refused_with_djev_down`. A node
+    about failing open has to hand the gate a question the rule cannot answer, or
+    it would be asserting that djev was asked while nothing asked it.
+    """
     from agent_mcp import fact_write_gate
     from app import djev
 
@@ -259,7 +270,7 @@ def test_a_failing_djev_leaves_the_write_exactly_as_today(tree, monkeypatch, fai
     monkeypatch.setattr(djev, "ask_sync", failing)
 
     first = _add(fact="stream_chat races SSE line reads against cancel_event during prefill")
-    para = _add(fact="stream_chat races SSE line reads against a cancel event during prefill")
+    para = _add(fact="stream_chat races SSE line reads against a cancel event during decode")
     assert para.get("success") is True and para.get("skipped") is False, para
     assert para.get("verdict") == "add"
     assert calls, "the gate asked djev (and got nothing back)"

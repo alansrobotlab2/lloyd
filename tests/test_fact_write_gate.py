@@ -1534,12 +1534,21 @@ def test_the_b_note_ends_on_the_bar_and_the_gate_is_still_noop():
 # `general`, `skill` and `preference`. Every one of those writes reached an empty
 # shortlist, because the file being written held none of the earlier copies.
 
-#: `PARAPHRASE` with one filler word appended: 12 of `PARAPHRASE`'s own 12 kept
-#: tokens (`gate.tokens` drops tokens under 3 chars, digit runs and the stopword
-#: list), so `jaccard` is 12/13 = 0.9231, far over `SHORTLIST_FLOOR` 0.30, and
-#: `text_hash` differs because the texts differ in content. The same claim, one file
-#: over.
-RESTAT_AIM = PARAPHRASE + " again"
+#: `PARAPHRASE` with two content words appended — `every` and `retry`; `on` is not a
+#: kept token, because `gate.tokens` drops tokens under 3 chars, digit runs and the
+#: stopword list. The two texts keep 12 tokens in common out of the 14 between them,
+#: so `jaccard` is 12/14 = **0.8571** (asserted at that value in the pool node below),
+#: far over `SHORTLIST_FLOOR` 0.30, and `text_hash` differs because the texts differ in
+#: content. The same claim, one file over.
+RESTAT_AIM = PARAPHRASE + " on every retry"
+# TWO content words appended, not one, since #4842. This block's fixture for "a
+# near-paraphrase the gate must put to djev" was `PARAPHRASE + " again"`, and the
+# identity rule now answers THAT shape in Python — measured 2026-12-04,
+# `same_claim(PARAPHRASE + " again", PARAPHRASE)` is True (token Jaccard 0.9231), the same
+# one-content-word-of-its-own shape as the 2026-12-04 leak (`... A/B test prompt ...` beside
+# `... A/B prompt ...`, 0.875) — so no rule can catch the leak and keep the old fixture. These
+# five nodes are about the pool, the cutoff and the modes — none of them about the word count —
+# so the fixture grew by a second word and every claim they make stands.
 #: Same subject, one shared token fewer's worth of difference, and a different value
 #: named (`decode`, where the pool row says `prefill`): 11 of 13 = 0.8462, so it is
 #: shortlisted and put to djev — and it is a fact worth having, so it has to survive
@@ -1636,8 +1645,11 @@ def test_the_widened_pool_suppresses_only_at_the_noop_cutoff(tree, monkeypatch):
         (1, 0.30, 0.30)
     _index_other_category(root, "preference", PARAPHRASE)
     assert round(gate.jaccard(gate.tokens(RESTAT_AIM),
-                               gate.tokens(PARAPHRASE)), 4) == 0.9231, (
-        "12 of the 13 tokens the two texts keep between them")
+                               gate.tokens(PARAPHRASE)), 4) == 0.8571, (
+        "12 of the 14 tokens the two texts keep between them — still shortlisted, "
+        "still nowhere near a rule this fixture can trigger")
+    assert not gate.same_claim(RESTAT_AIM, PARAPHRASE), (
+        "two content words of its own is over `RESTATE_EXTRA`: djev judges this shape")
     assert round(gate.jaccard(gate.tokens(RESTAT_OTHER_VALUE),
                               gate.tokens(PARAPHRASE)), 4) == 0.8462
     assert gate.jaccard(gate.tokens(OTHER), gate.tokens(PARAPHRASE)) == 0.0, (
@@ -1791,13 +1803,16 @@ def test_the_verbatim_guard_answers_first_with_a_pool_present(tree, monkeypatch)
     assert not (root / ENTITY / f"{ENTITY}-state.md").exists()
     # The two guards are independent, not redundant: asked directly about that same
     # byte-identical text with no file list of its own, the gate DOES shortlist the pool
-    # row at jaccard 1.0 and put it to djev. The ordering above is `fact_add`'s choice,
-    # not the gate being unable to see the row.
+    # row at jaccard 1.0 and answer it. The ordering above is `fact_add`'s choice, not
+    # the gate being unable to see the row. Since #4842 the gate's answer is the
+    # deterministic one — a byte-identical row's content is trivially contained — so
+    # the independence is shown by the candidate it names, not by a model call.
     verdict, decision = gate.gate_write(ENTITY, CAT, OLD, [], mode_="noop",
                                         now_iso="2026-11-29T00:00:00",
                                         source_doc="x.md")
-    assert len(fake.calls) == 1 and decision.asked, (verdict, decision.candidates)
+    assert (verdict, decision.reason) == ("noop", gate.RESTATE_REASON), decision
     assert decision.candidates[0]["jaccard"] == 1.0, decision.candidates
+    assert fake.calls == [], "a row the identity rule can answer costs no model call"
 
 
 def test_restatements_suppress_without_stamping_anything(tree, monkeypatch):
@@ -1852,3 +1867,628 @@ def test_fact_add_still_judges_only_its_own_category(tree, monkeypatch):
     assert r.get("success") and not r.get("skipped"), r
     assert fake.calls == [], "fact_add's pool is the file it names, as calibrated"
     assert [f["fact"] for f in _file_facts(root)] == [RESTAT_AIM]
+
+
+# ── #4842: the deterministic voice-flip restatement rule ────────────────────
+#
+# Every logged string in this block was read back out of
+# `~/lloyd-data/_pipeline/vault-derived/fact-write-gate.jsonl` on 2026-12-04 — the
+# row's own `fact` and the top entry of its `candidates` — not reconstructed from
+# the item's prose, which paraphrases them. The store's own row for 2026-11-30 is
+# TWO rows, one at 03:08 and one at 07:33, which is why the tuple below carries
+# three voice-flip pairs plus the 12-04 odd one out.
+
+
+def _facts_of(path):
+    """The fact list of ONE category file, whatever it is."""
+    if not path.exists():
+        return []
+    return yaml.safe_load(path.read_text(encoding="utf-8").split("---")[1])["facts"]
+
+
+def _pool_row(root, text, category="state", n=7, entity=ENTITY):
+    """Write and INDEX one ACTIVE row of this entity, so the gate can see it.
+
+    A row that exists only in a fact file is invisible to the pool, which reads
+    `facts_idx` — the same reason `_index_other_category` indexes rather than
+    writes. The id comes from `app.fact_ids` because `shortlist` passes a
+    candidate's own id through as the target, and a fixture that invented the
+    spelling would be asserting on itself.
+    """
+    from app import fact_ids
+    path = root / entity / f"{entity}-{category}.md"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    rows = [{"id": f"{fact_ids.category_prefix(category)}{n:03d}",
+             "category": category, "fact": text, "confidence": 0.9,
+             "created_at": "2026-11-01T00:00:00"}]
+    path.write_text("---\n" + yaml.safe_dump({"entity": entity, "category": category,
+                                             "facts": rows}, sort_keys=False)
+                    + "---\n", encoding="utf-8")
+    kg_store.store().facts_idx.update_file(path, root=root)
+    return path
+
+
+#: The four `Recorded LLM step` writes the item names, all logged AFTER #4680 landed
+#: (`509857914`, 2026-11-28T18:35), each paired with the active row the log
+#: shortlisted for it. Logged P(restated) and what became of each:
+#:   2026-11-29T22:47  0.0249 `different` -> written
+#:   2026-11-30T03:08  0.0539 `different` -> written
+#:   2026-11-30T07:33  0.7607 `restated`  -> written, under the 0.8 cutoff
+#:   2026-12-04T04:24  0.7794 `restated`  -> written, under the 0.8 cutoff
+#: Two the engine called a different claim outright; two it called a restatement and
+#: the cutoff let through. The first three differ only in a modal or in `its` —
+#: `should be` / `can be` / `is to be` against `is` — which `same_claim` answers in
+#: Python. The fourth adds the content word `test`, so it is left to djev, which the
+#: last node in this block pins rather than hides.
+LEAK_2026_11_29 = (
+    "One recorded LLM step of a recurring worker job should be replayed with its exact "
+    "captured context to A/B prompt and model changes without running the full job.",
+    "One recorded LLM step of a recurring worker job is replayed with its exact "
+    "captured context to A/B prompt and model changes without running the full job.")
+LEAK_2026_11_30 = (
+    "One recorded LLM step of a recurring worker job can be replayed with its exact "
+    "captured context to A/B prompt and model changes.",
+    "One recorded LLM step of a recurring worker job is replayed with its exact "
+    "captured context to A/B prompt and model changes.")
+LEAK_2026_11_30_B = (
+    "One recorded LLM step of a recurring worker job is to be replayed with its exact "
+    "captured context to A/B prompt and model changes without running the full job.",
+    "One recorded LLM step of a recurring worker job should be replayed with its exact "
+    "captured context to A/B prompt and model changes without running the full job.")
+#: The other three post-landing writes of the same entity, same extraction. Two of them
+#: decide the shape of the rule: 2026-12-03T06:40 and 2026-12-04T04:24 each ADD one
+#: content word (`worker`, `test`) to the row they restate, so a rule reading only
+#: new-into-old stops the first three nights and lets the entity keep gaining a row
+#: every night after — which is what #4842's owed check will measure. 2026-11-28 SWAPS
+#: a noun and must NOT be refused.
+LEAK_2026_11_28_SWAP = (
+    "Can be replayed with its exact captured context to A/B prompt and model changes "
+    "without running the full workflow.",
+    "Can be replayed with its exact captured context to A/B prompt and model changes "
+    "without running the full job.")
+LEAK_2026_12_02 = (
+    "A Recorded LLM step can be replayed with exact captured context to A/B prompt and "
+    "model changes.",
+    "A recorded LLM step can be replayed with exact captured context to A/B test prompt "
+    "and model changes.")
+LEAK_2026_12_03 = (
+    "Is replayed with exact captured context to A/B prompt and model changes without "
+    "running the whole worker job.",
+    "Can be replayed with its exact captured context to A/B prompt and model changes "
+    "without running the whole job.")
+#: Clause 4's fourth pair: adds `test`, which `RESTATE_EXTRA = 1` covers — one wobble
+#: in either direction is one sentence, which is what these two rows are.
+LEAK_2026_12_04 = (
+    "Is replayed with exact captured context to A/B test prompt and model changes "
+    "without running the whole worker job.",
+    "Is replayed with exact captured context to A/B prompt and model changes without "
+    "running the whole worker job.")
+
+#: EVERY write this entity made after the landing — the whole census, so the rule is
+#: graded against the leak and not against a selection of it: (the write, the row it was
+#: judged against, whether THIS rule refuses it, the P(restated) djev logged on its way
+#: to writing it anyway). Six of the seven are refused; the swap is not. The four clause
+#: 4 names are the first three plus 2026-12-04.
+VOICE_FLIP_LEAKS = (
+    (LEAK_2026_11_29[0], LEAK_2026_11_29[1], True, 0.0249),
+    (LEAK_2026_11_30[0], LEAK_2026_11_30[1], True, 0.0539),
+    (LEAK_2026_11_30_B[0], LEAK_2026_11_30_B[1], True, 0.7607),
+    (LEAK_2026_12_02[0], LEAK_2026_12_02[1], True, 0.0693),
+    (LEAK_2026_12_03[0], LEAK_2026_12_03[1], True, 0.6635),
+    (LEAK_2026_12_04[0], LEAK_2026_12_04[1], True, 0.7794),
+    (LEAK_2026_11_28_SWAP[0], LEAK_2026_11_28_SWAP[1], False, 0.0337))
+
+#: Real rows of the 09-25 labelled replay (`replay_k1`, hand label P = a new pairing)
+#: that grow the stored claim by TWO content words, and are refused entry by
+#: `RESTATE_EXTRA = 1`. The arm's ceiling: past one wobble the write is a fact with
+#: detail in it, and the labels say so — at that size measured NOOP rightness would
+#: fall from 76/77 to 76/78.
+TWO_WORD_GROWTH_PAIRS = (
+    ("Self-diagnostics create a feedback loop where agents flag their own degradation, "
+     "enabling faster triage and automated alerting.",
+     "Self-diagnostics create a feedback loop where agents flag their own degradation, "
+     "enabling automated alerting."),
+    ("MCP (Model Context Protocol) is a foundational protocol created by Ido Salomon "
+     "for agent context sharing.",
+     "MCP (Model Context Protocol) is a foundational protocol for agent context sharing."),
+    ("PR #75669 fixes subagent completion announcements being dropped when steer and "
+     "fallback fail.",
+     "PR #75669 fixes subagent completion announcements to fall through to gateway "
+     "calls when steer and fallback fail."))
+
+#: The three `openclaw` version rows logged 2026-11-28T06:37 that the clause names,
+#: all decided ADD and all correct: each states a version or a date the candidate
+#: does not. Their logged P(restated) is 0.0030, 0.0021 and 0.0002 — the engine was
+#: never tempted — and the first two sit at token Jaccard 1.0, which is the trap:
+#: `tokens()` drops every token under 3 characters, so `23`, `3.2`, `03` and `24`
+#: vanish and the pair looks identical. `same_claim` reads `_ALNUM` at any length and
+#: refuses across a digit.
+OPENCLAW_VERSION_PAIRS = (
+    ("OpenClaw released version 2026.3.23 on 2026-03-24.",
+     "OpenClaw version 2026.3.2 was released on 2026-03-03."),
+    ("OpenClaw released version 2026.3.22 on 2026-03-24.",
+     "OpenClaw version 2026.3.2 was released on 2026-03-03."),
+    ("OpenClaw released version 2026.3.22-beta.1 on 2026-03-24.",
+     "OpenClaw released version v2026.4.29-beta.1 on 2026-05-01."))
+
+#: A real logged pair that differs ONLY by a negation, at token Jaccard 1.0
+#: (`no ... should be emitted` against `should not be emitted`), logged
+#: 2026-11-28T06:37 and written. `_CONTAIN_STOP` holds negations out of its
+#: drop-list by design ("a negation is information"), so `no`/`not` survive into
+#: the content sets and containment fails on its own. The guard that reads
+#: negations on the RAW tokens is the second lock, and
+#: `GUARD_ONLY_NEGATION_PAIR` is the case that needs it.
+NEGATION_FLIP_PAIR = (
+    "When the model-thinking debug flag is disabled, no model-thinking logs should "
+    "be emitted.",
+    "When the model-thinking debug flag is disabled, model-thinking logs should not "
+    "be emitted.")
+
+#: The sharpest number boundary the log holds: two rows identical but for the beta
+#: number, token Jaccard 1.0, logged 2026-11-28T06:37 and written. A rule built on
+#: containment alone would answer this one and lose the difference between beta.2
+#: and beta.3, which is the fact.
+#: The case only the raw-token guard can refuse: the plain sentence IS content-
+#: contained in the negated one (it simply lacks `not`), so containment is TRUE and
+#: without `_agree_on_numbers_and_negations` the rule would refuse a claim that
+#: negates it. `content(a) < content(b)` is asserted below as the proof that the
+#: guard, not a token difference, is what stops it.
+GUARD_ONLY_NEGATION_PAIR = (
+    "The write gate is armed in shadow mode.",
+    "The write gate is not armed in shadow mode.")
+
+BETA_NUMBER_PAIR = (
+    "Released version v2026.6.1-beta.2, improving recovery from interrupted tool "
+    "calls and stabilizing channel delivery.",
+    "Released version v2026.6.1-beta.3, improving recovery from interrupted tool "
+    "calls and stabilizing channel delivery.")
+
+#: A sub-threshold `restated` answer: the shipped cutoff is 0.8, so djev calling a
+#: write a restatement at 0.70 still results in ADD. Used to show a pair reaching
+#: djev is decided exactly as it was before this rule existed.
+SUB_THRESHOLD_RESTATED = {"different": 0.25, "restated": 0.70, "superseded": 0.05}
+
+
+def _log_rows():
+    """Every row `log_decision` appended since the fixture pointed the log at tmp."""
+    log = paths.FACT_WRITE_GATE_LOG
+    if not log.exists():
+        return []
+    return [json.loads(line) for line in
+            log.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+
+def test_a_voice_flip_is_refused_in_python_before_djev_is_asked(tree, monkeypatch):
+    """Clause 1. The 2026-11-29 leak, replayed from the strings the log recorded.
+
+    `_pool_row` indexes the ACTIVE row the entity actually held that night; the write
+    is the logged text, which restates it with `is` promoted to `should be` and adds
+    no content word. Before #4842 this pair reached djev and came back `different` at
+    P(restated) 0.0249 — the engine called it a new claim, so the row was written and
+    the entity grew. Now `decide` answers in Python: djev is never called
+    (`fake.calls == 0`, not merely `decision.asked`, which a fail-open also sets), the
+    reason names `restated_noop` rather than `below_threshold`, and because nothing
+    was asked there are no probabilities and no latency to log.
+    """
+    root = tree
+    _pool_row(root, LEAK_2026_11_29[1], category="general")
+    fake = _arm(monkeypatch, "noop", Djev(RESTATED))
+    verdict, decision = gate.gate_write(ENTITY, CAT, LEAK_2026_11_29[0], [],
+                                        mode_="noop", now_iso="2026-12-04T04:24:58",
+                                        source_doc="projects/lloyd/channel-eval/ai-engineer.md")
+    assert verdict == "noop", decision.reason
+    assert decision.reason == gate.RESTATE_REASON == "restated_noop", decision.reason
+    assert decision.verdict == "noop" and not decision.asked, decision
+    assert fake.calls == [], "the rule decides WITHOUT a djev judgement"
+    assert decision.answers == {} and decision.latency_ms is None, (
+        "a verdict with no model call carries no answers and no latency: the "
+        "probability lives in `answers`, which is empty because nothing was asked")
+    assert decision.candidates and decision.candidates[0]["fact"] == LEAK_2026_11_29[1]
+    assert decision.target["fact"] == LEAK_2026_11_29[1], "the log names what it matched"
+    row, = _log_rows()
+    assert row["reason"] == "restated_noop" and row["verdict"] == "noop", row
+    assert row["applied"] == "noop" and row["asked"] is False, row
+    assert not (root / ENTITY / f"{ENTITY}-{CAT}.md").exists(), "suppressed, not written"
+
+
+def test_the_identity_rule_is_reached_through_the_cross_category_argument(monkeypatch):
+    """The seam `agent_mcp/facts.py` uses: `gate_write(..., cross_category=...)`.
+
+    Pinned at that argument, not at the extractor: the pool list is where the #4680 widening
+    lives, and the voice-flip row here is filed in the entity's OTHER category, so the rule
+    has to be reached with the pool in hand and must refuse with djev unasked. The layer
+    above it — the nightly extractor's own function — is the node below, and no. this is not
+    the same call twice: `gate_write` is reachable from `facts._fact_add`, which only runs
+    once a file is being opened, and from `fact_extractor._gate_paraphrases`, which is where
+    a nightly write is actually refused.
+    """
+    fake = _arm(monkeypatch, "noop", Djev(RESTATED))
+    verdict, decision = gate.gate_write(
+        ENTITY, CAT, LEAK_2026_11_29[0], [], mode_="noop", now_iso="2026-12-04T04:24:58",
+        source_doc="projects/lloyd/channel-eval/ai-engineer.md",
+        cross_category=[{"fact_id": "ai-engineer.md:preference:7",
+                         "fact": LEAK_2026_11_29[1], "category": "preference"}])
+    assert (verdict, decision.reason) == ("noop", gate.RESTATE_REASON), decision.reason
+    assert fake.calls == []
+
+
+def test_the_identity_rule_answers_the_pair_the_extractor_itself_writes(tree, monkeypatch):
+    """The process boundary this item is about: `FactExtractor.write_fact_file`.
+
+    The nightly writer reaches the gate through one path — `write_fact_file` →
+    `_gate_paraphrases` → `gate_write` at
+    `scripts/memory/next-gen-memory/fact_extractor.py:840` — which pulls the same-entity pool
+    out of the store and forwards only the surviving rows to `facts._fact_add`. Driving THAT
+    with a pair the rule answers is the only proof the rule fires on the path a nightly run
+    takes: the two nodes above call `gate_write` from this file, which says nothing about
+    whether the extractor's pool ever hands the pair over — and #4680's cross-category leak
+    went six nights precisely because nothing on that path was ever witnessed. djev is armed
+    with the `restated` answer the log recorded for this pair on 2026-11-29 and must come back
+    unasked; the row must not reach the file, and the row it restates must not expire.
+
+    The active row is written first through the SAME entry point, in the entity's other
+    category, so the pool is whatever the extractor really reads — not a list this test
+    hands it.
+    """
+    root = tree
+    e = _load_extractor().FactExtractor()
+    e.facts_dir = root
+    row = lambda t, c: {"fact": t, "confidence": 0.9, "category": c}  # noqa: E731
+    e.write_fact_file(ENTITY, "preference", {"facts": [row(LEAK_2026_11_29[1], "preference")]})
+    assert (root / ENTITY / f"{ENTITY}-preference.md").exists(), (
+        "the active row has to be in the store the extractor reads its pool from, or this "
+        "node proves only that an empty pool adds")
+    fake = _arm(monkeypatch, "noop", Djev(RESTATED))
+    e.write_fact_file(ENTITY, CAT, {"facts": [row(LEAK_2026_11_29[0], CAT)]})
+    assert fake.calls == [], "the extractor reached the rule; djev was never asked"
+    # `write_fact_file` still lays the file's skeleton down when every row is held back —
+    # front matter and an empty `## Facts` — so the claim is about the ROW, and `_file_facts`
+    # reads exactly the list a later run would shortlist against.
+    assert _file_facts(root) == [], (
+        "the pair landed as a fact the rule was supposed to answer before the writer ran: "
+        f"{[x['fact'] for x in _file_facts(root)]}")
+    for r in _rows():
+        assert r["expired_at"] is None and r["invalid_at"] is None, (
+            "the extractor path stamped a row while refusing a restatement: "
+            f"{r['fact_id']} {r['fact']}")
+    refused, = [r for r in _log_rows() if r["reason"] == gate.RESTATE_REASON]
+    assert refused["asked"] is False and refused["applied"] == "noop", refused
+
+
+def test_the_rule_never_fires_across_a_number_or_a_negation():
+    """Clause 2, the unit half: every real pair where containment is NOT the answer.
+
+    `same_claim` is the only place the boundary lives, so it is pinned directly, pair
+    by pair, before any of them is dressed up as a write:
+      * the three logged `openclaw` version rows — the first two at token Jaccard 1.0,
+        where `tokens()` collapses `23`/`3.2`/`03`/`24` and a `jaccard == 1.0` rule
+        would refuse them;
+      * the beta.2 / beta.3 row, identical but for one digit, also at Jaccard 1.0;
+      * the model-thinking row, where `no ... should be` flips to `should not be`. Its two
+        CONTENT sets are NOT equal: `_CONTAIN_STOP` deliberately keeps negations, so each
+        side holds one the other lacks and they differ by exactly `{'no', 'not'}` — asserted
+        below, because the sentence this node used to carry claimed the opposite and read the
+        ignore-list as if it dropped both words. Containment therefore fails at the set
+        itself, and the raw-token negation guard is a second belt behind it. The case ONLY
+        that guard saves is `GUARD_ONLY_NEGATION_PAIR`, whose plain sentence IS content-
+        contained in its own negation.
+    Also pinned: the shipped `tokens()` collapse this rule deliberately refuses to
+    inherit, so a future edit cannot reach back to it by accident.
+    """
+    g_cs = gate._CONTAIN_STOP
+    for new, old in OPENCLAW_VERSION_PAIRS:
+        assert not gate.same_claim(new, old), (new, old)
+    assert gate.jaccard(gate.tokens(OPENCLAW_VERSION_PAIRS[0][0]),
+                        gate.tokens(OPENCLAW_VERSION_PAIRS[0][1])) == 1.0, (
+        "a jaccard==1.0 rule would have refused this version row; the item's own "
+        "warning is that `tokens()` is the wrong normalisation")
+    digits = lambda s: {t for t in gate.content(s) if any(c.isdigit() for c in t)}  # noqa: E731
+    assert digits(OPENCLAW_VERSION_PAIRS[0][0]) != digits(OPENCLAW_VERSION_PAIRS[0][1]), (
+        "`tokens()` cannot tell these two releases apart at all; what saves them is that "
+        "`content()` reads `_ALNUM` and keeps every digit, which is the only reason the "
+        "containment test below has anything to refuse on")
+    assert not gate.same_claim(*BETA_NUMBER_PAIR), "one digit apart is never a restatement"
+    assert not gate.same_claim(*NEGATION_FLIP_PAIR), "a negation flip is never a restatement"
+    assert not gate.same_claim(*GUARD_ONLY_NEGATION_PAIR)
+    assert gate.content(GUARD_ONLY_NEGATION_PAIR[0]) < gate.content(
+        GUARD_ONLY_NEGATION_PAIR[1]), (
+        "containment IS satisfied here, so the refusal can only be the raw-token "
+        "negation guard: without it the plain claim would be refused by its negation")
+    assert "not" not in g_cs and "no" not in g_cs, (
+        "`_CONTAIN_STOP` deliberately keeps negations: drop either word and the flip below "
+        "becomes a restatement, which is the data-loss direction this boundary exists to stop")
+    assert (gate.content(NEGATION_FLIP_PAIR[0])
+            ^ gate.content(NEGATION_FLIP_PAIR[1])) == frozenset({"no", "not"}), (
+        "each side keeps the negation the other one uses, which is why containment fails on "
+        "this pair at the set and the raw-token guard never gets the chance to")
+    assert not (gate.content(NEGATION_FLIP_PAIR[0]) <= gate.content(NEGATION_FLIP_PAIR[1])
+                or gate.content(NEGATION_FLIP_PAIR[1]) <= gate.content(NEGATION_FLIP_PAIR[0])), (
+        "neither content set contains the other here, so unlike GUARD_ONLY_NEGATION_PAIR this "
+        "pair is refused by containment itself and NOT by the negation guard")
+    grow_new, grow_old = TWO_WORD_GROWTH_PAIRS[0]
+    assert not gate.same_claim(grow_new, grow_old), (
+        "TWO words of its own is over `RESTATE_EXTRA`, so a fact with detail in it is "
+        "not refused by the shorter row it grows")
+    assert gate.same_claim(grow_old, grow_new), (
+        "and the containment really is asymmetric: read the SAME pair the other way, "
+        "the shorter text IS contained, so it is the growth that the cap is about")
+
+
+def test_the_number_pair_the_token_check_would_lose_is_still_written(tree, monkeypatch):
+    """Clause 2, end to end: a version row goes to djev and is written.
+
+    The logged P(restated) for this row was 0.0030, so the decision below the shipped
+    cutoff is ADD — the same outcome the log recorded on 2026-11-28, with djev asked
+    exactly once.
+    """
+    root = tree
+    new, old = OPENCLAW_VERSION_PAIRS[0]
+    _pool_row(root, old, category="general")
+    fake = _arm(monkeypatch, "noop", Djev(DIFFERENT))
+    verdict, decision = gate.gate_write(ENTITY, CAT, new, [], mode_="noop",
+                                        now_iso="2026-11-28T06:37:00", source_doc="x.md")
+    assert verdict == "add" and decision.reason == "below_threshold", decision.reason
+    assert len(fake.calls) == 1 and decision.asked, "djev answers what the rule cannot"
+    r = facts._fact_add({"entity": "openclaw", "category": CAT, "fact": new,
+                         "source_doc": "x.md"})
+    assert r.get("success") and not r.get("skipped"), r
+
+
+def test_a_negation_flip_reaches_djev_and_is_written(tree, monkeypatch):
+    """Clause 2 end to end on the negation side, from the logged pair.
+
+    A pair the rule refuses to answer is decided as it was before the rule existed:
+    at a sub-threshold P(restated) it is ADD. The stub returns the sub-threshold
+    distribution, so a refusal-to-fire that silently fell through to the old
+    `restated` cutoff would be caught here rather than in a week of logs.
+    """
+    root = tree
+    new, old = NEGATION_FLIP_PAIR
+    _pool_row(root, old, category="general")
+    fake = _arm(monkeypatch, "noop", Djev(SUB_THRESHOLD_RESTATED))
+    verdict, decision = gate.gate_write(ENTITY, "debug", new, [], mode_="noop",
+                                        now_iso="2026-11-28T06:37:00", source_doc="x.md")
+    assert verdict == "add", decision.reason
+    assert decision.reason == "below_threshold" and len(fake.calls) == 1
+
+
+def test_shadow_logs_the_identity_refusal_and_still_writes_the_fact(tree, monkeypatch):
+    """Clause 3: mode semantics unchanged for the NEW reason.
+
+    `shadow` was built to log a would-be suppression and write anyway. A reason that
+    costs no model call still has to pass through that same branch, and the shipped
+    mode branch in `gate_write` is untouched by this change.
+    """
+    root = tree
+    _pool_row(root, LEAK_2026_11_30[1], category=CAT)
+    fake = _arm(monkeypatch, "shadow", Djev(RESTATED))
+    r = facts._fact_add({"entity": ENTITY, "category": CAT, "fact": LEAK_2026_11_30[0],
+                         "source_doc": "projects/lloyd/channel-eval/ai-engineer.md"})
+    assert r.get("success") and not r.get("skipped"), "shadow writes"
+    # The stored row keeps its place at the top and the shadowed write lands after it —
+    # a shadow never removes, which is the whole reason `noop` mode exists.
+    assert [f["fact"] for f in _file_facts(root)] == [LEAK_2026_11_30[1],
+                                                      LEAK_2026_11_30[0]]
+    assert fake.calls == [], "shadow changes who answers, not whether the write lands"
+    row, = _log_rows()
+    assert (row["mode"], row["reason"], row["applied"], row["verdict"]) == (
+        "shadow", gate.RESTATE_REASON, "add", "noop"), row
+
+
+def test_a_voice_flip_is_refused_with_djev_down(tree, monkeypatch):
+    """Clause 3's other edge, and the one that runs NOW.
+
+    `noop` + djev unreachable has always failed open to ADD — that behaviour is
+    pinned by `test_a_failing_djev_leaves_the_write_exactly_as_today`, which
+    deliberately hands the gate a near-paraphrase the rule cannot answer. A pair the
+    rule CAN answer is refused with the engine down, because no engine is on its
+    path. That is also why the shipped fail-open node had to be re-pointed at a
+    different fixture text: a deterministic rule answers before the failure is ever
+    reached, and a node about failing open must ask about something openable.
+    """
+    root = tree
+    _pool_row(root, LEAK_2026_11_30_B[1], category=CAT)
+
+    def dead(state, questions, **kw):
+        return None
+    monkeypatch.setenv(gate.MODE_ENV, "noop")
+    monkeypatch.setattr(djev, "ask_sync", dead)
+    r = facts._fact_add({"entity": ENTITY, "category": CAT, "fact": LEAK_2026_11_30_B[0],
+                         "source_doc": "projects/lloyd/channel-eval/ai-engineer.md"})
+    assert r.get("skipped") and r["verdict"] == "noop", r
+    # `_fact_add` answers a human, in the shipped `_noop_result` wording that this
+    # round must not touch, and names the row it restates; the MACHINE reason the
+    # owed-check reads lives on the log row.
+    assert r["reason"].startswith("noop: this entity already holds the same claim"), r
+    assert r["restates"]["fact"] == LEAK_2026_11_30_B[1], r
+    row, = _log_rows()
+    assert row["reason"] == gate.RESTATE_REASON and row["asked"] is False, row
+
+
+def test_an_identity_refusal_expires_nothing_and_is_the_only_unasked_row_logged(tree,
+                                                                                monkeypatch):
+    """Clause 3's promise, measured on the store: a NOOP suppresses, never supersedes.
+
+    `noop` under #1487 stamps nothing — no `expired_at`, no `invalid_at` — and the
+    rule's verdict is NOOP in every mode, so the pool row it matched must come back
+    ACTIVE. `log_decision` also skipped every un-asked decision until #4842; the
+    identity refusal is the one exception, because a suppression that wrote no row
+    would make the leak look fixed in a log that recorded none of it. The node
+    asserts both halves: the refusal IS logged, and the plain `no_candidates` ADD is
+    still NOT.
+    """
+    root = tree
+    _pool_row(root, LEAK_2026_11_30_B[1], category=CAT)
+    fake = _arm(monkeypatch, "noop", Djev(RESTATED))
+    r = facts._fact_add({"entity": ENTITY, "category": CAT, "fact": LEAK_2026_11_30_B[0],
+                         "source_doc": "projects/lloyd/channel-eval/ai-engineer.md"})
+    assert r.get("skipped") and r["verdict"] == "noop", r
+    assert all(not (f.get("expired_at") or f.get("invalid_at")) for f in _rows()), (
+        "the rule must never supersede: clause 1 of #4842 refuses it a target's power")
+    assert fake.calls == [], "an un-asked verdict is still an un-asked verdict"
+    row, = _log_rows()
+    assert row["reason"] == gate.RESTATE_REASON and row["asked"] is False, row
+    r2 = facts._fact_add({"entity": ENTITY, "category": CAT,
+                          "fact": "Nothing in the pool resembles this sentence at all.",
+                          "source_doc": "x.md"})
+    assert r2.get("success"), r2
+    rows = _log_rows()
+    assert len(rows) == 1, "an un-asked ADD still costs the log nothing, as before"
+
+
+def test_the_four_voice_flip_leaks_the_log_recorded_all_decide_noop(tree, monkeypatch):
+    """Clause 4, verbatim: the four logged texts the item names — 2026-11-29, the two
+    11-30 rows, 2026-12-04 — replayed as the nightly writes they were and refused.
+    Driven through `_fact_add`, so the pool path, the narrow read and the store are
+    all in the frame, one category per replay so that narrow view (#4680 clause 6,
+    `read_pool=False`) holds exactly one candidate.
+
+    The other two post-landing rows the log holds are asserted in the same loop:
+    12-02, which DROPS a word, is refused; 11-28, which SWAPS one, is written. A node
+    carrying only the four would pass on a rule that swallowed the entity whole.
+    """
+    root = tree
+    fake = _arm(monkeypatch, "noop", Djev(RESTATED))
+    # The census is graded in two layers. Layer one is the rule itself, on all seven
+    # rows: six refusals, and the word swap NOT refused. Layer two replays the six
+    # refusals as the nightly writes they were; the swap's write-level boundary is
+    # `test_the_log_row_that_swapped_a_content_word_is_left_to_djev`, which puts it to
+    # a stubbed djev and asserts the ADD the log recorded.
+    for i, (new, old, refused, _logged_p) in enumerate(VOICE_FLIP_LEAKS):
+        assert gate.same_claim(new, old) is refused, (new, refused)
+        if not refused:
+            continue
+        cat = f"leak{i}"
+        _pool_row(root, old, category=cat, n=7)
+        r = facts._fact_add({"entity": ENTITY, "category": cat, "fact": new,
+                             "source_doc": "projects/lloyd/channel-eval/ai-engineer.md"})
+        assert (r.get("skipped"), r["verdict"]) == (True, "noop"), (new, r)
+        assert r["restates"]["fact"] == old, (new, r)
+        assert [f["fact"] for f in _facts_of(root / ENTITY / f"{ENTITY}-{cat}.md")] == [old], (
+            "the restatement never reached the file: only the row it restates is in it",
+            new)
+    assert fake.calls == [], "six refusals, zero model calls"
+    assert all(not (f.get("expired_at") or f.get("invalid_at")) for f in _rows()), (
+        "and nothing was expired on the way")
+
+
+def test_the_log_row_that_swapped_a_content_word_is_left_to_djev(tree, monkeypatch):
+    """The rule's own boundary, straight from the log. Six of the seven post-landing
+    `Recorded LLM step` writes are refusals; this one — 2026-11-28T19:38, which SWAPS
+    `job` for `workflow` — is neither side's subset, so djev still judges it and the
+    write lands as the log recorded. If this ever starts refusing, the rule has grown
+    past a voice flip into a different claim."""
+    root = tree
+    swap_new, swap_old = LEAK_2026_11_28_SWAP
+    assert gate.content(swap_new) - gate.content(swap_old) == {"workflow"}
+    assert gate.content(swap_old) - gate.content(swap_new) == {"job"}
+    _pool_row(root, swap_old, category="general")
+    fake = _arm(monkeypatch, "noop", Djev(SUB_THRESHOLD_RESTATED))
+    verdict, decision = gate.gate_write(ENTITY, CAT, swap_new, [], mode_="noop",
+                                        now_iso="2026-11-28T19:38:39", source_doc="x.md")
+    assert len(fake.calls) == 1 and decision.reason == "below_threshold", decision.reason
+    assert verdict == "add", "written, exactly as the log has it for that row"
+    assert gate.RESTATE_REASON not in (decision.reason or "")
+    # And the same node proves the cap that the swap does not need: at TWO added
+    # words the labelled replay's P rows are still djev's, not the rule's.
+    for grow_new, grow_old in TWO_WORD_GROWTH_PAIRS:
+        assert not gate.same_claim(grow_new, grow_old), grow_new
+def test_the_three_openclaw_version_rows_logged_on_2026_11_28_all_decide_add(tree,
+                                                                            monkeypatch):
+    """Clause 4, second half: the counter-example, replayed through the real gate.
+
+    All three rows the log recorded at 2026-11-28T06:37 state a version the
+    candidate does not, so none may be refused. The first two are the token-Jaccard-1.0
+    pair the item names; the third differs from its candidate in both version and
+    date. Each reaches djev and is decided by the shipped cutoff at the sub-threshold
+    probabilities the log holds (0.0030, 0.0021, 0.0002), which is the ADD the log
+    recorded.
+    """
+    root = tree
+    for i, (new, old) in enumerate(OPENCLAW_VERSION_PAIRS):
+        _pool_row(root, old, category="general", n=20 + i, entity="openclaw")
+    fake = _arm(monkeypatch, "noop", Djev(DIFFERENT))
+    for new, old in OPENCLAW_VERSION_PAIRS:
+        verdict, decision = gate.gate_write("openclaw", CAT, new, [], mode_="noop",
+                                            now_iso="2026-11-28T06:37:00", source_doc="x.md")
+        assert verdict == "add", (new, decision.reason)
+        assert decision.reason == "below_threshold" and decision.asked, decision
+    assert len(fake.calls) == len(OPENCLAW_VERSION_PAIRS)
+
+
+def test_the_identity_rule_moves_no_shipped_threshold_shortlist_schema_or_mode():
+    """Clause: the constants #4842 forbids changing, asserted at their shipped values.
+
+    The item's clause 3 keeps `NOOP_THRESHOLD`, `SHORTLIST_K`, the QUESTION schema and
+    option order, and `config.yaml knowledge_graph.write_gate.mode` unchanged in the
+    same commit. This rule decides BEFORE djev, so a threshold nudge is not what fixes
+    the leak — pinning the numbers here is what keeps a later edit from quietly
+    reaching for one instead. The shipped values, from the module and `config.yaml`:
+    0.8 / 0.3 / SHORTLIST_K 1 / SHORTLIST_FLOOR 0.30 / POOL_LIMIT 500, mode `noop`,
+    and the three options in the order `different`, `restated`, `superseded`.
+    """
+    assert gate.NOOP_THRESHOLD == 0.8 and gate.UPDATE_THRESHOLD == 0.3
+    assert gate.SHORTLIST_K == 1 and gate.SHORTLIST_FLOOR == 0.30
+    assert gate.POOL_LIMIT == 500 and gate.TIMEOUT_S == 3.0
+    assert list(gate.QUESTION["criteria"]) == ["different", "restated", "superseded"], (
+        "option ORDER is part of the frozen schema and the thresholds are calibrated "
+        "to it; a voice-flip rule must not need a re-calibration")
+    cfg = yaml.safe_load((ROOT / "config.yaml").read_text(encoding="utf-8"))
+    assert cfg["knowledge_graph"]["write_gate"]["mode"] == "noop"
+    assert SUB_THRESHOLD_RESTATED["restated"] < gate.NOOP_THRESHOLD, (
+        "the pair below is only a valid 'djev decided as today' fixture while it sits "
+        "under the cutoff")
+
+
+def test_the_architecture_page_records_the_identity_rule_and_the_second_cause():
+    """Clause 5: the page names the rule, what it ignores, and the unfixed cause.
+
+    Read as a check on the prose, because the next person who edits either side is
+    editing from memory. The section must say what the rule drops (articles, the
+    copula/auxiliary, the modals), what it keeps (every number, every negation), and
+    that it decides WITHOUT djev; and it must carry the second cause's measured
+    count — 265 post-landing rows logged `verdict=update` and applied `add`, because
+    an UPDATE degrades to ADD under `noop` and the older row is never expired.
+    """
+    doc = (ROOT / "architecture/knowledge-graph.md").read_text(encoding="utf-8")
+    sec = doc.split("### The paraphrase gate")[1].split("### Entity resolution")[0]
+    for phrase in ("restated_noop", "same_claim", "without asking djev",
+                   "265", "superseded", "_RESTATE_IGNORED"):
+        assert phrase in sec, phrase
+    assert "every number" in sec and "negation" in sec, "what the rule must keep"
+    assert "modal" in sec and "article" in sec, "what the rule ignores"
+    # The sentence this node exists to grade, and the one the last review refused. What used
+    # to sit here was `assert "test" in sec`, which cannot fail: the substring occurs dozens
+    # of times in the section as ordinary prose, so it proved nothing about the row it claimed
+    # to name — and the sentence it pointed at then said the 12-04T04:24 row `is still
+    # written`, which is the opposite of what `RESTATE_EXTRA = 1` does. So the check is now
+    # the claim itself, plus the code the claim has to agree with.
+    assert "adds the single content word `test`" in sec, (
+        "the section must name the 2026-12-04T04:24 row by what makes it the hard case")
+    assert "the rule refuses it" in sec, (
+        "and say which way the cap sends it, because `RESTATE_EXTRA = 1` answers this pair")
+    assert gate.same_claim(*LEAK_2026_12_04) is True, (
+        "the two sentences above are only honest while the code really does refuse the row "
+        "they say it refuses — if the cap moves, the page and this node move together")
+    assert "is still written" not in sec, (
+        "a sentence claiming the newest leak row survives the rule; it does not")
+    for needle in ("2026.3.23", "2026.3.2", "beta.2", "beta.3", "should not be"):
+        assert needle in sec, f"boundary row the rule must never reach, unnamed on the page: {needle}"
+    assert "1.0 under" in sec, (
+        "the page has to carry the `tokens()` Jaccard that makes the version rows the "
+        "warning case — it is the number that justifies `_ALNUM` over `tokens()`")
+
+
+def test_the_architecture_page_keeps_the_clauses_an_earlier_item_amended():
+    """The same section was amended by #4680 for two review advisories; keep them.
+
+    An edit to the section that drops the cross-category count or the
+    `jaccard == 1.0` sentence re-opens work that is already closed, so it is pinned
+    against deletion rather than trusted to the diff reader.
+    """
+    doc = (ROOT / "architecture/knowledge-graph.md").read_text(encoding="utf-8")
+    sec = doc.split("### The paraphrase gate")[1].split("### Entity resolution")[0]
+    assert "1,159 of the 1,188" in sec, "the restatement-class count #4680 put on the page"
+    assert "SHORTLIST_K = 1" in sec and "0.8" in sec, (
+        "the sentence saying the thresholds did not move — this round must keep it")
+    assert "21 active rows" in sec, "the 21-row figure #4680 recorded, not silently restated"

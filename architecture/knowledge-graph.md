@@ -461,6 +461,77 @@ retiring a row in a file the write holds no lock on. The interactive `fact_add` 
 passes `read_pool=False` and still judges its own category: the 0.8 cutoff was measured
 same-category, and widening it there is owed to whoever owns capture.
 
+**2026-12-04 (#4842): a restatement the gate refuses without asking djev at all.** #4680 widened the
+pool and its cross-category check did work — it NOOPed a `Recorded LLM step` restatement at
+p=0.935 on 2026-12-04 — yet that entity went 21→27 active rows in the five nights after the
+landing, one sentence from `ai-engineer.md` re-filed every night. The cause was not what the
+item said (`ask()` passing no `samples=`: re-asking the leaked 12-04T04:24 pair returns 0.825
+on today's auto policy, so it already suppresses; `samples=8` moves it +0.011) and no cutoff
+placement can fix it, because the class answers *below* 0.8: of the 1,264 post-landing writes
+whose normalised content equalled a shortlisted candidate's, **122 were written**, at
+P(restated) between 0.017 and 0.78. What those pairs change is voice — the extractor re-files
+one sentence prescriptively, and the tokens they differ on are `should` (67), `be` (55), `is`
+(47), `are` (20), `can` (15), with **0 differing in a digit**. So `decide()` now asks nothing:
+`same_claim(new, old)` compares each side's content words — everything `_ALNUM` finds minus
+`_RESTATE_IGNORED` — the articles, the copula and auxiliary, the prepositions and
+demonstratives `_CONTAIN_STOP` has always declared droppable for `contains`, plus the 13
+finite modals it lacked — and if every content word of the new fact is
+in the candidate's, the verdict is NOOP with reason **`restated_noop`** and `asked` false.
+What it keeps is what makes a fact new: every number, because
+`OpenClaw released version 2026.3.23 on 2026-03-24` beside
+`OpenClaw version 2026.3.2 was released on 2026-03-03` reaches token Jaccard **1.0** — the
+`len ≥ 3` floor in `tokens()` drops the version and date fragments, which is why this reads
+`_ALNUM` and why 121 of those 122 rows differ ONLY in a number that `tokens()` erases; and
+every negation, on the raw tokens as well as the content sets, since
+`_CONTAIN_STOP` deliberately holds negations out of its drop-list ("a negation is
+information") and 0 of the 443 rows with a Jaccard-1.0 candidate split across one. One
+One direction only, the new fact's content inside the candidate's, and only up to
+`RESTATE_EXTRA = 1` content word of its own. A write with TWO content words is over the cap
+and still goes to djev: `PARAPHRASE + " on every retry"`, which is what #4680's five-node
+fixture became — it was `+ " again"`, and the identity rule answers THAT shape in Python, so
+no rule can catch the leak and keep the old fixture. Where the cap sits is a chosen boundary,
+and it is the boundary this item's newest row sits on: all 122 measured rows agree on every
+content word, while the 12-04T04:24 row (`... A/B prompt ...` beside `... A/B test prompt
+...`) adds the single content word `test`, so read from the active row's side that one word
+is containment within the cap and **the rule refuses it**. `RESTATE_EXTRA = 0` would spare
+that row and nothing else, and the price of 1 is the shape #4680 chose to keep:
+`The failing test environment uses Python 3.12.13` beside `The test environment …`, a real
+difference, is refused by the rule too — pinned at the function, not by the writer.
+Measured on the 09-25 holdout (`replay_k1`): fires on 12 of 400 rows, every one of them
+labelled E or S, flipping no UPDATE, so **NOOP rightness holds at 76/77** while catching 4
+restatements djev had missed; over the post-landing log it refuses 549 of 4,603 written rows.
+It never expires: the target is named for the log line only, and `noop` mode stamps nothing.
+`log_decision` used to skip every un-asked decision, which would have made the leak look
+fixed in a log recording none of the refusals, so `restated_noop` is now the one un-asked row
+it writes.
+
+**The boundary rows, because `RESTATE_EXTRA` is a number and not a principle.** The rule must
+never reach these, and each is pinned at `same_claim`: the two `OpenClaw` version rows
+(2026.3.23 on 2026-03-24 beside 2026.3.2 on 2026-03-03) are **token Jaccard 1.0 under
+`tokens()`** — its `len ≥ 3` floor drops the version and date fragments, so the normaliser the
+gate already had cannot tell the two releases apart — while the `_ALNUM` sets this rule reads
+keep every digit, which is why `same_claim` is False on them; the
+`v2026.6.1-beta.2` / `-beta.3` row differs by one digit; the model-thinking row flips
+`no … should be` into `should not be`, where each side keeps the negation the other lacks, so
+their content sets differ by exactly `{'no', 'not'}` and containment fails at the set — the
+raw-token guard is a second belt, and the case only that belt saves is the pair whose plain
+sentence is content-contained inside its own negation (`The write gate is armed in shadow
+mode.` / `… is not armed …`). A row with two content words of its own is over the cap and goes
+to djev; the same row read the other way, as the shorter text contained in the longer, is
+refused — which is what shows the cap is about growth and not about length.
+
+**Still unaddressed, and now counted: the UPDATE that degrades to ADD.** Production runs
+`noop`, where a `superseded` verdict is applied as ADD (line above; `_apply_write`), so a
+claim that accretes one detail per night is *written* every night and its earlier rows are
+never retired — that mechanism, not the voice flip, is the second cause of the same 21→27
+trend, and it is the shape `test`-added 12-04 row has. Measured over the rows of
+`~/lloyd-data/_pipeline/vault-derived/fact-write-gate.jsonl` whose ISO `ts` prefix is at or
+after the #4680 landing (2026-11-28T18:35) through 2026-12-04, read on 2026-12-04: **265 rows**
+carry `verdict: "update"` with `applied: "add"` — that store is past the 1 MiB witness ceiling,
+so the count is an extract, not a whole-file `wc`. Fixing it means arming `on`, which the 402
+logged UPDATE verdicts do not authorise (see above) — so it belongs to whoever decides to
+measure the LloydMemEval `knowledge_update` gain, not to this round.
+
 ---
 
 ## What a fact carries

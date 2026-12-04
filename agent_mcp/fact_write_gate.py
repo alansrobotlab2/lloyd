@@ -21,10 +21,26 @@ on djev (`app/djev.py`), in three steps:
    P(restated) >= 0.8, and the 400-write holdout (`eval/measurements/
    fact-write-gate-2026-09-25.md`) was measured on one same-category candidate
    alone. What widening buys is the chance to be asked at all, never a softer cut.
-2. **One djev decision over the shortlist** — the lexical best candidate, one
+2. **A deterministic identity check first, with no model call (#4842).** If the new
+   fact and the lexical best candidate contain each other's content words once the
+   auxiliary/modal/article words of `_RESTATE_IGNORED` are dropped from both sides —
+   the new side allowed at most `RESTATE_EXTRA` word of its own — and the pair
+   agrees on every number and every negation, then the write restates a claim the
+   entity already holds and it is NOOP with djev never asked. `restated_noop` is
+   the reason; `djev.asked` stays False. This exists because the extractor re-files
+   one sentence in the prescriptive voice and djev reads `is` → `should be` as a new
+   claim: of 1,264 post-#4680 writes whose normalised token set equalled their
+   candidate's, 122 were written anyway, P(restated) on them ranging 0.017-0.78, so
+   no cutoff placement sees them. Containment rather than set equality because the
+   leak is never exactly equal: across the seven post-landing writes of
+   `Recorded LLM step`, three restate with a modal swapped and a word dropped, two
+   ADD one word (`worker`, `test`), one loses one (`test`), and one SWAPS a noun
+   (`job` → `workflow`) — which the last is, and stays djev's. Suppression of a POOL
+   row destroys nothing, which is #4680's own boundary.
+3. **One djev decision over the shortlist** — the lexical best candidate, one
    `choice` question (`QUESTION` below, negative option first, the ordering
    `eval/djev/schemas.py` measured better for pair questions).
-3. **A calibrated cutoff per verdict.** djev's probabilities are an ordering,
+4. **A calibrated cutoff per verdict.** djev's probabilities are an ordering,
    not a probability (`app/djev.py`'s module docstring: "a fixed 0.5 cutoff is
    meaningless"), so NOOP and UPDATE each carry their own threshold, measured on
    a hand-labelled replay (`eval/measurements/fact-write-gate-2026-09-25.md`).
@@ -177,6 +193,171 @@ def jaccard(a: frozenset[str], b: frozenset[str]) -> float:
     if not a or not b:
         return 0.0
     return len(a & b) / len(a | b)
+
+
+# ── the deterministic restatement rule (#4842) ───────────────────────────────
+
+#: `Decision.reason` for a write THIS rule refused. Kept distinct from djev's
+#: `restated p=...` so a reader of `fact-write-gate.jsonl` can separate a
+#: suppression decided in Python from one decided on the canvas — and from
+#: `below_threshold`, which is the reason every one of these rows logged on its
+#: way IN, on its way to being written.
+RESTATE_REASON = "restated_noop"
+
+#: How many content words the NEW fact may carry that the candidate does not, and
+#: still be called the same claim. The forward direction (the new fact's content
+#: wholly inside the candidate's) is the item's own class and needs no allowance:
+#: it adds nothing by construction. The REVERSE direction — the candidate inside
+#: the new fact — is what this number bounds, and ONE is forced by the data rather
+#: than chosen. The two leaks still running when this round opened are both of that
+#: shape: 2026-12-03T06:40 adds `worker`, 2026-12-04T04:24 adds `test`. Without this
+#: arm the entity keeps gaining a row every night and clause 4 of #4842 cannot be
+#: satisfied. Accuracy costs nothing by taking it: on the 09-25 labelled replay NOOP
+#: rightness is 76/77 with the arm and 76/77 without it (the single miss pre-existing
+#: and djev's own) and no UPDATE verdict is turned into a NOOP. It is not a licence
+#: to grow — at TWO added words the hand labels turn (rows 360 and 374 of that
+#: replay: `Self-diagnostics ... enabling faster triage` beside `... enabling
+#: automated responses`, and `MCP ... created by Ido Salomon ...` beside `MCP ... for
+#: agent context sharing`), and rightness falls to 76/78.
+#:
+#: THE PRICE, PAID IN #4680's FIXTURES: it pinned a one-word append as the shape the
+#: gate must NOT answer. That fixture and the 12-04 leak are structurally identical
+#: (token Jaccard 0.9231 each), so no rule can catch the leak and keep the fixture;
+#: #4680's five nodes are about the POOL and the MODES rather than about an append,
+#: so their fixture is now TWO words, which this cap leaves to djev.
+RESTATE_EXTRA = 1
+
+#: Words `same_claim` drops from BOTH sides before comparing: `_CONTAIN_STOP`,
+#: which `contains()` already declares to be "function words a paraphrase may drop
+#: without dropping information", plus the modals that list lacks. One
+#: normalisation for both of this module's paraphrase checks is the point of
+#: reusing it rather than inventing a narrower list — and the 2026-11-30T07:33
+#: leak is what a narrower list costs: that row restates the stored fact as `is TO
+#: be replayed` against `should be replayed`, and `to` is only in `_CONTAIN_STOP`.
+#: MEASURED class, not guessed: of the 1,264 post-#4680 writes whose normalised
+#: content equalled a shortlisted candidate's, 122 were written anyway, and the
+#: tokens those pairs disagreed on were `should` (67), `be` (55), `is` (47),
+#: `are` (20), `can` (15), `was` (8), with 0 rows differing in a digit. The class
+#: is one sentence re-filed in the prescriptive voice.
+#:
+#: What is NOT droppable is enforced separately, below, on the RAW tokens:
+#:   * every negation — `_RESTATE_NEGATION`. `_CONTAIN_STOP` itself holds `not`
+#:     and `no` out ("a negation is information") and this rule goes further,
+#:     refusing to fire at all when the two sides disagree about one;
+#:   * every number — `_DIGIT`, at any length;
+#:   * `and` / `or` are droppable only because containment does the rest: an added
+#:     `and` on the new side arrives with the conjunct it joins, and that content
+#:     word blocks the rule (`_CONTAIN_STOP` has always dropped them, for `contains`).
+#:
+#: Nothing of `tokens()` is used, because its `len >= 3` floor collapses the
+#: version and date fragments that make a fact new and its `_STOP` erases negation
+#: outright — `tokens("The write gate is not armed in shadow mode")
+#:  == tokens("The write gate is armed in shadow mode")` is True — which is exactly
+#: why this rule reads `_ALNUM`.
+_RESTATE_IGNORED = _CONTAIN_STOP | frozenset(
+    "am do does did will would shall should can could may might must".split())
+
+#: Words whose presence on one side and absence on the other is a change of claim,
+#: not a rewording. Checked on the RAW tokens, so ignoring a function word can
+#: never hide one.
+_RESTATE_NEGATION = frozenset(
+    "not no none never neither nor nobody nothing nowhere without".split())
+
+#: How many content words the NEW fact may carry that the candidate does not, and
+#: still be called the same claim. Read the two directions separately: NEW⊆OLD is
+#: the item's own class and is uncapped here only because it is a containment (the
+#: new fact adds nothing); OLD⊆NEW is allowed up to this number, and `0` would be
+#: set equality in both directions.
+#:
+#: ONE is forced by the data, not chosen. The two leaks that were still running
+#: when this round opened are both of that shape — 2026-12-03T06:40 adds `worker`,
+#: 2026-12-04T04:24 adds `test` — so a rule without this arm lets the entity keep
+#: gaining a row a night and clause 4 of the item cannot be satisfied. Accuracy
+#: costs nothing by taking it: on the 09-25 labelled replay NOOP rightness is
+#: 76/77 with the arm and 76/77 without it (the one miss pre-existing and djev's
+#: own), and no UPDATE verdict is flipped to NOOP. What it is NOT is a licence to
+#: grow: at TWO added words the labels turn (rows 360 and 374 of that replay,
+#: `Self-diagnostics ... enabling faster triage` beside `... enabling automated
+#: responses`, and `MCP ... created by Ido Salomon ...` beside `MCP ... for agent
+#: context sharing`), and rightness falls to 76/78.
+#:
+#: THE PRICE, PAID IN ANOTHER ITEM'S FIXTURES: #4680 pinned this shape as the one
+#: the gate must NOT answer — five nodes put `PARAPHRASE + " again"` to djev and
+#: assert the call happens. That fixture and the 2026-12-04 leak are the same
+#: structure (token Jaccard 0.9231 each), so no rule can keep both, and #4680's
+#: five nodes are about the POOL and the MODES, not about a one-word append; their
+#: fixture is now TWO words (`RESTAT_AIM`), which the cap leaves to djev.
+_DIGIT = re.compile(r"^\d")
+
+
+def content(text: str) -> frozenset[str]:
+    """What a sentence claims: every alphanumeric token except `_RESTATE_IGNORED`.
+
+    Numbers survive at any length and so does every negation — the two ways
+    `tokens()` silently throws away information.
+    """
+    return frozenset(w for w in _ALNUM.findall((text or "").lower())
+                     if w not in _RESTATE_IGNORED)
+
+
+def _agree_on_numbers_and_negations(new_raw: frozenset[str],
+                                    old_raw: frozenset[str]) -> bool:
+    """True when both texts carry exactly the same numbers and the same negations.
+
+    Containment alone would let `OpenClaw released version 2026.3.23 on
+    2026-03-24` into a store that holds `OpenClaw version 2026.3.2 was released on
+    2026-03-03` — a new version and a new date, and the second's content is a
+    subset of the first's — and would let `The write gate is armed` be refused as
+    a restatement of `The write gate is NOT armed`. Both are checked on the RAW
+    tokens, so no function word dropped by `_RESTATE_IGNORED` can hide them.
+    """
+    if {w for w in new_raw if _DIGIT.match(w)} != {w for w in old_raw if _DIGIT.match(w)}:
+        return False
+    return (new_raw & _RESTATE_NEGATION) == (old_raw & _RESTATE_NEGATION)
+
+
+def same_claim(new_text: str, old_text: str) -> bool:
+    """`new_text` is one claim that `old_text` already makes, worded differently.
+
+    The content words of the two — everything `_RESTATE_IGNORED` leaves after
+    articles, the copula/auxiliary and the modals are dropped — contain each other,
+    the new side carrying at most `RESTATE_EXTRA` words of its own, AND the pair
+    agrees on every number and every negation.
+
+    Forward is the item's own class, the extractor re-filing one sentence in
+    another voice and often a word shorter (`... can be replayed ...` beside `... is
+    replayed ...`). The reverse arm is what the two newest nights of the leak look
+    like — 2026-12-03 adds `worker`, 2026-12-04 adds `test` — so without it the
+    entity keeps gaining a row nightly; `RESTATE_EXTRA` and its measurement are
+    above. A write that grows by MORE than that word still goes to djev and is
+    judged there as an UPDATE, and a write that SWAPS a content word (`... without
+    running the full workflow` beside `... the full job`) is neither direction's
+    subset and is left to djev too.
+    """
+    new_raw, old_raw = frozenset(_ALNUM.findall((new_text or "").lower())), \
+        frozenset(_ALNUM.findall((old_text or "").lower()))
+    new_c = frozenset(w for w in new_raw if w not in _RESTATE_IGNORED)
+    old_c = frozenset(w for w in old_raw if w not in _RESTATE_IGNORED)
+    if not new_c or not old_c:
+        return False        # a sentence of nothing but function words proves nothing
+    if not _agree_on_numbers_and_negations(new_raw, old_raw):
+        return False
+    return (new_c <= old_c
+            or (old_c <= new_c and len(new_c - old_c) <= RESTATE_EXTRA))
+
+
+def restatement_of(fact_text: str, candidates: Sequence[Mapping]) -> int | None:
+    """The index of the shortlisted candidate this write restates, else None.
+
+    Only the shortlist is read, so this can fire on no write the gate was not
+    already going to put to djev: `SHORTLIST_FLOOR` and `SHORTLIST_K` stay the
+    gate's, no threshold moves, and the whole check is one pass over at most
+    `SHORTLIST_K` dicts with no model call and no store read.
+    """
+    for i, cand in enumerate(candidates):
+        if same_claim(fact_text, str(cand.get("fact") or "")):
+            return i
+    return None
 
 
 def mode() -> str:
@@ -363,6 +544,19 @@ def decide(entity: str, category: str, fact_text: str,
         cands = shortlist(fact_text, [*existing, *cross_category])
         if not cands:
             return Decision(reason="no_candidates")
+        same = restatement_of(fact_text, cands)
+        if same is not None:
+            # Decided in Python, so djev is never asked and `asked` stays False: the
+            # canvas would only add a second, noisier opinion on a question this
+            # check has already answered exactly. NOTHING is expired by this verdict
+            # in any mode — it is a NOOP, and under `noop` a NOOP suppresses and
+            # stamps nothing; `target` names the row for the caller's log line only.
+            c = cands[same]
+            return Decision(verdict="noop", reason=RESTATE_REASON,
+                            target={"fact_id": c.get("id") or c.get("fact_id"),
+                                    "fact": c.get("fact"),
+                                    "jaccard": c.get("jaccard")},
+                            candidates=cands)
         t0 = time.perf_counter()
         out = ask(entity, category, fact_text, cands, timeout=timeout)
         latency = (time.perf_counter() - t0) * 1e3
@@ -445,8 +639,15 @@ def _find(existing: list, target: Mapping | None):
 
 def log_decision(entity: str, category: str, fact_text: str, decision: Decision,
                  *, mode_: str, applied: str, source_doc: str | None = None) -> None:
-    """One jsonl row per asked decision, beside the store it judged."""
-    if not decision.asked:
+    """One jsonl row per decision the gate TOOK.
+
+    The un-asked ADDs (`no_candidates`, `djev_failed`, `error:*`) stay out of the
+    log: they are most of the writes and record nothing but a non-decision. Since
+    #4842 one un-asked verdict IS logged — a deterministic `restated_noop`, which
+    suppressed a write and is exactly the row the leak is measured by, so `asked`
+    alone cannot be the condition.
+    """
+    if not decision.asked and decision.reason != RESTATE_REASON:
         return
     try:
         from app.paths import FACT_WRITE_GATE_LOG
