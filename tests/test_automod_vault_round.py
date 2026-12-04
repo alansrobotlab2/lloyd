@@ -11668,3 +11668,297 @@ def test_a_re_timed_task_is_refused_even_in_the_run_that_just_completed_it(
     errors, _ = V.validate([TASK_REL])
     assert any("frequency" in e and "dispatch-affecting" in e for e in errors), errors
     assert any("status" in e for e in errors), errors
+
+
+# ======================================================================================
+# #4806 — the `LINE_CITE` ban at THIS door.
+#
+# #4718 built the ban and its matcher in `scripts/skill_lint.py::check_line_cites`, and wired
+# it into neither of Lloyd's two commit doors: at the base of this round
+# `git grep -n "check_line_cites" -- scripts/automod/` returned nothing (rc=1), and
+# `git log --oneline -S'check_line_cites'` carried exactly one commit, the ban itself. The one
+# reader of the rule was `tests/test_skill_lint_gates.py`, which scans the LIVE vault, so an
+# offence was reported hours after the write that made it rather than refused by it — which is
+# what happened on 2026-12-03: vault `7e0498a2e` (a nightly Knowledge Write) put
+# `app/sessions_io.py:297-298` into
+# `skills/nightly-reflection-knowledge-analysis/SKILL.md`, `automod_vault_land` validated it
+# and committed it, and `main` went red at the next round's `tests` rung on a diff nobody was
+# writing. These nodes are the door, not the report: they call `validate` on proposed bytes and
+# ask whether the landing is refused.
+#
+# Deliberately NOT asserted here, because both are rulings #4806 leaves open rather than
+# behaviour this round built: that a stale `LINE_CITE_EXEMPT` entry should fail anything (it is
+# reported today — clause 3's node pins that a vanished keep still does NOT refuse), and that
+# the ban should reach a skill's sibling `.md` (clause 4's node pins that it does not reach
+# them today, so a green scan here is "the served SKILL.md files are clean", never "the corpus
+# is clean").
+# ======================================================================================
+
+#: The offending text as the incident spelled it. The matcher
+# (`scripts/skill_lint.py::LINE_CITE_RE`) stops at the digits, so the cite it keys and prints
+# is `app/sessions_io.py:297` and the `-298` is the range's tail, not part of the finding.
+LC_CITED_BODY = """---
+name: {slug}
+---
+# {title}
+
+The list is built in `app/sessions_io.py:297-298`, which is where the slug is made.
+"""
+
+#: Same shape, no digits anywhere: the healthy twin every node below needs, so a refusal that
+#: would fire on ANY body cannot pass as "the door works".
+LC_CLEAN_BODY = """---
+name: {slug}
+---
+# {title}
+
+The list is built in `app/sessions_io.py::background_slug`, which is where the slug is made.
+"""
+
+
+def _cite_errors(errors):
+    """Just this door's line-cite refusals out of everything `validate` returned.
+
+    Filtering rather than asserting the whole list is what keeps these nodes about one rule:
+    a scratch vault can be refused by a neighbouring rail for a reason this item is not about,
+    and that must not read as the cite door working.
+    """
+    return [e for e in errors if "skill line cite" in e]
+
+
+def test_validate_refuses_a_skill_body_carrying_a_bare_line_cite(vault):
+    """#4806 clause 1: the proposed bytes are refused, and the refusal names both ends.
+
+    Before this round the same call returned `[]` — the measured red-before of the acceptance
+    check — because nothing between the write and the commit had ever read the ban. The
+    fixture's slug is asserted out of `LINE_CITE_EXEMPT` first: an exempt slug would make this
+    node pass on a refusal that was never asked for.
+    """
+    import scripts.skill_lint as sl
+
+    rel = "skills/foo/SKILL.md"
+    assert "foo" not in sl.LINE_CITE_EXEMPT, \
+        "an exempt fixture slug would make this node vacuous"
+    assert V.skill_line_cite_errors([rel]) == [], "the seeded body carries no cite"
+    _stage_text(vault, rel, LC_CITED_BODY.format(slug="foo", title="foo"))
+
+    errors, _buckets = V.validate([rel])
+    assert errors, "a bare line cite in a served SKILL.md must not be landable"
+    cites = _cite_errors(errors)
+    assert len(cites) == 1, cites
+    assert "app/sessions_io.py:297" in cites[0], \
+        "the refusal must name the cite it objects to"
+    assert rel in cites[0], "…and the file the author has to edit"
+    assert "#4718" in cites[0] and "LINE_CITE_EXEMPT" in cites[0], \
+        "the refusal must say which rule it is and the two ways out"
+
+
+def test_validate_lands_a_skill_whose_cite_skill_lint_carries(vault):
+    """#4806 clause 2: the exemption semantics are skill_lint's, not a matcher written here.
+
+    The same bytes are landed under the slug `LINE_CITE_EXEMPT` carries and refused under a slug
+    it does not, in one node — the pair is the proof this door delegates. A per-skill blanket
+    (or a copy of the matcher that forgot the map) fails one half or the other, and the map here
+    is the live one: `protected_paths.py:157` is the entry an author cannot remove, because the
+    bullet holding it cites the number as a dated witness.
+    """
+    import scripts.skill_lint as sl
+
+    carried = "skills/nightly-reflection-config/SKILL.md"
+    assert "protected_paths.py:157" in sl.LINE_CITE_EXEMPT["nightly-reflection-config"], \
+        "the exemption this node leans on is gone from the map"
+    body = ("---\nname: nightly-reflection-config\n---\n"
+            "# nightly-reflection-config\n\n"
+            "Front matter reached every skill at HEAD `cd201f9a` (protected_paths.py:157),\n"
+            "which is the evidence, not an anchor.\n")
+    assert sl.check_line_cites("nightly-reflection-config", body) == [], \
+        "skill_lint itself must find nothing, or the clause is about a different map"
+    _stage_text(vault, carried, body)
+    assert _cite_errors(V.validate([carried])[0]) == [], \
+        "a carried cite must land exactly as it does today"
+
+    # The same text under an uncarried slug is an offence: keyed per cite, per skill.
+    same_bytes = "skills/foo/SKILL.md"
+    _stage_text(vault, same_bytes, body.replace("nightly-reflection-config", "foo"))
+    cites = _cite_errors(V.validate([same_bytes])[0])
+    assert len(cites) == 1 and "protected_paths.py:157" in cites[0], cites
+
+
+def test_validate_does_not_refuse_a_carried_cite_whose_line_has_vanished(vault, monkeypatch):
+    """#4806 clause 3: staleness stays reported, so the door cannot refuse what it cannot fix.
+
+    `skill_lint.unlisted_line_cite_findings` adds exemptions whose cite has gone back into the
+    finding list, and `nightly-reflection-signals` sits in that state on the live corpus today —
+    so a door built on that filter would refuse the next nightly land of a file the round never
+    touched. The predicate here is `check_line_cites`, which only ever asks what the body
+    actually cites. The stale keep is still reported by its own helper, asserted below: this node
+    says the two questions stay separate, not that staleness is fine.
+    """
+    import scripts.skill_lint as sl
+
+    assert sl.LINE_CITE_EXEMPT.get("nightly-reflection-signals"), \
+        "the live stale-exemption state this node models is gone from the map"
+    monkeypatch.setitem(sl.LINE_CITE_EXEMPT, "foo", {"gone.py:5": "a keep whose line moved"})
+
+    rel = "skills/foo/SKILL.md"
+    _stage_text(vault, rel, LC_CLEAN_BODY.format(slug="foo", title="foo"))
+    assert [e["cite"] for e in sl.check_stale_line_cite_exemptions("foo",
+                                                                   (vault / rel).read_text())] \
+        == ["gone.py:5"], "the stale keep must still be REPORTED"
+
+    assert V.skill_line_cite_errors([rel]) == [], \
+        "a vanished exemption is not a cite the body carries"
+    assert _cite_errors(V.validate([rel])[0]) == [], \
+        "refusing a corpus state the landing cannot edit is the wedge this clause forbids"
+
+
+def test_the_cite_door_scopes_to_a_skill_body_and_nowhere_else(vault):
+    """#4806 clause 4: the selector is `skills/<slug>/SKILL.md`, and the same cite elsewhere is untouched.
+
+    Three neighbours carry the identical text: a skill's sibling `.md`, a `knowledge/` note, and
+    a deeper path that merely ends in `SKILL.md`. None is refused, and the fixture is proved
+    non-vacuous by the fourth write — the same body as a served `SKILL.md`, which IS refused.
+    That asymmetry is the known scope limit, not an oversight: `check_line_cites` is handed one
+    file's content, so widening to siblings is #4806's open ruling and a clean scan of this door
+    may be reported only as the served SKILL.md files being clean.
+    """
+    cited = LC_CITED_BODY
+    sibling = _stage_text(vault, "skills/foo/step-1-detail.md",
+                          cited.format(slug="foo", title="step 1"))
+    note = _stage_text(vault, "knowledge/cited.md",
+                       "---\ntype: reference\n---\n# cited\n\n"
+                       "See `app/sessions_io.py:297-298` for the slug.\n")
+    deep = _stage_text(vault, "skills/foo/nested/SKILL.md",
+                       cited.format(slug="nested", title="nested"))
+
+    for rel in (sibling, note, deep):
+        assert V.skill_line_cite_errors([rel]) == [], f"{rel} is outside the ban's scope"
+        assert _cite_errors(V.validate([rel])[0]) == [], f"{rel} must not be refused by it"
+
+    served = _stage_text(vault, "skills/zaz/SKILL.md", cited.format(slug="zaz", title="zaz"))
+    assert len(_cite_errors(V.validate([served])[0])) == 1, \
+        "a fixture nothing would have refused makes the three assertions above worthless"
+
+
+def test_the_one_argument_validate_callers_still_reach_the_cite_door(vault, capsys):
+    """#4806 clause 5's in-repo half: `validate(paths)` with no session_id, CLI included.
+
+    `tests/test_okf_type_taxonomy.py` and the `validate` subcommand at the bottom of
+    `vault_round.py` both call it with one positional argument, so the door has to sit behind
+    that signature too and the CLI has to report the refusal rather than wave it through. The
+    rest of clause 5 is the three-file run itself, cited in the round report.
+    """
+    rel = "skills/foo/SKILL.md"
+    _stage_text(vault, rel, LC_CITED_BODY.format(slug="foo", title="foo"))
+
+    errors, _buckets = V.validate([rel])          # one argument, exactly as those callers do
+    assert len(_cite_errors(errors)) == 1, errors
+
+    rc = V.main(["validate", rel])
+    out = json.loads(capsys.readouterr().out)
+    assert rc == 1 and out["ok"] is False, out
+    assert any("app/sessions_io.py:297" in e for e in out["errors"]), out
+
+    _stage_text(vault, rel, LC_CLEAN_BODY.format(slug="foo", title="foo"))
+    assert V.main(["validate", rel]) == 0, capsys.readouterr().out
+
+
+def test_the_validate_subprocess_refuses_the_cite_as_a_real_process(vault):
+    """#4806 clause 5's other caller, across its actual process boundary.
+
+    `python -m scripts.automod.vault_round validate <path>` is a separate interpreter: it
+    re-imports this module in the child, so the child's own module-level `VAULT` would be the
+    live vault unless the documented override names the scratch one — which is what
+    `LLOYD_VAULT_ROOT` is for, and why the child is pointed rather than patched. A refusal
+    that only existed inside this process would be a refusal the CLI keeps printing `ok: true`
+    for, so both halves are measured on the exit code and the JSON, not on an in-process call.
+    """
+    rel = _stage_text(vault, "skills/foo/SKILL.md",
+                      LC_CITED_BODY.format(slug="foo", title="foo"))
+    env = {**os.environ, "LLOYD_VAULT_ROOT": str(vault), "PYTHONPATH": str(repo())}
+
+    def run():
+        return subprocess.run(
+            [sys.executable, "-m", "scripts.automod.vault_round", "validate", rel],
+            cwd=str(repo()), env=env, capture_output=True, text=True)
+
+    bad = run()
+    assert bad.returncode == 1, (bad.returncode, bad.stdout, bad.stderr)
+    payload = json.loads(bad.stdout)
+    assert payload["ok"] is False, payload
+    assert any("app/sessions_io.py:297" in e and rel in e for e in payload["errors"]), payload
+
+    _stage_text(vault, rel, LC_CLEAN_BODY.format(slug="foo", title="foo"))
+    good = run()
+    assert good.returncode == 0, (good.returncode, good.stdout, good.stderr)
+    assert json.loads(good.stdout)["ok"] is True, good.stdout
+
+
+def test_a_knowledge_write_landing_a_bare_line_cite_never_reaches_the_commit(
+        livevalidatorvault):
+    """#4806 clause 1 at the route the incident actually took, through the real loader.
+
+    Vault `7e0498a2e` was not a `validate` call, it was a land: the nightly wrote the cite into
+    an existing served `SKILL.md` and asked the loop to commit it. So this node writes those
+    bytes into the scratch vault's own skill and calls `V.land`, through
+    `livevalidatorvault` — the fixture that leaves the loader subprocess unmocked, because the
+    incident crossed that boundary and a mocked one could not have missed the ban. Asserted:
+    the raise names the cite and the path; the commit did not happen; the ledger row for the
+    refusal carries the cite as its error, so the ledger can answer "which skill, on what"; and
+    the working tree is back at HEAD's text, which is what makes a refusal recoverable rather
+    than an edit the loop made on the writer's behalf.
+    """
+    rel = "skills/foo/SKILL.md"
+    seeded = (livevalidatorvault / rel).read_text(encoding="utf-8")
+    (livevalidatorvault / rel).write_text(
+        LC_CITED_BODY.format(slug="foo", title="foo"), encoding="utf-8")
+
+    with pytest.raises(V.VaultRoundError) as e:
+        V.land([rel], "nightly: knowledge write 2026-12-03")
+    msg = str(e.value)
+    assert "app/sessions_io.py:297" in msg and rel in msg, msg
+
+    assert git(livevalidatorvault, "show", f"HEAD:{rel}").stdout == seeded, \
+        "the cite must not be in the commit the refused land did not make"
+    assert (livevalidatorvault / rel).read_text(encoding="utf-8") == seeded, \
+        "the revert leaves HEAD's text, not an edited body"
+    ev = _events("vault_land")[-1]
+    assert ev["ok"] is False and ev["paths"] == [rel], ev
+    assert any("skill line cite" in x for x in ev["errors"]), ev
+
+
+def test_the_live_stale_slug_lands_with_every_vanished_keep_through_the_door(vault):
+    """#4806 clause 3's live subject: the slug the corpus is stale on today, at the door.
+
+    `nightly-reflection-signals` is the skill whose carried cites no longer match its body
+    (measured 2026-12-03: three vanished keeps, reported and never failed). This node puts that
+    slug's REAL exemption state — read from the shipped map, not a synthetic one — in front of
+    `validate`: a body that carries none of those cites is the exact stale shape, so every one
+    of its keeps is stale by construction. The reporter must say so and the door must stay
+    silent. Were this rail built on `unlisted_line_cite_exemptions()` rather than
+    `check_line_cites`, the second assertion would fail and the next nightly to touch that
+    file would be refused for a corpus state it cannot edit.
+
+    The assertion on the reporter is a count of that slug's own carries, never a fixed number:
+    removing a keep from the map shrinks this body's staleness with it, and only a keep ADDED
+    to a body the door refuses can redden this node.
+    """
+    import scripts.skill_lint as sl
+
+    slug = "nightly-reflection-signals"
+    carries = sl.LINE_CITE_EXEMPT.get(slug) or {}
+    assert carries, f"{slug} no longer carries anything, so this node models nothing"
+    rel = f"skills/{slug}/SKILL.md"
+    body = _stage_text(vault, rel, LC_CLEAN_BODY.format(slug=slug, title=slug))
+    text = (vault / rel).read_text(encoding="utf-8")
+
+    stale = sl.check_stale_line_cite_exemptions(slug, text)
+    assert len(stale) == len(carries), \
+        f"every carried cite is stale for this body, so the reporter saw {len(stale)} of " \
+        f"{len(carries)}: {stale}"
+    assert sl.check_line_cites(slug, text) == [], \
+        "the matcher itself must find nothing for the body the door is handed"
+    assert V.skill_line_cite_errors([body]) == [], \
+        "staleness is reported, not refused — the wedge this clause forbids"
+    assert _cite_errors(V.validate([body])[0]) == [], \
+        f"a stale keep must never block a land: {_cite_errors(V.validate([body])[0])}"
