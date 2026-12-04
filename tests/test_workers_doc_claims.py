@@ -6028,3 +6028,58 @@ def test_workers_md_probe_canary_row_shows_the_command_the_source_runs():
     assert shown == [seeds.group(1)], (
         f"architecture/workers.md's row shows --seeds {shown} while the source runs "
         f"{_probe_source.COMMAND!r}")
+
+
+#: §Intake's youtube-digest passage as it stood before #4837, kept verbatim so the
+#: bans below can be shown to bite rather than to guard a phrase the retired text
+#: never contained — the vacuity control this file applies to its other rails.
+YOUTUBE_DIGEST_BEFORE_4837 = """It also carries a keyframe
+leg that has not reached that design: `--frames` samples up to
+`MAX_FRAMES_PER_VIDEO` (24) frames and OCRs their on-screen text into
+`onscreen.jsonl` through loopback vision requests (`VISION_MODEL_ALIAS =
+"primary"`), which the digest prompt renders as its `onscreen:` field. Measured
+negative on 2026-11-26 — contamination 57 vs 0, missing 202 vs 196, +25 prompt
+tokens per bundle — and ruled for removal rather than tuning; nothing in the
+queue path calls the leg, but 14 production bundles carry a sidecar as of
+2026-11-27, so those re-digest carrying the field today."""
+
+#: The live-description tokens of the removed leg. Each is something a reader could
+#: act on — a flag to type, a constant to quote, a count of bundles that "still"
+#: carry the field — which is what makes a stale passage dangerous here rather than
+#: merely untidy: running the flag is how the sidecar comes back.
+LEG_DESCRIPTION_TOKENS = (
+    "onscreen", "--frames", "MAX_FRAMES_PER_VIDEO", "VISION_MODEL_ALIAS",
+    "carry a sidecar", "14 production bundles",
+)
+
+
+def test_the_youtube_digest_passage_documents_no_keyframe_leg():
+    """#4837: §Intake stops describing a leg that no longer exists, and says where it went.
+
+    The passage used to tell a reader that the monitor "carries a keyframe leg", that
+    `--frames` samples up to `MAX_FRAMES_PER_VIDEO` (24) frames and OCRs their text into
+    `onscreen.jsonl` through loopback vision requests, and — already false when it was
+    last read — that "14 production bundles carry a sidecar as of 2026-11-27, so those
+    re-digest carrying the field today". #4823 renamed all 14 to
+    `onscreen.jsonl.measured-off`, which is what made that sentence a lie; #4837 then
+    deleted the leg, its CLI flags, its ffmpeg seam and the `onscreen:` prompt field it
+    fed. A live-tense flag in the doc is the failure mode, because the doc is where an
+    operator learns the flag exists and typing it is how the sidecar the digest reads
+    gets re-created.
+
+    The page's own rule allows an intentional absence exactly one "was removed in #N"
+    sentence, so the positive half pins that sentence and its measurement date: the
+    negative result is the reason the leg is gone, and it has to stay findable from the
+    section that used to advertise the leg.
+    """
+    sec5 = " ".join(_section(SEC5).split())
+    for token in LEG_DESCRIPTION_TOKENS:
+        assert token in " ".join(YOUTUBE_DIGEST_BEFORE_4837.split()), (
+            f"{token!r} is not in the retired passage, so banning it bans nothing")
+    for token in LEG_DESCRIPTION_TOKENS:
+        assert token not in sec5, (
+            f"§Intake documents the removed leg again: {token!r}")
+    assert "removed in #4837" in sec5, (
+        "the passage lost the one sentence that says where the leg went")
+    assert "2026-11-26" in sec5, (
+        "the passage no longer names the paired run that measured the leg negative")

@@ -1179,16 +1179,11 @@ there would improve Lloyd.
 
 The split is the design. `scripts/youtube_channel_monitor.py` is the
 deterministic half — the `CHANNELS` registry, `seen.json`, listing uploads,
-fetching the transcript and metadata into a bundle. It also carries a keyframe
-leg that has not reached that design: `--frames` samples up to
-`MAX_FRAMES_PER_VIDEO` (24) frames and OCRs their on-screen text into
-`onscreen.jsonl` through loopback vision requests (`VISION_MODEL_ALIAS =
-"primary"`), which the digest prompt renders as its `onscreen:` field. Measured
-negative on 2026-11-26 — contamination 57 vs 0, missing 202 vs 196, +25 prompt
-tokens per bundle — and ruled for removal rather than tuning; nothing in the
-queue path calls the leg, but 14 production bundles carry a sidecar as of
-2026-11-27, so those re-digest carrying the field today. This source is the
-judgement half.
+fetching the transcript and metadata into a bundle, which is transcript and
+metadata only; the keyframe leg that also sampled frames and OCR'd them rode
+beside that half from `e30ce7083` (2026-11-08) and was removed in #4837, having
+measured negative against the transcript-only arm on 2026-11-26. This source is
+the judgement half.
 
 - **The script owns the retry, not the queue.** A failed session is reported
   back with `--fail`, which counts the attempt in `seen.json`, and

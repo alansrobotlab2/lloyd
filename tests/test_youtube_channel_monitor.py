@@ -821,390 +821,6 @@ def test_the_backfill_reads_bundles_on_disk_and_only_completed_videos(monkeypatc
 
 
 
-# ── #3983: the keyframe leg — sampling, the frame stage, and its failure ─────
-#
-# All offline: `--frames=<id>` is the only entry, and nothing in `--fetch`, the
-# source job or the digest reaches any of it. What is pinned is the contract with
-# ffmpeg (one seeked JPEG pass per timestamp, scaled to the resolution cap), the
-# cap as a token budget, and the shape of a failure — a video with no downloadable
-# media must leave the bundle exactly as it was and `seen.json` untouched.
-
-def _frame_bundle(vid="vid1", **extra):
-    """A published bundle on disk (meta.json + transcript.txt); returns its dir."""
-    bdir = Path(M.bundle_dir(vid))
-    bdir.mkdir(parents=True, exist_ok=True)
-    meta = {"video_id": vid, "title": "A Talk", "published": "20261109",
-            "url": f"https://www.youtube.com/watch?v={vid}",
-            "bundle_dir": str(bdir),
-            "meta_path": str(bdir / "meta.json"),
-            "transcript_path": str(bdir / "transcript.txt"),
-            "transcript_words": 900, "transcript_lines": 40}
-    meta.update(extra)
-    (bdir / "meta.json").write_text(json.dumps(meta, indent=2) + "\n")
-    (bdir / "transcript.txt").write_text("hello world\n")
-    return bdir
-
-
-def _run_frames_cli(argv):
-    """Run main() with argv, capture stdout. Returns (stdout, exception or None)."""
-    buf = io.StringIO()
-    saved = sys.argv
-    sys.argv = ["youtube_channel_monitor.py", *argv]
-    try:
-        with redirect_stdout(buf):
-            M.main()
-        return buf.getvalue(), None
-    except SystemExit as exc:          # argparse usage error, or a non-zero exit
-        return buf.getvalue(), exc
-    finally:
-        sys.argv = saved
-
-
-def test_sample_frame_timestamps_takes_one_frame_per_scene_change(tmp_path):
-    """≥ 2 detected cuts → exactly those timestamps, sorted and de-duplicated."""
-    seen = []
-
-    def probe(path, threshold, log):
-        seen.append((path, threshold))
-        return [12.5, 2.0, 12.5, 40.0]
-
-    got = M.sample_frame_timestamps("/tmp/x.mp4", duration=300.0, probe=probe)
-    assert got == [2.0, 12.5, 40.0], "one per change, ascending, no duplicate"
-    assert seen == [("/tmp/x.mp4", M.SCENE_THRESHOLD)], "probed once, at the threshold"
-
-
-@pytest.mark.parametrize("cuts", [[], [7.0]], ids=["no-cuts", "one-cut-only"])
-def test_sample_frame_timestamps_falls_back_to_a_uniform_30s_grid(cuts):
-    """Fewer than 2 cuts is the uniform regime — one cut is not a scene list.
-
-    A single cut tells you where *a* change was, not where the slides are, so the
-    grid is the honest answer and the pass still sees a whiteboard at 30 s.
-    """
-    got = M.sample_frame_timestamps("/tmp/x.mp4", duration=100.0,
-                                    probe=lambda p, t, l: list(cuts))
-    assert got == [0.0, 30.0, 60.0, 90.0]
-
-
-def test_sample_frame_timestamps_uniform_grid_stops_at_the_cap():
-    """10 hours at 30 s is 1200 frames; the cap is 24, and the cap wins.
-
-    The cap is a token budget, not a preference: 1300 estimated tokens per frame on
-    the primary's ViT against a 20-image-per-request ceiling.
-    """
-    assert M.MAX_FRAMES_PER_VIDEO == 24
-    got = M.sample_frame_timestamps("/tmp/x.mp4", duration=36000.0)
-    assert len(got) == 24 and got[0] == 0.0 and got[-1] == 690.0
-
-
-def test_sample_frame_timestamps_caps_the_scene_branch_too():
-    """The scene regime is capped by the same rule, keeping the earliest cuts."""
-    many = [float(i) for i in range(100)]
-    got = M.sample_frame_timestamps("/tmp/x.mp4", duration=1e6, cap=5,
-                                    probe=lambda p, t, l: many)
-    assert got == [0.0, 1.0, 2.0, 3.0, 4.0] and len(got) == 5
-
-
-def test_sample_frame_timestamps_without_a_duration_samples_frame_zero_only():
-    """Unknown duration bounds nothing, so the pass takes one frame, not zero.
-
-    Zero frames would make the caller report failure on a short clip that is
-    simply unprobeable; one frame is a real, if thin, answer.
-    """
-    assert M.sample_frame_timestamps("/tmp/x.mp4", duration=0.0,
-                                     probe=lambda p, t, l: []) == [0.0]
-
-
-def test_probe_scene_changes_escapes_the_filter_comma_and_parses_stamps(monkeypatch):
-    """The lavfi graph must survive argv, and ffprobe's framing lines must not.
-
-    `gt(scene\\,0.3)` needs the backslash because a bare comma would separate
-    filters instead of arguments; an unescaped graph fails to parse and every video
-    silently degrades to the uniform grid.
-    """
-    calls = []
-
-    class R:
-        returncode, stdout = 0, "frame=\n12.5\nframe=\n40\njunk\n"
-
-    def fake_run(cmd, **kw):
-        calls.append(cmd)
-        return R()
-
-    monkeypatch.setattr(M.subprocess, "run", fake_run)
-    assert M.probe_scene_changes("/tmp/a b.mp4") == [12.5, 40.0]
-    cmd = calls[0]
-    assert cmd[-1] == "movie=/tmp/a b.mp4,select=gt(scene\\,0.3)", \
-        "the lavfi graph is ffprobe's LAST argument and its ONLY input"
-    assert "/tmp/a b.mp4" not in cmd, (
-        "the graph IS the filename under -f lavfi, so naming the file again is a "
-        "SECOND input: ffmpeg n9.0.2 exits 1 with \"provided as input filename, but "
-        "'movie=…' was already specified\", and rc != 0 is indistinguishable from a "
-        "genuinely scene-free video — the scene branch would vanish on every video "
-        "with nothing printed but a uniform grid")
-
-
-def test_probe_scene_changes_returns_empty_list_when_ffprobe_fails(monkeypatch):
-    """A missing ffprobe degrades to uniform sampling; it must not raise."""
-    def boom(cmd, **kw):
-        raise OSError("ffprobe: command not found")
-
-    monkeypatch.setattr(M.subprocess, "run", boom)
-    assert M.probe_scene_changes("/tmp/x.mp4") == []
-    assert M.probe_duration("/tmp/x.mp4") == 0.0
-
-
-def test_extract_frames_runs_one_seeked_scaled_jpeg_pass_per_timestamp(tmp_path,
-                                                                      monkeypatch):
-    """The ffmpeg boundary: `-ss <ts> -i <media> -frames:v 1`, scaled to the cap.
-
-    Irregular scene-change timestamps rule out a single `fps=` filter pass, and a
-    frame that fails to extract drops out of the rows rather than failing the deck.
-    """
-    calls, out_dir = [], tmp_path / "frames"
-
-    class R:
-        returncode, stderr = 0, ""
-
-    def fake_run(cmd, **kw):
-        calls.append(cmd)
-        if len(calls) == 2:
-            return R()                      # the middle timestamp fails to seek
-        target = Path(cmd[-1])
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(b"\xff\xd8\xff")
-        return R()
-
-    monkeypatch.setattr(M.subprocess, "run", fake_run)
-    rows = M.extract_frames("/tmp/x.mp4", [0.0, 30.0, 60.0], str(out_dir))
-    assert [r["path"] for r in rows] == ["frames/000.jpg", "frames/002.jpg"], \
-        "the failed frame is skipped, not zero-filled"
-    assert [r["ts"] for r in rows] == [0.0, 60.0]
-    first = calls[0]
-    assert first[first.index("-ss") + 1] == "0.0"
-    assert first[first.index("-frames:v") + 1] == "1"
-    scale = [a for a in first if a.startswith("scale=")][0]
-    assert f"{M.FRAME_RESOLUTION_CAP}:{M.FRAME_RESOLUTION_CAP}" in scale, \
-        "sampled at the recorded resolution cap, downscales only"
-    assert "-y" in first and not any("base64" in a for a in first)
-
-
-def test_frame_stage_writes_frames_manifest_and_meta_block(tmp_path, monkeypatch):
-    """`--frames=<id>` success path: frames/, frames.jsonl, and the meta.json block.
-
-    The manifest row is a path under the bundle plus a timestamp in seconds and
-    nothing else — it is how a later reader knows which frame said what without
-    putting a frame in a prompt. The meta block records count, ffmpeg version and
-    resolution cap because all three change what "found no literals" will mean.
-    """
-    bdir = _frame_bundle("vidA")
-    media = tmp_path / "media" / "vidA.mp4"
-    media.parent.mkdir(parents=True)
-    media.write_bytes(b"video-bytes")
-    monkeypatch.setattr(M, "MEDIA_DIR", str(tmp_path / "media"))
-    monkeypatch.setattr(M, "fetch_media",
-                        lambda vid, url, log=print: (str(media), None))
-    monkeypatch.setattr(M, "probe_duration", lambda p, log=print: 90.0)
-    monkeypatch.setattr(M, "probe_scene_changes",
-                        lambda p, threshold=0.3, log=print: [10.0, 40.0])
-    monkeypatch.setattr(M, "ffmpeg_version", lambda log=print: "7.1.1")
-
-    def fake_extract(media_path, stamps, frames_dir, **kw):
-        Path(frames_dir).mkdir(parents=True, exist_ok=True)
-        rows = []
-        for i, ts in enumerate(stamps):
-            Path(frames_dir, f"{i:03d}.jpg").write_bytes(b"\xff\xd8\xff")
-            rows.append({"path": f"frames/{i:03d}.jpg", "ts": ts})
-        return rows
-
-    monkeypatch.setattr(M, "extract_frames", fake_extract)
-    summary, reason = M.run_frame_stage("vidA", log=lambda s: None)
-    assert reason is None and summary["frames"] == 2
-    assert summary["sampling"] == "scene-changes", "2 cuts is the scene regime"
-
-    rows = [json.loads(l) for l in
-            (bdir / "frames.jsonl").read_text().splitlines() if l.strip()]
-    assert rows == [{"path": "frames/000.jpg", "ts": 10.0},
-                    {"path": "frames/001.jpg", "ts": 40.0}]
-    assert sorted(p.name for p in (bdir / "frames").iterdir()) == \
-        ["000.jpg", "001.jpg"]
-
-    meta = json.loads((bdir / "meta.json").read_text())
-    block = meta["frames"]
-    assert block["count"] == 2
-    assert block["ffmpeg_version"] == "7.1.1"
-    assert block["resolution_cap_px"] == M.FRAME_RESOLUTION_CAP == 1280
-    assert block["cap_per_video"] == 24
-    assert block["manifest"] == "frames.jsonl" and block["directory"] == "frames/"
-    assert meta["transcript_path"] == str(bdir / "transcript.txt"), \
-        "a successful frame pass still leaves the transcript fields alone"
-    assert not media.exists(), "MEDIA_KEEP is False: the video is not the artifact"
-
-
-def test_frame_stage_writes_the_uniform_sampling_mode_in_meta(tmp_path, monkeypatch):
-    """One cut recorded as `uniform-30s`, so a reader knows the grid, not a slide."""
-    bdir = _frame_bundle("vidB")
-    media = tmp_path / "media" / "vidB.mp4"
-    media.parent.mkdir(parents=True)
-    media.write_bytes(b"video-bytes")
-    monkeypatch.setattr(M, "MEDIA_DIR", str(tmp_path / "media"))
-    monkeypatch.setattr(M, "fetch_media",
-                        lambda vid, url, log=print: (str(media), None))
-    monkeypatch.setattr(M, "probe_duration", lambda p, log=print: 95.0)
-    monkeypatch.setattr(M, "probe_scene_changes",
-                        lambda p, threshold=0.3, log=print: [20.0])
-    monkeypatch.setattr(M, "ffmpeg_version", lambda log=print: "7.1.1")
-
-    def fake_extract(media_path, stamps, frames_dir, **kw):
-        Path(frames_dir).mkdir(parents=True, exist_ok=True)
-        return [{"path": f"frames/{i:03d}.jpg", "ts": ts}
-                for i, ts in enumerate(stamps)]
-
-    monkeypatch.setattr(M, "extract_frames", fake_extract)
-    summary, reason = M.run_frame_stage("vidB", log=lambda s: None)
-    assert reason is None and summary["sampling"] == "uniform-30s"
-    rows = [json.loads(l) for l in
-            (bdir / "frames.jsonl").read_text().splitlines() if l.strip()]
-    assert [r["ts"] for r in rows] == [0.0, 30.0, 60.0, 90.0]
-
-
-def test_frame_stage_on_unfetchable_media_writes_nothing(tmp_path, monkeypatch):
-    """Media failure: no frames/, no frames.jsonl, meta.json byte-identical.
-
-    This is the clause that keeps the arm honest — a bundle whose video cannot be
-    downloaded must be indistinguishable from a bundle the arm never touched, or a
-    digest run would see a frames block and reason about an absent screen.
-    """
-    bdir = _frame_bundle("vidC")
-    before = (bdir / "meta.json").read_bytes()
-
-    def failing_fetch(vid, url, log=print):
-        return "", "yt-dlp exited 1: video unavailable"
-
-    monkeypatch.setattr(M, "fetch_media", failing_fetch)
-    monkeypatch.setattr(M, "probe_duration",
-                        lambda p, log=print: pytest.fail("probed after a failed fetch"))
-    summary, reason = M.run_frame_stage("vidC", log=lambda s: None)
-    assert summary is None
-    assert "media unavailable" in reason and "video unavailable" in reason
-    assert not (bdir / "frames").exists(), "no frames/ directory"
-    assert not (bdir / "frames.jsonl").exists(), "no frame manifest"
-    assert (bdir / "meta.json").read_bytes() == before, \
-        "meta.json untouched: transcript fields and everything else"
-
-
-def test_frames_cli_exits_zero_and_leaves_seen_json_untouched(tmp_path, monkeypatch):
-    """`--frames=<id>` on unfetchable media: exit 0, the reason in the output, state dead.
-
-    A video with no downloadable media is a fact about that video, not a failed
-    command — and this pass has no status to advance, so `seen.json` must be
-    byte-identical afterwards. Were it written, a diagnostic run would move a
-    video's digest state, which is the difference between a leg and a second
-    ingest path.
-    """
-    # Configure the channel main() will configure FIRST, so the bundle and the
-    # seen.json seeded here are the ones the pass actually reads — not sibling
-    # files under another channel's sandbox that were never in play.
-    M.configure(M.DEFAULT_CHANNEL)
-    bdir = _frame_bundle("vidD")
-    M.save_state(_state(vidD={"status": "pending", "title": "A Talk"}))
-    seen_path = Path(M.STATE_FILE)
-    seen_before = seen_path.read_bytes()
-    monkeypatch.setattr(M, "fetch_media",
-                        lambda v, url, log=print: ("", "yt-dlp is not on PATH"))
-    out, exc = _run_frames_cli(["--frames=vidD", "--json"])
-    assert exc is None, f"the keyframe pass exited nonzero: {exc} / {out}"
-    assert "vidD" in out and "media unavailable" in out
-    assert seen_path.read_bytes() == seen_before, "seen.json untouched"
-    assert not (bdir / "frames").exists()
-    json_lines = [l for l in out.splitlines() if l.startswith(M.JSON_MARK)]
-    assert len(json_lines) == 1, f"--json must print exactly one JSON line: {out}"
-    payload = json.loads(json_lines[0][len(M.JSON_MARK):])
-    assert payload["ok"] is True and payload["seen_json_unchanged"] is True
-    assert payload["result"]["frame_reason"].startswith("media unavailable")
-    assert payload["result"]["onscreen"] is None, \
-        "no on-screen leg runs when no frames were sampled"
-
-
-def test_build_bundle_itself_never_samples_frames(monkeypatch, tmp_path):
-    """The REAL `build_bundle` runs to completion and the leg still does not run.
-
-    The reviewer's point on the first gate: pinning `main()` while stubbing
-    `build_bundle` leaves the natural insertion point unpinned — a
-    `run_frame_stage(...)` added inside the bundle build would have passed. So
-    nothing here stubs `build_bundle`: only its external I/O is replaced (yt-dlp
-    metadata, the transcript, GitHub clones, paper registration, the metrics
-    snapshot), the bundle is really written, and the assertion is about that
-    bundle on disk — no `frames/`, no `frames.jsonl`, no `frames` block, because
-    the transcript-only bundle is the control arm of the comparison that decides
-    whether this leg survives at all.
-    """
-    calls = []
-    monkeypatch.setattr(M, "run_frame_stage",
-                        lambda *a, **k: calls.append(("run_frame_stage",)) or (None, "x"))
-    monkeypatch.setattr(M, "run_frames",
-                        lambda *a, **k: calls.append(("run_frames",)) or ({}, None))
-    monkeypatch.setattr(M, "fetch_media",
-                        lambda *a, **k: calls.append(("fetch_media",)) or ("", "no"))
-    monkeypatch.setattr(M, "fetch_video_metadata",
-                        lambda vid: {"title": "A Talk", "upload_date": "20261109",
-                                     "description": "desc"})
-    monkeypatch.setattr(M, "fetch_transcript",
-                        lambda vid: ("some transcript long enough to bundle " * 20, None))
-    # Enrichment returns empty rather than failing: what this pins is that the
-    # frame leg is not part of a bundle build, and a stub that raises on the way
-    # would abort the build before the assertion could be made.
-    monkeypatch.setattr(M, "clone_and_note", lambda url: None)
-    monkeypatch.setattr(M, "enrich_papers", lambda ids, video=None: [])
-    monkeypatch.setattr(M, "fetch_generic_paper", lambda url: None)
-    def capture(bdir):
-        # Stands in for the metrics snapshot — which the real function ALWAYS
-        # writes, failures included — so the file list below is a claim about the
-        # leg's absence, not about a stubbed side effect.
-        path = Path(bdir) / "measurements.json"
-        path.write_text('{"captured_at": "2026-11-09T00:00:00+00:00", "errors": []}')
-        return str(path), {}
-
-    monkeypatch.setattr(M, "capture_measurements", capture)
-
-    meta, err = M.build_bundle("vidG", "A Talk", "20261109", {})
-    assert err is None and meta, f"the real bundle build failed: {err}"
-    bdir = Path(meta["bundle_dir"])
-    assert calls == [], f"the keyframe leg ran from inside build_bundle: {calls}"
-    assert not (bdir / "frames").exists() and not (bdir / "frames.jsonl").exists()
-    assert "frames" not in json.loads((bdir / "meta.json").read_text()), \
-        "a --fetch bundle carries no frames block"
-    assert sorted(p.name for p in bdir.iterdir()) == \
-        ["measurements.json", "meta.json", "transcript.txt"], \
-        "the control arm is still exactly three files"
-
-
-def test_fetch_wiring_never_touches_the_keyframe_leg(monkeypatch):
-    """`--fetch` must stay the transcript-only control arm of #3983's comparison.
-
-    Pinned structurally rather than by reading the code: the frame stage raises if
-    it is ever reached from a bundle build, so wiring `--frames` into `--fetch` —
-    which would contaminate the measurement that decides whether this leg survives
-    — fails here rather than in someone's eval.
-    """
-    calls = []
-    monkeypatch.setattr(M, "run_frame_stage",
-                        lambda *a, **k: calls.append(a) or (None, "must not run"))
-    monkeypatch.setattr(M, "run_frames",
-                        lambda *a, **k: calls.append(a) or (None, "must not run"))
-    monkeypatch.setattr(M, "fetch_media",
-                        lambda *a, **k: calls.append("media") or ("", "no"))
-    monkeypatch.setattr(M, "fetch_transcript",
-                        lambda vid: ("some transcript long enough to bundle " * 20, None))
-    monkeypatch.setattr(M, "build_bundle",
-                        lambda vid, title="", published="", entry=None: (
-                            {"video_id": vid, "title": title,
-                             "published": published or "20261109",
-                             "bundle_dir": "/tmp", "meta_path": "/tmp/meta.json",
-                             "transcript_path": "/tmp/transcript.txt"}, None))
-    out, exc = _run_frames_cli(["--fetch=vidF"])
-    assert exc is None
-    assert calls == [], f"the keyframe leg ran from --fetch: {calls}"
-
 
 # ---------------------------------------------------------------------------
 # A note is durable the moment it is written (#4015)
@@ -1517,315 +1133,82 @@ def test_a_refusing_hook_costs_the_commit_but_not_the_bundle(vault_repo, monkeyp
 
 
 # ---------------------------------------------------------------------------
-# #4202: the frame sweep — scene vs uniform × 720/1280/1920, off one download
-# ---------------------------------------------------------------------------
+
+# ── #4837: the keyframe / on-screen-text leg is removed ───────────────────────
 #
-# Every seam is stubbed: no yt-dlp, no ffprobe, no ffmpeg, no vision engine. What
-# is pinned is the sweep's contract — the arms come from the EXISTING
-# sample_frame_timestamps (real probe vs a no-cut probe) and extract_frames (per
-# `resolution_cap`), the media is fetched once and unlinked, the bundle is read
-# and never written, the module constants are never rebound, and each arm's
-# literals are read off the `onscreen.jsonl` run_onscreen_pass wrote for it.
+# #4627 measured the leg against the transcript-only arm on seven real bundles and
+# ruled it out on a loss — contamination 57 vs 0, missing_or_unverifiable 202 vs 196,
+# +25 prompt tokens per bundle — and its alternative ('bound it instead') was
+# withdrawn the same turn by #4643. What kept the ruling from being finished was the
+# write side: the leg's sidecar was named `onscreen.jsonl`, the exact name the digest
+# read, so one manual `--frames` run re-created a sidecar and re-armed the prompt
+# field #4823's rename had just disarmed — and the vision call it drove ran pre-turn,
+# where no capability envelope or egress row covers it. These nodes pin the removal.
 
-import re as _re
-
-
-def _bundle_snapshot(bdir):
-    """{relative path: (bytes, mtime_ns)} for every file under a bundle dir."""
-    out = {}
-    for p in sorted(Path(bdir).rglob("*")):
-        if p.is_file():
-            out[str(p.relative_to(bdir))] = (p.read_bytes(), p.stat().st_mtime_ns)
-    return out
-
-
-def _sweep_stubs(monkeypatch, tmp_path, vid, *, cuts=(10.0, 40.0, 70.0),
-                 duration=95.0):
-    """Stub the media seams; returns a dict of what the stubs observed."""
-    seen = {"fetch": 0, "probe": 0, "extract": [], "media": None,
-            "constants_during": []}
-    media = tmp_path / "media" / f"{vid}.mp4"
-
-    def fake_fetch(video_id, url, log=print):
-        seen["fetch"] += 1
-        media.parent.mkdir(parents=True, exist_ok=True)
-        media.write_bytes(b"video-bytes")
-        seen["media"] = str(media)
-        return str(media), None
-
-    def fake_probe(path, threshold=M.SCENE_THRESHOLD, log=print):
-        seen["probe"] += 1
-        return list(cuts)
-
-    def fake_extract(media_path, stamps, frames_dir, cap=M.MAX_FRAMES_PER_VIDEO,
-                     resolution_cap=M.FRAME_RESOLUTION_CAP, log=print):
-        assert Path(media_path).is_file(), "an arm ran after the media was unlinked"
-        seen["extract"].append({"media": media_path, "stamps": list(stamps),
-                                "resolution_cap": resolution_cap,
-                                "frames_dir": frames_dir})
-        seen["constants_during"].append(
-            (M.FRAME_RESOLUTION_CAP, M.FRAME_SAMPLE_SECONDS, M.SCENE_THRESHOLD))
-        Path(frames_dir).mkdir(parents=True, exist_ok=True)
-        rows = []
-        for i, ts in enumerate(list(stamps)[:cap]):
-            Path(frames_dir, f"{i:03d}.jpg").write_bytes(b"\xff\xd8\xff" + bytes([i]))
-            rows.append({"path": f"frames/{i:03d}.jpg", "ts": ts})
-        return rows
-
-    monkeypatch.setattr(M, "MEDIA_DIR", str(tmp_path / "media"))
-    monkeypatch.setattr(M, "fetch_media", fake_fetch)
-    monkeypatch.setattr(M, "probe_duration", lambda p, log=print: duration)
-    monkeypatch.setattr(M, "probe_scene_changes", fake_probe)
-    monkeypatch.setattr(M, "ffmpeg_version", lambda log=print: "7.1.1")
-    monkeypatch.setattr(M, "extract_frames", fake_extract)
-    return seen
+#: Everything the leg put on the module: its ffmpeg boundary, its frame and OCR
+#: stages, its sweep, and the state guard those two CLI arms alone needed. `main`,
+#: `build_bundle` and the transcript path are the monitor's own and must stay.
+LEG_ATTRS = (
+    "MEDIA_DIR", "MEDIA_KEEP", "FFMPEG", "FFPROBE", "FRAME_DIRNAME", "FRAME_MANIFEST",
+    "MAX_FRAMES_PER_VIDEO", "FRAME_RESOLUTION_CAP", "FRAME_SAMPLE_SECONDS",
+    "SCENE_THRESHOLD", "MEDIA_FETCH_TIMEOUT", "FFPROBE_TIMEOUT", "FRAME_FETCH_TIMEOUT",
+    "_FFMPEG_VERSION_RE", "probe_media", "probe_duration", "probe_scene_changes",
+    "sample_frame_timestamps", "ffmpeg_version", "media_target", "fetch_media",
+    "extract_frames", "write_frame_manifest", "frames_block", "run_frame_stage",
+    "run_onscreen_leg", "run_frames", "run_frames_all", "list_bundles",
+    "SWEEP_RESOLUTION_CAPS", "SWEEP_STRATEGIES", "SWEEP_ARTIFACT_STEM", "_probe_no_cuts",
+    "frame_sweep_root", "_sidecar_literals", "run_frame_sweep", "write_sweep_artifact",
+    "_state_file_bytes",
+)
 
 
-def _vision_stub(calls):
-    """A vision seam: one named literal, one general-vocab phrase, one per-frame name."""
-    def vision(prompt, urls):
-        indices = [int(i) for i in _re.findall(r"frame (\d+):", prompt)]
-        assert len(indices) == len(urls), "one image per listed frame"
-        calls.append(len(urls))
-        frames = [{"index": i, "literals": [
-            {"text": "KernelBench", "kind": "title"},
-            {"text": "the model is better", "kind": "body"},
-            {"text": f"Slide{i}Net", "kind": "body"}]} for i in indices]
-        return json.dumps({"frames": frames}), {"prompt_tokens": 100 * len(urls)}
-    return vision
+def test_the_monitor_exposes_no_frame_or_ocr_stage():
+    """The CLI's half of the leg is unreachable because the names are gone.
 
-
-def test_frame_sweep_runs_six_arms_from_the_existing_sampler_and_extractor(
-        tmp_path, monkeypatch):
-    """Clauses 1-2: scene + uniform, each × 720/1280/1920, through the real helpers.
-
-    Both strategies come out of sample_frame_timestamps: the scene arm with the real
-    probe (here the stubbed probe_scene_changes, called through it), the uniform arm
-    with a probe that reports no cuts. Each cap reaches extract_frames as its
-    `resolution_cap`, and every row records what a later reader needs.
+    Asserted as attributes on the imported module rather than as line numbers, so a
+    re-added stage fails here even if it lands somewhere else in the file. The
+    constants are in the list on purpose: `MAX_FRAMES_PER_VIDEO` was the token-budget
+    cap, and a surviving constant is how a stage comes back one commit at a time. The
+    source text is scanned too — `onscreen` anywhere in 2,900 lines is a reader's
+    invitation to restore the leg, and `--frames` is a flag a shell history still
+    holds.
     """
-    bdir = _frame_bundle("vidS")
-    seen = _sweep_stubs(monkeypatch, tmp_path, "vidS")
-    real_sampler, sampler_calls = M.sample_frame_timestamps, []
-
-    def spy(media_path, **kw):
-        probe = kw["probe"]
-        sampler_calls.append(probe(media_path, kw["threshold"], kw["log"]))
-        return real_sampler(media_path, **kw)
-
-    monkeypatch.setattr(M, "sample_frame_timestamps", spy)
-    res, why = M.run_frame_sweep("vidS", str(tmp_path / "sweep"), onscreen=False,
-                                 log=lambda s: None)
-    assert why is None
-    assert sampler_calls == [[10.0, 40.0, 70.0], []], \
-        "one call with the real probe, one with a probe returning no cuts"
-    arms = {r["arm"]: r for r in res["arms"]}
-    assert sorted(arms) == ["scene-1280", "scene-1920", "scene-720",
-                            "uniform-1280", "uniform-1920", "uniform-720"]
-    assert sorted(c["resolution_cap"] for c in seen["extract"]) == \
-        [720, 720, 1280, 1280, 1920, 1920]
-    for name, row in arms.items():
-        for key in ("video_id", "strategy", "resolution_cap_px", "frames",
-                    "sampling", "ffmpeg_version"):
-            assert key in row, f"{name} has no {key}"
-        assert row["video_id"] == "vidS" and row["ffmpeg_version"] == "7.1.1"
-    assert arms["scene-720"]["sampling"] == "scene-changes"
-    assert arms["scene-720"]["frames"] == 3
-    assert arms["uniform-1920"]["sampling"] == "uniform-30s"
-    assert arms["uniform-1920"]["frames"] == 4, "0/30/60/90 over 95 s"
-    assert res["scene_arms_skipped"] is None
+    for name in LEG_ATTRS:
+        assert not hasattr(M, name), f"the leg's {name} is still on the monitor"
+    src = SCRIPT.read_text(encoding="utf-8")
+    assert "onscreen" not in src.lower(), "the monitor still names the leg's sidecar"
+    assert "--frames" not in src, "a --frames flag is still advertised somewhere"
+    assert "ffmpeg" not in src, "the leg's ffmpeg boundary is still in the file"
 
 
-def test_frame_sweep_with_fewer_than_two_cuts_runs_only_the_uniform_arms(
-        tmp_path, monkeypatch):
-    """One cut is the uniform regime by sample_frame_timestamps' own rule: no duplicate arms."""
-    _frame_bundle("vidU")
-    _sweep_stubs(monkeypatch, tmp_path, "vidU", cuts=(12.0,))
-    res, why = M.run_frame_sweep("vidU", str(tmp_path / "sweep"), onscreen=False,
-                                 log=lambda s: None)
-    assert why is None
-    assert [r["arm"] for r in res["arms"]] == ["uniform-720", "uniform-1280",
-                                               "uniform-1920"]
-    assert "1 cut(s)" in res["scene_arms_skipped"]
+def test_every_frames_flag_is_rejected_by_the_parser(capsys):
+    """`--frames=vidX` and its siblings exit 2 as unrecognised, before any work.
 
-
-def test_frame_sweep_downloads_once_unlinks_and_never_writes_the_bundle(
-        tmp_path, monkeypatch):
-    """Clause 3: one fetch_media, the same file for all six arms, gone afterwards.
-
-    The bundle dir is byte- and mtime-identical, and every file the sweep made is
-    under the scratch root — none in the bundle tree.
+    The process boundary is the point: a person who ran this command last month has
+    it in their shell history, and the failure they must get is argparse refusing the
+    flag — not a silent success that re-creates the sidecar the digest reads. Code 2
+    is argparse's usage error, and the flag's own name must be in the message so the
+    operator learns which flag went away rather than guessing from a usage dump.
     """
-    bdir = _frame_bundle("vidM")
-    before = _bundle_snapshot(bdir)
-    seen = _sweep_stubs(monkeypatch, tmp_path, "vidM")
-    out = tmp_path / "sweep"
-    calls = []
-    res, why = M.run_frame_sweep("vidM", str(out), vision=_vision_stub(calls),
-                                 log=lambda s: None)
-    assert why is None and len(res["arms"]) == 6
-    assert seen["fetch"] == 1, "media downloaded once for six arms"
-    assert {c["media"] for c in seen["extract"]} == {seen["media"]}, \
-        "every arm read the one downloaded file"
-    assert not Path(seen["media"]).exists(), "the media is unlinked at the end"
-    assert _bundle_snapshot(bdir) == before, "the bundle dir was written"
-    assert not (bdir / "frames").exists() and not (bdir / "onscreen.jsonl").exists()
-    for c in seen["extract"]:
-        assert Path(c["frames_dir"]).is_relative_to(out)
-    for row in res["arms"]:
-        assert Path(row["arm_dir"]).is_relative_to(out)
-        assert (Path(row["arm_dir"]) / "frames.jsonl").is_file()
-        assert (Path(row["arm_dir"]) / "onscreen.jsonl").is_file()
+    for argv in (["--frames=vidX"], ["--frames-only"], ["--frames-sweep=vidX"],
+                 ["--sweep-out", "/tmp/arms"], ["--sweep-caps=720"], ["--sweep-seconds=30"]):
+        with pytest.raises(SystemExit) as excinfo:
+            _run_cli(argv)
+        assert excinfo.value.code == 2, (argv, excinfo.value.code)
+        err = capsys.readouterr().err
+        assert argv[0].split("=")[0] in err, (argv, err)
 
 
-def test_frame_sweep_unlinks_the_media_even_when_an_arm_raises(tmp_path, monkeypatch):
-    """The unlink is in a finally: a crashed arm does not leave 60 MB in MEDIA_DIR."""
-    _frame_bundle("vidX")
-    seen = _sweep_stubs(monkeypatch, tmp_path, "vidX")
-    monkeypatch.setattr(M, "extract_frames",
-                        lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")))
-    with pytest.raises(RuntimeError):
-        M.run_frame_sweep("vidX", str(tmp_path / "sweep"), onscreen=False,
-                          log=lambda s: None)
-    assert seen["fetch"] == 1 and not Path(seen["media"]).exists()
+def test_the_bundles_the_leg_wrote_are_now_data_the_monitor_never_reads():
+    """Nothing in this module opens `frames.jsonl`, a `frames/` dir or a sidecar.
 
-
-def test_frame_sweep_passes_caps_and_cadence_and_leaves_the_constants_alone(
-        tmp_path, monkeypatch):
-    """Clause 4: arguments, not rebinding — checked during every arm and after.
-
-    A sweep at a 20 s cadence gets a 20 s grid while FRAME_SAMPLE_SECONDS reads 30
-    the whole time; FRAME_RESOLUTION_CAP reads 1280 while extract_frames is handed
-    720 and 1920.
+    14 bundles still hold an `onscreen.jsonl.measured-off` sidecar (renamed by #4823)
+    and a `frames/` directory from the leg's runs, and #4837 leaves all of them in
+    place — deleting a person's data is not this round's call. What it does have to
+    guarantee is that the leftover is inert: the names the leg published are not read
+    by any surviving code path, so the decision to keep or delete them stays open
+    without a slow path waiting on it.
     """
-    _frame_bundle("vidK")
-    seen = _sweep_stubs(monkeypatch, tmp_path, "vidK")
-    module_values = (M.FRAME_RESOLUTION_CAP, M.FRAME_SAMPLE_SECONDS, M.SCENE_THRESHOLD)
-    assert module_values == (1280, 30.0, 0.30)
-    res, why = M.run_frame_sweep("vidK", str(tmp_path / "sweep"), sample_seconds=20.0,
-                                 resolution_caps=(720, 1920), onscreen=False,
-                                 log=lambda s: None)
-    assert why is None
-    assert set(seen["constants_during"]) == {module_values}, \
-        "a module constant was rebound while an arm ran"
-    assert (M.FRAME_RESOLUTION_CAP, M.FRAME_SAMPLE_SECONDS, M.SCENE_THRESHOLD) == \
-        module_values
-    uniform = [c for c in seen["extract"] if c["stamps"][:2] == [0.0, 20.0]]
-    assert len(uniform) == 2 and uniform[0]["stamps"] == [0.0, 20.0, 40.0, 60.0, 80.0]
-    assert sorted(c["resolution_cap"] for c in seen["extract"]) == [720, 720, 1920, 1920]
-    assert {r["sampling"] for r in res["arms"] if r["strategy"] == "uniform"} == \
-        {"uniform-20s"}
-
-
-def test_frame_sweep_artifact_reads_literals_from_the_legs_own_sidecar(
-        tmp_path, monkeypatch):
-    """Clause 5: per video per arm, frames emitted + the literals the leg recovered.
-
-    The vision seam answers three literals per frame; the leg's filter drops the
-    general-vocabulary one. The artifact's count is the sidecar's count — so it
-    is the leg's filtered output, not a second extraction — and the dropped phrase
-    appears nowhere in it.
-    """
-    _frame_bundle("vidL", title="Dense Deck Talk")
-    _sweep_stubs(monkeypatch, tmp_path, "vidL")
-    out = tmp_path / "sweep"
-    calls = []
-    res, why = M.run_frame_sweep("vidL", str(out), vision=_vision_stub(calls),
-                                 log=lambda s: None)
-    assert why is None
-    for row in res["arms"]:
-        side = [json.loads(l) for l in
-                (Path(row["arm_dir"]) / "onscreen.jsonl").read_text().splitlines()]
-        assert row["literals"] == sum(len(s["literals"]) for s in side)
-        assert row["literals"] == 2 * row["frames"], "KernelBench + SlideNNet per frame"
-        assert "the model is better" not in row["literal_texts"]
-        assert row["vision_requests"] == 1
-    assert calls == [3, 3, 3, 4, 4, 4], "one vision request per arm, one image per frame"
-    md = Path(M.write_sweep_artifact([res], str(out), day="2026-11-26"))
-    assert md.name == "2026-11-26-youtube-frame-sweep.md"
-    text = md.read_text()
-    assert "| vidL | scene-720 | scene-changes | 720 | 3 | 6 | 1 | 7.1.1 |" in text
-    assert "| vidL | uniform-1920 | uniform-30s | 1920 | 4 | 8 | 1 | 7.1.1 |" in text
-    assert "the model is better" not in text and "Slide0Net" in text
-    rows = [json.loads(l) for l in
-            md.with_suffix(".jsonl").read_text().splitlines()]
-    assert len(rows) == 6 and {r["video_id"] for r in rows} == {"vidL"}
-    again = Path(M.write_sweep_artifact([res], str(out), day="2026-11-26"))
-    assert again.name == "2026-11-26-youtube-frame-sweep-2.md", \
-        "a second sweep the same day does not overwrite the first"
-
-
-def test_frame_sweep_refuses_a_scratch_root_inside_the_bundle_tree(tmp_path,
-                                                                  monkeypatch):
-    """The scratch root is outside the bundles: refused before anything is fetched."""
-    bdir = _frame_bundle("vidR")
-    seen = _sweep_stubs(monkeypatch, tmp_path, "vidR")
-    res, why = M.run_frame_sweep("vidR", str(bdir / "sweep"), log=lambda s: None)
-    assert res is None and "inside the bundle tree" in why
-    assert seen["fetch"] == 0 and not (bdir / "sweep").exists()
-
-
-def test_frames_sweep_cli_exits_zero_writes_the_artifact_and_leaves_seen_json(
-        tmp_path, monkeypatch):
-    """`--frames-sweep=a,b`: one fetchable deck, one with no media — exit 0, one artifact.
-
-    The no-media video is a row saying why, not a failed command, and seen.json is
-    byte-identical before and after.
-    """
-    M.configure(M.DEFAULT_CHANNEL)
-    bdir = _frame_bundle("vidC1")
-    _frame_bundle("vidC2")
-    M.save_state(_state(vidC1={"status": "completed", "title": "A Talk"}))
-    seen_before = Path(M.STATE_FILE).read_bytes()
-    seen = _sweep_stubs(monkeypatch, tmp_path, "vidC1")
-    real_fetch = M.fetch_media
-    monkeypatch.setattr(M, "fetch_media", lambda vid, url, log=print: (
-        real_fetch(vid, url, log) if vid == "vidC1" else ("", "yt-dlp exited 1: gone")))
-    before = _bundle_snapshot(bdir)
-    out = tmp_path / "sweep"
-    stdout, exc = _run_frames_cli(["--frames-sweep=vidC1,vidC2", f"--sweep-out={out}",
-                                   "--frames-only", "--json"])
-    assert exc is None, f"the sweep exited nonzero: {exc} / {stdout}"
-    assert Path(M.STATE_FILE).read_bytes() == seen_before
-    assert _bundle_snapshot(bdir) == before
-    payload = json.loads([l for l in stdout.splitlines()
-                          if l.startswith(M.JSON_MARK)][0][len(M.JSON_MARK):])
-    assert payload["seen_json_unchanged"] is True
-    art = Path(payload["artifact"])
-    assert art.parent == out and art.is_file()
-    text = art.read_text()
-    assert "media unavailable: yt-dlp exited 1: gone" in text
-    assert text.count("| vidC1 |") == 6
-    assert seen["fetch"] == 1
-
-
-def test_fetch_media_stages_the_download_inside_media_dir(tmp_path, monkeypatch):
-    """#4534 prerequisite: the staging dir shares MEDIA_DIR's filesystem.
-
-    `/tmp` is a tmpfs and `~/lloyd-data` its own mount on this box, so staging in the
-    default temp dir made the final `os.replace` an EXDEV OSError — raised outside the
-    try, after a full download — on the first real `--frames` pass. Staging under
-    MEDIA_DIR keeps the rename a same-mount rename and the partial download out of RAM.
-    """
-    media_dir = tmp_path / "media"
-    monkeypatch.setattr(M, "MEDIA_DIR", str(media_dir))
-    monkeypatch.setattr(M.shutil, "which", lambda name: "/usr/bin/yt-dlp")
-    staged_in = []
-
-    class R:
-        returncode, stderr = 0, ""
-
-    def fake_run(cmd, **kw):
-        out = Path(cmd[cmd.index("-o") + 1].replace("%(ext)s", "mp4"))
-        staged_in.append(out.parent)
-        out.write_bytes(b"video-bytes")
-        return R()
-
-    monkeypatch.setattr(M.subprocess, "run", fake_run)
-    path, why = M.fetch_media("vidT", "https://www.youtube.com/watch?v=vidT",
-                              log=lambda s: None)
-    assert why is None and path == str(media_dir / "vidT.mp4")
-    assert Path(path).read_bytes() == b"video-bytes"
-    assert staged_in[0].parent == media_dir, "staged outside MEDIA_DIR's mount"
-    assert sorted(p.name for p in media_dir.iterdir()) == ["vidT.mp4"], \
-        "the staging dir is gone afterwards"
+    src = SCRIPT.read_text(encoding="utf-8")
+    for name in ("frames.jsonl", "frames/", ".measured-off", "frames_dir"):
+        assert name not in src, f"the monitor still refers to {name!r}"

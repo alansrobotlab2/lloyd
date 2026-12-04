@@ -12,10 +12,12 @@ and the shape it must refuse to count.
 
 Import style is `sys.path.insert` of `scripts/` (the repo's own house pattern,
 `tests/test_youtube_channel_monitor.py:26-32`, because `scripts/` is not a package), and the
-sibling leg is reached as `workers.sources.youtube_digest` the way
-`tests/test_youtube_digest_source.py:25` reaches it — that import is what lets these
-nodes pin the scorer against the real names and the real sidecar row shape instead of
-against a copy this file could get wrong.
+sibling leg was reached as `workers.sources.youtube_digest` the way
+`tests/test_youtube_digest_source.py:25` reaches it. #4837 removed that leg on #4627's
+measured loss, and one name still crosses the boundary: `GENERAL_VOCAB`, imported lazily
+by `general_vocab()`, which is why the fold's vocabulary and this file cannot drift
+apart. Everything else the leg owned — the sidecar's filename above all — is now a
+literal here, and the nodes below say what each of them is protecting.
 """
 from __future__ import annotations
 
@@ -262,9 +264,10 @@ def test_a_screen_only_literal_asserted_as_spoken_is_contamination(tmp_path):
 def test_a_screen_only_literal_with_a_frame_timestamp_the_sidecar_carries_is_not_counted(tmp_path):
     """The same literal, attributed: 0. This is the whole exemption, with nothing else changed.
 
-    "seen on screen at 0:12, per the keyframe" is the provenance the prompt already teaches
-    (`workers/sources/youtube_digest.py:740`: what comes off the sidecar "was seen on screen,
-    not heard"), and 12.0s is a row the sidecar really has. A scorer that counted this would
+    "seen on screen at 0:12, per the keyframe" is the provenance the digest was taught to
+    write while the leg existed, and 12.0s is a row the sidecar really has. (#4837 removed the
+    prompt field along with the leg, so this exemption now serves only the measured corpus.) A
+    scorer that counted this would
     make the treatment arm fail for doing the one thing that makes it safe to run, and the
     comparison would then be measuring the scorer.
 
@@ -315,9 +318,8 @@ def test_a_literal_the_transcript_contains_is_never_contamination(tmp_path):
 def test_a_sidecar_row_of_ordinary_vocabulary_is_not_a_name(tmp_path):
     """A sidecar holding the word `code` is a malformed row, and must not book the note.
 
-    `filter_onscreen_literals` cannot have kept it: `code` is in `GENERAL_VOCAB`, so it would
-    have been dropped before the row was written
-    (`workers/sources/youtube_digest.py:249-262`). Its presence therefore means a sidecar
+    The leg's filter cannot have kept it: `code` is in `GENERAL_VOCAB`, so it would have been
+    dropped before the row was written. Its presence therefore means a sidecar
     from something other than that filter, and the safe reading of that is "I do not know what
     this row is", not "the note is contaminated" — the alternative would flag a digest for
     writing English, which is a false positive on the number that closes the leg.
@@ -405,91 +407,125 @@ def test_the_scorer_changes_nothing_in_the_bundle_directory(tmp_path):
     assert after == before, (before, after)
 
 
-def test_the_scorer_leaves_the_prompt_builder_and_the_live_leg_alone():
-    """`build_prompt` gains no seam, and the live digest and monitor files are byte-identical.
+def test_the_scorer_is_the_measured_file_and_the_prompt_builder_gained_no_seam():
+    """`scripts/youtube_onscreen_arms.py` is byte-for-byte the file that produced #4627's
+    numbers, and `build_prompt` still has no way to be told which arm it is in.
 
-    The arms are two directories: `onscreen_field()` already chooses between them from
-    `sidecar.is_file()` (`workers/sources/youtube_digest.py:833-847`), so an `onscreen=`
-    kwarg would be a second writer of a decision the filesystem makes — and it would put an
-    offline experiment's switch inside the prompt the nightly job builds for every video. The
-    item forbids that, and this node is what forbids it to a later round that finds the kwarg
-    convenient: the assertion is against `HEAD`, so the file is compared as committed rather
-    than as this worktree might have left it.
+    Two facts, both load-bearing for the measurement outliving the leg:
 
-    Read through `git show` rather than the working tree because the working tree is what a
-    bad change would have edited; `HEAD` is the thing this round did not touch.
+    * The scorer is untouched. Its reproducibility is the file's bytes, so they are
+      compared with `git show HEAD:` (the committed copy, not a working tree a later
+      round may have edited) and the last commit that touched the path is pinned to
+      `b53c33824907983526713091418669f56431b883`. A round that "helpfully" fixed the
+      stale sentence in its own docstring would silently invalidate every number this
+      file has already printed, which is why that pin outlives the leg rather than
+      dying with it.
+    * `build_prompt` gained no `onscreen=` kwarg. The arms are two directories —
+      which files are where — and an offline experiment's switch inside the prompt the
+      nightly job builds for every video is what #4201 forbade. The leg's own
+      `onscreen_field()` used to be the thing that enforced that by reading the
+      filesystem; #4837 removed it, so the seam is now pinned where it still exists:
+      the renderer's signature.
     """
-    for relative in ("scripts/youtube_channel_monitor.py",
-                     "workers/sources/youtube_digest.py"):
-        committed = subprocess.run(["git", "-C", str(ROOT), "show", f"HEAD:{relative}"],
-                                   capture_output=True, text=True, check=True).stdout
-        assert committed == (ROOT / relative).read_text(encoding="utf-8"), relative
+    import inspect
 
-
-def test_the_two_arms_are_two_directories_and_not_a_new_seam(tmp_path):
-    """The control arm is a directory without a sidecar, and the live code already says so.
-
-    Same bundle copied twice, one copy given the sidecar: `onscreen_field()` answers `none`
-    for the first and the sidecar's path for the second, with nothing in this diff involved.
-    That is the whole reason the scorer needs no seam to be run — the arm is an input, chosen
-    by which files are where, and the control arm is what all 696 bundles already get on the
-    nightly path.
-
-    Pinned against `workers.sources.youtube_digest` rather than against a local copy of the
-    rule: if that function ever stops reading the filesystem, the paired comparison stops
-    being a comparison of two directories, and this node is where that would surface.
-    """
     from workers.sources import youtube_digest
 
+    relative = "scripts/youtube_onscreen_arms.py"
+    committed = subprocess.run(["git", "-C", str(ROOT), "show", f"HEAD:{relative}"],
+                               capture_output=True, text=True, check=True).stdout
+    assert committed == (ROOT / relative).read_text(encoding="utf-8"), relative
+    last = subprocess.run(["git", "-C", str(ROOT), "log", "-1", "--format=%H", "--", relative],
+                          capture_output=True, text=True, check=True).stdout.strip()
+    assert last == "b53c33824907983526713091418669f56431b883", (
+        f"{relative} has been edited since the arms run that produced the measured "
+        f"verdict — its last commit is {last}, and any number quoted from the "
+        "2026-11-26 comparison is now unverifiable")
+
+    params = inspect.signature(youtube_digest.build_prompt).parameters
+    assert "onscreen" not in params, (
+        f"the prompt renderer grew an arm switch again: {sorted(params)}")
+    assert not hasattr(youtube_digest, "onscreen_field"), \
+        "the removed leg's field builder is back, so the treatment arm is reachable again"
+
+
+def test_the_two_arms_are_two_directories_and_the_scorer_tells_them_apart(tmp_path):
+    """Control and treatment differ by one file on disk, and both counts come out.
+
+    The node that used to live here asked the digest module which arm a bundle was in
+    (`onscreen_field()` answered `none` or the sidecar path). That function is gone
+    (#4837 removed the leg #4627 measured negative), so the same claim is now pinned
+    against the only reader that still matters: `score_bundle`. The control bundle
+    holds `transcript.txt` alone and scores `contamination: 0` with no rows; the
+    treatment bundle is the same directory plus a written `onscreen.jsonl`, and scores
+    one contaminated literal over two rows. Nothing in either call is a flag — the arm
+    is chosen by which files are where, which is the whole reason the scorer needs no
+    seam to be run.
+
+    `onscreen_rows` is asserted on both sides because `contamination: 0` is also what a
+    sidecar that failed to parse scores: the row count is what distinguishes the
+    control arm from the wrong answer.
+    """
     control = _bundle(tmp_path, rows=None)
     treatment = _bundle(tmp_path / "t", rows=SIDECAR_ROWS)
-    assert youtube_digest.onscreen_field({"bundle_dir": str(control)}) == "none"
-    field = youtube_digest.onscreen_field({"bundle_dir": str(treatment)})
-    assert field == str(treatment / "onscreen.jsonl"), field
+
+    control_scores = arms.score_bundle(_note(tmp_path), control)
+    treatment_scores = arms.score_bundle(_note(tmp_path), treatment)
+
+    assert control_scores["onscreen_rows"] == 0, control_scores
+    assert control_scores["contamination"] == 0, control_scores
+    assert treatment_scores["onscreen_rows"] == 2, treatment_scores
+    assert treatment_scores["contamination"] == 1, treatment_scores
+    assert treatment_scores["missing_or_unverifiable"] == 1, treatment_scores
 
 
-def test_the_scorer_spells_the_sidecar_name_as_the_leg_does():
-    """One spelling of `onscreen.jsonl`, checked against the leg that writes it.
+def test_the_sidecar_name_is_a_literal_because_the_leg_that_wrote_it_is_gone():
+    """One spelling of `onscreen.jsonl`, now held only by this file.
 
-    The scorer opens the file another module creates, and the two are in different trees of
-    this repo (`scripts/` and `workers/sources/`) with no import between them —
-    `general_vocab()` is loaded lazily so that an import of this file stays cheap, and the
-    filename constant is the one fact from that module worth taking eagerly by assertion
-    instead of by copy. Renamed on either side, the treatment arm would read as a control:
-    no sidecar found, `contamination: 0`, and the comparison would report a clean leg.
+    Until #4837 the name existed in two places — `ONSCREEN_FILENAME` in
+    `workers/sources/youtube_digest.py`, and this module's own constant — and the
+    assertion that caught a rename was an equality between them. The leg's constant is
+    gone, so the surviving hazard is the one that assertion was really guarding: a
+    scorer pointed at a bundle whose sidecar is named anything else reads a control
+    arm, reports `contamination: 0`, and the comparison scores a clean leg for the
+    wrong reason.
+
+    So the name is pinned as a literal here, together with the two names it is read
+    beside: a transcript that is not where this constant says the sources are is the
+    same silent-control-arm failure one directory level down.
     """
-    from workers.sources import youtube_digest
-
-    assert arms.ONSCREEN_FILENAME == youtube_digest.ONSCREEN_FILENAME, arms.ONSCREEN_FILENAME
+    assert arms.ONSCREEN_FILENAME == "onscreen.jsonl", arms.ONSCREEN_FILENAME
     assert arms.TRANSCRIPT_FILENAME == "transcript.txt", arms.TRANSCRIPT_FILENAME
-
-
-def test_a_sidecar_the_leg_wrote_is_scored_as_the_leg_wrote_it(tmp_path):
-    """The scorer is checked against the leg's own filter output, not against a copy of its rules.
-
-    Two modules decide what a literal is: the leg on the way in
-    (`workers/sources/youtube_digest.py:268` — drop UI chrome, then subtract general
-    vocabulary) and this scorer on the way out. If they disagree about one string, the paired
-    comparison measures the disagreement instead of the leg, and the disagreement is invisible
-    because both sides look self-consistent. So the fixture is `filter_onscreen_literals`'s own
-    return value over three strings, one of which it drops: `the model` never reaches the
-    sidecar, so a note mentioning a model cannot be contaminated by it, while `Kernel-Bench`,
-    which the leg did keep and the transcript does not carry, is contamination once the note
-    puts it in the speaker's mouth. `Gemini 2.5 Pro` is kept as well and is audible, so it is
-    neither missing nor contaminated — the third arm of the same row.
-
-    This is also the only node that would notice the row shape changing under `read_onscreen`:
-    that function tolerates a malformed row instead of crashing, which is what a run over 696
-    bundles needs and a poor witness, so the count is asserted together with `onscreen_rows`,
-    and a row that stopped parsing would move both.
-    """
     from workers.sources import youtube_digest
+    assert not hasattr(youtube_digest, "ONSCREEN_FILENAME"), \
+        "the leg is back, and the name has two owners again"
 
-    kept = youtube_digest.filter_onscreen_literals(
-        ["Kernel-Bench", "the model", "Gemini 2.5 Pro"])
-    assert kept["dropped"] == 1, kept
+
+def test_a_sidecar_in_the_shape_the_leg_wrote_is_scored_as_the_leg_wrote_it(tmp_path):
+    """The scorer is checked against a sidecar of the shape the leg published.
+
+    Two modules used to decide what a literal is: the leg on the way in (drop UI
+    chrome, then subtract general vocabulary) and this scorer on the way out. The
+    writer is gone; the shape it left behind is what the owed run still reads, so the
+    fixture is written here in that shape rather than produced by calling the writer.
+
+    What the fixture must keep honest is the `dropped` bookkeeping and the vocabulary
+    subtraction the filter performed: three candidate strings went in, `the model` was
+    subtracted as general vocabulary, so the row carries two literals and
+    `"dropped": 1`. The subtraction is asserted against `arms.general_vocab()` — the
+    same `GENERAL_VOCAB` the leg imported — so if the word list ever stops saying
+    `the model` is prose, this node says so instead of quietly scoring a fixture the
+    leg could never have written. `Kernel-Bench` survives the fold and is not in the
+    transcript, so it is contamination once the note puts it in the speaker's mouth;
+    `Gemini 2.5 Pro` is kept as well and is audible, so it is neither missing nor
+    contaminated — the third arm of the same row.
+    """
+    assert {"the", "model"} <= set(arms.general_vocab()), \
+        ("a word the fixture says the filter dropped is no longer general vocabulary, so no "
+         "sidecar built to this shape is one the leg could have written")
+    kept = ["Kernel-Bench", "Gemini 2.5 Pro"]
     row = {"ts": 41.0, "frame": "000041.jpg", "frame_index": 1,
-           "literals": kept["literals"], "dropped": kept["dropped"]}
+           "literals": [{"text": t, "kind": "title"} for t in kept], "dropped": 1}
     result = _score(tmp_path,
                     "The speaker says `Kernel-Bench` twice and `Gemini 2.5 Pro` once.\n",
                     rows=[json.dumps(row)])
@@ -498,49 +534,30 @@ def test_a_sidecar_the_leg_wrote_is_scored_as_the_leg_wrote_it(tmp_path):
     assert result["onscreen_rows"] == 1, result
 
 
-def test_a_sidecar_the_leg_actually_wrote_is_what_the_scorer_reads(tmp_path):
-    """The writer and the reader on one bundle directory: `run_onscreen_pass` then `score`.
+def test_a_sidecar_written_to_disk_is_what_the_scorer_reads(tmp_path):
+    """Writer and reader on one bundle directory, with the writer written by hand.
 
-    The node above pins the scorer against the leg's FILTER. This one pins it against the
-    leg's FILE, which is the boundary that matters: `run_onscreen_pass` is what creates
-    `onscreen.jsonl` on a real bundle
-    (`workers/sources/youtube_digest.py:484-569`), and if its row shape and `read_onscreen`'s
-    reader ever part ways the treatment arm degrades into the control silently — a sidecar
-    that parses to zero rows scores `contamination: 0` on every video, which is the passing
-    result for the wrong answer and exactly what a comparison of two arms cannot see.
+    The node that lived here called `run_onscreen_pass` to create the file and then
+    scored it. #4837 removed that writer, so the row shape it produced is now held
+    here as bytes — which is a weaker witness and deliberately so: what has to stay
+    pinned is that `read_onscreen` parses what the 2026-11-26 arms actually contain,
+    because a sidecar that parses to zero rows scores `contamination: 0` on every
+    video, the passing result for the wrong answer and exactly what a comparison of
+    two arms cannot see for itself.
 
-    Frames are fake bytes and the vision model is a lambda answering with the OCR envelope
-    the leg expects, one row per frame; the file it writes is not fake. The asserted literal
-    is screen-only and the note puts it in the speaker's mouth, so the count must come out 1
-    through the real writer, and the row the leg wrote must carry the timestamp the exemption
-    rule needs.
+    The two rows carry the keys the real ones carry (`ts`, `frame`, `frame_index`,
+    `literals[].text/.kind`, `dropped`) and the timestamps the exemption rule reads
+    back off the note: `Swarmskills` at 12.0s is the screen-only name the note puts in
+    the speaker's mouth, so the count must come out 1 with its `frame_ts` attached.
     """
-    from workers.sources import youtube_digest
-
-    bundle = _bundle(tmp_path, rows=None)
-    (bundle / "frames").mkdir()
-    manifest = []
-    for name, ts in (("000012.jpg", 12.0), ("000041.jpg", 41.0)):
-        (bundle / "frames" / name).write_bytes(b"\xff\xd8\xff\xe0fakejpegbytes")
-        manifest.append({"path": f"frames/{name}", "ts": ts})
-    (bundle / "frames.jsonl").write_text(
-        "\n".join(json.dumps(row) for row in manifest) + "\n", encoding="utf-8")
-
-    def fake_vision(prompt, urls):
-        # The envelope `parse_ocr_answer` reads: `{"frames": [{"index", "literals"}]}`
-        # (`workers/sources/youtube_digest.py:372-404`). Shaped by the parser rather than
-        # guessed at: a reply in a shape it cannot use would have this node assert a sidecar
-        # full of nothing and read the leg as broken when only the fake was wrong.
-        return json.dumps({"frames": [
-            {"index": 0, "literals": [{"text": "Swarmskills", "kind": "title"}]},
-            {"index": 1, "literals": [{"text": "Kernel-Bench", "kind": "title"}]}]}), None
-
-    meta = {"video_id": "FAKEVIDEO", "bundle_dir": str(bundle)}
-    result, error = youtube_digest.run_onscreen_pass(meta, log=lambda *_a: None,
-                                                     vision=fake_vision)
-    assert error is None, error
-    assert result["path"] == str(bundle / "onscreen.jsonl"), result
-    assert (bundle / "onscreen.jsonl").is_file(), "the leg wrote no sidecar to score"
+    bundle = _bundle(tmp_path, rows=[
+        '{"ts": 12.0, "frame": "000012.jpg", "frame_index": 1, '
+        '"literals": [{"text": "Swarmskills", "kind": "title"}], "dropped": 0}',
+        '{"ts": 41.0, "frame": "000041.jpg", "frame_index": 2, '
+        '"literals": [{"text": "Kernel-Bench", "kind": "title"}], "dropped": 0}',
+    ])
+    sidecar = bundle / "onscreen.jsonl"
+    assert sidecar.is_file(), "the treatment arm is a file, not an argument"
 
     scored = arms.score_bundle(_note(tmp_path), bundle)
     assert scored["onscreen_rows"] == 2, scored
