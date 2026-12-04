@@ -318,6 +318,13 @@ WATCH_JOBS = {
     112: ("daily", "loaded_memory_dose_rate.py", "loaded-memory-dose-rate.jsonl",
           "`--vault` in particular must NEVER be added"),
     113: ("weekly", "workers.db", "funnel-<date>.json", "never pass `--days`"),
+    # #4833: the four probes read off ~/obsidian/autonomy/114-tool-quality-weekly.md on
+    # 2026-12-03. `status: draft` is no bar, the way #98 and #99 are no bar: the row records
+    # what a filed task file names, not what the scheduler has armed. The reads probe is
+    # `app.paths.SESSIONS_DIR` because that is the token the task file itself prints for the
+    # corpus, and the prohibition probe is `--days`, the one flag its description says raises
+    # `TypeError`.
+    114: ("weekly", "app.paths.SESSIONS_DIR", "eval/tool-quality", "--days"),
 }
 
 #: Every `depends_on` edge the fleet declares, as the wiring diagram's parent ─► child
@@ -2424,6 +2431,14 @@ WATCH_TIER = {
     # census also prints a one-line report.
     "#102": "Reports only",
     "#103": "Writes durable state unattended",
+    # #4833, the same question the tier table asks of the recorder jobs beside it. #114
+    # leaves one dated row in `~/lloyd-data/eval/tool-quality/` and files nothing: its task
+    # file's `acceptance.objective_checks` puts `Write` AND `Edit` in its `tool_not_called`
+    # list and caps the run at three tool calls, so no run of it can leave a file another job
+    # or a person will act on. That #100's index scores the arm its artefact feeds is neither
+    # what earns nor what denies a tier — #109 states that rule and #113 sits in this same
+    # row on the identical shape.
+    "#114": "Reports only",
 }
 
 
@@ -4402,7 +4417,7 @@ def test_each_watch_entry_states_its_schedule_its_reads_its_writes_and_a_prohibi
     The schedule is checked against the cadence `WATCH_JOBS` pins rather than against
     a run record, for the reason #1102 states: #86 said "every night" while a later
     hand typed `frequency: weekly`, and the cell is the only place the two can be
-    caught disagreeing. For seventeen of the eighteen jobs that pin IS the `frequency:`
+    caught disagreeing. For eighteen of the nineteen jobs that pin IS the `frequency:`
     its task file declares, read off it by #2630; the exception is #105, whose pin
     follows the module's `CADENCE` because the module is the artifact the cadence
     executes at — the task's `command:` runs that module, so its stated cadence is
@@ -10168,6 +10183,122 @@ def test_task_109_is_rostered_once_in_every_membership_surface():
         + "; ".join(f"{k} names it {lists[k].count('#109')}x" for k in missing)
         + " — clause 1 wants once in the functions ids cell, once in one write-authority "
         "tier row, and once in the §Watch the machinery heading")
+
+
+def test_task_114_is_rostered_once_in_every_membership_surface():
+    """#4833 clause 1: #114 named once in each of the two tables and in its group's heading.
+
+    The red this node pins is the one the gate's `tests` rung reproduced at base
+    `fb205684` and again at `151529897`: the task file `114-tool-quality-weekly.md` reached
+    the directory on 2026-12-03 with no row in either membership table, so
+    `validate_tasks.py` printed `DOC_MEMBERSHIP` twice for it and
+    `test_validate_tasks_emits_no_doc_membership_warning_for_any_id` went red for every round
+    standing on that base. `app/routers/autonomy.py` and `agent_mcp/autonomy.py` call
+    `jobs_membership.report_at_filing` when THEY create a file, so a task file that arrives
+    through `automod_vault_land` passes neither and the tables only move when a round moves
+    them. Once, not merely present: the group's membership is spelled twice, in its heading
+    and in the functions row's ids cell, and a row added without the heading is a member the
+    section does not know.
+    """
+    lists = _membership_id_lists()
+    missing = [k for k, v in lists.items() if v.count("#114") != 1]
+    assert not missing, (
+        "#114's rostering is not exactly-once in: "
+        + "; ".join(f"{k} names it {lists[k].count('#114')}x" for k in missing)
+        + " — clause 1 wants once in the functions ids cell, once in one write-authority "
+        "tier row, and once in the §Watch the machinery heading")
+
+
+#: The two nodes item #4833 names on its acceptance, as `(file, node)` — one for each
+#: of its two red-at-filing clauses, so the node below asks pytest about the ids the
+#: item itself names rather than about a copy of one of them.
+_ITEM_4833_NODES = (
+    ("tests/test_autonomy_jobs_doc_claims.py",
+     "test_validate_tasks_emits_no_doc_membership_warning_for_any_id"),
+    ("tests/test_skill_sibling_reachability.py",
+     "test_the_folded_skill_keeps_every_pointered_section_reachable"),
+)
+
+
+def test_the_two_nodes_item_4833_names_pass_under_the_gate_s_selection():
+    """#4833 clause 3: the green is a pass, not a mark, an xfail or a deletion.
+
+    Clause 3 forbids four ways of reaching a green `tests` rung that fix nothing:
+    `skip`, `xfail`, `live_vault`, and deleting the node. All four survive a reading of
+    the doc and of the diff — a deselected node prints nothing — so this node asks the
+    two questions pytest itself can answer, in a child process, the way
+    `test_the_gate_s_mark_expression_selects_the_cadence_pin` and
+    `test_architecture_coverage_doc_claims.py`'s selection node already do. Selection
+    crosses a real process boundary: the gate shells out
+    `pytest -m TESTS_MARK_EXPR` (`TESTS_MARK_EXPR` in `scripts/automod/gate.py`), read
+    here rather than retyped, so this cannot drift from the shipped expression.
+
+    Half one is collection: each named node is still in its file (the deletion half —
+    a node can only be deselected if it exists, so existence is asked unfiltered) and
+    still inside `-m TESTS_MARK_EXPR` (the mark half, since `live_vault` and
+    `fault_injection` are exactly what that expression drops). The control beside it
+    proves the expression was asked a question: in this file it drops 23 ids today, all
+    of them `live_vault` reads of the live task directory;
+    `tests/test_skill_sibling_reachability.py` has no quieted node today, so its
+    selection is unopposed and only the membership assertion does work there.
+
+    Half two is the verdict, and it is pytest's and not this run's reading of a
+    substring: one child run of exactly those two node ids, exiting 0 with `2 passed`
+    and no `skipped` or `xfail` anywhere in the output, which is what catches a
+    `skip`/`xfail` that collection would happily keep. The child is given the two ids
+    and no file glob, so it cannot recurse — this node is not one of the ids it runs.
+    Measured on 2026-12-04 in a round worktree: the child's own run reported
+    `2 passed in 2.17s` and this node as a whole took 6.7 s.
+
+    Its falsifier is the one clause 3 is about, and half of it was run: overwriting
+    `architecture/autonomy-jobs.md` with this round's base copy (`151529897`) and
+    re-running this node reddens half two on
+    `AssertionError: DOC_MEMBERSHIP still fires for ['#114']` — which is also item #4833's
+    premise re-measured at base instead of carried from the triage note. The other three
+    ways are each caught by one assertion above: re-mark either named node `live_vault` and
+    the gated collection reddens, add `pytest.mark.skip` and the no-`skipped` claim
+    reddens, delete either and the unfiltered collection reddens.
+    """
+    import sys
+
+    from scripts.automod import gate as G
+
+    def _collect(rel: str, *extra: str) -> set[str]:
+        proc = subprocess.run(
+            [sys.executable, "-m", "pytest", "--collect-only", "-q", "--no-header",
+             "-p", "no:cacheprovider", *extra, rel],
+            cwd=ROOT, capture_output=True, text=True, timeout=600)
+        assert proc.returncode == 0, (proc.stdout + proc.stderr)[-800:]
+        return {ln.strip() for ln in proc.stdout.splitlines() if "::" in ln}
+
+    for rel, name in _ITEM_4833_NODES:
+        unfiltered = _collect(rel)
+        assert any(name in n for n in unfiltered), (
+            f"{rel}::{name} is not collected at all, so the node item #4833 named has "
+            "been deleted rather than fixed — clause 3's fourth way")
+        gated = _collect(rel, "-m", G.TESTS_MARK_EXPR)
+        assert f"{rel}::{name}" in gated, (
+            f"{rel}::{name} is dropped by the gate's own {G.TESTS_MARK_EXPR!r}, so it "
+            "sits in the file and out of the run — clause 3's `live_vault` way")
+
+    here = str(Path(__file__).resolve().relative_to(ROOT))
+    assert len(_collect(here)) > len(_collect(here, "-m", G.TESTS_MARK_EXPR)), (
+        f"`-m {G.TESTS_MARK_EXPR!r}` deselected nothing in this file, so the selection "
+        "assertion above was never asked a question and would prove nothing")
+
+    ran = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "--no-header", "-p", "no:cacheprovider",
+         "-m", G.TESTS_MARK_EXPR, *[f"{rel}::{name}" for rel, name in _ITEM_4833_NODES]],
+        cwd=ROOT, capture_output=True, text=True, timeout=900)
+    out = ran.stdout + ran.stderr
+    assert ran.returncode == 0, (
+        f"the two nodes item #4833 names do not pass under the gate's selection — "
+        f"clause 3 wants a pass, not an exemption. Tail:\n{out[-1200:]}")
+    low = out.lower()
+    assert "skipped" not in low and "xfail" not in low, (
+        f"a named node was quieted rather than fixed. Tail:\n{out[-1200:]}")
+    assert "2 passed" in out, (
+        f"pytest reported something other than two passing nodes. Tail:\n{out[-1200:]}")
 
 
 def test_the_live_anchors_into_the_group_carry_the_newest_member():
