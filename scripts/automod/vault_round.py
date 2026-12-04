@@ -3082,18 +3082,28 @@ def skill_line_cite_errors(paths: list[str]) -> list[str]:
     Scope is exactly what the matcher can judge: it is handed ONE file's content, so the
     selector is `skill_contract_findings`' — `skills/<slug>/SKILL.md`, two slashes, nothing
     deeper. A line cite in a skill's sibling `.md` is therefore NOT refused here, and the
-    share of the corpus that sits there is measured and carried on #4806 rather than quoted
-    from memory; a clean scan of this door means "the served SKILL.md files are clean", never
-    "the corpus is clean". Widening the ban to those files is a ruling owed on #4806, not a
-    call this door makes quietly.
+    share of the corpus that sits there is measured rather than quoted from memory —
+    #4858 made `skill_lint`'s LINE_CITE section print that count beside the ban's own figure,
+    so the number lives with the corpus instead of rotting in this paragraph. A clean scan of
+    this door means "the served SKILL.md files are clean", never "the corpus is clean". That
+    scope is a RULING and not a gap: #4718's owed ledger closed both of #4806's open bullets
+    on 2026-12-04 against widening the ban to sibling files, because those files are
+    dated-witness archives whose figures record what was true at a date — the class #4708 and
+    #4718 ruled must be CARRIED and re-dated, never re-pointed — and a refusal here would park
+    a red the nightly Knowledge Write lanes have no route out of, since the exemption map is
+    code. This door does not reopen it.
 
     It reads `check_line_cites` and never the shared flat filter, on purpose. That function
     subtracts `LINE_CITE_EXEMPT` for THIS skill, so the dated witness and the grandfathered
     keeps land exactly as they do now — which is what makes the door free to land at all over
     today's corpus. The flat filter adds back exemptions whose cite has vanished
     (`check_stale_line_cite_exemptions`), and staleness is reported today, never failed: a door
-    built on it would refuse a nightly land over a corpus state the round cannot edit. Whether
-    staleness should fail anything is the other ruling #4806 leaves open.
+    built on it would refuse a nightly land over a corpus state the round cannot edit. That too
+    is settled rather than open — the same 2026-12-04 ruling keeps stale keeps REPORTED and
+    never FAILING, at this door and in the suite, for exactly the reason above: the carry table
+    is code, so a nightly lane that loses a cite has no edit it is allowed to make in answer.
+    A vanished keep is fixed by #4858's bookkeeping rule — the entry comes out of the table —
+    and `tests/test_skill_lint_gates.py` is what holds the table to that.
     """
     slugs = sorted({p for p in paths
                     if p.startswith("skills/") and p.endswith("/SKILL.md")

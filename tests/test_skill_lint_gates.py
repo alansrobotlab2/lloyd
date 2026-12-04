@@ -517,9 +517,13 @@ def test_a_line_cite_in_a_served_skill_fires_the_gate(tmp_path):
     # The finding the GATE reads, not the report row. `skill_lint.py` is advisory — its
     # header says "Exit 0 always", and `main()` returns 0 unconditionally — so what makes
     # this a gate is this suite: `test_every_exemption_states_a_reason_and_the_live_corpus_is_green`
-    # asserts the same filter returns nothing over the real library, so the next new cite
-    # turns the build red. That shared filter is `unlisted_line_cite_findings`, mirroring
-    # `unlisted_injection_findings` one section above.
+    # asserts `offenders == {}` over the real library, where `offenders` is `_offenders(result)`
+    # — the `result["line_cite"]` rows, unexempted new cites only — so the next new cite turns
+    # the build red. It is NOT `unlisted_line_cite_findings`, which this node calls two lines
+    # below: that helper adds the vanished keeps (`line_cite_stale`) to the same list, so on a
+    # corpus with a stale keep it answers nonzero while the green-corpus node above still
+    # passes (#4858 — the two filters were described here as one, which hid that they measure
+    # different things).
     flagged = {(f["skill"], f["cite"]) for f in sl.unlisted_line_cite_findings(result)}
     assert ("served-active", "scripts/foo.py:123") in flagged, flagged
 
@@ -826,8 +830,12 @@ def test_the_carried_cites_are_assembled_never_spelled():
               for by_path in sl.LINE_CITE_GRANDFATHERED.values()
               for path, lines in by_path.items()
               for line in lines]
-    assert len(joined) == 138, (
-        f"the carry table assembles {len(joined)} cites, not the 138 the corpus measures: an "
+    # 135 as of #4858, which removed `nightly-reflection-signals`' three keeps: its cites
+    # moved into its sibling `probes-archive.md`, and #4718's own rule is that a cite leaving
+    # a served SKILL.md takes its exemption entry with it. 138 before that, and the figure
+    # this assertion guards is the one the report line and the preamble both publish.
+    assert len(joined) == 135, (
+        f"the carry table assembles {len(joined)} cites, not the 135 the table holds: an "
         "entry was added, or one hand-written path key collided with another in the same "
         "skill and Python kept only the last of them and dropped the rest")
     for skill, by_path in sl.LINE_CITE_GRANDFATHERED.items():
@@ -850,6 +858,249 @@ def test_the_carried_cites_are_assembled_never_spelled():
     assert any(cite in planted for cite in joined), (
         f"the scan could not see {control} even after it was written into the file, so its "
         "silence over the real source would be a free pass, not a clean tree")
+
+
+# --- #4858: the LINE_CITE report cannot be read as a verdict on the whole corpus ----
+
+_SIBLING_FIGURES = re.compile(
+    r"(\d[\d,]*) further cites sit in (\d[\d,]*) sibling `\*\.md` beside (\d[\d,]*) served skill")
+_CARRIED_FIGURES = re.compile(r"(\d[\d,]*) pre-existing cites are carried by name")
+
+
+def _line_cite_section(report: str) -> str:
+    """Just the LINE_CITE section of a rendered report, heading included.
+
+    Scoped rather than scanned whole so a number printed by another section — the `Totals:`
+    line, or the quarantined arm's own "N further cites sit in N quarantined skill(s)" — can
+    never stand in for the figure this section is being asked to print.
+    """
+    head = LINT.LINE_CITE_CATEGORY + " —"
+    start = report.index(head)
+    rest = report[start + len(head):]
+    end = rest.find("\n## ")
+    return report[start:start + len(head) + (len(rest) if end < 0 else end)]
+
+
+def _sibling_cites_by_hand(records) -> tuple[int, int, int]:
+    """(cites, files, skills) recounting a corpus without the module's own walk.
+
+    Deliberately a second instrument: `lint()` reaches the siblings through
+    `skill_lint.sibling_md`, so a recount that called the same helper would only prove the two
+    agree with themselves. This one globs the folder each record names and counts with the
+    ban's own matcher, which is the matcher whose count actually matters.
+    """
+    cites = files = skills = 0
+    for rec in records:
+        folder = Path(rec.directory)
+        found_here = 0
+        for md in sorted(folder.glob("*.md")):
+            if md.name == "SKILL.md":
+                continue
+            found = sl._line_cites(md.read_text(encoding="utf-8", errors="replace"))
+            if found:
+                files += 1
+                found_here += len(found)
+        cites += found_here
+        skills += 1 if found_here else 0
+    return cites, files, skills
+
+
+def test_the_sibling_md_cites_are_counted_beside_a_clean_graded_scan(tmp_path):
+    """Clause 1's synthetic half: the sibling count is computed, and it survives a 0.
+
+    Three cites across two sibling `*.md` of one skill, in a corpus whose graded scan comes
+    back clean (its `SKILL.md` cites a symbol, which is the durable shape the ban wants). So
+    the report has to say both things at once: nothing new to fail, and three cites the ban
+    is not grading. Before #4858 the section could not render the second half at all, and a
+    section that only appears beside a finding disappears with the finding — which is when
+    the missing caveat matters most, because that is the run a reader takes as clean.
+    """
+    d = tmp_path / "sibling-archives"
+    d.mkdir()
+    (d / "SKILL.md").write_text(
+        "---\nname: sibling-archives\n"
+        "description: Use for the thing this fixture exists to test here.\n"
+        "status: active\n---\n\n"
+        "# SKILL: sibling-archives\n\nRead `scripts/foo.py::load_thing` for the rule.\n",
+        encoding="utf-8")
+    (d / "probes-archive.md").write_text(
+        "1. The marker owner moved: see `scripts/automod/review.py:1645` and "
+        "`app/routers/automod.py:68`.\n", encoding="utf-8")
+    (d / "standing-non-findings.md").write_text(
+        "2. The drain ceiling is `workers/pool.py:796`.\n", encoding="utf-8")
+    (d / "no-cites-here.md").write_text("Just prose, no cites at all.\n", encoding="utf-8")
+
+    result = sl.lint(skill_records=_cite_records(tmp_path))
+    rows = result["line_cite_siblings"]
+    assert _offenders(result) == {}, "the fixture's SKILL.md is not clean, so the 0 is not real"
+    assert sum(len(r["cites"]) for r in rows) == 3, (
+        f"three cites sit in this corpus's sibling files; the walk saw "
+        f"{[(r['name'], r['cites']) for r in rows]}")
+    assert sum(len(r["files"]) for r in rows) == 2, (
+        "the third sibling file holds no cite, so it must not be counted as one that does")
+    assert len(rows) == 1, "two sibling files of ONE skill are one skill, not two"
+
+    section = _line_cite_section(sl.render_report(result))
+    assert _SIBLING_FIGURES.search(section), (
+        f"the LINE_CITE section prints no sibling figure:\n{section}")
+    cites, files, skills = (int(g.replace(",", ""))
+                            for g in _SIBLING_FIGURES.search(section).groups())
+    assert (cites, files, skills) == (3, 2, 1), (
+        f"the report printed {cites} cites in {files} files across {skills} skills for a "
+        "fixture holding 3 cites in 2 files across 1 skill")
+    assert "does not grade those files" in section, (
+        "the count without the ruling is a number a reader cannot interpret: it has to say "
+        "these files are outside the ban, not merely that they exist")
+
+
+def test_the_printed_sibling_count_is_the_corpus_recounted_not_a_carried_number(live_scan):
+    """Clause 1's live half: the figure is today's corpus, computed, and not a string.
+
+    Measured on 2026-12-04: **75** cites in **30** non-`SKILL.md` `*.md` beside **15** served
+    skills (of 226 cites in the whole served tree), which is #4718's "73 of the 229" a few
+    nightly writes later — these files are append-only archives that the nightly lanes are
+    still writing, so this node pins the two things that cannot drift: the printed figure
+    equals the corpus recounted here, and the figure is at least the 75 measured today. It
+    does NOT pin equality to 75, and that is not a weakening: a sibling archive gains a cite
+    whenever a nightly runs, so an `== 75` would be red by next week for a reason that is not
+    a defect, which is the failure mode #4858 exists to remove rather than add.
+    """
+    rows = live_scan["line_cite_siblings"]
+    counted = (sum(len(r["cites"]) for r in rows),
+               sum(len(r["files"]) for r in rows), len(rows))
+    by_hand = _sibling_cites_by_hand(_live_records())
+    assert counted == by_hand, (
+        f"the module's walk ({counted}) and an independent glob-and-count ({by_hand}) "
+        "disagree about the same corpus")
+    assert counted[0] >= 75, (
+        f"only {counted[0]} sibling cites were found where 75 were measured on 2026-12-04; a "
+        "fall means the walk stopped seeing files, not that the corpus was repaired")
+
+    section = _line_cite_section(LINT.render_report(live_scan))
+    printed = tuple(int(g.replace(",", "")) for g in _SIBLING_FIGURES.search(section).groups())
+    assert printed == counted, (
+        f"the report prints {printed} and the payload says {counted}; the report is the only "
+        "form a nightly reader sees, so a figure carried there is the bug #4858 was filed for")
+    assert _offenders(live_scan) == {}, (
+        "the graded scan is not clean today, so this run cannot demonstrate that a 0 coexists "
+        "with a nonzero sibling count")
+
+
+def test_the_carried_figure_printed_is_the_cite_count_never_the_path_count(live_scan):
+    """Clause 2: `sum(len(v))` over the table is paths; the ban carries cites.
+
+    The table is `skill -> path -> [lines]`, so one file citing four lines is one key and four
+    carries. The render published the path count under the words "pre-existing cites", which
+    understated the carry by 49 on 2026-12-04: **86** paths against **135** cites (89 against
+    138 before #4858 deleted the three vanished keeps). The figure the suite pins, the
+    preamble publishes and the report prints has to be one number, and it has to be the cite
+    count — the thing a reader would count if they listed the exemptions out loud.
+    """
+    cites_by_path = sum(len(v) for v in sl.LINE_CITE_GRANDFATHERED.values())
+    cites_assembled = sl.LINE_CITE_CARRIED_CITES
+    assert cites_assembled != cites_by_path, (
+        f"the two counts are equal ({cites_assembled}), so this corpus no longer distinguishes "
+        "them and the node proves nothing — it needs a table where a file cites two lines")
+    assert cites_assembled == 135, (
+        f"the table assembles {cites_assembled} cites, not the 135 the table holds after "
+        "#4858 — the same figure `test_the_carried_cites_are_assembled_never_spelled` pins")
+
+    section = _line_cite_section(LINT.render_report(live_scan))
+    m = _CARRIED_FIGURES.search(section)
+    assert m, f"the LINE_CITE section no longer states the carried figure:\n{section}"
+    printed = int(m.group(1).replace(",", ""))
+    assert printed == cites_assembled, (
+        f"the report prints {printed} pre-existing cites, which is the PATH count "
+        f"({cites_by_path}) or a stale figure, not the assembled cite count {cites_assembled}")
+    assert printed != cites_by_path, (
+        f"printed {printed} equals the path count {cites_by_path}: the two are only equal "
+        "because every carried file cites exactly one line today, which is not the shape "
+        "this table has")
+
+
+def test_a_keep_whose_cites_left_the_served_skill_comes_out_of_the_table():
+    """Clause 3: #4718's bookkeeping, applied to the three keeps that moved.
+
+    `nightly-reflection-signals` carried three cites — `scripts/automod/review.py`,
+    `app/routers/automod.py` and `workers/pool.py`, one line each — which its served
+    `SKILL.md` no longer contains: they are in its sibling `probes-archive.md`, which the ban
+    does not grade. Leaving the keeps meant the ban's own report carried three false claims
+    while its preamble published "0 entries stale". Deleting them loses no evidence, which is
+    what the first two assertions establish: the cites still exist, in the archive, verbatim.
+
+    This is also the reason parts (3) and (4) of the item land in one commit: the three keeps
+    are 3 of the table's assembled cites, so every figure the ban publishes moves from 138 to
+    135 in the same edit that removes them.
+    """
+    moved = [("scripts/automod/review.py", 1645), ("app/routers/automod.py", 68),
+             ("workers/pool.py", 796)]
+    slug = "nightly-reflection-signals"
+    assert slug not in sl.LINE_CITE_GRANDFATHERED, (
+        f"{slug} is still carried; its cites left the served SKILL.md for a sibling archive")
+    assert slug not in sl.LINE_CITE_EXEMPT, (
+        f"{slug} is still in the merged permit map, so the ban would still excuse it")
+
+    archive = (Path.home() / "obsidian" / "skills" / slug / "probes-archive.md")
+    text = archive.read_text(encoding="utf-8", errors="replace")
+    for path, line in moved:
+        cite = sl._carried(path, line)
+        assert cite in text, (
+            f"{cite} is gone from {archive.name} too, so deleting its keep would have deleted "
+            "the last copy of the evidence rather than moved it")
+        assert cite not in sl.LINE_CITE_EXEMPT.get(slug, {}), cite
+
+    stale = sl.lint(skill_records=_live_records())["line_cite_stale"]
+    assert stale == [], (
+        f"the live scan still reports vanished keeps, so the carry table is still making a "
+        f"false claim about the corpus: {[(r['name'], r['exemptions']) for r in stale]}")
+
+
+def test_the_preamble_publishes_the_numbers_the_table_actually_holds():
+    """Clause 4: the ban's published figures are re-derived from the table, or they are wrong.
+
+    The preamble over `LINE_CITE_GRANDFATHERED` published "139 cites over 39 skills, 0 cites
+    of the corpus uncovered and 0 entries stale", measured 2026-11-30. By 2026-12-04 the corpus
+    measured **3** stale entries and the comment still said 0 — six days of a false figure in
+    the one file whose job is the record, with no node able to see it, because the numbers were
+    typed rather than derived. So this reads the comment's own "CARRY TODAY" sentence out of
+    the module's bytes and checks all four figures against the table and a live scan, and then
+    proves the reading has teeth by editing one digit in a copy of the comment and re-checking:
+    a node that parsed nothing would pass both.
+    """
+    src = Path(sl.__file__).read_text(encoding="utf-8")
+    start = src.index("#: What it holds today")
+    table_at = src.index("LINE_CITE_GRANDFATHERED: dict")
+    comment = " ".join(" ".join(line[2:] if line.startswith("#:") else line
+                               for line in src[start:table_at].splitlines()).split())
+
+    def published(text: str):
+        m = re.search(r"CARRY TODAY: (\d+) cites here across (\d+) skills; LINE_CITE_EXEMPT "
+                      r"(\d+) cites over (\d+) skills; (\d+) cites of the corpus uncovered; "
+                      r"(\d+) entries stale", text)
+        assert m, f"the preamble states no re-derivable figure set:\n{text[:400]}"
+        return tuple(int(g) for g in m.groups())
+
+    merged_cites = sum(len(v) for v in sl.LINE_CITE_EXEMPT.values())
+    merged_skills = len(sl.LINE_CITE_EXEMPT)
+    scan = sl.lint(skill_records=_live_records())
+    uncovered = len(scan["line_cite"])
+    stale = sum(len(r["exemptions"]) for r in scan["line_cite_stale"])
+    want = (sl.LINE_CITE_CARRIED_CITES, sl.LINE_CITE_CARRIED_SKILLS,
+            merged_cites, merged_skills, uncovered, stale)
+    assert published(comment) == want, (
+        f"the preamble publishes {published(comment)} while the table and a live scan say "
+        f"{want} (carried cites, carried skills, merged cites, merged skills, uncovered, "
+        "stale) — the published figure is the claim a reader trusts, so it is the one that "
+        "must move when the table moves")
+
+    # Teeth: one wrong digit in the comment has to be caught, in all four slots.
+    for slot, truth in enumerate(want):
+        lying = comment.replace(str(truth), "999", 1)
+        if "999" in published(lying) and published(lying) != want:
+            continue
+        assert published(lying) != want, (
+            f"slot {slot} ({truth}) can be changed in the comment without this node noticing, "
+            "so the check is not weighing the figure it claims to weigh")
 
 
 def test_the_banned_skill_body_itself_carries_no_line_cite():

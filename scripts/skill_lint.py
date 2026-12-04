@@ -1174,8 +1174,8 @@ def check_line_cites(skill_name: str, content: str) -> list[str]:
 
 
 #: Why the rest of the corpus is carried on ONE sentence rather than a reason each.
-#: Every cite below predates this ban, and a reason column that repeats that fact 138 times
-#: reads like an analysis of 138 different decisions. What makes the list a gate rather than a
+#: Every cite below predates this ban, and a reason column that repeats that fact once per
+#: entry reads like an analysis of one decision per entry. What makes the list a gate rather than a
 #: silence is its shape, not its prose: it is keyed PER CITE, so a skill that is already here
 #: still reddens the scan the moment it grows one more anchor. Remove a cite from the file,
 #: and the entry has to come out with it — `check_stale_line_cite_exemptions` reports the
@@ -1213,16 +1213,26 @@ def _carried(path: str, line: int) -> str:
 #: greps for the digits finds this comment.
 _INVENTORY_CITED_LINE = int("8" + "94")
 
-#: The 138 pre-existing cites carried with no per-cite argument, by skill, then by path,
-#: then by the line numbers that file cites. Counted as DISTINCT (skill, cite) pairs,
-#: which is the shape of this list and of the merged map below — the same cite twice in one
-#: file is one entry here, while `grep -o | wc -l` counts both, which is why the item's
-#: headline is 156 expressions and this list is shorter. Measured 2026-11-30 over the
-#: loader's served corpus with the matcher above: 141 distinct cites across 40 skills, of
-#: which `automod-change-own-code`'s two were re-pointed to symbols by vault `c26b0a02d`
-#: and `nightly-reflection-config`'s one carries its own reason above — leaving the 138
-#: here across 38 skills, and `LINE_CITE_EXEMPT` at 139 cites over 39 skills, 0 cites of
-#: the corpus uncovered and 0 entries stale.
+#: The pre-existing cites carried with no per-cite argument, by skill, then by path, then by
+#: the line numbers that file cites. Counted as DISTINCT (skill, cite) pairs, which is the
+#: shape of this list and of the merged map below — the same cite twice in one file is one
+#: entry here, while `grep -o | wc -l` counts both, which is why the item's headline is 156
+#: expressions and this list is shorter. Measured 2026-11-30 over the loader's served corpus
+#: with the matcher above: 141 distinct cites across 40 skills, of which
+#: `automod-change-own-code`'s two were re-pointed to symbols by vault `c26b0a02d` and
+#: `nightly-reflection-config`'s one carries its own reason above — 138 at that date. On
+#: 2026-12-04 #4858 removed `nightly-reflection-signals`' three, whose cites had left its
+#: served `SKILL.md` for its sibling `probes-archive.md`: #4718's own rule is that "a cite
+#: leaving a served SKILL.md must take its exemption entry with it", because a keep naming a
+#: cite that is gone is a false claim in the file that is supposed to be the record.
+#:
+#: What it holds today, in the one form a reader can check at a glance: CARRY TODAY: 135
+#: cites here across 37 skills; LINE_CITE_EXEMPT 136 cites over 38 skills; 0 cites of the
+#: corpus uncovered; 0 entries stale. Every number on those two lines is re-derived from this
+#: table and a live scan by
+#: `tests/test_skill_lint_gates.py::test_the_preamble_publishes_the_numbers_the_table_actually_holds`,
+#: which is what stops a repeat of the six days this comment published "0 entries stale" while
+#: three of its keeps had already vanished (#4858).
 LINE_CITE_GRANDFATHERED: dict[str, dict[str, list[int]]] = {
     "automod-guardian-triage": {
         "services/guardian/guardian.py": [1015],
@@ -1311,11 +1321,6 @@ LINE_CITE_GRANDFATHERED: dict[str, dict[str, list[int]]] = {
         "workers/pool.py": [820],
         "app/autonomy.py": [432, 389],
     },
-    "nightly-reflection-signals": {
-        "scripts/automod/review.py": [1645],
-        "app/routers/automod.py": [68],
-        "workers/pool.py": [796],
-    },
     "nightly-skill-consolidation": {
         "/lloyd/scripts/skill_verdicts.py": [2728],
         "/lloyd/tests/test_skill_verdicts.py": [2111],
@@ -1401,6 +1406,20 @@ LINE_CITE_EXEMPT.update({
             for line in lines}
     for skill, by_path in LINE_CITE_GRANDFATHERED.items()
 })
+
+#: The carry table counted three ways, computed from the table itself so that any figure the
+#: ban publishes anywhere in this module or its report can be derived rather than remembered
+#: (#4858). The two counts are NOT interchangeable and the difference is the trap:
+#: `LINE_CITE_GRANDFATHERED` is keyed skill -> path -> [lines], so `sum(len(v) for v in
+#: LINE_CITE_GRANDFATHERED.values())` is the PATH count (86 today) while the assembled
+#: (skill, path, line) count is the CITE count (135 today) — a file citing two lines is one
+#: path and two carries. The report used to print the first under the words "pre-existing
+#: cites", which understated the carry by 49 against the figure
+#: `tests/test_skill_lint_gates.py` pins.
+LINE_CITE_CARRIED_CITES = sum(len(lines) for by_path in LINE_CITE_GRANDFATHERED.values()
+                             for lines in by_path.values())
+LINE_CITE_CARRIED_PATHS = sum(len(v) for v in LINE_CITE_GRANDFATHERED.values())
+LINE_CITE_CARRIED_SKILLS = len(LINE_CITE_GRANDFATHERED)
 
 
 def check_stale_line_cite_exemptions(skill_name: str, content: str) -> list[dict]:
@@ -2144,6 +2163,8 @@ def lint(skill_records: Optional[Sequence] = None,
     dead_unit: list[dict] = []
     line_cite: list[dict] = []
     line_cite_stale: list[dict] = []
+    # #4858: the cites sitting in the sibling `*.md` the ban deliberately does not grade.
+    line_cite_siblings: list[dict] = []
     bad_interp: list[dict] = []
     injection: list[dict] = []
     description: list[dict] = []
@@ -2305,6 +2326,32 @@ def lint(skill_records: Optional[Sequence] = None,
                 "path": str(skill_file),
                 "cites": bad_cites,
             })
+        # #4718/#4858: the sibling `*.md` are NOT graded — #4718 ruled they are dated-witness
+        # archives and #4858's ruling kept that out of both commit doors — but they are
+        # COUNTED, per file, with this module's own matcher, because the count is what keeps a
+        # clean scan of the served SKILL.md from being quoted as a clean corpus. Counted per
+        # file rather than per skill so a cite repeated in two archives of one skill is two
+        # cites, which is what a reader re-counting the files gets.
+        sib_files: list[str] = []
+        sib_cites: list[str] = []
+        for sib_name in sibling_md(skill_file):
+            try:
+                sib_text = (skill_file.parent / sib_name).read_text(
+                    encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            found = _line_cites(sib_text)
+            if found:
+                sib_files.append(sib_name)
+                sib_cites += found
+        if sib_cites:
+            line_cite_siblings.append({
+                "name": entry.name,
+                "path": str(skill_file),
+                "files": sib_files,
+                "cites": sib_cites,
+            })
+
         # A keep whose cite is gone is a false claim in the exemption list itself.
         dead_keeps = check_stale_line_cite_exemptions(entry.name, content)
         if dead_keeps:
@@ -2442,13 +2489,16 @@ def lint(skill_records: Optional[Sequence] = None,
         "bad_interpolation": bad_interp,
         "injection": injection,
         # #4718. The banned `path.py:<line>` cites that no exemption covers, the exemptions
-        # whose cite has vanished from the file they name, and the cites this ban does not
-        # enforce because the loader will not serve the skill holding them. All three are
-        # counts over the same walk; only the first two are findings — see
-        # `unlisted_line_cite_findings`, which is what the CI gate fails on.
+        # whose cite has vanished from the file they name, the cites this ban does not enforce
+        # because the loader will not serve the skill holding them, and (#4858) the cites in
+        # the sibling `*.md` beside a served skill, which the ban does not grade at all. All
+        # four are counts over the same walk; only the first two are findings — see
+        # `unlisted_line_cite_findings`, which is what the CI gate fails on. The last two exist
+        # so a 0 in the first is never quoted as "the corpus is clean".
         "line_cite": line_cite,
         "line_cite_stale": line_cite_stale,
         "line_cite_excluded": line_cite_excluded,
+        "line_cite_siblings": line_cite_siblings,
         # P5. `missing` renders name-only in a descriptions-on index and is a
         # finding; `clipped` is cut at `index_clip` characters, reported so the
         # first sentence can be front-loaded, and does not enter the verdict.
@@ -2583,16 +2633,19 @@ CATEGORY_TRUST: dict[str, tuple[str, str]] = {
                                 "shape, not a risk — a regex misses paraphrase, so 0 "
                                 "means 'no match', never 'no risk'"),
     # #4718. The zero is trustworthy for the corpus it was written against and CARRIED for
-    # the corpus it has not repaired: 138 pre-existing cites sit in
-    # `LINE_CITE_GRANDFATHERED`, so this row's 0 says "no NEW line-number cite", not "this
-    # library cites symbols". The named list is what makes the distinction checkable rather
-    # than remembered — remove a cite from the file and its entry has to come out, or
-    # `line_cite_stale` reports the keep.
-    LINE_CITE_CATEGORY: ("mostly", "every served SKILL.md is matched whole-file, so a "
-                                    "wrapped cite counts; but a named 138-entry carry "
-                                    "list means a 0 is 'no new cite', never 'no line "
-                                    "cite remains' — and cites in the quarantined skills "
-                                    "this ban does not enforce are counted, not failed"),
+    # the corpus it has not repaired: the pre-existing cites in `LINE_CITE_GRANDFATHERED` are
+    # interpolated from the table below rather than typed here (#4858 — the literal that stood
+    # here said 138 while the table held 135), so this row's 0 says "no NEW line-number cite",
+    # not "this library cites symbols". The named list is what makes the distinction checkable
+    # rather than remembered — remove a cite from the file and its entry has to come out, or
+    # `line_cite_stale` reports the keep. The sibling `*.md` are NOT counted in that figure:
+    # the ban does not grade them at all, and `line_cite_siblings` is where they surface.
+    LINE_CITE_CATEGORY: ("mostly", f"every served SKILL.md is matched whole-file, so a "
+                                   f"wrapped cite counts; but a named "
+                                   f"{LINE_CITE_CARRIED_CITES}-entry carry list means a 0 is "
+                                   "'no new cite', never 'no line cite remains' — and cites in "
+                                   "the quarantined skills this ban does not enforce are "
+                                   "counted, not failed"),
     LINE_CITE_STALE_CATEGORY: ("yes", "every exemption in the ban's two lists is "
                                     "re-checked against the file it names, so a keep "
                                     "that outlived its cite is a 0 rather than a "
@@ -3037,6 +3090,16 @@ def render_report(result: dict) -> str:
     n_line_cite_stale = len(result.get("line_cite_stale", []))
     line_cite_excluded = result.get("line_cite_excluded", [])
     n_excluded_cites = sum(len(e.get("cites") or []) for e in line_cite_excluded)
+    line_cite_siblings = result.get("line_cite_siblings", [])
+    n_sibling_cites = sum(len(r.get("cites") or []) for r in line_cite_siblings)
+    n_sibling_files = sum(len(r.get("files") or []) for r in line_cite_siblings)
+    # The carry table is keyed skill -> path -> [lines], so its PATH count is not its CITE
+    # count: `app/autonomy.py: [31, 39]` is one path and two cites. The figure this section
+    # publishes is how many citations are carried, so it is the assembled count, which is the
+    # number `tests/test_skill_lint_gates.py` pins — printing `sum(len(v))` here understated
+    # it by 49 (89 against 138) until #4858.
+    n_carried_cites = sum(len(lines) for by_path in LINE_CITE_GRANDFATHERED.values()
+                          for lines in by_path.values())
     injection = result.get("injection", [])
     n_inj = len(injection)
     desc_rows = result.get("description", [])
@@ -3340,18 +3403,27 @@ def render_report(result: dict) -> str:
     # LINE_CITE — #4718. The corpus-wide assertion lives in
     # `tests/test_skill_lint_gates.py`, so an unexempted cite has already turned the suite
     # red before this prints; the section is the audit surface that names WHICH skill cites
-    # WHICH line, plus the two figures a reader needs to disagree with the count: the size
-    # of the carried list, and the cites this ban does not enforce because the loader will
-    # not serve the skill holding them.
-    if n_line_cite or n_line_cite_stale or line_cite_excluded:
-        carried = sum(len(v) for v in LINE_CITE_GRANDFATHERED.values())
+    # WHICH line, plus the three figures a reader needs to disagree with the count: how many
+    # cites the carry table assembles, the cites this ban does not enforce because the loader
+    # will not serve the skill holding them, and (#4858) the cites in the sibling `*.md` the
+    # ban does not grade. The last of those three is why the section prints on an otherwise
+    # clean graded scan: a heading that can only appear beside a finding disappears with the
+    # finding, and takes its caveat about what the 0 does not cover along with it.
+    if n_line_cite or n_line_cite_stale or line_cite_excluded or n_sibling_cites:
         lines.append(f"## {LINE_CITE_CATEGORY} — {n_line_cite} skill(s) cite a source file "
                      "by a line number")
         lines.append("")
         lines.append(f"A `path.py:<line>` cite rots on the next commit; the durable form is "
-                     f"`path.py::symbol`. {carried} pre-existing cites are carried by name in "
-                     "`LINE_CITE_GRANDFATHERED`, so a 0 here means no NEW line cite, never "
-                     "no line cite.")
+                     f"`path.py::symbol`. {n_carried_cites} pre-existing cites are carried by "
+                     "name in `LINE_CITE_GRANDFATHERED`, so a 0 here means no NEW line cite, "
+                     "never no line cite.")
+        if n_sibling_cites:
+            lines.append(f"{n_sibling_cites} further cites sit in {n_sibling_files} sibling "
+                         f"`*.md` beside {len(line_cite_siblings)} served skill(s). This ban "
+                         "does not grade those files (#4718: they are dated-witness archives; "
+                         "#4858: no refusal at either commit door either), so the 0 in the "
+                         "heading above says nothing about them — a green served-SKILL.md scan "
+                         "is never a clean corpus.")
         if line_cite_excluded:
             lines.append(f"{n_excluded_cites} further cites sit in "
                          f"{len(line_cite_excluded)} quarantined skill(s): counted, not "

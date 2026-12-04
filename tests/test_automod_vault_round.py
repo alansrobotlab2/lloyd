@@ -11788,16 +11788,22 @@ def test_validate_does_not_refuse_a_carried_cite_whose_line_has_vanished(vault, 
     """#4806 clause 3: staleness stays reported, so the door cannot refuse what it cannot fix.
 
     `skill_lint.unlisted_line_cite_findings` adds exemptions whose cite has gone back into the
-    finding list, and `nightly-reflection-signals` sits in that state on the live corpus today —
-    so a door built on that filter would refuse the next nightly land of a file the round never
-    touched. The predicate here is `check_line_cites`, which only ever asks what the body
-    actually cites. The stale keep is still reported by its own helper, asserted below: this node
-    says the two questions stay separate, not that staleness is fine.
+    finding list, and until #4858 `nightly-reflection-signals` sat in that state on the live
+    corpus — so a door built on that filter would have refused the next nightly land of a file
+    the round never touched. The predicate here is `check_line_cites`, which only ever asks what
+    the body actually cites. The stale keep is still reported by its own helper, asserted below:
+    this node says the two questions stay separate, not that staleness is fine.
+
+    The state is SYNTHETIC since #4858, and that is the fix rather than a weakening: the item
+    removed the only vanished keeps the corpus had, so a node that read a live one would be
+    asserting a defect back into existence. The map is asserted clean first — zero vanished
+    keeps shipped — and then one keep is planted to model the shape the door must not refuse.
     """
     import scripts.skill_lint as sl
 
-    assert sl.LINE_CITE_EXEMPT.get("nightly-reflection-signals"), \
-        "the live stale-exemption state this node models is gone from the map"
+    assert not sl.LINE_CITE_EXEMPT.get("nightly-reflection-signals"), (
+        "the keep #4858 deleted is back, so the corpus is stale again and the state planted "
+        "below is no longer synthetic — read the live one, which is what this node did before")
     monkeypatch.setitem(sl.LINE_CITE_EXEMPT, "foo", {"gone.py:5": "a keep whose line moved"})
 
     rel = "skills/foo/SKILL.md"
@@ -11927,38 +11933,84 @@ def test_a_knowledge_write_landing_a_bare_line_cite_never_reaches_the_commit(
     assert any("skill line cite" in x for x in ev["errors"]), ev
 
 
-def test_the_live_stale_slug_lands_with_every_vanished_keep_through_the_door(vault):
-    """#4806 clause 3's live subject: the slug the corpus is stale on today, at the door.
+def test_a_slug_whose_three_keeps_vanished_lands_with_all_three_through_the_door(vault,
+                                                                                monkeypatch):
+    """#4806 clause 3's subject at the door, with the corpus's three REAL vanished keeps planted.
 
-    `nightly-reflection-signals` is the skill whose carried cites no longer match its body
-    (measured 2026-12-03: three vanished keeps, reported and never failed). This node puts that
-    slug's REAL exemption state — read from the shipped map, not a synthetic one — in front of
-    `validate`: a body that carries none of those cites is the exact stale shape, so every one
-    of its keeps is stale by construction. The reporter must say so and the door must stay
-    silent. Were this rail built on `unlisted_line_cite_exemptions()` rather than
-    `check_line_cites`, the second assertion would fail and the next nightly to touch that
-    file would be refused for a corpus state it cannot edit.
+    `nightly-reflection-signals` was the skill the corpus was stale on: measured 2026-12-03,
+    three vanished keeps, reported and never failed. This node used to read that state out of
+    the shipped map (`test_the_live_stale_slug_lands_with_every_vanished_keep_through_the_door`)
+    and so pinned a defect as its own fixture. #4858 deleted those three keeps — their cites had
+    moved into the skill's sibling `probes-archive.md`, and #4718's ruling is that a cite leaving
+    a served `SKILL.md` takes its exemption entry with it — so the live state is gone, and the
+    node rebuilds it here from the same three (path, line) pairs instead of dropping it: same
+    cites, same slug, same real `validate`. A body carrying none of them is the exact stale
+    shape, so all three are stale by construction. The reporter must say so and the door must
+    stay silent. Were this rail built on `unlisted_line_cite_exemptions()` rather than
+    `check_line_cites`, the reporter assertion would still pass and the door assertion would
+    refuse the land — which is the wedge #4718 ruled against.
 
-    The assertion on the reporter is a count of that slug's own carries, never a fixed number:
-    removing a keep from the map shrinks this body's staleness with it, and only a keep ADDED
-    to a body the door refuses can redden this node.
+    The first assertion is #4858's own outcome: the shipped map must hold nothing for this slug.
+    The cites are assembled by `skill_lint._carried`, the module's own joiner, so no banned
+    `path.py`-colon-digits literal enters this file.
     """
     import scripts.skill_lint as sl
 
     slug = "nightly-reflection-signals"
-    carries = sl.LINE_CITE_EXEMPT.get(slug) or {}
-    assert carries, f"{slug} no longer carries anything, so this node models nothing"
+    vanished = [("scripts/automod/review.py", 1645),
+                ("app/routers/automod.py", 68),
+                ("workers/pool.py", 796)]
+    assert not sl.LINE_CITE_EXEMPT.get(slug), \
+        ("the three keeps #4858 deleted are back in the shipped map, so the corpus is stale "
+         "again and this node is reading live state rather than modelling it")
+
+    carries = {sl._carried(p, ln): sl.GRANDFATHERED_CITE for p, ln in vanished}
+    monkeypatch.setitem(sl.LINE_CITE_EXEMPT, slug, carries)
     rel = f"skills/{slug}/SKILL.md"
     body = _stage_text(vault, rel, LC_CLEAN_BODY.format(slug=slug, title=slug))
     text = (vault / rel).read_text(encoding="utf-8")
 
     stale = sl.check_stale_line_cite_exemptions(slug, text)
-    assert len(stale) == len(carries), \
-        f"every carried cite is stale for this body, so the reporter saw {len(stale)} of " \
-        f"{len(carries)}: {stale}"
+    assert len(stale) == len(carries) == 3, \
+        (f"every planted cite is stale for this body, so the reporter saw {len(stale)} of "
+         f"{len(carries)}: {stale}")
     assert sl.check_line_cites(slug, text) == [], \
         "the matcher itself must find nothing for the body the door is handed"
     assert V.skill_line_cite_errors([body]) == [], \
         "staleness is reported, not refused — the wedge this clause forbids"
     assert _cite_errors(V.validate([body])[0]) == [], \
         f"a stale keep must never block a land: {_cite_errors(V.validate([body])[0])}"
+
+
+def test_the_cite_door_states_its_two_rulings_as_settled_not_as_owed_to_a_closed_item():
+    """#4858 clause 5: the door's own docstring is the only place its scope is written down.
+
+    `skill_line_cite_errors` refused nothing for sibling `*.md` and refused nothing for a
+    vanished keep, and both were correct — but the prose beneath them said each was a decision
+    still owed on #4806. #4806 shipped on 2026-12-04 as commit ffe370a9 and closed, and #4718's
+    owed ledger answered both of its bullets that same evening against widening: sibling cites
+    are dated witnesses and staleness stays reported, at this door and in the suite. So the
+    behaviour was right and the documentation was a standing false claim about the project's
+    state — the shape that makes a later round re-open a question a human has already closed, or
+    quietly widen a ban that was ruled against.
+
+    Pinned as text, because behaviour alone cannot tell a reader which of the two readings is
+    current: the deferral phrases are gone and the present-tense rulings are still there. The
+    phrases to be absent are BUILT by concatenation rather than written out — this is the same
+    self-reference trap #4858 hit in `test_skill_lint_gates.py`, where a node asserting a stale
+    figure had to restate it to ban it.
+    """
+    import inspect
+
+    doc = inspect.getsource(V.skill_line_cite_errors)
+    for gone in ("owed on " + "#4806", "leaves " + "open", "ruling owed"):
+        assert gone not in doc, \
+            f"the cite door still defers something ({gone!r}) to an item that closed"
+    for standing in ("NOT refused here", "never failed", "never \"the corpus is clean\""):
+        assert standing in doc, \
+            (f"the cite door no longer states the standing ruling {standing!r} — a reader "
+             "cannot tell a settled scope from a gap without it")
+    # The ruling's substance, not just its wording: widening to siblings and failing on
+    # staleness were both RULED against, so the door may not claim either is undecided.
+    assert "#4718" in doc and "2026-12-04" in doc, \
+        "the door must name the ruling that settled its scope, not just drop the old one"
