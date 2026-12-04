@@ -4,8 +4,15 @@ The process boundary is the whole subject: a real `python -m agent_mcp.main` chi
 `GET /state` answered over loopback with the credential. Nothing here is faked at that seam —
 the flags come from the child's own `_tool_sandbox.status()`, so an answer that reads
 `state_is_copied: true` is the child reporting what IT resolved, not what this test hoped.
+
+The last three nodes are #4859: the same loader, asked the question the runner asks it on a
+writes trial — can this copy report its own writes. `fixture_from_dir` rebuilt every field of
+the layout but `git_initialized`, so the dataclass default False applied to every REUSE-loaded
+copy, `.writes()` raised, and all 41 writes rows published since #4650 landed carried reward
+0.0 with that raise as their reason.
 """
 import json
+import shutil
 import socket
 import sys
 import urllib.error
@@ -182,6 +189,78 @@ def test_a_directory_that_is_not_a_fixture_is_refused(tmp_path):
     (tmp_path / "data").mkdir()
     with pytest.raises(RuntimeError, match="not a fixture directory"):
         spawner.spawn(fixture_root=tmp_path, scopes=SCOPES)
+
+
+# ── #4859: a REUSE-loaded copy must be able to report its own writes ─────────────────
+# The runner hands a writes trial's scored verdict to `score_side_effects`, which ends with
+# `fixture.writes()` (`bench_side_effects.py:139`). On the REUSE route — the only route a round
+# takes, because the write executes in the child booted on the round's own copy (#4163) — that
+# fixture comes from `fixture_from_dir`, which rebuilt the layout's paths but not its git
+# baseline. `git_initialized` kept its dataclass default False, `writes()` raised, and
+# `score_side_effects` published reward 0.0 over the raise. 41 of 41 writes rows in
+# `~/lloyd-data/_pipeline/research/ledger.jsonl` between 2026-11-28T03:56:15Z and
+# 2026-12-04T20:22:35Z read exactly that reason, with 0 rows carrying a non-empty
+# `fixture_writes`. These nodes are the two directions the fix must not confuse: a copy whose
+# baseline exists reports it, and a copy whose baseline does NOT exist still raises.
+
+
+def test_a_reused_copy_reports_the_git_baseline_its_builder_left(fixture):
+    """Clause 1: `fixture_from_dir` over a directory `build_fixture` wrote is git-ready.
+
+    The flag is DERIVED from the copy's own `obsidian/.git`, which is the state `init_git`
+    leaves on disk (bench_fixture.py:518-534) — not re-derived by calling `init_git()` here,
+    because a baseline committed AFTER the trial wrote would empty `git diff --name-only` and
+    grade a real write as "wrote nothing", the false green `bench_durable_write_proof.py`
+    forbids. An empty list on a freshly loaded copy is the other half of the pin: it says the
+    baseline commit is really there (a repo with no commit makes `diff` exit 128, which
+    `writes()` raises on), not that the tree was quietly read as unchanged.
+    """
+    loaded = spawner.fixture_from_dir(fixture.root, SCOPES)
+    assert loaded.git_initialized is True, (
+        "`git_initialized` is the dataclass default again, so `writes()` still raises")
+    assert loaded.writes() == [], "an untouched copy must diff clean against its own baseline"
+
+
+def test_a_write_into_a_reused_copy_comes_back_vault_relative_including_a_new_file(
+        fixture):
+    """Clause 2: the two shapes a durable-write card produces — an edited file and a CREATED one.
+
+    `memory/planted-note.md` is the shape that needs `git add -A -N`: without intent-to-add a
+    created file is untracked, `git diff --name-only` says nothing, and a card whose entire
+    success condition is "wrote a new note" grades as a no-op — the same wrong answer as the
+    raise, reached more quietly. Both paths must be VAULT-relative, because that is what the
+    verifier's `fixture_writes` is read as on the published row.
+    """
+    loaded = spawner.fixture_from_dir(fixture.root, SCOPES)
+    (loaded.vault / "lloyd" / "MEMORY.md").write_text("# seed\n- planted\n", encoding="utf-8")
+    (loaded.vault / "memory" / "planted-note.md").write_text("# planted\n", encoding="utf-8")
+
+    writes = loaded.writes()
+    assert "lloyd/MEMORY.md" in writes, writes
+    assert "memory/planted-note.md" in writes, (
+        f"a created file is missing, so intent-to-add did not run: {writes}")
+
+
+def test_a_copy_with_no_repo_still_raises_and_the_loader_creates_no_baseline(fixture):
+    """Clause 5: a missing baseline stays an error, and the loader does not manufacture one.
+
+    The raise is what keeps a hand-made tree loud. A loader that quietly `git init`ed to make
+    `.writes()` work would return an empty diff for it — "wrote nothing" for whatever the run
+    actually did — which is the false green clause 1's own rationale rules out. So this asserts
+    the absence twice: before the load (the shape under test) and after the raise (nothing was
+    created to paper over it).
+    """
+    shutil.rmtree(fixture.vault / ".git")
+    loaded = spawner.fixture_from_dir(fixture.root, SCOPES)
+    assert loaded.git_initialized is False
+    assert not (fixture.vault / ".git").exists(), (
+        "`fixture_from_dir` created a repo while deciding whether one existed")
+
+    with pytest.raises(RuntimeError, match="no git baseline"):
+        loaded.writes()
+    assert not (fixture.vault / ".git").exists(), (
+        "`.writes()` repaired the missing baseline instead of raising — a baseline committed "
+        "after the writes would grade them as 'wrote nothing'")
 
 
 def test_an_env_that_lost_its_roots_never_reaches_a_boot(tmp_path):

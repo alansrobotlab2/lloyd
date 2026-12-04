@@ -260,6 +260,14 @@ def fixture_from_dir(root: Path, scopes: Sequence[str]) -> "BenchFixture":
     layout guess that fails SHUT is the lucky shape — the same guess applied to a copy whose
     `obsidian/` slice and data slice are named differently would have handed `env()` the live
     roots instead, which is what the marker test is here to make impossible.
+
+    The git baseline is part of that layout, and #4859 is what happened when it was left out:
+    `git_initialized` kept its dataclass default False on every copy loaded here, so
+    `BenchFixture.writes()` raised, `score_side_effects` published reward 0.0 over the raise,
+    and all 41 writes rows published between 2026-11-28T03:56:15Z and 2026-12-04T20:22:35Z
+    carried that raise as their `side_effect_reward_reason` with `fixture_writes` empty. The
+    flag is now read off the copy's own `obsidian/.git` — see the return below for why it is
+    read and never re-made.
     """
     from scripts.autoresearch.bench_fixture import BenchFixture
 
@@ -272,8 +280,21 @@ def fixture_from_dir(root: Path, scopes: Sequence[str]) -> "BenchFixture":
             f"cleanup is not the one that deletes ONLY inside the fixtures area.")
     if not vault.is_dir():
         raise RuntimeError(f"{root} has no `obsidian/` vault slice; it is not a fixture")
+    # The baseline is READ, never re-made. `init_git` leaves its work on disk — the repo at
+    # `<vault>/.git` plus the baseline commit on top of it (`bench_fixture.py:518-534`) — and
+    # `VAULT_IGNORE` (`bench_fixture.py:91`) keeps the SOURCE vault's `.git` out of the copy, so
+    # a `.git` sitting here can only be the one that builder made. Reading it asks the same
+    # question the builder answered.
+    #
+    # Calling `init_git()` on the way out would ask it a second, worse way: a baseline committed
+    # AFTER the trial wrote already contains those writes, so `git add -A -N` then
+    # `diff --name-only` comes back empty and a real durable write grades as "wrote nothing" —
+    # the diff-of-nothing that `bench_durable_write_proof.py`'s no-diff-is-the-intended-target
+    # arm exists to FAIL (see its docstring at :1092-1095). So a copy with no repo keeps the
+    # loud raise in `BenchFixture.writes()`: an empty diff and an unreadable tree must never be
+    # the same answer.
     return BenchFixture(id=root.name, root=root, vault=vault, data_root=data_root,
-                        scopes=list(scopes))
+                        scopes=list(scopes), git_initialized=(vault / ".git").is_dir())
 
 
 def spawn(*, fixture_root: "Path | str | BenchFixture", scopes: Sequence[str],

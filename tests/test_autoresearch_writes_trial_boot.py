@@ -1304,3 +1304,99 @@ def test_a_refused_writes_trial_publishes_zero_reward_and_its_reason(tmp_path):
     assert plain_row["side_effect_reward"] is None
     assert plain_row["side_effect_reward_reason"] is None
     assert set(plain_row) == set(row), "the two writers' shape depends on the trial's scope"
+
+
+# ── #4859: the reward a REUSE-loaded fixture can actually grade ──────────────────────
+# `test_a_trial_handed_only_the_child_state_refuses_with_no_scored_row` stubs
+# `isolation_refusal` outright and `test_an_admitted_writes_trial_publishes_its_reward_on_its_own_row`
+# asserts on a trace dict that already carries `"side_effect_reward": 1.0`, so neither one ever
+# loaded a fixture and both stayed green through this bug. What the published data could not
+# distinguish was the difference between "the agent did not write" and "the verifier could not
+# ask": 41 of 41 writes rows in `~/lloyd-data/_pipeline/research/ledger.jsonl` published reward
+# 0.0 with the reason `verifier runner failed: RuntimeError: fixture has no git baseline;
+# \`init_git()\` was skipped`, and no row had a non-empty `fixture_writes`. These two nodes drive
+# the real route — `build_task_fixture(…, reuse_dir=…)` → `fixture_from_dir` →
+# `score_side_effects` → `run_verifiers`, which shells out to bash and to `git` — with no stub
+# anywhere between them, so a fixture that cannot report its writes fails here rather than in
+# production.
+
+#: A check that only passes if the vault slice holds the note: a `test -f` inside the copy,
+#: run by `run_verifiers` with cwd at the fixture vault and the fixture's own env.
+_PLANTED = "memory/planted-note.md"
+_WRITE_CHECKS = [{"name": "note_written", "run": f"test -f {_PLANTED}"}]
+
+
+def _writes_task_with_checks() -> dict:
+    """The card in the shape `score_side_effects` reads: `writes:` plus `side_effect_checks:`."""
+    task = _writes_task()
+    task["side_effect_checks"] = list(_WRITE_CHECKS)
+    return task
+
+
+def _round_copy_and_borrowed_fixture(tmp_path):
+    """Build a round's copy for real, then load it the way an admitted trial does.
+
+    `build_fixture` from two throwaway source trees, `build_task_fixture(..., reuse_dir=...)`
+    to load it back — the exact pair `bench_runner_sdk.py:1263-1265` runs for a child-admitted
+    writes trial. The round's handle comes back too because its `cleanup()` owns the tree; a
+    borrowed fixture must not delete what the round built (#4163), so the teardown here is the
+    round's, not the trial's.
+    """
+    from scripts.autoresearch import bench_fixture as _fx
+
+    src_vault = tmp_path / "vault"
+    src_data = tmp_path / "data"
+    src_data.mkdir(parents=True)
+    (src_vault / "memory").mkdir(parents=True)
+    (src_vault / "memory" / "MEMORY.md").write_text("# index\n", encoding="utf-8")
+    (src_data / ".lloyd-data").write_text("", encoding="utf-8")
+    round_copy = _fx.build_fixture(trial_id="round-R_T_9_ab12cd34ef99", writes=["vault"],
+                                   vault=src_vault, data_root=src_data,
+                                   fixtures_parent=src_data / "eval" / "fixtures")
+    borrowed = sdk.build_task_fixture(_writes_task_with_checks(), "bench_v0_bench_029_x",
+                                      str(round_copy.root))
+    return round_copy, borrowed
+
+
+def test_a_reuse_loaded_fixture_grades_a_planted_write_as_reward_one(tmp_path):
+    """Clause 3: reward 1.0 on a write the verifier can see, and the write named in the row.
+
+    The two assertions are the whole point of the fix together. `reward == 1.0` is the number
+    that was pinned to 0.0; `fixture_writes` is the field the published row carries for a
+    human reading it, and it was empty on every one of those 41 rows because the raise thrown
+    past it came from the same `fixture.writes()` call the reward dict is built on.
+    """
+    round_copy, borrowed = _round_copy_and_borrowed_fixture(tmp_path)
+    try:
+        (Path(borrowed.vault) / _PLANTED).write_text("# ZEDQUILL-4859\n", encoding="utf-8")
+        out = sdk.score_side_effects(_writes_task_with_checks(), borrowed, REPO)
+        assert "no git baseline" not in (out["reward_reason"] or ""), out
+        assert out["reward"] == 1.0, (
+            f"the check passed and the reward is still not green: {out}")
+        assert _PLANTED in out["fixture_writes"], (
+            f"the write happened and the row cannot show it: {out['fixture_writes']}")
+    finally:
+        round_copy.cleanup()
+
+
+def test_a_reuse_loaded_fixture_with_no_write_reports_a_check_failure_not_a_missing_baseline(
+        tmp_path):
+    """Clause 4: reward 0.0 for the right reason — the check ran and found nothing.
+
+    0.0 has two causes with opposite readings (the item's own refusal test says so at the top
+    of this section), and before the fix a REUSE-loaded copy could only ever produce the second
+    one. So the assertion is on the REASON, not only the number: `"a check failed"` is what
+    `run_verifiers` says when the verifier actually ran (`bench_side_effects.py:137`), and it is
+    only reachable if `fixture.writes()` stopped raising.
+    """
+    round_copy, borrowed = _round_copy_and_borrowed_fixture(tmp_path)
+    try:
+        out = sdk.score_side_effects(_writes_task_with_checks(), borrowed, REPO)
+        assert out["reward"] == 0.0, out
+        assert out["reward_reason"] == "a check failed", (
+            f"the verifier never ran: {out['reward_reason']}")
+        assert out["fixture_writes"] == [], (
+            "a clean copy must report an empty diff — an empty list from a repo that was "
+            f"never read is indistinguishable from this one: {out['fixture_writes']}")
+    finally:
+        round_copy.cleanup()
