@@ -42,14 +42,18 @@ therefore ships one orphan row (`DEAD_ANCHOR`) that is undispositioned at HEAD a
 stays that way, and the nodes here assert it never reddens a commit that did not
 create it.
 
-ONE MATCHER, TWO DOORS. `scripts/util/ledger_strand_findings.py` is the rule; the
+ONE MATCHER, THREE DOORS. `scripts/util/ledger_strand_findings.py` is the rule; the
 readers are `scripts/util/vault-commit.sh` (bash, run as a subprocess after its `git
 add -A`) and `scripts/automod/vault_round.py::land()`, which has its own `git add` and
 its own `git commit` and never calls the wrapper — the shape #3236's
 `sqlite_sidecar_findings.py` pair established, and #2468 is what guarding one door and
 calling it coverage costs. `085f714b`'s own subject line ("merge the vault-land pair")
-points at the second door, the one a bash-only rung misses. The node that walks BOTH
-files is `test_both_commit_doors_read_the_one_matcher_and_restate_nothing`; the nodes
+points at the second door, the one a bash-only rung misses. The third is
+`scripts/vault/hooks/pre-commit`, reached by a plain `git commit` with no wrapper and no
+land (#4863, the route that landed the orphans at vault `f39224e4d`); it is a git hook,
+not a Python module, so it is not one of the two `readers` the matcher-ownership node
+counts, but the node that walks all THREE commit doors is
+`test_all_three_commit_doors_read_the_one_matcher_and_restate_nothing`; the nodes
 below walk each door end to end through its real entry point.
 """
 from __future__ import annotations
@@ -357,31 +361,39 @@ def test_a_broken_check_is_said_out_loud_and_does_not_stop_an_unrelated_commit(v
     assert "ledger strand CHECK FAILED" in r.stderr, r.stderr
 
 
-# ------------------------------------------------------------------ clause 2: both doors
+# --------------------------------------------------------------- clause 2: all three doors
 
 
-def test_both_commit_doors_read_the_one_matcher_and_restate_nothing():
-    """A rung on the bash door alone cannot pass this node (#2468, two doors).
+def test_all_three_commit_doors_read_the_one_matcher_and_restate_nothing():
+    """A rung on the bash door alone cannot pass this node (#2468, then #4863).
 
     Textual on purpose, and it is a reachability claim rather than a behaviour claim,
     so text is the honest evidence: what would break is a door that stopped importing
-    the module or grew its own copy of the join. The two doors' behaviour is pinned by
+    the module or grew its own copy of the join. The three doors' behaviour is pinned by
     `test_removing_a_loaded_line_whose_row_is_still_live_refuses_before_git_commit`
-    (door one, subprocess) and
+    (door one, subprocess),
     `test_the_second_door_refuses_its_own_commit_before_it_calls_git_commit` (door two,
-    in-process), both in this file.
+    in-process), and
+    `test_a_plain_commit_of_a_row_no_staged_line_yields_is_refused` in
+    `tests/test_vault_precommit_hook.py` (door three, a real `git commit` in a scratch
+    repo whose `core.hooksPath` is the tracked hook).
     """
     bash = WRAPPER.read_text()
     py_door = VAULT_ROUND.read_text()
+    hook_door = (ROOT / "scripts/vault/hooks/pre-commit").read_text()
     assert "ledger_strand_findings.py" in bash, "the bash door stopped running the matcher"
     assert "STRAND_RC" in bash and "exit 1" in bash, "the bash door stopped refusing"
     assert "ledger_strand_findings" in py_door, "the vault-land door never reads the matcher"
     assert "LSF.findings(" in py_door, "the vault-land door never calls it"
+    assert "ledger_strand_findings" in hook_door, "the git-hook door never reads the matcher"
+    assert "findings(vault)" in hook_door, "the git-hook door never calls it"
+    assert "return 1" in hook_door, "the git-hook door never refuses"
 
-    # One rule, so neither door may carry its own copy of what an entry or a row is.
+    # One rule, so no door may carry its own copy of what an entry or a row is.
     # `anchor_of` and `ledger_rows` live in the instrument and the matcher; a door that
     # re-derived them is the second reader #2212 exists to prevent.
-    for name, src in (("vault-commit.sh", bash), ("vault_round.py", py_door)):
+    for name, src in (("vault-commit.sh", bash), ("vault_round.py", py_door),
+                      ("hooks/pre-commit", hook_door)):
         assert "anchor_of" not in src, f"{name} re-implements the anchor join"
         assert "ledger_rows" not in src, f"{name} re-implements the row join"
 

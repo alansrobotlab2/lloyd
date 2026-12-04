@@ -1,22 +1,40 @@
 #!/usr/bin/python3
-"""Vault pre-commit: a knowledge/ note may not be committed with an off-set `type`.
+"""Vault pre-commit: an off-set knowledge/ `type`, or a commit the ledger refuses.
 
-`vault_write` normalises a knowledge note's front-matter `type` on its way in,
-but that is one writer. A shell heredoc, an editor, a nightly job or a Claude
-Code session writes the file and commits it with plain git, and the guard never
-sees it — that is how `type: note` reached
+Two rules, both judged on the STAGED index, because git runs this on every
+`git commit` in the vault and every writer passes through it: a shell heredoc, an
+editor, a nightly job, a Claude Code session or a person.
+
+**1. A knowledge/ note may not be committed with an off-set `type`** (#1512). The
+rule is `okf_taxonomy.rejected_document_type` — the lander's stricter, read-only
+half: only an already-canonical value lands. Fix a refusal byte-for-byte (edit the
+one `type:` line), never by re-emitting the file. That is how `type: note` reached
 `knowledge/software/lloyd-inner-voice-history-to-v5.4-2026-09-24.md` (#1512,
-commit ca6604b6). Every one of those writers commits through git, so this is the
-one place they all pass.
+commit ca6604b6).
 
-The rule is `okf_taxonomy.rejected_document_type` — the lander's stricter,
-read-only half: only an already-canonical value lands. Fix a refusal
-byte-for-byte (edit the one `type:` line), never by re-emitting the file.
+**2. A commit whose staged index breaks the loaded-memory ledger is refused**
+(#4863). This is the THIRD door, and the one the other two cannot reach:
+`scripts/util/vault-commit.sh` runs `scripts/util/ledger_strand_findings.py` and so
+does `scripts/automod/vault_round.py::land()`, but a plain `git commit` calls
+neither — that is the route vault `f39224e4d` landed two orphan rows through on
+2026-11-26 while `memory_ledger.py status` printed a count nobody acted on for five
+days (#4596 fixed it by hand). The verdict here is the matcher's own refusal pair,
+never a restated rule: this hook has no idea what an anchor is, so it cannot
+disagree with `status()` about what an orphan is (#2212, #2468).
+
+`~/obsidian/.git/hooks/` is INERT and is not the place to install any of this:
+`core.hooksPath` points at this directory
+(`git -C ~/obsidian config --get core.hooksPath`), and git reads hooks from that
+path only, so a hook dropped in `.git/hooks/` never runs — which is why that
+directory holds nothing but `*.sample` and why an "install a hook there" ruling is
+a silent no-op. This file is tracked, so the door lands and reverts with the code.
 
 Installed by `git -C ~/obsidian config core.hooksPath <lloyd>/scripts/vault/hooks`
-(SETUP.md). Stdlib only, runs on /usr/bin/python3. Fails OPEN when the taxonomy
-cannot be imported: a broken lloyd tree must not stop the vault from committing,
-and the tree-wide test still catches what slips through.
+(SETUP.md). Stdlib only, runs on /usr/bin/python3. Fails OPEN when the taxonomy or
+the matcher cannot be imported, or when the matcher reports it could not read the
+vault: a broken lloyd tree must not stop the vault from committing. A skip is always
+SAID on stderr — `vault pre-commit: ledger CHECK SKIPPED (…)` — so a blind door can
+never read as a clean one, and the tree-wide test still catches what slips through.
 """
 from __future__ import annotations
 
@@ -40,6 +58,64 @@ def _staged_text(path: str) -> str:
                           check=True).stdout.decode("utf-8", "replace")
 
 
+def _repo_root() -> str | None:
+    """The vault being committed, asked of git rather than guessed from the cwd.
+
+    The matcher reads `git diff --cached` and `git show :<path>`, so it needs the
+    repository the hook was invoked for. `Path.cwd()` would usually agree, but
+    "usually" is the wrong word for the path a refusal is derived from.
+    """
+    top = subprocess.run(["git", "rev-parse", "--show-toplevel"],
+                         capture_output=True, text=True)
+    return top.stdout.strip() or None
+
+
+def _ledger_rung() -> int:
+    """Refuse what `ledger_strand_findings.findings` refuses, and nothing else.
+
+    The whole point of importing the matcher instead of restating it is that this
+    door then cannot diverge from the other two or from `memory_ledger.py status`:
+    the strand reading (a loaded line removed with its row still live) and the
+    row-anchor reading (a row added whose `anchor:` no staged line yields) both come
+    back as the matcher's own text, repair included.
+
+    Fail OPEN, but never SILENT. `why_unread` is the matcher's second slot
+    (`ledger_strand_findings.py:623-634`) and exists exactly so a rung that went
+    blind cannot read as a rung that found nothing — the failure mode every door of
+    this ledger has been written against. Exit 0 either way, because a vault that
+    cannot commit because its own instrument is missing is the worse outcome, and the
+    tree-wide suite still catches what slips through.
+
+    Deliberately NOT run here: the #3818 report-only census. Both job doors print it
+    because a job's run record is where a count lands; on this door the same block
+    would land in a human's terminal or a hook caller's captured stderr, and clause
+    3's clean signal is a commit that says nothing about ledgers at all. Recorded on
+    #4863 rather than silently widened.
+    """
+    try:
+        from scripts.util.ledger_strand_findings import findings  # noqa: E402
+    except Exception as exc:  # fail open, say so
+        print(f"vault pre-commit: ledger CHECK SKIPPED ("
+              f"{type(exc).__name__}: {exc})", file=sys.stderr)
+        return 0
+    vault = _repo_root()
+    if vault is None:
+        print("vault pre-commit: ledger CHECK SKIPPED (git gave no repository root)",
+              file=sys.stderr)
+        return 0
+    lines, why_unread = findings(vault)
+    if why_unread:
+        print(f"vault pre-commit: ledger CHECK SKIPPED ({why_unread})", file=sys.stderr)
+        return 0
+    if not lines:
+        return 0
+    print("vault pre-commit: the staged index refuses this commit — the same matcher "
+          "vault-commit.sh and vault_round.py::land() run, one rule three doors "
+          "(#3589/#3729/#4753, door #4863):", file=sys.stderr)
+    print("\n".join(lines), file=sys.stderr)
+    return 1
+
+
 def main() -> int:
     sys.path.insert(0, str(LLOYD_ROOT))
     try:
@@ -59,14 +135,14 @@ def main() -> int:
         except Exception as exc:  # KnowledgeTypeError names what to write
             hint = str(exc).split(". The vocabulary")[0]
         bad.append(f"  {path}: type {value!r} — {hint}")
-    if not bad:
-        return 0
-    print("vault pre-commit: knowledge/ notes with a non-canonical `type` (#1512):",
-          file=sys.stderr)
-    print("\n".join(bad), file=sys.stderr)
-    print("Fix the one `type:` line in place (not by re-writing the file), then commit.",
-          file=sys.stderr)
-    return 1
+    if bad:
+        print("vault pre-commit: knowledge/ notes with a non-canonical `type` (#1512):",
+              file=sys.stderr)
+        print("\n".join(bad), file=sys.stderr)
+        print("Fix the one `type:` line in place (not by re-writing the file), then commit.",
+              file=sys.stderr)
+        return 1
+    return _ledger_rung()
 
 
 if __name__ == "__main__":
