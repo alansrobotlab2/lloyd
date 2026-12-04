@@ -2640,14 +2640,16 @@ def test_no_gate_promotion_or_rollback_path_reads_the_claim_audit_store():
 CENSUS_NOTE_BEFORE_4765 = ("writes the census; #2507's round finding is that nothing "
                            "schedules it and nothing reads one census against the next")
 
-#: Arms that declare a cadence nothing honours, named so the guard below is satisfiable
-#: on the day it is written. #4765's triage measured the pair: `tool_quality` is
-#: `cadence_days=7`, `hand_run_by_ruling=False`, `scheduled_by=None` with weight 0.13 —
-#: the identical shape one arm above the census — and the item forbids changing another
-#: arm in this diff, so a guard over every arm would be red on its first run. Whether
-#: `tool_quality` gets a writer or stays listed here is the cadence ruling owed on
-#: #4765, not a decision this file may make silently.
-CADENCE_UNSCHEDULED_ALLOW_LIST = frozenset({"tool_quality"})
+#: Arms that declare a cadence nothing honours. #4765's triage measured the pair:
+#: `tool_quality` was `cadence_days=7`, `hand_run_by_ruling=False`, `scheduled_by=None`
+#: with weight 0.13 — the identical shape one arm above the census — and listed it here
+#: as the cadence ruling owed on #4765 rather than let the guard be red on its first run.
+#: #4828 made that ruling: the arm now names `autonomy/114-tool-quality-weekly.md`, the
+#: store it scores was absent since the arm was declared, and the 0.13 was renormalised
+#: away in the published row every day. The list is therefore EMPTY, which is the whole
+#: point of keeping the name: an arm that loses its writer comes back here, and the guard
+#: below fails the round that does it rather than accepting a new entry.
+CADENCE_UNSCHEDULED_ALLOW_LIST = frozenset()
 
 
 def _is_autonomy_task_file(value) -> bool:
@@ -2714,6 +2716,7 @@ def test_every_named_writer_file_exists_in_the_production_vault():
     assert named == ["autonomy/101-gate-to-land-lag-daily-record.md",
                      "autonomy/109-behaviour-exhibit-daily.md",
                      "autonomy/113-funnel-census-weekly.md",
+                     "autonomy/114-tool-quality-weekly.md",
                      "autonomy/82-nightly-retrieval-eval.md",
                      "autonomy/86-nightly-iv-metrics-series.md",
                      "autonomy/97-landed-outcomes-daily-record.md"], named
@@ -2769,13 +2772,15 @@ def test_an_arm_with_a_declared_cadence_names_a_writer_or_sits_in_the_allow_list
     """#4765 clause 4: a declared cadence is a promise, so an arm that makes one and
     names no writer is a defect the suite now refuses.
 
-    The allow-list is what makes the guard satisfiable on day one (see its block):
-    `tool_quality` carries the same unscheduled shape and this diff may not touch it.
-    Listing it is not permanent shelter — an allow-listed arm must still carry the
-    UNSCHEDULED shape, so the day someone names its writer the list itself goes red and
-    has to be emptied. The covered-count assertion is the positive control: every arm
-    the publisher runs declares a cadence and none is hand-run today, so no arm can
-    slip the filter and with it the assertion.
+    The allow-list is what made the guard satisfiable on day one (see its block):
+    `tool_quality` carried the same unscheduled shape and #4765 listed it rather than go
+    red on its first run. Listing was never permanent shelter — an allow-listed arm must
+    still carry the UNSCHEDULED shape, so the day someone names its writer the list
+    itself goes red and has to be emptied, which is what #4828 did: the list is empty
+    now and the two assertions below name the writer and the cadence it promises. The
+    covered-count assertion is the positive control: every arm the publisher runs
+    declares a cadence and none is hand-run today, so no arm can slip the filter and
+    with it the assertion.
     """
     covered, allow_listed = [], []
     for arm in EII.all_instruments():
@@ -2801,6 +2806,96 @@ def test_an_arm_with_a_declared_cadence_names_a_writer_or_sits_in_the_allow_list
     assert set(allow_listed) == set(CADENCE_UNSCHEDULED_ALLOW_LIST), (
         f"the allow-list names {sorted(CADENCE_UNSCHEDULED_ALLOW_LIST)} but "
         f"{sorted(allow_listed)} actually carry that shape")
+
+
+def test_the_writer_named_for_a_cadenced_arm_is_the_note_that_honours_it():
+    """#4828 clause 3, the half the cadence guard cannot answer: the shape of
+    `scheduled_by` is not its value.
+
+    The guard above accepts any `autonomy/<digits>-<slug>.md`, so an arm re-pointed at
+    some other weekly sweep would satisfy it while this store's writer went unscheduled.
+    The exact strings are therefore asserted here, and unmarked.
+
+    Why a third node for a string this file spells out twice is two checkable facts, not
+    a grep claim. (a) The arm's own node,
+    `test_the_tool_quality_arm_names_the_weekly_writer_and_keeps_cadence_and_weight`,
+    carries `@pytest.mark.live_vault` because it reads the note the nightly jobs rewrite
+    — and the gate runs `scripts/automod/gate.py::TESTS_MARK_EXPR`, which drops that
+    mark, so the node is deselected in every round and an arm could be re-pointed by a
+    round the gate accepted. Asserted by collecting this file both ways below, because
+    the mark IS the argument and a mark can be deleted. (b) The census sibling,
+    `test_the_census_arm_names_the_weekly_writer_and_its_note_stops_denying_it`, is NOT
+    so marked and IS collected under the gate. An earlier draft of this docstring claimed
+    both siblings were vault-only, and the collection contradicts that for the census
+    one; what carries this node is the arm's mark alone, so the sentence is now a
+    measurement rather than a count of neighbours.
+
+    What the run can actually falsify, stated so nobody re-runs a claim that cannot be
+    run: `git grep -l autonomy/114-tool-quality` at this commit names FOUR files —
+    `scripts/eval_instrument_index.py`, this file,
+    `tests/test_autonomy_jobs_doc_claims.py` and `tests/test_prefetch_cost_eval.py` —
+    so "these two functions and no other" was never executable. The falsifier that is:
+    point `scheduled_by` at any other `autonomy/NN-*.md` and the assertion below reddens
+    while the cadence guard above stays green, which is precisely the hole this node
+    exists to close.
+
+    The cadence half is the same cross-surface claim the note's own file states: the
+    sweep's period and the arm's staleness bound are one number held by two modules, so
+    `FREQUENCY_INTERVALS` (`app/autonomy.py`, what the scheduler waits between runs) must
+    equal `cadence_days` × a day (`scripts/eval_instrument_index.py`, how long a row may
+    age before it is `stale`). Asserted across that boundary, not as
+    `FREQUENCY_INTERVALS["weekly"] == 7 * 86400`, which compares two constants in one
+    repo and cannot be reddened by any edit to an arm or a note.
+    """
+    from app.autonomy import FREQUENCY_INTERVALS
+
+    tq = _instr("tool_quality")
+    assert tq.scheduled_by == "autonomy/114-tool-quality-weekly.md", tq.scheduled_by
+    assert FREQUENCY_INTERVALS["weekly"] == tq.cadence_days * 86400, (
+        f"the note scheduled to run weekly is a "
+        f"{FREQUENCY_INTERVALS['weekly'] // 86400}-day period but the arm declares "
+        f"cadence_days={tq.cadence_days}: either the sweep re-runs inside the arm's own "
+        "staleness bound, or it stops before the arm goes stale")
+
+    census = _instr("funnel_census")
+    assert census.scheduled_by == "autonomy/113-funnel-census-weekly.md", (
+        census.scheduled_by)
+    assert FREQUENCY_INTERVALS["weekly"] == census.cadence_days * 86400
+
+    # (a) and (b) above, as a measurement: collect this file under the gate's own
+    # selection and ask which of the three nodes survive it. The arm's vault-marked node
+    # must be ABSENT (that absence is the gap this node fills) and this node must be
+    # PRESENT (an unmarked node that somehow sat outside the run would justify nothing).
+    from scripts.automod import gate as G
+
+    def _collected(*extra: str) -> set[str]:
+        rel = str(Path(__file__).resolve().relative_to(ROOT))
+        proc = subprocess.run(
+            [sys.executable, "-m", "pytest", "--collect-only", "-q", "--no-header",
+             "-p", "no:cacheprovider", *extra, rel],
+            cwd=ROOT, capture_output=True, text=True, timeout=600)
+        assert proc.returncode == 0, (proc.stdout + proc.stderr)[-600:]
+        return {ln.strip() for ln in proc.stdout.splitlines() if "::" in ln}
+
+    here = str(Path(__file__).resolve().relative_to(ROOT))
+    gated = _collected("-m", G.TESTS_MARK_EXPR)
+    unfiltered = _collected()
+    assert len(gated) < len(unfiltered), (
+        f"`-m {G.TESTS_MARK_EXPR!r}` deselected nothing in this file, so the absence "
+        "asserted below was never asked a question")
+    arm_node = ("test_the_tool_quality_arm_names_"
+                "the_weekly_writer_and_keeps_cadence_and_weight")
+    assert f"{here}::{arm_node}" in unfiltered, (
+        f"{arm_node} has left this file, so the sibling this node covers is gone")
+    assert f"{here}::{arm_node}" not in gated, (
+        f"{arm_node} is now collected under the gate, so the arm's exact "
+        "`scheduled_by` IS checked by the gate and this node's reason for existing "
+        f"(a `live_vault` sibling the run never sees) is gone: gated {len(gated)} of "
+        f"{len(unfiltered)}")
+    this_node = "test_the_writer_named_for_a_cadenced_arm_is_the_note_that_honours_it"
+    assert f"{here}::{this_node}" in gated, (
+        f"{this_node} is not collected under the gate's selection, so the exact string "
+        "it asserts is asserted by no run the gate performs")
 
 
 #: Every arm of the ruled table plus the claim-audit arm as #4765 found them:
@@ -3189,3 +3284,147 @@ def test_the_reference_row_is_copied_where_the_prune_cannot_reach_it():
     # why the note reads that kind's k as a bound rather than a count.
     ex = [e["session_id"] for e in by_kind["artifact"]["examples_contradicted"]]
     assert "20261122_054728_review_c051" in ex, ex
+
+
+
+# ---------------------------------------------------------------------------
+# #4828: the tool_quality arm's scheduled writer, and the publish its first row
+# enables. The arm declared `cadence_days=7` with `scheduled_by=None` while its
+# store had never existed on this machine — `ls -d ~/lloyd-data/eval/tool-quality`
+# returned "No such file or directory" when #4828's triage measured it on
+# 2026-12-03 — so the published row carried
+# `totals.excluded[0] = {key: tool_quality, status: missing, weight: 0.13}` and
+# named it first in `dead_or_stale`: 0.13 of the declared weight renormalised
+# away every day, the same instrument of #4238's finding one arm over.
+
+
+def _tool_quality_note() -> Path:
+    """The writer note's path in the PRODUCTION vault, its id discovered by glob.
+
+    Globbed and not typed because the filename prefix is the task id the scheduler
+    indexes on: a round that retired and re-filed the task would otherwise find this
+    node's pinned path rewritten to match the change, which is the direction a guard
+    must never move."""
+    from app import paths
+
+    matches = sorted(paths.PRODUCTION_VAULT.glob("autonomy/*-tool-quality-weekly.md"))
+    assert len(matches) == 1, (
+        "expected exactly one *-tool-quality-weekly.md task file, found "
+        f"{[str(m) for m in matches]} — the arm's scheduled_by names one note")
+    return matches[0]
+
+
+@pytest.mark.live_vault
+def test_the_tool_quality_arm_names_the_weekly_writer_and_keeps_cadence_and_weight():
+    """#4828 clause 4: the arm points at the note, and the two numbers did not move.
+
+    Read through the module's own tuple and the real loader's YAML parse of the real
+    note, so the claim is about what `publish` will resolve, not about a string.
+
+    Three halves, one per thing the item forbids changing:
+
+    * `scheduled_by` is that note's own vault-relative path, and the note's
+      `frequency: weekly` matches it — `FREQUENCY_INTERVALS["weekly"]` is 604800 s,
+      exactly `cadence_days=7`, so the scheduler's period and the arm's staleness
+      bound stay one number held in two places (#4765 established that pairing one
+      arm over).
+    * `cadence_days` is still 7 and `weight` still 0.13. The point of scheduling the
+      arm is that its 0.13 stops being renormalised away, not that it is repriced, and
+      the sum over every arm is still exactly 1.0.
+    * `hand_run_by_ruling` stays False: an arm with a writer may not also be listed as
+      hand-run-only, which is the field the allow list in
+      `test_an_arm_with_a_declared_cadence_names_a_writer_or_sits_in_the_allow_list`
+      leans on.
+    """
+    import yaml
+    from app.autonomy import FREQUENCY_INTERVALS
+
+    arm = _instr("tool_quality")
+    note = _tool_quality_note()
+    assert arm.scheduled_by == f"autonomy/{note.name}", (
+        f"the arm names {arm.scheduled_by!r}, not the note {note.name} that writes "
+        "its store")
+
+    fm = yaml.safe_load(
+        note.read_text(encoding="utf-8").split("\n---\n", 1)[0][len("---\n"):])
+    assert fm["frequency"] == "weekly", fm["frequency"]
+    assert FREQUENCY_INTERVALS["weekly"] == arm.cadence_days * 86400, (
+        f"`frequency: weekly` is {FREQUENCY_INTERVALS['weekly']} s but the arm's "
+        f"cadence_days is {arm.cadence_days} — the two drift apart and the arm goes "
+        "stale or never does")
+
+    assert arm.cadence_days == 7, arm.cadence_days
+    assert arm.weight == pytest.approx(0.13), arm.weight
+    assert arm.hand_run_by_ruling is False, arm.hand_run_by_ruling
+    assert sum(a.weight for a in EII.all_instruments()) == pytest.approx(1.0)
+
+
+def test_one_dated_tool_quality_row_publishes_the_arm_measured_and_clears_both_lists(tmp_path):
+    """#4828 clause 5: ONE row in the writer's shape is enough to reach `measured`.
+
+    The row is seeded with the numbers the 2026-12-03 sweep actually printed —
+    `corpus_rates.empty` = `86 / 63301` over 2,532 transcripts and 63,301 non-error
+    tool calls — rather than a rounder number, because what is under test is that the
+    arm's declared `value_path` resolves against the writer's real output shape:
+    `_parse_value` splits that `"a / b"` string on the slash, and a fixture written as
+    a float would pass a node whose target the reader could not actually parse.
+
+    Every other arm is overridden to a path under this test's tmp_path that is never
+    created, so it publishes `missing`: that makes `tool_quality`'s absence from both
+    lists a fact about this arm alone. `weights_sum_declared` is the invariant the tree
+    already held (the triage measured 1.0 in the live row), re-asserted here to prove
+    scheduling did not reprice the panel — not as new work.
+    """
+    from datetime import timedelta
+
+    art = tmp_path / "tool-quality"
+    art.mkdir()
+    day = (NOW - timedelta(days=1)).date().isoformat()
+    (art / f"{day}.json").write_text(json.dumps({
+        "schema": 1,
+        "date": day,
+        "window": {"days": 7, "since": (NOW - timedelta(days=8)).date().isoformat()},
+        "corpus": {"files_scanned": 2532, "files_unreadable": 0, "total_calls": 63301,
+                   "total_empty": 86, "total_degenerate_args": 0,
+                   "total_with_pipe": 28108, "total_masked_pipeline": 2128},
+        "corpus_rates": {"empty": "86 / 63301", "degenerate_args": "0 / 63301",
+                         "masked_pipeline": "2128 / 28108"},
+        "self_check": {"ok": True, "errors": []},
+        "tools": {}, "tools_without_success_calls": [],
+    }), encoding="utf-8")
+
+    arms = EII.all_instruments()
+    roots = {a.key: (art if a.key == "tool_quality"
+                     else tmp_path / f"absent-{a.key}.json") for a in arms}
+    row = EII.build_row(arms, now=NOW, root_overrides=roots,
+                        out_dir=None, code_root=tmp_path / "code")
+
+    assert _component(row, "tool_quality")["status"] == "measured", (
+        [c for c in row["components"] if c["key"] == "tool_quality"])
+    assert _component(row, "tool_quality")["value"] == pytest.approx(86 / 63301, abs=1e-5)
+    assert "tool_quality" not in [e["key"] for e in row["totals"]["excluded"]], (
+        row["totals"]["excluded"])
+    assert "tool_quality" not in [d["key"] for d in row["dead_or_stale"]], (
+        row["dead_or_stale"])
+    # `weights_sum_declared` is a top-level row key — the sum over every declared
+    # arm, whether or not it was readable this run — and the tree already published
+    # 1.0 before this round (#4828's triage measured it beside `scored: 3` and
+    # `renormalised_weight_sum: 0.81`). Asserted here so the change is proven not to
+    # have repriced the panel, not as new work.
+    assert row["weights_sum_declared"] == pytest.approx(1.0), row
+    # Every other arm is absent in this synthetic tree, so exactly one arm is readable
+    # and `totals_of` withholds the composite: `MIN_SCORED_COMPONENTS` is 2, the floor
+    # #4238 left behind when one arm at 0.05 carried a `scored: 1 of 14` row to a
+    # "flat" headline. The row here therefore publishes `scored: 1` and no total —
+    # which is also the honest shape of what this round changed: the arm became
+    # readable, and on the live tree, where three arms were measured on 2026-12-03,
+    # that becomes `scored: 4`.
+    assert row["totals"]["scored"] == 1, row["totals"]
+    assert row["totals"]["scored"] < EII.MIN_SCORED_COMPONENTS, (
+        f"one readable arm is supposed to sit under MIN_SCORED_COMPONENTS="
+        f"{EII.MIN_SCORED_COMPONENTS}, or this row is no longer the below-floor case")
+    assert row["totals"]["renormalised_weight_sum"] is None, (
+        f"one readable arm is under MIN_SCORED_COMPONENTS="
+        f"{EII.MIN_SCORED_COMPONENTS}, so publishing a total here would be the "
+        "#4238 failure that floor exists to stop")
+    assert row["totals"]["of"] == len(arms), row["totals"]

@@ -439,10 +439,12 @@ INSTRUMENTS: tuple[Instrument, ...] = (
                    "rather than ending it",
         cadence_days=7,
         hand_run_by_ruling=False,
-        scheduled_by=None,
+        scheduled_by="autonomy/114-tool-quality-weekly.md",
         consumer=Consumer("app/tool_quality.py",
-                          "prunes its own store past RETENTION_DAYS and prints the "
-                          "run; no reader compares one dated file against another",
+                          "writes the sweep weekly on the cadence scheduled_by "
+                          "names (#4828), prunes its own store past RETENTION_DAYS, "
+                          "and prints the run; nothing reads one dated file against "
+                          "the next",
                           compares_rows=False),
     ),
     Instrument(

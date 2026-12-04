@@ -1227,10 +1227,10 @@ report on and never fix (#4588).
 
 **That half of #24's run has no task-level owner, only a skill.** The skill written for
 the function alone is `skills/nightly-vault-maintenance/SKILL.md`, `status: active`, and no
-live autonomy task declares it: measured 2026-12-02,
-`grep -h '^skill_name:' ~/obsidian/autonomy/*.md | sort -u` returns 55 values across the
-55 id-prefixed task files in `~/obsidian/autonomy/` (53 on 2026-11-26; #112 and #113
-arrived since) and none of them is that skill's name,
+live autonomy task declares it: measured 2026-12-03,
+`grep -h '^skill_name:' ~/obsidian/autonomy/*.md | sort -u` returns 56 values across the
+56 id-prefixed task files in `~/obsidian/autonomy/` (53 on 2026-11-26, 55 on 2026-12-02;
+#112, #113 and #114 arrived since) and none of them is that skill's name,
 so the work happens only because it is bolted onto the graph job. Whether Step 4 moves to
 a task whose `skill_name` is that skill — the only route by which the orphan gets an owner
 — is a ruling on the vault surface and is owed on #4588, not decided here.
@@ -1877,12 +1877,13 @@ no backlog item, opens no round and touches neither
 the vault nor the queue — its own `objective_checks` names `Write` and `Edit` in its
 `tool_not_called` list — so nothing it writes is a file another job or a person will act on.
 Having an artefact #100's index scores is not what earns a tier, and not having one is
-not what denies one — the index reads back six job rows' artefacts, the six its own
-`scheduled_by` fields name, and all six sit where they sit for the filing question
+not what denies one — the index reads back seven job rows' artefacts, the seven its own
+`scheduled_by` fields name, and all seven sit where they sit for the filing question
 above; #113 joined that read-back set on 2026-12-02, when the round that rostered it gave
-the `funnel_census` arm a writer, and the census file it appends is the same kind of write
-#101's row already makes. Taken literally, that read-back conjunct would move every report-only row whose
-artefact #100's index scores — #82 #86 #97 #101 #109 #113 — into the unattended-writer tier,
+the `funnel_census` arm a writer, and #114 on 2026-12-03, when the same kind of round
+gave the `tool_quality` arm its own — the census file and the sweep file it appends are
+each the same kind of write #101's row already makes. Taken literally, that read-back conjunct would move every report-only row whose
+artefact #100's index scores — #82 #86 #97 #101 #109 #113 #114 — into the unattended-writer tier,
 not the two rows a read-back pair would place. #91's prevalence series is an `own series`
 in this section's own sense — a dated series which nothing reads back but its own next
 run — because the only code that names it is the writer that appends it,
