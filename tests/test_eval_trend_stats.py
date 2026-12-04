@@ -1081,12 +1081,35 @@ def _skill_page(ref: str) -> str:
     return proc.stdout
 
 
+#: A bullet has two possible ends and the slice stops at whichever comes first: the next
+#: top-level bullet, or the next section heading. The heading arm is the one #4192 made
+#: necessary. `tests/skill_folder.py`'s `sections()` cuts a section at its next H2/H3
+#: heading, and `skill_text` is `splice_union`'s output — a sibling's body spliced beneath
+#: a shared heading, every section whose heading `SKILL.md` lacks appended after it — so the
+#: next `- **` line can now sit past the end of the section the bullet lives in. On
+#: 2026-12-04 it did: the denominator bullet's slice ran 6,616 characters, past its own
+#: section and into the appended `paraphrase-invariance-arm.md`, and the word `whether` at
+#: line 53 of that page (a page about the paraphrase arm, not about the denominator) became
+#: the red node's failure. The bounded slice is 2,993 characters and holds only the bullet's
+#: own prose. `test_a_bullets_slice_stops_at_its_own_section_and_still_holds_its_own_prose`
+#: pins both arms, and the prose that must survive the bound.
+NEXT_BULLET_OR_HEADING = re.compile(r"\n(?:- \*\*|#{2,3} )")
+
+
 def _bullet(page: str, heading: str) -> str:
-    """One top-level bullet, from its heading to the next."""
+    """One top-level bullet: its heading up to the next bullet, or to the next section
+    heading, whichever is earlier.
+
+    The slice has to end at the section boundary because a bullet's prose cannot cross a
+    heading: a line beginning `## ` or `### ` is the end of the section the bullet sits in,
+    and everything after it belongs to a different claim. `sections()` in
+    `tests/skill_folder.py` recognises exactly those two levels, so this bound is the same
+    cut that defines a section there and no third definition of "where this text stops".
+    """
     start = page.index(heading)
     rest = page[start + len(heading):]
-    end = rest.find("\n- **")
-    return heading + (rest if end < 0 else rest[:end])
+    end = NEXT_BULLET_OR_HEADING.search(rest)
+    return heading + (rest if end is None else rest[:end.start()])
 
 
 def test_the_skill_states_the_pre_re_base_window_ruling_and_asks_no_one(skill_text):
@@ -1141,6 +1164,80 @@ def test_the_skill_states_the_pre_re_base_window_ruling_and_asks_no_one(skill_te
         assert PRE_RE_BASE_WINDOW_RULING not in page, (
             f"{ref} already contains the ruling sentence, so presence proves nothing "
             "about this change")
+
+
+def test_a_bullets_slice_stops_at_its_own_section_and_still_holds_its_own_prose(tmp_path):
+    """#4854: the reader the node above leans on, pinned at both of its two boundaries.
+
+    What was wrong: ``_bullet`` ended a bullet at the next ``- **`` line and at nothing
+    else. That was sound while ``skill_text`` was ``SKILL.md``'s own prose, where the bullets
+    under a heading sit contiguously and the next bullet is always the next thing. Since
+    #4192 the graded text is ``splice_union``'s output, which appends every sibling section
+    whose heading ``SKILL.md`` does not carry — so a bullet that is the last one before that
+    appendage has no ``- **`` line after it at all, and its slice ran to end of text,
+    through the appended sections, into a page about the paraphrase arm. An absence asserted
+    over that span is an absence over somebody else's prose, which is what turned the node
+    above red on a vault commit that had touched neither bullet.
+
+    Two throwaway folders, each read through the route the fixture itself uses:
+    ``git_skill_folder`` shells out to ``git ls-tree`` and ``git show``, so what is graded is
+    committed HEAD and the sibling really arrives by the append path #4192 added. A unit test
+    on a string literal would not have caught this — the defect is a *shape* in the spliced
+    folder, and only a folder on disk can show it.
+
+    Folder A holds the two boundaries the reader must honour: the next bullet ends one
+    bullet, the next section heading ends the last one. Folder B is the arm a bound drawn too
+    tight would lose: the forbidden phrase on the bullet's own wrapped continuation line has
+    to survive the cut, or the node above goes green because its predicate can no longer
+    fail.
+    """
+    asking = "whether a person decides"
+
+    a = _tmp_vault(tmp_path / "two-boundaries", {
+        "SKILL.md": "# retrieval-eval\n\n"
+                    "## Step 3: Test each night-over-night move\n"
+                    "- **The ruled bullet** stays annotated, ruled 2026-09-29.\n"
+                    f"- **The asking bullet** asks {asking}.\n",
+        "later-subject.md": "# spill\n\n"
+                            "## Notes: a subject this page is not about\n"
+                            f"Appended prose, and it says {asking} too.\n",
+    })
+    main_a, union_a, error_a = git_skill_folder(a, SKILL_DIR_RELPATH)
+    assert error_a is None, error_a
+    assert "a subject this page is not about" not in main_a, (
+        "the appended prose has to sit in a sibling whose heading `SKILL.md` lacks, or this "
+        "folder reproduces none of the shape that broke the slice")
+    assert "Appended prose" in union_a, (
+        "the sibling never reached the union, so the two slice asserts below grade nothing")
+
+    first = _bullet(union_a, "- **The ruled bullet**")
+    assert asking not in first.lower(), (
+        "the next top-level bullet no longer ends a bullet's span, so the slice runs past "
+        "it and every absence asserted inside a bullet is an absence over its neighbours")
+
+    last = _bullet(union_a, "- **The asking bullet**")
+    assert asking in last, (
+        "the slice returned only the bullet's heading — an empty span would make every "
+        "absence asserted inside it pass on any page")
+    assert "Appended prose" not in last, (
+        "the slice ran past the end of the section its bullet lives in and swallowed the "
+        "appended sibling section. The next `- **` line is not the only thing that can end a "
+        "bullet once siblings are spliced in, and 6,616 characters of another page's prose "
+        "is what that cost the live denominator bullet on 2026-12-04")
+
+    b = _tmp_vault(tmp_path / "phrase-in-the-bullet", {
+        "SKILL.md": "# retrieval-eval\n\n"
+                    "## Step 3: Test each night-over-night move\n"
+                    "- **The asking bullet** poses the question again, re-wrapped onto\n"
+                    f"  a second physical line: {asking}.\n"
+                    "- **The next bullet** closes the section.\n",
+    })
+    _main_b, union_b, error_b = git_skill_folder(b, SKILL_DIR_RELPATH)
+    assert error_b is None, error_b
+    wrapped = _bullet(union_b, "- **The asking bullet**")
+    assert asking in wrapped.lower(), (
+        "the bound cut the bullet at its first physical line, so the phrase on a wrapped "
+        "continuation line reads as absent and the node above can no longer fail")
 
 
 def test_the_definition_break_still_annotates_before_the_numbers_with_its_ruling_text(
