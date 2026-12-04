@@ -54,6 +54,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
@@ -1393,3 +1395,245 @@ def test_the_knowledge_write_step_2_5_fold_left_its_pointer_above_the_commit_ste
                  "lloyd/memory/<slug>.md"):
         assert rule in sibling, (
             f"the sibling lost `{rule}`, which the run is told to obey by pointer alone")
+
+
+# ---------------------------------------------------------------------------
+# #4841 — the `nightly-reflection-signals` probe section measured against the rotation
+# bound it prints inside itself.
+#
+# The bound has been printed since well before this round and measured by no code anywhere:
+# at this round's base the only repo lines naming `NRS_PROBE_BODY_BUDGET` are the two string
+# assertions in `test_the_knowledge_write_step_2_5_fold_left_its_pointer_above_the_commit_step`
+# above (`for stayed in (…, "NRS_PROBE_BODY_BUDGET = …")`), which prove a bullet SURVIVED a
+# fold. A number that survives is not a number that is compared. Run over vault history with
+# the reading this module re-runs below, the section stood at 29,695 of a 30,000 bound at vault
+# `ff7c74a96` (2026-11-28, 305 bytes of room) and at 29,638 at `d05f2b820` (2026-12-02, 362 of
+# room), and nothing in this repo ever printed either ratio. The re-anchor to the present
+# number is `3875cac1f`, whose parent `9397889ee` measures 20,738 under this same reading — the
+# figure the bullet itself records for that day, which is the check that the convention below
+# is the skill's own and not one this node picked. Today's room is 882 bytes, so the next
+# full-text append crosses the bound and only the skill's own rotation rule stands between
+# that and an over-budget section.
+#
+# UNMARKED, like the corpus leg this module opens with and for the same reason recorded at
+# its docstring and at `test_the_twelve_thousand_ceiling…`'s comment: the gate runs
+# `-m "not live_vault and not fault_injection"`, so a `live_vault` marker here would deselect
+# the one node that can tell a fold round it just broke the bound. Its synthetic partner
+# carries the failure half, so the invariant is seen to fail without editing a live skill —
+# the same live-leg/synthetic-leg pairing the rest of this module uses.
+
+NRS_SLUG = "nightly-reflection-signals"
+NRS_SKILL = SKILLS_DIR / NRS_SLUG / "SKILL.md"
+#: The region's two anchors, matched at LINE START only. The region contains the awk
+#: one-liner quoted above, and that one line carries both of these anchors as regex text —
+#: so a reader using `text.index(anchor)` ends the region inside it and reports 1,676 bytes —
+#: a tenth of the section's real 16,118, and so green under any bound this section has ever
+#: carried, including the 13,937 floor its bullet names. That is probe 19(d)'s class firing on
+#: the budget surface itself.
+NRS_PROBE_HEADING = "### Probes a report sentence may not skip"
+NRS_PROBE_END = "Write the structured signal report"
+#: The bound's own bullet, thousands separators optional. Parsed out of the region rather
+#: than written here, so editing the bullet moves the threshold this node applies and there
+#: is no second copy of the number to go stale.
+NRS_BOUND_BULLET = re.compile(r"NRS_PROBE_BODY_BUDGET\s*=\s*([\d,]+)")
+#: The skill's published one-liner, assembled from the two anchors above so the instrument
+#: and this node cannot drift apart in the one thing they both have to agree on.
+NRS_AWK_PROGRAM = ("f{if(/^" + NRS_PROBE_END + "/)exit; print} /^"
+                   + NRS_PROBE_HEADING + "/{f=1}")
+
+
+def _probe_region_bytes(skill_md: Path) -> tuple[int, int]:
+    """The probe region's size and the bound its own bullet states, as `(bytes, bound)`.
+
+    Bytes, not characters; the heading line excluded, the end-anchor line excluded; each
+    counted line carrying its own newline. That is the skill's own `awk … | wc -c` reading,
+    which this re-runs through `awk` and must agree with byte for byte — see
+    `test_the_probe_section_measures_itself_against_its_own_printed_rotation_bound` for the
+    full convention and the spread it rules out.
+
+    Every absence fails by naming what is missing, because every one of them has a quiet
+    reading: no start anchor or no end anchor means no region at all, more than one
+    line-start end anchor means the region ends at the first of them (the one shortening of
+    the measure that could read as under budget), and a region with no bound bullet in it is
+    a section that moved out from under its own number.
+    """
+    start_needle = NRS_PROBE_HEADING.encode("utf-8")
+    end_needle = NRS_PROBE_END.encode("utf-8")
+    lines = skill_md.read_bytes().split(b"\n")
+    starts = [i for i, ln in enumerate(lines) if ln.startswith(start_needle)]
+    assert starts, (
+        f"`{skill_md}` has no line beginning `{NRS_PROBE_HEADING}`, so the region the "
+        "`NRS_PROBE_BODY_BUDGET` bullet bounds cannot be found and the bound is prose")
+    ends = [i for i in range(starts[0] + 1, len(lines)) if lines[i].startswith(end_needle)]
+    assert ends, (
+        f"`{skill_md}` has no line beginning `{NRS_PROBE_END}` after the probe heading: "
+        "without an end the measure would run to EOF, and a section's length is not its "
+        "length-to-EOF")
+    assert len(ends) == 1, (
+        f"`{skill_md}` begins `{NRS_PROBE_END}` on {len(ends)} lines after the heading, so "
+        "the region's extent is ambiguous and the measure would take the shortest of them")
+    region = lines[starts[0] + 1:ends[0]]
+    measured = sum(len(ln) + 1 for ln in region)
+
+    region_text = "\n".join(ln.decode("utf-8", "replace") for ln in region)
+    bullets = NRS_BOUND_BULLET.findall(region_text)
+    assert bullets, (
+        f"the {measured}-byte region of `{skill_md}` between its two anchors carries no "
+        "`NRS_PROBE_BODY_BUDGET = <N>` bullet, so there is nothing left to compare it "
+        "against — the bound moved out of the section it bounds")
+    bound = int(bullets[0].replace(",", ""))
+
+    try:
+        instrument = subprocess.run(["awk", NRS_AWK_PROGRAM, str(skill_md)],
+                                    capture_output=True, timeout=60)
+    except FileNotFoundError:
+        raise AssertionError(
+            "`awk` is not on PATH, so the section's published instrument could not be "
+            "re-run and this measure has nothing to be checked against") from None
+    assert instrument.returncode == 0, (
+        f"`awk {NRS_AWK_PROGRAM} {skill_md}` exited {instrument.returncode}: "
+        f"{instrument.stderr[:160]!r} — the skill's one-liner and this node are meant to "
+        "fail together, and an awk that cannot read the file prints 0 to a `wc -c` and "
+        "reads as far under budget")
+    printed = len(instrument.stdout)
+    assert printed == measured, (
+        f"this node counts {measured} bytes where the skill's own `awk … | wc -c` "
+        f"instrument prints {printed}: the two ways of reading the region disagree, and "
+        "the disagreement is exactly the byte-vs-character / heading-in-or-out spread")
+    return measured, bound
+
+
+def _assert_within_rotation_bound(skill_md: Path) -> tuple[int, int]:
+    """Fail printing both counts when the region is over the bound its bullet states."""
+    measured, bound = _probe_region_bytes(skill_md)
+    assert measured <= bound, (
+        f"the `{NRS_SLUG}` probe region is {measured} bytes against the "
+        f"`NRS_PROBE_BODY_BUDGET = {bound}` bullet printed inside it: rotate the oldest "
+        "entries out to `probes-archive.md` verbatim, in the order they were written, as "
+        "the section's own rule orders — do not raise the bound to meet the text")
+    return measured, bound
+
+
+def test_the_probe_section_measures_itself_against_its_own_printed_rotation_bound():
+    """#4841: `nightly-reflection-signals`'s probe region is measured against its own bound.
+
+    THE CONVENTION, pinned here because four readings of the same region on the same day sit
+    447 bytes apart against a bound with 882 bytes of room: BYTES, not characters; the
+    `### Probes a report sentence may not skip` heading line EXCLUDED; the `Write the
+    structured signal report` line EXCLUDED; every counted line carrying its own newline.
+    Measured 2026-12-04 over the live skill, all four ways, same file:
+    **16,118** bytes this way (the number the skill's own `awk … | wc -c` one-liner prints,
+    and the number this node re-runs and is required to match byte for byte), 16,421 with
+    the heading included, 15,974 counting characters instead of bytes, 16,277 doing both.
+    The heading is out because that is what the published command does — awk's `f{…}` runs
+    before `{f=1}` on the matching line — even though the section's prose introduces the
+    measure as running "from the heading above". Reconciling that prose with the command is
+    a vault edit and out of this node's scope; the node follows the command, and says so.
+
+    The bound is not written here. It is read out of the `NRS_PROBE_BODY_BUDGET = <N>`
+    bullet that sits INSIDE the region, separators stripped, so lowering the bullet lowers
+    what this node accepts and raising it raises what this node accepts, and there is no
+    second copy of the number in this repo to rot. Reading it from inside the region is also
+    what makes a folded-empty section loud rather than green: a region with no bullet in it
+    fails by saying the bound moved out of the section it bounds.
+    """
+    _assert_within_rotation_bound(NRS_SKILL)
+
+
+def test_the_bound_moves_with_its_bullet_and_the_region_end_is_a_line_start(tmp_path):
+    """The failure half of the node above, over a crafted skill so no live file is touched.
+
+    Four things the live leg cannot show by itself, each of which is a way the live leg
+    could read green while enforcing nothing:
+
+    * a bound the node does not READ: the same region passes under a bullet raised above it
+      and fails under one lowered below it, so the bullet is the threshold;
+    * a separator the node does not strip: the crafted bullet is written with a comma, so
+      `1,350`-style text has to parse to a number;
+    * the early stop: the crafted region carries a line that quotes BOTH anchors mid-line,
+      the shape of the skill's own published command, and the bound is set above what a
+      `text.index` reader measures by stopping inside that line and below what the whole
+      region measures — so a substring reader passes and only a line-start reader fails;
+    * an anchor that moved: dropping either one fails by naming it, instead of measuring
+      nothing and calling that under budget.
+    """
+    heading = NRS_PROBE_HEADING
+    end = NRS_PROBE_END
+    fence = ("Measure with `awk 'f{if(/^" + end + "/)exit; print} /^" + heading
+             + "/{f=1}' ~/obsidian/skills/" + NRS_SLUG + "/SKILL.md | wc -c` — leave "
+             "stderr unredirected while you do.")
+    filler = [f"Probe entry {i}: the false claim, the artefact that caught it, and the "
+              "command that re-runs the check rather than inheriting the figure."
+              for i in range(35)]
+
+    #: Below this a `{n:,}` renders with no comma, and the separator arm of the parse would
+    #: go untested.
+    SEPARATOR_FLOOR = 1_000
+
+    def bullet(bound: int) -> str:
+        return f"**Rotation bound: `NRS_PROBE_BODY_BUDGET = {bound:,}` chars**"
+
+    def region_bytes(bound: int) -> int:
+        """The crafted region's size once `bound` is rendered into its bullet."""
+        return len(("\n".join([bullet(bound), fence] + filler) + "\n").encode("utf-8"))
+
+    def early_stop_bytes(bound: int) -> int:
+        """What a reader who stopped at the fence's mid-line copy of the anchor measures."""
+        return len((bullet(bound) + "\n").encode("utf-8"))
+
+    def crafted(bound: int, *, keep_heading: bool = True, keep_end: bool = True) -> Path:
+        """A skill whose region is the bullet, the fence and `filler`, under `bound`."""
+        lines = ([heading] if keep_heading else []) + [bullet(bound), fence] + filler
+        lines += [end] if keep_end else []
+        path = tmp_path / f"SKILL-{bound}-{keep_heading}-{keep_end}.md"
+        path.write_bytes(("\n".join(lines) + "\n").encode("utf-8"))
+        return path
+
+    # The bound that straddles the trap is derived from the floor, and only stays comparable
+    # to `region_bytes(SEPARATOR_FLOOR)` while it renders the same width.
+    straddle = (region_bytes(SEPARATOR_FLOOR) + early_stop_bytes(SEPARATOR_FLOOR)) // 2
+    assert straddle >= SEPARATOR_FLOOR, (
+        f"a crafted region of {region_bytes(SEPARATOR_FLOOR)} bytes cannot be bounded above "
+        f"the separator floor {SEPARATOR_FLOOR}: widen `filler` or the comma goes untested")
+    assert len(f"{straddle:,}") == len(f"{SEPARATOR_FLOOR:,}"), (
+        f"the straddling bound {straddle} renders wider than the floor it was derived from, "
+        "so `region_bytes` and the crafted file no longer agree on one length")
+    full, early = region_bytes(straddle), early_stop_bytes(straddle)
+    assert early < straddle < full, (
+        f"bound {straddle} does not fall between the early stop {early} and the whole "
+        "region " + str(full) + ": this control would pass for a reader who stopped at the "
+        "mid-line copy of the anchors, which is the whole point of it")
+
+    # a. The trap: the bound sits over what an early stop would measure and under the real
+    #    region, so only a line-start reader can be the one that fails — and the failure has
+    #    to print both numbers, plainly, for whoever reads it next.
+    with pytest.raises(AssertionError) as over:
+        _assert_within_rotation_bound(crafted(straddle))
+    assert f"NRS_PROBE_BODY_BUDGET = {straddle}" in str(over.value), (
+        f"the bound was not reported as the plain number the bullet takes back "
+        f"(expected `{straddle}`): {over.value}")
+    assert f"is {full} bytes" in str(over.value), (
+        f"the failure did not print the measured count {full} as `wc -c` prints it: "
+        f"{over.value}")
+
+    # b. The same region, one byte of room: green. The threshold is the bullet, nothing else.
+    raised = full + 1
+    assert region_bytes(raised) == full, (
+        f"raising the bullet to {raised} changed the region's own length, so the two runs "
+        "below are not the same region against two thresholds")
+    measured, bound = _assert_within_rotation_bound(crafted(raised))
+    assert (measured, bound) == (full, raised), (
+        f"crafted region read as {measured}/{bound}, expected {full}/{raised} — the "
+        "comma-stripped parse or the line-start span is not what this file says")
+
+    # c. An anchor that moved fails by naming itself, not by measuring nothing.
+    with pytest.raises(AssertionError) as no_head:
+        _probe_region_bytes(crafted(raised, keep_heading=False))
+    assert heading in str(no_head.value), (
+        "a region with no start anchor failed without naming the heading it looked for: "
+        + str(no_head.value))
+    with pytest.raises(AssertionError) as no_end:
+        _probe_region_bytes(crafted(raised, keep_end=False))
+    assert end in str(no_end.value), (
+        "a region with no end anchor failed without naming the line it looked for: "
+        + str(no_end.value))
