@@ -863,3 +863,38 @@ def test_reconcile_names_nothing_for_a_source_that_never_dispatched(tmp_path):
     out = fl.reconcile(WorkQueue(tmp_path / "workers.db"))
     assert out == {"queue_total": 0, "queue_unrecovered": 0, "queue_open": 0,
                    "runs_total": 0, "runs_failed": 0, "reconcilable": 0}
+
+
+def test_the_delete_or_keep_review_no_longer_lives_on_someone_elses_owed_list():
+    """#4831 clause 5: the docstring owns the clause and names the anchor it starts from.
+
+    The paragraph used to read "That clause is #2079's owed list, not code here". #2079
+    closed that owed entry on 2026-10-06 with `outcome: settled` and the answer `divide
+    by zero`, and the RE-ARM machinery that could have re-checked it (`scripts/automod/
+    owed.py`, `REARM_RECHECK_DAYS = 7`) landed afterwards on 2026-11-19 — so nothing ever
+    scheduled the re-check, the pointer outlived its owner, and the sweep went on spending
+    day seats against a dead reference (newest dispatch 2026-11-29, `workers.sources.
+    failure-ledger.enabled` still true). A clause with no carrier is the failure mode this
+    node exists to keep from returning.
+
+    The anchor the four weeks start from has to be in the docstring too, because the
+    whole reason #4831 was filed is that a reader who re-derived the date from the worker
+    store got 2026-12-17 — 18 days late — since retention had eaten the `runs` row.
+    """
+    import app.failure_ledger as M
+
+    doc = M.__doc__
+    assert doc, "the module carries no docstring"
+    assert "#2079's owed list" not in doc, (
+        "the clause is handed back to a settled owed entry again, which is the "
+        "pointer that let the review lapse once already")
+    assert "2026-10-30" in doc, (
+        "the docstring states no anchor date, so a reader cannot tell what the four "
+        "weeks are counted from")
+    assert "2026-11-27" in doc, (
+        "the docstring states no judgeable date, so the review reads as forever pending")
+    assert "review_state" in doc, (
+        "the review is stated as a threat with no mechanism naming it")
+    # And the mechanism exists with those exact numbers.
+    assert M.REVIEW_AFTER_DAYS == 28, M.REVIEW_AFTER_DAYS
+    assert callable(M.review_state)

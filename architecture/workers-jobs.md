@@ -1859,7 +1859,7 @@ what the wait cost was measurement, not mechanism: counting was proven against t
 real ledger and the real guard logs before it, and this is what it had done
 (measured 2026-10-03): the store counted 313 events across 30 signatures, the top
 two families holding 80 and 41 occurrences — the two figures `sweep()` returns as
-`{"signatures", "events"}` (`app/failure_ledger.py:415`), not `reconcile()`, which
+`{"signatures", "events"}` (`app/failure_ledger.py:432`), not `reconcile()`, which
 reports queue depths and run outcomes and cannot count an event. That pair reopens
 against no surviving state of the file: the #2893 witness
 (`backlog/data/failure-ledger.db`, cut 2026-10-17T14:46Z) holds 83 events across 7
@@ -1869,7 +1869,7 @@ day — the 2026-10-29 burst filled both tables the next morning, which is what 
 deciding paragraph at the end of this subsection reports, so the two readings are dated
 and not in contradiction. Counting is what the sweep does
 alone; acting needs the pool. **The denominator is `runs`, not that event count** —
-`app/failure_ledger.py:690` `reconcile()` reports `runs_total` (`:721`) as
+`app/failure_ledger.py:707` `reconcile()` reports `runs_total` (`:738`) as
 `SELECT status, COUNT(*) FROM runs WHERE source = ? GROUP BY status` run with
 `source='failure-ledger'` against `workers.db` (`:710-716`, its own docstring at `:699`)
 already names it "the denominator for 'how much did the ledger actually do?'"), and
@@ -1916,7 +1916,7 @@ which is the ordering the version of this block before today had backwards. The 
 asks every hour and the sweep runs once a day; neither stamp is a completed diagnosis —
 the ask pair says nothing about whether this source swept, and `last_sweep` says
 nothing about whether it dispatched. A reviewed
-day holding ≥3 events of one signature — `app/failure_ledger.py:502`
+day holding ≥3 events of one signature — `app/failure_ledger.py:519`
 `GROWTH_MIN_COUNT = 3` — whose trailing-7-day window is empty fires the
 silent-baseline arm in `detect_growth` (`:596`, in main since 2026-10-25), so
 the store's next quiet burst of that shape arrives at the pool on the pass the

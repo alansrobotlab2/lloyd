@@ -3525,7 +3525,7 @@ def test_section6_says_the_growth_detector_is_armed_not_unreachable():
     returns one sha, HEAD's own 08bb1eee, authored by the arch-review job: it re-derived
     'no arrival condition' from a store that had simply been quiet, and a later triage
     filed that as a high incident (#3529, 2026-10-28). Since #3281 the silent-baseline arm
-    is in main (`d4eddcf5`, settled 2026-10-25T03:04:41Z, `app/failure_ledger.py:576`,
+    is in main (`d4eddcf5`, settled 2026-10-25T03:04:41Z, `app/failure_ledger.py:593`,
     `GROWTH_MIN_COUNT = 3` at `:482`) and a replay over a COPY of the live store returns
     a finding for day='2026-10-21' — the burst §6 said nothing could reach.
 

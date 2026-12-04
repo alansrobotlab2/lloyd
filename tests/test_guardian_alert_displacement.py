@@ -330,7 +330,7 @@ def test_every_displacement_appends_one_ledger_event_and_no_extra_alert_row(tmp_
     The ledger is where the whole chain survives — `gstate.append_event` fsyncs,
     and `scripts/groundskeeper/retention-sweep.py:113` archives
     `promotions.jsonl` monthly rather than deleting it. The event gets its own
-    name because `app/failure_ledger.py:367` builds per-title onset history out
+    name because `app/failure_ledger.py:384` builds per-title onset history out
     of `event == "alert"` rows, so writing the buried alarm as another alert
     would invent a firing that never happened. Two `alert` rows for two alerts
     and one `alert_displaced` row is the whole claim.

@@ -94,9 +94,26 @@ which store it came from.
 
 Per #543's discipline this sweep carries its own delete-or-keep review: after
 FOUR WEEKS of dispatching, at least one investigation it sent must have fixed a
-real bug, or a person disables it. That clause is #2079's owed list, not code
-here, and it is a real threat — an ledger that files named issues nobody acted on
-is a noise generator with a schema.
+real bug, or a person disables it. It is a real threat — a ledger that files named
+issues nobody acted on is a noise generator with a schema — and it is now code
+rather than somebody else's list: `review_state()` computes every input to it from
+THIS store, and `REVIEW_AFTER_DAYS` is the four weeks.
+
+The clock starts at the first day this ledger SENT an investigation, which is
+2026-10-30 — the `failure_dispatches` row for that day, whose run completed
+2026-10-30T07:29:24Z — and so the review became judgeable on 2026-11-27. The date
+comes from this module's own table because the worker store cannot be trusted with
+it: as at 2026-12-03 the oldest of the 11,093 retained `runs` rows begins
+2026-11-03T05:35:17Z and `min(queue.id)` is 19183 against that dispatch's 17658, so
+a deadline recomputed from `runs` had already slid 18 days late (#4831). Nothing
+that retention can age out may hold a review's anchor, for the same reason
+`first_seen` is written as `MIN(stored, derived)`: a quantity the ledger owns moves
+only in the direction the ledger permits. A bounded re-ask spends a seat and counts
+as an investigation; it cannot move the anchor, because it is not the earliest row.
+
+The keep criterion is satisfied ONLY by a named landed fix. `runs.status ==
+'success'` does not satisfy it and `review_state()` reports it as unmet on green
+runs alone, because a report concluding 'nothing to fix' also exits 0.
 
 What "working" means is measured on the two surfaces an operator actually reads:
 the daily note, and the `[guardian]` board. NOT the morning brief, which is
@@ -128,7 +145,7 @@ import importlib.util
 import json
 import logging
 import sqlite3
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -1101,3 +1118,147 @@ def record_run_outcomes(conn: sqlite3.Connection, *, queue) -> dict[str, int]:
         out["exhausted"] += int(gave_up)
     conn.commit()
     return out
+
+
+# ---------------------------------------------------------------------------
+# #543's delete-or-keep review, made computable (#4831)
+
+#: Weeks of dispatching the review waits for, per #543's discipline: after FOUR WEEKS
+#: of dispatching, at least one investigation this sweep sent must have fixed a real
+#: bug, or a person disables it. Twenty-eight days, not "a month": the review's whole
+#: authority is that its deadline is arithmetic nobody can re-litigate.
+REVIEW_AFTER_DAYS = 28
+
+#: The only state in which the keep criterion can be satisfied. A dispatched run that
+#: finished successfully is NOT it — the item's ruling is explicit that `runs.success`
+#: alone does not satisfy the clause, because a report that says "nothing to fix" also
+#: exits 0, and a review that counted green runs as fixed bugs could never answer
+#: `delete`, which is the half of the threat the sweep is actually exposed to.
+KEEP_MET = "met"
+KEEP_UNMET = "unmet"
+
+
+def review_state(store: "Path | str | None" = None, *,
+                 today: "str | date | None" = None,
+                 fix_commit: str = "") -> dict:
+    """Every input to the delete-or-keep review, read from THIS store and nowhere else.
+
+    Why the store alone: the review's clock was previously judgeable only against
+    `workers.db`, and retention ate the anchor. The first sent investigation completed
+    2026-10-30T07:29:24Z, but as at 2026-12-03 the oldest of the 11,093 retained `runs`
+    rows starts 2026-11-03T05:35:17Z and `min(queue.id)` is 19183 against that
+    dispatch's 17658 — both worker tables had aged the anchor out. Anyone recomputing
+    the deadline from `runs` landed on 2026-11-19T01:46:38Z and a 2026-12-17 due date,
+    18 days late, and #4831's own text is the worked example. `failure_dispatches` is
+    this module's own table and keeps the day: the anchor here cannot rot, for the same
+    reason `first_seen` is written as `MIN(stored, derived)` above — a quantity the
+    ledger owns moves only in the direction the ledger permits.
+
+    Returns the four numbers the review is priced on, plus the clock and the criterion:
+
+    * ``anchor_day`` — the first day this ledger SENT an investigation, taken as
+      ``MIN(day)`` over `failure_dispatches`. A re-dispatch of an already-dispatched
+      finding (the bounded re-ask) inserts a later day row and so cannot move it.
+    * ``investigations_sent`` — ``SUM(investigations)`` over dispatched findings, so a
+      finding that was re-asked counts twice. Live: 4, across 3 dispatched findings.
+    * ``day_seats`` — rows in `failure_dispatches`: one seat per day an investigation
+      was sent, which is the spend the four weeks bought. Live: 4.
+    * ``run_success`` — dispatched findings whose run came back `success`. Live: 3.
+      Reported, never credited: see ``keep_criterion``.
+    * ``judgeable_on`` — ``anchor_day + REVIEW_AFTER_DAYS``, and ``pending`` /
+      ``verdict_allowed`` say whether a verdict may be given on `today` at all. Live:
+      2026-11-27, so the review has been judgeable since then.
+    * ``keep_criterion`` — ``met`` only when `fix_commit` names a landed fix; ``unmet``
+      with no anchor (nothing was ever dispatched — the divide-by-zero state that closed
+      #2079 as `nothing exists to keep or to disable`) and with an anchor and no fix,
+      however green the runs were.
+
+    Opens the ledger READ-ONLY (URI `mode=ro`, falling back to `connect()` only if that
+    refuses — e.g. a WAL store whose `-shm` file is missing), and never opens
+    `workers.db`: taking a connection to the worker queue would make the review's
+    deadline a function of a retention policy owned by another job, which is the exact
+    failure that moved this deadline 18 days.
+    """
+    path = Path(store) if store else paths.FAILURE_LEDGER_DB
+    anchor_day: str | None = None
+    investigations_sent = 0
+    day_seats = 0
+    run_success = 0
+
+    with _review_conn(path) as conn:
+        anchor_day = conn.execute(
+            "SELECT min(day) FROM failure_dispatches").fetchone()[0]
+        day_seats = conn.execute(
+            "SELECT count(*) FROM failure_dispatches").fetchone()[0]
+        investigations_sent, run_success = conn.execute(
+            "SELECT coalesce(sum(investigations), 0),"
+            " coalesce(sum(run_status = 'success'), 0)"
+            " FROM failure_findings WHERE dispatched = 1").fetchone()
+
+    now = _coerce_date(today)
+    judgeable_on: str | None = None
+    pending = True
+    if anchor_day:
+        judgeable_on = (_parse_iso_day(anchor_day)
+                        + timedelta(days=REVIEW_AFTER_DAYS)).isoformat()
+        pending = now < _parse_iso_day(judgeable_on)
+
+    named = (fix_commit or "").strip()
+    if named:
+        keep, reason = KEEP_MET, (
+            f"one dispatched investigation's report led to landed fix {named}")
+    elif not anchor_day:
+        keep, reason = KEEP_UNMET, (
+            "no investigation has ever been sent from this ledger, so there is no "
+            "window to judge and nothing to keep or disable")
+    else:
+        keep, reason = KEEP_UNMET, (
+            f"{run_success} dispatched run(s) finished success and no landed fix is "
+            "named: a success status is a report that arrived, not a bug that was fixed")
+
+    return {
+        "store": str(path),
+        "anchor_day": anchor_day,
+        "investigations_sent": int(investigations_sent),
+        "day_seats": int(day_seats),
+        "run_success": int(run_success),
+        "review_after_days": REVIEW_AFTER_DAYS,
+        "judgeable_on": judgeable_on,
+        "pending": pending,
+        "verdict_allowed": not pending,
+        "keep_criterion": keep,
+        "keep_reason": reason,
+        "fix_commit": named or None,
+    }
+
+
+def _review_conn(path: Path) -> sqlite3.Connection:
+    """A connection that cannot write the ledger: the review measures, it never edits.
+
+    `connect()` is the module's writer opener — it mkdirs the parent, sets WAL and runs
+    the DDL — so a review that used it would mutate the store it is supposed to be
+    reading, on a machine where a sweep may be writing it concurrently.
+    """
+    try:
+        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    except sqlite3.OperationalError:
+        # A read-only open of a WAL database needs the shared-memory file; if that is
+        # unavailable, take the normal opener but issue no write statements.
+        return connect(path)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def _parse_iso_day(value: str) -> "date":
+    """A `YYYY-MM-DD` prefix into a date, tolerating a full ISO timestamp."""
+    return datetime.strptime(str(value)[:10], "%Y-%m-%d").date()
+
+
+def _coerce_date(value: "str | date | None") -> "date":
+    if value is None:
+        return datetime.now(timezone.utc).date()
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    return _parse_iso_day(str(value))

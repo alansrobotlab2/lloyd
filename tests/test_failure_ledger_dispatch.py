@@ -471,7 +471,7 @@ def test_the_retired_sweep_key_still_spells_last_enqueued():
     """The row a deployment holds is named by this string, not by a constant.
 
     Before this node the retired key's SPELLING was unpinned: measured at this round's
-    base commit, with `app/failure_ledger.py:859` set to `last_enqueued_MUTATED`,
+    base commit, with `app/failure_ledger.py:876` set to `last_enqueued_MUTATED`,
     `pytest -q tests/test_failure_ledger_dispatch.py -k "stamp or sweep or
     stale_or_absent"` returned `4 passed, 15 deselected`. The fallback still appeared
     to work because the pass and the seeds had moved to the new spelling together.
