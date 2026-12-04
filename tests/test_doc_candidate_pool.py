@@ -58,9 +58,23 @@ the eval's contract for this query is not all five in a pool, which
 `test_the_eval_entry_asks_for_three_of_the_five_gold_documents_not_all_five` reads out of
 `eval/vault_recall_queries.yaml` instead of quoting it. A wider pool is not an available
 answer either: 240 is the cap (`RECALL_DOC_POOL = QMD_POOL_MAX`), and #1129 re-priced
-this arm fresh at 3,672-4,027 ms against 2,161-2,291 ms at a 40-row pool. So the four
-that reach 240 are asserted, `autonomy/51-` stays measured and printed in every witness,
-and a client-side cut or a daemon that stops handing over any of the four still reds.
+this arm fresh at 3,672-4,027 ms against 2,161-2,291 ms at a 40-row pool. So as of that
+date the four that reached 240 were asserted, `autonomy/51-` stayed measured and printed in
+every witness, and a client-side cut or a daemon that stops handing over an asserted prefix
+still reds.
+
+That set moved a second time, and 2026-12-04 (#4846) is the date of the reading that moved
+it. Re-measured that day through `measure_pre_rank_pool_ranks` on the arm the live node
+pins: pool width 240, `autonomy/74-=rank 41`, `autonomy/48-=rank 72`,
+`autonomy/67-=rank 130`, with `autonomy/24-=absent` beside `autonomy/51-=absent`. The node
+asserts the three — `autonomy/48-`, `autonomy/67-` and `autonomy/74-` — and still measures
+all five. `autonomy/24-` is the second prefix to leave on the evidence #3369 accepted for
+the first: it is indexed and findable — 2026-12-04,
+`_qmd_daemon_search("data pipeline", 60, ["autonomy"])` answers it at rank 1 of 18 rows on
+the live index — and absent only for this query's own phrasing at depth 240. This is the
+fourth dated re-narrowing of the constant (#1237, #1249, #3369, #4846) against a corpus
+`qmd-watcher.sh` re-indexes on every vault write, which is why the set carries its date
+here instead of reading as a property of retrieval.
 `measure_pre_rank_pool_ranks` is what measures the depths today:
 
     cd ~/lloyd && PYTHONPATH=$PWD:$PWD/tests \\
@@ -108,7 +122,7 @@ things hold the daemon-side half, and neither is a unit test:
 
   - `test_the_live_daemon_hands_the_five_task_files_to_the_pre_rank_pool`, at the end
     of the file, POSTs the real payload through the real `_vault_recall` to the index
-    production queries and asserts the four `ASSERTED_DOC_PREFIXES` enter the pre-rank
+    production queries and asserts the three `ASSERTED_DOC_PREFIXES` enter the pre-rank
     pool, while `measure_pre_rank_pool_ranks` reports where all five
     `EVAL_DOC_PREFIXES` landed. Run by hand (2026-09-14): 235-row pool, the five at
     ranks 14, 17, 35, 39 and 175 — the recording's own numbers. Its failure text now
@@ -489,15 +503,23 @@ EVAL_DOC_PREFIXES = ("autonomy/24-", "autonomy/48-", "autonomy/51-",
                      "autonomy/67-", "autonomy/74-")
 
 # The prefixes whose arrival inside the 240-row pre-rank pool the live node ASSERTS.
-# Narrowed 2026-10-26 (#3369) to exclude `autonomy/51-`: measured that day at ranks 48,
-# 45, 43 and 132 in a 240-row pool with `autonomy/51-` absent, on an arm production does
-# not run (production asks 40 rows and ranks a 32-row djev canvas), against an eval that
-# asks for three of the five gold documents, not all five — the dated reasoning, with
-# the two checks that back it, is in this module's header. Derived from
-# `EVAL_DOC_PREFIXES` rather than written out so the only way to re-assert 51- is to say
-# so here; `test_the_narrowing_is_dated_and_keeps_the_fifth_prefix_measured` pins the
-# four it holds.
-ASSERTED_DOC_PREFIXES = tuple(p for p in EVAL_DOC_PREFIXES if p != "autonomy/51-")
+# Narrowed 2026-10-26 (#3369) to exclude `autonomy/51-`, and again 2026-12-04 (#4846) to
+# exclude `autonomy/24-`. The 2026-10-26 reading measured ranks 48, 45, 43 and 132 in a
+# 240-row pool with `autonomy/51-` absent. The 2026-12-04 one, through
+# `measure_pre_rank_pool_ranks` on the arm the live node pins — an arm production does not
+# run, since production asks 40 rows and ranks a 32-row djev canvas — put
+# `autonomy/74-=rank 41`, `autonomy/48-=rank 72` and `autonomy/67-=rank 130`, with
+# `autonomy/24-=absent`. It is absent the way 51- was, not lost: the same day
+# `_qmd_daemon_search("data pipeline", 60, ["autonomy"])` answers it at rank 1 of 18 rows,
+# so it is unreachable only for this query's phrasing at depth 240. Both readings sit
+# against an eval that asks for three of the five gold documents, not all five, and both
+# are argued in this module's header with the checks that back them. Derived from
+# `EVAL_DOC_PREFIXES` rather than written out so the only way to re-assert either prefix is
+# to say so here; `test_the_narrowing_is_dated_and_keeps_the_fifth_prefix_measured` and
+# `test_the_2026_12_04_re_dating_is_recorded_with_its_command` pin the three it holds and
+# the dated sentence that chose them.
+ASSERTED_DOC_PREFIXES = tuple(p for p in EVAL_DOC_PREFIXES
+                              if p not in ("autonomy/51-", "autonomy/24-"))
 
 
 def measure_pre_rank_pool_ranks(post=None, fusion=None, reranker=None):
@@ -589,7 +611,7 @@ def _assert_the_asserted_prefixes_reach_the_pre_rank_pool(post=None, fusion=None
     """The live node's assertions, in one function so a stubbed drive can prove them.
 
     The containment assertion judges `ASSERTED_DOC_PREFIXES` — the prefixes whose
-    arrival at depth 240 this corpus supports, four as of 2026-10-26, dated in this
+    arrival at depth 240 this corpus supports, three as of 2026-12-04, dated in this
     module's header and at the constant — and nothing else about the node moves: the
     ask, the pool and the answer are asserted exactly as before, and the witness raised
     on a red still prints all five `EVAL_DOC_PREFIXES`.
@@ -631,10 +653,10 @@ def test_the_live_daemon_hands_the_five_task_files_to_the_pre_rank_pool(collecti
     report is a client-side cut. This one posts the payload `_vault_recall` really
     builds — `VAULT_SEGMENTS` named, `limit` and `candidateLimit` both at
     `RECALL_DOC_POOL` (240) under the arm the test session pins — to the index on
-    :8181, and asserts the four `ASSERTED_DOC_PREFIXES` reach the pool the final ranker
+    :8181, and asserts the three `ASSERTED_DOC_PREFIXES` reach the pool the final ranker
     is handed, while the measurement behind it reports where all five
     `EVAL_DOC_PREFIXES` landed. It is the only assertion here that can fail because
-    retrieval, rather than the client, stopped returning them. Which four are asserted,
+    retrieval, rather than the client, stopped returning them. Which three are asserted,
     and on what date that was last true of the corpus, is recorded with the constant and
     in this module's header — never decided here, so a red at the daemon and a red at the
     expectation set stay two different things.
@@ -667,9 +689,15 @@ def test_a_forced_missing_expectation_reports_the_arm_the_pool_width_and_every_r
     prose, and the message that did render before this change named neither the arm nor
     the width, which is why a nightly red here cost an item and a triage pass.
 
-    `autonomy/67-` is one of the four `ASSERTED_DOC_PREFIXES`, which is what makes this a
-    red at all; the mirrored case for the measured-only prefix is
+    `autonomy/67-` is one of the three `ASSERTED_DOC_PREFIXES`, which is what makes this a
+    red at all; the mirrored case for the measured-only prefixes is
     `test_a_reply_missing_only_the_unasserted_prefix_still_passes_and_still_prints_it`.
+
+    It is also #4846 clause 2's proof, on the red path: the four rank assertions at the
+    foot of this node print every measured prefix beside the missing one,
+    `autonomy/24-=rank 14` included, from a drive that asserts only the three. That
+    block is untouched by the re-dating. Verify alone:
+    `pytest tests/test_doc_candidate_pool.py -k forced_missing_expectation`.
     """
     gone = "autonomy/67-"
     assert gone in ASSERTED_DOC_PREFIXES, (
@@ -787,19 +815,27 @@ def test_the_narrowing_is_dated_and_keeps_the_fifth_prefix_measured():
 
     Four of the five expectations reached the 240-row pool on the corpus of 2026-10-26
     and one did not, and the two ways out — rewrite the corpus, or stop asserting that
-    one — are a decision. The decision is written down where a reader of a red finds it,
-    and this node is what stops it being un-made quietly in either direction: re-widening
-    the asserted set goes red here, and so does dropping `autonomy/51-` from
-    `EVAL_DOC_PREFIXES`, which would delete the only witness of its absence.
+    one — are a decision. #4846 took the same decision for `autonomy/24-` on
+    2026-12-04, so the asserted set is now three and two prefixes are measured-only. The
+    decision is written down where a reader of a red finds it, and this node is what
+    stops it being un-made quietly in either direction: re-widening the asserted set goes
+    red here, and so does dropping a measured-only prefix from `EVAL_DOC_PREFIXES`, which
+    would delete the only witness of its absence.
+
+    Pins #4846 clause 1 (the three-member asserted tuple) and clause 2 (both
+    measured-only prefixes stay in `EVAL_DOC_PREFIXES`). Verify alone:
+    `pytest tests/test_doc_candidate_pool.py -k narrowing_is_dated`.
     """
-    assert ASSERTED_DOC_PREFIXES == ("autonomy/24-", "autonomy/48-",
-                                     "autonomy/67-", "autonomy/74-"), (
+    assert ASSERTED_DOC_PREFIXES == ("autonomy/48-", "autonomy/67-",
+                                     "autonomy/74-"), (
         "the asserted set moved; the dated record beside the constant and in this "
         f"module's header has to move with it: {ASSERTED_DOC_PREFIXES}")
-    assert set(ASSERTED_DOC_PREFIXES) == set(EVAL_DOC_PREFIXES) - {"autonomy/51-"}
-    assert "autonomy/51-" in EVAL_DOC_PREFIXES, (
-        "the fifth prefix may leave the asserted set, never the measurement — every "
-        "red has to keep printing where it landed, absent included")
+    assert set(ASSERTED_DOC_PREFIXES) == set(EVAL_DOC_PREFIXES) - {
+        "autonomy/51-", "autonomy/24-"}
+    for measured_only in ("autonomy/51-", "autonomy/24-"):
+        assert measured_only in EVAL_DOC_PREFIXES, (
+            f"{measured_only} may leave the asserted set, never the measurement — every "
+            "red has to keep printing where it landed, absent included")
 
     flat = " ".join((__doc__ or "").split())
     assert "#3369" in flat and "2026-10-26" in flat, "the narrowing is undated"
@@ -814,27 +850,130 @@ def test_the_narrowing_is_dated_and_keeps_the_fifth_prefix_measured():
         "assertion reads as accommodating a retrieval miss")
 
 
-def test_a_reply_missing_only_the_unasserted_prefix_still_passes_and_still_prints_it():
-    """The narrowing's other direction: 51- is measured, not asserted, and says so.
+def test_the_offline_client_cut_gate_still_judges_the_same_five_expected_tasks():
+    """#4846 clause 4: the offline gate's expectation list is unchanged, by value.
 
-    Fed the recorded reply with `autonomy/51-` taken out, the live node's own assertions
-    have to pass — nothing client-side is broken and no asserted prefix went missing —
-    while the witness text still renders `autonomy/51-=absent` beside the four ranks. A
-    green run is the only place nobody looks, which is exactly why the printing is
-    proved here rather than assumed from the red path.
+    `EXPECTED_TASKS` is derived from `RECORDED_RANKS`, so re-dating the LIVE asserted set
+    could in principle have narrowed the offline one in the same stroke — and the offline
+    nodes are the only place the client-side cuts get exercised without the live daemon:
+    a reverted global scan, a dropped depth, `candidateLimit` left at qmd's 40, or a reply
+    trimmed to `limit` each drop `autonomy/67-` at recorded rank 175 out of the pool
+    `test_the_five_task_files_reach_the_pre_rank_candidate_pool` inspects. Pinning the five
+    paths and the depth that makes the pool load-bearing is what turns "unchanged" into a
+    question a run answers rather than one a reader takes on faith from a diff.
 
-    Three of the four ranks are the recording's (14, 17, 35 — they sit above the removed
-    row); `autonomy/67-` shows 174 rather than its recorded 175 because taking one row
-    out of the reply moves everything below it up one slot.
+    #4846 touched neither that node nor `EXPECTED_TASKS` — the diff has no hunk inside
+    either — and this node is where its verification prose goes instead, so "unchanged"
+    stays a byte-level fact about the diff rather than a reading of one. The cut itself
+    was measured red here at this commit: in a throwaway copy,
+    `sed -i 's/^RECALL_DOC_POOL = .*/RECALL_DOC_POOL = 40/' agent_mcp/vault.py` then
+    `pytest tests/test_doc_candidate_pool.py -k "five_task_files_reach or whole_pool or
+    stays_cheap"` answers 1 failed, 2 passed, and the one red is
+    `test_the_five_task_files_reach_the_pre_rank_candidate_pool`;
+    `git checkout HEAD -- agent_mcp/vault.py` puts it back. That asymmetry is the point:
+    a narrower pool is caught by the offline gate, not by the two shape nodes.
+
+    Verify this node alone:
+    `pytest tests/test_doc_candidate_pool.py -k same_five_expected_tasks`.
     """
-    gone = "autonomy/51-"
+    assert EXPECTED_TASKS == [
+        "autonomy/24-data-pipeline.md",
+        "autonomy/48-entity-resolution-sweep.md",
+        "autonomy/74-kg-mention-classifier.md",
+        "autonomy/51-conversation-relation-linking.md",
+        "autonomy/67-semantic-entity-resolution.md",
+    ], (
+        "#504's offline expectation list moved. #4846 re-dated only the live node's "
+        f"asserted set ({ASSERTED_DOC_PREFIXES}), so the coverage that catches a "
+        f"client-side cut moved without a ticket: {EXPECTED_TASKS}")
+    assert RECORDED_RANKS["autonomy/67-semantic-entity-resolution.md"] == 175, (
+        "rank 175 is the depth that makes the 240-row pool load-bearing; if the recording "
+        "moved, so did the price every node in this file quotes")
+
+
+def test_the_2026_12_04_re_dating_is_recorded_with_its_command():
+    """#4846: the second narrowing has to stay a dated sentence, not become a constant.
+
+    `autonomy/24-` left `ASSERTED_DOC_PREFIXES` because of a measurement, and the only
+    thing that keeps a re-narrowing honest is the sentence saying what was measured, when,
+    and what to run to check it. This node goes red if that sentence is deleted from the
+    module header, if its date is stripped, or if the asserted set moves without the
+    sentence naming the new one — the same trap
+    `test_the_narrowing_is_dated_and_keeps_the_fifth_prefix_measured` holds shut for the
+    2026-10-26 narrowing, applied to this one. The set is checked against the constant
+    rather than against a literal, so a third narrowing cannot quietly satisfy an
+    out-of-date sentence.
+
+    Pins #4846 clause 3. Verify alone:
+    `pytest tests/test_doc_candidate_pool.py -k 2026_12_04`.
+    """
+    flat = " ".join((__doc__ or "").split())
+    assert "#4846" in flat, (
+        "the re-narrowing that dropped `autonomy/24-` is unattributed, so a reader of a "
+        "red cannot find the decision behind it")
+    assert "2026-12-04" in flat, "the re-dating states no measurement date"
+    triple = ("the three — " + ", ".join(f"`{p}`" for p in ASSERTED_DOC_PREFIXES[:-1])
+              + f" and `{ASSERTED_DOC_PREFIXES[-1]}`")
+    assert triple in flat, (
+        f"the header has to name the asserted set exactly as the constant holds it "
+        f"({triple!r}); it names something else, so prose and constant have drifted: "
+        f"{ASSERTED_DOC_PREFIXES}")
+    assert "autonomy/24-=absent" in flat, (
+        "the reading that justified dropping the prefix has to stay in the header, absent "
+        "included — that is the evidence, and prose without it is an assertion")
+    at = flat.find("#4846")
+    window = flat[max(0, at - 400):at + 900]
+    assert "measure_pre_rank_pool_ranks" in window, (
+        "the dated sentence must name the command that re-measures it, or the next reader "
+        "can only guess at how to check it")
+    assert "rank 1 of 18 rows" in flat, (
+        "the findability witness — the prefix is indexed and reaches rank 1 for its own "
+        "subject — is what separates a re-dating from covering a retrieval miss")
+
+
+@pytest.mark.parametrize("gone", ["autonomy/51-", "autonomy/24-"])
+def test_a_reply_missing_only_the_unasserted_prefix_still_passes_and_still_prints_it(gone):
+    """The narrowing's other direction: a measured-only prefix is not asserted, and says so.
+
+    Fed the recorded reply with `autonomy/51-` or `autonomy/24-` taken out, the live
+    node's own assertions have to pass — nothing client-side is broken and no asserted
+    prefix went missing — while the witness text still renders that prefix as `absent`
+    beside every rank it did reach. A green run is the only place nobody looks, which is
+    exactly why the printing is proved here rather than assumed from the red path.
+
+    Both prefixes are measured-only as of 2026-12-04, and the case list is the literal
+    pair, not a derivation from the constants: re-asserting one has to go red here as well
+    as at the narrowing node, rather than quietly shrink a parametrised case away. The
+    expected ranks are the recording's, shifted by the removed row — taking out rank 39
+    leaves 14, 17 and 35 where they sit and moves `autonomy/67-` from 175 to 174, taking
+    out rank 14 moves all four down one slot.
+
+    Pins the other half of #4846 clause 2 — `autonomy/24-` is measured and printed, not
+    asserted — and turns re-asserting it into a red. Verify alone:
+    `pytest tests/test_doc_candidate_pool.py -k unasserted_prefix`.
+    """
+    assert gone not in ASSERTED_DOC_PREFIXES, (
+        f"{gone} is asserted again, so its absence is a red and not a pass: "
+        f"{ASSERTED_DOC_PREFIXES}")
+    assert gone in EVAL_DOC_PREFIXES, f"{gone} left the measurement set too"
+    assert set(EVAL_DOC_PREFIXES) - set(ASSERTED_DOC_PREFIXES) == {
+        "autonomy/51-", "autonomy/24-"}, (
+        "a third prefix went measured-only with no case here, so this node no longer "
+        f"proves the narrowing's whole other direction: {ASSERTED_DOC_PREFIXES}")
+
+    recorded = {p: next(rank for path, rank in RECORDED_RANKS.items()
+                        if path.startswith(p)) for p in EVAL_DOC_PREFIXES}
+    gone_rank = recorded[gone]
+    expected = {p: (rank - 1 if rank > gone_rank else rank)
+                for p, rank in recorded.items() if p != gone}
+
     m = measure_pre_rank_pool_ranks(post=_always(_reply_missing(gone)),
                                     fusion="collection", reranker="qmd")
     assert m["ranks"][gone] is None, m["ranks"]
+    assert {p: m["ranks"][p] for p in expected} == expected, m["ranks"]
     w = _pool_witness(m)
     assert f"{gone}=absent" in w, w
-    for prefix, rank in (("autonomy/24-", 14), ("autonomy/48-", 17),
-                         ("autonomy/74-", 35), ("autonomy/67-", 174)):
+    for prefix, rank in expected.items():
         assert f"{prefix}=rank {rank}" in w, w
     _assert_the_asserted_prefixes_reach_the_pre_rank_pool(
         post=_always(_reply_missing(gone)), fusion="collection", reranker="qmd")
