@@ -16,8 +16,9 @@ These nodes read the PRODUCTION vault, unmarked, for the reason
 it unmarked: the fields asserted here are authored, not machine-rewritten. The
 `live_vault` marker exists for assertions on content nightly jobs rewrite —
 `last_run`, `next_run`, an artefact's newest row — and none of those is in scope.
-`status` is the one field that will move, when the owed arming flips it, and the
-node that pins it says so in its own failure text.
+`status` is the one field that has moved: the note was armed a day after #4828 shipped
+it (vault `d7d1746ed`), and the node that pins it now carries the states autonomy writes
+for a live armed note rather than the one string it shipped under (#4844).
 """
 from __future__ import annotations
 
@@ -85,8 +86,13 @@ def _check_values(kind: str) -> list[str]:
 
 
 def test_the_tool_quality_note_is_weekly_draft_and_ends_its_command_at_the_store():
-    """#4828 clause 1: the note exists, is weekly, ships draft, and its `command:`
-    ends at the absolute store path.
+    """#4828 clause 1: the note exists, is weekly, is shipped-draft-or-armed, and its
+    `command:` ends at the absolute store path.
+
+    (The name still says `weekly_draft` because that is the id #4844's acceptance clause
+    and the gate's base probe cite this failure by, and a node a ledger line points at
+    keeps its name. The state the note actually ships is pinned below, with its
+    evidence.)
 
     The `--out-dir` is load-bearing, not cosmetic. `app.paths.TOOL_QUALITY_DIR` is
     derived from `DATA_ROOT`, and a worker whose `DATA_ROOT` resolves inside its own
@@ -97,11 +103,19 @@ def test_the_tool_quality_note_is_weekly_draft_and_ends_its_command_at_the_store
     only thing standing between a dispatched run and a row nobody will read; #113's
     note calls the same argument "mandatory, not cosmetic".
 
-    `status: draft` is the state this round may ship: `create_arms_a_task` in
-    `app/harness/policy.py` refuses a created file that would be dispatchable on
-    landing, so arming is the separate `first_arm_allowed` step (#3977/#3980) and is
-    owed after landing. WHEN THAT FLIP LANDS this node is the one to update, to
-    `up_next` — it is not a regression.
+    `status` is the field #4828 left owed, and this node is the one it named as the
+    commit to update when the arming landed. It landed: vault `d7d1746ed` (2026-12-04)
+    writes `status: up_next` on the note with `next_run` seven days after `last_run`, and
+    the run those two stamps record is a real dispatch — `workers.db`'s `runs` row
+    `run_scheduled-task_20261204_100334_7e6e5b`, `source` `scheduled-task`, `task_id`
+    `114`, `status` `success`, started `2026-12-04T10:03:34Z` — whose artefact is the
+    store's dated row for that day. So `status: draft` was a shipped state with an expiry
+    date, and pinning one status string is what made this NODE red: `app/autonomy.py`
+    writes `in_progress` through `_update_task_field` while a task is in flight and
+    `failed` when one ends badly, and those two beside `up_next` are exactly its
+    `RUNNABLE_STATUSES`, which an armed weekly note occupies for the rest of its life.
+    What is pinned now is the SET autonomy writes for this note, plus the `next_run` stamp
+    the two stall alarms key on — see the assertions for what each half can and cannot see.
     """
     fm = _front_matter()
     note = _note()
@@ -109,10 +123,35 @@ def test_the_tool_quality_note_is_weekly_draft_and_ends_its_command_at_the_store
     assert str(fm["id"]) == note.stem.split("-", 1)[0], (
         "the front-matter id must match the filename prefix the scheduler indexes on")
     assert fm["frequency"] == "weekly", fm["frequency"]
-    assert fm["status"] == "draft", (
-        f"status is {fm['status']!r}; #4828 ships it draft because create_arms_a_task "
-        "refuses a file that would be dispatchable on landing — if the owed arming "
-        "has landed, update this to the armed state, do not revert the note")
+    # The states autonomy itself writes for this note, and nothing else. `draft` is the
+    # state #4828 shipped because `create_arms_a_task` (`app/harness/policy.py`) refuses a
+    # created file that would be dispatchable on landing; the other three are
+    # `app/autonomy.py::RUNNABLE_STATUSES`, which an armed note cycles through for the rest
+    # of its life — so a pin to one of them reddens the file while its own arm is running.
+    # A status outside the set is a state no code path in this repo writes for a weekly
+    # note: `paused` and `done` are dispositions somebody chooses and documents, and the
+    # failure text below says which to update if one of them is legitimate.
+    assert fm["status"] in ("draft", "up_next", "in_progress", "failed"), (
+        f"status is {fm['status']!r}; #4828 ships draft, and the arming flip that landed "
+        "in vault d7d1746ed moves it among autonomy's RUNNABLE_STATUSES (up_next, "
+        "in_progress, failed) — anything else is a disposition this file has no "
+        "prediction about, so update this set and say who chose it")
+    # The stamp that keeps an armed note observable, for the one state that claims to be
+    # waiting. `draft`'s half of this pairing belongs to
+    # `test_the_note_is_undispatchable_on_landing_and_its_writer_field_is_front_matter`,
+    # which reddens a draft carrying a due date; the two halves do not overlap, so one fault
+    # reddens one node. Deliberately NOT a claim about dispatch: `app/autonomy.py` decides
+    # readiness from `last_run` plus the frequency interval (`_elapsed_due_at`), so a note
+    # without `next_run` can still run. What a missing `next_run` costs is the alarm —
+    # `app/autonomy.py` records twice that a null `next_run` makes "both stall alarms skip by
+    # construction" — and an arm that stops writing rows while no alarm can fire is exactly
+    # how the eval index's `tool_quality` arm got to be `missing` for a week with nobody
+    # owning the disposition, which is the failure #4828 was filed for.
+    if fm["status"] == "up_next":
+        assert fm.get("next_run"), (
+            f"status is up_next but front matter carries no usable next_run "
+            f"(got {fm.get('next_run')!r}): both stall alarms skip a task whose next_run "
+            "is null, so an arm that stops running here stops being reported as well")
     # The display name is prose, so it is checked for the subject rather than for a
     # mechanical spelling of the slug: #113's note reads "Funnel census weekly record".
     assert "quality" in str(fm["name"]).lower(), fm["name"]
@@ -376,15 +415,15 @@ def test_the_note_is_undispatchable_on_landing_and_its_writer_field_is_front_mat
     body prose, because `_build_task_prompt` renders only the SKILL.md and the
     front-matter `description`/`command` and the body under the note's own "This body is
     documentation" notice reaches no run (#4830's clause-1 finding, measured the same
-    day). The inertness half is deliberately conditional on `status`: the owed arming
-    flip writes `next_run`, and one node owns the status field —
-    `test_the_tool_quality_note_is_weekly_draft_and_ends_its_command_at_the_store` —
-    and says in its own failure text that the flip is the commit to update it.
+    day). The inertness half is deliberately conditional on `status`: the arming flip
+    writes `next_run`, and one node owns the status field —
+    `test_the_tool_quality_note_is_weekly_draft_and_ends_its_command_at_the_store`, whose
+    #4844 update is that flip landing — and says so in its own failure text.
     """
     fm = _front_matter()
-    # The pin guards a STATE, not the note's whole life: `test_the_note_ships_draft_...`
-    # above is the node that owns `status`, and it says in its own failure text that the
-    # owed `first_arm_allowed` flip is the commit to update. An unconditional
+    # The pin guards a STATE, not the note's whole life: the clause-1 node above is the one
+    # that owns `status`, and #4844 is the commit its failure text asked for when the
+    # `first_arm_allowed` flip landed. An unconditional
     # `"next_run" not in fm` here would make that same flip read as a second, unrelated
     # regression in a node about inertness (finding), so the assertion is conditional on
     # the state it is about. What stays reddened is the fault: a note nobody has armed
