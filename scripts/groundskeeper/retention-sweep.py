@@ -7886,9 +7886,13 @@ def _pipeline_run_logs_line(p: dict) -> str:
     run and `… KiB freed` under --apply: the two words are what this file's own report selector
     has recognised since #1861, and a line that ended in a new phrase would silently drop the
     store out of the census that guard reads. Both keeps print, and the pointer's state prints
-    even when it holds nothing — the hold is inert on a pointer naming a path outside
-    `run-logs/`, which is the live state until the first post-move run, and a line that said
-    only `0 would delete` would read the same as a hold that fired.
+    even when it binds nothing, because WHICH arm a box is in is not a fixed condition: the line
+    says `holds it` while `data_pipeline.last_log` names a log inside `run-logs/`, and
+    `holds nothing` while it names a path outside that root — the flat `_pipeline/` root the log
+    lived in before #4674, which the pointer left behind when the skill's post-flight started
+    handing each new log to `data_pipeline_watermark.py --last-log`. The pointer moves on every
+    Step 1 run, so the printed state and never this paragraph is what says which arm obtained,
+    and a line that said only `0 would delete` would read the same as a hold that fired.
     """
     label = f"  pipeline run logs (run-logs/{PIPELINE_RUN_LOG_GLOB} >{p['horizon_days']}d)"
     state = p["state"]

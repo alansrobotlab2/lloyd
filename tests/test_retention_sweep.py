@@ -16621,9 +16621,16 @@ def test_the_watermark_pointer_log_is_never_deleted_at_any_age_and_is_counted_ap
 
 def test_a_watermark_pointer_naming_nothing_in_the_store_holds_nothing(
         rs, monkeypatch, capsys):
-    """#4674 clause 4's inert state, which is the box's live state today: the pointer names a
-    FLAT `_pipeline/` path (#4674 moves the writer, not the pointer), so the hold binds nothing,
-    the line prints `holds nothing`, and the age-and-keep rule runs as if there were no pointer.
+    """#4674 clause 4's INERT arm: the pointer names a path outside `run-logs/` — here a FLAT
+    `_pipeline/` root, which is where the log lived before #4674 — so the hold binds nothing, the
+    line prints `holds nothing`, and the age-and-keep rule runs as if there were no pointer.
+
+    Which arm a box is in is not a fixed state, and this node is not evidence about it. #4674
+    moved the writer AND the pointer: the skill's post-flight hands each new log path to
+    `data_pipeline_watermark.py --last-log`, so `data_pipeline.last_log` names a `run-logs/` file
+    after any Step 1 run and the same hold is then LIVE, printing `holds it` instead. The store-33
+    report line is what says which of the two obtained on a given day; the node seeds its own
+    flat-rooted pointer and never reads the live watermark, so it is the inert arm everywhere.
 
     A pointer naming a log that is no longer on disk says so too, rather than reading as a hold.
     """
@@ -16643,6 +16650,69 @@ def test_a_watermark_pointer_naming_nothing_in_the_store_holds_nothing(
     line = _prl_line(_prl_main(rs, monkeypatch, capsys, apply=False))
     assert "names a log no longer on disk" in line, line
     assert "held by the watermark" not in line, line
+
+
+#: The stale live-state sentences #4836 removed, assembled from fragments the way
+#: `test_no_prose_asks_the_question_the_hold_already_answers` assembles its own: this suite
+#: scans its own text for retired wording, and a banned sentence written out whole in the
+#: file that bans it is one of the hits the ban forbides. Each pattern is a claim that one
+#: arm of the watermark hold is THE state, which is exactly what stops being true every time
+#: Step 1 runs.
+STALE_POINTER_ARM_AS_STATE = (
+    re.compile(r"live state[^.]{0,20}(?:today|of the box)"),
+    re.compile(r"(?:box's|box\u2019s) live state"),
+    re.compile(r"moves the writer[^.]{0,3}not the pointer"),
+    re.compile(r"until the first[^.]{0,15}post-move run"),
+)
+
+#: What the corrected wording must say instead of a fixed state. The two quoted strings are
+#: the pointer states the line prints for the binding and the non-binding arm; `--last-log`
+#: is the flag that moves the pointer, so naming it is what makes the node's own mechanism
+#: claim checkable. A rewording that deleted the rot along with the arms would clear an
+#: absence-only scan, which is why these are required rather than merely permitted.
+POINTER_ARM_MARKERS = ("holds it", "holds nothing", "run-logs/")
+
+
+def test_neither_docstring_names_one_watermark_arm_as_the_live_state(rs):
+    """#4836: the watermark-pointer hold is described conditionally in both places it is
+    documented, because `data_pipeline.last_log` names a different log after every Step 1 run.
+
+    Read off the live function objects on this file's own precedent
+    (`_rounds_pinned_docstring`, `_branch_line.__doc__`): a rewording that keeps the names is
+    still graded, and a docstring deleted outright fails the presence half instead of slipping
+    through an absence-only grep.
+
+    This is the only thing that can catch the rot it replaces. The inert-arm node seeds its own
+    pointer through `_prl_point`, so the suite passed whichever arm the box was in: on 2026-12-03
+    the live watermark resolved `data_pipeline.last_log` to a file INSIDE store 33 and the dry
+    sweep printed `holds it`, while the node's first line still asserted the inert arm was the
+    state today and `_pipeline_run_logs_line` still promised that state "until the first
+    post-move run" — a sentence the same commit that moved the pointer had already falsified. A
+    reader who trusted either one looks for a hold that has moved on, and the report line they
+    run to check it is the thing that says which arm obtained.
+    """
+    docs = {"the inert-arm node":
+            (test_a_watermark_pointer_naming_nothing_in_the_store_holds_nothing.__doc__ or ""),
+            "`_pipeline_run_logs_line`": rs._pipeline_run_logs_line.__doc__ or ""}
+
+    for where, doc in docs.items():
+        assert doc.strip(), f"{where} has no docstring left in which to state the two arms"
+        for pattern in STALE_POINTER_ARM_AS_STATE:
+            hit = pattern.search(doc)
+            assert hit is None, (
+                f"{where} states one watermark arm as the box's fixed state again "
+                f"({hit.group(0)!r}): the pointer moves with every Step 1 run, so only the "
+                "printed line says which arm obtained")
+        for marker in POINTER_ARM_MARKERS:
+            assert marker in doc, (
+                f"{where} no longer names {marker!r}, so the conditional wording that the "
+                "stale sentence was replaced with is missing and the absence above proves "
+                "nothing")
+
+    inert = docs["the inert-arm node"]
+    assert "--last-log" in inert, (
+        "the inert-arm node no longer names the flag that repoints the watermark, so its "
+        "claim that the pointer moved with the writer has no mechanism behind it")
 
 
 def test_an_unreadable_watermark_falls_back_to_the_plain_rule(rs, monkeypatch, capsys):
