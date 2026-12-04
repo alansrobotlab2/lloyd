@@ -24,6 +24,7 @@ from app import prompt_builder
 from app import prompt_surface as ps
 from app import memory_ceiling as ceiling
 from app import uptake
+from tests.skill_folder import disk_skill_folder, sections
 
 ROOT = Path(__file__).resolve().parents[1]
 PATCH = ROOT / "scripts" / "maintenance" / "vault-memory-index-skills.patch"
@@ -2488,6 +2489,74 @@ def test_the_reserve_refusal_and_every_other_refusal_are_byte_for_byte_what_the_
         "the exemption moved no verdict at all")
 
 
+#: The skill whose Step 2.5 pre-flight carries the linking remedy, as a path inside the
+#: vault, and the heading that step owns. Prefix match on purpose: the heading line carries
+#: the item that created the step (`… (#2173)`), so a re-worded tail is a renamed step, not
+#: a deleted one, and only a step that is unreachable at all should redden this.
+KNOWLEDGE_WRITE = "skills/nightly-reflection-knowledge-write"
+STEP_2_5_HEADING = "Step 2.5: Memory-index pre-flight"
+
+#: Each needle and the one remedy property it carries. One assert per needle, so a failure
+#: names the needle it lost instead of reporting that the step "changed" — which is what
+#: lets the fixture node below prove each of the four can go missing on its own.
+STEP_2_5_REMEDY_NEEDLES = {
+    "no index line links it": "no longer names the errors[] entry this remedy is for",
+    "already on disk": "no longer says the topic file is already written, so the fix reads as "
+                       "a rewrite rather than the one hook line that clears it",
+    "unlinked": "no longer uses the guard's own word for the file, which is the word a run "
+                "matches on when it reads the report",
+    "reserve": "no longer says the repair write may spend reserve room, which is the half the "
+               "job cannot guess: the guard refused this write for two nights",
+}
+
+
+def _step_2_5_span(folder: Path) -> str:
+    """The Step 2.5 text as the skill FOLDER reassembles it, scoped to that step's heading.
+
+    #4829 folded the step out of `SKILL.md` into
+    `skills/nightly-reflection-knowledge-write/step-2-5-memory-index-preflight.md` (vault
+    `a4adb6ff2`, 2026-12-03) because the body sits past `SKILL_BODY_CHAR_CAP`
+    (`scripts/automod/vault_round.py`) and can only shrink. The reader that was here before
+    — `text[text.index("## Step 2.5"):]` over `SKILL.md` — died on that move with
+    `ValueError: substring not found`, which is #4845 node 2: the prose was MOVED and the
+    rail reported it DELETED.
+
+    `disk_skill_folder` reassembles the halves. A sibling's section is spliced beneath the
+    heading it shares with `SKILL.md`; a heading `SKILL.md` no longer carries is appended
+    whole, heading line included, so the section keeps a span of its own. Grading that span
+    rather than the whole union keeps the property the old slice had: a needle parked under
+    some other heading, in the body or in a sibling, is still outside it. This is the same
+    route #4829 took for the step's other assertions, in
+    `tests/test_vault_round_skill_gate.py` under
+    `test_the_knowledge_write_skill_carries_a_memory_index_pre_flight`.
+    """
+    union = disk_skill_folder(folder, encoding="utf-8")[1]
+    spans = {title: (body_start, body_end)
+             for title, _line_start, body_start, body_end in sections(union)}
+    own = sorted(t for t in spans if t.startswith(STEP_2_5_HEADING))
+    assert own, (
+        f"{folder.name}: the step's text is not reachable as a section of the skill folder — "
+        f"no heading of {sorted(spans)[:8]} starts with {STEP_2_5_HEADING!r}. Either the step "
+        "is gone or a fold moved it somewhere `disk_skill_folder` does not read, and in both "
+        "cases a run following the body's pointer finds no remedy to apply")
+    start, end = spans[own[0]]
+    return union[start:end]
+
+
+def _assert_step_2_5_names_the_remedy(step: str) -> None:
+    """Every remedy property, graded over the span handed in — not over a file.
+
+    Kept separate from the reader so the fixture node can hand it a span this module wrote:
+    a needle-scoped grader is only worth having if a test can show it going red per needle.
+    """
+    for needle, why in STEP_2_5_REMEDY_NEEDLES.items():
+        assert needle in step, (
+            f"Step 2.5 {why}. Step 2.5 is what turns `ok: false` into a forbidden commit, so "
+            "a remedy the guard admits but the skill does not name is a remedy no nightly "
+            "will use — the 2026-11-01 job read \"fix or revert every file named in "
+            "`errors[]`\" and had no route to fix it.")
+
+
 @pytest.mark.live_vault
 def test_the_knowledge_write_skill_names_linking_an_unlinked_topic_file_as_the_remedy():
     """Clause 5, the half that lives in the vault: Step 2.5 has to say what to DO about this errors[] entry.
@@ -2498,19 +2567,85 @@ def test_the_knowledge_write_skill_names_linking_an_unlinked_topic_file_as_the_r
     `live_vault` for the reason pytest.ini gives: the skill is a live file another job owns,
     and the gate must not fail one author for the previous one's edit. The assertion itself is
     unconditional when the vault is there — it is the pin, not a report.
+
+    It grades the skill FOLDER, not `SKILL.md` alone (#4845 clause 1), because #4829 folded
+    this step's text into a sibling and the whole reason that move is not a defect is that it
+    kept every property asserted here. Two guards keep the widening honest rather than
+    convenient: the span is section-scoped (see `_step_2_5_span`), and the fold must still be
+    a fold — at least one needle has to live OUTSIDE the body, or this node is back to grading
+    only `SKILL.md` and the widened reader is decorative.
+    `test_a_knowledge_write_folder_that_drops_a_needle_fails_naming_it` is the negative
+    control, since a reader that reads more files passes more easily.
     """
-    skill = Path.home() / "obsidian" / "skills" / "nightly-reflection-knowledge-write" / "SKILL.md"
-    if not skill.exists():
+    folder = Path.home() / "obsidian" / KNOWLEDGE_WRITE
+    if not (folder / "SKILL.md").exists():
         pytest.skip("no vault")
-    text = skill.read_text(encoding="utf-8")
-    step = text[text.index("## Step 2.5"):]
-    assert "no index line links it" in step, (
-        "Step 2.5 no longer names the errors[] entry this remedy is for")
-    assert "already on disk" in step and "unlinked" in step, (
-        "Step 2.5 does not name linking an already-written unlinked topic file as the remedy")
-    assert "reserve" in step, (
-        "Step 2.5 does not say the repair write may spend reserve room, which is the half the "
-        "job cannot guess: the guard refused this write for two nights")
+    step = _step_2_5_span(folder)
+    _assert_step_2_5_names_the_remedy(step)
+    body = (folder / "SKILL.md").read_text(encoding="utf-8")
+    assert any(n not in body for n in STEP_2_5_REMEDY_NEEDLES), (
+        "every remedy needle is present in `SKILL.md` again, so this node grades nothing the "
+        "fold moved — which is only correct if the fold was itself undone. Un-folding needs "
+        "the sibling deleted and the body's pointer sentence rewritten alongside it "
+        "(`SKILL_BODY_CHAR_CAP` refuses a body that grows, so this is a human edit); until "
+        "then, narrow this node back rather than leave it red.")
+
+
+def test_a_knowledge_write_folder_that_drops_a_needle_fails_naming_it(tmp_path):
+    """#4845 clause 2: the folder-reading remedy node still reddens, and says which needle.
+
+    A folder under `tmp_path` shaped like the folded one on today's vault: the body keeps
+    the pointer prose and NOT the `## Step 2.5` heading, and one sibling carries the heading
+    and the step's text. The complete folder passes; then each of the four remedy needles is
+    removed in turn and the same grader must FAIL, naming that needle. This is what stops
+    clause 1 from being satisfied by a reader with no teeth: skipping, or finding the needle
+    in some file the step does not own, would both read green here.
+    """
+    body = (
+        "---\nname: nightly-reflection-knowledge-write\n---\n"
+        "# Nightly Reflection — Knowledge Write\n\n"
+        "## Step 2: Execute Writes in Priority Order\n\n"
+        "Memory-index pre-flight runs first — `step-2-5-memory-index-preflight.md`.\n\n"
+        "## Step 3: Commit\n")
+    step_lines = [
+        "## Step 2.5: Memory-index pre-flight — BEFORE the Step 3 commit (#2173)",
+        "",
+        "Run the validator over the whole index; a report that is not ok forbids the commit.",
+        "State the finding: no index line links it.",
+        "The topic file is already on disk.",
+        "So the fix is to link the unlinked file with a hook line.",
+        "The repair write may spend reserve room.",
+    ]
+
+    def folder_with(dropped: str | None = None) -> Path:
+        # `None`, not `""`, is the "drop nothing" signal: the empty string is a substring of
+        # every line, so an empty default here would silently write an empty sibling and the
+        # complete-folder control below would fail for the wrong reason.
+        folder = tmp_path / "skills" / "nightly-reflection-knowledge-write"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "SKILL.md").write_text(body, encoding="utf-8")
+        kept = [line for line in step_lines if dropped is None or dropped not in line]
+        (folder / "step-2-5-memory-index-preflight.md").write_text(
+            "---\nname: nightly-reflection-knowledge-write\n---\n\n" + "\n".join(kept) + "\n",
+            encoding="utf-8")
+        return folder
+
+    complete = folder_with()
+    assert STEP_2_5_HEADING not in (complete / "SKILL.md").read_text(encoding="utf-8"), (
+        "the fixture body carries the step's own heading, so it is no longer the folded shape "
+        "this node exists to read")
+    _assert_step_2_5_names_the_remedy(_step_2_5_span(complete))
+
+    for needle in STEP_2_5_REMEDY_NEEDLES:
+        span = _step_2_5_span(folder_with(dropped=needle))
+        assert needle not in span, f"the fixture still carried {needle!r} after dropping it"
+        assert all(other in span for other in STEP_2_5_REMEDY_NEEDLES if other != needle), (
+            f"dropping {needle!r} also dropped another needle, so this variant proves nothing "
+            "about the four failing independently")
+        with pytest.raises(AssertionError) as excinfo:
+            _assert_step_2_5_names_the_remedy(span)
+        assert needle in str(excinfo.value), (
+            f"the grader went red without naming {needle!r}: {excinfo.value}")
 
 
 def test_the_validator_comments_state_the_rule_and_not_a_count_snapshot():

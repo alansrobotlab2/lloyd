@@ -11739,10 +11739,31 @@ _NAMED_TREE_ROOT = re.compile(
     r"|\bfacts[ -]tree\b", re.I)
 
 
-def _vault_skill_and_task_surfaces() -> dict[str, str]:
-    """Every `~/obsidian/skills/*/SKILL.md` and `~/obsidian/autonomy/*.md`, by vault path."""
-    vault = Path.home() / "obsidian"
-    paths = sorted((vault / "skills").glob("*/SKILL.md")) + sorted(
+def _vault_skill_and_task_surfaces(vault: Path | None = None) -> dict[str, str]:
+    """Every `~/obsidian/skills/*/*.md` and `~/obsidian/autonomy/*.md`, by vault path.
+
+    `*/*.md`, not `*/SKILL.md` (#4845 clause 3). #4829 folded whole sections out of two
+    over-cap bodies into sibling files under the same directory — vault `ade619f91` moved
+    the `## Guardrails` tail of `nightly-reflection-config` into `guardrails.md`, and vault
+    `a4adb6ff2` moved `nightly-reflection-knowledge-write`'s Step 2.5 into its own sibling —
+    and a rail that enumerates only the bodies reads moved prose as DELETED prose. That is
+    the 2026-11-22 class rule ("a folder-skill fold blinds the guards that read only
+    `*/SKILL.md`") arriving in a module that had not been widened.
+
+    One level, deliberately, and not `**`: on 2026-12-04 a further 245 files sit at
+    `skills/*/*/*.md` — 46 of them inside visible skill folders (`references/`, `templates/`,
+    `reviews/`), the rest under `skills/.archived/` — and those are bundle contents and
+    archived trees rather than spill siblings. `tests/skill_folder.py`'s own reader likewise
+    enumerates `folder.glob("*.md")`, one level, so grading deeper would scan a corpus the
+    landing rails do not see. Pathlib's `*` does reach a dotted directory, and the corpus
+    keeps the one file at `skills/.archived/openclaw-subliminal-context.md`; that single file
+    is why a shell `ls` count of the same glob reads one lower than the floor below.
+    `test_the_skill_surface_glob_takes_each_folder_one_level_deep` pins the shape on a corpus
+    this node writes; the count floor in the live node is what says the glob still matches
+    the real vault.
+    """
+    vault = vault or (Path.home() / "obsidian")
+    paths = sorted((vault / "skills").glob("*/*.md")) + sorted(
         (vault / "autonomy").glob("*.md"))
     return {str(p.relative_to(vault)): p.read_text(encoding="utf-8") for p in paths}
 
@@ -11761,6 +11782,32 @@ def _undated_named_root_tree_size_defects(texts: dict[str, str]) -> list[str]:
                     f"in the same {grain}, so nothing tells a reader when it stopped being "
                     f"true: {chunk[:160]!r}")
     return defects
+
+
+def _dated_named_root_tree_sizes(texts: dict[str, str]) -> dict[str, list[str]]:
+    """What a date-stripping seed is allowed to strike: each tree-size figure sitting in a
+    unit that names a root AND carries its ISO date, by surface.
+
+    The mirror of `_undated_named_root_tree_size_defects` with one test the other way round,
+    and the reason a live seed can say what it struck instead of only that it went red. A
+    seed cuts dates out of a file; if that file carries no dated figure beside a root, the
+    seed strikes nothing and its assertion can never fire. That is exactly what happened to
+    the config seed below when vault `ade619f91` folded the dated backlog count out of
+    `nightly-reflection-config`'s body into its sibling: the corpus-wide assertion stayed
+    empty, the seed went red, and nothing in the failure said the file had simply moved. As
+    measured 2026-12-04 the struck figure is the backlog count in
+    `skills/nightly-reflection-config/guardrails.md`, dated 2026-11-04.
+    """
+    struck: dict[str, list[str]] = {}
+    for name, text in texts.items():
+        hits: list[str] = []
+        for chunk in _prose_chunks(name, text):
+            if not _NAMED_TREE_ROOT.search(chunk) or not _ISO_MEASUREMENT_DATE.search(chunk):
+                continue
+            hits.extend(m.group(0) for m in _TREE_SIZE_FIGURE.finditer(chunk))
+        if hits:
+            struck[name] = hits
+    return struck
 
 
 def test_the_named_root_tree_size_finder_ignores_deltas_and_reads_dates():
@@ -11814,37 +11861,113 @@ def test_the_named_root_tree_size_finder_ignores_deltas_and_reads_dates():
         f"{_undated_named_root_tree_size_defects(_repo_surfaces())}")
 
 
+def _dates_stripped(text: str) -> str:
+    """One surface with every ISO measurement date replaced — the shape a seed strikes.
+
+    Built from `_ISO_MEASUREMENT_DATE.pattern` rather than a re-typed literal, so the seed
+    and the finder cannot drift apart: a date shape the finder starts recognising and the
+    stripper does not would leave every live seed striking nothing, which is the failure
+    #4845 caught by hand.
+    """
+    return re.sub(_ISO_MEASUREMENT_DATE.pattern, "recently", text)
+
+
+def test_the_skill_surface_glob_takes_each_folder_one_level_deep(tmp_path):
+    """#4845 clause 3, on a corpus this node writes: which files count as surfaces.
+
+    The live node's count floor can only say the glob matches at least N files; it cannot
+    say WHICH, and the widening turns on exactly that. Four shapes are pinned here, none of
+    them visible from a denominator: a spill sibling must count alongside its body (the move
+    #4829 made, and the blind spot that reddened #4845), a `.md` deeper than one level must
+    NOT count (the `skills/<name>/references/` class the landing rails never read), the
+    `autonomy/` leg must survive the widened glob rather than being swallowed by it, and the
+    body itself must still count. Pathlib's `*` reaching a dotted directory is pinned too,
+    because it is the one file of difference between this count and a shell `ls` of the same
+    glob on today's vault.
+    """
+    for rel in ("skills/alpha/SKILL.md", "skills/alpha/guardrails.md",
+                "skills/alpha/references/deep.md", "skills/alpha/sub/README.md",
+                "skills/beta/SKILL.md", "skills/.archived/spilled.md",
+                "autonomy/9-beta.md"):
+        path = tmp_path / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"surface {rel}\n", encoding="utf-8")
+
+    surfaces = _vault_skill_and_task_surfaces(tmp_path)
+    assert sorted(surfaces) == [
+        "autonomy/9-beta.md",
+        "skills/.archived/spilled.md",
+        "skills/alpha/SKILL.md",
+        "skills/alpha/guardrails.md",
+        "skills/beta/SKILL.md",
+    ], f"the corpus read was {sorted(surfaces)}"
+    assert surfaces["skills/alpha/guardrails.md"] == "surface skills/alpha/guardrails.md\n", (
+        "the sibling was read but not under the text it holds, so a seed aimed at it would "
+        "be grading the wrong bytes")
+
+
 @live_vault
 def test_every_skill_and_task_dates_a_tree_size_that_names_its_root():
-    """#3877 clauses 1-4: the widening itself, over every skill and every task file.
+    """#3877 clauses 1-4, widened by #4845: the corpus, and the seeds that prove it is read.
 
     `@live_vault` like the retag node above: `~/obsidian/skills/` and
     `~/obsidian/autonomy/` are trees a round does not control, so the gate deselects this
-    node and the run named in the round report judges it. The seeds mutate the two
-    sentences #3877 dated and must come back red, which is the proof the finder reads the
-    live files it claims to and not only the text the node above writes.
+    node and the run named in the round report judges it. The seeds mutate a dated figure in
+    a live file and must come back red, which is the proof the finder reads the files it
+    claims to and not only the text the node above writes.
+
+    Two #4845 clauses live here. The corpus is every `skills/*/*.md` and `autonomy/*.md`
+    (clause 3 — `tests/skill_folder.py`'s one-level rule, so a section folded out of an
+    over-cap body is still graded), and the config seed is cut against
+    `skills/nightly-reflection-config/guardrails.md`, the file that actually carries the
+    dated backlog count today (clause 4). Which file a seed is cut against is itself a claim,
+    so it is checked rather than asserted: each seed's target must carry a dated
+    root-named figure (`_dated_named_root_tree_sizes`), the defect it produces must name one
+    of THAT file's own figures rather than any figure, and the body the seed left behind must
+    now be inert — the reading that made this node red, and the control that stops the seed
+    being quietly re-pointed back at it.
     """
     surfaces = _vault_skill_and_task_surfaces()
-    assert len(surfaces) >= 200, (
-        f"only {len(surfaces)} skill and task files were read — the globs stopped "
-        "matching, and a rail over an empty corpus is green by construction")
+    assert len(surfaces) >= 390, (
+        f"only {len(surfaces)} skill and task files were read — the globs stopped matching, "
+        "and a rail over an empty corpus is green by construction. Measured 2026-12-04: 392 "
+        "(332 files under skills/*/*.md — 221 bodies and 111 spill siblings — plus 60 task "
+        "files under autonomy/*.md). Re-measure with "
+        "`ls ~/obsidian/skills/*/*.md ~/obsidian/autonomy/*.md | wc -l`, which reads one "
+        "lower because the shell skips the dotted directory pathlib counts")
     defects = _undated_named_root_tree_size_defects(surfaces)
     assert defects == [], "\n".join(defects)
 
     groundskeeper = "skills/groundskeeper-survey/SKILL.md"
-    reflection = "skills/nightly-reflection-config/SKILL.md"
+    config_body = "skills/nightly-reflection-config/SKILL.md"
+    config_guardrails = "skills/nightly-reflection-config/guardrails.md"
+
+    assert _undated_named_root_tree_size_defects(
+        {config_body: _dates_stripped(surfaces[config_body])}) == [], (
+        f"{config_body} now yields a defect once its dates are stripped, so the fold this "
+        "node reads through has been undone and the config seed below is aimed at a body "
+        "that carries its figure again — re-point it there rather than delete it")
+
+    struck = _dated_named_root_tree_sizes(surfaces)
     seeds = {
-        "the groundskeeper facts-tree size with its date stripped": (
-            groundskeeper, re.sub(r"\b20\d\d-\d\d-\d\d\b", "recently", surfaces[groundskeeper])),
-        "the backlog size in the rg timing with its date stripped": (
-            reflection, re.sub(r"\b20\d\d-\d\d-\d\d\b", "recently", surfaces[reflection])),
+        "the groundskeeper facts-tree size with its date stripped": groundskeeper,
+        "the backlog size in the rg timing with its date stripped": config_guardrails,
     }
-    for label, (key, mutated) in seeds.items():
+    for label, key in seeds.items():
+        assert key in struck, (
+            f"{key} carries no dated tree size beside a named root, so the seed {label!r} "
+            "strikes nothing and grades nothing: re-point it at the file that does carry one. "
+            "This is how the config seed read after vault `ade619f91` folded the figure out "
+            "of the body into its sibling — red on the seed, green on the corpus")
+        mutated = _dates_stripped(surfaces[key])
         assert mutated != surfaces[key], f"the seed {label!r} perturbed nothing"
         found = _undated_named_root_tree_size_defects({key: mutated})
         assert found, (
             f"{label!r} produced no defect, so the rail does not read {key} the way it "
             "claims to")
+        assert any(repr(fig) in d for d in found for fig in struck[key]), (
+            f"the seed {label!r} went red on a figure it did not strike: {key} dates "
+            f"{struck[key]!r} beside a named root, and the defects were {found}")
 
 
 # ── #4588 — #24's second function is stated where the grouping axis is stated ──
