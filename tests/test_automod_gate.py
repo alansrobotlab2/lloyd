@@ -6619,3 +6619,215 @@ def test_preflight_lands_a_comment_only_gitignore_edit_and_no_other(
     armed = G.spec.requires_drill(g.report.changed_paths,
                                   buckets=g._preflight_buckets())
     assert armed is False, data["buckets"]
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# #4834 step 1: the merge-risk axes are recorded, and record-only.
+# ─────────────────────────────────────────────────────────────────────────────
+
+def _ladder_shape(root, monkeypatch, name, *, scorer):
+    """One full ladder over a seeded round, reduced to what each rung decided.
+
+    `root` is a directory this call owns, so the shape gets its own throwaway repo, its
+    own worktree and its own cached red set. That last one is why the parameter exists:
+    `_private_red_set` is per-test, and two identical throwaway repos committed in the
+    same second have the same base sha — a second shape built over the same `tmp_path`
+    would be served the first one's cached base probe and would stop being an
+    independent run.
+
+    No rung is stubbed. `preflight` is the rung #4834 records the three axes on and
+    every rung behind it is the real one, over a repo that has no `server.py` to
+    import-smoke — so the walk is the five rungs down to `static`, which fails there,
+    and what is pinned is that both runs walk the same five and stop at the same one.
+    Comparing the sequence is what makes the pair a comparison of the scorer's
+    presence and of nothing else. Ledger rows are captured rather than stubbed away,
+    because the clause is about what reaches the ledger.
+
+    The edited path is one the spec's own table allows (`tests/…`): the fixture default
+    (`unrelated.py` at the repo root) is `unlisted`, which a real `preflight` refuses,
+    and a refused preflight records no axes worth comparing.
+    """
+    root = Path(root)
+    root.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(G.S, "RED_SET_PATH", root / "red_set.json")
+    g, repo, wt, base = _round_over_red_tree(
+        root, monkeypatch, name,
+        edit=("tests/test_added_for_merge_risk.py",
+              "def test_added():\n    assert True\n"))
+    ledger: list[dict] = []
+    monkeypatch.setattr(G.S, "append_event", lambda e: ledger.append(dict(e)))
+    if not scorer:
+        # Absent, not merely unused: the scorer hands back nothing, and the gate
+        # then records no axis block at all — so the comparison cannot be vacuous.
+        import scripts.automod.merge_risk as MR
+        monkeypatch.setattr(MR, "event_at", lambda *a, **k: {})
+    try:
+        report = g.run()
+    finally:
+        git(repo, "worktree", "remove", "--force", str(wt))
+    return ([(r.name, r.ok, bool((r.data or {}).get("skipped"))) for r in report.rungs],
+            report.ok,
+            [e["rung"] for e in ledger if e.get("rung")], ledger)
+
+
+def test_the_scorer_changes_no_rung_verdict_order_or_number(tmp_path, monkeypatch):
+    """#4834 clause 5: observe-only, measured rather than asserted in a docstring.
+
+    One seeded round is run twice in this body — once with the scorer live, once
+    switched off at the single entry point the gate calls — and the ladder comes back
+    rung for rung and row for row. A risk axis that could move a verdict, an order or
+    a number would be a new gate rung wearing a label, and step 1 promises no new rung.
+
+    Both shapes are built here rather than in two sibling nodes publishing into a
+    module-level dict: that shape leaned on pytest's file order to fill the dict, and
+    neither builder could assert anything about a comparison it had not seen.
+    """
+    with_scorer = _ladder_shape(tmp_path / "on", monkeypatch, "SM_MR_ON", scorer=True)
+    without = _ladder_shape(tmp_path / "off", monkeypatch, "SM_MR_OFF", scorer=False)
+
+    # Five rungs, and they stop at `static` for a reason outside the diff: the
+    # throwaway repo has no `server.py` for the import smoke to boot. Everything that
+    # did run — including `preflight`, which is where the scorer sits — is compared
+    # below, and nothing here claims a verdict for the eleven rungs behind the stop.
+    assert [n for n, _o, _s in with_scorer[0]] == [
+        "preflight", "vet", "code_rules", "recovery", "static"], with_scorer[0]
+    assert with_scorer[0][-1][1] is False, with_scorer[0]
+    assert with_scorer[1] is False, with_scorer[0]
+
+    assert with_scorer[0] == without[0], (
+        f"the scorer moved the ladder:\n  with:    {with_scorer[0]}\n  without: "
+        f"{without[0]}")
+    assert with_scorer[1] == without[1], (with_scorer[1], without[1])
+    # Which rows exist, not what is in them: the one intended difference between the
+    # two runs is a key inside the preflight row, checked just below.
+    assert with_scorer[2] == without[2], (
+        f"the ledger rows differ:\n  with:    {with_scorer[2]}\n  without: "
+        f"{without[2]}")
+
+    keyed = [e for e in with_scorer[3] if e.get("rung") == "preflight"]
+    assert keyed and "merge_risk" in keyed[0], (
+        "the run with the scorer present recorded no axes in the ledger ROW. This is "
+        "also the falsifier for the row's key handling at gate.py:2797: a score that "
+        f"reached only the rung's `data` would be invisible to it: {sorted(keyed[0])}")
+    unkeyed = [e for e in without[3] if e.get("rung") == "preflight"]
+    assert unkeyed and "merge_risk" not in unkeyed[0], (
+        "the switch did not actually switch the scorer off")
+
+
+def test_a_scorer_that_cannot_score_still_leaves_the_round_green(tmp_path, monkeypatch):
+    """The scorer cannot red a round, which is what `observe-only` has to mean here.
+
+    :func:`scripts.automod.merge_risk.event_at` is the one call the gate makes from
+    inside a rung, and the only one that could raise, so this pins the promise from
+    that side: everything below it is allowed to blow up, and the round still walks
+    the same ladder and still gets three named axes — the literal `unknown`, which
+    bands HIGH — written to its ledger row by the rung that scored them.
+    """
+    import scripts.automod.merge_risk as MR
+
+    def broken(*a, **k):
+        raise RuntimeError("simulated scorer failure")
+
+    monkeypatch.setattr(MR, "score", broken)
+    shape, _ok, _rows, ledger = _ladder_shape(tmp_path / "brk", monkeypatch,
+                                              "SM_MR_BRK", scorer=True)
+    preflight = [row for row in shape if row[0] == "preflight"]
+    assert preflight and preflight[0][1] is True, preflight
+    row = [e for e in ledger if e.get("rung") == "preflight"]
+    assert len(row) == 1, ledger
+    assert row[0]["merge_risk"]["axes"] == {"blast_radius": "unknown",
+                                            "complexity": "unknown",
+                                            "damage": "unknown"}, row[0]
+    assert row[0]["merge_risk"]["bands"] == {"blast_radius": "high",
+                                             "complexity": "high",
+                                             "damage": "high"}, row[0]
+
+
+def _tests_rung_row(tmp_path, monkeypatch, name, *, hold_for: float = 0.0):
+    """The real `tests` rung through the two wrappers `run` composes; its ledger row.
+
+    `run` builds `ladder = [(n, self._serialized(n, f)) for n, f in ladder]`
+    (`scripts/automod/gate.py:3060`) and walks it with `self._rung(name, fn)`; only
+    `_rung` writes the row. That composition is what is reproduced here, because the
+    first version of these two nodes called `_serialized` alone and then asserted on a
+    dict the test itself assembled with `**data` — deleting `lock_wait_s` from the key
+    list at `scripts/automod/gate.py:2788` left all of them green, since the assertion
+    held for the rung's return value and never read a row.
+
+    With `hold_for`, the lock is held by another file description and released on a
+    timer started before the rung is called. The rung therefore comes to the queue a
+    few milliseconds after the clock on the hold starts, so the wait it records is the
+    hold minus that head start — which is why the caller asserts a bound under the
+    hold rather than the hold itself. Either way the wait is this round's own queue
+    time and not a number anyone hoped for.
+    """
+    import fcntl
+    import threading
+
+    _small_floors(monkeypatch)
+    lock_path = tmp_path / "gate-tests.lock"
+    monkeypatch.setattr(G.S, "GATE_TESTS_LOCK_PATH", lock_path)
+    g, repo, wt, base = _round_over_red_tree(tmp_path, monkeypatch, name)
+    ledger: list[dict] = []
+    monkeypatch.setattr(G.S, "append_event", lambda e: ledger.append(dict(e)))
+    holder = None
+    if hold_for:
+        holder = open(lock_path, "a")
+        fcntl.flock(holder.fileno(), fcntl.LOCK_EX)
+        threading.Timer(hold_for, holder.close).start()
+    try:
+        ok = g._rung("tests", g._serialized("tests", g.rung_tests))
+    finally:
+        git(repo, "worktree", "remove", "--force", str(wt))
+        if holder is not None:
+            holder.close()
+    rows = [e for e in ledger if e.get("rung") == "tests"]
+    assert len(rows) == 1, (ok, ledger)
+    return ok, rows[0]
+
+
+def test_the_tests_rung_row_separates_queue_time_from_run_time(tmp_path, monkeypatch):
+    """#4834 clause 5, second half: `lock_wait_s` survives into the ledger row.
+
+    It was computed and thrown away — 0 of 691 `tests` rows over the last 90 days
+    carried it — which left a 1392-second median that conflated `gate-tests.lock`
+    queueing with execution and nothing to tell contention apart from rung choice.
+
+    The falsifier is the key list at `scripts/automod/gate.py:2788`: drop
+    `lock_wait_s` from that tuple and the row below comes back without the key,
+    because the row is written by `_rung` into the round's own ledger and not by this
+    test.
+    """
+    ok, row = _tests_rung_row(tmp_path, monkeypatch, "SM_Q", hold_for=0.6)
+    assert ok is True, row
+    assert "lock_wait_s" in row, (
+        "the rung measured a queue wait and the row does not carry it — the key list "
+        "at gate.py:2788 has lost `lock_wait_s`, so `tests` rows would again conflate "
+        f"queueing with execution: {sorted(row)}")
+    # The other file description holds the lock for 0.6s; the rung reaches the queue a
+    # few ms after that clock starts, so 0.4 is the floor this round's own wait clears
+    # and a zero or a rounding artifact does not.
+    assert row["lock_wait_s"] >= 0.4, (
+        f"the row records {row['lock_wait_s']}s of queueing for a lock held for 0.6s, "
+        f"so the wait is not the queue's: {row}")
+    run_s = row["seconds"] - row["lock_wait_s"]
+    assert run_s > 0.0, (
+        "the row's two numbers are the queue and the run; a run of "
+        f"{run_s}s against a wait of {row['lock_wait_s']}s says they are the same "
+        f"number twice: {row}")
+
+
+def test_a_zero_queue_time_is_recorded_too(tmp_path, monkeypatch):
+    """The other half of a separable pair: no contention is itself a measurement.
+
+    A row that omits `lock_wait_s` when the wait was zero is indistinguishable, 90
+    days later, from a row that never measured it — the same absence clause 4 refuses
+    for a risk axis. The `val == 0` arm at `scripts/automod/gate.py:2790` is what keeps
+    the zero, and this row comes from `_rung`, so weakening that arm to a bare
+    truthiness test reddens this node instead of only the comment above it.
+    """
+    ok, row = _tests_rung_row(tmp_path, monkeypatch, "SM_Q0")
+    assert ok is True, row
+    assert row.get("lock_wait_s") == 0.0, (
+        "a round that never queued recorded no wait at all, so absence and no "
+        f"contention read the same to a later reader: {sorted(row)}")

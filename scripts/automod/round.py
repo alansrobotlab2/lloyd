@@ -19,7 +19,8 @@ import sys
 import time
 from pathlib import Path
 
-from scripts.automod import gate as G, promote as P, spec, state as S, worktree as W
+from scripts.automod import (gate as G, merge_risk as MR, promote as P, spec,
+                             state as S, worktree as W)
 
 logger = logging.getLogger(__name__)
 
@@ -212,7 +213,20 @@ def start(goal: str, *, base: str | None = None, force: bool = False,
                                      rid, found, S.ROUNDS_DIR) is not None)
         except Exception:  # noqa: BLE001 — bookkeeping never refuses a round
             baseline_recorded = False
+        # #4834 step 1: the round's merge risk, scored on three axes that are never
+        # averaged into one number, recorded on the row that opens the round. Nothing
+        # downstream reads it: no rung moves, no lane opens, no cost changes, and the
+        # scorer cannot refuse anything — it is the measurement step 3 has to falsify
+        # before any policy is even proposed.
+        # Scored from `base` against the worktree's own HEAD, which is the whole input
+        # and what lets a later reader re-compute the same three numbers for a round
+        # this process never saw. A resumed round (`from_branch`) already has its
+        # commit, so it scores for real; a fresh one has an empty diff, and an empty
+        # diff has no reach, no complexity and no path class to read, so all three
+        # axes are the literal `unknown` — a value that groups as HIGH, not an absent
+        # key a zero could impersonate.
         S.append_event({"event": "round_start", "round_id": rid, "base": base,
+                        "merge_risk": MR.event_at(wt, base),
                         "goal": goal[:500], "worktree": str(wt),
                         "start_cwd": str(wt),
                         "live_untracked": baseline,

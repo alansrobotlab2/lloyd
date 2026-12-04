@@ -2785,10 +2785,18 @@ class Gate:
         # they ride the event for exactly the reason `external_blocker` does.
         for key in ("whole_suite_rerun_refused", "parallel_failing_files_total",
                     "parallel_failing_nodes_total", "serial_rerun",
-                    "retriage_mark_ts", "contract_source"):
+                    "retriage_mark_ts", "contract_source", "lock_wait_s"):  # #4834 queue-vs-run
             val = (res.data or {}).get(key)
-            if val:
+            if val or (val == 0 and key == "lock_wait_s"):  # 0.0 = no queueing: a number
                 event[key] = val
+        # #4834 step 1: the three axes ride the row too. `res.data` itself never
+        # reaches the ledger — 0 of 7,383 `gate` rows over 90 days carried a `data`
+        # or `buckets` key — so a score that lived only there would be unreadable by
+        # the very replay it exists for. An empty dict means the scorer was off or
+        # refused to guess, and is not written: absence and `unknown` stay distinct.
+        _mr = (res.data or {}).get("merge_risk")
+        if _mr:
+            event["merge_risk"] = _mr
         # Whose failures a `tests` pass (or a mixed failure) carried, for the
         # same reason: the scorecard counts red-tree passes, and the next round
         # is told which ids are not its own, long after `gate.json` is gone.
@@ -3260,6 +3268,22 @@ class Gate:
             return sides[0], sides[1]
 
         ok, reason, buckets = spec.check_scope(changed, contents=_both_sides)
+        # #4834 step 1, observe-only. The same three axes `round.start` records,
+        # computed here because this is the first rung with a diff to score and the
+        # only place `buckets` exists, so `damage` reads this call's classification
+        # instead of running a second one. Imported lazily so the gate's import graph
+        # gains one module and the harness package stays out of it. Nothing on this
+        # ladder reads the value: it is recorded for the replay that decides whether
+        # any of it may change a cost, and it lands in both return arms below because
+        # a round refused at preflight is a data point for that replay too.
+        from scripts.automod import merge_risk as MR
+        # `getattr`, not `self.live_root`: the attribute belongs to a constructor
+        # some of the ladder's own tests build around, and an observer that could
+        # raise would be a rung that fails a round for a reason outside the diff.
+        axes = MR.event_at(Path(getattr(self, "live_root", None) or self.worktree),
+                           self.base, buckets=buckets)
+        if axes:
+            data["merge_risk"] = axes
         if not ok:
             return False, reason, {**data, "buckets": buckets}
 
