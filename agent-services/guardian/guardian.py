@@ -2098,11 +2098,17 @@ class Guardian:
         (#1536), so the Monday that finally lands un-states the alarm the missed Mondays
         raised.
 
-        No new constant or config key lives here: the bound is
+        No new constant or config key lives here for the staleness verdict: the bound is
         `windowwatch.WINDOW_STALE_MAX_AGE_DAYS`, one measurement with one threshold
         (#4413's shape), and the read is hourly rather than every 5-second tick because the
         thing it ages moves weekly and the read is a `git show`. A read that raises costs
         this check, never the tick.
+
+        The same hourly gate also carries the pre-fire hold notice (#4857), on its OWN title
+        and its OWN latch, appended below rather than folded into the verdict above: a stale
+        corpus and a hold that is about to eat next Monday's slot are two incidents that
+        clear at different times, and `_notify("resolve", …)` closes an incident by its exact
+        title — sharing one would let a lifted hold close an open staleness incident.
         """
         now = time.time()
         if now - getattr(self, "_window_stale_checked_at", 0.0) < windowwatch.CHECK_INTERVAL_S:
@@ -2143,6 +2149,36 @@ class Guardian:
             self._notify("resolve", windowwatch.ALERT_TITLE, windowwatch.clear_body(st))
             log(f"window corpus cleared: newest committed day {st['day']} "
                 f"(age {st['age_days']}d)")
+
+        # ── the pre-fire hold notice (#4857) ─────────────────────────────────
+        # A separate reading on the same hourly gate, on its own title and its own latch.
+        # Warn-only by the item's bounds: it releases nothing, extends nothing, defers
+        # nothing, and adds no make-up fire. `st["units"]` is passed in rather than
+        # re-globbed — same tree, same tick, and the two readings must never disagree about
+        # who owes a window. It spawns `systemctl` only when a hold is live, so an ordinary
+        # week adds zero subprocesses to this tick.
+        try:
+            pf = windowwatch.prefire_state(tree=self.repo, now=now, units=st["units"])
+        except Exception as exc:  # noqa: BLE001 — a read costs the notice, never the tick
+            log(f"window pre-fire read failed (continuing): {exc}")
+            return
+        if pf["notice"]:
+            was_open = getattr(self, "_window_prefire_open", False)
+            self._window_prefire_open = True
+            # `coalesce=True` for the same reason the staleness alert takes it: this re-reads
+            # hourly and the condition persists until either the hold lifts or the fire is
+            # consumed, so one incident must stay one daily-note section.
+            self.alert("warn", windowwatch.PREFIRE_ALERT_TITLE, pf["notice"],
+                       evidence=pf["evidence"], coalesce=True)
+            if not was_open:
+                log(f"window slot about to be consumed by a hold: {pf['evidence']}")
+        elif getattr(self, "_window_prefire_open", False):
+            # Cleared — the hold lifted, or its declared release lands before the slot. Same
+            # two reads as the alarm (#1536), and the OTHER latch is left exactly as it was.
+            self._window_prefire_open = False
+            self._notify("resolve", windowwatch.PREFIRE_ALERT_TITLE,
+                         windowwatch.prefire_clear_body(pf))
+            log("window pre-fire hold notice cleared")
 
     # ── memory-pressure evidence ───────────────────────────────────────
     def check_memory(self) -> None:

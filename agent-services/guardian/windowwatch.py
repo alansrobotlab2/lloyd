@@ -39,7 +39,10 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import sqlite3
 import subprocess
+import time
 from datetime import date, datetime, timezone
 from pathlib import Path
 
@@ -101,6 +104,51 @@ GIT_TIMEOUT_S = 30
 PER_UNIT_SCAN_LIMIT = 20000
 
 ALERT_TITLE = "A weekly measurement window has committed no new day"
+
+#: The pre-fire hold notice pages under its OWN title (#4857). Sharing `ALERT_TITLE` would
+#: entangle two different incidents on one latch: `guardian.py` resolves the staleness
+#: alarm by that exact string, so a notice that cleared would close an open staleness
+#: incident, and a still-stale corpus would keep a resolved hold notice "open" in the daily
+#: note. One condition, one title, one latch.
+PREFIRE_ALERT_TITLE = "A dispatch hold covers an upcoming measurement window slot"
+
+#: Where a dispatch hold is persisted: the `watermarks` table of the queue's own database,
+#: under the source and keys `workers/pool.py` WRITES (`PAUSE_WM_SOURCE`, `PAUSE_WM_KEY`,
+#: `PAUSE_WM_HOLDER_KEY`, `PAUSE_WM_ACTOR_KEY`). They are re-spelled here as literals for the
+#: same reason `SKIPS_RELATIVE` is: this module is staged stdlib-only and cannot import
+#: `workers/`, so the equality of the two spellings is pinned by
+#: `tests/test_guardian_window_staleness.py`, not by an import. A drift costs the notice,
+#: never the corpus verdict.
+WORKERS_DB_NAME = "workers.db"
+PAUSE_WM_SOURCE = "_pool"
+PAUSE_WM_KEY = "operator_paused"
+PAUSE_WM_HOLDER_KEY = "operator_pause_holder"
+PAUSE_WM_ACTOR_KEY = "operator_pause_actor"
+
+#: A hold's DECLARED release instant. **Nothing writes this row today.** The pause route
+#: (`app/routers/workers.py`) accepts `paused`/`owner`/`holder_kind`/`actor` and NO duration,
+#: and `workers/pool.py`'s `pause_state` returns only `paused`/`since`/`holder`/`lease_age_s`,
+#: so an operator hold has no declared end: #4857's original phrase "the hold's remaining
+#: span" names a field that does not exist. This key is the seam that makes the arm
+#: observable the day that route grows an optional TTL — until then every live hold reads as
+#: "declares no release" and therefore covers every window fire still ahead of now. Whether
+#: the route SHOULD grow one is a ruling this warn-only check may not make (owed to
+#: owed-check), and this module never writes the row.
+PAUSE_WM_RELEASE_KEY = "operator_pause_release"
+
+#: The env override for the hold database, named as a literal here exactly like `SKIPS_ENV`:
+#: the test seam for a store read. Unset means the data root's `workers.db`. A node that did
+#: not set it would read (and page about) the PRODUCTION queue's hold state.
+HOLD_DB_ENV = "LLOYD_WINDOW_HOLD_DB"
+
+#: The systemd property that carries a timer's next fire. `NextElapseUSecRealtime` is the
+#: spelling this box's systemd 262 answers; `--timestamp-format=iso` does NOT exist there
+#: (measured 2026-12-04: `systemctl: unrecognized option`), so the value arrives as
+#: `Mon 2026-12-07 02:10:23 PST` and has to be parsed, not asked for in epoch form.
+NEXT_ELAPSE_PROP = "NextElapseUSecRealtime"
+SYSTEMCTL_TIMEOUT_S = 10
+
+
 
 
 def repo_tree() -> str:
@@ -434,6 +482,412 @@ def clear_body(st: dict) -> str:
             f"{st['max_age_days']}-day bound — the same "
             f"`git show HEAD:{CORPUS_ROWS_REL}` reading this alarm is raised from, so "
             "the readout above is stale. This check commits nothing and deletes nothing.")
+
+
+# ── the pre-fire hold notice (#4857) ───────────────────────────────────────────
+#
+# Measured on 2026-11-23, re-measured 2026-12-04: an operator dispatch hold stood from
+# before 02:12 to after 06:26 and consumed BOTH weekly windows — the persistence fire at
+# 02:1x and the egress fire at 06:2x — and nothing said so until the corpus read 21 days
+# stale. The two next fires on this box are the same 02:1x/06:2x pair, three days out, so
+# the exposure is a standing weekly one, not a one-off. `#4695` landed the POST-HOC record
+# (a refused fire appending to the skip log); this is the pre-fire notice, which is the
+# only thing that could have reached a person while the hold was still liftable.
+#
+# Warn-only, by the item's own bounds: this reads two things and pages. It never releases,
+# extends or defers a hold, and it adds no make-up fire — whether a hold may cover a window
+# slot AT ALL is a ruling no round can make (owed on #4857).
+
+
+def workers_db_path() -> Path:
+    """The queue database an operator hold is persisted in — the store, not a guess.
+
+    `$LLOYD_WINDOW_HOLD_DB` first (the test seam: a node that did not set it would read and
+    page about the PRODUCTION queue's hold state), else `workers.db` under this package's own
+    `data_root()`, which is the one data-root lookup this package makes. The name is joined
+    rather than spelled out because `datawatch.py` records what a guessed path costs: on
+    2026-10-02 a nightly ran `sqlite3 workers.db` from `~/lloyd` against a path it had
+    invented, sqlite created the file on connect, the query failed, and a 0-byte `workers.db`
+    sat in the tree for seven hours. Hence `mode=ro` AND the existence check below — a
+    read-only URI still creates the file when the path is missing.
+    """
+    raw = os.environ.get(HOLD_DB_ENV, "").strip()
+    if raw:
+        return Path(raw).expanduser()
+    return Path(data_root()) / WORKERS_DB_NAME
+
+
+def _ro_uri(path: Path) -> str:
+    """`path` as a read-only sqlite URI, percent-encoding what the URI parser would eat.
+
+    Only `?`, `#` and `%` need it (the three bytes that terminate or open a query string);
+    `/` stays intact. This is the same hazard `datawatch._uri_encode_ro` exists for.
+    """
+    encoded = str(path).replace("%", "%25").replace("?", "%3F").replace("#", "%23")
+    return f"file:{encoded}?mode=ro"
+
+
+def _epoch_of(raw: str) -> float | None:
+    """A persisted instant as epoch seconds, or None when it is not an instant at all.
+
+    Accepts an ISO-8601 stamp with an offset or `Z`, and a bare numeric (seconds or
+    milliseconds, by magnitude). A watermark value this cannot place is reported as an
+    UNPARSED declaration, which the caller treats as "declares no release" — the safe
+    direction, because it can only ever widen the notice's own silence, never invent a slot.
+    """
+    text = (raw or "").strip()
+    if not text:
+        return None
+    try:
+        num = float(text)
+    except ValueError:
+        pass
+    else:
+        # A millisecond stamp (13 digits) vs a second stamp (10): 1e11 is the seam.
+        return num / 1000.0 if abs(num) > 1e11 else num
+    try:
+        return datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def live_hold(db_path: "str | Path | None" = None) -> dict:
+    """Is a dispatch hold live right now, and what does it declare about its end?
+
+    The one live read of hold state that exists. `_holders_of` is NOT it, despite how #4857
+    was filed: that helper reads a skip record's `holders` key, which is written POST-HOC by
+    a fire that already refused, so it can only ever confirm a window that is already lost.
+    This reads the same `(_pool, operator_paused)` watermark `workers/pool.py`'s `pause_state`
+    reads, which is what actually holds the fleet back.
+
+    Never raises, and a hold it cannot read is reported as NOT held: a stale store must not
+    claim a hold that is not there, and a notice that pages on an unreadable database is a
+    notice nobody trusts after the first disk hiccup. Absent file, unopenable file and an
+    unreadable `watermarks` table each say which in `detail`.
+
+    `release_epoch` is None for every production hold, because no writer names a release
+    instant (`PAUSE_WM_RELEASE_KEY`); a seeded row is the only way to exercise that arm,
+    which is exactly what the node that pins it does.
+    """
+    out = {"live": False, "since": None, "holder": None, "actor": None,
+           "release": None, "release_epoch": None, "release_detail": "",
+           "db": "", "detail": ""}
+    path = workers_db_path() if db_path is None else Path(db_path).expanduser()
+    out["db"] = str(path)
+    if not path.is_file():
+        out["detail"] = f"no queue database at {path}"
+        return out
+    try:
+        con = sqlite3.connect(_ro_uri(path), uri=True)
+    except sqlite3.Error as exc:
+        out["detail"] = f"{path} could not be opened read-only: {type(exc).__name__}: {exc}"
+        return out
+    try:
+        rows = con.execute(
+            "SELECT key, value, updated_at FROM watermarks WHERE source = ?",
+            (PAUSE_WM_SOURCE,)).fetchall()
+    except sqlite3.Error as exc:
+        con.close()
+        out["detail"] = (f"{path}: watermarks could not be read "
+                         f"({type(exc).__name__}: {exc})")
+        return out
+    con.close()
+    wm = {str(r[0]): (str(r[1] if r[1] is not None else ""),
+                      str(r[2] if r[2] is not None else "")) for r in rows}
+    if wm.get(PAUSE_WM_KEY, ("", ""))[0].strip() != "1":
+        out["detail"] = f"no hold is held (`{PAUSE_WM_SOURCE}|{PAUSE_WM_KEY}` is not `1`)"
+        return out
+    out["live"] = True
+    out["since"] = wm.get(PAUSE_WM_KEY, ("", ""))[1] or None
+    out["holder"] = wm.get(PAUSE_WM_HOLDER_KEY, ("", ""))[0].strip() or None
+    out["actor"] = wm.get(PAUSE_WM_ACTOR_KEY, ("", ""))[0].strip() or None
+    declared = wm.get(PAUSE_WM_RELEASE_KEY, ("", ""))[0].strip()
+    if declared:
+        out["release"] = declared
+        out["release_epoch"] = _epoch_of(declared)
+        out["release_detail"] = (
+            "" if out["release_epoch"] is not None
+            else f"its declared release `{declared}` is not a parseable instant")
+    else:
+        out["release_detail"] = "the hold declares no release"
+    return out
+
+
+_ELAPSE_RE = re.compile(
+    r"^(?P<wd>[A-Za-z]{3})\s+(?P<date>\d{4}-\d{2}-\d{2})\s+(?P<time>\d{2}:\d{2}:\d{2})"
+    r"(?:\s+(?P<zone>[A-Za-z][A-Za-z0-9]*))?$")
+
+
+def parse_next_elapse(raw: str) -> float | None:
+    """systemd's `Mon 2026-12-07 02:10:23 PST` as epoch seconds, or None.
+
+    The weekday is dropped and the zone abbreviation with it: `%Z` in `strptime` matches
+    only the CURRENT process's `time.tzname` pair, so parsing `PDT` in December fails and a
+    seasonal boundary would silently cost the notice. `systemctl` formats the timestamp
+    client-side in the caller's local zone, so a non-UTC zone name means "this box's local
+    time" and a naive value read through `astimezone` is the same instant. An explicit UTC
+    (what `TZ=UTC` produces) is honoured as UTC rather than shifted into local.
+    """
+    m = _ELAPSE_RE.match((raw or "").strip())
+    if not m:
+        return None
+    try:
+        naive = datetime.strptime(f"{m.group('date')} {m.group('time')}",
+                                  "%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        return None
+    if (m.group("zone") or "").upper() in ("UTC", "GMT", "UT", "Z"):
+        return naive.replace(tzinfo=timezone.utc).timestamp()
+    return naive.astimezone(timezone.utc).timestamp()
+
+
+def next_fires(units: list[str]) -> dict:
+    """Each tracked window unit's next fire, from systemd — in ONE subprocess call.
+
+    `Id=` is requested alongside the property because one `systemctl show` over several
+    units answers them as blocks separated by blank lines, and without the `Id=` line a
+    unit that is un-armed (empty value) is indistinguishable from its neighbour. An empty
+    value is normal and means no next fire, which `systemctl` answers for a unit systemd does
+    not know at all.
+
+    A missing or failing `systemctl` costs the NOTICE, not the tick: every unit comes back
+    with `fire=None` and the caller stays silent. An unparseable value is likewise None, so
+    the notice is only ever raised on a fire this actually read.
+    """
+    out: dict = {"fires": {}, "detail": ""}
+    timers = {u: u.replace(".service", ".timer") for u in units}
+    for u in units:
+        out["fires"][u] = {"fire": None, "raw": "", "timer": timers[u], "detail": ""}
+    if not units:
+        out["detail"] = "no tracked window unit"
+        return out
+    cmd = ["systemctl", "--user", "show", *sorted(set(timers.values())),
+           "-p", "Id", "-p", NEXT_ELAPSE_PROP]
+    try:
+        r = subprocess.run(cmd, capture_output=True, timeout=SYSTEMCTL_TIMEOUT_S,
+                           check=False)
+    except Exception as exc:  # noqa: BLE001 — no systemd costs a notice, never a tick
+        out["detail"] = (f"systemctl could not run: {type(exc).__name__}: {exc}")
+        for u in units:
+            out["fires"][u]["detail"] = out["detail"]
+        return out
+    if r.returncode != 0:
+        err = (r.stderr or b"").decode("utf-8", "replace").strip()
+        out["detail"] = f"systemctl show exited {r.returncode}: {err}"
+        for u in units:
+            out["fires"][u]["detail"] = out["detail"]
+        return out
+    by_id: dict[str, str] = {}
+    text = (r.stdout or b"").decode("utf-8", "replace")
+    for block in text.split("\n\n"):
+        props = {}
+        for line in block.splitlines():
+            if "=" in line:
+                k, _, v = line.partition("=")
+                props[k.strip()] = v.strip()
+        if "Id" in props:
+            by_id[props["Id"]] = props.get(NEXT_ELAPSE_PROP, "")
+    missing = []
+    for u in units:
+        timer = timers[u]
+        if timer not in by_id:
+            missing.append(timer)
+            out["fires"][u]["detail"] = f"systemctl answered no block for {timer}"
+            continue
+        raw = by_id[timer]
+        out["fires"][u]["raw"] = raw
+        fire = parse_next_elapse(raw)
+        out["fires"][u]["fire"] = fire
+        if fire is None:
+            out["fires"][u]["detail"] = (
+                f"`{NEXT_ELAPSE_PROP}={raw}` names no fire this can place"
+                if raw else f"{timer} is not armed (`{NEXT_ELAPSE_PROP}` is empty)")
+    if missing:
+        out["detail"] = f"no answer for {', '.join(missing)}"
+    return out
+
+
+def _ahead_of(now: float, when: float) -> str:
+    """`2d 3h` / `4h 10m` / `55m` — how far off a fire is, for a human reading an alert."""
+    secs = max(0.0, when - now)
+    days, rem = divmod(int(secs), 86400)
+    hours, mins = divmod(rem // 60, 60)
+    if days:
+        return f"{days}d {hours}h"
+    if hours:
+        return f"{hours}h {mins}m"
+    return f"{mins}m"
+
+
+def prefire_notice(hold: dict, fires: dict, now: float,
+                   units: list[str]) -> dict:
+    """The predicate alone: does a live hold cover a window unit's next fire?
+
+    Covers means: the hold is live, the unit's next fire is at or after now (a fire already
+    gone is #4695's post-hoc skip log's business, not this one's), and the hold is not
+    cleared before that instant — which, since no production hold declares a release, is
+    every fire still ahead. A declared release STRICTLY before the fire leaves that unit
+    silent: a hold that lifts at 01:00 cannot consume a 02:11 slot, and paging about it
+    would be the noise that got the enabledness check trusted over this one.
+
+    Returns `{"notice": str | None, "evidence": str, "covered": [unit], "no_release": bool,
+    "detail": str}`. `notice` is the alert body — an operator-actionable sentence naming each
+    affected unit; `detail` says why a tick stayed quiet.
+    """
+    out = {"notice": None, "evidence": "", "covered": [], "no_release": False,
+           "detail": "", "db": hold.get("db", "")}
+    if not hold.get("live"):
+        out["detail"] = hold.get("detail") or "no dispatch hold is live"
+        return out
+    declared = hold.get("release")
+    if declared:
+        # A release instant was declared. If it cannot be placed, fall back to the WIDER
+        # reading (declare-none behaviour: every fire ahead is covered) and say the reason in
+        # the notice — the warn-only direction, because a malformed timestamp in a row this
+        # check never writes must not become a silence that swallows a real week.
+        out["no_release"] = hold.get("release_epoch") is None
+        out["detail"] = (hold.get("release_detail")
+                         or f"the hold declares a release at {declared}")
+    else:
+        out["no_release"] = True
+        out["detail"] = "the hold declares no release"
+    rel = hold.get("release_epoch")
+    covered = []
+    released = []      # ahead of now, but the hold declares it lifts first
+    for unit in units:
+        fire = (fires.get(unit) or {}).get("fire")
+        if fire is None or fire < now:
+            # No fire read, or a fire already gone: the gone one is #4695's post-hoc skip
+            # log's business, and a unit systemd gave no next fire to is not this notice's.
+            continue
+        if rel is not None and rel < fire:
+            released.append(unit)
+            continue
+        covered.append(unit)
+    out["covered"] = covered
+    if not covered:
+        if rel is not None and not out["no_release"]:
+            out["detail"] = "the hold clears before every window fire still ahead"
+        elif not out["detail"]:
+            out["detail"] = "no tracked window unit has a next fire this hold covers"
+        return out
+    held = [f"  - {u}: next fire "
+            f"{(fires[u].get('raw') or '?').strip()} "
+            f"({_ahead_of(now, fires[u]['fire'])} from now)"
+            for u in covered]
+    # ONLY the units the hold declares it lifts before, and the heading has to say so: a unit
+    # that is absent because its fire was already consumed, or because systemd gave no fire at
+    # all, must not be reported under a release heading — that sentence would be a false claim
+    # about a hold's end, which is the one thing this check may not make.
+    quiet = [f"  - {u}: next fire {(fires[u].get('raw') or '?').strip()}, "
+             f"before the hold's declared release {hold.get('release')}"
+             for u in released]
+    who = (f"holder={hold.get('holder') or 'unknown'}"
+           f" actor={hold.get('actor') or 'unattributed'}")
+    since = hold.get("since") or "?"
+    if out["no_release"] and not declared:
+        decl = ("The hold declares NO release instant — `POST /api/workers/pause` accepts no "
+                "duration and `workers/pool.py`'s `pause_state` returns no end — so every "
+                "window fire still ahead of now sits inside it.")
+    elif out["no_release"]:
+        decl = (f"The hold declares a release at {declared}, which this check cannot place as "
+                "an instant, so it is read as declaring none and every window fire still "
+                "ahead of now sits inside it.")
+    else:
+        decl = (f"The hold declares a release at {declared}, which is not before those "
+                "fires.")
+    lines = [
+        f"A dispatch hold is live on `{out['db']}` "
+        f"(`{PAUSE_WM_SOURCE}|{PAUSE_WM_KEY}` = `1`, since {since}, {who}) and it covers "
+        f"the next scheduled fire of "
+        f"{len(covered)} of {len(units)} tracked measurement window unit(s):",
+        "",
+        *held,
+        "",
+        decl,
+        "",
+        "A window a hold consumes is NOT recoverable later: `architecture/context-window.md` "
+        "rules these regime measurements not poolable, so the week's knob-off arm cannot be "
+        "re-created and this Monday-to-Monday gap is the measurement that is lost. Lift the "
+        "hold before the fire, or accept the week.",
+        "",
+        "Readout:",
+        *[f"  systemctl --user show {fires[u]['timer']} -p {NEXT_ELAPSE_PROP}\n"
+          f"  sqlite3 \"file:{out['db']}?mode=ro\" "
+          f"\"select * from watermarks where source='{PAUSE_WM_SOURCE}';\""
+          for u in covered],
+    ]
+    if quiet:
+        lines += ["", "Not covered (a declared release clears before the fire):", *quiet]
+    lines += ["", "This check pages only: it does not release, extend or defer the hold, "
+                  "and it adds no make-up fire."]
+    out["notice"] = "\n".join(lines)
+    out["evidence"] = (
+        f"hold since {since} ({who}) covers the next fire of "
+        f"{', '.join(covered)}"
+        + (f"; {len(units) - len(covered)} tracked unit(s) unaffected"
+           if len(units) != len(covered) else "")
+        + ("; the hold declares no release" if out["no_release"] else ""))
+    return out
+
+
+def prefire_state(tree: str | None = None, now: float | None = None,
+                  units: list[str] | None = None) -> dict:
+    """One pre-fire reading: would a live hold eat the next measurement window slot?
+
+    Deliberately SEPARATE from `state()`, which stays exactly the corpus-age verdict it is
+    today — keys, body and evidence byte-identical — so the staleness incident, its latch and
+    its retraction cannot be moved by this notice. `guardian.py` calls this after that one.
+
+    Two reads, in the cheap order, and the order is the budget argument: the hold is a
+    single indexed `SELECT` on a local file, and `systemctl` is spawned ONLY when a hold is
+    actually live. In the ordinary week — no hold — this check spawns nothing at all, on top
+    of the `units` gate below which answers a tree that tracks no window unit without reading
+    anything. That keeps the hourly tick's added subprocess count at zero except in the
+    situation worth the cost.
+    """
+    repo = tree if tree is not None else repo_tree()
+    when = time.time() if now is None else float(now)
+    tracked = window_units(repo) if units is None else list(units)
+    if not tracked:
+        return {"repo": repo, "units": [], "covered": [], "no_release": False,
+                "notice": None, "evidence": "", "fires": {}, "db": "",
+                "detail": "no-window-units"}
+    hold = live_hold()
+    if not hold["live"]:
+        return {"repo": repo, "units": tracked, "covered": [], "no_release": False,
+                "notice": None, "evidence": "", "fires": {}, "db": hold["db"],
+                "detail": hold["detail"]}
+    fires = next_fires(tracked)
+    pf = prefire_notice(hold, fires["fires"], when, tracked)
+    pf["repo"] = repo
+    pf["units"] = tracked
+    pf["fires"] = fires["fires"]
+    if fires["detail"] and not pf["notice"]:
+        pf["detail"] = f"{pf['detail']}; {fires['detail']}"
+    return pf
+
+
+def prefire_clear_body(pf: dict) -> dict | str:
+    """The retraction sentence for the pre-fire notice, measured the same way (#1536).
+
+    A resolve body that only asserts "fine now" is the noise that gets alerts muted: it has
+    to carry the reading that cleared, which for this notice is the hold's own identity plus
+    the fires it no longer covers.
+    """
+    units = pf.get("units") or []
+    fires = pf.get("fires") or {}
+    lines = [
+        f"The dispatch hold on `{pf.get('db') or '?'}` no longer covers an upcoming "
+        "measurement window slot, by the same two reads this alarm was raised from "
+        f"(`{PAUSE_WM_SOURCE}|{PAUSE_WM_KEY}` and `systemctl --user show -p "
+        f"{NEXT_ELAPSE_PROP}`), so the readout above is stale."]
+    named = [f"  - {u}: {(fires.get(u) or {}).get('raw') or 'no next fire read'}"
+             for u in units]
+    if named:
+        lines += ["", "Next fires as read:", *named]
+    lines += ["", "This check commits nothing, releases nothing and deletes nothing."]
+    return "\n".join(lines)
 
 
 def main(argv: list[str] | None = None) -> int:

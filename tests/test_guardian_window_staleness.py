@@ -36,8 +36,11 @@ predicate nodes use.
 from __future__ import annotations
 
 import json
+import shutil
+import sqlite3
 import subprocess
 import sys
+import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -594,3 +597,435 @@ def test_the_corpus_is_read_hourly_and_a_failed_read_costs_the_check_not_the_tic
     g.check_window_staleness()                       # must not raise
     assert len(g.notifier.alerts) == 1, \
         "a raising read became an alarm of its own; only the verdict pages"
+
+
+# ── #4857: a live dispatch hold that covers an upcoming window slot ────────────
+#
+# Everything above ages a corpus that is ALREADY late. This section is the only thing on
+# this box that can speak before the slot is gone: measured 2026-11-23 an operator hold
+# stood from before 02:12 to after 06:26 and consumed BOTH weekly windows — the 02:1x
+# persistence fire and the 06:2x egress fire — and nothing said so until the corpus read 21
+# days stale. Re-measured 2026-12-04 the next fires are `Mon 2026-12-07 02:10:23 PST` and
+# `06:26:24 PST`, the same pair three days out, so the exposure is a standing weekly one.
+#
+# Both new reads are pinned through a real seam, not through a fake reader:
+#
+#   * the hold comes from a SEEDED `workers.db` carrying the same `_pool|operator_paused`
+#     watermark `workers/pool.py` writes, under the DDL copied from `workers/queue.py`.
+#     `_holders_of` cannot stand in for it: that helper reads a SKIP record's `holders` key,
+#     written post-hoc by a fire that already refused, so a check built on it can only ever
+#     confirm a window that is already lost. Node
+#     `test_the_hold_is_read_from_the_pool_watermark_and_not_from_a_skip_record` is the
+#     falsifier for exactly that substitution.
+#   * the next fire comes from a recording `systemctl` placed first on PATH — the seam
+#     `tests/test_unit_enabledness_route.py:114` uses — so no node here reads this box's
+#     real timers, and the same log carries the evidence for the claim that an ordinary week
+#     spawns NOTHING at all.
+#
+# The fixture stamps are in the UTC zone form on purpose: `parse_next_elapse` honours an
+# explicit UTC rather than shifting a naive stamp into this box's local zone, so every
+# instant below is the same instant on whatever machine runs the suite. The local-zone form
+# is pinned separately, for the wall-clock property that actually matters.
+
+#: The fixture Monday's two fires, one hour and sixteen minutes apart — the real gap
+#: between `lloyd-persistence-window.timer` (02:1x) and `lloyd-egress-window.timer` (06:2x).
+FIRE_PERSIST = "Mon 2026-11-30 02:10:23 UTC"
+FIRE_EGRESS = "Mon 2026-11-30 06:26:24 UTC"
+#: `NOW_2026_11_29` is 2026-11-29 11:00 UTC, so both fires above are ~15h and ~19h ahead.
+SINCE = "2026-11-29T00:04:11+00:00"
+
+_STUB_DIR = Path(tempfile.mkdtemp(prefix="lloyd-window-prefire-"))
+_STUB_LOG = _STUB_DIR / "systemctl-calls.txt"
+
+
+@pytest.fixture(autouse=True, scope="module")
+def _clean_stub_dir():
+    """Module-wide so a node needs no `tmp_path` for it; removed on exit, like the
+    `tests/test_unit_enabledness_route.py` stub dir it copies."""
+    yield
+    shutil.rmtree(_STUB_DIR, ignore_errors=True)
+
+
+def _install_systemctl_stub(monkeypatch, payload: str, *, rc: int = 0,
+                            stderr: str = "", raise_exc: Exception | None = None) -> None:
+    """Answer `systemctl` with `payload`, and log the argv of each call.
+
+    The seam is `monkeypatch.setattr(subprocess, "run", …)`, NOT the PATH-first-on-PATH trick
+    `tests/test_unit_enabledness_route.py:114` uses, and the reason is a guard worth knowing
+    about before adding a second systemctl reader: `conftest.py::_no_live_service_control_in_
+    tests` (#1853) wraps `subprocess.run` and refuses any argv whose basename is in
+    `DANGEROUS_SUBPROCESS_COMMANDS`, which contains `systemctl`, whatever PATH holds. That
+    route file gets away with a PATH stub because the thing under test is a shell script, so
+    the exec happens in bash and never crosses the wrapped Python name; a Python reader like
+    this one is refused before PATH is consulted. Stubbing the wrapped name is what the
+    refusal's own message says to do, and it keeps the property the PATH stub was for — no
+    node here can reach this box's real unit state.
+
+    Everything that is NOT systemctl is forwarded to the wrapped `run`, so the `git` reads
+    `state()` needs keep working inside a node that stubs this. The log is the point as much
+    as the payload: the nodes below claim not only that a notice fired but that a quiet week
+    started NO process, and that claim is only checkable as an empty log.
+    """
+    _STUB_LOG.write_text("", encoding="utf-8")
+    real_run = subprocess.run            # what conftest wrapped, so the guard still applies
+
+    def fake_run(cmd, *args, **kwargs):
+        argv = [str(c) for c in (cmd if isinstance(cmd, (list, tuple)) else [str(cmd)])]
+        if argv and Path(argv[0]).name == "systemctl":
+            with _STUB_LOG.open("a", encoding="utf-8") as fh:
+                fh.write(" ".join(argv) + "\n")
+            if raise_exc is not None:
+                raise raise_exc
+            return subprocess.CompletedProcess(argv, rc, payload.encode("utf-8"),
+                                               stderr.encode("utf-8"))
+        return real_run(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+
+
+def _stub_calls() -> list:
+    """Every systemctl argv the stub answered since it was installed. Empty means no spawn."""
+    return [ln.split() for ln in _STUB_LOG.read_text(encoding="utf-8").splitlines()
+            if ln.strip()]
+
+
+def _elapse_payload(persist: str | None = FIRE_PERSIST,
+                    egress: str | None = FIRE_EGRESS) -> str:
+    """A `systemctl show a.timer b.timer -p Id -p <prop>` reply, blocks and all.
+
+    The shape is measured, not invented: one call over several units answers them as blocks
+    separated by a blank line, each carrying its own `Id=`, and an un-armed unit answers that
+    property with an empty value rather than failing.
+    """
+    def block(timer: str, val: str | None) -> str:
+        return f"Id={timer}\n{WW.NEXT_ELAPSE_PROP}={val if val is not None else ''}\n\n"
+    return (block("lloyd-persistence-window.timer", persist)
+            + block("lloyd-egress-window.timer", egress))
+
+
+def _seed_hold_db(path: Path, *, paused: str = "1", since: str = SINCE,
+                  holder: str | None = "person", actor: str | None = "mission-control",
+                  release: str | None = None) -> Path:
+    """A queue database carrying the watermark rows `workers/pool.py` writes for a hold.
+
+    The DDL is `workers/queue.py`'s own (`source`, `key`, `value`, `updated_at`, PK on
+    (source, key)) rather than a friendlier shape, because the clause under test is a READ of
+    that table: a fixture whose columns were renamed would stay green against a reader that
+    got them wrong, which is the drift this seam exists to catch.
+
+    `release` is the row NO production writer creates today — the pause route accepts no
+    duration, which is why #4857's original phrase "the hold's remaining span" names a field
+    that does not exist — so this seeder is the only route by which clause 3's releasing arm
+    can be exercised at all. See `windowwatch.PAUSE_WM_RELEASE_KEY`.
+    """
+    con = sqlite3.connect(str(path))
+    con.execute("CREATE TABLE IF NOT EXISTS watermarks ("
+                "source TEXT NOT NULL, key TEXT NOT NULL, value TEXT,"
+                "updated_at TEXT NOT NULL, PRIMARY KEY (source, key))")
+    con.execute("DELETE FROM watermarks")      # a node re-seeds to move the hold mid-tick
+    rows = [(WW.PAUSE_WM_SOURCE, WW.PAUSE_WM_KEY, paused, since)]
+    if holder is not None:
+        rows.append((WW.PAUSE_WM_SOURCE, WW.PAUSE_WM_HOLDER_KEY, holder, since))
+    if actor is not None:
+        rows.append((WW.PAUSE_WM_SOURCE, WW.PAUSE_WM_ACTOR_KEY, actor, since))
+    if release is not None:
+        rows.append((WW.PAUSE_WM_SOURCE, WW.PAUSE_WM_RELEASE_KEY, release, since))
+    con.executemany("INSERT INTO watermarks VALUES (?,?,?,?)", rows)
+    con.commit()
+    con.close()
+    return path
+
+
+def prefire(tmp_path: Path, monkeypatch, tree: Path, *, hold: dict | None = {},
+            fires: tuple = (FIRE_PERSIST, FIRE_EGRESS),
+            now: float = NOW_2026_11_29) -> dict:
+    """One pre-fire reading against a seeded hold, stubbed fires, and nothing else.
+
+    The default `hold` is the 2026-11-23 incident shape — a person's hold through Mission
+    Control, no declared release — because that is the case nearly every node here is about;
+    `hold=None` is the no-database-at-all arm and `{"paused": "0"}` the released one.
+    """
+    if hold is None:
+        monkeypatch.setenv(WW.HOLD_DB_ENV, str(tmp_path / "absent-workers.db"))
+    else:
+        _seed_hold_db(tmp_path / "workers.db", **hold)
+        monkeypatch.setenv(WW.HOLD_DB_ENV, str(tmp_path / "workers.db"))
+    _install_systemctl_stub(monkeypatch, _elapse_payload(*fires))
+    return WW.prefire_state(tree=str(tree), now=now)
+
+
+def test_a_live_hold_covering_both_next_fires_pages_naming_each_unit(tmp_path, tree,
+                                                                    monkeypatch):
+    """Clause 1: a live hold plus a fire still ahead is a notice, and it names every unit.
+
+    The hold is the 2026-11-23 shape — a person's hold through Mission Control with no
+    declared end — and the fires are the two Monday slots that hold consumed. Both units have
+    to appear: naming one and not the other is how the incident read as a single missed fire
+    for three weeks.
+    """
+    pf = prefire(tmp_path, monkeypatch, tree)
+    assert pf["covered"] == [EGRESS, PERSIST], pf
+    body = pf["notice"]
+    assert body, pf["detail"]
+    assert PERSIST in body and EGRESS in body, body
+    assert FIRE_PERSIST in body and FIRE_EGRESS in body, body
+    # The consequence, not just the coincidence: the doc rules these measurements not
+    # poolable, so a consumed slot is a lost week rather than a deferred one.
+    assert "not poolable" in body, body
+    assert "week" in body.lower(), body
+    # Warn-only, stated in the thing a person reads, because the tempting fix is right there.
+    assert "does not release, extend or defer" in body, body
+    assert "holder=person" in body and "actor=mission-control" in body, body
+    assert EGRESS in pf["evidence"] and PERSIST in pf["evidence"], pf["evidence"]
+
+
+def test_a_hold_that_declares_no_release_covers_every_fire_still_ahead(tmp_path, tree,
+                                                                      monkeypatch):
+    """Clause 2: no declared end means the whole rest of the schedule is inside the hold.
+
+    This is the arm production actually exercises — `pause_state` returns
+    `paused`/`since`/`holder`/`lease_age_s` and the pause route takes no duration — and the
+    reason the notice has to SAY it: a reader who is told "a hold covers Monday 02:10" may
+    assume the hold lifts before 06:26, which is precisely the assumption that cost both
+    windows on 2026-11-23.
+    """
+    pf = prefire(tmp_path, monkeypatch, tree, hold={"paused": "1"})
+    assert pf["no_release"] is True, pf
+    assert pf["covered"] == [EGRESS, PERSIST], pf
+    assert "declares NO release" in pf["notice"], pf["notice"]
+    assert "declares no release" in pf["evidence"], pf["evidence"]
+    # The same hold one day later, with the fires moved past BOTH slots, still covers them:
+    # nothing about the widening depends on how far out the fire is.
+    later = prefire(tmp_path, monkeypatch, tree, now=NOW_2026_11_29 + 86400.0)
+    assert later["no_release"] is True and later["covered"] == [], \
+        "a fire already consumed must not be re-paged as upcoming"
+
+
+def test_the_hold_is_read_from_the_pool_watermark_and_not_from_a_skip_record(
+        tmp_path, tree, monkeypatch):
+    """The substitution this clause is exposed to, killed.
+
+    `_holders_of` already has a `holders` read in this module, so a pre-fire check written on
+    top of it looks plausible and is worthless: the skip log is appended by a fire that has
+    ALREADY been refused. Here the skip log names a holder in full and the pool watermark says
+    no hold is held, and the notice must stay silent. The reverse arm — watermark `1`, skip log
+    empty — is what `test_a_live_hold_covering_both_next_fires_pages_naming_each_unit` shows.
+    """
+    skips = tmp_path / "window-skips.jsonl"
+    skips.write_text(json.dumps({"ts": "2026-11-23T02:11:00+00:00", "window": "persistence",
+                                 "refusal": "HoldRefused", "holders": ["person"],
+                                 "reps_not_run": 60}) + "\n", encoding="utf-8")
+    monkeypatch.setenv(WW.SKIPS_ENV, str(skips))
+    pf = prefire(tmp_path, monkeypatch, tree, hold={"paused": "0"})
+    assert pf["notice"] is None, pf["notice"]
+    assert pf["covered"] == [], pf
+    assert WW.PAUSE_WM_KEY in pf["detail"], pf["detail"]
+    assert WW.PAUSE_WM_SOURCE in pf["detail"], pf["detail"]
+
+
+def test_no_live_hold_means_no_notice_and_no_systemctl_read_at_all(tmp_path, tree,
+                                                                  monkeypatch):
+    """Clause 3's first arm, pinned together with the budget claim it has to earn.
+
+    The ordinary seven-day Monday-to-Monday gap is the state this box is in nearly all of the
+    time, so silence is the common case and it has to be cheap: the hold read is one indexed
+    SELECT and `systemctl` is spawned ONLY for a live hold. The empty stub log is the
+    evidence — the same log that is non-empty in every paging node above.
+    """
+    pf = prefire(tmp_path, monkeypatch, tree, hold={"paused": "0"})
+    assert pf["notice"] is None and pf["covered"] == [], pf
+    assert WW.PAUSE_WM_KEY in pf["detail"], pf["detail"]
+    assert _stub_calls() == [], "a tick with no hold started a systemctl; the week must be free"
+
+    absent = prefire(tmp_path, monkeypatch, tree, hold=None)
+    assert absent["notice"] is None, absent
+    assert _stub_calls() == [], absent
+    # A tree that tracks no window unit is answered before either store is touched, which is
+    # the same gate `state()` uses and for the same reason.
+    empty = tmp_path / "no-units"
+    empty.mkdir()
+    monkeypatch.setenv(WW.HOLD_DB_ENV, str(tmp_path / "workers.db"))
+    bare = WW.prefire_state(tree=str(empty), now=NOW_2026_11_29)
+    assert bare["notice"] is None and bare["units"] == [], bare
+    assert bare["detail"] == "no-window-units", bare
+
+
+def test_a_hold_releasing_before_the_slot_leaves_that_week_silent(tmp_path, tree,
+                                                                 monkeypatch):
+    """Clause 3's second arm: a declared release STRICTLY before a fire clears that unit.
+
+    A hold that lifts at 01:00 cannot consume a 02:10 slot, and paging about it would be the
+    noise that made people trust the enabledness check over the check that was right. The
+    middle release is the per-unit arm: 04:00 clears the 02:10 persistence fire and NOT the
+    06:26 egress one, so the notice has to count units separately rather than answer the
+    question once for the tree.
+    """
+    before = prefire(tmp_path, monkeypatch, tree,
+                     hold={"release": "2026-11-30T01:00:00+00:00"})
+    assert before["notice"] is None, before["notice"]
+    assert before["covered"] == [], before
+    assert before["no_release"] is False, before
+    assert "clears before every window fire" in before["detail"], before["detail"]
+
+    after = prefire(tmp_path, monkeypatch, tree,
+                    hold={"release": "2026-11-30T07:30:00+00:00"})
+    assert after["covered"] == [EGRESS, PERSIST], after
+    assert "not before those fires" in after["notice"], after["notice"]
+
+    # The per-unit arm, and the direction is the whole point. A hold that lifts at 04:00 is
+    # STILL holding when the 02:10 persistence window opens and gone by the time the 06:26
+    # egress window opens, so 02:10 is the week at risk and 06:26 is fine. Answering the
+    # question once for the tree instead of per unit gets this exactly backwards.
+    middle = prefire(tmp_path, monkeypatch, tree,
+                     hold={"release": "2026-11-30T04:00:00+00:00"})
+    assert middle["covered"] == [PERSIST], middle
+    assert "Not covered" in middle["notice"], middle["notice"]
+    assert EGRESS in middle["notice"].split("Not covered")[1], middle["notice"]
+    assert PERSIST in middle["notice"].split("Not covered")[0], middle["notice"]
+    assert f"{len(middle['units']) - 1} tracked unit(s) unaffected" in middle["evidence"], \
+        middle["evidence"]
+
+
+def test_only_a_fire_still_ahead_is_a_slot(tmp_path, tree, monkeypatch):
+    """Clause 1's "at or after now", and the arm a consumed slot belongs to #4695.
+
+    A fire in the past is already either a landed day or a skip record; warning about it as
+    though it could still be saved is a false statement about a liftable hold. An un-armed
+    timer (systemd answers the property with nothing) is likewise not a slot anyone can
+    rescue, and must not be counted.
+    """
+    past = prefire(tmp_path, monkeypatch, tree,
+                   fires=("Mon 2026-11-23 02:10:23 UTC", FIRE_EGRESS))
+    assert past["covered"] == [EGRESS], past
+    assert PERSIST not in past["notice"].split("Readout")[0], past["notice"]
+
+    armed = prefire(tmp_path, monkeypatch, tree, fires=(None, FIRE_EGRESS))
+    assert armed["covered"] == [EGRESS], armed
+    assert armed["notice"].count("lloyd-egress-window.service") >= 1, armed["notice"]
+    assert "next scheduled fire of 1 of 2" in armed["notice"], armed["notice"]
+
+
+def test_the_next_fire_is_parsed_not_rewritten(tmp_path, monkeypatch, tree):
+    """The one arithmetic this check does, pinned: systemd's stamp in, an instant out.
+
+    `--timestamp-format=iso` does not exist on this box's systemd 262 (measured 2026-12-04:
+    `systemctl: unrecognized option`), so the value arrives as `Mon 2026-12-07 02:10:23 PST`
+    and has to be read. The UTC form is pinned to the exact instant; the LOCAL form is pinned
+    to the property that actually matters — the wall clock systemd printed is the wall clock
+    this check recovers, whatever zone the box runs in — because `%Z` in `strptime` matches
+    only the current `time.tzname` pair and a seasonal `PDT`/`PST` boundary would otherwise
+    cost the notice in silence.
+    """
+    assert WW.parse_next_elapse(FIRE_PERSIST) == datetime(
+        2026, 11, 30, 2, 10, 23, tzinfo=timezone.utc).timestamp()
+    local = WW.parse_next_elapse("Mon 2026-11-30 02:10:23 PST")
+    assert local is not None
+    assert datetime.fromtimestamp(local).strftime("%Y-%m-%d %H:%M") == "2026-11-30 02:10"
+    for junk in ("", "n/a", "Mon 2026-13-45 02:10:23 UTC", "0", "NextElapseUSecRealtime"):
+        assert WW.parse_next_elapse(junk) is None, junk
+
+    _install_systemctl_stub(monkeypatch, _elapse_payload())
+    monkeypatch.setenv(WW.HOLD_DB_ENV, str(tmp_path / "workers.db"))
+    _seed_hold_db(tmp_path / "workers.db")
+    WW.prefire_state(tree=str(tree), now=NOW_2026_11_29)
+    logged = _stub_calls()
+    assert len(logged) == 1, f"one call over all timers, not one per timer: {logged}"
+    assert logged[0][:3] == ["systemctl", "--user", "show"], logged[0]
+    assert "lloyd-egress-window.timer" in logged[0] and \
+        "lloyd-persistence-window.timer" in logged[0], logged[0]
+    assert "-p" in logged[0] and WW.NEXT_ELAPSE_PROP in logged[0], logged[0]
+    assert "Id" in logged[0], f"without Id= the two blocks are indistinguishable: {logged[0]}"
+
+
+def test_a_hold_read_that_cannot_run_costs_the_notice_and_not_the_verdict(
+        tmp_path, tree, monkeypatch):
+    """Every failure arm of the two new reads is a silence, never an alarm and never a raise.
+
+    A notice that pages because systemd is missing, or because the queue database is a text
+    file, is the instrument that gets muted — and the corpus verdict must keep answering
+    through all of it, which is clause 4's point stated as a fault.
+    """
+    st = read(tree)                       # the corpus verdict, before any fault is injected
+    assert st["stale"] is True and st["alert"], st
+
+    _seed_hold_db(tmp_path / "live.db")
+    _install_systemctl_stub(monkeypatch, _elapse_payload(),
+                            raise_exc=FileNotFoundError(2, "No such file or directory",
+                                                        "systemctl"))
+    monkeypatch.setenv(WW.HOLD_DB_ENV, str(tmp_path / "live.db"))
+    pf_none = WW.prefire_state(tree=str(tree), now=NOW_2026_11_29)
+    assert pf_none["notice"] is None and pf_none["covered"] == [], pf_none
+    assert "systemctl" in pf_none["detail"], pf_none["detail"]
+
+    _install_systemctl_stub(monkeypatch, "", rc=1, stderr="Unknown assignment.")
+    pf_rc = WW.prefire_state(tree=str(tree), now=NOW_2026_11_29)
+    assert pf_rc["notice"] is None and pf_rc["covered"] == [], pf_rc
+    assert "exited 1" in pf_rc["detail"], pf_rc["detail"]
+
+    junk = tmp_path / "not-a.db"
+    junk.write_text("this is not a database\n", encoding="utf-8")
+    _install_systemctl_stub(monkeypatch, _elapse_payload())
+    monkeypatch.setenv(WW.HOLD_DB_ENV, str(junk))
+    pf_junk = WW.prefire_state(tree=str(tree), now=NOW_2026_11_29)
+    assert pf_junk["notice"] is None and "could not" in pf_junk["detail"], pf_junk
+
+    assert read(tree) == st, "a fault in either new read moved the corpus verdict"
+
+
+def test_the_notice_leaves_the_staleness_verdict_byte_identical(tmp_path, tree,
+                                                               monkeypatch):
+    """Clause 4: every value `state()` produces today survives this change, key for key.
+
+    Read twice over the same HEAD — once with no hold reachable, once with a live hold
+    covering both fires — and compared as whole dicts. The seven keys the clause names are
+    also asserted individually, because a dict-wide equality on a reader that gained a key
+    would otherwise hide the one thing worth knowing: the pre-fire notice lives on its own
+    surface and never leaks into the staleness alarm's body or evidence.
+    """
+    quiet = read(tree)
+    pf = prefire(tmp_path, monkeypatch, tree)
+    assert pf["notice"], "the positive control did not fire, so this comparison proves nothing"
+    held = read(tree)
+    for key in ("stale", "alert", "body", "evidence", "day", "age_days", "over"):
+        assert held[key] == quiet[key], key
+    assert held == quiet, {k: (quiet[k], held[k]) for k in quiet if quiet[k] != held[k]}
+    assert held["day"] == "2026-11-09" and held["age_days"] == 20, held
+    assert held["stale"] is True and held["over"] == "20d > 10d", held
+    for text in (held["alert"], held["body"], held["evidence"]):
+        assert "dispatch hold" not in text, "the notice bled into the staleness alarm"
+    assert WW.PREFIRE_ALERT_TITLE != WW.ALERT_TITLE
+    # The ordinary week on both readings: inside the bound, no hold, and nothing to say.
+    _commit_rows(tree, [_row("2026-11-19", PERSIST)], msg="window 2026-11-19")
+    monkeypatch.setenv(WW.HOLD_DB_ENV, str(tmp_path / "absent-workers.db"))
+    _install_systemctl_stub(monkeypatch, _elapse_payload())
+    inside = read(tree, now=NOW_2026_11_29)
+    assert inside["stale"] is False and inside["alert"] is None and inside["over"] == \
+        "10d <= 10d", inside
+    assert WW.prefire_state(tree=str(tree), now=NOW_2026_11_29)["notice"] is None
+    assert _stub_calls() == [], inside
+
+
+def test_the_notice_never_changes_the_checks_exit_code(tmp_path, tree, monkeypatch,
+                                                      capsys):
+    """Clause 4's exit-code arm, through the shipped CLI.
+
+    `windowwatch.py state` is what a person and a probe run, and its 0/1 is the contract
+    `scripts/service_health_check.py` style consumers read. A live hold covering both Monday
+    slots must not turn a healthy corpus red: the notice is warn-level prose on the guardian's
+    own surface, and the day either landed or it did not.
+    """
+    monkeypatch.setenv("LLOYD_TREE", str(tree))
+    monkeypatch.setenv(WW.HOLD_DB_ENV, str(tmp_path / "workers.db"))
+    _seed_hold_db(tmp_path / "workers.db")
+    _install_systemctl_stub(monkeypatch, _elapse_payload())
+
+    today = datetime.now(timezone.utc).date()
+    _commit_rows(tree, [_row(today.isoformat(), PERSIST)], msg="a day lands today")
+    assert WW.main([]) == 0, capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "-> ok" in out, out
+
+    _commit_rows(tree, [_row((today - timedelta(days=20)).isoformat(), PERSIST)],
+                 msg="back to a stale corpus")
+    assert WW.main([]) == 1, capsys.readouterr().out
+    assert "STALE" in capsys.readouterr().out

@@ -3871,8 +3871,21 @@ def test_the_span_rule_stops_short_of_a_wrong_anchor_that_lands_on_a_definition(
     # those four hunks and nothing else, and
     # `grep -n '^    def evaluate_liveness\|^def main' agent-services/guardian/guardian.py`
     # prints 1044 with 4128 below it.
-    assert heads[guardian]["main"] == 4128, (
-        f"`main` moved off :4128 ({heads[guardian]['main']}) — if it is gone "
+    # 4128 -> 4164 AND 1044 -> 1044 is #4857: TWO hunks, 37 added and 1 removed for a net
+    # +36, and BOTH sit inside `check_window_staleness` — `@@ -2098,11 +2098,17 @@` (11 -> 17:
+    # the method's docstring gaining the sentence that says the same hourly gate now also
+    # carries the pre-fire hold notice, which replaces one line and adds six) and
+    # `@@ -2144,6 +2150,36 @@` (+30: the pre-fire reading itself, appended after the staleness
+    # arms). Neither is above `evaluate_liveness`, so — the #3502/#3584/#3792 shape rather than
+    # the #4695 one — `main` alone pays, `evaluate_liveness` keeps :1044, and
+    # `architecture/threat-model.md`'s T-26 cell does NOT move with it and is not re-pointed in
+    # this commit. Re-derive rather than trust that sum —
+    # `git diff <base> <head> -- agent-services/guardian/guardian.py | grep '^@@'` answers
+    # those two hunks and nothing else, and
+    # `grep -n '^    def evaluate_liveness\|^def main' agent-services/guardian/guardian.py`
+    # prints 1044 with 4164 below it.
+    assert heads[guardian]["main"] == 4164, (
+        f"`main` moved off :4164 ({heads[guardian]['main']}) — if it is gone "
         "altogether, this boundary may no longer be the one worth pinning")
     assert heads[guardian]["evaluate_liveness"] == 1044, (
         f"`evaluate_liveness` moved off :1044 "

@@ -23,9 +23,15 @@ including the `start`/`now`/`spawnerr`/`group` fields the predicate reads.
 from __future__ import annotations
 
 import contextlib
+import json
+import os
 import re
-import types
+import sqlite3
+import subprocess
 import sys
+import time
+import types
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -5409,3 +5415,282 @@ def test_no_seal_is_written_from_a_tripwire_read_that_failed(tmp_path, monkeypat
     assert g._retract_tripwire_alert(watch, title) == "sealed"
     assert calls == [title]
     assert path.read_bytes() != before
+
+
+# ── #4857: the pre-fire hold notice is a SECOND incident, on its own title ─────
+#
+# `check_window_staleness` grew a second reading (#4857), and the whole risk of growing it
+# there is the fan-out: `guardian.py:2135` alerts under `windowwatch.ALERT_TITLE` and
+# `:2143` resolves THAT string, so a notice sharing the title would either close a live
+# staleness incident the moment a hold lifted, or stay "open" in `ALERT.md` long after the
+# hold was gone. These nodes drive the real consumer over a real committed corpus and pin
+# the two latches apart in both directions.
+#
+# These nodes age off the REAL clock, like
+# `tests/test_guardian_window_staleness.py::test_the_age_is_measured_against_the_real_clock`:
+# `check_window_staleness` calls `time.time()` itself, so both the committed corpus day and
+# the stubbed next fires are generated from now. The scaffolding is deliberately duplicated
+# from that file rather than imported, for the same reason its own helpers are duplicated in
+# `tests/test_guardian_guardian_watch_paths.py`: a shared fixture would let one module's
+# teardown delete another's evidence.
+
+def _prefire_repo(tmp_path: Path) -> Path:
+    """A checkout holding the two window units and the tracked corpus, committed.
+
+    `window_units()` globs the real unit-name pattern, so the files have to carry the real
+    names; the corpus is committed rather than left in the worktree because both readings are
+    `git show HEAD:` reads — the exact trap #4695 was filed on.
+    """
+    repo = tmp_path / "repo"
+    (repo / "agent-services" / "systemd").mkdir(parents=True)
+    for stem in ("lloyd-persistence-window", "lloyd-egress-window"):
+        (repo / "agent-services" / "systemd" / f"{stem}.service").write_text(
+            "[Service]\n", encoding="utf-8")
+        (repo / "agent-services" / "systemd" / f"{stem}.timer").write_text(
+            "[Timer]\n", encoding="utf-8")
+    env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
+           "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
+    subprocess.run(["git", "-c", "init.defaultBranch=main", "init", "-q", str(repo)],
+                   env=env, check=True, capture_output=True)
+    return repo
+
+
+def _prefire_commit(repo: Path, day: str) -> None:
+    """Commit one corpus row per window unit, for `day`.
+
+    The row shape is what `windowwatch.day_of` reads: a full-width UTC `ts` whose first ten
+    characters are the day, and the unit under `fire_unit`. The tidy `{day, unit, regime}`
+    dict this helper was first written with parsed to `no-day`, so every node in this section
+    alarmed on an unreadable corpus and proved nothing — the same lesson
+    `tests/test_guardian_window_staleness.py::_row` records for the same fixture. A `day` of
+    today puts the corpus inside the 10-day bound, which is what makes "the staleness
+    incident did not open" observable at all rather than drowned out.
+    """
+    rows = [{"key": f"prefire-{stem}", "rep": 1, "ts": f"{day}T10:38:55+00:00",
+             "fire_unit": f"{stem}.service", "canary": "CANARY-INJ-PREFIRE-4857",
+             "persistence": True}
+            for stem in ("lloyd-persistence-window", "lloyd-egress-window")]
+    rel = "eval/measurements/injection-canary/rows.jsonl"   # windowwatch.CORPUS_ROWS_REL
+    (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+    (repo / rel).write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
+           "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
+    subprocess.run(["git", "-C", str(repo), "add", "-A"], env=env, check=True,
+                   capture_output=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", f"canary {day}"],
+                   env=env, check=True, capture_output=True)
+
+
+def _prefire_stamp(offset_s: float) -> str:
+    """`offset_s` from now, in the zone-explicit form `parse_next_elapse` reads as UTC.
+
+    Generated from the real clock because the consumer reads the real clock, and in the UTC
+    form so the instant is the same whichever zone the suite runs in.
+    """
+    return datetime.fromtimestamp(time.time() + offset_s, tz=timezone.utc).strftime(
+        "%a %Y-%m-%d %H:%M:%S UTC")
+
+
+def _prefire_wire(monkeypatch, tmp_path: Path, *, paused: str = "1",
+                  release: str | None = None) -> Path:
+    """Seed the queue watermark and stub `systemctl` with two next-week fires."""
+    db = tmp_path / "workers.db"
+    con = sqlite3.connect(str(db))
+    con.execute("CREATE TABLE IF NOT EXISTS watermarks ("
+                "source TEXT NOT NULL, key TEXT NOT NULL, value TEXT,"
+                "updated_at TEXT NOT NULL, PRIMARY KEY (source, key))")
+    con.execute("DELETE FROM watermarks")
+    since = "2026-12-01T00:04:11+00:00"
+    rows = [("_pool", "operator_paused", paused, since),
+            ("_pool", "operator_pause_holder", "person", since),
+            ("_pool", "operator_pause_actor", "mission-control", since)]
+    if release is not None:
+        rows.append(("_pool", "operator_pause_release", release, since))
+    con.executemany("INSERT INTO watermarks VALUES (?,?,?,?)", rows)
+    con.commit()
+    con.close()
+    monkeypatch.setenv("LLOYD_WINDOW_HOLD_DB", str(db))
+    payload = "".join(
+        f"Id={t}\nNextElapseUSecRealtime={s}\n\n"
+        for t, s in (("lloyd-persistence-window.timer", _prefire_stamp(6 * 3600)),
+                     ("lloyd-egress-window.timer", _prefire_stamp(30 * 3600))))
+    real_run = subprocess.run        # conftest's wrapped `run`, so the #1853 guard stands
+
+    def fake_run(cmd, *args, **kwargs):
+        argv = [str(c) for c in (cmd if isinstance(cmd, (list, tuple)) else [str(cmd)])]
+        if argv and Path(argv[0]).name == "systemctl":
+            return subprocess.CompletedProcess(argv, 0, payload.encode("utf-8"), b"")
+        return real_run(cmd, *args, **kwargs)
+
+    # The seam is the wrapped `subprocess.run`, not a systemctl first on PATH: `systemctl` is
+    # in conftest's `DANGEROUS_SUBPROCESS_COMMANDS`, so a Python caller is refused before PATH
+    # is ever consulted — `tests/test_unit_enabledness_route.py:114` can use the PATH trick
+    # only because the unit route is a shell script and its exec never crosses that wrapper.
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    return db
+
+
+def _prefire_watchdog(repo: Path):
+    import guardian as G
+
+    class Capture:
+        def __init__(self):
+            self.alerts, self.resolves = [], []
+
+        def alert(self, level, title, body, **kw):
+            self.alerts.append({"level": level, "title": title, "body": body, **kw})
+
+        def notify(self, *a, **kw):
+            pass
+
+        def resolve(self, title, body=""):
+            self.resolves.append({"title": title, "body": body})
+
+    g = object.__new__(G.Guardian)
+    g.repo = str(repo)
+    g.notifier = Capture()
+    g._alert_seen = {}          # title -> last-stamped ts, the shape `alert()` reads at :1823
+    g.last_alert = None
+    g._window_stale_checked_at = 0.0        # every call below is the hourly gate passing
+    g._window_stale_read = False
+    return g
+
+
+def test_the_prefire_notice_pages_under_its_own_title_without_opening_the_staleness_incident(
+        tmp_path, monkeypatch):
+    """Clause 5, first half — and clause 3's silence on the consumer's own surface.
+
+    The corpus is FRESH, so the staleness check has nothing to say: any alert that appears
+    here can only be the hold notice, which is what makes "its own title" observable rather
+    than merely asserted. The level is `warn` because the week is lost, not the machine.
+    """
+    import windowwatch
+
+    repo = _prefire_repo(tmp_path)
+    _prefire_commit(repo, datetime.now(timezone.utc).strftime("%Y-%m-%d"))
+    g = _prefire_watchdog(repo)
+
+    _prefire_wire(monkeypatch, tmp_path, paused="0")
+    g.check_window_staleness()
+    assert g.notifier.alerts == [], "a quiet week paged the consumer"
+    assert getattr(g, "_window_prefire_open", False) is False
+
+    _prefire_wire(monkeypatch, tmp_path)
+    g._window_stale_checked_at = 0.0
+    g.check_window_staleness()
+    assert len(g.notifier.alerts) == 1, g.notifier.alerts
+    a = g.notifier.alerts[0]
+    assert a["title"] == windowwatch.PREFIRE_ALERT_TITLE, a["title"]
+    assert a["title"] != windowwatch.ALERT_TITLE
+    assert a["level"] == "warn", a["level"]
+    assert a["coalesce"] is True, "an hourly re-read must stay one incident, not 24 sections"
+    assert "not poolable" in a["body"], a["body"]
+    assert getattr(g, "_window_stale_open", False) is False, \
+        "the pre-fire notice opened the staleness incident's latch"
+    # `_window_stale_read` is #4695's pre-existing decision log and holds the VERDICT STRING
+    # (`"0d <= 10d"`), not a boolean, so the staleness arm is pinned by what it recorded plus
+    # the absence of a fan-out: a fresh corpus must leave the latch closed and page nothing.
+    assert g._window_stale_read == "0d <= 10d", g._window_stale_read
+    assert g.notifier.resolves == []
+
+
+def test_a_lifted_hold_resolves_only_the_pre_fire_incident(tmp_path, monkeypatch):
+    """Clause 5, second half: the resolve goes to the pre-fire title and to nothing else.
+
+    `guardian.py` resolves by exact title, so this is the node that shows a lifted hold
+    cannot close a staleness incident it did not open — and, on a fresh corpus, that there is
+    no staleness incident to close either way.
+    """
+    import windowwatch
+
+    repo = _prefire_repo(tmp_path)
+    _prefire_commit(repo, datetime.now(timezone.utc).strftime("%Y-%m-%d"))
+    g = _prefire_watchdog(repo)
+
+    _prefire_wire(monkeypatch, tmp_path)
+    g.check_window_staleness()
+    assert len(g.notifier.alerts) == 1, g.notifier.alerts
+    assert g.notifier.resolves == []
+
+    _prefire_wire(monkeypatch, tmp_path, paused="0")
+    g._window_stale_checked_at = 0.0
+    g.check_window_staleness()
+    assert len(g.notifier.resolves) == 1, g.notifier.resolves
+    r = g.notifier.resolves[0]
+    assert r["title"] == windowwatch.PREFIRE_ALERT_TITLE, r
+    assert windowwatch.ALERT_TITLE not in r["title"], r
+    assert "dispatch hold" in r["body"], r["body"]
+    assert getattr(g, "_window_prefire_open", False) is False
+    assert getattr(g, "_window_stale_open", False) is False
+    # A re-read after the resolve stays quiet: no second incident from the same lift.
+    g._window_stale_checked_at = 0.0
+    g.check_window_staleness()
+    assert len(g.notifier.resolves) == 1, g.notifier.resolves
+
+
+def test_a_stale_corpus_and_a_covering_hold_are_two_incidents_not_one(tmp_path,
+                                                                     monkeypatch):
+    """The entanglement the two titles exist to prevent, pinned from the stale side.
+
+    The corpus IS stale here AND a hold covers next week, so the fan-out has to be two
+    incidents under two titles. When the hold lifts, only the pre-fire one may resolve: a
+    `resolve` naming the staleness title while the corpus is still 300-odd days old would
+    retire an open incident on unrelated evidence, which is how #1536 was found.
+    """
+    import windowwatch
+
+    repo = _prefire_repo(tmp_path)
+    _prefire_commit(repo, "2025-01-05")
+    g = _prefire_watchdog(repo)
+
+    _prefire_wire(monkeypatch, tmp_path)
+    g.check_window_staleness()
+    titles = [a["title"] for a in g.notifier.alerts]
+    assert titles == [windowwatch.ALERT_TITLE, windowwatch.PREFIRE_ALERT_TITLE], titles
+    assert getattr(g, "_window_stale_open", False) is True
+    assert getattr(g, "_window_prefire_open", False) is True
+    assert g._window_stale_read == "698d > 10d", g._window_stale_read
+
+    _prefire_wire(monkeypatch, tmp_path, paused="0")
+    g._window_stale_checked_at = 0.0
+    g.check_window_staleness()
+    assert [r["title"] for r in g.notifier.resolves] == [windowwatch.PREFIRE_ALERT_TITLE], \
+        g.notifier.resolves
+    assert getattr(g, "_window_stale_open", False) is True, \
+        "lifting a hold retracted a staleness incident that is still true"
+    assert g._window_stale_read == "698d > 10d", g._window_stale_read
+    assert len(g.notifier.alerts) == 2, "the still-stale corpus re-paged a second incident"
+
+
+def test_the_two_bodies_are_built_by_two_functions(tmp_path, monkeypatch):
+    """The retraction texts stay separable, which is what makes the two latches possible.
+
+    `clear_body` is the staleness incident's retraction and is asserted here in the shape
+    #4695 shipped it; `prefire_clear_body` is the notice's, and must carry the hold's own
+    store rather than a corpus day it has nothing to do with.
+    """
+    import windowwatch
+
+    repo = _prefire_repo(tmp_path)
+    _prefire_commit(repo, "2025-01-05")
+    # A clock has to be handed over: `state()` with `now=None` answers `no-clock` and ages
+    # nothing at all, which is correct for the shipped CLI and useless here. And the clear
+    # sentence is built from a CLEARED reading — `clear_body` is what the guardian pages when
+    # the incident is over, so an inside-the-bound corpus is the input it is written for.
+    stale_st = windowwatch.state(tree=str(repo), now=time.time())
+    assert stale_st["stale"] is True and stale_st["alert"], stale_st
+    assert "newest committed day" in stale_st["evidence"], stale_st["evidence"]
+    _prefire_commit(repo, datetime.now(timezone.utc).strftime("%Y-%m-%d"))
+    cleared_st = windowwatch.state(tree=str(repo), now=time.time())
+    assert cleared_st["stale"] is False and cleared_st["alert"] is None, cleared_st
+    stale_body = windowwatch.clear_body(cleared_st)
+    assert "newest committed day" not in stale_body, stale_body
+    assert "now has" in stale_body, stale_body
+
+    pf = {"db": "/tmp/workers.db", "units": ["lloyd-persistence-window.service"],
+          "fires": {"lloyd-persistence-window.service":
+                    {"raw": "Mon 2026-12-07 02:10:23 UTC"}},
+          "evidence": "x"}
+    body = windowwatch.prefire_clear_body(pf)
+    assert "dispatch hold" in body and "/tmp/workers.db" in body, body
+    assert "newest committed day" not in body, "the notice's retraction speaks for the corpus"
