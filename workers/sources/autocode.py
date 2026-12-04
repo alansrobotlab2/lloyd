@@ -854,6 +854,34 @@ def _land_if_passed(rid: str, finished: dict, events: list[dict]) -> dict | None
 REGATE_CAP = 2
 
 
+def _predating_skip_answered(rid: str, started: dict, finished: dict) -> bool:
+    """True when a `gate_detached` answer means the predating guard declined to
+    re-gate, and the reaper has therefore nothing left to start.
+
+    The answer must not fall into the generic `error` branch, which reads as "the
+    gate could not start" and warns. Nothing failed here: `round.gate_detached`
+    found the SAME (base, head) already refused on the predating rail by an earlier
+    round, with nothing the rail reads moved, and returned that prior verdict
+    instead of re-running the suite (#4861 — 6,830 s of tests rung re-paid on three
+    identical (base, head) pairs, two of them in turns that then died at
+    `turn_timeout`). The round still gets no rescue event, because no child was
+    spawned; the first time only, the item is told which refusal stands, so the
+    wait is visible to a human and not merely an absence.
+    """
+    from scripts.automod import backlog as B
+
+    if not started.get("predating_regate_skipped"):
+        return False
+    if not started.get("already_marked"):
+        why = (f"not re-gated: {started.get('error') or ''}"
+               f" ({started.get('saved_seconds', 0)} s of tests rung saved)")
+        item_id = finished.get("item_id")
+        if item_id is not None:
+            B.note_item(int(item_id), f"automod round {rid}: {why}.")
+        logger.info("round %s: %s", rid, why[:300])
+    return True
+
+
 def _regate_if_unreviewed(rid: str, finished: dict, events: list[dict]) -> dict | None:
     """Re-gate a round whose turn is over and whose ONLY failed rung was a
     review that could not run. The record of it, or None when the reaper
@@ -910,6 +938,8 @@ def _regate_if_unreviewed(rid: str, finished: dict, events: list[dict]) -> dict 
     if S.is_halted() or S.is_broken() or not S.is_enabled(LIVE_ROOT):
         return None
     started = R.gate_detached(rid, by="reaper", land_on_pass=True)
+    if _predating_skip_answered(rid, started, finished):
+        return None
     if started.get("error"):
         logger.warning("round %s: its grader was unreachable but the re-gate could not start: %s",
                        rid, started["error"])
@@ -1013,6 +1043,8 @@ def _gate_if_ungated(rid: str, finished: dict, events: list[dict]) -> dict | Non
     if not W.changed_paths(wt, base):
         return None
     started = R.gate_detached(rid, by="reaper", land_on_pass=True)
+    if _predating_skip_answered(rid, started, finished):
+        return None
     if started.get("error"):
         logger.warning("round %s: its turn left it ungated but the gate could not start: %s",
                        rid, started["error"])

@@ -10,6 +10,7 @@ reversible once landed.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import logging
 import os
@@ -19,8 +20,8 @@ import sys
 import time
 from pathlib import Path
 
-from scripts.automod import (gate as G, merge_risk as MR, promote as P, spec,
-                             state as S, worktree as W)
+from scripts.automod import (gate as G, merge_risk as MR, predating as PR, promote as P,
+                             spec, state as S, worktree as W)
 
 logger = logging.getLogger(__name__)
 
@@ -640,6 +641,260 @@ def land_detached(round_id: str, *, by: str) -> dict:
     return {"pid": pid, "log": str(log)}
 
 
+def _predating_skip_mark(round_id: str) -> Path:
+    """Marks that THIS round's commit was already answered with a skip.
+
+    Needed because the reaper is a poller: `_gate_if_ungated` and
+    `_regate_if_unreviewed` call `gate_detached` on every sweep for a round they have not
+    closed, so a skip with no memory would write one `predating_regate_skipped` ledger row
+    per sweep for the same commit and the same decision. One row per (round, head) is the
+    record that is actually worth reading.
+    """
+    return S.ROUNDS_DIR / round_id / "predating-skip.json"
+
+
+def _read_mark(path: Path) -> dict:
+    """A round-dir marker as a dict, `{}` when it is absent or unreadable."""
+    try:
+        got = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return got if isinstance(got, dict) else {}
+
+
+def _spec_base(round_id: str) -> str:
+    """The round's own recorded base commit, read the way `_run_gate` reads it.
+
+    Read from the run spec and never from `_predating_baseline()`: the guard compares
+    this base against the refused report's base, and a baseline-selection function is the
+    very thing clause 3 says may have moved. Empty on any failure, which the guard reads
+    as "no idea, re-gate".
+    """
+    try:
+        import yaml
+        run_spec = yaml.safe_load(
+            (S.ROUNDS_DIR / round_id / "run_spec.yaml").read_text()) or {}
+        return str((run_spec.get("code") or {}).get("base_commit") or "")
+    except Exception:  # noqa: BLE001 — an unreadable spec means no skip, never a guess
+        return ""
+
+
+#: The two source files whose own text IS an input to the predating rail: the rung that
+#: reads the loss floor lives in `gate.py` and the differential lives in `predating.py`,
+#: so a diff editing either can change what the rail reads at an UNCHANGED (base, head).
+#: The guard never skips a re-gate for such a diff (#4861 clause 5).
+PREDATING_RAIL_SOURCES = ("scripts/automod/gate.py", "scripts/automod/predating.py")
+
+
+def _sha_of(ids: object) -> str:
+    """A stable digest over a sorted id list: 43 node ids become one token that fits a
+    ledger line, and the same set always digests the same way (#4861 clause 1)."""
+    ids = sorted(str(i) for i in (ids or []))
+    return hashlib.sha256("\n".join(ids).encode("utf-8")).hexdigest()[:16]
+
+
+def _tests_rung(report: object) -> dict:
+    """The `tests` rung of a gate report, or `{}` when the report holds none."""
+    if not isinstance(report, dict):
+        return {}
+    for rung in report.get("rungs") or []:
+        if isinstance(rung, dict) and rung.get("name") == "tests":
+            return rung
+    return {}
+
+
+def predating_fingerprint(rung: dict) -> dict | None:
+    """The predating fingerprint of one refused `tests` rung, or None when that rung's
+    red is not the predating rail's to explain.
+
+    Composed as #4861 clause 1 asks: the round the rail differentialled against
+    (`predating_floor_round`) plus a digest of the sorted hole lists the rung published
+    (`predating_loss_nodes`, `predating_absent_files`). The floor round is the half that
+    can move under a re-gate — a landing advances the baseline the differential subtracts
+    — and the digests are the half that says WHICH refusal is being skipped, so two
+    rounds at one (base, head) are skipped for the same hole set and not for a different
+    one. The live instance this was measured on: base `034799c7c2b0`, head
+    `719b069c6ba3`, refused twice (SM_20261130_220154, then SM_20261130_233217) over
+    `predating_floor_round: SM_20261130_093914` with `predating_unexercised: 37`.
+
+    None — and so a re-gate — whenever an input would make the fingerprint lie: no floor
+    round (the rung fell back to a count rail, so there is no differential to be
+    unchanged), a truncated list (`predating_loss_nodes_truncated`: a digest of a
+    truncated set is not a digest of the set it stands for), or a rung the rail never
+    fired (`predating_new_unexercised_total` zero and no new absent file — that red
+    belongs to another arm of the rung and this guard has nothing to say about it).
+    """
+    if not isinstance(rung, dict) or rung.get("ok"):
+        return None
+    data = rung.get("data")
+    if not isinstance(data, dict):
+        return None
+    if data.get("predating_status") != PR.LOSSES:
+        return None                                  # clean or unevaluated: not this rail
+    floor = str(data.get("predating_floor_round") or "")
+    if not floor:
+        return None
+    if data.get("predating_loss_nodes_truncated"):
+        return None
+    loss, absent = data.get("predating_loss_nodes"), data.get("predating_absent_files")
+    if not isinstance(loss, list) or not isinstance(absent, list):
+        return None
+    if not (int(data.get("predating_new_unexercised_total") or 0) > 0
+            or data.get("predating_new_absent_files")):
+        return None
+    return {"floor_round": floor, "loss_digest": _sha_of(loss), "absent_digest": _sha_of(absent),
+            "loss_nodes": len(loss), "absent_files": len(absent)}
+
+
+def predating_new_red(rung: dict) -> list[str]:
+    """Every node a refused `tests` rung failed that the base probe did NOT already
+    hold — the failures #4861 clause 4 says a skip must never cover.
+
+    `pre_existing_failures` is the base probe's own excuse list, so a node outside it is
+    this commit's own red, and a rung that refused beside it may have refused for that
+    rather than for the rail. The list is not hypothetical: at head `c5c721317954` / base
+    `034799c7c2b0` one round's rung passed in 1,928 s and a later round's rung at the SAME
+    commit refused in 2,514 s with "1 of 8 failures are new in this round", because the
+    probe's excuse list (`red_set.json`) is keyed by base commit yet rewritten by every
+    later probe.
+    """
+    data = (rung or {}).get("data")
+    if not isinstance(data, dict):
+        return []
+    failed = {n for n in (data.get("failed_node_ids") or []) if isinstance(n, str)}
+    excused = {n for n in (data.get("pre_existing_failures") or []) if isinstance(n, str)}
+    return sorted(failed - excused)
+
+
+def _predating_refusal_at(base: str, head: str) -> tuple[str, dict, dict] | None:
+    """The newest round whose gate report is stamped at exactly (`base`, `head`), as
+    `(round_id, report, tests_rung)`, or None when no round was ever gated there.
+
+    Newest by directory NAME, which is the round's own UTC timestamp — the ordering
+    `_predating_baseline` uses, so no `stat()` per directory. Newest wins because the
+    newest word at a commit is the word a re-gate would be replacing: a PASS report there
+    (or a red whose rail never fired, or a rung with no predating block) means there is no
+    predating verdict to reuse, and the caller re-gates.
+
+    The report is what makes this cross-round at all: the rung cache is per round
+    directory (`gate.py::_reuse_path` reads `rounds/<id>/gate-state/rung_cache.json`) and
+    `tests` is never reused bare, so a resumed branch's fresh round directory cannot see
+    that its own suite already ran at this commit — which is the 6,830 s this guard exists
+    to stop re-paying (6,829 s re-measured across the three cited pairs).
+    """
+    rounds_dir = S.ROUNDS_DIR
+    if not rounds_dir.is_dir():
+        return None
+    try:
+        dirs = sorted((d for d in rounds_dir.iterdir() if d.is_dir()),
+                      key=lambda d: d.name, reverse=True)
+    except OSError:
+        return None
+    for d in dirs:
+        try:
+            report = json.loads((d / "gate.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue                      # absent, unreadable or truncated: no report here
+        if not isinstance(report, dict) or report.get("ok") is not False:
+            continue
+        if str(report.get("base") or "") != base or str(report.get("head") or "") != head:
+            continue
+        return d.name, report, _tests_rung(report)
+    return None
+
+
+def predating_regate_skip(round_id: str, *, base: str, head: str,
+                          changed: list[str], by: str,
+                          baseline_round: str | None = None) -> dict | None:
+    """Decide whether a re-gate at (`base`, `head`) can be skipped, and book it if so.
+
+    `{predating_regate_skipped, …, "error": <the prior verdict>}` when the gate must not
+    be started again, None when it must. Answers only the predating question: the caller
+    `gate_detached` still owns the worktree and marker checks, and every answer that is
+    not a skip falls through to the spawn that exists today (clause 3: re-gates as now).
+
+    All four of these must hold, or the gate runs:
+
+      1. nothing this diff edits is a rail source (`PREDATING_RAIL_SOURCES`), because
+         editing the rail changes what it reads at an unchanged commit (clause 5);
+      2. some round was already gated at this exact (base, head) and its `tests` rung
+         refused with the rail firing on a published, untruncated hole list (clause 1);
+      3. that rung holds no failure the base probe did not already hold (clause 4), so a
+         skip can never cover a real red;
+      4. `_predating_baseline()` still selects the very floor that refusal was
+         differentialled against (clause 3). A landing since then advanced or healed the
+         floor, the differential would be against something else, and the fingerprint is
+         no longer the same triple.
+
+    Plus one soundness leg that is not a clause: the worktree must hold no uncommitted
+    tracked edits. `changed` and `head` are both read off HEAD, so a dirty tree means the
+    gate would judge bytes that no report at this (base, head) describes.
+
+    `baseline_round` is injectable so a test can name the selection instead of seeding a
+    whole rounds store; the default reads the live one with this round excluded, which is
+    what the gate itself would compute. The skip appends `predating_regate_skipped`
+    naming base, head and the seconds saved (clause 2), and returns the prior verdict as
+    `error` — the key both reaper callers and the `automod_gate` tool already read as "no
+    gate started, here is why" — so the turn aborts on a verdict instead of spending its
+    remaining budget waiting for a suite that would refuse again.
+    """
+    if not base or not head:
+        return None
+    if any(str(p) in PREDATING_RAIL_SOURCES for p in (changed or [])):
+        return None                                       # clause 5: the rail is in the diff
+    marked = _read_mark(_predating_skip_mark(round_id))
+    if str(marked.get("head") or "") == head and marked.get("refused_by"):
+        # Already answered at this commit: the same answer, without a second ledger row.
+        return {**marked, "already_marked": True, "error": str(marked.get("detail") or "")}
+    found = _predating_refusal_at(base, head)
+    if not found:
+        return None
+    refused_id, _report, rung = found
+    fingerprint = predating_fingerprint(rung)
+    if not fingerprint:
+        return None
+    if predating_new_red(rung):
+        return None                                       # clause 4: a real red is present
+    if W.git(W.worktree_path(round_id), "status", "--porcelain",
+             "--untracked-files=no").stdout.strip():
+        return None                     # uncommitted edits: this (base, head) is not the tree
+    selected = (baseline_round if baseline_round is not None
+                else (G._predating_baseline(exclude_round=round_id) or {}).get("round"))
+    if not selected or str(selected) != fingerprint["floor_round"]:
+        return None                                       # clause 3: the floor moved
+    saved = float(rung.get("seconds") or 0.0)
+    detail = str(rung.get("detail") or "")
+    verdict = (f"the `tests` rung already refused THIS commit ({head[:8]}) in round "
+               f"{refused_id} on the predating rail (floor {fingerprint['floor_round']}, "
+               f"{fingerprint['loss_nodes']} loss node(s), "
+               f"{fingerprint['absent_files']} absent file(s), digest "
+               f"{fingerprint['loss_digest']}); `_predating_baseline` still selects that "
+               f"same floor, so a re-gate re-runs {saved:.0f} s of suite to reach the same "
+               f"verdict. Not gated again. The prior verdict: {detail[:400]}")
+    S.append_event({"event": "predating_regate_skipped", "round_id": round_id, "by": by,
+                    "base": base, "head": head, "refused_by": refused_id,
+                    "saved_seconds": round(saved, 2),
+                    "predating_floor_round": fingerprint["floor_round"],
+                    "predating_loss_digest": fingerprint["loss_digest"],
+                    "predating_absent_digest": fingerprint["absent_digest"],
+                    "predating_loss_nodes": fingerprint["loss_nodes"],
+                    "predating_absent_files": fingerprint["absent_files"],
+                    "detail": verdict[:500]})
+    logger.info("round %s: predating re-gate at %s skipped (%.0f s saved): %s",
+                round_id, head[:8], saved, verdict[:200])
+    answer = {"predating_regate_skipped": True, "round_id": round_id, "base": base,
+              "head": head, "refused_by": refused_id, "saved_seconds": round(saved, 2),
+              "fingerprint": fingerprint, "gate_ok": False, "gate_head": head,
+              "rail_detail": detail[:500], "detail": verdict[:500]}
+    mark = _predating_skip_mark(round_id)
+    try:
+        mark.parent.mkdir(parents=True, exist_ok=True)
+        mark.write_text(json.dumps(answer), encoding="utf-8")
+    except OSError:
+        pass        # a mark that cannot be written costs one duplicate row later, not a gate
+    return {**answer, "error": verdict}
+
+
 def gate_detached(round_id: str, *, by: str, skip_smoke: bool = False,
                   land_on_pass: bool = False) -> dict:
     """Start `round gate` for an open round in its own session.
@@ -652,6 +907,14 @@ def gate_detached(round_id: str, *, by: str, skip_smoke: bool = False,
 
     `land_on_pass` hands the pass straight to a landing (`run_gate`), for a
     gate no turn is waiting on: the reaper's.
+
+    One answer here is not a spawn: a re-gate whose (base, head) a prior round already
+    refused on the predating rail, with nothing the rail reads moved since, is skipped by
+    `predating_regate_skip` and returns that prior verdict as its `error` (#4861). Both
+    reaper callers and the `automod_gate` tool already treat an `error` as "no gate
+    started", so the round closes on the verdict that exists instead of re-paying the
+    suite. A human forcing one past it has the route that always did: the CLI's
+    `round gate <id>` verb runs `run_gate` in-process and never passes through here.
     """
     if not W.worktree_path(round_id).exists():
         return {"error": f"no worktree for {round_id}"}
@@ -659,6 +922,13 @@ def gate_detached(round_id: str, *, by: str, skip_smoke: bool = False,
         return {"error": f"a gate is already running for {round_id}"}
     if S.land_in_progress(round_id):
         return {"error": f"a landing is already running for {round_id}"}
+    head = W.head(W.worktree_path(round_id)) or ""
+    base = _spec_base(round_id)
+    skip = predating_regate_skip(round_id, base=base, head=head,
+                                 changed=W.changed_paths(W.worktree_path(round_id), base)
+                                 if base else [], by=by)
+    if skip:
+        return skip
     log = S.ROUNDS_DIR / round_id / "gate.log"
     python = LIVE_ROOT / ".venvs" / "lloyd" / "bin" / "python"
     argv = [python, "-m", "scripts.automod.round", "gate", round_id]
