@@ -2084,14 +2084,14 @@ def test_the_skill_says_twenty_stores_and_its_table_has_a_row_per_report_line(
     rows = _skill_table_rows(text)
 
     report = _store_report
-    assert len(report) == 35, f"the sweep prints {len(report)} store lines: {report}"
+    assert len(report) == 36, f"the sweep prints {len(report)} store lines: {report}"
     _assert_table_rows_match_report(rows, report, "skills/retention-sweep/SKILL.md")
     # "29 stores", not "29 unbounded-growth stores": the 28th store is held by ruling and
     # measured, so the skill's description bounds 28 of the 29 and a phrase that said
     # otherwise would be a count paid for with a falsehood (#4060).
-    assert "35 stores" in text, (
-        "the skill's description states a store count other than 32")
-    assert "35 in all" in text, "the skill's body states a store count other than 35"
+    assert "36 stores" in text, (
+        "the skill's description states a store count other than 36")
+    assert "36 in all" in text, "the skill's body states a store count other than 36"
 
     pair_row = next((ln for store, ln in rows.items()
                      if "groundskeeper-queue.json" in store), None)
@@ -2381,6 +2381,11 @@ _STORE_COUNT_WORDS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six
                       # under `_pipeline/run-logs/`, with the `data_pipeline.last_log` pointer
                       # held outside the newest-14 keep).
                       "33": 33, "34": 34, "35": 35,
+                      # #4843 added the thirty-sixth store (the dated `.md` reports in
+                      # `_pipeline/reflection` and the `_pipeline/skills` ROOT, archived
+                      # past 30 days and never deleted), so a vault file saying
+                      # "36 stores are reported" is graded against the 36 lines.
+                      "36": 36,
 
                       "1": 1, "2": 2, "3": 3, "4": 4,
                       "5": 5, "6": 6, "7": 7, "8": 8, "9": 9, "10": 10, "11": 11,
@@ -2444,7 +2449,7 @@ def test_the_line_rule_counts_both_automod_stores_the_suffix_test_missed(
     # unread report files), #4206 the thirtieth (the fact write-gate's decision journal) and
     # #4592 the thirty-first (the `facts-snapshot-*` undo trees sharing store 18's root), so
     # the census this guard compares prose against moved 24 → 25 → 26 → 27 → 28 → 29 → 30 → 31.
-    assert len(_store_report) == 35, (
+    assert len(_store_report) == 36, (
         f"the sweep prints {len(_store_report)} store lines, not the 31 its report "
         f"has had since #4592 added the facts-snapshot store: {_store_report}")
 
@@ -2489,6 +2494,11 @@ def test_the_line_rule_counts_both_automod_stores_the_suffix_test_missed(
     assert _canary_line.split(":")[0].strip() in printed, (
         f"the injection-canary store is not in the report: {printed}")
     invisible = [ln for ln in _store_report
+                 # #4843 store 36 joins the list for #3951's reason: in a dry run its line ends
+                 # in the `(original kept, nothing deleted)` parenthetical and in an applied run
+                 # in `archived … (original kept, nothing deleted)`, so no delete-verb suffix
+                 # matches it — which is exactly right, because an archive-only store NEVER
+                 # deletes and must stay visible in either mode.
                  if not ln.endswith(("freed", "candidate", "removed (keep last 200)"))]
     assert sorted(ln.split(":")[0] for ln in invisible) == sorted([dirs_line,
                                                                   branch_line,
@@ -2502,6 +2512,15 @@ def test_the_line_rule_counts_both_automod_stores_the_suffix_test_missed(
                                                   # tail — the one store on this list a
                                                   # ruling forbids deleting at all.
                                                   "kg index residue", ROUNDS_STORE_LABEL,
+                                                  # #4843 store 36: archive-only, so its line never
+                                                  # ends in a delete verb in either mode, and a
+                                                  # reader of the report alone must still be able
+                                                  # to tell it is measured rather than silently
+                                                  # unbounded. Its raw prefix is the compared
+                                                  # value: `_store_label` cuts this line at "(" and
+                                                  # returns `pipeline dated reports`.
+                                                  "pipeline dated reports (reflection + skills "
+                                                  "root) >30d",
                                                                   prov_line,
                                                                   turn_line,
                                                                   pytest_line,
@@ -2623,7 +2642,7 @@ def test_a_run_outside_the_production_checkout_reports_thirty_two_stores_and_one
     out = _dry_run_report(rs, monkeypatch, capsys, refused=True)
     report = _store_report_lines(out)
 
-    assert len(report) == 32, f"a refusal run should report thirty-two stores: {report}"
+    assert len(report) == 33, f"a refusal run should report thirty-three stores: {report}"
     assert any("tool-quality rows" in ln for ln in report), (
         f"the reported-only store vanished from a refused run, so a sandbox reader cannot "
         f"tell a store that never deletes from a store that went missing: {report}")
@@ -2835,7 +2854,7 @@ def test_the_task_description_names_every_store_the_sweep_prints(
 
     items = _assert_description_names_the_reported_stores(description, _store_report,
                                                           "autonomy/79-retention-sweep.md")
-    assert len(items) == len(_store_report) == 35, (
+    assert len(items) == len(_store_report) == 36, (
         f"the guard compared {len(items)} items against {len(_store_report)} lines")
 
     # Clause 5 of #1835: the two stores the self-modification loop leaves behind it are
@@ -5884,7 +5903,7 @@ def test_the_census_rides_store_17s_line_and_costs_no_34th_store_line(rs, monkey
 
     assert "tool-quality rows" in line, (
         f"the census is on its own line, which is a 34th store line: {line}")
-    assert len(_store_report_lines(out)) == 35, (
+    assert len(_store_report_lines(out)) == 36, (
         f"the census cost a store line: {_store_report_lines(out)}")
 
 
@@ -5903,9 +5922,9 @@ def test_the_census_costs_no_recount_of_the_skill_or_the_task_description(rs, _s
         pytest.skip(f"the vault skill is not reachable from here: {skill}")
     text = skill.read_text(encoding="utf-8")
 
-    assert len(_store_report) == 35, _store_report
-    assert "35 stores" in text and "35 in all" in text, (
-        "the skill's store count moved, so the census became a 34th store")
+    assert len(_store_report) == 36, _store_report
+    assert "36 stores" in text and "36 in all" in text, (
+        "the skill's store count moved, so the census became a 36th store")
     assert "eval-out" not in text, "the census reached the skill's store wording"
     assert "observation-compression" not in text, "the census reached the skill's store wording"
 
@@ -5985,7 +6004,7 @@ def test_the_shipped_apply_run_leaves_every_planted_eval_evidence_file_in_place(
     # so the census added a segment to neither mode's report and a line to neither's either.
     dry_lines = _store_report_lines(dry.stdout)
     applied_lines = _store_report_lines(applied.stdout)
-    assert len(applied_lines) == len(dry_lines) == 32, (
+    assert len(applied_lines) == len(dry_lines) == 33, (
         f"the shipped run's store census moved: apply {len(applied_lines)} vs dry "
         f"{len(dry_lines)} — this fixture root measured 30 lines at base and 32 with #4767's two arms")
 
@@ -9669,8 +9688,8 @@ def test_the_skill_carries_one_row_for_the_quarantine_store_naming_its_age_const
     # typography while the thing it is for — does the skill count what the sweep prints —
     # went ungraded. The count itself is checked against the printed lines by the
     # table-row node and by `test_the_task_description_names_every_store_the_sweep_prints`.
-    assert "35 stores" in front, front[:200]
-    assert "35 in all" in text, "the skill's body states a count other than 35"
+    assert "36 stores" in front, front[:200]
+    assert "36 in all" in text, "the skill's body states a count other than 36"
     rows = _skill_table_rows(text)
     # Selected on the row's OWN head cell — the path it is a row about — not across the body.
     # #4592's snapshot store is the other tenant of this same root, and its acceptance clause
@@ -10804,17 +10823,17 @@ def test_the_injection_canary_store_prints_twelfth_last_and_survives_the_refusal
     """
     _canary_store(Path(rs.INJECTION_CANARY_DIR).parents[2], windows=2)
     lines = _canary_lines(_canary_run(rs, monkeypatch, capsys, False))
-    assert len(lines) == 35, f"a production run prints 35 store lines: {lines}"
+    assert len(lines) == 36, f"a production run prints 36 store lines: {lines}"
     # #3499 appended the memory-graph store below it, #3789 the safety-denial store below
     # that, #3951 the kg index residue and #4060 the held rounds store, so this line sits
     # twelve from the end.
-    assert lines[-(16)].split(":")[0].strip().startswith("injection-canary corpus"), lines[-(16)]
+    assert lines[-(17)].split(":")[0].strip().startswith("injection-canary corpus"), lines[-(17)]
 
     monkeypatch.setattr(rs, "automod_rung_refusal", lambda tree=None: _REFUSAL_SENTENCE)
     refused = _canary_lines(_canary_run(rs, monkeypatch, capsys, False))
-    assert len(refused) == 32, (
+    assert len(refused) == 33, (
         f"a refused run prints thirty-two store lines plus the refusal: {refused}")
-    assert refused[-(16)].split(":")[0].strip().startswith("injection-canary corpus"), refused[-(16)]
+    assert refused[-(17)].split(":")[0].strip().startswith("injection-canary corpus"), refused[-(17)]
 
 
 # ── #2924 store 19 (the 21st printed line): the ceiling's sample rows ──────────
@@ -11116,12 +11135,12 @@ def test_the_ceiling_sample_store_prints_seventh_last_and_survives_the_refusal(r
     """
     _ceiling_seed(rs, [_ceiling_row(3.0, unit="live.unit")])
     report = _store_report_lines(_dry_run_report(rs, monkeypatch, capsys))
-    assert len(report) == 35, f"a production run prints 35 store lines: {report}"
-    assert report[-(15)].split(":")[0].strip().startswith("ceiling sample rows"), report[-(15)]
+    assert len(report) == 36, f"a production run prints 36 store lines: {report}"
+    assert report[-(16)].split(":")[0].strip().startswith("ceiling sample rows"), report[-(16)]
 
     refused = _store_report_lines(_dry_run_report(rs, monkeypatch, capsys, refused=True))
-    assert len(refused) == 32, f"a refused run prints thirty-two store lines: {refused}"
-    assert refused[-(15)].split(":")[0].strip().startswith("ceiling sample rows"), refused[-(15)]
+    assert len(refused) == 33, f"a refused run prints thirty-two store lines: {refused}"
+    assert refused[-(16)].split(":")[0].strip().startswith("ceiling sample rows"), refused[-(16)]
 
 
 # ── #3188 store 20 (the 22nd printed line): the canary fold's tool-call captures ──
@@ -11314,12 +11333,12 @@ def test_the_capture_store_prints_sixth_last_and_survives_the_refusal(rs, monkey
     """
     _capture(rs, "kv-bfloat16", days=40)
     report = _store_report_lines(_dry_run_report(rs, monkeypatch, capsys))
-    assert len(report) == 35, f"a production run prints 35 store lines: {report}"
-    assert report[-(14)].split(":")[0].strip().startswith("canary tool-call captures"), report[-(14)]
+    assert len(report) == 36, f"a production run prints 36 store lines: {report}"
+    assert report[-(15)].split(":")[0].strip().startswith("canary tool-call captures"), report[-(15)]
 
     refused = _store_report_lines(_dry_run_report(rs, monkeypatch, capsys, refused=True))
-    assert len(refused) == 32, f"a refused run prints thirty-two store lines: {refused}"
-    assert refused[-(14)].split(":")[0].strip().startswith("canary tool-call captures"), refused[-(14)]
+    assert len(refused) == 33, f"a refused run prints thirty-two store lines: {refused}"
+    assert refused[-(15)].split(":")[0].strip().startswith("canary tool-call captures"), refused[-(15)]
 
 
 # ── #3209 store 21 (the 23rd printed line): the per-session Bash scratch dirs ──────────
@@ -12123,16 +12142,16 @@ def test_the_temp_store_line_prints_third_last_and_survives_the_refusal(rs, monk
     # "one candidate" rather than "the one candidate was held because it is the newest".
     monkeypatch.setattr(rs, "TMP_SCRATCH_KEEP_DIRS", 0)
     report = _store_report_lines(_dry_run_report(rs, monkeypatch, capsys))
-    assert len(report) == 35, f"a production run prints 35 store lines: {report}"
-    last = report[-(12)]
+    assert len(report) == 36, f"a production run prints 36 store lines: {report}"
+    last = report[-(13)]
     assert last.split(":")[0].strip().startswith("/tmp scratch dirs"), last
     assert "1 would delete" in last, last
     assert "inode(s) candidate" in last, last
     assert victim.is_dir(), "the dry run deleted"
 
     refused = _store_report_lines(_dry_run_report(rs, monkeypatch, capsys, refused=True))
-    assert len(refused) == 32, f"a refused run prints thirty-two store lines: {refused}"
-    assert refused[-(12)].split(":")[0].strip().startswith("/tmp scratch dirs"), refused[-(12)]
+    assert len(refused) == 33, f"a refused run prints thirty-two store lines: {refused}"
+    assert refused[-(13)].split(":")[0].strip().startswith("/tmp scratch dirs"), refused[-(13)]
 
 
 def test_the_temp_root_constant_is_the_system_temp_dir_and_is_registered(rs, tmp_path,
@@ -12457,7 +12476,7 @@ def test_the_memory_graph_horizon_is_one_constant_quoted_in_the_store_and_regist
     # #4205, #4206, #4592's snapshot store, #4674's run logs and now #4767's two arms, which is
     # why this reads eleventh-to-last. This node's list is every indented line of the report,
     # `data root:` header included, so its offset runs one ahead of the store-line-only lists.
-    assert lines.index(mg[0]) == len(lines) - 11, (
+    assert lines.index(mg[0]) == len(lines) - 12, (
         "the store does not print eleventh-to-last, the slot #3499's append left it in once "
         "#3789 appended the safety-denial store, #3951 the kg index residue store, #4060 "
         "the held rounds store, #4205 the ceiling report store, #4206 the fact write-gate "
@@ -14068,7 +14087,7 @@ def test_the_skill_row_names_the_shape_record_and_the_substring_the_line_prints_
     # a second count, is what fails here — a store added by someone else moves ONE number, and
     # both of the guards named above move with it.
     flat = text.replace("\n", " ")
-    assert flat.count("35 stores") == 1 and "35 in all" in flat, (
+    assert flat.count("36 stores") == 1 and "36 in all" in flat, (
         "the store counts moved off the shipped 30: the shape record must fold into store 26's "
         "existing line, not become a store of its own")
     assert "31 stores" not in flat and "29 stores" not in flat and "28 stores" not in flat, (
@@ -14776,10 +14795,11 @@ def test_main_prints_the_index_residue_line_as_the_twenty_eighth_store(rs, capsy
     assert len(kg) == 1, f"expected exactly one index-residue line in {lines}"
     # #4060's held-rounds line, #4427's data-root tmp, #4674's run-log store and #4767's two
     # vault-derived arms all landed below it, so the residue line sits ninth-from-the-end now.
-    assert kg[0] == lines[-(9)], (
-        f"the store is not ninth-to-last (lines[-(9)]), so something moved below it: {lines[-10:]}")
+    assert kg[0] == lines[-(10)], (
+        f"the store is not tenth-to-last (lines[-(10)]), so something moved below it: "
+        f"{lines[-11:]}")
     assert "no store yet" in kg[0], kg[0]
-    assert len(lines) == 35, f"a run prints {len(lines)} store lines: {lines}"
+    assert len(lines) == 36, f"a run prints {len(lines)} store lines: {lines}"
 
     argv.append("--apply")
     rs.main()
@@ -15255,17 +15275,17 @@ def test_the_ceiling_report_store_prints_last_and_survives_the_refusal(rs, _stor
     """
     _ceiling_report(rs, "lloyd-bash-ceiling-8111-aaaa9999.report", days=30)
     report = _store_report_lines(_dry_run_report(rs, monkeypatch, capsys))
-    assert len(report) == 35, f"a production run prints 35 store lines: {report}"
-    assert report[-(7)].split(":")[0].strip().startswith("ceiling report files"), report[-(7)]
-    assert f">{rs.CEILING_REPORT_MAX_AGE_DAYS}d" in report[-(7)], report[-(7)]
+    assert len(report) == 36, f"a production run prints 36 store lines: {report}"
+    assert report[-(8)].split(":")[0].strip().startswith("ceiling report files"), report[-(8)]
+    assert f">{rs.CEILING_REPORT_MAX_AGE_DAYS}d" in report[-(8)], report[-(8)]
     assert [ln.split(":")[0].strip() for ln in report[:-1]] == \
         [ln.split(":")[0].strip() for ln in _store_report[:-1]], (
         "appending the 29th line moved one of items 1-28, which task 79's enumeration is "
         "matched to by index")
 
     refused = _store_report_lines(_dry_run_report(rs, monkeypatch, capsys, refused=True))
-    assert len(refused) == 32, f"a refused run prints thirty-two store lines: {refused}"
-    assert refused[-(7)].split(":")[0].strip().startswith("ceiling report files"), refused[-(7)]
+    assert len(refused) == 33, f"a refused run prints thirty-two store lines: {refused}"
+    assert refused[-(8)].split(":")[0].strip().startswith("ceiling report files"), refused[-(8)]
 def test_the_report_the_writer_actually_writes_is_the_file_this_store_reclaims(rs, tmp_path):
     """#4205: the process boundary the store exists to sit on, crossed for real.
 
@@ -15618,9 +15638,9 @@ def test_the_write_gate_line_is_the_last_store_line_and_survives_the_refusal(
     reason registering the store does anything for a file that had, until now, no bound.
     """
     report = _store_report_lines(_dry_run_report(rs, monkeypatch, capsys))
-    assert len(report) == 35, f"a production run prints 35 store lines: {report}"
-    assert report[-(6)].split(":")[0].strip().startswith("fact-write-gate rows"), report[-(6)]
-    assert f">{rs.FACT_WRITE_GATE_ARCHIVE_AGE_DAYS}d" in report[-(6)], report[-(6)]
+    assert len(report) == 36, f"a production run prints 36 store lines: {report}"
+    assert report[-(7)].split(":")[0].strip().startswith("fact-write-gate rows"), report[-(7)]
+    assert f">{rs.FACT_WRITE_GATE_ARCHIVE_AGE_DAYS}d" in report[-(7)], report[-(7)]
     assert [ln.split(":")[0].strip() for ln in report[:-1]] == \
         [ln.split(":")[0].strip() for ln in _store_report[:-1]], (
         "appending the 30th line moved one of items 1-29, which task 79's enumeration "
@@ -15628,8 +15648,8 @@ def test_the_write_gate_line_is_the_last_store_line_and_survives_the_refusal(
 
     monkeypatch.setattr(rs, "automod_rung_refusal", lambda tree=None: _REFUSAL_SENTENCE)
     refused = _store_report_lines(_dry_run_report(rs, monkeypatch, capsys, refused=True))
-    assert len(refused) == 32, f"a refused run prints thirty-two store lines: {refused}"
-    assert refused[-(6)].split(":")[0].strip().startswith("fact-write-gate rows"), refused[-(6)]
+    assert len(refused) == 33, f"a refused run prints thirty-two store lines: {refused}"
+    assert refused[-(7)].split(":")[0].strip().startswith("fact-write-gate rows"), refused[-(7)]
 
 
 def test_the_write_gate_window_constant_states_the_floor_under_it():
@@ -16076,10 +16096,11 @@ def test_the_store_prints_exactly_one_line_naming_each_candidate_with_its_bytes(
     _snap_seed(rs.FACTS_SNAPSHOT_ROOT, _SNAP_OLD)
     out = _dry_run_report(rs, monkeypatch, capsys)
     report = _store_report_lines(out)
-    assert len(report) == 35, report
+    assert len(report) == 36, report
     mine = [line for line in report if "facts snapshot dirs" in line]
     assert len(mine) == 1, mine
-    assert report[-5] == mine[0], "the #4592 store line is not third-to-last (#4427 and #4674 and #4767 appended below them)"
+    assert report[-(6)] == mine[0], ("the #4592 store line is not sixth-to-last: #4427, #4674, "
+                                       "#4767's two arms and #4843 appended below it")
     assert mine[0] == (
         "facts snapshot dirs (facts-snapshot-* >30d, keep newest 7): 2 dir(s), 4 KiB "
         "candidate — facts-snapshot-20261017T143100Z 2 KiB/1f, "
@@ -16151,11 +16172,11 @@ def test_the_script_row_and_the_shipped_skill_table_each_gained_one_row(rs):
         pytest.skip(f"the vault skill is not reachable from here: {skill}")
     text = skill.read_text(encoding="utf-8")
     rows = _skill_table_rows(text)
-    assert len(rows) == 35, [k[:60] for k in rows]
+    assert len(rows) == 36, [k[:60] for k in rows]
     mine = [row for row in rows.values() if "facts-snapshot-*" in row]
     assert len(mine) == 1, mine
     assert "FACTS_SNAPSHOT_MAX_AGE_DAYS" in mine[0] and "FACTS_SNAPSHOT_KEEP" in mine[0], mine[0]
-    assert "35 stores" in text and "35 in all" in text, text[:300]
+    assert "36 stores" in text and "36 in all" in text, text[:300]
 
 
 def test_the_retag_skill_still_owns_the_number_seven(rs):
@@ -16438,9 +16459,9 @@ def test_the_data_root_tmp_store_survives_the_refusal_and_prints_outside_the_loo
     appended the run-log store behind it, so the claim kept here is the one that still holds:
     the line is in both reports, and a refused run does not lose it."""
     report = _store_report_lines(_dry_run_report(rs, monkeypatch, capsys))
-    assert len(report) == 35 and report[-4].startswith("data-root tmp"), report[-2]
+    assert len(report) == 36 and report[-(5)].startswith("data-root tmp"), report[-(3)]
     refused = _store_report_lines(_dry_run_report(rs, monkeypatch, capsys, refused=True))
-    assert len(refused) == 32 and refused[-4].startswith("data-root tmp"), refused[-2]
+    assert len(refused) == 33 and refused[-(5)].startswith("data-root tmp"), refused[-(3)]
     body = " ".join((rs.__doc__ or "")[(rs.__doc__ or "").index("32. "):].split())
     assert "DATA_ROOT_TMP_MAX_AGE_HOURS = 24" in body, body[:300]
     assert "`_scratch`, `scratch`, `_tmp_reviewprobe`" in body, body[:400]
@@ -16789,8 +16810,8 @@ def test_the_run_log_line_prints_once_last_and_the_published_counts_agree_on_33(
     table row all say 33 — the row being the cell an operator reads to learn which directory this
     bound reaches.
     """
-    assert len(_store_report) == 35, _store_report
-    assert _store_report[-3].startswith(_PRL_LABEL), _store_report[-1]
+    assert len(_store_report) == 36, _store_report
+    assert _store_report[-(4)].startswith(_PRL_LABEL), _store_report[-1]
     assert sum(1 for ln in _store_report if ln.startswith("pipeline run logs")) == 1
 
     doc = rs.__doc__ or ""
@@ -16805,17 +16826,17 @@ def test_the_run_log_line_prints_once_last_and_the_published_counts_agree_on_33(
         pytest.skip(f"the vault skill is not reachable from here: {skill}")
     text = skill.read_text(encoding="utf-8")
     rows = _skill_table_rows(text)
-    assert len(rows) == 35, [k[:60] for k in rows]
+    assert len(rows) == 36, [k[:60] for k in rows]
     mine = [row for key, row in rows.items() if "run-logs" in key]
     assert len(mine) == 1, mine
     assert "data-pipeline-run-*" in mine[0], mine[0]
     assert "PIPELINE_RUN_LOG_MAX_AGE_DAYS" in mine[0], mine[0]
     assert "PIPELINE_RUN_LOG_KEEP_NEWEST" in mine[0], mine[0]
-    assert "35 stores" in text and "35 in all" in text, text[:300]
+    assert "36 stores" in text and "36 in all" in text, text[:300]
 
     fm = _task79_front_matter(rs)
     if fm is not None:
-        assert "35 stores are reported" in fm[0], fm[0][:400]
+        assert "36 stores are reported" in fm[0], fm[0][:400]
 
 
 # ── #4674 clause 5: the fleet page's store count, and the one line citation this arm moves ───
@@ -17451,9 +17472,9 @@ def test_the_two_new_lines_print_last_and_the_published_counts_agree_on_35(rs, _
     """The 34th and 35th lines are the two new ones, the store count is one number, and the
     repo doc says it too (clause 5)."""
     report = list(_store_report)
-    assert len(report) == 35, report
-    assert report[-2].startswith("kg quarantine dbs"), report[-2]
-    assert report[-1].startswith("entity-vectors prev dirs"), report[-1]
+    assert len(report) == 36, report
+    assert report[-(3)].startswith("kg quarantine dbs"), report[-(3)]
+    assert report[-(2)].startswith("entity-vectors prev dirs"), report[-(2)]
 
     doc = (_SCRIPT.parents[2] / "architecture" / "autonomy-jobs.md").read_text(encoding="utf-8")
     row = [ln for ln in doc.splitlines() if ln.startswith("| #79 ")][0]
@@ -17470,14 +17491,14 @@ def test_the_two_new_lines_print_last_and_the_published_counts_agree_on_35(rs, _
     if not skill.is_file():
         pytest.skip(f"the vault skill is not reachable from here: {skill}")
     text = skill.read_text(encoding="utf-8")
-    assert "35 stores" in text and "35 in all" in text, text[:300]
+    assert "36 stores" in text and "36 in all" in text, text[:300]
     fm = _task79_front_matter(rs)
     assert fm is not None, (
         "task #79's front matter is unreadable from the vault, so the count the daily worker "
         "is dispatched with is unpinned while the doc and skill say 35")
-    assert "35 stores are reported" in fm[0], fm[0][:400]
+    assert "36 stores are reported" in fm[0], fm[0][:400]
     flat = " ".join(fm)
-    assert "Report all 35 lines." in flat, flat[-200:]
+    assert "Report all 36 lines." in flat, flat[-200:]
 
 
 def test_the_skill_carries_one_row_per_new_store_naming_its_constants(rs, _store_report):
@@ -17938,3 +17959,547 @@ def test_the_residue_clause_is_a_strict_suffix_to_store_twenty_nines_line(rs, tm
         rs.sweep_ceiling_reports(False, 0.0, root=tmp_path / "ceil")), (
         "the store's own line must not absorb the residue counts: the clause is appended at the "
         "call site, so a reader holding only the store's dict still gets the historical line")
+
+# ─────────────── #4843: store 36, the reflection and skills dated-report roots ───────────────
+# `_pipeline/reflection` and the `_pipeline/skills` ROOT are the two stores this sweep had
+# never heard of: `grep -inc 'reflection'` over the module returned 0 and
+# `PIPELINE_REPORT_MAX_AGE_DAYS` existed nowhere in the tree when #4843 was triaged on
+# 2026-12-04, while the roots held 542 entries / 9.5 MB and 102 entries / 4.0 MB with ZERO
+# `.gz` under either. The rung below archives a dated `.md` past 30 days and never deletes.
+# Every node here aims the walk at a tree IT made — either by passing `dirs=` explicitly or, in
+# the one node that must drive `main()`, by repointing `_pipeline_report_dirs`. The reason is
+# that the `rs` fixture redirects each store's directory but NOT `DATA_ROOT`, which
+# `tests/conftest.py` takes from `$LLOYD_DATA` — one directory shared by every node of the run
+# and, under the gate, persisting across its phases. A node that let the sweep resolve its own
+# roots would both archive that shared tree from a test and read whatever an earlier node or
+# phase left in it, and the first gate of this branch did exactly that and went red on an
+# assertion about an empty root.
+
+#: Live-shaped names, taken from the two roots as they stood on 2026-12-04. The date shapes
+#: matter more than the names: the reflection root's bulk is ISO `-YYYY-MM-DD`, and the skills
+#: root's is compact `-YYYYMMDD`, so a rule implemented off one glob (which is what
+#: `_pipeline/run-logs/data-pipeline-run-*` needed) would leave one of the two roots unbounded
+#: while printing a nonzero count.
+_PR_DATED_ISO = "2026-10-01-knowledge-analysis.md"
+_PR_DATED_ISO_TS = "2026-10-02T04-30-00Z-tool-failure-patterns.md"
+_PR_DATED_COMPACT = "kg-health-20261003.md"
+_PR_YOUNG = "2026-11-30-knowledge-analysis.md"
+_PR_LATEST_POINTER = "tool-patterns-latest.md"
+_PR_LATEST_COPY = "tool-patterns-latest-2026-11-28-0904.md"
+_PR_LATEST_COPY_COMPACT = "kg-quality-latest-20261010.md"
+_PR_JSONL = "iv-metrics.jsonl"
+_PR_UNDATED = "signals-inflight.md"
+
+
+def _pr_tree(tmp_path, *, reflection=None, skills=None):
+    """Plant the two roots under a tmp dir and return the `dirs=` pair plus the roots.
+
+    Ages are set by mtime (the store's clock), so a "2026-10-01-" name and a 60-day-old mtime
+    agree, exactly as they do on the live store where nothing rewrites a dated report.
+    """
+    import os
+    ref = tmp_path / "_pipeline" / "reflection"
+    skl = tmp_path / "_pipeline" / "skills"
+    # exist_ok because `tmp_path` may be the run's own DATA_ROOT, where the roots already exist:
+    # `tests/conftest.py::_data_root_to_scratch` honours a caller-set `LLOYD_DATA` and the gate
+    # sets one, so `DATA_ROOT` is ONE directory shared by every node in the run rather than this
+    # node's tmp dir. A node that wants a root it can call empty therefore passes its OWN
+    # `tmp_path` and injects it through `_pipeline_report_dirs` — see
+    # `test_the_pipeline_report_line_is_one_new_line_naming_both_directories`, whose first gate
+    # run read a root another phase had already planted and archived in.
+    ref.mkdir(parents=True, exist_ok=True)
+    skl.mkdir(parents=True, exist_ok=True)
+    now = time.time()
+    for root, names in ((ref, reflection or {}), (skl, skills or {})):
+        for name, spec in names.items():
+            target = root / name
+            if spec.get("dir"):
+                (target / "inner.md").parent.mkdir(parents=True, exist_ok=True)
+                (target / "inner.md").write_text(spec.get("text", "inner"), encoding="utf-8")
+                os.utime(target / "inner.md", (now - spec["age"] * 86400,) * 2)
+                continue
+            target.write_text(spec.get("text", f"report body for {name}\n" * 40),
+                              encoding="utf-8")
+            os.utime(target, (now - spec["age"] * 86400,) * 2)
+    return [("reflection", ref), ("skills", skl)], ref, skl
+
+
+def test_the_pipeline_report_horizon_is_thirty_days_and_clears_every_reader_window(rs):
+    """#4843 clauses 1 and 4, constant half: the horizon exists, is 30, and outranks the
+    back-look of every reader of `_pipeline/reflection`.
+
+    30 is not decoration and neither is the relation. `scripts/reflection_archive.py` reads
+    this store through three probes, and their windows are `REPORT_CYCLE_LOOKBACK_DAYS` (the
+    calendar window `missing_health_reports` walks) and `RETIRED_COPY_WINDOW_DAYS` (the window
+    `pattern_staleness` and `pointer_mtime_lag` use to decide whether a stem is a live
+    producer). Both are imported here rather than typed, so the day someone widens a window
+    past this horizon the relation reddens instead of a report going unread. The item's
+    "quote every constant in the commit message" became this numeric assertion because a
+    message is not gradable and this is.
+    """
+    assert rs.PIPELINE_REPORT_MAX_AGE_DAYS == 30
+    import importlib.util
+    path = Path(rs.__file__).resolve().parents[1] / "reflection_archive.py"
+    spec = importlib.util.spec_from_file_location("reflection_archive", path)
+    ra = importlib.util.module_from_spec(spec)
+    sys.modules["reflection_archive"] = ra  # its @dataclass needs the module registered
+    spec.loader.exec_module(ra)
+    assert rs.PIPELINE_REPORT_MAX_AGE_DAYS > ra.REPORT_CYCLE_LOOKBACK_DAYS, (
+        f"horizon {rs.PIPELINE_REPORT_MAX_AGE_DAYS} does not clear the "
+        f"{ra.REPORT_CYCLE_LOOKBACK_DAYS}-day knowledge-health cycle window; a report inside a "
+        "reader's window would be archived out of the listing that reader walks")
+    assert rs.PIPELINE_REPORT_MAX_AGE_DAYS > ra.RETIRED_COPY_WINDOW_DAYS, (
+        f"horizon {rs.PIPELINE_REPORT_MAX_AGE_DAYS} does not clear the "
+        f"{ra.RETIRED_COPY_WINDOW_DAYS}-day live-producer window")
+
+
+def test_the_default_dirs_are_the_two_roots_and_nothing_else(rs, tmp_path):
+    """The rung's reach is exactly two directories, resolved from DATA_ROOT at call time.
+
+    A third root would be a store this item never claimed; an import-time binding would make
+    `main()` read a root other than the tree it was pointed at, which is the failure every
+    other store here repays by taking its root as an argument.
+    """
+    dirs = rs._pipeline_report_dirs()
+    assert [name for name, _ in dirs] == ["reflection", "skills"], dirs
+    assert [p for _, p in dirs] == [
+        rs.DATA_ROOT / "_pipeline" / "reflection",
+        rs.DATA_ROOT / "_pipeline" / "skills"], dirs
+    assert rs.PIPELINE_REPORT_SKIPPED_SUBTREES == (
+        "candidates", "proposed", "authored", "reviews", "tools")
+    assert rs.PIPELINE_REPORT_SKIPPED_NAMES == ("INDEX.md",)
+
+
+def test_an_aged_dated_report_is_gzipped_beside_its_original_in_both_roots(rs, tmp_path):
+    """#4843 clause 1: past the horizon, in place, both roots, both date shapes, original
+    still standing byte-identical.
+
+    `.gz` beside the file and `unlink()` never called: the archive is what the item asks for,
+    the surviving original is what makes it an archive rather than a delete, and the second is
+    why this store can skip the read-verify-then-unlink tail that store 2 has at :1092-:1094.
+    """
+    dirs, ref, skl = _pr_tree(
+        tmp_path,
+        reflection={_PR_DATED_ISO: {"age": 60}},
+        skills={_PR_DATED_COMPACT: {"age": 60}})
+    now = time.time()
+    p = rs.sweep_pipeline_reports(True, now, dirs=dirs)
+    assert (p["candidates"], p["archived"], p["kept_by_horizon"]) == (2, 2, 0), p
+    assert [d["archived"] for d in p["per_dir"]] == [1, 1], p["per_dir"]
+    for src, gz in ((ref / _PR_DATED_ISO, ref / (_PR_DATED_ISO + ".gz")),
+                    (skl / _PR_DATED_COMPACT, skl / (_PR_DATED_COMPACT + ".gz"))):
+        assert src.is_file(), "gzip-never-delete was violated: the original is gone"
+        assert src.read_text(encoding="utf-8").startswith("report body for")
+        assert gz.is_file(), p
+        with gzip.open(gz, "rt", encoding="utf-8") as fh:
+            assert fh.read() == src.read_text(encoding="utf-8"), "archive is not the file"
+    assert p["write_errors"] == 0, p
+    assert p["gz_bytes"] > 0, p
+
+
+def test_a_dated_report_inside_the_horizon_is_left_byte_identical(rs, tmp_path):
+    """#4843 clause 1, the other edge: everything AT OR INSIDE the horizon is untouched.
+
+    Four ages in ONE tree, on one clock: 0, 29 and exactly 30 days are held, 31 days is
+    archived. Byte-identical AND no `.gz` sibling for the three held files, in both modes, so a
+    dry run and an apply run agree about what they do not do.
+
+    The exact-30 file is the discriminating one and it is planted at exactly 30 days: the clock
+    here is the value handed to the sweep, and every mtime is `that same now - age*86400`, so
+    the arithmetic `(now - st_mtime) / 86400.0` is the integer the age says and nothing else.
+    The rule as implemented is `<= horizon` keeps, so a file that is exactly 30 days old is
+    held and one that is 31 days old goes; a `<=` slipping to `<` archives the 30-day file and
+    this node reports 2 archived, and a `<=` slipping to a wider test archives the 29-day file
+    too. Ages 0 and 29 are the ordinary-inside cases that catch a horizon read from the wrong
+    constant. The names carry dates matching those ages as they stood on 2026-12-04; the clock
+    the store reads is the mtime, never the name.
+    """
+    now = time.time()
+    ages = {_PR_YOUNG: 0, "2026-11-05-knowledge-analysis.md": 29,
+            "2026-11-04-knowledge-analysis.md": 30,      # exactly the horizon: held
+            "2026-11-03-knowledge-analysis.md": 31}      # one day past: archived
+    dirs, ref, _ = _pr_tree(tmp_path, reflection={n: {"age": a} for n, a in ages.items()})
+    for name, age in ages.items():                       # pin mtime to THIS clock
+        os.utime(ref / name, (now - age * 86400,) * 2)
+    held = [n for n, a in ages.items() if a <= 30]
+    gone = [n for n, a in ages.items() if a > 30]
+    before = {n: (ref / n).read_bytes() for n in ages}
+    for apply in (False, True):
+        p = rs.sweep_pipeline_reports(apply, now, dirs=dirs)
+        assert p["candidates"] == 4, (apply, p)
+        assert p["archived"] == 1 and p["kept_by_horizon"] == 3, (apply, p)
+        assert p["per_dir"][0]["archived"] == 1, (apply, p["per_dir"])
+        for name in held:
+            assert (ref / name).read_bytes() == before[name], (apply, name)
+            assert not (ref / (name + ".gz")).exists(), (apply, name)
+        for name in gone:
+            assert (ref / name).read_bytes() == before[name], (apply, name)
+            assert ((ref / (name + ".gz")).is_file()) == apply, (apply, name)
+
+
+def test_both_date_shapes_are_candidates_and_an_undated_name_is_not(rs, tmp_path):
+    """The name is the classifier, and there are two shapes.
+
+    ISO `-YYYY-MM-DD` (and the reflection root's `T..-..-..Z` timestamp form, which matches on
+    its leading Y-M-D), plus the skills root's compact `-YYYYMMDD`. `signals-inflight.md` — a
+    real name in the reflection root on 2026-12-04 — carries no date and stays: it is another
+    writer's live scratch file, and #4843 names it rather than archiving it on a guess.
+    """
+    dirs, ref, skl = _pr_tree(
+        tmp_path,
+        reflection={_PR_DATED_ISO: {"age": 60}, _PR_DATED_ISO_TS: {"age": 60},
+                    _PR_UNDATED: {"age": 60}},
+        skills={_PR_DATED_COMPACT: {"age": 60}})
+    p = rs.sweep_pipeline_reports(False, time.time(), dirs=dirs)
+    assert p["candidates"] == 3, p
+    assert p["held_no_date"] == 1, p
+    line = rs._pipeline_reports_line(p)
+    assert "3 dated file(s) (2 in reflection, 1 in skills)" in line, line
+
+
+def test_no_jsonl_no_existing_archive_and_nothing_outside_the_two_roots_is_touched(
+        rs, tmp_path):
+    """#4843 clause 2: the blast radius is two directories and nothing else in them.
+
+    Three separations, each a distinct way this could be wrong. A `.jsonl` is machine-written
+    and read back (`iv-metrics.jsonl` is live in the reflection root), so its dated-or-not name
+    is not the question — it is never a candidate. An existing `.gz` is already an archive and
+    is not re-written or re-counted. And a dated file that lives in a SIBLING directory
+    (`_pipeline/run-logs/`, store 33's, or a stray `_pipeline/other/`) or in `sessions/` is
+    outside this store's claim: the byte-identical check is what stops a `rglob` implementation
+    from quietly widening the reach.
+    """
+    sibling = tmp_path / "_pipeline" / "run-logs"
+    stray = tmp_path / "_pipeline" / "other"
+    sessions = tmp_path / "sessions"
+    for d in (sibling, stray, sessions):
+        d.mkdir(parents=True, exist_ok=True)  # `rs` already makes some of these under its root
+    outside = {}
+    for d, name in ((sibling, "data-pipeline-run-2026-10-01-010203.log"),
+                    (stray, "2026-10-01-stray.md"),
+                    (sessions, "2026-10-01-session-head.json")):
+        (d / name).write_text("outside this store\n" * 40, encoding="utf-8")
+        os.utime(d / name, (time.time() - 60 * 86400,) * 2)
+        outside[(d, name)] = (d / name).read_bytes()
+    dirs, ref, skl = _pr_tree(
+        tmp_path,
+        reflection={_PR_DATED_ISO: {"age": 60}, _PR_JSONL: {"age": 60},
+                    "kg-health-2026-09-01.md.gz": {"age": 60, "text": "archive bytes"}},
+        skills={_PR_DATED_COMPACT: {"age": 60}})
+    gz_before = (ref / "kg-health-2026-09-01.md.gz").read_bytes()
+    jsonl_before = (ref / _PR_JSONL).read_bytes()
+    p = rs.sweep_pipeline_reports(True, time.time(), dirs=dirs)
+    assert p["candidates"] == 2 and p["archived"] == 2, p
+    assert p["held_no_date"] == 2, p  # the .jsonl and the pre-existing .gz
+    assert (ref / _PR_JSONL).read_bytes() == jsonl_before, "a .jsonl was touched"
+    assert (ref / "kg-health-2026-09-01.md.gz").read_bytes() == gz_before
+    assert not list(ref.glob("*.gz.gz")), "an archive was re-archived"
+    for (d, name), before in outside.items():
+        assert (d / name).read_bytes() == before, f"outside the roots: {d / name}"
+        assert not list(d.glob("*.gz")), f"an archive appeared outside the roots: {d}"
+
+
+def test_latest_pointers_and_their_dated_copies_are_never_archived(rs, tmp_path):
+    """#4843 clause 3, the item's one real defect: the skip is the STEM, not the suffix.
+
+    §2e of `scripts/reflection_archive.py` copies a governed pointer into a dated file, whose
+    shape `_dated_copy_rx` builds as `^<stem>-YYYY-MM-DD(-HHMM)?.md$` — so a stem ending in
+    `-latest` produces names like `tool-patterns-latest-2026-11-28-0904.md`, and
+    `pointer_mtime_lag` and `pattern_staleness` read THOSE to decide whether a producer is
+    live. A rung that skipped only `*-latest.md` would archive the history and leave the
+    pointer: 169 of the reflection root's 542 names matched `*latest*` on 2026-12-04, so that
+    inversion would have hit a third of the store. Every name here is aged far past the horizon
+    on purpose — the only correct behaviour is that none of them moves.
+    """
+    dirs, ref, skl = _pr_tree(
+        tmp_path,
+        reflection={_PR_LATEST_POINTER: {"age": 400}, _PR_LATEST_COPY: {"age": 400},
+                    "knowledge-graph-store-latest-2026-10-05.md": {"age": 400}},
+        skills={_PR_LATEST_COPY_COMPACT: {"age": 400},
+                "kg-quality-latest.md": {"age": 400}})
+    before = {p: p.read_bytes() for root in (ref, skl)
+              for p in root.iterdir()}
+    for apply in (False, True):
+        p = rs.sweep_pipeline_reports(apply, time.time(), dirs=dirs)
+        assert p["candidates"] == 0, (apply, p)
+        assert p["held_latest"] == 5, (apply, p)
+        assert p["archived"] == 0, (apply, p)
+        for root in (ref, skl):
+            assert not list(root.glob("*.gz")), (apply, list(root.glob("*.gz")))
+    for pth, data in before.items():
+        assert pth.read_bytes() == data, f"a -latest name moved: {pth.name}"
+
+
+def test_the_patch_queue_candidate_rule_and_index_keep_their_owners(rs, tmp_path):
+    """#4843 clause 4, the ownership half: the walk stops at the ROOT.
+
+    `candidates/` already has a rule (`CANDIDATES_DIR` :751, applied :1473 and :1479) and
+    `proposed/`, `authored/`, `reviews/`, `tools/` are the patch queue, where an artefact has no
+    second copy and no other owner. The breaking input for that claim is an aged file WHOSE NAME
+    CARRIES A DATE planted in each subtree — `2026-10-01-knowledge-analysis.md`, the reflection
+    root's own shape, at 400 days — because an undated name is held by the date rule ALONE, so a
+    rung that descended recursively would still leave it standing and the node would pass while
+    proving nothing. Each planted name is identical in every respect to the file the store does
+    archive — dated, aged, `.md` — and differs only in living one level down. `candidates/` also
+    gets a `candidate-*` file at the same age, the shape the existing rule owns. Every byte must
+    stand and no `.gz` may appear inside any subtree, in both modes; `candidates == 1` is the
+    count that a descent would break (six dated names would be candidates instead of one).
+
+    `INDEX.md` is a weaker case and is stated as one: the skills index sits at the ROOT and
+    carries no date, so this rung would hold it on the date rule alone and its entry in
+    `PIPELINE_REPORT_SKIPPED_NAMES` is belt-and-braces. What that skip is graded on here is the
+    counter it moves — the file is counted as a non-report, never as a candidate — and the
+    root-only claim itself rests entirely on the five dated files above, not on this one.
+    """
+    planted = {}
+    for sub in rs.PIPELINE_REPORT_SKIPPED_SUBTREES:
+        d = tmp_path / "_pipeline" / "skills" / sub
+        d.mkdir(parents=True, exist_ok=True)
+        names = [_PR_DATED_ISO, _PR_DATED_COMPACT]
+        if sub == "candidates":
+            names.append("candidate-2026-10-01-tool-quality.md")
+        for name in names:
+            f = d / name
+            f.write_text(f"queued artefact in {sub} named {name}\n" * 40, encoding="utf-8")
+            os.utime(f, (time.time() - 400 * 86400,) * 2)
+            planted[f] = f.read_bytes()
+    dirs, ref, skl = _pr_tree(
+        tmp_path,
+        reflection={},
+        skills={"INDEX.md": {"age": 400, "text": "# skills index\n"},
+                _PR_DATED_COMPACT: {"age": 60}})
+    for apply in (False, True):
+        p = rs.sweep_pipeline_reports(apply, time.time(), dirs=dirs)
+        assert p["candidates"] == 1, (apply, p)     # the skills ROOT's file, and nothing below
+        assert p["archived"] == 1, (apply, p)
+        assert [d["candidates"] for d in p["per_dir"]] == [0, 1], (apply, p["per_dir"])
+        assert [d["archived"] for d in p["per_dir"]] == [0, 1], (apply, p["per_dir"])
+        # INDEX.md is the skills root's only non-candidate, held as a non-report.
+        assert [d["held_latest"] for d in p["per_dir"]] == [0, 1], (apply, p["per_dir"])
+        for f, data in planted.items():
+            assert f.read_bytes() == data, f"the rung entered a subtree: {f}"
+            assert not list(f.parent.glob("*.gz")), f"an archive appeared in a subtree: {f.parent}"
+        assert (skl / "INDEX.md").read_text(encoding="utf-8") == "# skills index\n"
+        assert not (skl / "INDEX.md.gz").exists()
+
+
+def test_archiving_every_aged_report_leaves_the_three_reader_probes_answering_the_same(
+        rs, tmp_path):
+    """#4843 clause 4, the behaviour half: an archive pass cannot change what the readers of
+    `_pipeline/reflection` report — and the tree here is built so that the equality CAN fail.
+
+    The three probes are `missing_health_reports`, `pattern_staleness` and `pointer_mtime_lag`.
+    The fixture gives each of them a real answer BEFORE the sweep, and the node asserts that
+    answer is non-empty first (six missing cycles, one staleness row, one lag-or-retired pointer)
+    so the comparison below is between two measurements and not between two silences. What is
+    planted, and why each one is load-bearing:
+
+      * two completion notes inside the horizon, each over `ra.REPORT_MIN_BYTES` (512 B), which
+        are the bar `_newest_complete_note` grades against and the census behind
+        `pattern_staleness`'s `reports >= 2` guard;
+      * a knowledge-health report inside the 7-day window (so `missing_health_reports` is a
+        6-date list, not `[]`) and an aged one outside it, which the pass does archive;
+      * both governed `ra.PATTERN_STEMS` pointers with dated copies: `tool-patterns-latest`
+        current, `conversation-patterns-latest` 200 days behind its newest report — the row —
+        and with no copy inside `RETIRED_COPY_WINDOW_DAYS`, so it is also the retired pointer in
+        `pointer_mtime_lag.retired`;
+      * `tool-failure-patterns-latest.md`, the renamed-away pointer, fresh so it owes no row.
+
+    Four aged non-`-latest` reports are archived. Three of the probe inputs are held by rules
+    this store owns, and each is what a specific slip would break: archive the in-window
+    knowledge-health report and `missing_health_reports` gains a date; archive the aged
+    `-latest` copy and `pattern_staleness` answers `newest_copy=None` instead of its row;
+    archive a completion note inside the horizon and the bar moves. And because
+    `pattern_staleness` returns an `Unmeasured` and `pointer_mtime_lag` a `PointerLagRows` —
+    `list` subclasses whose meaning also lives in `reason`, `retired` and `non_regular`, none of
+    which `list.__eq__` compares — the snapshot below captures those attributes too, so a pass
+    that quietly turned a measured answer into an un-measured one cannot read as equality.
+
+    Why the answers CAN move, and so why this assertion has teeth: each probe reads the directory
+    listing, and an archive-only pass leaves every original in it, so the listing is identical
+    afterwards — which the node pins directly (`census()` and the newest-complete-note bar are
+    re-read, not assumed). The pass therefore only has to be *not* archive-only, or to slip on one
+    of the holds, for a row to change: a delete arm takes the aged note out of the listing and
+    moves the census and the bar together, and archiving an in-window knowledge-health report or an
+    aged `-latest` copy changes a row through the filename the probe is holding. That makes this
+    node the standing guard on the deferred ruling — whether the originals are ever deleted — which
+    no test here grants, and it is the reason the fixture is measured first and compared second:
+    equality between two un-measured silences would prove none of the above.
+
+    The probes are called through `inspect.signature` because their parameters are theirs to
+    change; a probe that ever needs more than a directory and a clock still gets called
+    correctly here instead of stranding this test.
+    """
+    import importlib.util
+    import inspect
+    from datetime import datetime, timedelta, timezone
+    path = Path(rs.__file__).resolve().parents[1] / "reflection_archive.py"
+    spec = importlib.util.spec_from_file_location("reflection_archive", path)
+    ra = importlib.util.module_from_spec(spec)
+    sys.modules["reflection_archive_pr"] = ra  # its @dataclass needs the module registered
+    spec.loader.exec_module(ra)
+
+    now_dt = datetime.now(timezone.utc)
+    today = now_dt.astimezone(timezone.utc).date()   # the probes' own clock, per their docstrings
+
+    def iso(back):
+        return (today - timedelta(days=back)).isoformat()
+
+    # A completion note has to clear ra.REPORT_MIN_BYTES (512 B) to be read as one at all, so
+    # the body is built to size rather than guessed at: a heading plus 20 lines of 60 chars.
+    real_note = "# knowledge write report\n" + ("x" * 60 + "\n") * 20
+    dirs, ref, skl = _pr_tree(
+        tmp_path,
+        reflection={
+            # Two completion notes inside the horizon: the bar and the census.
+            f"knowledge-write-{iso(3)}.md": {"age": 3, "text": real_note},
+            f"knowledge-write-{iso(2)}.md": {"age": 2, "text": real_note},
+            f"knowledge-health-{iso(2)}.md": {"age": 2,
+                                              "text": "# knowledge health\nno findings\n"},
+            # The governed §2e pointers and their dated copies, plus the renamed-away one.
+            "tool-patterns-latest.md": {"age": 1, "text": "# live pointer\n"},
+            # Stamped the same UTC day as the newest completion note, which is what "current"
+            # means to `pattern_staleness`: its comparison is a `>=` on keys and the note's name
+            # carries only a date, so a copy written later that same night is not behind it.
+            f"tool-patterns-latest-{iso(2)}-0807.md": {"age": 2, "text": "# copy\n"},
+            "conversation-patterns-latest.md": {"age": 200, "text": "# stale pointer\n"},
+            f"conversation-patterns-latest-{iso(200)}-0807.md": {"age": 200,
+                                                                 "text": "# copy\n"},
+            "tool-failure-patterns-latest.md": {"age": 1,
+                                                "text": "# renamed-away pointer\n"},
+            # The aged reports: the store's whole purpose, and outside every window.
+            f"knowledge-health-{iso(200)}.md": {"age": 200, "text": "# knowledge health\nold\n"},
+            f"knowledge-write-{iso(200)}.md": {"age": 200, "text": real_note},
+            _PR_DATED_ISO: {"age": 200},
+            "kg-health-20261003.md": {"age": 200},
+        })
+
+    def call(fn):
+        bound = {"reflection_dir": ref, "now": now_dt}
+        params = inspect.signature(fn).parameters
+        return fn(*[v for k, v in bound.items() if k in params])
+
+    def snapshot(fn):
+        """A probe's WHOLE answer: its rows AND the attributes its list class carries."""
+        r = call(fn)
+        # The rows are frozen dataclasses, which compare by value; `retired` and `non_regular`
+        # are the extra halves a `list.__eq__` would drop.
+        return (list(r), getattr(r, "reason", None),
+                list(getattr(r, "retired", [])), list(getattr(r, "non_regular", [])))
+
+    probes = (ra.missing_health_reports, ra.pattern_staleness, ra.pointer_mtime_lag)
+
+    def census():
+        return sum(1 for n in ra._listing(ref) if ra.KNOWLEDGE_WRITE_REPORT.match(n))
+
+    census_before = census()
+    bar_before = ra._newest_complete_note(ra._listing(ref), ref)[:2]
+    before = tuple(snapshot(fn) for fn in probes)
+    # Measured, or the equality below is two silences. This tree answers all three probes the way
+    # the live root answered them on 2026-12-04: six of the seven expected knowledge-health cycles
+    # have no report, `conversation-patterns-latest` has its newest copy 200 days behind the
+    # newest completion note, and that stem wrote nothing inside `RETIRED_COPY_WINDOW_DAYS`, so
+    # it is a retired pointer rather than a failed cycle.
+    assert len(before[0][0]) == 6, before[0]
+    assert len(before[1][0]) == 1, before[1]
+    assert (len(before[2][0]) + len(before[2][2])) == 1, before[2]
+    assert census_before == 3, census_before   # the `reports >= 2` guard has its input
+
+    p = rs.sweep_pipeline_reports(True, time.time(), dirs=dirs)
+    assert p["archived"] == 4, p          # the four aged non-`-latest` reports, nothing else
+    for name in (f"knowledge-write-{iso(3)}.md", f"knowledge-write-{iso(2)}.md",
+                 f"knowledge-health-{iso(2)}.md", f"tool-patterns-latest-{iso(2)}-0807.md",
+                 f"conversation-patterns-latest-{iso(200)}-0807.md"):
+        assert not (ref / (name + ".gz")).exists(), f"a probe input was archived: {name}"
+    for name in (f"knowledge-health-{iso(200)}.md", f"knowledge-write-{iso(200)}.md",
+                 _PR_DATED_ISO, "kg-health-20261003.md"):
+        assert (ref / (name + ".gz")).is_file(), f"an aged report was not archived: {name}"
+
+    # The listing the probes read, checked in its own right. `sweep_pipeline_reports` writes a
+    # `.gz` beside a report and unlinks nothing, so every original — including the archived ones —
+    # is still in `_listing` afterwards, and a `.gz` name matches neither `KNOWLEDGE_WRITE_REPORT`
+    # (anchored on `.md`) nor the health-report filename. That is why the answers can be identical
+    # here at all, and it is what makes this node the guard on the deferred ruling: arm a delete
+    # and the aged note leaves the listing, `reports >= 2` and the newest-complete-note bar both
+    # move, and the equality below is the first thing to break.
+    assert census() == census_before == 3, (census_before, census())
+    assert ra._newest_complete_note(ra._listing(ref), ref)[:2] == bar_before
+    assert sum(1 for n in ra._listing(ref) if n.endswith(".md")) == 12, ra._listing(ref)
+
+    after = tuple(snapshot(fn) for fn in probes)
+    assert before == after, (
+        f"the archive pass moved a reader's answer:\n"
+        f"  missing_health_reports  {before[0]} -> {after[0]}\n"
+        f"  pattern_staleness       {before[1]} -> {after[1]}\n"
+        f"  pointer_mtime_lag       {before[2]} -> {after[2]}")
+
+
+def test_the_pipeline_report_line_is_one_new_line_naming_both_directories(
+        rs, monkeypatch, capsys, tmp_path):
+    """#4843 clause 5: exactly one new line, printed by `main()`, with each root's figure on it.
+
+    Two runs of the real `main()` over ONE tree this node owns. Empty roots first, because a
+    store that has never archived anything still has to hold the line's shape and the count —
+    `len(_store_report_lines(...))` is 36, one more than the 35 the census held before this
+    store, and the line appears exactly once. Then one aged dated file in EACH root and a second
+    run, which is where the per-directory requirement is graded: an operator reading one line
+    about two directories must be able to tell which figure came from which root, so the line
+    carries `N in reflection` and `N in skills` together. `_store_label` — the cut the shipped
+    skill's table row and task #79's enumeration item are compared against, at "(" and at " >" —
+    has to return the label those two documents will name.
+
+    The tree is the node's own `tmp_path`, reached through `_pipeline_report_dirs` — the seam
+    `sweep_pipeline_reports` resolves its roots at, at CALL time. That is not decoration: the
+    first gate of this branch died on this node's FIRST assertion reporting
+    `of 3 dated file(s) (2 in reflection, 1 in skills) … 2 already archived`, because the root
+    it read was not empty. `DATA_ROOT` is NOT per-test — `tests/conftest.py`'s
+    `_data_root_to_scratch` honours a caller-set `LLOYD_DATA` (and the gate sets one, the
+    round's), so every node in a run, in every file and every phase, shares ONE
+    `_pipeline/reflection`, and a node that plants there inherits what the phase before it left
+    behind — including the `.gz` some other node's `--apply` sweep wrote beside it. `main()` and
+    its call site are untouched, so the boundary this node exists to cross — `main()` printing
+    the line off a real walk of a real filesystem — is still crossed for real; only the resolver
+    is repointed, which is what the store's own docstring offers it for. The UNPATCHED resolver,
+    naming the two `DATA_ROOT` roots and nothing else, is pinned by
+    `test_the_default_dirs_are_the_two_roots_and_nothing_else`.
+    """
+    dirs, ref, skl = _pr_tree(tmp_path)
+    assert [p for _, p in dirs] == [ref, skl], dirs
+    monkeypatch.setattr(rs, "_pipeline_report_dirs", lambda: [
+        ("reflection", tmp_path / "_pipeline" / "reflection"),
+        ("skills", tmp_path / "_pipeline" / "skills")])
+    empty = _store_report_lines(_dry_run_report(rs, monkeypatch, capsys))
+    assert len(empty) == 36, len(empty)
+    lines = [ln for ln in empty if "pipeline dated reports" in ln]
+    assert len(lines) == 1, empty
+    assert lines[0].startswith(
+        "pipeline dated reports (reflection + skills root) >30d: "), lines[0]
+    assert lines[0].endswith("no dated reports yet"), lines[0]
+    # Printed LAST: `main()` appends this line rather than inserting it, which is what keeps
+    # items 1-35 of task 79's enumeration matched by index (#2862's reason). An insert in the
+    # middle would leave every count here true and move fifteen positional asserts below it.
+    assert empty[-1] == lines[0], (
+        f"the new store line is not the last line the sweep prints: {empty[-1]!r}")
+    assert _store_label(lines[0]) == "pipeline dated reports", repr(
+        _store_label(lines[0]))
+
+    _pr_tree(tmp_path,
+             reflection={_PR_DATED_ISO: {"age": 60}, _PR_YOUNG: {"age": 5}},
+             skills={_PR_DATED_COMPACT: {"age": 60}})
+    assert sorted(p.name for p in ref.iterdir()) == sorted([_PR_DATED_ISO, _PR_YOUNG]), list(ref.iterdir())
+    filled = _store_report_lines(_dry_run_report(rs, monkeypatch, capsys))
+    assert len(filled) == 36, len(filled)
+    lines = [ln for ln in filled if "pipeline dated reports" in ln]
+    assert len(lines) == 1, filled
+    line = lines[0]
+    assert "(2 in reflection, 1 in skills)" in line, line
+    assert "1 would archive in reflection, 1 would archive in skills" in line, line
+    assert "1 held <30d" in line, line
+    assert "would archive" in line, f"the report fixture runs dry: {line}"
+    assert "original kept, nothing deleted" in line, (
+        f"an archive-only store must say so on its own line: {line}")
+    assert filled[-1] == line, (
+        f"the line that names both roots is not printed last, so one of the thirty-five above "
+        f"it moved and task #79's positional enumeration is off by one: {filled[-1]!r}")
+    assert not list(ref.glob("*.gz")) and not list(skl.glob("*.gz")), (
+        "a dry run wrote an archive")

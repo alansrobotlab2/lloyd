@@ -594,6 +594,24 @@ that bounds them, and the two report-only stores say so in as many words. `test_
     the one member (`entity-vectors.prev-20260926/`, 48 MB at 2026-12-01) and the arm reclaims
     nothing — which is why whether it should instead age on the horizon alone is a ruling #4767
     left owed, not a clause this file decides.
+36. `$LLOYD_DATA/_pipeline/reflection/*.md` and `$LLOYD_DATA/_pipeline/skills/*.md`, ROOT ONLY —
+    the dated reports the reflection and skills passes mint and nothing bounded:
+    `<stem>-<YYYY-MM-DD>[-HHMM].md`, `<YYYY-MM-DD>-<kind>.md` and the skills'
+    `<name>-<YYYYMMDD>.md`. ARCHIVE-ONLY: past `PIPELINE_REPORT_MAX_AGE_DAYS = 30` days on the
+    file's OWN mtime a candidate is written to `<name>.md.gz` beside it and the original is kept,
+    so no reader can lose a file to this arm and the archive is a snapshot, never a move. A name
+    with no date in it is HELD and counted apart, which is what keeps `INDEX.md` and the
+    `lessons.md` scratch out of reach. A name whose stem reaches `-latest` once its trailing date
+    (and optional clock) is stripped is HELD too — the pointer AND its §2e dated copies, because
+    §2e reads those copies and 169 of the 516 names present are that shape. Every `.jsonl` is
+    held as a NON-REPORT whatever its name: store 23 already owns `_pipeline/memory-graph/`'s
+    `.jsonl` by DELETE, and the provenance and canary journals name the same way. The skills
+    subtrees `candidates/ proposed/ authored/ reviews/ tools/` are not walked at all — the
+    candidate rule at :751 and the patch queue own those, and `candidates/` alone holds 6,892 of
+    the tree's 6,993 files. The 30-day horizon is the FLOOR the readers set
+    (`REPORT_CYCLE_LOOKBACK_DAYS = 7`, `RETIRED_COPY_WINDOW_DAYS = 7`), never the ceiling — the
+    ceiling is what §2e's probes still have to be re-run against after the first pruning sweep
+    (#4843).
 
 Usage:
     retention-sweep.py            # dry run — report only
@@ -8349,6 +8367,254 @@ def _entity_vectors_prev_line(p: dict) -> str:
     return f"{label}: {head}; {n} dir(s), {size / 1024:.0f} KiB {unit}"
 
 
+# ---------------------------------------------------------------------------
+# Store 36 (#4843): DATA_ROOT/_pipeline/reflection and DATA_ROOT/_pipeline/skills — the
+# two dated-report roots the nightly reflection and skills passes mint into and that no rule
+# here has ever bounded. ARCHIVE-ONLY, and gzip-NEVER-DELETE: a `.gz` is written beside a
+# report and the original is never unlinked.
+# ---------------------------------------------------------------------------
+#: The largest back-look a reader of `_pipeline/reflection` takes is 7 days, twice: the
+#: window of `missing_health_reports` is `REPORT_CYCLE_LOOKBACK_DAYS` and the windows of
+#: `pattern_staleness` and `pointer_mtime_lag` are `RETIRED_COPY_WINDOW_DAYS`, both in
+#: `scripts/reflection_archive.py` and both 7 as measured 2026-12-04. Recorded here so the
+#: relation is stated where the horizon is, and pinned numerically by
+#: `test_the_pipeline_report_horizon_is_thirty_days_and_clears_every_reader_window` in
+#: `tests/test_retention_sweep.py`, against the imported constants — a horizon that stopped
+#: clearing a reader's window reddens a test instead of hiding a report from the probe that
+#: asks whether it is missing.
+PIPELINE_REPORT_HORIZON_FLOORS = 7
+
+#: 30 days, the same horizon store 23 got for the same class of artefact, and chosen 2026-12-04
+#: against the store's own shape: `_pipeline/reflection` held 542 entries and 9.5 MB then (the
+#: item's figure at filing was 516/9.5 MB), ~13 files land a day (90 modified in the last 7
+#: days), and 265 of the files were already older than 30 days — so the rule meets a store with
+#: two months of backlog, not a clean slate. It is an ARCHIVE horizon, not a delete horizon:
+#: the bytes stay, so the horizon's job is to take old reports out of the listing that the
+#: probes and `ls` walk, which is the finding the item recorded ("grep -in 'reflection'" over
+#: this script returned nothing while the root grew). Whether the originals are then deleted is
+#: a separate ruling that no test here assumes, and `tests/test_retention_sweep.py` proves the
+#: original survives every archive this rung makes.
+PIPELINE_REPORT_MAX_AGE_DAYS = 30
+
+#: A candidate is a file whose NAME carries its date, in either of the two shapes these two
+#: roots use: ISO `-YYYY-MM-DD` (the reflection root: `2026-11-06-knowledge-analysis.md`, and
+#: its timestamp form `2026-11-10T16-21-04Z-...md`, which matches on its leading Y-M-D), or
+#: compact `-YYYYMMDD` (the skills root: `kg-health-20261115.md`). Anchored on the century
+#: prefix so a bare six-digit run is not read as a date. The dated NAME is the discriminator
+#: because these roots hold three other kinds of file that belong to someone else — a pointer,
+#: an index, and a live scratch file (`tool-patterns-latest.md`, `INDEX.md`,
+#: `signals-inflight.md`) — and a name is the only thing they differ in: all four kinds are
+#: `.md` and all four are written by external scripts this file cannot import.
+PIPELINE_REPORT_DATED_NAME_RX = re.compile(r"(?:19|20)\d{2}-?\d{2}-?\d{2}")
+
+#: The skills subtrees: `candidates/` has its own rule already (`CANDIDATES_DIR`, :751, applied
+#: at :1473 and :1479) and `proposed/`, `authored/`, `reviews/`, `tools/` are the patch queue,
+#: where an artefact has no second copy and no other owner. This rung takes the ROOT's files and
+#: never descends, so those owners are untouched by construction, and the node
+#: `test_the_patch_queue_candidate_rule_and_index_keep_their_owners` proves it by planting an
+#: AGED file whose name carries a date in each subtree and asserting every byte still stands.
+PIPELINE_REPORT_SKIPPED_SUBTREES = ("candidates", "proposed", "authored", "reviews", "tools")
+
+#: The skills index, not a report: a live file of the skills subsystem with no date in its name.
+PIPELINE_REPORT_SKIPPED_NAMES = ("INDEX.md",)
+
+#: A stem ending in `-latest` is a POINTER, and a dated name on such a stem is that pointer's
+#: ARCHIVE COPY — §2e of `scripts/reflection_archive.py` copies a pointer into a dated file for
+#: history, whose shape `_dated_copy_rx` (:687) matches: `tool-patterns-latest-2026-11-28-0904.md`.
+#: `pointer_mtime_lag` and `pattern_staleness` read those copies to compare them against the
+#: pointer. So the skip is the STEM, not the suffix `*-latest.md`: 169 of the reflection root's
+#: 542 names matched `*latest*` on 2026-12-04, and a rule that skipped only the pointer would
+#: have archived the history the pointer is checked against while leaving the pointer itself in
+#: every listing — the exact inversion of what an archive is for.
+PIPELINE_REPORT_LATEST_SUFFIX = "-latest"
+
+
+def _pipeline_report_dirs() -> list[tuple[str, Path]]:
+    """The two roots, resolved at CALL time from the module's DATA_ROOT.
+
+    Call time, not import time, because `DATA_ROOT` is whatever `$LLOYD_DATA` names and that
+    differs by runner: the suite's scratch root for a plain `pytest` (`tests/conftest.py`'s
+    `_data_root_to_scratch` substitutes one), the ROUND's data root under the gate (the same
+    helper honours a caller-set `LLOYD_DATA`, and the gate sets one), and the live root in a
+    production sweep. A root bound at import would make `main()` read — and under `--apply`
+    archive — a tree other than the one the run was pointed at. Note that the sweep's own test
+    fixture redirects each STORE's directory but NOT `DATA_ROOT`, so a test that needs a root it
+    can call empty repoints THIS resolver instead of planting in the shared one:
+    `tests/test_retention_sweep.py::test_the_pipeline_report_line_is_one_new_line_naming_both_directories`.
+    """
+    return [
+        ("reflection", DATA_ROOT / "_pipeline" / "reflection"),
+        ("skills", DATA_ROOT / "_pipeline" / "skills"),
+    ]
+
+
+#: A copy's date, anchored to the END of the stem and optional-clock-suffix-inclusive: `-HHMM`
+#: is the optional `-(\d{2})(\d{2})` group of `_dated_copy_rx`, so
+#: `tool-patterns-latest-2026-11-28-0904.md` has `-2026-11-28-0904` sitting on top of its stem.
+#: Anchored (`$`) and century-prefixed, which is what keeps a report whose name merely CONTAINS
+#: a date, or one that begins with one (`2026-10-01-knowledge-analysis.md`), from being stripped
+#: into something it is not.
+PIPELINE_REPORT_TRAILING_DATE_RX = re.compile(
+    r"-(?:19|20)\d{2}-?\d{2}-?\d{2}(?:-?\d{2,4})?$")
+
+
+def _pipeline_report_is_latest(name: str) -> bool:
+    """True for a `-latest` pointer AND for any dated copy of one.
+
+    Not `stem.endswith("-latest")`: §2e names a copy `<pointer stem>-YYYY-MM-DD[-HHMM].md`, so
+    the copy's stem ends in its own DATE and only a strip back over that date reaches the
+    `-latest` that makes it a pointer's copy. Strip the extension, strip one anchored
+    date-plus-optional-clock suffix, then ask what is left — which is why the two names below
+    answer the same way while a genuine dated report keeps its answer:
+
+        tool-patterns-latest.md                      -> pointer, held
+        tool-patterns-latest-2026-11-28-0904.md      -> that pointer's copy, held
+        kg-quality-latest-20261010.md                -> the compact shape, held
+        2026-10-01-knowledge-analysis.md             -> a report, a candidate
+    """
+    stem = os.path.splitext(name)[0]
+    stem = PIPELINE_REPORT_TRAILING_DATE_RX.sub("", stem)
+    return stem.endswith(PIPELINE_REPORT_LATEST_SUFFIX)
+
+
+def sweep_pipeline_reports(apply: bool, now: float, *,
+                           max_age_days: int | None = None,
+                           dirs: list[tuple[str, Path]] | None = None) -> dict:
+    """Store 36 (#4843): archive a dated-name report in the reflection or skills root once it
+    is past the horizon. Writes a `.gz` sibling, deletes nothing, touches nothing else.
+
+    Reports per directory how many dated names it found, how many it archived, how many its
+    horizon held, how many were `-latest` pointers or copies of one, how many carried no date
+    in the name, and how many were already archived — which is what the single store line
+    prints, because one line for two directories is worth nothing unless each count says which
+    root it came from.
+
+    Age is the file's own mtime, the report's last write and the only stamp a `.md` carries
+    here; the dated name is the CLASSIFIER (see `PIPELINE_REPORT_DATED_NAME_RX`), not the clock.
+    An archive round-trips through `gzip.open(..., "rt")` before anything else is decided, which
+    is store 2's rule at :1092 — the reason this store can skip the `path.unlink()` at :1094
+    that follows it there. If the `.gz` write itself fails, the original stands untouched, the
+    pair is counted in `write_errors` and named on stderr: a failure here can cost a listing
+    slot, never a file.
+    A candidate that already has a `.gz` sibling is done work, counted once as
+    `skipped_already_archived` and never re-written: an archive is a snapshot of the bytes that
+    were there when it was made.
+    """
+    horizon = PIPELINE_REPORT_MAX_AGE_DAYS if max_age_days is None else max_age_days
+    roots = list(dirs if dirs is not None else _pipeline_report_dirs())
+    out = {
+        "apply": apply, "horizon": horizon,
+        "candidates": 0, "archived": 0, "kept_by_horizon": 0,
+        "held_latest": 0, "held_no_date": 0, "skipped_already_archived": 0,
+        "bytes": 0, "gz_bytes": 0, "write_errors": 0,
+        "per_dir": [{"name": name, "candidates": 0, "archived": 0, "bytes": 0,
+                     "kept_by_horizon": 0, "held_latest": 0, "held_no_date": 0,
+                     "skipped_already_archived": 0, "write_errors": 0}
+                    for name, _ in roots],
+    }
+    for (name, root), per in zip(roots, out["per_dir"]):
+        assert per["name"] == name, (
+            f"per_dir is out of step with the roots: {_pipeline_report_dirs()} vs {roots}")
+        if not root.is_dir():
+            continue
+        for entry in sorted(root.iterdir()):
+            if entry.is_dir():
+                # `PIPELINE_REPORT_SKIPPED_SUBTREES` and any other subtree: the candidate rule
+                # and the patch queue keep their owners because this walk stops at the root.
+                continue
+            fname = entry.name
+            if _pipeline_report_is_latest(fname) or fname in PIPELINE_REPORT_SKIPPED_NAMES:
+                out["held_latest"] += 1
+                per["held_latest"] += 1
+                continue
+            if entry.suffix in (".jsonl", ".gz"):
+                # A `.jsonl` is machine-written and read back (the reflection root's
+                # `iv-metrics.jsonl`); a `.gz` is already an archive. Neither is a report this
+                # rung may re-archive, and no `.jsonl` here is a dated report by name.
+                out["held_no_date"] += 1
+                per["held_no_date"] += 1
+                continue
+            if not PIPELINE_REPORT_DATED_NAME_RX.search(fname):
+                # A name with no date is a pointer, an index or a live scratch file: unbounded
+                # is the honest word for `signals-inflight.md`, and it is named on #4843 rather
+                # than archived here on a guess.
+                out["held_no_date"] += 1
+                per["held_no_date"] += 1
+                continue
+            out["candidates"] += 1
+            per["candidates"] += 1
+            try:
+                st = entry.stat()
+            except OSError as exc:
+                out["write_errors"] += 1
+                per["write_errors"] += 1
+                print(f"  ! skip {entry.name}: {exc}", file=sys.stderr)
+                continue
+            if (now - st.st_mtime) / 86400.0 <= horizon:
+                out["kept_by_horizon"] += 1
+                per["kept_by_horizon"] += 1
+                continue
+            gz = entry.parent / (entry.name + ".gz")
+            if gz.exists():
+                # Done work either way, and never re-written: an archive is a snapshot of the
+                # bytes that were there when it was made, so a `.gz` NEWER than its original —
+                # a report restored or rewritten after archiving — is a fact about the archive,
+                # not a reason to rewrite it. Both pair shapes are ONE skip, counted once, and
+                # the original is never unlinked here, so nothing is lost by leaving it.
+                out["skipped_already_archived"] += 1
+                per["skipped_already_archived"] += 1
+                continue
+            out["bytes"] += st.st_size
+            per["bytes"] += st.st_size
+            if not apply:
+                out["archived"] += 1
+                per["archived"] += 1
+                continue
+            try:
+                with entry.open("rb") as src, gzip.open(gz, "wb") as dst:
+                    shutil.copyfileobj(src, dst)
+                # Round-trip before the count: an archive that cannot be read back is not an
+                # archive. And this is the whole reason the `path.unlink()` that follows the
+                # same read at store 2 (:1094) does NOT follow this one.
+                with gzip.open(gz, "rt", encoding="utf-8", errors="replace") as fh:
+                    fh.read()
+            except Exception as exc:
+                gz.unlink(missing_ok=True)
+                out["write_errors"] += 1
+                per["write_errors"] += 1
+                print(f"  ! skip {fname}: could not archive: {exc}", file=sys.stderr)
+                continue
+            out["archived"] += 1
+            per["archived"] += 1
+            out["gz_bytes"] += gz.stat().st_size
+    return out
+
+
+def _pipeline_reports_line(p: dict) -> str:
+    """Store 36's line: one line, two directories, every count attributed to its root.
+
+    The label is cut by `tests/test_retention_sweep.py::_store_label` at the first "(" and at
+    " >", and what survives — `pipeline dated reports` — is the row's first cell in the shipped
+    skill and task #79's enumeration item, so both of those must read it the same way.
+    """
+    ref, skl = p["per_dir"][0], p["per_dir"][1]
+    label = f"  pipeline dated reports (reflection + skills root) >{p['horizon']}d"
+    head = (f"of {p['candidates']} dated file(s) "
+            f"({ref['candidates']} in reflection, {skl['candidates']} in skills), "
+            f"{p['kept_by_horizon']} held <{p['horizon']}d, "
+            f"{p['held_latest']} -latest held, {p['held_no_date']} unmatched held, "
+            f"{p['skipped_already_archived']} already archived")
+    if not (ref["candidates"] or skl["candidates"]):
+        return f"{label}: no dated reports yet"
+    verb = "archived" if p["apply"] else "would archive"
+    tail = (f" — {ref['archived']} {verb} in reflection, "
+            f"{skl['archived']} {verb} in skills, "
+            f"{p['bytes'] / 1024:.0f} KiB "
+            f"{'read' if p['apply'] else 'candidate'} (original kept, nothing deleted)")
+    if p["write_errors"]:
+        tail += f" ({p['write_errors']} would not write, left in place)"
+    return f"{label}: {head}{tail}"
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--apply", action="store_true",
@@ -8711,6 +8977,13 @@ def main() -> int:
     # than trusting the wording.
     print(_kg_quarantine_line(sweep_kg_quarantine(args.apply, now)))
     print(_entity_vectors_prev_line(sweep_entity_vectors_prev(args.apply, now)))
+    # Store 36 (#4843): the two dated-report roots the reflection and skills passes mint
+    # into, archived in place past 30 days and never deleted. Printed LAST and outside the
+    # refusal guard like the thirteen lines above it — appending rather than inserting keeps
+    # items 1-35 of task 79's enumeration where the positional guard reads them (#2862's
+    # reason, inherited through #2924, #3188, #3209, #3379, #3499, #3789, #3951, #4060,
+    # #4205, #4206, #4592, #4427, #4674 and #4767), and this is the 36th line.
+    print(_pipeline_reports_line(sweep_pipeline_reports(args.apply, now)))
     if refusal and args.apply:
         return NOT_PRODUCTION_EXIT
     return 0
