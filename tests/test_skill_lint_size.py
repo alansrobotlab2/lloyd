@@ -431,7 +431,15 @@ def test_every_uncapped_route_is_wired_at_its_call_site():
 #: the number `vault_round.skill_body_findings` refuses on. The item's target is
 #: `nightly-reflection-knowledge-write`, the sampled skill #2188 measured at the cap;
 #: the other four are the control, whose figures are recorded below.
-CAP_HEADROOM = {"nightly-reflection-knowledge-write": 90}
+#:
+#: 90 → 88 is #4829's fold, not a reflow: `## Step 2.5: Memory-index pre-flight` moved
+#: byte-identically to `skills/nightly-reflection-knowledge-write/step-2-5-memory-index-
+#: preflight.md` and the body kept a prose pointer, so 5 body lines became 2 (the pointer
+#: plus its following blank). The room the item exists to protect is unchanged and still
+#: 12 lines under the cap: 88 + an 8-line rule = 96 ≤ 100. Re-measure before editing it:
+#: `git -C ~/obsidian show HEAD:skills/nightly-reflection-knowledge-write/SKILL.md |
+#: ~/lloyd/.venvs/lloyd/bin/python -c "import sys;sys.path.insert(0,'/home/alansrobotlab/lloyd');from scripts import skill_lint as sl;print(sl.parse_frontmatter(sys.stdin.read())[1].strip(chr(10)).count(chr(10))+1)"`
+CAP_HEADROOM = {"nightly-reflection-knowledge-write": 88}
 
 #: The control figures, measured from the vault's COMMITTED bytes — the source the
 #: headroom node below already uses, for the reason it gives ("an in-flight edit by

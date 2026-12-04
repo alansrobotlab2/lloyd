@@ -23,6 +23,7 @@ import pytest
 
 from scripts import skill_activation as A
 from scripts.automod import state as S, vault_round as V
+from tests.skill_folder import disk_skill_folder, sections  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -527,8 +528,19 @@ def test_the_knowledge_write_skill_carries_a_memory_index_pre_flight():
     Run it with:
         .venvs/lloyd/bin/python -m pytest -m live_vault \\
             tests/test_vault_round_skill_gate.py -k pre_flight
+
+    Why it reads the skill FOLDER, not `SKILL.md` alone. #4829 folded this step's text out
+    of the body (3,148 B into `step-2-5-memory-index-preflight.md`) because the body sits
+    past `SKILL_BODY_CHAR_CAP` and can only shrink. That move keeps every property this
+    node grades, so the node reads the two halves separately: the ORDERING claim stays in
+    `SKILL.md` — the prose that sends the run to the step must still sit above the commit
+    it gates — and the step's CONTENT is graded over the span `splice_union` reassembles
+    for the step's own heading, which is section-scoped exactly as the old `text[pre:commit]`
+    slice was. A keyword parked under some other heading, in the body or in a sibling,
+    still lands outside it.
     """
-    text = (LIVE_VAULT / KNOWLEDGE_WRITE).read_text(encoding="utf-8")
+    skill = LIVE_VAULT / KNOWLEDGE_WRITE
+    text = skill.read_text(encoding="utf-8")
     body = SL.parse_frontmatter(text)[1].strip("\n")
     assert len(body.splitlines()) <= SL.MAX_BODY_LINES, (
         f"the pre-flight pushed the body to {len(body.splitlines())} lines; the "
@@ -538,7 +550,15 @@ def test_the_knowledge_write_skill_carries_a_memory_index_pre_flight():
     pre = text.index("Memory-index pre-flight")
     commit = text.index("## Step 3: Commit")
     assert pre < commit, "the pre-flight sits after the commit step it must gate"
-    step = text[pre:commit]
+
+    union = disk_skill_folder(skill.parent, encoding="utf-8")[1]
+    spans = {title: (body_start, body_end)
+             for title, _line_start, body_start, body_end in sections(union)}
+    moved = sorted(t for t in spans if t.startswith("Step 2.5: Memory-index pre-flight"))
+    assert moved, ("the step's text is not reachable as a section of the skill folder: "
+                   f"no heading of {sorted(spans)[:8]} is its own")
+    start, end = spans[moved[0]]
+    step = union[start:end]
 
     # Clause 3: it runs the validator over the whole index, and the commit is
     # forbidden on a report that is not ok — not "consider fixing".
@@ -550,6 +570,73 @@ def test_the_knowledge_write_skill_carries_a_memory_index_pre_flight():
     # goes to the detail file rather than into the line.
     assert "~/lloyd/tests/" in step, step
     assert "BYTE-IDENTICAL" in step and "lloyd/memory/<slug>.md" in step, step
+
+
+#: #4829 shed both nightly writers' tails to a sibling, measured with this module's own
+#: ruler (`V._skill_desc_and_body`, the one `skill_contract_findings` refuses on):
+#: `nightly-reflection-config` 77,528 body chars -> 21,160, and
+#: `nightly-reflection-knowledge-write` 32,047 -> 30,497. Re-measure with:
+#:     git -C ~/obsidian show HEAD:skills/nightly-reflection-config/SKILL.md \
+#:       | .venvs/lloyd/bin/python -c "import sys; from agent_mcp.skills import \
+#:         _parse_frontmatter; print(len(_parse_frontmatter(sys.stdin.read())[1]))"
+#: Both bodies are STILL over `SKILL_BODY_CHAR_CAP`, so the fold bought room for the
+#: nightly's appends by moving them somewhere the cap's growth arm does not police, not by
+#: getting either writer under the cap — which is why the ceiling below is a re-accretion
+#: rail and not a headroom figure.
+CONFIG_BODY_CEILING = 30_000
+
+
+#: The `nightly-reflection-config` body as the same ruler measured it the day #4829 was
+#: triaged and again at the start of its round: `SKILL.md` was 77,857 characters, of which
+#: `_skill_desc_and_body` scores 77,528 as body — 6.5x `SKILL_BODY_CHAR_CAP`, with the
+#: 58,457-byte `## Guardrails` tail sitting at the bottom of it. The clause this number
+#: serves is "the landed body is smaller than the pre-landing one", so the pre-landing one
+#: has to be written down somewhere; the node below tests the landed body against HALF of
+#: it, which a re-accretion of guardrail bullets onto `SKILL.md` would eventually break.
+CFG_PRE_FOLD_BODY_CHARS = 77_528
+
+
+def test_the_folded_writers_landed_under_the_size_gate_and_stay_there():
+    """#4829 clause 3: a fold that only shrinks is not refused, and the shed holds.
+
+    Two arms, one per half of the clause.
+
+    * `skill_contract_findings` compares the working tree to the vault's HEAD, so on a
+      committed tree it must report no `skill body size` row for either writer. That is
+      the shrink arm: the growth refusal fires on `new_body > CAP and new_body > old_body`,
+      so a body at 21,160 chars lands however far over 12,000 it sits — and the day this
+      row appears, the thing to read is the writer's own pointer, which says appends
+      belong in the sibling.
+    * `CONFIG_BODY_CEILING` is the re-accretion rail. The whole point of the fold is that
+      the config body stops growing at the end; if it is back over 30,000 chars, the tail
+      came home and the shed is gone, whatever the sibling says.
+    """
+    paths = [f"skills/{slug}/SKILL.md" for slug in
+             ("nightly-reflection-config", "nightly-reflection-knowledge-write")]
+    cfg_body = V._skill_desc_and_body(
+        (V.VAULT / paths[0]).read_text(encoding="utf-8"))[1]
+    assert cfg_body * 2 < CFG_PRE_FOLD_BODY_CHARS, (
+        f"the config body is {cfg_body} chars against the {CFG_PRE_FOLD_BODY_CHARS} it "
+        "measured before #4829's fold — the clause is that the landed body is SMALLER "
+        "than the pre-landing one, and at less than half of it the shed is real")
+    rows = V.skill_contract_findings(paths)
+    size_rows = [r for r in rows if r.get("gate") == "skill body size"]
+    assert not size_rows, (
+        "the landing gate would now refuse one of the folded writers on body size: "
+        + str(size_rows))
+    for rel in paths:
+        text = (V.VAULT / rel).read_text(encoding="utf-8", errors="replace")
+        body_chars = V._skill_desc_and_body(text)[1]
+        if rel.endswith("nightly-reflection-config/SKILL.md"):
+            assert body_chars <= CONFIG_BODY_CEILING, (
+                f"{rel} is {body_chars} body chars against the {CONFIG_BODY_CEILING} "
+                "re-accretion ceiling #4829 set after folding its 58,457-byte "
+                "## Guardrails tail into guardrails.md — the nightly is writing its "
+                "guardrails back into SKILL.md instead of into the sibling")
+        assert body_chars > V.SKILL_BODY_CHAR_CAP, (
+            f"{rel} is {body_chars} body chars, under the {V.SKILL_BODY_CHAR_CAP} the "
+            "growth arm of this gate polices, which means the writer's pointer prose about "
+            "being past the cap is now false and needs its reason rewritten")
 
 
 def test_the_enforce_comment_names_the_doc_by_the_path_this_file_resolves():

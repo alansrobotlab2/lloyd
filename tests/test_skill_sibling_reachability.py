@@ -50,6 +50,7 @@ from __future__ import annotations
 
 import ast
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -973,7 +974,10 @@ sys.path.insert(0, str(ROOT))
 from tests.skill_sibling_reachability import (  # noqa: E402
     INDEX_BULLET_RE, folder_violations, missing_index_files, pointer_rows,
     publishes_reachability_claim, unreachable)
-from tests.skill_folder import splice_union  # noqa: E402
+# `sections` is aliased: two nodes above bind a LOCAL name `sections`, and shadowing the
+# ruler these nodes read the folder through is exactly the two-names-for-one-thing this
+# corpus keeps filing itself.
+from tests.skill_folder import sections as folder_sections, splice_union  # noqa: E402
 SKILL_DIR = SKILLS_DIR / "autonomy-data-pipeline"
 SKILL = SKILL_DIR / "SKILL.md"
 
@@ -1141,3 +1145,251 @@ def _skill_folders() -> tuple[dict[str, Path], dict[str, list[str]]]:
         if publishes_reachability_claim(main):
             claiming[folder.name] = folder
     return claiming, census
+
+
+# ── #4829: the two nightly writers' tails folded to a reachable sibling ──────────
+#: Both writers append their own guardrails to themselves every night, and both bodies
+#: sit past `vault_round.SKILL_BODY_CHAR_CAP = 12_000`, where
+#: `skill_contract_findings` refuses any landing that GROWS an over-cap body
+#: (`new_body > CAP and new_body > old_body`). So the only direction prose can move in
+#: those files is out, and #4829 moved the two tails that had accreted furthest:
+#:
+#: * `nightly-reflection-config/SKILL.md` — `## Guardrails` from line 316 to EOF,
+#:   58,457 bytes of a 78,348-byte file, into `guardrails.md`;
+#: * `nightly-reflection-knowledge-write/SKILL.md` — `## Step 2.5: Memory-index
+#:   pre-flight` at line 84, 3,148 bytes of a 32,789-byte file, into
+#:   `step-2-5-memory-index-preflight.md`.
+#:
+#: The shas below are the two vault commits that did it, one per skill, each holding that
+#: file's fold and its pointer together. They are recorded so the verbatim comparison
+#: reads two IMMUTABLE blobs (`<sha>^:SKILL.md` against `<sha>:<sibling>`): the sibling is
+#: the file the nightly appends to next, so a byte comparison against the working tree
+#: would be the #2173 failure this corpus keeps naming — red the morning after, for a
+#: write that was allowed. What stays live-checked is what must stay true: the body's
+#: pointer, the index, and the rules that have to be reachable from the folder.
+CFG_FOLD = "ade619f91"
+KW_FOLD = "a4adb6ff2"
+
+CFG_SKILL, CFG_GUARDRAILS = "nightly-reflection-config", "guardrails.md"
+KW_SKILL, KW_PREFLIGHT = "nightly-reflection-knowledge-write", \
+    "step-2-5-memory-index-preflight.md"
+KW_PREFLIGHT_HEADING = ("## Step 2.5: Memory-index pre-flight — BEFORE the Step 3 "
+                        "commit (#2173)")
+
+
+def _vault_show(rev_and_path: str) -> str:
+    """`git -C ~/obsidian show <rev:path>`'s stdout, failing by naming the command."""
+    shown = subprocess.run(["git", "-C", str(VAULT), "show", rev_and_path],
+                           capture_output=True, text=True, timeout=60)
+    assert shown.returncode == 0, (
+        f"`git -C {VAULT} show {rev_and_path}` failed: {shown.stderr[:160]} — a fold sha "
+        "whose blobs cannot be read makes the verbatim claim uncheckable, so re-measure "
+        "the fold commit and re-record it rather than dropping the assertion")
+    return shown.stdout
+
+
+def _after_front_matter(text: str) -> str:
+    """`text` past a leading `---` block, with the blank line that follows it removed.
+
+    The shape is what a skill sibling looks like once house front matter is added: the
+    moved section, untouched, from its own heading to EOF.
+    """
+    if not text.startswith("---"):
+        return text
+    end = text.find("\n---\n", 3)
+    assert end != -1, "front matter never closes"
+    return text[end + 5:].lstrip("\n")
+
+
+def _fold_sha(sha: str, what: str) -> str:
+    assert len(sha) >= 7 and all(c in "0123456789abcdef" for c in sha), (
+        f"{what}'s vault fold commit is not recorded here (recorded: {sha!r}); the "
+        "verbatim arm of this node reads it out of vault history")
+    return sha
+
+
+def _normalized(text: str) -> str:
+    """Lower-cased, emphasis stripped, every run of whitespace collapsed to one space."""
+    return " ".join(text.replace("**", "").lower().split())
+
+
+def _blocks_naming(text: str, needle: str) -> list[str]:
+    """Every list item or paragraph of `text` that mentions `needle`, continuation joined.
+
+    A skill's prose is hard-wrapped at ~80 columns — the `## Files in this skill` bullets
+    in this very corpus are — so the sentence saying WHEN to read a sibling normally lands
+    two or three lines below the line that names its stem. Matching on one physical line
+    would grade a pointer that says exactly the right thing as a filename with no
+    instruction, which is why `tests/test_config_edit_guard.py` joins bullets before it
+    matches too. A block runs from the matching line to the first blank line, the next
+    list item, or the next heading.
+    """
+    lines = text.split("\n")
+    blocks = []
+    for i, line in enumerate(lines):
+        if needle not in line:
+            continue
+        end = i + 1
+        while end < len(lines) and lines[end].strip():
+            nxt = lines[end]
+            if nxt.startswith("#") or re.match(r"^\s*(?:[-*]|\d+\.)\s", nxt):
+                break
+            end += 1
+        blocks.append(" ".join(lines[i:end]))
+    return blocks
+
+
+def test_the_config_guardrails_fold_moved_the_tail_verbatim_into_a_sibling():
+    """#4829 clauses 1 and 3: config's guardrail tail left the body and arrived whole.
+
+    `## Guardrails` must not start a line in `SKILL.md` any more — the section that spent
+    58,457 bytes at the end of a writer's file, where every nightly append landed, is the
+    section this fold moved. `guardrails.md` holds it with NO title stub above it: its
+    first heading is the moved heading itself, which is what keeps the heading from
+    existing twice in the folder (#4307's precedent folded with a stub; #4829 ruled
+    against one here, and the rule that made a stub mandatory is
+    `PIPELINE_MAP_HEADINGS` above, scoped to `autonomy-data-pipeline` and pointing the
+    other way).
+
+    The byte comparison is between two vault blobs, not a blob and the live file, for the
+    reason in the constant above: `guardrails.md` is exactly the file the next #40 run
+    appends to.
+    """
+    sha = _fold_sha(CFG_FOLD, CFG_SKILL)
+    folder = SKILLS_DIR / CFG_SKILL
+    main = (folder / "SKILL.md").read_text(encoding="utf-8", errors="replace")
+    assert not any(line.startswith("## Guardrails") for line in main.split("\n")), (
+        "`SKILL.md` starts a `## Guardrails` heading again, which is the re-accretion "
+        "this fold exists to stop — the section belongs in guardrails.md")
+
+    blocks = _blocks_naming(main, CFG_GUARDRAILS)
+    assert blocks, "the body never names the sibling, so no run of it is sent there"
+    assert any(re.search(r"\bread\b", _normalized(b)) for b in blocks), (
+        "no block naming the sibling states when to read it, so the pointer is a "
+        "filename and not an instruction: " + blocks[0][:140])
+
+    sibling = _after_front_matter((folder / CFG_GUARDRAILS).read_text(
+        encoding="utf-8", errors="replace"))
+    assert sibling.startswith("## Guardrails\n"), (
+        "the sibling's first heading is not the moved `## Guardrails` heading — a title "
+        "stub or a reworded heading is a second copy of the section's name")
+
+    before = _after_front_matter(_vault_show(f"{sha}^:skills/{CFG_SKILL}/SKILL.md"))
+    moved = before[before.index("## Guardrails"):]
+    at_fold = _after_front_matter(_vault_show(f"{sha}:skills/{CFG_SKILL}/{CFG_GUARDRAILS}"))
+    assert at_fold == moved, (
+        f"the fold did not move the tail byte-identically: {len(moved)} bytes of "
+        f"`SKILL.md` at {sha}^ against {len(at_fold)} bytes of {CFG_GUARDRAILS} at {sha}")
+    assert moved in sibling, (
+        "the tail that moved out of `SKILL.md` is no longer verbatim in the sibling — a "
+        "later edit rewrote it, and the fold's verbatim claim needs re-measuring")
+
+
+def test_the_config_body_sends_the_run_to_the_sibling_before_it_changes_anything():
+    """#4829 clause 2: the index orders the read, and new guardrails go into the sibling.
+
+    Two properties, both about what a #40 run is told to do, because a folded section the
+    run never reads is a guardrail that silently stopped applying:
+
+    * `## Files in this skill` indexes `guardrails.md`, and `## Data Load` orders the run
+      to read it before Phase 1 applies anything — the section order is the sequence the
+      job follows, so `Data Load` has to sit above `Phase 1` for the ordering to mean
+      anything.
+    * Both the index bullet and the Data Load item say a guardrail this run learns is
+      appended to the SIBLING, and name `SKILL_BODY_CHAR_CAP` as the reason. Without that
+      sentence the nightly does what it has always done and appends to `SKILL.md`, where
+      the landing gate refuses the growth — the shed would re-accrete the next night and
+      the job would be rail'd again, which is the outcome #4663's owed-check named.
+
+    The reason is only true while the body is still over the cap, so that is asserted too,
+    measured with the gate's own ruler rather than a copy of its expression.
+    """
+    folder = SKILLS_DIR / CFG_SKILL
+    main = (folder / "SKILL.md").read_text(encoding="utf-8", errors="replace")
+    spans = {title: (body_start, body_end)
+             for title, _line, body_start, body_end in folder_sections(main)}
+    files_index = main[slice(*spans["Files in this skill"])]
+    assert CFG_GUARDRAILS in files_index, (
+        "the `Files in this skill` index does not list the sibling: an index that names "
+        "some files and not others is the instruction a run follows selectively")
+    data_load = main[slice(*spans["Data Load"])]
+    assert f"skills/{CFG_SKILL}/{CFG_GUARDRAILS}" in data_load, (
+        "`## Data Load` never orders the sibling to be read")
+    assert "before applying any change" in data_load, (
+        "the Data Load item reads the guardrails without saying they precede the applying")
+    assert spans["Data Load"][1] <= spans["Phase 1: Config Improvements"][0], (
+        "`## Data Load` no longer precedes `## Phase 1`, so its ordering is prose and not "
+        "a sequence")
+
+    norm = _normalized(main)
+    assert "appended to that file" in norm, (
+        "nothing in the body tells the run where a NEW guardrail goes; the sibling is "
+        "read-only to a job that was never told")
+    assert "skill_body_char_cap" in norm, (
+        "the pointer states the destination without its reason, so the next author "
+        "'tidies' the guardrails back into SKILL.md")
+    from scripts.automod import vault_round as V
+    body_chars = V._skill_desc_and_body(main)[1]
+    assert body_chars > V.SKILL_BODY_CHAR_CAP, (
+        f"the body is {body_chars} chars, under the {V.SKILL_BODY_CHAR_CAP} cap the "
+        "pointer cites as its reason — rewrite the pointer's reason to the true one "
+        "(growth still refuses once the body is over the cap again), do not delete it")
+
+
+def test_the_knowledge_write_step_2_5_fold_left_its_pointer_above_the_commit_step():
+    """#4829 clause 4: §Step 2.5 moved, the pointer stayed where the gate needs it.
+
+    The step exists to stop the Step 3 commit, so what must survive the move is the
+    READING ORDER: the body's pointer sits above `## Step 3: Commit`, and the step's text
+    is verbatim in the sibling the pointer names. Two things stay in the body, pinned
+    here because both are easy to lose to a fold aimed at the heading below them:
+    `### 2a. USER.md Updates` and its `NRS_PROBE_BODY_BUDGET = 17,000` bound bullet, which
+    belongs to 2a and not to the pre-flight.
+
+    As in the config node, the byte comparison is between the two blobs the fold commit
+    wrote; the live sibling is checked for the heading and for the rules that have to be
+    reachable from the folder.
+    """
+    sha = _fold_sha(KW_FOLD, KW_SKILL)
+    folder = SKILLS_DIR / KW_SKILL
+    main = (folder / "SKILL.md").read_text(encoding="utf-8", errors="replace")
+    assert KW_PREFLIGHT_HEADING not in [ln for ln in main.split("\n")], (
+        "`SKILL.md` starts the `## Step 2.5: Memory-index pre-flight` heading again")
+    assert "## Step 3: Commit" in main, (
+        "the commit step this step gates is gone, so the ordering below proves nothing")
+    assert main.index(KW_PREFLIGHT) < main.index("## Step 3: Commit"), (
+        "the pointer to the pre-flight sits after the commit step it exists to gate")
+    for stayed in ("### 2a. USER.md Updates", "NRS_PROBE_BODY_BUDGET = 17,000"):
+        assert stayed in main, f"{stayed} belongs to `### 2a` and had to stay in the body"
+
+    kw_spans = {title: (body_start, body_end)
+                for title, _line, body_start, body_end in folder_sections(main)}
+    files_index = main[slice(*kw_spans["Files in this skill"])]
+    assert KW_PREFLIGHT in files_index, (
+        "the sibling is not in `## Files in this skill`, so the run that follows the "
+        "index never learns the pre-flight moved")
+    norm = _normalized(main)
+    assert "goes into that file" in norm and "skill_body_char_cap" in norm, (
+        "the body does not tell the next writer that a new pre-flight rule goes into the "
+        "sibling, and why: the append that 'helpfully' lands in SKILL.md is refused")
+
+    sibling = _after_front_matter((folder / KW_PREFLIGHT).read_text(
+        encoding="utf-8", errors="replace"))
+    assert sibling.startswith(KW_PREFLIGHT_HEADING + "\n"), (
+        "the sibling's first heading is not the moved `## Step 2.5` heading itself")
+    before = _after_front_matter(_vault_show(f"{sha}^:skills/{KW_SKILL}/SKILL.md"))
+    start = before.index(KW_PREFLIGHT_HEADING)
+    moved = before[start:before.index("## Step 3: Commit", start)].rstrip("\n") + "\n"
+    at_fold = _after_front_matter(_vault_show(f"{sha}:skills/{KW_SKILL}/{KW_PREFLIGHT}"))
+    assert at_fold == moved, (
+        f"the fold did not move the section byte-identically: {len(moved)} bytes at "
+        f"{sha}^ against {len(at_fold)} bytes of {KW_PREFLIGHT} at {sha}")
+    assert moved in sibling, (
+        "the pre-flight text that moved out of `SKILL.md` is no longer verbatim in the "
+        "sibling — a later edit rewrote it, and the fold's verbatim claim needs "
+        "re-measuring")
+    for rule in ("scripts/memory/validate_memory_index.py --mode full", '"ok": false',
+                 "FORBIDDEN", "2026-10-04", "~/lloyd/tests/", "BYTE-IDENTICAL",
+                 "lloyd/memory/<slug>.md"):
+        assert rule in sibling, (
+            f"the sibling lost `{rule}`, which the run is told to obey by pointer alone")

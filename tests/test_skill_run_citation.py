@@ -20,6 +20,7 @@ import re
 import pytest
 from pathlib import Path
 
+from tests.skill_folder import disk_skill_folder  # noqa: E402
 
 _ROOT = Path(__file__).resolve().parent.parent
 _spec = importlib.util.spec_from_file_location(
@@ -244,11 +245,21 @@ def test_the_writer_facing_run_id_clause_carries_the_horizon():
     writer needs (30, the constant's name, the task that deletes), and the point is that
     the sentence telling a model to name an id is the sentence that must also tell it the
     id expires — 15 dangling ids were in this corpus the day #3299 counted.
+
+    Why the window is taken across the skill FOLDER and not across `SKILL.md` alone.
+    #4829 folded this skill's whole `## Guardrails` tail (58,457 B, the clause included)
+    into `guardrails.md` beside it, which is where a guardrail belongs once the body is
+    past the growth cap the fold exists to satisfy. Reading `SKILL.md` alone would make
+    this node go red on a fold that left the writer's instructions untouched: the run
+    still meets this sentence, because the body's pointer sends it to the sibling and the
+    sibling holds the text verbatim. `disk_skill_folder` splices each sibling's section
+    in beneath the heading it shares, so this is the prose the job reads, section-scoped —
+    the same widening #4192 made for the four `skills/retrieval-eval` readers.
     """
-    skill = Path.home() / "obsidian" / "skills" / "nightly-reflection-config" / "SKILL.md"
-    if not skill.is_file():
+    folder = Path.home() / "obsidian" / "skills" / "nightly-reflection-config"
+    if not (folder / "SKILL.md").is_file():
         pytest.skip("no vault on this box")
-    body = skill.read_text(encoding="utf-8", errors="replace")
+    body = disk_skill_folder(folder, encoding="utf-8")[1]
     i = body.find("a dated run id")
     assert i >= 0, "the clause that tells a writer to name a dated run id has moved"
     window = body[max(0, i - 700): i + 1400]
