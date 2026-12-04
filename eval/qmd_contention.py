@@ -41,8 +41,16 @@ its own creation time in UTC and given back any whole day its stamps hide.
 
 Reads those logs, writes only what `--json` names. Stdlib plus `stat(1)`.
 
+A figure is a function of the window it was cut to, and the rotated read is a shrinking
+window: `--window-start`/`--window-end` (ISO UTC, closed interval) bound the joined rows
+before the join is priced, and both bounds are recorded in the `--json` output, so a card's
+headline window is a command rather than somebody's hand-held filter (#4856). `--json`
+naming a `.jsonl` path writes one sorted-keys line per run, which is the form a witness
+committed beside the card takes.
+
     .venvs/lloyd/bin/python eval/qmd_contention.py --json out.json \\
-          --daemon-log-glob ~/lloyd-data/logs/services/agent-qmd-daemon.err\\*
+          --daemon-log-glob ~/lloyd-data/logs/services/agent-qmd-daemon.err\\* \\
+          --window-start 2026-11-10T00:02Z --window-end 2026-11-27T10:42Z
 """
 from __future__ import annotations
 
@@ -236,6 +244,35 @@ def read_daemon_rows(patterns: list[str], *, first_day: dt.date | None = None) -
     return rows
 
 
+def parse_utc(s: str) -> dt.datetime:
+    """An ISO-8601 instant read as UTC — the clock the daemon log is written in.
+
+    A bare date/time with no offset is taken as UTC rather than the machine's zone,
+    because the half of the join these bounds cut is undated-but-UTC and the runner's
+    local stamps are already placed by `RUNNER_TZ` on their own. `fromisoformat` would
+    accept a `+09:00` and mean it; that is the caller's choice, not a default.
+    """
+    d = dt.datetime.fromisoformat(s.strip().replace("Z", "+00:00"))
+    return d if d.tzinfo is not None else d.replace(tzinfo=dt.timezone.utc)
+
+
+def window_rows(rows: list[dict], *, start: dt.datetime | None = None,
+                end: dt.datetime | None = None) -> list[dict]:
+    """The rows inside the closed interval `[start, end]`, in clock order.
+
+    Bounding happens after the join and before `analyse`, on purpose: `analyse` prices a
+    pin's duty cycle against the span of the rows it is given, so a window has to be a set
+    of rows rather than a filter applied to the finished figures. Without this the CLI
+    could only ever report the whole rotated read — 921,166 rows over 2,203 pin windows on
+    this box as at 2026-12-04 — and the card's 418.6 h / 352,281-row window existed only
+    as a filter someone ran by hand, which is the defect #4856 is about.
+    """
+    if start is None and end is None:
+        return list(rows)
+    return [r for r in rows
+            if (start is None or r["ts"] >= start) and (end is None or r["ts"] <= end)]
+
+
 def parse_pin_windows(text: str) -> list[tuple]:
     """(start, end) of every regression check, from its 'measuring' line to its verdict.
 
@@ -349,19 +386,37 @@ def main(argv=None) -> int:
                     help="UTC date for a generation whose filesystem records no creation "
                          "time (stat's %%W is 0 there); generations that do record one "
                          "are dated from it and ignore this")
-    ap.add_argument("--json", default=None)
+    ap.add_argument("--window-start", default=None, metavar="ISO-UTC",
+                    help="ignore joined rows before this instant, e.g. 2026-11-10T00:02Z. "
+                         "A card's figures are a function of its window, and the rotated "
+                         "log no longer reaches it: bound the run to re-derive, and the "
+                         "gap against the committed witness is the rotation's loss "
+                         "(#4856)")
+    ap.add_argument("--window-end", default=None, metavar="ISO-UTC",
+                    help="ignore joined rows after this instant, e.g. 2026-11-27T10:42Z")
+    ap.add_argument("--json", default=None,
+                    help="where to write the report; a `.jsonl` path writes one "
+                         "sorted-keys line per run, which is the form a committed "
+                         "witness beside a card takes")
     a = ap.parse_args(argv)
     patterns = a.daemon_log_glob or []
     patterns += a.daemon_log or ([str(DAEMON_LOG)] if not a.daemon_log_glob else [])
     first_day = dt.date.fromisoformat(a.first_day) if a.first_day else None
     rows = read_daemon_rows(patterns, first_day=first_day)
+    start = parse_utc(a.window_start) if a.window_start else None
+    end = parse_utc(a.window_end) if a.window_end else None
+    rows = window_rows(rows, start=start, end=end)
     wins = parse_pin_windows(Path(a.regression_log).read_text(errors="replace"))
     out = analyse(rows, wins)
     out["daemon_logs"] = [str(p) for p in patterns]
+    out["window_utc"] = {"start": start.isoformat() if start else None,
+                         "end": end.isoformat() if end else None}
     print(json.dumps(out, indent=1, default=str))
     if a.json:
-        Path(a.json).parent.mkdir(parents=True, exist_ok=True)
-        Path(a.json).write_text(json.dumps(out, indent=1, default=str))
+        p = Path(a.json)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps(out, default=str, sort_keys=True) + "\n"
+                     if p.suffix == ".jsonl" else json.dumps(out, indent=1, default=str))
     return 0
 
 

@@ -11,8 +11,10 @@ tags: [eval, measurements, qmd, gpu, automod, regression]
 `/query` row inside it is 2026-11-10T00:02:31.644Z and the last is
 2026-11-27T10:41:25.857Z: **418.6 h, 352,281 rows**, from **339** pinned-corpus
 regression windows. (The item this card answers quotes 418.7 h and 352,289 rows from
-the same window read an hour earlier off the then-current logs; both are in §5's table,
-and the difference is the row count growing, not a different join.)
+the same window read an hour earlier off the then-current logs. Those bytes are not in this
+repo — §6 lists the machine-readable reads that are, and none of them carries a row count —
+so the difference between the two reads is the count growing over an hour, not a different
+join.)
 **Inputs:** the production daemon's own log — `agent-qmd-daemon.err` plus its rotated
 generations, UTC stamps, no dates on any line — joined against
 `~/.local/state/lloyd-automod/regression.log`, which records each pinned check from its
@@ -79,7 +81,7 @@ against the premise.
 Production reaches `rerank` only on the recall's fallback path, on `vault_search`, and on
 backlog dedupe — since djev ranks the recall (#1336) it is not the common `vault_search`
 leg. In this window there were **624 rerank requests and 22 of them landed inside a pin**
-(the figure the item quotes from its own earlier read is 19; §5's table shows why the two
+(the figure the item quotes from its own earlier read is 19; §4's table shows why the two
 reads of the same window differ, and it is not a disagreement about the arm).
 Twenty-two numbers cannot carry a percentile: outside total p50 1033 ms / p95 2656 ms,
 inside total p50 1115 ms / p95 1369 ms, and the *leg* itself 807 ms outside against 815 ms
@@ -110,11 +112,13 @@ file.
 silence.** The old rule advanced the day only when the clock ran *backwards* by more than
 an hour; a 30 h silence advances the stamp by 6 h, so the silence is invisible by
 construction — a 90 h generation with one 30 h gap parsed to 51 h across 3 calendar days.
-And `main()` took one `--first-day` for what is four files, so at most one generation
+And `main()` took one `--first-day` for what is a rotated set of files, so at most one generation
 could be right in a concatenated read. Measured on this box: every generation read under
 that scheme landed 86,400 s off its own mtime, because seeding a *local* birth date is
-already a UTC day early and rotations land whenever a 10 MB file fills (`.err.1` was
-created 08:34Z, which is 00:34 the previous day here).
+already a UTC day early and rotations land whenever a 10 MB file fills: the generation read
+that day was created 08:34Z, which is 00:34 the previous day here. No `.err.N` **suffix** is
+named, because a suffix is renamed by every rotation and moves within days — §5 says how to
+find a generation by `stat -c %W` instead.
 
 The same window, three ways:
 
@@ -136,9 +140,18 @@ the boundary (2026-10-15 01:00 → 08:00Z, 2026-11-15 01:00 → 09:00Z) while
 
 ## 5. How an undated, rotated log was dated
 
-The daemon log has no date on any line, and supervisord rotates it at 10 MB, so this
-window is spread over **four generations** on this box right now (`.err.3` holds its
-2026-11-10 start; `.err` alone covers about 3 hours). What the join does per file now:
+The daemon log has no date on any line, and supervisord rotates it at 10 MB, so the window
+is spread over several rotated files — and *which* files, and how many, is a reading taken
+at one afternoon, not a fact about the card. **Dated at write (2026-12-04)** this box held
+**eight generations** (`agent-qmd-daemon.err` plus `.1` through `.7`), and the window's
+2026-11-10 start sat in **`.err.6`**, whose own dating is birth `2026-10-24T03:37:10Z` and
+last write `2026-11-22T00:55:34Z`. Locate that generation by running `stat -c %W %Y` over
+every `agent-qmd-daemon.err*` file — by creation time, never by the `.err.N` **suffix**, which is
+renamed on every rotation and here moves every 1.9 to 3.0 days. This card's earlier wording
+named a count of generations and a numbered suffix, and by the time it was checked both had
+already moved; that is why the sentence above is dated rather than present-tense, and why
+§6's re-run names its window instead of inheriting whatever the log happens to still hold.
+What the join does per file now:
 
 - the generation's **creation time in UTC** — `stat -c %W`, the field `os.stat()` does not
   expose on this interpreter even where the volume records one — is the date of its first
@@ -160,25 +173,56 @@ someone chose, and nobody could re-derive it. Now the date is in the filesystem.
 
 ```bash
 .venvs/lloyd/bin/python eval/qmd_contention.py \
-      --daemon-log-glob ~/lloyd-data/logs/services/agent-qmd-daemon.err* \
-      --json /tmp/qmd_gpu4_contention.json
+      --daemon-log-glob '/home/alansrobotlab/lloyd-data/logs/services/agent-qmd-daemon.err*' \
+      --window-start 2026-11-10T00:02Z --window-end 2026-11-27T10:42Z \
+      --json /tmp/qmd_gpu4_contention_rerun.jsonl
 ```
 
-Read-only, a few seconds per 10 MB generation. Two things to expect from a later run:
+Read-only, a few seconds per 10 MB generation. **The glob is quoted, and it has to be**:
+unquoted, the shell expands it into one argument per generation and the script exits 2 on
+`unrecognized arguments`, because `--daemon-log-glob` is append-only and takes one pattern —
+the script does its own expansion, which is what makes it read every rotated generation and
+date each from its own creation time (§5). **The two bounds are the figure**: without
+them the script analyses everything it can still read, which as at 2026-12-04 is 921,166
+rows over 2,203 pin windows and is not this card's window at all. Send the rerun somewhere
+scratch — a `--json` aimed at the witness path below overwrites the record. Two things to
+expect from a later run:
 
 **A shorter window, legitimately.** Each further rotation deletes days from the window's
-2026-11-10 end, so re-run a month out and it starts later and holds fewer rows. That is
-not a contradiction of this card; the row count, duty cycle and rerank-arm n are the
-figures that move, and the recall percentiles are the ones that do not.
+2026-11-10 end, so re-run a month out and the bounded command above starts later and holds
+fewer rows than the witness below. That is not a contradiction of this card; the row count,
+duty cycle and rerank-arm n are the figures that move, and the recall percentiles are the
+ones that do not. Diff the rerun against that witness and the gap is exactly the bytes the
+rotations have deleted, which is the honest way to discover the window has gone.
 
-**Nothing in `/tmp` to check it against.** `/tmp` on this box is **tmpfs**, so it holds no
-artifact across a reboot. The machine-readable rows for this card are written by the
-script's own `--json` to `$LLOYD_DATA/eval/qmd-contention-2026-11-27.json` (that is
-`~/lloyd-data/eval/`), and that tree is the running system's — outside git, not in this
-repo, deliberately. Do not go looking for a JSON under `/tmp`: the copy this card was
-drafted from was `/tmp/qmd_gpu4_contention.json` and it is gone, which is exactly why the
-`--json` route to `$LLOYD_DATA` exists and why the figures are on this page rather than
-in a file that cannot survive.
+**The witness is in git; nothing in `/tmp` is.** `/tmp` on this box is **tmpfs**, so it holds
+no artifact across a reboot. The machine-readable summary of *this card's window* is
+committed beside the card — one line of the rerun's `--json` output, since `--json` writes a
+single sorted-keys line per run when the path ends in `.jsonl`, which is the form that is
+committable and diffable — and
+`tests/test_qmd_contention.py::test_the_committed_witness_holds_every_figure_the_card_quotes`
+reads only those bytes, never the live log:
+
+```bash
+wc -c < eval/measurements/qmd-contention-gpu4-2026-11-27.jsonl
+# 1789
+```
+
+One line, 1,789 bytes, in this repo, sharing this card's history. Two other machine-readable
+reads of this window exist and neither is the card's set. `/tmp/qmd_gpu4_contention.json`,
+the ad-hoc copy this card was drafted from and whose disappearance an earlier version of this
+paragraph asserted, is in fact on disk at 2,490 B (mtime 2026-11-27 02:48) and has survived
+only because there has been no reboot to test the tmpfs caveat with; it is the −8 h against
+−7 h comparison §4's table was built from, and it is not this card's numbers — same 339 pin
+windows, but span 418.7 h with the rerank arms at 19 inside and 627 outside against this
+card's 418.6 h and 22 and 624, and it carries no row count at all, so it could not witness
+the headline figure even while it lasts. The other is the script's own `--json` at
+`$LLOYD_DATA/eval/qmd-contention-2026-11-27.json` (that is `~/lloyd-data/eval/`), the running
+system's tree, outside git deliberately: it was taken whole-log, so it reads 518,118 rows
+and 1,880 windows at duty 0.072 rather than this window's 352,281 rows and 339 at 0.0481.
+The tmpfs caveat therefore still stands — and now it has an exception worth naming: the
+committed `.jsonl` survives the reboot, the rotation and the reader, and nothing under
+`/tmp` or in `$LLOYD_DATA` does.
 
 ## 7. What is being decided with this
 
