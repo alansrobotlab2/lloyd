@@ -701,10 +701,13 @@ def test_a_probe_edit_on_the_folded_body_stays_under_the_gate_ceiling(tmp_path, 
     what makes the probe arm's silence a measurement; without it this node is the inert-check
     complaint `scripts/skill_lint.py` records against its own time rule.
 
-    Measured on the shipped bytes 2026-11-22, which is what the two arms are built from and
-    what the assertion window on the delta is for: the folded body is 10,322 chars, the probe
-    edit adds 1,493 and lands at 11,815 — 185 under the ceiling — and the control body reaches
-    12,026, past it.
+    Measured on the bytes this round shipped, 2026-12-04, which is what the two arms are
+    built from and what the assertion window on the delta is for: the body, after #4832
+    folded the `### NEVER pass `--apply`` rationale out to `step2-5-denominators.md`, is
+    10,472 chars, the probe edit adds 1,493 and lands at 11,965 — 35 under the ceiling —
+    and the control body reaches 12,026, past it. The margin is thin on purpose: 10,500 is
+    the tripwire, and the next edit to this body is meant to trip it into folding something
+    else out rather than quietly landing at 12,000.
     """
     import subprocess
 
@@ -1007,9 +1010,12 @@ def test_the_folded_skill_keeps_every_pointered_section_reachable():
     Three shapes are one assertion because all three make the same reader blind — a
     sibling that was never written, one that carries the section under a reworded
     heading (`splice_union` joins by title, so the prose lands in a tail append and a
-    section-scoped reader never sees it), and a heading left empty. The skill carries 17
-    `Full text:` pointers across 9 files, measured 2026-11-22, so the count assertion
-    below is what stops a fold that deleted every pointer reading as a pass.
+    section-scoped reader never sees it), and a heading left empty. The skill carries 18
+    `Full text:` pointers across 9 files, measured 2026-12-04 — #4832 folded the
+    `### NEVER pass `--apply`` rationale into `step2-5-denominators.md` and left the 18th
+    pointer where the reasoning used to sit, which is the count moving for the reason this
+    node exists to notice — so the count assertion below is what stops a fold that deleted
+    every pointer reading as a pass.
     """
     assert SKILL.is_file(), f"no {SKILL}: this module polices that file, so it reports"
     violations = folder_violations(SKILL_DIR)
@@ -1017,9 +1023,9 @@ def test_the_folded_skill_keeps_every_pointered_section_reachable():
         "the fold published in the skill's last line is not true of the folder:\n  "
         + "\n  ".join(violations))
     rows = pointer_rows(SKILL.read_text(encoding="utf-8"))
-    assert len(rows) == 17, (
-        f"the skill carries {len(rows)} `Full text:` pointers, expected 17 as measured "
-        "2026-11-22 — a different count means sections moved again, and this "
+    assert len(rows) == 18, (
+        f"the skill carries {len(rows)} `Full text:` pointers, expected 18 as measured "
+        "2026-12-04 — a different count means sections moved again, and this "
         "node's silence about a *missing* pointer is the hole to keep shut")
 
 

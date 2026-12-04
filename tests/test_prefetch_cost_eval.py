@@ -253,11 +253,18 @@ def test_the_pruned_arm_is_selectable_and_advertises_a_strict_subset() -> None:
     """Clause 1: the arm exists, is accepted by --arms, and its index is a strict subset.
 
     The set figures are the live library as this round measured it and do not move with
-    the event log: 209 skills and 11,951 characters of index for production, 140 skills
-    at PRUNE_ADVERTISE_TOP_N, so exactly 69 names stop being advertised and every one of
-    those 69 is still a production name. (#4765 is what moved the 208 this node was
+    the event log: 210 skills and 11,973 characters of index for production, 140 skills
+    at PRUNE_ADVERTISE_TOP_N, so exactly 70 names stop being advertised and every one of
+    those 70 is still a production name. (#4765 is what moved the 208 this node was
     written against: its weekly funnel-census writer landed
-    `skills/funnel-census-weekly`, the 209th active skill.)
+    `skills/funnel-census-weekly`, the 209th active skill. #4832 re-measured it at 210:
+    vault commit `7703f2587` landed `skills/tool-quality-weekly` on 2026-12-03 (#4828),
+    the 210th active skill — and the same commit added `autonomy/114-tool-quality-weekly.md`
+    with no `max_retries:` key, which is why the autonomy page's key-less count moved
+    seven to eight in this round. The pinned count is a tripwire and not a fact about
+    210: the day a skill lands is exactly the day the character figures below stop being
+    measurements, so a library change re-measures every figure here in the same commit
+    rather than deriving the count away and letting the prose go stale green.)
 
     The CHARACTER figure is deliberately NOT asserted to fall, and that is the round's
     most useful finding rather than a hedge: `skills.index.budget_chars: 12000` is
@@ -265,9 +272,9 @@ def test_the_pruned_arm_is_selectable_and_advertises_a_strict_subset() -> None:
     renderer immediately spends on descriptions for the survivors. Measured 2026-11-09
     over the live 30-day event log, the advertised index went 11,998 -> 11,999
     characters — the arm cut a third of the names and bought one character back — while
-    the system+tools prefix measured 68 tokens cheaper. Re-measured 2026-12-01 over the
-    209-skill library the two blocks are 11,951 (production) and 11,974 (pruned)
-    characters, so the pruned arm is still 23 characters LONGER and the finding holds.
+    the system+tools prefix measured 68 tokens cheaper. Re-measured 2026-12-03 over the
+    210-skill library the two blocks are 11,973 (production) and 11,974 (pruned)
+    characters, so the pruned arm is still 1 character LONGER and the finding holds.
     What that says about pruning as
     a prefill optimisation is the arm's first result, and the assertion below is what
     stops a future reader from claiming the cut bought space it did not buy.
@@ -275,15 +282,15 @@ def test_the_pruned_arm_is_selectable_and_advertises_a_strict_subset() -> None:
     assert ev.ARM_INJECTED_PRUNED in ev.ARMS, ev.ARMS
     prod, pruned = ev.advertised_skill_names(ev.ARM_INJECTED), \
         ev.advertised_skill_names(ev.ARM_INJECTED_PRUNED)
-    assert len(prod) == 209, f"the live library moved off the 209 #4765 re-measured: {len(prod)}"
+    assert len(prod) == 210, f"the live library moved off the 210 #4832 re-measured: {len(prod)}"
     assert len(pruned) == ev.PRUNE_ADVERTISE_TOP_N == 140, len(pruned)
     assert pruned < prod, f"the arm invented skills: {sorted(pruned - prod)}"
-    assert len(prod - pruned) == 69, sorted(prod - pruned)[:5]
+    assert len(prod - pruned) == 70, sorted(prod - pruned)[:5]
 
     prod_block, pruned_block = (ev.advertised_index_block(ev.ARM_INJECTED),
                                 ev.advertised_index_block(ev.ARM_INJECTED_PRUNED))
     assert prod_block and pruned_block, "the <available_skills> fence moved; the reader is blind"
-    assert len(prod_block.splitlines()) - len(pruned_block.splitlines()) == 69, \
+    assert len(prod_block.splitlines()) - len(pruned_block.splitlines()) == 70, \
         (len(prod_block.splitlines()), len(pruned_block.splitlines()))
     assert abs(len(pruned_block) - len(prod_block)) <= 0.02 * len(prod_block), (
         f"the char gap widened past the budget-refill effect "
@@ -392,8 +399,8 @@ def test_the_summary_reports_advertised_and_tail_populations_separately() -> Non
     assert prod["right_skill_reached_tail_n"] == 0
     assert prod["right_skill_reached_tail_rate"] is None, "an empty tail is not a rate of 0.0"
     assert prod["right_skill_reached_advertised_n"] == 2
-    assert prod["advertised_skill_count"] == 209, \
-        "the count the summary publishes is the live library, which #4765 moved to 209"
+    assert prod["advertised_skill_count"] == 210, \
+        "the count the summary publishes is the live library, which #4832 re-measured at 210"
 
     assert arm["right_skill_reached_tail_n"] == 1
     assert arm["tail_query_ids"] == [tail_q]
