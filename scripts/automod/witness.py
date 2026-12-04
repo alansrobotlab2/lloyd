@@ -508,6 +508,68 @@ def _declared_mirror_rel(target: Path, vault) -> "str | None":
     return None
 
 
+class _LaggingMirror(tuple):
+    """The probe's `(rel, blob_figure)` answer, plus the store's figure at the SAME reading.
+
+    A 2-tuple subclass on purpose. The route's contract is the pair #4502 shipped — `mirror
+    == (rel, wc)`, `mirror[1]`, and every assertion pinned to those all keep working — so the
+    lag arm adds a behaviour without teaching every caller a new shape. What it carries is the
+    figure the store measured at the instant the containment check was made against it: a
+    note that re-measured at print time would quote a store that had already appended again,
+    and the one sentence the lag wording is allowed to make is about the pair the probe
+    actually compared.
+    """
+
+    def __new__(cls, pair, live_wc: str):
+        self = tuple.__new__(cls, tuple(pair))
+        self.live_wc = live_wc
+        return self
+
+
+def _store_reading(path) -> "tuple[str, list[bytes]]":
+    """(`wc -l -c` figure, its lines as a list of byte strings) from ONE read, or ("", []).
+
+    Both halves come from a single `read()` because the lag guard asks two questions about the
+    store — is the blob behind on the count, and does the blob hold rows the store no longer
+    has — and those questions are only about one object if the bytes are the same bytes. Read
+    twice, an append landing in between makes the count say "behind" (taken first) while the
+    row check sees a store one row richer (taken second), which is the window #1717 and #772
+    exist to close, and the note would then print the older figure as if it were the certified
+    one. #4840 clause 3.
+
+    The line list is the cost: it is about the store's own size in memory, which `Counter`
+    needs for the duration of the probe. The alternative — streaming a comparison — would need
+    a second instrument for the figure, and the whole point here is that there is one.
+    """
+    import subprocess
+    with open(path, "rb") as fh:
+        raw = fh.read()
+    out = subprocess.run(["wc", "-l", "-c"], input=raw, capture_output=True, timeout=60)
+    bits = (out.stdout or b"").decode(errors="replace").split()
+    if out.returncode != 0 or len(bits) != 2:
+        return "", []
+    return " ".join(bits), raw.split(b"\n")
+
+
+def _blob_rows_all_in_store(vault: Path, rel: str, live_lines: list) -> bool:
+    """Does every line of `HEAD:<rel>` still appear in the store's own lines?
+
+    Multiset difference, not set difference: a blob holding two copies of a row the store holds
+    once is AHEAD of the store, and a set test would call that clean. Empty input means the
+    store was never read, which certifies nothing. The lines come from `_store_reading`, so this
+    is the same reading whose figure the note prints.
+    """
+    from collections import Counter
+    import subprocess
+    if not live_lines:
+        return False
+    blob = subprocess.run(["git", "-C", str(vault), "show", f"HEAD:{rel}"],
+                          capture_output=True, timeout=120).stdout
+    if not blob:
+        return False
+    return not (Counter(blob.split(b"\n")) - Counter(live_lines))
+
+
 def _committed_mirror_blob(target, artifact_dir: str = B.WITNESS_ARTIFACT_DIR):
     """(`vault-relative mirror`, `wc -l -c` of its HEAD blob) — or None.
 
@@ -547,24 +609,41 @@ def _committed_mirror_blob(target, artifact_dir: str = B.WITNESS_ARTIFACT_DIR):
         wc, _ = B._blob_figure(vault, "HEAD", rel)
         if not wc:
             return None
-        with open(tgt, "rb") as fh:
-            out = subprocess.run(["wc", "-l", "-c"], stdin=fh, capture_output=True,
-                                 timeout=60)
-        bits = (out.stdout or b"").decode(errors="replace").split()
-        if out.returncode != 0 or len(bits) != 2:
+        live_wc, live_lines = _store_reading(tgt)
+        if not live_wc:
             return None
         want = wc.split()
-        if len(want) != 2 or [int(bits[0]), int(bits[1])] != [int(want[0]),
-                                                             int(want[1])]:
+        if len(want) != 2:
             return None
+        if live_wc == " ".join(want):
+            return (rel, wc)
+        # #4840: the lag. The vault commits this mirror nightly and the store appends all
+        # day, so at nearly every instant a person or a job asks the question the blob is
+        # BEHIND, exact equality is False, and the route #4502 built to stop a demand
+        # ordering bytes git already holds fired only in the minutes after a sync. A lag is
+        # accepted when the blob holds no row the store has lost — the guard below is the
+        # same one exact equality bought, since a mirror that kept a pruned `LEDGER_LOST`
+        # or `DISAGREEING` row fails it and still answers None — and a byte-prefix test is
+        # NOT used, because `sync_durable_copy` appends the latest row per key in sync-visit
+        # order rather than copying the ledger, so the real blob is not a prefix of the real
+        # store at any lag (first differing line 170 of 1,015 at triage). Both checks below are
+        # answered from `live_lines`, the same bytes whose figure the note prints.
+        if int(want[0]) >= int(live_wc.split()[0]):
+            # Not behind, so not a lag: same row count with different bytes means a row
+            # CHANGED rather than a row was appended, and a mirror holding more rows than
+            # the store is a mirror that has something the store does not. Either way this
+            # arm has nothing to certify and the ladder is the answer, as it was today.
+            return None
+        if not _blob_rows_all_in_store(vault, rel, live_lines):
+            return None
+        return _LaggingMirror((rel, wc), live_wc)
     except Exception:
         # A probe that cannot read git, the vault or the store owes no claim about
         # committed bytes; the ladder below is the answer that stays true either way.
         return None
-    return (rel, " ".join(wc.split()))
 
 
-def _mirror_blob_demand(path, rel: str, wc: str) -> str:
+def _mirror_blob_demand(path, rel: str, wc: str, live: str = "") -> str:
     """The owed note for an over-bound store whose bytes the vault already commits.
 
     Nothing is owed but a read: `git show HEAD:<rel> | wc -l -c` is runnable exactly as
@@ -574,21 +653,47 @@ def _mirror_blob_demand(path, rel: str, wc: str) -> str:
     that stops reproducing the figure must still send the reader to an extract rather than
     to the store.
 
-    Two wordings again, by budget, for the #2382/#3894 reason: `clean_clauses` truncates
+    `live`, when given, is the store's own `wc -l -c` as the probe measured it, and it marks
+    the LAG form: the blob is behind the store, so the two figures in the note are different
+    numbers and the note has to say which is which. Quoting the blob alone there would hand
+    a reader a smaller figure than the store's and ask them to prove a live number off it —
+    the defect #2954 was filed for, arriving by a new route instead of an extract. An empty
+    `live` is #4502's synced form and prints exactly as it did before.
+
+    Two wordings per form, by budget, for the #2382/#3894 reason: `clean_clauses` truncates
     FROM THE END, and what falls off a long path would be that fallback. Empty string means
     neither form fits, and the caller then keeps the destination it had — the same rung
     #3942's swap stands on, which is what makes the probe's answer advice rather than a
     demand that silently eats the item's own prose.
     """
     cmd = f"git show HEAD:{rel} | wc -l -c"
-    roomy = (f"`{path}` is over the WITNESS_MAX_BYTES = {B.WITNESS_MAX_BYTES:,} byte "
+    ceiling = f"{B.WITNESS_MAX_BYTES:,}"
+    if live:
+        # Both figures, both labels, and the one relation the probe actually certified:
+        # containment of rows, not equality of bytes.
+        roomy = (f"`{path}` over the WITNESS_MAX_BYTES = {ceiling} ceiling needs no "
+                 f"extract: the vault commits it at `{rel}`, whose HEAD blob lags it by "
+                 f"appended rows — `{cmd}` -> `{wc}` against the store's `{live}` — and "
+                 f"every row that blob holds is still in the store, so a figure it "
+                 f"reproduces is a figure the store reproduced. Prefer an extract under "
+                 f"it; if the figure cannot be reproduced under it, say so rather than "
+                 f"ordering the store.")
+        if len(roomy) <= B.CLAUSE_MAX_CHARS:
+            return roomy
+        compact = (f"`{path}` over WITNESS_MAX_BYTES = {ceiling}: no extract owed. The "
+                   f"vault commits it at `{rel}`, blob lags store: `{cmd}` -> `{wc}` vs "
+                   f"`{live}`; every blob row is still in the store. Prefer an extract "
+                   f"under it; if the figure cannot be reproduced under it, say so rather "
+                   f"than ordering the store.")
+        return compact if len(compact) <= B.CLAUSE_MAX_CHARS else ""
+    roomy = (f"`{path}` is over the WITNESS_MAX_BYTES = {ceiling} byte "
              f"ceiling and needs no extract: the vault already commits it at `{rel}`, "
              f"where the figure quoted going forward is the blob's — `{cmd}` -> `{wc}`. "
              f"Prefer an extract under it; if the figure cannot be reproduced under it, "
              f"say so rather than ordering the store.")
     if len(roomy) <= B.CLAUSE_MAX_CHARS:
         return roomy
-    compact = (f"`{path}` over WITNESS_MAX_BYTES = {B.WITNESS_MAX_BYTES:,}: do not order "
+    compact = (f"`{path}` over WITNESS_MAX_BYTES = {ceiling}: do not order "
                f"it whole. The vault already commits it at `{rel}`, so the figure is the "
                f"blob's — `{cmd}` -> `{wc}` — no new extract is owed; if the figure "
                f"cannot be reproduced there, say so rather than ordering the store.")
@@ -1031,7 +1136,12 @@ def _over_bound_extract_demand(path, artifact_dir: str = B.WITNESS_ARTIFACT_DIR,
     # below runs untouched, byte for byte as the four #3942 nodes pin it.
     mirror = B._committed_mirror_blob(target, artifact_dir)
     if mirror is not None:
-        demanded = B._mirror_blob_demand(path, mirror[0], mirror[1])
+        # A lagging answer carries the store's figure measured at the reading the probe
+        # certified, and the note has to print it beside the blob's (#4840). A plain 2-tuple
+        # — #4502's synced answer, or the probe a test installs — carries none, and the
+        # synced wording is the one that shipped.
+        demanded = B._mirror_blob_demand(path, mirror[0], mirror[1],
+                                        getattr(mirror, "live_wc", ""))
         if demanded:
             return demanded
     # #2513: the same name rule as the under-bound clause, because the over-bound

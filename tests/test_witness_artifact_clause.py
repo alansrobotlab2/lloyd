@@ -4825,8 +4825,15 @@ def _mirror_fixture(tmp_path, monkeypatch, *, module: str = "scripts.skill_verdi
                     store_name: str = "verdicts.jsonl",
                     mirror_rel: str = _MIRROR_REL,
                     mirror_body: str = _MIRROR_BODY, commit_mirror: bool = True,
-                    dirty: bytes = b"", siblings: tuple[str, ...] = ()):
+                    dirty: bytes = b"", siblings: tuple[str, ...] = (),
+                    store_body: str = None):
     """An over-ceiling store, the mirror its own module declares, and a git vault holding it.
+
+    `store_body` exists because #4840's question is about the RELATION between the store's
+    rows and the blob's, and the shipped fixture is 100,000 copies of one line — a store
+    whose rows are indistinguishable can be lagged, reordered or diverged from only in the
+    vacuous sense. It defaults to `_MIRROR_BODY`, so every node above this one lays the same
+    bytes it always did.
 
     Three real things, not three assertions about them: the store is laid where the ledger
     lives (`_pipeline/skills/reviews/`), the vault at `tmp_path/vault` is a git tree with
@@ -4847,7 +4854,7 @@ def _mirror_fixture(tmp_path, monkeypatch, *, module: str = "scripts.skill_verdi
     d = tmp_path / "lloyd-data" / "_pipeline" / "skills" / "reviews"
     d.mkdir(parents=True, exist_ok=True)
     store = d / store_name
-    store.write_text(_MIRROR_BODY, encoding="utf-8")
+    store.write_text(_MIRROR_BODY if store_body is None else store_body, encoding="utf-8")
     assert store.stat().st_size > B.WITNESS_MAX_BYTES, "the fixture is not over the bound"
     assert not B.in_git_tree(store), "only the temp vault may hold history here"
     mod = importlib.import_module(module)
@@ -5049,19 +5056,27 @@ def test_an_untracked_declared_mirror_emits_todays_note_byte_for_byte(
 
 def test_a_mirror_whose_blob_does_not_reproduce_the_store_emits_todays_note(
         tmp_path, isolated, monkeypatch):
-    """#4502 clause 4's other edge: the mirror is tracked, but its HEAD blob measures
-    differently, so it is not the store's bytes and the demand stays where it is.
+    """#4502 clause 4's other edge, re-pointed by #4840 at the shape it was always meant
+    to hold: the mirror is tracked, but its HEAD blob carries a row the store does not, so
+    it is not a lagging view of the store and the demand stays on the extract ladder.
 
-    The lag is the live case — the vault mirror is synced nightly, the store moves all day
-    — and the equality is on the measured line/byte figure rather than md5, which is what
-    the real fixture requires (live and mirror agree on the multiset of lines and disagree
-    on their ORDER, so `lb == mb` is False there while the figure reproduces).
+    The body used to be 90,000 copies of the store's own row — a mirror that had merely
+    fallen behind, which is precisely what #4840 decided to ACCEPT, because the vault
+    commits this mirror nightly while the ledger appends all day and the refusal made the
+    route fire only in the minutes after a sync. What exact figure equality bought, and
+    what this node still pins, is the mirror holding something the store has lost: the
+    `LEDGER_LOST` / `DISAGREEING` shape #1717 and #772 exist for. So the fixture lost one
+    row of its own and gained one the store never had, and the assertion is unchanged:
+    byte-identical to the ladder note, no `git show`. The lag that this node used to refuse
+    is the first thing `test_a_lagging_mirror_blob…` pins as accepted.
     """
     store, vault, rel = _mirror_fixture(
-        tmp_path, monkeypatch, mirror_body='{"row": 1}\n' * 90_000,
+        tmp_path, monkeypatch,
+        mirror_body='{"row": 1}\n' * 89_999
+                    + '{"pattern_key": "Bash/grep", "verdict": "DISAGREEING"}\n',
         siblings=("2026-10-26.3362-reviews-verdicts.jsonl",))
-    lagged = _wc_of(_anchor_blob(vault, "HEAD", rel))
-    assert lagged != _MIRROR_FIGURE, lagged
+    diverged = _wc_of(_anchor_blob(vault, "HEAD", rel))
+    assert diverged != _MIRROR_FIGURE, diverged
     note = B._over_bound_extract_demand(store, item_id=4502)
     expected = _ladder_note(store, monkeypatch)
     assert note == expected, f"{note!r}\n!=\n{expected!r}"
@@ -5308,3 +5323,451 @@ def test_the_monitor_seen_store_is_a_declared_rolling_source(tmp_path, monkeypat
                                    item_id=4342) == f"backlog/data/{undeclared}", (
             f"a name in neither set, in the SAME directory as seen.json, lost the bare "
             f"slot: {undeclared}")
+
+
+# ---------------------------------------------------------------------------
+# #4840 — the mirror is committed NIGHTLY and the store appends all day, so at nearly every
+# instant a person or a job asks the question, HEAD's blob is BEHIND the store by whole
+# appended rows. #4502 accepted only an exact figure match, so its route — the one that sends
+# a reader to bytes git already holds instead of ordering a fresh extract — fired in the
+# minutes after a sync and nowhere else. Measured at filing on the real ledger: store 1016
+# lines / 2,038,640 bytes against blob 1015 / 2,032,813, mirror-only rows 0, live-only rows 1,
+# and the blob is NOT a byte prefix (first differing line 170), because
+# `skill_verdicts.sync_durable_copy` appends the latest row per key in sync-visit order rather
+# than copying the ledger. So the relation that holds is containment of ROWS, which is
+# order-free, and the relation that must keep failing is a blob holding a row the store has
+# lost — the `LEDGER_LOST` / `DISAGREEING` shape #1717 and #772 exist for.
+#
+# Rows distinguishable from one another, because "which rows does the blob hold?" is
+# unanswerable in a store of 100,000 identical lines. 30,000 rows is over the ceiling, so the
+# builder under test is still the over-bound one.
+_LAG_ROW = '{"pattern_key": "k%06d", "verdict": "pass"}\n'
+_LAG_ROWS = [_LAG_ROW % i for i in range(30_000)]
+_LAG_STORE = "".join(_LAG_ROWS)
+#: Rows 1,000..29,999 then 0..997: 29,998 rows, every one of them still in the store, and the
+#: file does not begin with the store's first row. A byte-prefix test refuses this.
+_LAG_BEHIND = "".join(_LAG_ROWS[1000:] + _LAG_ROWS[:998])
+#: The same 29,998 rows, same byte count, a different order — only the ORDER moved.
+_LAG_PERMUTED = "".join(_LAG_ROWS[:998] + _LAG_ROWS[1000:])
+#: `behind`'s length with its last row replaced by one the store never held, so the line count
+#: still says "behind" and only the row content says "diverged".
+_LAG_FOREIGN = ("".join(_LAG_ROWS[1000:29_998])
+                + '{"pattern_key": "k000000", "verdict": "DISAGREEING"}\n')
+#: The store's 30,000 rows plus a second copy of row 0: 30,001 lines, so the blob is AHEAD of
+#: the store and the row-count guard refuses it before any blob bytes are read. Note what this
+#: case is NOT: a mirror holding the store's exact multiset in a rotated order cannot reach the
+#: count guard at all, because the same multiset means the same bytes and therefore the same
+#: `wc -l -c`, which is #4502's fast path — so ahead-of-store and containment-clean are the
+#: same refusal, and the count check is what catches the shape cheaply.
+_LAG_AHEAD = _LAG_STORE + _LAG_ROW % 0
+#: Every backticked `lines bytes` pair in a note — the instrument behind the claim that the
+#: roomy and compact wordings print the same numbers, not just the same sentence.
+_QUOTED_FIGURES = re.compile(r"`(\d+ \d+)`")
+
+#: Production's store path, whose length the wording is budgeted against below.
+_LAG_PROD_PATH = "/home/alansrobotlab/lloyd-data/_pipeline/skills/reviews/verdicts.jsonl"
+
+
+def _lag_fixture(root: Path, monkeypatch, **kw):
+    """`_mirror_fixture` at a root of its own, so one node can lay two or three pairs.
+
+    Two things a sibling root needs and `_mirror_fixture` does not do for itself:
+    `_anchor_vault` writes `backlog/data/.seed` into a directory the module's `isolated`
+    fixture creates only at `tmp_path`, and the probe resolves its vault through
+    `app.paths.VAULT_ROOT`, which `isolated` points at `tmp_path / "vault"`. Without the
+    second, a probe aimed at a fixture under `tmp_path / "permuted"` would ask the FIRST
+    vault about the mirror and answer "untracked", which is the wrong answer to the question
+    the node is asking. Reusing `tmp_path` instead is worse: two pairs, one git tree, and the
+    second commit is visible to the first.
+    """
+    (root / "vault" / "backlog" / "data").mkdir(parents=True, exist_ok=True)
+    store, vault, rel = _mirror_fixture(root, monkeypatch, **kw)
+    from app import paths
+    monkeypatch.setattr(paths, "VAULT_ROOT", vault)
+    return store, vault, rel
+
+
+def test_a_mirror_behind_by_appended_rows_in_another_order_is_the_answer(
+        tmp_path, isolated, monkeypatch):
+    """#4840 clause 1: the lag is accepted, and the figure it reports is the BLOB's.
+
+    The fixture is the production shape, not a convenient one: rows the store has, in an
+    order the store does not use, short by two rows. `startswith` is False on it by
+    construction and asserted false, so a future relaxation that reaches for a byte prefix
+    reddens HERE instead of silently refusing the case this item exists for.
+    """
+    store, vault, rel = _mirror_fixture(tmp_path, monkeypatch, store_body=_LAG_STORE,
+                                       mirror_body=_LAG_BEHIND)
+    blob = _anchor_blob(vault, "HEAD", rel)
+    live = _wc_from_disk(store)
+    assert not store.read_bytes().startswith(blob), (
+        "the fixture stopped being the shape a byte-prefix test refuses, so this node no "
+        "longer distinguishes the relaxation #4840 chose from the one it rejected")
+    probe = B._committed_mirror_blob(B._witness_target(store))
+    assert probe is not None, (
+        "a mirror holding no row the store lacks, behind only by appends, was refused: the "
+        "#4502 route stays dead at every instant but the minute after a sync")
+    assert tuple(probe) == (rel, _wc_of(blob)), (
+        f"the answer must name the mirror and quote the BLOB's figure; store is {live}")
+    assert probe[1] != live, (
+        "the fixture's blob now measures the store, so this node has drifted onto the "
+        "#4502 fast path and proves nothing about a lag")
+    assert probe.live_wc == live, (
+        f"the lag answer must carry the store's reading so the note can quote it; carried "
+        f"{probe.live_wc!r} against {live}")
+
+
+#: The store's own tail inside the data root, as `_mirror_fixture` lays it.
+_PROD_TAIL = str(Path("lloyd-data") / "_pipeline" / "skills" / "reviews" / "verdicts.jsonl")
+
+#: The one anchor short enough to host a store path of production's length: 4 characters.
+_FIXED_LEN_ANCHOR = Path("/tmp")
+
+
+def _pair_at_production_store_path_len(monkeypatch, *, store_body: str,
+                                       mirror_body: str,
+                                       siblings: tuple[str, ...] = ()):
+    """A lag pair whose store sits at EXACTLY production's path length, and its throwaway root.
+
+    The root's length is the whole problem: production's tail is `len(_PROD_TAIL)` = 50
+    characters, so a 70-character store path leaves 20 for `anchor + '/' + name + '/'` — under
+    the 4-character `/tmp` that is a 14-character name — and a root can only be shorter than
+    its parent. It cannot live under `tempfile.gettempdir()`
+    — the automod gate hands every child a `TMPDIR` of its own (`gate._child_tmpdir`, capped at
+    `MAX_CHILD_TMPDIR = 48`, and 44 characters on this box:
+    `~/lloyd-work/.t/<10 hex>`), and the refused round's node died exactly there, asking for -26
+    characters of name. Nor can it live under pytest's `tmp_path`: that node measured 124.
+    So this anchors at `/tmp`, whose length is the constant the arithmetic assumes (asserted,
+    not assumed), and pays the inode cost the way the budget in pytest.ini allows — two small
+    git trees, removed by the caller's `finally` and by the `raise` arm below, never retained.
+
+    Every length is derived rather than typed: `want` is what is left once the anchor, its
+    slash and the tail are paid for. A typed count is how the first cut landed 5 characters
+    short and the second ignored the anchor's own length.
+    """
+    import shutil
+    assert str(_FIXED_LEN_ANCHOR) == os.path.abspath(_FIXED_LEN_ANCHOR) == "/tmp", (
+        f"the arithmetic below prices wording at production's store-path length assuming a "
+        f"4-character anchor; this box's is {os.path.abspath(str(_FIXED_LEN_ANCHOR))!r}")
+    # anchor + '/' + name + '/' + tail == production's length, so both slashes are paid for.
+    want = len(_LAG_PROD_PATH) - len(str(_FIXED_LEN_ANCHOR)) - 2 - len(_PROD_TAIL)
+    name = f"w4840{os.getpid()}".ljust(want, "0")
+    assert len(name) == want, (
+        f"{len(str(os.getpid()))} digits of pid plus the 5-character prefix do not fit the "
+        f"{want} characters a 70-character store path leaves under a "
+        f"{len(str(_FIXED_LEN_ANCHOR))}-character anchor")
+    root = _FIXED_LEN_ANCHOR / name
+    shutil.rmtree(root, ignore_errors=True)
+    root.mkdir(parents=True)
+    try:
+        store, vault, rel = _lag_fixture(root, monkeypatch, store_body=store_body,
+                                        mirror_body=mirror_body, siblings=siblings)
+        # Inside the try, so a fixture that lands at the wrong depth is removed too rather than
+        # left under /tmp for the next author to find.
+        assert len(str(store)) == len(_LAG_PROD_PATH), (
+            f"the store landed at {len(str(store))} characters, not production's "
+            f"{len(_LAG_PROD_PATH)}: {store}")
+    except BaseException:
+        shutil.rmtree(root, ignore_errors=True)
+        raise
+    return store, vault, rel, root
+
+
+def test_the_lag_route_fires_at_production_s_store_path_length_and_orders_no_extract(
+        tmp_path, isolated, monkeypatch):
+    """#4840 clauses 1 and 4, graded: the whole route at production's path length.
+
+    The clause this replaces asserted a live-state relation at an arbitrary instant, so the
+    gate's own run of it measured a HOME with no vault under it. The claim worth pinning is not
+    "today, on the live pair" — that is the `live_vault` node above, run by hand — it is that
+    the route survives at the path the real ledger sits at. So the fixture here is laid at
+    exactly `len(_LAG_PROD_PATH)` = 70 characters, over the same ceiling, with the same rows out
+    of order, and beside it a committed sibling extract (the destination the ladder would have
+    named), and the assertion runs the builder end to end rather than the wording helper alone:
+    probe, then demand.
+
+    Measured at this fixture: the note is 590 characters, inside `CLAUSE_MAX_CHARS = 600`, which
+    is why the roomy lag wording is the one that ships at production's length; the same sentence
+    at a 140- or 172-character store name is the compact form, priced in the budget node below.
+    """
+    import shutil
+    store, vault, rel, root = _pair_at_production_store_path_len(
+        monkeypatch, store_body=_LAG_STORE, mirror_body=_LAG_BEHIND,
+        siblings=("2026-10-26.3362-reviews-verdicts.jsonl",))
+    try:
+        blob, live = _wc_of(_anchor_blob(vault, "HEAD", rel)), _wc_from_disk(store)
+        assert blob != live, "the fixture's blob measures the store: this is the fast path"
+        assert not store.read_bytes().startswith(
+            _anchor_blob(vault, "HEAD", rel)), "the fixture stopped refusing a byte prefix"
+        probe = B._committed_mirror_blob(B._witness_target(store))
+        assert probe is not None, (
+            "a lagging mirror at production's path length was refused, so the route this item "
+            "exists for still does not fire where it has to fire")
+        assert tuple(probe) == (rel, blob), (
+            f"the answer must quote the blob's {blob}, not the store's {live}")
+        note = B._over_bound_extract_demand(store, item_id=4840)
+        assert f"`git show HEAD:{rel} | wc -l -c`" in note, note
+        assert f"`{blob}`" in note and f"`{live}`" in note, (
+            f"one of the two figures is missing at production's length: {note}")
+        assert "backlog/data/" not in note, (
+            f"the committed sibling extract was ordered anyway, at the length that matters: "
+            f"{note}")
+        assert _demanded_paths(note) == [], note
+        assert note.endswith("say so rather than ordering the store."), note
+        assert len(note) <= B.CLAUSE_MAX_CHARS, (
+            f"{len(note)} of {B.CLAUSE_MAX_CHARS}: the fallback is what would truncate")
+        assert B.clean_clauses([note]) == [note], f"truncated by the caller: {len(note)}"
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+@pytest.mark.live_vault
+def test_the_live_ledger_asks_its_committed_mirror_and_stops_being_answered_with_nothing(
+        monkeypatch):
+    """#4840's acceptance check, re-run against the real store and the real vault.
+
+    The instrument is the one the item was filed with: `_committed_mirror_blob` on the
+    verdicts ledger, which answered `None` at filing while the store led HEAD's blob by one
+    appended row. Both figures quoted in the failure messages are `wc -l -c` over bytes read
+    from git and from disk, so the node measures rather than repeats the item's numbers.
+
+    WHY THIS NODE CARRIES `live_vault` (the owed-check ruling on #4840, and the reason the
+    last two gates refused the round rather than the change). It reads two paths under
+    `Path.home()`, and the gate's `tests` rung runs the suite with HOME set to the round's own
+    home — reported by that rung as its own `home` field, and for SM_20261204_113646 it was
+    `/home/alansrobotlab/lloyd-work/SM_20261204_113646/home`, a tree holding nothing but the
+    worktree. So under the gate `~/obsidian` and `~/lloyd-data` do not exist, and the node's
+    green-in-a-fresh-process / red-in-the-gate shape was that displacement, not the arm.
+    `pytest.ini` registers `live_vault` for exactly this ("reads the live `~/obsidian` vault,
+    which no round under test controls") and the gate deselects it via `TESTS_MARK_EXPR`; the
+    same file, the same reason, one node above this section's #1886 prose rail. The run that
+    stands for this node is therefore the one the round ran by hand from the live checkout:
+
+        cd ~/lloyd && .venvs/lloyd/bin/python -m pytest \\
+            tests/test_witness_artifact_clause.py -k live_ledger -m live_vault -q
+
+    WHAT IS GRADED is the RELATION, never a figure, because the live ledger grows: at filing
+    the pair was 1016 / 2,038,640 against 1015 / 2,032,813, at the reopen it was
+    1032 / 2,075,948 against 1031 / 2,070,121 — the same one-row lag, different numbers, which
+    is why the item's original `probe[1] == '1015 2032813'` is dead and clause 1 now pins the
+    relation instead. The relation is recomputed HERE, from the same bytes, and asserted
+    against the probe's own answer, so the node fails if the arm and the definition ever come
+    apart on 2 MB of real rows in a different ORDER — the case the 30,000-row fixture cannot
+    reach. A rewrite landing between the two reads is retried, not believed.
+
+    Three attributes are put BACK rather than left alone, because the harness points all three
+    elsewhere for every node in this file: `app.paths.VAULT_ROOT`, which the autouse `isolated`
+    fixture sends to a tmp vault, and `scripts.skill_verdicts.DEFAULT_STORE` /
+    `DEFAULT_MIRROR`, which the harness anchors under a tmp data root at import. Those are what
+    `_declared_mirror_rel` reads to decide which mirror a store has, so leaving one would have
+    this node measure a fixture and report it as the live pair — the false green #4840 exists to
+    close off. All three values are what production resolves them to, verified outside pytest by
+    importing the module with `LLOYD_DATA=/home/alansrobotlab/lloyd-data`.
+    """
+    from collections import Counter
+    from app import paths
+    from scripts import skill_verdicts as SV
+    vault = Path.home() / "obsidian"
+    store = (Path.home() / "lloyd-data" / "_pipeline" / "skills" / "reviews"
+             / "verdicts.jsonl")
+    monkeypatch.setattr(paths, "VAULT_ROOT", vault)
+    monkeypatch.setattr(SV, "DEFAULT_STORE", store)
+    monkeypatch.setattr(SV, "DEFAULT_MIRROR", vault / _MIRROR_REL)
+    rel = _MIRROR_REL
+    assert store.is_file() and (vault / rel).is_file(), (
+        f"{store} or its committed mirror {rel} is gone: the ledger or the nightly sync "
+        "moved, and this node is about their relation, so re-measure before believing it")
+    assert store.stat().st_size > B.WITNESS_MAX_BYTES, (
+        f"the live store is {store.stat().st_size} bytes, under WITNESS_MAX_BYTES = "
+        f"{B.WITNESS_MAX_BYTES}, so the over-bound branch this item is about no longer runs")
+    import time
+    for attempt in range(3):
+        live_bytes = store.read_bytes()
+        blob = subprocess.run(["git", "-C", str(vault), "show", f"HEAD:{rel}"],
+                              capture_output=True, timeout=120).stdout
+        assert blob, f"HEAD:{rel} is unreadable in the live vault"
+        live_wc, blob_wc = _wc_of(live_bytes), _wc_of(blob)
+        synced = blob_wc == live_wc
+        # The lag arm's own definition, restated from the bytes rather than imported from the
+        # code under test: behind on the line count, and holding no row the store lost.
+        lag = (not synced
+               and int(blob_wc.split()[0]) < int(live_wc.split()[0])
+               and not (Counter(blob.split(b"\n")) - Counter(live_bytes.split(b"\n"))))
+        probe = B._committed_mirror_blob(store)
+        if (probe is not None) == (synced or lag):
+            break
+        time.sleep(2.0)  # an append or a rewrite landed between the two reads: re-read both
+    # Counted once outside the message: a backslash inside an f-string's expression half is a
+    # two-character sequence there, and a message that miscounts the rows it is reporting is
+    # worse than no message.
+    foreign = len(Counter(blob.split(b"\n")) - Counter(live_bytes.split(b"\n")))
+    assert synced or lag, (
+        f"the live pair is in neither accepted shape: store {live_wc} vs blob {blob_wc}, "
+        f"`Counter(blob) - Counter(store)` has {foreign} row(s) the "
+        "store no longer holds. Then None is the CORRECT answer and the guard is doing the job "
+        "#1717 and #772 exist for — say so on #4840 rather than re-running this node")
+    assert (probe is not None) == (synced or lag), (
+        f"the probe and the bytes disagree at one instant: probe {probe!r}, store {live_wc}, "
+        f"blob {blob_wc}, synced {synced}, lag {lag}. Either the arm regressed on real rows or "
+        "a rewrite moved the file between the reads — re-run once before believing either")
+    assert tuple(probe) == (rel, blob_wc), (
+        f"the answer must name {rel} and quote the blob's own figure {blob_wc}, not the "
+        f"store's {live_wc}")
+    if lag:
+        assert probe.live_wc == live_wc, (
+            f"the lag answer must carry the store's reading so the note can quote it: carried "
+            f"{probe.live_wc!r}, store read {live_wc} at the same instant")
+    note = B._over_bound_extract_demand(store, item_id=4668)
+    assert f"`git show HEAD:{rel} | wc -l -c`" in note, (
+        f"the live demand still does not name the committed mirror: {note}")
+    assert "backlog/data/" not in note, (
+        f"the live demand orders an extract of bytes git holds: {note}")
+    assert note.endswith("say so rather than ordering the store."), note
+
+
+def test_the_lag_verdict_ignores_row_order_and_the_equal_figure_fast_path_is_untouched(
+        tmp_path, isolated, monkeypatch):
+    """#4840 clause 2: containment is about WHICH rows, not what order they arrived in.
+
+    Two blobs holding the same 29,998 rows, same byte count, different orders, must give the
+    same verdict. If one passed and the other did not, the arm would be reading position —
+    and the real blob's order comes from sync-visit, not from the ledger, so it would be
+    refused again. The second half is #4502's own contract: a byte-identical mirror and store
+    must still get the plain 2-tuple and the synced note, untouched by this diff.
+    """
+    behind, vault, rel = _mirror_fixture(
+        tmp_path, monkeypatch, store_body=_LAG_STORE, mirror_body=_LAG_BEHIND,
+        siblings=("2026-10-26.3362-reviews-verdicts.jsonl",))
+    first = B._committed_mirror_blob(B._witness_target(behind))
+    assert first is not None, "the lagging blob was refused outright"
+    permuted, vault2, rel2 = _lag_fixture(
+        tmp_path / "permuted", monkeypatch, store_body=_LAG_STORE,
+        mirror_body=_LAG_PERMUTED,
+        siblings=("2026-10-26.3362-reviews-verdicts.jsonl",))
+    second = B._committed_mirror_blob(B._witness_target(permuted))
+    assert second is not None, (
+        "the same 29,998 rows in a different order was refused, so the arm reads position")
+    blob_a = _wc_of(_anchor_blob(vault, "HEAD", rel))
+    blob_b = _wc_of(_anchor_blob(vault2, "HEAD", rel2))
+    assert blob_a == blob_b, (
+        f"the two fixtures' blobs stopped measuring alike ({blob_a} vs {blob_b}), so the "
+        "comparison below is not the order-only comparison clause 2 asks for")
+    assert (first[1], first.live_wc) == (second[1], second.live_wc), (
+        f"two orders of one multiset must agree: {tuple(first)!r} vs {tuple(second)!r}")
+
+    exact, vault3, rel3 = _lag_fixture(tmp_path / "exact", monkeypatch,
+                                       mirror_body=_MIRROR_BODY)
+    fast = B._committed_mirror_blob(B._witness_target(exact))
+    assert fast == (rel3, _MIRROR_FIGURE), f"#4502's fast path changed shape: {fast!r}"
+    assert not isinstance(fast, type(B._committed_mirror_blob(
+        B._witness_target(behind)))), (
+        "the synced answer became the lag carrier, so the caller would quote a store figure "
+        "into the note #4502 wrote")
+    synced = B._over_bound_extract_demand(exact, item_id=4840)
+    assert f"`{_MIRROR_FIGURE}`" in synced and "the ledger holds" not in synced, (
+        f"the synced note gained the lag wording: {synced}")
+
+
+def test_a_mirror_holding_a_row_the_store_lost_is_refused_and_orders_todays_note(
+        tmp_path, isolated, monkeypatch):
+    """#4840 clause 3: the purpose the weakened gate still serves, in two shapes.
+
+    A blob carrying a row the store no longer holds is the `LEDGER_LOST` / `DISAGREEING`
+    shape #1717 and #772 exist to catch, and it is the only extra thing a lag can contain:
+    here it is one row of exactly the same length, so the line count still reads "behind" and
+    only the row content refuses. The second case is the other direction: a blob with a row
+    COUNT the store cannot match, an extra copy of a row the store holds once, which the
+    line-count guard stops without reading blob bytes at all. Both must emit the ladder note
+    byte for byte, with its
+    `backlog/data/` path and no `git show`: the demand a reader sees on a refused mirror is
+    the demand #3942 shipped, which the four #3942 nodes above pin literally.
+    """
+    for name, body in (("foreign-row", _LAG_FOREIGN), ("ahead-by-duplicate", _LAG_AHEAD)):
+        store, vault, rel = _lag_fixture(
+            tmp_path / name, monkeypatch, store_body=_LAG_STORE, mirror_body=body,
+            siblings=("2026-10-26.3362-reviews-verdicts.jsonl",))
+        assert _wc_of(_anchor_blob(vault, "HEAD", rel)) != _wc_from_disk(store), (
+            f"{name}: the blob measures the store, so what follows is the fast path, not a "
+            "refusal")
+        assert B._committed_mirror_blob(B._witness_target(store)) is None, (
+            f"a {name} mirror was certified as a lag, so the reader is aimed at bytes that "
+            "do not reproduce the figure")
+        note = B._over_bound_extract_demand(store, item_id=4840)
+        expected = _ladder_note(store, monkeypatch, item_id=4840)
+        assert note == expected, f"{name}: {note!r}\n!=\n{expected!r}"
+        assert "backlog/data/" in note and "git show" not in note, note
+
+
+def test_the_lag_demand_prints_both_figures_and_the_blob_command_inside_the_budget(
+        tmp_path, isolated, monkeypatch):
+    """#4840 clause 4: what the lag note may say, and how long a store name may be.
+
+    The lag note carries TWO figures, and the reason is #2954's: a reader handed only the
+    blob's `29998 1379908` would be asked to prove a statement about a 30,000-row store from
+    smaller bytes, and would publish an extract to do it. So this pins the command, both
+    figures, the absence of any `backlog/data/` path, and the closing fallback — then prices
+    the wording at store paths built HERE, not at pytest's basetemp depth, which is what left
+    the refused round's budget unbounded. Measured at this fixture: 590 characters at
+    production's 70, which is roomy's own form; 529 at 140 and 561 at 172, where the compact
+    form has taken over; 600 at 211, exactly `CLAUSE_MAX_CHARS`; and 212 is refused outright,
+    which is #3942's rung — the builder returns "" and the caller keeps the destination it
+    had, the same rung `test_naming_the_blob_is_paid_for_out_of_the_note_budget_and_never_off_the_fallback`
+    pins for the synced wording two hundred lines above.
+
+    Both forms are pinned to the same content because the two differ only in prose: the
+    figures, the command and the fallback must survive the switch, or a long store name
+    silently drops the store's figure — which is the half the lag note exists to add.
+    """
+    store, vault, rel = _mirror_fixture(tmp_path, monkeypatch, store_body=_LAG_STORE,
+                                       mirror_body=_LAG_BEHIND)
+    blob, live = _wc_of(_anchor_blob(vault, "HEAD", rel)), _wc_from_disk(store)
+    cmd = f"git show HEAD:{rel} | wc -l -c"
+    assert len(_LAG_PROD_PATH) == 70, (
+        "the budget below is priced against production's store path length, so the literal "
+        f"is no longer what it says: {len(_LAG_PROD_PATH)}")
+    assert len(str(store)) >= len(_LAG_PROD_PATH), (
+        f"the fixture's own store path is {len(str(store))} characters, shorter than "
+        "production's, so nothing here is testing the tighter case")
+
+    def lagged(length: int) -> str:
+        assert length >= len(_LAG_PROD_PATH), (
+            f"{length} is not longer than the production path it is compared to")
+        return B._mirror_blob_demand(f"/p/{'x' * (length - 3)}", rel, blob, live)
+
+    roomy = lagged(70)
+    assert "needs no extract" in roomy and "blob lags store" not in roomy, (
+        f"the 70-character path is no longer roomy's own form: {roomy}")
+    for length in (140, 172):
+        got = lagged(length)
+        assert got, f"the wording refused a {length}-character store path"
+        assert "blob lags store" in got, f"{length} did not take the lag form: {got}"
+    for got in (roomy, lagged(140), lagged(172)):
+        assert len(got) <= B.CLAUSE_MAX_CHARS, (
+            f"{len(got)} chars, past CLAUSE_MAX_CHARS = {B.CLAUSE_MAX_CHARS}: "
+            "`clean_clauses` truncates from the end, and what would fall off is the fallback "
+            "sentence — the failure #2382 and #3894 exist for")
+        assert cmd in got, got
+        assert f"`{blob}`" in got, f"the blob's own figure missing: {got}"
+        assert f"`{live}`" in got, f"the store's figure missing: {got}"
+        assert "backlog/data/" not in got, got
+        assert got.endswith("say so rather than ordering the store."), got
+
+    # The note is the store path plus a fixed sentence, so inside one form the note grows by
+    # exactly what the name grows by. Across the two forms it does not: compact's prose is
+    # shorter than roomy's, which is the point of having both.
+    assert len(lagged(172)) - len(lagged(140)) == 32, (
+        f"growing the store name by 32 changed the compact note by "
+        f"{len(lagged(172)) - len(lagged(140))}, so the sentence is not fixed around the path")
+    for length in (140, 172):
+        assert set(_QUOTED_FIGURES.findall(lagged(length))) == \
+            set(_QUOTED_FIGURES.findall(roomy)), (
+            f"the compact form at {length} carries different quoted figures than roomy: a "
+            "long store name would drop the store's reading, the one thing the lag note was "
+            "added to print")
+
+    assert lagged(211) and len(lagged(211)) == B.CLAUSE_MAX_CHARS, (
+        f"the last affordable path is no longer 211 characters / "
+        f"{B.CLAUSE_MAX_CHARS} chars: {len(lagged(211))}")
+    assert lagged(212) == "", (
+        "a store name the budget cannot afford was answered with a note anyway, so the "
+        "caller would order an extract and then have its own clause truncated")
