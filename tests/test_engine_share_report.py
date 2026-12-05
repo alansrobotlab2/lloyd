@@ -650,3 +650,258 @@ def test_a_tool_ms_only_class_renders_every_existing_line_unchanged(corpus):
     assert added and all("NULL on every row" in ln for ln in added), added
     for name in ("#2144", "#3771", "#4128", "#2019"):
         assert name in text
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# #4891 — the denominator of a session that has more than one usage row.
+#
+# A row of usage.db is one TURN (usage_store.record_usage inserts one per turn), and
+# read_usage_totals folds with GROUP BY session_id. Until this section that fold read
+# duration_ms, tool_ms_total, tool_calls and tool_batch_ms_total BARE out of the
+# GROUP BY, which yields an ARBITRARY row of the group: right for a single-row
+# session, and one of its turns presented as the whole session for a multi-row one.
+# The same query already aggregated COUNT(*) AS turns and SUM(num_turns) AS
+# iterations, and this module's docstring already said the truth — "the join is by
+# session_id and the denominator is the sum of that session's rows" — so the fold was
+# not doing what the page above it states.
+#
+# Measured 2026-12-05 over ~/lloyd-data/usage.db: 1,010 of 28,899 sessions carry more
+# than one row, and in every one of those 1,010 the bare read differs from the sum, so
+# the understatement landed on precisely the long multi-turn sessions that carry the
+# most engine ms. In the window this report prints, autocode's turn_ms read
+# 517,957,231 ms against a true 723,409,999 (engine share 0.268 printed against a true
+# 0.192), and 12 sessions were thrown out as clock mismatches by a comparison against
+# ONE turn; the summed denominator throws out 0 of them.
+#
+# Every fixture above this line writes exactly ONE usage row per session, which is why
+# all 26 of those tests were blind to it. Each node below puts several turns on one
+# session — record_usage several times under one session_id, which the schema allows
+# because session_id carries no UNIQUE constraint (app/usage_store.py:67-70) — and
+# every expected number is chosen so that NO single row of it equals that number.
+#
+# The autocode class the corpus fixture builds is n=31 at engine 46,500 ms of
+# 310,000 ms of turn and 217,000 ms of tool, so a class total that must move is one
+# number and mine moves it by an amount no single row could produce by accident.
+# ─────────────────────────────────────────────────────────────────────────────
+
+def _multi_turn_session(root, *, sid, turns, engine_ms, tool_calls=3):
+    """One autocode session whose usage rows are SEVERAL TURNS of one conversation.
+
+    `turns` is a list of `(duration_ms, tool_ms, tool_batch_ms)` triples, one per turn,
+    each becoming its own `usage` row under `sid` — exactly what the writers do when a
+    conversation runs three turns. `_write_session` writes the transcript and the first
+    row, so engine time is declared once, on one iteration block, as a SESSION total:
+    that is why the reader de-duplicates it with max(), and why a session of three rows
+    contributes `engine_ms` once to the numerator while its denominator is the sum of
+    all three rows.
+
+    Every caller passes durations and tool spans that differ from one another, so no
+    single row of the group can equal the expected class total.
+    """
+    first, rest = turns[0], turns[1:]
+    _write_session(root, sid=sid, day="2026-11-16", source="autocode",
+                   iterations=[(1, engine_ms)], turn_ms=first[0], num_turns=2,
+                   tool_ms=first[1], tool_calls=tool_calls,
+                   tool_batch_ms=first[2])
+    for duration_ms, tool_ms, batch_ms in rest:
+        usage_store.record_usage(
+            session_id=sid, model="primary", input_tokens=400, output_tokens=12,
+            duration_ms=duration_ms, num_turns=2, tool_ms_total=tool_ms,
+            tool_calls=tool_calls, tool_batch_ms_total=batch_ms)
+
+
+def _autocode_figures(report) -> list:
+    """autocode's published figures only: the table row with its session-count and
+    coverage cells cut off, plus its engine+tool and engine+tool_batch lines.
+
+    Byte-identity of THESE is what "a clock mismatch folds nothing" means. The two
+    cells that are dropped are the honest bookkeeping of a session being present in
+    the corpus at all (`sessions` and the k/N coverage fraction, which count every
+    session file whether or not it joined); the pooled share, both denominator sums,
+    both share lines and the tool-call count must be identical with and without it.
+    """
+    lines = engine_share.format_report(report).splitlines()
+    start = next(i for i, ln in enumerate(lines) if ln.startswith("autocode "))
+    row = lines[start]
+    # The three dropped cells are `{class:<22} {sessions:>5} {coverage:>12} ` = 42
+    # characters, and what must remain begins on the p50 figure. Asserted rather than
+    # trusted: a widened column would quietly put the coverage fraction back into the
+    # compared text, and the comparison would then be pinning something else.
+    assert len(row[:42].strip().split()) == 3 and row[42:].strip()[:1].isdigit(), repr(row)
+    out = [row[42:]]
+    for ln in lines[start + 1:]:
+        if ln.startswith("    engine + tool"):
+            out.append(ln)
+        elif not ln.startswith("    "):
+            break
+    return out
+
+
+def _autocode_class(corpus, sid, **kw):
+    """Add one multi-turn autocode session to the corpus and return that class."""
+    _multi_turn_session(corpus["sessions"], sid=sid, **kw)
+    return _class(_collect(corpus), "autocode")
+
+def test_a_multi_turn_session_denominator_is_the_sum_of_its_rows(corpus):
+    """Clause 1: two turns of 400,000 and 600,000 ms make the class denominator
+    1,310,000 ms, and its tool ms 221,000 — neither of which is any single row.
+
+    The base autocode class is 31 single-row sessions at 310,000 ms of turn and
+    217,000 ms of tool, so the added session's 1,000,000 / 4,000 has to arrive whole.
+    Its two rows carry different values in every column on purpose: a bare read yields
+    whichever row SQLite's group scanner stopped on, so a fixture whose rows agreed
+    would pass on the broken fold, and these give two different wrong answers, neither
+    of them the expected one.
+
+    Engine ms is 300,000 — below BOTH rows — so the session is joined under either
+    reading and the only thing this node can fail on is the denominator.
+    """
+    cls = _autocode_class(corpus, sid="20261116_autocode_9000", engine_ms=300_000,
+                          turns=[(400_000, 1_000, None), (600_000, 3_000, None)])
+    assert cls["turn_ms"] == 1_310_000, (
+        "the class denominator is one turn of a two-turn session, so every share of "
+        "this class is divided by part of its own time")
+    assert cls["tool_ms"] == 221_000, "tool ms is one row's span, not the session's"
+    assert cls["engine_ms"] == 346_500, (
+        "engine ms stays de-duplicated across a session's rows: it is one session "
+        "total, and summing it per row would count it twice")
+    assert cls["tool_share"] == pytest.approx(0.169, abs=0.0005)
+
+    row = _row(engine_share.format_report(_collect(corpus)), "autocode")
+    assert "346,500/1,310,000" in row, (
+        f"the sums have to reach the printed row, not just the dict: {row}")
+
+
+def test_the_batch_term_sums_every_row_of_the_session(corpus):
+    """Clause 2: three turns carrying batch spans 1,000 / 2,000 / 3,000 make the class
+    batch figure 6,000 ms in the printed `engine + tool_batch` line.
+
+    Same shape one column over, and the more dangerous half of the bug: the fold lists
+    all four summed columns together, so a fix that sums `duration_ms` and leaves
+    `tool_batch_ms_total` bare prints a line dividing ONE row's batch span by a summed
+    denominator — a figure belonging to neither the turn nor the session, and the worst
+    kind to publish because it looks folded. Neither single row (1,000, 2,000, 3,000)
+    equals the expected 6,000.
+    """
+    cls = _autocode_class(corpus, sid="20261116_autocode_9001", engine_ms=300_000,
+                          turns=[(400_000, 0, 1_000), (500_000, 0, 2_000),
+                                 (600_000, 0, 3_000)])
+    assert cls["batch_ms"] == 6_000, "the batch term is one row of a three-row session"
+    assert cls["batch_sessions"] == 1 and cls["measured"] == 32
+
+    # Every publishable class prints its own batch line, and the ones with no batch
+    # row anywhere print the "NULL on every row" fallback — so this takes the line
+    # that carries a figure, of which there must be exactly one.
+    lines = engine_share.format_report(_collect(corpus)).splitlines()
+    numbered = [ln for ln in lines
+                if ln.startswith("    engine + tool_batch over turn_ms: ")
+                and "NULL on every row" not in ln]
+    assert len(numbered) == 1, numbered
+    assert "6,000 ms over the 1/32" in numbered[0], numbered[0]
+    for one_row in ("1,000 ms over", "2,000 ms over", "3,000 ms over"):
+        assert not [ln for ln in lines if one_row in ln], (
+            f"the printed batch figure is a single row ({one_row})")
+
+
+def test_engine_ms_above_one_turn_but_below_their_sum_is_joined(corpus):
+    """Clause 3: engine ms 500,000 against turns of 300,000 and 400,000 is joined, and
+    appears in no mismatch list and no clock-mismatch line.
+
+    This is the exclusion the bare read manufactures. The rule as this module documents
+    it is "a session whose de-duplicated engine ms exceeds the sum of its
+    `usage.duration_ms`"; the shipped comparison was against one row, so whichever row
+    SQLite returned the session was thrown out — engine ms and denominator both — and
+    the sessions with several turns are the long ones that hold the most engine ms. On
+    the live window the shipped comparison throws out 12 sessions and the summed one
+    throws out 0, so the report was telling its reader that sessions disagreed about
+    time when the only disagreement was one its own query invented.
+    """
+    sid = "20261116_autocode_9002"
+    cls = _autocode_class(corpus, sid=sid, engine_ms=500_000,
+                          turns=[(300_000, 5_000, None), (400_000, 5_000, None)])
+    report = _collect(corpus)
+    assert sid not in [m["session_id"] for m in report["mismatched"]], (
+        "excluded because its engine span exceeds ONE turn; the sum of its two turns "
+        "contains it, which is the rule the module states")
+    assert sid not in cls["mismatched"]
+    assert cls["engine_ms"] == 546_500, (
+        "the session is missing from the class, so its engine ms AND its denominator "
+        "both vanished from every share of this class")
+    assert cls["turn_ms"] == 1_010_000 and cls["tool_ms"] == 227_000
+
+    text = engine_share.format_report(report)
+    named = [ln for ln in text.splitlines()
+             if "clock mismatch" in ln or (": engine " in ln and " ms > turn " in ln)]
+    assert not [ln for ln in named if "autocode" in ln], (
+        "an autocode session is named as a clock mismatch: " + repr(named))
+    assert sum("20261116_bench_0002" in ln for ln in named) == 2, (
+        "the corpus's one honest mismatch (bench_0002: engine 8,000 ms of a 1,000 ms "
+        f"turn) must be the only session named, on both its lines: {named}")
+
+
+def test_engine_ms_above_the_sum_of_all_rows_is_still_a_clock_mismatch(corpus):
+    """Clause 4, the direction that must not be lost: widening the denominator does not
+    disarm the gate, and a mismatch still folds NOTHING.
+
+    Engine ms 800,000 exceeds the SUM of the session's two rows (300,000 + 400,000), so
+    it is still named. "Folds nothing" is proved as byte-identity: the autocode row is
+    rendered before the session exists and again after, and must be the same string —
+    whichever figure the mismatch leaked into (engine_ms, turn_ms, tool_ms, either
+    share, the tool-call count), the row would change.
+
+    This node passes on the base tree too, because that session disagrees under either
+    denominator. It is a guard, and its job is to fail on the day someone clears the
+    noise by dropping the comparison.
+    """
+    sid = "20261116_autocode_9003"
+    before = _autocode_figures(_collect(corpus))
+    _multi_turn_session(corpus["sessions"], sid=sid, engine_ms=800_000,
+                        turns=[(300_000, 250_000, None), (400_000, 250_000, None)])
+
+    report = _collect(corpus)
+    assert [m["session_id"] for m in report["mismatched"]
+            if m["session_id"] == sid] == [sid], (
+        "the session that disagrees with both readings has to stay named")
+    cls = _class(report, "autocode")
+    assert cls.get("engine_ms") == 46_500 and cls["turn_ms"] == 310_000
+    assert cls["tool_ms"] == 217_000
+
+    assert _autocode_figures(report) == before, (
+        "the excluded session moved a published figure, so it is still being folded")
+
+
+def test_the_above_one_explanation_cites_the_measured_batch_term(corpus):
+    """Clause 5: a class that prints above 1.0 explains itself with the measured
+    figure, not with parallel calls overlapping.
+
+    The parenthetical this replaces said tool_ms_total "gives each of several calls
+    issued together its own span, so on a class that parallelises the two overlap".
+    Measured 2026-12-05 against the batch term over the 391 autocode usage rows that
+    carry tool_batch_ms_total: the median tool_batch_ms_total / tool_ms_total is 1.0005.
+    The batch term charges ONE span to a batch of calls, so it cannot double-count an
+    overlap, and it measures the same wall clock as the per-call sum — so the overlap
+    story is not what puts a class above 1.0. What did was a denominator read from one
+    row of a multi-row session.
+
+    The added session carries no tool_batch_ms_total anywhere, so the note is the only
+    explanation on the page for this class's figure, and the retired wording cannot be
+    hiding on another line of the same class.
+    """
+    _autocode_class(corpus, sid="20261116_autocode_9004", engine_ms=300_000,
+                    turns=[(400_000, 900_000, None), (600_000, 1_100_000, None)])
+    text = engine_share.format_report(_collect(corpus))
+
+    note = [ln for ln in text.splitlines() if ">1 here is not a clock mismatch" in ln]
+    assert len(note) == 1, (
+        "autocode is above 1.0 and has to say why; a number with no reason is what the "
+        f"reader is left with otherwise: {text}")
+    assert "1.0005" in note[0] and "n=391" in note[0] and "2026-12-05" in note[0], note[0]
+    assert "parallelis" not in note[0] and "own span" not in note[0], note[0]
+    assert "no tool event" in note[0], (
+        "the note's other half — that these are the sessions whose turns log no tool "
+        f"event, so the clocks genuinely disagree there — must survive: {note[0]}")
+
+    header = next(ln for ln in text.splitlines()
+                  if ln.startswith("all classes: tool_ms_total/turn_ms"))
+    assert "parallelis" not in header and "own span" not in header, header
+    assert "1.0005" in header, header

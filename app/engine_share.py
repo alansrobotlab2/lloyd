@@ -278,7 +278,33 @@ def read_usage_totals(db_path: Path) -> "dict[str, dict[str, Any]]":
         have = {r[1] for r in conn.execute("PRAGMA table_info(usage)")}
         want = ["duration_ms", "tool_ms_total", "tool_calls", "ttft_ms_first",
                 "duration_api_ms", "tool_batch_ms_total"]
-        sel = ", ".join(c if c in have else "NULL" for c in want)
+        # A usage row is one TURN (`usage_store.record_usage` inserts one per turn) and
+        # this folds by `session_id`, so a bare column here yields an ARBITRARY row of
+        # the group: the right answer for a single-row session, and one of its turns
+        # presented as the whole session for a multi-row one. `turns` and `iterations`
+        # below were already COUNT(*)/SUM(); these four are the same kind of figure, and
+        # the denominator of every share in this report is `duration_ms` summed, exactly
+        # as this module's docstring and the one below already say (#4891).
+        #
+        # Measured 2026-12-05 over ~/lloyd-data/usage.db: 1,010 of 28,899 sessions carry
+        # more than one row, and in every one of those 1,010 the bare read differs from
+        # the sum — so the understatement landed on precisely the long multi-turn
+        # sessions that carry the most engine ms. In the window this report prints,
+        # autocode's turn_ms read 517,957,231 ms against a true 723,409,999 (engine
+        # share 0.268 printed against a true 0.192), and 12 sessions were thrown out as
+        # clock mismatches because their engine span exceeded ONE turn; the summed
+        # denominator disagrees with 0 of them.
+        #
+        # `ttft_ms_first` and `duration_api_ms` are deliberately NOT summed: this report
+        # never reads either value, only whether it is non-NULL, and both of its uses
+        # are per-session counts computed below (`ttft_turns`, `rows_with_api_ms`). A
+        # first-chunk latency summed into one number nobody reads would be an invented
+        # quantity, and the bare read that stands in for "this session measured ttft at
+        # all" is a non-aggregate use of the column, not a per-session total.
+        per_turn_sums = frozenset({"duration_ms", "tool_ms_total", "tool_calls",
+                                   "tool_batch_ms_total"})
+        sel = ", ".join(f"SUM({c}) AS {c}" if c in have and c in per_turn_sums
+                        else (c if c in have else "NULL") for c in want)
         # The denominator of the completeness figure: `num_turns` is what the
         # harness counted as iterations, so `iterations / SUM(num_turns)` says
         # how much of a turn's engine time ever reached a stats row.
@@ -609,11 +635,15 @@ def format_report(report: Mapping[str, Any]) -> str:
             both = (cls["pooled"] or 0.0) + cls["tool_share"]
             out.append(f"    engine + tool over turn_ms: {_f(cls['pooled'])} + "
                        f"{_f(cls['tool_share'])} = {_f(both)}"
-                       + ("  (>1 here is not a clock mismatch: engine_ms and "
-                          "tool_ms_total are summed over different things, and "
-                          "tool_ms_total gives each of several calls issued "
-                          "together its own span, so on a class that "
-                          "parallelises the two overlap)" if both > 1.0 else ""))
+                       + ("  (>1 here is not a clock mismatch, and not the two terms "
+                          "overlapping either: the per-issue-batch term charges one "
+                          "span to a batch and so CANNOT double-count a parallel "
+                          "batch, and it measures the same wall clock as the "
+                          "per-call sum — median tool_batch_ms_total/tool_ms_total "
+                          "1.0005 over n=391 autocode usage rows, measured "
+                          "2026-12-05. It is also the class of session whose turns "
+                          "have no tool event logged at all, so the clocks genuinely "
+                          "disagree there)" if both > 1.0 else ""))
         if cls["publishable"]:
             out.append(_batch_line(cls))
         out.append(f"    engine iterations on disk: {cls['iterations']}"
@@ -637,10 +667,12 @@ def format_report(report: Mapping[str, Any]) -> str:
                + (f" = {engine / turn:.3f}" if turn else ""))
     out.append(f"all classes: tool_ms_total/turn_ms={_k(tools)}/{_k(turn)}"
                + (f" = {tools / turn:.3f}" if turn else "")
-               + "  (a SUM of per-call spans, not the wall-clock remainder: "
-                 "several calls issued together each report their own span, so on "
-                 "a class that parallelises engine + tool can exceed 1.0 without "
-                 "either clock being wrong — see each class's engine + tool line)")
+               + "  (a SUM of per-call spans, not the wall-clock remainder — and "
+                 "when a class's engine + tool exceeds 1.0 the two terms are not "
+                 "overlapping either: the per-issue-batch term cannot double-count a "
+                 "parallel batch and measures the same wall clock, median "
+                 "tool_batch_ms_total/tool_ms_total 1.0005 over n=391 autocode usage "
+                 "rows measured 2026-12-05 — see each class's engine + tool line)")
     if report["mismatched"]:
         out.append(f"clock mismatch: {len(report['mismatched'])} session(s) where "
                    f"the de-duplicated engine_ms exceeded turn_ms — no ratio "
