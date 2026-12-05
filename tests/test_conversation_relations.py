@@ -4072,3 +4072,133 @@ def test_an_array_reply_that_holds_an_object_lands_the_row_it_meant(
            if r["source"] == "skills/arxiv/SKILL.md"][0]
     assert (row["type"], row["classification_source"]) == ("depends_on", "llm"), row
     assert row["confidence"] == 0.81 and row["signal_strength"] == "strong", row
+
+
+# ── #4872: an unreadable confidence is one pair's cost, not the batch's ───────
+
+def test_an_unreadable_string_confidence_is_a_skip_and_raises_nothing(cr):
+    """Clause 1: `confidence: "high"` is a reply the parser cannot read, not a crash.
+
+    At base the coercion was `float(parsed.get("confidence", 0.5))` inline in the
+    returned dict, so this reply raised `ValueError: could not convert string to
+    float: 'high'` out of `parse_classification`. Nothing on the path catches it —
+    `parse_classification`'s only `try` catches `json.JSONDecodeError`,
+    `classify_relationship`'s handler covers the `urlopen` block alone and its
+    `return parse_classification(text)` sits outside it — so the raise travelled into
+    `cmd_classify`'s unguarded loop and the batch ended before its total.
+
+    None is the answer, not the 0.5 default: `cmd_classify` decides auto-approval off
+    this number (it multiplies the row's `aggregate_weight` in and marks a row
+    `strong` at 0.7), so a clamp would publish a strength the model never legibly
+    gave. A reply whose confidence cannot be read states nothing, which is the same
+    treatment `test_parse_classification_returns_none_for_a_reply_that_carries_no_object`
+    pins for a reply holding no object.
+    """
+    assert cr.parse_classification(json.dumps(
+        {"type": "depends_on", "reason": "r", "confidence": "high"})) is None
+
+
+def test_the_other_unreadable_confidences_are_skips_too(cr):
+    """Clause 2: `null`, a list and a dict in the confidence field, each None.
+
+    These three raised `TypeError`, not `ValueError` — `float()` rejects a
+    `NoneType`, a `list` and a `dict` with `float() argument must be a string or a
+    real number, not '<type>'` — so a fix that caught only `ValueError` would leave
+    all three killing the batch. `null` is the shape to watch: it is valid JSON, so
+    nothing before this point could have objected, and a `.get("confidence", 0.5)`
+    default does not fire for a key that is present and null.
+
+    Each case is one reply holding an otherwise readable verdict, which is what makes
+    the None a ruling rather than a parse failure: the type and reason here are fine
+    and are still discarded, because half a verdict with a guessed strength is worse
+    than the pair's row staying `pending` for a later night.
+    """
+    for raw in (None, [0.9], {"v": 0.9}):
+        reply = json.dumps({"type": "depends_on", "reason": "r",
+                            "confidence": raw})
+        assert cr.parse_classification(reply) is None, (
+            f"a confidence of {raw!r} must be the skip, not a raised float() error")
+
+
+def test_an_absent_confidence_keeps_0_5_and_a_number_keeps_the_clamp(cr):
+    """Clause 3: the two readings that already worked are untouched.
+
+    The absent key still defaults to 0.5 — the case the item records as already
+    holding at base, pinned here as a no-regression guard so a fix written as
+    "coerce everything I cannot recognise" could not pass clauses 1 and 2 by turning
+    this into a skip too. A numeric confidence still clamps: 5 becomes 1.0 and -3
+    becomes 0.0, which is existing accepted behaviour this round does not touch.
+
+    The last two lines are the boundary of the change rather than the item's letter:
+    a value `float()` CAN parse keeps its old result, so the string "0.8" is 0.8 and
+    `True` is 1.0. The fix keys on whether the coercion works, not on a whitelist of
+    types, which is why `"0.8"` cannot become a None and why the None cannot be
+    reached by rejecting strings wholesale.
+    """
+    got = cr.parse_classification(json.dumps(
+        {"type": "depends_on", "reason": "r"}))
+    assert got == {"type": "depends_on", "reason": "r", "confidence": 0.5}, got
+
+    for raw, want in ((5, 1.0), (-3, 0.0)):
+        assert cr.parse_classification(json.dumps(
+            {"type": "depends_on", "reason": "r", "confidence": raw}))[
+                "confidence"] == want, raw
+
+    assert cr.parse_classification(json.dumps(
+        {"type": "depends_on", "reason": "r", "confidence": "0.8"}))[
+            "confidence"] == 0.8
+    assert cr.parse_classification(json.dumps(
+        {"type": "depends_on", "reason": "r", "confidence": True}))[
+            "confidence"] == 1.0
+
+
+def test_one_unreadable_confidence_costs_one_pair_and_the_batch_prints_its_total(
+        cr, tmp_path, monkeypatch, capsys):
+    """Clause 4, across the same CLI seam as the #4778 sibling node above.
+
+    The middle pair answers an object whose type and reason are perfectly readable and
+    whose confidence is `"high"`. At base that raised out of `main()` — a `ValueError`,
+    the interpreter's exit 1 — so the run printed no `Classified: N/M` total and the
+    rows after the bad reply were never asked. Going through `main` rather than
+    `cmd_classify` is what pins that exit code instead of paraphrasing it.
+
+    The row-level assertions are what separate this from a clamp-to-0.5 fix, which
+    would also let the batch finish and print the same total. `_needle_test_proposal`
+    starts a row at `type None, reason "", confidence 0.0, signal_strength "weak"`, and
+    a clamp would have written `depends_on` / `"a stated reason"` / 0.45 (0.5 x the
+    row's 0.9 `aggregate_weight`) into it. Every field staying at its start value is
+    the proof that the reply took the no-verdict skip, and the printed `Skip … LLM
+    classification failed` line is that skip's own voice, not a new one.
+    """
+    first = _batch_proposal("codebase-inspection", "requesting-code-review", tmp_path)
+    second = _batch_proposal("arxiv", "discord", tmp_path)
+    third = _batch_proposal("songsee", "pokemon-player", tmp_path)
+    props = _stage2_batch(cr, tmp_path, monkeypatch, [first, second, third])
+    calls = _scripted_llm(monkeypatch, cr, {
+        "skills/arxiv/SKILL.md": json.dumps(
+            {"type": "depends-on", "reason": "a stated reason",
+             "confidence": "high"})})
+    monkeypatch.setattr(sys, "argv", ["conversation_relations.py", "--classify"])
+
+    cr.main()                              # must not raise: raising is the exit 1
+
+    out = capsys.readouterr().out
+    assert len(calls["calls"]) == 3, (
+        "the run stopped asking after the unreadable confidence, so the total below "
+        "would be a count of a truncated batch")
+    assert "Classified: 2/3" in out, out
+    assert ("  Skip (skills/arxiv/SKILL.md, skills/discord/SKILL.md): "
+            "LLM classification failed") in out, out
+
+    rows = {r["source"]: r for r in json.loads(props.read_text())["proposals"]}
+    assert rows["skills/codebase-inspection/SKILL.md"]["classification_source"] == "llm"
+    assert rows["skills/songsee/SKILL.md"]["classification_source"] == "llm"
+    skipped = rows["skills/arxiv/SKILL.md"]
+    assert (skipped["type"], skipped["reason"], skipped["confidence"]) == (
+        None, "", 0.0), skipped
+    assert skipped["signal_strength"] == "weak", skipped
+    assert skipped["classification_source"] == "co-access", (
+        "the pair whose confidence could not be read was written as if it had been "
+        "classified")
+    assert skipped["status"] == "pending", (
+        "an unreadable confidence terminalised the row; a later night can re-ask it")

@@ -814,6 +814,32 @@ def _classification_object(payload) -> Optional[dict]:
     return None
 
 
+def _classification_confidence(parsed: dict) -> Optional[float]:
+    """The reply's confidence clamped into [0, 1], or None when it cannot be read.
+
+    An absent key keeps the 0.5 default and a number keeps the clamp, so 5 is 1.0 and
+    -3 is 0.0 exactly as before. What changes is a value `float()` cannot parse:
+    `"high"` raised `ValueError` and `null`, `[0.9]` or `{"v": 0.9}` raised `TypeError`,
+    and because `classify_relationship` returns this from outside its `urlopen`
+    handler and the Stage-2 loop has no handler either, one such reply aborted the
+    batch before its `Classified: N/M` total — the same failure mode `ac53c531c`
+    (#4778) removed for array replies, one line further down the same function.
+
+    None, not the 0.5 default, is the ruling: this number decides auto-approval
+    (`cmd_classify` multiplies it by `aggregate_weight` and a result >= 0.7 marks the
+    row `strong`), so clamping an unreadable one would publish a verdict strength the
+    model never legibly gave, and would still overwrite the row's type and reason. A
+    reply whose confidence cannot be read is the no-verdict `_classification_object`
+    already returns for a reply that holds no object, and it takes the caller's
+    existing skip.
+    """
+    try:
+        value = float(parsed.get("confidence", 0.5))
+    except (TypeError, ValueError):
+        return None
+    return min(1.0, max(0.0, value))
+
+
 def parse_classification(text: str) -> Optional[dict]:
     """Turn a Stage-2 model reply into a proposal verdict, or None if it is not
     one.
@@ -825,6 +851,12 @@ def parse_classification(text: str) -> Optional[dict]:
     out of vocabulary, so the classifier's verdict was discarded and replaced by
     the `related_to` default. That lost the relation, not just its spelling
     (#1161 clause 3).
+
+    Three replies come back None, and each is a thing the model did not answer rather
+    than a value to guess: no JSON at all, no object in what it parsed (`#4778`), and
+    an object whose `confidence` `float()` cannot read (`#4872`, via
+    `_classification_confidence`). The caller's `if not result` skip is the handling
+    for all three.
     """
     # Parse JSON from response (handle markdown fences)
     text = re.sub(r"^```(?:json)?\s*", "", text)
@@ -851,10 +883,19 @@ def parse_classification(text: str) -> Optional[dict]:
     if rel_type not in VALID_RELATION_TYPES:
         rel_type = DEFAULT_RELATION_TYPE
 
+    confidence = _classification_confidence(parsed)
+    if confidence is None:
+        # An unreadable confidence voids the whole verdict. `cmd_classify` writes
+        # type, reason and confidence onto the row together, so the alternative — a
+        # dict carrying the 0.5 default — would commit a strength the model never
+        # gave, and 0.5 x an aggregate weight of 1.0 is only 0.2 short of the 0.7 line
+        # that marks a row `strong` and auto-approves it (#4872).
+        return None
+
     return {
         "type": rel_type,
         "reason": str(parsed.get("reason", ""))[:200],
-        "confidence": min(1.0, max(0.0, float(parsed.get("confidence", 0.5)))),
+        "confidence": confidence,
     }
 
 
