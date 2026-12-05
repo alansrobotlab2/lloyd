@@ -106,8 +106,13 @@ def test_a_note_for_another_item_does_not_clear_it(vault):
 
 
 def test_text_artifacts_are_counted_apart_and_only_a_note_clears_them(vault):
+    # The `.md` here deliberately does NOT share the artifact's `<date>.<id>-` prefix:
+    # one that does is a family note and clears the artifact (#4874, pinned by
+    # `test_a_plain_md_sharing_the_date_id_prefix_clears_the_text_artifact`). What this
+    # node keeps is the half that did not change: a `.md` is never itself an artifact, and
+    # a text artifact with no note of either arm stays flagged.
     (vault / "backlog/data/2026-01-05.9-ledger.jsonl").write_text('{"a": 1}\n')
-    (vault / "backlog/data/2026-01-05.9-readme.md").write_text("not an artifact\n")
+    (vault / "backlog/data/2026-01-05-readme.md").write_text("not an artifact\n")
     _commit(vault)
     r = W.report(vault)
     assert r["unstamped_text"] == ["backlog/data/2026-01-05.9-ledger.jsonl"], r
@@ -266,3 +271,180 @@ def test_the_two_figures_still_print_apart_and_the_exit_code_is_still_zero(vault
     assert "(text has no in-artifact stamp convention)" in out, out
     assert out.index("declare no capture instant") < out.index(
         "have no sibling witness note"), "the report arm still prints first"
+
+
+# ── #4874: the family arm — a committed plain `.md` sharing the `<date>.<id>-` prefix ──
+#
+# #4682 landed the convention that one item's run publishes its extracts under one
+# `<date>.<id>-` stem, with a dated note beside them; those notes are plain `.md`, not
+# `-witness.md`. Until #4874 this module could not see them at all, and not for the reason
+# it looks like: `report()` built its `notes` list already filtered to the witness suffixes
+# (`_note_stem(n) is not None`), so a plain `.md` never reached the prefix test inside
+# `has_sibling_note()` even once. Two edits, both pinned below — the collection and the
+# arm. Measured as a counterfactual over the committed vault on 2026-12-04, the arm clears
+# 41 of the 145 `unstamped_text` rows and 6 of the 22 `unstamped_stores` rows; clause B4's
+# live re-measure is owed to the post-landing pass, so no node here reads the real vault.
+#
+# | clause | node |
+#|---|---|
+#| 4 a plain `.md` sharing the prefix clears it | `test_a_plain_md_sharing_the_date_id_prefix_clears_the_text_artifact`, `test_a_plain_md_sharing_the_prefix_clears_an_unstamped_store_too` |
+#| 4 `NOTE_SUFFIXES` is unchanged | `test_note_suffixes_stay_the_witness_family` |
+#| 5 a plain `.md` that does not share it clears nothing | `test_a_plain_md_that_does_not_share_the_prefix_clears_nothing`, `test_a_plain_md_in_another_directory_clears_nothing` |
+#| 5 the real false-clear shape, pinned as the accepted cost | `test_the_family_arm_clears_a_note_about_a_different_extract` |
+#| 3 no write path and no `--record` flag | `test_the_module_gains_no_write_path_and_no_record_flag` |
+
+TEXT = "backlog/data/2026-01-06.11-ledger.jsonl"
+#: A real vault pair, quoted from #4874's triage: an item that published several extracts
+#: under one id, only one of which the note documents.
+GATE_ARTIFACT = "2026-10-14.2691-SM_20261014_080544-gate.json"
+
+
+@pytest.fixture
+def gate_json(vault):
+    """The seeded vault plus the real gate.json whose note documents another extract."""
+    (vault / "backlog" / "data" / GATE_ARTIFACT).write_text('{"ok": true}\n')
+    _commit(vault)
+    return vault
+
+
+def test_a_plain_md_sharing_the_date_id_prefix_clears_the_text_artifact(vault):
+    """Clause 4: the family note clears a text artifact, through `report()` AND the arm.
+
+    The direct call is asserted too because it is the half that broke silently: widening
+    only `has_sibling_note()` leaves `report()`'s pre-filtered `notes` list blind to plain
+    `.md`, so the function passes this test while the report still flags the file.
+    """
+    (vault / TEXT).write_text('{"a": 1}\n')
+    _commit(vault)
+    assert W.report(vault)["unstamped_text"] == [TEXT]
+
+    (vault / "backlog/data/2026-01-06.11-ledger-run.md").write_text("captured 2026-01-06\n")
+    _commit(vault)
+    assert W.report(vault)["unstamped_text"] == [], (
+        "a committed plain .md sharing the `<date>.<id>-` prefix must clear the artifact — "
+        "if this is red while the direct call below is green, the note set in `report()` "
+        "is filtering non-witness names out again")
+    assert W.has_sibling_note("2026-01-06.11-ledger.jsonl",
+                              ["2026-01-06.11-ledger-run.md"]) is True
+    assert W.report(vault)["dated"] == 2, "a .md is still never a dated artifact"
+
+
+def test_a_plain_md_sharing_the_prefix_clears_an_unstamped_store_too(vault):
+    """Clause 4 applied to the arm #4262 ruled IS the report.
+
+    The arm is not restricted to text: `has_sibling_note()` runs before the store/text
+    split, and #4874's measurement found 6 of the 22 store rows cleared by a note that
+    names its own artifact (`artifact:` front matter, e.g.
+    `2026-10-20.3089-lloyd-data-workers.md` → `…-workers.db`). Pinning that the store arm
+    moves at all is what makes the post-landing check — that no store row is cleared by a
+    note that does not document it — a question with a yes-or-no answer.
+    """
+    assert W.report(vault)["unstamped_stores"] == [STORE]
+    (vault / "backlog/data/2026-01-02.7-store-x-extract-notes.md").write_text("x\n")
+    _commit(vault)
+    r = W.report(vault)
+    assert r["unstamped_stores"] == [], r
+    assert r["dated"] == 1
+
+
+@pytest.mark.parametrize("note", [
+    "2026-10-14.2692-lloyd-automod-promotions.md",   # a different item id
+    "2026-10-15.2691-lloyd-automod-promotions.md",   # a different date
+    "2026-10-14.269-lloyd-automod-promotions.md",    # the id, truncated
+    "lloyd-automod-promotions.md",                   # no dated prefix at all
+])
+def test_a_plain_md_that_does_not_share_the_prefix_clears_nothing(gate_json, note):
+    """Clause 5: the prefix is the arm, so anything short of it clears nothing.
+
+    The four spellings are the ways a neighbouring note can LOOK related — same directory,
+    same date, same item id, same words — and each must leave the artifact flagged.
+    """
+    (gate_json / "backlog/data" / note).write_text("another extract\n")
+    _commit(gate_json)
+    r = W.report(gate_json)
+    assert r["unstamped_text"] == [f"backlog/data/{GATE_ARTIFACT}"], (note, r)
+
+
+def test_a_plain_md_in_another_directory_clears_nothing(gate_json):
+    """Clause 4's 'in the artifact's own directory', pinned on the other side."""
+    other = gate_json / "backlog" / "data" / "sub"
+    other.mkdir()
+    (other / "2026-10-14.2691-lloyd-automod-promotions.md").write_text("elsewhere\n")
+    _commit(gate_json)
+    assert W.report(gate_json)["unstamped_text"] == [f"backlog/data/{GATE_ARTIFACT}"]
+
+
+def test_the_family_arm_clears_a_note_about_a_different_extract(gate_json):
+    """Clause 5's other half: the real false-clear shape, pinned as the ACCEPTED cost.
+
+    This is the vault pair triage named — `2026-10-14.2691-lloyd-automod-promotions.md`
+    beside `2026-10-14.2691-SM_20261014_080544-gate.json` — and the prefix arm clears the
+    gate.json although the note documents a different extract of the same item. #4874
+    counts exactly 3 of the 47 rows the arm clears as prefix-only (two `SM_*-gate.json`
+    and one `safety-denials.jsonl`) and rules the choice owed to its owed-check pass:
+    tighten to the `artifact:` front-matter key 44 of the 47 notes already carry, or keep
+    the convention as landed. This node does not settle that. It pins the current
+    behaviour so a tightening round changes it INSTEAD of not noticing it, which is why
+    it asserts the clear rather than the flag.
+    """
+    (gate_json / "backlog/data/2026-10-14.2691-lloyd-automod-promotions.md").write_text(
+        "documents a different extract of item 2691\n")
+    _commit(gate_json)
+    assert W.report(gate_json)["unstamped_text"] == [], (
+        "the prefix arm stopped clearing the same-item note; if #4874's owed ruling "
+        "tightened this to `artifact:`, rewrite this node to assert the flag instead")
+
+
+def test_note_suffixes_stay_the_witness_family():
+    """Clause 4's constraint: the widening is the prefix arm's, never `NOTE_SUFFIXES`'."""
+    assert W.NOTE_SUFFIXES == (".witness.md", "-witness.md"), W.NOTE_SUFFIXES
+    assert W._note_stem("2026-01-02.7-store-x-extract-notes.md") is None, (
+        "a plain .md must have no stem, or the stem arm would clear on file name alone")
+
+
+def test_the_module_gains_no_write_path_and_no_record_flag():
+    """Clause 3, pinned structurally rather than only by the vault-tree snapshot.
+
+    `test_the_report_writes_nothing_and_no_commit_door_imports_it` proves the property by
+    observation; that node passes for a module that has no writer at all, so it cannot see
+    a `--record` flag being ADDED and left uncalled — the exact shape #2858 had to file a
+    caller for. This node reads the syntax tree: no call that could create or grow a file,
+    and no flag that would ask for one.
+    """
+    src = Path(W.__file__).read_text(encoding="utf-8")
+    assert "--record" not in src and "--state-dir" not in src, (
+        "the report grew a recording flag; the weekly job owns the append "
+        "(scripts/maintenance/witness_naming_journal.py)")
+    writers = {"open", "write_text", "write_bytes", "touch", "mkdir", "makedirs",
+               "append_event", "rename", "replace", "unlink"}
+    for node in ast.walk(ast.parse(src)):
+        if isinstance(node, ast.Call):
+            fn = node.func
+            name = fn.id if isinstance(fn, ast.Name) else getattr(fn, "attr", "")
+            assert name not in writers, (
+                f"{name}() at line {node.lineno}: the report module must stay write-free")
+
+
+def test_the_sibling_widening_rewrote_neither_protected_citation():
+    """Clause B5. #4746's entry-2 ruling protects the BYTES of a dated attribution: the
+    '22 flagged of 47 dated stores' citation in the module docstring and the same literal
+    this file's own docstring node asserts.
+
+    Widening the sibling arm is a behaviour change in two functions and the note set; it has
+    no bearing on what was measured on 2026-11-30. A diff that restated those figures to
+    match its own new counts would be rewriting an attribution to make the series look
+    self-consistent — which is exactly what a reader re-deriving the ruling depends on not
+    happening. The offset is deliberately not pinned: this round appended nodes to both
+    files, so the line numbers moved while the bytes did not, and the node that guards the
+    literal is found by name.
+    """
+    doc = ast.get_docstring(ast.parse(Path(W.__file__).read_text(encoding="utf-8")))
+    assert "22 flagged of 47 dated stores" in doc, doc[:600]
+    assert "2026-11-30" in doc, "the date of the ruling, so a reader can go re-derive it"
+    assert "20261130_234244_owedcheck_617b" in doc, "the run id, to go read"
+
+    src = Path(__file__).read_text(encoding="utf-8")
+    guard = "test_the_docstring_dates_and_attributes_the_ruling_so_a_reader_can_re_derive_it"
+    assert f"def {guard}" in src, "the node that guards the literal is gone"
+    assert '"22 flagged of 47 dated stores" in doc' in src[src.index(f"def {guard}"):].split(
+        "\ndef ")[0], "the guard no longer asserts the literal it was written to protect"

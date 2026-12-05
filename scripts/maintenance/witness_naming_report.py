@@ -22,8 +22,7 @@ What it reports, over the vault's COMMITTED `backlog/data` files (`git ls-files`
     Each store is opened `mode=ro&immutable=1`, which creates no `-wal`/`-shm`.
   * text — every other dated non-`.md` artifact with no sibling note. A text file has
     no in-artifact stamp convention, so only the sibling arm can clear it; the two
-    figures print apart because one is the report and the other a tally of it.
-  * sidecars — `-wal` / `-shm` / `-journal` files beside a tracked store, found by a
+    figures print apart because one is the report and the other a tally of it.  * sidecars — `-wal` / `-shm` / `-journal` files beside a tracked store, found by a
     directory scan (`os.listdir`), because the vault's `.gitignore` hides them from
     `git status` (`~/obsidian/.gitignore:48-49`, `:68-69`): a porcelain read counts 0.
 
@@ -36,16 +35,36 @@ note could clear pins no debt. Its scoped figures — 22 flagged of 47 dated sto
 cited as that run's reading, never as a live count: the flagged number moves (stamped
 stores went 2→4 across 11-18→11-30); its full split lives in the entry named above.
 
-A sibling note is any committed `*-witness.md` or `*.witness.md` in the same directory
-that shares the artifact's `<date>.<id>` prefix, or whose own stem names the artifact
-(`usage.db.witness.md` for `….usage.db`) — notes are not required to carry the prefix,
-and 31 of the 85 committed on 2026-11-18 do not.
+A SIBLING NOTE takes either of two forms, both in the artifact's own directory and both
+committed (an untracked file proves nothing was published):
+
+  * the stem arm — a `*-witness.md` or `*.witness.md` whose own stem names the artifact
+    (`usage.db.witness.md` for `….usage.db`). Notes are not required to carry the prefix,
+    and 31 of the 85 committed on 2026-11-18 do not.
+  * the family arm (#4874) — ANY committed `.md` sharing the artifact's `<date>.<id>-`
+    prefix, plain `.md` included. #4682's convention publishes an item's extracts and
+    their dated note under one stem, so the dated note beside a run's gate.json or its
+    extracted `.db` documents those bytes without being named `-witness.md`. Measured as
+    a counterfactual over the committed vault on 2026-12-04: 41 of the 145 text rows and
+    6 of the 22 store rows clear. 3 of the 47 are prefix-only — the note documents a
+    different extract of the same item — and whether to tighten to the `artifact:`
+    front-matter key 44 of the 47 notes already carry is ruled owed to #4874's owed-check
+    pass, not settled here. `NOTE_SUFFIXES` stays the witness-suffix family either way;
+    widening the family arm does not widen it.
 
 REPORT-ONLY, structurally: it renames nothing, writes nothing, runs no git command that
 takes the index lock (`--no-optional-locks ls-files` only), and neither commit door —
 `scripts/automod/vault_round.py` nor `scripts/util/vault-commit.sh` — imports it, so no
 land can be blocked by it. The item-id-mismatch arm the item first asked for is not
 here: nothing maps an artifact to the item that owes it (#4262's findings).
+
+Its caller is a JOB, not this module: autonomy task 115 (`frequency: weekly`, skill
+`witness-naming-weekly-record`) pipes this report's `--json` into
+`scripts/maintenance/witness_naming_journal.py`, which appends one dated row to
+`~/.local/state/lloyd-automod/witness-naming.jsonl`. The append cannot live here — see
+REPORT-ONLY above and `test_the_report_writes_nothing_and_no_commit_door_imports_it` —
+which is why there are two modules and one pipe. Before #4874 landed there was no caller
+at all on any surface.
 
     python -m scripts.maintenance.witness_naming_report [--vault DIR] [--json]
 
@@ -114,13 +133,27 @@ def _names_of(artifact: str) -> set[str]:
 
 
 def has_sibling_note(artifact: str, notes: list[str]) -> bool:
+    """True if a committed `.md` in the artifact's own directory documents it.
+
+    Two arms, and only the first one widened for #4874:
+
+    * family arm — the note shares the artifact's `<date>.<id>-` prefix, plain `.md`
+      included. #4682 publishes an item's extracts and their dated note under one stem, so
+      the note beside a run's `gate.json`, or beside the `.db` it extracted, documents
+      those bytes without being named `-witness.md`. An artifact never clears another
+      artifact, hence the `.md` guard: a committed `-wal`/`-journal` sidecar shares the
+      prefix and is not documentation.
+    * stem arm — a witness note whose stem IS the artifact's name, with or without the
+      dated prefix (`usage.db.witness.md` for `….usage.db`). `NOTE_SUFFIXES` stays the
+      witness-suffix family; widening the arm above does not widen it.
+    """
     m = DATE_ID_RE.match(artifact)
     for note in notes:
+        if m and note.endswith(".md") and note.startswith(m.group(1) + "-"):
+            return True
         stem = _note_stem(note)
         if stem is None:
             continue
-        if m and note.startswith(m.group(1) + "-"):
-            return True
         if stem in _names_of(artifact):
             return True
     return False
@@ -135,7 +168,11 @@ def report(vault: Path, data_dir: str = DATA_DIR) -> dict:
         by_dir.setdefault(d, []).append(base)
     stores, text, dated = [], [], 0
     for d, names in sorted(by_dir.items()):
-        notes = [n for n in names if _note_stem(n) is not None]
+        # Every committed `.md`, not just the witness-suffixed ones: filtered to the
+        # witness family here, the family arm inside `has_sibling_note()` never sees a
+        # plain `.md`, however well its name matches (#4874). Artifacts are dated
+        # NON-`.md` below, so a note can never be counted as one.
+        notes = [n for n in names if n.endswith(".md")]
         for name in sorted(names):
             if not DATED_RE.match(name) or name.endswith(".md"):
                 continue

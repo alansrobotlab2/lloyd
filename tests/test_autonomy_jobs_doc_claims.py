@@ -325,6 +325,16 @@ WATCH_JOBS = {
     # corpus, and the prohibition probe is `--days`, the one flag its description says raises
     # `TypeError`.
     114: ("weekly", "app.paths.SESSIONS_DIR", "eval/tool-quality", "--days"),
+    # #4874: the four probes read off ~/obsidian/autonomy/115-witness-naming-weekly-record.md
+    # on 2026-12-05. `frequency: weekly` is #4262's 2026-12-01 ruling that the count moves at
+    # single digits a month. The reads probe names the report module rather than a data root
+    # because the job reads no store: it reads the vault's committed tree through
+    # `git ls-files`, which is what `scripts.maintenance.witness_naming_report` shells out to.
+    # The writes probe is the journal's own filename, and the boundary probe is the flag the
+    # report must never grow — the append belongs to the second program in the pipeline, and
+    # the report's no-writes node is why.
+    115: ("weekly", "scripts.maintenance.witness_naming_report", "witness-naming.jsonl",
+          "--record"),
 }
 
 #: Every `depends_on` edge the fleet declares, as the wiring diagram's parent ─► child
@@ -2439,6 +2449,12 @@ WATCH_TIER = {
     # what earns nor what denies a tier — #109 states that rule and #113 sits in this same
     # row on the identical shape.
     "#114": "Reports only",
+    # #4874, asked of #115 on the same terms. Its run appends one dated row to
+    # `witness-naming.jsonl` under the automod state dir and files nothing: the append is
+    # `scripts.maintenance/witness_naming_journal.py`'s, the report beside it in the pipeline
+    # is pinned write-free, and the task file's `acceptance.objective_checks` names `Write`
+    # AND `Edit` in `tool_not_called` with `max_tool_calls: 4`. Same test as #113 and #114.
+    "#115": "Reports only",
 }
 
 

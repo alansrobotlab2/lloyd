@@ -39,9 +39,13 @@ job is for, what it reads and writes, what it must not do, and what has already
 gone wrong with it.
 
 Jobs are numbered by their task id and that numbering is historical, not
-ordered: ids run 24 through 114 or beyond, with gaps where tasks were retired
-(2026-11-09). #114 tool quality weekly sweep is the newest in these tables, rostered
-2026-12-03 into [Watch the machinery](#watch-the-machinery-91-92-93-94-95-96-97-99-100-101-102-103-105-106-107-109-112-113-114)
+ordered: ids run 24 through 115 or beyond, with gaps where tasks were retired
+(2026-11-09). #115 witness naming weekly record is the newest in these tables, rostered
+2026-12-05 into [Watch the machinery](#watch-the-machinery-91-92-93-94-95-96-97-99-100-101-102-103-105-106-107-109-112-113-114-115)
+by the round that gave `scripts/maintenance/witness_naming_report.py` the caller it shipped
+without — the report had no job, no queue row and no unit on any surface, exactly the gap
+#2858 filed for its sibling `gate_to_land_lag.py`; #114 tool quality weekly sweep was the
+newest before it, rostered 2026-12-03 into the same group
 by the round that gave the instrument index's `tool_quality` arm its writer; #113 funnel
 census weekly record, the newest before it, joined that group on 2026-12-02 from the round
 that gave the same index's `funnel_census` arm its writer; #112 loaded-memory dose-rate,
@@ -119,7 +123,7 @@ promised.** The seven task files #91 nightly
 thinking-fidelity prevalence series, #92 vLLM prefix-miss daily, #93
 step-conformance replay, #94 referential-integrity ledger, #95 mitigation drill,
 #96 djev name-prior probe and #97 landed-outcomes daily record have their
-entries, in [Watch the machinery](#watch-the-machinery-91-92-93-94-95-96-97-99-100-101-102-103-105-106-107-109-112-113-114).
+entries, in [Watch the machinery](#watch-the-machinery-91-92-93-94-95-96-97-99-100-101-102-103-105-106-107-109-112-113-114-115).
 #99 supply-chain inventory regen has one in that same group — a watcher whose
 subject is the evidence the self-modification loop is judged on, and one that can
 file a backlog item, which is why it sits beside #92–#94 rather than with the six
@@ -162,7 +166,7 @@ other direction, for three.
 | [Queue the work](#queue-the-work-65-35-77) | #65 #35 #77 | decide what gets attention next |
 | [Bound entropy](#bound-entropy-79-81-78-80-90-104-108-110-111) | #79 #81 #78 #80 · #90 · #104 · #108 · #110 · #111 | stop the stores rotting or growing without limit |
 | [Measure](#measure-60-82-70-36-76-86) | #60 #82 #70 #36 #76 #86 | say whether any of it is working |
-| [Watch the machinery](#watch-the-machinery-91-92-93-94-95-96-97-99-100-101-102-103-105-106-107-109-112-113-114) | #91 #92 #93 #94 #95 #96 #97 #99 #100 #101 #102 #103 #105 #106 #107 #109 #112 #113 #114 | read the machinery the rest of the fleet runs on — session traces, the engine's log window, run records, loaded memory, the mitigations, the decision engine, the loop's own landings, the instrument index, the retrieval arms run, the shipped code rules, the published paired-check maxima, the flip gate's own ceiling reading, the loaded-memory dose and clearance rate, the exhibit rate and the tool-call quality rate swept from the session corpus — and report what it looks like |
+| [Watch the machinery](#watch-the-machinery-91-92-93-94-95-96-97-99-100-101-102-103-105-106-107-109-112-113-114-115) | #91 #92 #93 #94 #95 #96 #97 #99 #100 #101 #102 #103 #105 #106 #107 #109 #112 #113 #114 #115 | read the machinery the rest of the fleet runs on — session traces, the engine's log window, run records, loaded memory, the mitigations, the decision engine, the loop's own landings, the instrument index, the retrieval arms run, the shipped code rules, the published paired-check maxima, the flip gate's own ceiling reading, the loaded-memory dose and clearance rate, the exhibit rate and the tool-call quality rate swept from the session corpus, and the weekly count of dated artifacts that still declare no capture instant — and report what it looks like |
 
 ### Write authority is the fault line
 
@@ -224,7 +228,7 @@ run reads what it wrote. The five rows, each with the count beside it:
 | Writes durable state unattended | #30 #53 · #38 #42 #39 #40 #47 #56 #57 #58 #83 #54 · #24 #51 #74 · #65 #35 #77 · #79 #81 #110 · #48 #98 #111 · #92 #93 #94 #99 #103 | 29 |
 | Injects expiring context unattended | #68 | 1 |
 | Proposes; an operator applies | #67 #84 | 2 |
-| Reports only | #60 #82 #70 #78 #80 #36 #86 #90 · #91 #95 #96 #97 · #100 #101 #102 · #104 #105 #106 #107 · #108 · #109 · #112 #113 · #114 | 24 |
+| Reports only | #60 #82 #70 #78 #80 #36 #86 #90 · #91 #95 #96 #97 · #100 #101 #102 · #104 #105 #106 #107 · #108 · #109 · #112 #113 · #114 · #115 | 25 |
 | Acts on the fleet itself | #76 | 1 |
 
 The rows answer "may it write while nobody is watching", not "how much may it
@@ -1227,10 +1231,10 @@ report on and never fix (#4588).
 
 **That half of #24's run has no task-level owner, only a skill.** The skill written for
 the function alone is `skills/nightly-vault-maintenance/SKILL.md`, `status: active`, and no
-live autonomy task declares it: measured 2026-12-03,
-`grep -h '^skill_name:' ~/obsidian/autonomy/*.md | sort -u` returns 56 values across the
-56 id-prefixed task files in `~/obsidian/autonomy/` (53 on 2026-11-26, 55 on 2026-12-02;
-#112, #113 and #114 arrived since) and none of them is that skill's name,
+live autonomy task declares it: measured 2026-12-05,
+`grep -h '^skill_name:' ~/obsidian/autonomy/*.md | sort -u` returns 57 values across the
+57 id-prefixed task files in `~/obsidian/autonomy/` (53 on 2026-11-26, 55 on 2026-12-02;
+#112, #113, #114 and #115 arrived since) and none of them is that skill's name,
 so the work happens only because it is bolted onto the graph job. Whether Step 4 moves to
 a task whose `skill_name` is that skill — the only route by which the orphan gets an owner
 — is a ruling on the vault surface and is owed on #4588, not decided here.
@@ -1715,9 +1719,9 @@ name, and being one generation retired is not the same as being gone.
 
 ---
 
-## Watch the machinery: #91 #92 #93 #94 #95 #96 #97 #99 #100 #101 #102 #103 #105 #106 #107 #109 #112 #113 #114
+## Watch the machinery: #91 #92 #93 #94 #95 #96 #97 #99 #100 #101 #102 #103 #105 #106 #107 #109 #112 #113 #114 #115
 
-Measure asks whether the fleet is working. These nineteen ask a different question —
+Measure asks whether the fleet is working. These twenty ask a different question —
 whether the *machinery the fleet runs on* still looks like what its own
 documentation says — and they read it from outside: the engine's reasoning traces,
 the serving process's cache and KV window, other jobs' run records, the memory
@@ -1793,6 +1797,8 @@ tier. #3012 is where that reading was taken and where both rows were written.
 | #113 | weekly | Funnel census weekly record (`funnel-census-weekly`, #4765): run the writer once, unflagged, and report the rate and the artifact path it printed | `cd ~/lloyd && .venvs/lloyd/bin/python -m scripts.funnel_census --out-dir /home/alansrobotlab/lloyd-data/eval/funnel` over a 30-day window — the durable-artifact stores, the worker queue in `workers.db` and the skill/uptake roots — where the absolute `--out-dir` is mandatory rather than decorative, because `resolve_out_dir` raises `CensusWriteRefused` (exit 2) for a target inside the checkout and a worker tree anchors `app.paths.DATA_ROOT` inside its own | exactly one dated `funnel-<date>.json` in `/home/alansrobotlab/lloyd-data/eval/funnel/`, and nothing else — it refuses the stages it cannot measure instead of printing a zero (`stage used: REFUSAL no_mechanical_use_signal` is correct output), and #100's instrument index reads `stages[surfaced].rate` out of it as the `funnel_census` arm at `cadence_days: 7` with no `hand_run_by_ruling` exception, which is the cadence this file's `frequency: weekly` exists to honour: the arm declared 7 d from #2597 with `scheduled_by=None` and its newest artifact was 45 d old on 2026-12-01 | never pass `--days`, `--event-root`, `--workers-db`, `--skills-root` or `--uptake-dir`, each of which moves the population under the same artifact name; never run it twice in one task run, because two artifacts a week is a cadence change nobody ruled; never `Edit` or `Write` a file, and never touch `loss-audit-2026-11-26.json`, which is #2507's audit artifact sharing the directory by name alone and is not matched by the arm's `funnel-*.json` glob; never change `resolve_out_dir` to make a defaulted run succeed |
 | #114 | weekly | Tool quality weekly sweep (`tool-quality-weekly`, #4828): run the writer once, with its absolute `--out-dir`, and report the `empty:` rate and the `wrote:` path it printed | the one command its `command:` field names — `cd ~/lloyd && .venvs/lloyd/bin/python -m app.tool_quality --out-dir /home/alansrobotlab/lloyd-data/eval/tool-quality` — over the transcripts under `app.paths.SESSIONS_DIR`, classifying every non-error tool call into one row per tool plus a corpus block of `empty` / `degenerate_args` / `masked_pipeline` rates (86 / 63301 empty over 2,532 transcripts on the 2026-12-03 trial) | exactly one dated `tool-quality/<YYYY-MM-DD>.json` in `/home/alansrobotlab/lloyd-data/eval/tool-quality/`, and nothing else — the sweep prunes its own store past `RETENTION_DAYS` as it writes, and #100's instrument index scores the `tool_quality` arm off `corpus_rates.empty` in its newest file at `cadence_days: 7` and weight 0.13, which is the cadence this file's `frequency: weekly` exists to honour: the arm published `missing` and had its 0.13 renormalised away every single day until this writer existed | never pass `--days`, which raises `TypeError` in `app/tool_quality.py` outside the parser's accepted range; never drop the `--out-dir`, whose absence writes the row inside the checkout where the index cannot resolve it and the arm goes on publishing `missing`; never run it twice in one task run, because two artefacts a week is a cadence change nobody ruled; never `Edit` or `Write` a file, and never report a rate the sweep did not print — no `wrote:` line means nothing was written and the run FAILED |
 
+| #115 | weekly | Witness naming weekly record (`witness-naming-weekly-record`, #4874 scheduling #4262's 2026-12-01 second ruling): pipe the report once into the appender, and report the four figures and the row count | the one command its `command:` field names — `cd ~/lloyd && .venvs/lloyd/bin/python -m scripts.maintenance.witness_naming_report --json \| .venvs/lloyd/bin/python -m scripts.maintenance.witness_naming_journal` — which counts the dated artifacts under the vault's `backlog/data` that still declare no capture instant (229 dated, 22 unstamped stores, 145 unstamped text artifacts, 12 sidecars measured on the live vault on 2026-12-04) | exactly one dated JSON row per run appended to `witness-naming.jsonl` inside `~/.local/state/lloyd-automod/`, and nothing else — the row is a UTC `ts` plus four COUNTS and no paths, and the append is the second program's, not a flag on the first: the report is pinned write-free by `tests/test_witness_naming_report.py`'s `test_the_report_writes_nothing_and_no_commit_door_imports_it`, which snapshots the vault tree around both of its `main()` calls, so the pipe is how a report gets a schedule without the report ever owning a write. The appender exits 2 and appends NOTHING when stdin is not one JSON object carrying all four figures — empty stdin, truncated output or the human rendering — so a missed tick is loud instead of a silent gap in a series that fires once a week | never add `--record`, which the report does not have and must not gain, `--state-dir` (or `LLOYD_AUTOMOD_STATE`), which moves the destination off the live series, or `--vault`, which moves what is measured while the destination stays live so a reading from a copy takes the instant's slot; never hand-append, re-sort, compact or dedupe the journal, never run the pipeline twice in one task run, never `Edit` or `Write` a file, and never open a round from this job — whether the sibling arm's three prefix-only clears should tighten to an `artifact:` key is a ruling owed to owed-check on #4874, not a fix this run may attempt |
+
 #105 check-health census weekly record joined on 2026-10-31, and unlike every row above it
 it arrived because the two tables were *read* rather than because a job was filed: its
 task file entered the directory at 01:05 that morning, and until this commit the tables
@@ -1842,27 +1848,27 @@ selection could have caught it, because the node that reads the live task direct
 state dir, and a verdict that *is* the exit code, because the script prints no `verdict:`
 line at all — so the day's reading is read off `main()`'s return and not off prose.
 
-Fifteen of the nineteen carry an `acceptance.objective_checks` block naming `Write`
+Sixteen of the twenty carry an `acceptance.objective_checks` block naming `Write`
 and `Edit` in its `tool_not_called` list, so their read-only bound is checked by the
 runner and not by the prose. #91, #92, #102 and #105 carry no such block: for those four the
 prohibition lives only in the `description` field a run is handed, which is why
 `preserve_thinking_iterations`, the staging rule and the launch-then-return rule are
 spelled out there in full.
 
-**Five of the nineteen are not report-only, whatever the report looks like.** The
+**Five of the twenty are not report-only, whatever the report looks like.** The
 write-authority table asks one question — may it write while nobody is watching —
 and #92 files a backlog item, #93 files a backlog draft and #94 overwrites a
 latest-path ledger in the vault plus a dated copy beside it, and #99 files a
 backlog item when the missed-advisory count moves, and #103's census script files a
 backlog item whenever the census has hits. Those are files another
 job or a person will act on, so the five sit in the unattended-writer
-tier beside #30 and #53. #91, #95, #96, #97, #100, #101, #102, #105, #106, #107, #109, #112, #113
-and #114 are the report-only fourteen — fourteen, up from the thirteen this paragraph counted
-when #113 joined on 2026-12-02, and 5 + 14 is the nineteen the heading counts — each leaving one dated
+tier beside #30 and #53. #91, #95, #96, #97, #100, #101, #102, #105, #106, #107, #109, #112, #113, #114
+and #115 are the report-only fifteen — fifteen, up from the fourteen this paragraph counted
+when #114 joined on 2026-12-03, and 5 + 15 is the twenty the heading counts — each leaving one dated
 artefact under the data root, the automod state dir or `eval/measurements/` —
 #95 leaves not even that, since it reads a state file another process owns, and
 #102 is the one in this set whose artefact sits inside the checkout rather than
-under a data root — and none of the fourteen files anything in the vault or the queue.
+under a data root — and none of the fifteen files anything in the vault or the queue.
 #109 lands in that row with its instrument family rather than beside #92 and #93 on the
 one test the tier has: it files no backlog item, opens no round and touches neither the
 vault nor the queue, so nothing it writes is a file another job or a person will act on.
@@ -1987,7 +1993,7 @@ edit. And the count above is dated on purpose: #97 fires daily — at ~08:0xZ th
 next morning, a number keyed to the clock hour rots faster still, and only the
 re-derivable one stays true.
 
-Two of these nineteen are the reason the other seventeen are trusted at all: #93 is the
+Two of these twenty are the reason the other eighteen are trusted at all: #93 is the
 only thing that notices when a run stopped doing a step every other run of its task
 did, and #94 is the only thing that notices when loaded memory starts pointing at
 files that are not there. Both are deliberately silent about what they find —
