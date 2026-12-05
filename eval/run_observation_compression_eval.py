@@ -1866,9 +1866,10 @@ def floor_clause(fr: dict) -> str:
     """`an agreement floor of 0.05`, the stipulated voice, or the named absence — once.
 
     The note names the floor in its header sentence and `render_report` names it in its
-    headline; both branch on `frontier()`'s own `floor_measured` rather than testing the
-    number where they sit. A predicate per surface is what let #4508 guard the publishing
-    door and leave `score`'s stdout naming a budget off a default of 0.0 (#4768).
+    headline — the latter through `floor_value`, which is this function's three branches cut
+    down to the value alone; both branch on `frontier()`'s own `floor_measured` rather than
+    testing the number where they sit. A predicate per surface is what let #4508 guard the
+    publishing door and leave `score`'s stdout naming a budget off a default of 0.0 (#4768).
 
     Three states, because a supplied number has two possible histories and the measured
     voice is only true of one of them: no floor at all, a floor measured from same-arm
@@ -1884,17 +1885,74 @@ def floor_clause(fr: dict) -> str:
     return f"an agreement floor of {fr['floor']}"
 
 
-def render_report(agg: dict, *, floor: float | None) -> str:
-    """The budget x compressor table, with the invalid population in it."""
-    fr = frontier(agg, floor=floor)
+#: What both publishers answer a `--floor-stipulated` that arrived without a reason. One
+#: constant because the mistake is one mistake: the operator reached for the honesty switch
+#: and got the DEFAULT, which is the measured voice (#4770 clause 2, #4869 clause 3).
+FLOOR_STIPULATED_REFUSAL = (
+    "--floor-stipulated needs a PROVENANCE: say why the floor is a stipulated bar "
+    "(what it is a bar for, and why no repeat measured it). A bare flag would print "
+    "the number in the measured voice anyway")
+
+
+def stipulation_refusal(args: Any) -> str:
+    """The one question a `--floor-stipulated` can fail: a reason has to come with it.
+
+    Answered by one function because both doors that take the flag — `report`, which would
+    otherwise publish a note, and `score`, which would otherwise print a report (#4869) —
+    must give the same answer to the same input. A parser without the flag (harvest,
+    sample) reads as "not declared" and is never refused.
+    """
+    declared = getattr(args, "floor_stipulated", None)
+    if declared is not None and not declared.strip():
+        return FLOOR_STIPULATED_REFUSAL
+    return ""
+
+
+def floor_value(fr: dict) -> str:
+    """What goes after a header's colon for one floor state — the figure, or its absence.
+
+    `floor_clause` is the prose phrase the note's header sentence embeds; this is the
+    value half, for a publisher whose label is already its own line. Same three states and
+    the same two flags, so a surface cannot pick a provenance for itself: no floor prints
+    `FLOOR_UNMEASURED_LABEL`, a stipulated one prints `FLOOR_STIPULATED_VOICE`, and a
+    measured one prints the bare number. #4869: `render_report` used to inline
+    `str(fr["floor"]) if fr["floor_measured"] else ...`, which had no third arm and so
+    printed an adopted bar exactly as a measured spread.
+    """
+    if not fr["floor_measured"]:
+        return FLOOR_UNMEASURED_LABEL
+    if fr.get("floor_stipulated"):
+        return FLOOR_STIPULATED_VOICE.format(fr["floor"])
+    return str(fr["floor"])
+
+
+def render_report(agg: dict, *, floor: float | None,
+                  floor_provenance: str = "") -> str:
+    """The budget x compressor table, with the invalid population in it.
+
+    `floor_provenance` is `frontier()`'s stipulation flag in the caller's hands: non-empty
+    declares the supplied `floor` a bar the operator STIPULATED, and the header then prints
+    it in `FLOOR_STIPULATED_VOICE` with that reason on the line below. Before #4869 this
+    function took only the number, so `score` — the surface the published note calls "the
+    same call" it renders from — had one voice for a supplied floor, the measured one, and
+    an adopted bar read as a spread something showed. The header's label and every line
+    under it are byte-identical for the two states that predate the parameter.
+    """
+    fr = frontier(agg, floor=floor, floor_provenance=floor_provenance)
     lines = [
-        "next-action agreement floor (full-arm self-consistency): "
-        + (str(fr["floor"]) if fr["floor_measured"] else FLOOR_UNMEASURED_LABEL),
+        "next-action agreement floor (full-arm self-consistency): " + floor_value(fr),
+    ]
+    if fr["floor_stipulated"]:
+        # The reason sits beside the voice, not below the fold: an operator who reads the
+        # header and stops there still cannot take the number for a measurement.
+        lines.append("agreement floor provenance: STIPULATED, not measured. "
+                     + fr["floor_provenance"])
+    lines.extend([
         "",
         f"{'compressor':<18}{'budget':>7}{'rows':>6}{'valid':>7}{'invalid':>9}"
         f"{'agree':>8}{'declines':>10}{'ΔCE nats':>11}{'no-op':>7}{'KL@1':>10}"
         f"{'tokens':>9}",
-    ]
+    ])
     for (compressor, budget), a in sorted(agg.items()):
         lines.append(
             f"{compressor:<18}{budget:>7.2f}{a['rows']:>6}{a['valid_rows']:>7}"
@@ -2377,6 +2435,16 @@ def main(argv: Sequence[str] | None = None) -> int:  # pragma: no cover - CLI
                         "Omit it and the report says the floor is UNMEASURED and names no "
                         "clearing budget (#4768); pass 0.0 EXPLICITLY to publish a measured "
                         "floor of zero, which is what a deterministic engine scores")
+    s.add_argument("--floor-stipulated", default=None, nargs="?", const="",
+                   metavar="PROVENANCE",
+                   help="declare that --floor was STIPULATED for this run rather than "
+                        "measured from >=3 same-arm repeats, and say why in PROVENANCE. The "
+                        "header then prints the number in "
+                        f"{FLOOR_STIPULATED_VOICE.format('<value>')}"
+                        " beside the reason, never in the measured voice. The same flag "
+                        "`report` takes, accepting the same string verbatim, so stdout and "
+                        "the published note describe one bar (#4869; an adopted bar reading "
+                        "as a measurement is what #4770 refuses)")
     s.add_argument("--row-id", action="append", default=None,
                    help="score only this corpus row (repeatable; order-free); an id the "
                         "corpus lacks exits 2 before any arm is scored")
@@ -2424,15 +2492,14 @@ def main(argv: Sequence[str] | None = None) -> int:  # pragma: no cover - CLI
 
     if args.cmd == "report":
         try:
-            if args.floor_stipulated is not None and not args.floor_stipulated.strip():
+            refusal = stipulation_refusal(args)
+            if refusal:
                 # `--floor-stipulated` with no PROVENANCE is the worst case this flag can
                 # receive: the operator reached for the honesty switch and got the DEFAULT,
                 # which is the measured voice. Refusing is the only answer that cannot ship
-                # an unexplained number.
-                raise ReportRefused(
-                    "--floor-stipulated needs a PROVENANCE: say why the floor is a "
-                    "stipulated bar (what it is a bar for, and why no repeat measured it). "
-                    "A bare flag would publish the number in the measured voice anyway")
+                # an unexplained number, and `score` refuses the same input in the same
+                # words (#4869 clause 3).
+                raise ReportRefused(refusal)
             printed = write_note(
                 Path(args.run), Path(args.corpus),
                 out_dir=Path(args.out_dir) if args.out_dir else None,
@@ -2488,6 +2555,15 @@ def main(argv: Sequence[str] | None = None) -> int:  # pragma: no cover - CLI
         print(f"{len(ids)} row ids -> {out}")
         return 0
 
+    # `score` only from here down: harvest, sample and report returned above.
+    refusal = stipulation_refusal(args)
+    if refusal:
+        # Refused before the corpus is loaded, so a run that cannot say why its bar is
+        # stipulated scores no arm and writes no JSONL — the same door `report` holds, on
+        # the surface that has no file to un-write afterwards (#4869 clause 3).
+        print(f"REFUSED: {refusal}", file=sys.stderr)
+        return 2
+
     rows = load_corpus(Path(args.corpus))
     if not rows:
         print(f"corpus {args.corpus} has no rows", file=sys.stderr)
@@ -2527,7 +2603,8 @@ def main(argv: Sequence[str] | None = None) -> int:  # pragma: no cover - CLI
         for rec in records:
             fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
     agg = aggregate(records)
-    print(render_report(agg, floor=args.floor))
+    print(render_report(agg, floor=args.floor,
+                        floor_provenance=args.floor_stipulated or ""))
     if selection == "all":
         print(f"\nrow selection: all {len(rows)} corpus rows (no --row-id)")
     else:

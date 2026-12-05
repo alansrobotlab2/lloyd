@@ -2466,6 +2466,247 @@ def test_report_publishes_a_stipulated_floor_only_with_a_stated_reason(tmp_path,
         "`report` no longer requires a floor: the stipulation door opened the floorless one")
 
 
+#: ---------------------------------------------------------------------------
+#:
+#: #4770 made stipulation permanent — the frontier record holds zero same-arm repeats, so
+#: the agreement floor stays an adopted bar until a run measures one — and left ONE surface
+#: out: `score`'s stdout. `render_report(agg, *, floor)` took no provenance, so
+#: `frontier()`'s `floor_stipulated` flag was unreachable there and the header printed a
+#: bare figure in the voice only a measured spread is entitled to. The committed note
+#: (eval/measurements/observation-compression-2026-12-02.md) prints the honest voice,
+#: "at a stipulated agreement floor of 0.9", and calls score's stdout "the same call" it
+#: renders from — so following that sentence reprints the number as a measurement (#4869).
+
+#: The header's fixed prefix, byte-pinned for the measured state by
+#: `test_score_with_an_explicit_floor_prints_the_clearing_budget_exactly_as_before`; the
+#: stipulation work may select the VALUE's voice and never move this prefix.
+SCORE_FLOOR_HEADER = "next-action agreement floor (full-arm self-consistency): "
+
+#: The reason a stipulated run gives in the nodes below. No apostrophes on purpose:
+#: `render_note` quotes a provenance inside single quotes in the Reproduce block, where an
+#: apostrophe cannot survive the byte-identical re-run #4770 clause 5 pins, so `score` has
+#: to accept the identical string for the two CLIs to describe one artifact.
+SCORE_STIPULATION = ("adopted as the bar for this run: nine of ten scored rows must keep "
+                     "the recorded next action")
+
+
+def test_score_with_a_stipulated_floor_prints_the_stipulated_voice_and_its_reason(
+        tmp_path, monkeypatch, capsys):
+    """#4869 clause 1: an adopted bar cannot reach score's stdout in the measured voice.
+
+    `score --floor 0.9 --floor-stipulated '<reason>'` prints the header's floor in
+    `FLOOR_STIPULATED_VOICE` — here the literal `a stipulated agreement floor of 0.9` — and
+    names the reason on the same stdout, with `an agreement floor of 0.9` absent from the
+    whole run. Before the flag this path had exactly one voice for a supplied figure, so
+    the operator's only honest option was to say nothing on the terminal and let the number
+    read as a spread something measured.
+    """
+    rows, corpus = _three_row_corpus(tmp_path)
+    _patched_client(monkeypatch, rows)
+    rc, out = _score(tmp_path, "stip", corpus, "--compressor", R.EXTRACTIVE,
+                     "--floor", "0.9", "--floor-stipulated", SCORE_STIPULATION)
+    captured = capsys.readouterr()  # ONE drain: reading .out here empties .err too
+    printed = captured.out
+    assert rc == 0, captured.err
+    assert out.is_file(), "the stipulation flag stopped the run record being written"
+
+    header = next(ln for ln in printed.splitlines()
+                  if ln.startswith("next-action agreement floor"))
+    assert header == SCORE_FLOOR_HEADER + "a stipulated agreement floor of 0.9", (
+        f"the stipulated voice did not reach score's header: {header}")
+    assert SCORE_STIPULATION in printed, (
+        "the header changed voice but the reason the bar was adopted went missing")
+    assert "an agreement floor of 0.9" not in printed, (
+        f"an adopted bar printed in the measured voice anyway:\n{printed}")
+    assert R.FLOOR_UNMEASURED_LABEL not in printed, printed
+    # A stipulated floor is still a threshold: 0.9 is cleared by these scripted arms, so
+    # the verdict line names the budget — the flag changes the naming, not the decision.
+    assert f"{R.RUNG4}: smallest preserving budget: {R.BUDGETS[1]}" in printed, printed
+
+
+def test_score_keeps_the_two_floor_headers_that_predate_the_flag_byte_identical(
+        tmp_path, monkeypatch, capsys):
+    """#4869 clause 2: the flag is additive and reaches only the state it is passed in.
+
+    Two runs over one fixture. With no `--floor` the header is `SCORE_FLOOR_HEADER` plus
+    `FLOOR_UNMEASURED_LABEL` exactly; with `--floor 1.0` it is exactly
+    `next-action agreement floor (full-arm self-consistency): 1.0`, the line
+    `test_score_with_an_explicit_floor_prints_the_clearing_budget_exactly_as_before` pins —
+    and the table, the span-route line and every verdict those two pre-existing nodes pin
+    stay as they were, because only the value's voice is selected here. Neither run may
+    show the stipulated voice or a provenance line: a floor with no stated provenance keeps
+    the voice a measured figure has always had (#4770 clause 2).
+    """
+    rows, corpus = _three_row_corpus(tmp_path)
+    _patched_client(monkeypatch, rows)
+
+    rc_nofloor, _ = _score(tmp_path, "nofloor2", corpus, "--compressor", R.EXTRACTIVE)
+    unmeasured = capsys.readouterr().out
+    assert rc_nofloor == 0
+    assert SCORE_FLOOR_HEADER + R.FLOOR_UNMEASURED_LABEL in unmeasured, unmeasured
+
+    rc_floor, _ = _score(tmp_path, "floor1b", corpus, "--compressor", R.EXTRACTIVE,
+                         "--floor", "1.0")
+    measured = capsys.readouterr().out
+    assert rc_floor == 0
+    assert SCORE_FLOOR_HEADER + "1.0" in measured, measured
+
+    for name, text in (("unmeasured", unmeasured), ("measured", measured)):
+        assert R.FLOOR_STIPULATED_VOICE.format(1.0) not in text, (
+            f"the stipulated voice leaked into the {name} state")
+        assert "STIPULATED, not measured" not in text, (
+            f"a provenance line appeared in the {name} state, which passed no provenance")
+
+
+def test_score_refuses_a_bare_or_blank_floor_stipulated_before_scoring_any_arm(
+        tmp_path, monkeypatch, capsys):
+    """#4869 clause 3, across the CLI seam: the honesty switch cannot be reached empty.
+
+    A bare `--floor-stipulated` (argparse hands it `const=""`) and a blank one are one
+    mistake: the operator asked for the stipulated voice and left the reason out, which is
+    the measured voice by default. Both exit 2 with a stderr refusal naming the missing
+    PROVENANCE and write no run record. And because the check sits where the corpus is not
+    yet loaded, the stubbed engine records no client built — `report` refuses before a byte
+    is written, and `score` must refuse before an arm is scored.
+    """
+    rows, corpus = _three_row_corpus(tmp_path)
+    built = _patched_client(monkeypatch, rows)
+
+    for name, extra in (("bare", ["--floor-stipulated"]),
+                        ("blank", ["--floor-stipulated", "   "])):
+        rc, out = _score(tmp_path, name, corpus, "--compressor", R.EXTRACTIVE,
+                         "--floor", "0.9", *extra)
+        err = capsys.readouterr().err
+        assert rc == 2, f"{extra[0]!r} scored anyway (rc {rc}) instead of refusing"
+        assert "REFUSED" in err, err
+        assert "--floor-stipulated needs a PROVENANCE" in err, (
+            f"{extra[0]!r} refused without naming the requirement:\n{err}")
+        assert not out.exists(), f"{extra[0]!r} wrote a run record after refusing"
+    assert built == [], (
+        "an arm was scored before the refusal: the provenance check sits after the client")
+
+
+def test_declaring_a_floor_stipulated_changes_score_s_voice_and_no_arithmetic(
+        tmp_path, monkeypatch, capsys):
+    """#4869 clause 4: provenance is a statement about the number, never a threshold.
+
+    One aggregate, rendered twice — once as a measured floor, once declared stipulated —
+    and the two outputs may differ ONLY in the lines that name the floor and its
+    provenance. Every table row, the span-route line and every per-compressor verdict is
+    byte-identical: `frontier()` decides clearing budgets from `floor` alone and
+    `_dominates` never reads it. A flag that quietly moved a clearing budget would be a
+    second, undocumented threshold — the failure #4770 clause 2 exists to prevent.
+
+    Then the same claim across the CLI seam, where clause 4 actually lives: `score` twice
+    over one corpus into one `--out` — so the run-record path cannot be what differs — and
+    the second run adding only `--floor-stipulated`, everything on stdout below the header
+    must be byte-identical. The summary arm is left out of the CLI half because scoring it
+    needs a live `--summary-url`; its arithmetic is covered by the aggregate half, where the
+    three arms are priced differently (rung4_truncate +0.5 nats, extractive +0.2, summary
+    +1.5) so their verdict lines genuinely disagree, and every one of rung4_truncate's
+    budgets clears a floor of 1.0. Removing the floor instead moves its verdict line to the
+    no-clearing-budget form (#4768), which is the control that makes the voice comparison
+    mean something: the lines being held equal are ones the floor decides.
+    """
+    run, corpus = _note_run(tmp_path, cand_nll_by_compressor={
+        R.RUNG4: 1.5, R.EXTRACTIVE: 1.2, R.SUMMARY: 2.5})
+    agg = R.aggregate(_records(run))
+
+    measured = R.render_report(agg, floor=NOTE_FLOOR).splitlines()
+    stipulated = R.render_report(agg, floor=NOTE_FLOOR,
+                                 floor_provenance=SCORE_STIPULATION).splitlines()
+    assert f"a stipulated agreement floor of {NOTE_FLOOR}" in "\n".join(stipulated)
+
+    def floor_lines(lines):
+        return [ln for ln in lines
+                if ln.startswith("next-action agreement floor")
+                or ln.startswith("agreement floor provenance")]
+
+    assert ([ln for ln in stipulated if ln not in floor_lines(stipulated)]
+            == [ln for ln in measured if ln not in floor_lines(measured)]), (
+        "declaring the floor stipulated moved a line that is not about the floor's voice")
+    for c in R.COMPRESSORS:
+        m = next(ln for ln in measured if ln.startswith(f"{c}: "))
+        s = next(ln for ln in stipulated if ln.startswith(f"{c}: "))
+        assert m == s, f"{c}'s verdict changed with the voice: {m!r} vs {s!r}"
+        assert "smallest preserving budget:" in m, m
+
+    # Positive control: these lines ARE load-bearing on the floor. Drop the floor and
+    # #4768's rule bites — the same compressor line names no clearing budget at all — so
+    # "identical between the two voices" is a claim about a number the verdicts read, not
+    # about a line nothing consults. (These arms agree byte-for-byte with the full arm, so
+    # every floor at or below their 1.00 agreement rate clears identically; only the
+    # presence of a floor moves the line, which is exactly the arithmetic provenance must
+    # not touch.)
+    unmeasured = R.render_report(agg, floor=None).splitlines()
+    assert next(ln for ln in unmeasured if ln.startswith(f"{R.RUNG4}: ")) != next(
+        ln for ln in measured if ln.startswith(f"{R.RUNG4}: ")), (
+        "no floor changes this line, so comparing the two voices over it proves nothing")
+    assert R.FLOOR_UNMEASURED_LABEL in "\n".join(unmeasured), unmeasured
+
+    # And across the CLI seam, on the surface clause 4 names: `score`'s own stdout, run
+    # twice into ONE --out over one corpus, the second run adding only --floor-stipulated.
+    # Everything below the header must be byte-identical, table and verdicts included.
+    rows, cli_corpus = _three_row_corpus(tmp_path)
+    _patched_client(monkeypatch, rows)
+    run_out = tmp_path / "voices.jsonl"
+    argv = ["score", "--corpus", str(cli_corpus), "--compressor", R.RUNG4,
+            "--compressor", R.EXTRACTIVE, "--budget", "0.25", "--budget", "1.0",
+            "--out", str(run_out)]
+
+    rc_measured = R.main(argv + ["--floor", "1.0"])
+    cli_measured = capsys.readouterr().out
+    rc_stipulated = R.main(argv + ["--floor", "1.0", "--floor-stipulated",
+                                   SCORE_STIPULATION])
+    cli_stipulated = capsys.readouterr().out
+    assert rc_measured == rc_stipulated == 0, (rc_measured, rc_stipulated)
+    assert run_out.is_file(), "the second voice stopped writing the run record"
+    assert "a stipulated agreement floor of 1.0" in cli_stipulated, cli_stipulated
+    assert "an agreement floor of 1.0" not in cli_stipulated, cli_stipulated
+
+    def non_floor(text):
+        return [ln for ln in text.splitlines()
+                if not ln.startswith("next-action agreement floor")
+                and not ln.startswith("agreement floor provenance")]
+
+    assert non_floor(cli_stipulated) == non_floor(cli_measured), (
+        "the two voices' stdout parted below the header:\n"
+        f"measured:\n{chr(10).join(non_floor(cli_measured))}\nstipulated:\n"
+        f"{chr(10).join(non_floor(cli_stipulated))}")
+    for c in (R.RUNG4, R.EXTRACTIVE):
+        m = next(ln for ln in cli_measured.splitlines() if ln.startswith(f"{c}: "))
+        s = next(ln for ln in cli_stipulated.splitlines() if ln.startswith(f"{c}: "))
+        assert m == s, f"{c}'s stdout verdict changed with the voice: {m!r} vs {s!r}"
+
+
+def test_score_help_names_the_floor_stipulated_flag(capsys):
+    """#4869 clause 5, as measured: `score --help` must name the flag it accepts.
+
+    The item's step 4 measured `grep -c floor-stipulated` at 0 and expected 1 after.
+    Measured at base and again by the gate's review: argparse prints every DOCUMENTED
+    option on two lines of `--help` — its part of the usage synopsis and its entry in the
+    options list — so the identical `report` flag counts 2 there today and no documented
+    flag can count 1. The 0 was the real gap: `score` had no such flag at all. This node
+    counts MATCHING LINES, which is what `grep -c` counts (not string occurrences, which a
+    future line-wrap could separate), and pins the options entry with its `PROVENANCE`
+    metavar plus help that says what declaring the flag means.
+    """
+    with pytest.raises(SystemExit) as got:
+        R.main(["score", "--help"])
+    assert got.value.code == 0
+    printed = capsys.readouterr().out
+    # `grep -c` semantics: the number of LINES that contain the flag, not mentions.
+    matching = [ln for ln in printed.splitlines() if "floor-stipulated" in ln]
+    assert len(matching) == 2, (
+        f"`score --help` carries the flag on {len(matching)} line(s) "
+        f"(grep -c floor-stipulated = {len(matching)}), not the synopsis line plus the "
+        f"options entry that a documented flag gets:\n{printed}")
+    assert any(ln.lstrip().startswith("[--floor-stipulated") for ln in matching), (
+        f"the flag left the usage synopsis: {matching}")
+    assert "  --floor-stipulated [PROVENANCE]" in printed, printed
+    assert "STIPULATED" in printed, "the entry stopped saying what the flag declares"
+
+
 def test_a_skip_count_never_prints_without_the_harvest_it_came_from(tmp_path):
     """#4770 clause 3: a count needs its run named, and four gaps need no run at all.
 
