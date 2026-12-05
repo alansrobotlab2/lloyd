@@ -132,9 +132,13 @@ STANDING_RULE = (
     "throwaway measured as always-green is the noise this item names as its own scope hazard."
 )
 #: Who re-runs this. A `--record` flag with no caller is how #2378's landed outcomes module
-#: came to have a journal that did not exist on this box, so the cadence is stated here and
-#: the caller half is owed on the item (an autonomy task + skill, landed after the code).
-CADENCE = "weekly (autonomy task `check-health-census-weekly`; owed, see item #3418)"
+#: came to have a journal that did not exist on this box, so the caller is stated here rather
+#: than left to an item: autonomy task #105 `check-health-census-weekly` re-runs it, armed
+#: 2026-11-26 under #4106 and dispatched by the scheduler. `tests/test_check_health_census.py`
+#: and `tests/test_autonomy_jobs_doc_claims.py` pin this line against that task file, the
+#: §Watch row and the journal's append-only writer, so a cadence claim that goes stale again
+#: reddens a node instead of ageing in the rows this string is journaled into.
+CADENCE = "weekly (autonomy task #105 `check-health-census-weekly`, armed 2026-11-26 under #4106; dispatched by the scheduler)"
 
 GATE_DIR = "scripts/automod/gate.py"
 DEFAULT_SEARCH_DIRS: tuple[str, ...] = ("scripts", "app", "agent-services", "workers",

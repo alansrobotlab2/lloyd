@@ -12616,3 +12616,46 @@ def test_the_wiring_consumers_still_read_the_committed_doc_and_still_pass():
     assert not broke, (
         "a consumer of the rewritten locator fails with its own body unchanged, which is the "
         "regression #4706 exists not to ship:\n" + "\n".join(broke))
+
+
+def test_the_cadence_string_move_left_the_module_provenance_and_the_watch_cells():
+    """#4886 clause 3: the cadence string's tail moved and nothing beside it did.
+
+    Three surfaces were right about #105 before that edit and have to be right after it. The
+    module docstring's `(#3418)` is provenance for the item that ordered the census — #3418
+    closed on 2026-11-01 and the citation is history, so a narrowing that took it along with the
+    stale string is a different defect from the one #4886 fixed, which was a cadence string
+    routing a live, twice-dispatched weekly run at a closed item. The §Watch row's Freq cell and
+    `WATCH_JOBS[105]` are the doc-side and test-side halves of the same claim, and the node
+    named in clause 3 refuses to let the second become a frozen field. A widening of #4886 into
+    any of the three lands here, and so does a narrowing that edited too much.
+
+    Control: the agreement is also checked against a module value whose first token was moved,
+    so a comparison that could not notice a disagreement is caught rather than trusted.
+    """
+    from scripts.maintenance import check_health_census as chc
+
+    shipped = chc.CADENCE.split(" ")[0]
+    assert "(#3418)" in (chc.__doc__ or ""), (
+        "the module docstring lost its `(#3418)` provenance. That citation records which item "
+        "ordered the census; #4886 struck only the cadence string that routed the live weekly "
+        "run there, and the two are not the same text")
+
+    # The row's own Freq cell, extracted the way the node above extracts it — the table is
+    # `| ID | Freq | Job | Reads | Writes | Must not |`, so the cell is index 1 of a stripped
+    # row, not a raw offset into the pipes.
+    cells = [c.strip() for c in _watch_row("#105").strip().strip("|").split("|")]
+    cell = cells[1]
+    assert cell == shipped == WATCH_JOBS[105][0], (
+        f"the #105 cadence disagrees across its three surfaces: §Watch Freq {cell!r}, "
+        f"WATCH_JOBS[105] {WATCH_JOBS[105][0]!r}, shipped CADENCE's first token {shipped!r} — "
+        "the doc and the module are telling different stories about how often this runs")
+
+    # The shipped constant with its first token swapped and its tail kept: if the equality above
+    # can notice this, it can notice the doc drifting from the module, which is the drift it is
+    # here for. `_watch_105_frozen` is a helper inside another node's body, so the edit is made
+    # here rather than borrowed.
+    moved = "fortnightly" + chc.CADENCE[len(shipped):]
+    assert moved != chc.CADENCE and moved.split(" ")[0] != cell, (
+        f"seeding 'fortnightly' over the shipped token produced {moved!r}, which still matches "
+        f"the §Watch cell {cell!r} — the comparison above graded a fixture that cannot disagree")

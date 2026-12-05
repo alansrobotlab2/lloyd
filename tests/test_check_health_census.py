@@ -1156,3 +1156,220 @@ def test_no_body_assertion_calls_the_field_something_it_cannot_move():
     assert not still, (
         f"the id was erased from both failure texts and {still!r} still names it, so the probe "
         "above is reading some third place and would keep passing if the message lost the id")
+
+
+# --- the shipped cadence string is a published field, not a comment ----------------───────
+#
+# `CADENCE` is not decoration: every row `--record` journals carries it (`"cadence": CADENCE`
+# in the census dict) and both closing prints repeat it, so its tail is a claim about who re-runs
+# the census, delivered to whoever reads the journal. #4886 found that tail claiming a caller was
+# still owed on #3418 — an item that closed on 2026-11-01 — while the two rows written after
+# autonomy task #105 was armed on 2026-11-26 (`generated_at` 2026-11-26T19:43:50Z and
+# 2026-12-03T19:45:22Z) published that claim twice. The nodes below pin the string against the
+# three things that already state the cadence — the task file's `frequency`, the §Watch row, and
+# the scheduler that dispatches it — so the next time one of them moves, this reddens instead of
+# ageing in the rows.
+#: The module's own source. The comment glued above a constant is not part of any object the
+#: import exposes, so #4886's comment half is only checkable in the bytes a reader sees.
+CENSUS_SOURCE = REPO_ROOT / "scripts" / "maintenance" / "check_health_census.py"
+
+#: The string that shipped until #4886, kept as two pieces joined at the point of use instead of
+#: one literal. #4886's own premise check is a repo-wide scan for the phrase in the tail, and a
+#: test that parked that phrase in the tree as a constant would answer its own item's check with
+#: a hit; joining from pieces is how `_WATCH_105_RETIRED` in
+#: `tests/test_autonomy_jobs_doc_claims.py` carries retired wording without shipping it.
+_CADENCE_PRE_4886 = ("weekly (autonomy task `check-health-census-weekly`"
+                     "; owed, see ite" "m #3418)")
+
+#: Likewise the comment line the item struck, split at the same kind of seam.
+_COMMENT_PRE_4886 = "#: the caller half is owed on the ite" "m (an autonomy task + skill, " \
+                    "landed after the code)."
+
+
+def _task_105_caller() -> tuple[str, str]:
+    """The task id and slug of #105, read off `TASK_105` rather than typed again here.
+
+    The guard's whole job is to check the string against the caller that exists, so a copy of
+    the id in this file would let a rename pass while every citation went stale.
+    """
+    match = re.match(r"autonomy/(\d+)-(.+)\.md$", TASK_105)
+    assert match, (
+        f"{TASK_105!r} is not the autonomy/<id>-<slug>.md shape the caller's id and slug are "
+        "read from, so the cadence string is being checked against nothing")
+    return match.group(1), match.group(2)
+
+
+def _cadence_findings(value: str, task_id: str, task_slug: str,
+                      scheduler_frequency: str) -> list[str]:
+    """What is wrong with a cadence string as the journal would publish it.
+
+    The first-token rule is load-bearing, not cosmetic. Three existing nodes read exactly that
+    token and nothing else — `:842` and `:1035` in this file, and
+    `test_watch_105_cadence_is_the_module_not_its_frozen_field` in
+    `tests/test_autonomy_jobs_doc_claims.py` — so a shipped string that begins anything other
+    than `weekly` fails three nodes for a reason unrelated to their subject.
+    """
+    findings: list[str] = []
+    first = value.split(" ")[0]
+    if first != "weekly":
+        findings.append(f"its first whitespace token is {first!r}, not 'weekly' — the three "
+                        "existing pins and the §Watch row read exactly that token")
+    if "3418" in value:
+        findings.append("it routes the cadence at #3418, which closed on 2026-11-01")
+    if "owed" in value.lower():
+        findings.append("it says a caller is owed, which is a promise and not a statement "
+                        "about what runs the flag")
+    if f"#{task_id}" not in value:
+        findings.append(f"it never names the caller #{task_id}")
+    if task_slug not in value:
+        findings.append(f"it never names the caller's own slug {task_slug!r}")
+    if first != scheduler_frequency:
+        findings.append(f"its first token {first!r} is not the frequency the scheduler reads "
+                        f"on the task file (`frequency: {scheduler_frequency}`)")
+    return findings
+
+
+def test_the_shipped_cadence_names_the_caller_that_runs_it_and_owes_nothing():
+    """#4886 clause 1: `CADENCE` describes the caller that exists, and owes nothing.
+
+    `frequency` is read with the scheduler's own front-matter parser, so the shipped string is
+    graded against the value the dispatcher acts on. A human moves that field, not this node
+    (#724): if the cadence ever becomes daily, this node is the one that has to be edited, and
+    it fails loudly rather than leaving the journal mid-sentence.
+    """
+    task_id, task_slug = _task_105_caller()
+    frequency = _task_105_field("frequency")
+
+    findings = _cadence_findings(CHC.CADENCE, task_id, task_slug, frequency)
+    assert not findings, (
+        f"{CHC.JOURNAL_NAME} publishes a cadence that is wrong about its own caller:\n"
+        + "\n".join(f"  - {f}" for f in findings))
+
+    # Control 1 — the string that shipped until this item, verbatim. It is defective in at
+    # least three of the ways the guard hunts, and an assert that cannot see them is scenery.
+    fired = _cadence_findings(_CADENCE_PRE_4886, task_id, task_slug, frequency)
+    for want in ("#3418", "owed", f"#{task_id}"):
+        assert any(want in f for f in fired), (
+            f"the pre-#4886 string passed the {want!r} guard, so that guard cannot see the "
+            f"wording it was written for: {fired!r}")
+
+    # Control 2 — the first token, moved. This is the guard the three existing pins depend on.
+    retimed = _cadence_findings(CHC.CADENCE.replace("weekly", "fortnightly", 1),
+                               task_id, task_slug, frequency)
+    assert any("first whitespace token" in f for f in retimed), (
+        f"a cadence beginning 'fortnightly' passed the first-token guard: {retimed!r}")
+
+    # Control 3/4 — the two cross-checks fire on their own, so the passing run above is the
+    # string agreeing with the task file and not two constants that never meet.
+    renamed = _cadence_findings(CHC.CADENCE, task_id, "check-health-census-daily", frequency)
+    assert any("check-health-census-daily" in f for f in renamed), (
+        f"a renamed task slug passed the caller-slug guard: {renamed!r}")
+    rescheduled = _cadence_findings(CHC.CADENCE, task_id, task_slug, "daily")
+    assert any("frequency the scheduler reads" in f for f in rescheduled), (
+        f"a task file reading `frequency: daily` passed the frequency guard: {rescheduled!r}")
+
+
+def _cadence_comment(block: list[str], task_id: str) -> list[str]:
+    """What is wrong with the `#:` block glued above the `CADENCE =` assignment."""
+    joined = " ".join(ln.lstrip("#").strip() for ln in block)
+    findings: list[str] = []
+    if len(block) < 3:
+        findings.append(f"only {len(block)} `#:` line(s) sit above the constant, so the claim "
+                        "about who dispatches the run has nowhere to live")
+    if "owed" in joined.lower():
+        findings.append("the comment still says the caller is owed on an item")
+    if "schedul" not in joined.lower():
+        findings.append("the comment never says the scheduler dispatches the run")
+    if f"#{task_id}" not in joined:
+        findings.append(f"the comment never names the caller #{task_id}")
+    return findings
+
+
+def _cadence_comment_lines(source: str) -> list[str]:
+    """The contiguous `#:` block directly above `CADENCE =`, in file order.
+
+    Contiguous and directly above, because the module carries other `#:` blocks — the one glued
+    to the constant is the documentation a reader of the constant actually gets.
+    """
+    lines = source.splitlines()
+    at = next((i for i, ln in enumerate(lines) if ln.startswith("CADENCE = ")), None)
+    assert at is not None, "the module has no `CADENCE = ` assignment to document"
+    block: list[str] = []
+    i = at - 1
+    while i >= 0 and lines[i].startswith("#:"):
+        block.append(lines[i])
+        i -= 1
+    return list(reversed(block))
+
+
+def test_the_cadence_comment_names_the_scheduler_instead_of_owing_a_caller():
+    """#4886 clause 2: the comment above the constant states the dispatch, and owes nothing.
+
+    The string and its comment were two separate stale claims (#4886's own finding), and a fix
+    that rewrote only the constant would leave `#:` documentation reading as an open promise to
+    anyone who opens the file — the surface a `#:` comment exists for.
+    """
+    source = CENSUS_SOURCE.read_text(encoding="utf-8")
+    block = _cadence_comment_lines(source)
+    task_id, _slug = _task_105_caller()
+
+    findings = _cadence_comment(block, task_id)
+    assert not findings, (
+        "the `#:` block above `CADENCE =` is wrong about the caller:\n"
+        + "\n".join(f"  - {f}" for f in findings))
+
+    # Control 1 — the line the item struck, seeded back into the block it came from.
+    revived = block + [_COMMENT_PRE_4886]
+    assert any("owed" in f for f in _cadence_comment(revived, task_id)), (
+        "the struck comment line, added back verbatim, passed the comment guard")
+
+    # Control 2 — the same sentence split across two comment lines, which is how comments are
+    # written here. The block is joined before the scan precisely so this shape cannot smuggle
+    # the promise back in one line at a time.
+    wrapped = block + ["#: the caller half is",
+                       "#: owed on the item."]
+    assert any("owed" in f for f in _cadence_comment(wrapped, task_id)), (
+        "the owed claim split across two `#:` lines passed the comment scan")
+
+    # Control 3 — the block deleted. A constant with no documentation above it must not read as
+    # a constant whose caller is documented elsewhere.
+    assert any("nowhere to live" in f for f in _cadence_comment([], task_id)), (
+        "an empty comment block passed the comment guard, so the node above could pass on an "
+        "undocumented constant")
+
+
+def _record_write_findings(source: str) -> list[str]:
+    """What is wrong with the recorder's write, as source text."""
+    findings: list[str] = []
+    if '.open("a"' not in source:
+        findings.append("the recorder no longer opens the journal in append mode")
+    for bad in ('"w"', "'w'", '"w+"', "'w+'", "truncate", "unlink("):
+        if bad in source:
+            findings.append(f"the recorder contains a rewriting write ({bad})")
+    return findings
+
+
+def test_the_recorder_appends_so_no_journaled_row_is_ever_rewritten():
+    """#4886 clause 3's forward-only half, pinned at the writer rather than at the rows.
+
+    The rows themselves are runtime state and the item forbids touching them — the four rows
+    already journaled keep their bytes, including the three carrying the string #4886 struck and
+    the first, which predates the `cadence` key entirely. What a repo-side node can own is the
+    only mechanism by which a published row could change after the fact: the mode `record()`
+    opens the file in. Append mode means the fix is forward-only by construction, which is also
+    why `wc -l` on the journal can only grow.
+    """
+    import inspect
+
+    source = inspect.getsource(CHC.record)
+    findings = _record_write_findings(source)
+    assert not findings, (
+        "the census recorder can rewrite history, so a row already published is no longer "
+        "evidence of what was shipped when it was written:\n"
+        + "\n".join(f"  - {f}" for f in findings))
+
+    rewrote = source.replace('.open("a"', '.open("w"')
+    seeded = _record_write_findings(rewrote)
+    assert len(seeded) >= 2, (
+        f"swapping append for truncate produced only {seeded!r}, so the assert above is "
+        "reading a writer that is not the one being graded")
