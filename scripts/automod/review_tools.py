@@ -727,7 +727,24 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
 
     if args.cmd == "calibrate" and args.record and not args.case_set:
-        ap.error("--record needs --set: the four shipped cases are not a labelled set")
+        # #4887: this refused the top-level fixtures outright on the grounds that they
+        # were four unlabelled cases, and both halves of that have been false since
+        # 9380c4768 shipped 16 of them each carrying a `cause_class` from the corpus.
+        # So the check is now what the guard was always for: the run may be written to
+        # `review_calibration.jsonl`, where every later reader takes it for a
+        # measurement over a labelled corpus, only if every case it will grade actually
+        # carries one of the six fixed causes. An unlabelled or out-of-taxonomy cause
+        # still refuses, and the cause is read off the fixture rather than the graded
+        # row, so refusing costs no grader call.
+        want = [c for c in load_fixtures() if not args.only or c["name"] == args.only]
+        bad = sorted({str(c.get("cause_class") or "unlabelled") for c in want}
+                     - set(RC.FIXED_CAUSES))
+        if not want:
+            ap.error("--record with no cases to grade: an empty run is not a "
+                     "measurement over a labelled set")
+        if bad:
+            ap.error("--record needs every graded case cause-labelled in the fixed six "
+                     f"{list(RC.FIXED_CAUSES)}; these are not: {', '.join(bad)}")
     if args.cmd in ("lock-labels", "defect") or (args.cmd == "calibrate" and args.case_set):
         from scripts.automod import calibration_cases as CC
         return CC.cli(args)
@@ -763,6 +780,18 @@ def main(argv=None) -> int:
         # agree. This instrument may describe the grader; it may not soften it.
         print("\n" + RC.render_agreement(RC.agreement_by_cause(rows, rows)))
         print(error_rates_line(rows, load_fixtures()))
+        if args.record:
+            # #4887: the same trend row the `--set` path writes, for the set the `--set`
+            # path cannot reach — `load_fixtures` globs only the top-level files, so these
+            # 16 cause-labelled cases were graded exclusively on the route that could not
+            # record them. `partial` is marked exactly as `calibration_cases.cli` marks it
+            # (an `--only` run), and every case is stamped with the set name so the row's
+            # `verdicts` keys and the `rates` join agree with `sets: ["labelled"]`.
+            from scripts.automod import calibration_cases as CC
+            named = [{**c, "set": CC.TOP_LEVEL_SET} for c in load_fixtures()]
+            row = CC.record_run([{**r, "set": CC.TOP_LEVEL_SET} for r in rows], named,
+                                [CC.TOP_LEVEL_SET], partial=bool(args.only))
+            print(f"recorded → {CC.record_path()} ({row['created_at']})")
         print(f"{sum(r['ok'] for r in rows)}/{len(rows)} agree")
         return 0 if rows and all(r["ok"] for r in rows) else 1
     if args.cmd == "backfill":

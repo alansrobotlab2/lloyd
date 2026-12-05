@@ -387,6 +387,11 @@ def test_a_recorded_run_is_one_row_and_the_scorecard_reads_the_newest_full_one(t
     assert first["created_at"] == "2026-11-18T11:06:40Z" and first["seconds"] == 6.0
     assert first["verdicts"] == {"negative/a": "pass", "negative/b": "retry",
                                  "independent/d": "pass"}
+    # #4887: the per-cause agreement the run prints above its aggregate is recorded with
+    # it. None of these three rows carries a `cause_class`, so the row holds the
+    # `unlabelled` bucket and nothing else — an unlabelled case is a gap in the corpus,
+    # not an `unknown` cause, and is never folded into one.
+    assert first["by_cause"] == {"unlabelled": {"ok": 2, "n": 3}}
     rows[0]["kind"] = "retry"
     CC.record_run(rows, cases, ["negative", "independent"], repo=tmp_path, path=path,
                   now=1_795_000_000.0 + 86400)
@@ -402,11 +407,48 @@ def test_a_recorded_run_is_one_row_and_the_scorecard_reads_the_newest_full_one(t
     assert CC.render_scorecard_reading(got) == (
         "false met 0/2 (0%–66%) | false refusal 0/1 (0%–79%); 2 d old, run 2")
     assert len(CC.read_records(path, include_partial=True)) == 3
+    # The keys the row carried before #4887 keep their meaning and value; `by_cause` is
+    # the one addition, and it is deliberately NOT one of the keys `scorecard_reading`
+    # copies, so row 24 of the scorecard still renders the aggregate alone.
+    assert (first["event"], first["ts"], first["sets"], first["partial"]) == (
+        "review_calibration", 1_795_000_000.0, ["negative", "independent"], False)
+    assert (first["cases"], first["agree"], first["false_met"], first["false_refusal"],
+            first["labelled_retry"], first["labelled_pass"], first["ungraded"]) == (
+        3, 2, 1, 0, 2, 1, 0)
+    assert "by_cause" not in got and "by_cause" not in got["previous"]
 
 
 def test_the_record_lives_in_the_automod_state_dir():
     from scripts.automod import state as S
     assert CC.record_path() == S.STATE_DIR / "review_calibration.jsonl"
+
+
+def test_the_recorded_by_cause_is_the_dict_the_run_prints(tmp_path):
+    """The count in the row and the count on the terminal are one measurement.
+
+    #4281 shipped the cause-labelled cases so a disagreement could say WHICH kind of
+    thing to fix; #4887 records that answer instead of printing it once. A row that
+    disagreed with the printed lines would be worse than no row at all, so this pins the
+    recorded dict both to `review_cause.agreement_by_cause` over the same rows and to the
+    `cause <c>: <ok>/<n> agree` lines the run prints, and proves it survives the round
+    trip through the JSONL file."""
+    from scripts.automod import review_cause as RC
+    rows, cases = _rows(("labelled", "a", "retry", "pass", "constructed"),
+                        ("labelled", "b", "retry", "retry", "constructed"),
+                        ("labelled", "c", "pass", "pass"))
+    for r in rows:
+        r["cause_class"] = "grader_defect"
+    rows[2]["cause_class"] = "real_unmet_work"
+    printed = RC.render_agreement(RC.agreement_by_cause(rows, rows)).splitlines()
+    path = tmp_path / "rc.jsonl"
+    row = CC.record_run(rows, cases, [CC.TOP_LEVEL_SET], repo=tmp_path, path=path,
+                        now=1_795_000_000.0)
+    assert row["by_cause"] == {
+        "grader_defect": {"ok": 1, "n": 2},
+        "real_unmet_work": {"ok": 1, "n": 1}}
+    assert printed == ["cause grader_defect: 1/2 agree", "cause real_unmet_work: 1/1 agree"]
+    assert row["by_cause"] == RC.agreement_by_cause(rows, rows)
+    assert CC.read_records(path)[0]["by_cause"] == row["by_cause"]
 
 
 # ── the CLI ──────────────────────────────────────────────────────────────
@@ -436,10 +478,87 @@ def test_calibrate_takes_several_sets_prints_one_combined_line_and_records(monke
     assert len(CC.read_records(tmp_path / "rc.jsonl")) == 1
 
 
-def test_record_without_a_set_is_refused(capsys):
-    with pytest.raises(SystemExit):
-        RT.main(["calibrate", "--record"])
-    assert "--record needs --set" in capsys.readouterr().err
+def _stub_no_set_run(monkeypatch, tmp_path, causes):
+    """The whole `calibrate --record` route minus the grader: three graded rows and the
+    fixtures they came from, whose `cause_class` values are `causes`, with the record
+    file redirected into `tmp_path`. `causes=None` leaves the fixture directory empty.
+    Returns the list the stub appends to, so a test can say whether the grader was
+    reached at all."""
+    rows, cases = _rows(("labelled", "a", "retry", "retry"),
+                        ("labelled", "b", "retry", "pass"),
+                        ("labelled", "c", "pass", "pass"))
+    if causes is None:
+        rows, cases = [], []
+    else:
+        for r, c, cause in zip(rows, cases, causes):
+            r["cause_class"] = cause
+            c["cause_class"] = cause
+    for r in rows:
+        r.update(why="w", findings="f", provisional=False)
+    asked = []
+
+    def fake_calibrate(**kw):
+        asked.append(kw)
+        return list(rows)
+
+    monkeypatch.setattr(RT, "calibrate", fake_calibrate)
+    monkeypatch.setattr(RT, "load_fixtures", lambda *a, **kw: list(cases))
+    monkeypatch.setattr(CC, "record_path", lambda: tmp_path / "rc.jsonl")
+    return asked
+
+
+def test_record_without_a_set_records_the_cause_labelled_fixtures(monkeypatch, capsys, tmp_path):
+    """#4887: the top-level fixtures are the labelled set, so this records them.
+
+    The old node asserted this route exits 2 on `--record needs --set`. That guard was
+    wrong on both counts — the fixtures are 16, not four, and all 16 carry a cause class
+    from the corpus — and it left the only route that grades these cases with no way to
+    write a trend row."""
+    asked = _stub_no_set_run(
+        monkeypatch, tmp_path, ["grader_defect", "real_unmet_work", "unknown"])
+    rc = RT.main(["calibrate", "--record"])
+    out = capsys.readouterr().out
+    assert len(asked) == 1, "the run graded its cases once"
+    assert rc == 1, "a disagreement still exits 1"
+    recs = CC.read_records(tmp_path / "rc.jsonl", include_partial=True)
+    assert len(recs) == 1, "one row per run"
+    assert recs[0]["sets"] == [CC.TOP_LEVEL_SET] and recs[0]["partial"] is False
+    assert (recs[0]["cases"], recs[0]["agree"]) == (3, 2)
+    assert recs[0]["by_cause"] == {
+        "grader_defect": {"ok": 1, "n": 1},
+        "real_unmet_work": {"ok": 0, "n": 1},
+        "unknown": {"ok": 1, "n": 1}}
+    assert recs[0]["verdicts"] == {"labelled/a": "retry", "labelled/b": "pass",
+                                   "labelled/c": "pass"}
+    # The recorded line lands below the per-cause lines it stores and above the
+    # aggregate, which is still the last line out and still the only thing the exit code
+    # is computed from.
+    lines = [l for l in out.splitlines() if l.strip()]
+    rec = next(i for i, l in enumerate(lines) if l.startswith("recorded → "))
+    assert lines.index("cause grader_defect: 1/1 agree") < rec, "printed after the record"
+    assert lines[rec + 1] == "2/3 agree"
+    assert out.strip().splitlines()[-1] == "2/3 agree"
+
+
+def test_record_without_a_set_is_refused_when_a_case_is_not_cause_labelled(monkeypatch, capsys,
+                                                                           tmp_path):
+    """The guard keeps its purpose after the widening: a row in
+    `review_calibration.jsonl` is read by the scorecard as a measurement over a labelled
+    corpus, so an unlabelled cause, a cause outside the fixed six, or no case at all all
+    refuse. Each refuses before the grader is reached, because the cause is on the
+    fixture."""
+    for causes, named in ((["grader_defect", "unlabelled", "real_unmet_work"], "unlabelled"),
+                          (["grader_defect", "graded_wrong_input", "invented_cause"],
+                           "invented_cause"),
+                          (None, "empty run")):
+        asked = _stub_no_set_run(monkeypatch, tmp_path, causes)
+        with pytest.raises(SystemExit) as exc:
+            RT.main(["calibrate", "--record"])
+        err = capsys.readouterr().err
+        assert exc.value.code == 2, f"{named}: expected exit 2, got {exc.value.code}"
+        assert named in err, f"{named}: the reason is not on stderr: {err!r}"
+        assert asked == [], f"{named}: graded anyway"
+    assert not (tmp_path / "rc.jsonl").exists(), "a refused run wrote a row"
 
 
 def test_scorecard_row_24_reads_unmeasured_without_a_recorded_run_and_never_zero(monkeypatch):

@@ -67,6 +67,11 @@ LABEL_SOURCES = ("constructed", "refused_then_fixed")
 #: the thing being measured, so it is never the reason a label moves.
 NOT_A_READER = ("grader", "primary", "review", "review rung", "calibrate", "the loop", "lloyd")
 RECORD_NAME = "review_calibration.jsonl"
+#: What a run over the top-level fixtures names itself in the record's `sets`. Those
+#: fixtures are the cause-labelled set #4281 shipped (#4887): every one of them carries
+#: a `cause_class` inside `review_cause.FIXED_CAUSES`, which is what makes them a
+#: labelled set and what `--record` checks before writing one.
+TOP_LEVEL_SET = "labelled"
 
 # A constructed commit's identity. Changing any of these changes every sha in
 # `negative/`, and with it every line of the lock.
@@ -508,19 +513,30 @@ def record_path() -> Path:
 def record_run(rows: list[dict], cases: list[dict], sets: list[str], *, repo: Path | None = None,
                path: Path | None = None, now: float | None = None, partial: bool = False) -> dict:
     """Append one row for this run. `partial` (an `--only` run) is written and
-    marked, so the scorecard reader can leave it out of the trend."""
+    marked, so the scorecard reader can leave it out of the trend.
+
+    `by_cause` is the per-cause agreement the run prints above its aggregate, recorded
+    rather than discarded: #4281 shipped 16 cause-labelled cases to answer WHICH KIND of
+    grader disagreement a rate hides, and until now the dict answering that existed only
+    in stdout. It is the same dict `review_cause.agreement_by_cause` returns for these
+    rows — cause -> {"ok": n, "n": n}, with an `unlabelled` bucket for a graded case
+    carrying no label — so the number in the record and the number on the terminal cannot
+    come apart. `scorecard_reading` does not read it (its key list is the aggregate the
+    scorecard renders); this is the disk-side record, not a new row."""
     now = time.time() if now is None else now
     try:
         head = _git(repo or RT.LIVE_ROOT, "rev-parse", "HEAD")
     except (RuntimeError, OSError):
         head = ""
+    from scripts.automod import review_cause as RC
     r = rates(rows, cases)
     row = {"event": "review_calibration", "ts": now,
            "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now)),
            "sets": list(sets), "partial": bool(partial), "commit": head, "cases": len(rows),
            "agree": sum(bool(x.get("ok")) for x in rows), **r,
            "seconds": round(sum(float(x.get("seconds") or 0) for x in rows), 1),
-           "verdicts": {f"{x.get('set')}/{x['name']}": x.get("kind") for x in rows}}
+           "verdicts": {f"{x.get('set')}/{x['name']}": x.get("kind") for x in rows},
+           "by_cause": RC.agreement_by_cause(rows, rows)}
     path = path or record_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a", encoding="utf-8") as fh:
