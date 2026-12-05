@@ -1,7 +1,7 @@
 #!/usr/bin/python3
-"""Vault pre-commit: an off-set knowledge/ `type`, or a commit the ledger refuses.
+"""Vault pre-commit: an off-set knowledge/ `type`, a commit the ledger refuses, a corrupt skills row.
 
-Two rules, both judged on the STAGED index, because git runs this on every
+Three rules, all judged on the STAGED index, because git runs this on every
 `git commit` in the vault and every writer passes through it: a shell heredoc, an
 editor, a nightly job, a Claude Code session or a person.
 
@@ -22,6 +22,24 @@ days (#4596 fixed it by hand). The verdict here is the matcher's own refusal pai
 never a restated rule: this hook has no idea what an anchor is, so it cannot
 disagree with `status()` about what an orphan is (#2212, #2468).
 
+**3. A commit whose staged `memory/skills-usage.jsonl` holds a line that is not one
+JSON object is refused** (#4870). The skills management log is written by prose — no
+code writes it, and `tests/test_uptake.py` keeps that sentence true — so since #4780
+settled the shape rule the only thing standing between a second `{"a": 1}, {"b": 2}`
+row and a committed store was a nightly job remembering to run its own bash snippet
+(`skills/nightly-skills-management/SKILL.md`'s `print('bad lines:',bad)`). A
+comma-joined row parses as nothing for every reader of the log, so both rows vanish
+from the audit at once; the acceptance was that a stray comma must not be able to
+REACH a committed file. The verdict is one `json.loads` per nonblank line of the
+STAGED blob — what an append actually wrote, never the working tree — and it is
+bounded to this one file, so it can never refuse a note, a skill body or a ledger.
+
+Rules run 3, then 1, then 2. Rule 3 is FIRST because it needs nothing from lloyd's
+tree but the standard library, and the taxonomy import below fails OPEN by returning
+before rule 2 — a door that has no idea what an `okf_taxonomy` is must not be blinded
+by one going missing. A refusal from an earlier rule short-circuits the later ones,
+which is already this file's shape: one commit, the first verdict it earns.
+
 `~/obsidian/.git/hooks/` is INERT and is not the place to install any of this:
 `core.hooksPath` points at this directory
 (`git -C ~/obsidian config --get core.hooksPath`), and git reads hooks from that
@@ -31,25 +49,44 @@ a silent no-op. This file is tracked, so the door lands and reverts with the cod
 
 Installed by `git -C ~/obsidian config core.hooksPath <lloyd>/scripts/vault/hooks`
 (SETUP.md). Stdlib only, runs on /usr/bin/python3. Fails OPEN when the taxonomy or
-the matcher cannot be imported, or when the matcher reports it could not read the
-vault: a broken lloyd tree must not stop the vault from committing. A skip is always
-SAID on stderr — `vault pre-commit: ledger CHECK SKIPPED (…)` — so a blind door can
-never read as a clean one, and the tree-wide test still catches what slips through.
+the matcher cannot be imported, when the matcher reports it could not read the
+vault, or when rule 3 cannot read its own staged blob: a broken lloyd tree must not
+stop the vault from committing. A skip is always SAID on stderr —
+`vault pre-commit: ledger CHECK SKIPPED (…)`, `vault pre-commit: skills-usage CHECK
+SKIPPED (…)` — so a blind door can never read as a clean one, and the tree-wide test
+still catches what slips through.
 """
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
 from pathlib import Path
 
 LLOYD_ROOT = Path(__file__).resolve().parents[3]
 
+#: The skills management log, named as a path and judged line by line. Rule 3's whole
+#: surface: nothing here writes it, this hook only reads what the index already holds.
+SKILLS_USAGE = "memory/skills-usage.jsonl"
 
-def _staged_knowledge_notes() -> list[str]:
+
+def _staged_paths() -> list[str]:
+    """Every path the staged index adds, copies, modifies or renames.
+
+    `--diff-filter=ACMR` is the whole point, not decoration: a staged DELETION has no
+    blob to read, and `_staged_text` runs `git show :<path>` with `check=True`, so
+    handing it a deleted path raises `CalledProcessError` and the traceback would end
+    the hook before the rules that DO have something to say. Rule 3 therefore asks the
+    same question rule 1 asks, and gets the same answer.
+    """
     out = subprocess.run(
         ["git", "diff", "--cached", "--name-only", "--diff-filter=ACMR", "-z"],
         capture_output=True, check=True).stdout.decode("utf-8", "replace")
-    return [p for p in out.split("\0")
+    return [p for p in out.split("\0") if p]
+
+
+def _staged_knowledge_notes() -> list[str]:
+    return [p for p in _staged_paths()
             if p.startswith("knowledge/") and p.endswith(".md")]
 
 
@@ -68,6 +105,58 @@ def _repo_root() -> str | None:
     top = subprocess.run(["git", "rev-parse", "--show-toplevel"],
                          capture_output=True, text=True)
     return top.stdout.strip() or None
+
+
+def _skills_usage_rung() -> int:
+    """Refuse a staged skills-usage row that is not one JSON object of its own (#4870).
+
+    One `json.loads` per nonblank line of the STAGED blob, and nothing else: no shape
+    keys, no required fields, no ordering. The rows the log already carries disagree
+    about which keys exist, and a door that also enforced a schema would be refused
+    with `--no-verify` the first time it blocked a nightly run. What it does enforce is
+    the one defect that blinds every reader: two objects joined by a comma, which no
+    JSON line reader can see at all.
+
+    Fail OPEN, but never SILENT, and the two arms are different. A path the staged
+    index merely DELETED is not this rule's business at all — it is filtered out of
+    `_staged_paths()` above, so it passes quietly, which is the same silence rule 3
+    owes any commit that does not touch the file. A path it cannot READ is a blind
+    door, and `vault pre-commit: skills-usage CHECK SKIPPED (…)` is how that says so.
+    Exit 0 either way, for the reason the ledger rung gives: a vault that cannot be
+    committed because its own instrument is unhappy is the worse outcome, and the
+    tree-wide suite still catches what slips through.
+    """
+    try:
+        staged = _staged_paths()
+    except Exception as exc:  # cannot even list the index: blind, so say so
+        print(f"vault pre-commit: skills-usage CHECK SKIPPED ("
+              f"{type(exc).__name__}: {exc})", file=sys.stderr)
+        return 0
+    if SKILLS_USAGE not in staged:
+        return 0
+    try:
+        text = _staged_text(SKILLS_USAGE)
+    except Exception as exc:  # e.g. git cannot read the staged blob: blind, so say so
+        print(f"vault pre-commit: skills-usage CHECK SKIPPED ("
+              f"{type(exc).__name__}: {exc})", file=sys.stderr)
+        return 0
+    bad = []
+    for number, line in enumerate(text.splitlines(), start=1):
+        if not line.strip():
+            continue
+        try:
+            json.loads(line)
+        except ValueError as exc:
+            bad.append(f"  BAD line {number}: {exc}")
+    if not bad:
+        return 0
+    print(f"vault pre-commit: {SKILLS_USAGE} — the staged blob is not one JSON object "
+          f"per line (#4870). bad-line count: {len(bad)}", file=sys.stderr)
+    print("\n".join(bad), file=sys.stderr)
+    print("Append one object per line; a row joined to its neighbour with a comma is "
+          "invisible to every reader of the log, so neither row is ever counted.",
+          file=sys.stderr)
+    return 1
 
 
 def _ledger_rung() -> int:
@@ -117,6 +206,8 @@ def _ledger_rung() -> int:
 
 
 def main() -> int:
+    if _skills_usage_rung():
+        return 1
     sys.path.insert(0, str(LLOYD_ROOT))
     try:
         from scripts.vault.okf_taxonomy import (  # noqa: E402

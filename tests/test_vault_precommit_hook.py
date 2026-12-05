@@ -1,4 +1,5 @@
-"""The vault pre-commit hook refuses an off-set knowledge/ `type` (#1512) and a bad ledger commit (#4863).
+"""The vault pre-commit hook refuses an off-set knowledge/ `type` (#1512), a commit the
+loaded-memory ledger refuses (#4863), and a skills-usage row that is not one JSON object (#4870).
 
 Driven through real git in a scratch repo with `core.hooksPath` pointed at the
 tracked hook, which is how production installs it — so what is pinned is the
@@ -358,4 +359,166 @@ def test_the_hook_docstring_names_the_door_it_closes_and_where_hooks_really_live
     assert ".git/hooks" in doc
     assert "f39224e4d" in doc, "the incident this door exists for must be named"
     assert "fails open" in doc.lower() or "failing open" in doc.lower()
+    assert "skills-usage" in doc, "rule 3 must be named by the door it lives on"
+
+
+# --------------------------------------------------------------------------- #
+# #4870 — rule 3, the skills management log. Nothing in code writes that file
+# (`tests/test_uptake.py`'s writer ban keeps the sentence true), so since #4780
+# settled its shape the only guard was prose: a bash snippet in
+# `skills/nightly-skills-management/SKILL.md` an LLM has to remember to run. The
+# hook is extensionless, which is exactly why the check can live here — a `*.py`
+# checker naming the log would trip that writer ban.
+# --------------------------------------------------------------------------- #
+
+SKILLS_REL = "memory/skills-usage.jsonl"
+
+
+def _stage_skills(repo: Path, *lines: str) -> None:
+    """Write exactly these lines to the log and stage them, so the index holds them.
+
+    Verbatim, one `\\n` each: a caller has to be able to stage a malformed row — two
+    objects joined by a comma, a blank line, a truncated object — and have the fixture
+    repair it on the way to disk. Rule 3 judges the STAGED blob, so `git add` is part
+    of writing the bytes, not an afterthought.
+    """
+    p = repo / SKILLS_REL
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text("".join(ln if ln.endswith("\n") else ln + "\n" for ln in lines))
+    _git(repo, "add", SKILLS_REL)
+
+
+def _blind_the_staged_blob(repo: Path) -> Path:
+    """Make the staged blob unreadable and hand back its path, for a `finally`.
+
+    Permission, not deletion, and that distinction is the fixture: a MISSING object
+    makes `git commit` itself die with `Error building trees` before the hook is ever
+    asked, which would pin a git refusal instead of this one. An unreadable-but-present
+    object still lets git write the tree, so the only thing that fails is the hook's own
+    `git show :<path>` — the state the fail-open arm exists for, reached with no patch
+    and no fake module.
+    """
+    entry = _git(repo, "ls-files", "-s", "--", SKILLS_REL).stdout.split()
+    assert len(entry) >= 2, f"nothing is staged at {SKILLS_REL}: the blob would read fine"
+    obj = repo / ".git" / "objects" / entry[1][:2] / entry[1][2:]
+    assert obj.exists(), f"the staged blob is not a loose object at {obj}: nothing to blind"
+    obj.chmod(0)
+    return obj
+
+
+def test_a_comma_joined_skills_usage_row_is_refused_and_never_reaches_head(vault):
+    """Clauses 1 and 2: `BAD line <n>` per bad row, a count, and HEAD stays on the good blob.
+
+    The row is #4780's shape: an append that wrote its object after a comma instead of a
+    newline. The damage is not one bad row — a line reader hands `{"a": 1}, {"b": 2}` to
+    no parser at all, so BOTH rows disappear from the audit while the file still looks
+    like JSONL, which is why the acceptance was that a stray comma must not be able to
+    REACH a committed file. The base commit is part of the test rather than setup: only
+    `git show HEAD:` proves the refused bytes are the ones that stayed out.
+    """
+    _stage_skills(vault, '{"run": 1}')
+    assert _git(vault, "commit", "-qm", "one clean row").returncode == 0
+
+    _stage_skills(vault, '{"run": 1}', '{"run": 2}, {"run": 3}')
+    r = _git(vault, "commit", "-qm", "appends a second row")
+    said = "\n".join(_hook_lines(r.stderr))
+    assert r.returncode != 0, (
+        "a comma-joined skills-usage row reached a commit — rule 3 is not on this door")
+    assert f"{SKILLS_REL}" in said, f"the refusal must name the file: {said}"
+    assert "BAD line 2" in said, f"the refusal must name the offending line: {said}"
+    assert "bad-line count: 1" in said, f"the refusal must count them: {said}"
+    head = _git(vault, "show", f"HEAD:{SKILLS_REL}").stdout
+    assert head == '{"run": 1}\n', f"HEAD moved off the last good blob: {head!r}"
+
+
+def test_a_truncated_row_is_named_alongside_the_line_that_broke_it(vault):
+    """Clause 1's count: every unparseable line is printed, so one fix is not a guess.
+
+    Kept separate from the comma node on purpose — that one pins a count of 1, this one
+    pins a count of 2 and a blank line that must NOT be counted. A nightly append cut off
+    by a full disk is the other real defect, and an implementation that flagged blank
+    lines would refuse the traffic the store already carries rather than the row that is
+    actually broken.
+    """
+    _stage_skills(vault, '{"run": 1}', "", '{"run": 2', '{"a": 1}, {"b": 2}')
+    r = _git(vault, "commit", "-qm", "appends a cut row and a joined row")
+    said = "\n".join(_hook_lines(r.stderr))
+    assert r.returncode != 0, said
+    assert "BAD line 3" in said and "BAD line 4" in said, f"both named rows expected: {said}"
+    assert "bad-line count: 2" in said, f"the blank line on 2 must not be counted: {said}"
+    assert "BAD line 1" not in said and "BAD line 2" not in said, said
+
+
+def test_one_object_per_line_commits_and_neither_commit_mentions_the_log(ledger_vault):
+    """Clause 3: the lawful append is lawful, and silence — not a `checked` banner — is pinned.
+
+    Silence is the load-bearing half. `nightly-skills-management` appends rows and
+    commits `memory/` most nights, so a door that announced every clean read would bury
+    the two messages this hook exists to make someone read. The fixture is that traffic:
+    one object per line, a blank line between them, and the trailing newline an append
+    leaves — bytes the live store is made of, judged by the same hook the refusal nodes
+    use, so a green here cannot mean the rule simply never ran.
+    """
+    _stage_skills(ledger_vault, '{"a": 1}', "", '{"b": 2}', '{"c": 3}')
+    r = _git(ledger_vault, "commit", "-qm", "three clean rows")
+    assert r.returncode == 0, f"the lawful append was refused: {r.stderr}"
+    assert _hook_lines(r.stderr) == [], f"a clean read was talked about: {r.stderr!r}"
+    assert _git(ledger_vault, "show", f"HEAD:{SKILLS_REL}").stdout == \
+        '{"a": 1}\n\n{"b": 2}\n{"c": 3}\n'
+
+    (ledger_vault / "backlog" / "11-item.md").write_text("---\nstatus: draft\n---\n# item\n")
+    _git(ledger_vault, "add", "backlog/11-item.md")
+    r2 = _git(ledger_vault, "commit", "-qm", "touches no skills-usage row")
+    assert r2.returncode == 0, r2.stderr
+    assert _hook_lines(r2.stderr) == [], f"an untouched commit printed: {r2.stderr!r}"
+
+
+def test_an_unreadable_staged_blob_is_said_rather_than_passed(vault):
+    """Clause 4, the blind arm: a blob the hook cannot read exits 0 and SAYS so.
+
+    The staged bytes are the comma-joined row that rule 3 refuses everywhere else, so a
+    commit that goes through here can only mean the door was blind — never that the
+    append was lawful. That is #4863's fail-open bargain restated for this rule: the
+    vault committing is worth more than a check that cannot run, but a skip that reads as
+    a clean pass is how a store gets quietly corrupted, so the skip must be audible.
+    """
+    _stage_skills(vault, '{"a": 1}')
+    assert _git(vault, "commit", "-qm", "one clean row").returncode == 0
+    _stage_skills(vault, '{"a": 1}', '{"a": 2}, {"b": 3}')
+    obj = _blind_the_staged_blob(vault)
+    try:
+        r = _git(vault, "commit", "-qm", "appends a row git cannot read")
+    finally:
+        obj.chmod(0o444)
+    assert r.returncode == 0, f"the blind door refused the commit: {r.stderr}"
+    skip = [ln for ln in _stderr_lines(r)
+            if ln.startswith("vault pre-commit: skills-usage CHECK SKIPPED (")]
+    assert len(skip) == 1, f"a blind door must say so exactly once: {r.stderr!r}"
+    assert "BAD line" not in r.stderr, f"a rule that cannot read may not name a line: {r.stderr!r}"
+
+
+def test_a_staged_deletion_is_skipped_while_the_ledger_rung_still_runs(ledger_vault):
+    """Clause 4, the quiet arm: `git rm` is not a blob to read, and must not end the hook.
+
+    A deletion on its own would pass even if the hook crashed, because an exit 1 raised
+    for the wrong reason is indistinguishable from a refusal. So this commit also carries
+    the anchorless ledger row #4863 refuses: if rule 3 reached for `git show` on the
+    deleted path, `_staged_text`'s `check=True` would raise, the traceback would replace
+    the ledger verdict, and the assertion that the ledger spoke is what catches it.
+    `--diff-filter=ACMR` in `_staged_paths()` is the mechanism, and it is the same
+    filter rule 1 has always used.
+    """
+    _stage_skills(ledger_vault, '{"a": 1}')
+    assert _git(ledger_vault, "commit", "-qm", "adds the log").returncode == 0
+    assert _git(ledger_vault, "rm", "-q", "--cached", SKILLS_REL).returncode == 0
+    with (ledger_vault / LEDGER_REL).open("a") as fh:
+        fh.write(_row(ML.anchor_of(KEEP)[:58], date="2026-01-08"))
+    _git(ledger_vault, "add", LEDGER_REL)
+    r = _git(ledger_vault, "commit", "-qm", "retires the log, adds an anchorless row")
+    said = "\n".join(_hook_lines(r.stderr))
+    assert "Traceback" not in r.stderr, f"a raised git call replaced the verdict: {r.stderr}"
+    assert "skills-usage" not in said, f"a staged deletion is not this rule's business: {said}"
+    assert "ANCHORLESS LEDGER ROW REFUSED" in said, (
+        f"rule 3 swallowed the ledger verdict: {said}")
+    assert r.returncode != 0, said
 
