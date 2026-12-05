@@ -87,6 +87,19 @@ def report(name, passed, detail=""):
     print(f"  {tag} {name}" + (f" -- {detail}" if detail else ""), flush=True)
 
 
+def exit_code(rows):
+    """Process exit status for a results list: nonzero iff any step FAILED (#4867).
+
+    The summary used to print the counts, print "N test(s) FAILED.", call `_teardown()`
+    and fall off the end — so the run that measured `Failed: 15` on 2026-12-01 exited 0
+    exactly like a clean one, and `exit 0` in a report distinguished nothing. A SKIP is
+    reported as PASS with "SKIP" in its detail, so skipped steps stay out of the count
+    and out of the status. Takes the rows as an argument rather than reading the module
+    `results` so the exit rule can be tested without driving a browser.
+    """
+    return 1 if any(status == "FAIL" for _name, status, _detail in rows) else 0
+
+
 _pool: MCPPool | None = None
 _loop: asyncio.AbstractEventLoop | None = None
 
@@ -158,6 +171,48 @@ def fill_target(snapshot_text, name=None):
 
 def text_of(result):
     return (result or {}).get("content", "") or ""
+
+
+#: The key `agent_mcp/browser.py` wraps its aria prose in:
+#: `return json.dumps({"snapshot": full_text, "refs": len(_ref_map)})`. `MCPPool` puts
+#: that string verbatim into `content` (`app/harness/mcp_pool.py`), so what
+#: `fill_target` was handed was ONE line beginning `{`, and its line-anchored
+#: `_LINE_ROLE.match` could never fire (#4867).
+_SNAPSHOT_KEY = "snapshot"
+
+
+def unwrap_snapshot(content):
+    """The aria prose out of a `browser_snapshot` payload (#4867).
+
+    `browser_snapshot` does not return aria prose, it returns
+    `json.dumps({"snapshot": <prose>, "refs": <n>})`, and `json.dumps` escapes every
+    newline: the lines `fill_target` reads (`  - searchbox "Search" [e7]`) arrive as a
+    single JSON-escaped line inside that envelope. Taking `["snapshot"]` back out is
+    what makes the role parser able to see a role at all — before this, both fill
+    steps reported `role-picked ref=None` on a page that really does carry a searchbox.
+
+    Returns `content` UNCHANGED for any shape that is not that envelope: prose that
+    does not parse, or a JSON payload with no string under `"snapshot"` (a
+    `browser_tabs` answer is `{"tabs": [...]}`, an error is `{"error": "..."}`).
+
+    Snapshot-specific ON PURPOSE — the shared `text_of` above is not an unwrapper and
+    must not become one. Test 4's click selector is `.*?` with no `re.DOTALL` and reads
+    `snapshot_text`, which is `text_of`'s output; it only ever matches because that
+    payload is one line. Unwrapping it there finds nothing, and the step's
+    `if not click_ref and refs:` arm would then take `refs[0]` — the positional pick
+    #4766 exists to stop. Both halves are pinned in
+    `tests/test_smoke_browser_coverage.py`.
+    """
+    text = content or ""
+    if not text.lstrip().startswith("{"):
+        return text
+    try:
+        payload = json.loads(text)
+    except ValueError:
+        return text
+    if isinstance(payload, dict) and isinstance(payload.get(_SNAPSHOT_KEY), str):
+        return payload[_SNAPSHOT_KEY]
+    return text
 
 
 def is_error(result):
@@ -286,7 +341,10 @@ try:
     # The fill target is chosen by ROLE (#4766). Both selectors used to take a ref by
     # snapshot position, and on google.com the first ref is the header's link "About",
     # which is what the two fill steps then tried to type into.
-    search_ref = fill_target(txt)
+    # A role lives on an aria LINE, and this payload is `{"snapshot": …}` with the
+    # newlines JSON-escaped, so the prose has to leave the envelope first (#4867) —
+    # `refs2` above needed no such thing because a ref is found by regex on any shape.
+    search_ref = fill_target(unwrap_snapshot(txt))
     ok = len(refs2) > 0
     report("browser_snapshot(google)", ok, f"refs={refs2[:8]}, search_ref={search_ref}")
     if not search_ref:
@@ -331,7 +389,10 @@ def drive_fill(name, value, keystrokes, label):
         injected = call_tool("browser_evaluate",
                             {"script": _FILL_INJECT.replace("{LABEL}", label)})
         made = not is_error(injected) and "INPUT:" in text_of(injected)
-        target = fill_target(text_of(call_tool("browser_snapshot", {})), label)
+        # Unwrap first: `browser_snapshot` answers with `{"snapshot": …, "refs": n}`,
+        # and a one-line envelope has no line for the role parser to match (#4867).
+        snap = call_tool("browser_snapshot", {})
+        target = fill_target(unwrap_snapshot(text_of(snap)), label)
         if not made or not target:
             report(name, False,
                    f"injected={made}, role-picked ref={target} — no text input to "
@@ -630,4 +691,7 @@ if failed == 0:
 else:
     print(f"\n{failed} test(s) FAILED.", flush=True)
 
+# Teardown first: `sys.exit` raises, so anything after it never runs and the pool would
+# be left holding the MCP session (#4867).
 _teardown()
+sys.exit(exit_code(results))
