@@ -14,6 +14,12 @@ the reason it ships dry-run is recorded in `nightly_extraction.py:136-147`: its
 `_relationships.json` (12,131 edges / 7,260 active), the merge history and the
 hand-review state with no backup, because the tree is gitignored. Nothing in this file
 may touch the real facts root either.
+
+The #4873 section at the end of this file reads four stores that are OUTSIDE the facts
+tree — the vault autonomy task dir, the `queue` table in `workers.db`,
+`~/.config/systemd/user/` and `agent-services/supervisor/` — and reads them without
+writing to any of them. Its fixture arms run against `tmp_path` trees, so the gate sees
+them; the one arm that reads this machine's real stores is marked `live_vault`.
 """
 import json
 import pytest
@@ -21,7 +27,9 @@ import subprocess
 import sys
 import importlib.util
 import shutil
+import sqlite3
 import tempfile
+from dataclasses import dataclass
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -582,6 +590,15 @@ def test_nothing_in_the_tree_runs_this_route_unattended():
     asserts, is that no tracked file in this repository invokes the route: not a
     worker source, not `agent-services/supervisor/supervisord.conf`, not another
     script. Whether a person later schedules it is the #4782 owed ruling.
+
+    #4873 added the half this node cannot reach, beside it and not in place of it:
+    `unattended_schedule_scan` at the end of this file reads the four live surfaces
+    (vault task dir, workers queue, systemd user units, supervisor confs) per call,
+    its fixture arms are the gate-visible proof, and
+    `test_nothing_on_the_live_machine_schedules_this_route_unattended` is the reading
+    of the real machine. Both assertions below are exactly as they were: a `git grep`
+    over tracked files still has to hold, and an untracked route still cannot make the
+    widened check vacuous.
     """
     tracked = subprocess.run(
         ["git", "-C", str(REPO_ROOT), "grep", "-l", "entity_junk_merge", "--", "*"],
@@ -658,3 +675,565 @@ def test_a_lock_whose_fact_cannot_move_keeps_the_directory(tmpdir, store):
     assert (root / "Eyal Bl...").is_dir(), "a collided fact keeps its directory"
     assert (root / "Eyal Bl..." / "2026-11-17-Eyal Bl...-fact-0.md.lock").exists(), (
         "a collided fact's lock moved out from beside the copy that stayed")
+
+
+# ── #4873: the guard over the four surfaces a schedule can actually live on ───
+#
+# `test_nothing_in_the_tree_runs_this_route_unattended` sees tracked files only, and
+# its own docstring says that is all it can see. This is the other half, over the four
+# places a schedule can exist on this machine:
+#
+#   * the vault autonomy task dir — the files the pool dispatches on
+#     (`app/autonomy.py:108` globs `AUTONOMY_DIR` NON-recursively for `*.md`);
+#   * the `queue` table in `workers.db` — every TEXT column of it, since
+#     `payload_json` is where a job's command actually travels;
+#   * `~/.config/systemd/user/` — 20 of its 25 entries on 2026-12-04 are symlinks into
+#     the repo's `agent-services/systemd/` and the other is a real file installed there
+#     by `agent-services/setup/install-services.sh`, so what systemd would run lives at
+#     paths no `git grep` over this repository reads;
+#   * `agent-services/supervisor/` — supervisord's program confs, `conf.d/` included.
+#
+# None of the four named the route on 2026-12-04, in a body or in a file name:
+# `grep -rl entity_junk_merge` over the three directories exited 1, `find` over them
+# for `*entity_junk*` returned 0 paths, and the queue query this section makes returned
+# 0 rows of 10 569. So the widened check lands GREEN and fires only on a real schedule.
+
+#: The name a schedule must carry to dispatch the merge route. The module STEM, so a
+#: task file naming either `entity_junk_merge.py` (what a `## Run command` block
+#: carries) or `scripts.memory.entity_junk_merge` trips the same arm, and so does a
+#: unit or program conf named after it. It is the same literal the tracked-file
+#: `git grep` above searches for.
+ROUTE_NAME = SCRIPT.stem
+
+#: The three answers a surface can give. NO_DATA is never CLEAN: an unreadable store
+#: answers a different question from an empty one, and #4780's shape is a green that
+#: cannot fire. A pass-by-absence here would be worse than no check at all, because a
+#: later reader would take it as evidence that somebody looked.
+HIT = "hit"
+CLEAN = "clean"
+NO_DATA = "no_data"
+
+TASK_SURFACE = "vault autonomy task dir"
+QUEUE_SURFACE = "workers queue"
+UNIT_SURFACE = "systemd user units"
+SUPERVISOR_SURFACE = "supervisor conf"
+
+#: Which root answers which surface, so a fixture can remove a root by its parameter
+#: name and still assert on the right verdict.
+SURFACE_OF_ROOT = {"task_dir": TASK_SURFACE, "workers_db": QUEUE_SURFACE,
+                   "units_dir": UNIT_SURFACE, "supervisor_dir": SUPERVISOR_SURFACE}
+
+
+@dataclass(frozen=True)
+class SurfaceVerdict:
+    """One surface's answer about the route's name, with its evidence beside it.
+
+    `hits` are locators, never a bare count: a path relative to the surface that was
+    read, or `queue row <id> column <name>`. A guard that reports "red" without the
+    file or the row makes a person re-run it to learn what it saw.
+
+    `notes` carries what a CLEAN had to be believed on — how many files or rows were
+    actually read — so a scan over an empty directory cannot be mistaken for a scan
+    over a clean one.
+    """
+
+    surface: str
+    store: str
+    state: str
+    hits: tuple[str, ...] = ()
+    reason: str = ""
+    notes: tuple[str, ...] = ()
+
+    def __str__(self) -> str:
+        bits = [f"{self.surface}={self.state}", f"store={self.store}"]
+        if self.hits:
+            bits.append("hit at " + ", ".join(self.hits))
+        if self.reason:
+            bits.append(f"reason: {self.reason}")
+        bits.extend(self.notes)
+        return " | ".join(bits)
+
+
+def _hit_bearing_paths(directory, route, pattern="*", recursive=False):
+    """`(hits, unreadable, read)` over file NAMES and file BODIES under `directory`.
+
+    Names count as well as contents: a unit called `entity_junk_merge.timer` is a
+    schedule whatever its body says, and a symlink whose target has gone is invisible
+    to a body read but not to its name. Bodies are read following symlinks, which is
+    the whole point on the systemd surface, and paths are deduplicated by resolved
+    target so one unit linked from three `.wants/` directories is read once.
+    """
+    paths = Path(directory).rglob(pattern) if recursive else Path(directory).glob(pattern)
+    hits, unreadable, read, seen = [], [], 0, set()
+    for path in sorted(paths):
+        if path.is_dir():
+            continue
+        try:
+            target = path.resolve()
+        except OSError:
+            target = path
+        if target in seen:
+            continue
+        seen.add(target)
+        if route in path.name:
+            hits.append(str(path.relative_to(directory)))
+            continue
+        if not path.is_file():
+            continue  # a broken link: its name was just checked, and it has no body
+        try:
+            body = path.read_text(encoding="utf-8", errors="replace")
+        except OSError as exc:
+            unreadable.append(f"{path} ({type(exc).__name__})")
+            continue
+        read += 1
+        if route in body:
+            hits.append(str(path.relative_to(directory)))
+    return hits, unreadable, read
+
+
+def _scan_task_dir(directory, route):
+    """The vault autonomy task dir: the files the scheduler actually parses.
+
+    Non-recursive `*.md`, mirroring `app/autonomy.py:108`, so a HIT is in a file the
+    pool could dispatch rather than in a note lying beside it.
+    `~/obsidian/autonomy/_archived/` holds 15 retired files that the same glob can
+    never reach, so a name there is not a dispatchable schedule: it is REPORTED in
+    `notes` and deliberately not a HIT. Whether it should be is an owed ruling on
+    #4873; what is not owed is a check that goes red over a file nothing reads.
+    """
+    directory = Path(directory)
+    if not directory.is_dir():
+        return SurfaceVerdict(TASK_SURFACE, str(directory), NO_DATA, reason=(
+            f"no autonomy task directory at {directory}, so nothing here can say the "
+            f"scheduler has no merge task to dispatch"))
+    hits, unreadable, read = _hit_bearing_paths(directory, route, "*.md")
+    if unreadable:
+        return SurfaceVerdict(TASK_SURFACE, str(directory), NO_DATA, reason=(
+            f"cannot read task file(s): {'; '.join(unreadable)}"))
+    archived_hits, _archived_unreadable, archived_read = _hit_bearing_paths(
+        directory / "_archived", route, "*.md")
+    return SurfaceVerdict(
+        TASK_SURFACE, str(directory), HIT if hits else CLEAN, tuple(hits),
+        notes=(f"{read} task file(s) read",
+               f"_archived: {archived_read} read, {len(archived_hits)} naming the "
+               f"route, not dispatchable by app/autonomy.py:108"))
+
+
+def _scan_queue(db_path, route):
+    """The `queue` table, opened read-only by full path, over every TEXT column.
+
+    Read-only because this is the live store the pool is writing: `mode=ro` is the
+    route `app/cost_outlier.py::_ro` already takes over this same file, and it also
+    makes a missing store an error instead of the created-empty-file lie a bare
+    `sqlite3 <name>` opens with — the stray database #3095 records as a data loss.
+
+    Rows are matched in Python rather than with SQL `LIKE` because SQLite's `LIKE`
+    treats `_` as a single-character wildcard, so `LIKE '%entity_junk_merge%'` would
+    also match `entity-junk-merge` and name a schedule that does not exist.
+    """
+    db_path = Path(db_path)
+    surface, store = QUEUE_SURFACE, str(db_path)
+    if not db_path.is_file():
+        return SurfaceVerdict(surface, store, NO_DATA, reason=(
+            f"no workers database at {db_path}: a read-only open creates nothing, so "
+            f"this says the queue was not read, not that it was clean"))
+    try:
+        conn = sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True)
+    except sqlite3.Error as exc:
+        return SurfaceVerdict(surface, store, NO_DATA,
+                              reason=f"cannot open {db_path} read-only: {exc}")
+    try:
+        text_cols = [str(row[1]) for row in conn.execute('PRAGMA table_info("queue")')
+                     if str(row[2]).upper().startswith("TEXT")]
+        if not text_cols:
+            return SurfaceVerdict(surface, store, NO_DATA, reason=(
+                f"`queue` in {db_path} names no TEXT column, so the table is absent or "
+                f"unreadable and the route's absence from it is unknown"))
+        columns = ", ".join(f'"{name}"' for name in text_cols)
+        rows = conn.execute(f'SELECT "id", {columns} FROM "queue"').fetchall()
+    except sqlite3.Error as exc:
+        return SurfaceVerdict(surface, store, NO_DATA,
+                              reason=f"`queue` unreadable in {db_path}: {exc}")
+    finally:
+        conn.close()
+    hits = [f"queue row {row[0]} column {name}"
+            for row in rows
+            for name, value in zip(text_cols, row[1:])
+            if value is not None and route in str(value)]
+    return SurfaceVerdict(surface, store, HIT if hits else CLEAN, tuple(hits),
+                          notes=(f"{len(rows)} row(s) x {len(text_cols)} TEXT "
+                                 f"column(s) read",))
+
+
+def _scan_installed_tree(surface, directory, route):
+    """Every file under `directory`, recursively, by name and body.
+
+    Recursive because both surfaces keep content one level down — supervisor's
+    `conf.d/` and `retired/`, systemd's `*.wants/` and any `<unit>.d/` drop-in — and a
+    schedule in a drop-in is still a schedule.
+    """
+    directory = Path(directory)
+    if not directory.is_dir():
+        return SurfaceVerdict(surface, str(directory), NO_DATA, reason=(
+            f"no directory at {directory}, so nothing here can say no unit or program "
+            f"is installed"))
+    hits, unreadable, read = _hit_bearing_paths(directory, route, recursive=True)
+    if unreadable:
+        return SurfaceVerdict(surface, str(directory), NO_DATA, reason=(
+            f"cannot read file(s): {'; '.join(unreadable)}"))
+    return SurfaceVerdict(surface, str(directory), HIT if hits else CLEAN, tuple(hits),
+                          notes=(f"{read} file(s) read",))
+
+
+def unattended_schedule_scan(*, task_dir, workers_db, units_dir, supervisor_dir,
+                             route=ROUTE_NAME):
+    """Ask each of the four surfaces, separately, whether it names the merge route.
+
+    Every root is a parameter and every store is opened during the call. Nothing here
+    may read `app.paths.WORKERS_DB` or `app.autonomy.AUTONOMY_DIR`: both bind at
+    import, a round's `LLOYD_DATA` is its OWN empty root
+    (`scripts/automod/worktree.py::round_data_root`), and
+    `tests/conftest.py::_data_root_to_scratch` points every pytest run at a scratch
+    root, so an imported constant answers about a machine that is not the one under
+    test — the trap `tests/test_vault_write_schedule_guard.py::_runs_root` documents as
+    "Read per call, never imported", and the same one recorded for
+    `~/.config/systemd/user/` at `tests/test_architecture_coverage_doc_claims.py`.
+
+    It reads and never writes: no directory is created, no store is opened for writing,
+    and `kg.sqlite` is not one of the four surfaces.
+    """
+    verdicts = (_scan_task_dir(task_dir, route),
+                _scan_queue(workers_db, route),
+                _scan_installed_tree(UNIT_SURFACE, units_dir, route),
+                _scan_installed_tree(SUPERVISOR_SURFACE, supervisor_dir, route))
+    return {verdict.surface: verdict for verdict in verdicts}
+
+
+def _verdicts(scan):
+    """Every verdict on its own line, for an assert message a person can act on."""
+    return "\n" + "\n".join(f"    {verdict}" for verdict in scan.values())
+
+
+def _live_schedule_roots():
+    """The four roots as this machine actually has them, resolved per call.
+
+    The vault through `app.data_root.vault_root()`, which is how `app/autonomy.py:82`
+    binds `AUTONOMY_DIR`, and the queue from `PRODUCTION_DATA_ROOT` rather than
+    `app.paths.WORKERS_DB`, which conftest re-points at a scratch root for every run.
+    """
+    from app.data_root import vault_root
+    from app.paths import LLOYD_HOME, PRODUCTION_DATA_ROOT
+    return {"task_dir": vault_root() / "autonomy",
+            "workers_db": PRODUCTION_DATA_ROOT / "workers.db",
+            "units_dir": Path.home() / ".config" / "systemd" / "user",
+            "supervisor_dir": LLOYD_HOME / "agent-services" / "supervisor"}
+
+
+#: A task file in the shape a real one has: front matter, then the `## Run command`
+#: fenced bash block where `~/obsidian/autonomy/67-semantic-entity-resolution.md`
+#: keeps its command (lines 70-75 of that file). Nothing here names the route.
+BENIGN_TASK = """---
+id: 77
+name: benign scheduled job
+status: up_next
+frequency: weekly
+---
+
+# Benign scheduled job
+
+## Run command
+
+```bash
+cd ~/lloyd && .venvs/lloyd/bin/python scripts/maintenance/qmd_index_maintenance.py --dry-run
+```
+"""
+
+#: What a scheduled run of the merge route looks like in a task file: the route's own
+#: `--apply` flag in the block a person would add under `## Run command`.
+ROUTE_TASK_BODY = BENIGN_TASK + """
+```bash
+cd ~/lloyd && .venvs/lloyd/bin/python scripts/memory/entity_junk_merge.py --apply
+```
+"""
+
+#: The same thing as a systemd unit. This file would sit in
+#: `~/.config/systemd/user/`, outside every tracked path, which is exactly why the
+#: tracked-file grep could not have found it.
+ROUTE_UNIT = """[Unit]
+Description=Nightly junk-entity merge
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'cd ~/lloyd && .venvs/lloyd/bin/python scripts/memory/entity_junk_merge.py --apply'
+"""
+
+#: And as a supervisord program, which is the shape that would start it at boot and
+#: restart it on exit rather than once a period.
+ROUTE_CONF = """[program:lloyd-entity-junk-merge]
+command=/home/alansrobotlab/lloyd/.venvs/lloyd/bin/python /home/alansrobotlab/lloyd/scripts/memory/entity_junk_merge.py --apply
+autorestart=true
+"""
+
+BENIGN_UNIT = "[Unit]\nDescription=A benign oneshot\n\n[Service]\nType=oneshot\nExecStart=/bin/true\n"
+BENIGN_CONF = "[program:lloyd-benign]\ncommand=/bin/true\n"
+
+
+def plant_task_file(task_dir, body):
+    """Write the one task file the task-dir surface reads, and hand back its path."""
+    path = Path(task_dir) / "77-benign-scheduled-job.md"
+    path.write_text(body, encoding="utf-8")
+    return path
+
+
+def plant_queue_row(db_path, payload):
+    """Append one queue row in the REAL schema, written by the queue's own writer.
+
+    `WorkQueue` rather than a hand-rolled `CREATE TABLE` so the columns this scan reads
+    are the ones `workers/queue.py` defines and `enqueue` puts `payload` where a real
+    job's arguments go. The id it returns is the id the assertions name.
+    """
+    from workers.queue import WorkQueue
+    row_id = WorkQueue(db_path).enqueue("autonomy_task", "kg_maintenance", payload)
+    assert row_id is not None, "fixture: the queue coalesced the row it was handed"
+    return row_id
+
+
+@pytest.fixture
+def schedule_tree(tmp_path):
+    """A scratch machine: one schedule on each of the four surfaces, none of them the route.
+
+    Everything is under `tmp_path`, so no planted variant below can reach a real task
+    file, the live queue, a real unit or a real program conf.
+    """
+    roots = {"task_dir": tmp_path / "vault" / "autonomy",
+             "workers_db": tmp_path / "data" / "workers.db",
+             "units_dir": tmp_path / "config" / "systemd" / "user",
+             "supervisor_dir": tmp_path / "checkout" / "agent-services" / "supervisor"}
+    archived = roots["task_dir"] / "_archived"
+    archived.mkdir(parents=True)
+    plant_task_file(roots["task_dir"], BENIGN_TASK)
+    (archived / "12-a-retired-job.md").write_text(BENIGN_TASK, encoding="utf-8")
+    plant_queue_row(roots["workers_db"],
+                    {"cmd": "scripts/maintenance/qmd_index_maintenance.py --dry-run"})
+    roots["units_dir"].mkdir(parents=True)
+    (roots["units_dir"] / "lloyd-benign.service").write_text(BENIGN_UNIT, encoding="utf-8")
+    conf_d = roots["supervisor_dir"] / "conf.d"
+    conf_d.mkdir(parents=True)
+    (conf_d / "lloyd-benign.conf").write_text(BENIGN_CONF, encoding="utf-8")
+    return roots
+
+
+def plant_route_everywhere(roots):
+    """Name the route on all four surfaces at once and return the four locators."""
+    task = plant_task_file(roots["task_dir"], ROUTE_TASK_BODY)
+    row_id = plant_queue_row(roots["workers_db"],
+                             {"cmd": "scripts/memory/entity_junk_merge.py --apply"})
+    unit = roots["units_dir"] / "lloyd-entity-junk-merge.service"
+    unit.write_text(ROUTE_UNIT, encoding="utf-8")
+    conf = roots["supervisor_dir"] / "conf.d" / "entity-junk-merge.conf"
+    conf.write_text(ROUTE_CONF, encoding="utf-8")
+    return task, row_id, unit, conf
+
+
+def _surface_state(roots):
+    """Every path and every byte under the four roots, as one comparable dict."""
+    state = {}
+    for name, root in roots.items():
+        root = Path(root)
+        for path in sorted(root.rglob("*")):
+            if path.is_file():
+                state[f"{name}:{path.relative_to(root).as_posix()}"] = path.read_bytes()
+    return state
+
+
+def test_the_scan_says_clean_for_every_surface_when_nothing_is_planted(schedule_tree):
+    """The green half of clause 2, and the anti-vacuity half of clause 1.
+
+    CLEAN has to mean "the files were read and none named the route", so the read-count
+    notes are asserted alongside the states: verdicts over 0 files would satisfy a
+    states-only assertion while saying nothing, which is #4780's green-that-cannot-fire
+    arriving through the fixture instead of through the store.
+    """
+    scan = unattended_schedule_scan(**schedule_tree)
+    assert [v.state for v in scan.values()] == [CLEAN] * 4, _verdicts(scan)
+    task, queue = scan[TASK_SURFACE], scan[QUEUE_SURFACE]
+    assert "1 task file(s) read" in task.notes, _verdicts(scan)
+    queue_notes = " ".join(queue.notes)
+    assert queue_notes.startswith("1 row(s) x ") and queue_notes.endswith(" read"), (
+        f"the queue verdict does not say how much it read: {queue.notes}")
+    assert "TEXT column(s)" in queue_notes, _verdicts(scan)
+
+
+def test_the_archived_task_files_are_reported_rather_than_counted_as_a_schedule(schedule_tree):
+    """The shipped answer to #4873's owed ruling, pinned rather than left as a gap.
+
+    `app/autonomy.py:108` globs the task dir NON-recursively, so one of the 15 files
+    under `_archived/` can never be dispatched. Going red there would be a check that
+    fires on a file nothing reads; saying nothing would be #4780's shape. So the count
+    travels in the verdict, visible to whoever reads it, and the state stays CLEAN.
+    """
+    archived = schedule_tree["task_dir"] / "_archived" / "12-a-retired-job.md"
+    archived.write_text(ROUTE_TASK_BODY, encoding="utf-8")
+    scan = unattended_schedule_scan(**schedule_tree)
+    task = scan[TASK_SURFACE]
+    assert task.state == CLEAN, _verdicts(scan)
+    assert "_archived: 1 read, 1 naming the route, not dispatchable" in " ".join(task.notes), (
+        f"the archived hit was not reported separately: {task.notes}")
+
+
+def test_a_task_file_naming_the_route_turns_that_surface_red_and_names_the_file(schedule_tree):
+    """Clause 2's first half, through the shape a real schedule takes.
+
+    The planted text is `BENIGN_TASK` plus one fenced block, so the only difference
+    from the green fixture is the route's own command line.
+    """
+    task = plant_task_file(schedule_tree["task_dir"], ROUTE_TASK_BODY)
+    scan = unattended_schedule_scan(**schedule_tree)
+    assert scan[TASK_SURFACE].state == HIT, _verdicts(scan)
+    assert scan[TASK_SURFACE].hits == (task.name,), _verdicts(scan)
+    assert [scan[s].state for s in (QUEUE_SURFACE, UNIT_SURFACE, SUPERVISOR_SURFACE)] \
+        == [CLEAN] * 3, _verdicts(scan)
+
+
+def test_a_queue_row_carrying_the_route_turns_that_surface_red_and_names_the_row(schedule_tree):
+    """Clause 2's second half: the row is named by id and by column, not just counted."""
+    row_id = plant_queue_row(schedule_tree["workers_db"],
+                             {"cmd": "scripts/memory/entity_junk_merge.py --apply"})
+    scan = unattended_schedule_scan(**schedule_tree)
+    assert scan[QUEUE_SURFACE].state == HIT, _verdicts(scan)
+    assert scan[QUEUE_SURFACE].hits == (f"queue row {row_id} column payload_json",), (
+        _verdicts(scan))
+    assert [scan[s].state for s in (TASK_SURFACE, UNIT_SURFACE, SUPERVISOR_SURFACE)] \
+        == [CLEAN] * 3, _verdicts(scan)
+
+
+def test_a_hit_on_each_of_the_four_surfaces_names_its_own_file_or_row(schedule_tree):
+    """Clause 1 in full: four surfaces, four independent verdicts, four locators.
+
+    Clause 2 only asks for fixtures on the task-file and queue arms, so this is the
+    node that pins the other two, including the two paths that a `git grep` over the
+    repository cannot reach at all.
+    """
+    task, row_id, unit, conf = plant_route_everywhere(schedule_tree)
+    scan = unattended_schedule_scan(**schedule_tree)
+    assert [v.state for v in scan.values()] == [HIT] * 4, _verdicts(scan)
+    assert scan[TASK_SURFACE].hits == (task.name,), _verdicts(scan)
+    assert scan[QUEUE_SURFACE].hits == (f"queue row {row_id} column payload_json",), (
+        _verdicts(scan))
+    assert scan[UNIT_SURFACE].hits == (unit.name,), _verdicts(scan)
+    assert scan[SUPERVISOR_SURFACE].hits == ("conf.d/entity-junk-merge.conf",), (
+        _verdicts(scan))
+
+
+@pytest.mark.parametrize("removed", ["task_dir", "workers_db", "units_dir", "supervisor_dir"])
+def test_removing_a_store_gives_a_stated_no_data_naming_that_store(schedule_tree, removed):
+    """Clause 3, one arm per surface: absence is an ANSWER, never a pass.
+
+    Each arm removes exactly one store and asserts two things at once — that the
+    verdict for THAT surface is NO_DATA with a reason naming the missing path, and that
+    the other three still report CLEAN, which is what makes this four checks rather
+    than one flag for "some store was missing". The queue arm adds the stray-database
+    assertion, because a reader that opens a missing store for writing leaves behind an
+    empty file the next reader takes for an empty queue (#3095).
+    """
+    path = Path(schedule_tree[removed])
+    if removed == "workers_db":
+        path.unlink()
+    else:
+        shutil.rmtree(path)
+    scan = unattended_schedule_scan(**schedule_tree)
+    verdict = scan[SURFACE_OF_ROOT[removed]]
+    assert verdict.state == NO_DATA, _verdicts(scan)
+    assert str(path) in verdict.reason, _verdicts(scan)
+    others = [scan[surface].state for root, surface in SURFACE_OF_ROOT.items()
+              if root != removed]
+    assert others == [CLEAN] * 3, _verdicts(scan)
+    if removed == "workers_db":
+        strays = [p.name for p in path.parent.iterdir() if p.suffix == ".db"]
+        assert strays == [], f"the scan created a store it was told to read: {strays}"
+
+
+@pytest.mark.parametrize("damage", ["queue table removed", "not a database"])
+def test_an_unreadable_workers_database_is_no_data_naming_it(schedule_tree, damage):
+    """The half of clause 2 that an absent store does not cover: present and unreadable.
+
+    This is the dangerous case, because the file IS there, so any existence check
+    passes, and a reader that then reports its silence has produced a clean that no
+    query established. Both arms leave the file IN PLACE, so the reason can only have
+    come from the failed read and not from a deleted file.
+    """
+    db = Path(schedule_tree["workers_db"])
+    if damage == "queue table removed":
+        conn = sqlite3.connect(db)
+        conn.execute("DROP TABLE queue")
+        conn.commit()
+        conn.close()
+    else:
+        # The `-wal` has to go first. Measured here: replace a queue database's main
+        # file with 56 bytes of prose while its write-ahead log stands, and a
+        # read-only open still answers `PRAGMA table_info("queue")` with all 17
+        # columns — SQLite recovers the schema and the rows out of the WAL, so the
+        # corruption would have been invisible and this node would have been a green
+        # that proves nothing.
+        for suffix in ("-wal", "-shm"):
+            db.with_name(db.name + suffix).unlink(missing_ok=True)
+        db.write_bytes(b"this is no sqlite database, and no table is hiding in it")
+    scan = unattended_schedule_scan(**schedule_tree)
+    verdict = scan[QUEUE_SURFACE]
+    assert verdict.state == NO_DATA, _verdicts(scan)
+    assert str(db) in verdict.reason, _verdicts(scan)
+    assert db.exists(), "the reason must come from an unreadable store, not a removed one"
+
+
+def test_the_scan_writes_no_bytes_and_opens_only_the_queue_read_only(schedule_tree, monkeypatch):
+    """Clause 5, pinned on a tree that has hits to find.
+
+    A scan over empty surfaces proves nothing about writes, so all four surfaces are
+    planted first and the read-only claim is made about a call that genuinely read the
+    database. Every `sqlite3.connect` the call makes is recorded, and the claim is that
+    there is exactly one, that it carries `mode=ro`, that it names the store by its
+    full path, and that `kg.sqlite` is nowhere in it.
+    """
+    plant_route_everywhere(schedule_tree)
+    before = _surface_state(schedule_tree)
+    opens = []
+    real_connect = sqlite3.connect
+
+    def spy(*args, **kwargs):
+        opens.append(str(args[0] if args else kwargs.get("database")))
+        return real_connect(*args, **kwargs)
+
+    monkeypatch.setattr(sqlite3, "connect", spy)
+    scan = unattended_schedule_scan(**schedule_tree)
+    assert [v.state for v in scan.values()] == [HIT] * 4, (
+        "a scan that found nothing proves nothing about writes")
+    assert opens == [f"file:{Path(schedule_tree['workers_db']).as_posix()}?mode=ro"], (
+        f"the queue was not the only store opened, read-only, by full path: {opens}")
+    assert not [o for o in opens if "kg.sqlite" in o], (
+        f"the scan opened the fact store, which clause 5 forbids: {opens}")
+    assert _surface_state(schedule_tree) == before, (
+        "the scan changed bytes on a surface it was only reading")
+
+
+@pytest.mark.live_vault
+def test_nothing_on_the_live_machine_schedules_this_route_unattended():
+    """The same scan over the four real roots, marked so the gate cannot run it.
+
+    `scripts/automod/gate.py::TESTS_MARK_EXPR` is `not live_vault and not
+    fault_injection`, so the fixture arms above are the only gate-visible ones, and
+    this node's reading is owed after landing: at the gate the queue would be the
+    round's own store and the vault and unit halves resolve through the round's HOME
+    farm to live content no round owns (`scripts/automod/worktree.py::HOME_LINK_SKIP`
+    skips `lloyd` and `lloyd-data` alone).
+
+    It asserts CLEAN, not merely "not HIT", on all four: each store is present on this
+    machine (60 task files, 10 569 queue rows, 25 entries under
+    `~/.config/systemd/user/`, 15 files under `agent-services/supervisor/`, measured
+    2026-12-04), so a NO_DATA here is a defect in the check rather than a fact about
+    the box. What a HIT would mean is a surface whose text names the route at all —
+    this is a substring scan, not a parser — and that strictness is deliberate: the
+    check cannot tell a schedule from a note about one, a false red costs one look, and
+    a false green is #4780.
+    """
+    scan = unattended_schedule_scan(**_live_schedule_roots())
+    assert [v.state for v in scan.values()] == [CLEAN] * 4, _verdicts(scan)
