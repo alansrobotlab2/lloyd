@@ -1191,3 +1191,102 @@ def test_read_ledger_decodes_each_file_once_and_record_appends_one_row(tmp_path)
     lines = dest.read_text().strip().split("\n")
     assert len(lines) == 2, lines
     assert _json.loads(lines[-1])["window"]["live_rows"] == 1, lines[-1]
+
+
+# ── #4893: the cause_class key gains the reader the #4802 owed-check ruling named ──
+#
+# `round_cause` (scripts/automod/promote.py:3276) has appended `cause_class`/`cause_rows`
+# to a `promoted` row since #4281, and nothing read them: measured 2026-12-05, 0 of 105,935
+# rows over the live ledger and its three archives carried the key, and no ledger reader
+# looked for it — so a keyed row, once one finally appeared, would have been read by nobody.
+# The owed-check ruling (artifact 20261205_080804_owedcheck_9417) named this record as the
+# consumer, "the one home where a keyed count cannot go false on a retention fold", because
+# `read_ledger` already merges the live file with every `promotions-archive-*.jsonl.gz`
+# (#3079). These nodes pin that the figure exists, is 0 when nothing is keyed, and is not
+# live-only.
+
+def test_a_cause_keyed_promoted_row_reaching_only_from_an_archive_is_counted(tmp_path,
+                                                                            repo: Path):
+    """The count is over `ledger_files`, not over the live file.
+
+    The live file holds one clean landing and the rolled archive holds a second landing
+    whose row carries `cause_class`. Read live-only — the shape this module had before
+    #3079 — the figure is 0 of 1 and reads as a producer that never fires; merged it is
+    1 of 2 and names the class. Asserted on the rendered line as well, because a number
+    that rode the JSON but not the header is a number nobody re-quotes.
+    """
+    a = _commit(repo, "a.md", "a", author=AGENT_MAIL, days_ago=2)
+    b = _commit(repo, "b.md", "b", author=AGENT_MAIL, days_ago=30)
+    state = _state(
+        tmp_path,
+        live_rows=[_ev("promoted", round_id="SM_L", ts=NOW - 2 * DAY, commit=a)],
+        archived_rows=[
+            _ev("promoted", round_id="SM_A", ts=NOW - 30 * DAY, commit=b,
+                cause_class="graded_wrong_input",
+                cause_rows=["cite-SM_20260912_054439-c11-path_outside_graded_tree"])])
+    assert [f.name for f in LO.ledger_files(state)] == [LIVE_NAME, ARCHIVE_NAME]
+
+    events, population = LO.read_ledger(state)
+    # The live-only read the shipped reader would have made: nothing keyed.
+    assert LO.cause_keyed(LO._decode_one(state))["keyed_rows"] == 0, "the live file is keyed"
+
+    out = LO.by_author(now=NOW, events=events, population=population, repo=repo)
+    blk = out["cause_declaration"]
+    assert blk == {"promoted_rows": 2, "keyed_rows": 1,
+                   "by_class": {"graded_wrong_input": 1}, "empty": False}, blk
+    line = [ln for ln in LO.render(out).splitlines() if "cause_class" in ln]
+    assert len(line) == 1, LO.render(out)
+    assert "1 of 2 promoted rows" in line[0] and "graded_wrong_input 1" in line[0], line[0]
+
+
+def test_an_unkeyed_ledger_prints_a_zero_cause_count_rather_than_no_figure(tmp_path,
+                                                                          repo: Path):
+    """0 today is the figure the acceptance check asks for: printed, not absent.
+
+    The whole point of the consumer is to distinguish "nothing is keyed" from "nobody
+    looked", which an absent key cannot do. Two `promoted` rows and one `review` row are
+    written the way the ledger writes them today — no `cause_class` on the landings — and
+    the report still prints the count as 0. The `review` row is then given the key by
+    hand and stays out of the count: the figure is promoted rows only, and clause (5) of
+    #4893 bars that key from the `event: review` row, so a review row carrying one is not
+    evidence of a landing.
+    """
+    a = _commit(repo, "a.md", "a", author=AGENT_MAIL, days_ago=2)
+    state = _state(
+        tmp_path,
+        live_rows=[_ev("promoted", round_id="SM_L", ts=NOW - 2 * DAY, commit=a),
+                   _ev("review", round_id="SM_L", ts=NOW - 2 * DAY + 100, attempt=1,
+                       verdict="pass")],
+        archived_rows=[])
+    events, population = LO.read_ledger(state)
+    out = LO.by_author(now=NOW, events=events, population=population, repo=repo)
+    blk = out["cause_declaration"]
+    assert blk == {"promoted_rows": 1, "keyed_rows": 0, "by_class": {}, "empty": True}, blk
+    line = [ln for ln in LO.render(out).splitlines() if "cause_class" in ln]
+    assert len(line) == 1 and "0 of 1 promoted rows" in line[0], line
+    assert "no class keyed yet" in line[0], line[0]
+
+    keyed_review = list(events) + [_ev("review", round_id="SM_M", ts=NOW - DAY,
+                                       cause_class="grader_defect")]
+    assert LO.cause_keyed(keyed_review) == {
+        "promoted_rows": 1, "keyed_rows": 0, "by_class": {}, "empty": True}, \
+        "a key on a non-promoted row is not a landing"
+
+
+def test_the_cause_count_is_computed_from_the_rows_it_is_handed_not_a_second_ledger_read():
+    """No new ledger read: the module keeps its one-decode-per-cycle property.
+
+    `test_the_only_single_file_ledger_read_in_the_module_is_the_reader_itself` pins that
+    every ledger read in this module sits in `_decode_one`; a consumer that opened
+    `promotions.jsonl` itself to count a key would both break that node and reintroduce
+    the live-only population #3079 removed. So the count is asserted to be a pure
+    function of the rows it is passed — which is what `main()` passes it from
+    `read_ledger`, live plus every archive.
+    """
+    import inspect
+
+    src = inspect.getsource(LO.cause_keyed)
+    for forbidden in ("ledger_rows", "_decode_one", "ledger_files", "read_text", "open("):
+        assert forbidden not in src, f"the counter reaches the store itself: {forbidden}"
+    assert LO.cause_keyed([]) == {"promoted_rows": 0, "keyed_rows": 0,
+                                  "by_class": {}, "empty": True}

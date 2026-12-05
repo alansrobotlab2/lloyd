@@ -320,6 +320,49 @@ def population_line(pop: dict[str, Any]) -> str:
             f"{pop.get('archive_files')} file(s))")
 
 
+def cause_keyed(events: list[dict]) -> dict[str, Any]:
+    """How many `promoted` rows carry the `cause_class` key, and under which classes.
+
+    `round_cause` (`scripts/automod/promote.py:3276`, reached from both landing paths at
+    `:1862` and `:2809`) appends `cause_class` and `cause_rows` to a `promoted` row when
+    the round's spec, or the backlog item that spec binds, names a class from
+    `review_cause.FIXED_CAUSES` AND cites a whole
+    `eval/review_calibration/cause_corpus.jsonl` `case_id` (#4026, #4281). The key shipped
+    with no reader: measured 2026-12-05 over the live ledger and its three monthly
+    archives — 105,995 rows, 2,266 of them promoted — nothing carried the key, and
+    this module, the daily landed-outcomes record, never looked for it. Counting it
+    here is the consumer the #4802 owed-check ruling named (artifact
+    `20261205_080804_owedcheck_9417`, which filed #4893): this report is "the one home
+    where a keyed count cannot go false on a retention fold", because `read_ledger`
+    hands it the live file plus every rolled archive already (#3079).
+
+    Key PRESENCE is the test, on `promoted` rows only, because that is exactly what the
+    owed-check falsifier measures (`json.loads`, then membership in the row), so a
+    hand-written null counts here and there alike. The denominator stays promoted rows:
+    clause (5) of #4893 bars the key from the `event: review` row, so a review row
+    carrying one would not be evidence of a landing. `by_class` buckets the values and
+    `"(blank)"` holds anything that is not a class name. Pure over the rows it is handed
+    — it touches no store — so `main()`'s one read stays the only one.
+    """
+    promoted = [e for e in events if e.get("event") == "promoted"]
+    keyed = [e for e in promoted if "cause_class" in e]
+    by_class: dict[str, int] = {}
+    for e in keyed:
+        cls = e.get("cause_class")
+        cls = cls if isinstance(cls, str) and cls.strip() else "(blank)"
+        by_class[cls] = by_class.get(cls, 0) + 1
+    return {"promoted_rows": len(promoted), "keyed_rows": len(keyed),
+            "by_class": dict(sorted(by_class.items())), "empty": not keyed}
+
+
+def cause_text(cause: dict[str, Any]) -> str:
+    """The keyed count as one printed line: k of n promoted rows, then the classes."""
+    classes = ", ".join(f"{k} {v}" for k, v in cause["by_class"].items())
+    return (f"cause_class keyed: {cause['keyed_rows']} of {cause['promoted_rows']} "
+            f"promoted rows ({classes or 'no class keyed yet'}) — counted over the live "
+            f"ledger plus every promotions-archive-*.jsonl.gz")
+
+
 # ── the measures ──────────────────────────────────────────────────────────
 
 def later_undo(commits: list[dict], *, repo: Path, arm: str,
@@ -1125,6 +1168,11 @@ def by_author(*, now: float | None = None, since_days: float | None = None,
         "run_join": join_view(join),
         "week_strata": [{"week": k, **v} for k, v in sorted(strata.items())],
         "rollback_triggers": rollback_triggers,
+        # Whether the cause declaration #4281 writes is reaching the ledger at all, on
+        # the same merged population as every figure above. A count of 0 is a real
+        # measurement here, which is the whole reason it is printed: absent, it could
+        # equally mean "no round declared a cause" and "nobody looked" (#4893).
+        "cause_declaration": cause_keyed(events),
         "true_positives": None,
         # The other half of the bucket (#2661), nested rather than spread through
         # this row so no existing author-split key moves: a row re-read next month
@@ -1138,6 +1186,11 @@ def by_author(*, now: float | None = None, since_days: float | None = None,
                   "gated by nothing, so its row is n/a (no gate), not 0",
                   "true_positives is null on purpose: no rollback has been adjudicated "
                   "as a real catch, and 0/N would be a claim",
+                  "the keyed-cause figure is a measurement, not a streak: it was 0 of "
+                  "2,266 promoted rows when this reader landed (measured 2026-12-05), "
+                  "and it means no review-area round has yet been bound to "
+                  "an item declaring a class and citing a corpus row — owed-check rules "
+                  "on retiring the declaration at 2027-01-04 if it is still 0 (#4893)",
                   "gpu_hours_per_landing is wall-clock/3600 over ledger rung seconds only, "
                   "the same proxy the autonomy page prints; compute a landing CAUSED in a "
                   "later nightly job, and the human reading it, is outside the automod "
@@ -1194,6 +1247,11 @@ def render(row: dict[str, Any]) -> str:
     out.append("")
     out.append(f"rollback triggers (none adjudicated: true_positives null): "
                f"{', '.join(row['rollback_triggers']) or '—'}")
+    # Printed whether or not anything is keyed: the figure exists to tell a 0 from a
+    # gap, and a line that appears only once the first keyed row lands cannot do that.
+    cd = row.get("cause_declaration")
+    out.append(cause_text(cd) if cd else
+               "cause_class keyed: not computed for this row (no cause block was built)")
     out.append("per ISO week (agent/human commits):")
     for s in row["week_strata"]:
         out.append(f"  {s['week']}  agent {s['agent']:>5d}   human {s['human']:>5d}")

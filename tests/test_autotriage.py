@@ -436,6 +436,173 @@ def test_the_group_prompt_stays_without_the_bullet_and_the_ruling_is_in_code():
     assert "BASH_CEILING_BULLET" in note, (
         "the note must say how to add it later: reuse the constant, not a copy")
 
+
+# ---------------------------------------------------------------------------
+# #4893: a review-area contract has to be authored with the cause declaration the
+# reader shipped in #4281 already looks for.
+#
+# `promote._cause_declared_in` (scripts/automod/promote.py:3220, reached through
+# `round_cause` at :3276 from both landing paths, :1862 and :2809) reads a cause
+# class plus a cited `cause_corpus.jsonl` `case_id` off the round's spec or its
+# bound item and appends `cause_class`/`cause_rows` to the `promoted` row. It
+# shipped with no producer: measured 2026-12-05, 0 of 105,935 ledger rows carry
+# the key and no OPEN backlog item declares the pair — the only two that declare
+# one completely (#4281, #4802) are done — because no text anywhere tells the
+# session writing a contract to write one.
+#
+# Triage's prompt is that text and the only place it can work. `ACCEPTANCE_CLAUSES`
+# is emitted here (`render_prompt` builds on `M.PROMPT`), and no SKILL.md authors a
+# contract at all: `git grep -l ACCEPTANCE_CLAUSES` over ~/obsidian/skills returns
+# nothing, so the same instruction parked in a skill file would be read by nobody —
+# which is why step (1) of the original item, naming
+# `skills/automod-landability-triage/SKILL.md`, was moved here at triage.
+# ---------------------------------------------------------------------------
+
+CAUSE_HEAD = ("- **A review-area contract declares its cause class and cites its "
+              "rows.**")
+
+
+def _cause_rule(text: str) -> str:
+    """The cause-declaration bullet of `text`, running to the next bullet.
+
+    Read like `_ceiling_rule`: an assertion about what the prompt *instructs* means
+    something only against the one instruction, not against 18,000 characters where
+    a class name could turn up in any other sentence's prose.
+    """
+    assert CAUSE_HEAD in text, (
+        "the triage prompt carries no cause-declaration rule at all")
+    start = text.index(CAUSE_HEAD)
+    tail = text[start + len(CAUSE_HEAD):]
+    end = tail.find("\n- ")
+    return text[start:start + len(CAUSE_HEAD) + (len(tail) if end == -1 else end)]
+
+
+#: Two corpus rows, shaped like the real ones, one per class the tests resolve to.
+_ROW_A = {"case_id": "cite-SM_20261205_000000-c1-path_outside_graded_tree",
+          "cause_class": "graded_wrong_input"}
+_ROW_B = {"case_id": "cite-SM_20261205_010101-c2-missing_node_file",
+          "cause_class": "grader_defect"}
+
+
+def test_the_prompt_names_its_trigger_and_both_halves_of_the_declaration():
+    """Clause 1: the trigger, then the pair `promote._cause_declared_in` consumes.
+
+    Both halves are pinned in one instruction because the reader demands both of the
+    same text: `if not named or not cited: return {}`
+    (`scripts/automod/promote.py:3233`). A rule that asked only for a class would
+    keep the ledger at zero and read as if filers were simply not naming classes.
+    """
+    rule = _cause_rule(M.PROMPT)
+    assert "scripts/automod/review*.py" in rule and "review_tools.py" in rule, \
+        "the rule has to say which items it fires on, or it fires on none"
+    assert "promote._cause_declared_in" in rule, \
+        "and the reader it serves, so the form it wants is checkable"
+    assert "review_cause.FIXED_CAUSES" in rule
+    assert "eval/review_calibration/cause_corpus.jsonl" in rule and "case_id" in rule
+    assert "ONE class" in rule and "AND cite" in rule, \
+        "one class and at least one row, stated as one requirement"
+    assert "whole-token" in rule, "an id that does not match whole cites nothing"
+
+
+def test_the_classes_the_prompt_lists_are_the_ones_the_reader_accepts():
+    """The five named classes plus `unknown`, and `unknown` only quoted.
+
+    `_CAUSE_TOKEN` (`promote.py:3215`) matches the five as bare tokens because each
+    carries an underscore, but `unknown` is an English word and counts only inside
+    backticks — a filer told to write the word unquoted produces a declaration the
+    reader silently ignores. Enumerating the classes here, rather than only naming
+    the constant, is what makes that a test: adding a sixth class to
+    `review_cause.FIXED_CAUSES` reddens this node until the instruction names it too.
+    """
+    from scripts.automod import review_cause as RC
+    rule = _cause_rule(M.PROMPT)
+    for cls in RC.FIXED_CAUSES:
+        assert cls in rule, f"{cls} is accepted by the reader but never named to a filer"
+    assert "`unknown`" in rule, "the one class that is an English word has to be quoted"
+    assert "FIXED_CAUSES" in rule, "and name the authority, so a new class is findable"
+
+
+def test_the_prompt_states_the_pairing_rule_the_reader_actually_applies():
+    """Clause 2: the prose says what `cause = next(...)` does, and nothing stronger.
+
+    The reader resolves several named classes by keeping the first that a cited row
+    also carries, ELSE the first named (`promote.py:3236`). The fallback is the half
+    a filer has to know: name one class and cite rows carrying a different one and
+    the ledger records YOUR class, so the instruction says cite rows that carry the
+    class you name. Both arms are run through the shipped function, not paraphrased,
+    so prose that drifts from the code fails here instead of at the next gate.
+    """
+    from scripts.automod import promote as P
+    from scripts.automod import review_cause as RC
+    rule = _cause_rule(M.PROMPT)
+    assert "first one a cited row also carries" in rule
+    assert "falls back to the first named" in rule, \
+        "the other arm, or the prose claims a citation always wins"
+
+    both = (f"the clause is spec_ambiguity; the class fixed is grader_defect, rows "
+            f"{_ROW_B['case_id']}")
+    assert P._cause_declared_in(both, [_ROW_A, _ROW_B], RC.FIXED_CAUSES) == {
+        "cause_class": "grader_defect", "cause_rows": [_ROW_B["case_id"]]}, \
+        "a cited class does not outrank the classes the contract names"
+
+    contradicted = f"the class fixed is spec_ambiguity, rows {_ROW_B['case_id']}"
+    assert P._cause_declared_in(contradicted, [_ROW_A, _ROW_B], RC.FIXED_CAUSES) == {
+        "cause_class": "spec_ambiguity", "cause_rows": [_ROW_B["case_id"]]}, \
+        "with no named class matching a citation the reader keeps the first named"
+
+
+def test_a_contract_written_as_the_prompt_instructs_feeds_the_shipped_reader():
+    """The seam: the instruction, followed literally, produces a keyed ledger row.
+
+    A clause line is written the way the bullet says — one class, one whole id — and
+    handed to the function that writes the `promoted` row. This is the only test in
+    the file that crosses the boundary the prompt exists to steer: nothing at the
+    gate can observe a future round's `promoted` row, so satisfiability of the
+    instruction against the real reader is what can be proved before landing.
+    """
+    from scripts.automod import promote as P
+    from scripts.automod import review_cause as RC
+    contract = (f"1. The review rung stops citing paths outside the graded tree; the "
+                f"class fixed is graded_wrong_input, rows {_ROW_A['case_id']} "
+                f"— tests/test_review_tools.py")
+    assert P._cause_declared_in(contract, [_ROW_A, _ROW_B], RC.FIXED_CAUSES) == {
+        "cause_class": "graded_wrong_input", "cause_rows": [_ROW_A["case_id"]]}
+    # …and the same text with the citation dropped declares nothing, which is why the
+    # bullet bars a class-only contract rather than preferring one.
+    assert P._cause_declared_in(contract.replace(_ROW_A["case_id"], ""),
+                                [_ROW_A, _ROW_B], RC.FIXED_CAUSES) == {}
+
+
+def test_the_corpus_the_prompt_points_at_has_the_field_it_tells_filers_to_cite():
+    """The prompt sends a filer to a file and a field; both have to exist.
+
+    `_cause_declared_in` reads `case_id` off every row it is handed, and a corpus
+    missing that key — or empty — would make the instruction unsatisfiable while
+    every prompt-text assertion above stayed green.
+    """
+    from scripts.automod import review_cause as RC
+    rows = [json.loads(ln) for ln in
+            RC.CORPUS_PATH.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    assert rows, f"{RC.CORPUS_PATH} is empty: no contract could ever cite a row"
+    assert all({"case_id", "cause_class"} <= set(r) for r in rows), \
+        "a row without the field the prompt tells filers to cite"
+    assert all(r["cause_class"] in RC.FIXED_CAUSES for r in rows), \
+        "a row carrying a class the reader would not accept"
+
+
+def test_the_cause_rule_reaches_the_prompt_not_only_a_skill_or_a_tail():
+    """The instruction is in the text the worker is handed, not beside it.
+
+    `PROMPT` is what `render_prompt` builds on, and the sweep/group prompts are other
+    sessions: an edit landing in `PROMPT_TAIL` after `PROMPT` is assembled, or in a
+    skill the loader never routes a contract-writing session to, changes no behaviour.
+    """
+    assert CAUSE_HEAD in M.PROMPT
+    assert M.PROMPT.index(CAUSE_HEAD) < M.PROMPT.index("VERDICT: <one of")
+    assert CAUSE_HEAD not in M.SWEEP_PROMPT and CAUSE_HEAD not in M.GROUP_PROMPT, \
+        "this round was asked to teach the contract author, not every triage path"
+
+
 def test_summarize_counts_retirements_separately(backlog_dir, tmp_path):
     for i in (60, 61, 62):
         write_item(backlog_dir, i)

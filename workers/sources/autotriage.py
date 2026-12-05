@@ -454,6 +454,22 @@ does not ask for the stronger property, do not require it.
 clause.** Name what that gate exists to catch and the test that shows it still \
 catches it. Relaxing a check is the change most likely to pass every rung and \
 be wrong, because the thing it stops catching leaves no trace.
+- **A review-area contract declares its cause class and cites its \
+rows.** When the item's changed paths are under `scripts/automod/review*.py` or \
+`review_tools.py`, the contract also names which grader failure the change fixes, \
+in the exact form `promote._cause_declared_in` (`scripts/automod/promote.py`) reads \
+off the round's spec or its bound item: name ONE class from \
+`review_cause.FIXED_CAUSES` (`grader_defect`, `graded_wrong_input`, \
+`spec_ambiguity`, `real_unmet_work`, `grader_wrong_on_approved_work`, and \
+`unknown` only inside backticks) as a whole word, AND cite at least one `case_id` \
+from `eval/review_calibration/cause_corpus.jsonl` written whole — the matcher is \
+whole-token, so an id that is truncated or wrapped cites nothing. Both halves or \
+neither: a class with no cited row, and rows with no class, each append nothing to \
+the round's `promoted` row, and the per-class counts (#4026, #4281) stay empty — \
+0 of the 2,266 promoted rows on the ledger carried it as at 2026-12-05. Cite \
+rows that carry the class you name, because the reader resolves several named \
+classes by keeping the first one a cited row also carries, and only falls back \
+to the first named when no citation matches any of them.
 - **A re-triaged item** — `<origin>` says so, and names the round that was \
 refused, the review's findings and the grader's verdict per clause — was \
 confirmed once and its round could not meet the contract. Judge the premise \
