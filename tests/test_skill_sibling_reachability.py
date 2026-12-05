@@ -60,6 +60,11 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+# The ruler, not a copy of it: #4880's non-probe ceiling is counted in the same characters
+# `scripts.skill_lint` scores a body with, so a fold and this node cannot disagree about what a
+# character is. Imported after the path insert above — ROOT is what makes it importable at all.
+from scripts.skill_lint import parse_frontmatter  # noqa: E402
+
 # Never app.paths.VAULT_ROOT: that re-anchors to a round's worktree, and the skills tree
 # lives in the account's vault, which no round has.
 VAULT = Path.home() / "obsidian"
@@ -1637,3 +1642,221 @@ def test_the_bound_moves_with_its_bullet_and_the_region_end_is_a_line_start(tmp_
     assert end in str(no_end.value), (
         "a region with no end anchor failed without naming the line it looked for: "
         + str(no_end.value))
+
+# ---------------------------------------------------------------------------
+# #4880 — the residue OUTSIDE the probe section, against the ceiling it now prints.
+#
+# The region leg above bounds the probe section alone, and everything else in that same body had no
+# published number anywhere: `git grep -n NRS_NONPROBE_BODY_BUDGET` returned 0 lines at this round's
+# base. Two instruments that look like coverage miss it structurally. `record_char_cap_crossings`
+# fires only on the crossing `prev_body_chars <= 12_000 < latest` (`scripts/skill_lint.py:4047-48`),
+# so a body that has sat near 77,000 for months can never cross the cap again — its store
+# `~/lloyd-data/skill-lint/char-cap-crossings.jsonl` holds 3 rows, newest 2026-11-25, and none for
+# this skill. And the door the growth arrives by is the uncapped one:
+# `grep -c SKILL_BODY_CHAR_CAP scripts/util/vault-commit.sh` -> 0, whose six rungs are the sqlite
+# sidecar, skill-timezone, ledger-strand, orphan-topic, bench-assertion and autonomy-status checks.
+# Vault `7e0498a2e26553b3c028fdd431b896143040c569` ("nightly: knowledge write 2026-12-03", author
+# `lloyd-nightly-reflection-knowledge-write`) grew this body 75,993 -> 77,461 = **+1,468** straight
+# through it: the second-door asymmetry of #2468/#3870, in the size dimension.
+#
+# The ceiling therefore lives in the prose as `NRS_NONPROBE_BODY_BUDGET`, and this node is what makes
+# it a check rather than a sentence — the same reason `_assert_within_rotation_bound` exists. Both
+# sides read the ONE instrument the bullet names, neither invented here: the body in CHARACTERS as
+# `scripts.skill_lint.parse_frontmatter` returns it (the ruler
+# `test_the_twelve_thousand_ceiling_and_the_uncapped_splice_are_both_intact` pins at 12,000), and the
+# region in BYTES as `_probe_region_bytes` measures it with the skill's own `awk … | wc -c` program.
+# Mixed units and all — that is the reading the skill publishes, so that is the reading enforced.
+#
+# UNMARKED, like the region leg and for the reason its comment records: the gate runs
+# `-m "not live_vault and not fault_injection"`, so a marker here would deselect the one node that can
+# tell a nightly append it just broke the ceiling. The synthetic partner below carries the failure
+# half, so no live skill is ever damaged to prove the ceiling bites.
+NRS_NONPROBE_BOUND_BULLET = re.compile(r"NRS_NONPROBE_BODY_BUDGET\s*=\s*([\d,]+)")
+#: The bullet's opening, and why it sits ABOVE the region's start anchor: a bound printed INSIDE the
+#: section it measures would be subtracted as part of the region it bounds, and would spend that
+#: section's own 882 bytes of room on the sentence that bounds the rest of the file.
+NRS_NONPROBE_BULLET_HEAD = "**Non-probe body budget:"
+
+
+def _nonprobe_budget(skill_md: Path) -> tuple[int, int, int]:
+    """`(budget, body_chars, region_bytes)` for one copy of the skill.
+
+    The budget is PARSED from the bullet, never restated here, and held to exactly one publication
+    site — a number written twice is a number that gets edited in one place and read as a passing
+    check in the other. Each absence fails by naming itself, because each has a quiet reading: no
+    bullet leaves the residue unbounded, two bullets leave this node enforcing the wrong copy, and a
+    bullet inside the region is subtracted from the thing it bounds.
+    """
+    text = skill_md.read_text(encoding="utf-8", errors="replace")
+    lines = text.split("\n")
+    hits = [i for i, ln in enumerate(lines) if NRS_NONPROBE_BOUND_BULLET.search(ln)]
+    assert hits, (
+        f"`{skill_md}` publishes no `NRS_NONPROBE_BODY_BUDGET = <N>` bullet, so that body's residue "
+        "outside the probe section has no ceiling and there is nothing to compare it against")
+    assert len(hits) == 1, (
+        f"`{skill_md}` publishes `NRS_NONPROBE_BODY_BUDGET` on {len(hits)} lines ({hits[:4]}), so "
+        "two copies of the number exist and only one of them is the check this node applies")
+    assert lines[hits[0]].startswith(NRS_NONPROBE_BULLET_HEAD), (
+        f"`{skill_md}`:{hits[0] + 1} carries the number but does not open with "
+        f"`{NRS_NONPROBE_BULLET_HEAD}`: the bullet's shape is the publication site, the same way the "
+        "region leg's bound bullet is")
+    region_start = [i for i, ln in enumerate(lines) if ln.startswith(NRS_PROBE_HEADING)]
+    assert region_start, (
+        f"`{skill_md}` has no line beginning `{NRS_PROBE_HEADING}`, so there is no region to "
+        "subtract and the residue this budget bounds is undefined")
+    assert hits[0] < region_start[0], (
+        f"`{skill_md}`:{hits[0] + 1} puts the non-probe budget INSIDE the probe region, which begins "
+        f"at :{region_start[0] + 1}: it would be subtracted as part of the region it bounds, and "
+        "would spend that section's own room on the sentence bounding the rest")
+
+    budget = int(NRS_NONPROBE_BOUND_BULLET.search(lines[hits[0]]).group(1).replace(",", ""))
+    body = len(parse_frontmatter(text)[1])
+    region, _region_bound = _probe_region_bytes(skill_md)
+    return budget, body, region
+
+
+def test_the_non_probe_body_sits_within_its_published_ratchet():
+    """#4880: `skills/nightly-reflection-signals` keeps body − probe region under its own number.
+
+    Measured as landed, both sides by the published instruments: body **77,194** characters
+    (`scripts.skill_lint.parse_frontmatter`) minus the region's **16,118** bytes
+    (`_probe_region_bytes`, which re-runs the skill's `awk … | wc -c` and must agree with it byte for
+    byte) leaves a **61,076**-char residue against `NRS_NONPROBE_BODY_BUDGET = 62,000` — 924 chars of
+    room, less than one nightly append.
+
+    Live-vault and deliberately UNMARKED, like the region leg: `-m "not live_vault"` selects it, so
+    the gate runs it and the append that crosses the ceiling goes red at the following suite run
+    instead of being read by nobody. Marking this `live_vault` restores exactly the state #4880 was
+    filed against, where a 61,343-char residue grew unbounded because the only instrument that could
+    see it was a paragraph.
+    """
+    budget, body, region = _nonprobe_budget(NRS_SKILL)
+    assert body - region <= budget, (
+        f"{NRS_SKILL}: body {body:,} chars minus the probe region's {region:,} bytes leaves a "
+        f"non-probe residue of {body - region:,} — over the published NRS_NONPROBE_BODY_BUDGET = "
+        f"{budget:,} by {body - region - budget:,}. The ratchet refuses growth and never a shrink: "
+        "pay for the append in the same commit by rotating a dated probe entry into "
+        "`probes-archive.md` verbatim or moving a dated incident verbatim to a sibling of that "
+        "folder, and move the number DOWN in the commit that shrinks the body — never up to meet an "
+        "append.")
+
+
+def test_the_non_probe_ratchet_refuses_a_growing_append_and_clears_a_small_one(tmp_path):
+    """The ceiling bites: +1,500 chars outside the probe region is refused, +200 is not.
+
+    The two-arm shape of `test_the_rotation_bound_refuses_a_growing_append_and_clears_a_shrink`, on a
+    tmp copy, so the failure half never costs a live skill. The append goes after the body's last
+    line: outside the probe region, because that region's `awk` program exits at
+    `Write the structured signal report`, and outside the front matter, so the body grows by exactly
+    the figure named and the region cannot move.
+    """
+    raw = NRS_SKILL.read_text(encoding="utf-8")
+    budget, body, region = _nonprobe_budget(NRS_SKILL)
+    # A control copy laid down with the same normalisation the append legs get, so their delta is the
+    # append and nothing else. Measured against the live file the same append reads one char long:
+    # the ruler does not count the file's own trailing newline as body, and the append uncovers it.
+    control = tmp_path / "SKILL-control.md"
+    control.write_text(raw.rstrip("\n") + "\n", encoding="utf-8")
+    _cb, ctl_body, _cr = _nonprobe_budget(control)
+    assert body - region < budget, (
+        f"{NRS_SKILL}: the live residue {body - region:,} is already at or over "
+        f"NRS_NONPROBE_BODY_BUDGET = {budget:,}, so no headroom is left here to measure. "
+        "`test_the_non_probe_body_sits_within_its_published_ratchet` names the fold that is owed.")
+
+    # The ruler also drops a trailing run of WHITESPACE, so an append padded at its end reports
+    # FEWER body chars than the bytes it added: nine trailing spaces measured +1,491 against a
+    # 1,500-char append. So the line below is exactly 100 characters with a real character in its
+    # last position before the newline, and every leg is a whole number of such lines — 15 of them
+    # is exactly the 1,500 the clause names, 2 of them exactly the 200 that has to clear.
+    filler = ("# Ceiling probe — prose appended outside the probe section to measure this ratchet "
+              "exactly (#4880).\n")
+    assert len(filler) == 100, len(filler)
+    ctl_text = control.read_text(encoding="utf-8")
+    for target, clears in ((1_500, False), (200, True)):
+        block = filler * (target // len(filler))
+        copy = tmp_path / f"SKILL-{target}.md"
+        copy.write_text(ctl_text + block, encoding="utf-8")
+        n = len(block)
+        got_budget, got_body, got_region = _nonprobe_budget(copy)
+        assert (got_budget, got_region) == (budget, region), (
+            f"the +{n} copy moved a number that should not move: budget {got_budget} vs {budget}, "
+            f"region {got_region} vs {region} — the append is being read as part of the probe region")
+        assert got_body - ctl_body == n, (
+            f"appending {n} chars to the control copy moved the body by {got_body - ctl_body}: the "
+            "copy is not growing the residue the way the published ceiling counts it")
+        assert abs(n - target) <= 40, (
+            f"the {target}-char leg grew the body by {n}: too far from the figure the clause names")
+        residue = got_body - got_region
+        if clears:
+            assert residue <= got_budget, (
+                f"a {n}-char append cleared nothing: {got_body:,} - {got_region:,} = {residue:,} is "
+                f"over NRS_NONPROBE_BODY_BUDGET = {got_budget:,}, so the bound leaves only "
+                f"{budget - (body - region)} chars of room and refuses an ordinary paragraph as "
+                "growth.")
+        else:
+            assert residue > got_budget, (
+                f"a {n}-char append outside the probe region did NOT trip NRS_NONPROBE_BODY_BUDGET = "
+                f"{got_budget:,}: {got_body:,} - {got_region:,} = {residue:,} still clears it. The "
+                f"bound leaves {got_budget - (body - region):,} chars of room, more than the append "
+                "it exists to refuse (`7e0498a2e` was +1,468), so it is not a ratchet any more.")
+
+
+def test_the_non_probe_publication_guards_fire_on_absence_duplication_and_displacement(tmp_path):
+    """Each way the ceiling can go unread is proven to fail, on three tmp copies.
+
+    `_nonprobe_budget` refuses a skill with no bullet, one that prints the number twice, and one whose
+    bullet sits inside the region it bounds. Those three branches need their own legs and not only the
+    over-budget assert above: an append that crosses the ceiling trips that assert whatever the guards
+    do, so a guard deleted from `_nonprobe_budget` leaves the whole family green. Absence is the quiet
+    one — with the bullet gone there is no number to parse and no ceiling left to breach — so a leg
+    naming the phrase each guard actually raises is the only thing that tells a fired guard from a
+    mutation that did nothing.
+
+    UNMARKED like its partners, and it touches no live path: every mutation is written to `tmp_path`.
+    """
+    lines = NRS_SKILL.read_text(encoding="utf-8").split("\n")
+    bullet = [i for i, ln in enumerate(lines) if NRS_NONPROBE_BOUND_BULLET.search(ln)]
+    heading = [i for i, ln in enumerate(lines) if ln.startswith(NRS_PROBE_HEADING)]
+    assert len(bullet) == 1 and len(heading) == 1 and bullet[0] < heading[0], (
+        f"{NRS_SKILL} is not the one-bullet-above-one-heading shape these legs mutate: bullet "
+        f"{bullet}, heading {heading}")
+
+    def _copy(name: str, mutated: list[str]) -> Path:
+        path = tmp_path / name
+        path.write_text("\n".join(mutated), encoding="utf-8")
+        return path
+
+    # Control: the join these legs build their mutations with must be lossless, or a "single-line
+    # mutation" is really a whole-file restyle and every leg below is measuring that instead.
+    assert _nonprobe_budget(_copy("SKILL-control.md", lines)) == _nonprobe_budget(NRS_SKILL), (
+        "a copy written back through split/join does not measure like the live skill, so the three "
+        "mutations below are not the only difference between their copies and the original")
+
+    # — absence: the bullet line removed. No number, so nothing to compare the residue against.
+    no_bullet = lines[:bullet[0]] + lines[bullet[0] + 1:]
+    assert not [ln for ln in no_bullet if NRS_NONPROBE_BOUND_BULLET.search(ln)], (
+        "the absence leg left a publication site standing, so it is exercising a different guard")
+    with pytest.raises(AssertionError, match="publishes no"):
+        _nonprobe_budget(_copy("SKILL-no-bullet.md", no_bullet))
+
+    # — duplication: the bullet repeated verbatim at the body's end. Two copies of one number mean
+    #   the check applies one and a future edit changes the other.
+    twice = lines + [lines[bullet[0]]]
+    assert len([ln for ln in twice if NRS_NONPROBE_BOUND_BULLET.search(ln)]) == 2, (
+        "the duplication leg did not produce exactly two publication sites")
+    with pytest.raises(AssertionError, match="on 2 lines"):
+        _nonprobe_budget(_copy("SKILL-twice.md", twice))
+
+    # — displacement: the same single bullet moved to just below the region's opening heading, where
+    #   `_probe_region_bytes` would fold it into the bytes being subtracted.
+    moved = lines[:bullet[0]] + lines[bullet[0] + 1:]
+    shifted = heading[0] - 1  # the heading moves up one line with the bullet removed ahead of it
+    assert moved[shifted].startswith(NRS_PROBE_HEADING), (
+        f"the displacement leg lost the region anchor: :{shifted + 1} holds {moved[shifted][:60]!r}")
+    displaced = moved[:shifted + 1] + [lines[bullet[0]]] + moved[shifted + 1:]
+    new_bullet = [i for i, ln in enumerate(displaced) if NRS_NONPROBE_BOUND_BULLET.search(ln)][0]
+    assert new_bullet > shifted, (
+        f"the displacement leg parked the bullet at :{new_bullet + 1}, still above the region's "
+        "opening heading, so the ordering guard below never had a chance to fire")
+    with pytest.raises(AssertionError, match="INSIDE the probe region"):
+        _nonprobe_budget(_copy("SKILL-in-region.md", displaced))
