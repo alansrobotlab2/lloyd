@@ -5481,6 +5481,44 @@ def _prefire_commit(repo: Path, day: str) -> None:
                    env=env, check=True, capture_output=True)
 
 
+#: Whole UTC days the stale-corpus nodes below commit back, so the age the guardian reads is
+#: a constant of this file instead of a function of the date it happens to run on.
+#:
+#: The section first shipped with the corpus committed as the fixed day `2025-01-05` and the
+#: guardian's read asserted as the literal `"698d > 10d"`. Both readings move: `age_days` is
+#: `(UTC today - committed day).days`, so that pair agreed on 2026-12-04 UTC and disagreed on
+#: 2026-12-05, when the corpus turned 699 days old and the node went red with no change to any
+#: code (#4866). Committing an offset keeps the day moving with the clock and the age still.
+_PREFIRE_STALE_DAYS = 300
+
+
+def _prefire_stale_day() -> str:
+    """A UTC day stamp `_PREFIRE_STALE_DAYS` back from right now.
+
+    The mirror of `_prefire_stamp` for the corpus side, and the same shape as
+    `tests/test_guardian_window_staleness.py::day`: these nodes age off the real clock because
+    `check_window_staleness` calls `time.time()` itself, so the only way to pin a stale AGE is
+    to generate the DAY from now. Deliberately does not call `windowwatch.age_days`: a
+    comparison against the function under test could not notice its arithmetic moving.
+    """
+    from datetime import timedelta
+
+    return (datetime.now(timezone.utc).date()
+            - timedelta(days=_PREFIRE_STALE_DAYS)).isoformat()
+
+
+def _prefire_stale_read() -> str:
+    """The read `check_window_staleness` must report for `_prefire_stale_day()`'s corpus.
+
+    Built by hand from the constant, in the shape `windowwatch.state` writes into `over` and
+    the guardian caches into `_window_stale_read`: `f"{age}d > {bound}d"`.
+    """
+    import windowwatch
+
+    return (f"{_PREFIRE_STALE_DAYS}d > "
+            f"{windowwatch.WINDOW_STALE_MAX_AGE_DAYS}d")
+
+
 def _prefire_stamp(offset_s: float) -> str:
     """`offset_s` from now, in the zone-explicit form `parse_next_elapse` reads as UTC.
 
@@ -5634,13 +5672,14 @@ def test_a_stale_corpus_and_a_covering_hold_are_two_incidents_not_one(tmp_path,
 
     The corpus IS stale here AND a hold covers next week, so the fan-out has to be two
     incidents under two titles. When the hold lifts, only the pre-fire one may resolve: a
-    `resolve` naming the staleness title while the corpus is still 300-odd days old would
-    retire an open incident on unrelated evidence, which is how #1536 was found.
+    `resolve` naming the staleness title while the corpus is still
+    `_PREFIRE_STALE_DAYS` (300) days old would retire an open incident on unrelated evidence,
+    which is how #1536 was found.
     """
     import windowwatch
 
     repo = _prefire_repo(tmp_path)
-    _prefire_commit(repo, "2025-01-05")
+    _prefire_commit(repo, _prefire_stale_day())
     g = _prefire_watchdog(repo)
 
     _prefire_wire(monkeypatch, tmp_path)
@@ -5649,7 +5688,7 @@ def test_a_stale_corpus_and_a_covering_hold_are_two_incidents_not_one(tmp_path,
     assert titles == [windowwatch.ALERT_TITLE, windowwatch.PREFIRE_ALERT_TITLE], titles
     assert getattr(g, "_window_stale_open", False) is True
     assert getattr(g, "_window_prefire_open", False) is True
-    assert g._window_stale_read == "698d > 10d", g._window_stale_read
+    assert g._window_stale_read == _prefire_stale_read(), g._window_stale_read
 
     _prefire_wire(monkeypatch, tmp_path, paused="0")
     g._window_stale_checked_at = 0.0
@@ -5658,8 +5697,51 @@ def test_a_stale_corpus_and_a_covering_hold_are_two_incidents_not_one(tmp_path,
         g.notifier.resolves
     assert getattr(g, "_window_stale_open", False) is True, \
         "lifting a hold retracted a staleness incident that is still true"
-    assert g._window_stale_read == "698d > 10d", g._window_stale_read
+    assert g._window_stale_read == _prefire_stale_read(), g._window_stale_read
     assert len(g.notifier.alerts) == 2, "the still-stale corpus re-paged a second incident"
+
+
+def test_the_pinned_corpus_age_tracks_the_committed_day_and_not_the_calendar(
+        tmp_path):
+    """#4866: the age this section pins has to be a property of the committed day.
+
+    The red node above failed on a day with no code change, because its corpus was committed
+    as one fixed date while its expectation was the whole-day count that date had reached on
+    the day the node was written. This node pins the two halves of what made that rot:
+
+    - the day `_prefire_stale_day()` commits really is `_PREFIRE_STALE_DAYS` UTC days back, so
+      the pinned age is 300 every day the suite runs rather than 300 plus however long ago a
+      literal date fell;
+    - the same corpus read at a later instant reads exactly that many days older, which is
+      what a literal day count can never track.
+
+    Read through `windowwatch.state` with an explicit `now` as well as through the guardian's
+    hourly gate, because the bug lived in the seam between the two: the guardian caches
+    `st["over"]` verbatim into `_window_stale_read`, so a count that drifts against the clock
+    is visible on both sides and on neither.
+    """
+    import windowwatch
+
+    repo = _prefire_repo(tmp_path)
+    _prefire_commit(repo, _prefire_stale_day())
+
+    st = windowwatch.state(tree=str(repo), now=time.time())
+    assert st["day"] == _prefire_stale_day(), st
+    assert st["age_days"] == _PREFIRE_STALE_DAYS, st
+    assert st["stale"] is True and st["over"] == _prefire_stale_read(), st
+
+    ten_days_later = time.time() + 10 * 86400
+    later = windowwatch.state(tree=str(repo), now=ten_days_later)
+    assert later["day"] == st["day"], later
+    assert later["age_days"] == _PREFIRE_STALE_DAYS + 10, later
+    assert later["over"] == (f"{_PREFIRE_STALE_DAYS + 10}d > "
+                             f"{windowwatch.WINDOW_STALE_MAX_AGE_DAYS}d"), later
+
+    # And the guardian's own latch carries that same reading, unchanged, on the corpus the
+    # node above commits: one measurement, one threshold, one cached string (#4413's shape).
+    g = _prefire_watchdog(repo)
+    g.check_window_staleness()
+    assert g._window_stale_read == st["over"] == _prefire_stale_read(), g._window_stale_read
 
 
 def test_the_two_bodies_are_built_by_two_functions(tmp_path, monkeypatch):
