@@ -1368,11 +1368,32 @@ def test_the_line_cite_row_publishes_the_computed_non_py_figures_on_a_clean_scan
 def test_the_published_non_py_count_is_the_corpus_recounted_not_a_carried_number(live_scan):
     """The live half: the figure is today's served corpus, computed, and never a string.
 
-    Recounted here with this module's own matcher over the same served set `lint()` walks,
-    and floored at the 43 measured on 2026-12-04 rather than pinned to it — a SKILL.md gains
-    a cite whenever a nightly writes one, so `== 43` would be red next week for a reason that
-    is not a defect. What cannot drift is the equality between the printed figure and a
-    recount, which is the failure this row exists to remove.
+    Recounted here with this module's own matcher over the same served set `lint()` walks, and
+    floored by `_assert_non_py_floors` — containment plus one cite per rule arm on the served
+    figure, and the remembered minimum on the WHOLE-FOLDER figure. What cannot drift is the
+    equality between the printed figure and a recount, which is the failure this row exists to
+    remove.
+
+    The floor used to sit on the served figure itself, at 42 — the figure #4875 measured and set
+    it to on 2026-12-04 (`75393019e`: 43, then 42 once its own vault repair deleted a cite). That
+    is what made this node red at `d9ec9a0e` with no defect in it: the corpus recounted **41**,
+    because #4880's rotation had moved `memory/2026-11-02.md:39` out of
+    `nightly-reflection-signals/SKILL.md` into its new `incident-history.md` sibling, which the
+    published figure does not read. So a fold could lower the number this tripwire guarded to,
+    without anybody deleting a cite — and the only two ways out were to re-pin the floor down on
+    every fold (#4879 re-measured two other live-state counts exactly this way at base
+    `75393019`: the key-less `max_retries` file count and the served library size) or to stop
+    guarding. Moving the remembered floor onto
+    `_non_py_cites_by_folder`, which counts the siblings a cite rotates into, takes the fold out
+    of the quantity: 58 cites in 20 served folders today, 47 at the lowest reading back to
+    `3875cac1f`, so `test_the_non_py_floor_survives_a_sibling_fold_and_dies_with_the_cites` can
+    pin the leg in both directions — a fold clears, a deletion fires.
+
+    Re-measure the folder figure in one line from this file:
+    `_non_py_cites_by_folder(_live_records())` in a `python -` that imports this module; replay it
+    over a past vault revision by feeding the same `_non_py_line_cites` the text of
+    `git -C ~/obsidian show <rev>:skills/<folder>/<file>.md` for every top-level `.md` of every
+    folder the loader serves today.
     """
     rows = live_scan["line_cite_other_ext"]
     counted = (sum(len(r["cites"]) for r in rows), len(rows),
@@ -1390,10 +1411,8 @@ def test_the_published_non_py_count_is_the_corpus_recounted_not_a_carried_number
             f"{arm} classifies nothing among the corpus's {counted[0]} non-.py cites, so it is "
             "a decoration and not a rule — delete it or fix the path class above it")
 
-    assert counted[0] >= 42, (
-        f"only {counted[0]} non-.py cites were found where 42 were measured on 2026-12-04 "
-        "(43 the moment before this round's vault repair deleted one); a count that stops "
-        "seeing them is how a green scan becomes a false clean corpus again")
+    folder = _non_py_cites_by_folder(_live_records())
+    _assert_non_py_floors(served_cites=counted[0], folder_cites=folder[0])
     printed = _OTHER_EXT_FIGURES.search(_line_cite_row(sl.render_report(live_scan)))
     assert printed, "the live report's LINE_CITE row prints no non-.py figure"
     assert tuple(int(g.replace(",", "")) for g in printed.groups()) == counted, (
@@ -1471,6 +1490,165 @@ def _non_py_cites_by_hand(records) -> tuple[int, int, int]:
         skills += 1
         exempt += sum(1 for c in found if sl._record_cite_arms(c))
     return cites, skills, exempt
+
+
+#: Floor on the FOLDER-level non-.py figure, in cites — 13 under the **58** this walk returns
+#: over the served corpus as measured on 2026-12-05 (`_non_py_cites_by_folder(_live_records())`),
+#: and 3 over the lowest figure it returned when replayed over past vault revisions, **47** at
+#: `3875cac1f` (2026-12-02). Re-derive both with the command in
+#: `test_the_published_non_py_count_is_the_corpus_recounted_not_a_carried_number`'s docstring. The
+#: fixture below pins this constant's two jobs — high enough that a deletion of this size fires,
+#: low enough that a fold cannot reach it — and does NOT print either live figure. A floor here is
+#: a tripwire and not a fact about the corpus: it may be a number no day's corpus equals, so long
+#: as nothing that only MOVES a cite can ever reach it.
+_NON_PY_FOLDER_FLOOR = 45
+
+
+def _non_py_cites_by_folder(records) -> tuple[int, int]:
+    """(cites, skill folders holding at least one) over each served skill's WHOLE folder.
+
+    The quantity the floor belongs on. `_non_py_cites_by_hand` counts `SKILL.md` alone because
+    that is the file whose figure the report publishes, and the published figure is volatile by
+    design: a fold into a named sibling — `probes-archive.md`, `incident-history.md`, a `step-*.md`
+    — removes cites from it while deleting nothing, which is exactly how this module's own floor
+    was red at `d9ec9a0e` (published 41, floor 42) through no lost cite. Counted per folder, a
+    cite leaves only when somebody deletes it, which is the event a tripwire should catch.
+    Same shipped matcher, same corpus rule (each served folder's own top-level `.md` files), so
+    the two figures differ only in the file set and containment between them is checkable.
+    Measured 2026-12-05: nothing in any served folder is a dated run or session log, so the glob
+    opens instruction files only — if that ever changes, the figure to fix is this file set, not
+    the floor.
+    """
+    cites = held = 0
+    for rec in records:
+        directory = Path(rec.directory)
+        if not directory.is_dir():
+            continue
+        found: list[str] = []
+        for doc in sorted(directory.glob("*.md")):
+            found += sl._non_py_line_cites(doc.read_text(encoding="utf-8", errors="replace"))
+        if found:
+            cites += len(found)
+            held += 1
+    return cites, held
+
+
+def _assert_non_py_floors(served_cites: int, folder_cites: int) -> None:
+    """The two floors of the non-.py figure, as one predicate the live node and a fixture share.
+
+    Containment first: the served figure counts a subset of what the folder figure counts, so a
+    served figure ABOVE the folder figure means the two walks disagree about the same corpus —
+    a cite counted in a file that is not in any served folder. Then the served figure must at
+    least still reach one cite per arm of `RECORD_CITE_RES`, which is a structural minimum, not
+    a remembered measurement, so it cannot rot the way a carried 42 did. Then the folder floor.
+    """
+    assert served_cites <= folder_cites, (
+        f"the served non-.py figure ({served_cites}) is above the whole-folder figure "
+        f"({folder_cites}) for the same corpus, so one of the two walks is reading a file that "
+        "is not in the folder it names — the published figure is not a subset of anything")
+    assert served_cites >= len(ARM_FIXTURES), (
+        f"only {served_cites} non-.py cites remain in the served SKILL.md files, fewer than the "
+        f"{len(ARM_FIXTURES)} shapes `RECORD_CITE_RES` has an arm for: a scan that sees less than "
+        "one cite per arm has stopped classifying, which is how a green run becomes a false "
+        "clean corpus again")
+    assert folder_cites >= _NON_PY_FOLDER_FLOOR, (
+        f"the served skill folders hold {folder_cites} non-.py cites, under the floor of "
+        f"{_NON_PY_FOLDER_FLOOR}: cites have been DELETED (a fold cannot lower this figure — it "
+        "counts siblings too), and this row exists to notice exactly that")
+
+
+def _non_py_folder_floor_fired(served_cites: int, folder_cites: int) -> str | None:
+    """The floor text `_assert_non_py_floors` would raise for these figures, or None.
+
+    Lets a fixture assert that a leg fires without a `try/except AssertionError` around a call
+    that also has to pass on the same figures.
+    """
+    try:
+        _assert_non_py_floors(served_cites, folder_cites)
+    except AssertionError as exc:
+        return str(exc)
+    return None
+
+
+#: The three directions the non-.py floor has to hold in, as figures. Each leg is the pair of
+#: numbers the predicate takes, plus the substring its message must name (or None to mean "must
+#: not fire"): a fold, a deletion, and the two walks disagreeing about one corpus.
+FLOOR_LEGS: list[tuple[str, int, int, str | None]] = [
+    # A whole folder's worth of cites, all of them reachable, and a served `SKILL.md` that alone
+    # sits 38 under the floor. This is the shape of a live corpus right after a rotation, and the
+    # floor must clear it: the cites moved, they were not removed.
+    ("fold into a sibling", len(ARM_FIXTURES), _NON_PY_FOLDER_FLOOR, None),
+    # One cite under the floor, with every cite still reachable from the folder: deletion is what
+    # this figure is for, and its message has to say so.
+    ("one cite deleted", len(ARM_FIXTURES), _NON_PY_FOLDER_FLOOR - 1, "DELETED"),
+    # The served count ABOVE the folder count for one corpus: a cite counted in a file that is
+    # not in the folder it names, so the published figure is a subset of nothing.
+    ("served above folder", _NON_PY_FOLDER_FLOOR + 5, 10, "not a subset"),
+    # Fewer served cites than the rule has arms for: a scan that has stopped classifying.
+    ("served under one cite per arm", len(ARM_FIXTURES) - 1, _NON_PY_FOLDER_FLOOR,
+     "one cite per arm"),
+]
+
+
+@pytest.mark.parametrize("leg,served,folder,expect", FLOOR_LEGS,
+                         ids=[leg for leg, *_ in FLOOR_LEGS])
+def test_the_non_py_floor_survives_a_sibling_fold_and_dies_with_the_cites(leg, served, folder,
+                                                                         expect):
+    """The floor is a tripwire in one direction: a fold clears it, a deletion fires it.
+
+    `test_the_published_non_py_count_is_the_corpus_recounted_not_a_carried_number` was red at
+    `d9ec9a0e` because its floor read the served `SKILL.md` figure, and a #4880 rotation moved
+    one cite of that corpus into a new sibling — 41 recounted against a floor of 42, with no
+    cite lost. The live node cannot demonstrate either direction on its own, so this fixture
+    grades the shared predicate over figures no live day's corpus happens to equal:
+    `_assert_non_py_floors` must clear a whole folder whose `SKILL.md` alone is under the floor,
+    and must refuse the same folder one cite poorer. Both directions are asserted, because a
+    floor that fires on both is as useless as one that fires on neither, and the pre-fix reading
+    ("just re-pin the number down each time a fold lands") is what the first leg rules out — it
+    spends a red gate per nightly rotation.
+    """
+    fired = _non_py_folder_floor_fired(served_cites=served, folder_cites=folder)
+    if expect is None:
+        assert fired is None, f"{leg}: the floor fired on figures that only moved cites — {fired}"
+        return
+    assert fired is not None, (
+        f"{leg}: the floor did not fire at served={served} folder={folder}")
+    assert expect in fired, f"{leg}: fired for the wrong reason — {fired}"
+
+
+def test_a_cite_rotated_into_a_sibling_is_still_counted_by_the_folder_walk(tmp_path):
+    """One corpus, two file sets: the folder walk finds the cite the served walk cannot see.
+
+    The claim the floor's new home rests on, pinned rather than argued. `folds-into-sibling`
+    keeps a cite in a named sibling and nowhere else, exactly as #4880's `incident-history.md`
+    does: `_non_py_cites_by_hand`, the instrument whose figure the report publishes, must not
+    see it, and `_non_py_cites_by_folder`, the instrument the floor now sits on, must — and the
+    two must otherwise contain each other, so the folder figure differs from the served one by
+    that moved cite and nothing else.
+    """
+    root = tmp_path / "skills"
+    for slug in ("folds-into-sibling", "holds-its-own"):
+        folder = root / slug
+        folder.mkdir(parents=True)
+        (folder / "SKILL.md").write_text(
+            f"---\nname: {slug}\nstatus: active\n---\n# {slug}\n\n"
+            + "\n".join(f"Today: see `refs/{slug}-{i}.md:{i + 1}`." for i in range(4)) + "\n",
+            encoding="utf-8")
+    (root / "folds-into-sibling" / "incident-history.md").write_text(
+        "The 2026-11-02 praise, verbatim, at `memory/2026-11-02.md:39`.\n", encoding="utf-8")
+    records = _cite_records(root)
+    served = _non_py_cites_by_hand(records)
+    folder_pair = _non_py_cites_by_folder(records)
+    assert served[1] == 2 and folder_pair[1] == 2, (
+        f"the two walks disagree about how many served folders hold a cite: served {served[1]}, "
+        f"folder {folder_pair[1]}")
+    assert folder_pair[0] == served[0] + 1, (
+        f"the folder figure {folder_pair} and the served figure {served} differ by something "
+        "other than the one cite that lives only in a sibling, so the two walks disagree about "
+        "more than the file set they open")
+    assert served[0] < _NON_PY_FOLDER_FLOOR, (
+        f"this fixture's served figure {served[0]} is above the floor, so it cannot show a fold "
+        "putting one under it")
 
 
 def test_the_morning_brief_prefs_cite_names_its_key_not_a_number():
