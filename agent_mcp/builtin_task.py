@@ -426,10 +426,12 @@ async def _task(args: dict[str, Any]) -> str:
     # value the grant gate takes, so the child is armed for the turn it is actually
     # borrowing. A chat parent carries nothing there and arrives as `""`, which
     # `install_secret_read_deny` arms with the carve-out rather than skipping.
-    # What the child therefore has today is `CREDENTIAL_CARVE_OUT_LABELS` even under a
-    # worker parent, because a worker's scope is `worker:<source>` and
-    # `carve_out_roots` keys on bare `capabilities.UNTRUSTED_INGEST_SOURCES` names;
-    # tightening that is the scope ruling owed on #4726, not a call this line makes.
+    # How much of `CREDENTIAL_CARVE_OUT_LABELS` that buys back is decided in
+    # `carve_out_roots`, not here: a worker's scope is `worker:<source>`, and #4899
+    # made that test strip the prefix first, so a child of a `youtube-digest` (or
+    # `deep-research`, or `session-distill`) parent loses the credential carve-out
+    # exactly as its parent does. An autonomy-task or chat parent's child keeps it,
+    # which is the half of the #4726 ruling #4899 did not take.
     from app.harness.secret_read_deny import install_secret_read_deny
     install_secret_read_deny(task_hooks, source=grant_scope)
     # The deterministic senses are not the observer: a subagent that stalls

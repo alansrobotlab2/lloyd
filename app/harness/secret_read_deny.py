@@ -324,16 +324,50 @@ def _is_untrusted_ingest(source: str) -> bool:
     return source in UNTRUSTED_INGEST_SOURCES
 
 
+#: The prefix on the authority scope a worker turn runs under:
+#: `app/harness/policy.py::grant_scope_for_source` mints it as `worker:<source>`, and
+#: `agent_mcp/builtin_task.py` threads that same string into the turn's `task:` child.
+WORKER_SCOPE_PREFIX = "worker:"
+
+
+def _carve_source(source: str) -> str:
+    """The source name a scope's CARVE-OUT is keyed on (#4899).
+
+    A worker turn is armed with the bare source (`workers/sources/_common.py`), while
+    the `task:` child it dispatches is armed with its parent's grant scope, which
+    `grant_scope_for_source` spells `worker:<source>`. Both turns ingest the same
+    fetched text — the child's prompt is written by the parent out of whatever it
+    pulled in — so the two must not disagree about which credential roots are readable,
+    and before this they did: the prefix matched no member of the bare-name fleet, so
+    the child of a `youtube-digest` turn carved `~/.ssh` and `~/.config/gh` that its
+    parent could not. The strip answers the membership test only, so the scope whose
+    answer moves is exactly `worker:deep-research`, `worker:session-distill` and
+    `worker:youtube-digest`; every other prefixed scope (`worker:scheduled-task`,
+    `worker:autocode`, `worker:autotriage`) was, and stays, a name outside the fleet.
+
+    Stripping is for this one decision. `_is_untrusted_ingest` is shared with the
+    refusal-wording branch in `deny_reason`, which addresses the turn that is reading,
+    and a `task:` child of a digest turn has not itself fetched anything this turn —
+    so the sentence it reads stays the attended one. Ask the carve question through
+    here and the wording question through `_is_untrusted_ingest`, and the two cannot
+    collapse into each other.
+    """
+    if source.startswith(WORKER_SCOPE_PREFIX):
+        return source[len(WORKER_SCOPE_PREFIX):]
+    return source
+
+
 def carve_out_roots(source: str) -> frozenset[str]:
     """The read-deny roots THIS source may read, realpaths, as a frozenset.
 
-    Empty for every source in `capabilities.UNTRUSTED_INGEST_SOURCES`: the fleet
-    keeps #3524's full deny, the SSH key directory and the GitHub CLI credentials
+    Empty for every source in `capabilities.UNTRUSTED_INGEST_SOURCES`, and for the
+    `worker:`-prefixed spelling of one (#4899, `_carve_source`): the fleet keeps
+    #3524's full deny, the SSH key directory and the GitHub CLI credentials
     included, so binding the carve-out to the armed scope is what keeps this change
     from weakening it. For any other source — attended chat, mission-control, voice,
     and the unattended but not-untrusted sources (`scheduled-task`, `autocode`,
-    `autotriage`) that #3949 armed — the carved roots are returned only if
-    the owner's roster still carries an entry under each label in
+    `autotriage`) that #3949 armed, prefixed or not — the carved roots are returned
+    only if the owner's roster still carries an entry under each label in
     `CREDENTIAL_CARVE_OUT_LABELS`.
 
     That label lookup is not a courtesy. This module may *narrow* a scope's deny and
@@ -342,7 +376,7 @@ def carve_out_roots(source: str) -> frozenset[str]:
     empty — the deny widens back to everything rather than this file quietly pointing
     at whatever `~/.ssh` means now. One source of truth for both directions.
     """
-    if _is_untrusted_ingest(source):
+    if _is_untrusted_ingest(_carve_source(source)):
         return frozenset()
     by_label = {label: root for root, label in protected_read_roots()}
     return frozenset(

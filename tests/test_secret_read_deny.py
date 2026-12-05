@@ -376,6 +376,24 @@ def test_the_carve_out_is_named_by_label_and_bound_to_its_scope(
     # …and the untrusted fleet carves nothing at all: #3524 intact, per source.
     for src in UNTRUSTED:
         assert carve_out_roots(src) == frozenset(), src
+    # The fleet is exactly those three bare names. #4899 tightened a `task:` child's
+    # carve-out by reading a scope prefix, never by widening the fleet, and this is
+    # the pin that fails if a name is ever added here to get that effect.
+    assert UNTRUSTED == ["deep-research", "session-distill", "youtube-digest"], (
+        "the untrusted fleet is no longer the three sources #3524 named")
+    # …and a `worker:`-prefixed spelling of one of them carves nothing either (#4899).
+    # `app/harness/policy.py::grant_scope_for_source` mints a worker turn's scope as
+    # `worker:<source>`, and `agent_mcp/builtin_task.py` arms that turn's `task:` child
+    # with exactly that string, so before this the child of a `youtube-digest` turn
+    # carved `~/.ssh` + `~/.config/gh` while the turn that fetched its input carved
+    # nothing. Same fetched text, same deny.
+    for src in UNTRUSTED:
+        assert carve_out_roots(f"worker:{src}") == frozenset(), src
+    # The strip is a spelling fix, not a widening: every other scope keeps under the
+    # prefix exactly what it keeps without it, including the unattended-but-not-
+    # untrusted sources #3949 armed.
+    for src in ("scheduled-task", "autocode", "autotriage", "mission-control"):
+        assert carve_out_roots(f"worker:{src}") == armed, src
     # And none of the real secrets is in it, in either scope.
     for secret in ("lloyd/.env", ".openclaw"):
         real = os.path.realpath(str(credential_home / secret))
@@ -1120,8 +1138,12 @@ def test_the_task_child_arms_the_rail_with_the_scope_that_crosses_the_meta_seam(
     Then it fires a registry in the child's own order (floor → skill dispatch → policy →
     read deny → turn guards) for each of the three shapes the seam can carry: an autonomy
     parent's `autonomy-task:<id>`, a worker parent's `worker:<source>`, and a chat
-    parent's empty string. All three are refused `.env`, and none of the three is refused
-    the carved labels, which is what ships and what the owed ruling on #4726 would change.
+    parent's empty string. All three are refused `.env`. What splits them is the
+    credential carve-out, and #4899 ruled the worker half: a worker's scope is
+    `worker:<source>`, so a child of an untrusted-ingest parent is refused `~/.ssh` and
+    `~/.config/gh` exactly as its parent is, while an autonomy or chat parent's child
+    keeps both. The refusal sentence is asserted unchanged on the narrowed scope,
+    because the fix is a carve decision and not a re-wording.
     """
     from app.harness.policy import install_policy_hook
     from app.harness.safety import install_default_safety_hook
@@ -1149,7 +1171,25 @@ def test_the_task_child_arms_the_rail_with_the_scope_that_crosses_the_meta_seam(
         "so a parent with no scope stops being armed at all")
     assert "source=grant_scope" in arm_lines[0], arm_lines[0]
 
-    for scope in ("autonomy-task:7", "worker:youtube-digest", ""):
+    # A chat parent carries nothing, so an empty scope is armed WITH the carve-out
+    # rather than skipped; an autonomy parent carries its task's scope and #4899 left
+    # that shape alone, so its child keeps the carve-out too. A worker parent's scope
+    # is `worker:<source>` — minted by `app/harness/policy.py::grant_scope_for_source`
+    # and read back here unchanged — so an untrusted one must cost the child the
+    # carve-out exactly as it costs the parent. The rows are the shapes the seam can
+    # carry, each with what it is owed after that ruling.
+    carved = carve_out_roots("")
+    assert len(carved) == 2, carved
+    cred_reads = (("Read", {"file_path": str(Path.home() / ".ssh" / "id_ed25519")}),
+                  ("Read", {"file_path": str(Path.home() / ".config" / "gh"
+                                             / "hosts.yml")}),
+                  ("Grep", {"pattern": "PRIVATE KEY",
+                            "path": str(Path.home() / ".ssh")}),
+                  ("Glob", {"pattern": "*",
+                            "path": str(Path.home() / ".config" / "gh")}))
+    for scope, keeps_carve_out in (("autonomy-task:7", True),
+                                   ("worker:youtube-digest", False),
+                                   ("", True)):
         hooks = HookRegistry()
         install_default_safety_hook(hooks)
         install_skill_dispatch_hook(hooks)
@@ -1166,8 +1206,26 @@ def test_the_task_child_arms_the_rail_with_the_scope_that_crosses_the_meta_seam(
         denied, reason = _fire(hooks, "Read", {"file_path": str(tracked)})
         assert not denied, (scope, reason)
         assert tracked.read_text(encoding="utf-8").startswith('"""')
-        assert carve_out_roots(scope) == carve_out_roots(""), (
-            scope, "the child lost the carve-out, which is the ruling owed on #4726")
+        assert carve_out_roots(scope) == (carved if keeps_carve_out
+                                         else frozenset()), scope
+        if keeps_carve_out:
+            # The carve-out is a working read, not merely an absent refusal.
+            for tool, args in cred_reads[:2]:
+                denied, reason = _fire(hooks, tool, args)
+                assert not denied, (scope, args, reason)
+        else:
+            for tool, args in cred_reads:
+                denied, reason = _fire(hooks, tool, args)
+                assert denied and DENY_MARKER in reason, (scope, tool, args, reason)
+            # #4899 moved a root out of the carve set and touched no sentence: the
+            # wording branch still keys on the scope itself, which is not in
+            # `UNTRUSTED_INGEST_SOURCES`, so the child reads the attended reason.
+            _, reason = _fire(hooks, "Read",
+                              {"file_path": str(Path.home()
+                                                / ".ssh" / "id_ed25519")})
+            assert ("which no turn on this box may read through these verbs"
+                    in reason), reason
+            assert "fetched from outside" not in reason, reason
 
 
 def test_the_arm_roster_equals_the_derived_set_of_turn_builders():
