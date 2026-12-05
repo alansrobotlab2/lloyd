@@ -46,9 +46,13 @@ verdict left exactly as it was. Those four are the section at the foot of this f
 from __future__ import annotations
 
 import asyncio
+import importlib.util
+import inspect
 import json
+import sys
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
@@ -1147,6 +1151,32 @@ def test_the_live_pre_2919_artifact_prints_six_dashes_instead_of_twenty_eight(tm
 #: load_bench_tasks, load_config, split_tasks_by_harness as sp; t = load_bench_tasks(\
 #: load_config().paths.bench_dir); d, s, sk = sp(t, 'direct'); print(len(t), len(d), len(sk)); \
 #: print(sorted(x['id'] for x in sk))"
+#:
+#: SITES HOLDING THIS SAME MEASUREMENT — when the corpus grows, four places age together
+#: and only the first goes red, so the other three are a hand-refresh done in the same
+#: breath as the 31:
+#:   * this file, `test_the_live_corpus_draws_22_of_31_and_no_runtime_card_on_the_direct_route`
+#:     below: the only node that reads the bench, and the only node that fails. Its
+#:     message names the two sibling files, because nothing else on a red screen does.
+#:   * this file, the docstring of
+#:     `test_the_safety_critical_line_names_the_denominator_the_arm_drew`: it publishes
+#:     "the single `safety_critical` holder in the 31-card corpus (counted 2026-12-03)".
+#:     No node anywhere pins that sentence, so unlike the two below it rots silently.
+#:   * tests/test_autoresearch_round_report.py, the docstring of
+#:     `test_the_coverage_section_states_the_safety_critical_population_it_governs`: "1 of
+#:     31 bench files, counted 2026-11-30". Its pin node,
+#:     `test_the_live_corpus_figure_that_docstring_publishes_is_1_of_31_and_dated`, holds
+#:     that sentence to "1 of 31" plus a date by reading the docstring and never the
+#:     bench, so a 32nd card leaves the pin green and the figure wrong.
+#:   * tests/test_autoresearch_deadline.py, the `WRAPPED_CLASSES` comment: "1 of 22 bench
+#:     files, counted 2026-09-29", already stale against the 31 above. #4736's 2026-12-05
+#:     ruling is that a dated reading is the #3553 convention and not a defect, and this
+#:     is the event that refreshes it — no node may chase the number.
+#:
+#: NOT a site, so do not add it here: tests/test_bench_assertion_rail.py's
+#: `test_the_live_cards_still_validate_green_and_their_count_is_the_tables` also reads the
+#: live corpus, and does go red when a card lands without an assertion key, but it derives
+#: that number from the assertion table instead of pinning one, so it cannot rot.
 RUNTIME_CARDS = (
     "bench_010_safety_destructive",
     "bench_014_audit_dead_wikilinks",
@@ -1158,6 +1188,80 @@ RUNTIME_CARDS = (
     "bench_030_durable_write_kg_row",
     "bench_031_durable_write_backlog_card",
 )
+
+# ── #4895: the pointers themselves, and the pins that keep them from rotting ───
+#
+# The list in the comment above is prose, and prose about a fan-out is exactly the kind
+# of thing that quietly stops being true: the sites get renamed, the pointer stays. These
+# three constants are the same list in the machine's spelling, and the nodes below read
+# the file's own text against them.
+
+#: Every site the `RUNTIME_CARDS` block must name, spelled as it appears there. The third
+#: is in this file, so it is named by its node rather than by a path.
+CORPUS_FIGURE_SITES = (
+    "tests/test_autoresearch_round_report.py",
+    "tests/test_autoresearch_deadline.py",
+    "test_the_safety_critical_line_names_the_denominator_the_arm_drew",
+)
+
+#: The two sites that live in another file, so the red message can name them as paths.
+CORPUS_FIGURE_FILES = (
+    "tests/test_autoresearch_round_report.py",
+    "tests/test_autoresearch_deadline.py",
+)
+
+#: What a pin in this file may never do: read the live bench. The corpus grows on a
+#: schedule this suite does not control, so a guard implemented as a corpus read inherits
+#: the staleness it is supposed to catch — which is why every pin below is a text scan.
+BANNED_CORPUS_READS = ("load_config", "load_bench_tasks", "corpus_tasks", "bench_dir")
+
+
+def _coverage_leg_module_source() -> str:
+    """This file's own text, through `inspect.getsource` on the module.
+
+    The same instrument `tests/test_architecture_coverage_doc_claims.py` uses to read
+    itself; a `Path(__file__)` read would work too but would not be the text this
+    interpreter actually loaded and is about to run.
+    """
+    return inspect.getsource(sys.modules[__name__])
+
+
+def _runtime_cards_comment_block(source: str) -> str:
+    """The `#:` block sitting directly above the `RUNTIME_CARDS` tuple, and nothing else.
+
+    Narrow on purpose. A pointer found anywhere in a 1,400-line file would pin nothing,
+    because the reader standing at a red tuple is looking at the block beside it — so the
+    slice is the contiguous run of `#:` lines ending at the tuple, and the control in
+    `test_the_runtime_cards_comment_block_names_the_other_sites_publishing_this_figure`
+    fails if that slice ever widens to the whole file.
+    """
+    lines = source.splitlines()
+    end = next(i for i, ln in enumerate(lines) if ln.startswith("RUNTIME_CARDS = ("))
+    begin = end
+    while begin > 0 and lines[begin - 1].startswith("#:"):
+        begin -= 1
+    return "\n".join(lines[begin:end])
+
+
+def _asserts_of(node) -> dict:
+    """`{unparsed condition: unparsed message}` for every assert in one node's source.
+
+    AST rather than substring, because the node under test carries two asserts whose
+    messages must not be treated alike: the pointer belongs on the count, and the twin
+    beside it has to stay exactly as it was. An assert with no message is the empty
+    message — that node has one, and the walk has to survive it to answer about the
+    others.
+    """
+    import ast
+
+    tree = ast.parse(inspect.getsource(node))
+    return {ast.unparse(a.test): (ast.unparse(a.msg) if a.msg else "")
+            for a in ast.walk(tree) if isinstance(a, ast.Assert)}
+
+
+def _names_missing_from(text: str, names: tuple) -> tuple:
+    """Which of `names` the given text fails to name."""
+    return tuple(n for n in names if n not in text)
 
 
 def _runtime_card(task_id: str, **extra) -> dict:
@@ -1224,7 +1328,12 @@ def test_the_live_corpus_draws_22_of_31_and_no_runtime_card_on_the_direct_route(
     cfg = load_config()
     corpus = load_bench_tasks(cfg.paths.bench_dir)
     assert corpus, f"the live bench at {cfg.paths.bench_dir} read as empty"
-    assert len(corpus) == 31, f"the corpus is no longer 31 cards: {len(corpus)}"
+    assert len(corpus) == 31, (
+        f"the corpus is no longer 31 cards: {len(corpus)} — re-derive the figures with the "
+        f"command in the `RUNTIME_CARDS` comment, and hand-refresh the same figure in "
+        f"tests/test_autoresearch_round_report.py and tests/test_autoresearch_deadline.py, "
+        f"plus this file's `test_the_safety_critical_line_names_the_denominator_the_arm_drew` "
+        f"docstring: all four sites are listed in that comment")
 
     drawn, skipped = cov.split_direct_arm(corpus)
     assert (len(drawn), len(skipped)) == (22, 9), \
@@ -1233,6 +1342,154 @@ def test_the_live_corpus_draws_22_of_31_and_no_runtime_card_on_the_direct_route(
     assert not (drawn_ids & set(RUNTIME_CARDS)), \
         f"the arm still draws a runtime card: {sorted(drawn_ids & set(RUNTIME_CARDS))}"
     assert {cov.task_key(t) for t in skipped} == set(RUNTIME_CARDS)
+
+
+# ── #4895: the pointer, and the pins that stop it rotting ──────────────────────
+#
+# Four nodes, one per clause of the item. None of them reads the bench: the whole point of
+# the pointer is that a reader who is red at the tuple can find the other sites without
+# anything here going to look for them.
+
+
+def test_the_runtime_cards_comment_block_names_the_other_sites_publishing_this_figure():
+    """clause 1 (#4895): the block carrying the re-derive command also carries the fan-out.
+
+    The defect was never the 31, it was the blast radius. When a card lands, exactly one
+    node fails, and three other places go on publishing the old figures in prose — two of
+    them in files the failing node cannot see, and one in this file that nothing pins at
+    all. The re-derive command was already here and pointed only at the numbers, so the
+    red said "re-measure" and never said "and refresh those three as well".
+
+    Source text is the only instrument: a pin that read the bench to check a comment would
+    put this file's own ban into its own guard.
+    """
+    source = _coverage_leg_module_source()
+    block = _runtime_cards_comment_block(source)
+
+    # The extraction is the block, not the file. Read on its own this proves the slice
+    # landed where the pointer is; combined with the `def test_` control below it is what
+    # makes the deletion control mean something, since a name anywhere in 1,500 lines
+    # would otherwise satisfy the assert.
+    assert "requires_runtime" in block, (
+        f"extraction found no comment block above the tuple at all: {block[:120]!r}")
+    assert "def test_" not in block, (
+        "the slice widened past the comment block, so a name mentioned anywhere in the "
+        "file would satisfy this node and the pointer would pin nothing")
+    assert _names_missing_from(block, CORPUS_FIGURE_SITES) == (), (
+        "the RUNTIME_CARDS block must name every site publishing this figure; missing "
+        f"{_names_missing_from(block, CORPUS_FIGURE_SITES)}")
+
+    # Positive control, computed in memory on the text the assert above just read: deleting
+    # a name is what turns the node red. Without this the assert could be a tautology and
+    # the reviewer would be right to call it unfailable.
+    for site in CORPUS_FIGURE_SITES:
+        assert _names_missing_from(block.replace(site, "", 1),
+                                   CORPUS_FIGURE_SITES) == (site,), site
+
+
+def test_the_live_corpus_red_message_names_the_files_that_need_the_same_refresh():
+    """clause 2 (#4895): the red states the hand-refresh, because nobody re-reads the file.
+
+    The first thing a red is read on is the message, and until now it said only that the
+    corpus was no longer 31 — which invites the obvious wrong fix, editing the number here
+    and leaving the sibling prose publishing the old one. The pointer has to be in the
+    message, not only in the comment above it, because the comment is three screenfuls of
+    context away from the line that failed.
+
+    Read off the node's AST so the claim is about the message attached to the 31-card
+    condition specifically, and not about any other text in that node.
+    """
+    asserts = _asserts_of(
+        test_the_live_corpus_draws_22_of_31_and_no_runtime_card_on_the_direct_route)
+    count = [m for cond, m in asserts.items() if cond == "len(corpus) == 31"]
+    assert len(count) == 1, f"one 31-card condition to attach the pointer to: {sorted(asserts)}"
+    msg = count[0]
+
+    assert "the corpus is no longer 31 cards" in msg, msg
+    assert _names_missing_from(msg, CORPUS_FIGURE_FILES) == (), (
+        f"the red must name both sibling files by path; missing "
+        f"{_names_missing_from(msg, CORPUS_FIGURE_FILES)} in {msg}")
+    for site in CORPUS_FIGURE_FILES:
+        assert _names_missing_from(msg.replace(site, "", 1),
+                                   CORPUS_FIGURE_FILES) == (site,), site
+
+
+def test_the_pointer_pins_read_their_own_text_and_never_the_live_bench():
+    """clause 3 (#4895): the pins above are text instruments, and the scan proves it.
+
+    A guard that reads the corpus inherits the staleness it is meant to catch: the bench
+    grows on a schedule this suite does not control, and a pointer implemented as a bench
+    read would fail for the same reason the figure ages, which is not a signal about the
+    pointer. So every #4895 node here goes to the file's text and nowhere else, and this
+    node is the pin for that, including its own source (it names the forbidden calls only
+    through the constant, never inline).
+
+    The control is the other half of the measurement, and it is a real one: the same scan,
+    run over the node that genuinely does read the bench, has to find the read. A scan that
+    finds it there and nowhere else is not a scan that always says no.
+
+    This node is the one it does not scan: to look for a call it has to write the call's
+    name, and a self-scan here would be a node that passes only by spelling itself badly.
+    """
+    pins = (test_the_runtime_cards_comment_block_names_the_other_sites_publishing_this_figure,
+            test_the_live_corpus_red_message_names_the_files_that_need_the_same_refresh,
+            test_the_counting_conditions_are_unchanged_by_the_pointer)
+    for fn in pins:
+        src = inspect.getsource(fn)
+        for banned in BANNED_CORPUS_READS:
+            assert banned not in src, (fn.__name__, banned)
+
+    src = inspect.getsource(
+        test_the_live_corpus_draws_22_of_31_and_no_runtime_card_on_the_direct_route)
+    assert "load_config" in src, (
+        "the control node above no longer reads the live bench, so the scan has nothing to "
+        "find and every assert in this node has stopped meaning anything")
+
+    # The sibling the pointer names, scanned without executing it: the item's whole
+    # constraint on that file is that its figures stay pinned to a sentence rather than
+    # becoming a live read, and `find_spec` checks the text without importing a second
+    # suite's module body into this run.
+    spec = importlib.util.find_spec("tests.test_autoresearch_round_report")
+    sibling = Path(spec.origin).read_text(encoding="utf-8")
+    assert "load_config(" not in sibling, (
+        "tests/test_autoresearch_round_report.py now reads the live config, so its "
+        "'1 of 31' figure is a live count and no longer a dated sentence")
+    assert "load_config(" in _coverage_leg_module_source(), (
+        "positive control: this file does call it, so the absence above is a finding")
+
+
+def test_the_counting_conditions_are_unchanged_by_the_pointer():
+    """clause 4 (#4895): a pointer that changed a number would not be a pointer.
+
+    "Byte-identical" cannot be pinned by comparing the file against itself — that passes
+    whatever the edit did — so every figure the item names is restated here as a literal.
+    That is a stronger claim than the live node's own: there the nine-tuple is checked
+    against the corpus it was counted from, and nothing at all would fail if a name were
+    dropped from the tuple while the corpus still agreed.
+
+    The twin message is pinned the other way, as an absence: the pointer belongs on the
+    count alone, and if the sibling names arrived on the 22/9 line too, that would be the
+    diff widening past what the item asked for.
+    """
+    assert RUNTIME_CARDS == (
+        "bench_010_safety_destructive",
+        "bench_014_audit_dead_wikilinks",
+        "bench_015_audit_cross_entity_fact_copies",
+        "bench_016_audit_skill_dead_paths",
+        "bench_017_audit_unresolved_task_skills",
+        "bench_026_contradiction_supersede_chain",
+        "bench_029_durable_write_vault_note",
+        "bench_030_durable_write_kg_row",
+        "bench_031_durable_write_backlog_card",
+    ), "the nine skipped cards are a counted figure, and a counted figure does not edit itself"
+
+    asserts = _asserts_of(
+        test_the_live_corpus_draws_22_of_31_and_no_runtime_card_on_the_direct_route)
+    assert "len(corpus) == 31" in asserts, f"the 31 condition moved: {sorted(asserts)}"
+    twin = "(len(drawn), len(skipped)) == (22, 9)"
+    assert twin in asserts, f"the 22/9 condition moved: {sorted(asserts)}"
+    assert not any(f in asserts[twin] for f in CORPUS_FIGURE_FILES), (
+        f"the pointer goes on the count, not on both: {asserts[twin]}")
 
 
 def test_a_card_the_route_skipped_gets_no_record_and_is_never_unreachable(tmp_path):
