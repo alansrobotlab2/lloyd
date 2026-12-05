@@ -1102,6 +1102,23 @@ def test_the_preamble_publishes_the_numbers_the_table_actually_holds():
             f"slot {slot} ({truth}) can be changed in the comment without this node noticing, "
             "so the check is not weighing the figure it claims to weigh")
 
+    # #4875: and the figure this round ADDED is computed, not typed. This preamble is a
+    # six-slot sentence that the parser above reads with a fixed-shape regex, so a seventh
+    # typed number in it would sit outside the parse and rot in silence the first time a
+    # nightly wrote a cite. The published non-`.py` count therefore lives on the LINE_CITE
+    # row's own description, computed at render time — and it is re-derived here from the
+    # corpus rather than trusted as a literal.
+    assert "non-.py" not in comment, (
+        "a non-.py figure was typed into the CARRY TODAY preamble, where the parser above "
+        "cannot see it and nothing would notice it rot")
+    published_non_py = _OTHER_EXT_FIGURES.search(sl.render_report(scan))
+    assert published_non_py, "the report publishes no non-.py figure to re-derive"
+    row_figures = tuple(int(g.replace(",", "")) for g in published_non_py.groups())
+    recount = _non_py_cites_by_hand(_live_records())
+    assert row_figures == recount, (
+        f"the report publishes {row_figures} while an independent recount of the same served "
+        f"corus gets {recount}".replace("corus", "corpus"))
+
 
 def test_the_banned_skill_body_itself_carries_no_line_cite():
     """Clause 5's corpus half: the skill that TEACHES Lloyd's cite rules carries no
@@ -1179,3 +1196,348 @@ def test_a_planted_cite_is_reported_as_its_own_category(tmp_path):
     assert "old-archived" in report, (
         "the quarantined carrier is not counted in the report, so the exclusion is "
         "invisible to whoever reads it")
+
+
+# --- #4875: the non-`.py` line cite count, beside a graded ban that stays `.py`-only ----
+#
+# #4776's owed-check ruled the GRADED ban stays `.py`-only, and #4858 established the answer
+# to "so a green scan is quoted as a clean corpus": count it, name it, fail nothing. This is
+# that precedent moved from the sibling axis to the extension axis. The figures below are what
+# `lint()`'s own served set holds after this round's clause-5 vault repair: **42**
+# `path.<ext>:<line>` cites with ext in md|yaml|yml|sh|toml|json|txt in **16** served SKILL.md,
+# **15** of them classified as records by `RECORD_CITE_RES` and 27 not. It was 43 in 16 the
+# moment before that repair deleted the stale `prefs.yaml:20` cite, and 42 in 15 under a strict
+# `[A-Za-z0-9_/]+` path class, which cannot see a hyphen and so reduces
+# `memory/2026-11-25.md:12` to the key `25.md:12`.
+
+_OTHER_EXT_FIGURES = re.compile(
+    r"(\d[\d,]*) non-\.py line cites in (\d[\d,]*) served SKILL\.md \((\d[\d,]*) records exempt\)")
+
+
+def _line_cite_row(report: str) -> str:
+    """Just the LINE_CITE row of the report's category table.
+
+    Scoped, exactly like `_line_cite_section`, so a figure printed by the section body or by
+    another row can never stand in for the one this row is asked to carry.
+    """
+    # The table renders a row as `| LINE_CITE (gloss) | **N** | action | …`, so the locator
+    # carries the opening paren: `LINE_CITE_STALE` starts with the same word.
+    rows = [line for line in report.splitlines()
+            if line.startswith(f"| {LINT.LINE_CITE_CATEGORY} (")]
+    assert rows, "the report prints no LINE_CITE row at all"
+    return rows[0]
+
+
+def _write_skill(root: Path, name: str, body: str) -> None:
+    d = root / name
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "SKILL.md").write_text(
+        "---\n"
+        f"name: {name}\n"
+        "description: Use for the thing this fixture exists to test here.\n"
+        "status: active\n"
+        "---\n\n"
+        f"# SKILL: {name}\n\n"
+        f"{body}\n", encoding="utf-8")
+
+
+#: A non-`.py` cite with its digits across a hard break — the shape the ban's matcher was
+#: built whole-file for, and the only shape that separates a whole-file read from a
+#: line-at-a-time one on this corpus (#4718's own note: wrap tolerance is unexercised by
+#: the real served set, so this fixture is the whole proof of it).
+WRAPPED_YAML_CITE = "Open `references/foo.yaml:\n12` for the ignore list."
+
+#: A run-log record in the exact shape clause 2 names: the file name IS the run, and the
+#: retention sweep deletes these at 30 days, so a number inside one is a witness about a file
+#: that will not exist. Bare, not under `autonomy-runs/`, because the clause's own string is
+#: bare — the store-prefixed shape is pinned separately, as its own arm row below.
+RUN_RECORD_CITE = "Measured in `run_9_20260101_090000.md:7`."
+
+
+def test_a_wrapped_non_py_cite_is_counted_and_the_bucket_never_fails(tmp_path):
+    """Clause 1: the count is whole-file and wrap-tolerant, and it cannot fail a run.
+
+    Three claims in one fixture whose ONLY line cite is the wrapped one: the module counts it
+    (`count 1`), the graded offence count stays 0 and so does the gate's own filter
+    (`unlisted_line_cite_findings`, the thing CI fails on), and the SAME TEXT read one line at
+    a time yields 0 — which is the falsifier the item names. Replace the whitespace-collapse
+    in `_non_py_line_cites` with a per-line read and the first assertion below goes red,
+    because `references/foo.yaml:` and `12` are then two lines that each hold no cite.
+    """
+    root = tmp_path / "corpus"
+    _write_skill(root, "non-py-wrap", WRAPPED_YAML_CITE)
+    text = (root / "non-py-wrap" / "SKILL.md").read_text(encoding="utf-8")
+
+    assert sl._non_py_line_cites(text) == ["references/foo.yaml:12"], (
+        "a `foo.yaml:` with its digits across a hard break must be one cite with its "
+        "whitespace collapsed, exactly as `_line_cites` returns a wrapped `.py` cite")
+    per_line = [c for line in text.splitlines() for c in sl._non_py_line_cites(line)]
+    assert per_line == [], (
+        "the same text read one line at a time found cites, so the node below about the "
+        f"whole-file shape is not separating the two readings: {per_line}")
+
+    result = sl.lint(skill_records=_cite_records(root))
+    rows = result["line_cite_other_ext"]
+    assert sum(len(r["cites"]) for r in rows) == 1, (
+        f"one wrapped cite sits in this corpus; the walk saw {[(r['name'], r['cites']) for r in rows]}")
+    assert result["line_cite"] == [], (
+        "the graded LINE_CITE category must stay `.py`-only: a non-`.py` cite cannot be an "
+        f"offence — {result['line_cite']}")
+    assert sl.unlisted_line_cite_findings(result) == [], (
+        "the bucket reaches the gate's filter, which is the one thing #4776's ruling and "
+        "#4858's both refuse")
+
+
+def test_a_record_shaped_non_py_cite_is_exempt_by_rule_not_by_hand(tmp_path):
+    """Clause 2: a run-record cite raises the EXEMPT figure and leaves the offence figure 0.
+
+    Nothing here is a hand-kept list of skills or cites: the exemption is `RECORD_CITE_RES`
+    matching the cite's own text, so a new run-log cite is exempt the day it is written and a
+    `config.yaml:12` anchor is not. The arms are named in the module, and the node reads them
+    back out of it so the rule cannot become a silent set of patterns nobody can point at.
+    """
+    root = tmp_path / "corpus"
+    _write_skill(root, "plain-non-py", "Open `references/foo.yaml:12` for the list.")
+    _write_skill(root, "run-record", RUN_RECORD_CITE)
+
+    result = sl.lint(skill_records=_cite_records(root))
+    rows = {r["name"]: r for r in result["line_cite_other_ext"]}
+    assert set(rows) == {"plain-non-py", "run-record"}, rows
+    assert rows["run-record"]["cites"] == ["run_9_20260101_090000.md:7"], (
+        "the planted cite was not even counted, so nothing below is measuring it")
+    assert rows["run-record"]["records"] == ["run_9_20260101_090000.md:7"], (
+        "the planted run-record cite was not classified by the record rule, so the exempt "
+        f"figure would count only hand-picked cites: {rows['run-record']}")
+    assert rows["plain-non-py"]["records"] == [], (
+        "`references/foo.yaml:12` names no run and no date: an arm that exempts it is "
+        "exempting anchors, which is the whole thing #4776's ruling refused")
+    assert result["line_cite"] == [], "the offence figure moved, and it must not"
+
+    # The exact arms, not just "some arm". The two run-shaped arms overlap on purpose (a run
+    # log's name ends in its timestamp), so a plain "is it a record" assertion stays green when
+    # half the rule is deleted — measured: dropping `\brun_\d+` from RECORD_CITE_RES left every
+    # count in this node unchanged, because `\d{8}_\d{6}` still catches the stamp. Naming the
+    # arm set is what makes each arm a claim that can fail.
+    assert sorted(sl._record_cite_arms("run_9_20260101_090000.md:7")) == sorted(
+        [r"\brun_\d+", r"\d{8}_\d{6}"]), (
+        f"the planted run cite is classified by {sl._record_cite_arms('run_9_20260101_090000.md:7')}")
+
+    section = _line_cite_section(sl.render_report(result))
+    assert _OTHER_EXT_FIGURES.search(section), (
+        f"the exempt figure is computed but never published:\n{section}")
+    cites, files, exempt = (int(g.replace(",", ""))
+                            for g in _OTHER_EXT_FIGURES.search(section).groups())
+    assert (cites, files, exempt) == (2, 2, 1), (
+        f"the report printed {cites} cites in {files} skills ({exempt} exempt) for a fixture "
+        "holding 2 cites in 2 skills, one of them a run record")
+
+    # And the rule must not be a list of patterns its own documentation cannot be pointed at:
+    # the module names every arm, in a comment block, with what it matched.
+    named = Path(sl.__file__).read_text(encoding="utf-8")
+    for arm in sl.RECORD_CITE_RES:
+        assert f"`{arm}`" in named or arm in named.split("RECORD_CITE_RES")[0], (
+            f"{arm} classifies cites but is not named in RECORD_CITE_RES's own comment block")
+
+
+def test_the_line_cite_row_publishes_the_computed_non_py_figures_on_a_clean_scan(tmp_path):
+    """Clause 3: the figures ride on the LINE_CITE row itself, and survive a graded 0.
+
+    A caveat printed only beside a finding vanishes with the finding, and the run a reader
+    takes as clean is precisely the run they quote the scan from (#4858's reason for the
+    sibling line, and the same reason here). So the assertion is made against a corpus whose
+    graded offender count is 0, and against the TABLE ROW rather than the section body: the
+    table is the part a summary gets read from.
+    """
+    root = tmp_path / "corpus"
+    _write_skill(root, "non-py-wrap", WRAPPED_YAML_CITE)
+    _write_skill(root, "run-record", RUN_RECORD_CITE)
+
+    result = sl.lint(skill_records=_cite_records(root))
+    report = sl.render_report(result)
+    assert result["line_cite"] == [], "the fixture is not a clean graded scan, so the 0 is fake"
+    row = _line_cite_row(report)
+    m = _OTHER_EXT_FIGURES.search(row)
+    assert m, f"the LINE_CITE row carries no non-.py figure:\n{row}"
+    assert (int(m.group(1)), int(m.group(2)), int(m.group(3))) == (2, 2, 1), (
+        f"the row says {m.groups()} for a corpus of 2 cites in 2 served SKILL.md with 1 "
+        "record exempt")
+    assert "0" in row.split("|")[2], (
+        f"the graded count in the same row is not 0: {row}")
+
+
+def test_the_published_non_py_count_is_the_corpus_recounted_not_a_carried_number(live_scan):
+    """The live half: the figure is today's served corpus, computed, and never a string.
+
+    Recounted here with this module's own matcher over the same served set `lint()` walks,
+    and floored at the 43 measured on 2026-12-04 rather than pinned to it — a SKILL.md gains
+    a cite whenever a nightly writes one, so `== 43` would be red next week for a reason that
+    is not a defect. What cannot drift is the equality between the printed figure and a
+    recount, which is the failure this row exists to remove.
+    """
+    rows = live_scan["line_cite_other_ext"]
+    counted = (sum(len(r["cites"]) for r in rows), len(rows),
+               sum(len(r["records"]) for r in rows))
+    by_hand = _non_py_cites_by_hand(_live_records())
+    assert counted == by_hand, (
+        f"the module's walk ({counted}) and an independent per-file recount ({by_hand}) "
+        "disagree about the same served corpus")
+    # Every arm has to still be reaching something, or the exempt figure is being carried by a
+    # pattern that cannot match: that is exactly how the item's `memory/-` arm would have died,
+    # and it is the failure mode a count-shaped bucket invites.
+    live_cites = [c for r in live_scan["line_cite_other_ext"] for c in r["cites"]]
+    for arm in sl.RECORD_CITE_RES:
+        assert any(re.search(arm, c) for c in live_cites), (
+            f"{arm} classifies nothing among the corpus's {counted[0]} non-.py cites, so it is "
+            "a decoration and not a rule — delete it or fix the path class above it")
+
+    assert counted[0] >= 42, (
+        f"only {counted[0]} non-.py cites were found where 42 were measured on 2026-12-04 "
+        "(43 the moment before this round's vault repair deleted one); a count that stops "
+        "seeing them is how a green scan becomes a false clean corpus again")
+    printed = _OTHER_EXT_FIGURES.search(_line_cite_row(sl.render_report(live_scan)))
+    assert printed, "the live report's LINE_CITE row prints no non-.py figure"
+    assert tuple(int(g.replace(",", "")) for g in printed.groups()) == counted, (
+        f"the row prints {printed.groups()} while the corpus counts {counted}")
+
+
+#: One cite per arm of `RECORD_CITE_RES`, each shaped so that ONLY its own arm can catch it,
+#: plus the anchor none of them may touch. The shapes are the live ones: `autonomy-runs/`,
+#: `run_<n>_<stamp>`, `YYYY-MM-DD`, `<yyyymmdd>_<hhmmss>`, `latest-<n>`, `memory/`, `autonomy/`.
+ARM_FIXTURES: list[tuple[str, set[str]]] = [
+    ("`autonomy-runs/9/log.md:7`", {"(?:^|/)autonomy-runs/"}),
+    ("`run_9.md:7`", {r"\brun_\d+"}),
+    ("`audit/2026-11-25.md:12`", {r"\d{4}-\d{2}-\d{2}"}),
+    ("`sweep_20260101_090000.md:3`", {r"\d{8}_\d{6}"}),
+    ("`signals-latest-1.md:9`", {r"\blatest-\d"}),
+    ("`memory/pipeline.md:4`", {"(?:^|/)memory/"}),
+    ("`autonomy/56-task.md:33`", {"(?:^|/)autonomy/"}),
+]
+
+
+@pytest.mark.parametrize("cite,expected", ARM_FIXTURES,
+                         ids=[c.strip("`").split("/")[0] for c, _ in ARM_FIXTURES])
+def test_each_record_arm_classifies_its_own_shape_and_nothing_else(cite, expected):
+    """Every arm of the record rule is individually pinned, and by a cite only it can catch.
+
+    Overlapping arms are what let a dead rule hide: `run_9_20260101_090000.md:7` answers to two
+    of them, so deleting one leaves every aggregate figure identical (measured — dropping
+    `\\brun_\\d+` changed no count in this file). Each fixture here is therefore built to answer
+    to exactly one arm, and the assertion is the exact arm SET, so an arm that is deleted,
+    broken, or widened past its own shape into somebody else's goes red on its own row. The
+    last row of the table is the other half of the rule: an ordinary anchor is classified by
+    none of them, because exempting a file the corpus maintains is the hand-exemption #4858
+    refused one axis over.
+    """
+    found = sl._non_py_line_cites(cite)
+    assert found, f"the fixture {cite} is not even counted as a non-.py cite"
+    assert set(sl._record_cite_arms(found[0])) == expected, (
+        f"{cite} was classified by {sorted(sl._record_cite_arms(found[0]))}, expected "
+        f"{sorted(expected)} — an arm that reaches further than its own shape is exempting "
+        "cites the rule never meant to cover")
+
+
+def test_no_record_arm_touches_an_ordinary_anchor():
+    """The negative half of the same table: these arms classify records, not anchors.
+
+    `references/prefs.yaml:12` is the shape the ban would fail on sight — a number into a file
+    the library maintains — and `lloyd/USER.md:20` and `architecture/testing.md:30` are the
+    dated witnesses #4776 left as an OPEN ruling. All three stay classified by nothing, so the
+    exempt figure cannot quietly swallow the class the owed ruling has not granted.
+    """
+    for cite in ("references/prefs.yaml:12", "lloyd/USER.md:20",
+                 "architecture/testing.md:30", "correction-handling/SKILL.md:455"):
+        assert sl._record_cite_arms(cite) == [], (
+            f"{cite} was classified as a record by {sl._record_cite_arms(cite)}; the dated-"
+            "witness class is owed to #4776's ruling and is not this round's to exempt")
+
+
+def _non_py_cites_by_hand(records) -> tuple[int, int, int]:
+    """(cites, served SKILL.md, records) recounting a corpus file by file.
+
+    A second instrument on purpose: `lint()` reaches the files through its own walk of the
+    skill records, so a recount that re-called the walk would only agree with itself. This
+    one opens the one file each record names and counts with the shipped matcher, which is
+    the matcher whose figure is actually published.
+    """
+    cites = skills = exempt = 0
+    for rec in records:
+        skill_file = Path(rec.directory) / "SKILL.md"
+        if not skill_file.is_file():
+            continue
+        found = sl._non_py_line_cites(skill_file.read_text(encoding="utf-8", errors="replace"))
+        if not found:
+            continue
+        cites += len(found)
+        skills += 1
+        exempt += sum(1 for c in found if sl._record_cite_arms(c))
+    return cites, skills, exempt
+
+
+def test_the_morning_brief_prefs_cite_names_its_key_not_a_number():
+    """Clause 5's corpus half, read from the live vault the loader actually serves.
+
+    `skills/morning-brief-and-triage/SKILL.md:538` cited `prefs.yaml:20` as where
+    `ignore_subjects: Action Required` lives; in `references/prefs.yaml` the value sits on
+    `:19` and `:20` is `- Your account`, so the skill has been sending a reader to the wrong
+    line, and it would keep doing that after any insertion above it. The repair names the key
+    and drops the number. The file's OTHER numeric cites are asserted to still land, because
+    the point is one stale cite, not a purge of correct anchors: `prefs.yaml:17` is
+    `  - action required` and `references/prefs.yaml:2` is `  - gestalt73@gmail.com`.
+    """
+    from agent_mcp.skills import skill_roots
+    hits = [r / "morning-brief-and-triage" / "SKILL.md" for r in skill_roots()]
+    skill = next((h for h in hits if h.is_file()), None)
+    assert skill is not None, f"the skill is in none of the loader's roots: {[str(h) for h in hits]}"
+    text = skill.read_text(encoding="utf-8")
+    prefs = skill.parent / "references" / "prefs.yaml"
+    assert prefs.is_file(), f"the file the cites point at is gone: {prefs}"
+
+    assert "prefs.yaml:20" not in text, (
+        "the stale cite is back: `Action Required` is prefs.yaml:19 and :20 is "
+        "`- Your account`, so the number sends a reader to the wrong line")
+    assert "ignore_subjects: Action Required" in text, (
+        "the repair must NAME the key the number stood for, not delete the claim")
+    assert prefs.read_text(encoding="utf-8").splitlines()[19].strip() == "- Your account", (
+        "the measurement the item was filed from is gone, so `prefs.yaml:20` may be right "
+        "after all and this node would be the stale thing on the tree")
+
+    landed = {"prefs.yaml:17", "references/prefs.yaml:2"}
+    found = sorted(sl._non_py_line_cites(text))
+    assert landed <= set(found), (
+        f"the two cites that were correct must survive the edit; found {found}")
+    # Only an ANCHOR has to resolve. A record cite names a run log or a dated note —
+    # `run_68_20260916_103127.md:51` is a run record the retention sweep already deleted, and
+    # requiring it to open a file would be requiring the opposite of what the rule says.
+    for cite in [c for c in found if not sl._record_cite_arms(c)]:
+        target, line_no = cite.rsplit(":", 1)
+        # `skill.parent / target` also handles an absolute cite (pathlib returns the absolute
+        # argument), and `references/` is where this skill keeps the file its bare `prefs.yaml`
+        # cites name.
+        target_file = next((cand for cand in
+                            (skill.parent / target, skill.parent / "references" / target)
+                            if cand.is_file()), None)
+        assert target_file is not None, f"{cite} points at a file this skill no longer holds"
+        assert int(line_no) <= len(target_file.read_text(encoding="utf-8").splitlines()), (
+            f"{cite} is past the end of {target_file}")
+
+
+def test_the_new_count_does_not_enter_either_ban_or_either_door(live_scan):
+    """The one-line shape that keeps the whole change safe: no shared symbol widens.
+
+    `scripts/automod/vault_round.py` calls `check_line_cites` DIRECTLY at its commit door, and
+    16 served skills carry a non-`.py` cite today, so widening `LINE_CITE_RE` or
+    `check_line_cites` would refuse a land touching any of them — the bulk-refusal state
+    #4776's ruling and #4858's both refused. The behaviour half is tested from the door's side
+    in `tests/test_automod_vault_round.py`; this node pins the symbols that have to stay put,
+    and pins that the live corpus is still clean under the GRADED ban after the count went in.
+    """
+    assert not sl.LINE_CITE_RE.search("read references/prefs.yaml:20 now"), (
+        "`LINE_CITE_RE` learned a non-`.py` extension, and both commit doors widen with it")
+    assert sl.LINE_CITE_RE.search("read app/sessions_io.py:297 now"), (
+        "the graded `.py` ban stopped matching, which is a second way to widen it")
+    assert sl.check_line_cites("some-skill", "Open `references/foo.yaml:12`.") == []
+    assert _offenders(live_scan) == {}, (
+        f"the graded ban went red over a corpus state the count cannot fix: "
+        f"{_offenders(live_scan)}")
+    assert live_scan["line_cite_stale"] == [], (
+        "the count is supposed to touch nothing in the carry bookkeeping")

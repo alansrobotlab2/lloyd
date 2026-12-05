@@ -1109,6 +1109,117 @@ LINE_CITE_STALE_CATEGORY = "LINE_CITE_STALE"
 #: message prints is the citation and never the paragraph around it.
 LINE_CITE_RE = re.compile(r"[A-Za-z0-9_/]+\.py:\s*\n?\s*\d+")
 
+# ── The non-`.py` line cite count (#4875): counted, published, and never an offence ──
+#
+# #4776's owed-check ruled that the GRADED ban stays `.py`-only, and that ruling left a
+# sentence quotable: `skill_lint: LINE_CITE 0` reads as "the corpus has no line cites" while
+# 42 `path.<ext>:<line>` cites sit in 16 served SKILL.md, counted by nothing — 43 the moment
+# before this round's own vault repair deleted the stale `prefs.yaml:20` cite (measured over the
+# same served set `lint()` walks — `skill_roots()` minus `is_quarantined_skill_file`). #4858 settled
+# that failure shape on the sibling axis: count it, name it, fail nothing. This is that answer
+# moved to the extension axis, and it is deliberately a SEPARATE symbol, because
+# `scripts/automod/vault_round.py` calls `check_line_cites` directly at its commit door: widen
+# `LINE_CITE_RE` instead, and a land touching any of those 16 skills is refused, which is the
+# bulk refusal #4776's ruling and #4858's both declined.
+#
+# The extension set is an ALLOWLIST and its exclusions are as deliberate as its inclusions. An
+# open `.ext:` matcher is unusable here: over the whole served set it also matches
+# `127.0.0.1:8080` 20 times (every one with `ext == '1'`), plus `mmr.lambda: 0` and
+# `temporalDecay.halfLifeDays: 14` — all measured 2026-12-04 by #4875's triage over every
+# served SKILL.md, not just the carrying ones.
+# These seven produce no such noise today — 30 `.md`, 9 `.sh`, 3 `.yaml`, zero
+# `.yml`/`.toml`/`.json`/`.txt` — and they silently drop three classes that ARE cites: `.conf`
+# ×4 (`retention-sweep`'s `supervisord.conf:2`, `voice-mode`'s `tts.conf:49` and
+# `worker.conf:33`), `.ts` ×4 (`ralph-loop`'s `src/main.ts:45`, `service-health-check`'s
+# `config.ts:20`, `system-health-check`'s `config.ts:15`) and `.log` ×2
+# (`supply-chain-inventory-regen`'s `download.log:2` and `:7`). Widening the set is #4776's
+# ruling, still owed, so it is named here rather than quietly taken.
+_NON_PY_LINE_CITE_EXT = r"(?:md|yaml|yml|sh|toml|json|txt)"
+
+#: Path class admits `-`, which `LINE_CITE_RE`'s does not, and that difference is a measurement:
+#: over the served set the hyphen is worth 1 cite and 1 skill — 41/15 under a strict
+#: `[A-Za-z0-9_/]+` against the 42/16 this ships, and 42/15 against 43/16 one vault commit
+#: earlier — because `[A-Za-z0-9_/]+` stops at the hyphen and reduces `memory/2026-11-25.md:12` to
+#: the key `25.md:12` and `signals-latest-2026-10-24-0500.md:80` to `0500.md:80`. A cite keyed
+#: `25.md:12` cannot be classified as a record, so the hyphen is what lets the rule below fire.
+#: `(?![\w-])` is copied from `_INSTR_EXT` above — same tail, different question — so
+#: `report.mdv2:9` is not read as a `.md` cite.
+NON_PY_LINE_CITE_RE = re.compile(
+    r"[A-Za-z0-9_/-]+\." + _NON_PY_LINE_CITE_EXT + r"(?![\w-]):\s*\n?\s*\d+"
+)
+
+#: Cites that are RECORDS rather than anchors, decided from the cite's own text, never from a
+#: list of skills. Each arm is named with the count it matched over the 42-cite served set this
+#: round measured (43 the moment before this round's own vault repair deleted one), and
+#: `test_the_published_non_py_count_is_the_corpus_recounted_not_a_carried_number` asserts every
+#: arm still matches at least one live cite — which is how the item's `memory/-` arm would have
+#: died: written against a path class that could not reach a hyphen, it matched nothing and
+#: reported a clean rule. The same rule is why the item's `runs/` arm is NOT here: it measured
+#: **0** over the 42, because today's run logs all arrive through `autonomy-runs/` below, and a
+#: pattern that cannot match anything is not a rule, it is a decoration.
+#:   `(?:^|/)autonomy-runs/` — 2, e.g. `/lloyd-data/autonomy-runs/38/run_38_20260925_184452.md:73`.
+#:                             The worker's run-record store, which `retention-sweep` empties at
+#:                             30 days: a number into a file scheduled to vanish is a witness
+#:                             about one morning, not an anchor to today's tree.
+#:   `\brun_\d+`             — 7, e.g. `run_51_20261025_060058.md:5`. A run id IS the filename,
+#:                             so the cite names one run and nothing else. Overlaps the stamp
+#:                             arm below on every one of those 7, and the planted fixture in
+#:                             `tests/test_skill_lint_gates.py` pins both by exact arm set.
+#:   `\d{4}-\d{2}-\d{2}`     — 6, e.g. `memory/2026-11-25.md:12`. The date in the name is the
+#:                             retention key, which is the same argument as above.
+#:   `\d{8}_\d{6}`           — 7: the stamp a run id ends with, so it overlaps the arm above.
+#:   `\blatest-\d`           — 1, `signals-latest-2026-10-24-0500.md:80`: a rolling pointer to
+#:                             the freshest record, so the line it names moves by itself.
+#:   `(?:^|/)memory/`        — 3, e.g. `memory/2026-11-02.md:39`. The daily-note directory,
+#:                             named for the class the date arm catches — and reachable only
+#:                             with the hyphenated path class, which is why that class is here.
+#:   `(?:^|/)autonomy/`      — 2, e.g. `autonomy/56-nightly-trajectory-extraction.md:33`. Task
+#:                             files carry a `## Run command`, so a number inside one is a
+#:                             command's argument, and an archived task is not dispatchable at
+#:                             all (`app/autonomy.py:108`'s scan is non-recursive).
+#:
+#: 15 of the 42 land here, and the counts above sum past 15 because 11 of those 15 match more
+#: than one arm — a run-log name carries a date inside it. The published K is the UNION, not the
+#: sum. The other 27 do NOT, and publishing that is the point: cross-skill `*/SKILL.md:<n>` cites
+#: (`correction-handling`'s 8), `lloyd/USER.md:20`, `architecture/testing.md:30` and the `.sh`
+#: anchors are dated witnesses or real anchors, and whether a dated witness counts as a record
+#: is #4776's ruling, still owed to owed-check. Treating them as exempt here would be the
+#: hand-exemption #4858 refused one axis over.
+RECORD_CITE_RES: tuple[str, ...] = (
+    r"(?:^|/)autonomy-runs/",
+    r"\brun_\d+",
+    r"\d{4}-\d{2}-\d{2}",
+    r"\d{8}_\d{6}",
+    r"\blatest-\d",
+    r"(?:^|/)memory/",
+    r"(?:^|/)autonomy/",
+)
+
+
+def _record_cite_arms(cite: str) -> list[str]:
+    """Which `RECORD_CITE_RES` arms classify this cite; an empty list means it is an anchor."""
+    return [pattern for pattern in RECORD_CITE_RES if re.search(pattern, cite)]
+
+
+def _non_py_line_cites(text: str) -> list[str]:
+    """Every `path.<ext>:<line>` cite for the counted extensions, keys whitespace-collapsed.
+
+    A deliberate COPY of `_line_cites`'s shape — whole-file, no MULTILINE, no `^`/`$`, `$`
+    stripped — rather than a shared helper, and that is the load-bearing part: the two
+    questions have opposite stakes, one is a graded offence both commit doors call directly
+    and the other is a figure that must never refuse a land. One function answering both is how
+    the ban leaks into the door. Same contract otherwise: a cite may break across a newline,
+    the collapsed span is the key, first-occurrence order, deduped — one line cited three
+    times is one cite, and nothing here crosses a blank line.
+    """
+    cites: list[str] = []
+    for match in NON_PY_LINE_CITE_RE.finditer(text):
+        cite = "".join(match.group(0).replace("$", "").split())
+        if cite not in cites:
+            cites.append(cite)
+    return cites
+
+
 #: Carries every citation this ban predates, keyed by skill and then by the exact matched
 #: text. An exemption is a HISTORY NOTE, not a shield: each one says why this cite is carried
 #: rather than fixed here, and none of them says a line cite is acceptable. Deliberately
@@ -2165,6 +2276,10 @@ def lint(skill_records: Optional[Sequence] = None,
     line_cite_stale: list[dict] = []
     # #4858: the cites sitting in the sibling `*.md` the ban deliberately does not grade.
     line_cite_siblings: list[dict] = []
+    # #4875: the `path.<ext>:<line>` cites in the served SKILL.md, for the counted extensions,
+    # which the graded ban is ruled to keep ignoring. `records` is the subset `RECORD_CITE_RES`
+    # classifies as a run id or a dated record. Report-only, exactly as the two above it are.
+    line_cite_other_ext: list[dict] = []
     bad_interp: list[dict] = []
     injection: list[dict] = []
     description: list[dict] = []
@@ -2352,6 +2467,21 @@ def lint(skill_records: Optional[Sequence] = None,
                 "cites": sib_cites,
             })
 
+        # #4875: and the same treatment on the other axis. This is the file the ban DOES grade,
+        # and its matcher is `.py`-only by #4776's ruling, so every `path.<ext>:<line>` cite
+        # here is invisible to `line_cite` above — which is how `LINE_CITE 0` came to be quoted
+        # as a corpus with no cites. Counted on the served SKILL.md only: a sibling's cites are
+        # already in `line_cite_siblings`, and a cite counted in two buckets would be a figure
+        # a reader cannot re-count from the report.
+        other_cites = _non_py_line_cites(content)
+        if other_cites:
+            line_cite_other_ext.append({
+                "name": entry.name,
+                "path": str(skill_file),
+                "cites": other_cites,
+                "records": [c for c in other_cites if _record_cite_arms(c)],
+            })
+
         # A keep whose cite is gone is a false claim in the exemption list itself.
         dead_keeps = check_stale_line_cite_exemptions(entry.name, content)
         if dead_keeps:
@@ -2499,6 +2629,10 @@ def lint(skill_records: Optional[Sequence] = None,
         "line_cite_stale": line_cite_stale,
         "line_cite_excluded": line_cite_excluded,
         "line_cite_siblings": line_cite_siblings,
+        # #4875's count, and the same reason for existing: `line_cite` above is `.py`-only by
+        # #4776's ruling, so a 0 there says nothing about a cite into a `.md`, a `.sh` or a
+        # `.yaml`. Reaches no verdict and no door; see `unlisted_line_cite_findings`.
+        "line_cite_other_ext": line_cite_other_ext,
         # P5. `missing` renders name-only in a descriptions-on index and is a
         # finding; `clipped` is cut at `index_clip` characters, reported so the
         # first sentence can be front-loaded, and does not enter the verdict.
@@ -3093,6 +3227,15 @@ def render_report(result: dict) -> str:
     line_cite_siblings = result.get("line_cite_siblings", [])
     n_sibling_cites = sum(len(r.get("cites") or []) for r in line_cite_siblings)
     n_sibling_files = sum(len(r.get("files") or []) for r in line_cite_siblings)
+    # #4875: the non-`.py` count and the exempt-of-it, computed here rather than stored beside
+    # the rows, so the figure the LINE_CITE row publishes is the same arithmetic a reader would
+    # do over the rows they can see. The exempt figure is NOT subtracted from the cite figure:
+    # N is cites found and K is how many of them are records, and a reader who disagrees with
+    # the record rule can subtract themself.
+    line_cite_other_ext = result.get("line_cite_other_ext", [])
+    n_other_cites = sum(len(r.get("cites") or []) for r in line_cite_other_ext)
+    n_other_skills = len(line_cite_other_ext)
+    n_other_records = sum(len(r.get("records") or []) for r in line_cite_other_ext)
     # The carry table is keyed skill -> path -> [lines], so its PATH count is not its CITE
     # count: `app/autonomy.py: [31, 39]` is one path and two cites. The figure this section
     # publishes is how many citations are carried, so it is the assembled count, which is the
@@ -3147,9 +3290,16 @@ def render_report(result: dict) -> str:
          len(result.get("buried_trigger") or []),
          f"move the when-to-use clause into the first {desc_clip} chars — a reorder, "
          f"not a rewrite; a row with `first_marker: null` needs a clause authored"),
-        (LINE_CITE_CATEGORY, "cites a source file by a line number, a shape that rots on the "
+        # #4875: the non-`.py` figure rides on THIS row, computed here rather than typed into
+        # the `#: CARRY TODAY` preamble above the carry table. A figure in prose rots the minute
+        # a nightly writes a cite; a figure computed at render time is the same number the
+        # section below prints, which is what lets `test_the_preamble_publishes_the_numbers_the_
+        # table_actually_holds` re-derive it instead of trusting a literal.
+        (LINE_CITE_CATEGORY, f"cites a source file by a line number, a shape that rots on the "
                              f"next commit; {n_excluded_cites} further cites sit in the "
-                             "quarantined skills this ban counts but does not enforce",
+                             "quarantined skills this ban counts but does not enforce; "
+                             f"{n_other_cites:,} non-.py line cites in {n_other_skills:,} "
+                             f"served SKILL.md ({n_other_records:,} records exempt)",
          n_line_cite,
          "cite the symbol instead: `path.py::symbol_name`, which survives the next commit"),
         (LINE_CITE_STALE_CATEGORY, "an exemption names a cite its file no longer holds, so "
@@ -3409,7 +3559,8 @@ def render_report(result: dict) -> str:
     # ban does not grade. The last of those three is why the section prints on an otherwise
     # clean graded scan: a heading that can only appear beside a finding disappears with the
     # finding, and takes its caveat about what the 0 does not cover along with it.
-    if n_line_cite or n_line_cite_stale or line_cite_excluded or n_sibling_cites:
+    if (n_line_cite or n_line_cite_stale or line_cite_excluded
+            or n_sibling_cites or n_other_cites):
         lines.append(f"## {LINE_CITE_CATEGORY} — {n_line_cite} skill(s) cite a source file "
                      "by a line number")
         lines.append("")
@@ -3424,6 +3575,16 @@ def render_report(result: dict) -> str:
                          "#4858: no refusal at either commit door either), so the 0 in the "
                          "heading above says nothing about them — a green served-SKILL.md scan "
                          "is never a clean corpus.")
+        # #4875: the extension axis, and the reason this line is not inside an `if n_line_cite:`
+        # — the run a reader quotes the scan from is the one with nothing to report.
+        if n_other_cites:
+            lines.append(
+                f"{n_other_cites:,} non-.py line cites in {n_other_skills:,} served SKILL.md "
+                f"({n_other_records:,} records exempt). Those K are classified from the cite's "
+                "own text by `RECORD_CITE_RES` — a run id or a dated record, never a list of "
+                "skills — and the sentence that made this line necessary is the one above: the "
+                "matcher is `.py`-only by #4776's ruling, so a 0 in this heading counts none of "
+                "them. None of them fails this run or refuses a land at either door either.")
         if line_cite_excluded:
             lines.append(f"{n_excluded_cites} further cites sit in "
                          f"{len(line_cite_excluded)} quarantined skill(s): counted, not "

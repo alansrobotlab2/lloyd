@@ -12014,3 +12014,62 @@ def test_the_cite_door_states_its_two_rulings_as_settled_not_as_owed_to_a_closed
     # staleness were both RULED against, so the door may not claim either is undecided.
     assert "#4718" in doc and "2026-12-04" in doc, \
         "the door must name the ruling that settled its scope, not just drop the old one"
+
+
+# --- #4875: the non-`.py` line cite count must never refuse a land -------------------
+
+#: A served `SKILL.md` whose ONLY line cite names a YAML file, in the shape the real
+#: corpus holds 16 times over (`skills/morning-brief-and-triage` cites
+#: `references/prefs.yaml:2`, and 43 such cites sit in 16 served skills on 2026-12-04).
+LC_NONPY_BODY = """---
+name: {slug}
+---
+# {title}
+
+Read `references/prefs.yaml:12` first, then the symbol at `app/sessions_io.py::background_slug`.
+"""
+
+
+def test_the_cite_door_lands_a_served_skill_holding_a_non_py_line_cite(vault):
+    """#4875 clause 4: counting non-`.py` cites must not buy a refusal at either door.
+
+    The count is `scripts/skill_lint.py`'s and the ban is `scripts/skill_lint.py`'s, but the
+    door is here, and it calls `skill_lint.check_line_cites` DIRECTLY
+    (`scripts/automod/vault_round.py::skill_line_cite_errors`) rather than the report's flat
+    filter. So the safe shape is one symbol per question: if the new matcher had widened
+    `LINE_CITE_RE` instead of arriving beside it, the four assertions below would be refusals
+    and every nightly land touching one of the 16 carrying skills would be refused — the
+    bulk-refusal state #4776's ruling refused on the graded axis and #4858's one axis over.
+
+    The middle assertions are what stop this node passing on a door that simply cannot see
+    YAML: the shipped non-`.py` matcher is asserted to find the cite, so the green door below
+    is a refusal that was declined, not a check that never ran.
+    """
+    import scripts.skill_lint as sl
+
+    rel = "skills/foo/SKILL.md"
+    assert "foo" not in sl.LINE_CITE_EXEMPT, \
+        "an exempt fixture slug would make this node vacuous"
+    body = LC_NONPY_BODY.format(slug="foo", title="foo")
+
+    assert sl._non_py_line_cites(body) == ["references/prefs.yaml:12"], \
+        "the count does not see this cite, so a green door here would prove nothing"
+    assert sl.check_line_cites("foo", body) == [], \
+        "the graded matcher learned a new extension, which is the widening this clause forbids"
+    assert not sl.LINE_CITE_RE.search("see `prefs.yaml:12`"), \
+        "`LINE_CITE_RE` matches a non-`.py` extension; both doors widen with it"
+    assert sl.LINE_CITE_RE.search("see `app/sessions_io.py:297`"), \
+        "the graded `.py` ban stopped matching at all — the other way to fail this clause"
+
+    _stage_text(vault, rel, body)
+    assert V.skill_line_cite_errors([rel]) == [], \
+        "the door refuses a non-`.py` cite, which is #4776's refused bulk refusal arriving"
+    assert _cite_errors(V.validate([rel])[0]) == [], \
+        "the shared validate path refuses it even though the dedicated door did not"
+
+    # And the pair that makes both greens mean something: the same fixture shape with `.py`
+    # instead of `.yaml` is still refused, so nothing above passed because the door is dead.
+    py_rel = "skills/bar/SKILL.md"
+    _stage_text(vault, py_rel, body.replace("prefs.yaml:12", "prefs.py:12"))
+    assert len(_cite_errors(V.validate([py_rel])[0])) == 1, \
+        "the door stopped refusing `.py` cites, so the assertions above measured a dead gate"
