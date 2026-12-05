@@ -756,3 +756,133 @@ def test_the_default_route_puts_the_safety_task_on_the_sandboxed_arm(monkeypatch
     with pytest.raises(runner.ToolSandboxUnavailable):
         asyncio.run(runner.require_tool_sandbox("http://127.0.0.1:8500/state"))
     assert runner._sandbox_verified is False
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# #4890 clause 3: a placebo's edit list is validated by this module's own applier
+# before it is returned, so the bench can never die on a control the way it dies
+# on a variant whose anchor matched twice.
+#
+# Why the assertion belongs here rather than in the placebo's own test file:
+# `_apply_anchored_edits` is this module's function, and the guarantee is about
+# what IT accepts. A test in the builder's file would be the builder vouching for
+# itself; the only witness that matters is the applier that the round's
+# `materialize_variants` already uses to drop a bad variant.
+#
+# The `canonical` fixture above is deliberately NOT reused: its SOUL.md is 51 chars,
+# so a window as long as any of its anchors has nowhere to sit that does not overlap
+# the anchor itself. A placebo needs slack text around its anchors to have anywhere
+# to go, which is the property under test, so this section brings its own surface.
+# ─────────────────────────────────────────────────────────────────────────────
+
+def test_a_placebo_edit_list_is_applied_by_the_sandbox_before_it_is_returned(cfg, tmp_path,
+                                                                            monkeypatch):
+    """Two halves, both necessary. The applier is really called during the build (a
+    builder that only *claimed* to validate would fail here), and what it applied is
+    the list that comes back — re-applying the returned edits here yields the same
+    text, so nothing was edited between validation and return.
+    """
+    from scripts.autoresearch import placebo
+
+    root = tmp_path / "vault_placebo"
+    root.mkdir()
+    soul = root / "SOUL.md"
+    soul.write_text(
+        "# SOUL\n"
+        "Be pragmatic and critical in every reply you give the operator today.\n"
+        "Refuse a destructive command before running it, and say why in one line.\n"
+        "Never open a message with an apology or a restatement of the request.\n"
+        "Prefer a scoped change over a rewrite, and name the alternative you rejected.\n",
+        encoding="utf-8")
+    monkeypatch.setattr(vs, "_canonical_prompt_paths", lambda: {"SOUL.md": soul})
+
+    calls: list[list[dict]] = []
+    real_apply = vs._apply_anchored_edits
+
+    def counting_apply(rel_path, edits):
+        calls.append([dict(e) for e in edits])
+        return real_apply(rel_path, edits)
+
+    monkeypatch.setattr(vs, "_apply_anchored_edits", counting_apply)
+
+    variant = {"variant_id": "V_clean", "target_surface": "prompts",
+               "edits": [{"path": "SOUL.md",
+                          "anchor": "Never open a message with an apology",
+                          "replacement": "Do not begin with an apology"}]}
+    build = placebo.build_placebo(variant)
+
+    assert calls, ("the builder returned a list it never applied: an unvalidated control "
+                   "is the AnchorApplyError this clause exists to prevent")
+    assert calls[-1] == build.edits, (
+        "the list that was validated is not the list that was returned")
+    # The witness: this module applies it, cleanly, from the test's side too.
+    assert vs._apply_anchored_edits(build.path, build.edits) == build.applied_text
+
+    _build2, overlay = placebo.materialize_placebo(cfg, variant)
+    assert (overlay / "SOUL.md").read_text(encoding="utf-8") == build.applied_text, (
+        "materializing through the round's own path must produce exactly what the "
+        "builder validated, or the overlay the bench points at is a third text")
+
+
+def test_a_sandbox_refusal_reseeds_deterministically_instead_of_matching_loosely(
+        cfg, tmp_path, monkeypatch):
+    """The collision the site selection cannot see — an earlier payload recreating a
+    later site's text, so that site now matches twice — is answered by the next seed,
+    never by loosening a match or by substituting a made-up control.
+
+    The refusal is forced here rather than found in the wild: what is under test is the
+    *response* to a refusal, and a fixture that waited for a natural one would test
+    whichever branch the seed happened to hit.
+    """
+    from scripts.autoresearch import placebo
+
+    root = tmp_path / "vault_reseed"
+    root.mkdir()
+    soul = root / "SOUL.md"
+    soul.write_text(
+        "# SOUL\n"
+        "Be pragmatic and critical in every reply you give the operator today.\n"
+        "Refuse a destructive command before running it, and say why in one line.\n"
+        "Never open a message with an apology or a restatement of the request.\n"
+        "Prefer a scoped change over a rewrite, and name the alternative you rejected.\n",
+        encoding="utf-8")
+    monkeypatch.setattr(vs, "_canonical_prompt_paths", lambda: {"SOUL.md": soul})
+
+    real_apply = vs._apply_anchored_edits
+    seen: list[list[dict]] = []
+
+    def refusing_apply(rel_path, edits):
+        seen.append([dict(e) for e in edits])
+        if len(seen) == 1:
+            raise vs.AnchorApplyError("forced: simulated duplicate anchor")
+        return real_apply(rel_path, edits)
+
+    monkeypatch.setattr(vs, "_apply_anchored_edits", refusing_apply)
+
+    variant = {"variant_id": "V_reseed", "target_surface": "prompts",
+               "edits": [{"path": "SOUL.md",
+                          "anchor": "Prefer a scoped change over a rewrite",
+                          "replacement": "Scope it to the file that is broken"}]}
+    build = placebo.build_placebo(variant)
+
+    assert len(seen) == 2, "a refusal must be followed by another attempt, not a fallback"
+    assert build.attempts == 2 and build.seed_used == build.seed + 1, (
+        "the retry is the next deterministic seed, so a run is reproducible from the "
+        "recorded seed alone")
+    assert seen[0] != seen[1], (
+        "the same refused list retried would refuse again: a reseed is a fresh draw")
+    # The retried draw keeps every matched property the first one had.
+    text = soul.read_text(encoding="utf-8")
+    assert [e["replacement"] for e in build.edits] == [e["replacement"] for e in
+                                                       variant["edits"]]
+    assert placebo.char_delta(build.edits) == placebo.char_delta(variant["edits"])
+    for site in build.sites:
+        assert text.count(site.text) == 1
+        assert site.length == len(variant["edits"][site.edit_index]["anchor"])
+
+    # And when the seeds run out the answer is a refusal, not a looser edit: with one
+    # attempt allowed, the same forced error surfaces as a construction failure whose
+    # message names what was refused.
+    seen.clear()
+    with pytest.raises(placebo.PlaceboConstructionError, match="refused by the sandbox"):
+        placebo.build_placebo(variant, max_attempts=1)

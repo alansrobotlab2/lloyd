@@ -1855,3 +1855,140 @@ def test_a_round_with_no_admitted_writes_trial_prints_no_reward(
     report = Path(result["summary_file"]).read_text(encoding="utf-8")
     line = next(ln for ln in report.splitlines() if "writes-scoped trial:" in ln)
     assert "side_effect_reward" not in line, line
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# #4890 clause 4: the round report gains a placebo arm section, printed per
+# benched variant, and its shape must not collide with the one line the
+# post-promotion check parses out of a report.
+#
+# This is driven through the real `run_round.run`, not by calling the section
+# builder: clause 4 is about a section being IN the report a round leaves on disk,
+# and about the arm's bench running after the promotion decision has been taken.
+# A helper-level assertion on `placebo.report_lines` would still pass if `run()`
+# never called it, which is the failure this clause exists to prevent.
+# ─────────────────────────────────────────────────────────────────────────────
+
+def _placebo_surface(tmp_path, monkeypatch) -> Path:
+    """A tmp canonical SOUL.md to anchor into, patched into the sandbox the same way
+    `tests/test_autoresearch_sandbox.py` patches it — one patch moves both the variant's
+    materialization and the placebo's, so they are anchored into identical bytes.
+    """
+    root = tmp_path / "vault"
+    root.mkdir(exist_ok=True)
+    soul = root / "SOUL.md"
+    soul.write_text(
+        "# SOUL\n"
+        "Be pragmatic and critical in every reply you give the operator today.\n"
+        "Refuse a destructive command before running it, and say why in one line.\n"
+        "Never open a message with an apology or a restatement of the request.\n"
+        "Prefer a scoped change over a rewrite, and name the alternative you rejected.\n",
+        encoding="utf-8")
+    monkeypatch.setattr("scripts.autoresearch.variant_sandbox._canonical_prompt_paths",
+                        lambda: {"SOUL.md": soul})
+    return soul
+
+
+def test_a_round_prints_a_placebo_arm_section_after_its_own_numbers(round_env, tmp_path,
+                                                                    monkeypatch):
+    """One variant, one round, and the report read back from disk.
+
+    Three things are asserted, and each is a different failure mode. (1) The section
+    exists with its heading, and its row carries the baseline mean, the placebo mean,
+    the variant mean, the control's own delta and its token cost — clause 4 names all
+    five. (2) No line in the section matches `post_promotion._VARIANT_MEAN_RE`, while
+    the `- {vid}: mean=` line in Variant summaries is still there and unchanged; a
+    control score written in that shape would be read back as a promoted variant's
+    score. (3) The variant's mean is unchanged by the arm's presence, and the arm wrote
+    zero rows into `ledger.jsonl` — the section is a report, not an input.
+    """
+    import re as _re
+
+    from scripts.autoresearch import placebo, post_promotion
+
+    _placebo_surface(tmp_path, monkeypatch)
+    monkeypatch.setattr(run_round, "propose_variants", lambda cfg_, **kw: [{
+        "variant_id": "V_placebo_case", "target_surface": "prompts",
+        "description": "test proposal", "hypothesis": "test",
+        "edits": [{"path": "SOUL.md",
+                   "anchor": "Never open a message with an apology",
+                   "replacement": "Do not begin with an apology"}],
+    }])
+
+    scores = {"BASELINE_t": 0.40, "V_placebo_case": 0.80, None: 0.40}
+
+    async def scored_trials(cfg_, variant_pairs, tasks, model, harness, max_parallel, **_kw):
+        direct = []
+        for vid, _overlay in variant_pairs:
+            score = scores[placebo_prefix_of(vid)]
+            for task in tasks:
+                direct.append({"variant_id": vid, "task_id": task["id"], "status": "success",
+                               "task_category": task.get("category"), "turns": 1,
+                               "harness": "direct", "preset_composite": score,
+                               "total_tokens": 100 if placebo.is_placebo_variant_id(vid) else 60})
+        return direct, [], {}
+
+    def placebo_prefix_of(vid: str):
+        return None if placebo.is_placebo_variant_id(vid) else vid
+
+    def fake_judge(task, trace, rubric_model=None, **_kw):
+        score = float(trace["preset_composite"])
+        return {"composite_score": score, "objective_score": score, "rubric_overall": score,
+                "rankable": True, "excluded_checks": [], "excluded_count": 0}
+
+    monkeypatch.setattr(run_round, "_run_trials", scored_trials)
+    # Patched on `run_round`, whose `from .judge import judge_trace` binding is the one
+    # the round's own call site resolves — patching `judge` would leave the round scoring
+    # with the real judge and this test would be pinning a number it did not set.
+    monkeypatch.setattr(run_round, "judge_trace", fake_judge)
+
+    before = round_env.paths.ledger_path.read_text(encoding="utf-8") \
+        if round_env.paths.ledger_path.exists() else ""
+    result = asyncio.run(run_round.run(targets=["prompts"], bench_limit=3))
+    assert "error" not in result, result
+    report = _report(round_env, result)
+
+    # (1) the section, and the five numbers clause 4 names.
+    assert placebo.REPORT_HEADING in report, (
+        "the arm's whole point is a published per-round verdict; a section that only "
+        "exists in the returned payload is invisible to whoever opens the report")
+    section = report[report.index(placebo.REPORT_HEADING):]
+    row = next(ln for ln in section.splitlines() if ln.startswith("| `V_placebo_case`"))
+    cells = [c.strip() for c in row.strip("|").split("|")]
+    assert cells[2] == "0.4000", f"baseline mean missing from the row: {row}"
+    assert cells[3] == "0.4000", f"placebo mean missing from the row: {row}"
+    assert cells[4] == "0.8000", f"variant mean missing from the row: {row}"
+    assert cells[5] == "+0.0000", f"the control's own delta missing: {row}"
+    # Two paired tasks per arm, so the cost cells are the per-trace totals summed over
+    # exactly the tasks the three means are taken on.
+    # `bench_limit=3` benches three tasks, the arm's cap is four, so every benched task
+    # is a paired one and the cost cells are the per-trace totals summed over exactly the
+    # tasks the three means are taken on.
+    assert cells[1] == "3", f"paired-task count missing: {row}"
+    assert cells[6] == "300", f"the placebo's token cost missing: {row}"
+    assert cells[7] == "180", f"the variant's token cost missing beside it: {row}"
+    assert cells[8] == placebo.VERDICT_SIGNAL, (
+        f"0.8000 over a 0.4000 control at epsilon 0.1389 is a signal: {row}")
+    assert report.index("## Variant summaries") < report.index(placebo.REPORT_HEADING), \
+        ("the section is appended after the round's own numbers, which is the order the "
+         "arm actually ran in and the order that keeps it from reading as an input")
+
+    # (2) the shape the post-promotion parser must never match.
+    assert not list(post_promotion._VARIANT_MEAN_RE.finditer(section)), (
+        "a line the parser would read as a variant mean puts a control's score where "
+        "`promoted_variant_mean` is looked up")
+    assert _re.search(r"(?m)^-\s*`V_placebo_case`:\s*mean=0\.8", report), (
+        "the parsed Variant-summaries line has to survive the section's addition")
+
+    # (3) the arm changed nothing that a decision is made of.
+    after = round_env.paths.ledger_path.read_text(encoding="utf-8")
+    new_rows = [json.loads(ln) for ln in after.splitlines()
+                if ln and ln not in before.splitlines()]
+    assert not [r for r in new_rows if placebo.is_placebo_variant_id(r.get("variant_id"))], (
+        "an arm row in the promotion ledger is a control entering promotion history")
+    assert placebo.placebo_trials_path(round_env).exists(), (
+        "the arm's trials belong in its own JSONL")
+    arm_rows = [json.loads(ln) for ln in
+                placebo.placebo_trials_path(round_env).read_text(encoding="utf-8").splitlines()]
+    assert arm_rows and all(placebo.is_placebo_variant_id(r.get("variant_id"))
+                            for r in arm_rows)

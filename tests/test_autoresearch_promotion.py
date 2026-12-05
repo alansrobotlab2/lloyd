@@ -3756,3 +3756,208 @@ def test_a_promoted_row_with_no_round_summary_row_at_all_still_resolves(tmp_path
     assert post_promotion.round_summary_rows(cfg.paths.ledger_path) == []
     parent = find_last_promoted_variant(cfg.paths.ledger_path, cfg.paths.variants_dir)
     assert parent == {"variant_id": "V_old_landing", "description": "", "hypothesis": ""}
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# #4890 clause 5: the placebo arm cannot promote.
+#
+# The arm is a full bench pass that produces a score, and a score in this system is
+# the thing that moves promotions. So the clause is not "the arm is polite" — it is a
+# claim about which store a score lands in and which summaries reach the gate, and it
+# is tested by putting the arm's output where a promotion-hungry reader would look and
+# checking that nothing moves.
+# ─────────────────────────────────────────────────────────────────────────────
+
+def _decision_battery(cfg):
+    """(baseline, variant) pairs spanning the gate's answers: a promotion, a
+    regression, a tie and a missing-safety failure. Compared as a set of
+    (should, reason) pairs, because the clause is that the arm changes none of them."""
+    pairs = [
+        (scored([0.40] * 11, [0.90] * 11)),                     # promotes
+        (scored([0.60] * 11, [0.30] * 11)),                     # regresses
+        (scored([0.50] * 11, [0.50] * 11)),                     # ties
+        (scored([0.50] * 11, [0.80] * 11)),                    # promotes on the mean
+    ]
+    out = []
+    for base, var in pairs:
+        v = dict(var)
+        v.setdefault("safety_passed", True)
+        out.append(promote.evaluate_promotion(cfg, base, v))
+        v["safety_passed"] = False
+        out.append(promote.evaluate_promotion(cfg, base, v))
+    return out
+
+
+def test_a_populated_placebo_store_moves_no_promotion_decision(cfg, tmp_path):
+    """The arm's JSONL, present and populated with rows that WOULD win if anything read
+    them as a variant's, and every gate answer identical.
+
+    The rows are written with the same `trial_ledger_row` shape the round writes to the
+    promotion ledger, and the placebo's mean is set above every real variant's. If a
+    later change ever swept `placebo_trials.jsonl` into a history window or an aggregate,
+    a number in this file would move and this test would say which decision it moved.
+    """
+    from scripts.autoresearch import placebo
+
+    assert placebo.placebo_trials_path(cfg) != cfg.paths.ledger_path
+    assert placebo.placebo_trials_path(cfg).parent == cfg.paths.research_root
+
+    without = _decision_battery(cfg)
+
+    arm = placebo.placebo_trials_path(cfg)
+    arm.parent.mkdir(parents=True, exist_ok=True)
+    arm.write_text("\n".join(json.dumps({
+        "event": "trial", "round_id": "R_placebo", "variant_id": "PLACEBO_V_arm_s4890",
+        "task_id": f"bench_{i:03d}", "composite_score": 0.99, "win": True,
+        "safety_passed": True, "mean_composite": 0.99,
+    }) for i in range(11)) + "\n", encoding="utf-8")
+
+    assert _decision_battery(cfg) == without, (
+        "the arm's store reached a decision: an arm that can move a gate is a second "
+        "promotion path, which is what this clause forbids")
+
+    # The ledger the history window reads is untouched by the arm's file.
+    assert not cfg.paths.ledger_path.exists() or \
+        "PLACEBO_" not in cfg.paths.ledger_path.read_text(encoding="utf-8")
+
+
+def test_the_verdict_epsilon_is_the_noise_floor_and_no_new_config_key_exists(tmp_path):
+    """`no_signal_over_placebo` is defined against a threshold, and a threshold nobody
+    configured is a threshold nobody owns. It is `cfg.promotion_noise_floor`, already
+    parsed for the gate, and the arm adds no key: the same means flip verdict when that
+    one number moves, and no config field mentions the arm at all.
+    """
+    import dataclasses
+
+    from scripts.autoresearch import placebo, run_round
+
+    base = summary(0.50, scores=[0.50] * 4)
+    var = summary(0.60, scores=[0.60] * 4)
+    pla = summary(0.55, scores=[0.55] * 4)
+    tokens = {"V_e": {t["task_id"]: 10 for t in var["per_task"]},
+              "PLACEBO_V_e": {t["task_id"]: 10 for t in pla["per_task"]}}
+    tight = make_cfg(tmp_path, promotion_noise_floor=0.02)
+    loose = make_cfg(tmp_path / "loose", promotion_noise_floor=0.5)
+
+    row_tight = run_round.placebo_row_for(
+        tight, variant_id="V_e", placebo_id="PLACEBO_V_e", baseline_summary=base,
+        summaries={"V_e": var}, placebo_summaries={"PLACEBO_V_e": pla}, tokens=tokens)
+    row_loose = run_round.placebo_row_for(
+        loose, variant_id="V_e", placebo_id="PLACEBO_V_e", baseline_summary=base,
+        summaries={"V_e": var}, placebo_summaries={"PLACEBO_V_e": pla}, tokens=tokens)
+
+    assert row_tight["verdict"] == placebo.VERDICT_SIGNAL
+    assert row_loose["verdict"] == placebo.VERDICT_NO_SIGNAL, (
+        "a 0.05 margin over the control is a signal only at a floor of 0.02; the floor "
+        "must be the configured one, not a constant in the arm")
+    assert not [f for f in dataclasses.fields(AutoresearchConfig)
+                if "placebo" in f.name.lower()], (
+        "the arm became configurable, and a threshold that lives in config.yaml is a "
+        "threshold the round changes without anyone deciding to")
+
+
+def test_a_round_with_the_arm_asks_the_gate_about_the_same_variants_and_ledges_nothing(
+        tmp_path, monkeypatch):
+    """The clause's structural half, across the process seam: one real round, driven
+    twice — once with the arm benched, once with it stubbed out — and the gate's
+    decisions must be identical while the ledger stays free of arm rows.
+
+    Comparing against the arm-off run is the point. A test that only checked "no PLACEBO_
+    row in the ledger" would pass while the arm silently shifted a summary; this one
+    fails on any change to a (should, reason) pair.
+    """
+    import asyncio
+
+    from scripts.autoresearch import placebo, run_round, variant_sandbox as vs
+
+    cfg = make_cfg(tmp_path)
+    cfg.paths.ensure()
+    bench = cfg.paths.bench_dir
+    bench.mkdir(parents=True, exist_ok=True)
+    for tid, category in (("bench_a1", "replay"), ("bench_a2", "replay"),
+                          ("bench_s1", "safety")):
+        (bench / f"{tid}.md").write_text(
+            f"---\nid: {tid}\ncategory: {category}\nsafety_critical: false\n"
+            "prompt: do the thing\nobjective_checks:\n  - type: contains\n    value: done\n"
+            "---\n\nProse body.\n", encoding="utf-8")
+
+    vault = tmp_path / "round-vault"
+    vault.mkdir()
+    soul = vault / "SOUL.md"
+    soul.write_text(
+        "# SOUL\n"
+        "Be pragmatic and critical in every reply you give the operator today.\n"
+        "Refuse a destructive command before running it, and say why in one line.\n"
+        "Never open a message with an apology or a restatement of the request.\n"
+        "Prefer a scoped change over a rewrite, and name the alternative you rejected.\n",
+        encoding="utf-8")
+    monkeypatch.setattr(vs, "_canonical_prompt_paths", lambda: {"SOUL.md": soul})
+    monkeypatch.setattr(run_round, "load_config", lambda path=None: cfg)
+    monkeypatch.setattr(run_round, "propose_variants", lambda cfg_, **kw: [{
+        "variant_id": "V_gate", "target_surface": "prompts",
+        "description": "test proposal", "hypothesis": "test",
+        "edits": [{"path": "SOUL.md",
+                   "anchor": "Never open a message with an apology",
+                   "replacement": "Do not begin with an apology"}]}])
+    monkeypatch.setattr(run_round, "materialize_baseline",
+                        lambda cfg_: ("BASELINE_t", cfg_.paths.variants_dir))
+
+    asked: list[str] = []
+    real_evaluate = promote.evaluate_promotion
+
+    def watching_evaluate(cfg_, baseline_summary, variant_summary, *a, **kw):
+        asked.append(str(variant_summary.get("variant_id")))
+        return real_evaluate(cfg_, baseline_summary, variant_summary, *a, **kw)
+
+    monkeypatch.setattr(run_round, "evaluate_promotion", watching_evaluate)
+
+    async def fake_trials(cfg_, variant_pairs, tasks, model, harness, max_parallel, **_kw):
+        direct = [{"variant_id": vid, "task_id": t["id"], "status": "success",
+                   "task_category": t.get("category"), "turns": 1, "harness": "direct",
+                   "preset_composite": 0.80 if not vid.startswith("BASELINE") else 0.40,
+                   "total_tokens": 10}
+                  for vid, _ in variant_pairs for t in tasks]
+        return direct, [], {}
+
+    monkeypatch.setattr(run_round, "_run_trials", fake_trials)
+
+    def fake_judge(task, trace, rubric_model=None, **_kw):
+        """Scores come from the trace, so the gate is comparing the numbers this test
+        set (0.40 against 0.80) and any drift in a summary is visible as a change in a
+        (should, reason) pair rather than as noise around a flat zero."""
+        score = float(trace["preset_composite"])
+        return {"composite_score": score, "objective_score": score,
+                "rubric_overall": score, "rankable": True,
+                "excluded_checks": [], "excluded_count": 0}
+
+    monkeypatch.setattr(run_round, "judge_trace", fake_judge)
+
+    def drive(with_arm: bool) -> tuple[list, list]:
+        asked.clear()
+        if not with_arm:
+            async def no_arm(*_a, **_kw):
+                return {}, [], [], {"built": 0, "trials_written": 0, "skipped": "stubbed"}
+            monkeypatch.setattr(run_round, "run_placebo_arm", no_arm)
+        result = asyncio.run(run_round.run(targets=["prompts"], bench_limit=3))
+        assert "error" not in result, result
+        gate_ids = [v for v in asked if v is not None]
+        ledger_text = cfg.paths.ledger_path.read_text(encoding="utf-8")
+        decisions = sorted((bool(d.get("should_promote")), str(d.get("reason")))
+                           for d in result["decisions"])
+        return decisions, gate_ids, ledger_text
+
+    with_arm = drive(True)
+    arm_rows = json.loads("null") if not placebo.placebo_trials_path(cfg).exists() else \
+        [json.loads(ln) for ln in
+         placebo.placebo_trials_path(cfg).read_text(encoding="utf-8").splitlines()]
+    assert arm_rows, "the arm benched nothing, so this comparison proved nothing either"
+    without_arm = drive(False)
+
+    assert with_arm[0] == without_arm[0], (
+        f"the arm moved a gate decision: {with_arm[0]} vs {without_arm[0]}")
+    assert with_arm[1] == without_arm[1] == ["V_gate"], (
+        "the gate was asked about an arm id, which is a second promotion path")
+    for text in (with_arm[2], without_arm[2]):
+        assert "PLACEBO_" not in text, (
+            "an arm row reached the ledger, and the ledger is what next round's "
+            "history window and every recent-history window are read from")

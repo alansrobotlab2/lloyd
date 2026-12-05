@@ -64,6 +64,12 @@ from . import coverage_leg
 # answered, and nothing in `promote.py` imports it back.
 from . import behavioural
 from . import cost as trial_cost
+# #4890: the placebo arm. Report-only by the same construction as the two above — the
+# arm is benched, scored by the same judge and written to `placebo_trials.jsonl` AFTER
+# `evaluate_promotion` has answered for every variant, and nothing in `promote.py`
+# imports it back. Its variant ids carry `placebo.PLACEBO_ID_PREFIX`, which is the
+# filter a reader uses to tell its rows from a proposal's wherever they are stored.
+from . import placebo
 # `slice_metrics` is imported by name, never reached through the module: the
 # name `promote` is bound two lines lower to the promotion *function*, so
 # `promote.slice_metrics(...)` at the call site raised AttributeError on a
@@ -413,6 +419,184 @@ async def _run_trials(
 # three minutes, covers a 4-variant round's ~70 traces with room to spare.
 JUDGE_RESERVE_FRACTION = 0.2
 JUDGE_RESERVE_MIN_SECONDS = 180
+
+
+async def run_placebo_arm(
+    cfg: AutoresearchConfig,
+    *,
+    rid: str,
+    model: str,
+    harness: str,
+    max_parallel: int,
+    deadline: float | None,
+    variant_pairs: list[tuple[str, Any]],
+    variants: list[dict[str, Any]],
+    baseline_id: str,
+    tasks: list[dict[str, Any]],
+    exclude_task_ids: set[str] | None = None,
+) -> tuple[dict[str, dict[str, Any]], list[dict[str, Any]], list[str], dict[str, Any]]:
+    """#4890 clause 3: build, materialize and bench one placebo per benched variant.
+
+    Called AFTER `evaluate_promotion` has answered for every variant, and its traces
+    are appended to `placebo.placebo_trials_path(cfg)` — never to
+    `cfg.paths.ledger_path`, which is what the promotion history and every
+    `promote.recent_history` window are read from. The arm's ids all carry
+    `placebo.PLACEBO_ID_PREFIX`, so even a future reader that swept the arm's file into
+    a store could name its rows.
+
+    Returns `(placebo_summaries, placebo_traces, notes, meta)`. `notes` is what the
+    report's section says about a variant the arm could not build a control for — a
+    refusal is a report line, never a synthetic control. `meta` records the trial count
+    and the seed, for the payload and the section header.
+    """
+    meta: dict[str, Any] = {"trials_written": 0, "built": 0, "skipped": ""}
+    pairs: list[tuple[str, Any]] = []
+    notes: list[str] = []
+    by_id = {v.get("variant_id"): v for v in variants}
+    for vid, _overlay in variant_pairs:
+        if vid == baseline_id:
+            continue        # the baseline's own control is the empty overlay dir
+        variant = by_id.get(vid)
+        if variant is None:
+            notes.append(f"- `{vid}` was benched but is not in this round's proposal list, "
+                         "so no control was built for it.")
+            continue
+        try:
+            # Off the event loop: it reads the canonical surface and writes an overlay dir.
+            build, overlay = await asyncio.to_thread(placebo.materialize_placebo, cfg, variant)
+        except placebo.PlaceboConstructionError as exc:
+            notes.append(f"- no placebo for `{vid}`: {exc}")
+            continue
+        pid = build.placebo_variant_id(vid)
+        pairs.append((pid, overlay))
+        meta.setdefault("placebo_ids", {})[vid] = pid
+        meta["built"] += 1
+
+    if not pairs:
+        meta["skipped"] = "no benched variant had an anchored edit list to randomize"
+        return {}, [], notes, meta
+    if deadline is not None and time.monotonic() >= deadline:
+        meta["skipped"] = "the round's trial deadline had already passed"
+        notes.append("- the placebo arm benched nothing: the round was already at its "
+                     "trial deadline, and an arm that starts past it scores no trial.")
+        return {}, [], notes, meta
+
+    subset = placebo.placebo_task_subset(tasks, exclude=exclude_task_ids)
+    if not subset:
+        meta["skipped"] = "no bench task was available to the arm"
+        notes.append("- the placebo arm benched nothing: no task was left that it may run.")
+        return {}, [], notes, meta
+
+    logger.info("placebo arm: %d placebo(s) x %d task(s) (seed %d)",
+                len(pairs), len(subset), placebo.PLACEBO_BASE_SEED)
+    # The arm's own deadline is the round's, so it cannot overrun a window the
+    # projection already priced; it is a second pass over fewer tasks than the main
+    # matrix, and a placebo trial the deadline refuses to start leaves its row `n/c`.
+    direct_traces, sdk_traces, _arm_seconds = await _run_trials(
+        cfg, pairs, subset, model, harness, max_parallel, deadline=deadline)
+    traces = direct_traces + sdk_traces
+
+    # Scored by the same judge, so a variant and its control are numbers from one
+    # instrument — but written to the arm's own JSONL, not the promotion ledger.
+    rubric_mode = configured_rubric_mode()
+    task_by_id = {tk.get("id"): tk for tk in subset}
+    by_variant: dict[str, list[tuple[dict[str, Any], dict[str, Any]]]] = {}
+    trials_path = placebo.placebo_trials_path(cfg)
+    for t in traces:
+        task = task_by_id.get(t.get("task_id")) or {}
+        score = await asyncio.to_thread(judge_trace, task, t, rubric_model=model,
+                                        rubric_mode=rubric_mode)
+        by_variant.setdefault(str(t["variant_id"]), []).append((task, score))
+        ledger_append(trials_path, trial_ledger_row(rid, t, score))
+        meta["trials_written"] += 1
+
+    summaries = {vid: aggregate_variant(vid, pairs_) for vid, pairs_ in by_variant.items()}
+    return summaries, traces, notes, meta
+
+
+def placebo_row_for(cfg: AutoresearchConfig, *, variant_id: str, placebo_id: str | None,
+                    baseline_summary: dict[str, Any],
+                    summaries: dict[str, dict[str, Any]],
+                    placebo_summaries: dict[str, dict[str, Any]],
+                    tokens: dict[str, dict[str, int | None]]) -> dict[str, Any]:
+    """One report row: the three means on the tasks all three arms scored, the control's
+    own movement, its token cost beside the variant's, and the verdict.
+
+    A missing number stays `n/c` rather than 0.0. A placebo that was never benched is
+    `no_placebo`, which is not one of the three findings — an arm that could not run has
+    not measured the generator, and printing `no_signal_over_placebo` for it would make
+    a bench outage look like a result about the proposer.
+    """
+    row: dict[str, Any] = {"variant_id": variant_id, "paired_tasks": None}
+    ps = placebo_summaries.get(placebo_id) if placebo_id else None
+    vs = summaries.get(variant_id)
+    if ps and vs:
+        paired = placebo.paired_task_ids(baseline_summary, vs, ps)
+        row["paired_tasks"] = len(paired) or None
+        row["baseline_mean"] = placebo.subset_mean(baseline_summary, paired)
+        row["placebo_mean"] = placebo.subset_mean(ps, paired)
+        row["variant_mean"] = placebo.subset_mean(vs, paired)
+        bm, pm = row["baseline_mean"], row["placebo_mean"]
+        row["placebo_minus_baseline"] = (None if bm is None or pm is None
+                                         else round(pm - bm, 4))
+        row["placebo_tokens"] = placebo.sum_tokens(tokens.get(placebo_id or "", {}), paired)
+        row["variant_tokens"] = placebo.sum_tokens(tokens.get(variant_id, {}), paired)
+    else:
+        row.update({"baseline_mean": None, "placebo_mean": None, "variant_mean": None,
+                    "placebo_minus_baseline": None, "placebo_tokens": None,
+                    "variant_tokens": None})
+    row["verdict"] = placebo.verdict_for(row["variant_mean"], row["placebo_mean"],
+                                         float(cfg.promotion_noise_floor))
+    return row
+
+
+def placebo_validity_notes(rows: list[dict[str, Any]], epsilon: float) -> list[str]:
+    """#4890 step 4: the arm's own validity reading, from the deltas it measured.
+
+    The placebo is a randomized edit in the same prompt the variant edits, so it can
+    carry real force — that is the item's stated central weakness, and it is not
+    resolved by asserting it away. What resolves it is publishing the control's own
+    movement and saying, in the report, when that movement is big enough that the
+    variant-vs-placebo comparison is bounded by it. Exceeding the floor is a red result
+    ABOUT THE INSTRUMENT and says so; it does not suppress a verdict and does not stop
+    anything, because no gate is built here.
+    """
+    deltas = [r["placebo_minus_baseline"] for r in rows
+              if r.get("placebo_minus_baseline") is not None]
+    if not deltas:
+        return ["- validity: no placebo was scored this round, so the control's own "
+                "movement against the baseline is unmeasured and no verdict below is a "
+                "finding about the instrument."]
+    moved = [d for d in deltas if abs(d) > epsilon]
+    worst = max(deltas, key=abs)
+    if moved:
+        return [f"- VALIDITY: the placebo itself moved the composite by up to "
+                f"{abs(worst):+.4f} against the baseline, over the noise floor "
+                f"{epsilon:.4f}, on {len(moved)} of {len(deltas)} row(s). A randomized "
+                f"edit in this surface is therefore NOT an inert control, every verdict "
+                f"below is bounded by that movement, and the honest reading of this "
+                f"round is #4890 step 4's: prompt surfaces may not admit a placebo arm. "
+                f"No gate is built on these verdicts."]
+    return [f"- validity: the placebo moved the composite by at most {abs(worst):+.4f} "
+            f"against the baseline, under the noise floor {epsilon:.4f} on all "
+            f"{len(deltas)} row(s) — within it, a randomized edit of this surface behaves "
+            f"like no-op noise, so the comparisons below are readable."]
+
+
+def placebo_section(cfg: AutoresearchConfig, *, rows: list[dict[str, Any]],
+                    notes: list[str], placebo_task_ids: list[str],
+                    meta: dict[str, Any]) -> list[str]:
+    """The whole `## Placebo arm (#4890)` section, appended last by `run()`."""
+    lines = placebo.report_lines(
+        rows, epsilon=float(cfg.promotion_noise_floor),
+        placebo_tasks=placebo_task_ids, seed=placebo.PLACEBO_BASE_SEED,
+        notes=[*notes, *placebo_validity_notes(rows, float(cfg.promotion_noise_floor))])
+    if meta.get("trials_written") is not None:
+        lines.append(f"- arm trials: {meta['trials_written']} written to "
+                     f"`{placebo.PLACEBO_TRIALS_FILENAME}`; placebo(s) built: "
+                     f"{meta.get('built', 0)}"
+                     + (f"; benched nothing ({meta['skipped']})" if meta.get("skipped") else ""))
+    return lines
 
 
 def trial_deadline(started: float, budget_minutes: int | None) -> float | None:
@@ -2621,6 +2805,31 @@ async def run(
             restore=restore_outcome,
         )
 
+    # #4890: the placebo arm, run HERE and nowhere earlier. Every promotion input —
+    # `evaluate_promotion`, `promote()`, `auto_restore` — has already been read and acted
+    # on above, so no value this bench produces can reach a decision on this round, and
+    # its trials go to `placebo_trials.jsonl` rather than the ledger the next round's
+    # history window is read from. It is still a real bench pass: same runner, same
+    # `judge_trace`, same `aggregate_variant`, over a fixed task subset.
+    placebo_summaries, placebo_traces, placebo_notes, placebo_meta = await run_placebo_arm(
+        cfg, rid=rid, model=model, harness=harness, max_parallel=max_parallel,
+        deadline=deadline, variant_pairs=variant_pairs, variants=variants,
+        baseline_id=baseline_id, tasks=tasks,
+        exclude_task_ids=set() if not writes_card else {str(writes_card)})
+    placebo_ids: dict[str, str] = placebo_meta.get("placebo_ids") or {}
+    _arm_tokens = placebo.tokens_by_task(traces + placebo_traces)
+    placebo_rows = [
+        placebo_row_for(cfg, variant_id=vid, placebo_id=placebo_ids.get(vid),
+                        baseline_summary=baseline_summary, summaries=summaries,
+                        placebo_summaries=placebo_summaries, tokens=_arm_tokens)
+        for vid, _overlay in variant_pairs if vid != baseline_id
+    ]
+    placebo_lines = placebo_section(
+        cfg, rows=placebo_rows, notes=placebo_notes,
+        placebo_task_ids=sorted(t["id"] for t in placebo.placebo_task_subset(
+            tasks, exclude=set() if not writes_card else {str(writes_card)})),
+        meta=placebo_meta) if placebo_rows else []
+
     # What the round decided about the ONE writes card it may admit (#4163 clause 1/3),
     # and whether any fixture copy outlived it (clause 5). Both computed BEFORE the report
     # is assembled, because both belong IN it: the report is what a reader who was not the
@@ -2887,6 +3096,11 @@ async def run(
         cfg, baseline_summary=baseline_summary, model_alias=model,
         route=coverage_leg.route_for_harness(harness))
     lines.extend(report_lines)
+    # #4890, appended last: a reader meets the promotion decision and the post-promotion
+    # check first, and this section after them — which is the order the arm actually ran
+    # in, and the order that keeps it from being mistaken for an input to either.
+    if placebo_lines:
+        lines += [""] + placebo_lines
     summary_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
     # Patch ledger with final promotion decisions (cheap second pass — append another entry)
