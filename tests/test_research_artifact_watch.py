@@ -307,3 +307,136 @@ def test_the_alarm_body_states_the_direction_the_two_counts_show():
             assert path in after, (label, path)
         assert "/r/old.md" not in after, (
             f"{label}: a path missing at the baseline is not news")
+
+
+# ── #4865 clause 4: the alert for a never-committed loss; nothing new for a tracked one ─
+
+def _bracketed_loss(tracked="never_tracked", pid_b=2836,
+                    name="2026-12-04-single-agent-orchestration.md"):
+    """One loss record shaped as `app.research_untracked_probe` writes it.
+
+    The numbers are that item's measurements: a 240 s bracket (the shortest exposure
+    measured over the twelve newest notes in `knowledge/research/` was 2 min 50 s, so a
+    4 min beat is the cadence that can bracket it), the vault HEAD shas of two of today's
+    real commits, and the live `agent-obsidian-sync` pid read off `supervisorctl status`
+    on 2026-12-04.
+    """
+    return {
+        "path": f"knowledge/research/{name}",
+        "absolute_path": f"/home/alansrobotlab/obsidian/knowledge/research/{name}",
+        "first_detected_missing_at": "2026-12-04T21:18:55+00:00",
+        "bracket_start": "2026-12-04T21:14:55+00:00",
+        "bracket_end": "2026-12-04T21:18:55+00:00",
+        "bracket_seconds": 240,
+        "tracked": tracked,
+        "head_at_bracket_start": "3615b20a9",
+        "head_at_bracket_end": "42cbab3ad",
+        "sync_at_bracket_start": {"program": "agent-obsidian-sync", "state": "RUNNING",
+                                 "pid": 2836, "uptime": "10 days, 7:52:03"},
+        "sync_at_bracket_end": {"program": "agent-obsidian-sync", "state": "RUNNING",
+                               "pid": pid_b, "uptime": "10 days, 7:56:03"},
+        "sync_pid_changed_over_bracket": pid_b != 2836,
+    }
+
+
+def _probe_with(losses):
+    def runner():
+        return {"at": NOW.isoformat(), "losses": losses, "settled": [], "dropped": []}
+    return runner
+
+
+async def test_a_never_tracked_loss_alerts_naming_the_path_the_bracket_and_the_sync_state(
+        queue, sent):
+    """#4865 clause 4: the alert for a note that never reached a commit names the path,
+    both ends of the bracket and its length in seconds, that `git log -- <path>` is empty,
+    both sampled HEAD shas, and the `agent-obsidian-sync` program's state over the window.
+
+    The recovery command is in the body too because every loss of this class has been
+    recoverable and anonymous — the snapshot copy exists, so the reader's first act is
+    `research_store recover`, not archaeology.
+    """
+    loss = _bracketed_loss()
+    out = await fw._check_research_untracked(queue, now=NOW,
+                                             probe_runner=_probe_with([loss]))
+    assert out["alerted"] is True, out
+    assert len(sent) == 1, sent
+    msg = sent[0]
+    assert loss["path"] in msg, msg
+    assert loss["bracket_start"] in msg and loss["bracket_end"] in msg, msg
+    assert "240 s" in msg, msg
+    assert "never reached a commit" in msg.lower(), msg
+    assert loss["head_at_bracket_start"] in msg, msg
+    assert loss["head_at_bracket_end"] in msg, msg
+    assert "agent-obsidian-sync" in msg, msg
+    assert "2836" in msg, msg
+    assert "research_store recover" in msg, msg
+    # The limit of the claim, stated in the message itself. #4723's triage closed by
+    # naming a deleter that turned out to be a path which never existed in this repo
+    # (`scripts/obsidian_sync.py`), so an alert that reads as a verdict is how a guess
+    # becomes the record — and this one reports a window the sync client could have used,
+    # not a deletion it performed.
+    assert "not a culprit" in msg.lower(), msg
+
+
+async def test_a_sync_restart_inside_the_bracket_is_reported_as_a_restart(queue, sent):
+    """A pid change across the bracket is a different sentence from an unchanged one, and
+    the two imply opposite things about a restart being the trigger. Both forms have to be
+    in the code, or the alert asserts whichever shape the sample reader happened to be in
+    when it was written."""
+    out = await fw._check_research_untracked(
+        queue, now=NOW, probe_runner=_probe_with([_bracketed_loss(pid_b=3001)]))
+    assert out["alerted"] is True and len(sent) == 1
+    msg = sent[0]
+    assert "3001" in msg and "restart" in msg.lower(), msg
+    assert "live across the whole window" not in msg, msg
+
+
+async def test_an_unreadable_sync_state_says_the_bracket_is_not_attributable(queue,
+                                                                            sent):
+    """"Could not ask" is never written as "was not running": with either end UNKNOWN the
+    alert says the bracket cannot be attributed to the sync client, because a reader who
+    was told the client was absent would go and check something that was in fact the
+    deleter."""
+    loss = _bracketed_loss()
+    loss["sync_at_bracket_end"] = {"program": "agent-obsidian-sync", "state": "UNKNOWN",
+                                  "pid": None,
+                                  "reason": "exit 4: unix socket refused connection"}
+    out = await fw._check_research_untracked(queue, now=NOW,
+                                             probe_runner=_probe_with([loss]))
+    assert out["alerted"] is True and len(sent) == 1
+    msg = sent[0]
+    assert "could not be read" in msg and "cannot be attributed" in msg, msg
+    assert "live across the whole window" not in msg, msg
+
+
+async def test_a_loss_of_a_path_with_commit_history_posts_nothing_new(queue, sent):
+    """#4865 clause 4, second half: a path that reached a commit is a `git log` question
+    the vault has already answered, and the registry arm above alerts on the registry's
+    own loss of it (#4743) — so a second post for one loss is how an alarm teaches its
+    reader to skip it. The record still comes back and still lands in `losses.jsonl`,
+    because the durable half is the deliverable here and the alert is only its loud edge.
+    """
+    out = await fw._check_research_untracked(
+        queue, now=NOW,
+        probe_runner=_probe_with([_bracketed_loss(tracked="tracked")]))
+    assert out["alerted"] is False, out
+    assert sent == [], sent
+    assert out["losses"][0]["tracked"] == "tracked", out
+
+
+async def test_a_mixed_cohort_alerts_once_and_names_only_the_untracked_note(queue, sent):
+    """The two arms of the classification inside one beat: a lost note that has commit
+    history and a lost note that never had any are reported by the same probe run, and
+    only the second is worth a post. With a mixed cohort the post must still be about one
+    note — a message that pastes in the tracked path too would send the reader to check a
+    deletion the vault's own history already names."""
+    tracked, untracked = (_bracketed_loss(tracked="tracked",
+                                          name="2026-12-03-sourcey-config-as-capability.md"),
+                          _bracketed_loss(tracked="never_tracked"))
+    out = await fw._check_research_untracked(
+        queue, now=NOW, probe_runner=_probe_with([tracked, untracked]))
+    assert out["alerted"] is True and len(sent) == 1, (out, sent)
+    msg = sent[0]
+    assert untracked["path"] in msg, msg
+    assert tracked["path"] not in msg, msg
+    assert "Research note deleted" in msg, msg

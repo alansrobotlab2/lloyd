@@ -2291,8 +2291,11 @@ class WorkerPool:
         `_next_run_stalled`, the failure-throughput census
         `_census_failure_throughput` (#2890), the unparseable-task-file scan
         `_scan_unparseable_task_files`, the engine-build check
-        `_check_engine_build` (#4137) and the research-artifact watch
-        `_check_research_artifacts` (#4273). The names are repeated here so a reader of
+        `_check_engine_build` (#4137), the research-artifact watch
+        `_check_research_artifacts` (#4273) and the untracked-research-note probe
+        `_check_research_untracked` (#4865), which samples the vault on a 4 min beat of
+        its own rather than on the 6 h one the registry watch runs on. The names are
+        repeated here so a reader of
         this file sees what the seat is running, and
         `tests/test_fleet_watchdog.py` derives them from `tick()`'s own source and
         fails if either list is missing one (#3516): the first time this

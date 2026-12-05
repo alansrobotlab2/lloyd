@@ -5219,3 +5219,95 @@ def test_the_research_artifact_watch_is_a_named_step_of_the_seat_on_a_daily_boun
     assert "research_store.store().stats()" in src
     for banned in ("httpx", "discord_alert", "run_prompt", "_engine"):
         assert banned not in inspect.getsource(fw._check_research_artifacts), banned
+
+
+# ── #4865: the untracked-research-note probe is this seat's step, on its own beat ─────
+
+def test_the_untracked_probe_is_a_named_step_of_the_seat_on_a_minutes_cadence():
+    """#4865 clause 3, first half: `_check_research_untracked` is called by `tick`, is
+    named by both rosters that enumerate this seat's steps, and its sampling constant is
+    at most 300 s.
+
+    The bound is the measurement, not a taste: the shortest exposure of a
+    never-committed research note — last write to the sweep commit that first tracked it,
+    over the twelve newest notes in `knowledge/research/` — was 2 min 50 s. A cadence
+    over 300 s can report such a loss and still not bracket the short end of that range,
+    which is the failure the 6 h registry arm has been giving for two lost cohorts. The
+    two roster assertions are #3516's rule applied to a new step: a step that arrives
+    while both enumerations stay complete is a step whose arrival nobody's list calls
+    wrong, and the seat's own docstring has been the list that silently aged.
+    """
+    assert "_check_research_untracked" in _tick_steps()
+    roster, items = _roster(fw.__doc__ or "")
+    assert "_check_research_untracked" in roster, "the module's own roster is stale"
+    assert "#4865" in roster, "the roster does not say which item added the step"
+    assert "_check_research_untracked" in (WorkerPool._watch_fleet.__doc__ or ""), \
+        "the enumeration at the seat's own call site is stale"
+    assert 0 < fw._RESEARCH_UNTRACKED_SAMPLE_SECONDS <= 300, \
+        fw._RESEARCH_UNTRACKED_SAMPLE_SECONDS
+
+
+def test_the_untracked_probe_sampling_is_not_gated_by_the_research_artifact_scan():
+    """#4865 clause 3, second half, in the form that cannot be faked by a comment: the
+    EXECUTED body of `_check_research_untracked` names its own sampling constant and
+    never `_RESEARCH_ARTIFACT_SCAN_SECONDS`.
+
+    `ast.get_docstring` is dropped before the assertion because the docstring is the one
+    place allowed to write the 6 h constant's name — to explain that the gate is not the
+    other arm's — and a substring over raw source would grade that explanation as the
+    gate itself. `test_research_artifact_watch.py` used to pass while its arm's docstring
+    named the very cadence its body did not implement, and this node's shape is that
+    lesson. The constant is read from the gate's own comparison rather than as a module
+    attribute so a rename that leaves the comparison intact is still graded.
+    """
+    tree = ast.parse(inspect.getsource(fw._check_research_untracked))
+    assert ast.get_docstring(tree.body[0]), "the arm must say why its gate is its own"
+    tree.body[0].body = [s for s in tree.body[0].body
+                         if not (isinstance(s, ast.Expr)
+                                 and isinstance(s.value, ast.Constant))]
+    code = ast.unparse(tree)
+    assert "_RESEARCH_ARTIFACT_SCAN_SECONDS" not in code, (
+        "the sampling gate now reads the 6 h arm's cadence, so a watchdog beat arriving "
+        "inside that arm's skip window takes no sample and the bracket this item exists "
+        "to produce goes unwritten")
+    assert "_RESEARCH_UNTRACKED_SAMPLE_SECONDS" in code, (
+        f"the gate does not read its own constant: {code}")
+
+
+async def test_a_beat_inside_the_six_hour_skip_window_still_samples(tmp_path):
+    """#4865 clause 3, EXECUTED at the instants that matter.
+
+    Both arms are handed the same two timestamps four minutes apart — the exposure's own
+    scale — and the registry arm declines the second because it is mid-6 h skip while the
+    probe takes its second sample because its beat is its own. This is the executed half
+    the sibling arm wanted and could not have: re-nesting this call under the 6 h gate is
+    the change that leaves the probe silent while looking healthy, and every node that
+    calls the arm exactly once passes through it.
+    """
+    q = WorkQueue(tmp_path / "untracked-beat.db")
+    now = autonomy._utcnow()
+    later = now + dt.timedelta(seconds=fw._RESEARCH_UNTRACKED_SAMPLE_SECONDS)
+    assert fw._RESEARCH_UNTRACKED_SAMPLE_SECONDS < fw._RESEARCH_ARTIFACT_SCAN_SECONDS
+
+    samples: list[int] = []
+
+    def probe_runner():
+        samples.append(1)
+        return {"at": now.isoformat(), "losses": [], "settled": [], "dropped": []}
+
+    first = await fw._check_research_untracked(q, now=now, probe_runner=probe_runner)
+    assert first is not None and len(samples) == 1, first
+    assert await fw._check_research_untracked(
+        q, now=now + dt.timedelta(seconds=60), probe_runner=probe_runner) is None
+    assert len(samples) == 1, "its own beat is still a beat, not a call every 30 s tick"
+    assert await fw._check_research_untracked(
+        q, now=later, probe_runner=probe_runner) is not None
+    assert len(samples) == 2, "the second sample did not happen inside the 6 h skip"
+
+    def reader():
+        return {"count": 0, "paths": []}
+
+    assert await fw._check_research_artifacts(q, now=now, reader=reader) is not None
+    assert await fw._check_research_artifacts(q, now=later, reader=reader) is None, (
+        "the registry arm answers at +4 min, so the two arms have been collapsed onto one "
+        "cadence and the independence asserted above no longer means anything")

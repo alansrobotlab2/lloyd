@@ -1,6 +1,6 @@
 """Fleet surveillance for the autonomy scheduler — the alarms, not the dispatch.
 
-Eight steps live here, and none of them is about enqueuing:
+Nine steps live here, and none of them is about enqueuing:
 
 - the grossly-overdue stall alarm (#24/#48/#75, #1550), `_grossly_overdue`, with the
   operator-pause clause that says when a held pool, not a stuck scheduler, owns a
@@ -33,7 +33,13 @@ Eight steps live here, and none of them is about enqueuing:
   `stats()["missing_artifacts"]` never had, which records the count and paths every run
   and alerts whenever a path has newly gone missing since the last record, whatever the
   count did — a note restored and another lost inside one window holds the count level
-  while a note still goes missing.
+  while a note still goes missing;
+- the untracked-research-note probe (#4865), `_check_research_untracked`, on its own
+  4 min cadence and NOT behind the 6 h gate above, because the exposure it brackets — a
+  note written, never committed, then deleted — was measured at 2 min 50 s to 1 h 34 min.
+  It is the attribution half the eight closed items in that family never had: the notes
+  were recoverable and anonymous, and `git log --all --diff-filter=D --
+  knowledge/research/` has produced 0 rows forever.
 
 This is the fleet-watch seat's roster of record (#3516). The steps are decided in one
 place, `tick()`, and `tests/test_fleet_watchdog.py` derives them from its source and
@@ -2514,8 +2520,11 @@ async def tick(queue: WorkQueue) -> None:
     # answer is recorded as UNKNOWN and not alerted.
     #
     # The placement is load-bearing and is the census's own argument below, borrowed:
-    # this is the only detector in the loop that spawns a process and waits on a socket,
-    # so it goes AFTER both stall alarms — an engine that stalls its 5 s read must not
+    # this is the only detector in the loop that asks a live model engine anything over a
+    # socket (#4865 added a second process-spawning step, `_check_research_untracked`,
+    # which runs local `git` and a read-only `supervisorctl` status and never touches the
+    # engine; it goes after this one for the same reason), so it goes AFTER both stall
+    # alarms — an engine that stalls its 5 s read must not
     # become the reason a stall alert went out late. (It goes before the census, which
     # keeps the ordering claim in that comment true.) `tests/test_engine_build_drift.py`
     # pins the order, because a re-order here is invisible in the arm's own tests: every
@@ -2525,6 +2534,16 @@ async def tick(queue: WorkQueue) -> None:
     # #4273: the research registry's missing-artifact count, read through the store's
     # own `stats()` on a 6 h cadence. Before the census, which stays last.
     await _check_research_artifacts(queue)
+
+    # #4865: the untracked-research-note probe, on its own minutes-long cadence and NOT
+    # behind the 6 h gate above. The measured exposure of a never-committed note is
+    # 2 min 50 s to 1 h 34 min, so an arm that looks every 6 h can report that a note is
+    # gone and can never bracket the window it went missing in — which is the whole
+    # difference between this step and the one above it. Last but for the census, and
+    # with the same bounded-subprocess safety as the engine arm: `git` and
+    # `supervisorctl` with timeouts, run in an executor, and a fault here cannot reach a
+    # stall alarm because both alarms have already run in this tick.
+    await _check_research_untracked(queue)
 
     # The worker pool's failure-throughput census (#2890). Last in the tick, which is
     # the whole of its safety argument and is stated here rather than hidden in a
@@ -2837,3 +2856,216 @@ async def _check_research_artifacts(queue: WorkQueue, *, now=None,
     return {"previous": {"count": int(previous["count"]),
                          "paths": list(previous.get("paths") or [])},
             "current": current, "new_paths": new_paths, "alerted": fire}
+
+
+# ── #4865: bracketing a research note that is deleted before it is ever committed ─────
+#
+# The arm above answers "is a registry row's note gone?" and it can only ever answer
+# that hours late, because a 6 h scan is what it is. This one answers a question the
+# closed items in the family (4255, 4272, 4273, 4388, 4723, 4743, 4749, 4771) were
+# never able to ask: WHEN did the file go, and who had a window then? Two cohorts went
+# missing that way — eleven notes (#4388) and three more (#4860) — and both left no
+# git trace at all: `git log --all --diff-filter=D -- knowledge/research/` is 0 across
+# every ref against 35 tracked deletions elsewhere in the vault, because a note that
+# never reached a commit has no object for a deletion to name.
+#
+# So this step does not detect a loss from the registry; it samples the working tree.
+# `app.research_untracked_probe` records what git reports as untracked under
+# `knowledge/research/`, and a path that was untracked at the previous sample and is
+# absent from disk at this one is bracketed by the two sample timestamps and written
+# to `~/lloyd-data/research-untracked-probe/losses.jsonl` with its tracked-ness, the
+# vault HEAD sampled at each end, and the Obsidian sync client's state at each end.
+# The alert is the loud half of that record; the durable half exists so a reader can
+# reconstruct the bracket after the alert scrolls away.
+#
+# Sampling cadence, and no more: this step cannot name a deleter, only the interval a
+# deleter's window has to overlap. Whether the first bracket points at the bidirectional
+# sync client, a sweep commit, or something else is a ruling that needs a bracket to
+# exist first, and it is left owed — as is arm (b) of the item, closing the window by
+# committing the note at settle time, which is deliberately not this change.
+
+#: Four minutes, and the bound is the measurement, not a taste: the exposure of a
+#: never-committed note — last write to the sweep commit that first tracks it — was
+#: measured over the twelve newest notes in `knowledge/research/` at 2 min 50 s to
+#: 1 h 34 min. The beat decides how wide a bracket the probe can offer, so anything
+#: longer than the shortest window in that range could report a loss and still not
+#: locate it; 6 h, the cadence of the arm above, locates nothing at that scale.
+_RESEARCH_UNTRACKED_SAMPLE_SECONDS = 240
+
+#: Its own watermark source and key, for the reason `_ENGINE_BUILD_WM_SOURCE` gives.
+#: The sampling gate reads ONLY this key: an arm whose beat is nested inside
+#: `_RESEARCH_ARTIFACT_SCAN_SECONDS` would inherit the 6 h skip, and a beat that skips
+#: is a beat that reports nothing while looking healthy.
+_RESEARCH_UNTRACKED_WM_SOURCE = "fleet-watchdog-research-untracked"
+_RESEARCH_UNTRACKED_SAMPLE_KEY = "sampled_at"
+
+
+def _research_untracked_probe() -> dict:
+    """One probe beat, synchronously: it is `run_in_executor` material by construction.
+
+    The whole read lives in `app.research_untracked_probe` — git's untracked set, the
+    vault HEAD, `git log -- <path>` for tracked-ness, and `supervisorctl status` for the
+    sync client — so this file holds no second definition of what "untracked" or
+    "never_tracked" means, and no writer ever points at `~/obsidian`.
+    """
+    from app import research_untracked_probe
+
+    return research_untracked_probe.run_probe()
+
+
+def _sync_over_bracket(loss: dict) -> str:
+    """What the Obsidian sync client's two sampled states say about one bracket.
+
+    The client is named because it is the one live writer on this box that applies a
+    remote-side state to the local tree — `agent-services/bin/start-obsidian-sync.sh`
+    records that on 2026-09-10 and 2026-09-12 it "turned two local wipes into two cloud
+    wipes" — and a never-committed file deleted that way leaves exactly the signature
+    under watch: no object, no deletion, no trace. What this function may say is bounded
+    by what a pid and a state word can carry: an unchanged RUNNING pid means the client
+    was live across the window, which makes it able, not guilty; a changed pid means its
+    restart overlaps the window; an unreadable state means the bracket is not attributable
+    to it at all. The three are different sentences and the alert has to pick the right
+    one, because "was running the whole time" and "restarted inside it" imply opposite
+    things about a restart being the trigger.
+    """
+    before = loss.get("sync_at_bracket_start") or {}
+    after = loss.get("sync_at_bracket_end") or {}
+    # The record's own name first: the bracket quotes what was sampled, so the alert
+    # should say the program the sample asked about even if the constant moves later.
+    program = (before.get("program") or after.get("program")
+               or _research_untracked_sync_program())
+    unknown = [name for name, s in (("first", before), ("second", after))
+               if s.get("state") in (None, "UNKNOWN")]
+    if unknown:
+        which = " and ".join(f"{n} sample" for n in unknown)
+        reason = (after if unknown[-1] == "second" else before).get("reason", "no reason given")
+        return (f"{program}: its supervisord state could not be read at the {which} "
+                f"({reason}), so this bracket cannot be attributed to the sync client.")
+    state_a, state_b = before["state"], after["state"]
+    pid_a, pid_b = before.get("pid"), after.get("pid")
+    if state_a == state_b == "RUNNING" and pid_a == pid_b:
+        return (f"{program}: {state_a} as pid {pid_a} at both samples "
+                f"(uptime {before.get('uptime')} then, {after.get('uptime')} at the "
+                "second), so the client was live across the whole window and able to "
+                "apply a remote-side deletion at any point inside it. That is a "
+                "candidate with an open window, not a culprit.")
+    if pid_a != pid_b:
+        return (f"{program}: {state_a} as pid {pid_a} at the first sample and {state_b} "
+                f"as pid {pid_b} at the second, so the program changed process across the "
+                f"bracket — a restart overlapping the disappearance.")
+    return (f"{program}: {state_a} at the first sample and {state_b} at the second, so it "
+            "was not running for at least part of this window.")
+
+
+def _research_untracked_sync_program() -> str:
+    """The watched supervisord program's name, read through the probe's own constant."""
+    from app import research_untracked_probe
+
+    return research_untracked_probe.OBSIDIAN_SYNC_PROGRAM
+
+
+def _research_untracked_loss_block(loss: dict) -> str:
+    """One note's bracket, in the form an on-call reader can act on."""
+    path = loss.get("path") or "(unknown path)"
+    start, end = loss.get("bracket_start"), loss.get("bracket_end")
+    span = loss.get("bracket_seconds")
+    head_a, head_b = loss.get("head_at_bracket_start"), loss.get("head_at_bracket_end")
+    if head_a == head_b:
+        moved = (f"Vault HEAD was {head_a} at both samples, so no commit landed inside "
+                 "the window either.")
+    else:
+        moved = (f"Vault HEAD was {head_a} at the first sample and {head_b} at the "
+                 "second, so a commit did land inside the window.")
+    apart = f" {span} s later," if span is not None else " later,"
+    return (
+        f"- {path}  ({loss.get('absolute_path')})\n"
+        f"  Untracked and on disk at the {start} sample; absent from disk at the "
+        f"{end} sample,{apart} so the deletion is bracketed to that interval.\n"
+        f"  `git log -- {path}` is empty, so the note NEVER REACHED A COMMIT and there "
+        f"is no commit anywhere that names its deletion.\n"
+        f"  {moved}\n"
+        f"  {_sync_over_bracket(loss)}")
+
+
+def _research_untracked_loss_message(losses: list[dict]) -> str:
+    """The alert, one block per note, with the recovery pointer and the limit of claim.
+
+    Two sentences are load-bearing here. The recovery pointer is included because every
+    loss of this class has been recoverable and anonymous — the snapshot copy exists, so
+    the reader's first act is `research_store recover`, not archaeology. And the
+    candidate-not-culprit line is included because the alternative is worse than no
+    alert: #4723's triage closed by naming a deleter that turned out to be a file which
+    never existed in this repo (`scripts/obsidian_sync.py`), and a message that reads as
+    a verdict is how a guess becomes the record.
+    """
+    plural = len(losses) > 1
+    head = (f"{len(losses)} research notes deleted from the vault with no git trace"
+            if plural else
+            "Research note deleted from the vault with no git trace")
+    body = "\n\n".join(_research_untracked_loss_block(l) for l in losses)
+    return (
+        f"{head}\n\n{body}\n\n"
+        f"Each is recoverable: the copy taken when its topic settled is in "
+        f"`~/lloyd-data/research-note-snapshots/`, so run "
+        f"`python -m app.research_store recover <artifact_path>` for the path above "
+        f"first — it refuses when the note is on disk again and says so when no copy "
+        f"was ever taken.\n\n"
+        f"The bracket, both HEAD shas and the sync state at each end are recorded in "
+        f"`~/lloyd-data/research-untracked-probe/losses.jsonl`, and the samples either "
+        f"side of it in `samples.jsonl` there.\n\n"
+        f"This names a candidate's window, not a culprit: anything with a process "
+        f"inside the bracket is in the same position, including whatever commits the "
+        f"vault. What is new is that there is a bracket to check against at all — "
+        f"before this, 0 deletions of `knowledge/research/` had ever appeared in the "
+        f"vault's history across two lost cohorts.")
+
+
+async def _check_research_untracked(queue: WorkQueue, *, now=None,
+                                    probe_runner=None) -> dict | None:
+    """Sample the vault's untracked research notes; alert when one went missing untracked.
+
+    Its own gate, its own beat, and deliberately no reference to
+    `_RESEARCH_ARTIFACT_SCAN_SECONDS`: the 6 h arm above can be mid-skip while this one
+    samples, and that is the point of it. Returns the probe's own record with `alerted`
+    added when the beat ran, and None when the beat is not due or the vault could not be
+    sampled — a beat that cannot read the vault records nothing, exactly like the arm
+    above, because a zero written over a failed read is how a watch starts reporting a
+    clean vault it never looked at.
+
+    The alert fires only for a `never_tracked` loss. A path with commit history is a
+    `git log` question with an answer already in the vault's history, and the registry
+    arm above already alerts on it (#4743) — alerting twice on one loss is how an alarm
+    teaches its reader to skip it.
+    """
+    from app import autonomy
+    from app.research_untracked_probe import NEVER_TRACKED
+
+    now = now or autonomy._utcnow()
+    try:
+        last = _parse_iso_safe(queue.wm_get(_RESEARCH_UNTRACKED_WM_SOURCE,
+                                            _RESEARCH_UNTRACKED_SAMPLE_KEY))
+    except Exception:
+        logger.exception("research-untracked probe: sample stamp unreadable")
+        last = None
+    if (last is not None
+            and (now - last).total_seconds() < _RESEARCH_UNTRACKED_SAMPLE_SECONDS):
+        return None
+    try:
+        queue.wm_set(_RESEARCH_UNTRACKED_WM_SOURCE, _RESEARCH_UNTRACKED_SAMPLE_KEY,
+                     now.isoformat())
+    except Exception:
+        logger.exception("research-untracked probe: sample stamp not persisted")
+
+    loop = asyncio.get_event_loop()
+    try:
+        sample = await loop.run_in_executor(None, probe_runner
+                                            or _research_untracked_probe)
+    except Exception:
+        logger.exception("research-untracked probe: the vault could not be sampled")
+        return None
+
+    losses = [l for l in (sample.get("losses") or []) if isinstance(l, dict)]
+    never_tracked = [l for l in losses if l.get("tracked") == NEVER_TRACKED]
+    if never_tracked:
+        await _alert(_research_untracked_loss_message(never_tracked))
+    return {**sample, "alerted": bool(never_tracked)}
