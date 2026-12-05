@@ -190,7 +190,11 @@ check says: 24/68 before the rewrite, 36/69 at landing, 37/68 today.
   `max_turns 8`, `concurrency 4`) — read **2026-11-25** out of
   `/home/alansrobotlab/lloyd-data/eval/baselines/frontload-probe-4375-20261121-014037.json`
   (`ran_at` `2026-11-21T09:44:12.824601+00:00`, `label` `frontload-probe-4375`, sha256
-  `e2c87da2cd7ac4c88bffe027b1aa4d4493bd753688b0d3cbf900f86c1d240087`). It holds **one**
+  `e2c87da2cd7ac4c88bffe027b1aa4d4493bd753688b0d3cbf900f86c1d240087`), `wc -l -c` on which
+  printed `195 10521`; archived copy for history at
+  `~/obsidian/backlog/data/frontload-probe-4375-20261121-014037.json`, committed
+  **2026-12-05** at the same sha256 and the same `wc -l -c` output, so every figure in this
+  note re-derives from committed bytes and not only from the runtime file. It holds **one**
   record, `id` `smq001`, whose expected skill is `morning-brief-and-triage`: a
   script-mode smoke of the two arms, **not** a 78-query run.
 - **`--frontload off` renders production's bytes** is attributed to the **in-process
@@ -205,14 +209,19 @@ check says: 24/68 before the rewrite, 36/69 at landing, 37/68 today.
   executes end-to-end outside the suite, and that `frontload_report` printed
   `incomplete: one of the two arms has no clean sample` (recorded on #4375's owed entry)
   rather than a verdict off one turn.
-- **Artifact size as committed bytes are owed elsewhere**: `wc -l -c` on that runtime path
-  printed `195 10521` on 2026-11-25. **No copy of this JSON is added to this repo by this
-  note and none is owed here** — `eval/baselines/**` and `*.json` are both ignored, and
-  `.gitignore` is a path no round may write (the #3989 ruling shape, precedent
-  `0f3ef03b`). Whether the runtime bytes get repo history at all is owed-check's call, not
-  a diff's; today they sit outside the retention sweep's stores (store 17 covers
-  `eval/tool-quality/`, not `eval/baselines/`), so naming the path here does not expire on
-  a sweep.
+- **The bytes' history is the vault copy, not a repo copy** — the vault witness copy this note
+  owed is **DISCHARGED, 2026-12-05** (#4884, re-derived that day):
+  `wc -l -c` on that runtime path printed `195 10521` on 2026-11-25, and the committed vault
+  copy named in the bullet above prints `195 10521` too —
+  `wc -l -c < ~/obsidian/backlog/data/frontload-probe-4375-20261121-014037.json` — which is why
+  the ~4.3 h bound no longer rests on bytes no test may open. **No copy of this JSON is added
+  to this repo by this note and none is owed here** — `eval/baselines/**` and `*.json` are both
+  ignored, and `.gitignore` is a path no round may write (the #3989 ruling shape, precedent
+  `0f3ef03b`); the runtime bytes plus that one vault copy are the artifact's whole history,
+  which is #4118's ruling shape (vault `631713718`). Whether the runtime bytes get repo
+  history at all stays owed-check's call, not a diff's; today they sit outside the retention
+  sweep's stores (store 17 covers `eval/tool-quality/`, not `eval/baselines/`), so naming the
+  path here does not expire on a sweep.
 
 ## Register: the figures this note publishes
 
@@ -253,4 +262,3 @@ cost_hours_lower: 0.9
   delta is still ≤ the published 7. If it grows past it, re-publish the number with a new
   date; the pinning node is written to fail loudly rather than silently age.
 - Whether the probe JSON gets repo history (above).
-- The vault witness copy of that JSON under `backlog/data/` and its own `wc -l -c` figure.
