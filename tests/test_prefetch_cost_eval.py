@@ -252,45 +252,54 @@ def test_merge_joins_arms_by_query_and_drops_the_heavy_fields():
 def test_the_pruned_arm_is_selectable_and_advertises_a_strict_subset() -> None:
     """Clause 1: the arm exists, is accepted by --arms, and its index is a strict subset.
 
-    The set figures are the live library as this round measured it and do not move with
-    the event log: 210 skills and 11,973 characters of index for production, 140 skills
-    at PRUNE_ADVERTISE_TOP_N, so exactly 70 names stop being advertised and every one of
-    those 70 is still a production name. (#4765 is what moved the 208 this node was
-    written against: its weekly funnel-census writer landed
+    The set figures are the live library as this round (#4879, 2026-12-05) measured it
+    and do not move with the event log: 211 skills and 12,000 characters of index for
+    production, 140 skills at PRUNE_ADVERTISE_TOP_N, so exactly 71 names stop being
+    advertised and every one of those 71 is still a production name. (#4765 is what moved
+    the 208 this node was written against: its weekly funnel-census writer landed
     `skills/funnel-census-weekly`, the 209th active skill. #4832 re-measured it at 210:
     vault commit `7703f2587` landed `skills/tool-quality-weekly` on 2026-12-03 (#4828),
     the 210th active skill — and the same commit added `autonomy/114-tool-quality-weekly.md`
     with no `max_retries:` key, which is why the autonomy page's key-less count moved
-    seven to eight in this round. The pinned count is a tripwire and not a fact about
-    210: the day a skill lands is exactly the day the character figures below stop being
+    seven to eight in that round. The 211th arrived with autonomy task #115 on
+    2026-12-05: `skills/witness-naming-weekly-record` is that task's `skill_name` target,
+    and the same note declares no `max_retries:` key, which is why the page's count moved
+    eight to nine here too. It was still untracked in the vault working tree on
+    2026-12-05 — `git -C ~/obsidian status --porcelain
+    skills/witness-naming-weekly-record` answered `??` — so this figure has no vault
+    commit to cite, which is the finding filed on #4879 rather than a date and sha like
+    the two above. The pinned count is a tripwire and not a fact about 211:
+    the day a skill lands is exactly the day the character figures below stop being
     measurements, so a library change re-measures every figure here in the same commit
     rather than deriving the count away and letting the prose go stale green.)
 
     The CHARACTER figure is deliberately NOT asserted to fall, and that is the round's
     most useful finding rather than a hedge: `skills.index.budget_chars: 12000` is
-    already saturated by the full library, so removing 69 lines frees budget that the
+    already saturated by the full library, so removing 71 lines frees budget that the
     renderer immediately spends on descriptions for the survivors. Measured 2026-11-09
     over the live 30-day event log, the advertised index went 11,998 -> 11,999
     characters — the arm cut a third of the names and bought one character back — while
-    the system+tools prefix measured 68 tokens cheaper. Re-measured 2026-12-03 over the
-    210-skill library the two blocks are 11,973 (production) and 11,974 (pruned)
-    characters, so the pruned arm is still 1 character LONGER and the finding holds.
-    What that says about pruning as
+    the system+tools prefix measured 68 tokens cheaper. Re-measured 2026-12-05 over the
+    211-skill library the two blocks are 12,000 (production — exactly the
+    `budget_chars` ceiling, which 210 skills did not reach at 11,973) and 11,970
+    (pruned) characters, so the pruned arm now sits 30 characters SHORTER where #4832
+    measured it 1 character LONGER: 0.25% of the index for a third of the names, the
+    same result wearing the opposite sign. What that says about pruning as
     a prefill optimisation is the arm's first result, and the assertion below is what
     stops a future reader from claiming the cut bought space it did not buy.
     """
     assert ev.ARM_INJECTED_PRUNED in ev.ARMS, ev.ARMS
     prod, pruned = ev.advertised_skill_names(ev.ARM_INJECTED), \
         ev.advertised_skill_names(ev.ARM_INJECTED_PRUNED)
-    assert len(prod) == 210, f"the live library moved off the 210 #4832 re-measured: {len(prod)}"
+    assert len(prod) == 211, f"the live library moved off the 211 #4879 re-measured: {len(prod)}"
     assert len(pruned) == ev.PRUNE_ADVERTISE_TOP_N == 140, len(pruned)
     assert pruned < prod, f"the arm invented skills: {sorted(pruned - prod)}"
-    assert len(prod - pruned) == 70, sorted(prod - pruned)[:5]
+    assert len(prod - pruned) == 71, sorted(prod - pruned)[:5]
 
     prod_block, pruned_block = (ev.advertised_index_block(ev.ARM_INJECTED),
                                 ev.advertised_index_block(ev.ARM_INJECTED_PRUNED))
     assert prod_block and pruned_block, "the <available_skills> fence moved; the reader is blind"
-    assert len(prod_block.splitlines()) - len(pruned_block.splitlines()) == 70, \
+    assert len(prod_block.splitlines()) - len(pruned_block.splitlines()) == 71, \
         (len(prod_block.splitlines()), len(pruned_block.splitlines()))
     assert abs(len(pruned_block) - len(prod_block)) <= 0.02 * len(prod_block), (
         f"the char gap widened past the budget-refill effect "
@@ -368,7 +377,10 @@ def test_the_summary_reports_advertised_and_tail_populations_separately() -> Non
     the deferred-task control reporting "no tail" while the risk it guards stays open.
     Production's arm must show an EMPTY tail population (n 0, rate None — not a 0.0, which
     would read as "the tail was reached perfectly"), and the pruned arm must show the tail
-    this round measured: 25 of the 54 labelled queries, `smq078` among them.
+    #4832 measured: 25 of the 54 labelled queries, `smq078` among them. Which skill sits in
+    the tail is derived from the live advertised sets below, so #4879's 211th skill — a new
+    one with no telemetry, hence a tail member — moves the tail's membership without
+    moving that labelled-query count: no query expects it.
     """
 
     def rec(qid: str, skills: list[str], *, reached: bool) -> dict:
@@ -399,8 +411,8 @@ def test_the_summary_reports_advertised_and_tail_populations_separately() -> Non
     assert prod["right_skill_reached_tail_n"] == 0
     assert prod["right_skill_reached_tail_rate"] is None, "an empty tail is not a rate of 0.0"
     assert prod["right_skill_reached_advertised_n"] == 2
-    assert prod["advertised_skill_count"] == 210, \
-        "the count the summary publishes is the live library, which #4832 re-measured at 210"
+    assert prod["advertised_skill_count"] == 211, \
+        "the count the summary publishes is the live library, which #4879 re-measured at 211"
 
     assert arm["right_skill_reached_tail_n"] == 1
     assert arm["tail_query_ids"] == [tail_q]
@@ -1172,3 +1184,48 @@ def test_the_note_names_the_line_the_arm_renders_worse_and_what_cannot_be_answer
     assert not re.match(r"^\s*Use (when|to|for)\b", out, re.I), (
         "the clause the arm now front-loads onto fact-improvement is trigger-leading, "
         "so 'the arm's version is worse' is no longer the right claim")
+
+
+# ── #4879 clause 3: a re-measure has to be a measurement, not a marker ────────
+#
+# The two nodes this item re-pinned sit under the gate's hard rung, the
+# `-m "not live_vault and not fault_injection"` selection in
+# `scripts/automod/gate.py::TESTS_MARK_EXPR`. Under that selection a mark is
+# indistinguishable from a fix: the file exits 0, the named node reports nothing, and the
+# round reads green. `tests/test_architecture_coverage_doc_claims.py` carries exactly one
+# such mark, on one node it names by id (#4260 clause 3, and its own node grades that
+# exemption by name). This file is allowed none, and until now "none" was a sentence in a
+# round report rather than something a later reader can re-check.
+
+_HIDE_MARKERS = re.compile(
+    r"^\s*@pytest\.mark\.(?:live_vault|fault_injection|skip|skipif|xfail)\b"
+    r"|\bpytest\.(?:skip|skipif|xfail)\s*\("
+    r"|\bpytest\.param\s*\("
+    r"|\bskip(?:if)?\s*=\s*[\"']",
+    re.M)
+
+
+def test_no_marker_takes_a_node_of_this_file_off_the_gate_selection() -> None:
+    """#4879 clause 3, pinned: the file reaches green with every node still collected.
+
+    The pattern is the one the sibling file uses, over the whole source text of this
+    file, so a decorator, a `pytest.skip`-style call, a parametrise entry carrying a
+    mark, or a `skip=` keyword anywhere in it reddens here — including inside the prose
+    above, which is the right outcome for a ban a skimming reader has to survive. The
+    exemption is not this file's to take: the only recorded one lives beside the single
+    node the sibling names, and it exists because that node counts rows in a store
+    nightly re-extraction rewrites.
+    """
+    src = Path(__file__).resolve().read_text(encoding="utf-8")
+    found = _HIDE_MARKERS.findall(src)
+    assert found == [], (
+        f"this file now hides {found} from the gate's selection. #4879 clause 3 requires "
+        "the re-pinned nodes to pass by measurement, so remove the marker, do not justify it")
+
+    # Non-vacuity, the direction that matters: a guard that cannot fire is the same
+    # defect it guards against, and this one is a regex over text rather than a call, so
+    # the only proof is to plant the shape in a copy and require the copy to be caught.
+    planted = src + "\n@pytest.mark.xfail\nasync def _planted():\n    assert False\n"
+    assert _HIDE_MARKERS.search(planted), (
+        "the pattern did not fire on a planted decorator, and the source above already "
+        "proved it fires on nothing — it has been edited into a check that cannot fail")

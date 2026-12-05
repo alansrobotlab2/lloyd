@@ -10160,6 +10160,36 @@ def _keyless_ids_stated(section: str) -> set[str]:
     return set(re.findall(r"#\d+", head[:stop]))
 
 
+#: How the page may spell the size of the key-less set: a digit or the English word.
+_NUMBER_WORDS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6,
+                 "seven": 7, "eight": 8, "nine": 9, "ten": 10, "eleven": 11,
+                 "twelve": 12, "thirteen": 13, "fourteen": 14, "fifteen": 15,
+                 "sixteen": 16, "seventeen": 17, "eighteen": 18, "nineteen": 19,
+                 "twenty": 20}
+_NUMBER_WORD_RE = r"(?:\d+|" + "|".join(_NUMBER_WORDS) + r")"
+
+
+def _keyless_count_stated(section: str) -> tuple[int, str]:
+    """How many files the page's own sentence says carry no key, and the word it used.
+
+    The id list beside the count is graded against the vault by the node below, so a
+    count that stops agreeing with it is a stale number inside the one sentence a reader
+    trusts about which files the fix covers — the defect #4102 closed in
+    `max_retries_budget`'s docstring, where the remedy was to date the count. Here the
+    count can stay precisely because its list is measured, and that holds only while the
+    two are compared. Wrap-normalised because the page reflows at eighty columns and the
+    count and its noun sit on different lines of it.
+    """
+    flat = " ".join(section.split())
+    m = re.search(rf"\b({_NUMBER_WORD_RE})\s+files? that carry none\b", flat, re.I)
+    assert m, (
+        "the page no longer states a count beside the key-less ids, so the comparison "
+        "below has no word to check against the list — either re-point this reader or "
+        "drop the count from the page and from here, do not delete the check")
+    word = m.group(1)
+    return (int(word) if word.isdigit() else _NUMBER_WORDS[word.lower()], word)
+
+
 def test_the_autonomy_page_states_one_retry_default_rather_than_a_disagreement():
     text = _text("autonomy.md")
     section = _section(text, "Failure is a state machine, not a log line")
@@ -10248,6 +10278,23 @@ def test_the_autonomy_page_states_one_retry_default_rather_than_a_disagreement()
     assert _keyless_ids_stated(seeded) == stated - {one}, (
         f"deleting {one} from the sentence left the stated set unchanged, so it is not "
         "being read off the list")
+
+    # The count word beside the list is graded too (#4879). The id equality above and the
+    # seeding control both compare ids and never look at the number spelled in the same
+    # sentence, so a fleet that gains a key-less file reddens the node while leaving a
+    # stale count in the page for the fix to walk past — the stale-sentence defect #4102
+    # closed in the code's docstring, reproduced one surface over.
+    stated_count, stated_count_word = _keyless_count_stated(section)
+    assert stated_count == len(stated), (
+        f"the page says {stated_count_word} files carry no key while its own "
+        f"parenthetical names {len(stated)} ({sorted(stated)}) — the ids are measured "
+        "against the vault above, so the number is the half that has gone stale")
+    bumped = " ".join(section.split()).replace(
+        f"{stated_count_word} files that carry none",
+        f"{stated_count + 1} files that carry none", 1)
+    assert _keyless_count_stated(bumped)[0] == stated_count + 1, (
+        "rewriting the number left the reader's count unchanged, so the count is being "
+        "matched on the phrase and not on the number beside it")
     assert re.search(r"no key is retired at\s+`_DEFAULT_MAX_RETRIES`", section), (
         "the page does not say a key-less file is retired AT the default it "
         "shows, which is the sentence the other four clauses exist to make true")
