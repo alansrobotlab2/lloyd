@@ -35,15 +35,41 @@ precision at a cut, and whether the learned probability means anything. The
 report publishes that bias in `caveats` rather than burying it, because whether
 it bounds or voids the conclusion is a ruling this script does not make.
 
+Where the features come from, and why that changed (#4876)
+-----------------------------------------------------------
+A score needs a feature vector, and for the first month of this eval's life the
+only place a pair's eight numbers survived was the DATED candidate log — a file
+the retention sweep deletes at 30 days, and a file this script reads exactly one
+of (the newest). Every judgment therefore had an expiry date: the cache spans
+`judged_at` 2026-09-30 → 2026-12-02 while the oldest surviving log is 2026-11-04,
+which is why the 2026-12-03 report already says `unjoined: 40` and why 28 of
+those 40 were still living on borrowed time in a log that had not been swept yet.
+Since #4876 the pass writes the vector into the verdict row itself, at judge
+time, and this eval prefers it (`labels.from_cache`); the dated-log join is the
+fallback for the 1,487 rows written before that change (`labels.from_log`). A row
+carrying its features is also the only copy that survives, because
+`semantic-verdicts-pairs.jsonl` is in the sweep's `MEMORY_GRAPH_HELD_NAMES` while
+the logs are in its `MEMORY_GRAPH_DATED_GLOBS`.
+
+The report is written under ONE name: `merge-matcher-eval-latest.json`. It used to
+be written twice, once dated, which made the family unaged (no sweep pattern
+matches `merge-matcher-eval-*`) while looking aged — and the baseline clause 6 of
+#4876 pins is a literal in `tests/test_merge_matcher_eval.py`, never a re-read of
+an artifact that can move or be deleted.
+
 Usage
 -----
-    # writes merge-matcher-eval-<UTC date>.json + …-latest.json
+    # writes merge-matcher-eval-latest.json (one name; see above)
     /home/alansrobotlab/lloyd/.venvs/lloyd/bin/python \
         scripts/memory/eval_merge_matcher.py
 
     # against a fixture pool, nowhere near live _pipeline data
     … scripts/memory/eval_merge_matcher.py --pool-dir /tmp/fixture \
         --out-dir /tmp/fixture-out --n-inits 3
+
+    # the regression bar #4876 clause 6 states, against the live store: exits 1
+    # and names the arm if any AUC moves more than 1e-4 off BASELINE_AUC
+    … scripts/memory/eval_merge_matcher.py --check-baseline
 
 Nothing here imports the resolution pass, its classifier or the kg store: the
 pair dict the pass already writes (`jaccard`, `shares_stem`, `shared_neighbors`,
@@ -61,6 +87,39 @@ from pathlib import Path
 
 import numpy as np
 
+#: The 2026-12-03 live run's three arm AUCs, as LITERALS, and the tolerance
+#: `--check-baseline` enforces. Pinned in code rather than re-read from
+#: `merge-matcher-eval-latest.json`, because that file is rewritten by every run
+#: and the dated copy is going away (#4876 clause 4): a regression clause pointed
+#: at a mutable artifact reads the next legitimate run as a regression.
+#: `tests/test_merge_matcher_eval.py::BASELINE_2026_12_03` is the clause-6 record
+#: and a test pins that the two agree.
+BASELINE_AUC = {"incumbent": 0.566768, "learned": 0.533170,
+                "degree_ablation": 0.514515}
+BASELINE_AUC_TOL = 1e-4
+
+
+def auc_drift(arms_auc: dict, baseline: dict | None = None,
+              tol: float | None = None) -> dict:
+    """Arms whose AUC is not within `tol` of the pinned baseline; empty means the
+    run reproduces it.
+
+    An arm that is absent, or whose AUC is None (a one-class holdout gives
+    `auc_score` nothing to rank), counts as drift: an arm that stopped computing
+    is exactly the regression worth catching, and None must never compare equal to
+    a number.
+    """
+    baseline = BASELINE_AUC if baseline is None else baseline
+    tol = BASELINE_AUC_TOL if tol is None else tol
+    out: dict[str, dict] = {}
+    for name, want in baseline.items():
+        got = (arms_auc or {}).get(name)
+        if got is None or abs(float(got) - want) > tol:
+            out[name] = {"auc": got, "baseline": want,
+                         "delta": None if got is None else round(float(got) - want, 6)}
+    return out
+
+
 ROOT = Path(__file__).resolve().parent.parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
@@ -74,7 +133,11 @@ CANDIDATE_GLOB = "semantic-entity-candidates-*.jsonl"
 VERDICT_CACHE_NAME = "semantic-verdicts-pairs.jsonl"
 REPORT_STEM = "merge-matcher-eval"
 
-SCHEMA = "lloyd.merge_matcher_eval.v1"
+# v2 (#4876): `labels` gains `from_cache` / `from_log` /
+# `pairs_with_stored_features`, every scored row gains a `feat_source`, and
+# `inputs.report_written_to` loses its `dated` key. Same numbers as v1 for any
+# store whose rows carry no features.
+SCHEMA = "lloyd.merge_matcher_eval.v2"
 ITEM = 4795
 
 #: The incumbent ordering, restated here ONLY so the two arms are scored on the
@@ -214,6 +277,12 @@ def load_verdicts(path: Path) -> tuple[dict[tuple[str, str], dict], dict]:
         "unparseable_rows": bad,
         "rows_without_names": missing_names,
         "distinct_pairs": len(by_pair),
+        # Rows counting toward `verdict_rows` (so including ones a later row for the
+        # same pair supersedes) that carry their own feature vector — the #4876
+        # progress meter: this only grows as judgments are made, and a pair with no
+        # vector is one whose label still depends on a log the sweep deletes.
+        "rows_with_stored_features": sum(1 for rec in rows
+                                         if stored_feats(rec) is not None),
     }
     return by_pair, stats
 
@@ -224,52 +293,87 @@ def load_verdicts(path: Path) -> tuple[dict[tuple[str, str], dict], dict]:
 
 def join_verdicts_to_pool(pool: list[dict], verdicts: dict[tuple[str, str], dict]
                           ) -> tuple[list[dict], dict, list[dict]]:
-    """Attach a verdict to every pool pair that still regenerates.
+    """Attach a verdict to every pair the eval can put a feature vector on.
 
     Returns ``(joined, labels, unjoined)``. A pair is *joined* when its unordered
     name pair is in the verdict cache AND that row carries a verdict this eval can
-    put on the binary target; the joined rows carry a `verdict` and a binary `y`
-    (1 for `same`, 0 for `related` and `distinct`).
+    put on the binary target; the joined rows carry a `verdict`, a binary `y`
+    (1 for `same`, 0 for `related` and `distinct`), and a `feat_source` saying
+    where the eight numbers that get scored came from:
 
-    Two kinds of verdict row therefore score nothing, and they are counted apart
-    because they mean different things. `unjoined` is a verdict whose pair no
-    longer regenerates in the newest candidate log: no feature vector exists, so
-    scoring it would mean inventing one, and an unjoinable pair quietly filed as a
-    negative is a free AUC point. A row whose verdict string is outside
-    `same/related/distinct` is `pool_pairs_with_unusable_verdict`: the pair is
-    there, the label simply does not answer this question.
+    * `cache` — the verdict row's own `feats` (#4876), which wins even when the
+      pair is also in the pool. The vector is a snapshot of the graph AT JUDGE
+      TIME, and the label is about that judgment: the pool is regenerated weekly,
+      so `min(shared_neighbors, 10) * 0.3` would otherwise move the incumbent score
+      of a pair nobody re-judged. The pool row still travels with it, so
+      `stored_score_mismatches` can still check the log's own arithmetic.
+    * `log` — the pre-#4876 path: the newest dated candidate log's row, which is
+      every row written before the pass started storing features (all 1,487 of
+      them as at 2026-12-04).
+
+    Two kinds of verdict row score nothing, and they are counted apart because they
+    mean different things. `unjoined` is a verdict with neither a usable stored
+    vector nor a pair in the newest log: no feature vector exists, so scoring it
+    would mean inventing one, and an unjoinable pair quietly filed as a negative is
+    a free AUC point. A row whose verdict string is outside `same/related/distinct`
+    is `pairs_with_unusable_verdict`: the judgment exists, the label simply does not
+    answer this question. It is counted over the cache, not over the pool, since
+    #4876 — a stored vector means the pair scores whether or not it still
+    regenerates, so pool membership is no longer the right frame for it.
     """
+    by_key = {pair_key(row["a"], row["b"]): row
+              for row in pool
+              if isinstance(row.get("a"), str) and isinstance(row.get("b"), str)
+              and row["a"] != row["b"]}
+
     joined: list[dict] = []
-    seen: set[tuple[str, str]] = set()
+    joined_keys: set[tuple[str, str]] = set()
+    from_cache = 0
     unusable = 0
-    for row in pool:
-        a, b = row.get("a"), row.get("b")
-        if not isinstance(a, str) or not isinstance(b, str) or a == b:
-            continue
-        key = pair_key(a, b)
-        rec = verdicts.get(key)
-        if rec is None:
-            continue
+    for key, rec in sorted(verdicts.items()):
         verdict = str(rec.get("verdict", "")).strip().lower()
         if verdict not in ("same", "related", "distinct"):
             unusable += 1
             continue
-        seen.add(key)
-        joined.append({**row, "verdict": verdict, "y": 1 if verdict == "same" else 0})
+        feats = stored_feats(rec)
+        if feats is None:
+            pool_row = by_key.get(key)
+            if pool_row is None:
+                # No vector of its own and no row in the log: NOTHING can be
+                # scored, so it stays out of `joined_keys` and lands in `unjoined`
+                # below. A pair marked joined here would be an unlabelled hole in
+                # the matrix counted as a label.
+                continue
+            feats = {k: pool_row[k] for k in PAIR_FEATURE_KEYS if k in pool_row}
+            source = "log"
+        else:
+            from_cache += 1
+            source = "cache"
+        joined.append({**feats, "a": key[0], "b": key[1], "verdict": verdict,
+                       "y": 1 if verdict == "same" else 0, "feat_source": source})
+        joined_keys.add(key)
 
     per_class = {"same": 0, "related": 0, "distinct": 0}
     for row in joined:
         per_class[row["verdict"]] += 1
+    from_log = len(joined) - from_cache
 
     unjoined = [{"a": k[0], "b": k[1], "verdict": v.get("verdict")}
                 for k, v in sorted(verdicts.items())
-                if k not in seen and str(v.get("verdict", "")).strip().lower()
+                if k not in joined_keys and str(v.get("verdict", "")).strip().lower()
                 in ("same", "related", "distinct")]
     labels = {
         "joined": per_class,
         "joined_total": len(joined),
+        # Where the scored features came from (#4876). `from_cache` can only grow:
+        # every verdict row that carries its own vector stops depending on a file
+        # the retention sweep deletes at 30 days. `unjoined` is what is left.
+        "from_cache": from_cache,
+        "from_log": from_log,
+        "pairs_with_stored_features": sum(1 for v in verdicts.values()
+                                          if stored_feats(v) is not None),
         "unjoined": len(unjoined),
-        "pool_pairs_with_unusable_verdict": unusable,
+        "pairs_with_unusable_verdict": unusable,
         "positives": per_class["same"],
         "negatives": per_class["related"] + per_class["distinct"],
         "binary_target": {
@@ -314,6 +418,54 @@ def _num(row: dict, key: str, default: float = 0.0) -> float:
         return float(v)
     except (TypeError, ValueError):
         return default
+
+
+#: The eight per-pair numbers `select_candidates` computes and the judge saw
+#: before it ruled. #4876 has the pass store them on the verdict row under
+#: `feats`; this is the contract the reader enforces, and a vector missing ANY of
+#: them is not a feature row. The names are duplicated rather than shared: the
+#: writer, `scripts/memory/semantic-entity-resolution.py`, has hyphens in its
+#: filename and so cannot be loaded from here as a module.
+#: `tests/test_semantic_verdict_features.py` pins the two tuples against each
+#: other so a rename on one side fails a test instead of silently leaving the
+#: other side reading nothing.
+PAIR_FEATURE_KEYS = ("jaccard", "shares_stem", "shared_neighbors",
+                     "deg_a", "deg_b", "facts_a", "facts_b", "score")
+
+
+def stored_feats(verdict: dict):
+    """The feature vector a verdict row carries, or None when it carries none.
+
+    #4876 stores the vector at judge time because the dated candidate log — the
+    only other place these eight numbers existed, and the only one this eval reads
+    — is deleted at 30 days while the verdict cache is held by the same sweep.
+    Reading it back is deliberately strict: every key present and numeric
+    (`shares_stem` bool-or-numeric), or this returns None and the caller falls
+    back to the log join. A half-vector scored as a feature row would be a free
+    AUC point bought by inventing a term, the same error as scoring a pair the
+    join cannot reach.
+
+    A bool in a numeric slot is refused rather than coerced: `True` passes for `1`
+    in Python, so a stray boolean in `deg_a` would read as a degree instead of
+    failing.
+    """
+    raw = verdict.get("feats")
+    if not isinstance(raw, dict):
+        return None
+    out: dict[str, object] = {}
+    for key in PAIR_FEATURE_KEYS:
+        if key not in raw:
+            return None
+        val = raw[key]
+        if key == "shares_stem":
+            if not isinstance(val, (bool, int, float)):
+                return None
+            out[key] = bool(val)
+            continue
+        if isinstance(val, bool) or not isinstance(val, (int, float)):
+            return None
+        out[key] = float(val)
+    return out
 
 
 def dice_neighbors(row: dict) -> float:
@@ -868,25 +1020,32 @@ def build_report(*, pool_dir: Path, verdict_cache: Path | None = None,
 
 
 def default_report_paths(out_dir: Path, now: datetime | None = None) -> dict:
-    """Dated report plus a stable-name copy, both under `out_dir`.
+    """The one name this eval writes, under `out_dir`.
 
-    The dated name is deliberately not `semantic-*-<date>.jsonl`: the retention
-    sweep's memory-graph row deletes exactly those three dated families at 30
-    days, and the `-latest.json` copy is what the owed-check ruling can still
-    read after the dated one is swept.
+    It used to return a `dated` entry as well, and that copy is what #4876 clause 4
+    removes. A dated `merge-matcher-eval-<date>.json` was the worst of both: no
+    pattern in the retention sweep's `MEMORY_GRAPH_DATED_GLOBS` matches this stem,
+    so the family was genuinely UNAGED (it accumulated and nothing deleted it),
+    while the name LOOKED ageable enough that a test fnmatched it against a
+    hand-written `semantic-*-????-??-??.jsonl` pattern and passed green. The fix is
+    to stop emitting the name, not to widen that tuple — `MEMORY_GRAPH_DATED_GLOBS`
+    is pinned to exactly the three `semantic-*` families by
+    `tests/test_retention_sweep.py`, on the 2026-11-27 ruling that this store's
+    reach covers nothing else.
+
+    What the report's own date is for stays inside it: `generated_at_utc` and
+    `inputs.candidate_log` name the week that produced the numbers. `now` remains a
+    parameter and stays unused, so no caller has to learn which fields stopped
+    needing a clock.
     """
-    stamp = (now or datetime.now(timezone.utc)).strftime("%Y-%m-%d")
-    return {
-        "dated": Path(out_dir) / f"{REPORT_STEM}-{stamp}.json",
-        "latest": Path(out_dir) / f"{REPORT_STEM}-latest.json",
-    }
+    return {"latest": Path(out_dir) / f"{REPORT_STEM}-latest.json"}
 
 
 def write_report(report: dict, out_dir: Path, now: datetime | None = None) -> dict:
     paths = default_report_paths(Path(out_dir), now)
     Path(out_dir).mkdir(parents=True, exist_ok=True)
     text = json.dumps(report, indent=2, sort_keys=False, ensure_ascii=False)
-    for key in ("dated", "latest"):
+    for key in ("latest",):
         Path(paths[key]).write_text(text + "\n", encoding="utf-8")
     return {k: str(v) for k, v in paths.items()}
 
@@ -905,6 +1064,11 @@ def main(argv: list[str] | None = None) -> int:
                     help="the pair count a weekly run can afford to judge")
     ap.add_argument("--n-inits", type=int, default=4)
     ap.add_argument("--quiet", action="store_true")
+    ap.add_argument("--check-baseline", action="store_true",
+                    help=f"exit non-zero if any arm AUC moves more than "
+                         f"{BASELINE_AUC_TOL} from the pinned 2026-12-03 run; the "
+                         f"report is still written, because a run that fails a bar "
+                         f"must leave its own numbers behind")
     args = ap.parse_args(argv)
 
     report = build_report(pool_dir=Path(args.pool_dir),
@@ -914,8 +1078,8 @@ def main(argv: list[str] | None = None) -> int:
     paths = default_report_paths(Path(args.out_dir))
     report["inputs"]["report_written_to"] = {k: str(v) for k, v in paths.items()}
     written = write_report(report, Path(args.out_dir))
+    arms = report.get("arms", {})
     if not args.quiet:
-        arms = report.get("arms", {})
         labels = report.get("labels", {})
         print(json.dumps({
             "report": written,
@@ -925,6 +1089,19 @@ def main(argv: list[str] | None = None) -> int:
             "auc_spread": arms.get("learned", {}).get("auc_spread", {}).get("max_minus_min"),
             "auc_degree_ablation": arms.get("degree_ablation", {}).get("auc"),
         }, indent=2))
+    if args.check_baseline:
+        got = {k: arms.get(k, {}).get("auc") for k in BASELINE_AUC}
+        drift = auc_drift(got)
+        # Printed even under --quiet: an exit code alone does not say WHICH arm
+        # moved, and this flag exists to be re-run by a future session that was not
+        # here for the run.
+        print(json.dumps({"arms": got, "baseline_auc": BASELINE_AUC,
+                          "baseline_tol": BASELINE_AUC_TOL,
+                          "baseline_drift": drift}, sort_keys=True))
+        if drift:
+            print(f"[FAIL] {len(drift)} arm(s) moved more than {BASELINE_AUC_TOL} from "
+                  f"the pinned baseline: {sorted(drift)}", file=sys.stderr)
+            return 1
     return 0
 
 

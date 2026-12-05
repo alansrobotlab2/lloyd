@@ -703,6 +703,30 @@ def load_verdict_cache(path: Path = VERDICT_CACHE) -> dict[str, dict]:
     return cache
 
 
+#: The eight per-pair numbers `select_candidates` computes for a pair, which are
+#: also the eight the judge was shown before it ruled. #4876 stores them on the
+#: verdict row under `feats`. The names are duplicated, not imported, from
+#: `scripts/memory/eval_merge_matcher.py` (that side cannot import this file: the
+#: module name has hyphens), and `tests/test_semantic_verdict_features.py` pins the
+#: two tuples against each other so they cannot drift apart silently.
+PAIR_FEATURE_KEYS = ("jaccard", "shares_stem", "shared_neighbors",
+                     "deg_a", "deg_b", "facts_a", "facts_b", "score")
+
+
+def pair_feature_vector(pair: dict) -> dict | None:
+    """The pair's feature vector in `PAIR_FEATURE_KEYS` order, or None.
+
+    None means the candidate row did not carry every key, and then NO `feats` is
+    written rather than a partial one: the eval's reader refuses an incomplete
+    vector and falls back to the dated-log join, which is the honest outcome. A
+    partial vector stored as if it were complete would let a missing `deg_b` score
+    as a zero.
+    """
+    if not all(k in pair for k in PAIR_FEATURE_KEYS):
+        return None
+    return {k: pair[k] for k in PAIR_FEATURE_KEYS}
+
+
 def append_verdict(rec: dict, path: Path = VERDICT_CACHE) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a", encoding="utf-8") as f:
@@ -1709,9 +1733,23 @@ def main() -> int:
                 print(f"  [{i}/{len(candidates)}] ERROR  {pair['a']!r} vs {pair['b']!r}: {j}")
                 continue
             judged_at = datetime.now(timezone.utc).isoformat()
-            append_verdict({"key": key, "a": pair["a"], "b": pair["b"],
-                            "def_a": hash_a, "def_b": hash_b,
-                            "judged_at": judged_at, **j})
+            verdict_row = {"key": key, "a": pair["a"], "b": pair["b"],
+                           "def_a": hash_a, "def_b": hash_b,
+                           "judged_at": judged_at, **j}
+            # #4876: the feature vector the judge was shown rides into the cache
+            # row, snapshotted HERE. The judgment is the expensive artifact — one
+            # LLM call per pair, and the only reason any label exists — and its
+            # evidence used to survive only in the dated candidate log, which the
+            # retention sweep deletes at 30 days while holding this very file
+            # (`MEMORY_GRAPH_HELD_NAMES`). Every Sept/Oct verdict was already
+            # unjoinable by the time #4876 measured it: the cache spans judged_at
+            # 2026-09-30 → 2026-12-02 and the oldest surviving log is 2026-11-04.
+            # `scripts/memory/eval_merge_matcher.py` reads `feats` first and joins
+            # the dated log only for rows written before this line existed.
+            feats = pair_feature_vector(pair)
+            if feats is not None:
+                verdict_row["feats"] = feats
+            append_verdict(verdict_row)
             cache[key] = j
             verdict = j["verdict"]
             conf = j["confidence"]

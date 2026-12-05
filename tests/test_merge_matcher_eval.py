@@ -43,6 +43,7 @@ imports no modelling library beyond numpy.
 from __future__ import annotations
 
 import fnmatch
+import importlib.util
 import json
 import os
 import re
@@ -135,10 +136,26 @@ GONE_ROW = _row("Zeta Note", "Zeta Notes", 0.8, True, 5, 6, 6)
 POOL_ROWS = POS_ROWS + NEG_ROWS + UNLAB_POS + UNLAB_NEG + [ZERO_EDGE, MAYBE_ROW]
 
 
-def _verdict_row(a, b, verdict, confidence=0.9, judged_at="2026-11-30T10:00:00+00:00"):
-    return {"a": a, "b": b, "verdict": verdict, "confidence": confidence,
-            "def_a": "aaa", "def_b": "bbb", "key": f"{a}|{b}",
-            "reason": "fixture", "judged_at": judged_at}
+def _verdict_row(a, b, verdict, confidence=0.9, judged_at="2026-11-30T10:00:00+00:00",
+                 feats=None):
+    """One cache row, shaped exactly like the rows on disk today.
+
+    `feats` is the vector #4876 adds: the pass's own eight per-pair numbers,
+    written at judge time. Absent by default because every number the rest of
+    this file hand-counts (16 joined, 1 unjoined, incumbent AUC 0.85) is the
+    pre-#4876 log-join figure, and the fallback path has to keep producing it.
+    """
+    row = {"a": a, "b": b, "verdict": verdict, "confidence": confidence,
+           "def_a": "aaa", "def_b": "bbb", "key": f"{a}|{b}",
+           "reason": "fixture", "judged_at": judged_at}
+    if feats is not None:
+        row["feats"] = feats
+    return row
+
+
+def _feats(row: dict) -> dict:
+    """The vector the pass would have stored for this pool row, in its key order."""
+    return {k: row[k] for k in emm.PAIR_FEATURE_KEYS}
 
 
 def _write(store: Path, name: str, rows: list[dict]) -> Path:
@@ -205,7 +222,7 @@ def test_join_is_on_the_unordered_pair_and_the_newest_row_wins(store):
 
 def test_unusable_verdict_string_is_not_counted_as_unjoined(store):
     labels = emm.build_report(pool_dir=store, slice_size=2000, n_inits=3)["labels"]
-    assert labels["pool_pairs_with_unusable_verdict"] == 1
+    assert labels["pairs_with_unusable_verdict"] == 1
     assert labels["unjoined"] == 1
     assert "Hyperparam" not in json.dumps(labels["unjoined_pairs"])
 
@@ -235,6 +252,134 @@ def test_unjoinable_pairs_are_excluded_from_both_arms(report):
         assert report["arms"][arm]["n"] == labels["joined_total"] == len(scored)
 
 
+# --- #4876: the feature vector travels inside the verdict row ----------------
+#
+# Why this exists, measured on the live store 2026-12-04: the cache spans
+# `judged_at` 2026-09-30 → 2026-12-02 (1,487 rows) while the eval reads exactly
+# ONE candidate log — the newest dated one — and the oldest surviving log is
+# 2026-11-04. So every Sept/Oct judgment is scored only if the pair happens to
+# regenerate in this week's pool, and the report already says `unjoined: 40`.
+# Those 40 are the leading edge, not the size of the hole.
+
+def test_with_no_stored_vector_every_join_is_a_log_join(store):
+    """The pre-#4876 path, still the live reality for all 1,487 rows on disk."""
+    labels = emm.build_report(pool_dir=store, slice_size=2000, n_inits=3)["labels"]
+    assert labels["from_cache"] == 0
+    assert labels["from_log"] == labels["joined_total"] == 16
+    assert labels["unjoined"] == 1
+    assert labels["pairs_with_stored_features"] == 0
+
+
+def test_a_stored_vector_is_preferred_and_counted_apart_from_a_log_join(store):
+    rows = [_verdict_row(r["a"], r["b"], v, feats=_feats(r)) for v, r in VERDICTS]
+    _write(store, emm.VERDICT_CACHE_NAME, rows)
+    pool, _ = emm.read_jsonl(store / NEWEST)
+    verdicts, _ = emm.load_verdicts(store / emm.VERDICT_CACHE_NAME)
+    joined, labels, unjoined = emm.join_verdicts_to_pool(pool, verdicts)
+    assert unjoined == []
+    assert labels["joined_total"] == 16
+    assert labels["from_cache"] == 16 and labels["from_log"] == 0
+    assert labels["pairs_with_stored_features"] == 16
+    # The two counts are not asserted as constants of this fixture: they are
+    # cross-checked against the marker each joined row carries, so a labels block
+    # that disagreed with the rows it was counted from fails here.
+    assert labels["from_cache"] == sum(1 for r in joined if r["feat_source"] == "cache")
+    assert labels["from_log"] == sum(1 for r in joined if r["feat_source"] == "log")
+    assert labels["from_cache"] + labels["from_log"] == labels["joined_total"]
+    assert labels["joined"] == {"same": 6, "related": 5, "distinct": 5}
+
+
+def test_the_stored_vector_is_the_one_scored_not_the_newer_pool_row(store):
+    """Features are a snapshot OF the judgment, so a stored vector beats the log.
+
+    The pair is judged once; the pool is regenerated weekly from whatever the
+    graph looks like then. `min(shared_neighbors, 10) * 0.3` therefore moves the
+    incumbent score of a pair nobody re-judged — here from 7.0 to 4.3 on a shared
+    count that fell 12 → 1. The vector the judge saw is the one the label means.
+    """
+    fell = _row("Alpha Model", "Alpha Model V2", 1.0, True, 1, 7, 9, 3, 2)
+    assert emm.incumbent_score(fell) == pytest.approx(4.3)
+    _write(store, NEWEST, [fell] + [r for r in POOL_ROWS if r is not POS_ROWS[0]])
+    _write(store, emm.VERDICT_CACHE_NAME,
+           [_verdict_row(POS_ROWS[0]["a"], POS_ROWS[0]["b"], "same",
+                         feats=_feats(POS_ROWS[0]))])
+    pool, _ = emm.read_jsonl(store / NEWEST)
+    verdicts, _ = emm.load_verdicts(store / emm.VERDICT_CACHE_NAME)
+    joined, labels, unjoined = emm.join_verdicts_to_pool(pool, verdicts)
+    assert len(joined) == 1 and unjoined == []
+    assert joined[0]["feat_source"] == "cache"
+    assert joined[0]["shared_neighbors"] == 12, "the log's newer count won"
+    assert emm.incumbent_score(joined[0]) == pytest.approx(7.0)
+
+
+def test_the_labelled_head_survives_its_candidate_log_being_gone(store):
+    """The whole point of #4876: the matrix must not decay with the 30-day log.
+
+    Every labelled pair is taken out of the newest log — the state the retention
+    sweep reaches in January for today's head — and each verdict row carries its
+    vector instead. The head is still 6 positives and 10 negatives, and the
+    incumbent's AUC is still the 0.85 hand-counted at the top of this file,
+    counted now from the rows rather than from the log.
+    """
+    _write(store, NEWEST, [r for r in POOL_ROWS
+                           if r not in POS_ROWS and r not in NEG_ROWS])
+    _write(store, emm.VERDICT_CACHE_NAME,
+           [_verdict_row(r["a"], r["b"], v, feats=_feats(r)) for v, r in VERDICTS]
+           + [_verdict_row(MAYBE_ROW["a"], MAYBE_ROW["b"], "maybe",
+                           feats=_feats(MAYBE_ROW))])
+    report = emm.build_report(pool_dir=store, slice_size=2000, n_inits=3)
+    labels = report["labels"]
+    assert labels["joined_total"] == 16
+    assert labels["unjoined"] == 0 and labels["unjoined_pairs"] == []
+    assert labels["from_cache"] == 16 and labels["from_log"] == 0
+    assert labels["pairs_with_unusable_verdict"] == 1, \
+        "the `maybe` pair is still in the pool and still has no usable label"
+    assert labels["positives"] == 6 and labels["negatives"] == 10
+    assert report["arms"]["incumbent"]["auc"] == pytest.approx(0.85, abs=1e-6), \
+        "a head scored from stored features must not move the log-join AUC"
+    # 72 unlabelled pairs remain in the pool and NONE of them is in the head, so
+    # the fit sees all of them — the head leaving the pool cannot starve the fit.
+    assert report["pool"]["pairs"] == 72 and report["fit"]["fit_pairs"] == 72
+    still_in_pool = {emm.pair_key(r["a"], r["b"]) for r in POOL_ROWS
+                     if r not in POS_ROWS and r not in NEG_ROWS}
+    assert not [p for p in report["scored_pairs"]
+                if emm.pair_key(p["a"], p["b"]) in still_in_pool], \
+        "a pair scored from its row was also counted as an unlabelled pool pair"
+
+
+def test_an_incomplete_stored_vector_falls_back_to_the_log_join(store):
+    """A row missing one of the eight scores nothing: half a vector is not a
+    feature row, and inventing the missing term would be the free AUC point this
+    eval already refuses for an unjoinable pair."""
+    partial = {k: v for k, v in _feats(POS_ROWS[0]).items() if k != "deg_b"}
+    assert len(partial) == 7
+    _write(store, emm.VERDICT_CACHE_NAME,
+           [_verdict_row(POS_ROWS[0]["a"], POS_ROWS[0]["b"], "same", feats=partial)])
+    pool, _ = emm.read_jsonl(store / NEWEST)
+    verdicts, stats = emm.load_verdicts(store / emm.VERDICT_CACHE_NAME)
+    assert stats["rows_with_stored_features"] == 0
+    joined, labels, _unjoined = emm.join_verdicts_to_pool(pool, verdicts)
+    assert labels["from_cache"] == 0 and labels["from_log"] == 1
+    assert joined[0]["feat_source"] == "log"
+    assert joined[0]["deg_b"] == 9, "the pool's value, not a silently invented one"
+
+
+def test_stored_feats_accepts_only_a_complete_all_numeric_vector():
+    good = _feats(POS_ROWS[0])
+    parsed = emm.stored_feats({"feats": good})
+    assert parsed is not None
+    assert parsed["jaccard"] == pytest.approx(1.0)
+    assert parsed["shares_stem"] is True
+    assert parsed["shared_neighbors"] == 12
+    for bad in ({"feats": {k: v for k, v in good.items() if k != "facts_b"}},
+                {"feats": {**good, "jaccard": "high"}},
+                {"feats": {**good, "deg_a": True}},
+                {"feats": "jaccard=1.0"},
+                {"feats": None},
+                {}):
+        assert emm.stored_feats(bad) is None, f"{bad} was accepted as a feature row"
+
+
 # --- clause 2: the EM arm ----------------------------------------------------
 
 def test_feature_bands_are_the_published_ordinal_bins():
@@ -243,8 +388,10 @@ def test_feature_bands_are_the_published_ordinal_bins():
     assert set(bands) == set(emm.FEATURE_EDGES)
     counts = emm.band_counts()
     assert counts["jaccard"] == len(emm.FEATURE_EDGES["jaccard"]) == 6
-    for name, idx in bands.items():
-        assert idx.min() >= 0 and idx.max() < counts[name]
+    # The range-over-every-band assert the #4795 review flagged as unfalsifiable is
+    # gone (#4876 clause 5): `feature_bands` clips at `counts[name] - 1` by
+    # construction, so `idx.max() < counts[name]` could not fail for any input.
+    # What CAN fail is the per-index arithmetic below.
     # left-closed bands: jaccard 1.0 is the top band, 0.5 the middle, 0.0 the floor
     assert bands["jaccard"][0] == 5      # Alpha Model, jaccard 1.0
     assert bands["jaccard"][2] == 2      # Qwen3 TTS, jaccard 0.5
@@ -262,9 +409,14 @@ def test_em_fit_runs_at_least_three_inits_and_reports_the_auc_spread(report):
     assert spread["inits"] == report["fit"]["n_inits"] == len(spread["aucs"])
     assert spread["max_minus_min"] == pytest.approx(spread["max"] - spread["min"],
                                                     abs=1e-5)
-    assert spread["max"] >= spread["min"]
-    # the headline AUC is the AUC of one of the inits, not of a fifth fit nobody ran
-    assert learned["auc"] in spread["aucs"]
+    # `spread["max"] >= spread["min"]` was the review's second unfalsifiable
+    # assert — a min/max tautology — and is dropped (#4876 clause 5). The
+    # arithmetic identity above and the two `selected_init` identities below are
+    # the parts of this test that can actually fail.
+    # The review's third unfalsifiable lived here: `learned["auc"] in
+    # spread["aucs"]` cannot fail, because `auc_spread` is built from the per-init
+    # AUCs and the headline is one of them by construction (#4876 clause 5 drops it).
+    # The identity below is the falsifiable form of the same claim.
     # and it is the init EM picked by likelihood
     assert spread["aucs"][report["fit"]["selected_init"]] == learned["auc"]
     assert report["fit"]["logliks"][report["fit"]["selected_init"]] == max(
@@ -409,6 +561,40 @@ def test_calibration_puts_positives_in_a_higher_band_than_the_negatives(report):
     assert high > low, "a probability that orders the classes backwards is not calibrated"
 
 
+def _retention_sweep():
+    """The sweep module, loaded to READ its dated-globs tuple (#4876 clause 5).
+
+    The assertion this replaces fnmatched the report name against a pattern
+    hand-written into this file, and so passed green while `merge-matcher-eval-*`
+    was genuinely unaged: `semantic-*-????-??-??.jsonl` cannot match it no matter
+    what the sweep begins deleting. Read the tuple instead — and read it only.
+    `tests/test_retention_sweep.py::test_the_entity_merges_ruling_bound_no_glob_and_moved_no_horizon`
+    owns it and pins it to exactly the three `semantic-*` families; widening it to
+    catch this report is the branch #4876 clause 4 does NOT take.
+    """
+    path = ROOT / "scripts" / "groundskeeper" / "retention-sweep.py"
+    spec = importlib.util.spec_from_file_location("retention_sweep_for_merge_eval",
+                                                  str(path))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_the_report_name_is_outside_the_families_the_sweep_deletes():
+    rs = _retention_sweep()
+    names = [p.name for p in emm.default_report_paths(emm.POOL_DIR).values()]
+    assert names == ["merge-matcher-eval-latest.json"], \
+        "a second report name appeared; every one it emits owes this test a check"
+    # The dated shape is checked too, as the form a future edit could return to:
+    # a copy named `merge-matcher-eval-<UTC date>.json` sitting beside the store.
+    for name in names + [f"{emm.REPORT_STEM}-2026-12-03.json"]:
+        assert not any(fnmatch.fnmatch(name, g) for g in rs.MEMORY_GRAPH_DATED_GLOBS), (
+            f"{name} is now inside the memory-graph store's "
+            f"{rs.MEMORY_GRAPH_MAX_AGE_DAYS}-day reach, so the baseline this eval is "
+            "measured against would be deletable ~30 days after landing. The fix is "
+            "to stop emitting the name, not to widen the tuple.")
+
+
 def test_report_is_written_under_pipeline_memory_graph_never_the_repo(
         store, monkeypatch):
     paths = emm.default_report_paths(emm.POOL_DIR)
@@ -417,19 +603,25 @@ def test_report_is_written_under_pipeline_memory_graph_never_the_repo(
         assert p.is_relative_to(PIPELINE_DIR / "memory-graph")
         assert not str(p).startswith(str(ROOT) + "/"), \
             "the report is an artifact: it may not land inside the repo"
-    assert not fnmatch.fnmatch(paths["dated"].name, "semantic-*-????-??-??.jsonl"), \
-        "a name the retention sweep deletes at 30 days cannot hold this artifact"
     assert paths["latest"].name == "merge-matcher-eval-latest.json"
+    assert "dated" not in paths, \
+        "#4876 clause 4: the dated copy is what made this family unaged"
 
     monkeypatch.setattr(emm, "POOL_DIR", store)
     assert emm.main(["--pool-dir", str(store), "--quiet"]) == 0
-    for key in ("dated", "latest"):
-        p = store / paths[key].name
+    for key, p in paths.items():
+        p = store / p.name
         assert p.exists()
         blob = json.loads(p.read_text(encoding="utf-8"))
         assert blob["schema"] == emm.SCHEMA
         assert blob["arms"]["learned"]["auc"] is not None
         assert blob["inputs"]["report_written_to"][key] == str(p)
+    # Nothing else in the store got written: the dated copy is gone from the
+    # emitted set, not merely renamed. (The one dated report already on the live
+    # store is an orphan of the old behaviour and deleting it is out of scope for
+    # a code round.)
+    assert [q.name for q in store.glob(f"{emm.REPORT_STEM}*")] == \
+        ["merge-matcher-eval-latest.json"]
 
 
 # --- clause 5: the degree-bias claim, measured rather than assumed -----------
@@ -486,9 +678,13 @@ def test_eval_leaves_the_live_selection_path_intact():
 
 
 def test_report_declares_what_it_did_not_change(report):
-    assert report["live_selection_path_changed"] is False
-    assert report["apply_tiers_changed"] is False
-    assert report["item"] == 4795
+    """Three of the four asserts here were the #4795 review's unfalsifiables and
+    are dropped (#4876 clause 5): the two `*_changed` flags are literals
+    `build_report` hard-codes to `False`, and `item` is a literal too, so none of
+    the three can fail for any input. The real scope bar on that claim is
+    `test_eval_leaves_the_live_selection_path_intact`, which greps the pass
+    source. What is left — the artifact's own version stamp — fails the moment
+    `SCHEMA` and the report disagree."""
     assert report["schema"] == emm.SCHEMA
 
 
@@ -522,3 +718,70 @@ def test_a_stored_score_that_disagrees_with_the_formula_is_counted(store):
     report = emm.build_report(pool_dir=store, slice_size=2000, n_inits=3)
     assert report["pool"]["stored_score_mismatches"] == 1
     assert emm.stored_score_mismatches(POS_ROWS) == 0
+
+
+# --- #4876 clause 6: the 2026-12-03 live arms, pinned as numbers --------------
+
+#: The three arm AUCs of the 2026-12-03 live run, read out of the report that run
+#: wrote (`merge-matcher-eval-2026-12-03.json`, 1,447 joined pairs over the
+#: 106,767-pair 2026-12-02 pool) and pinned here as LITERALS.
+#:
+#: No test reads them back from disk. The dated file is dated, `-latest.json` is
+#: overwritten by every run, and clause 6 is a claim about a FIXED number — a
+#: regression clause whose baseline is a mutable artifact in `~/lloyd-data` reads
+#: a shipped fix as a regression the first time the artifact moves (the #875 trap,
+#: and here it would move ~30 days after landing if the name ever came inside the
+#: sweep's reach). Re-measure by running:
+#:
+#:     LLOYD_DATA=/home/alansrobotlab/lloyd-data \
+#:       ~/lloyd/.venvs/lloyd/bin/python scripts/memory/eval_merge_matcher.py \
+#:         --pool-dir ~/lloyd-data/_pipeline/memory-graph \
+#:         --out-dir ~/lloyd-data/_pipeline/memory-graph --check-baseline
+#:
+#: which compares the fresh arms against `emm.BASELINE_AUC` and exits non-zero,
+#: naming the arm, on any drift past `emm.BASELINE_AUC_TOL`.
+BASELINE_2026_12_03 = {"incumbent": 0.566768, "learned": 0.533170,
+                       "degree_ablation": 0.514515}
+
+
+def test_the_pinned_baseline_is_the_number_clause_6_names():
+    assert BASELINE_2026_12_03 == {"incumbent": 0.566768, "learned": 0.533170,
+                                   "degree_ablation": 0.514515}
+    assert emm.BASELINE_AUC == BASELINE_2026_12_03
+    assert emm.BASELINE_AUC_TOL == 1e-4
+
+
+def test_auc_drift_is_empty_at_the_baseline_and_names_a_moved_arm():
+    assert emm.auc_drift(BASELINE_2026_12_03) == {}
+    assert emm.auc_drift({**BASELINE_2026_12_03,
+                          "learned": BASELINE_2026_12_03["learned"] + 9e-5}) == {}
+    drift = emm.auc_drift({**BASELINE_2026_12_03,
+                           "incumbent": BASELINE_2026_12_03["incumbent"] + 2e-4})
+    assert list(drift) == ["incumbent"]
+    assert drift["incumbent"]["delta"] == pytest.approx(2e-4, abs=1e-9)
+    assert drift["incumbent"]["baseline"] == 0.566768
+
+
+def test_an_arm_that_cannot_be_scored_is_drift_not_a_match():
+    """A one-class holdout gives `auc_score` nothing to rank and returns None. An
+    arm that stopped computing is exactly the regression clause 6 exists to catch,
+    so it may never compare equal to a number."""
+    drift = emm.auc_drift({**BASELINE_2026_12_03, "learned": None})
+    assert list(drift) == ["learned"]
+    assert drift["learned"]["auc"] is None
+
+
+def test_check_baseline_fails_a_store_that_is_not_the_live_one(store, tmp_path,
+                                                               capsys):
+    """The CLI plumbing, crossed on a fixture: the fixture head's AUCs are nothing
+    like the live ones, so `--check-baseline` must refuse rather than print."""
+    out = tmp_path / "out"
+    assert emm.main(["--pool-dir", str(store), "--out-dir", str(out),
+                     "--n-inits", "3", "--quiet"]) == 0, "no check, no refusal"
+    assert emm.main(["--pool-dir", str(store), "--out-dir", str(out),
+                     "--n-inits", "3", "--quiet", "--check-baseline"]) == 1
+    printed = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert sorted(printed["baseline_drift"]) == ["degree_ablation", "incumbent",
+                                                 "learned"]
+    assert [q.name for q in out.glob(f"{emm.REPORT_STEM}*")] == \
+        ["merge-matcher-eval-latest.json"], "a refused run still publishes"
