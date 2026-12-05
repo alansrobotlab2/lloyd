@@ -21,6 +21,7 @@ tree — the vault autonomy task dir, the `queue` table in `workers.db`,
 writing to any of them. Its fixture arms run against `tmp_path` trees, so the gate sees
 them; the one arm that reads this machine's real stores is marked `live_vault`.
 """
+import gc
 import json
 import pytest
 import subprocess
@@ -705,13 +706,21 @@ def test_a_lock_whose_fact_cannot_move_keeps_the_directory(tmpdir, store):
 #: `git grep` above searches for.
 ROUTE_NAME = SCRIPT.stem
 
-#: The three answers a surface can give. NO_DATA is never CLEAN: an unreadable store
-#: answers a different question from an empty one, and #4780's shape is a green that
-#: cannot fire. A pass-by-absence here would be worse than no check at all, because a
-#: later reader would take it as evidence that somebody looked.
-HIT = "hit"
-CLEAN = "clean"
-NO_DATA = "no_data"
+#: The three answers a surface can give. SCHEDULE_NO_DATA is never SCHEDULE_CLEAN: an
+#: unreadable store answers a different question from an empty one, and #4780's shape is
+#: a green that cannot fire. A pass-by-absence here would be worse than no check at all,
+#: because a later reader would take it as evidence that somebody looked.
+#:
+#: All three carry the `SCHEDULE_` prefix because this module already owns the word
+#: `CLEAN`: `:57` binds `CLEAN = "Nightly Reflection"`, the never-touched control entity
+#: of the older tests. Naming a scan verdict `CLEAN` re-bound that global for the whole
+#: module at import, so those fixture trees were built around an entity literally called
+#: `clean` while reading as though they named the verdict (#4877 defect 1). The prefix is
+#: what keeps the two meanings apart, and `test_the_scan_verdicts_never_rebind_the_control_entity`
+#: is what keeps them apart from now on.
+SCHEDULE_HIT = "hit"
+SCHEDULE_CLEAN = "clean"
+SCHEDULE_NO_DATA = "no_data"
 
 TASK_SURFACE = "vault autonomy task dir"
 QUEUE_SURFACE = "workers queue"
@@ -732,7 +741,7 @@ class SurfaceVerdict:
     read, or `queue row <id> column <name>`. A guard that reports "red" without the
     file or the row makes a person re-run it to learn what it saw.
 
-    `notes` carries what a CLEAN had to be believed on — how many files or rows were
+    `notes` carries what a SCHEDULE_CLEAN had to be believed on — how many files or rows were
     actually read — so a scan over an empty directory cannot be mistaken for a scan
     over a clean one.
     """
@@ -794,26 +803,26 @@ def _hit_bearing_paths(directory, route, pattern="*", recursive=False):
 def _scan_task_dir(directory, route):
     """The vault autonomy task dir: the files the scheduler actually parses.
 
-    Non-recursive `*.md`, mirroring `app/autonomy.py:108`, so a HIT is in a file the
+    Non-recursive `*.md`, mirroring `app/autonomy.py:108`, so a SCHEDULE_HIT is in a file the
     pool could dispatch rather than in a note lying beside it.
     `~/obsidian/autonomy/_archived/` holds 15 retired files that the same glob can
     never reach, so a name there is not a dispatchable schedule: it is REPORTED in
-    `notes` and deliberately not a HIT. Whether it should be is an owed ruling on
+    `notes` and deliberately not a SCHEDULE_HIT. Whether it should be is an owed ruling on
     #4873; what is not owed is a check that goes red over a file nothing reads.
     """
     directory = Path(directory)
     if not directory.is_dir():
-        return SurfaceVerdict(TASK_SURFACE, str(directory), NO_DATA, reason=(
+        return SurfaceVerdict(TASK_SURFACE, str(directory), SCHEDULE_NO_DATA, reason=(
             f"no autonomy task directory at {directory}, so nothing here can say the "
             f"scheduler has no merge task to dispatch"))
     hits, unreadable, read = _hit_bearing_paths(directory, route, "*.md")
     if unreadable:
-        return SurfaceVerdict(TASK_SURFACE, str(directory), NO_DATA, reason=(
+        return SurfaceVerdict(TASK_SURFACE, str(directory), SCHEDULE_NO_DATA, reason=(
             f"cannot read task file(s): {'; '.join(unreadable)}"))
     archived_hits, _archived_unreadable, archived_read = _hit_bearing_paths(
         directory / "_archived", route, "*.md")
     return SurfaceVerdict(
-        TASK_SURFACE, str(directory), HIT if hits else CLEAN, tuple(hits),
+        TASK_SURFACE, str(directory), SCHEDULE_HIT if hits else SCHEDULE_CLEAN, tuple(hits),
         notes=(f"{read} task file(s) read",
                f"_archived: {archived_read} read, {len(archived_hits)} naming the "
                f"route, not dispatchable by app/autonomy.py:108"))
@@ -834,25 +843,25 @@ def _scan_queue(db_path, route):
     db_path = Path(db_path)
     surface, store = QUEUE_SURFACE, str(db_path)
     if not db_path.is_file():
-        return SurfaceVerdict(surface, store, NO_DATA, reason=(
+        return SurfaceVerdict(surface, store, SCHEDULE_NO_DATA, reason=(
             f"no workers database at {db_path}: a read-only open creates nothing, so "
             f"this says the queue was not read, not that it was clean"))
     try:
         conn = sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True)
     except sqlite3.Error as exc:
-        return SurfaceVerdict(surface, store, NO_DATA,
+        return SurfaceVerdict(surface, store, SCHEDULE_NO_DATA,
                               reason=f"cannot open {db_path} read-only: {exc}")
     try:
         text_cols = [str(row[1]) for row in conn.execute('PRAGMA table_info("queue")')
                      if str(row[2]).upper().startswith("TEXT")]
         if not text_cols:
-            return SurfaceVerdict(surface, store, NO_DATA, reason=(
+            return SurfaceVerdict(surface, store, SCHEDULE_NO_DATA, reason=(
                 f"`queue` in {db_path} names no TEXT column, so the table is absent or "
                 f"unreadable and the route's absence from it is unknown"))
         columns = ", ".join(f'"{name}"' for name in text_cols)
         rows = conn.execute(f'SELECT "id", {columns} FROM "queue"').fetchall()
     except sqlite3.Error as exc:
-        return SurfaceVerdict(surface, store, NO_DATA,
+        return SurfaceVerdict(surface, store, SCHEDULE_NO_DATA,
                               reason=f"`queue` unreadable in {db_path}: {exc}")
     finally:
         conn.close()
@@ -860,7 +869,7 @@ def _scan_queue(db_path, route):
             for row in rows
             for name, value in zip(text_cols, row[1:])
             if value is not None and route in str(value)]
-    return SurfaceVerdict(surface, store, HIT if hits else CLEAN, tuple(hits),
+    return SurfaceVerdict(surface, store, SCHEDULE_HIT if hits else SCHEDULE_CLEAN, tuple(hits),
                           notes=(f"{len(rows)} row(s) x {len(text_cols)} TEXT "
                                  f"column(s) read",))
 
@@ -874,14 +883,15 @@ def _scan_installed_tree(surface, directory, route):
     """
     directory = Path(directory)
     if not directory.is_dir():
-        return SurfaceVerdict(surface, str(directory), NO_DATA, reason=(
+        return SurfaceVerdict(surface, str(directory), SCHEDULE_NO_DATA, reason=(
             f"no directory at {directory}, so nothing here can say no unit or program "
             f"is installed"))
     hits, unreadable, read = _hit_bearing_paths(directory, route, recursive=True)
     if unreadable:
-        return SurfaceVerdict(surface, str(directory), NO_DATA, reason=(
+        return SurfaceVerdict(surface, str(directory), SCHEDULE_NO_DATA, reason=(
             f"cannot read file(s): {'; '.join(unreadable)}"))
-    return SurfaceVerdict(surface, str(directory), HIT if hits else CLEAN, tuple(hits),
+    return SurfaceVerdict(surface, str(directory),
+                          SCHEDULE_HIT if hits else SCHEDULE_CLEAN, tuple(hits),
                           notes=(f"{read} file(s) read",))
 
 
@@ -989,12 +999,24 @@ def plant_queue_row(db_path, payload):
     """Append one queue row in the REAL schema, written by the queue's own writer.
 
     `WorkQueue` rather than a hand-rolled `CREATE TABLE` so the columns this scan reads
-    are the ones `workers/queue.py` defines and `enqueue` puts `payload` where a real
+    are the ones `workers/queue.py` defines and `WorkQueue.enqueue` puts `payload` where a real
     job's arguments go. The id it returns is the id the assertions name.
     """
     from workers.queue import WorkQueue
     row_id = WorkQueue(db_path).enqueue("autonomy_task", "kg_maintenance", payload)
     assert row_id is not None, "fixture: the queue coalesced the row it was handed"
+    # Drain the writer's own connection here rather than let the collector decide when.
+    # `WorkQueue._connect` hands back a fresh connection and `WorkQueue.enqueue` takes it as
+    # `with self._lock, self._connect() as conn`, which commits WITHOUT closing — the sqlite3
+    # context manager ends a transaction, it is not a closer — so the enqueue leaves a
+    # live WAL writer behind (measured: `workers.db-wal`/`-shm` exist and the store is 4096
+    # bytes straight after the call). Whenever the collector next gets round to that object
+    # it closes it, and closing the last connection of a WAL store checkpoints the log INTO
+    # the main file and deletes both siblings: the store's bytes change and two names leave
+    # its parent directory, at an instant that depends on how much the run has allocated.
+    # That is what made the store's byte state irreproducible over a tree nothing wrote to.
+    # One collection at the plant moves the mutation to a point the caller controls.
+    gc.collect()
     return row_id
 
 
@@ -1004,6 +1026,26 @@ def schedule_tree(tmp_path):
 
     Everything is under `tmp_path`, so no planted variant below can reach a real task
     file, the live queue, a real unit or a real program conf.
+
+    The queue store is left with one connection HELD OPEN for the length of the test, the
+    way the live `workers.db` always is — a running scheduler owns it. Two reasons, both
+    about the byte comparison in
+    `test_the_scan_writes_no_bytes_and_opens_only_the_queue_read_only`:
+
+    * A WAL-mode store has no `-wal`/`-shm` to compare while nobody holds it (closing the
+      last connection checkpoints and deletes them), so an unheld fixture could not
+      exercise the sibling half of clause 3 at all. One `SELECT` through this connection
+      materialises both, and they stand for the whole test.
+    * While a connection is held, the enqueue connections that `plant_queue_row` drains can
+      close without checkpointing — closing is only a checkpoint when it is the LAST close —
+      so nothing left over from planting can rewrite the store's bytes underneath a node
+      that is comparing them. Measured: with this holder open, a second planted row plus a
+      collection leaves `workers.db` byte-identical and the name set unchanged; with no
+      holder, the same sequence moved the store from 4 096 to 90 112 bytes and deleted both
+      siblings.
+
+    The holder is read-only in effect — one `SELECT`, no DML, no open transaction — and is
+    closed on teardown.
     """
     roots = {"task_dir": tmp_path / "vault" / "autonomy",
              "workers_db": tmp_path / "data" / "workers.db",
@@ -1020,7 +1062,29 @@ def schedule_tree(tmp_path):
     conf_d = roots["supervisor_dir"] / "conf.d"
     conf_d.mkdir(parents=True)
     (conf_d / "lloyd-benign.conf").write_text(BENIGN_CONF, encoding="utf-8")
-    return roots
+    holder = _hold_queue_store(roots["workers_db"])
+    try:
+        yield roots
+    finally:
+        holder.close()
+
+
+def _hold_queue_store(db_path):
+    """Open the queue store and keep it open, so its WAL state is the live one.
+
+    The one `SELECT` is what asks SQLite to build the WAL index: it creates
+    `workers.db-wal` and `workers.db-shm` beside the store and leaves them standing for as
+    long as this connection lives. No DML, and no transaction left open.
+
+    The close on teardown needs no guard. The arms that damage the store on purpose — the
+    one that unlinks it and the one that overwrites it with prose after deleting its
+    `-wal` — both pass with this connection opened over them and closed afterwards, which
+    is the state they are in when the file run is green; a POSIX unlink leaves the open
+    file writable, and there is nothing left in the log for a close to checkpoint.
+    """
+    conn = sqlite3.connect(str(db_path))
+    conn.execute("SELECT count(*) FROM queue").fetchone()
+    return conn
 
 
 def plant_route_everywhere(roots):
@@ -1036,32 +1100,58 @@ def plant_route_everywhere(roots):
 
 
 def _surface_state(roots):
-    """Every path and every byte under the four roots, as one comparable dict."""
+    """Every path and every byte the four roots can answer with, as one comparable dict.
+
+    A directory root is walked and each file under it is carried by content. A FILE root
+    — the queue store — has to be read directly, because `Path(file).rglob("*")` yields
+    nothing: walking it silently dropped `workers.db` out of the before/after comparison,
+    so clause 5 covered three surfaces while claiming four and a byte the scan wrote into
+    the store, or a `-wal` it left behind, passed the check (#4877 defect 2). The store
+    therefore goes in under `"<name>:<filename>"` by its own bytes, and its siblings under
+    their names with a `None` value.
+
+    Names and not bytes for the siblings, deliberately: a legitimate `mode=ro` open of
+    this store leaves `workers.db` and `workers.db-wal` byte-identical but rewrites
+    `workers.db-shm` at the same length (measured 2026-12-04), so byte-comparing the
+    parent directory would turn a reader that did nothing wrong into a red. A created or
+    removed sibling still shows up, which is the only claim the tree can support.
+    """
     state = {}
     for name, root in roots.items():
         root = Path(root)
-        for path in sorted(root.rglob("*")):
-            if path.is_file():
-                state[f"{name}:{path.relative_to(root).as_posix()}"] = path.read_bytes()
+        if root.is_file():
+            state[f"{name}:{root.name}"] = root.read_bytes()
+            for sibling in sorted(root.parent.iterdir()):
+                if sibling != root:
+                    state[f"{name}:{sibling.name}"] = None
+        elif root.is_dir():
+            for path in sorted(root.rglob("*")):
+                if path.is_file():
+                    state[f"{name}:{path.relative_to(root).as_posix()}"] = path.read_bytes()
     return state
 
 
 def test_the_scan_says_clean_for_every_surface_when_nothing_is_planted(schedule_tree):
     """The green half of clause 2, and the anti-vacuity half of clause 1.
 
-    CLEAN has to mean "the files were read and none named the route", so the read-count
+    SCHEDULE_CLEAN has to mean "the files were read and none named the route", so the read-count
     notes are asserted alongside the states: verdicts over 0 files would satisfy a
     states-only assertion while saying nothing, which is #4780's green-that-cannot-fire
     arriving through the fixture instead of through the store.
     """
     scan = unattended_schedule_scan(**schedule_tree)
-    assert [v.state for v in scan.values()] == [CLEAN] * 4, _verdicts(scan)
+    assert [v.state for v in scan.values()] == [SCHEDULE_CLEAN] * 4, _verdicts(scan)
     task, queue = scan[TASK_SURFACE], scan[QUEUE_SURFACE]
     assert "1 task file(s) read" in task.notes, _verdicts(scan)
+    # The whole string, number and all: a prefix-and-suffix pin accepted
+    # "1 row(s) x 1 TEXT column(s) read", which is a reader that picked up 1 of the 14
+    # TEXT columns `WorkQueue` creates and still claimed it had read the queue (#4877
+    # defect 3). 14 is `PRAGMA table_info('queue')` for a store WorkQueue made, and the
+    # live store reports the same 14, so this literal is the schema, not a snapshot.
     queue_notes = " ".join(queue.notes)
-    assert queue_notes.startswith("1 row(s) x ") and queue_notes.endswith(" read"), (
-        f"the queue verdict does not say how much it read: {queue.notes}")
-    assert "TEXT column(s)" in queue_notes, _verdicts(scan)
+    assert queue_notes == "1 row(s) x 14 TEXT column(s) read", (
+        "the queue verdict does not say exactly how much it read — one planted row over "
+        f"the 14 TEXT columns of a WorkQueue schema: {queue.notes}")
 
 
 def test_the_archived_task_files_are_reported_rather_than_counted_as_a_schedule(schedule_tree):
@@ -1070,13 +1160,13 @@ def test_the_archived_task_files_are_reported_rather_than_counted_as_a_schedule(
     `app/autonomy.py:108` globs the task dir NON-recursively, so one of the 15 files
     under `_archived/` can never be dispatched. Going red there would be a check that
     fires on a file nothing reads; saying nothing would be #4780's shape. So the count
-    travels in the verdict, visible to whoever reads it, and the state stays CLEAN.
+    travels in the verdict, visible to whoever reads it, and the state stays SCHEDULE_CLEAN.
     """
     archived = schedule_tree["task_dir"] / "_archived" / "12-a-retired-job.md"
     archived.write_text(ROUTE_TASK_BODY, encoding="utf-8")
     scan = unattended_schedule_scan(**schedule_tree)
     task = scan[TASK_SURFACE]
-    assert task.state == CLEAN, _verdicts(scan)
+    assert task.state == SCHEDULE_CLEAN, _verdicts(scan)
     assert "_archived: 1 read, 1 naming the route, not dispatchable" in " ".join(task.notes), (
         f"the archived hit was not reported separately: {task.notes}")
 
@@ -1089,10 +1179,10 @@ def test_a_task_file_naming_the_route_turns_that_surface_red_and_names_the_file(
     """
     task = plant_task_file(schedule_tree["task_dir"], ROUTE_TASK_BODY)
     scan = unattended_schedule_scan(**schedule_tree)
-    assert scan[TASK_SURFACE].state == HIT, _verdicts(scan)
+    assert scan[TASK_SURFACE].state == SCHEDULE_HIT, _verdicts(scan)
     assert scan[TASK_SURFACE].hits == (task.name,), _verdicts(scan)
     assert [scan[s].state for s in (QUEUE_SURFACE, UNIT_SURFACE, SUPERVISOR_SURFACE)] \
-        == [CLEAN] * 3, _verdicts(scan)
+        == [SCHEDULE_CLEAN] * 3, _verdicts(scan)
 
 
 def test_a_queue_row_carrying_the_route_turns_that_surface_red_and_names_the_row(schedule_tree):
@@ -1100,11 +1190,11 @@ def test_a_queue_row_carrying_the_route_turns_that_surface_red_and_names_the_row
     row_id = plant_queue_row(schedule_tree["workers_db"],
                              {"cmd": "scripts/memory/entity_junk_merge.py --apply"})
     scan = unattended_schedule_scan(**schedule_tree)
-    assert scan[QUEUE_SURFACE].state == HIT, _verdicts(scan)
+    assert scan[QUEUE_SURFACE].state == SCHEDULE_HIT, _verdicts(scan)
     assert scan[QUEUE_SURFACE].hits == (f"queue row {row_id} column payload_json",), (
         _verdicts(scan))
     assert [scan[s].state for s in (TASK_SURFACE, UNIT_SURFACE, SUPERVISOR_SURFACE)] \
-        == [CLEAN] * 3, _verdicts(scan)
+        == [SCHEDULE_CLEAN] * 3, _verdicts(scan)
 
 
 def test_a_hit_on_each_of_the_four_surfaces_names_its_own_file_or_row(schedule_tree):
@@ -1116,7 +1206,7 @@ def test_a_hit_on_each_of_the_four_surfaces_names_its_own_file_or_row(schedule_t
     """
     task, row_id, unit, conf = plant_route_everywhere(schedule_tree)
     scan = unattended_schedule_scan(**schedule_tree)
-    assert [v.state for v in scan.values()] == [HIT] * 4, _verdicts(scan)
+    assert [v.state for v in scan.values()] == [SCHEDULE_HIT] * 4, _verdicts(scan)
     assert scan[TASK_SURFACE].hits == (task.name,), _verdicts(scan)
     assert scan[QUEUE_SURFACE].hits == (f"queue row {row_id} column payload_json",), (
         _verdicts(scan))
@@ -1130,8 +1220,8 @@ def test_removing_a_store_gives_a_stated_no_data_naming_that_store(schedule_tree
     """Clause 3, one arm per surface: absence is an ANSWER, never a pass.
 
     Each arm removes exactly one store and asserts two things at once — that the
-    verdict for THAT surface is NO_DATA with a reason naming the missing path, and that
-    the other three still report CLEAN, which is what makes this four checks rather
+    verdict for THAT surface is SCHEDULE_NO_DATA with a reason naming the missing path, and that
+    the other three still report SCHEDULE_CLEAN, which is what makes this four checks rather
     than one flag for "some store was missing". The queue arm adds the stray-database
     assertion, because a reader that opens a missing store for writing leaves behind an
     empty file the next reader takes for an empty queue (#3095).
@@ -1143,11 +1233,11 @@ def test_removing_a_store_gives_a_stated_no_data_naming_that_store(schedule_tree
         shutil.rmtree(path)
     scan = unattended_schedule_scan(**schedule_tree)
     verdict = scan[SURFACE_OF_ROOT[removed]]
-    assert verdict.state == NO_DATA, _verdicts(scan)
+    assert verdict.state == SCHEDULE_NO_DATA, _verdicts(scan)
     assert str(path) in verdict.reason, _verdicts(scan)
     others = [scan[surface].state for root, surface in SURFACE_OF_ROOT.items()
               if root != removed]
-    assert others == [CLEAN] * 3, _verdicts(scan)
+    assert others == [SCHEDULE_CLEAN] * 3, _verdicts(scan)
     if removed == "workers_db":
         strays = [p.name for p in path.parent.iterdir() if p.suffix == ".db"]
         assert strays == [], f"the scan created a store it was told to read: {strays}"
@@ -1180,7 +1270,7 @@ def test_an_unreadable_workers_database_is_no_data_naming_it(schedule_tree, dama
         db.write_bytes(b"this is no sqlite database, and no table is hiding in it")
     scan = unattended_schedule_scan(**schedule_tree)
     verdict = scan[QUEUE_SURFACE]
-    assert verdict.state == NO_DATA, _verdicts(scan)
+    assert verdict.state == SCHEDULE_NO_DATA, _verdicts(scan)
     assert str(db) in verdict.reason, _verdicts(scan)
     assert db.exists(), "the reason must come from an unreadable store, not a removed one"
 
@@ -1196,6 +1286,14 @@ def test_the_scan_writes_no_bytes_and_opens_only_the_queue_read_only(schedule_tr
     """
     plant_route_everywhere(schedule_tree)
     before = _surface_state(schedule_tree)
+    # Collected here, before the scan, so this node's green is construction and not luck.
+    # Now that `_surface_state` carries the store's bytes, a checkpoint landing inside the
+    # window below would read as a write by the scan — and before `plant_queue_row` drained
+    # the enqueue's connection and `schedule_tree` held one open, exactly that landing was
+    # owed to the collector (`WorkQueue.enqueue`'s `with conn` commits, never closes),
+    # which is the reason this node passed on a bare file run and went red under the review
+    # rung's. Forcing the moment the window has to survive makes the dependency visible.
+    gc.collect()
     opens = []
     real_connect = sqlite3.connect
 
@@ -1205,7 +1303,7 @@ def test_the_scan_writes_no_bytes_and_opens_only_the_queue_read_only(schedule_tr
 
     monkeypatch.setattr(sqlite3, "connect", spy)
     scan = unattended_schedule_scan(**schedule_tree)
-    assert [v.state for v in scan.values()] == [HIT] * 4, (
+    assert [v.state for v in scan.values()] == [SCHEDULE_HIT] * 4, (
         "a scan that found nothing proves nothing about writes")
     assert opens == [f"file:{Path(schedule_tree['workers_db']).as_posix()}?mode=ro"], (
         f"the queue was not the only store opened, read-only, by full path: {opens}")
@@ -1213,6 +1311,134 @@ def test_the_scan_writes_no_bytes_and_opens_only_the_queue_read_only(schedule_tr
         f"the scan opened the fact store, which clause 5 forbids: {opens}")
     assert _surface_state(schedule_tree) == before, (
         "the scan changed bytes on a surface it was only reading")
+
+
+def test_the_scan_verdicts_never_rebind_the_control_entity():
+    """#4877 defect 1, pinned: the two `clean`s in this module stay two.
+
+    `:57` binds `CLEAN = "Nightly Reflection"`, the never-touched control entity the
+    older tests build their fixture trees around (`:189`, `:263`, `:357`, `:369-374`).
+    The #4873 section bound a scan verdict to the same global, and a module global
+    resolves at call time, so that re-bind reached every test function in the file:
+    `import tests.test_entity_junk_merge as m; m.CLEAN` answered `'clean'`. Nothing went
+    red, because a scan assertion only ever compares a verdict against the same constant
+    — the control entity had quietly stopped existing, and an assertion written the
+    obvious way later, `verdict.state != CLEAN` or `facts_of(root, CLEAN)`, would compare
+    the wrong string. The `SCHEDULE_` prefix is the fix; this is the pin that keeps it.
+    """
+    assert CLEAN == "Nightly Reflection", (
+        "the never-touched control entity has been re-bound by a scan verdict again — a "
+        "verdict constant in this module must carry the SCHEDULE_ prefix")
+    assert (SCHEDULE_HIT, SCHEDULE_CLEAN, SCHEDULE_NO_DATA) == ("hit", "clean", "no_data")
+    assert CLEAN not in (SCHEDULE_HIT, SCHEDULE_CLEAN, SCHEDULE_NO_DATA), (
+        "a scan verdict's value collides with the control entity's name, so a scan "
+        "answer and a directory on the live facts tree are the same string again")
+
+
+def test_the_queue_store_is_a_surface_of_its_own_bytes(schedule_tree):
+    """#4877 defect 2: one changed byte in `workers.db` flips the surface state.
+
+    `_surface_state` used to reach every root through `rglob`, which yields nothing for a
+    file, and the queue store is the only file root of the four — so it contributed no
+    key at all and clause 5 compared three surfaces while naming four. These are the
+    three things that coverage has to guarantee: the store is present as its own bytes,
+    two reads across a collection agree — the store has to be QUIESCED and not merely
+    unread, or the WAL checkpoint a leaked enqueue connection owes is what moves its bytes
+    and the before/after comparison can never distinguish a write from the collector — and
+    a byte moved in the store at unchanged length shows up as exactly one changed key,
+    named.
+    """
+    plant_route_everywhere(schedule_tree)
+    db = Path(schedule_tree["workers_db"])
+    before = _surface_state(schedule_tree)
+    assert before.get("workers_db:workers.db") == db.read_bytes(), (
+        f"the queue store is not carried as its own bytes: {sorted(before)}")
+    # The collection is the point, not a hygiene step. `WorkQueue.enqueue`'s `with conn`
+    # commits but does not close, so until `plant_queue_row` drains that connection and
+    # `schedule_tree` holds one open, the WAL checkpoint that rewrites this file and deletes
+    # its `-wal`/`-shm` siblings is owed to the collector, and lands whenever the run's
+    # allocation pressure says — which is how this equality first went red under the review
+    # rung while passing on a bare file run. Read across a collection and the node pins the
+    # quiescence; drop the fixture's drain and this is the node that says so.
+    gc.collect()
+    assert _surface_state(schedule_tree) == before, (
+        "the store's state is not reproducible over an untouched tree, so clause 5's "
+        "before/after comparison cannot tell a write from the collector tidying a WAL")
+    data = bytearray(db.read_bytes())
+    data[len(data) // 2] ^= 0xFF
+    db.write_bytes(bytes(data))
+    after = _surface_state(schedule_tree)
+    moved = sorted(k for k in set(before) | set(after) if before.get(k) != after.get(k))
+    assert moved == ["workers_db:workers.db"], (
+        f"one byte of the store moved and these keys answered: {moved}")
+
+
+def test_the_store_siblings_are_covered_by_name_so_the_read_only_scan_stays_green(schedule_tree):
+    """#4877's constraint on that fix: siblings by NAME, and why bytes would be wrong.
+
+    Half of this is the write the check must still see: a scan that leaves a
+    `workers.db-journal` beside the store was not reading it, and a name appearing in the
+    store's parent directory is what says so.
+
+    The other half is the false red the naive fix would have shipped. This store is in WAL
+    mode in the fixture and live, and its `-wal`/`-shm` already stand before any scan
+    runs, so "no siblings exist" is not a claim this tree can make — and a legitimate
+    `mode=ro` open leaves `workers.db` and `workers.db-wal` byte-identical while it
+    rewrites `workers.db-shm` at its same 32768 bytes (measured 2026-12-04). Byte-covering
+    the parent directory would therefore have turned the shipped green node above red over
+    a reader that did nothing wrong. Carrying siblings by name and re-running the shipped
+    queue reader here is what makes that impossible to get wrong quietly.
+    """
+    plant_route_everywhere(schedule_tree)
+    db = Path(schedule_tree["workers_db"])
+    wal, shm = db.with_name(db.name + "-wal"), db.with_name(db.name + "-shm")
+    assert wal.exists() and shm.exists() and shm.stat().st_size > 0, (
+        "fixture: a WAL store's siblings have to stand before the scan, or this node is "
+        "asserting a name set no such store has")
+    before = _surface_state(schedule_tree)
+    assert before["workers_db:workers.db-shm"] is None, (
+        "a pre-existing sibling must be carried by name (None), not by bytes, or a "
+        "legitimate read-only open of the store reads as a write")
+
+    verdict = _scan_queue(db, ROUTE_NAME)
+    assert verdict.state == SCHEDULE_HIT, str(verdict)
+    assert _surface_state(schedule_tree) == before, (
+        "the shipped read-only queue reader moved the surface state, so clause 5's node "
+        "would go red over a scan that only read — the -shm shift is why")
+
+    stray = db.with_name(db.name + "-journal")
+    stray.write_bytes(b"")
+    gained = sorted(set(_surface_state(schedule_tree)) - set(before))
+    assert gained == ["workers_db:workers.db-journal"], (
+        f"a file created next to the store was not detected by name: {gained}")
+
+
+def test_the_write_check_goes_red_if_the_scan_writes_one_byte_into_the_store(schedule_tree,
+                                                                            monkeypatch):
+    """The node above can fail, proved on that node itself (#4877 acceptance, claim 2).
+
+    `_surface_state` now covers the store, but the only evidence that clause 5 would
+    notice a write to it was an assertion nobody had falsified. So: wrap `_scan_queue` so
+    that after its real read-only open it puts one byte back into the store at unchanged
+    length — the smallest write a scan claiming `mode=ro` can make, and exactly what the
+    rglob-only version could not see — and then run the shipped node itself over the same
+    fixture. It must raise on its byte comparison. Unwrap it and the node is green again,
+    which is the pair that makes the check real.
+    """
+    db = Path(schedule_tree["workers_db"])
+    real_scan_queue = _scan_queue
+
+    def tampering_scan_queue(db_path, route):
+        verdict = real_scan_queue(db_path, route)
+        data = bytearray(db.read_bytes())
+        data[len(data) // 2] ^= 0xFF
+        db.write_bytes(bytes(data))
+        return verdict
+
+    monkeypatch.setattr(sys.modules[__name__], "_scan_queue", tampering_scan_queue)
+    with pytest.raises(AssertionError, match="changed bytes"):
+        test_the_scan_writes_no_bytes_and_opens_only_the_queue_read_only(
+            schedule_tree, monkeypatch)
 
 
 @pytest.mark.live_vault
@@ -1226,14 +1452,15 @@ def test_nothing_on_the_live_machine_schedules_this_route_unattended():
     farm to live content no round owns (`scripts/automod/worktree.py::HOME_LINK_SKIP`
     skips `lloyd` and `lloyd-data` alone).
 
-    It asserts CLEAN, not merely "not HIT", on all four: each store is present on this
+    It asserts SCHEDULE_CLEAN, not merely "not SCHEDULE_HIT", on all four: each store
+    is present on this
     machine (60 task files, 10 569 queue rows, 25 entries under
     `~/.config/systemd/user/`, 15 files under `agent-services/supervisor/`, measured
-    2026-12-04), so a NO_DATA here is a defect in the check rather than a fact about
-    the box. What a HIT would mean is a surface whose text names the route at all —
+    2026-12-04), so a SCHEDULE_NO_DATA here is a defect in the check rather than a fact about
+    the box. What a SCHEDULE_HIT would mean is a surface whose text names the route at all —
     this is a substring scan, not a parser — and that strictness is deliberate: the
     check cannot tell a schedule from a note about one, a false red costs one look, and
     a false green is #4780.
     """
     scan = unattended_schedule_scan(**_live_schedule_roots())
-    assert [v.state for v in scan.values()] == [CLEAN] * 4, _verdicts(scan)
+    assert [v.state for v in scan.values()] == [SCHEDULE_CLEAN] * 4, _verdicts(scan)
