@@ -100,7 +100,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-from app.memory_ceiling import index_bounds_apply, tight_limit  # noqa: E402
+from app.memory_ceiling import (  # noqa: E402
+    HEADROOM_WARNING_TIGHTNESS, index_bounds_apply, tight_limit)
 from app.data_root import vault_root
 
 #: Below the file's TIGHT limit (`app.memory_ceiling.tight_limit` — 80% of its
@@ -281,9 +282,11 @@ def status(memories_dir: Path) -> dict:
 #: is not a loaded file — and a caller that iterates `status()` must skip it.
 LEDGERS_KEY = "ledgers"
 
-#: The marker `status` appends to a ledger line whose free bytes are under one row.
-#: Advisory, like `CURATE`: it never changes the exit code, because a report that
-#: fails over its own size would fail the job that reads it to decide what to free.
+#: The marker `status` appends to a ledger line whose free bytes are under the larger
+#: of one mean row and `HEADROOM_WARNING_TIGHTNESS` of its derived bound — see
+#: `ledger_room`, which owns the trigger. Advisory, like `CURATE`: it never changes the
+#: exit code, because a report that fails over its own size would fail the job that
+#: reads it to decide what to free.
 LEDGER_MARKER = "-> RETIRE ROWS"
 
 #: Why the marker names retirement and nothing else. `memory_ceiling`'s own refusal
@@ -308,11 +311,20 @@ def ledger_room(memories_dir: Path) -> list[dict]:
     `memory_write_warning` cannot cover it either: its own docstring says "Topic files
     and every other path answer None".
 
-    The threshold is each ledger's own mean row size (its bytes / its row count, from
-    the same read), not a byte literal and not the retired 24,576 B figure — rows run
-    700-1,400 B, so a fixed number is too early on one ledger and too late on another,
-    and that one is 24% of today's derived bound. A ledger with no rows has no mean, so
-    it is never tight.
+    The threshold is the LARGER of two legs, and neither is a byte literal. The ratio
+    leg is `int(bound * (1 - HEADROOM_WARNING_TIGHTNESS))` — the same tightness
+    `memory_ceiling.headroom_warning` starts using for a loaded file, applied to the
+    bound `topic_ceiling` derives for this stem, so both notices move together if that
+    dial is ever retuned. The floor leg is the ledger's own mean row (its bytes / its
+    row count, from the same read), which #4775 shipped as the whole trigger and which
+    this keeps as the lower bound: rows run 700-1,400 B, so on a bound derived at
+    4 x MEMORY.md's ceiling one mean row is ~1 % of the file — a warning that arrived
+    the same night the write guard started refusing. On 2026-11-25→26 the live
+    `memory-md-ledger` grew five mean rows' worth of bytes between two commits, which
+    is why the ratio leg exists: at 10 % of the bound the marker buys several nights of
+    runway instead of one row. The floor still matters on the other shape — a ledger of
+    a few very large rows has a mean row above the rung, and there the mean row warns
+    first. A ledger with no rows has no mean, so it is never tight.
 
     `memories_dir` is the directory `status` was given, and the ledgers live one level
     under it in `memory/` — the same join `status` (:244) and `retire` (:459) use, so
@@ -338,10 +350,19 @@ def ledger_room(memories_dir: Path) -> list[dict]:
         rows = len(ledger_rows(text))
         mean_row = round(size / rows) if rows else None
         headroom = bound - size
+        # The ratio leg: `HEADROOM_WARNING_TIGHTNESS` of THIS stem's derived bound — the
+        # same dial `memory_ceiling.headroom_warning` uses for a loaded file, so one edit
+        # retunes both notices. Derived off `bound` and not off
+        # `tight_limit(stem, HEADROOM_WARNING_TIGHTNESS)`: that helper answers None for a
+        # name that is not loaded, and a ledger stem is not in `MEMORY_CEILINGS`, so
+        # routing it there would leave this marker permanently dark. The comparison is
+        # strict, so a ledger sitting exactly on the rung is not called tight yet.
+        rung = int(bound * (1 - HEADROOM_WARNING_TIGHTNESS))
         out.append({"ledger": stem, "loaded_file": loaded, "bound": bound,
                     "bytes": size, "headroom": headroom, "rows": rows,
                     "mean_row": mean_row, "missing": False,
-                    "tight": mean_row is not None and headroom < mean_row})
+                    "tight": (mean_row is not None
+                              and headroom < max(mean_row, rung))})
     return out
 
 

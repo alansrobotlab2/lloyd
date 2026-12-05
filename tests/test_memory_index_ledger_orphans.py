@@ -994,3 +994,96 @@ def test_the_validator_survives_the_ledger_room_entry_status_now_publishes(tmp_p
     assert counts_of(block_line(res.stdout, "MEMORY.md")) == truth(root, "MEMORY.md"), \
         res.stdout
     assert "ledger:" in summary_line(res.stdout), res.stdout
+
+
+def test_the_three_status_readers_still_work_when_the_ratio_marker_fires(tmp_path,
+                                                                        capsys):
+    """#4871 widened the ledger marker's trigger, and three readers walk that report.
+
+    `ledger_room()` now calls a ledger tight at the larger of its mean row and 10 % of
+    its derived bound, so a ledger with ~9,000 B free — nine rows' worth, well clear of
+    the old one-row trigger — arrives tight here, in a report this file's own validator
+    reads. The three consumers of `status()` are each crossed on their own seam, with
+    the marker demonstrably firing (the fixture is 92,913 B over ~90 rows, so its mean
+    row is ~1,000 B and its headroom 9,487 B sits under the 10,239 B rung — the ratio
+    leg fired, not the floor):
+
+    * `main`'s print loop, in-process, must print the marker on the ledger's own line
+      and still return 0;
+    * `retire`'s orphan tally, which skips `LEDGERS_KEY` before counting, must agree
+      with `status()`'s own orphan set to the row and must not leak the list entry into
+      its report;
+    * `validate_memory_index._ledger_counts` / `_ledger_view`, whose by-path import
+      would otherwise turn an `AttributeError` into `orphan rows unread`, must return
+      counts over the shipped subprocess with no unread reason.
+
+    The fourth thing graded is what #4871 explicitly does NOT touch: the validator's
+    near-miss arm stays strict `>`, so a topic file sitting EXACTLY on its bound is
+    clean and one byte over is red. A widened warning two surfaces away is no reason to
+    move a hard refusal a byte earlier, and this node is the fence that keeps them apart.
+    """
+    ml = _load_ledger()
+    vmi = _load_validator()
+    from app import memory_ceiling as mc
+    bound = mc.topic_ceiling("memory-md-ledger")
+    rung = int(bound * (1 - mc.HEADROOM_WARNING_TIGHTNESS))
+
+    root = make_root(tmp_path, "one-orphan")
+    ledger = root / "memory" / "memory-md-ledger.md"
+    text = (_ledger_front("MEMORY.md") + _row(ANCHOR_ORIG)
+            + "".join(_row(f"[project] (2026-01-01) **filler row {i}**")
+                      for i in range(89)))
+    pad = "prose that is not a row, spending bytes: " + "z" * 80
+    while len((text + pad + "\n").encode()) < 92_913:
+        text += pad + "\n"
+    text += (pad + "\n")[:92_913 - len(text.encode())]
+    ledger.write_bytes(text.encode())
+    assert len(ledger.read_bytes()) == 92_913, len(ledger.read_bytes())
+
+    led = [e for e in ml.status(root)[ml.LEDGERS_KEY]
+           if e["ledger"] == "memory-md-ledger"][0]
+    assert led["rows"] == 90 and led["mean_row"] < led["headroom"] < rung, led
+    assert led["tight"] is True, led
+
+    capsys.readouterr()
+    assert ml.main(["status", "--memories-dir", str(root)]) == 0
+    out = capsys.readouterr().out
+    lines = [ln for ln in out.splitlines() if ln.startswith("memory-md-ledger:")]
+    assert len(lines) == 1 and ml.LEDGER_MARKER in lines[0], out
+
+    report = ml.retire(root, dry_run=True)
+    assert set(report) == set(ml.LEDGERS), (
+        f"`retire`'s report keys are not exactly the loaded files it walked, so the "
+        f"list entry `status()` publishes leaked into it: {sorted(report)}")
+    counted = {k: v for k, v in ml.status(root).items() if k != ml.LEDGERS_KEY}
+    assert report["MEMORY.md"]["refused"] == len(counted["MEMORY.md"]["orphan_rows"]), (
+        "`retire` refused a different number of orphans than `status` counted, so the "
+        "two no longer share one measurement")
+    assert report["MEMORY.md"]["moved"] == [] and report["MEMORY.md"]["archive"] is None
+
+    counts, unread = vmi._ledger_counts(root)
+    assert unread == "", f"the read died instead of counting: {unread}"
+    view = vmi._ledger_view(counts)
+    assert sorted(view) == ["MEMORY.md", "USER.md"], view
+    assert view["MEMORY.md"]["orphan_rows"] == report["MEMORY.md"]["refused"], view
+    suffix = vmi._ledger_suffix(view)
+    assert "orphan row" in suffix, suffix
+
+    res = validate(root)
+    assert res.returncode == 0, (
+        f"a ledger inside its derived bound but under the ratio rung must not turn this "
+        f"check red — the marker is advisory: {output_of(res)}")
+    assert "unread" not in output_of(res), output_of(res)
+
+    extra = root / EXTRA_TOPIC
+    topic_bound = mc.topic_ceiling(f"{mc.TOPICS_SUBDIR}/{extra.stem}")
+    extra.write_bytes(b"x" * topic_bound)
+    at_bound = validate(root)
+    assert at_bound.returncode == 0, (
+        f"a topic file sitting exactly on its bound was refused, which means the "
+        f"near-miss arm stopped being strict `>`: {output_of(at_bound)}")
+    extra.write_bytes(b"x" * (topic_bound + 1))
+    over = validate(root)
+    assert over.returncode == 1, output_of(over)
+    assert [ln for ln in output_of(over).splitlines()
+            if extra.name in ln and "topic ceiling" in ln], output_of(over)
