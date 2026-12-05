@@ -778,27 +778,87 @@ def test_a_declared_entry_that_is_not_a_scoped_path_is_refused_as_an_invocation_
 
 
 # ---------------------------------------------------------------------------
-# Clause 4: the eight call sites in the seven skills.
+# Clause 4: the live call sites and the walk that finds them — 12 sites in 8 skills on the
+# live tree 2026-12-05, the counts in `_invocations`'s docstring are the ones to re-measure.
 # ---------------------------------------------------------------------------
 
-def _invocations() -> list[tuple[Path, int, str]]:
-    """Every non-comment line in a live skill that reaches the wrapper.
+#: The wrapper spelled the way a skill spells it: bare, as a command token, when a fenced step
+#: runs it, and inside single backticks when a paragraph is only talking about it. Deliberately a
+#: different name from this module's `WRAPPER` (line 68), which is the absolute path the subprocess
+#: nodes execute — rebinding that one from down here leaves every `bash scripts/util/vault-commit.sh`
+#: fixture run looking for a relative path and failing at exit 127, which is how this was caught.
+_MENTION = "scripts/util/vault-commit.sh"
+_FENCE = "```"
+
+
+def _invocations(root: Path = VAULT_SKILLS) -> list[tuple[Path, int, str]]:
+    """Every non-comment line in a skill that *reaches* the wrapper as a command.
+
+    Two signals are required, and both are needed:
+
+    * **the line sits inside a ``` fenced block** — a skill's instructions to run
+      something are a fenced command, and a paragraph that merely names the script is
+      not an instruction to run it; and
+    * **the path is not wrapped in single backticks** — markdown inline code is how
+      these documents name a file while talking *about* it.
+
+    #4883 is why both. Vault commit `2c098b04a` (item #4880, 2026-12-05) published a
+    body-size ratchet by rotating dated incident prose verbatim into a new sibling, and
+    that narrative mentions the wrapper twice as prose — `nightly-reflection-signals/SKILL.md`:
+    "the door that +1,468 came through, reads" and the same file's `incident-history.md`:
+    "the door the 2026-12-03 knowledge write came through". Both are outside any fence and
+    both inline-backtick the path, and clause 4 counted each as a call site committing
+    under a bare job name, red on the nightly `live_vault` rung. The prose side is a
+    treadmill, not a fix: a nightly knowledge write rotates dated prose into a sibling
+    every night, so any narrative that names the wrapper would fire the clause again —
+    which is why #4516 fixed the same shape (then it was #4307 folding
+    `autonomy-data-pipeline` into siblings) in this walk rather than in skill text.
+
+    Requiring fence state *alone* would be the other half-truth: the toggle is stateful,
+    so one stray ``` anywhere flips prose and code for the rest of that file and the
+    guard silently loses whatever is below it. Keeping the backtick rule as a second,
+    independent signal means a mention these documents write as inline code can never be
+    read as an invocation no matter what fence state a stray marker leaves behind.
 
     Walked over every `.md` in each skill folder, not `SKILL.md` alone: #4307 folded
     `autonomy-data-pipeline` and two of its calls now live in the named siblings
     `step1-fact-extraction.md` and `post-flight.md`, where the spliced body a run is
     dispatched still carries their headings. Twelve sites in eight skills on the live tree
-    2026-11-22; a `SKILL.md`-only walk finds 9 in 7 and reads a moved call site as a deleted
+    2026-12-05; a `SKILL.md`-only walk finds 8 in 6 and reads a moved call site as a deleted
     one, the misreading #4496 collected nodes for. A skill is a folder — `tests/skill_folder.py`
     is that fact as a function, and the two nodes below that grade a named step read it through
     `disk_skill_folder`.
+
+    `root` exists so a synthetic tree can be scanned by this same walk: after the narrowing
+    the live vault holds no unpathspec'd call to catch, so the guard's own bite is only
+    witnessed against a tree the test builds.
     """
     found = []
-    for doc in sorted(VAULT_SKILLS.glob("*/*.md")):
+    for doc in sorted(root.glob("*/*.md")):
+        fenced = False
         for n, line in enumerate(doc.read_text(encoding="utf-8").splitlines(), 1):
-            if "scripts/util/vault-commit.sh" in line and not line.strip().startswith("#"):
-                found.append((doc, n, line.strip()))
+            if line.lstrip().startswith(_FENCE):
+                fenced = not fenced
+                continue
+            if _MENTION not in line or line.strip().startswith("#"):
+                continue
+            if not fenced or f"`{_MENTION}`" in line:
+                continue
+            found.append((doc, n, line.strip()))
     return found
+
+
+def _bare_job_name_sites(found: list[tuple[Path, int, str]]) -> list[str]:
+    """Which of the walk's call sites commit under a bare job name.
+
+    A site must do one of two things: name a pathspec, so the commit is exactly that
+    job's own writes; or say in its own message that the tree may hold state the job did
+    not write. What must not exist is a site whose commit reads as the job's authorship
+    while `git add -A` sweeps someone else's work into it.
+    """
+    return [f"{doc.parent.name}/{doc.name}:{n}: {line}"
+            for doc, n, line in found
+            if not (" -- " in line or " --\n" in line or "unattributed" in line.lower())]
 
 
 def _pipeline_commit_literal() -> str:
@@ -836,15 +896,134 @@ def test_every_wrapper_call_site_in_a_skill_scopes_its_commit_or_labels_it():
     is what every one of the eleven sites looked like before this change.
     """
     seen = _invocations()
-    assert len(seen) >= 11, f"expected the documented call sites, found {len(seen)}"
-    unlabelled = []
-    for doc, n, line in seen:
-        if " -- " in line or " --\n" in line:
-            continue
-        if "unattributed" in line.lower():
-            continue
-        unlabelled.append(f"{doc.parent.name}/{doc.name}:{n}: {line}")
+    assert len(seen) >= 11, (
+        f"expected the documented call sites, found {len(seen)} — a skill lost a call, or the walk "
+        f"stopped reading the file that holds it (12 in 8 skills on the live tree 2026-12-05)")
+    unlabelled = _bare_job_name_sites(seen)
     assert not unlabelled, "call sites committing under a bare job name:\n" + "\n".join(unlabelled)
+
+
+def _synthetic_wrapper_tree(tmp_path: Path, name: str, body: str) -> Path:
+    """Lay one skill folder holding `body`, and return its root for the walk to scan.
+
+    The same `_invocations` walk, the same glob and the same two signals — a synthetic tree
+    graded by a private copy of the matcher would prove nothing about the live node.
+    """
+    (tmp_path / name).mkdir(parents=True, exist_ok=True)
+    (tmp_path / name / "SKILL.md").write_text(body, encoding="utf-8")
+    return tmp_path
+
+
+def test_the_walk_still_reports_a_fenced_call_that_names_no_pathspec(tmp_path):
+    """#4883 clause 2: the narrowing did not disarm the guard.
+
+    After the change the live vault is all-clear, so nothing in it witnesses a catch any
+    more — the bite is shown here, on a tree this node builds. A fenced call that gives
+    neither a ` -- ` pathspec nor the word `unattributed` is exactly what #1070 exists to
+    refuse, and it must still be reported as committing under a bare job name; the fenced
+    call beside it, which does scope its commit, must not be.
+    """
+    root = _synthetic_wrapper_tree(tmp_path, "synthetic-bare-skill", """# Synthetic skill
+
+Pre-flight, the shape that loses another job's work:
+
+```bash
+LLOYD_JOB=synthetic-bare bash scripts/util/vault-commit.sh "synthetic-bare: pre-flight 2026-12-05"
+```
+
+The same step done right, for contrast:
+
+```bash
+bash scripts/util/vault-commit.sh "synthetic-bare: snapshot 2026-12-05" -- memory/ knowledge/
+```
+""")
+    seen = _invocations(root)
+    assert len(seen) == 2, f"the walk lost a call site in a fenced block: {seen}"
+    bare = _bare_job_name_sites(seen)
+    assert len(bare) == 1, (
+        "the guard no longer distinguishes a scoped commit from an unscoped one: "
+        f"{bare}")
+    assert "synthetic-bare: pre-flight" in bare[0], (
+        f"the reported site is not the unpathspec'd call: {bare[0]}")
+
+
+def test_the_walk_reads_a_prose_mention_as_prose_not_a_call_site(tmp_path):
+    """#4883 clause 3: the two lines that red the nightly rung are not call sites.
+
+    Scanned by the same walk the live node calls, on a tree this node builds. Three mentions,
+    each one the way a rotated incident actually writes it, and none of them an instruction
+    to run anything:
+
+    1. outside any fence, path in single backticks — byte-for-byte the shape of
+       `nightly-reflection-signals/SKILL.md` and its `incident-history.md`, the two lines
+       that fired the nightly `live_vault` rung;
+    2. **inside** a fence, path still in backticks: no invocation ever wraps the script path
+       in inline code — every one of the 12 live call sites names it bare — so a backticked
+       path is a mention even where a fence covers it. This is the leg that has to hold when
+       the fence answer is wrong, because the toggle is stateful and one stray ``` flips
+       prose↔code for the rest of a file; it is why the walk requires both signals and not
+       fence state alone;
+    3. outside any fence, path spelled bare: prose that names the script without marking it
+       as code is still prose. A skill's instruction to RUN something is a fenced command,
+       so a line no fence covers is a statement about the tooling, not a call site.
+
+    Leg 3 is the narrowing #4883 chose and pays for: before it, such a line counted. It is
+    asserted here rather than left unstated, so the next person who widens the walk sees
+    which leg they are reversing. Dropping either signal is witnessed to fail this node —
+    leg 2 fires without the backtick rule, leg 3 without the fence rule.
+    """
+    root = _synthetic_wrapper_tree(tmp_path, "synthetic-prose-skill", f"""# Synthetic skill
+
+Leg 1, the cited shape — outside any fence, path in single backticks:
+
+The uncapped door: `{_MENTION}` — the door the 2026-12-03 knowledge write came through —
+reads no cap at all.
+
+Leg 2 — inside a fence, path still in inline code:
+
+```text
+Run `{_MENTION}` and read what it prints. Inline code is not a command token.
+```
+
+Leg 3 — outside every fence, path spelled bare:
+
+And {_MENTION} grows no caps either, which is a sentence about the tooling.
+""")
+    seen = _invocations(root)
+    assert not seen, (
+        "a prose mention of the wrapper is being read as an invocation, which is #4883 — the "
+        "walk needs BOTH signals: inside a ``` fence, and the path not in single backticks. "
+        f"{[f'{d.parent.name}/{d.name}:{n}: {ln}' for d, n, ln in seen]}")
+
+
+@pytest.mark.live_vault
+def test_the_prose_lines_that_red_the_nightly_rung_are_still_in_the_vault():
+    """#4883 clause 1's witness: the narrowing is over text nobody was allowed to edit.
+
+    The fix is in the scanner, so the two sentences that produced the red must still be on
+    disk, still unlabelled, still outside any fence and still inline-backticked — otherwise
+    this module is green because someone reworded the skill, which the contract rules out,
+    and the scanner would have been narrowed against nothing.
+    """
+    cited = {
+        "nightly-reflection-signals/SKILL.md": "the door that +1,468 came through, reads",
+        "nightly-reflection-signals/incident-history.md":
+            "the door the 2026-12-03 knowledge write came through",
+    }
+    for rel, needle in cited.items():
+        doc = VAULT_SKILLS / rel
+        lines = doc.read_text(encoding="utf-8").splitlines()
+        hits = [ln for ln in lines if needle in ln]
+        assert len(hits) == 1, (
+            f"{rel}: the prose #4883 was filed against is not sitting there unedited any more "
+            f"({len(hits)} lines carry {needle!r}). A vault reword does not satisfy this "
+            "contract — the scanner is the side that was wrong.")
+        assert f"`{_MENTION}`" in hits[0], (
+            f"{rel}: the cited line no longer names the wrapper as an inline-code span, so the "
+            f"backtick signal is not what is being tested: {hits[0]}")
+        assert " -- " not in hits[0] and "unattributed" not in hits[0].lower(), (
+            f"{rel}: the cited line gained a pathspec or the word 'unattributed', so it is a "
+            "labelled call site now and this module's green no longer describes a narrowed scan")
 
 
 @pytest.mark.live_vault
