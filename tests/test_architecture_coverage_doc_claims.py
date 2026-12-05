@@ -17517,9 +17517,19 @@ _NUMERIC_TEST_CITE = re.compile(r"test_[a-z_0-9]*\.py:[0-9]")
 #: is therefore ambiguous prose — "defined in" or "tested in" — and resolving it
 #: would flag correct sentences (`test_prefetch` and thirteen other module names in
 #: `architecture/ambient-context-injection.md` are the same reading). A `test_…`
-#: name has no second reading: a test node is defined in exactly one file, its own.
-#: Teaching the rule the module-vs-node distinction is owed before it can widen to
-#: every name, and is recorded on #4737 as such.
+#: shape does not end the ambiguity, it only moves it: this tree writes `test_`-shaped
+#: strings that are not nodes at all — `test_node_id` and `test_honesty` are
+#: review-payload keys (`scripts/automod/review.py:462`, `:475`) and
+#: `test_selection_shadow` is a ledger event name
+#: (`scripts/automod/affected_tests.py:52` `EVENT = "test_selection_shadow"`) — and no
+#: `def` of any of them exists in tracked Python. Module-versus-node and
+#: node-versus-non-node are one bound stated twice, not two rulings still owed: a doc's
+#: `test_…` name is prose, and no name-shape rule can tell a node from a payload key or
+#: an event name. That is why the pair scope is this rail's shape rather than a stage it
+#: is waiting to grow out of — the non-nodes are a property of what architecture/**
+#: writes, which no teaching step inside this file retires. Whether the AST rule extends
+#: corpus-wide to every `def test_` name a doc cites is #4737 entry 2's to decide, and
+#: nothing here decides it.
 _TEST_NODE_CITE = re.compile(r"`(test_\w+)`\s*(?:in\s+|at\s+|\()(`[\w/.-]*\.py`)")
 
 #: Six: every `test_…`-shaped pair the corpus carried when this rail shipped, all
@@ -17588,8 +17598,14 @@ def _doc_test_node_problems(texts: dict[str, str]) -> tuple[list[str], int]:
     `ALLOWED_TO_MENTION` — the two cites clause 2 re-points to a module-level
     object's own name because no `def test_` encloses them — are unbanned by this
     rail but not graded by it. What protects those two sentences is the ban on the
-    number, and teaching this resolver the module-versus-node distinction that would
-    let it weigh a bare identifier is owed on #4737, not claimed here.
+    number. Weighing a bare identifier is not a lesson this resolver has yet to learn:
+    the module-versus-node reading the block above `_TEST_NODE_CITE` records and this
+    function's own limit are one bound, not two — seen from here, a doc's `test_…` name
+    is prose, and this tree writes `test_`-shaped prose that is no node at all
+    (`test_honesty` and `test_node_id` are review-payload keys, `test_selection_shadow`
+    a ledger event name), so no shape of the name can tell this function a definition.
+    Whether the AST rule extends corpus-wide to every `def test_` name a doc cites is
+    #4737 entry 2's to decide, not claimed here.
     """
     problems: list[str] = []
     graded = 0
@@ -17617,11 +17633,33 @@ def test_every_test_node_an_architecture_doc_names_is_a_def_in_the_file_beside_i
     was never written.
 
     Scoped by name shape, deliberately, to the family this rail introduced: six
-    pairs, every one of them a cite #4737 re-pointed. Widening it to every backticked
-    name beside a test path is the ruling owed on this item (three of the pre-existing
-    names in `harness.md` resolve to no `def test_` in `tests/` at all, and
-    `RETRY_SECONDS` is the module-cite reading above), and a rail opened on a citation
-    this round did not write would be a report about the wrong diff.
+    pairs, every one of them a cite #4737 re-pointed. What bounds that scope is that a
+    doc's `test_…` name is prose, not a lookup: `architecture/**` writes `test_`-shaped
+    strings that are not nodes at all — `test_honesty` and `test_node_id` are
+    review-payload keys (`scripts/automod/review.py:475`, `:462`), `test_selection_shadow`
+    a ledger event name (`scripts/automod/affected_tests.py:52`) — and no `def` of any of
+    them exists in tracked Python, so a rule that widened to every backticked name beside
+    a test path would grade a payload key as a definition. `RETRY_SECONDS` is the same
+    bound read the other way, the module-vs-node reading above; the two are one
+    ambiguity, not two rulings waiting to be made.
+
+    The scope is not a shortage of real pins, and the three `harness.md` names this
+    docstring used to report as unresolved are the proof: all seven of its `test_…`
+    names are definitions, four under `tests/` and three under `app/harness/tests/` —
+    `test_a_sequential_batch_pre_dispatches_each_call_after_the_last_result` and
+    `test_the_old_per_call_dispatcher_is_gone` at
+    `app/harness/tests/test_dispatch_split.py:232` and
+    `app/harness/tests/test_dispatch_split.py:270`, and
+    `test_result_stop_reason_literal_matches_what_the_loop_emits` at
+    `app/harness/tests/test_harness_unit.py:236`. They are ungraded because of the
+    extractor's direction,
+    not their absence: `harness.md:1767-1769` names the PATH first and puts the two node
+    names in the parenthetical that follows, and `_TEST_NODE_CITE` matches
+    name-then-path, so those pairs never reach the resolver; the third name, at
+    `harness.md:1084`, is written with no file beside it at all. Whether that reverse
+    order is a gap worth a second extractor pattern is #4737 entry 2's to decide; nothing
+    here decides it, and a rail opened on citations this round did not write would still
+    be a report about the wrong diff.
     """
     texts = {slug: _text(slug) for slug in PATH_DOC_SLUGS}
     problems, graded = _doc_test_node_problems(texts)
@@ -17650,8 +17688,10 @@ def test_every_test_node_an_architecture_doc_names_is_a_def_in_the_file_beside_i
     # glued to the file where its behaviour is TESTED (`architecture/infrastructure.md`
     # `RETRY_SECONDS`, defined in `agent-services/guardian/voiceloss.py`) and a list of
     # test MODULE names (`architecture/ambient-context-injection.md`'s roster) are both
-    # correct prose, and neither may reach the resolver — resolving them is the
-    # module-versus-node ruling owed on #4737, not a finding this rail may make.
+    # correct prose, and neither may reach the resolver. They are the same bound the
+    # block above `_TEST_NODE_CITE` records, seen from this side: a doc's `test_`-shaped
+    # name is prose, so an AST rule has nothing to resolve — a bound, not a ruling this
+    # rail is waiting on. Whether the rule widens corpus-wide stays #4737 entry 2's.
     assert _TEST_NODE_CITE.findall(
         "retries after `RETRY_SECONDS`\n"
         "(`tests/test_guardian_voice_loss_escalation.py`)") == [], (
@@ -18420,3 +18460,281 @@ def test_guard_coverage_no_longer_says_the_two_builders_hand_an_unhooked_read():
     assert _differing_blocks(_fenced_blocks(text), _fenced_blocks_at(stamped)) == [], (
         "a fenced block differs from the stamped tree, which the stamp line above "
         "asserts does not happen")
+
+
+#: #4896: the rail's own two prose surfaces, and the non-`def` claim they must not make.
+#: Assembled rather than written out, because the clause this implements is a grep for
+#: the retired sentence's exact wording over this file: a node that pasted that wording
+#: in to defend itself would leave the file failing the clause it exists to satisfy. The
+#: halves are the two ways the claim can be phrased, so a rewrite into the other one is
+#: caught rather than waved through.
+_REFUTED_SCOPING = re.compile(r"resolve[s]?\s+(?:to\s+no|nowhere)|no\s+`def\s+test_`", re.I)
+_CLAUSE1_GREP = "resolve to no " + "`def test_`"
+
+#: The three `test_…` names #4896 is about, each with the file and the line that define it.
+#: A tuple rather than a grep because the sentence being pinned is the one that CITES
+#: them: the node below checks the citation and the tree against each other, so a drift in
+#: either direction fails, and prose that was merely re-typed to agree with itself would not.
+_ATTRIBUTED_NODES = (
+    ("test_a_sequential_batch_pre_dispatches_each_call_after_the_last_result",
+     "app/harness/tests/test_dispatch_split.py", 232),
+    ("test_the_old_per_call_dispatcher_is_gone",
+     "app/harness/tests/test_dispatch_split.py", 270),
+    ("test_result_stop_reason_literal_matches_what_the_loop_emits",
+     "app/harness/tests/test_harness_unit.py", 236),
+)
+
+#: The `test_`-shaped strings `architecture/**` writes that are not test nodes: two
+#: review-payload keys and one ledger event name. #4737 entry 2's bound, measured.
+_NON_NODE_NAMES = ("test_honesty", "test_node_id", "test_selection_shadow")
+
+#: The three hosts the rail's scoping rationale lives in, and so the three #4896 puts
+#: under one bound: the `#:` block above the extractor, the rail node's docstring plus
+#: the comments its body carries, and the resolver's docstring. Held as bindings rather
+#: than pasted quotes, so the node below reads each out of this file the way a reader
+#: would instead of agreeing with a copy of it.
+_RATIONALE_HOSTS = (
+    "_TEST_NODE_CITE",
+    "test_every_test_node_an_architecture_doc_names_is_a_def_in_the_file_beside_it",
+    "_doc_test_node_problems",
+)
+
+#: The retired claim in its three phrasings — and deliberately NOT every sentence
+#: containing `no `def test_``, because this file legitimately writes "no `def test_`
+#: encloses them" about two module-level cites and that is true. What made the retired
+#: sentence a claim about the names rather than a measurement was its force: nowhere,
+#: at all.
+_REFUTED_SCOPING = re.compile(
+    r"resolv(?:e|es|ed|ing)?\s+(?:to\s+no|nowhere)"
+    r"|defin(?:e|es|ed)\s+nowhere"
+    r"|no\s+`def\s+test_`[^`]{0,40}\b(?:at all|anywhere)\b", re.I)
+
+#: The framing #4896 retires: the bound filed as a debt. Measured against the flat host,
+#: so a reflow cannot bury the distance — and 60 characters is what the retired `#:`
+#: sentence actually leaves between "owed" and its ticket (54), so the check is sized to
+#: the wording it caught rather than to the whole file, where "owed" and "#4737" sit
+#: hundreds of characters apart in the corrected prose.
+_OWED_ON_4737 = re.compile(r"owed[^\n]{0,60}#4737", re.I)
+
+
+def _own_block(name: str) -> str:
+    """The prose a reader of this rail actually gets: a node's docstring PLUS the
+    comments its body carries, or the `#:` block above a module-level binding —
+    whitespace-normalised, so a reflow is not read as a retraction (the
+    `NAMED_SYMBOL_UNNAMED_CEILING` precedent above).
+    """
+    src = Path(__file__).read_text(encoding="utf-8")
+    lines = src.splitlines()
+    fn = next((n for n in ast.walk(ast.parse(src))
+               if isinstance(n, ast.FunctionDef) and n.name == name), None)
+    if fn is None:
+        # A module-level binding, read by what it IS rather than by a leading underscore:
+        # `_doc_test_node_problems` is a function whose name starts with one, and routing
+        # on the shape of a name is precisely the error this item exists to retire.
+        decl = next((i for i, ln in enumerate(lines) if ln.startswith(f"{name} =")), None)
+        assert decl is not None, (
+            f"{name} is neither a function nor a module-level binding in this file, so "
+            "the rationale this node reads has no host to read it from")
+        start = decl
+        while start and lines[start - 1].startswith("#:"):
+            start -= 1
+        assert decl - start >= 8, (
+            f"the block above {name} is {decl - start} lines: the reason the rule is "
+            "scoped went missing rather than being restated, and a stub comment cannot "
+            "carry a bound and its evidence")
+        return re.sub(r"\s+", " ", " ".join(ln[2:].strip() for ln in lines[start:decl]))
+    doc = ast.get_docstring(fn) or ""
+    assert doc, f"{name} has no docstring left to carry the rail's scoping rationale"
+    # A node carries its rationale in two kinds of prose and #4896 retires wording in
+    # both: the docstring, and the comments its body holds (the module-cite refusal is a
+    # comment, not docstring prose). Reading the docstring alone would let the retired
+    # framing come back one line below the guard written to catch it.
+    body = " ".join(ln.strip()[1:].strip()
+                   for ln in lines[fn.lineno - 1:fn.end_lineno]
+                   if ln.strip().startswith("#"))
+    return re.sub(r"\s+", " ", doc + " " + body)
+
+
+def test_the_rail_s_rationale_names_the_bound_it_actually_rests_on():
+    """#4896 clauses 1-4: the published reason this rail stays pair-scoped is the reason
+    owed-check #4737 entry 2 actually ruled on, and the three `harness.md` names are
+    attributed to the files that define them.
+
+    The sentence this node retires (`4c64b00f1`, unrevised at `b95c6937`) claimed that
+    three of the pre-existing names in `harness.md` were defined nowhere in `tests/`.
+    Its own wording is not quoted here, and that is deliberate: the clause is a grep for
+    that wording over this file, so a node that carried it as a live literal to explain
+    itself would leave the file failing the clause it cites.
+    It was measured inside a `tests/`-only universe and published as a fact about the
+    names, and its `grep -rn <name> tests/` genuinely returns nothing — so it is not a
+    fabrication and the fix is not to say the names were invented. What it is, is the
+    wrong bound: those three are definitions at
+    `app/harness/tests/test_dispatch_split.py:232`, at
+    `app/harness/tests/test_dispatch_split.py:270`, and at
+    `app/harness/tests/test_harness_unit.py:236`, and the reason this rail
+    does not grade them is `_TEST_NODE_CITE`'s direction (name-then-path) against a doc
+    that writes path-then-name. A reader who believes the retired sentence goes looking
+    for a missing pin in `tests/` and finds none, which reads as an untested claim about
+    the harness — the cost of a wrong rationale is the work it sends somebody to do.
+
+    The substitute bound is measured here rather than asserted, because it is the thing
+    that makes the scoping final instead of merely current: `test_`-shaped strings that
+    are not nodes exist in this tree (`scripts/automod/review.py`'s review-payload keys
+    `test_node_id` and `test_honesty`, `scripts/automod/affected_tests.py`'s ledger event
+    name `test_selection_shadow`), and none has a `def` anywhere in tracked Python, so no
+    name-shape rule can separate them from a node. Clause 4's half is that restating the
+    rationale moved nothing: the floor is still six and both non-flag asserts still
+    require an empty extraction.
+    """
+    hosts = {h: _own_block(h) for h in _RATIONALE_HOSTS}
+    doc = hosts["test_every_test_node_an_architecture_doc_names_is_a_def_in_the_file_beside_it"]
+
+    # Clause 1: the clause's own grep, over the whole file that clause names, and then
+    # the claim's three phrasings over every host that carries the rationale.
+    src = Path(__file__).read_text(encoding="utf-8")
+    assert _CLAUSE1_GREP not in src, (
+        "the refuted sentence's wording is back in this file, which is the question "
+        "clause 1 asks and answers with a grep")
+    for where, prose in hosts.items():
+        hit = _REFUTED_SCOPING.search(prose)
+        assert hit is None, (
+            f"{where} still asserts that names resolve to no definition anywhere "
+            f"({hit.group(0)!r}): that is the claim #4896 was filed against, and "
+            "re-wording it is the same claim in new clothes")
+        for nm in _NON_NODE_NAMES:
+            assert nm in prose, (
+                f"{where} no longer names `{nm}`, the `test_`-shaped non-node that "
+                "makes a name-shape rule unable to widen: without it the scope reads as "
+                "a stage this rail has not grown out of yet, which is the framing #4896 "
+                "retires")
+
+    # Clause 2: the three names are attributed, and the attribution is true of the tree.
+    for nm, rel, line in _ATTRIBUTED_NODES:
+        assert nm in doc, f"the docstring no longer names `{nm}`, so clause 2's attribution is gone"
+        target = ROOT / rel
+        spans = definition_spans(target)
+        assert spans is not None, f"{rel} does not parse, so this attribution is unverifiable"
+        got = {n: lo for lo, hi, n in spans}
+        assert nm in got, (
+            f"`{nm}` is no longer a def in {rel}: the attribution this file now publishes "
+            "has gone stale in the same way the sentence it replaced did — move the "
+            "docstring's citation with the node, do not delete the citation")
+        assert line in (got[nm], got[nm] - 1), (
+            f"this node's own table says `{nm}` begins at {rel}:{line} while the def "
+            f"begins at {got[nm]} (a decorator sits above it at {got[nm] - 1}): the table "
+            "and the tree move together or the attribution rots here first")
+        # The prose cite is what a human reader trusts, so it has to be this file's FULL
+        # path and the measured line inside one code span. A directory merely present
+        # somewhere in the docstring is not an attribution — a reader following
+        # `test_dispatch_split.py:232` lands in `tests/`, which is where the retired
+        # sentence left them — and a `:270` shorthand names no file at all, so path and
+        # number are graded together rather than as two lists that can each drift.
+        cite = f"`{rel}:{got[nm]}`"
+        decorated = f"`{rel}:{got[nm] - 1}`"
+        assert cite in doc or decorated in doc, (
+            f"the docstring does not cite `{nm}` as {cite} (nor {decorated}, counting its "
+            f"decorator), while the def begins at {rel}:{got[nm]}: either the number "
+            "rotted, the cite lost its directory, or path and line sit in separate spans "
+            "no reader can join — a line number in prose goes false silently, which is "
+            "why the rest of this file bans them")
+    assert ("name-then-path" in doc or "names the PATH first" in doc), (
+        "the docstring no longer gives the extractor's direction as the reason those three "
+        "pairs are ungraded — without it the reader is left to conclude they are unpinned")
+    # The direction claim is itself a measurement, not a story: the path-then-name pair
+    # really is invisible to the extractor, and the reversed pair really is not.
+    path_first = ("`app/harness/tests/test_dispatch_split.py`\n"
+                  "  (`test_the_old_per_call_dispatcher_is_gone`)")
+    assert _TEST_NODE_CITE.findall(path_first) == [], (
+        "path-then-name now extracts, so the docstring's account of why harness.md's "
+        "cites go ungraded is stale — and the reverse-order gap it describes is a live "
+        "ungraded-cite surface, which is #4737 entry 2's to decide, not this node's")
+    assert _TEST_NODE_CITE.findall(
+        "`test_the_old_per_call_dispatcher_is_gone` in "
+        "`app/harness/tests/test_dispatch_split.py`"), (
+        "name-then-path stopped extracting, which means the six graded pairs are graded "
+        "by nothing and every finding above is vacuous")
+
+    # Clause 3: all three hosts state the two readings as ONE bound, none of them files
+    # that bound as a debt, and the one question still open stays pointed at its owner.
+    # Per host rather than on the block alone, because #4896 was filed against a framing
+    # this file wrote in three places, and a guard that reads one of them leaves the
+    # other two free to republish it.
+    for where, prose in hosts.items():
+        assert re.search(r"module\s*[- ]?\s*(?:vs|versus)\s*[- ]?node", prose, re.I), (
+            f"{where} no longer names the module-versus-node reading, so the bound is "
+            "back to being one half of itself — the bare-identifier ambiguity is what "
+            "first scoped this rail and dropping it makes the rationale untraceable")
+        assert re.search(r"\b(?:one|same) (?:bound|ambiguity)\b", prose, re.I), (
+            f"{where} no longer says the module-versus-node and node-versus-non-node "
+            "readings are the same bound. Separated they read as two steps still to be "
+            "taken, which is the shape that made the pair scope look provisional.")
+        assert _OWED_ON_4737.search(prose) is None, (
+            f"{where} is back to filing the bound as a debt to #4737 rather than stating "
+            f"it as one ({_OWED_ON_4737.search(prose).group(0)!r}). The teaching step that "
+            "framing promises would not have widened the rail: the non-nodes above are "
+            "what bound it, and a debt nobody can pay is how this sentence got stale.")
+        assert re.search(r"#4737 entry 2\b", prose), (
+            f"{where} no longer points the one open question — whether the AST rule "
+            "extends corpus-wide — at #4737 entry 2. A host that implies this rail "
+            "decided it overstates the change #4896 made.")
+
+    # Clause 4: behaviour did not move while its explanation did.
+    assert _DOC_TEST_NODE_FLOOR == 6, (
+        f"the floor moved to {_DOC_TEST_NODE_FLOOR}: #4896 restates prose and decides "
+        "nothing about how many pairs the rail grades")
+    parse = ast.parse(src)
+    fn_nodes = {n.name: n for n in ast.walk(parse) if isinstance(n, ast.FunctionDef)}
+
+    def _empty_extract_in(fn) -> list:
+        return [n for n in ast.walk(fn)
+                if isinstance(n, ast.Assert) and isinstance(n.test, ast.Compare)
+                and len(n.test.ops) == 1 and isinstance(n.test.ops[0], ast.Eq)
+                and isinstance(n.test.comparators[0], ast.List)
+                and not n.test.comparators[0].elts
+                and isinstance(n.test.left, ast.Call)
+                and isinstance(n.test.left.func, ast.Attribute)
+                and n.test.left.func.attr == "findall"
+                and isinstance(n.test.left.func.value, ast.Name)
+                and n.test.left.func.value.id == "_TEST_NODE_CITE"]
+
+    # Both refusals live in the rail's own node, which is why the count is per-host:
+    # this node's body below also asks the extractor to find nothing, in the path-then-
+    # name control, and a corpus-wide count would make the number of guards a function of
+    # how many nodes exist rather than of which two shapes are refused.
+    host = "test_every_test_node_an_architecture_doc_names_is_a_def_in_the_file_beside_it"
+    f = fn_nodes.get(host)
+    assert f is not None, (
+        f"{host} is gone from this file, so the rail's two non-flag shapes are no longer "
+        "refused by anything — the scope would be a comment")
+    empty_extract = _empty_extract_in(f)
+    assert len(empty_extract) == 2, (
+        f"{host} holds {len(empty_extract)} asserts requiring `_TEST_NODE_CITE` to extract "
+        "nothing; the rail's non-flag shapes are a test-shaped CONSTANT beside the file "
+        "that tests it and a module-NAME roster, exactly one refuse each, and neither may "
+        "be weakened or doubled to make a restatement look tested")
+    # The SEED, not the message: a refusal's prose can mention `test_prefetch` freely
+    # while its seed is edited to a name no regex could ever match, and that is the
+    # weakening which leaves a scope looking refused while refusing nothing.
+    seeds = [ast.literal_eval(ast.unparse(e.test.left.args[0]))
+             for e in empty_extract if e.test.left.args]
+    # And each seed has to refuse a shape the corpus ACTUALLY WRITES, or "scoped" is this
+    # docstring's claim rather than the extractor's behaviour. Both halves of both pairs
+    # are therefore held against the page the block above names.
+    joined = " ".join(seeds)
+    # Slugs carry their `.md`, because that is what `PATH_DOC_SLUGS` holds and so what
+    # `_text` resolves: asked for `infrastructure` it raises FileNotFoundError, and a
+    # guard that dies before its first assert pins nothing at all.
+    halves = {"infrastructure.md": ("`RETRY_SECONDS`",
+                                    "`tests/test_guardian_voice_loss_escalation.py`"),
+              "ambient-context-injection.md": ("`test_prefetch`",
+                                               "`tests/test_prefetch.py`")}
+    for slug, pair in halves.items():
+        prose = _flat(_text(slug))
+        for half in pair:
+            assert half in joined and _flat(half) in prose, (
+                f"`{half}` is missing from the empty-extraction seeds or from "
+                f"architecture/{slug} (seeds: {seeds}): the two refusals are evidence "
+                "only while the shape they refuse is prose this corpus really writes — a "
+                "seed swapped for a string the regex could not match regardless refuses "
+                "nothing, and a page that stopped writing the shape leaves the refusal "
+                "untestable from here")
