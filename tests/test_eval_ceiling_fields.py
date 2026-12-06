@@ -1801,11 +1801,28 @@ def test_the_harness_stays_line_count_neutral_for_cited_prose():
     went after `main` too (3,950 → 4,000): above that line its diff is two single-line swaps —
     the ratio publication becomes one call, and the ambiguous-band verdict becomes a name — so
     `:128`, `:2844` and `:3097` still point where they should.
+    #4888 took the same road a seventh time on 2026-12-05: the `--djev-scan` arm is its
+    eight `DJEV_SCAN_*` constants and ten helpers (`_djev_scan_n`, `add_djev_scan_arg`,
+    `djev_scan_requested`, `_djev_scan_store`, `djev_scan_candidates`,
+    `djev_scan_resolve`, `_djev_scan_default_ask`, `_djev_scan_label`, `djev_scan_ask`,
+    `attach_djev_scan_arm`) appended after `main` and above the entry guard, so the
+    CLI path sees them, and its diff above the last cited line is eight hunks that are
+    each one line for one line — the signature's new `djev_scan: int = 0` shares
+    `counterfactual`'s line, the per-query loop's `attach_djev_scan_arm` call shares the
+    `records.append(rec)` line with a `;`, `build_parser` returns on the same line as
+    `add_djev_scan_arg(ap)`, and the config field and the parity term each ride a line
+    that already existed. The review rung then refused its first commit for a verdict
+    reader that scored `"true"` where `app/djev.py:307` emits `"yes"`, and that repair —
+    the two `_DJEV_SCAN_YES`/`_DJEV_SCAN_NO` constants, the record's `other` and
+    `no_response` fields, and a resolver seam that canonicalises once per name — is every
+    line of the further growth, still inside the same appended block (4,000 → 4,331).
     Every `architecture/` citation therefore still lands, and only this total moved.
     """
     lines = SCRIPT.read_text(encoding="utf-8").splitlines()
-    assert len(lines) == 4000, (
-        f"eval/run_eval.py is {len(lines)} lines, not the 4,000 #4821 left it at by appending its "
+    assert len(lines) == 4331, (
+        f"eval/run_eval.py is {len(lines)} lines, not the 4,331 #4888 left it at by appending its "
+        "`--djev-scan` arm's constants and helpers after `main` — its eight edits above the last "
+        "cited line are each one line for one line — on top of the 4,000 #4821 left it at by appending its "
         "`ceiling_breach` constant and helper after `main` — the two edits above that line are "
         "single-line swaps — on top of the 3,950 #4715 left it at by appending "
         "the absent-arm streak after `main`, on top of the 3,862 #4701 left it at by "

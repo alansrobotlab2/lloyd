@@ -745,7 +745,7 @@ def _score(query_spec: dict, result: dict, seeds: list[str] | None = None, *,
 # reported exactly such a number). Recorded but NOT terms: `expand_graph`
 # (production's default is False in `_vault_recall`, the eval runs it on as a
 # measurement choice — #1000), `djev_rerank_top`, `semantic_seeding`, the
-# dup-metric knobs. tests/test_eval_scorer.py pins names, signature, parser.
+# dup-metric knobs, plus #4888's scan cap — a further term compared with this file's own off-default and never with a `RECALL_*` constant, so it is outside the count above and outside the derivation, and tests/test_djev_scan_arm.py pins it. tests/test_eval_scorer.py pins names, signature, parser.
 def count_overreach_regressions(before: list[dict], after: list[dict]) -> list[dict]:
     """Queries whose expected entity was retrievable before and is not now.
 
@@ -799,7 +799,7 @@ def run_eval(queries: list[dict], limit: int = 20, expand_graph: bool = True,
              seed_top_k: int = RECALL_SEED_TOP_K,
              djev_rerank: bool = RECALL_DJEV_RERANK,
              djev_rerank_top: int = RECALL_DJEV_RERANK_TOP,
-             counterfactual: bool = True,
+             counterfactual: bool = True, djev_scan: int = 0,  # #4888: the scan cap. 0 is `DJEV_SCAN_OFF`, spelled as a literal because this signature is 3,200 lines ABOVE the constant and a default evaluates at import; tests/test_djev_scan_arm.py pins literal == constant. An eval-only SIBLING field like #2271's two, appended after `counterfactual` on its line so no `architecture/` line citation moves (#4050)
              report_dups: bool = True,
              collapse_dups: bool = False, linked_notes: str = "off") -> list[dict]:
     records = []
@@ -928,7 +928,7 @@ def run_eval(queries: list[dict], limit: int = 20, expand_graph: bool = True,
             else:
                 scoring["counterfactual_moved_rate"] = None
                 scoring["counterfactual_pinned_rate"] = None
-        _attach_paraphrase_arm(rec, spec, recall_params, linked_notes, seed_top_k=seed_top_k); records.append(rec)  # #4702 pose B, then the record. One line so no `architecture/` line citation moves: the discipline #4050 set and #4285, #4297, #4033 and #4603 kept.
+        _attach_paraphrase_arm(rec, spec, recall_params, linked_notes, seed_top_k=seed_top_k); rec = attach_djev_scan_arm(rec, result, cap=djev_scan); records.append(rec)  # #4702 pose B, then the record. One line so no `architecture/` line citation moves: the discipline #4050 set and #4285, #4297, #4033 and #4603 kept.
     return records
 
 
@@ -2733,7 +2733,7 @@ def build_parser() -> argparse.ArgumentParser:
                          "tool_embed_w2 skills_search arm) and record "
                          "summary.overall.skill_hit_at_1; report-only, adds no "
                          "retrieval knob")
-    return ap
+    add_djev_scan_arg(ap); return ap  # #4888: flag and return share one line, for the same reason as the loop's append — the corpus guard pins this slice byte-for-byte
 
 
 def build_run_config(args: argparse.Namespace) -> dict:
@@ -2753,7 +2753,7 @@ def build_run_config(args: argparse.Namespace) -> dict:
     `store_true` flag compared with its own absence, true on every run that did
     not pass the flag, so it could only ever turn the verdict off and could
     never disagree with production (#1000). Every term below is now a parsed
-    value against an imported `RECALL_*` constant.
+    value against an imported `RECALL_*` constant, except #4888's scan-cap term, which has no production constant to compare against and so reads against this file's own off-default.
 
     `expand_graph` is deliberately NOT a term of that conjunction. Production
     defaults it False while the eval runs it on as a measurement choice, so the
@@ -2827,7 +2827,7 @@ def build_run_config(args: argparse.Namespace) -> dict:
         # conjunction is exactly the parity verdict this field does NOT replace.
         "observed_ranker": _observed_ranker_record(),
         "djev_rerank": args.djev_rerank,
-        "djev_rerank_top": args.djev_rerank_top,
+        "djev_rerank_top": args.djev_rerank_top, DJEV_SCAN_KEY: djev_scan_requested(args),  # #4888: recorded by name, on this line so `"matches_production_defaults"` below keeps its cited line number
         # #2271's two knobs, recorded as configuration and deliberately NOT terms
         # of `matches_production_defaults` below: the slot metric is an eval-side
         # measurement of the returned set, not a recall knob production serves, so
@@ -2853,7 +2853,7 @@ def build_run_config(args: argparse.Namespace) -> dict:
             # accident. `djev_rerank_top` is deliberately not a term: it means
             # nothing while the arm is off, and a conjunction that can be
             # falsified by an inert knob is #1000's defect one constant over.
-            and args.djev_rerank == RECALL_DJEV_RERANK
+            and args.djev_rerank == RECALL_DJEV_RERANK and djev_scan_requested(args) == DJEV_SCAN_OFF  # #4888's seventh term, compared with THIS file's off-default: production has no scan knob, so an on-run is asymmetric by construction (#1000 shape)
         ),
     }
 
@@ -2943,7 +2943,7 @@ def main() -> int:
         graph_hops=args.graph_hops,
         seed_top_k=args.seed_top_k,
         djev_rerank=args.djev_rerank,
-        djev_rerank_top=args.djev_rerank_top,
+        djev_rerank_top=args.djev_rerank_top, djev_scan=djev_scan_requested(args),  # #4888, one line like its signature
         counterfactual=args.counterfactual,
         # #2271: the slot-duplication stage (on by default, report-only) and the
         # paired collapse arm (off by default). Both recorded in the artifact by
@@ -3995,6 +3995,337 @@ AMBIGUOUS_BAND_VERDICT = (
     "labels partly ambiguous; set priority from the raw entity_hit_rate with its ci95, read "
     "beside entity_label_agreement_when_offered — the normalized ratio is NOT the priority "
     "input while ceiling.kind is gold_label_surrogate")
+
+#: `--djev-scan N` asks, per query, whether each entity the knowledge graph files from
+#: the documents THIS query retrieved is the one the question is about — a candidate
+#: pool the vector head never saw, which is what `eval/entity_seed_headroom.py` measured
+#: and ruled on. OFF by default and eval-side only: no `RECALL_*` constant exists for it
+#: and `agent_mcp/vault.py` does not know this flag, so production recall is untouched
+#: and an on-run must report `matches_production_defaults: false`.
+#:
+#: It is a DECIDE ask, not a wider rank pool — #1345's distinction, and it is code:
+#: `djev.RANK_MAX_N` is 16 and `rank()` REFUSES anything past the derived canvas split
+#: (`app/djev.py:803-804`), so N candidates go out as ceil(N/32) one-question-per-
+#: candidate `ask_sync` requests and nothing in `app/djev.py` changes to host this arm.
+#: When the engine says it split, the record says so and the names stay in candidate
+#: order: scores from different canvas passes do not compare, which is the whole reason
+#: this arm has no ordering to publish.
+#:
+#: LIVES HERE, not inline with the other recall knobs, for the line-neutrality reason
+#: `_publish_ratio_and_breach` and `AMBIGUOUS_BAND_VERDICT` above both give: three lines
+#: of this file are cited by line number in durable documents. Everything below the last
+#: one is free; what had to go above is one call in the per-query loop, the parser's
+#: single `add_djev_scan_arg(ap)` line, the config field and one parity term.
+DJEV_SCAN_KEY = "djev_scan"
+DJEV_SCAN_OFF = 0  # the eval-side default: production serves no scan at all
+DJEV_SCAN_DEFAULT_N = 64
+DJEV_SCAN_MAX_N = 128
+#: Questions per request: the count the engine's own canvas split derives for a
+#: decide-shaped ask, `CANVAS_CHUNK_QUESTIONS = SERVED_CANVAS_ROWS //
+#: CANVAS_ROWS_PER_RANK_QUESTION` (`app/djev.py:128`), restated as a literal here so the
+#: packing is visible in this file and pinned by tests/test_djev_scan_arm.py. Restated
+#: rather than imported because the engine does NOT police it on this route: `rank()`
+#: raises past the split, while `ask_sync` with more questions "does not fail — the
+#: canvas silently drops the excess and the answers come back missing" (its own
+#: docstring). Packing at 32 is therefore load-bearing, and `unlabelled` is the field
+#: that would show the drop if the split ever moved.
+DJEV_SCAN_CHUNK = 32
+#: Documents per SQL statement, so the `source_doc IN (...)` list is bounded. Measured
+#: on this build: `SQLITE_LIMIT_VARIABLE_NUMBER` is 32,766 (sqlite 3.53.1), so 400 is
+#: ~80x headroom here and the chunk is about builds compiled with the older 999-variable
+#: default, where a `--limit 2000` run would raise — and an OperationalError caught by
+#: the arm's own guard reads as "no candidates", which is the failure this file keeps
+#: refusing to allow. `eval/entity_seed_headroom._any_row` chunks for the same reason —
+#: its own words, "because sqlite refuses a statement with more variables than its
+#: limit" — so the two doc-join readers cannot drift into disagreeing about the bound.
+DJEV_SCAN_DOC_CHUNK = 400
+#: The labels a `noul` verdict can carry, in the spelling the CLIENT emits. The
+#: question is written with a `{"true": …, "false": …}` rubric because that is the
+#: only rubric the engine can read for this type — it renders its prompt from
+#: `crit.get("true")` / `crit.get("false")` (`agent_mcp/djev.py:261-266`) — but the
+#: answer comes back with the rubric's keys thrown away: `_normalize` hard-codes
+#: `label="yes" if p >= 0.5 else "no"` (`app/djev.py:307`) from P(yes) alone. Input
+#: and output therefore do not share a spelling, and scoring the verdicts against
+#: `"true"`/`"false"` — what the first draft of this reader did — called an engine
+#: that answered all 64 candidates `answered: false` with `yes: 0`, which is the one
+#: ambiguity the `answered` field exists to remove. The rubric spellings stay as
+#: aliases on their own side of each pair, so a server that ever starts echoing its
+#: own keys cannot flip a verdict, and a label outside both pairs is counted
+#: `other`, never as a `no`.
+_DJEV_SCAN_YES = ("yes", "true")
+_DJEV_SCAN_NO = ("no", "false")
+
+
+def _djev_scan_n(text: str) -> int:
+    """argparse type: `--djev-scan` alone is the default cap, a value is that cap, and
+    anything outside `0..128` is refused rather than clamped — 129 candidates is five
+    canvas requests per query across an 88-query run, which is a decision."""
+    try:
+        n = DJEV_SCAN_DEFAULT_N if text is None else int(text)
+    except (TypeError, ValueError):
+        raise argparse.ArgumentTypeError(f"--djev-scan needs a count, got {text!r}")
+    if not (DJEV_SCAN_OFF <= n <= DJEV_SCAN_MAX_N):
+        raise argparse.ArgumentTypeError(
+            f"--djev-scan takes 0 (off) to {DJEV_SCAN_MAX_N}, got {n}")
+    return n
+
+
+def add_djev_scan_arg(ap: argparse.ArgumentParser) -> None:
+    """The flag, one call from `build_parser`. One-for-one with its own line because
+    the alternative — the whole add_argument inline — would push the two cited lines
+    below it further than they need to go."""
+    ap.add_argument("--djev-scan", dest="djev_scan", type=_djev_scan_n,
+                    nargs="?", const=DJEV_SCAN_DEFAULT_N, default=DJEV_SCAN_OFF,
+                    metavar="N",
+                    help=f"eval-only: per query, ask djev one yes/no about each entity "
+                         f"the KG files from the retrieved docs (0=off, default cap "
+                         f"{DJEV_SCAN_DEFAULT_N}, max {DJEV_SCAN_MAX_N}). Asymmetric by "
+                         f"design — production serves no scan — so an on-run reports "
+                         f"matches_production_defaults: false")
+
+
+def djev_scan_requested(args) -> int:
+    """The requested cap, `getattr`-read: a hand-built namespace has never heard of
+    this knob, and a config recorder must read the default, not raise."""
+    return getattr(args, "djev_scan", None) or DJEV_SCAN_OFF
+
+
+def _djev_scan_store():
+    """The store this arm may hold: `app.kg_store.store()` — the `KGStore` INSTANCE, because
+    `_query` is its method (`kg_store.py:303`), not the module's (`:1776`). Nothing opens."""
+    from app import kg_store
+    return kg_store.store()
+
+
+def djev_scan_candidates(docs, *, store=None) -> dict:
+    """Entities the graph files from THESE documents, ACTIVE rows only, both arms.
+
+    Two arms because `edges` files an entity in `source` AND `target` and has no column
+    called `entity` — reading one of the two halves the pool silently, which is why
+    `entity_seed_headroom` reads both. ACTIVE differs per table and the difference is the
+    measurement: `edges` is `expired_at IS NULL`, `facts_idx` is that AND
+    `invalid_at IS NULL`, because the contradiction route marks a losing fact `invalid_at`
+    without expiring it. An arm that read only `expired_at` would offer candidates the
+    classifier never counted, and the A/B would score a different set than the headroom
+    that justified it.
+    """
+    st = store if store is not None else _djev_scan_store()
+    pool = sorted({d for d in (docs or []) if d})
+    arms = {
+        "edges": ("SELECT source AS a, target AS b FROM edges"
+                  " WHERE expired_at IS NULL AND source_doc IN ({ph})", ("a", "b")),
+        # Both end-columns, both predicates: an invalidated fact is a row the
+        # contradiction route retired, and the headroom classifier does not count it.
+        "facts": ("SELECT entity AS a FROM facts_idx"
+                  " WHERE expired_at IS NULL AND invalid_at IS NULL"
+                  " AND source_doc IN ({ph})", ("a",)),
+    }
+    found: dict[str, list[str]] = {}
+    for key, (sql, columns) in arms.items():
+        names: list[str] = []
+        for i in range(0, len(pool), DJEV_SCAN_DOC_CHUNK):
+            chunk = pool[i:i + DJEV_SCAN_DOC_CHUNK]
+            for row in st._query(sql.format(ph=",".join("?" * len(chunk))), chunk):
+                for ci in range(len(columns)):  # read POSITIONALLY, in SELECT order:
+                    name = str(row[ci] or "").strip()  # `KGStore._query` is declared
+                    if name:                    # `-> list[Row]` (kg_store.py:303) and a
+                        names.append(name)      # `Row` has no `.get`
+        found[key] = sorted(set(names))
+    return {"n_docs": len(pool), "edges": found["edges"], "facts": found["facts"],
+            "union": sorted(set(found["edges"]) | set(found["facts"]))}
+
+
+def djev_scan_resolve(names, *, resolver=None) -> list[dict]:
+    """Canonicalise through `entity_naming.resolve(name, mode="write")`, once per name.
+
+    Write mode and no other: it has no fuzzy arm by design (#340), which is the point —
+    the fuzzy route is how a write once landed on the wrong entity. A name that resolves
+    to nothing is kept verbatim and reported `is_new`, so the A/B can count how much of a
+    query's pool was a name the graph had never heard rather than a known entity the
+    vector head missed.
+
+    ONE call per name, including for a test's `resolver`: the injected branch used to
+    build its entries with `resolve(n)[0]` and `resolve(n)[1]`, so the node counting how
+    often a candidate is canonicalised would have seen twice the production count, and
+    the two paths drifted in shape as well as in cost. An injected resolver returns the
+    same `(canonical, is_new)` pair and is called exactly once per name, which is what
+    lets the seam test count the calls instead of assuming them.
+    """
+    from app.entity_naming import resolve
+    out = []
+    for name in names:
+        canonical, is_new = (resolver(name) if resolver is not None
+                             else resolve(name, mode="write"))
+        out.append({"name": name, "canonical": canonical, "is_new": bool(is_new)})
+    return out
+
+
+def _djev_scan_default_ask(state, questions, **kw):
+    from app import djev
+    return djev.ask_sync(state, questions, **kw)
+
+
+def _djev_scan_label(answer) -> str | None:
+    """One verdict out of whatever the engine returned, canonicalised, or None for no
+    verdict at all.
+
+    A `noul` answer's label is `"yes"` or `"no"` (`app/djev.py:307`) — see
+    `_DJEV_SCAN_YES` for why the rubric's own `true`/`false` keys are aliases rather than
+    the spellings being scored. A bool is normalised to the emitted spelling so a caller
+    handing this function a plain True is read the same way the engine's own answer would
+    be. Anything else is returned lowercased and unrearranged: an unexpected label is a
+    fact for the record to publish as `other`, not something to quietly file under `no`.
+    """
+    if answer is None:
+        return None
+    value = (answer.get("label") if isinstance(answer, dict)
+             else getattr(answer, "label", None))
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        return "yes" if value else "no"
+    return str(value).strip().lower() or None
+
+
+def djev_scan_ask(query: str, candidates, *, cap: int, ask=None,
+                  seam: str = "eval_djev_scan") -> dict:
+    """Ask the engine about at most `cap` candidates, 32 to a request, and record enough
+    to tell the three outcomes apart.
+
+    `answered` is the fail-open half, and it means ONE thing: at least one candidate came
+    back with a verdict. An unreachable engine (`ask_sync` → `None`), an engine that
+    skipped every question, and a scan that genuinely matched nothing all have a
+    yes-count of zero, so without this flag a whole A/B drawn during the 2026-10-31
+    outage shape would read as "the scan found nothing" and the arm would be written off
+    by an absence. The three stay separable after the flag as well, and that is what the
+    other counters are for: `no_response` counts requests the engine did not answer at
+    all, `unlabelled` counts candidates whose question came back with no verdict, and
+    `other` counts a verdict in no spelling this reader knows. They close an identity
+    against the pool — `yes + no + other + unlabelled == asked_n` — so a run cannot lose
+    a candidate between asking and scoring, which is the failure a set of independent
+    counters invites. `dropped` is separate from `candidates` because the join's width and
+    the cap's cost are different facts, and the A/B needs both to say what the cap is
+    worth.
+    """
+    ask = ask or _djev_scan_default_ask
+    pool = list(candidates or [])
+    total = len(pool)
+    chosen = pool[:cap] if cap and cap > 0 else pool
+    questions: dict[str, dict] = {}
+    for i, cand in enumerate(chosen):
+        questions[f"c{i}"] = {
+            "type": "noul",
+            "instructions": (f"Retrieval query: {query!r}\n"
+                             f"Candidate entity: {cand['canonical']}\n"
+                             "Is this entity the person, project, system, tool or place "
+                             "the query is asking about?"),
+            "criteria": {
+                "true": "the query asks about this entity",
+                "false": "the query asks about something else",
+            },
+        }
+    # The canvas state is a STRING, because that is the only shape this client has ever
+    # been sent: `rank_state` returns one (`djev.py:741-746`), `fact_write_gate.state_for`
+    # one (`:466-471`), `eval/djev/replay.py:416` and `run_prefetch_route_eval.py:71` pass
+    # one. The server renders the prompt from it, and nothing on this box is witness that
+    # a mapping would be read at all — an unread state is a scan asked blind. The query is
+    # the half every question in the request shares; each candidate's name rides in its own
+    # question. The pool count that used to sit here is not lost, only relocated: it is the
+    # record's `candidates` field, which is where a reader of an artifact looks.
+    state = f"Retrieval query: {query}"
+    named = [c["canonical"] for c in chosen]
+    verdicts: dict[str, str | None] = {}
+    slots: list[str | None] = []  # one entry per ASKED slot, in candidate order: a
+    # `verdicts` keyed by name cannot carry the identity above when two raw names
+    # canonicalise to one entity, and the arithmetic has to hold then too.
+    requests = 0
+    no_response = 0
+    cross_chunk = False
+    error = None
+    for i in range(0, len(named), DJEV_SCAN_CHUNK):
+        batch = {f"c{j}": questions[f"c{j}"] for j in range(i, min(i + DJEV_SCAN_CHUNK,
+                                                                  len(named)))}
+        requests += 1
+        out = ask(state, batch, seam=seam, floor=None, timeout=15.0)  # `timeout`, never `timeout_s`: `ask_sync` takes `timeout` (`djev.py:570-575`) and the wrong name raised TypeError, so the arm issued zero engine requests and the record read as a scan that found nothing
+        if out is None:
+            no_response += 1
+        answers = (out.answers if out is not None else {}) or {}  # `ask_sync` returns `Answers | None` and never a dict (`djev.py:570-596`), and an unreachable engine IS `None` — reading `.answers` off the real object is what stops a dict-shaped fake passing for the client
+        cross_chunk = cross_chunk or bool(out is not None and out.cross_chunk)
+        # No `error` is set here because `ask_sync` has no error path to set it from: the
+        # record's own `answered` and `no_response` fields are what separate an engine
+        # that never answered from a scan that found nothing.
+        for offset, qid in enumerate(batch):
+            label = _djev_scan_label(answers.get(qid))
+            verdicts[named[i + offset]] = label
+            slots.append(label)
+    yes = sum(1 for v in slots if v in _DJEV_SCAN_YES)
+    no = sum(1 for v in slots if v in _DJEV_SCAN_NO)
+    unlabelled = sum(1 for v in slots if v is None)
+    return {"asked": named, "asked_n": len(named), "candidates": total,
+            "dropped": max(0, total - len(named)), "cap": cap,
+            "chunk_size": DJEV_SCAN_CHUNK, "requests": requests,
+            "cross_chunk": cross_chunk,
+            # The fail-open flag: "at least one verdict came back", whatever its spelling.
+            # Zero verdicts is not a scan that found nothing, and the two have the same
+            # yes-count. Read off the slots with no verdict, so an engine that answered
+            # in a spelling this reader does not know still counts as having answered.
+            "answered": (len(slots) - unlabelled) > 0,
+            "yes": yes, "no": no,
+            # A verdict in no spelling this reader knows. Its only job is to stop a
+            # schema drift being read as a `no`, and it is the reason the identity below
+            # closes without guessing.
+            "other": len(slots) - yes - no - unlabelled,
+            "unlabelled": unlabelled,
+            # Requests the engine did not answer at all — the dead-socket half of the
+            # difference between "unreachable" and "asked and skipped".
+            "no_response": no_response,
+            "labels": verdicts, "error": error}
+
+
+def attach_djev_scan_arm(rec: dict, result: dict, *, cap: int, ask=None, store=None,
+                         resolver=None) -> dict:
+    """Run the scan for one scored query record and attach what it found.
+
+    Called from the per-query loop, after the record's own fields are set, so the scan
+    can never change a score — it is an observer of the retrieval that already happened.
+    It also never raises: a scan that cannot reach the graph leaves the scored record
+    intact and says so in its own field, because an arm that can take down the 88-query
+    run teaches the next operator to delete the arm.
+    """
+    if not cap or cap <= 0:
+        return rec
+    try:
+        # `_doc_paths` is the one reader of the retrieval result's returned-document
+        # list, so the scan is joined over exactly the pool the run served.
+        docs = _doc_paths(result)
+        cands = djev_scan_candidates(docs, store=store)
+        resolved = djev_scan_resolve(cands["union"], resolver=resolver)
+        got = djev_scan_ask(rec.get("query") or rec.get("id") or "", resolved,
+                            cap=cap, ask=ask or _djev_scan_default_ask)
+        # The aggregate, not only each name's own `is_new`: clause 2 asks that an
+        # unresolvable name be REPORTED unresolved, and a count on the record is what an
+        # A/B reader can average over 88 queries without walking every `resolved` list.
+        got["unresolved"] = sum(1 for r in resolved if r.get("is_new"))
+        got["docs"] = cands["n_docs"]
+        got["resolved"] = resolved
+    except Exception as exc:  # noqa: BLE001 — an observer must not cost the run its scores
+        # Every key the success path publishes, at its empty value. A reader that walks
+        # an artifact with `rec["djev_scan"]["other"]` must not KeyError on the one query
+        # whose scan raised, and a sweep that counts `no_response` across the run must
+        # not silently miss the query that failed — the shapes have to be addable.
+        got = {"asked": [], "asked_n": 0, "candidates": 0, "dropped": 0, "cap": cap,
+               "chunk_size": DJEV_SCAN_CHUNK, "requests": 0, "cross_chunk": False,
+               "answered": False, "yes": 0, "no": 0, "other": 0, "unlabelled": 0,
+               "no_response": 0, "labels": {}, "error": f"{type(exc).__name__}: {exc}",
+               # `resolved` has an honest empty value; the two counts do NOT. A `docs: 0`
+               # here would be the "the scan looked and found nothing" shape this arm has
+               # been refusing since its first draft, and the scan never counted anything.
+               # Null is the state: not carried, the same reading as `ceiling: null` and
+               # the other #3676 absent-field conventions in this file.
+               "resolved": [], "docs": None, "unresolved": None}
+        rec["djev_scan_error"] = got["error"]  # the same reason as #3676's dup_* keys
+    rec[DJEV_SCAN_KEY] = got
+    return rec
 
 if __name__ == "__main__":
     sys.exit(main())

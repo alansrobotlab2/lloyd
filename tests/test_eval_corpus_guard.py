@@ -5280,10 +5280,43 @@ STALE_COLLECTION_COUNT = "15" + " collections"
 #: fb7ce41c0^{commit}` exits 0, so the retired name is #4580's shape again; and `main`'s tip
 #: `6970e208b` (#4824) touches no line of this path, so `40ed482ce` is still the newest commit
 #: carrying these bytes.
-#: Verify: `git merge-base --is-ancestor 40ed482ce HEAD` exits 0;
-#: `git diff 40ed482ce HEAD -- eval/run_eval.py` is empty;
-#: `git log -1 --format=%h 40ed482ce` prints the short sha this constant carries.
-RUN_EVAL_CODE_ANCHOR = "40ed482ce"
+#: 2026-12-05 — stamp moved to 162aa2e01, #4888's second commit on this file: two comment
+#: corrections inside the scan arm, one of them claiming `ask_sync` refuses an oversized
+#: question set when its own docstring says it does NOT and the canvas silently drops the
+#: excess, the other replacing an unmeasured sqlite-variable claim with the figure read
+#: off this build. The stamp it replaced is `40ed482ce`'s successor e8d488efc, named here
+#: rather than as a bare constant line because the history node below reads everything
+#: from the constant's own line down as the tail, and a retired sha in the tail is the
+#: #4715 defect. The entry naming 40ed482ce itself sits above, as that node requires.
+#: Both names are retired by the two paragraphs below and neither is the constant's value.
+#:
+#: #4888 moved it a fifteenth time for the reason #4715 exists: the round resumed its own
+#: refused branch, `automod_start`'s rebase onto live `main` rewrote every sha that branch
+#: carried, and the name went dead while the bytes it pointed at survived — reachability
+#: and projection disagreeing is the defect, so a stamp is worth only what its legs measure.
+#:
+#: 2026-12-06 — a sixteenth and a seventeenth move, and still only the stamp moves. The
+#: review rung refused the previous commit for two default-path defects — a store hop
+#: returning the `app.kg_store` module instead of `store()`'s `KGStore`, and a `timeout_s`
+#: keyword `ask_sync` does not take — and repairing them edited `eval/run_eval.py` again,
+#: which made the name then held dead one commit later; the next round then resumed this
+#: branch, and `automod_start`'s rebase onto live `main` rewrote every sha that branch
+#: carried, so the name died a second time over bytes that had not moved since. It now
+#: names `8b7c309c`, the newest commit that writes `eval/run_eval.py` and
+#: an ancestor of HEAD — the row-type repair under construction there changed that file's
+#: projection, which dead-named `0043203b3` a third time seven commits and one rebase in,
+#: and this round's own review refusal changed it a fourth time: that commit's verdict
+#: reader scored `"true"`/`"false"` where `app/djev.py:307` emits `"yes"`/`"no"`, and the
+#: repair that made an answering engine readable grew the same appended block again.
+#: The commit that re-stamps touches no line of that file, which is
+#: why a stamp can name a commit and still project empty. `merge_round` will squash the
+#: named commit the way it squashed every stamp before it, so the re-stamp at the landed
+#: `main` commit stays owed (precedent `c6c07ab0`, `af6d7213`, `7e8fb5dc`), and until it
+#: is paid the reachability leg reads red on `main` with no #4888 diff present.
+#: Verify: `git merge-base --is-ancestor 8b7c309c HEAD` exits 0, so 8b7c309c resolves here;
+#: `git diff 8b7c309c HEAD -- eval/run_eval.py` is empty, so 8b7c309c also projects the
+#: bytes HEAD has — `git log -1 --format=%h 8b7c309c` prints the short sha this constant carries.
+RUN_EVAL_CODE_ANCHOR = "8b7c309c"
 
 #: Two lines of the #1599 block that were already correctly dated on 2026-10-22 and
 #: that #3166's one-sentence edit leaves byte-identical. Quoted in full because
@@ -5555,7 +5588,7 @@ def test_the_anchor_history_verifies_the_sha_the_constant_actually_carries():
     Every assertion beside the anchor asks a question of `git show <constant>:eval/run_eval.py`,
     so all of them keep passing after a stamp moves the constant past the block above it — the
     reader is then handed a `Verify:` block whose commands are about a sha no guard uses. That
-    is the state this item was filed against: at `40ed482ce` the block's last three lines
+    is the state this item was filed against: RUN_EVAL_CODE_ANCHOR was `40ed482ce` then, and the block's last three lines
     verified `fb7ce41c0`, and the first of its three commands, `git merge-base --is-ancestor
     fb7ce41c0 HEAD`, exits 1 there. The projection and the corpus-body nodes were green over
     those bytes the whole time, which is why a stale *claim* is the one failure mode
