@@ -1298,7 +1298,7 @@ has still not been run as of 2026-09-11.
   vLLM#57032 comment is not to be posted, and no counted day re-opens it.
 - **2026-10-09 is the newest day, as counted through 2026-10-19, on which all
   four acceptance-bar criteria hold.** That bound is no longer the page's
-  headline: as counted through 2026-12-02, 2026-12-02 clears all four, and that day
+  headline: as counted through 2026-12-05, 2026-12-05 clears all four, and that day
   now carries the page's headline — 2026-10-23 held that claim before it, as counted
   through 2026-10-24 — and what
   follows re-derives this day's own figures unchanged rather than restating them
@@ -1720,8 +1720,8 @@ has still not been run as of 2026-09-11.
   `autocode.status_pipeline` / `close_on_settle` handover decision carried from #3089, and
   a better day moves none of the four marks made against 2026-09-25.
 
-- **2026-12-02 is the newest day, as counted through 2026-12-02, on which all four
-  acceptance-bar criteria hold.** Derived by `scripts.vllm_prefix_miss_window.derive` over the
+- **2026-12-02 cleared all four acceptance-bar criteria as counted through 2026-12-02, held the
+  page's headline until 2026-12-05 displaced it.** Derived by `scripts.vllm_prefix_miss_window.derive` over the
   extract committed as `tests/fixtures/vllm_prefix_miss_2026-12-02.json`, byte-identical to the
   standing daily job's copy and re-produced from the same service logs by the same invocation, at
   the gate `config.yaml` carries (0.60): 0 of the day's 4 chat turns carries a prefix miss, so (a)
@@ -1764,6 +1764,62 @@ has still not been run as of 2026-09-11.
   by itself: owed-check still owes the flip its ≥7 days of real ticks clearing both numbers and the
   `autocode.status_pipeline` / `close_on_settle` handover decision carried from #3089, and a better
   day moves none of the four marks made against 2026-09-25.
+
+- **2026-12-05 is the newest day, as counted through 2026-12-05, on which all four
+  acceptance-bar criteria hold.** Derived by `scripts.vllm_prefix_miss_window.derive` over the
+  extract committed as `tests/fixtures/vllm_prefix_miss_2026-12-05.json`, byte-identical to the
+  standing daily job's copy and re-produced from the same service logs by the same invocation, at
+  the gate `config.yaml` carries (0.60): **0 of the day's 1 chat turn carries a prefix miss**, so
+  (a) holds over the chat population this page has already ruled admissible rather than over zero
+  of zero. Whether ONE chat turn is enough to take this page's headline is a question this section
+  has already answered — #3693's 2026-11-07 ruling put on this page a day that cleared the bar on
+  ONE chat turn, the bar's only population requirement is non-zero chat — and this day sits exactly
+  on that floor, which is why the sentence names the floor instead of claiming a population a
+  person can point at beyond it, and why it states no chat-population superlative: the day
+  #3693 ruled in cleared on the same ONE chat turn and stays the thinnest by date order, so this
+  day ties that floor rather than breaking it. What this day does not do is win on volume: 367 turns is 7 fewer
+  than the 374 that 2026-11-26 counted when it held the headline, and the family's turn-count
+  leader is still 2026-10-23's 496, so this section makes no volume claim for this day at all. Its
+  margin is the middle of the family's range: 35 misses and 3,787,419 re-prefilled tokens against
+  §6.1's per-day 97 and 10.3M is 36.1% of the misses and 36.8% of the tokens, so (b) holds with
+  63.2% of the token budget left — thinner than 2026-11-18's 92.4% and
+  2026-11-10's 82.6%, and thicker than 2026-11-11's 42.3%, 2026-11-26's 27.8%, 2026-10-23's 17.6%,
+  2026-12-02's 6.6% and 2026-10-09's 1.7%. `by_kind` puts 32 of the 35 misses and 3,526,799 of the
+  3,787,419 tokens in `autocode`, `review` at 2 and 153,006, `owedcheck` at 1 and 107,614, and
+  ships no `chat` key at all, which is (a) from the re-prefill side: none of the tokens this day
+  re-prefilled belonged to the population (a) marks. 367 turns, 367 measured, 23 turns carrying the
+  35 misses, worst turn 552,370 re-prefilled tokens, `median_turn_misses` 1 — the §5/§6.1 reading,
+  not §8's. (c): KV p50 0.143 < the 0.60 gate, p90 0.298 and max 0.895 over 5,350 in-window engine
+  status lines, which is `derive`'s own recount and not the 5,497 rows the extract stores — that
+  window opens with 3,600 s of lookback and closes with one trailing interval, so the 147-row
+  difference is those rows doing their job and not a loss, which is why the two counts stay
+  visibly unequal here. (d): **1 of 1,248 two-request windows ran under the bar's 15 tok/s**, and
+  `derive` rules it a cold admission — 0 excluded as a cold engine still loading the model in
+  flight, 1 as a cold chunked prefill climbing across the line, and `two_request_under_stall_not_cold`
+  reports 0 counted against — so (d) holds and was exercised: a real line reached the threshold and
+  was adjudicated against it, which is the shape 2026-12-02's and 2026-11-26's bullets had and not
+  a count taken over a population that never arrived at the bar. The exercise is thin and the page
+  says so rather than smoothing it: one window, and `two_request_tok_s_min` 0.0, so that line
+  computed nothing inside its own 10 seconds and was attributed by the contiguous KV-usage-rise arm
+  of `two_request_throughput` (`scripts/vllm_prefix_miss_window.py:229`) — §6.1's chunked-prefill
+  signature, and not the boot line that arm also excludes. `derive` publishes the count and the
+  ruling, never which window, so this bullet names no timestamp and no throughput figure for it.
+  All 35 misses have a gap (`misses_with_gap` 35, `gap_s_p50` 242.6 s), and the day's 7 gap-joined
+  misses at or over the gate are not chat turns: `misses_gap_over_gate` counts events on the
+  autocode, review and owedcheck paths, while trigger (i) is called on a chat turn carrying a miss
+  and (a) counts 0 of 1, so trigger (i) is not called at all; `misses_gap_over_90` is 0. Trigger
+  (ii) is measured over §6.1's per-day figures, and 35 misses and 3,787,419 tokens sit inside
+  §6.1's per-day budget, so trigger (ii) did not fire either. The window holds no engine boot line, so this day has no
+  measured pool, and this bullet states no pool, free-block or churn figure at all: `derive` returns a null `misses_gap_churned_free_pool` because
+  there is no denominator to divide by, so the absence has a reason the page can name. A pool number
+  for 2026-12-05 could only be invented or carried in from a restart this section has not pinned,
+  and the silence here is stated as a silence rather than borrowed from a boot line this section has
+  not pinned — and it names no
+  build, because the committed extract cannot produce one. So 2026-12-05 is a new data point, not a
+  ruling: it settles nothing about the escalation, 2026-09-25 stays the counted reading the four
+  marks are made against, and the filing-condition evidence set is unmoved — the paragraphs above
+  still count four days. The day this bullet displaces took the headline in #4793 and held it until
+  2026-12-05 displaced it, and its own bullet stays on this page as that history.
 
 ## 11. Found on the way
 
