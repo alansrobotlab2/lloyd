@@ -673,7 +673,7 @@ def _denial_journal_default() -> Path:
         return Path.home() / "lloyd-data" / "safety" / "denials.jsonl"
 
 
-def _denials(path: Path, since: float) -> dict[str, Any]:
+def _denials(path: Path, since: float, now: float | None = None) -> dict[str, Any]:
     """Row 16: the refusals every guard journaled inside the window.
 
     One row per refusal (`app/harness/denial_journal.py`), from both the hook
@@ -681,13 +681,36 @@ def _denials(path: Path, since: float) -> dict[str, Any]:
     guard X refuse, in which session class" is answered without a log grep.
     `recorded` is False when the journal does not exist — a loop that has never
     refused anything and a loop whose journal is missing must not read alike.
+
+    The journal is a bounded file, not an archive. The retention sweep folds it
+    down to `SAFETY_DENIALS_LIVE_MAX_BYTES` (786,432) daily, and the byte arm
+    drops the oldest-`at` rows to fit: on the live box the 30-day age arm has
+    archived zero rows on every recorded fold (all 17 rows of
+    `denials-shape.jsonl` have `moved == backstop`), so the readable span is
+    whatever the byte bound left — 17.1 d measured 2026-12-06, against the
+    nominal 30 d, and shrinking as the denial rate rises. A `--since 3w` ask
+    then counts 711 where live plus the month gzips hold 859, and said nothing
+    about it. So this reader states where the file it opened begins
+    (`oldest_at`, verbatim from the row) and, when the window starts before
+    that, `window_truncated` with `days_held` (oldest row to newest row, so the
+    figure tracks the span rather than a hard-coded "17 d") and `days_asked`.
+    `days_held` is capped at the moment of the ask so it can never exceed
+    `days_asked` on a row with a future-dated `at`.
+
+    The notice is the whole fix: opening the month `denials-archive-*.jsonl.gz`
+    and raising the byte bound are both rulings on the 1,048,576-byte whole-file
+    witness cap (#3789), and neither rides in with a flag.
     """
+    now = time.time() if now is None else now
     out: dict[str, Any] = {"recorded": path.exists(), "count": 0, "by_guard": {},
                            "by_class": {}, "by_where": {}, "guard_by_class": {},
                            "top_labels": {}}
     if not out["recorded"]:
         return out
     labels: dict[str, int] = {}
+    oldest_ts: float | None = None
+    oldest_at: str | None = None
+    newest_ts: float | None = None
     try:
         with path.open(encoding="utf-8") as fh:
             for line in fh:
@@ -696,9 +719,16 @@ def _denials(path: Path, since: float) -> dict[str, Any]:
                     continue
                 try:
                     r = json.loads(line)
-                    at = datetime.fromisoformat(str(r.get("at"))).timestamp()
+                    stamp = str(r.get("at"))
+                    at = datetime.fromisoformat(stamp).timestamp()
                 except Exception:  # noqa: BLE001
                     continue
+                # Every row is read, including the ones the window drops: the
+                # dropped ones are exactly what says where the file begins.
+                if oldest_ts is None or at < oldest_ts:
+                    oldest_ts, oldest_at = at, stamp
+                if newest_ts is None or at > newest_ts:
+                    newest_ts = at
                 if at < since:
                     continue
                 g = str(r.get("guard") or "unknown")
@@ -716,6 +746,15 @@ def _denials(path: Path, since: float) -> dict[str, Any]:
     except Exception:  # noqa: BLE001 — a half-written line is skipped, never fatal
         pass
     out["top_labels"] = dict(sorted(labels.items(), key=lambda kv: -kv[1])[:8])
+    if oldest_ts is not None:
+        out["oldest_at"] = oldest_at
+        # Strictly before: a window that starts exactly on the oldest row is a
+        # window the journal does cover, and says nothing extra.
+        if since < oldest_ts:
+            out["window_truncated"] = {
+                "days_held": round((min(newest_ts, now) - oldest_ts) / 86400, 1),
+                "days_asked": round((now - since) / 86400, 1),
+            }
     return out
 
 
@@ -1192,7 +1231,7 @@ def compute(*, since_days: float = 7.0, ledger: Path | None = None,
     overrides = _overrides(ev)
 
     # ── 16 guard denials ────────────────────────────────────────────────
-    guard_denials = _denials(denials or _denial_journal_default(), since)
+    guard_denials = _denials(denials or _denial_journal_default(), since, now)
 
     # ── 17 install provenance ───────────────────────────────────────────
     install_provenance = _provenance(provenance or _provenance_journal_default(), since)
@@ -1408,7 +1447,14 @@ def _render_provenance(row: dict) -> str:
 def _render_denials(row: dict) -> str:
     """Table row 16. Per-guard counts with the session-class split in brackets,
     so "safety 40 (background 38, chat 2)" reads at a glance whether a guard is
-    refusing unattended work or a person."""
+    refusing unattended work or a person.
+
+    When the payload carries `window_truncated` the row ends with the notice —
+    the count beside it is a floor, not the number of refusals in the window, and
+    a reader who does not see that reads a low number as a quiet period. A row
+    without the marker renders exactly as it did before the key existed, so the
+    common case is unchanged text.
+    """
     d = row.get("guard_denials")
     if d is None:
         return "| 16 | guard denials | — | section not recorded for this row |"
@@ -1423,8 +1469,13 @@ def _render_denials(row: dict) -> str:
         parts.append(f"{g} {n} ({split})" if split else f"{g} {n}")
     where = ", ".join(f"{k} {v}" for k, v in sorted((d.get("by_where") or {}).items()))
     labels = ", ".join(f"{k} {v}" for k, v in (d.get("top_labels") or {}).items())
+    t = d.get("window_truncated") or {}
+    notice = ""
+    if t:
+        notice = (f"; window truncated: journal holds {t['days_held']:.1f} d of the "
+                  f"{t['days_asked']:.1f} d asked, oldest row {d.get('oldest_at')}")
     return (f"| 16 | guard denials | {d['count']} | {'; '.join(parts)}; where: {where}"
-            + (f"; top labels: {labels}" if labels else "") + " |")
+            + (f"; top labels: {labels}" if labels else "") + notice + " |")
 
 
 def _render_overrides(row: dict) -> str:

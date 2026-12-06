@@ -923,6 +923,154 @@ def test_row_9_reports_full_gates_and_the_red_tree(tmp_path, repo):
     assert "red-tree items filed 1, closed 1" in text
 
 
+# ── row 16 (#4907): guard denials say when the journal is shorter than the ask ──
+#
+# The retention sweep folds the live journal down to `SAFETY_DENIALS_LIVE_MAX_BYTES`
+# (786,432) every day, and on the live box that byte arm drops every row it moves —
+# all 17 rows of `denials-shape.jsonl` have `moved == backstop`, so the 30-day age arm
+# archived nothing on any recorded fold. What that leaves is a journal shorter than the
+# window it nominally provides: measured 2026-12-06 it held 711 rows from head `at`
+# 2026-11-19T03:30:26+00:00 to tail 2026-12-06T06:03:31+00:00, i.e. 17.1 d of readable
+# history against a nominal 30 d, so `--since 3w` answered 711 where live plus the month
+# gzips hold 859. Row 16 cannot fix the bound (that is a human ruling on the witness cap
+# — #3789); it can stop answering a question it cannot reach.
+
+def _den_row(offset_s, guard="safety", session_class="unattended", where="dispatch",
+             label=None):
+    at = datetime.fromtimestamp(NOW - offset_s, tz=timezone.utc).isoformat()
+    r = {"at": at, "guard": guard, "session_class": session_class, "where": where,
+         "commit": "9156e6f968596f2ec4cef21bc9b545777899262a",
+         "excerpt": "rm -r /tmp/x"}
+    if label:
+        r["label"] = label
+    return r
+
+
+def _den_scorecard(tmp_path, journal, since_days):
+    return SC.compute(since_days=since_days, ledger=_ledger(tmp_path, []),
+                      backlog_dir=tmp_path / "nope", repo=tmp_path, now=NOW,
+                      denials=journal, provenance=tmp_path / "no-provenance.jsonl")
+
+
+def _row16(row):
+    lines = [ln for ln in SC.render(row).splitlines() if ln.startswith("| 16 |")]
+    assert len(lines) == 1
+    return lines[0]
+
+
+def test_row_16_names_where_the_journal_starts(tmp_path):
+    """Clause 1: the payload says where the file begins, so a reader does not
+    have to know the retention code to see the journal is shorter than the ask.
+
+    The oldest row is outside the window — `at < since` drops it from every
+    count — but it is still the row that says where the readable history
+    starts, so it is the one named."""
+    journal = tmp_path / "denials.jsonl"
+    rows = [_den_row(19.9 * DAY), _den_row(3 * DAY), _den_row(1 * DAY)]
+    journal.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+
+    d = _den_scorecard(tmp_path, journal, 7)["guard_denials"]
+    assert d["recorded"] is True
+    assert d["count"] == 2, d
+    assert d["oldest_at"] == rows[0]["at"], d
+
+
+def test_row_16_marks_a_window_older_than_the_journal_and_says_how_much_is_missing(tmp_path):
+    """Clause 2: `days_held` comes from the oldest row actually read, never a
+    constant — a journal spanning 19.9 d says 19.9 and one spanning 17.1 d says
+    17.1, which is why the live span shrinking from 19.9 d to 17.1 d between
+    folds cannot silently re-qualify a wide ask."""
+    for span_days in (19.9, 17.1):
+        journal = tmp_path / f"denials-{span_days}.jsonl"
+        rows = [_den_row(span_days * DAY), _den_row(2 * DAY), _den_row(0.0)]
+        journal.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+
+        row = _den_scorecard(tmp_path, journal, 28)
+        d = row["guard_denials"]
+        t = d["window_truncated"]
+        assert t["days_held"] == pytest.approx(span_days, abs=0.05), (span_days, t)
+        assert t["days_asked"] == pytest.approx(28.0, abs=0.05), (span_days, t)
+        # clause 4 on the same row: the table says it too
+        assert (f"window truncated: journal holds {span_days:.1f} d of the 28.0 d asked"
+                in _row16(row)), (span_days, _row16(row))
+
+
+def test_row_16_says_nothing_extra_when_the_journal_covers_the_window(tmp_path):
+    """Clause 3: no marker when the ask starts at or after the oldest row — the
+    default `7d` ask on the live journal today, and a window whose start equals
+    the oldest row's `at` exactly. The rendered text is what it was before the
+    marker existed, byte for byte, so an untruncated row cannot tell from the
+    table that this reader changed."""
+    journal = tmp_path / "denials.jsonl"
+    rows = [_den_row(7 * DAY), _den_row(2 * DAY), _den_row(0.0)]
+    journal.write_text("\n".join(json.dumps(r) for r in rows) + "\nnot json\n")
+
+    exact = _den_scorecard(tmp_path, journal, 7)
+    d = exact["guard_denials"]
+    assert d["oldest_at"] == rows[0]["at"], d
+    assert d["count"] == 3, d
+    assert "window_truncated" not in d, d
+    assert _row16(exact) == "| 16 | guard denials | 3 | safety 3 (unattended 3); " \
+                            "where: dispatch 3 |", _row16(exact)
+
+    # 7 d asked of a journal that reaches back 19.9 d: still inside, still silent
+    wider = tmp_path / "wider.jsonl"
+    wide_rows = [_den_row(19.9 * DAY), _den_row(3 * DAY), _den_row(0.0)]
+    wider.write_text("\n".join(json.dumps(r) for r in wide_rows) + "\n")
+    inside = _den_scorecard(tmp_path, wider, 7)["guard_denials"]
+    assert "window_truncated" not in inside, inside
+    assert inside["oldest_at"] == wide_rows[0]["at"], inside
+
+
+def test_row_16_notice_only_travels_with_the_marker(tmp_path):
+    """Clause 4 both ways: the notice appears exactly when the payload carries
+    the marker, and a row recorded before the marker existed (or one with no
+    refusal in the window, or no journal at all) renders exactly as it did."""
+    truncated = tmp_path / "truncated.jsonl"
+    truncated.write_text("\n".join(json.dumps(r) for r in
+                                   [_den_row(17.1 * DAY, label="protected-path"),
+                                    _den_row(0.0)]) + "\n")
+    row = _den_scorecard(tmp_path, truncated, 28)
+    line = _row16(row)
+    assert "window truncated: journal holds 17.1 d of the 28.0 d asked" in line, line
+    assert f"oldest row {row['guard_denials']['oldest_at']}" in line, line
+
+    covered = _den_scorecard(tmp_path, truncated, 7)
+    assert "window truncated" not in _row16(covered), _row16(covered)
+
+    # a legacy payload: row 16 as recorded before this key existed
+    legacy = dict(covered, guard_denials={"recorded": True, "count": 4,
+                                          "by_guard": {"safety": 4}, "by_class": {},
+                                          "by_where": {"dispatch": 4},
+                                          "guard_by_class": {"safety": {"unattended": 4}},
+                                          "top_labels": {}})
+    assert "window truncated" not in _row16(legacy), _row16(legacy)
+
+    empty = tmp_path / "empty.jsonl"
+    empty.write_text(json.dumps(_den_row(40 * DAY)) + "\n")
+    none_row = _den_scorecard(tmp_path, empty, 7)
+    assert none_row["guard_denials"]["count"] == 0
+    assert "window_truncated" not in none_row["guard_denials"], none_row["guard_denials"]
+    assert "| 16 | guard denials | 0 | no refusal journaled in the window |" \
+        in SC.render(none_row)
+
+
+def test_the_archive_readers_are_not_row_16(tmp_path):
+    """The scope line for this change, pinned so it cannot grow: row 16 opens the
+    live journal and nothing else. The month gzips the sweep writes are unread by
+    design until a human rules on the 1,048,576-byte whole-file witness cap
+    (#3789), so a truncation notice is the fix and archive-reading is not."""
+    journal = tmp_path / "denials.jsonl"
+    journal.write_text("\n".join(json.dumps(r) for r in
+                                 [_den_row(17.1 * DAY), _den_row(0.0)]) + "\n")
+    (tmp_path / "denials-archive-202611.jsonl.gz").write_bytes(b"\x1f\x8b not a journal")
+
+    d = _den_scorecard(tmp_path, journal, 28)["guard_denials"]
+    assert d["count"] == 2, d
+    assert d["window_truncated"]["days_held"] == pytest.approx(17.1, abs=0.05), d
+    assert not any(k for k in d if "archive" in k), sorted(d)
+
+
 # ── row 17 (#1956): install provenance, read from the journal by decision ────
 
 def _prov_row(offset_s, session, command, *entries):
