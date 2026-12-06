@@ -2898,10 +2898,21 @@ workers:
     # failure issues (`${LLOYD_DATA}/failure-ledger.db`, `app/failure_ledger.py`
     # owns the schema) and sends ONE investigation turn a day after the strongest
     # uninvestigated family (#2079). Registered on 2026-10-03 so a claimed row runs
-    # instead of being poisoned at `attempts = 0`; this block is what schedules it
-    # (#2309).
+    # instead of being poisoned at `attempts = 0`; this block is what would schedule
+    # it (#2309), and the `enabled` leaf below is what decides whether it does.
     failure-ledger:
-      enabled: true
+      # DISABLED 2026-12-06 by #4931, carrying #4831's delete ruling, on the review
+      # this module owns. `app/failure_ledger.py`'s `review_state()` on the live store
+      # read `anchor_day` 2026-10-30 — the first day the ledger SENT an investigation —
+      # so the review became judgeable 2026-11-27, and it read 4 day-seats, 3 dispatched
+      # runs finished `success`, `keep_criterion: unmet` and `fix_commit: null`: a
+      # success status is a report that arrived, not a bug that was fixed, and no landed
+      # fix was ever named. Nothing else here moves, so a re-enable is this one leaf and
+      # a fresh ruling — not a default. The store (`${LLOYD_DATA}/failure-ledger.db`),
+      # its schema and `review_state()` are untouched by the flip: it stops the pool's
+      # ask (`WorkerPool._scheduler_pass` in `workers/pool.py` reads this leaf and steps
+      # past the source), not the ledger's counting.
+      enabled: false
       # Two intervals, and they answer different questions. `interval_seconds` is
       # when the pool ASKS: `WorkerPool._scheduler_pass` in `workers/pool.py`, which
       # takes it with `int(src_cfg.get("interval_seconds", 3600))`. Hourly, so a day

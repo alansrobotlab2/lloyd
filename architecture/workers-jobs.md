@@ -39,12 +39,14 @@ the order the pool considers them.
 
 Seventeen sources are registered.
 
-All seventeen have a block under `workers.sources`, and since 2026-11-23 none is
-registered-but-off: `fitness` was the last to ship that way (`enabled: false` until
-its noise floors were measured by hand), and `229337f6` enabled it on 2026-11-23 —
-the enable its own §4 entry records, which this paragraph went on asserting against
-for a day. Before it, `failure-ledger` was the last to get a block, on
-2026-10-06 (#2309). Until that block
+All seventeen have a block under `workers.sources`, and as of 2026-12-06 one is
+registered-but-off: `failure-ledger`, whose delete-or-keep review closed unmet (#4931,
+`workers.sources.failure-ledger.enabled: false`, and see §6's last entry). Before it,
+none had been registered-but-off since 2026-11-23, when `fitness` was the last to ship
+that way (`enabled: false` until its noise floors were measured by hand) and `229337f6`
+enabled it on 2026-11-23 — the enable its own §4 entry records, which this paragraph
+went on asserting against for a day. `failure-ledger` itself was the last source to get
+a block, on 2026-10-06 (#2309). Until that block
 existed `WorkerPool._scheduler_pass` read an empty dict for the source
 (`workers/pool.py:2106`) and stepped past it at `:2107` without calling its
 `enqueue_if_due`, which is why its **on** column was the only **no** in the table and
@@ -77,7 +79,7 @@ the parser as the count sentence being gone.
 | `session-distill` | mining | 70 | 1800 s | 1 | direct (primary) | no | — | yes |
 | `automod-regression` | self-mod | 70 | 900 s | 1 | none (subprocess) | no | — | yes |
 | `cost-investigate` | mining | **92** | armed at a run's completion, not a timer | 1 | direct, no model turn | no | — | yes |
-| `failure-ledger` | mining | 75 | every 1 h poll; **one sweep a day** (`min_interval_seconds`) | 1 | direct (primary) | no | — | yes |
+| `failure-ledger` | mining | 75 | every 1 h poll; **one sweep a day** (`min_interval_seconds`) | 1 | direct (primary) | no | — | off |
 | `bench-mine` | mining | 80 | 7200 s | 1 | direct (primary) | no | — | yes |
 | `frontend-probe-canary` | self-mod | 80 | 3600 s poll, one run a day | 1 | none (subprocess) | no | — | yes |
 | `fitness` | self-mod | 85 | 1800 s poll, one run a night inside 01:00–04:00 local | 1 | none (subprocess) | **yes** | — | yes |
@@ -1836,20 +1838,29 @@ turn is also the one in this section with no ceiling over it**:
 reaches `turn_options`, and the empty `model` on `run_prompt_on_primary` leaves the
 legacy unbounded path (filed).
 
-**Registered, and scheduled as of 2026-10-06.** #2079 is measured on nothing yet, and
-this is the half of the reason: `WorkerPool._scheduler_pass` reaches a source's
-`enqueue_if_due` only through a block under `workers.sources`, and the module shipped
-without one, so between 2026-10-03 and #2309 the sweep ran only inside its own tests.
-Its block is in `config.yaml` now (:2886 as of 2026-11-27) — `enabled: true`,
-`interval_seconds: 86400` (`:2890`), `min_interval_seconds: 86400`, `max_inflight: 1`,
-`max_duration_seconds: 900`. This line used to read `interval_seconds: 3600`, which is
-not what the file says: both knobs are 86400, so the pool wakes this source once a day
-rather than on an hourly poll, and the `#3607` paragraph's "every wake inside its own
-`min_interval_seconds` of the last sweep" describes a case that a correctly-configured
-source cannot now produce. **The family table above this section still reads "every 1 h
-poll" for this row, so the doc disagreed with itself about how often this source runs
-and the config settles it in favour of a daily poll** (the table is another unit's
-lines, so this correction stops here). — and
+**Registered 2026-10-03, scheduled from 2026-10-06, disabled 2026-12-06.** #2079 is
+measured on nothing yet, and this is the half of the reason: `WorkerPool._scheduler_pass`
+reaches a source's `enqueue_if_due` only through a block under `workers.sources`, and the
+module shipped without one, so between 2026-10-03 and #2309 the sweep ran only inside its
+own tests. Its block stayed in `config.yaml` throughout and every key in it is still there
+at its old value — `interval_seconds: 3600`, `min_interval_seconds: 86400`,
+`max_inflight: 1`, `max_duration_seconds: 900`, `max_turns: 12` — and only the `enabled`
+leaf moved, to `false`, on 2026-12-06 (#4931, carrying #4831's delete ruling). The basis is
+the review this module owns, read off its own store (measured 2026-12-06):
+`review_state()` gave `anchor_day` 2026-10-30 — the first day it SENT an investigation —
+judgeable from 2026-11-27, 4 day-seats, 3 dispatched runs finished `success`,
+`keep_criterion: unmet` and `fix_commit: null`; the criterion is satisfied only by a named
+landed fix and none was ever named, so the clock closed unmet rather than pending. What the
+flip stops is the pool's ask: `WorkerPool._scheduler_pass` (`workers/pool.py:2107`) reads
+that leaf and steps past the source. The ledger itself is untouched — the store, its schema
+and `review_state()` still answer every question above, and a future investigation that
+does name a landed fix would be a fresh ruling, not this item's call. This line used to
+read `interval_seconds: 86400` and to claim both interval knobs were 86400, which is what
+the config never said: the pool asks hourly (`interval_seconds: 3600`) while
+`min_interval_seconds` keeps the sweep itself to one a day, so §1's row ("every 1 h poll;
+**one sweep a day**") and §6 now say one thing, and the `#3607` paragraph's "every wake
+inside its own `min_interval_seconds` of the last sweep" describes the ordinary case rather
+than one a correctly-configured source cannot produce. — and
 what the wait cost was measurement, not mechanism: counting was proven against the
 real ledger and the real guard logs before it, and this is what it had done
 (measured 2026-10-03): the store counted 313 events across 30 signatures, the top
@@ -1950,12 +1961,14 @@ seven** — 3 `runs` rows on 2 days (`run_failure-ledger_20261030_072516_ab105f`
 on 2026-11-19 one `failed` and one `success`), 4 `failure_findings` rows and 3
 `failure_dispatches` rows (2026-10-30, 2026-11-18, 2026-11-19) — and one of those three
 runs failed with nothing written, so a day spent on the cap's single seat is not
-automatically a day counted by the criterion. Five more sweeps with a finished run are
-still owed before anyone can say whether the ledger's mining value is measurable, and
-at the observed rate — one dispatch every nine days over the 28 days since the first
-one — that clock is measured in months, not weeks. The
+automatically a day counted by the criterion. Those three dispatch days, and the four the
+store reached by the time the clock closed (measured 2026-12-06: 2026-10-30, 2026-11-18,
+2026-11-19, 2026-11-29), are the whole evidence this sweep produced; a fifth and a sixth
+would have taken months at the observed rate of one dispatch every nine days, and the
+clock was never going to run that long — it closed on 2026-11-27 and the criterion was
+unmet, which is why the sweep was disabled on 2026-12-06 (#4931). The
 delete-or-keep clock this ledger was given starts at that first real run, which completed
-2026-10-30T07:29:24Z, so it is running now rather than waiting to start; past this
+2026-10-30T07:29:24Z, so the review was judgeable by its own terms rather than immature; past this
 sentence the authority is the store re-read, not a closed item's ruling about a zero that
 has since stopped being zero. The pre-run state has a witness: the data snapshot
 `20261029T230126Z`, read 2026-11-03T06:02:16Z, holds the ledger at 96 events across 10

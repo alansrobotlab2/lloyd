@@ -124,18 +124,18 @@ notice", which no detector here can supply.
 
 # What this module does NOT do
 
-It does not run itself. Nothing here is scheduled, and `failure-ledger` is not
-registered in `workers.sources.SOURCE_REGISTRY`, so a pool that claims one of
-these rows does not leave it queued waiting: `workers/pool.py:1276-1255` looks the
-row's `source` up in that registry, misses, logs `Unknown source … — marking
-poisoned` and calls `mark_failed(item.id, "unknown source failure-ledger", 0)`.
-Registering the source and writing its handler is the next round's, and is
-recorded on #2079; until then the queue row is a written-down finding with no
-reader, which is the honest state and is what the row's own `error` field says.
-Nor does this module ingest anything in production: `ingest_promotions` and
-`record_failure` are the primitives a caller must invoke, and the one caller that
-does — a scheduled sweep over the live promotions ledger — is not wired here. It
-also does not suppress anything the guardian files; that is #2080.
+It does not run itself, and as of 2026-12-06 the pool is not asking it to. The
+source is registered — `failure-ledger` is in `workers.sources.SOURCE_REGISTRY`
+with its handler in `workers/sources/failure_ledger.py`, the one caller that
+ingests in production (`fl.ingest_promotions` in that module's sweep). What
+decides whether the pool calls it is
+`workers.sources.failure-ledger.enabled`, and that leaf is false: #4931 carried
+#4831's delete ruling on the review this module owns. Its clock started at the
+first day the ledger SENT an investigation, 2026-10-30, became judgeable on
+2026-11-27, and closed `keep_criterion: unmet` with `fix_commit: null` — four
+day-seats and no landed fix. The store, its schema and `review_state()` all
+stand; a re-enable is a fresh ruling, never a default. Nor does this module
+suppress anything the guardian files; that is #2080.
 """
 
 from __future__ import annotations

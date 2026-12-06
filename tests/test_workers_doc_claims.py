@@ -2229,13 +2229,20 @@ def _roster_row(name: str) -> list[str]:
 def _failure_ledger_para() -> str:
     """§6's scheduling block: #2079's closing entry, from its bold lead-in on.
 
+    The lead-in carries all three dates now — registered, scheduled, and disabled
+    2026-12-06 — so the needle is the lead-in's opening, which survives whichever of
+    those dates a later correction re-orders, and not the old
+    `**Registered, and scheduled as of**` wording: a locator aimed at a heading the
+    entry stopped using raises `ValueError`, and that reddens every node that calls
+    this helper as an error rather than as a graded assertion.
+
     Spans both paragraphs of the entry — the one that says the block landed and names
     the denominator, and the one that says what decides the judgement — and stops at
     the next `### `, if any (this is §6's last entry). Grading one paragraph at a time
     here would let a claim move between the two and dodge its own node.
     """
     six = _section(SEC6)
-    rest = six[six.index("**Registered, and scheduled"):]
+    rest = six[six.index("**Registered 2026-10-03"):]
     end = rest.find("\n### ")
     return rest if end < 0 else rest[:end]
 
@@ -2264,9 +2271,16 @@ def test_the_failure_ledger_source_ships_a_block_the_scheduler_reads():
         f"{sorted(set(sources.SOURCE_REGISTRY) - set(sources.get_sources_config()))}")
 
     blk = dict(_src_cfg().get("failure-ledger") or {})
-    assert blk.get("enabled") is True, (
-        "the block exists but `enabled` is not true, so `_scheduler_pass` still "
-        f"steps past the source: {blk or 'no block at all'}")
+    # OFF since 2026-12-06 (#4931, carrying #4831's delete ruling): the delete-or-keep
+    # review this module owns closed with `keep_criterion: unmet` and `fix_commit: null`
+    # on 4 day-seats, so this node pins the DISABLE rather than the enable. It stays a
+    # node, not a deletion, because the values beside the leaf are still the ones
+    # `_scheduler_pass` and `enqueue_if_due` would consume on a re-enable, and a
+    # re-enable is a fresh ruling (#4831's) and never a default.
+    assert blk.get("enabled") is False, (
+        "`enabled` is not false, so `WorkerPool._scheduler_pass` is asking this source "
+        "to enqueue again — #4931's disable is gone, and the clock it judged (anchor "
+        f"2026-10-30, judgeable 2026-11-27) closed unmet: {blk or 'no block at all'}")
     assert blk.get("interval_seconds") == 3600, blk
     assert blk.get("min_interval_seconds") == 86400, blk
     assert blk.get("max_inflight") == 1, blk
@@ -2313,6 +2327,65 @@ def test_the_failure_ledger_source_ships_a_block_the_scheduler_reads():
         "`execute` no longer reads the turn ceiling off the payload, so the comment "
         "above this assert and the one in config.yaml describe a wire that is not "
         "there — either wire it or delete the key")
+
+
+async def test_the_shipped_disable_actually_stops_the_scheduler_asking(monkeypatch,
+                                                                       tmp_path):
+    """#4931 clause 1 across the seam: the value config ships, through the pool.
+
+    Asserting the leaf twice says nothing about the clause, whose verb is *steps
+    past*. So this hands `WorkerPool._scheduler_pass` the SHIPPED failure-ledger
+    block as the whole config, over a registry stub that records every
+    `enqueue_if_due` call, and fails if the pool asks. Then it re-runs the same
+    pass on a seeded copy with the leaf true and requires the ask to arrive: without
+    that control an empty result would only prove the stub is unreachable.
+
+    Nothing here touches the real stores — the queue is a `tmp_path` database and
+    the registry is a stub, so the sweep's own code never runs.
+    """
+    from types import SimpleNamespace
+
+    import workers.sources as sources
+    from workers.pool import WorkerPool
+    from workers.queue import WorkQueue
+
+    shipped = dict(_src_cfg()["failure-ledger"])
+    assert shipped["enabled"] is False, (
+        "this node seeds the block as config.yaml ships it, so it has to be the "
+        "disabled one or the check below grades a stub instead of the flip")
+
+    def seeded_pass():
+        calls: list = []
+
+        async def enqueue_if_due(queue, src_cfg):
+            calls.append(src_cfg)
+
+        return calls, {"failure-ledger": SimpleNamespace(
+            NAME="failure-ledger", enqueue_if_due=enqueue_if_due)}
+
+    q = WorkQueue(tmp_path / "workers.db")
+    calls, reg = seeded_pass()
+    monkeypatch.setattr(sources, "SOURCE_REGISTRY", reg, raising=False)
+    monkeypatch.setattr(sources, "get_sources_config",
+                        lambda: {"failure-ledger": shipped}, raising=False)
+    await WorkerPool(q, slots=0, poll_idle_seconds=0.01)._scheduler_pass()
+    assert calls == [], (
+        "`_scheduler_pass` asked a source whose `enabled` leaf is false, so the flip "
+        "does not stop the sweep and the docs are the false ones: "
+        f"{[sorted(c) for c in calls]}")
+    assert not q.wm_get("failure-ledger", "last_enqueue_check"), (
+        "the skipped source still had its `last_enqueue_check` watermark stamped, so "
+        "the pass went past the `enabled` read rather than stepping over the source")
+
+    calls_on, reg_on = seeded_pass()
+    monkeypatch.setattr(sources, "SOURCE_REGISTRY", reg_on, raising=False)
+    monkeypatch.setattr(sources, "get_sources_config",
+                        lambda: {"failure-ledger": dict(shipped, enabled=True)},
+                        raising=False)
+    await WorkerPool(q, slots=0, poll_idle_seconds=0.01)._scheduler_pass()
+    assert len(calls_on) == 1, (
+        "the stub was never called even with `enabled: true`, so the empty result "
+        "above came from the harness and not from the skip")
 
 
 def test_the_failure_ledger_block_in_config_yaml_cites_code_not_line_numbers():
@@ -2446,13 +2519,21 @@ def test_the_failure_ledger_block_in_config_yaml_cites_code_not_line_numbers():
         "this block's 'the value actually in force' is a claim about it")
 
 
-def test_the_failure_ledger_roster_row_reads_scheduled():
-    """#2309 clause 2: §1's row, its cadence column, and the prose above it.
+def test_the_failure_ledger_roster_row_reads_disabled():
+    """#2309 clause 2, re-pointed by #4931: §1's row, its cadence column, and the prose.
 
     Three surfaces carried the same fact, so three asserts: the **on** column, the
     cadence column, and the paragraph that explained to a reader WHY the column said
     **no** — a paragraph that outlives its own reason for existing reads as true to
     the next person, which is the hardest kind of false to notice.
+
+    Since 2026-12-06 the fact the row carries is the opposite one: config's
+    `enabled` leaf is false and the **on** column says `off`, so this node is what
+    keeps the two halves of #1's table from disagreeing about a disabled source — the
+    column, the block and the enablement rail
+    (`test_section1_on_column_and_enabled_prose_match_config`) all read the same leaf.
+    The cadence column is unchanged and still graded: the block's values stand for a
+    re-enable, so the row must keep stating them even while the source is off.
 
     The cadence column is compared to the configured poll in SECONDS, because the one
     thing that must not happen again is the table and the block disagreeing while each
@@ -2474,11 +2555,12 @@ def test_the_failure_ledger_roster_row_reads_scheduled():
         "test_workers_jobs_counts_and_rosters_every_registered_source in "
         "test_automod_doc_claims.py parses it out of §1's first line")
 
-    assert _src_cfg()["failure-ledger"]["enabled"] is True
+    assert _src_cfg()["failure-ledger"]["enabled"] is False
     row = _roster_row("failure-ledger")
-    assert row[8] == "yes", (
-        f"the **on** column still says {row[8]!r} for a source config enables. The "
-        "column answers 'does it run on a timer', and it does now")
+    assert row[8] == "off", (
+        f"the **on** column still says {row[8]!r} for a source config disabled on "
+        "2026-12-06 (#4931). The column answers 'does it run on a timer', and it does "
+        "not: `WorkerPool._scheduler_pass` reads the leaf and steps past")
     cadence = row[3]
     assert "no config block" not in cadence and "skips" not in cadence, cadence
     assert _hours(int(_src_cfg()["failure-ledger"]["interval_seconds"])) in cadence, (
@@ -2507,12 +2589,28 @@ def test_section6_stops_saying_the_failure_ledger_needs_a_person():
     is absent — `spec.py` is read, not quoted.
     """
     six = _section(SEC6)
-    assert "**Registered, and scheduled" in _failure_ledger_para(), (
-        "§6 lost the paragraph that says the source runs on a timer")
+    assert "**Registered 2026-10-03" in _failure_ledger_para(), (
+        "§6 lost the failure-ledger entry's lead-in, which is what every node here "
+        "locates the entry by — the helper raises ValueError rather than failing here "
+        "if the wording moves again, so this assert is the readable version of that")
+    # #4931: the same lead-in now carries the other half of the entry's date line. A
+    # reader who comes to §6 to learn whether this sweep runs must find the disable in
+    # the bold lead-in, not below a lead-in that still reads `scheduled as of`: an entry
+    # whose first words say the opposite of the shipped value is the falsest sentence in
+    # the section, and it is the one a skimmer believes.
+    para = _failure_ledger_para()
+    lead = para.split("\n\n")[0]
+    assert "disabled 2026-12-06" in lead, (
+        "the lead-in paragraph alone no longer says the sweep was disabled and when — "
+        f"the disable moved below the entry's first words: {lead[:90]!r}")
+    for basis in ("2026-10-30", "2026-11-27", "unmet", "fix_commit: null", "#4931"):
+        assert basis in para, (
+            f"§6's entry lost the basis for the disable ({basis!r}): the date the clock "
+            "started, the date it became judgeable, the verdict, and the item that "
+            "carried the ruling are what make it a decision rather than a flip")
     for gone in ("not scheduled", "unscheduled", "no config block", "scheduler skips",
                  "outside what the automod loop may write", "awaiting a person"):
         assert gone not in six, f"§6 still says {gone!r}, which this change falsified"
-    para = _failure_ledger_para()
     assert "config_value_change" in para and "CONFIG_DENIED_KEYS" in para, (
         "the paragraph no longer names the lane that may write this block and the "
         "fence it cannot cross, so the retirement left an absence, not a replacement")
