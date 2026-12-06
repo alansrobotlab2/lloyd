@@ -2917,7 +2917,7 @@ def render_size(result: dict) -> list[str]:
                f"(> {size['max_body_lines']}, the spill target) · "
                f"**{size['over_char_cap']}** of {size['count']} {size['char_cap_corpus']} "
                f"skills past the {size['char_cap']:,}-char ceiling the automod gate "
-               f"enforces, so that many bodies accept only shrinkings · "
+               f"enforces — an arm binding only a landing that GROWS a body, so a byte-neutral one passes · "
                f"body lines p50 **{size['p50_lines']}**, p90 **{size['p90_lines']}**, "
                f"max **{size['max_lines']}** · body chars p50 {size['p50_chars']}, "
                f"p90 {size['p90_chars']}, max {size['max_chars']}.")
@@ -2934,9 +2934,9 @@ def render_size(result: dict) -> list[str]:
                    + (f" … +{len(frozen) - 10} more" if len(frozen) > 10 else "")
                    + f". {worst['name']} is the largest at {worst['body_chars']:,} chars; "
                      f"{spilled} of the {len(frozen)} already have sibling files, which is "
-                     "not the fix — the cap counts SKILL.md's own body, so a spilled "
-                     "skill stays frozen until its body shrinks too. Splitting one is a "
-                     "ruled item each; this line only publishes the queue.")
+                     "not the fix — the cap counts SKILL.md's own body, and the arm binds "
+                     "growth, not size, so a byte-neutral landing passes at any length. "
+                     "Splitting one further is a ruled item each; this publishes the queue.")
         out.append("")
     out.append(f"The chat injector keeps the first {size['chat_skill_cut']} chars of a "
                "skill, so there a long body loses its tail rather than costing more; "
@@ -3963,7 +3963,7 @@ def main() -> int:
 # `nightly-reflection-signals` went 156,329 -> 167,502 body chars in 48 hours across vault
 # commits 78357539e..f775c602b, authored `lloyd-nightly-reflection-config` and
 # `lloyd-nightly-reflection-knowledge-write`, and 0 of the promotions ledger's 85,295 rows
-# recorded it: the growth arm at `scripts/automod/vault_round.py:2985` binds only
+# recorded it: the growth arm at `scripts/automod/vault_round.py:3019` binds only
 # `vault_land`, and the other commit door, `scripts/util/vault-commit.sh`, never reads the
 # cap at all. So the spill question was argued instead of measured. Attribution comes from
 # the vault's own history, and a crossing is appended to a FILE, because stdout dies with
@@ -3971,7 +3971,7 @@ def main() -> int:
 # 2026-11-16 — the same reason `live_char_cap_census` refuses to quote that report.
 #
 # Two claims this block deliberately does NOT make. An AUTHOR does not name the route:
-# `land()` commits with the ambient identity (`vault_round.py:2474`), so a `vault_land` is
+# `_land` — not the `land()` wrapper — commits with the ambient identity (`vault_round.py:2508`),
 # authored `alansrobotlab` like 3,040 other vault commits, which is why the row carries the
 # commit SUBJECT as well and a reader classifies from both. And this writes no ceiling:
 # `SKILL_BODY_CHAR_CAP` and `SKILL_CONTRACT_ENFORCE` are untouched, the growth arm is

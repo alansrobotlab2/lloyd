@@ -2931,8 +2931,8 @@ def _index_description_cap() -> int:
 def _char_cap_note(skill_file: Path) -> str:
     """Append to the body-size refusal: how many skills this ceiling already freezes.
 
-    Observability only (#4191). The refusal above is already justified and stays
-    byte-exact; this sentence answers the question every round that hit it had to ask
+    Observability only (#4191). The refusal above is already justified and stands
+    as it is; this sentence answers the question every round that hit it had to ask
     by hand. Four backlog items (#4086, #4139, #4186, #4190) each discovered per-skill
     that a body was over the ceiling only after an unattended implement attempt had been
     spent on the refusal, because the count existed nowhere: the report's `Over the cap:`
@@ -2950,8 +2950,8 @@ def _char_cap_note(skill_file: Path) -> str:
     Second sentence, same reason: a skill that ALREADY has sibling `.md` files gets told
     siblings are not the fix. `skills/system-health-check/SKILL.md` is the named case —
     `## Files in this skill` plus four sibling files, and still 20,078 body chars —
-    because the cap counts SKILL.md's own body, so a spilled skill stays frozen until the
-    body shrinks as well. 7 of the 30 frozen skills on 2026-11-16 were in that shape.
+    because the cap counts SKILL.md's own body, so another spill is not what unblocks it
+    either — the arm binds growth. 7 of the 30 frozen skills on 2026-11-16 were in that shape.
     """
     try:
         from scripts import skill_lint as SL
@@ -2972,8 +2972,8 @@ def _char_cap_note(skill_file: Path) -> str:
         parts.append(
             f". {siblings} sibling .md file{'s' if siblings != 1 else ''} "
             f"{'are' if siblings != 1 else 'is'} already beside this one, which is not "
-            f"the fix on its own: the ceiling counts SKILL.md's own body, so the body "
-            f"has to shrink too")
+            f"the fix on its own: the ceiling counts SKILL.md's own body, and a spill that "
+            f"is already done changes nothing about this landing — the arm binds growth")
     return "".join(parts)
 
 
@@ -3017,14 +3017,32 @@ def skill_contract_findings(paths: list[str]) -> list[dict]:
                                    f"cut it to one sentence of what it does and when to "
                                    f"use it, at most {cap} chars"})
         if new_body > SKILL_BODY_CHAR_CAP and (old_desc is None or new_body > old_body):
+            # #4936: the arm's own semantics, stated where the fixer reads them. The rule
+            # is GROWTH-only — the comment beside `SKILL_BODY_CHAR_CAP` says so, and
+            # `test_contract_judges_growth_only` pins the behaviour — so an over-cap skill
+            # is not a skill that has to get smaller. Naming only the spill route read as
+            # an order to reach 12,000, and a round spent a 29,513-char restructure of
+            # `skills/retention-sweep/SKILL.md` on it before #4850's owed-check ruling
+            # rejected that split on 2026-12-06 ("Keep skills/retention-sweep/SKILL.md
+            # frozen and byte-neutral-landable"). The CREATED half has no `HEAD` body to
+            # stay level with, so it is named as the one shape the ceiling does bind.
             rows.append({"skill": slug, "gate": "skill body size", "would_refuse": True,
                          "body_chars": new_body, "cap": SKILL_BODY_CHAR_CAP,
                          "reason": f"the body is {new_body:,} chars, past "
                                    f"{SKILL_BODY_CHAR_CAP:,}, and this landing "
-                                   f"{'creates' if old_desc is None else 'grows'} it; "
-                                   f"keep the procedure and its hard rules in SKILL.md, "
-                                   f"move reference sections into sibling .md files and "
-                                   f"list them under `## Files in this skill`"
+                                   f"{'creates' if old_desc is None else 'grows'} it. "
+                                   "This arm is GROWTH-only: an over-cap skill whose body "
+                                   "a landing leaves no longer than its `HEAD` body passes "
+                                   "at any size, so coming under the cap is NOT required "
+                                   "of a skill already past it, and a spill stays a ruled "
+                                   "decision of its own rather than a precondition of "
+                                   "landing — a byte-neutral landing, one that adds no "
+                                   "characters to this body, is enough. A body CREATED "
+                                   "here has no `HEAD` body to stay level with, and that "
+                                   f"is the one shape {SKILL_BODY_CHAR_CAP:,} does bind: "
+                                   "keep the procedure and its hard rules in SKILL.md, "
+                                   "move reference sections into sibling .md files and "
+                                   "list them under `## Files in this skill`"
                                    + _char_cap_note(VAULT / rel)})
     return rows
 

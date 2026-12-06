@@ -1441,3 +1441,111 @@ def test_attribution_survives_a_vault_reached_through_a_symlink(tmp_path):
         f"attribution went unknown through a symlink: {row}")
     assert row["last_commit_sha"] != sha and row["prev_body_chars"] is not None, row
     assert row["crossed"] is True, row
+
+
+# ── #4936: what the published SIZE section says the char cap actually accepts ───────
+#
+# Two sentences in `### SIZE` — the section `scripts/automod/vault_round.py` points every
+# refused round at — described the growth arm as a shrinking order ("so that many bodies
+# accept only shrinkings", "a spilled skill stays frozen until its body shrinks too").
+# The arm binds GROWTH: `vault_round.py:3019` refuses a landing that lengthens an over-cap
+# body, so the landing a frozen skill can still make is one that leaves its body exactly as
+# long as it is. A round that reads only this section restructures a 41,513-char file for a
+# figure nobody asked it to reach. Same section, and the same block's two drifted line
+# cites, repaired here — appended at the tail because `architecture/skills.md` cites
+# `skill_lint.py:372`/`:392` and `tests/test_skill_sibling_reachability.py:1652` cites
+# `:4047-48` by number, so an insertion above one silently re-points it.
+
+
+def _size_report_lines(char_library) -> list[str]:
+    """The rendered report of a two-over-cap corpus, as the nightly job publishes it."""
+    _root, _paths, records = char_library
+    return sl.render_report(sl.lint(skill_records=records)).splitlines()
+
+
+def _lint_cite_lines(context: str) -> list[tuple[int, str]]:
+    """Every `vault_round.py:<N>` cited from a line of `skill_lint.py` naming `context`."""
+    import re
+    text = (ROOT / "scripts" / "skill_lint.py").read_text(encoding="utf-8")
+    hits = []
+    for line in text.splitlines():
+        if context in line:
+            hits.extend((int(m.group(1)), line.strip())
+                        for m in re.finditer(r"vault_round\.py:(\d{2,5})", line))
+    return hits
+
+
+def _vault_round_line(n: int) -> str:
+    """Line `n` (1-based) of the shipped `vault_round.py`, the way a reader resolves a cite."""
+    src = (ROOT / "scripts" / "automod" / "vault_round.py").read_text(encoding="utf-8")
+    lines = src.splitlines()
+    assert 1 <= n <= len(lines), f"a cite at vault_round.py:{n} is past the file's {len(lines)} lines"
+    return lines[n - 1]
+
+
+def test_the_size_summary_line_names_the_landing_the_char_cap_accepts(char_library):
+    """Clause 3: the published summary line stops saying "accept only shrinkings"."""
+    line = next(l for l in _size_report_lines(char_library) if l.startswith("Over the cap:"))
+    assert "accept only shrinkings" not in line, \
+        "the line is back to telling a frozen skill to shrink: " + line
+    assert "shrink" not in line.lower(), \
+        "no form of that word belongs on it: " + line
+    assert "GROWS" in line, \
+        "it must name what the arm binds — a landing that GROWS a body: " + line
+    assert "byte-neutral" in line.lower(), \
+        "and the shape that passes instead: " + line
+
+
+def test_the_frozen_block_says_a_spill_is_not_owed_to_land(char_library):
+    """The same section, one paragraph down, and the sentence 14 of 28 frozen skills read.
+
+    `test_the_refusal_says_siblings_already_present_are_not_the_fix` pins the gate's half of
+    this; this pins the published half.
+    """
+    block = next(l for l in _size_report_lines(char_library)
+                 if l.startswith("Frozen by the char cap"))
+    assert "shrink" not in block.lower(), \
+        "the frozen block is back to naming shrinking as the way out: " + block
+    assert "not the fix" in block, \
+        "a spill that is already done still changes nothing about this landing: " + block
+    assert "growth" in block.lower(), \
+        "and it says what does bind the landing: " + block
+
+
+def test_the_growth_arm_cite_in_skill_lint_resolves_to_the_arm():
+    """Clause 4: the #4336 block's `vault_round.py:<N>` is the line holding the arm.
+
+    #4806's bare-line-cite refusal grades served `skills/*/SKILL.md` only — that scope is
+    a ruling, recorded in the door's own docstring — so a comment in `scripts/` drifts
+    silently, and this one drifted 34 lines onto `_char_cap_note`'s docstring close. The
+    repair is re-pointing by CONSTRUCT, so the pin is the construct: whichever number the
+    comment names, that line must contain `new_body > SKILL_BODY_CHAR_CAP`.
+    """
+    hits = _lint_cite_lines("growth arm")
+    assert hits, "nothing in skill_lint.py cites the growth arm any more: re-ground this node"
+    for n, line in hits:
+        target = _vault_round_line(n)
+        assert "new_body > SKILL_BODY_CHAR_CAP" in target, (
+            f"skill_lint.py cites the growth arm at vault_round.py:{n}, which reads "
+            f"{target.strip()!r} — cite {line!r} is pointing at something else")
+
+
+def test_the_commit_identity_cite_names_the_function_that_actually_commits():
+    """Clause 5: the ambient-identity cite names `_land` and lands on its commit call.
+
+    As filed the comment read "`land()` commits with the ambient identity
+    (`vault_round.py:2474`)" — two errors in one clause: `land()` is the wrapper at
+    `:3033`, the commit is inside `_land`, and `:2474` was a stderr print. Both halves are
+    pinned: the comment credits the function that owns the call, and the line it names
+    contains that call.
+    """
+    hits = _lint_cite_lines("ambient identity")
+    assert hits, "nothing in skill_lint.py cites the ambient identity any more: re-ground this node"
+    for n, line in hits:
+        assert "_land" in line, \
+            f"the comment names {line!r}, but the commit lives inside `_land`: " \
+            f"vault_round.py:{n} reads {_vault_round_line(n).strip()!r}"
+        target = _vault_round_line(n)
+        assert '_git("commit"' in target or "_git('commit'" in target, (
+            f"skill_lint.py cites the commit at vault_round.py:{n}, which reads "
+            f"{target.strip()!r}")

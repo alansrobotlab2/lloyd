@@ -936,3 +936,117 @@ def test_attribution_arrived_without_moving_the_cap_the_flag_or_the_growth_arm(
 
     assert not any(q.is_file() for q in store.rglob("*")), \
         "a census run with no crossing wrote the store from inside a refusal"
+
+
+# ── #4936: the refusal has to state the rule that makes a spill OPTIONAL ───────────
+#
+# The arm at `vault_round.py:3019` refuses a landing that GROWS an over-cap body, so a
+# skill already past 12,000 chars can still take a landing — the one that leaves the body
+# exactly as long as it is. Nothing in the text a fixer reads said so: the reason named
+# only the spill route, and `_char_cap_note` appended "the body has to shrink too" to that
+# same reason. A round that reads only that restructures the file to reach a figure it was
+# never asked to reach — which is the 29,513-char split of
+# `skills/retention-sweep/SKILL.md` that #4850's owed-check ruling REJECTED on
+# 2026-12-06 ("Keep skills/retention-sweep/SKILL.md frozen and byte-neutral-landable").
+# The arm's BEHAVIOUR is pinned by `test_contract_judges_growth_only` (:723) above and is
+# not this round's to move; what these nodes pin is that the WORDS match the behaviour.
+# Appended at the tail: nodes above are cited by line number, and
+# `tests/test_skill_lint_stale_prose.py:199` cites `vault_round.py:3019` by number too.
+
+
+def _grown_row(vault, tmp_path, monkeypatch, slug="grown-over-cap"):
+    """Seed one skill INSIDE the cap, grow it past it, hand back (row, rel).
+
+    The `grows` half of the arm — the shape a nightly writer crosses — not the `creates`
+    half that `_body_finding` uses, because clause 1 is about a landing that lengthens a
+    body that already exists.
+    """
+    _corpus(tmp_path, monkeypatch, over=2, under=0, tag="gro")
+    rel = _write(vault, slug, "Use when grown.", "# body\n" + ("y" * 200 + "\n") * 5)
+    git(vault, "add", "-A")
+    git(vault, "commit", "-q", "-m", "seed the skill with its body inside the cap")
+    assert _write(vault, slug, "Use when grown.",
+                  "# body\n" + ("y" * 200 + "\n") * 70) == rel, \
+        "the grown skill must be the one this landing touches"
+    rows = [r for r in V.skill_contract_findings([rel]) if r["gate"] == "skill body size"]
+    assert len(rows) == 1, f"a body grown past the cap must refuse exactly once: {rows}"
+    return rows[0], rel
+
+
+def test_the_grown_refusal_states_the_growth_only_rule(vault, tmp_path, monkeypatch):
+    """Clause 1: the reason says a non-growing landing passes, however far over it sits.
+
+    Four claims, each pinned as text because the defect was in the text: the rule is
+    GROWTH-only, the comparison is against the file's own `HEAD` body, a landing that adds
+    no characters passes at any size, and coming under the cap is therefore NOT what is
+    being asked. The last assert crosses the seam that matters — `validate()` composes the
+    error string a refused `automod_vault_land` prints back to the round, and a rule that
+    lives only in the row dict is a rule the fixer never sees.
+    """
+    row, rel = _grown_row(vault, tmp_path, monkeypatch)
+    reason = row["reason"]
+    assert "and this landing grows it" in reason, \
+        "the arm's own words stay, or this is a different gate: " + reason
+    assert "growth-only" in reason.lower(), \
+        "the reason never names the rule that makes a spill optional: " + reason
+    assert "byte-neutral" in reason.lower(), \
+        "and never names the shape that actually lands: " + reason
+    assert "`HEAD` body" in reason, \
+        "growth-only AGAINST what has to be stated, not implied: " + reason
+    assert "NOT required" in reason, \
+        "so a fixer cannot read the ceiling as a figure to reach: " + reason
+    # Case-folded because the shipped sentence spells the rule `GROWTH-only`; the claim
+    # under test is that all three reach the composed error, not how they are capitalised.
+    errors, _ = V.validate([rel])
+    assert any("growth-only" in e.lower() and "byte-neutral" in e.lower()
+               and "`HEAD` body" in e for e in errors), \
+        "the semantics do not reach the composed error a refused landing prints: " + str(errors)
+
+
+def test_no_sentence_in_the_composed_reason_asks_the_body_to_shrink(vault, tmp_path,
+                                                                   monkeypatch):
+    """Clause 2: the reason no longer contradicts itself on the way out.
+
+    `_char_cap_note` used to close with "…so the body has to shrink too", composed into
+    the very reason that now states coming under the cap is not required. The sibling-file
+    point survives untouched in spirit — telling an already-spilled skill that another
+    spill is what is owed is #4191's whole reason for existing — but shrinking stops being
+    named as the requirement in either arm, grown or created.
+    """
+    grown, _rel = _grown_row(vault, tmp_path, monkeypatch, slug="grown-no-shrink")
+    assert "shrink" not in grown["reason"].lower(), \
+        "the grown arm is back to ordering a shrinking body: " + grown["reason"]
+
+    # The created arm WITH siblings, the shape `_char_cap_note` actually appends for.
+    _corpus(tmp_path, monkeypatch, over=2, under=0, tag="shr")
+    rel = _write(vault, "spilled-still-over", "Use when spilled.",
+                 "# body\n" + ("x" * 200 + "\n") * 70)
+    (vault / "skills" / "spilled-still-over" / "reference.md").write_text("# detail\n")
+    note_row = [r for r in V.skill_contract_findings([rel])
+                if r["gate"] == "skill body size"][0]
+    assert "1 sibling" in note_row["reason"], \
+        "the sibling sentence must still be the one that fires here: " + note_row["reason"]
+    assert "not the fix" in note_row["reason"], \
+        "a spill already done is still not what lands this: " + note_row["reason"]
+    assert "shrink" not in note_row["reason"].lower(), \
+        "and the note must not name shrinking as the way through either: " + note_row["reason"]
+
+
+def test_the_created_arm_still_names_the_ceiling_it_has_to_meet(vault, tmp_path,
+                                                                monkeypatch):
+    """The growth-only sentence must not read as a licence for a body CREATED over it.
+
+    There is no byte-neutral landing for a file `HEAD` does not hold, so a reason that
+    said "coming under the cap is not required" with no scope would send a round writing a
+    new oversized skill into a refusal loop it can never exit. The created row therefore
+    has to keep the spill route as the route that works there, which is what this pins
+    beside the growth-only sentence both arms share.
+    """
+    _corpus(tmp_path, monkeypatch, over=2, under=0, tag="cre")
+    row = _body_finding(vault)
+    assert "growth-only" in row["reason"].lower(), row["reason"]
+    assert "CREATED" in row["reason"], \
+        "the one shape the ceiling does bind has to be named, or the shared sentence " \
+        "is read as a licence: " + row["reason"]
+    assert "move reference sections into sibling .md files" in row["reason"], \
+        "and its route stays the one #4191 published: " + row["reason"]
