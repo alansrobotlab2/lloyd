@@ -22,6 +22,17 @@ cert dir into `.expired-<host>` beside it and restarts the frontend once, so
 files left the cert dir, where they landed, the argv issued after the mint, and
 that the fallback pair's bytes were never touched.
 
+#4908 added the third: a mint that SUCCEEDS and is handed back the leaf already on
+disk is not a failed renewal. `tailscale cert` answers out of tailscaled's cache and
+the agent renews asynchronously — 35 s on this box — so the first call of a window
+always gets the incumbent. The script now waits `CERT_MINT_REPOLL_SECONDS` (90 s
+default; the harness passes 0 everywhere except the one node that measures the
+wait) and re-asks exactly once.
+Renewed on the second answer means the newer pair is published and the run exits 0;
+still-stale on the second answer means nothing was published, the #2209 quarantine
+still ran, and the exit is still non-zero. A refused, empty or unparseable mint is a
+different failure and is never re-asked.
+
 Run: .venvs/lloyd/bin/python -m pytest tests/test_renew_tailnet_cert.py
 """
 import json
@@ -67,6 +78,27 @@ behaviour = os.environ.get("STUB_TAILSCALE", "ok")
 args = argv[1:]
 cert = args[args.index("--cert-file") + 1]
 key = args[args.index("--key-file") + 1]
+if behaviour in ("stale_then_new", "stale_always"):
+    # tailscaled's cached answer: the leaf ALREADY at the live path, handed back
+    # byte for byte as if it were a fresh mint. That is the shape of the first
+    # call of a renewal window (#4908). `stale_then_new` answers the second call
+    # with a genuinely later leaf — what the asynchronous renewal produces ~35 s
+    # later — and `stale_always` is the stuck mint that never does.
+    state = os.environ["STUB_STATE"]
+    try:
+        with open(state) as fh:
+            n = int(fh.read().strip() or "0")
+    except FileNotFoundError:
+        n = 0
+    n += 1
+    with open(state, "w") as fh:
+        fh.write(str(n))
+    if behaviour == "stale_then_new" and n > 1:
+        shutil.copy(os.environ["FIX_CRT2"], cert)
+    else:
+        shutil.copy(os.environ["STUB_INCUMBENT"], cert)
+    shutil.copy(os.environ["FIX_KEY"], key)
+    raise SystemExit(0)
 if behaviour == "refuse":
     sys.stderr.write(os.environ.get("STUB_REFUSE_MSG",
                                    "Error: CertDomains is empty\\n") + "\\n")
@@ -129,12 +161,15 @@ def _bin(tmp_path: Path) -> Path:
 class Run:
     """One invocation of the script, with its captured argv and stderr."""
 
-    def __init__(self, proc, calls, cert_dir, before, after):
+    def __init__(self, proc, calls, cert_dir, before, after, elapsed=0.0,
+                 newer=None):
         self.proc = proc
         self.calls = calls
         self.cert_dir = cert_dir
         self.before = before
         self.after = after
+        self.elapsed = elapsed
+        self.newer = newer
         self.out = proc.stdout + proc.stderr
 
     def minted(self):
@@ -184,6 +219,7 @@ def _run(tmp_path: Path, key_pem: Path, *, current_days: float, behaviour: str =
          restart_rc: str | None = None, refuse_msg: str | None = None,
          current_garbage: bool = False, no_leaf: bool = False,
          fallback_pair: bool = False,
+         repoll_seconds: str = "0", fixture2_days: float | None = None,
          user: str | None | object = _AMBIENT) -> Run:
     """Run the script against a temp cert dir holding a leaf expiring in
     `current_days`, with the stub's mint behaviour forced.
@@ -196,6 +232,11 @@ def _run(tmp_path: Path, key_pem: Path, *, current_days: float, behaviour: str =
     byte obligation to it. `user` is the `USER` the script sees: a name sets it,
     `None` removes `USER` and `LOGNAME` to reproduce a systemd user unit's
     environment, and the default passes the ambient environment through.
+    `repoll_seconds` is the script's `CERT_MINT_REPOLL_SECONDS` (#4908) and
+    defaults to `0`, so the only node in this file that waits is the one that
+    measures the wait. `fixture2_days`, when set, mints a second leaf that far out
+    and hands the stub it as `FIX_CRT2`, the answer a renewal in flight produces on
+    the second call.
     """
     cert_dir = tmp_path / "cert"
     cert_dir.mkdir(parents=True, exist_ok=True)
@@ -220,6 +261,8 @@ def _run(tmp_path: Path, key_pem: Path, *, current_days: float, behaviour: str =
     fixture = tmp_path / "fixture"
     fixture.mkdir(parents=True, exist_ok=True)
     fix_crt = _leaf(fixture, "new.crt", key_pem, fixture_days)
+    fix_crt2 = None if fixture2_days is None else _leaf(fixture, "newer.crt", key_pem,
+                                                        fixture2_days)
 
     env = dict(os.environ)
     env.update({
@@ -230,7 +273,16 @@ def _run(tmp_path: Path, key_pem: Path, *, current_days: float, behaviour: str =
         "STUB_TAILSCALE": behaviour,
         "FIX_CRT": str(fix_crt),
         "FIX_KEY": str(key_pem),
+        # The stale answers are copies of whatever is at the live path right now,
+        # which is the incumbent leaf; the call count lives in this file, which
+        # the stub creates on its first call and which therefore never appears in
+        # a run that does not use a stale behaviour.
+        "STUB_INCUMBENT": str(crt),
+        "STUB_STATE": str(tmp_path / "stub-state"),
+        "CERT_MINT_REPOLL_SECONDS": repoll_seconds,
     })
+    if fix_crt2 is not None:
+        env["FIX_CRT2"] = str(fix_crt2)
     if window_days is not None:
         env["CERT_RENEW_WINDOW_DAYS"] = window_days
     if restart_rc is not None:
@@ -249,11 +301,13 @@ def _run(tmp_path: Path, key_pem: Path, *, current_days: float, behaviour: str =
     log = tmp_path / "argv.jsonl"
     log.write_text("", encoding="utf-8")
 
+    started = time.monotonic()
     proc = subprocess.run(["bash", str(SCRIPT)], env=env, cwd=ROOT,
                           capture_output=True, text=True, timeout=120)
+    elapsed = time.monotonic() - started
     calls = [json.loads(l) for l in log.read_text(encoding="utf-8").splitlines()] if log.exists() else []
     after = {p.name: p.read_bytes() for p in sorted(cert_dir.iterdir())}
-    return Run(proc, calls, cert_dir, before, after)
+    return Run(proc, calls, cert_dir, before, after, elapsed, fix_crt2)
 
 def test_outside_the_window_it_reads_the_leaf_and_touches_nothing(tmp_path, key_pem):
     """Clause 1: at 82 days out — the real distance to the leaf on this box on
@@ -607,3 +661,197 @@ def test_quarantining_writes_nothing_outside_moving_the_pair(tmp_path, key_pem):
         for forbidden in ("gen-cert", "ca.crt", "update-ca", "lloyd.crt", "lloyd.key",
                           "/etc/ca-certificates"):
             assert forbidden not in joined, f"{forbidden} appeared in {call['argv']}"
+
+
+# --------------------------------------------------------------------------- #
+# #4908 — the mint that succeeded and came back with the leaf already on disk.
+#
+# `tailscale cert` is answered out of tailscaled's cache, and the agent then
+# fetches the replacement ASYNCHRONOUSLY: on 2026-12-05 the first in-window run
+# of the day was handed the incumbent leaf at second 0 and tailscaled logged
+# `got cert` 35 s later. Before this round the script read that cached answer as
+# a failed renewal — warn, quarantine, exit 1 — so a healthy cycle looked exactly
+# like the stuck mint it was being mistaken for. The fix is one re-ask after a
+# bounded delay (CERT_MINT_REPOLL_SECONDS, 90 s), and these nodes are the
+# difference between the two shapes: renewed-on-the-second-answer publishes and
+# exits 0, still-stale-after-the-second publishes nothing and exits non-zero, and
+# the three shapes that are NOT this race (refused, empty, unparseable) are never
+# re-asked at all.
+
+
+def _header_prose() -> str:
+    """The script's comment header as one flat string: every line from the shebang
+    to just before `set -euo pipefail`, with the `#` markers and the line breaks
+    folded out. The header is the surface an operator reads before the code — and,
+    for a unit whose only log is the journal, sometimes the only surface — so the
+    claims it makes about which failure path means what are pinned here rather
+    than trusted."""
+    lines = SCRIPT.read_text(encoding="utf-8").splitlines()
+    end = next(i for i, line in enumerate(lines) if line.startswith("set -euo"))
+    return " ".join(line.lstrip("#").strip() for line in lines[:end])
+
+
+def test_a_cached_answer_is_re_asked_once_and_the_renewed_leaf_is_published(
+        tmp_path, key_pem):
+    """Clause 2, and the race itself: the stub hands back the incumbent leaf on
+    call 1 — byte-identical to the file at the live path, which is what
+    tailscaled's cache does — and a genuinely later leaf on call 2. The run ends
+    with the later pair at the live path, exactly one frontend restart, and exit
+    0, and the re-ask is the same documented command rather than a different
+    invocation. It also writes NO `not later than the current one` line, which is
+    the journal reading #4906 got wrong: one such line on the morning a window
+    opens used to be a healthy cycle."""
+    run = _run(tmp_path, key_pem, current_days=5, behaviour="stale_then_new",
+               fixture2_days=90.0)
+    assert run.proc.returncode == 0, run.out
+    assert [c["name"] for c in run.calls] == ["tailscale", "tailscale", "supervisorctl"], \
+        [c["argv"] for c in run.calls]
+    first, second, restart = run.calls
+    assert first["argv"] == second["argv"], \
+        f"the re-ask was not the same command: {first['argv']} vs {second['argv']}"
+    assert first["argv"][:2] == ["tailscale", "cert"] and first["argv"][6] == HOST
+    assert restart["argv"] == ["supervisorctl", "-c", str(ROOT / CONF), "restart",
+                              PROGRAM], restart["argv"]
+
+    live_crt = run.cert_dir / f"{HOST}.crt"
+    assert live_crt.read_bytes() == run.newer.read_bytes(), \
+        "the leaf at the live path is not the one the re-ask produced"
+    assert live_crt.read_bytes() != run.before[f"{HOST}.crt"], \
+        "the incumbent leaf is still what Vite would serve"
+    assert _notafter_iso(live_crt) == _notafter_iso(run.newer)
+    assert (run.cert_dir / f"{HOST}.key").read_bytes() == key_pem.read_bytes()
+
+    stale_lines = [l for l in run.out.splitlines()
+                   if "not later than the current one" in l]
+    assert stale_lines == [], f"a renewed cycle reported a failure: {stale_lines}"
+    assert "re-asking with no delay (CERT_MINT_REPOLL_SECONDS=0)" in run.out, run.out
+    assert not list(run.cert_dir.parent.glob(f".renew-{HOST}.*")), "staging left behind"
+
+
+def test_the_repoll_knob_is_the_delay_and_zero_re_asks_without_waiting(
+        tmp_path, key_pem):
+    """Clause 1 as a measurement, from both ends of the knob. With
+    `CERT_MINT_REPOLL_SECONDS=2` the run takes at least the two seconds it was
+    told to wait, so the value is the delay and not decoration; with `=0` — the
+    value every other node in this file passes, which is why none of them sleeps
+    — the same run re-asks twice and still finishes more than a second sooner, so
+    what costs the time is the wait and never the re-ask."""
+    waited = _run(tmp_path / "waited", key_pem, current_days=5,
+                  behaviour="stale_then_new", fixture2_days=90.0,
+                  repoll_seconds="2")
+    assert waited.proc.returncode == 0, waited.out
+    assert "re-asking in 2s" in waited.out, waited.out
+    assert waited.elapsed >= 2.0, \
+        f"a 2s knob slept {waited.elapsed:.2f}s — the knob is not the delay"
+
+    nowait = _run(tmp_path / "nowait", key_pem, current_days=5,
+                  behaviour="stale_then_new", fixture2_days=90.0,
+                  repoll_seconds="0")
+    assert nowait.proc.returncode == 0, nowait.out
+    assert "re-asking with no delay (CERT_MINT_REPOLL_SECONDS=0)" in nowait.out
+    assert len(nowait.minted()) == 2, "the zero-delay run did not re-ask at all"
+    assert nowait.elapsed < waited.elapsed - 1.0, \
+        (f"the no-delay run took {nowait.elapsed:.2f}s against the 2s run's "
+         f"{waited.elapsed:.2f}s — 0 is not skipping the wait")
+
+
+def test_a_repoll_knob_that_is_not_a_number_re_asks_without_waiting(tmp_path, key_pem):
+    """The knob is read from a systemd unit's environment as easily as a shell's,
+    so a value `sleep` cannot take must not be able to stall the daily run: the
+    script names the bad knob and re-asks immediately. It still re-asks, and still
+    publishes the renewed leaf, so the mistyped value costs a delay it cannot
+    honour rather than the renewal."""
+    run = _run(tmp_path, key_pem, current_days=5, behaviour="stale_then_new",
+               fixture2_days=90.0, repoll_seconds="not-a-number")
+    assert run.proc.returncode == 0, run.out
+    assert "CERT_MINT_REPOLL_SECONDS='not-a-number' is not a non-negative integer" \
+        in run.out, run.out
+    assert len(run.minted()) == 2, [c["argv"] for c in run.calls]
+    assert run.elapsed < 5, f"an unparseable knob slept for {run.elapsed:.1f}s"
+    assert (run.cert_dir / f"{HOST}.crt").read_bytes() == run.newer.read_bytes()
+
+
+def test_a_re_ask_that_is_still_no_later_publishes_nothing(tmp_path, key_pem):
+    """Clause 3: a mint that succeeds twice and is no later than the incumbent
+    both times is a stuck mint, and it is still a failure — the cert dir is
+    byte-identical, nothing is restarted, the run exits non-zero, and the journal
+    still gets the `not later than the current one` line, now naming the re-ask
+    too. The pair is 5 days out, so the #2209 quarantine stays shut: this is a
+    renewal that did not happen, not a cert Vite is serving wrongly."""
+    run = _run(tmp_path, key_pem, current_days=5, behaviour="stale_always")
+    assert run.proc.returncode != 0, "a stuck mint exited 0"
+    assert len(run.minted()) == 2, [c["argv"] for c in run.calls]
+    assert run.restarted() == [], "a stuck mint restarted the frontend"
+    assert run.after == run.before, "a stuck mint touched the cert dir"
+    assert not run.quarantine_dir().exists(), \
+        "a 5-day leaf was quarantined by a stuck mint"
+    assert "is not later than the current one, and the re-ask was neither" in run.out, \
+        run.out
+
+
+def test_a_re_ask_that_is_still_no_later_still_quarantines_a_dying_leaf_once(
+        tmp_path, key_pem):
+    """Clause 3's other half: the retry does not move the #2209 fallback. A 12-hour
+    leaf and two stale answers ends with the pair out of the cert dir and under
+    `.expired-<host>` byte for byte, the `lloyd.crt` fallback untouched, and the
+    frontend restarted exactly ONCE — the retry re-asks the mint, not the
+    quarantine."""
+    run = _run(tmp_path, key_pem, current_days=0.5, behaviour="stale_always",
+               fallback_pair=True)
+    assert run.proc.returncode != 0, run.out
+    assert [c["name"] for c in run.calls] == ["tailscale", "tailscale", "supervisorctl"], \
+        [c["argv"] for c in run.calls]
+    assert f"{HOST}.crt" not in run.after and f"{HOST}.key" not in run.after
+    qdir = run.quarantine_dir()
+    assert (qdir / f"{HOST}.crt").read_bytes() == run.before[f"{HOST}.crt"]
+    assert (qdir / f"{HOST}.key").read_bytes() == run.before[f"{HOST}.key"]
+    assert run.after["lloyd.crt"] == run.before["lloyd.crt"]
+    assert run.after["lloyd.key"] == run.before["lloyd.key"]
+
+
+@pytest.mark.parametrize("behaviour,fixture_days", [
+    ("refuse", 90.0),      # the mint itself was refused
+    ("empty", 90.0),       # a zero-byte cert came back
+    ("garbage", 90.0),     # something that is not a certificate came back
+])
+def test_the_three_other_failed_mint_shapes_are_never_re_asked(
+        tmp_path, key_pem, behaviour, fixture_days):
+    """Clause 4: the retry belongs to the succeeded-but-stale branch and nowhere
+    else. With the delay knob set to a POSITIVE second — so a re-ask would be
+    visible in both the argv and the messages — a refused, empty or unparseable
+    mint still issues exactly one `tailscale cert`, says nothing about re-asking,
+    and fails as it always did. `test_quarantining_restarts_the_frontend_exactly_once_after_the_mint`'s
+    `["tailscale", "supervisorctl"]` is the same assertion from the quarantine
+    side, and it is untouched."""
+    run = _run(tmp_path, key_pem, current_days=5, behaviour=behaviour,
+               fixture_days=fixture_days, repoll_seconds="1")
+    assert run.proc.returncode != 0, f"{behaviour} was accepted: {run.out}"
+    assert len(run.minted()) == 1, \
+        f"{behaviour} was re-asked: {[c['argv'] for c in run.minted()]}"
+    assert "re-asking" not in run.out, f"{behaviour} reached the retry: {run.out}"
+    assert run.after == run.before, f"{behaviour} disturbed the cert dir"
+    assert run.restarted() == [], f"{behaviour} restarted the frontend"
+
+
+def test_the_header_names_the_async_lag_and_the_count_that_means_a_stuck_mint(
+        tmp_path):
+    """Clause 5: the header is the only manual this unit has, so it has to say
+    both things that #4906's reader needed — that a lone `not later than the
+    current one` line is tailscaled's async renewal and not a broken mint, and
+    that what a stuck mint looks like is a COUNT of 2 or more consecutive in-window
+    runs, not one line. Pinned against the header text itself, inside the
+    failure-path list and before the next paragraph of the header, so the claim
+    cannot drift out of the place a reader is looking at."""
+    prose = _header_prose()
+    list_at = prose.index("Failure paths never overwrite a byte")
+    next_paragraph_at = prose.index("It never truncates or replaces in place")
+    failure_paths = prose[list_at:next_paragraph_at]
+    assert "Of the four, a not-later answer is the one with an innocent cause, " \
+        "tailscaled's ASYNC renewal" in failure_paths, failure_paths
+    assert "not later than the current one" in failure_paths, failure_paths
+    assert "2 or more CONSECUTIVE in-window runs each handed the incumbent leaf" \
+        in prose, prose
+    assert "a healthy cycle writes it 0 times" in prose, prose
+    assert "CERT_MINT_REPOLL_SECONDS (90 s by default)" in failure_paths, failure_paths
+    knobs_at = prose.index("Everything the script touches is overridable")
+    assert "CERT_MINT_REPOLL_SECONDS" in prose[knobs_at:], prose[knobs_at:]

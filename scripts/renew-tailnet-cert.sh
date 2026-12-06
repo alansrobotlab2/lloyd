@@ -35,7 +35,24 @@
 # not happen. The one thing a failed mint may still do is the #2209 quarantine in
 # step 5, and it MOVES rather than deletes: the pair's bytes stay on disk under
 # .expired-$HOST beside the cert dir, for the next run to mint over and for a
-# human to read.
+# human to read. Of the four, a not-later answer is the one with an innocent
+# cause, tailscaled's ASYNC renewal, and it is spelled out here because the
+# journal line it used to write read as a broken mint when it was not (#4908):
+# `tailscale cert` answers out of tailscaled's cache and the agent then fetches
+# the new leaf asynchronously, so the FIRST call of a renewal window is handed
+# the leaf already on disk. On this box that fetch took 35 s — `starting async
+# renewal` 04:21:49, `got cert` 04:22:24 on 2026-12-05, roughly 35 s after this
+# script had already exited — so the script now waits CERT_MINT_REPOLL_SECONDS
+# (90 s by default) and asks exactly once more, and only a re-ask that is STILL
+# not later writes `not later than the current one` and exits 1.
+#
+# Read the journal accordingly, which is the other half of why this retry was
+# added: before it, a perfectly HEALTHY cycle wrote that line exactly once every
+# 90 days — the morning the window opened — which is indistinguishable from a
+# stuck mint to anyone grepping for it. After it, a healthy cycle writes it 0
+# times. The signal of a stuck mint is 2 or more CONSECUTIVE in-window runs each
+# handed the incumbent leaf: the count is the finding, a single line never was,
+# and a run that gives up still quarantines (#2209) and still exits non-zero.
 # It never truncates or replaces in place, never re-mints the CA (that
 # is scripts/gen-cert.sh's job), never writes under /etc/ca-certificates/ and
 # never runs update-ca-trust (#1241's ruling).
@@ -50,7 +67,7 @@
 # Everything the script touches is overridable for the tests in
 # tests/test_renew_tailnet_cert.py: CERT_DIR, TAILNET_CERT_HOST,
 # CERT_RENEW_WINDOW_DAYS, CERT_QUARANTINE_WITHIN_SECONDS, SUPERVISORD_CONF,
-# MC_FRONTEND_PROGRAM.
+# MC_FRONTEND_PROGRAM, CERT_MINT_REPOLL_SECONDS.
 
 set -euo pipefail
 
@@ -63,6 +80,14 @@ WINDOW_DAYS="${CERT_RENEW_WINDOW_DAYS:-14}"
 # inside the window a mint is merely worth attempting, whereas a leaf a day from
 # expiry is one Vite will still be serving when it stops validating.
 QUARANTINE_WITHIN="${CERT_QUARANTINE_WITHIN_SECONDS:-86400}"
+# How long to wait before re-asking `tailscale cert` about a mint that succeeded
+# and came back no later than the leaf on disk. 90 s is the observed 35 s ACME
+# round trip with room, and it is the whole of the #4908 fix: the first call of a
+# window is answered from cache, so a re-ask is the only way to tell a renewal in
+# flight from a stuck mint. 0 re-asks without waiting, and is what
+# tests/test_renew_tailnet_cert.py passes by default; only its one delay-measuring
+# node sets a positive value, so the suite does not sleep.
+REPOLL_SECONDS="${CERT_MINT_REPOLL_SECONDS:-90}"
 SUPERVISORD_CONF="${SUPERVISORD_CONF:-$REPO/agent-services/supervisor/supervisord.conf}"
 MC_PROGRAM="${MC_FRONTEND_PROGRAM:-lloyd-mc:lloyd-frontend}"
 SUPERVISORCTL="${SUPERVISORCTL:-supervisorctl}"
@@ -77,6 +102,15 @@ WHOAMI="${USER:-$(id -un)}"
 
 warn() { echo "renew-tailnet-cert: $*" >&2; }
 info() { echo "renew-tailnet-cert: $*"; }
+
+# A value `sleep` cannot take must not be able to hang the daily timer, so an
+# unparseable knob re-asks immediately instead of delaying the run on a number
+# nobody set: the renewal is then one day late and the journal says which knob
+# was wrong, rather than the unit sitting on a `sleep: invalid` for nothing.
+if ! [[ "$REPOLL_SECONDS" =~ ^[0-9]+$ ]]; then
+  warn "CERT_MINT_REPOLL_SECONDS='$REPOLL_SECONDS' is not a non-negative integer; re-asking with no delay"
+  REPOLL_SECONDS=0
+fi
 
 # The leaf's notAfter as an epoch, or non-zero when it cannot be read. The
 # command is the one the operator would type, so a leaf this cannot parse is one
@@ -215,9 +249,40 @@ fi
 [[ -s "$S_CRT" && -s "$S_KEY" ]] || { warn "minted material is empty; leaving the current pair in place"; quarantine_dead_leaf; exit 1; }
 NEW="$(not_after_epoch "$S_CRT")" || { warn "minted leaf does not parse; leaving the current pair in place"; quarantine_dead_leaf; exit 1; }
 if (( NEW <= CURRENT )); then
-  warn "minted notAfter $(date -u -d "@$NEW" '+%Y-%m-%dT%H:%M:%SZ') is not later than the current one; leaving it in place"
-  quarantine_dead_leaf
-  exit 1
+  # The mint was accepted and handed back a leaf no later than the one on disk.
+  # The usual reason is not a stuck mint: tailscaled answered this call out of its
+  # cache and is fetching the replacement asynchronously, so the answer that
+  # matters does not exist yet (#4908). Wait out that latency and ask exactly once
+  # more; nothing else about the mint is re-tried, because a refused, empty or
+  # unparseable mint is a different failure and stays a single call.
+  if (( REPOLL_SECONDS > 0 )); then
+    info "mint returned a leaf no later than the incumbent; tailscaled renews asynchronously, re-asking in ${REPOLL_SECONDS}s"
+    sleep "$REPOLL_SECONDS"
+  else
+    info "mint returned a leaf no later than the incumbent; re-asking with no delay (CERT_MINT_REPOLL_SECONDS=0)"
+  fi
+  set +e
+  REASK_OUT="$(tailscale cert \
+    --cert-file "$S_CRT" \
+    --key-file "$S_KEY" \
+    "$HOST" 2>"$MINT_ERR")"
+  REASK_RC=$?
+  set -e
+  REASK_MSG="$(tr '\n' ' ' <"$MINT_ERR") ${REASK_OUT:-}"
+  REASK_NEW=""
+  if (( REASK_RC == 0 )) && [[ -s "$S_CRT" && -s "$S_KEY" ]]; then
+    REASK_NEW="$(not_after_epoch "$S_CRT")" || REASK_NEW=""
+  fi
+  if [[ -n "$REASK_NEW" ]] && (( REASK_NEW > CURRENT )); then
+    NEW="$REASK_NEW"
+    info "the re-ask minted notAfter $(date -u -d "@$NEW" '+%Y-%m-%dT%H:%M:%SZ'); publishing"
+  else
+    # Two answers, both no later: the renewal really did not happen. The #2209
+    # fallback and the non-zero exit are unchanged, so a stuck mint still pages.
+    warn "minted notAfter $(date -u -d "@$NEW" '+%Y-%m-%dT%H:%M:%SZ') is not later than the current one, and the re-ask was neither (${REASK_MSG:-no output}); leaving it in place"
+    quarantine_dead_leaf
+    exit 1
+  fi
 fi
 
 # Verified, so publish. The key keeps tailscale's owner-only mode; chmod before
