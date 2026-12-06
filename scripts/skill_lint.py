@@ -2287,6 +2287,10 @@ def lint(skill_records: Optional[Sequence] = None,
     authors: Counter = Counter()
     unrecorded: list[str] = []
     sizes: list[dict] = []
+    # #4925. One row per scanned skill, appended on every path that reaches `total`,
+    # so the three capability states sum to `total` and an unreadable or unparseable
+    # file cannot vanish out of the census.
+    cap_rows: list[dict] = []
     skills: list[tuple[str, str]] = []
     total = 0
     # Accumulated for `stale_context`: the age of every scanned file read
@@ -2318,6 +2322,11 @@ def lint(skill_records: Optional[Sequence] = None,
                 "path": str(skill_file),
                 "reasons": [f"unreadable: {exc}"],
             })
+            # Counted as undeclared, not skipped: a file whose front matter could
+            # not be read declares nothing anyone can honour, and dropping the row
+            # would break the sum that makes `undeclared` a real figure. DEAD above
+            # is where the unreadable-ness is actually reported.
+            cap_rows.append(skill_capability(entry.name, {}))
             continue
 
         fm, body, yaml_err = parse_frontmatter(content)
@@ -2336,6 +2345,12 @@ def lint(skill_records: Optional[Sequence] = None,
             authors[job] += 1
         else:
             unrecorded.append(entry.name)
+
+        # #4925, counted beside it and for the same reason: a dead skill is still
+        # scanned, and every scanned skill has to land in one of the three states.
+        # No finding here, only the reading of what the file declared — see
+        # `skill_capability` for what each key is resolved through.
+        cap_rows.append(skill_capability(entry.name, fm))
 
         # Before the dead check: a dead skill is still in the prompt's index, and
         # the index shows it by name alone, which is this bucket's finding too.
@@ -2667,6 +2682,13 @@ def lint(skill_records: Optional[Sequence] = None,
             "interactive": authors.get(INTERACTIVE_AUTHOR, 0),
             "unrecorded": sorted(unrecorded),
         },
+        # #4925. The capability census, beside the other two measurements this report
+        # publishes (#774, #624) and with the same standing: counted over the very walk
+        # that produced `total`, so its three states sum to it, and reaching no category
+        # row, no finding count and no verdict. `undeclared` is its headline figure and
+        # is counted, never derived from the other two, because a skill that declared
+        # nothing must not read as a skill that was checked and passed.
+        "capability": capability_summary(cap_rows),
     }
 
 
@@ -3361,6 +3383,37 @@ def render_report(result: dict) -> str:
         lines.append("|---|---|")
         for job, n in by_job.items():
             lines.append(f"| `{job}` | {n} |")
+    lines.append("")
+    # #4925. The same standing as the measurement above it, and its own reason for
+    # needing it: the overwhelming majority of the library declares no capability at
+    # all, so as a category this would fire on nearly every skill every night and be a
+    # gate that quarantines the library rather than a number that informs one. The
+    # undeclared figure gets its own count because the defect this closes is precisely
+    # that an unread declaration read as a passing one.
+    cap = result.get("capability") or {}
+    cap_skills = cap.get("skills") or []
+    n_cap_undeclared = cap.get("undeclared", 0)
+    lines.append("### Capability (`prerequisites` / `platforms`)")
+    lines.append("")
+    lines.append(f"Satisfied: **{cap.get('satisfied', 0)}** · "
+                 f"unmet: **{cap.get('unmet', 0)}** · "
+                 f"undeclared: **{n_cap_undeclared}** of {total}.")
+    lines.append("")
+    lines.append(f"`undeclared` is the count of skills naming no requirement, not a pass: "
+                 f"{n_cap_undeclared} of {total} were never checkable, and only the "
+                 f"{len(cap_skills)} that declared something are listed below. Commands "
+                 "resolve through `shutil.which` and must ALL be present, environment "
+                 "variables against `os.environ` (an empty value counts as unmet) and must "
+                 "ALL be set, and `platforms:` is the list of systems a skill supports, so "
+                 "ANY entry matching the running OS honours it. A measurement, like the "
+                 "section above: in no category row, no finding count and no verdict.")
+    if cap_skills:
+        lines.append("")
+        lines.append("| skill | state | unmet because |")
+        lines.append("|---|---|---|")
+        for row in cap_skills:
+            lines.append(f"| `{row['name']}` | {row['state']} | "
+                         f"{', '.join(row['missing']) or '—'} |")
     lines.append("")
     lines.append("This report is **advisory**. No automatic changes.")
     lines.append("")
@@ -4136,6 +4189,189 @@ def record_char_cap_crossings(skill_rows: Sequence[dict]) -> int:
     return appended
 
 
+
+
+# ── #4925: the capability declaration the corpus already carries ────────────
+#
+# 11 live skills declare `prerequisites:` and 5 declare `platforms:` — apple-notes,
+# apple-reminders, blogwatcher, codebase-inspection, gif-search, linear, mcporter,
+# notion, openhue, songsee, xitter, plus findmy and the archived
+# research-paper-writing on the platform side. They are fossils of a loader gate the
+# predecessor harness had: `knowledge/software/openclaw-skills-catalog.md` documents
+# `metadata.openclaw.requires.bins` as "binary must exist on PATH (host-side check)".
+# Lloyd inherited the file format and not the gate — `git grep -c prerequisites`
+# returned a setup script, an architecture note and two eval corpora, and no code
+# read any of them off a parsed front matter. The cost was visible the whole time:
+# `memo`, `remindctl` and `blogwatcher` are all absent from this box, and the skills
+# that need them were still offered inside the report's own 30-day window.
+#
+# This block reads the declaration and publishes what it says. It is a measurement
+# beside `authorship` (#774) and `size` (#624), not a category: 199 of the 211 skills
+# lint counts today declare nothing, so a gate over this would quarantine the library
+# rather than inform anyone, and item #4925 rules that out for exactly that reason.
+#
+# Appended here at the TAIL for the reason #4336 wrote above: `architecture/skills.md`
+# and `architecture/autonomy-jobs.md` cite `skill_lint.py:372` and `:392` by number
+# and `tests/test_autonomy_jobs_doc_claims.py` grades the second, so nothing new may
+# land above line 392 — including the `import os / platform / shutil` this block
+# needs, which are therefore function-local, the pattern the sibling scripts already
+# use (`scripts/step_conformance.py:2408`, `scripts/automod/round.py:1149`).
+
+#: The states a scanned skill resolves to. Exactly one each, and `undeclared` is a
+#: state rather than the absence of one — see `skill_capability`.
+CAPABILITY_STATES = ("satisfied", "unmet", "undeclared")
+
+#: How `platform.system()` answers versus how a SKILL.md spells the same OS. Left is
+#: what this box says, right is what may be declared: the corpus says `macos`, and a
+#: matcher keyed on `Darwin` alone would call apple-notes satisfied on Linux and
+#: unmet on the only machine where `memo` exists.
+OS_PLATFORM_ALIASES = {
+    "linux": {"linux"},
+    "darwin": {"darwin", "macos", "osx"},
+    "windows": {"windows", "win32"},
+}
+
+
+def os_platform_tokens(sysname: Optional[str] = None) -> set[str]:
+    """The names the running OS answers to, in the spelling the corpus uses."""
+    import platform  # function-local: see the block header above
+    name = (sysname or platform.system()).strip().lower()
+    return set(OS_PLATFORM_ALIASES.get(name, {name}))
+
+
+def _declared_items(value) -> tuple[list[str], list[str]]:
+    """Split one declared key's value into names to check and names that are unreadable.
+
+    Accepts a YAML list (block or flow), a bare scalar and a hand-written comma
+    string: a hand edit uses any of those, and each of them names something the
+    reader then has to check. An item that is not a string comes back unread rather
+    than dropped, because a declaration that fails to parse must not become an empty
+    one and then a `satisfied` — the absent-versus-empty defect again, one level down
+    inside a single key.
+    """
+    if value is None:
+        return [], []
+    items = value if isinstance(value, (list, tuple)) else [value]
+    named: list[str] = []
+    unreadable: list[str] = []
+    for item in items:
+        if isinstance(item, str):
+            named.extend(part.strip() for part in item.split(",") if part.strip())
+        elif item is None:
+            unreadable.append("null")
+        elif isinstance(item, (dict, list, tuple)):
+            unreadable.append(type(item).__name__)
+        else:
+            named.append(str(item))
+    return named, unreadable
+
+
+def skill_capability(name: str, fm: dict, *, which=None,
+                     environ: Optional[dict] = None,
+                     sysname: Optional[str] = None) -> dict:
+    """Resolve one skill's declared capability to `satisfied`, `unmet` or `undeclared`.
+
+    Three keys are read, each through the instrument that can answer for it:
+    `prerequisites.commands` through `shutil.which` — the openclaw loader's "binary
+    must exist on PATH (host-side check)" — `prerequisites.env_vars` through
+    `os.environ`, and `platforms:` through `platform.system()`. A skill declaring
+    several keys is `unmet` when ANY one of them fails, and `missing` names which, so
+    the report carries the reason and not only the verdict. An environment variable
+    set to the empty string counts as unmet: a skill whose `LINEAR_API_KEY=` exists
+    gets an auth error, not a working tool.
+
+    The two kinds of key compose differently, on purpose. Commands and environment
+    variables are a conjunction — every one is needed — while `platforms:` is the set
+    of systems the skill SUPPORTS, so any single entry matching the running OS honours
+    it. xitter declares `[linux, macos]` and runs on this box; treating the list as an
+    ALL would report it unmet on the OS it works on, and a measurement that invents
+    failures is one people learn to ignore.
+
+    Declaring neither key is its own state and never a pass. `notion` declares
+    `env_vars` and no `commands:` (4 of the 11 do), so a reader scoped to `commands`
+    alone would call it satisfied with the key unset. `requires:` is read as an alias
+    of `prerequisites:` because that is the name #547 asked the corpus for while
+    `prerequisites:` is the one the fossils already carry — so neither spelling can
+    arrive later as a key nothing reads.
+
+    `which`, `environ` and `sysname` are injectable so a test can name each key's
+    failure on its own. Left alone they are this host's PATH, environment and OS, and
+    `test_production_defaults_are_the_real_host_instruments` is the node pinning the
+    wiring rather than the reading.
+    """
+    import os  # function-local: see the block header
+    import shutil
+
+    prereq = fm.get("prerequisites")
+    if prereq is None:
+        prereq = fm.get("requires")
+    platforms = fm.get("platforms")
+    if prereq is None and platforms is None:
+        # No lookup happened, so nothing may be claimed. Note the asymmetry this
+        # states: `prerequisites: {}` is an explicit declaration that nothing is
+        # required and resolves `satisfied`, where a bare `prerequisites:` with
+        # nothing under it is a stub and resolves `undeclared`.
+        return {"name": name, "state": "undeclared", "missing": []}
+
+    lookup = which or shutil.which
+    env = os.environ if environ is None else environ
+    here = os_platform_tokens(sysname)
+    missing: list[str] = []
+
+    def check(value, kind: str, honoured) -> None:
+        named, unreadable = _declared_items(value)
+        for item in named:
+            if not honoured(item):
+                missing.append(f"{kind}:{item}")
+        for item in unreadable:
+            missing.append(f"{kind}:?{item}")
+
+    if isinstance(prereq, dict):
+        check(prereq.get("commands"), "command", lambda n: lookup(n) is not None)
+        check(prereq.get("env_vars"), "env", lambda n: bool(env.get(n)))
+    else:
+        # `prerequisites: [curl, jq]` is a hand-edit shape, and the only thing a
+        # bare prerequisite list can mean here is commands.
+        check(prereq, "command", lambda n: lookup(n) is not None)
+
+    # `platforms:` is a DISJUNCTION where the two prerequisite keys are a
+    # conjunction, and reading it the other way round is a real misjudgement rather
+    # than a nuance: xitter declares `[linux, macos]` and runs here, so an ALL rule
+    # would report it unmet on the OS it works on — which is the false-red this
+    # measurement exists to avoid, since a wrong `unmet` is what makes the number
+    # ignorable. The reason names the whole declared set, because the set is what
+    # failed.
+    named_platforms, unreadable_platforms = _declared_items(platforms)
+    if named_platforms and not any(n in here for n in named_platforms):
+        missing.append(f"platform:{','.join(named_platforms)}")
+    for item in unreadable_platforms:
+        missing.append(f"platform:?{item}")
+
+    return {"name": name,
+            "state": "satisfied" if not missing else "unmet",
+            "missing": missing}
+
+
+def capability_summary(rows: Sequence[dict]) -> dict:
+    """The capability bucket: the three counts over the walk that produced `total`.
+
+    The invariant the renderer and the tests both lean on is that the three states
+    sum to `scanned`, and `scanned` is `total` — so an undeclared skill is a number in
+    its own column and cannot be reached by shrinking the other two. Only the skills
+    that declared something are listed: membership of the undeclared set is `names`
+    minus that list, which is one of the reasons `names` is published at all.
+    """
+    states = Counter(r["state"] for r in rows)
+    return {
+        "satisfied": states.get("satisfied", 0),
+        "unmet": states.get("unmet", 0),
+        "undeclared": states.get("undeclared", 0),
+        "scanned": len(rows),
+        "skills": sorted(
+            ({"name": r["name"], "state": r["state"], "missing": r["missing"]}
+             for r in rows if r["state"] != "undeclared"),
+            key=lambda r: r["name"]),
+    }
 
 
 if __name__ == "__main__":

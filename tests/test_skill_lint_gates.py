@@ -1719,3 +1719,101 @@ def test_the_new_count_does_not_enter_either_ban_or_either_door(live_scan):
         f"{_offenders(live_scan)}")
     assert live_scan["line_cite_stale"] == [], (
         "the count is supposed to touch nothing in the carry bookkeeping")
+
+
+# ── #4925 clause 4: the capability bucket reaches no verdict ────────────────
+#
+# `capability` joins `authorship` (#774) and `size` (#624) as a measurement beside
+# the table. The reason it must not join the table is a measurement too: 199 of the
+# 211 skills lint counts today declare neither `prerequisites:` nor `platforms:`, so
+# as a category it would fire on nearly the whole library every night, and the
+# categories that can fail would be buried under a count that describes a corpus
+# state rather than a defect — the shape `scripts/skill_lint.py`'s own calibration
+# section warns about, and item #4925's step 3 rules out in terms.
+
+def _write_capability_skill(root: Path, name: str, description: str,
+                            extra_fm: str = ""):
+    _write_fixture_skill(root, name, description)
+    if extra_fm:
+        path = root / name / "SKILL.md"
+        text = path.read_text(encoding="utf-8")
+        path.write_text(text.replace("status: active\n",
+                                     f"status: active\n{extra_fm}"), encoding="utf-8")
+
+
+def _category_rows(report: str) -> list[str]:
+    """The category table's body rows, read out of the rendered report."""
+    rows: list[str] = []
+    inside = False
+    for line in report.splitlines():
+        if line.startswith("| category |"):
+            inside = True
+            continue
+        if inside:
+            if not line.startswith("|"):
+                break
+            rows.append(line)
+    return rows
+
+
+#: The two verdict headings `render_report` can print for a scan with no findings.
+#: A findings run prints a `## <CATEGORY> — N ...` heading instead, so the absence of
+#: both of these lines is itself the finding.
+_VERDICT_HEADINGS = ("## No findings on the checks that can fail", "## ✅ Clean")
+
+
+def _verdict_heading(report: str):
+    """The scan's verdict line, or None when some category reported."""
+    for line in report.splitlines():
+        if line in _VERDICT_HEADINGS:
+            return line
+    return None
+
+
+def test_capability_never_reaches_the_table_the_count_or_the_verdict(tmp_path):
+    """Clause 4: a corpus holding one `unmet` and one `undeclared` skill yields the
+    verdict skill_lint already reports for it.
+
+    The fixture skills are otherwise clean, so an all-zero scan reaches the
+    zero-findings heading and `capability` reports two non-zero states at the same
+    time. Two assertions, because each catches a different wiring mistake: the
+    heading is compared against the SAME result with the `capability` key removed —
+    present-or-absent equality, which is what "not in the verdict" means — and the
+    heading is also named, so that equality cannot be vacuously true over a corpus
+    that fired some unrelated category. The two fixture names and descriptions are
+    deliberately far apart: the first draft of this node picked two similar ones and
+    DUPLICATE fired, which is the finding that would have made the comparison prove
+    nothing.
+    """
+    from agent_mcp.skills import iter_active_skills
+
+    root = tmp_path / "skills"
+    _write_capability_skill(
+        root, "telemetry-uploader", "Use this skill when uploading the telemetry archive.",
+        extra_fm="platforms:\n- notarealplatform\n")
+    _write_capability_skill(
+        root, "garden-planner", "Use it to plan the spring bed rotation.")
+
+    result = LINT.lint(skill_records=list(iter_active_skills(roots=[root])))
+    # The fixture really holds the two states the clause names, or the comparison
+    # below is a clean corpus proving nothing about an unmet one.
+    assert result["capability"]["unmet"] == 1, result["capability"]
+    assert result["capability"]["undeclared"] == 1, result["capability"]
+    assert result["total"] == 2
+
+    report = LINT.render_report(result)
+    without = LINT.render_report({k: v for k, v in result.items() if k != "capability"})
+    assert _verdict_heading(report) == _verdict_heading(without)
+    assert _verdict_heading(report) == "## No findings on the checks that can fail", (
+        "the capability bucket, or something else, moved this corpus off its "
+        "zero-findings verdict")
+
+    # Published, and published beside the table rather than inside it.
+    assert "### Capability (`prerequisites` / `platforms`)" in report
+    assert "Satisfied: **0** · unmet: **1** · undeclared: **1** of 2." in report
+    assert not [r for r in _category_rows(report) if "apability" in r.lower()], (
+        _category_rows(report))
+    # And structurally not a category: `untrustworthy_categories()` — the list that
+    # qualifies the verdict above — is built from this registry, so a name absent
+    # from it can neither take a row's calibration cell nor qualify a verdict.
+    assert "CAPABILITY" not in LINT.CATEGORY_TRUST
