@@ -436,6 +436,19 @@ def test_the_ruling_that_the_ratio_is_not_the_ruler_is_written_and_the_old_wordi
     read. The retired sentence is therefore pinned ABSENT in the same breath the surviving one
     is pinned present, and the pair fails together if either half rots.
 
+    #4900 is that disagreement's other side, on the page: landing `40ed482ce` gave the runner a
+    machine-readable over-ceiling marker — `summary.overall`'s `ceiling_breach` dict, keyed by
+    metric (`CEILING_BREACH_KEY` at `eval/run_eval.py:3959`, written at `:3979`) — while the
+    skill still asserted that no such marker rides beside the ratio. A denial of shipped
+    behaviour is the same defect as the retired instruction with the opposite sign, because the
+    page is read every night and nothing re-derives it, so the dict's presence is pinned in the
+    same breath its denial is pinned absent. The dict is a STATE, so nothing here asks the page
+    to read it as a threshold: the four flattened asserts that follow pin #4640's two ruling
+    sentences, the dict's address inside `summary.overall`, and the state-not-threshold wording
+    surviving the edit that added the dict. They read a whitespace-flattened `SKILL_MAIN`
+    because the page wraps at ~90 columns and each of those strings sits across a line break, at
+    HEAD and after.
+
     Asserted over `SKILL_MAIN`, not `TEXT`, for the #4060 reason in both directions: `TEXT`
     unions the four siblings, so a presence claim would still read true if a `#4299`-style
     spill moved the clause out of the main file, and an absence claim over the union could be
@@ -452,6 +465,30 @@ def test_the_ruling_that_the_ratio_is_not_the_ruler_is_written_and_the_old_wordi
         "the retired instruction is back in the main file: it made the normalized gap the "
         "thing to re-prioritize against, which #4640 ruled out while `ceiling.kind` is "
         "gold_label_surrogate")
+    assert "ceiling_breach" in SKILL_MAIN, (
+        "#4821 landed the over-ceiling marker (`40ed482ce`, `CEILING_BREACH_KEY` at "
+        "`eval/run_eval.py:3959`) and the page denies it exists. A false denial is the same "
+        "defect as the retired instruction above: the nightly trusts the page it reads, and "
+        "this one told it no reader could tell a ratio above its ceiling from an ordinary one")
+    assert "no over-ceiling marker beside it" not in SKILL_MAIN, (
+        "the denial is back: the runner has published `summary.overall`'s `ceiling_breach` "
+        "dict since `40ed482ce`, so the sentence is false as written")
+    flat = " ".join(SKILL_MAIN.split())
+    assert ("**No gate may compare a `*_normalized` value while `ceiling.kind` is "
+            "`gold_label_surrogate`**") in flat, (
+        "#4640's prohibition is the ruling #4900's new sentence had to leave standing: the "
+        "dict names which published ratios came from `score > ceiling`, and names nothing "
+        "about what to do about it")
+    assert "never an input to a decision" in flat, (
+        "the ratio's quota-only status lost its wording, which is the half that keeps a "
+        "machine-readable breach from becoming a gate input")
+    assert "`summary.overall`'s `ceiling_breach` dict" in flat, (
+        "the page no longer says where the breach is published — `summary.overall`, beside "
+        "`ceiling_notes` — so the presence claim above is a bare token")
+    assert "never a threshold" in flat, (
+        "the new wording reads as a decision input: `eval/run_eval.py:3954`'s own comment is "
+        "that the dict is a STATE, never a threshold, while the ceiling's `kind` is "
+        "`gold_label_surrogate`")
 
 
 # ── #4192: the section span spans the FOLDER, and keeps both its boundaries ────
