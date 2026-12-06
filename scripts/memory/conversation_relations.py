@@ -18,7 +18,9 @@ Usage:
     # top-ranked 0.70-0.84 band on top of it, as expirable INFERRED edges (#1653)
     python3 conversation_relations.py --fix-directions  # Re-point every stored
     # supersedes/derived_from row whose source date precedes its target's (#4914);
-    # a run over a store that is already correct writes nothing.
+    # a pair whose PATH dates are not both readable is ordered by its two notes'
+    # front-matter dates when they are one document's snapshot and its rolling
+    # -latest (#4922). A run over a store that is already correct writes nothing.
 """
 
 import argparse
@@ -30,11 +32,12 @@ import urllib.request
 from collections import defaultdict
 from datetime import datetime, timezone, timedelta
 from itertools import combinations
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import NoReturn, Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 from app.paths import PIPELINE_DIR, SESSIONS_DIR, VAULT_FACTS_ROOT_DEFAULT  # noqa: E402
+from app.frontmatter import front_matter_text  # noqa: E402
 from app.kg_store import canonical_edge_type  # noqa: E402
 from app.atomic_io import atomic_write_text, commit_lock  # noqa: E402
 from app.data_root import vault_root
@@ -2010,6 +2013,181 @@ DIRECTION_PASSTHROUGH_COLUMNS = ("confidence", "provenance", "source_doc",
 DIRECTION_DENY_FIELDS = ("source", "target", "id", "origin", "type", "expired_at",
                          "expired_reason", "superseded_edge_id", "created_at")
 
+# ── The content-date fallback (#4922) ────────────────────────────────────────
+#
+# `orient_relation` decides a date-directed pair by its PATH dates or not at all,
+# and it must stay that way: it is the function the classify and land emit paths
+# call, so giving it a file read would orient a NEWLY classified pair against a
+# document that may not exist by the time the row is read, and would make the
+# emitted triple a function of the corpus rather than of the verdict.
+#
+# That leaves the `-latest` snapshot family permanently undecidable by the path arm,
+# because the rolling half of the name carries no date token. #4914's owed ruling
+# could not order these rows and said no round should guess. But a guess is not the
+# only alternative to silence: the two documents state their own dates, and the
+# rolling note's `updated:` is the measurement of which one was last written. Live
+# edge 99338 is the case — it points from
+# `projects/ai/tools/autonomous-systems-failure-patterns-20261021.md` to
+# `…-latest.md` at confidence 0.95, while the two files read
+# `updated: 2026-10-21T08:20:00Z` and `updated: 2026-11-01T17:22:57Z`, and the
+# rolling note's description says its mechanism was "corrected 2026-11-01 against
+# ddf66a6d". The row asserts the snapshot supersedes the note that corrects it.
+#
+# So the correction command — the one surface that is re-runnable and exists to
+# compare a stored claim against the corpus — is allowed to read. The emit seam is
+# not, and `test_the_content_date_read_lives_in_the_command_and_not_in_the_orient_seam`
+# is what keeps that asymmetry from being quietly unified.
+
+#: The front-matter keys that carry a document's own date, tried in this order.
+#: Exactly the two #4922 names. `timestamp:` is deliberately absent: on a vault
+#: note it records the write that indexed it, not the document's content, which is
+#: the very confusion this fallback exists to resolve rather than repeat.
+CONTENT_DATE_KEYS = ("updated", "date")
+
+#: One of those keys as it stands at column 0 of the front-matter block. Anchored
+#: because a `description:` that quotes "updated: 2026-10-21" mid-sentence is prose
+#: about a date, not the note's date — the knowledge-write job's descriptions quote
+#: dated commits constantly.
+_FM_DATE_LINE_RE = re.compile(r"^(updated|date)[ \t]*:[ \t]*(.*)$", re.MULTILINE)
+
+#: A document name that states which member of its family it is: a trailing date
+#: token (the ISO `2026-10-21` and the compact `20261021` spellings, as
+#: `_ENDPOINT_DATE_RE` already folds them) or the rolling `-latest`. Requiring the
+#: token on BOTH names is what makes a pair a snapshot-and-rolling pair rather than
+#: two documents that happen to share a stem prefix, and it is the population #4922
+#: measured: of the 86 active conversation-origin date-directed rows, 77 have at
+#: least one unreadable path date and exactly 2 of those are same-family pairs.
+_FAMILY_TOKEN_RE = re.compile(
+    r"^(?P<stem>.+)[-_](?:latest|20\d\d-?\d\d-?\d\d)$", re.IGNORECASE)
+
+
+def _doc_family(rel: Optional[str]) -> Optional[str]:
+    """`'directory|stem'` for the document family one endpoint names, else None.
+
+    The stem is everything before the family token, so
+    `projects/ai/tools/autonomous-systems-failure-patterns-20261021.md` and
+    `projects/ai/tools/autonomous-systems-failure-patterns-latest.md` both come back
+    `projects/ai/tools|autonomous-systems-failure-patterns` and compare equal. The
+    directory is part of the key because a stem alone would pair a note with the
+    snapshot of a DIFFERENT note that shares its name in another segment.
+
+    None for a name carrying no token (`knowledge/foo.md`), for a non-markdown path,
+    and for a stem that would be empty once the token goes — an empty family is a
+    wildcard, and every `-latest.md` in a directory would share it.
+    """
+    if not rel or not isinstance(rel, str):
+        return None
+    text = rel.strip().strip("'\"")
+    if not text.endswith(".md"):
+        return None
+    path = PurePosixPath(text)
+    match = _FAMILY_TOKEN_RE.match(path.stem)
+    if not match:
+        return None
+    return f"{path.parent}|{match.group('stem')}"
+
+
+def _vault_doc(rel: Optional[str]) -> Optional[Path]:
+    """The endpoint's file under `VAULT`, or None if it is not a readable file there.
+
+    Resolved through the module `VAULT` and nothing else, so a caller that pointed
+    the module at another root gets a read under that root — which is what makes the
+    tests hermetic and the command honest about which corpus it corrected. An
+    absolute path, a `~`-spelling that survives the prefix strip, and anything that
+    resolves outside the root are all refused: a path the caller did not name is not
+    a file this command may read.
+    """
+    if not rel or not isinstance(rel, str):
+        return None
+    text = rel.strip().strip("'\"")
+    for prefix in OBSIDIAN_PREFIXES:
+        if text.startswith(prefix):
+            text = text[len(prefix):]
+            break
+    if not text or text.startswith("~") or PurePosixPath(text).is_absolute():
+        return None
+    try:
+        root = Path(VAULT).resolve()
+        doc = (root / text).resolve()
+    except OSError:
+        return None
+    if not doc.is_relative_to(root) or not doc.is_file():
+        return None
+    return doc
+
+
+def _frontmatter_date(doc: Path) -> Optional[str]:
+    """The `YYYY-MM-DD` a document's own front matter gives it, else None.
+
+    The block comes from `app.frontmatter.front_matter_text`, the vault's one fence
+    reader, so a CRLF note and a note whose fence is missing are read the same way
+    every other reader reads them (and a missing or unreadable file has already been
+    refused by `_vault_doc`). `CONTENT_DATE_KEYS` order, first parsable value wins.
+
+    The value is anchored, not searched: `endpoint_date`'s finditer is right for a
+    PATH, where any date is a naming date, but a front-matter value that reads
+    `last Thursday`, or a bare year, or a date that is not a real day
+    (`20261345`), has no content date and gets None rather than a near miss. Folded
+    to `YYYY-MM-DD` so this arm and the path arm compare at one granularity: two
+    notes updated on the same day are equal here, and equal is not flipped.
+    """
+    block = front_matter_text(doc)
+    if not block:
+        return None
+    for key in CONTENT_DATE_KEYS:
+        for match in _FM_DATE_LINE_RE.finditer(block):
+            if match.group(1).lower() != key:
+                continue
+            value = match.group(2).strip().strip("'\"").strip()
+            hit = _ENDPOINT_DATE_RE.match(value)
+            if not hit:
+                continue
+            year, month, day = hit.groups()
+            try:
+                datetime(int(year), int(month), int(day))
+            except ValueError:
+                continue
+            return f"{year}-{month}-{day}"
+    return None
+
+
+def _content_date_pair(source: str,
+                       target: str) -> Optional[tuple[str, str]]:
+    """The corrected `(source, target)` when the documents order a pair their names
+    cannot, or None — meaning leave the row exactly as it is.
+
+    Four conditions, all of them refusals to guess:
+
+      1. The path dates are NOT both readable. If they are, the pair already
+         belongs to `orient_relation`'s path arm and this arm must not second-guess
+         it — that is what keeps a re-run from flipping a corrected row back.
+      2. Both names carry a family token and those families are equal
+         (`_doc_family`), so the pair is one document's snapshot and its rolling
+         note, not two notes with similar names.
+      3. Both files exist under `VAULT` and are readable (`_vault_doc`).
+      4. Both front matters give a date (`_frontmatter_date`) and the source's is
+         STRICTLY earlier. Equal — the shape of live edge 99343, whose two
+         byte-identical files carry the same `updated:` — decides nothing, and so
+         does a self-pair, whose two dates are the same by construction.
+
+    Nothing here decides what a `-latest` snapshot MEANS; it reads the one fact both
+    documents agree on, which is which of them was written later.
+    """
+    if not source or not target or source == target:
+        return None
+    if endpoint_date(source) is not None and endpoint_date(target) is not None:
+        return None
+    family = _doc_family(source)
+    if family is None or family != _doc_family(target):
+        return None
+    src_doc, tgt_doc = _vault_doc(source), _vault_doc(target)
+    if src_doc is None or tgt_doc is None:
+        return None
+    src_date, tgt_date = _frontmatter_date(src_doc), _frontmatter_date(tgt_doc)
+    if not src_date or not tgt_date or src_date >= tgt_date:
+        return None
+    return target, source
+
 
 def cmd_fix_directions() -> dict:
     """Re-point every stored direction this pipeline got backwards. Safe to re-run.
@@ -2037,24 +2215,50 @@ def cmd_fix_directions() -> dict:
     * the proposals file — the same orientation over its rows, so the file that
       the item's proving command reads agrees with the store.
 
-    Symmetric types (`related_to`, `conflicts_with`) are not in
-    `DATE_DIRECTED_RELATION_TYPES`, so their endpoints are never touched, and a
-    pair whose dates are not BOTH readable is left alone: `orient_relation`
-    decides by date or not at all, which is why the two `-latest.md` edges the
-    owed ruling on #4914 names are not flipped here.
+    Two rules decide a pair, and the second only speaks when the first cannot.
+    `orient_relation` orders it by its PATH dates or not at all; symmetric types
+    (`related_to`, `conflicts_with`) and `depends_on` are not in
+    `DATE_DIRECTED_RELATION_TYPES`, so neither rule reaches them and their endpoints
+    are never touched. A pair whose two path dates are not both readable then falls
+    to `_content_date_pair`, which reads the two documents' own front-matter dates
+    under `VAULT` — but only for one document's snapshot and its rolling
+    `-latest` note, and only when those dates strictly order them. That is the arm
+    which corrects live edge 99338 (#4922); the equal-date pair 99343 and every pair
+    with a missing or undated endpoint file are left exactly as they are. The read
+    lives HERE and not in `orient_relation`, because the emit seam must stay a pure
+    function of the triple it was handed.
 
-    Idempotent: `orient_relation` is a no-op on an already-correct triple, so a
-    second run reports 0 and 0 and writes nothing.
+    Idempotent: `orient_relation` is a no-op on an already-correct triple, and the
+    content-date arm asks the same question of the corrected pair and gets "the
+    source is the LATER one", so a second run reports 0 and 0 and writes nothing.
     """
     from app.kg_store import StoreUnavailable, store
+
+    def corrected(typ: str, src: str,
+                  tgt: str) -> tuple[str, str, str]:
+        """`orient_relation`'s verdict, widened by the content-date arm.
+
+        Local on purpose: this is the correction's rule, not a rule the emit seam
+        may reach. Consulted on the pair as `orient_relation` left it, so a row
+        stored under an inverse verb is folded first and dated second, and the
+        verb gate is applied to the CANONICAL verb — a proposals row may arrive
+        spelled `superseded_by`, and the row that must not be touched is the
+        `related_to` one, whatever its spelling.
+        """
+        typ, src, tgt = orient_relation(typ, src, tgt)
+        if typ in DATE_DIRECTED_RELATION_TYPES:
+            flipped = _content_date_pair(src, tgt)
+            if flipped:
+                src, tgt = flipped
+        return typ, src, tgt
 
     data = load_proposals()
     proposals_flipped = 0
     for p in data.get("proposals", []):
         if not p.get("type"):
             continue
-        typ, src, tgt = orient_relation(p["type"], p.get("source") or "",
-                                        p.get("target") or "")
+        typ, src, tgt = corrected(p["type"], p.get("source") or "",
+                                  p.get("target") or "")
         if (typ, src, tgt) == (p["type"], p.get("source"), p.get("target")):
             continue
         p["type"], p["source"], p["target"] = typ, src, tgt
@@ -2080,7 +2284,7 @@ def cmd_fix_directions() -> dict:
     edges_flipped = 0
     for raw in rows:
         row = dict(raw)
-        typ, src, tgt = orient_relation(row["type"], row["source"], row["target"])
+        typ, src, tgt = corrected(row["type"], row["source"], row["target"])
         if (src, tgt) == (row["source"], row["target"]):
             continue
         new_edge = {k: row.get(k) for k in DIRECTION_PASSTHROUGH_COLUMNS}

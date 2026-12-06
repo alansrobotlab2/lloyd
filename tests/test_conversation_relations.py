@@ -4229,6 +4229,33 @@ NEWER_RUN = "backlog/data/2026-11-06.3607-lloyd-data-workers.md"
 UNDATED_OLD = "skills/entity-resolution-sweep/SKILL.md"
 UNDATED_NEW = "skills/semantic-entity-resolution/SKILL.md"
 
+#: The `-latest` snapshot family #4914 owed its ruling on, spelled exactly as the
+#: store spells it (measured 2026-12-06: all 86 active conversation-origin
+#: date-directed rows carry vault-relative endpoints, none absolute or `~/…`). A
+#: dated snapshot and the rolling note of the SAME document sit in one directory
+#: with one name stem once the trailing `-20261021` / `-latest` token is dropped —
+#: and their two PATH dates are not both readable, because the snapshot reads
+#: 2026-10-21 while the literal `-latest` reads no date at all. That is why
+#: `orient_relation`'s date arm cannot reach them.
+#:
+#: Live edge 99338 is exactly this pair: ACTIVE `supersedes`, confidence 0.95,
+#: provenance INFERRED, created 2026-11-07T11:03:30Z, pointing FROM the snapshot TO
+#: the rolling note — while the two files read `updated: 2026-10-21T08:20:00Z` and
+#: `updated: 2026-11-01T17:22:57Z`, and the rolling note's own description says the
+#: mechanism it records was "corrected 2026-11-01 against ddf66a6d". The row is
+#: therefore backwards, and its content dates are the only readable pair.
+SNAPSHOT_DOC = "projects/ai/tools/autonomous-systems-failure-patterns-20261021.md"
+ROLLING_DOC = "projects/ai/tools/autonomous-systems-failure-patterns-latest.md"
+
+#: The second live `-latest` pair, edge 99343 (`supersedes`, 0.85). Both of its
+#: files carry `updated: 2026-10-21T08:20:00Z` and are byte-identical at 3708 bytes
+#: each, so no content date decides it and #4922 deliberately leaves it to the
+#: `-latest` convention ruling. Seeded here from tmp-vault copies, never read from
+#: `~/obsidian`.
+EQUAL_SNAPSHOT = "projects/ai/tools/autonomous-systems-success-patterns-20261021.md"
+EQUAL_ROLLING = "projects/ai/tools/autonomous-systems-success-patterns-latest.md"
+SAME_STAMP = "2026-10-21T08:20:00Z"
+
 
 def _dated_pair(tmp_path: Path, source: str, target: str, key: str) -> dict:
     """One pending Stage-2 candidate for two named notes, plus the session that
@@ -4292,6 +4319,42 @@ def _inverted_active_conversation_rows(store) -> list[dict]:
         if (src := as_day(dict(row)["source"])) and (tgt := as_day(dict(row)["target"]))
         and src < tgt
     ]
+
+
+def _note(root: Path, rel: str, updated= "__unset__") -> Path:
+    """Write one vault note into a tmp vault root and return its path.
+
+    The front matter is the shape the knowledge-write job really emits — a fenced
+    block with `segment:`/`status:`/`type:` — so the reader under test meets a real
+    fence and not a test-only one. Three date shapes, chosen by `updated`:
+
+      * omitted (the `"__unset__"` sentinel): no date field at all, the shape of a
+        note whose content date no command can read;
+      * a string like `"2026-11-01T17:22:57Z"`: the field the corpus carries;
+      * a string like `"last Thursday"`: a field that is present and unparsable,
+        which is the shape a guess would be invented for.
+
+    `None` writes `updated:` with an empty value — present key, no date either.
+    """
+    path = root / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lines = ["---", "segment: projects", "status: active", "type: note"]
+    if updated != "__unset__":
+        lines.append(f"updated: {'' if updated is None else updated}")
+    lines += ["---", "# Note", ""]
+    path.write_text("\n".join(lines), encoding="utf-8")
+    return path
+
+
+def _direction_props(cr, tmp_path, monkeypatch, rows: list[dict]) -> Path:
+    """Point `cr.PROPOSALS_FILE` at a tmp file holding `rows`, and the session
+    directory at tmp so nothing in the command reaches the live corpus."""
+    props = tmp_path / "proposals.json"
+    props.write_text(json.dumps({"watermark": {}, "stats": {}, "proposals": rows}),
+                     encoding="utf-8")
+    monkeypatch.setattr(cr, "PROPOSALS_FILE", props)
+    monkeypatch.setattr(cr, "LLOYD_SESSIONS", tmp_path)
+    return props
 
 
 @pytest.mark.parametrize("stored_order",
@@ -4503,36 +4566,298 @@ def test_the_direction_command_leaves_one_active_edge_per_pair_and_symmetric_row
 
 
 def test_the_direction_command_leaves_a_date_undecidable_pair_where_the_model_left_it(
-        cr, store, tmp_path, monkeypatch):
+        cr, store, vault, tmp_path, monkeypatch):
     """The scope line #4914 owes a ruling on, pinned so nobody crosses it by
-    accident: a pair with no comparable pair of dates is NOT flipped.
+    accident: a pair that neither its PATHS nor its front matter can order is NOT
+    flipped — the row keeps the direction the model was given.
 
-    19 of the 24 active conversation-origin `supersedes` edges measured on
-    2026-12-06 have no date on one or both ends, including the two
-    `…-20261021.md → …-latest.md` rows the item names as semantically backwards.
-    Those are a decision about what `-latest` means, not a date comparison, and the
-    item says no round should guess at them — so the rule is date-or-nothing, and
-    the row keeps the direction the model was given. This node is what makes that
-    silence visible instead of looking like a missed correction.
+    Two shapes, both seeded from tmp-vault files. `UNDATED_OLD`/`UNDATED_NEW` carry
+    no date in either name and have no file under this test's vault root at all.
+    The second pair IS the `-latest` document family — same directory, same stem
+    once the date token and the literal `-latest` are dropped — so #4922's
+    content-date arm recognises it as one document and then refuses to guess,
+    because neither note's front matter carries a parsable `updated:`/`date:`: one
+    has no date field, the other reads `updated: last Thursday`. Date-or-nothing is
+    still the rule; only the source of the date has widened.
+
+    This node used to name the LIVE `…/autonomous-systems-failure-patterns-…` pair
+    and assert it stayed unflipped, and it took no `vault` fixture, so `cr.VAULT`
+    was the real `~/obsidian` and its claim was really about two files the nightly
+    knowledge-write job rewrites. That pair is decidable by content date — its two
+    `updated:` values order it — so the assertion is now false, and
+    `test_the_direction_command_flips_the_latest_pair_its_content_dates_decide`
+    reads that pair from tmp-vault copies instead. The acceptance clause for #4922
+    is what makes re-scoping this node the right edit rather than a weakening.
     """
-    props = tmp_path / "proposals.json"
-    props.write_text(json.dumps({"watermark": {}, "stats": {}, "proposals": []}),
-                     encoding="utf-8")
-    monkeypatch.setattr(cr, "PROPOSALS_FILE", props)
-    monkeypatch.setattr(cr, "LLOYD_SESSIONS", tmp_path)
+    _direction_props(cr, tmp_path, monkeypatch, [])
+    undated_rolling = "knowledge/pattern-notes-latest.md"
+    undated_snapshot = "knowledge/pattern-notes-20261021.md"
+    _note(vault, undated_snapshot)
+    _note(vault, undated_rolling, "last Thursday")
 
     undated = store.edges.add({"source": UNDATED_OLD, "target": UNDATED_NEW,
                                "type": "supersedes", "confidence": 0.95,
                                "provenance": "INFERRED"}, origin=cr.EDGE_ORIGIN)
-    latest = store.edges.add({
-        "source": "projects/ai/tools/autonomous-systems-failure-patterns-20261021.md",
-        "target": "projects/ai/tools/autonomous-systems-failure-patterns-latest.md",
-        "type": "supersedes", "confidence": 0.95, "provenance": "INFERRED"},
-        origin=cr.EDGE_ORIGIN)
+    unorderable = store.edges.add({"source": undated_snapshot,
+                                   "target": undated_rolling,
+                                   "type": "supersedes", "confidence": 0.95,
+                                   "provenance": "INFERRED"}, origin=cr.EDGE_ORIGIN)
 
     assert cr.cmd_fix_directions() == {"edges": 0, "proposals": 0}
 
-    for edge_id, in ((undated,), (latest,)):
+    for edge_id, pair in ((undated, (UNDATED_OLD, UNDATED_NEW)),
+                          (unorderable, (undated_snapshot, undated_rolling))):
         row = store.edges.by_id(edge_id)
         assert row["expired_at"] is None, f"an undecidable pair was flipped: {row}"
+        assert (row["source"], row["target"]) == pair, row
     assert store.edges.find_active(UNDATED_OLD, UNDATED_NEW, "supersedes") is not None
+    assert store.edges.find_active(undated_snapshot, undated_rolling,
+                                   "supersedes") is not None
+
+
+@pytest.mark.parametrize("verb", ["supersedes", "derived_from"],
+                         ids=["supersedes", "derived_from"])
+def test_the_direction_command_flips_the_latest_pair_its_content_dates_decide(
+        cr, store, vault, tmp_path, monkeypatch, verb):
+    """Clauses 1 and 3: one same-family pair whose PATH dates are not both readable
+    is ordered by its front-matter dates — once, and on both surfaces.
+
+    This is live edge 99338, and it is the pair #4914's owed ruling could not settle
+    by date: the snapshot path reads 2026-10-21, the literal `-latest` reads no
+    date, so `orient_relation` decided nothing and the row kept a direction its own
+    two files refute. The snapshot carries `updated: 2026-10-21T08:20:00Z`; the
+    rolling note carries `updated: 2026-11-01T17:22:57Z` and says in its own
+    description that the mechanism it records was "corrected 2026-11-01 against
+    ddf66a6d". So the rolling note is the later document, and both verbs in
+    `DATE_DIRECTED_RELATION_TYPES` put the later document at the SOURCE end —
+    "A replaces or updates B" and "A was created based on B" — which is the
+    direction the assertions below read back.
+
+    The flip goes through `Edges.retype`, so the pair ends with ONE active row of
+    the SAME verb carrying the original confidence, provenance, `source_doc` and
+    evidence: the pair's claim is unchanged, only which end is the subject, and
+    `retype` is the atomic expire-and-replace that keeps one active row per pair.
+    The proposals row for the pair is re-pointed in the same run, because the file
+    and the store are the same claim twice — and then a second run reports 0 and 0,
+    which is what stops the next nightly flipping it straight back.
+
+    Both verbs are in `DATE_DIRECTED_RELATION_TYPES`, so both are date-arbitrated;
+    the parameterisation is there because clause 1 says "a type in
+    `DATE_DIRECTED_RELATION_TYPES`", not "`supersedes`".
+    """
+    _note(vault, SNAPSHOT_DOC, "2026-10-21T08:20:00Z")
+    _note(vault, ROLLING_DOC, "2026-11-01T17:22:57Z")
+    props = _direction_props(cr, tmp_path, monkeypatch, [
+        dict(_needle_test_proposal(SNAPSHOT_DOC, ROLLING_DOC,
+                                   "20261206_064000_cdate_c1"),
+             type=verb, reason="the rolling note corrects the snapshot",
+             confidence=0.95, status="approved", accepted_by="auto", edge_id=0)])
+    old_id = store.edges.add({
+        "source": SNAPSHOT_DOC, "target": ROLLING_DOC, "type": verb,
+        "confidence": 0.95, "provenance": "INFERRED",
+        "source_doc": "_pipeline/trajectories/2026-11-07.jsonl#20261206_064000_cdate_c1",
+        "evidence": "the rolling note corrects the snapshot",
+        "accepted_by": "auto", "auto_acceptance": "auto_approved@0.85, unreviewed",
+    }, origin=cr.EDGE_ORIGIN)
+
+    assert cr.cmd_fix_directions() == {"edges": 1, "proposals": 1}, (
+        "the content-date arm did not correct both surfaces of the pair")
+
+    expired = store.edges.by_id(old_id)
+    assert expired["expired_at"] and expired["expired_reason"] == cr.DIRECTION_FIX_REASON
+
+    fixed = store.edges.find_active(ROLLING_DOC, SNAPSHOT_DOC, verb)
+    assert fixed is not None, (
+        "the content-date arm expired the row without replacing it")
+    assert fixed["type"] == verb, (
+        "the stored verb changed, so retrieval's directional weight is gone")
+    assert fixed["confidence"] == 0.95, fixed["confidence"]
+    assert fixed["provenance"] == "INFERRED", fixed["provenance"]
+    assert fixed["source_doc"].endswith("20261206_064000_cdate_c1"), fixed["source_doc"]
+    assert fixed["evidence"] == "the rolling note corrects the snapshot", fixed
+    assert fixed["superseded_edge_id"] == old_id, fixed
+    assert fixed["accepted_by"] == "auto", (
+        "the corrected row lost who approved it, so its acceptance provenance is gone")
+
+    on_pair = store._query(
+        "SELECT id FROM edges WHERE expired_at IS NULL AND origin='conversation' "
+        "AND ((source=? AND target=?) OR (source=? AND target=?))",
+        (SNAPSHOT_DOC, ROLLING_DOC, ROLLING_DOC, SNAPSHOT_DOC))
+    assert len(on_pair) == 1, [dict(r) for r in on_pair]
+
+    saved = json.loads(props.read_text())["proposals"][0]
+    assert (saved["source"], saved["target"]) == (ROLLING_DOC, SNAPSHOT_DOC), saved
+
+    second = cr.cmd_fix_directions()
+    assert second == {"edges": 0, "proposals": 0}, (
+        "the content-date branch is not idempotent: a second run would flip the "
+        "pair back, because after the flip the source date is the LATER one")
+    assert store.edges.find_active(ROLLING_DOC, SNAPSHOT_DOC, verb)["id"] == fixed["id"]
+    assert json.loads(props.read_text())["proposals"][0] == saved
+
+
+def test_the_direction_command_leaves_every_content_date_it_cannot_compare(
+        cr, store, vault, tmp_path, monkeypatch):
+    """Clause 2: four pairs whose content dates fail to order them are left EXACTLY
+    as they are — no flip, no extra row, nothing written.
+
+    Each arm is one way the fallback could invent a fact:
+
+      * `EQUAL_SNAPSHOT`/`EQUAL_ROLLING` — the shape of live edge 99343, whose two
+        files carry the same `updated:` (2026-10-21T08:20:00Z) and are byte-identical
+        at 3708 bytes each. Equal dates decide nothing, and what `-latest` means for
+        such a pair is the ruling #4922 deliberately does not make.
+      * a source note LATER than its rolling counterpart, where flipping would move
+        the newer document out of the source end — the opposite of the fix.
+      * a pair whose endpoint files are not in the vault at all: a missing or
+        unreadable file is a missing measurement, not a zero.
+      * a pair where one file parses and the other has no front-matter date, so
+        only half a pair exists.
+
+    All four are same-family pairs, so each one gets past the stem check and is
+    stopped by the date comparison or the read — which is the point: the guard has
+    to be the date, not the name.
+    """
+    _direction_props(cr, tmp_path, monkeypatch, [])
+    _note(vault, EQUAL_SNAPSHOT, SAME_STAMP)
+    _note(vault, EQUAL_ROLLING, SAME_STAMP)
+
+    later_snapshot = "knowledge/run-state-20261201.md"
+    later_rolling = "knowledge/run-state-latest.md"
+    _note(vault, later_snapshot, "2026-12-01T09:00:00Z")
+    _note(vault, later_rolling, "2026-11-01T17:22:57Z")
+
+    missing_snapshot = "knowledge/deleted-note-20261021.md"
+    missing_rolling = "knowledge/deleted-note-latest.md"
+
+    half_snapshot = "knowledge/half-dated-20261021.md"
+    half_rolling = "knowledge/half-dated-latest.md"
+    _note(vault, half_snapshot, "2026-10-21T08:20:00Z")
+    _note(vault, half_rolling)
+
+    seeded = []
+    for source, target in ((EQUAL_SNAPSHOT, EQUAL_ROLLING),
+                           (later_snapshot, later_rolling),
+                           (missing_snapshot, missing_rolling),
+                           (half_snapshot, half_rolling)):
+        seeded.append((store.edges.add({"source": source, "target": target,
+                                        "type": "supersedes", "confidence": 0.85,
+                                        "provenance": "INFERRED"},
+                                       origin=cr.EDGE_ORIGIN),
+                       (source, target)))
+    before = len(store._query(
+        "SELECT id FROM edges WHERE expired_at IS NULL AND origin='conversation'"))
+
+    assert cr.cmd_fix_directions() == {"edges": 0, "proposals": 0}
+
+    for edge_id, pair in seeded:
+        row = store.edges.by_id(edge_id)
+        assert row["expired_at"] is None, f"a pair with no usable date pair flipped: {row}"
+        assert (row["source"], row["target"]) == pair, row
+    assert len(store._query(
+        "SELECT id FROM edges WHERE expired_at IS NULL AND origin='conversation'"
+    )) == before, "a row was replaced rather than left alone"
+
+
+def test_the_content_date_read_resolves_endpoints_under_the_module_vault_only(
+        cr, store, vault, tmp_path, monkeypatch):
+    """Clause 4: the read goes through the module's `VAULT`, so no test and no run
+    reaches `~/obsidian` except the real one.
+
+    The `vault` fixture points `cr.VAULT` at a tmp root holding neither file of the
+    `-latest` pair, while the live vault holds both and its `updated:` values WOULD
+    order the pair. If the fallback resolved through `vault_root()` (or an absolute
+    path) instead of the module attribute, this row would flip here. That would be
+    two defects at once: a test suite that reads a corpus the nightly knowledge-write
+    job rewrites, so its meaning changes without the code changing; and a correction
+    command whose file reads ignore the root it was handed.
+    """
+    _direction_props(cr, tmp_path, monkeypatch, [])
+    edge_id = store.edges.add({"source": SNAPSHOT_DOC, "target": ROLLING_DOC,
+                               "type": "supersedes", "confidence": 0.95,
+                               "provenance": "INFERRED"}, origin=cr.EDGE_ORIGIN)
+
+    assert (vault / SNAPSHOT_DOC).exists() is False, (
+        "the fixture leaked the pair into the tmp vault, so this node proves nothing")
+
+    assert cr.cmd_fix_directions() == {"edges": 0, "proposals": 0}
+    row = store.edges.by_id(edge_id)
+    assert row["expired_at"] is None, (
+        f"the read escaped cr.VAULT and resolved against the live vault: {row}")
+    assert store.edges.find_active(SNAPSHOT_DOC, ROLLING_DOC, "supersedes") is not None
+
+
+@pytest.mark.parametrize("verb", ["related_to", "conflicts_with", "depends_on"])
+def test_the_content_date_arm_never_reaches_a_verb_it_must_not_orient(
+        cr, store, vault, tmp_path, monkeypatch, verb):
+    """Clause 5: the branch reaches only verbs in `DATE_DIRECTED_RELATION_TYPES`.
+
+    Each pair here is same-family and its files' dates WOULD justify a flip — the
+    rolling note is 11 days newer — so the only thing keeping these rows still is
+    the verb gate. `related_to` and `conflicts_with` are symmetric, so their
+    endpoint order carries no claim; `depends_on` is not a temporal statement at
+    all, and #4914 measured its 311 decidable rows 0-inverted.
+
+    The proposals file is where this has teeth: the store loop's SQL never fetches a
+    symmetric row, while the proposals loop walks every row whatever its verb and
+    would re-point these three if the gate were left out. One row is also seeded in
+    the store, to pin that half stays untouched too.
+    """
+    snapshot = f"knowledge/{verb}-state-20261021.md"
+    rolling = f"knowledge/{verb}-state-latest.md"
+    _note(vault, snapshot, "2026-10-21T08:20:00Z")
+    _note(vault, rolling, "2026-11-01T17:22:57Z")
+    row = dict(_needle_test_proposal(snapshot, rolling, f"20261206_064000_c5_{verb}"),
+               type=verb, reason="these two are always opened together",
+               confidence=0.9, status="pending")
+    props = _direction_props(cr, tmp_path, monkeypatch, [row])
+    edge_id = store.edges.add({"source": snapshot, "target": rolling, "type": verb,
+                              "confidence": 0.9, "provenance": "INFERRED"},
+                              origin=cr.EDGE_ORIGIN)
+
+    assert cr.cmd_fix_directions() == {"edges": 0, "proposals": 0}, (
+        f"a {verb} row was re-pointed by the content-date arm")
+
+    stored = store.edges.by_id(edge_id)
+    assert stored["expired_at"] is None, f"a {verb} row was expired: {stored}"
+    assert (stored["source"], stored["target"], stored["type"]) == (
+        snapshot, rolling, verb), stored
+    assert json.loads(props.read_text())["proposals"][0] == row, (
+        f"the proposals row for a {verb} pair was rewritten")
+
+
+def test_the_content_date_read_lives_in_the_command_and_not_in_the_orient_seam(
+        cr):
+    """Clause 5, structurally: `orient_relation` stays a pure function of the
+    triple, and only the correction command reaches a vault file.
+
+    The item forbids touching `orient_relation`, the classify seam or the land seam
+    because that function is what the emitting paths call: give it a file read and
+    every NEWLY classified pair starts resolving against the vault at classify time,
+    which is a different claim than the one the stored row was classified from, and
+    it would make an emit depend on a file that may be deleted later. The correction
+    command is the one surface that is allowed to re-read, because it is re-runnable
+    and its whole job is to compare a stored claim against the corpus.
+
+    Read through `ast`, not prose: a docstring naming the helper would satisfy a
+    substring assert while the call was gone (the #4105 finding this file's other
+    structural node is about). Positive: `cmd_fix_directions` calls the content-date
+    resolver. Negative: `orient_relation` calls `endpoint_date` and nothing that
+    touches a file.
+    """
+    tree = ast.parse(SCRIPT.read_text(encoding="utf-8"), filename=str(SCRIPT))
+
+    orient_calls = _called_names(_top_level_func(tree, "orient_relation"))
+    assert "endpoint_date" in orient_calls, (
+        "orient_relation no longer decides by path date at all, so this node's "
+        "premise moved — re-read it before changing the seam")
+    for banned in ("_content_date_pair", "_frontmatter_date", "_vault_doc",
+                   "front_matter_text", "read_text", "open"):
+        assert banned not in orient_calls, (
+            f"the emit seam reads the corpus (`{banned}`), so a freshly classified "
+            "pair would be oriented by a file instead of by its triple")
+
+    command_calls = _called_names(_top_level_func(tree, "cmd_fix_directions"))
+    assert "_content_date_pair" in command_calls, (
+        "clause 1: the correction command must CALL the content-date resolver — "
+        "prose in its docstring naming it is not the branch")

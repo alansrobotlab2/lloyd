@@ -281,7 +281,21 @@ Three other writers:
   confidence 0.95 — above the 0.85 auto-approve floor, which is a strength signal
   and cannot see a wrong direction at any value. `--fix-directions` corrects the
   landed rows through `Edges.retype` — one active row of the same verb, endpoints
-  reversed, confidence and provenance carried over — and re-runs as a no-op.
+  reversed, confidence and provenance carried over — and re-runs as a no-op. Its
+  arbiter is the pair's **path** dates, so a rolling `-latest` name is undecidable
+  there and the row stayed as the model left it. #4922 added the fallback: the two
+  notes' own front-matter `updated:`/`date:`, read only from the correction command
+  and never from `orient_relation`, which stays a pure function of the triple so a
+  newly classified pair is never oriented against a file that may later change. It
+  fires only for one document's snapshot and its rolling note in the same directory,
+  and only when those dates strictly order them. Measured 2026-12-06 over the live
+  store — 86 active conversation-origin `supersedes`/`derived_from` rows: **0**
+  path-flippable, exactly **1** content-flippable (a `…-20261021.md` snapshot at 0.95
+  pointing at the `…-latest.md` note whose front matter reads a month later and whose
+  description says the mechanism was corrected there), and the one other same-family
+  pair left alone because its two files carry the same `updated:`. The emit seam is
+  still path-only, so a NEWLY classified `-latest` pair lands backwards until this
+  command next runs.
 - **`entity_naming.register_schema_keys`** — writes the declared aliases, and it
   is not the only producer of `origin: schema` rows: `gate_entity_name` mints one
   whenever a raw name matches a declared key spelled differently from the
