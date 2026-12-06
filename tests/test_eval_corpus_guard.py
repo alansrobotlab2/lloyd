@@ -5301,8 +5301,8 @@ STALE_COLLECTION_COUNT = "15" + " collections"
 #: keyword `ask_sync` does not take — and repairing them edited `eval/run_eval.py` again,
 #: which made the name then held dead one commit later; the next round then resumed this
 #: branch, and `automod_start`'s rebase onto live `main` rewrote every sha that branch
-#: carried, so the name died a second time over bytes that had not moved since. It now
-#: names `8b7c309c`, the newest commit that writes `eval/run_eval.py` and
+#: carried, so the name died a second time over bytes that had not moved since. It then
+#: named `8b7c309c`, the newest commit that writes `eval/run_eval.py` and
 #: an ancestor of HEAD — the row-type repair under construction there changed that file's
 #: projection, which dead-named `0043203b3` a third time seven commits and one rebase in,
 #: and this round's own review refusal changed it a fourth time: that commit's verdict
@@ -5313,10 +5313,31 @@ STALE_COLLECTION_COUNT = "15" + " collections"
 #: named commit the way it squashed every stamp before it, so the re-stamp at the landed
 #: `main` commit stays owed (precedent `c6c07ab0`, `af6d7213`, `7e8fb5dc`), and until it
 #: is paid the reachability leg reads red on `main` with no #4888 diff present.
-#: Verify: `git merge-base --is-ancestor 8b7c309c HEAD` exits 0, so 8b7c309c resolves here;
-#: `git diff 8b7c309c HEAD -- eval/run_eval.py` is empty, so 8b7c309c also projects the
-#: bytes HEAD has — `git log -1 --format=%h 8b7c309c` prints the short sha this constant carries.
-RUN_EVAL_CODE_ANCHOR = "8b7c309c"
+#: #4909 moves it an eighteenth time, and moves only the stamp. No line of `eval/run_eval.py`
+#: differs between `9303df8ac` and this tree, so the executable projection compared below is
+#: `9303df8ac`'s own bytes — this round changes no harness code, it repairs the name that
+#: points at them. The name it replaces is #4888's pre-landing commit, and the file is red on
+#: `main` for exactly the reason the node below exists: measured at this round's base
+#: `3e429b9b3`, `git merge-base --is-ancestor 8b7c309c HEAD` exits 1,
+#: `git branch -a --contains 8b7c309c` prints nothing, and
+#: `git for-each-ref --contains 8b7c309c --format='%(refname)'` prints only
+#: `refs/automod/rounds/SM_20261206_043749` — the rotating ref `ledger.py::_rotate_refs` prunes
+#: to the last 40 — while `git cat-file -e 8b7c309c^{commit}` still exits 0. That is #4580's
+#: shape one rotation further along: the projection green over a lineage no branch can reach,
+#: and the item is the node that reads the difference. It names `9303df8ac`, the landed `main`
+#: commit that writes `eval/run_eval.py` (#4677's eval-only `--djev-scan` arm) and is an
+#: ancestor of `refs/heads/main` — the same leg #4606, #4710 and #4825 paid (`af6d7213`,
+#: `7e8fb5dc`, `40ed482ce`). One commit is enough here for the reason those three gave: a stamp
+#: naming an ALREADY-landed sha cannot be rewritten by the landing of the commit that carries
+#: it, and `9303df8ac` already stood on `main` as the parent of the base this round opened on.
+#: The leg comes due again only for the next round that changes the harness's executable
+#: surface: such a round
+#: must stamp at a commit whose new bytes exist only on its own branch, so `merge_round`'s
+#: squash rewrites that name and the re-stamp at the landed sha is owed once more.
+#: Verify: `git merge-base --is-ancestor 9303df8ac HEAD` exits 0, so 9303df8ac resolves here;
+#: `git diff 9303df8ac HEAD -- eval/run_eval.py` is empty, so 9303df8ac also projects the bytes
+#: HEAD has — `git log -1 --format=%h 9303df8ac` prints the short sha this constant carries.
+RUN_EVAL_CODE_ANCHOR = "9303df8ac"
 
 #: Two lines of the #1599 block that were already correctly dated on 2026-10-22 and
 #: that #3166's one-sentence edit leaves byte-identical. Quoted in full because
