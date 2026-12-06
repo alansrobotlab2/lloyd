@@ -1235,10 +1235,10 @@ report on and never fix (#4588).
 
 **That half of #24's run has no task-level owner, only a skill.** The skill written for
 the function alone is `skills/nightly-vault-maintenance/SKILL.md`, `status: active`, and no
-live autonomy task declares it: measured 2026-12-05,
-`grep -h '^skill_name:' ~/obsidian/autonomy/*.md | sort -u` returns 57 values across the
-57 id-prefixed task files in `~/obsidian/autonomy/` (53 on 2026-11-26, 55 on 2026-12-02;
-#112, #113, #114 and #115 arrived since) and none of them is that skill's name,
+live autonomy task declares it: measured 2026-12-06,
+`grep -h '^skill_name:' ~/obsidian/autonomy/*.md | sort -u` returns 58 values across the
+58 id-prefixed task files in `~/obsidian/autonomy/` (53 on 2026-11-26, 55 on 2026-12-02;
+#112, #113, #114, #115 and #116 arrived since) and none of them is that skill's name,
 so the work happens only because it is bolted onto the graph job. Whether Step 4 moves to
 a task whose `skill_name` is that skill — the only route by which the orphan gets an owner
 — is a ruling on the vault surface and is owed on #4588, not decided here.
