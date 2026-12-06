@@ -186,7 +186,7 @@ _scratch/
 graphify-out/
 
 # ─── Retired architecture docs ──────────────────
-# Docs that describe something never built or since replaced are moved here
-# by hand (and by the arch-review worker). Kept on disk for reference, out
-# of the tracked tree so nothing cites them by accident.
+# Retiring an architecture/<slug>.md is a deletion: its archive is git history.
+# Recover a retired doc with `git show <sha>^:architecture/<slug>.md`. The rule
+# below only keeps a stray local copy of that name out of a commit - not a route.
 /architecture/.archive/
