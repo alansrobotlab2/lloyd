@@ -3776,6 +3776,19 @@ SHIPPED_DIGEST = _shipped_digest()
 AD_CONTROL_RE = re.compile(r"welcome to|subscribe|links\.outskill|\U0001f449|My Links",
                            re.IGNORECASE)
 
+#: The one line shape exempted from the promo READING (#4905, 2026-12-06): a
+#: timestamped programme line. Two digest entries published 2026-12-05 — the AI
+#: Engineer Sydney 2026 keynote livestreams — carry the channel's own schedule in
+#: their descriptions (`9:00 AM — Welcome to day two`, `9:30 AM — Welcome to AI
+#: Engineer Sydney — John Allsopp, Web Directions`), so the file gained `welcome
+#: to` matches that are a conference lineup, not the footer #2509 was written
+#: against. Exempting the shape keeps every phrase arm firing at full strength on
+#: every other line — a promo footer is prose, never a `H:MM AM —` schedule entry
+#: — where narrowing the `welcome to` arm itself would blind the check to whole
+#: greeting shapes, and where editing the digest would destroy knowledge the
+#: pipeline published correctly.
+_PROMO_EXEMPT_LINE_RE = re.compile(r"^\s*\d{1,2}:\d{2}\s*[AP]M\b", re.IGNORECASE)
+
 #: The four structural prefixes `scripts/maintenance/corpus_shape.py` has always
 #: skipped, imported from the instrument rather than re-typed here so the two
 #: scopes cannot drift apart.
@@ -3851,7 +3864,8 @@ def _assert_digest_properties_clean(lines, where):
     a seeded violation in `test_each_digest_property_fires_on_a_seeded_vault`, and none of
     them reads the file's size.
     """
-    hits = [(i, l) for i, l in enumerate(lines, 1) if AD_CONTROL_RE.search(l)]
+    hits = [(i, l) for i, l in enumerate(lines, 1)
+            if AD_CONTROL_RE.search(l) and not _PROMO_EXEMPT_LINE_RE.search(l)]
     assert hits == [], f"{where}: promo residue still published: {hits}"
     _entries, _rules, orphans, linky = _digest_structure(lines)
     assert orphans == [], f"{where}: entries emptied of their Source line: {orphans}"
@@ -3865,7 +3879,11 @@ def test_the_shipped_digest_carries_no_channel_promo_residue():
     `grep -c -iE 'welcome to|subscribe|links.outskill|\U0001f449|My Links'` on this
     file was 4 on 2026-10-10 (the `My Links \U0001f517` line, `Welcome to TheAIGRID —`,
     `Subscribe for more AI Engineer talks…`, `\u2764\ufe0f SUBSCRIBE TO MY YOUTUBE CHANNEL
-    \U0001f4fa`); it has been 0 on every run since the #2453 backfill, and that grep count
+    \U0001f4fa`); it was 0 on every run from the #2453 backfill until 2026-12-05, when two
+    keynote-programme lines the channels publish in their own descriptions (`9:00 AM —
+    Welcome to day two`, `9:30 AM — Welcome to AI Engineer Sydney — John Allsopp, Web
+    Directions`) put the bare `welcome to` arm back onto a schedule — the shape
+    `_PROMO_EXEMPT_LINE_RE` now exempts, per its comment; and that grep count
     is a dated observation of the dirty file, not a figure this node asserts. What it
     asserts is `_assert_digest_properties_clean` — the residue reading beside the two
     structural ones — and then the two repaired bodies, named by the text that must be ALL

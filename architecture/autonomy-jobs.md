@@ -39,9 +39,13 @@ job is for, what it reads and writes, what it must not do, and what has already
 gone wrong with it.
 
 Jobs are numbered by their task id and that numbering is historical, not
-ordered: ids run 24 through 115 or beyond, with gaps where tasks were retired
-(2026-11-09). #115 witness naming weekly record is the newest in these tables, rostered
-2026-12-05 into [Watch the machinery](#watch-the-machinery-91-92-93-94-95-96-97-99-100-101-102-103-105-106-107-109-112-113-114-115)
+ordered: ids run 24 through 116 or beyond, with gaps where tasks were retired
+(2026-11-09). #116 constraint-conflict visibility arms is the newest in these tables,
+rostered 2026-12-06 into
+[Watch the machinery](#watch-the-machinery-91-92-93-94-95-96-97-99-100-101-102-103-105-106-107-109-112-113-114-115-116)
+by the round that paid the `DOC_MEMBERSHIP` warnings its task file owed from the day it
+was filed; #115 witness naming weekly record was the newest before it, rostered
+2026-12-05 into the same group
 by the round that gave `scripts/maintenance/witness_naming_report.py` the caller it shipped
 without — the report had no job, no queue row and no unit on any surface, exactly the gap
 #2858 filed for its sibling `gate_to_land_lag.py`; #114 tool quality weekly sweep was the
@@ -123,7 +127,7 @@ promised.** The seven task files #91 nightly
 thinking-fidelity prevalence series, #92 vLLM prefix-miss daily, #93
 step-conformance replay, #94 referential-integrity ledger, #95 mitigation drill,
 #96 djev name-prior probe and #97 landed-outcomes daily record have their
-entries, in [Watch the machinery](#watch-the-machinery-91-92-93-94-95-96-97-99-100-101-102-103-105-106-107-109-112-113-114-115).
+entries, in [Watch the machinery](#watch-the-machinery-91-92-93-94-95-96-97-99-100-101-102-103-105-106-107-109-112-113-114-115-116).
 #99 supply-chain inventory regen has one in that same group — a watcher whose
 subject is the evidence the self-modification loop is judged on, and one that can
 file a backlog item, which is why it sits beside #92–#94 rather than with the six
@@ -166,7 +170,7 @@ other direction, for three.
 | [Queue the work](#queue-the-work-65-35-77) | #65 #35 #77 | decide what gets attention next |
 | [Bound entropy](#bound-entropy-79-81-78-80-90-104-108-110-111) | #79 #81 #78 #80 · #90 · #104 · #108 · #110 · #111 | stop the stores rotting or growing without limit |
 | [Measure](#measure-60-82-70-36-76-86) | #60 #82 #70 #36 #76 #86 | say whether any of it is working |
-| [Watch the machinery](#watch-the-machinery-91-92-93-94-95-96-97-99-100-101-102-103-105-106-107-109-112-113-114-115) | #91 #92 #93 #94 #95 #96 #97 #99 #100 #101 #102 #103 #105 #106 #107 #109 #112 #113 #114 #115 | read the machinery the rest of the fleet runs on — session traces, the engine's log window, run records, loaded memory, the mitigations, the decision engine, the loop's own landings, the instrument index, the retrieval arms run, the shipped code rules, the published paired-check maxima, the flip gate's own ceiling reading, the loaded-memory dose and clearance rate, the exhibit rate and the tool-call quality rate swept from the session corpus, and the weekly count of dated artifacts that still declare no capture instant — and report what it looks like |
+| [Watch the machinery](#watch-the-machinery-91-92-93-94-95-96-97-99-100-101-102-103-105-106-107-109-112-113-114-115-116) | #91 #92 #93 #94 #95 #96 #97 #99 #100 #101 #102 #103 #105 #106 #107 #109 #112 #113 #114 #115 #116 | read the machinery the rest of the fleet runs on — session traces, the engine's log window, run records, loaded memory, the mitigations, the decision engine, the loop's own landings, the instrument index, the retrieval arms run, the shipped code rules, the published paired-check maxima, the flip gate's own ceiling reading, the loaded-memory dose and clearance rate, the exhibit rate and the tool-call quality rate swept from the session corpus, the weekly count of dated artifacts that still declare no capture instant, and the weekly firing of the two constraint-conflict visibility arms that have never run — and report what it looks like |
 
 ### Write authority is the fault line
 
@@ -228,7 +232,7 @@ run reads what it wrote. The five rows, each with the count beside it:
 | Writes durable state unattended | #30 #53 · #38 #42 #39 #40 #47 #56 #57 #58 #83 #54 · #24 #51 #74 · #65 #35 #77 · #79 #81 #110 · #48 #98 #111 · #92 #93 #94 #99 #103 | 29 |
 | Injects expiring context unattended | #68 | 1 |
 | Proposes; an operator applies | #67 #84 | 2 |
-| Reports only | #60 #82 #70 #78 #80 #36 #86 #90 · #91 #95 #96 #97 · #100 #101 #102 · #104 #105 #106 #107 · #108 · #109 · #112 #113 · #114 · #115 | 25 |
+| Reports only | #60 #82 #70 #78 #80 #36 #86 #90 · #91 #95 #96 #97 · #100 #101 #102 · #104 #105 #106 #107 · #108 · #109 · #112 #113 · #114 · #115 · #116 | 26 |
 | Acts on the fleet itself | #76 | 1 |
 
 The rows answer "may it write while nobody is watching", not "how much may it
@@ -1719,9 +1723,9 @@ name, and being one generation retired is not the same as being gone.
 
 ---
 
-## Watch the machinery: #91 #92 #93 #94 #95 #96 #97 #99 #100 #101 #102 #103 #105 #106 #107 #109 #112 #113 #114 #115
+## Watch the machinery: #91 #92 #93 #94 #95 #96 #97 #99 #100 #101 #102 #103 #105 #106 #107 #109 #112 #113 #114 #115 #116
 
-Measure asks whether the fleet is working. These twenty ask a different question —
+Measure asks whether the fleet is working. These twenty-one ask a different question —
 whether the *machinery the fleet runs on* still looks like what its own
 documentation says — and they read it from outside: the engine's reasoning traces,
 the serving process's cache and KV window, other jobs' run records, the memory
@@ -1798,6 +1802,7 @@ tier. #3012 is where that reading was taken and where both rows were written.
 | #114 | weekly | Tool quality weekly sweep (`tool-quality-weekly`, #4828): run the writer once, with its absolute `--out-dir`, and report the `empty:` rate and the `wrote:` path it printed | the one command its `command:` field names — `cd ~/lloyd && .venvs/lloyd/bin/python -m app.tool_quality --out-dir /home/alansrobotlab/lloyd-data/eval/tool-quality` — over the transcripts under `app.paths.SESSIONS_DIR`, classifying every non-error tool call into one row per tool plus a corpus block of `empty` / `degenerate_args` / `masked_pipeline` rates (86 / 63301 empty over 2,532 transcripts on the 2026-12-03 trial) | exactly one dated `tool-quality/<YYYY-MM-DD>.json` in `/home/alansrobotlab/lloyd-data/eval/tool-quality/`, and nothing else — the sweep prunes its own store past `RETENTION_DAYS` as it writes, and #100's instrument index scores the `tool_quality` arm off `corpus_rates.empty` in its newest file at `cadence_days: 7` and weight 0.13, which is the cadence this file's `frequency: weekly` exists to honour: the arm published `missing` and had its 0.13 renormalised away every single day until this writer existed | never pass `--days`, which raises `TypeError` in `app/tool_quality.py` outside the parser's accepted range; never drop the `--out-dir`, whose absence writes the row inside the checkout where the index cannot resolve it and the arm goes on publishing `missing`; never run it twice in one task run, because two artefacts a week is a cadence change nobody ruled; never `Edit` or `Write` a file, and never report a rate the sweep did not print — no `wrote:` line means nothing was written and the run FAILED |
 
 | #115 | weekly | Witness naming weekly record (`witness-naming-weekly-record`, #4874 scheduling #4262's 2026-12-01 second ruling): pipe the report once into the appender, and report the four figures and the row count | the one command its `command:` field names — `cd ~/lloyd && .venvs/lloyd/bin/python -m scripts.maintenance.witness_naming_report --json \| .venvs/lloyd/bin/python -m scripts.maintenance.witness_naming_journal` — which counts the dated artifacts under the vault's `backlog/data` that still declare no capture instant (229 dated, 22 unstamped stores, 145 unstamped text artifacts, 12 sidecars measured on the live vault on 2026-12-04) | exactly one dated JSON row per run appended to `witness-naming.jsonl` inside `~/.local/state/lloyd-automod/`, and nothing else — the row is a UTC `ts` plus four COUNTS and no paths, and the append is the second program's, not a flag on the first: the report is pinned write-free by `tests/test_witness_naming_report.py`'s `test_the_report_writes_nothing_and_no_commit_door_imports_it`, which snapshots the vault tree around both of its `main()` calls, so the pipe is how a report gets a schedule without the report ever owning a write. The appender exits 2 and appends NOTHING when stdin is not one JSON object carrying all four figures — empty stdin, truncated output or the human rendering — so a missed tick is loud instead of a silent gap in a series that fires once a week | never add `--record`, which the report does not have and must not gain, `--state-dir` (or `LLOYD_AUTOMOD_STATE`), which moves the destination off the live series, or `--vault`, which moves what is measured while the destination stays live so a reading from a copy takes the instant's slot; never hand-append, re-sort, compact or dedupe the journal, never run the pipeline twice in one task run, never `Edit` or `Write` a file, and never open a round from this job — whether the sibling arm's three prefix-only clears should tighten to an `artifact:` key is a ruling owed to owed-check on #4874, not a fix this run may attempt |
+| #116 | weekly | Constraint-conflict visibility arms (`constraint-conflict-visibility-arms`, #3997's two unfired arms `name_only` and `absent`, filed 2026-12-06, `status: draft`): gate on what has already been fired, run at most one unfired arm, read the artifact back, publish the three-arm doc, then stand down | `eval/constraint_conflict/baselines/` and the shipped `constraint-conflict-visibility-*.md` doc — the STEP 0 re-fire gate its description names, plus `/v1/models` at the fire instant | at most one dated bundle under `eval/constraint_conflict/baselines/` and at most one dated `constraint-conflict-visibility-*.md` doc under `eval/measurements/` — each verified by reading it back, never by the command's exit code | never touch pool state, the queue's dispatch hold, a supervisor or an engine restart, never re-fire the ruled `described` arm, never run from an automod worktree or scratch checkout |
 
 #105 check-health census weekly record joined on 2026-10-31, and unlike every row above it
 it arrived because the two tables were *read* rather than because a job was filed: its
@@ -1848,27 +1853,28 @@ selection could have caught it, because the node that reads the live task direct
 state dir, and a verdict that *is* the exit code, because the script prints no `verdict:`
 line at all — so the day's reading is read off `main()`'s return and not off prose.
 
-Sixteen of the twenty carry an `acceptance.objective_checks` block naming `Write`
+Sixteen of the twenty-one carry an `acceptance.objective_checks` block naming `Write`
 and `Edit` in its `tool_not_called` list, so their read-only bound is checked by the
-runner and not by the prose. #91, #92, #102 and #105 carry no such block: for those four the
+runner and not by the prose. #91, #92, #102, #105 and #116 carry no such block — #116's
+acceptance checks a `tool_called` and a `regex` instead — so for those five the
 prohibition lives only in the `description` field a run is handed, which is why
-`preserve_thinking_iterations`, the staging rule and the launch-then-return rule are
-spelled out there in full.
+`preserve_thinking_iterations`, the staging rule, the launch-then-return rule and the
+pool-state rule are spelled out there in full.
 
-**Five of the twenty are not report-only, whatever the report looks like.** The
+**Five of the twenty-one are not report-only, whatever the report looks like.** The
 write-authority table asks one question — may it write while nobody is watching —
 and #92 files a backlog item, #93 files a backlog draft and #94 overwrites a
 latest-path ledger in the vault plus a dated copy beside it, and #99 files a
 backlog item when the missed-advisory count moves, and #103's census script files a
 backlog item whenever the census has hits. Those are files another
 job or a person will act on, so the five sit in the unattended-writer
-tier beside #30 and #53. #91, #95, #96, #97, #100, #101, #102, #105, #106, #107, #109, #112, #113, #114
-and #115 are the report-only fifteen — fifteen, up from the fourteen this paragraph counted
-when #114 joined on 2026-12-03, and 5 + 15 is the twenty the heading counts — each leaving one dated
+tier beside #30 and #53. #91, #95, #96, #97, #100, #101, #102, #105, #106, #107, #109, #112, #113, #114, #115
+and #116 are the report-only sixteen — sixteen, up from the fifteen this paragraph counted
+when #115 joined on 2026-12-05, and 5 + 16 is the twenty-one the heading counts — each leaving one dated
 artefact under the data root, the automod state dir or `eval/measurements/` —
 #95 leaves not even that, since it reads a state file another process owns, and
 #102 is the one in this set whose artefact sits inside the checkout rather than
-under a data root — and none of the fifteen files anything in the vault or the queue.
+under a data root — and none of the sixteen files anything in the vault or the queue.
 #109 lands in that row with its instrument family rather than beside #92 and #93 on the
 one test the tier has: it files no backlog item, opens no round and touches neither the
 vault nor the queue, so nothing it writes is a file another job or a person will act on.
@@ -1882,6 +1888,10 @@ store `app.paths.TOOL_QUALITY_DIR` names (`app/tool_quality.py` defaults its sto
 no backlog item, opens no round and touches neither
 the vault nor the queue — its own `objective_checks` names `Write` and `Edit` in its
 `tool_not_called` list — so nothing it writes is a file another job or a person will act on.
+#116 lands in that row on the same test as #100 and #101: its run leaves at most one dated bundle under
+`eval/constraint_conflict/baselines/` and at most one dated `constraint-conflict-visibility-*.md` doc under
+`eval/measurements/`, files no backlog item, opens no round and touches neither
+the vault nor the queue, so nothing it writes is a file another job or a person will act on.
 Having an artefact #100's index scores is not what earns a tier, and not having one is
 not what denies one — the index reads back seven job rows' artefacts, the seven its own
 `scheduled_by` fields name, and all seven sit where they sit for the filing question
@@ -2459,6 +2469,20 @@ decide what gets worked on next.
   one row away still: the file's `last_run:` runs 26–152 s ahead of `max(started_at)` for
   the same run (#99 151.8 s, #103 56.0 s, #109 26.1 s as measured 2026-11-17), which is why
   the node reads a claim from the source its own sentence names and never the other.
+
+- **2026-12-06 — `current`.** #116 constraint-conflict visibility arms rostered into
+  §Watch the machinery by the round behind backlog item #4905: `frequency: weekly`,
+  `status: draft`, one row in each membership table, the Reports-only tier, the group
+  heading and every anchor carrying its id, and the numbering note's newest-id moved to
+  #116 with #115's 2026-12-05 claim kept in the past tense. The tier paragraph now counts
+  five of the twenty-one unattended and the report-only sixteen, 5 + 16 being the
+  twenty-one the heading counts; [[autonomy]]'s keyless-`max_retries` list moved from nine
+  ids to ten with #116's file, which carries no key. The same round repaired the
+  `DOC_MEMBERSHIP` drift `validate_tasks.py` had reported for the file since the day it was
+  filed, and gave `tests/test_intel_pipeline_body.py`'s promo reading a timestamped-programme
+  exemption (`_PROMO_EXEMPT_LINE_RE` in that file): the two `welcome to` hits the shipped
+  digest gained on 2026-12-05 are the channels' own keynote schedules, and the digest
+  itself was not touched.
 
 ## One dispatch pass, one link of a chain (#4135, 2026-11-15)
 

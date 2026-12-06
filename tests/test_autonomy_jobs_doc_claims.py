@@ -335,6 +335,14 @@ WATCH_JOBS = {
     # the report's no-writes node is why.
     115: ("weekly", "scripts.maintenance.witness_naming_report", "witness-naming.jsonl",
           "--record"),
+    # #4905: the four probes read off ~/obsidian/autonomy/116-constraint-conflict-visibility-arms.md
+    # on 2026-12-06. The file declares `frequency: weekly` and sits `status: draft` — like #102
+    # and #103 the row records what a filed task file names, not what the scheduler dispatches.
+    # The reads probe is the baselines directory its STEP 0 re-fire gate lists (and the module
+    # that owns the bench), the writes probe the dated artifact prefix its verify step reads
+    # back, the prohibition the bound its description puts on the run's own reach.
+    116: ("weekly", "constraint_conflict", "constraint-conflict-visibility-",
+          "pool state"),
 }
 
 #: Every `depends_on` edge the fleet declares, as the wiring diagram's parent ─► child
@@ -4433,7 +4441,7 @@ def test_each_watch_entry_states_its_schedule_its_reads_its_writes_and_a_prohibi
     The schedule is checked against the cadence `WATCH_JOBS` pins rather than against
     a run record, for the reason #1102 states: #86 said "every night" while a later
     hand typed `frequency: weekly`, and the cell is the only place the two can be
-    caught disagreeing. For eighteen of the nineteen jobs that pin IS the `frequency:`
+    caught disagreeing. For nineteen of the twenty jobs that pin IS the `frequency:`
     its task file declares, read off it by #2630; the exception is #105, whose pin
     follows the module's `CADENCE` because the module is the artifact the cadence
     executes at — the task's `command:` runs that module, so its stated cadence is
@@ -9022,9 +9030,15 @@ def test_the_24_gap_carries_the_shape_the_ordering_left_it():
 # #2813 and #2881 each paid a round for.
 
 _WATCH_SECTION = re.compile(r"^## Watch the machinery: (.+)$", re.M)
-_WATCH_COUNT = re.compile(r"\b(one|two|three|four|five|six|seven|eight|nine|ten|"
+# The hyphenated arms come FIRST and the bare tens with them: the hand-typed
+# alternation stopped at a bare `twenty`, so when §Watch the machinery passed twenty
+# members and spelled it `twenty-one`, the engine fell through to the `one` tail of
+# the hyphenated word and this node read a group of 1 against a heading of 21
+# (#4905). `_WORDS` cannot be the source here — it is defined further down this file.
+_WATCH_COUNT = re.compile(r"\b(twenty-one|twenty-two|thirty-one|thirty-two|thirty-three|"
+                          r"one|two|three|four|five|six|seven|eight|nine|ten|"
                           r"eleven|twelve|thirteen|fourteen|fifteen|sixteen|"
-                          r"seventeen|eighteen|nineteen|twenty) ask a different question\b")
+                          r"seventeen|eighteen|nineteen|twenty|thirty) ask a different question\b")
 _PROBE_ID = "#106"
 _PROBE_SCRIPT = "scripts/maintenance/published_maxima_probe.py"
 

@@ -507,8 +507,9 @@ same function — `app/routers/autonomy.py::_autonomy_parse` for
 `agent_mcp/autonomy.py::_parse_task_file` for `autonomy_tasks` /
 `autonomy_get_task`. So a file declaring `max_retries: N` is retired at N and
 shows N everywhere, and a file declaring no key is retired at
-`_DEFAULT_MAX_RETRIES` and shows **that** number everywhere — including the nine
-files that carry none today (#83, #91, #92, #104, #105, #108, #113, #114, #115; the
+`_DEFAULT_MAX_RETRIES` and shows **that** number everywhere — including the
+ten files that carry none today (#83, #91, #92, #104, #105, #108, #113, #114,
+#115, #116; the
 code's own comment beside `max_retries_budget()` still says five, which is a count of
 the fleet on the day #2640 landed, not a fact about the parser). That is the property #2640
 exists to hold: until it, each of those two readers defaulted the field to a
