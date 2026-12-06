@@ -776,6 +776,14 @@ def test_the_quoted_fallback_chain_is_the_chain_the_code_runs():
     has to be the literal the code falls back to. `ast` rather than a grep because a
     grep is satisfied by the string in a comment just as happily as by the expression
     that writes the row.
+
+    The chain is resolved through one assignment rather than matched only in place,
+    because #4914 moved it: the landed type is now `orient_relation(...)`'s answer —
+    the verb folded to its canonical direction — so the fallback the docs quote sits in
+    the ARGUMENT to that call and the dict key holds the resulting name. Asserting the
+    chain must be a literal dict value would fail on a refactor that changed nothing
+    about the fallback, and the next writer would clear the red by moving the chain back
+    into the dict to satisfy a test, undoing the direction fix.
     """
     tree = ast.parse(RELATIONS_SRC.read_text())
     fn = next((n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)
@@ -783,11 +791,33 @@ def test_the_quoted_fallback_chain_is_the_chain_the_code_runs():
     assert fn is not None, (
         f"{RELATIONS_SRC.relative_to(ROOT)} no longer defines `land_approved_edges`; "
         "the three docs citing it are wrong by that much too")
+
+    def _assigned_to(fn_, name):
+        """The value bound to `name` anywhere in `fn_`, literal or unpacked."""
+        for stmt in ast.walk(fn_):
+            if isinstance(stmt, (ast.Assign, ast.AnnAssign)):
+                tgts = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
+                for tgt in tgts:
+                    names = ({tgt.id} if isinstance(tgt, ast.Name) else
+                             {e.id for e in ast.walk(tgt) if isinstance(e, ast.Name)})
+                    if name in names:
+                        yield stmt.value
+
+    def _or_chains(node):
+        return [n for n in ast.walk(node)
+                if isinstance(n, ast.BoolOp) and isinstance(n.op, ast.Or)]
+
     for node in ast.walk(fn):
         if isinstance(node, ast.Dict):
             for k, v in zip(node.keys, node.values):
-                if (isinstance(k, ast.Constant) and k.value == "type"
-                        and isinstance(v, ast.BoolOp) and isinstance(v.op, ast.Or)):
+                if not (isinstance(k, ast.Constant) and k.value == "type"):
+                    continue
+                candidates = [v]
+                if isinstance(v, ast.Name):
+                    candidates += list(_assigned_to(fn, v.id))
+                chains = [c for cand in candidates for c in _or_chains(cand)]
+                if chains:
+                    v = chains[0]
                     literals = [x.value for x in v.values if isinstance(x, ast.Constant)]
                     assert literals == ["co_accessed"], (
                         f"the writer's `type` chain now falls back through {literals}; "
@@ -804,7 +834,8 @@ def test_the_quoted_fallback_chain_is_the_chain_the_code_runs():
                         "what an unclassified pair lands as")
                     return
     raise AssertionError(
-        "`land_approved_edges` no longer sets a `type` key from an `or` chain — the "
+        "`land_approved_edges` sets its `type` key from nothing that resolves to an "
+        "`or` chain, literal or through the assignment the name is bound by — the "
         "sentence three docs carry describes an edge type the writer cannot produce")
 
 

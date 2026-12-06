@@ -16,6 +16,9 @@ Usage:
     python3 conversation_relations.py --approve-strong # Auto-approve confidence >= 0.85
     python3 conversation_relations.py --approve-strong --approve-band   # ...and the
     # top-ranked 0.70-0.84 band on top of it, as expirable INFERRED edges (#1653)
+    python3 conversation_relations.py --fix-directions  # Re-point every stored
+    # supersedes/derived_from row whose source date precedes its target's (#4914);
+    # a run over a store that is already correct writes nothing.
 """
 
 import argparse
@@ -155,6 +158,116 @@ VALID_RELATION_TYPES = {
 #: Stage 1's placeholder until Stage 2 classifies, and Stage 2's fallback for an
 #: answer outside the vocabulary. Was `"related-to"`.
 DEFAULT_RELATION_TYPE = "related_to"
+
+# ── Direction (#4914) ────────────────────────────────────────────────────────
+# Stage 1 hands Stage 2 its two endpoints in ALPHABETICAL order: `extract_stage1`
+# sorts the pair "for dedup" (`path_a, path_b = sorted([...])`), and the prompt
+# labels those slots "Document A"/"Document B". For the date-named files this
+# pipeline is full of — `run-log-2026-11-27.md` beside `run-log-2026-11-28.md` —
+# the alphabetical first is the chronologically first, so slot A is always the
+# OLDER document. Every verb in the prompt reads "A … B" ("supersedes": A replaces
+# or updates B), so a model that correctly judges the newer note to be the one
+# that replaces the older one has its verdict recorded backwards, and the row's
+# own `reason` refutes its own triple. Measured 2026-12-06 over the proposals
+# file: of 14 date-decidable `supersedes` rows, 14 were older-source and 0 the
+# other way; 5 of them had landed at confidence 0.95.
+#
+# So the direction cannot be fixed in the prompt — the A/B slots are assigned by
+# a string sort — and it cannot be fixed by the confidence floor, which is a
+# strength signal and says nothing about which end is which. It is fixed at emit,
+# over the endpoints, by `orient_relation` below: the one check that holds with
+# no second model call.
+
+#: The inverse verbs a Stage-2 answer may use, mapped to the canonical verb that
+#: states the same claim with the endpoints the other way round.
+#:
+#: An inverse verb must NEVER reach the store, and not only for tidiness:
+#: `superseded_by` and `required_by` are in `app.kg_store.EDGE_TYPES` so they
+#: would land, but neither is in `agent_mcp/retrieval.py`'s
+#: `DIRECTIONAL_EDGE_TYPES` nor its `EDGE_TYPE_WEIGHTS`, so a `superseded_by`
+#: edge is weighted at retrieval's 0.3 default and excluded from every
+#: `out`/`in` walk, while `supersedes` sits at 0.9 and IS walked directionally.
+#: Correcting a direction therefore means the canonical verb with the endpoints
+#: swapped — never a retype to the inverse.
+INVERSE_RELATION_TYPES = {
+    "superseded_by": "supersedes",
+    "required_by": "depends_on",
+}
+
+#: The verbs whose source→target order is a claim about which document is the
+#: LATER one, so an endpoint date can arbitrate it: `supersedes` ("A replaces or
+#: updates B") and `derived_from` ("A was created based on B") both put the newer
+#: document at the source end.
+#:
+#: Deliberately narrow. `related_to` and `conflicts_with` are symmetric — their
+#: endpoint order carries no claim, which is why retrieval does not walk them
+#: directionally — and `depends_on` ("A requires B") is not a temporal statement
+#: at all, so a date would be inventing a fact; its 311 decidable rows were
+#: measured 0-inverted on 2026-12-06 anyway. `implements` is one date-inverted
+#: row in 515 and is left to the ruling recorded on #4914 rather than oriented on
+#: a sample of one.
+DATE_DIRECTED_RELATION_TYPES = frozenset({"supersedes", "derived_from"})
+
+#: An ISO `2026-11-27` or the compact `20261127` a trajectory-named witness file
+#: carries. The narrow ISO form alone under-counted: `20\\d\\d-?\\d\\d-?\\d\\d`
+#: is what made the two forms one measurement (#4914 triage).
+_ENDPOINT_DATE_RE = re.compile(r"(20\d\d)-?(\d\d)-?(\d\d)")
+
+
+def endpoint_date(path: Optional[str]) -> Optional[str]:
+    """The first real calendar date an endpoint path carries, as `YYYY-MM-DD`.
+
+    Both spellings are folded to ISO so two endpoints are comparable as strings,
+    which is what every caller below needs. A candidate that is not a date —
+    `20261345` — is skipped rather than trusted, because a garbage "date" that
+    sorts late would flip an edge no model ever got wrong.
+    """
+    if not path:
+        return None
+    for match in _ENDPOINT_DATE_RE.finditer(path):
+        year, month, day = match.groups()
+        try:
+            datetime(int(year), int(month), int(day))
+        except ValueError:
+            continue
+        return f"{year}-{month}-{day}"
+    return None
+
+
+def orient_relation(rel_type: str, source: str,
+                    target: str) -> tuple[str, str, str]:
+    """The verdict's canonical verb, with the endpoints the way that verb reads.
+
+    Two rules, in this order, and both are no-ops when there is nothing to fix:
+
+    1. An inverse verb is folded onto its canonical one WITH the endpoints
+       swapped, because the two spellings describe the same pair in opposite
+       directions (`A superseded_by B` IS `B supersedes A`).
+    2. For a verb in `DATE_DIRECTED_RELATION_TYPES` whose two endpoints each
+       carry a parseable date, the later-dated document is the source. This is
+       the arbitration Stage 1's alphabetical sort destroyed, and it is only
+       applied when BOTH dates are readable: an undecidable pair keeps the
+       direction the model was given, which is the honest state and the one the
+       owed ruling on #4914 is about, not a guess.
+
+    Returns ``(type, source, target)``. Idempotent by construction — an already
+    correct triple comes back byte-identical — which is what lets
+    `cmd_fix_directions` re-run over a store it has already corrected and
+    correct zero rows.
+    """
+    typ = canonical_edge_type(rel_type or "")
+    src, tgt = source, target
+
+    canonical = INVERSE_RELATION_TYPES.get(typ)
+    if canonical:
+        typ, src, tgt = canonical, tgt, src
+
+    if typ in DATE_DIRECTED_RELATION_TYPES:
+        src_date, tgt_date = endpoint_date(src), endpoint_date(tgt)
+        if src_date and tgt_date and src_date < tgt_date:
+            src, tgt = tgt, src
+
+    return typ, src, tgt
 
 # ── Tool → vault path extraction rules ───────────────────────────────────────
 
@@ -880,6 +993,14 @@ def parse_classification(text: str) -> Optional[dict]:
         return None
 
     rel_type = canonical_edge_type(str(parsed.get("type", ""))) or DEFAULT_RELATION_TYPE
+    # Note what is NOT done here: `superseded_by`, `required_by` and `designed_by`
+    # are members of `VALID_RELATION_TYPES`, so an answer spelled in the inverse
+    # direction passes this gate unchanged and used to be stored that way. It is
+    # deliberately not folded to its canonical verb at this line — folding the verb
+    # without also swapping the endpoints records the SAME claim backwards, and this
+    # function has never seen the endpoints. The fold and the swap travel together in
+    # `orient_relation`, which every caller routes a verdict through before it is
+    # written (#4914 clause 3).
     if rel_type not in VALID_RELATION_TYPES:
         rel_type = DEFAULT_RELATION_TYPE
 
@@ -1702,6 +1823,16 @@ def land_approved_edges(proposals: list[dict]) -> int:
             src, tgt = p.get("source"), p.get("target")
             if not src or not tgt or src == tgt:
                 continue
+            # Direction is enforced at this seam too, not only at emit (#4914). A
+            # proposal row classified before the emit fix — or approved by another
+            # route, or hand-edited — is already in the file and still lands here,
+            # so a fix that lived only in `cmd_classify` would keep writing
+            # older-source edges. `orient_relation` is a no-op on a symmetric type
+            # (`related_to`, `conflicts_with`) and on a pair whose dates are not
+            # both readable, so it cannot move the 713 active `related_to` edges or
+            # the 6 `conflicts_with` ones measured in the store on 2026-12-06.
+            rel_type, src, tgt = orient_relation(
+                p.get("type") or p.get("relation_type") or "co_accessed", src, tgt)
             # An edge with no provenance pointer is unauditable, which is the
             # one thing the 2026-09-04 landing path promised. Leave it approved
             # and unscored instead of writing another NULL-source_doc row.
@@ -1742,19 +1873,24 @@ def land_approved_edges(proposals: list[dict]) -> int:
             # that edge — expiring a DERIVED edge nobody admitted through the
             # band. Read the pair first and only expire a row this call created.
             prior_active = (st.edges.find_active(
-                                src, tgt,
-                                canonical_edge_type(
-                                    p.get("type") or p.get("relation_type")
-                                    or "co_accessed"))
+                                src, tgt, rel_type)
                             if expiry else None)
+            # The row and the edge are one claim, so the row is re-pointed with
+            # the edge: leaving `source`/`target` on the older document while the
+            # stored verb was flipped would leave the proposal file and
+            # `kg.sqlite` asserting opposite directions about the same pair.
+            p["type"], p["source"], p["target"] = rel_type, src, tgt
             edge_id = st.edges.add({
                 "source": src, "target": tgt,
                 # Proposals carry the Stage-2 verdict under `type`; the key read
                 # here before (`relation_type`) is written by nothing, so the
                 # classification was discarded and every edge landed as
                 # co_accessed (116 proposals carried a type, 33 edges landed,
-                # all co_accessed — #420).
-                "type": p.get("type") or p.get("relation_type") or "co_accessed",
+                # all co_accessed — #420). `rel_type` is that verdict folded to
+                # its canonical verb, so no inverse spelling ever reaches the
+                # store, where retrieval would weight it at 0.3 and refuse to
+                # walk it (#4914).
+                "type": rel_type,
                 # The classifier's own score, copied through untouched on
                 # purpose: the acceptance marker below is the discrimination,
                 # not a re-score (#773).
@@ -1851,6 +1987,131 @@ def count_store_conversation_edges():
         return None
     return int(st._query(
         "SELECT count(*) AS n FROM edges WHERE origin='conversation'")[0]["n"])
+
+
+# ── One-off correction (#4914) ───────────────────────────────────────────────
+
+#: What the flipped-away row carries in `expired_reason`, so one SELECT over that
+#: column finds every edge this correction touched, and finds none the second time.
+DIRECTION_FIX_REASON = "#4914 direction inverted: source predates target"
+
+#: The columns copied onto the corrected row. The pair's claim is unchanged — only
+#: which end is the subject — so everything the original row asserted about
+#: strength, attribution and evidence must survive the flip intact. A corrected
+#: edge that lost its `source_doc` would be exactly the unauditable row
+#: `land_approved_edges` refuses to write (#420), and one that lost its
+#: `confidence` would re-enter the acceptance band it already passed.
+DIRECTION_PASSTHROUGH_COLUMNS = ("confidence", "provenance", "source_doc",
+                                 "evidence", "classifier_model", "classifier_meta")
+
+#: Keys stripped out of a row's `extra` payload before it rides along on the
+#: corrected row: the pair's endpoints and lifecycle belong to the new row, and
+#: `retype` sets `superseded_edge_id` itself.
+DIRECTION_DENY_FIELDS = ("source", "target", "id", "origin", "type", "expired_at",
+                         "expired_reason", "superseded_edge_id", "created_at")
+
+
+def cmd_fix_directions() -> dict:
+    """Re-point every stored direction this pipeline got backwards. Safe to re-run.
+
+    #4914 measured 14 date-decidable `supersedes` proposal rows with the OLDER
+    document as `source` and 0 the other way, 5 of them already landed as active
+    edges at confidence 0.95, plus 3 landed `derived_from` edges in the same
+    state. The emit fix stops new rows; this corrects what is already written,
+    because those proposal rows carry an `edge_id`, so `land_approved_edges`
+    skips them forever and the store cannot self-heal.
+
+    Two surfaces, one command, because they are the same claim twice:
+
+    * the edge store — every ACTIVE `EDGE_ORIGIN`-origin row of a type in
+      `DATE_DIRECTED_RELATION_TYPES` whose source date precedes its target date
+      is expired and replaced by `Edges.retype` with one ACTIVE row of the SAME
+      verb in the opposite direction, carrying the original confidence,
+      provenance, `source_doc` and evidence. The verb stays `supersedes`: the
+      inverse spellings are not in retrieval's `DIRECTIONAL_EDGE_TYPES` and not
+      in its weights, so retyping would drop the edge to a 0.3 weight and out of
+      every directed walk. `retype` is the atomic expire-and-replace, and it is
+      what keeps one active conversation edge per pair — a flip that added first
+      and expired after would leave two live rows on one pair if it died between
+      the two writes.
+    * the proposals file — the same orientation over its rows, so the file that
+      the item's proving command reads agrees with the store.
+
+    Symmetric types (`related_to`, `conflicts_with`) are not in
+    `DATE_DIRECTED_RELATION_TYPES`, so their endpoints are never touched, and a
+    pair whose dates are not BOTH readable is left alone: `orient_relation`
+    decides by date or not at all, which is why the two `-latest.md` edges the
+    owed ruling on #4914 names are not flipped here.
+
+    Idempotent: `orient_relation` is a no-op on an already-correct triple, so a
+    second run reports 0 and 0 and writes nothing.
+    """
+    from app.kg_store import StoreUnavailable, store
+
+    data = load_proposals()
+    proposals_flipped = 0
+    for p in data.get("proposals", []):
+        if not p.get("type"):
+            continue
+        typ, src, tgt = orient_relation(p["type"], p.get("source") or "",
+                                        p.get("target") or "")
+        if (typ, src, tgt) == (p["type"], p.get("source"), p.get("target")):
+            continue
+        p["type"], p["source"], p["target"] = typ, src, tgt
+        proposals_flipped += 1
+
+    # Reached BEFORE the file is written: a store that will not open must not
+    # leave a corrected proposals file describing uncorrected edges, and must not
+    # report "0 corrected", which is what an unreachable store would otherwise
+    # look like through this command's own idempotence (#1584).
+    try:
+        st = store()
+    except StoreUnavailable as exc:
+        print(f"[direction] store unavailable ({exc}) — nothing corrected, nothing "
+              f"written; the {proposals_flipped} proposal row(s) this run would have "
+              f"re-pointed are left as they are")
+        raise SystemExit(1)
+
+    placeholders = ",".join("?" * len(DATE_DIRECTED_RELATION_TYPES))
+    rows = st._query(
+        f"SELECT * FROM edges WHERE expired_at IS NULL AND origin=? "
+        f"AND type IN ({placeholders})",
+        (EDGE_ORIGIN, *sorted(DATE_DIRECTED_RELATION_TYPES)))
+    edges_flipped = 0
+    for raw in rows:
+        row = dict(raw)
+        typ, src, tgt = orient_relation(row["type"], row["source"], row["target"])
+        if (src, tgt) == (row["source"], row["target"]):
+            continue
+        new_edge = {k: row.get(k) for k in DIRECTION_PASSTHROUGH_COLUMNS}
+        new_edge["type"] = typ
+        extra = row.get("extra")
+        if extra:
+            try:
+                held = json.loads(extra)
+            except (TypeError, ValueError):
+                held = None
+            if isinstance(held, dict):
+                for key in DIRECTION_DENY_FIELDS:
+                    held.pop(key, None)
+                new_edge.update(held)
+        # Endpoints assigned last: whatever the old row's `extra` carried, the
+        # corrected row's pair is the pair this function decided on.
+        new_edge["source"], new_edge["target"] = src, tgt
+        st.edges.retype(int(row["id"]), new_edge, origin=EDGE_ORIGIN,
+                        reason=DIRECTION_FIX_REASON)
+        edges_flipped += 1
+
+    if proposals_flipped:
+        save_proposals(data)
+
+    print(f"[direction] {edges_flipped} active {EDGE_ORIGIN}-origin date-directed "
+          f"edge(s) flipped, {len(rows) - edges_flipped} already correct, "
+          f"{proposals_flipped} proposal row(s) re-pointed")
+    if not edges_flipped and not proposals_flipped:
+        print("[direction] nothing to correct — every date-directed row already "
+              "points from the later-dated document, so this command is a no-op")
+    return {"edges": edges_flipped, "proposals": proposals_flipped}
 
 
 # ── CLI Commands ─────────────────────────────────────────────────────────────
@@ -2150,7 +2411,19 @@ def cmd_classify():
             print(f"  Skip ({p['source']}, {p['target']}): LLM classification failed")
             continue
 
-        p["type"] = result["type"]
+        # The verdict is written onto the row in the direction the verb reads,
+        # not the direction Stage 1's alphabetical sort happened to hand over
+        # (#4914). `orient_relation` folds an inverse verb onto its canonical one
+        # with the endpoints swapped, and points a date-decidable `supersedes` or
+        # `derived_from` from the later-dated document to the earlier one. The
+        # row's `source`/`target` move with it: they are the same claim as its
+        # `type`, and a flipped verb over an unflipped pair is how the old code
+        # would have left the row self-contradicting. The pair key in
+        # `merge_proposals` is unordered (`_pair_of`), so re-pointing a row cannot
+        # duplicate it in the file.
+        rel_type, src, tgt = orient_relation(result["type"], p["source"], p["target"])
+        p["type"] = rel_type
+        p["source"], p["target"] = src, tgt
         p["reason"] = result["reason"]
         p["confidence"] = round(
             result["confidence"] * min(1.0, p["evidence"]["aggregate_weight"]),
@@ -2319,6 +2592,11 @@ def main():
     group.add_argument("--full", action="store_true", help="Both stages, ignore watermark")
     group.add_argument("--stats", action="store_true", help="Print statistics")
     group.add_argument("--approve-strong", action="store_true", help="Auto-approve confidence >= 0.85")
+    group.add_argument("--fix-directions", action="store_true",
+                       help="Re-point every stored supersedes/derived_from row "
+                            "whose source date precedes its target's (#4914). "
+                            "Idempotent: a clean store is reported as nothing to "
+                            "correct and no row is written.")
     # Not in the mutually exclusive group: the band is an add-on to the approve
     # run, never a mode of its own, so a mistyped invocation cannot admit band
     # edges without also running the floor gate that ages every row first (#1653).
@@ -2343,6 +2621,8 @@ def main():
         cmd_stats()
     elif args.approve_strong:
         cmd_approve(band=args.approve_band, band_cap=args.band_cap)
+    elif args.fix_directions:
+        cmd_fix_directions()
 
 
 if __name__ == "__main__":

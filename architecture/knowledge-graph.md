@@ -265,7 +265,23 @@ Three other writers:
   the 2026-09-23 swap: the carry-over set's `CARRY_EDGE_ORIGINS` is
   `fact_relate`/`manual`, and #1161 measured `origin='conversation'` at 0 rows
   on the new store. The linker writes into the new one daily, and nothing has
-  expired an edge.
+  expired an edge. That expression is now the INPUT to `orient_relation()`, which
+  owns the direction of the triple it lands (#4914): a verdict spelled with an
+  inverse verb (`superseded_by`, `required_by`) is folded onto its canonical verb
+  **with the endpoints swapped** — the inverse spellings would land, since
+  `kg_store.EDGE_TYPES` admits them, but retrieval lists neither in
+  `DIRECTIONAL_EDGE_TYPES` nor `EDGE_TYPE_WEIGHTS`, so one would walk at the 0.3
+  default instead of `supersedes`' 0.9 — and a date-decidable `supersedes` or
+  `derived_from` pair lands pointing from the LATER-dated note to the earlier. The
+  inversion was structural, not the model's: `extract_stage1` sorts each pair
+  alphabetically "for dedup", so prompt slot A is always the older of two dated
+  notes while every verb in the prompt reads "A … B". Measured 2026-12-06 over the
+  proposals file, **14 of 14** date-decidable `supersedes` rows had the older
+  document as `source` and **0** the reverse, **5** of them already landed at
+  confidence 0.95 — above the 0.85 auto-approve floor, which is a strength signal
+  and cannot see a wrong direction at any value. `--fix-directions` corrects the
+  landed rows through `Edges.retype` — one active row of the same verb, endpoints
+  reversed, confidence and provenance carried over — and re-runs as a no-op.
 - **`entity_naming.register_schema_keys`** — writes the declared aliases, and it
   is not the only producer of `origin: schema` rows: `gate_entity_name` mints one
   whenever a raw name matches a declared key spelled differently from the

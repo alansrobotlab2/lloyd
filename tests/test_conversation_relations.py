@@ -4202,3 +4202,337 @@ def test_one_unreadable_confidence_costs_one_pair_and_the_batch_prints_its_total
         "classified")
     assert skipped["status"] == "pending", (
         "an unreadable confidence terminalised the row; a later night can re-ask it")
+
+
+# ── #4914: a direction-bearing verdict must point from the LATER-dated document ──
+#
+# Stage 1 hands Stage 2 its endpoints in ALPHABETICAL order (`extract_stage1`
+# sorts the pair "for dedup"), and the prompt labels those slots "Document A" and
+# "Document B" with every verb reading "A … B" — `"supersedes": A replaces or
+# updates B`. For date-named files the alphabetical first IS the chronologically
+# first, so slot A is always the OLDER note and a model that correctly judged the
+# newer note to be the one doing the replacing had its verdict stored backwards,
+# with its own `reason` refuting its own triple. Measured 2026-12-06 over the live
+# proposals file: of 14 date-decidable `supersedes` rows, 14 were older-source and
+# 0 the other way; 5 had landed as active edges at confidence 0.95, above the 0.85
+# auto-approve floor, which is a strength signal and cannot see a wrong direction
+# at any value. `derived_from` measured 4 of 4 decidable rows the same way.
+#
+# A real pair out of that measured landed set. Both carry an ISO date and the
+# older one sorts first, which is the shape that broke.
+OLDER_RUN = "backlog/data/2026-10-20.3089-lloyd-data-workers.md"
+NEWER_RUN = "backlog/data/2026-11-06.3607-lloyd-data-workers.md"
+
+#: One pair with no date on either end — the shape of the 19 active
+#: conversation-origin `supersedes` rows the store held on 2026-12-06, and of the
+#: two `-latest.md` edges #4914 owes a ruling on.
+UNDATED_OLD = "skills/entity-resolution-sweep/SKILL.md"
+UNDATED_NEW = "skills/semantic-entity-resolution/SKILL.md"
+
+
+def _dated_pair(tmp_path: Path, source: str, target: str, key: str) -> dict:
+    """One pending Stage-2 candidate for two named notes, plus the session that
+    keeps it classifiable.
+
+    The session is part of the fixture, not decoration: `prune_unclassifiable`
+    terminalises a proposal whose session file is gone, so without it
+    `cmd_classify` would classify nothing and every direction assertion below
+    would pass on an untouched row.
+    """
+    _session_file(tmp_path,
+                  _asked(f"why are {source.rsplit('/', 1)[-1]} and "
+                         f"{target.rsplit('/', 1)[-1]} always opened together?"),
+                  _read_call(source, "call_a"),
+                  _tool_says("the earlier record of the run"),
+                  _read_call(target, "call_b"),
+                  _tool_says("the later record of the same run"),
+                  _answered("the newer note updates the state in the older one"),
+                  key=key)
+    return _needle_test_proposal(source, target, key)
+
+
+def _classified_once(cr, tmp_path, monkeypatch, source: str, target: str,
+                     answer: dict, key: str) -> dict:
+    """Run Stage 2 over one pair, answer its single request with `answer`, and
+    return the proposal row as it was SAVED.
+
+    The reply is scripted at the socket (`_scripted_llm`), so the verdict travels
+    the real path — `classify_relationship` → `parse_classification` → the write
+    back onto the row — rather than the test handing the emit a dict of its own
+    invention. This is the process boundary the clauses are about: the model's
+    answer on one side, the stored triple on the other.
+    """
+    props = _stage2_batch(cr, tmp_path, monkeypatch,
+                          [_dated_pair(tmp_path, source, target, key)])
+    _scripted_llm(monkeypatch, cr,
+                  {target.rsplit("/", 1)[-1]: json.dumps(answer)})
+    cr.cmd_classify()
+    return json.loads(props.read_text())["proposals"][0]
+
+
+def _inverted_active_conversation_rows(store) -> list[dict]:
+    """The #4914 acceptance measurement, read off the store.
+
+    Every ACTIVE `conversation`-origin row of a date-directed type whose readable
+    date puts the source EARLIER than the target's. Empty is the acceptance state.
+    The date is parsed here with its own regex rather than the script's
+    `endpoint_date`, so this stays a second instrument and not a restatement of
+    the code it is checking.
+    """
+    finder = re.compile(r"20\d\d-?\d\d-?\d\d")
+
+    def as_day(text):
+        hit = finder.search(text or "")
+        return hit.group(0).replace("-", "") if hit else None
+
+    return [
+        dict(row) for row in store._query(
+            "SELECT * FROM edges WHERE expired_at IS NULL AND origin='conversation' "
+            "AND type IN ('supersedes','derived_from')")
+        if (src := as_day(dict(row)["source"])) and (tgt := as_day(dict(row)["target"]))
+        and src < tgt
+    ]
+
+
+@pytest.mark.parametrize("stored_order",
+                         [(OLDER_RUN, NEWER_RUN), (NEWER_RUN, OLDER_RUN)],
+                         ids=["older-path-sorts-first", "newer-path-first-anyway"])
+def test_a_supersedes_verdict_stores_the_later_dated_document_as_source(
+        cr, tmp_path, monkeypatch, stored_order):
+    """Clause 1: after Stage 2 classifies a pair as `supersedes`, the saved row's
+    `source` is the LATER-dated endpoint and its `target` the earlier one,
+    whichever order the two paths arrived in.
+
+    The measured defect is the first parameterisation: that is the order Stage 1's
+    alphabetical sort produces for two dated notes, and it is the order 14 of 14
+    date-decidable rows were saved in, one of the model's own reasons reading
+    "Document B … effectively superseding it" while the row said `source=A`. The
+    second parameterisation is the no-op edge: an already-correct triple must come
+    back unchanged rather than be "fixed" a second time.
+    """
+    source, target = stored_order
+
+    row = _classified_once(cr, tmp_path, monkeypatch, source, target,
+                           {"type": "supersedes",
+                            "reason": "Document B is the subsequent daily run log "
+                                      "and updates the state recorded in Document A",
+                            "confidence": 0.95},
+                           key="20261206_010101_dir_c1")
+
+    assert row["type"] == "supersedes", row
+    assert (row["source"], row["target"]) == (NEWER_RUN, OLDER_RUN), (
+        "the row still asserts that a document supersedes its own successor")
+    assert row["reason"].startswith("Document B"), (
+        "re-pointing the pair rewrote the classifier's reason")
+    assert row["confidence"] == pytest.approx(0.95 * 0.9), (
+        "re-pointing the pair changed its score: 0.95 discounted by the pair's own "
+        "0.9 aggregate weight, which is what sits above the 0.85 auto-approve floor")
+
+
+@pytest.mark.parametrize("stored_order",
+                         [(OLDER_RUN, NEWER_RUN), (NEWER_RUN, OLDER_RUN)],
+                         ids=["older-path-sorts-first", "newer-path-first-anyway"])
+def test_a_derived_from_verdict_stores_the_later_dated_document_as_source(
+        cr, tmp_path, monkeypatch, stored_order):
+    """Clause 2: the same holds for `derived_from`, so no such row has an older
+    source than target.
+
+    The prompt defines it as "A was created based on B", which puts the DERIVED —
+    therefore later — document at the source end, so the verb is date-directed in
+    exactly the way `supersedes` is. It shares one emit path with every other type
+    (`cmd_classify` writes back only type, reason and confidence), which is why
+    the same 2026-12-06 measurement found 4 of its 4 decidable rows inverted, and
+    why a `supersedes`-only fix would leave the identical defect standing here.
+    """
+    source, target = stored_order
+
+    row = _classified_once(cr, tmp_path, monkeypatch, source, target,
+                           {"type": "derived_from",
+                            "reason": "the later note was written from the earlier one",
+                            "confidence": 0.9},
+                           key="20261206_010101_dir_c2")
+
+    assert row["type"] == "derived_from", row
+    assert (row["source"], row["target"]) == (NEWER_RUN, OLDER_RUN), row
+
+
+@pytest.mark.parametrize("answered,canonical",
+                         [("superseded_by", "supersedes"),
+                          ("required_by", "depends_on")])
+def test_an_inverse_verb_answer_lands_as_the_canonical_verb_with_the_endpoints_swapped(
+        cr, store, tmp_path, monkeypatch, answered, canonical):
+    """Clause 3: a Stage-2 answer naming an inverse verb is stored as its canonical
+    verb with the endpoints swapped, so neither the row nor the landed edge ever
+    carries `superseded_by` or `required_by`.
+
+    Folding the verb without swapping the pair would record the same claim
+    backwards — `A superseded_by B` IS `B supersedes A` — and the two spellings are
+    not interchangeable in the store: `superseded_by` and `required_by` are in
+    `app.kg_store.EDGE_TYPES` so they WOULD land, but neither is in
+    `agent_mcp.retrieval.DIRECTIONAL_EDGE_TYPES` nor its `EDGE_TYPE_WEIGHTS`, so
+    one is weighted at retrieval's 0.3 default and skipped by every directed walk,
+    while `supersedes` carries 0.9 and is walked. The assertions below are the
+    consequence, not a style preference.
+    """
+    row = _classified_once(cr, tmp_path, monkeypatch, OLDER_RUN, NEWER_RUN,
+                           {"type": answered,
+                            "reason": "the later note replaces the earlier one",
+                            "confidence": 0.95},
+                           key=f"20261206_010101_dir_c3_{answered}")
+
+    assert row["type"] == canonical, row
+    assert (row["source"], row["target"]) == (NEWER_RUN, OLDER_RUN), (
+        f"{answered} was folded to {canonical} without reversing the pair")
+
+    row["status"] = "approved"
+    assert cr.land_approved_edges([row]) == 1
+
+    assert store.edges.find_active(NEWER_RUN, OLDER_RUN, canonical) is not None
+    assert not [r for r in store.edges.all(include_expired=False)
+                if r["type"] == answered], answered
+    assert canonical in retrieval.DIRECTIONAL_EDGE_TYPES, (
+        "the canonical verb is the one retrieval walks directionally")
+    assert answered not in retrieval.DIRECTIONAL_EDGE_TYPES, (
+        "the inverse verb became walkable, so this fix is no longer the flip it is")
+
+
+def test_the_direction_command_flips_an_inverted_edge_and_a_second_run_flips_zero(
+        cr, store, tmp_path, monkeypatch):
+    """Clause 4: the correction command expires an active `conversation`-origin
+    `supersedes` edge whose source date precedes its target's and writes ONE active
+    row of the SAME type in the opposite direction carrying the original confidence
+    and provenance — and running it again corrects zero rows.
+
+    The 5 measured landed edges carry an `edge_id` on their proposal row, so
+    `land_approved_edges` skips them forever and the store cannot self-heal; this
+    command is the only route. It goes through `Edges.retype`, which expires and
+    replaces in one call, because a flip that added first and expired second would
+    leave two live rows on one pair if it died in between.
+    """
+    props = tmp_path / "proposals.json"
+    props.write_text(json.dumps({"watermark": {}, "stats": {}, "proposals": [
+        dict(_needle_test_proposal(OLDER_RUN, NEWER_RUN, "20261206_010101_dir_c4"),
+             type="supersedes", reason="the later note updates the earlier one",
+             confidence=0.95, status="approved",
+             accepted_by="auto", edge_id=0)]}), encoding="utf-8")
+    monkeypatch.setattr(cr, "PROPOSALS_FILE", props)
+    monkeypatch.setattr(cr, "LLOYD_SESSIONS", tmp_path)
+    old_id = store.edges.add({
+        "source": OLDER_RUN, "target": NEWER_RUN, "type": "supersedes",
+        "confidence": 0.95, "provenance": "INFERRED",
+        "source_doc": "_pipeline/trajectories/2026-11-06.jsonl#20261206_010101_dir_c4",
+        "evidence": "the later note updates the earlier one",
+        "accepted_by": "auto", "auto_acceptance": "auto_approved@0.85, unreviewed",
+    }, origin=cr.EDGE_ORIGIN)
+
+    first = cr.cmd_fix_directions()
+    assert first == {"edges": 1, "proposals": 1}, first
+
+    assert store.edges.find_active(OLDER_RUN, NEWER_RUN, "supersedes") is None
+    expired = store.edges.by_id(old_id)
+    assert expired["expired_at"] and expired["expired_reason"] == cr.DIRECTION_FIX_REASON
+
+    fixed = store.edges.find_active(NEWER_RUN, OLDER_RUN, "supersedes")
+    assert fixed is not None, "the correction expired the edge without replacing it"
+    assert fixed["type"] == "supersedes", (
+        "the stored verb changed, so retrieval's 0.9 directional weight is gone")
+    assert fixed["confidence"] == 0.95, fixed["confidence"]
+    assert fixed["provenance"] == "INFERRED", fixed["provenance"]
+    assert fixed["source_doc"].endswith("20261206_010101_dir_c4"), fixed["source_doc"]
+    assert fixed["evidence"] == "the later note updates the earlier one", fixed
+    assert fixed["superseded_edge_id"] == old_id, fixed
+    assert fixed["accepted_by"] == "auto", (
+        "the corrected row lost who approved it, so its acceptance provenance is gone")
+
+    assert json.loads(props.read_text())["proposals"][0]["source"] == NEWER_RUN, (
+        "the proposals file still asserts the old direction while the store says "
+        "the new one, which is the same claim made twice in opposite directions")
+    assert _inverted_active_conversation_rows(store) == []
+
+    second = cr.cmd_fix_directions()
+    assert second == {"edges": 0, "proposals": 0}, (
+        "a re-run corrected rows again: the command is not idempotent, so a second "
+        "nightly pass would flip the pair straight back")
+    assert store.edges.find_active(NEWER_RUN, OLDER_RUN, "supersedes")["id"] == fixed["id"]
+    assert len(_inverted_active_conversation_rows(store)) == 0
+
+
+def test_the_direction_command_leaves_one_active_edge_per_pair_and_symmetric_rows_alone(
+        cr, store, tmp_path, monkeypatch):
+    """Clause 5: correcting a pair does not leave two active `conversation`-origin
+    edges on it, and does not move any `related_to` or `conflicts_with` endpoint.
+
+    The two symmetric types carry no direction claim — which is why retrieval does
+    not walk them — so a date rule applied to them would invent a fact. They are
+    seeded here on their own pairs, which is also the live shape: measured
+    2026-12-06, not one pair in the store held two active conversation-origin rows.
+    """
+    props = tmp_path / "proposals.json"
+    props.write_text(json.dumps({"watermark": {}, "stats": {}, "proposals": []}),
+                     encoding="utf-8")
+    monkeypatch.setattr(cr, "PROPOSALS_FILE", props)
+    monkeypatch.setattr(cr, "LLOYD_SESSIONS", tmp_path)
+
+    def seed(source, target, type_):
+        return store.edges.add({"source": source, "target": target, "type": type_,
+                                "confidence": 0.9, "provenance": "INFERRED"},
+                               origin=cr.EDGE_ORIGIN)
+
+    inverted = seed(OLDER_RUN, NEWER_RUN, "supersedes")
+    related = seed(UNDATED_OLD, UNDATED_NEW, "related_to")
+    symmetric_dated = seed(OLDER_RUN, UNDATED_NEW, "related_to")
+    conflicts = seed(NEWER_RUN, UNDATED_NEW, "conflicts_with")
+
+    assert cr.cmd_fix_directions()["edges"] == 1
+
+    on_pair = store._query(
+        "SELECT id FROM edges WHERE expired_at IS NULL AND origin='conversation' "
+        "AND ((source=? AND target=?) OR (source=? AND target=?))",
+        (OLDER_RUN, NEWER_RUN, NEWER_RUN, OLDER_RUN))
+    assert len(on_pair) == 1, [dict(r) for r in on_pair]
+    assert store.edges.by_id(inverted)["expired_at"]
+    assert store.edges.find_active(NEWER_RUN, OLDER_RUN, "supersedes") is not None
+
+    for edge_id, source, target, type_ in (
+            (related, UNDATED_OLD, UNDATED_NEW, "related_to"),
+            (symmetric_dated, OLDER_RUN, UNDATED_NEW, "related_to"),
+            (conflicts, NEWER_RUN, UNDATED_NEW, "conflicts_with")):
+        row = store.edges.by_id(edge_id)
+        assert row["expired_at"] is None, f"{type_} row was expired: {row}"
+        assert (row["source"], row["target"], row["type"]) == (source, target, type_), row
+
+
+def test_the_direction_command_leaves_a_date_undecidable_pair_where_the_model_left_it(
+        cr, store, tmp_path, monkeypatch):
+    """The scope line #4914 owes a ruling on, pinned so nobody crosses it by
+    accident: a pair with no comparable pair of dates is NOT flipped.
+
+    19 of the 24 active conversation-origin `supersedes` edges measured on
+    2026-12-06 have no date on one or both ends, including the two
+    `…-20261021.md → …-latest.md` rows the item names as semantically backwards.
+    Those are a decision about what `-latest` means, not a date comparison, and the
+    item says no round should guess at them — so the rule is date-or-nothing, and
+    the row keeps the direction the model was given. This node is what makes that
+    silence visible instead of looking like a missed correction.
+    """
+    props = tmp_path / "proposals.json"
+    props.write_text(json.dumps({"watermark": {}, "stats": {}, "proposals": []}),
+                     encoding="utf-8")
+    monkeypatch.setattr(cr, "PROPOSALS_FILE", props)
+    monkeypatch.setattr(cr, "LLOYD_SESSIONS", tmp_path)
+
+    undated = store.edges.add({"source": UNDATED_OLD, "target": UNDATED_NEW,
+                               "type": "supersedes", "confidence": 0.95,
+                               "provenance": "INFERRED"}, origin=cr.EDGE_ORIGIN)
+    latest = store.edges.add({
+        "source": "projects/ai/tools/autonomous-systems-failure-patterns-20261021.md",
+        "target": "projects/ai/tools/autonomous-systems-failure-patterns-latest.md",
+        "type": "supersedes", "confidence": 0.95, "provenance": "INFERRED"},
+        origin=cr.EDGE_ORIGIN)
+
+    assert cr.cmd_fix_directions() == {"edges": 0, "proposals": 0}
+
+    for edge_id, in ((undated,), (latest,)):
+        row = store.edges.by_id(edge_id)
+        assert row["expired_at"] is None, f"an undecidable pair was flipped: {row}"
+    assert store.edges.find_active(UNDATED_OLD, UNDATED_NEW, "supersedes") is not None
