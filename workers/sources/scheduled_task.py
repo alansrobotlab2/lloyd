@@ -736,6 +736,18 @@ async def execute(item: QueueItem) -> dict[str, Any]:
     # absence keeps meaning "no script reported a nonzero exit".
     if result.get("script_alarm"):
         out["meta"] = {**out["meta"], "script_alarm": result["script_alarm"]}
+    # #4920 — a fourth lift onto this whitelist, for the reason the ones above
+    # give: `meta` is the only field that reaches `runs.meta_json`, and this key
+    # is the sole difference on the row between task #94's 2026-12-06 dispatch
+    # (every tool call answered `server 'lloyd' not open`, terminal text "Task #94
+    # did not run.", booked `status: success`) and a run that reached its tools
+    # and still failed. If it is dropped here the regrade script and the health
+    # rollup both read the row as a false completion again, which is the number
+    # the item exists to stop charging to the task. Written by `run_task` only
+    # when every tool call was refused, so absence keeps meaning "the surface
+    # answered at least once, or nothing was attempted".
+    if result.get("tool_surface_unavailable"):
+        out["meta"] = {**out["meta"], "tool_surface_unavailable": True}
     # #4103 — a third lift onto this hand-written whitelist, for the reason the two
     # above give: `meta` is the only field `normalize_result` carries into
     # `runs.meta_json`, so a cap that came from the pool's fallback rather than from

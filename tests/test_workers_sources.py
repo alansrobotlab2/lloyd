@@ -3231,6 +3231,13 @@ PRODUCER_KEYS_CARRIED: dict[str, str] = {
     "claims": "key:claims",
     "acceptance_grade": "meta:acceptance_grade",
     "script_alarm": "meta:script_alarm",
+    # #4920: the unusable-surface marker, `meta:` because the adapter lifts it by
+    # name into `meta`, exactly as `script_alarm` is — and unlike `script_alarm` it
+    # is a BARE bool, so the destination name is the whole spec. Losing it here is
+    # not cosmetic: the row then reads `status: success` + `graded_fail` with
+    # nothing to say that its every tool call was refused, which is the number
+    # #4920 exists to stop charging to the task.
+    "tool_surface_unavailable": "meta:tool_surface_unavailable",
     "failure_kind": "meta:failure_kind",
     "disabled": "meta:disabled",
 }
@@ -3283,6 +3290,10 @@ def _carrying_result(**over) -> dict:
         "meta": {"carry-probe-meta": "meta-crosses-whole"},
         "acceptance_grade": {"carry-probe-grade": "must-reach-meta"},
         "script_alarm": {"knowledge-health-report.py": 1},
+        # True, not False: the success exit emits this key on EVERY run, and a
+        # False sentinel would satisfy `if result.get(...)`-style lifts only by
+        # accident. True is the case the lift must actually carry.
+        "tool_surface_unavailable": True,
         "claims": [{"claim": "carry-probe-claim", "check": "grep"}],
     }
     result.update(over)

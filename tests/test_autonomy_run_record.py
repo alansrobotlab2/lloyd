@@ -611,6 +611,133 @@ def test_the_report_still_exits_two_and_still_prints_the_marker():
         "ever report a code the rails did not set")
 
 
+# ── the front matter of a run whose tool surface was dead (#4920) ────────────
+
+async def _dispatch_over(aut, tmp_path, monkeypatch, events):
+    """Run the real `run_task` over one canned event stream; hand back its record.
+
+    Both nodes below drive the producer rather than calling `_write_run_record` with
+    a hand-built `meta`: that writer is a pure pass-through, so a hand-built dict
+    would be green at `a018562d8`, where `tool_surface_unavailable` meant nothing to
+    anyone. The stream is the only argument because the difference between the two
+    readings is one event's `is_error` flag.
+    """
+    from app import sessions_io
+    import app.harness as harness_mod
+    import app.prompt_builder as prompt_builder
+    import app.run_recorder as run_recorder
+
+    task_file = tmp_path / "autonomy" / "94-referential-integrity-ledger.md"
+    task_file.parent.mkdir(parents=True, exist_ok=True)
+    task_file.write_text(
+        "---\nname: referential integrity ledger\nfrequency: daily\n"
+        "skill_name: referential-integrity-ledger\n---\n\nRun the resolver.\n")
+    monkeypatch.setattr(autonomy, "_find_task_file", lambda task_id: task_file)
+    monkeypatch.setattr(autonomy, "_load_skill_content", lambda s: "SKILL BODY")
+    monkeypatch.setattr(autonomy, "_update_task_field", lambda *a, **k: None)
+    monkeypatch.setattr(autonomy, "_append_activity_log", lambda *a, **k: None)
+    monkeypatch.setattr(autonomy, "_get_model_env", lambda m: {})
+    monkeypatch.setattr(prompt_builder, "build_system_prompt", lambda **kw: "SYS")
+    monkeypatch.setattr(sessions_io, "SESSIONS_DIR", str(tmp_path / "sessions"))
+    monkeypatch.setattr(run_recorder, "recording_enabled", lambda: False)
+
+    async def _stream(messages, options):
+        for evt in events:
+            yield evt
+
+    monkeypatch.setattr(harness_mod, "run_query", _stream)
+    result = await autonomy.run_task(94)
+    assert result["status"] == "success", (
+        f"the shape under test is a booked success, not a failure: {result.get('error')}")
+    record_path = autonomy.AUTONOMY_RUNS_DIR / "94" / f"{result['run_id']}.md"
+    assert record_path.is_file(), (
+        "the run must leave the record this feature is read off; on disk: "
+        f"{sorted(p.name for p in record_path.parent.glob('*'))}")
+    return result, record_path
+
+
+def _refusal(name: str, call_id: str):
+    return {"type": "tool_result", "name": name, "is_error": True,
+            "content": "server 'lloyd' not open", "tool_call_id": call_id,
+            "iteration": 1}
+
+
+_OPENED = {"type": "text_delta", "text": "I will run the resolver now."}
+_ANSWER = {"type": "assistant_message", "text": "Task #94 did not run.",
+           "tool_calls": [], "iteration": 2, "finish_reason": "stop"}
+_RESULT = {"type": "result", "stop_reason": "stop", "num_turns": 2, "usage": {}}
+
+
+@pytest.mark.asyncio
+async def test_a_dead_surface_run_writes_its_marker_into_front_matter_beside_status(aut, tmp_path,
+                                                                                   monkeypatch):
+    """Clause 1's markdown half: `tool_surface_unavailable` lands in the YAML block.
+
+    The sibling file `tests/test_autonomy_tool_surface_unavailable.py` owns this
+    feature's arithmetic. This node belongs HERE because the boundary it crosses is
+    `run_task` → `_write_run_record` → the bytes on disk, which is this file's
+    subject. What is asserted is the SHAPE, not only the key: the marker has to sit
+    in the same front matter as the literal `status: success`. The reader this serves
+    is #76's human follow-up, which opens the markdown record rather than the queue
+    row, and whose complaint was that the record said "success" about a run that
+    reached nothing.
+    """
+    _result, record_path = await _dispatch_over(aut, tmp_path, monkeypatch, [
+        _OPENED,
+        _refusal("mcp__lloyd__autonomy_get_task", "c1"),
+        _refusal("mcp__lloyd__vault_read", "c2"),
+        _ANSWER, _RESULT,
+    ])
+
+    doc = _front_matter(record_path)
+    assert doc["status"] == "success"
+    assert doc["tool_surface_unavailable"] is True, (
+        "the marker must be machine-readable in the front matter a person opens, "
+        f"beside the literal status; front matter was: {doc}")
+    assert doc["tool_errors"] == 2, (
+        "the count that made the verdict possible is in the same block, so a reader "
+        "can check the predicate rather than trust it")
+    assert "Unusable tool surface" in record_path.read_text().split("---", 2)[2], (
+        "the body says it too, in words: front matter is for the reader that parses, "
+        "the heading is for the one who only skims")
+
+
+@pytest.mark.asyncio
+async def test_one_clean_tool_result_keeps_the_marker_out_of_the_record_entirely(aut, tmp_path,
+                                                                                monkeypatch):
+    """Clause 2 on the same surface: one answered call and the key is not written.
+
+    The same two refused calls, plus one `Bash` result that came back clean, so the
+    task still failed its acceptance and is still booked `success` — the only
+    difference is that the surface was usable. `False` rather than an absent key is
+    what the writer emits (a key present-and-False tells a later reader the check ran
+    on a run that attempted something, where absence means nothing was attempted),
+    and what clause 2 forbids is the record CLAIMING an outage: hence `is not True`
+    on the front matter AND on the `meta` dict that becomes `runs.meta_json`, and no
+    `Unusable tool surface` heading in the body a skimming reader could act on.
+    """
+    result, record_path = await _dispatch_over(aut, tmp_path, monkeypatch, [
+        _OPENED,
+        _refusal("mcp__lloyd__autonomy_get_task", "c1"),
+        {"type": "tool_result", "name": "Bash", "is_error": False,
+         "content": "referential integrity: run 12 | 4 cites, 0 dangling",
+         "tool_call_id": "c2", "iteration": 1},
+        _ANSWER, _RESULT,
+    ])
+
+    doc = _front_matter(record_path)
+    assert doc["status"] == "success" and doc["tool_errors"] == 1, (
+        "a run that reached one tool and still failed is the ordinary case, and this "
+        "node must not quietly change how it is booked")
+    assert doc.get("tool_surface_unavailable") is not True, (
+        f"a run with one clean tool result must never claim an outage; front matter "
+        f"was: {doc}")
+    assert result["meta"].get("tool_surface_unavailable") is not True, (
+        "the same answer on the object that becomes `runs.meta_json`, or the record "
+        "and the row would disagree about the same night")
+    assert "Unusable tool surface" not in record_path.read_text().split("---", 2)[2]
+
+
 # ── how old the queue row was, on the record the run leaves (#4035) ────────────
 #
 # `trigger` and `in_window` say WHO dispatched a run and WHETHER the local hour sat

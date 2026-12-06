@@ -6879,7 +6879,7 @@ CITATION_WINDOW = 320
 #: moved 278→310 rather than 278→279. A set pinned to the old numbers would go red on a
 #: doc whose citation had just been corrected, which is the worst thing a witness can do.
 REQUIRED_CITATIONS = frozenset({
-    "app/autonomy.py:3726",                        # EVIDENCE_PILOT_TASK_IDS. 2912→3112 when #4088's consumer re-drive block landed above it; 3112→3292 when #4135's pass-level hold did the same (181 lines); 3292→3420 when #4254's fleet-hold deduction landed above it (128 lines); 3420→3494 when #4304's once-per-occurrence catch-up marker landed above it (75 lines in, 1 out); 3494→3665 when #4299's chain-hold predicate and its two hold strings did the same (171 lines); 3665→3726 when #4622's cap notice and its trigger predicate landed above it (61 lines).
+    "app/autonomy.py:3727",                        # EVIDENCE_PILOT_TASK_IDS. 2912→3112 when #4088's consumer re-drive block landed above it; 3112→3292 when #4135's pass-level hold did the same (181 lines); 3292→3420 when #4254's fleet-hold deduction landed above it (128 lines); 3420→3494 when #4304's once-per-occurrence catch-up marker landed above it (75 lines in, 1 out); 3494→3665 when #4299's chain-hold predicate and its two hold strings did the same (171 lines); 3665→3726 when #4622's cap notice and its trigger predicate landed above it (61 lines); 3726→3727 when #4920's `app.tool_surface` import landed above it (1 line).
     # The two `tests/…` pairs this set used to require are gone by ruling, not by
     # accident, and are not to be re-added. #4737 re-cited the frozenset's pin as
     # `test_the_pilot_is_the_reflection_chain_plus_the_digester_and_two_writers_and_nothing_else`
@@ -7047,7 +7047,7 @@ def test_every_live_prose_citation_resolves_to_the_symbol_beside_it():
     Eighteen citation instances over seventeen distinct `path:line` pairs in the live
     prose at this commit (measured, not inherited: `_citation_drift(_live_prose())` on
     `00f02420`'s tree), of which the six in `REQUIRED_CITATIONS` are the ones this
-    node requires — `app/autonomy.py:3726` twice, §The functions and §Evidence pilot,
+    node requires — `app/autonomy.py:3727` twice, §The functions and §Evidence pilot,
     plus `scripts/skill_lint.py:392`, `agent_mcp/skills.py:88`,
     `app/routers/backlog.py:969` (re-pointed from 904 by #4525, then to 969 by #4699),
     `web/src/components/pages/BacklogPage.tsx:572` and `app/paths.py:310` from #2795;

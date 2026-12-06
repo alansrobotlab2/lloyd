@@ -19,6 +19,15 @@ It writes nothing unless `--out` names a file.
 One caveat the numbers carry: a run is graded against today's block, which was
 written after the run. It measures how the history reads against the contract,
 not what a grader running at the time would have said to the model.
+
+A run the runner marked `tool_surface_unavailable` (#4920) is not graded here at
+all and goes into its own `unusable_tool_surface` bucket: a dispatch whose every
+tool call came back `server '…' not open` reached no tool, so its checks measure
+the outage and not the task. Those rows leave both `graded` and `graded_fail`,
+which is the whole point — the 2026-12-06 readout charged task #94
+`false_completion_rate` 0.1429 off exactly one such run out of seven graded. A
+`graded_fail` on an UNMARKED run is still counted, untouched: the marker means
+the surface was dead, never that the task was.
 """
 from __future__ import annotations
 
@@ -36,6 +45,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from app import autonomy  # noqa: E402
 from app import paths  # noqa: E402
 from app.run_acceptance import GRADED, grade_run, trace_from_transcript  # noqa: E402
+from app.tool_surface import TOOL_SURFACE_KEY  # noqa: E402
+
+#: The grade a marker-carrying row is reported under instead of a real grade.
+#: Deliberately NOT one of `GRADED`, so an older reader of `summarise()`'s output
+#: that only sums `graded`/`graded_fail` cannot fold these rows back in by
+#: accident, and `--show-runs` prints the reason beside the run id.
+UNUSABLE = "unusable_tool_surface"
 
 
 def wilson(k: int, n: int, z: float = 1.96) -> tuple[float, float] | None:
@@ -77,7 +93,12 @@ def success_runs(db: Path, since: str, tasks: set[str] | None) -> list[dict]:
             meta = {}
         out.append({"run_id": run_id, "task_id": str(task_id), "started_at": started_at,
                     "session_id": meta.get("session_id"),
-                    "live_grade": (meta.get("acceptance_grade") or {}).get("grade")})
+                    "live_grade": (meta.get("acceptance_grade") or {}).get("grade"),
+                    # #4920: the runner's own verdict on its tool surface, read off
+                    # the row's `meta_json` — the same key `app/autonomy.py` writes
+                    # beside the literal `status: success`, and the reason this run
+                    # is about to be left out of the grade entirely.
+                    TOOL_SURFACE_KEY: bool(meta.get(TOOL_SURFACE_KEY))})
     return out
 
 
@@ -86,6 +107,16 @@ def regrade(runs: list[dict], sessions_dir: Path) -> list[dict]:
     graded = []
     for r in runs:
         tid = r["task_id"]
+        if r.get(TOOL_SURFACE_KEY):
+            # Not graded, not re-cut, not re-traced. Every check this run
+            # declared needs a tool to pass, and every tool call it made was
+            # refused before it reached a server, so a grade here would measure
+            # the outage — and the outage is already on the row as this marker,
+            # written by the runner that watched it happen (#4920). The task file
+            # is not even read: whether the block still parses says nothing about
+            # a run that could not run.
+            graded.append({**r, "grade": UNUSABLE})
+            continue
         if tid not in task_cache:
             path = autonomy._find_task_file(tid)
             task_cache[tid] = autonomy._parse_task_file(path) if path else None
@@ -113,22 +144,34 @@ def summarise(graded: list[dict]) -> dict:
     by_task: dict[str, dict] = {}
     for r in graded:
         t = by_task.setdefault(r["task_id"], {"success_runs": 0, "graded": 0, "graded_fail": 0,
-                                              "other": {}})
+                                              "unusable_tool_surface": 0, "other": {}})
         t["success_runs"] += 1
         g = r.get("grade")
-        if g in GRADED:
+        if g == UNUSABLE:
+            # Out of `graded` and therefore out of `false_completion_rate`'s
+            # denominator, and out of `graded_fail` — the numerator. It is still
+            # a `success_runs` row, because the runner did record it as a
+            # success, and the count beside it is what says how much of that
+            # column was a night nothing could be dispatched at all.
+            t["unusable_tool_surface"] += 1
+        elif g in GRADED:
             t["graded"] += 1
             t["graded_fail"] += g == "graded_fail"
         else:
             t["other"][g] = t["other"].get(g, 0) + 1
     total_n = sum(t["graded"] for t in by_task.values())
     total_k = sum(t["graded_fail"] for t in by_task.values())
+    # Summed from the per-task counts, the same way `graded` is, so the pooled
+    # figure and the task rows cannot disagree about how many runs the outage
+    # took out (#4920).
+    total_u = sum(t["unusable_tool_surface"] for t in by_task.values())
     for t in by_task.values():
         t["false_completion_rate"] = (round(t["graded_fail"] / t["graded"], 4)
                                       if t["graded"] else None)
         t["ci95"] = wilson(t["graded_fail"], t["graded"])
     return {"tasks": by_task,
             "pooled": {"graded": total_n, "graded_fail": total_k,
+                       "unusable_tool_surface": total_u,
                        "false_completion_rate": round(total_k / total_n, 4) if total_n else None,
                        "ci95": wilson(total_k, total_n)}}
 

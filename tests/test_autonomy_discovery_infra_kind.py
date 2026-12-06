@@ -975,3 +975,111 @@ async def test_a_witnessed_timeout_is_still_charged_to_the_task_exactly_as_befor
                      task_text, re.M), (
         "the Activity Log line changed shape; the stall alarms and the daily triage "
         "read it verbatim: " + task_text.splitlines()[-1])
+
+
+def test_the_fleet_names_a_dead_surface_night_beside_the_infra_count_it_was_invisible_to():
+    """#4920 clause 4: `compute_health` carries a `tool_surface_unavailable_runs` count.
+
+    Task #94's 2026-12-06 13.7-second dispatch is the row this pin is about, and
+    before it the fleet payload had no way to say that night happened. The run is
+    booked `success`, so it is in none of the failure counts; it raised nothing, so
+    `_failure_kind_of` — the route #1807's `1cf090af` opened for a discovery death —
+    never ran and there is no `failure_kind` to tally; it emitted no prose a sentinel
+    could distrust, so `silent` is 0 as well. Three runs, one of them a night the
+    fleet produced nothing, read `failures: 1` and `infra_failures: 1` and was
+    otherwise clean — the same blind spot #2619 closed for a script's exit code and
+    #4664 for a turn cap, one layer up.
+
+    The count comes off the run's own `meta_json` marker, the field the runner wrote
+    while it still knew which calls had been refused: this rollup re-derives nothing,
+    so the count and `scripts/autonomy/regrade_runs.py`'s `unusable_tool_surface`
+    bucket cannot drift apart. And the half that matters as much: with the marker
+    removed from the same row, every pre-existing count is identical. The marker adds
+    a column and moves no total — `infra_failures` in particular stays 1, because a
+    night nobody could reach a tool is not the same accident as a pool that died
+    mid-handshake, and folding the two together would silently re-cut #1085's
+    ceiling.
+    """
+    autonomy = importlib.import_module("app.autonomy")
+
+    def row(status, run_id, meta, duration):
+        return {
+            "task_id": 94, "run_id": run_id, "status": status,
+            "started_at": DAY_AGO, "completed_at": DAY_AGO,
+            "duration_seconds": duration, "worker_id": "w", "exit_status": "done",
+            # A JSON string, as the pool stores it. The dead run's real terminal
+            # text was "Task #94 did not run." — honest prose, which is exactly why
+            # the silent-failure detector (which greps for distrust phrasing) said
+            # nothing about it.
+            "response_json": ('"Task #94 did not run."' if status == "success"
+                              else "null"),
+            # JSON, not YAML: `compute_health` reads this column with `json.loads`.
+            "meta_json": json.dumps(meta),
+        }
+
+    dead = {  # The row as the runner wrote it on 2026-12-06, plus this item's marker.
+        "trigger": "scheduler", "tool_errors": 2,
+        "tool_surface_unavailable": True,
+        "acceptance_grade": {"grade": "graded_fail", "score": 0.5},
+    }
+    rows = [
+        row("success", "run_scheduled-task_20261206_130217_7598a3", dead, 13.7),
+        # A usable surface that still failed its checks: graded_fail like the row
+        # above, and the one the rate is meant to be about.
+        row("success", "run_94_real", {
+            "trigger": "scheduler", "tool_errors": 0,
+            "acceptance_grade": {"grade": "graded_fail", "score": 0.5}}, 200.0),
+        # A discovery death, charged to infra by the route this file pins.
+        row("failed", "run_94_infra",
+            {"failure_kind": "infra", "exception": "ToolDiscoveryError"}, 13.0),
+    ]
+    tasks = [{"id": 94, "name": "referential integrity ledger",
+              "status": "up_next", "frequency": "daily"},
+             {"id": 95, "name": "witness naming weekly record",
+              "status": "draft", "frequency": "weekly"}]
+
+    out = autonomy.compute_health(rows, tasks, days=7)
+    tid = autonomy._row_task_id(rows[0])
+    entry = next(t for t in out["tasks"] if t["task_id"] == tid)
+
+    assert entry["runs"] == 3 and entry["successes"] == 2
+    assert entry["tool_surface_unavailable_runs"] == 1, (
+        "the dead dispatch is counted under its own name: the row is a `success`, so "
+        f"without it nothing in this payload says anything happened: {entry}")
+    assert entry["infra_failures"] == 1 and entry["task_failures"] == 0, (
+        "the new count sits BESIDE the infra split and takes nothing from it")
+    assert entry["silent"] == 0 and entry["script_alarm_runs"] == 0, (
+        "the two mechanisms that were blind to this run stay blind to it — the "
+        "marker reports the outage, it does not relitigate those readings")
+
+    fleet = out["fleet"]
+    assert fleet["tool_surface_unavailable_runs"] == 1
+    assert fleet["infra_failures"] == 1 and fleet["failures"] == 1
+    assert fleet["tool_surface_unavailable_runs"] == sum(
+        t["tool_surface_unavailable_runs"] for t in out["tasks"]), (
+        "the fleet figure is the per-task sum, the way `infra_failures` is, so one "
+        "night cannot be counted twice and reported differently at the two levels")
+
+    # A watchdog printing a column for every row must not KeyError on a task that
+    # never ran — which is where a stopped task lands, and why the idle row carries
+    # the key at zero rather than not at all.
+    idle = next(t for t in out["idle_tasks"] if t["task_id"] == "95")
+    assert idle["tool_surface_unavailable_runs"] == 0
+
+    # Removing the marker from the same three rows leaves every number this payload
+    # already published exactly where it was, and moves only the new column.
+    unmarked = [dict(r, meta_json=json.dumps(
+        {k: v for k, v in json.loads(r["meta_json"]).items()
+         if k != "tool_surface_unavailable"})) for r in rows]
+    before = autonomy.compute_health(unmarked, tasks, days=7)
+    before_entry = next(t for t in before["tasks"] if t["task_id"] == tid)
+    for key in ("runs", "failures", "task_failures", "infra_failures", "fail_rate",
+                "empty_runs", "script_alarm_runs", "max_turns_runs"):
+        assert before["fleet"][key] == fleet[key], (
+            f"fleet `{key}` moved because of this item, which must only ever add a "
+            f"column: {before['fleet'][key]} vs {fleet[key]}")
+    for key in ("runs", "successes", "failures", "silent", "fail_rate"):
+        assert before_entry[key] == entry[key], (
+            f"per-task `{key}` moved because of this item: "
+            f"{before_entry[key]} vs {entry[key]}")
+    assert before["fleet"]["tool_surface_unavailable_runs"] == 0

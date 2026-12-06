@@ -88,6 +88,7 @@ from app.run_acceptance import (
     parse_acceptance,
 )
 from app.silent_sentinel import is_silent_response, run_is_silent
+from app.tool_surface import TOOL_SURFACE_KEY, unusable_tool_surface
 from app.paths import LLOYD_HOME  # the checkout root, not this file's directory
 
 def recover_stuck_tasks() -> list:
@@ -5553,6 +5554,12 @@ async def run_task(task_id, *, max_duration: int | None = None) -> dict:
     # is_error=True rather than raising, so without this they never reach the run
     # record. Defined before the try so the except path can reference it safely.
     tool_errors: list[str] = []
+    # How many tool results came back WITHOUT `is_error`. `tool_errors` alone
+    # cannot answer the question #4920 asks — "did the surface ever answer?" —
+    # because a run with two dead-server refusals and one working Bash reads the
+    # same as one with two refusals and nothing else. Declared with `tool_errors`
+    # so the pair is never one measurement and a stale half.
+    tool_results_succeeded = 0
     # #2619: alarms observed in this turn's tool results, {script: exit_code}.
     script_alarms: dict[str, int] = {}
     # Declared out here so the `finally` at the bottom can always close it,
@@ -5933,6 +5940,12 @@ async def run_task(task_id, *, max_duration: int | None = None) -> dict:
                         # and it keeps the section from quoting an empty fence. Pinned
                         # by test_a_silent_step_after_the_recorder_does_not_erase_the_
                         # witness.
+                        # Counted BEFORE the blank filter below: a result that
+                        # printed nothing still round-tripped, so it is proof the
+                        # surface answered (#4920). What the filter decides is
+                        # whether a READER can quote it, which is a different
+                        # question from whether a tool ran.
+                        tool_results_succeeded += 1
                         content = str(evt.get("content") or "")
                         if content.strip():
                             last_tool_results.append((str(evt.get("name") or ""),
@@ -6067,6 +6080,30 @@ async def run_task(task_id, *, max_duration: int | None = None) -> dict:
                 # The join from a run record to the transcript of that run.
                 # Without it the two records exist and nothing connects them.
                 "session_id": session_id}
+        # #4920: beside the literal `status="success"` below, never instead of it.
+        # A run that reached a turn with no working MCP server is not a task that
+        # claimed a completion it did not earn, and until this key existed the only
+        # readings of `run_scheduled-task_20261206_130217_7598a3` (task #94, every
+        # call answered `server 'lloyd' not open`, terminal text "Task #94 did not
+        # run.") were `status: success` plus a `graded_fail`, which charged that
+        # dispatch to the task as a false completion. The predicate is shared with
+        # the regrade script and the health rollup through `app.tool_surface`, so no
+        # two readers of the same row can disagree about which nights were dead.
+        dead_servers = unusable_tool_surface(tool_errors, tool_results_succeeded)
+        if dead_servers is not None:
+            meta[TOOL_SURFACE_KEY] = True
+            # Written where a person reads, not only in front matter: the errors
+            # themselves are already in the body, but nothing there said the run
+            # was excused rather than merely noisy.
+            body_parts.insert(1, (
+                "## ⚠ Unusable tool surface\n\n"
+                f"Every tool call this run attempted was refused by the MCP pool as "
+                f"`server '…' not open` ({len(tool_errors)} call(s); server(s): "
+                f"{', '.join(dead_servers)}), and no tool result came back clean. "
+                "The run is recorded as it happened — `status: success` is what the "
+                "turn returned — but it is not counted as a false completion for "
+                "this task, because a dispatch that could reach no tool produced "
+                "nothing to complete."))
         # Recorded beside the literal `status="success"` below, never instead of
         # it: the grade decides nothing yet (#623, grade-only).
         grade = _acceptance_grade(task, dispatch, terminal_text)
@@ -6207,6 +6244,14 @@ async def run_task(task_id, *, max_duration: int | None = None) -> dict:
         # key it does not name never reaches the queue row. Carried even when
         # empty so the lift sees a producer that honours the marker every run.
         result["script_alarm"] = dict(script_alarms)
+        # #4920: top level for the same reason as `script_alarm` immediately
+        # above — the adapter lifts NAMED keys, so a marker that lives only inside
+        # `meta` never reaches the queue row. Carried every run, True only on a
+        # dead surface, so a row without the key still means "the producer looked
+        # and the surface answered" rather than "this run predates the check".
+        # A bare bool: which server refused is for the record's body, and the row
+        # only ever needs the fact that none of them answered.
+        result[TOOL_SURFACE_KEY] = dead_servers is not None
         # Out unverified on purpose: the pool runs the checks when it writes the
         # row, so nothing that happened during the run — including this model's
         # own tool calls, which could have edited the file being claimed — can
@@ -6712,6 +6757,17 @@ def compute_health(rows: list[dict], tasks: list[dict], days: int,
         e = by_task.setdefault(tid, {
             "task_id": tid, "runs": 0, "successes": 0, "failures": 0,
             "task_failures": 0, "infra_failures": 0,
+            # #4920: a run whose every tool call was refused `server '…' not
+            # open` is recorded `success`, so it is in NONE of the counts above:
+            # not `failures`, not `infra_failures` (nothing raised, so no
+            # `failure_kind`), not `empty`. Task #94's dead 13.7 s dispatch on
+            # 2026-12-06 left this payload entirely clean while the fleet
+            # produced nothing that night — which is the same blind spot #2619
+            # and #4664 closed for script exits and turn caps, one layer up.
+            # A count beside `infra_failures` because it is the same question —
+            # whose fault is a night with no work — and the answer here is
+            # "neither the task's nor an exception's; the surface was not there".
+            "tool_surface_unavailable_runs": 0,
             "timeouts": 0, "empty": 0, "silent": 0, "silent_indicator_runs": 0,
             "max_turns_runs": 0, "tool_error_runs": 0,
             "runs_with_bundle": 0, "runs_without_bundle": 0,
@@ -6780,6 +6836,11 @@ def compute_health(rows: list[dict], tasks: list[dict], days: int,
         # this field never has to open the report file.
         if meta.get("script_alarm"):
             e["script_alarm_runs"] += 1
+        # #4920: the run's own `meta_json` marker again, never a re-derivation
+        # here — the writer, the regrade script and this rollup all read
+        # `app.tool_surface`, so the count and the rate cannot disagree.
+        if meta.get(TOOL_SURFACE_KEY):
+            e["tool_surface_unavailable_runs"] += 1
         if meta.get("stop_reason") == "max_turns":
             e["max_turns_runs"] += 1
         if int(meta.get("silent_failure_indicators") or 0) > 0:
@@ -6848,6 +6909,10 @@ def compute_health(rows: list[dict], tasks: list[dict], days: int,
              # KeyError off a task that simply did not run.
              "runs": 0, "successes": 0, "failures": 0,
              "task_failures": 0, "infra_failures": 0,
+             # #4920: zero for the reason #2619 and #4664 give for their keys — a
+             # watchdog printing a column for every row must not KeyError on the
+             # idle one, which is precisely where a stopped task lands.
+             "tool_surface_unavailable_runs": 0,
              "timeouts": 0, "empty": 0,
              "silent": 0, "fail_rate": None, "silent_rate": None, "gpu_hours": 0.0,
              "unobserved_in_window": True,
@@ -6943,6 +7008,17 @@ def compute_health(rows: list[dict], tasks: list[dict], days: int,
             # two readings call for different people (#1807).
             "task_failures": sum(t["task_failures"] for t in out_tasks),
             "infra_failures": sum(t["infra_failures"] for t in out_tasks),
+            # #4920: summed from the per-task rows exactly as the two splits above
+            # are, so the count and the totals it sits beside cannot be computed
+            # twice and drift. It is deliberately OUTSIDE `failures`: these runs
+            # succeeded as far as the turn loop knows, and moving them into
+            # `fail_rate` would charge a dead surface to the task's own health,
+            # which is #1085's counter-argument in reverse. What it buys is the
+            # one thing the other three numbers cannot say about task #94's
+            # 2026-12-06 13.7 s dispatch — that the fleet's `fail_rate: 0.0`
+            # night was a night nothing could be dispatched at all.
+            "tool_surface_unavailable_runs": sum(
+                t["tool_surface_unavailable_runs"] for t in out_tasks),
             "gpu_hours": round(sum(t["gpu_hours"] for t in out_tasks), 2),
             "wasted_hours": round(sum(t["wasted_hours"] for t in out_tasks), 2),
             "empty_runs": sum(t["empty"] for t in out_tasks),

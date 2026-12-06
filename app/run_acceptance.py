@@ -71,6 +71,12 @@ import re
 import sqlite3
 from typing import Optional
 
+# `app.tool_surface` is `re`-only, so this stays importable by the worker adapter
+# and by a script with no engine loaded (#4920). The key is imported rather than
+# spelled again here because two copies of a marker name is how one row ends up
+# excused on one surface and charged on another.
+from app.tool_surface import TOOL_SURFACE_KEY
+
 logger = logging.getLogger(__name__)
 
 # At import, not per call: `DispatchTrace.observe` runs inside a run's event
@@ -339,6 +345,18 @@ def false_completion_rate(conn: sqlite3.Connection, *, since: Optional[str] = No
     about whether its success was real. A source with success runs but no
     graded ones maps to None — "0% false completions" for a source nobody
     graded is the reading this exists to prevent.
+
+    A row carrying `tool_surface_unavailable` in its `meta_json` is left out of
+    both sides even when it was graded (#4920). Its every tool call was refused
+    `server '…' not open`, so its checks measured an outage, and the rate exists
+    to answer "did this task claim a completion it did not earn?" — a question a
+    dispatch that could reach no tool cannot answer either way. `scripts/autonomy/regrade_runs.py`
+    applies the same key to the same rows, so the dashboard number and #76's
+    weekly readout cannot disagree about which nights were dead; the runs it
+    excludes are counted there as `unusable_tool_surface`, never silently
+    dropped. A graded fail on an UNMARKED run counts exactly as before, which is
+    the whole point of the bar: #94's 2026-12-06 run was one dead dispatch out of
+    seven graded rows and read as `false_completion_rate` 0.1429.
     """
     if since is None:
         since = (datetime.datetime.now(datetime.timezone.utc)
@@ -352,8 +370,11 @@ def false_completion_rate(conn: sqlite3.Connection, *, since: Optional[str] = No
     for key, meta_json in rows:
         counts = tally.setdefault(str(key), [0, 0])
         try:
-            grade = (json.loads(meta_json or "{}").get(GRADE_KEY) or {}).get("grade")
+            meta = json.loads(meta_json or "{}")
+            grade = (meta.get(GRADE_KEY) or {}).get("grade")
         except (ValueError, AttributeError):
+            continue
+        if meta.get(TOOL_SURFACE_KEY):
             continue
         if grade in GRADED:
             counts[0] += 1

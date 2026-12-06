@@ -2552,11 +2552,19 @@ def test_the_health_payload_keeps_every_key_today_s_consumers_read(aut, monkeypa
     assert set(h["fleet"]) - old_fleet_keys == {
         "oldest_input", "window_clamped_to_hours", "evidence_unevaluable_reason",
         "task_failures", "infra_failures", "script_alarm_runs",
-        "max_turns_runs"}, (
+        "max_turns_runs",
+        # #4920: the dead-surface count, admitted for the reason the four above were:
+        # a run booked `success` whose every tool call was refused
+        # `server '…' not open` had no column anywhere, so task #94's 2026-12-06
+        # 13.7 s dispatch — two refused calls, "Task #94 did not run." — was a
+        # visibly clean fleet night. It is NOT part of #1807's split: these rows are
+        # successes, so they are in `failures` never at all, and folding them into
+        # `infra_failures` would silently re-cut #1085's ceiling.
+        "tool_surface_unavailable_runs"}, (
         f"the fleet block gained {sorted(set(h['fleet']) - old_fleet_keys)} — "
         "the clause permits the two clamp keys, #713's unevaluable reason, "
-        "#1807's infra/task split, #2619's script_alarm_runs and #4664's "
-        "max_turns_runs")
+        "#1807's infra/task split, #2619's script_alarm_runs, #4664's "
+        "max_turns_runs and #4920's tool_surface_unavailable_runs")
     assert isinstance(h["fleet"]["runs"], int)
     assert isinstance(h["fleet"]["fail_rate"], float)
     assert h["fleet"]["runs"] == sum(t["runs"] for t in h["tasks"]), (
