@@ -1765,6 +1765,40 @@ has still not been run as of 2026-09-11.
   `autocode.status_pipeline` / `close_on_settle` handover decision carried from #3089, and a better
   day moves none of the four marks made against 2026-09-25.
 
+- **2026-12-01 is counted here as a day that does NOT clear the acceptance bar, and it is the
+  only tracked day whose sole failing criterion is (d).** Derived by
+  `scripts.vllm_prefix_miss_window.derive` over the extract committed as
+  `tests/fixtures/vllm_prefix_miss_2026-12-01.json`, byte-identical to the standing daily job's
+  copy and re-produced from the same service logs by the same invocation, at the gate
+  `config.yaml` carries (0.60). **(a) holds**: 0 of the day's 2 chat turns carries a prefix miss,
+  and `by_kind` ships no `chat` key at all — `autocode`'s 31 misses and 3,254,114 tokens,
+  `review` 1 and 100,341, `autonomy` 1 and 81,668, `owedcheck` 1 and 60,363 — so none of the
+  re-prefill this day spent belonged to the population (a) is marked on. **(b) holds**: 34 misses
+  and 3,496,486 re-prefilled tokens against §6.1's per-day 97 and 10.3M is 35.1% of the misses and
+  33.9% of the tokens, so (b) holds with 66.1% of the token budget left. **(c) holds**: KV p50
+  0.140 against the 0.60 admission gate, over 5,291 in-window engine status lines — `derive`'s own
+  recount, not the 5,405 rows the extract stores, which carry the 3,600 s lookback before the
+  window opens plus one trailing interval. **(d) FAILS**: 4 of 1,620 two-request windows ran under
+  the bar's 15 tok/s, and `derive` rules 3 of them cold admissions — 0 as a cold engine still
+  loading the model in flight, 3 as a cold chunked prefill climbing across the line — which leaves
+  `two_request_under_stall_not_cold` at 1 counted against. One window that came in under the bar
+  without a cold engine behind it is exactly what (d) exists to catch, so this day does not clear
+  the bar: it is counted, and it is counted as a failure. What earns it a paragraph is the shape —
+  over the committed family of extracts the only day whose sole failing criterion is (d) is this
+  one: every other day the family carries either clears, or fails (a) or (b) or both, and none of
+  them fails (d) at all. `tests/test_vllm_doc_claims.py` re-derives that ranking per criterion
+  from the committed bytes and checks its own helper against `_clears_all_four` on every day in
+  the family, so the sentence above cannot outlive a fixture that contradicts it. The claim is
+  scoped to the committed family on purpose: the standing job's own extract directory holds other
+  days with a non-cold window under the bar, and this page says nothing about them. 2026-12-01
+  joins no evidence set — `derive` gives 0 chat turns with a miss, so no event on it meets the
+  accepted-loss filing condition — and it clears nothing, so `_NEWEST_CLEARING_DAY`,
+  `_COUNTED_THROUGH` and the pinned clearing list stay at 2026-12-05. This bullet sits below that
+  headline although the day it counts pre-dates it, because the page's last claim stays the newest
+  clearing day's. The window holds no engine boot line, so `derive` has no measured pool and this
+  bullet states no pool, free-block or churn figure at all; it states no turn-count figure either,
+  because none of the four criteria turns on the day's volume.
+
 - **2026-12-05 is the newest day, as counted through 2026-12-05, on which all four
   acceptance-bar criteria hold.** Derived by `scripts.vllm_prefix_miss_window.derive` over the
   extract committed as `tests/fixtures/vllm_prefix_miss_2026-12-05.json`, byte-identical to the

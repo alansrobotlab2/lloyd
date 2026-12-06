@@ -1292,10 +1292,28 @@ def reopen(reopen_raw, cfg) -> dict:
 #: window is the extract's own empty `pool_tokens`. That is why the day's §10 bullet states no
 #: pool, free-block or churn figure. `test_the_nineteenth_pinned_pool_is_the_quoted_boot_line_the_
 #: walk_can_use` re-derives the integer from the quoted bytes through the script's own `_POOL_RE`.
+#: 2026-12-01 (#4921) is the tenth pinned day and needs the entry for #3693's structural reason
+#: rather than any editorial one: `_qualifying` walks EVERY tracked extract through `_gap_events`,
+#: so a no-boot day with no entry raises its `KeyError` inside nodes grading other days — the
+#: family's own count nodes did, the moment this extract was committed. Its window holds no boot
+#: and its extract ships `pool_tokens: []`. The size is the last pool line the retained rotation
+#: prints before the window, read off it on 2026-12-06 while this round ran and quoted verbatim as
+#: `_TWENTIETH_BOOT` below: `(EngineCore pid=6365) INFO 11-24 08:38:16 [kv_cache_utils.py:1168]
+#: GPU KV cache size: 840,330 tokens, Maximum concurrency for 262,144 tokens per request: 3.21x`,
+#: on the engine-local clock the extract's `engine_tz` names (`America/Los_Angeles`), so
+#: 2026-11-24 16:38:16 UTC — 167.4 hours before the window opens. Unlike the nineteenth's, this
+#: entry has BOTH arms on the tape today: the next pool line the rotation prints is quoted as
+#: `_TWENTIETH_NEXT_BOOT`, 2026-12-02 16:44:39 engine-local, which is after this UTC day closes,
+#: so the day was served start to finish by the 11-24 boot and the extract's empty `pool_tokens`
+#: is corroborated rather than merely reported. Both are quoted rather than cited because the
+#: 11-24 pair is already the oldest pool line the retained set holds and it leaves within days.
+#: `test_the_twentieth_pinned_pool_is_the_quoted_boot_line_the_walk_can_use` re-derives the
+#: integer from the quoted bytes through the script's own `_POOL_RE`, pins which side of the window
+#: each stamp falls on, and pins that no denominator moves this day's filing-condition result.
 NO_BOOT_POOL = {"2026-10-15": 844969, "2026-10-23": 844969, "2026-10-25": 844969,
                 "2026-10-28": 844969, "2026-10-29": 844969, "2026-11-18": 840330,
-                "2026-11-26": 840330, "2026-12-02": 840330, "2026-12-05": 840330}
-
+                "2026-11-26": 840330, "2026-12-02": 840330, "2026-12-05": 840330,
+                "2026-12-01": 840330}
 #: 2026-11-18 (#4256) is the sixth pinned day, and it is pinned for #3693's structural reason
 #: rather than #2665's editorial one: `_qualifying` walks EVERY tracked extract through
 #: `_gap_events`, and `_with_pool` raises for a day it cannot price, so an unnamed no-boot day
@@ -8325,8 +8343,8 @@ def test_the_thirteenth_extract_moves_no_graded_reading(cfg):
     assert THIRTEENTH_EXTRACT in extracts, (
         "the family no longer enumerates this day, so the sweeps that read the evidence set "
         "cannot see it — which is the same silence as not committing it")
-    assert len(extracts) == 19, (
-        f"the tracked family holds {len(extracts)} extracts, not the eighteen #4793 makes it; "
+    assert len(extracts) == 20, (
+        f"the tracked family holds {len(extracts)} extracts, not the twenty #4921 makes it; "
         "the count is pinned so a second day smuggled into a diff is noticed here")
     windows = [json.loads(p.read_text(encoding="utf-8"))["window"][0] for p in extracts]
     assert windows == sorted(windows) and len(set(windows)) == len(windows), (
@@ -11055,7 +11073,7 @@ def test_no_tracked_extract_is_committed_under_a_window_that_disagrees_with_its_
     newest-two assertion in the sweep node reads the last two names. A fixture whose filename
     and window disagree is attributed to the wrong day by one of those two, and both the
     headline and `_COUNTED_THROUGH` (which is the newest committed extract) move with it. It
-    sweeps all eighteen rather than checking the one this round landed, since the hazard is
+    sweeps the whole tracked family rather than checking the one this round landed, since the hazard is
     the family's.
 
     The gate check rides along because a config move silently re-grades every clearing day in
@@ -11080,8 +11098,8 @@ def test_no_tracked_extract_is_committed_under_a_window_that_disagrees_with_its_
             "UTC day every extract in the family covers; every figure this family prints is a "
             "per-day figure and §6.1's budget is per-day")
         seen.append(declared)
-    assert len(seen) == 19 and seen == sorted(seen), (
-        f"the tracked family yielded {len(seen)} days and they are not the nineteen ordered "
+    assert len(seen) == 20 and seen == sorted(seen), (
+        f"the tracked family yielded {len(seen)} days and they are not the twenty ordered "
         f"days this family expects: {seen}")
 
 
@@ -11748,3 +11766,407 @@ def test_the_shipped_rail_node_fails_on_a_doc_copy_missing_one_flag(tmp_path, mo
                     tmp_path / f"fail-{label}")
             assert expect_flag in str(excinfo.value), (
                 f"the node failed without naming {expect_flag}: {str(excinfo.value)[:200]}")
+
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# The twentieth committed extract: 2026-12-01 (#4921)
+# ─────────────────────────────────────────────────────────────────────────────
+# §10 has never before carried a day counted as a counted-but-not-clearing day on the strength of
+# criterion (d) alone. #4793 deferred this day and, in doing so, published a FALSE superlative —
+# that 2026-12-01 was "the first counted day whose sub-stall population is not fully excused by a
+# cold engine" — measured only over the committed fixtures. Re-derived over all 67 daily extracts
+# the standing job holds, `two_request_under_stall_not_cold` is at least 1 on 11 days, earliest
+# 2026-11-03, so "first" is dead. What survives is narrower and provable from the bytes this round
+# commits: of the tracked family's days, 2026-12-01 is the only one that fails (d), and the only
+# one whose ONLY failing criterion is (d) — every other non-clearing day in the family already
+# fails (a) or (b). Committing a non-clearing day has precedent (#3691 landed 2026-10-29, which
+# fails (a)), and #4793's own negative guards (`"2026-12-01" not in clearing`, and
+# `d01 is None or "all four" not in …`) already refuse the opposite claim, so they stay in force
+# here rather than being edited.
+#
+# The bytes have a shelf life, which is why this landed now. `derive` reads
+# `~/lloyd-data/logs/services/agent-llm-primary.log*`, and those rotations run ~10 MB at roughly
+# 1.2-1.5 days each over 11 slots, so the whole of 2026-12-01 sat in `.3` three slots from the
+# deletion edge when this round ran: around 2026-12-09 the window leaves the retained set, and
+# after that the only bytes left are the daily job's extract, which §10's evidence standard
+# refuses as a fixture. The re-derivation arm below therefore keeps the comparison against the
+# standing job's live copy in the same node — the same belt-and-braces choice #4902 made for its
+# eighteenth and nineteenth extracts — and `_rederive_covers_committed` is what turns "my own
+# safety rails are gone" into that arm's published skip rather than an empty pass.
+#
+# The figures §10's bullet carries come from `derive` here, not from a hand. The two counts `derive`
+# and the extract's stored rows disagree on — in-window `kv_samples` against the extract's stored
+# rows, which carry the 3,600 s lookback before the window opens plus one trailing interval — are
+# pinned BOTH ways by value, because the page says "`derive`'s own recount, not the 5,405 rows the
+# extract stores" and a reader cannot check a bare noun.
+
+TWENTIETH_EXTRACT = ROOT / "tests" / "fixtures" / "vllm_prefix_miss_2026-12-01.json"
+
+#: The sha256 of the standing daily job's copy, which is also the digest of the bytes this node
+#: commits and of the bytes a fresh canonical run over the retained logs re-produces. All three
+#: readings have to be one digest. Copied from
+#: `~/lloyd-data/vllm-prefix-miss/vllm_prefix_miss_2026-12-01.json` before the commit.
+TWENTIETH_JOB_SHA = "9c9266e765100e958bb040607639105116d878a5220dcbe0e8cf9cd0f1f93b01"
+TWENTIETH_BYTES = 151_144
+#: derive's in-window status-line recount, and the rows the extract itself stores, for this day.
+TWENTIETH_KV_SAMPLES = 5_291
+TWENTIETH_STORED_KV_ROWS = 5_405
+
+
+@pytest.fixture(scope="module")
+def twentieth_raw() -> dict:
+    assert TWENTIETH_EXTRACT.exists(), (
+        f"{TWENTIETH_EXTRACT.name} is not on disk. It is the day #4921 commits so that §10 may "
+        "count 2026-12-01 as a day that fails criterion (d), and without it the claim has no "
+        "bytes behind it")
+    return json.loads(TWENTIETH_EXTRACT.read_text(encoding="utf-8"))
+
+
+@pytest.fixture(scope="module")
+def twentieth(twentieth_raw: dict) -> dict:
+    return W.derive(twentieth_raw, gate=0.6)
+
+
+def _failing_criteria(path: Path, gate: float) -> list[str]:
+    """Which of the four acceptance-bar criteria the day ``path`` covers fail, in bar order.
+
+    `_clears_all_four` answers only "does this day clear?", which cannot grade a sentence like
+    §10's "the only tracked day whose sole failing criterion is (d)" — that claim is per-criterion,
+    so the instrument has to be too. The four tests are written as the exact negation of
+    `_clears_all_four`'s five conjuncts, and the caller must not trust this helper on its own
+    reading: `test_the_per_criterion_helper_agrees_with_the_clearing_sweep` pins it against
+    `_clears_all_four` on every day of the committed family, so a helper that drifted fails there
+    instead of quietly rewriting the superlative here.
+    """
+    d = W.derive(json.loads(Path(path).read_text(encoding="utf-8")), gate=gate)
+    fails: list[str] = []
+    if not (d["chat_turns"] > 0 and d["chat_turns_with_misses"] == 0):                 # (a)
+        fails.append("a")
+    if d["misses"] > _NEWEST_PERDAY_MISSES or d["reprefill_tokens"] > _NEWEST_PERDAY_TOK:  # (b)
+        fails.append("b")
+    if not d["kv_p50"] < gate:                                                          # (c)
+        fails.append("c")
+    if d["two_request_under_stall_not_cold"] != 0:                                      # (d)
+        fails.append("d")
+    return fails
+
+
+def test_the_twentieth_extract_is_committed_byte_identical_to_the_daily_jobs_copy(
+        tmp_path, twentieth_raw):
+    """The 2026-12-01 bytes §10 now quotes are the standing job's own, tracked in git, and still
+    re-producible from the logs by the canonical invocation.
+
+    #4793 left the day uncommitted with the reproducible command recorded; #4921 runs it. The
+    re-derivation arm re-produces the extract through the real CLI rather than trusting the bytes
+    already on disk, so the commit is a re-derived copy of what the job found and not a
+    transcription of it — and the comparison against the standing job's live copy stays in this
+    same node because, once the rotations pass 2026-12-01, that copy is the last witness the bytes
+    ever had.
+    """
+    assert twentieth_raw["window"] == ["2026-12-01", "2026-12-02"], (
+        f"the committed extract covers {twentieth_raw['window']}, not the UTC day 2026-12-01 "
+        "whose figures §10 now quotes")
+    assert TWENTIETH_EXTRACT.name in {p.name for p in _tracked_extracts()}, (
+        f"{TWENTIETH_EXTRACT.name} is not tracked under tests/fixtures, so the byte-identity "
+        "check below is comparing a scratch file against itself and the clearing sweep still "
+        "cannot see the day the new bullet is about")
+    tracked = subprocess.run(
+        ["git", "-C", str(ROOT), "ls-files", "--error-unmatch",
+         str(TWENTIETH_EXTRACT.relative_to(ROOT))],
+        capture_output=True, text=True)
+    assert tracked.returncode == 0, (
+        f"{TWENTIETH_EXTRACT.name} is on disk but not in git: {tracked.stderr.strip()[:160]}. "
+        "Once the rotations pass this day an untracked fixture is the day lost, which is what "
+        "#4921's timing ruling is about")
+    committed = TWENTIETH_EXTRACT.read_bytes()
+    assert len(committed) == TWENTIETH_BYTES, (
+        f"the committed extract is {len(committed):,} bytes, not the {TWENTIETH_BYTES:,} the "
+        "item quotes; a re-derived or re-indented copy is not the job's extract")
+    assert committed.decode("utf-8") == json.dumps(twentieth_raw, separators=(",", ":")) + "\n", (
+        f"{TWENTIETH_EXTRACT.name} is not byte-for-byte what `--write-extract` writes for the "
+        "rows it holds, so the committed reading has been re-serialised by something")
+    assert hashlib.sha256(committed).hexdigest() == TWENTIETH_JOB_SHA, (
+        "the committed day is no longer the bytes the daily job wrote; re-deriving a day and "
+        "committing it as the job's is the re-cut this digest exists to catch")
+
+    living = DAILY_EXTRACT_DIR / TWENTIETH_EXTRACT.name
+    if not living.exists():
+        pytest.skip(
+            f"this box has no {TWENTIETH_EXTRACT.name} under {DAILY_EXTRACT_DIR}; the daily job "
+            "writes it and rotation can take it, so byte identity is unverifiable here")
+    assert committed == living.read_bytes(), (
+        f"the committed bytes differ from the standing job's copy at {living}; §10 quotes one of "
+        "these and a reader cannot tell which")
+    control = tmp_path / "control.json"
+    control.write_bytes(committed + b"\n")
+    assert committed != control.read_bytes(), (
+        "the comparison did not move on a one-byte change, so it is not comparing bytes")
+
+    with tempfile.TemporaryDirectory() as td:
+        out = Path(td) / TWENTIETH_EXTRACT.name
+        fresh = _rederived_extract(out, _derive_window("2026-12-01", "2026-12-02", out))
+        if not _rederive_covers_committed(twentieth_raw, fresh):
+            pytest.skip(_rederive_expiry_message("2026-12-01", twentieth_raw, fresh,
+                                                 _rotation_inventory(_tape_view())))
+        assert _bytes_are_the_witness(out, committed), (
+            "re-running the canonical invocation for this window produces bytes that differ from "
+            "the committed extract, so the committed day is not what the script derives from the "
+            "logs the page's figures came from — §10's bullet says the bytes were 're-produced "
+            "from the same service logs by the same invocation', and that sentence has to go "
+            "rather than the fixture being rewritten")
+
+
+def test_the_2026_12_01_bullet_counts_the_day_as_failing_criterion_d_from_the_bytes(
+        cfg, twentieth):
+    """§10's 2026-12-01 paragraph: exactly one bullet, its figures are `derive`'s, and it says in
+    words that the day does NOT clear the bar.
+
+    Every number the bullet must carry is built from `twentieth`, so the paragraph cannot keep a
+    figure the bytes stop yielding. The banned set is #4793's own negative guards widened by the
+    two things the clause forbids: any turn-count figure (none of the four criteria is a volume
+    test), and any pool / free-block / churn figure — this window has no boot line, so
+    `pool_tokens` is None and a number of that kind would be invented. The superlative is checked
+    sentence by sentence, because the hazard is scope rather than the word: 11 of the 67 extracts
+    in the standing job's directory carry a non-cold sub-stall window, so the bullet may rank the
+    COMMITTED family only.
+    """
+    gate = float(cfg["workers"]["kv_gate"]["max_kv_usage"])
+    assert gate == 0.60, f"the gate moved to {gate}; the figures below were read at 0.60"
+    d = twentieth
+    assert (d["chat_turns"], d["chat_turns_with_misses"]) == (2, 0), (
+        f"2026-12-01's chat population is {d['chat_turns']} turns with "
+        f"{d['chat_turns_with_misses']} carrying a miss, not the 0 of 2 that makes (a) hold")
+    assert (d["misses"], d["reprefill_tokens"]) == (34, 3_496_486), (
+        f"the day's miss load is {d['misses']} misses / {d['reprefill_tokens']:,} tokens, not the "
+        "34 / 3,496,486 §10 quotes against §6.1's per-day 97 and 10.3M")
+    assert d["kv_p50"] == 0.14, f"the day's KV p50 is {d['kv_p50']}, not the 0.140 the page says"
+    assert d["kv_samples"] == TWENTIETH_KV_SAMPLES, (
+        f"derive recounts {d['kv_samples']:,} in-window status lines, not the "
+        f"{TWENTIETH_KV_SAMPLES:,} the bullet quotes")
+    assert (d["two_request_windows"], d["two_request_under_stall"]) == (1_620, 4), (
+        f"the (d) population is {d['two_request_under_stall']} of "
+        f"{d['two_request_windows']:,} windows, not the 4 of 1,620 the bullet states")
+    assert (d["two_request_under_stall_cold_in_flight"],
+            d["two_request_under_stall_cold_prefill"]) == (0, 3), (
+        f"the cold arms the bullet states separately are not 0 cold_in_flight and 3 cold_prefill "
+        f"but {d['two_request_under_stall_cold_in_flight']} and "
+        f"{d['two_request_under_stall_cold_prefill']}")
+    assert d["two_request_under_stall_not_cold"] == 1, (
+        f"two_request_under_stall_not_cold is {d['two_request_under_stall_not_cold']}, so the "
+        "day's (d) verdict — and this whole item's premise — has changed")
+
+    bullets = [body for day, body in _date_bullets() if day == "2026-12-01"]
+    assert len(bullets) == 1, (
+        f"§10 holds {len(bullets)} 2026-12-01 bullets; #4921 lands exactly one, and two would let "
+        "one of them carry the claim the other is written to refuse")
+    bullet = bullets[0]
+    assert bullet == _bullet_of("2026-12-01"), (
+        "the §10 2026-12-01 bullet is not the one _bullet_of() reaches, so #4793's guard at "
+        "`d01 is None or 'all four' not in …` would be grading a different paragraph than this one")
+
+    miss_pct = d["misses"] / _NEWEST_PERDAY_MISSES * 100
+    tok_pct = d["reprefill_tokens"] / _NEWEST_PERDAY_TOK * 100
+    required = [
+        "does NOT clear the acceptance bar",
+        "0 of the day's 2 chat turns",
+        "ships no `chat` key at all",
+        f"`autocode`'s {d['by_kind']['autocode'][0]} misses and "
+        f"{d['by_kind']['autocode'][1]:,} tokens",
+        f"{miss_pct:.1f}% of the misses and {tok_pct:.1f}% of the tokens",
+        f"{100 - tok_pct:.1f}% of the token budget left",
+        f"KV p50 {d['kv_p50']:.3f} against the {gate:.2f} admission gate",
+        f"over {d['kv_samples']:,} in-window engine status lines",
+        f"not the {TWENTIETH_STORED_KV_ROWS:,} rows the extract stores",
+        "(d) FAILS",
+        f"{d['two_request_under_stall']} of {d['two_request_windows']:,} two-request windows",
+        "15 tok/s",
+        f"rules {d['two_request_under_stall_cold_admission']} of them cold admissions",
+        "`two_request_under_stall_not_cold` at 1 counted against",
+        "this day does not clear the bar",
+        "the only tracked day whose sole failing criterion is (d)",
+    ]
+    for needle in required:
+        assert needle in bullet, (
+            f"the §10 2026-12-01 bullet never says {needle!r}, so a figure or the verdict is "
+            "missing from the paragraph a reader takes as this day's record")
+
+    forbidden = ["all four", "newest day", "acceptance-bar criteria hold",
+                 "clears all four criteria", "first", "373", "316"]
+    for needle in forbidden:
+        assert needle not in bullet, (
+            f"the §10 2026-12-01 bullet contains {needle!r}. #4793's reading is that this day "
+            "fails (d), so a hold-claim is false and its guard refuses 'all four' here; the day "
+            "has 0 chat turns with a miss so it heads no headline; and 'first' about (d) is the "
+            "superlative #4793 published and #4921 measured dead — 11 of the 67 daily extracts "
+            "carry a non-cold window, earliest 2026-11-03. 373 and 316 are the day's `turns` and "
+            "`measured`, which no criterion is a test of")
+    assert not re.search(r"\bfirst\b", bullet), (
+        "the §10 2026-12-01 bullet claims a 'first'; over the 67 daily extracts the earliest "
+        "non-cold sub-stall day is 2026-11-03, so no 'first' about criterion (d) is true")
+
+    for sent in re.split(r"(?<=[.?!])\s+", bullet):
+        if re.search(r"pool|free.block|churn", sent, re.I):
+            assert not re.search(r"\d", sent), (
+                f"a pool / free-block / churn sentence carries a digit: {sent.strip()[:170]!r}. "
+                "The window holds no boot line, so derive has no measured pool and every figure of "
+                "that kind would be invented — #4793's trap list names this exact hazard")
+        if re.search(r"turn.count|the day's volume", sent, re.I):
+            assert not re.search(r"\b\d[\d,]*\b", sent), (
+                f"a turn-count-scoping sentence carries a digit: {sent.strip()[:170]!r}")
+        if "failing criterion is (d)" in sent:
+            assert re.search(r"committed|tracked", sent), (
+                f"the superlative sentence is unscoped: {sent.strip()[:200]!r}. The ranking is "
+                "true over the committed family only; over the standing job's extract directory "
+                "other days carry a non-cold window")
+
+    assert bullet not in [b for _, b in _headline_paragraphs()], (
+        "the 2026-12-01 paragraph now reads as a headline claim, so _headline_paragraphs() would "
+        "carry a day that clears nothing into the newest-day census")
+
+
+def test_the_per_criterion_helper_agrees_with_the_clearing_sweep(cfg):
+    """Positive control for `_failing_criteria`: it must agree with `_clears_all_four` on every day
+    of the committed family, because the only evidence the per-criterion ranking has is the same
+    bytes the existing sweep already reads.
+    """
+    gate = float(cfg["workers"]["kv_gate"]["max_kv_usage"])
+    disagreement = []
+    for path in _tracked_extracts():
+        fails = _failing_criteria(path, gate)
+        if bool(fails) != (not _clears_all_four(path, gate)):
+            disagreement.append((path.stem.rsplit("_", 1)[-1], fails,
+                                 _clears_all_four(path, gate)))
+    assert not disagreement, (
+        f"_failing_criteria and _clears_all_four disagree on {disagreement}; the ranking 2026-12-01's "
+        "bullet states is read through the first and the pinned clearing list through the second, "
+        "so one of the two is wrong about the bar")
+
+
+def test_only_2026_12_01_fails_criterion_d_alone_across_the_committed_family(cfg):
+    """The one superlative §10's 2026-12-01 bullet is allowed, proved per criterion over the
+    committed family: 2026-12-01 is the only tracked day that fails (d) at all, and the only one
+    whose ONLY failing criterion is (d).
+
+    Every other non-clearing day in the family has to fail (a) or (b) — the sentence the page
+    prints says exactly that, so it is graded rather than asserted. The clearing side is pinned
+    against the list #4793 already holds, which keeps this node from being satisfied by a helper
+    that marks everything a failure.
+    """
+    gate = float(cfg["workers"]["kv_gate"]["max_kv_usage"])
+    per_day = {p.stem.rsplit("_", 1)[-1]: _failing_criteria(p, gate)
+               for p in _tracked_extracts()}
+    assert len(per_day) == 20, (
+        f"the family yielded {len(per_day)} days, not the twenty this ranking enumerates")
+    assert per_day["2026-12-01"] == ["d"], (
+        f"2026-12-01's failing set is {per_day['2026-12-01']}, not (d) alone — the whole reason "
+        "the day earns a paragraph")
+    only_d = sorted(day for day, fails in per_day.items() if fails == ["d"])
+    assert only_d == ["2026-12-01"], (
+        f"{only_d} now fail (d) alone; §10's bullet names 2026-12-01 as the only such tracked day, "
+        "so the sentence has to name them all or be removed")
+    fails_d = sorted(day for day, fails in per_day.items() if "d" in fails)
+    assert fails_d == ["2026-12-01"], (
+        f"{fails_d} fail criterion (d); the bullet's stronger claim that no other tracked day fails "
+        "(d) at all is then false")
+    assert sorted(day for day, fails in per_day.items() if not fails) == \
+        _committed_clearing_days(gate), (
+        "the per-criterion sweep and the pinned clearing list no longer describe the same days")
+    others = sorted(day for day, fails in per_day.items() if fails and day != "2026-12-01")
+    assert others, "every tracked day clears, which would make this whole family moot"
+    for day in others:
+        assert "a" in per_day[day] or "b" in per_day[day], (
+            f"{day} fails only {per_day[day]}; §10's 2026-12-01 bullet says every other non-clearing "
+            "day in the family fails (a) or (b), and that sentence is now false")
+    assert "2026-12-01" not in _committed_clearing_days(gate), (
+        "the sweep clears 2026-12-01, which #4793's guard refuses too; the day's criterion (d) "
+        "failure is what this round landed, so a clearing verdict means fixture and prose disagree")
+    disproved = [p.stem.rsplit("_", 1)[-1] for p in _tracked_extracts()
+                 if not _clears_all_four(p, gate)]
+    assert "2026-12-01" in disproved, (
+        "the derived disproved set does not hold 2026-12-01, so the node that prints it is "
+        "describing a family the fixture commit changed without the set following")
+
+#: The pool line 2026-12-01's free-pool arithmetic resolves to, quoted verbatim off the rotation
+#: (`agent-llm-primary.log.8`, read on 2026-12-06 while this round ran). It is the OLDEST pool line
+#: the retained set still prints, which is why it is quoted here rather than cited by line number.
+_TWENTIETH_BOOT = ("(EngineCore pid=6365) INFO 11-24 08:38:16 [kv_cache_utils.py:1168] "
+                   "GPU KV cache size: 840,330 tokens, Maximum concurrency for 262,144 tokens "
+                   "per request: 3.21x")
+#: The next pool line the same rotation prints — 2026-12-02 16:44:39 engine-local, after this UTC
+#: day closes — which is the arm the nineteenth's entry could not carry.
+_TWENTIETH_NEXT_BOOT = ("(EngineCore pid=1316574) INFO 12-02 16:44:39 [kv_cache_utils.py:1168] "
+                        "GPU KV cache size: 840,330 tokens, Maximum concurrency for 262,144 tokens "
+                        "per request: 3.21x")
+_TWENTIETH_BOOT_POOL = 840_330
+#: Engine-local (PST, UTC-8) stamps parsed off the two quoted lines, as UTC, to sit either side of
+#: the window the extract's own `window` pair names. The module imports `datetime` only as
+#: `_Moment`, so the offset comes in here rather than through an inline import at the arithmetic.
+from datetime import timedelta as _Hours  # noqa: E402
+_TWENTIETH_BOOT_UTC = _Moment(2026, 11, 24, 8, 38, 16) + _Hours(hours=8)
+_TWENTIETH_NEXT_UTC = _Moment(2026, 12, 2, 16, 44, 39) + _Hours(hours=8)
+
+
+def test_the_twentieth_pinned_pool_is_the_quoted_boot_line_the_walk_can_use(twentieth_raw):
+    """2026-12-01's `NO_BOOT_POOL` entry is a pool size read off the rotation, the size the engine
+    quoted rather than a block count, and no denominator moves this day's filing-condition result.
+
+    The entry exists for #3693's structural reason: `_qualifying` walks EVERY tracked extract
+    through `_gap_events`, so committing a no-boot day without a pin raises `KeyError` inside nodes
+    that are grading other days — the family's own count nodes did exactly that the moment this
+    extract landed. What makes this day safe to pin is that its denominator is not load-bearing:
+    `derive` gives 0 chat turns with a miss, so no event on it can meet the accepted-loss filing
+    condition whatever pool is injected, and the third arm below proves that instead of asserting
+    it. The 11-24 boot is also the oldest pool line the retained rotations still print, so both
+    quoted lines are here to be re-read, and 844,969 is the trap #4902 named: copying an early
+    2026-10-xx entry would hand the family a denominator 4,639 tokens too big.
+    """
+    assert twentieth_raw["pool_tokens"] == [], (
+        f"the extract ships {twentieth_raw['pool_tokens']!r}, so an engine booted inside the "
+        "window and there is no pinned pool to grade")
+    assert NO_BOOT_POOL["2026-12-01"] == _TWENTIETH_BOOT_POOL, (
+        f"the pin is {NO_BOOT_POOL.get('2026-12-01')!r}, not {_TWENTIETH_BOOT_POOL:,}; copied "
+        "from the 2026-10-xx days it is the wrong denominator for this one")
+    for line in (_TWENTIETH_BOOT, _TWENTIETH_NEXT_BOOT):
+        assert int(W._POOL_RE.search(line).group(1).replace(",", "")) == _TWENTIETH_BOOT_POOL, (
+            "the quoted boot line no longer yields the pinned integer through the script's own "
+            f"`_POOL_RE`: {line[:90]!r}")
+    assert _TWENTIETH_BOOT_POOL % 1024 != 0, (
+        f"{_TWENTIETH_BOOT_POOL:,} is an exact multiple of vLLM's 1024-token block, which is the "
+        "shape of a block count; #3862 falsified that route at 844,969")
+
+    open_utc = _Moment.strptime(twentieth_raw["window"][0], "%Y-%m-%d")
+    close_utc = _Moment.strptime(twentieth_raw["window"][1], "%Y-%m-%d")
+    assert _TWENTIETH_BOOT_UTC < open_utc < close_utc < _TWENTIETH_NEXT_UTC, (
+        f"the window {twentieth_raw['window']} no longer sits between the quoted boot "
+        f"({_TWENTIETH_BOOT_UTC}) and the next pool line ({_TWENTIETH_NEXT_UTC}), so the pin is "
+        "no longer the boot that served the day")
+
+    saved = dict(NO_BOOT_POOL)
+    try:
+        NO_BOOT_POOL.pop("2026-12-01")
+        with pytest.raises(KeyError) as exc:
+            _gap_events(twentieth_raw, 0.6)
+        assert "2026-12-01" in str(exc.value), (
+            f"`_gap_events` refused for a reason other than the missing pin: {exc.value}")
+        with pytest.raises(KeyError):
+            _qualifying_days(0.6)
+    finally:
+        NO_BOOT_POOL.clear()
+        NO_BOOT_POOL.update(saved)
+
+    events = _gap_events(twentieth_raw, 0.6)
+    assert len(events) == 34, (
+        f"the gap-join returns {len(events)} events against the extract's 34 misses, so the walk "
+        "and the bullet are not reading the same misses")
+    assert sum(1 for t in twentieth_raw["turns"] if t[1] == "chat") == 2, (
+        "the extract holds a different number of chat turns than the 2 the bullet's criterion (a) "
+        "counts")
+
+    for pool in (_TWENTIETH_BOOT_POOL, 844_969, 123_456):
+        ex = dict(twentieth_raw)
+        ex["pool_tokens"] = [pool]
+        assert _qualifying(ex, 0.6) == [], (
+            f"an arbitrary denominator of {pool:,} made this day yield filing-condition events, "
+            "which would put a day with 0 chat misses into the evidence set the pin is supposed to "
+            "keep it out of")
