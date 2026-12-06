@@ -2855,3 +2855,97 @@ def test_the_root_prose_node_reads_the_retired_triple_as_short():
     short = [l for l in _root_labels()
              if not any(a in stale for a in _ROOT_LABEL_ALIASES.get(l, (l,)))]
     assert short == ["lloyd data"], short
+
+
+# ── #4924: `architecture/context-window.md` prices the tool schema in tokens ──
+#
+# The page owned every knob about the window and carried no per-component share,
+# while `app/component_manifest.py` had been writing a per-request byte ledger
+# since 2026-09-19 that nobody had converted. `scripts/context_cost/token_ledger.py`
+# converts it into `$LLOYD_DATA/_pipeline/context-cost/token-ledger.jsonl`; these
+# two nodes keep the page's quote tied to that artifact instead of to a number a
+# later reader cannot trace.
+
+CONTEXT_DOC = ROOT / "architecture" / "context-window.md"
+CONTEXT_DOC_TEXT = CONTEXT_DOC.read_text(encoding="utf-8")
+LEDGER_RELATIVE = "_pipeline/context-cost/token-ledger.jsonl"
+
+
+def _collapse_ws(text: str) -> str:
+    """The page's claim, whitespace-folded: a line break inside a sentence is the
+    prose reflowing, not a change to the measurement."""
+    return " ".join(text.split())
+
+
+def test_the_context_window_page_prices_the_advertised_tool_schema_in_tokens():
+    """Clause 5: the share, the artifact path and the measurement date, on the page.
+
+    #4924's acceptance is that the figure is quoted "in the page that owns context
+    cost" WITH the artifact path and date, because a share with no path behind it is
+    the #1004 class this file exists to prevent: a number a reader cannot re-derive.
+    All three are asserted on the same sentence, so deleting the provenance while
+    keeping the headline fails here.
+    """
+    claim = _collapse_ws(CONTEXT_DOC_TEXT)
+
+    assert "## What one request's prefix costs, in tokens" in CONTEXT_DOC_TEXT
+    assert "tool_schema_share" in claim, "the field name is the join to the artifact"
+    # The figure, in both the form a reader quotes and the form the row stores.
+    assert "25.3%" in claim and "0.2527" in claim
+    assert LEDGER_RELATIVE in claim, (
+        "the page states a measured figure with no artifact path behind it")
+    assert "2026-12-06" in claim, "a share without its measurement date is a knob"
+    # Sample size and writer, so the claim is scoped rather than universal.
+    assert "48 request lines" in claim and "3 `source` values" in claim
+    assert "scripts/context_cost/token_ledger.py" in claim
+    # The decision-variable claim is the actionable half: a reader who takes the raw
+    # share would size the tool set against cached work.
+    assert "cache-adjusted** share is 1.8%" in claim
+    assert "decision variable" in claim
+    # And the two things this instrument must never say.
+    assert "$" not in claim.split("## What one request's prefix costs")[1].split(
+        "## The trigger")[0], "tokens are not translated into dollars on this box"
+    assert "20-34" not in claim, "the qmd embedding cache is not a prefill price"
+
+
+def test_the_quoted_share_round_trips_to_the_row_the_page_cites():
+    """The page's four figures must be the artifact's four figures, or be absent.
+
+    The path is taken FROM the page rather than from `app.paths`, which is what makes
+    this check about the sentence and not about the test's own constants. A row on
+    disk is compared field by field — share, cache-adjusted, amplification mean and
+    p95, crossover mean, residual mean — to the page's rounded forms, so a re-run
+    that moves the numbers and leaves the prose fails.
+
+    When no row is on disk the node still asserts something rather than skipping: the
+    box may legitimately have never run the recorder (retention, a fresh checkout),
+    and in that case the minimum a reader needs is the producer's path, which the
+    page must carry so the figure is re-derivable.
+    """
+    claim = _collapse_ws(CONTEXT_DOC_TEXT)
+    import json
+    import os
+    import re
+
+    cited = re.search(r"`(~?[^`]*context-cost/token-ledger\.jsonl)`", claim)
+    assert cited, "the page must cite the artifact path in backticks"
+    path = Path(os.path.expanduser(cited.group(1)))
+    rows = ([json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()
+             if line.strip()] if path.is_file() else [])
+
+    if not rows:
+        assert "scripts/context_cost/token_ledger.py" in claim, (
+            f"{path} holds no row, so the page has to say who would write one")
+        return
+
+    row = rows[-1]
+    assert row["tool_schema_share"] == pytest.approx(0.2527, abs=5e-5), row
+    assert row["cache_adjustment"]["tool_schema_share_uncached"] == pytest.approx(
+        0.018, abs=5e-4)
+    assert row["resend_amplification"]["mean"] == pytest.approx(26.4, abs=0.6)
+    assert row["resend_amplification"]["p95"] == 92.0
+    assert row["crossover_index"]["mean"] == pytest.approx(2.6, abs=0.1)
+    assert row["residual"]["mean"] == pytest.approx(-0.059, abs=0.005)
+    assert str(row["measured_at"]).startswith("2026-12-06"), row["measured_at"]
+    assert row["turns"] == 48 and len(row["sources"]) == 3, (
+        "the page's sample size is the row's", row["turns"], row["sources"])

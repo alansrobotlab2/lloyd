@@ -116,6 +116,29 @@ the anchor had no view at all, and the observer judged a 241k turn exactly as it
 judged a 40k one. Three private estimators disagreeing is the same defect as
 three private definitions of a protected path ([[authority-surfaces]]).
 
+## What one request's prefix costs, in tokens
+
+`app/component_manifest.py` has described every outgoing request in **bytes** since
+2026-09-19, and byte totals say nothing about a token-capped window. The measured
+figure now exists: over 48 request lines drawn from 3 sessions and 3 `source` values
+on **2026-12-06**, the advertised tool-schema block is **25.3%** of the request's
+tokens — `tool_schema_share` 0.2527 — recorded at
+`~/lloyd-data/_pipeline/context-cost/token-ledger.jsonl`
+(by `scripts/context_cost/token_ledger.py`). The **cache-adjusted** share is 1.8%,
+and that is the decision variable, not the raw share: this box serves nearly all of
+that prefix out of the prefix cache, so the raw figure prices work the engine
+already skipped. Three figures, each honest about its units, all in the artifact:
+mean tool-output resend amplification 26.4 (a `tool` message's digest re-sent across
+that many request lines of its own session — what microcompaction exists to clear),
+mean crossover call index 2.6 (the iteration at which the message leg overtakes the
+fixed prefix), and mean reconciliation residual **−5.9%**, negative on 39 of the 48
+turns. That residual is the honest finding and is published rather than closed: the
+rendered system message is counted in both the `components` block and the message
+leg, so component-level bytes cannot be reconciled to a served token count
+per-component, and every share here is a ratio of two quantities priced the same way
+(`/tokenize`, with a `tools` key sent — the endpoint does price one) rather than a
+served count of any one request.
+
 ## The trigger, and what a fold costs
 
 Every key below lives under `config.yaml`'s `compaction:` — the microcompact ones
