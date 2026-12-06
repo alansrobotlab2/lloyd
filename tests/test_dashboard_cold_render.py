@@ -2840,10 +2840,58 @@ def test_the_calibration_table_and_the_cycles_it_records_agree():
     # would then have recorded the box. Retired rows are exempt: #3867's pair really was
     # 3.33-3.91 against 3.69-7.66, and that is history, not a fresh mistake. The assert
     # itself lives in `assert_sets_taken_at_comparable_load` so that
-    # `test_an_over_ceiling_pair_reddens_with_the_preflight_named` can drive a seeded pair
-    # through it — this node pairs sets with table rows by position first, so a pair that
-    # is not the shipped one never reaches an assert inlined here.
+    # `test_an_over_ceiling_pair_reddens_naming_the_preflight_and_the_no_trim_rule` can drive
+    # a seeded pair through it — this node pairs sets with table rows by position first, so a
+    # pair that is not the shipped one never reaches an assert inlined here.
     assert_sets_taken_at_comparable_load(current)
+
+
+def test_the_node_names_cited_in_the_load_ceiling_comment_resolve_to_definitions():
+    """A comment that names a node is a pointer, and this is the arm that follows it.
+
+    The block above the comparability assert explains why that assert was extracted: so
+    that a node named in backticks can drive a seeded pair through it. Until #4927 the
+    name written there had never existed in this file, while the sentence beside it was
+    true of the node that does ship — which is why nothing noticed for as long as it
+    took. A reader who followed the comment opened a node that is not there, and the
+    mis-citation class (#4651, #4677, and #4648's own reviewer note) has been closed by
+    a person each time rather than by a rail.
+
+    The scope is that block's comment lines and nothing wider, deliberately. Four cites
+    elsewhere in this file cannot resolve as written — two line-wrapped halves of one
+    node id, two paths of other test files, and one node name the constant's block
+    above splits in the same way — so a file-wide arm is red at HEAD on cites that are
+    right in their own terms. A backtick-quoted `test_*` name inside THIS block makes a
+    narrower promise: the function is in this module.
+
+    It is a positive check for the same reason it cannot be an absence check. Any
+    whole-file absence arm reads text that includes its own body, so it has to type the
+    name it forbids and then reddens on itself — the trap round SM_20261127_200018's
+    first draft fell into. Resolving a citation to a definition never needs the retired
+    spelling at all.
+    """
+    source = Path(__file__).read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    defined = {n.name for n in tree.body
+               if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+    hosts = [n for n in tree.body
+             if getattr(n, "name", "")
+             == "test_the_calibration_table_and_the_cycles_it_records_agree"]
+    assert len(hosts) == 1, (
+        "the block this pin reads lives inside that one node, so the pin finds it by name: "
+        "any edit above it moves every later line number in a file this long")
+    comments = "\n".join(line for line in ast.get_source_segment(source, hosts[0])
+                         .splitlines() if line.strip().startswith("#"))
+    cited = re.findall(r"`(test_[A-Za-z0-9_]+)`", comments)
+    assert cited, (
+        "no backtick-quoted node name is left in that block, so this pin resolves nothing "
+        "and passes by deletion — the citation is the promise, and it has to be there to "
+        "be kept")
+    broken = sorted({name for name in cited if name not in defined})
+    assert not broken, (
+        f"`{', '.join(broken)}` is quoted in that block as a node of this file and is not a "
+        "module-level def of it: the sentence beside it reads as true while pointing at "
+        "nothing, which is how the last one sat unnoticed")
 
 
 def _comment_prose() -> str:
