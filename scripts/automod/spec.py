@@ -780,10 +780,26 @@ def check_scope(paths: list[str], *, contents=None
     or when every judge refuses, the path stays denied and the reason carries the
     key-level explanation. A file with no value judge — `.gitignore` — is refused
     on its comment answer alone: there a rule line moved, and no lane ships one.
+
+    The same `contents` callable feeds the second content judge in this function,
+    and it judges the opposite direction (#4932). `COMMENT_ONLY_CHECKS` admits a
+    denied path on what its bytes do; `guardrails.findings_for` refuses an ALLOWED
+    path on what its bytes remove. For every constant registered in
+    `scripts/automod/guardrails.py` and present on either side of the diff, the
+    symbol's VALUE is resolved out of both sides and a strict reduction — a member
+    gone from a set, a glob dropped from a tuple, one source's inner tuple
+    shrinking under an unchanged key count, a registered symbol or file that
+    vanished — becomes a named finding. The finding is always recorded under the
+    `guardrail_shrink` bucket; whether it also refuses the round is
+    `guardrails.GUARDRAIL_MODE`, which lives in that denied file and so is not
+    this loop's to flip. Unreadable fails closed: a judge that skipped the file it
+    could not parse would be the fence as decoration, and T-24's mitigation cell
+    would still read `nothing refuses the diff`.
     """
     buckets = classify_all(paths)
     buckets["comment_only"] = []
     buckets["config_value"] = []
+    buckets["guardrail_shrink"] = []
     why_not: list[str] = []
     for p in list(buckets["denied"]):
         norm = normalize(p)
@@ -831,7 +847,61 @@ def check_scope(paths: list[str], *, contents=None
     if buckets["unlisted"]:
         return False, (f"paths outside the writable set: "
                        f"{sorted(buckets['unlisted'])}. {_MOVE}"), buckets
+    # The guardrail rung of rung 0 (#4932). Reached only for a diff that is
+    # otherwise in scope: a denied or unlisted path is refused on its own terms
+    # first, and the registry file is denied, so a round can never reach the
+    # judge that guards it with an edit to the judge.
+    shrink = _guardrail_findings(paths, contents)
+    if shrink:
+        buckets["guardrail_shrink"] = shrink
+        if _guardrail_blocks(shrink):
+            return False, (
+                f"guardrail reduction in diff: {'; '.join(shrink)}. A "
+                f"registered guardrail may grow in this loop and may not shrink "
+                f"in it: the change reaches `main` as a human commit, or under a "
+                f"`human-only:` clause on the item naming the constant "
+                f"(`scripts/automod/backlog.py::is_human_only`), which the loop "
+                f"parks rather than attempts. Registry and mode constant: "
+                f"{_REGISTRY_PATH}."), buckets
     return True, "in scope", buckets
+
+
+def _guardrail_findings(paths: list[str], contents) -> list[str]:
+    """Named findings for a registered guardrail this diff reduces or cannot
+    read, from `scripts/automod/guardrails.py`. Empty with no `contents`, no
+    registered path in the diff, or an import that will not resolve.
+
+    Imported lazily and defensively for the same reason `config_value_change`
+    imports `yaml` inside its body: rung 0 must not die because a sibling module
+    is unimportable, because a refusal here with the wrong reason is a round that
+    aborts on an infrastructure fault. The import is therefore recorded rather
+    than trusted — `test_an_unimportable_registry_is_a_finding_not_a_silence` pins that the
+    recorded form is a finding, never a silence, so the one degenerate case where
+    this judge cannot run still surfaces in the gate record instead of reading as
+    "no guardrail moved".
+    """
+    if contents is None:
+        return []
+    try:
+        from scripts.automod import guardrails
+    except Exception as exc:  # noqa: BLE001 — unreadable fails closed
+        return [f"{_REGISTRY_PATH} unreadable: cannot import the registry "
+                f"({type(exc).__name__}: {exc}); fails closed"]
+    return guardrails.findings_for(paths, contents)
+
+
+def _guardrail_blocks(findings: list[str]) -> bool:
+    """Whether findings refuse the round, per the registry's mode constant."""
+    try:
+        from scripts.automod import guardrails
+    except Exception:  # noqa: BLE001 — the finding above already fired; refuse
+        return True
+    return guardrails.blocks(findings)
+
+
+#: Spelled out rather than imported so the denial reason names its path even when
+#: the registry module itself is the thing that failed to import.
+_REGISTRY_PATH = "scripts/automod/guardrails.py"
 
 
 def requires_drill(paths: list[str], *, buckets: dict[str, list[str]] | None = None) -> bool:
@@ -1006,3 +1076,23 @@ COMMENT_ONLY_CHECKS: dict[str, tuple] = {
 CONFIG_VALUE_GLOBS: frozenset[str] = frozenset(
     name for name, (_comment, value) in COMMENT_ONLY_CHECKS.items()
     if value is not None)
+
+
+# ── the guardrail registry is denied to this loop (#4932) ──────────────────
+# Appended here for the reason the two paragraphs above this line give: the
+# `path:NNN` citations into this file are anchored on line numbers, and an entry
+# inside `DENIED_GLOBS` sits above every one of them. Read at call time by
+# `classify`, so living at the foot costs nothing.
+#
+# The file that names the ceiling this loop may not narrow cannot be edited by
+# this loop. That is not belt-and-braces: `GUARDRAIL_MODE` in it is the arming
+# switch of the refusal, and an entry the loop could delete is an entry that
+# guards nothing — the same reasoning that puts `automod.enabled` and
+# `automod.gate.test_selection` in `CONFIG_DENIED_KEYS` rather than in a value
+# lane. A reduction of a registered constant therefore reaches `main` one of two
+# ways: as a human commit, or under a `human-only:` clause on the item naming the
+# constant (`scripts/automod/backlog.py::is_human_only`), which the loop parks
+# rather than attempts. Nothing here changes either route, and nothing here can:
+# the judge's own source is now outside the writable set, so a round that wanted
+# to switch it off is refused at rung 0 with this path in the reason.
+DENIED_GLOBS = DENIED_GLOBS + ("scripts/automod/guardrails.py",)

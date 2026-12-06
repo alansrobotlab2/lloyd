@@ -3285,7 +3285,7 @@ class Gate:
         if axes:
             data["merge_risk"] = axes
         if not ok:
-            return False, reason, {**data, "buckets": buckets}
+            return False, reason, {**data, "buckets": buckets, **_shrink(buckets)}
 
         if self.item_id:
             # Zero-cost fail-fasts for a round that has a contract. A round
@@ -3343,7 +3343,7 @@ class Gate:
                        "every rung below judges the change on top of what landed")
         if dirty:
             detail += f"; tolerating {len(dirty)} uncommitted live path(s) outside this diff"
-        return True, detail, {"buckets": buckets, **data}
+        return True, detail + _shrink_note(buckets), {"buckets": buckets, **data, **_shrink(buckets)}
 
     def rung_vet(self):
         """OBSERVE-ONLY structural vet of the change set (#679).
@@ -6965,3 +6965,44 @@ def pre_replay_report_line(block: "dict | str") -> str:
     if projection == PREPLAY_SHAPE_UNKNOWN:
         line += f" status={block.get('status')}"
     return line
+
+
+# ── the #4932 guardrail findings, read out of rung 0's buckets ─────────────
+# Both helpers live at the FOOT of this file on purpose, not beside the rung that
+# calls them. `scripts/automod/spec.py` line numbers are cited by
+# `tests/test_architecture_coverage_doc_claims.py`'s `THREAT_AUTOMOT_ANCHORS` and by
+# T-24 in `architecture/threat-model.md`, and so is `rung_review`'s own line here —
+# the tuple's comment says the re-point is owed "in the same commit", and the last
+# six rounds that moved it spent a suite run finding the arithmetic. Inserting
+# inside `rung_preflight` would move `rung_review` and owe those three places; a
+# two-line in-place edit to its return arms plus these definitions below
+# `rung_review` costs nothing. The bucket key is spelled literally here rather than
+# imported, because rung 0 must not become unimportable if the registry module is
+# the thing that broke, and `test_the_gate_record_key_is_the_registrys_constant`
+# pins the two spellings together.
+
+def _shrink(buckets: dict) -> dict:
+    """The guardrail findings for this round's gate record, or `{}`.
+
+    `spec.check_scope` records every reduction or unreadable guardrail it found
+    under `guardrail_shrink` in its buckets. In the shipped `report_only` mode that
+    is the whole of what happens to it: the round is not refused, and the finding
+    lands in `gate.json` under this rung as a named, deterministic entry — one a
+    reader can tell apart from the `review` rung's model findings two rungs down,
+    which is the point #4932 exists for.
+    """
+    found = list(buckets.get("guardrail_shrink") or [])
+    return {"guardrail_shrink": found} if found else {}
+
+
+def _shrink_note(buckets: dict) -> str:
+    """What to append to the preflight detail so the finding is not only in the JSON.
+
+    A gate record nobody opens is a finding nobody reads. The note names the count
+    and the first finding verbatim; the full list is in `data["guardrail_shrink"]`.
+    """
+    found = list(buckets.get("guardrail_shrink") or [])
+    if not found:
+        return ""
+    more = f" (+{len(found) - 1} more)" if len(found) > 1 else ""
+    return f"; guardrail_shrink: {found[0]}{more}"

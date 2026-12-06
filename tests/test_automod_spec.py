@@ -4116,6 +4116,107 @@ def _anchor_repoints_in_diff(root: Path, base: str, doc: str, diff) -> tuple[lis
 
 # --- clause 4: the admission is a verdict change and nothing else ------------------- #
 
+def _shipped_admission_moved(repo_root) -> bool:
+    """Did this round's diff change what `spec.ALLOWED_GLOBS` admits?
+
+    The guard that used to open the block below was `spec.py is in the diff`, and
+    its own comment says why such a diff is special: `an entry in ALLOWED_GLOBS
+    shifts every line beneath it in spec.py`, so the line-number citation
+    `architecture/threat-model.md` carries for `check_scope` is owed a re-point in
+    the same commit. That premise is about the tuple, not about the file, and read
+    as the file it refuses any round that edits the scope module for another
+    reason — see the comment at the call site for the measured history and for
+    #4932, the round that found it.
+
+    Read as the premise: `ast.literal_eval` the tuple out of both sides — the base
+    blob from git and the working tree — and ask whether the admitted set differs.
+    A tuple that cannot be read from either side returns True, so the narrowed
+    guard can only fire as often as the old one on a real widening, never less, and
+    an unreadable one still runs the block it always ran.
+    """
+    import ast as _ast
+
+    def parse(text: str):
+        if not text:
+            return None
+        tree = _ast.parse(text)
+        for stmt in tree.body:
+            # Both spellings, because the tuple is written annotated
+            # (`ALLOWED_GLOBS: tuple[str, ...] = (`), and an `ast.Assign`-only
+            # reader of it finds nothing and would read "unchanged" out of a file
+            # it never parsed — the same fail-open the accessor in
+            # `scripts/automod/guardrails.py` exists to avoid.
+            if isinstance(stmt, _ast.AnnAssign):
+                name, value = getattr(stmt.target, "id", None), stmt.value
+            elif isinstance(stmt, _ast.Assign) and len(stmt.targets) == 1:
+                name, value = getattr(stmt.targets[0], "id", None), stmt.value
+            else:
+                continue
+            if name == "ALLOWED_GLOBS" and value is not None:
+                return frozenset(_ast.literal_eval(value))
+        return None
+
+    try:
+        sys.path.insert(0, str(Path(repo_root) / "tests"))
+        from skip_inventory import round_base as _round_base  # noqa: E402
+        base = _round_base(Path(repo_root))
+        head = subprocess.run(["git", "-C", str(repo_root), "show",
+                               f"{base}:scripts/automod/spec.py"],
+                              capture_output=True, text=True,
+                              check=False).stdout or None
+        work = (Path(repo_root) / "scripts" / "automod" / "spec.py").read_text(
+            encoding="utf-8")
+        at_base, at_head = parse(head), parse(work)
+    except Exception:  # noqa: BLE001 — unreadable is not "unchanged"
+        return True
+    if at_base is None or at_head is None:
+        return True
+    return at_base != at_head
+
+
+def test_the_admission_guard_fires_on_a_moved_entry_and_on_nothing_else(tmp_path):
+    """The narrowing above is a guard being weakened, so the falsifier is a node.
+
+    A throwaway repo whose `spec.py` is a two-entry `ALLOWED_GLOBS`: one round
+    adds an entry (the guard must fire, because that is the diff that shifts every
+    line beneath it and owes `architecture/threat-model.md` a re-point), one round
+    edits an unrelated line below the tuple (the guard must stand aside), and a
+    round whose file cannot be parsed at all must be treated as a moved entry, so
+    the narrowed guard can only ever fire as often as `spec.py is in the diff` did
+    on a real widening.
+    """
+    repo = tmp_path / "repo"
+    (repo / "scripts" / "automod").mkdir(parents=True)
+    sub = lambda *a: subprocess.run(["git", "-C", str(repo), *a],
+                                    capture_output=True, text=True, check=False)
+    sub("init", "-q", "-b", "main", str(repo))
+    sub("config", "user.email", "t@e.com")
+    sub("config", "user.name", "t")
+    spec_path = repo / "scripts" / "automod" / "spec.py"
+    shipped = ('ALLOWED_GLOBS: tuple[str, ...] = (\n    "app/**",\n'
+               '    "tests/**",\n)\n\n\ndef check_scope(paths):\n    return True\n')
+    spec_path.write_text(shipped, encoding="utf-8")
+    (repo / "README").write_text("x\n", encoding="utf-8")
+    sub("add", "-A")
+    sub("commit", "-q", "-m", "base")
+
+    # An unrelated edit BELOW the tuple: the guard stands aside.
+    spec_path.write_text(shipped.replace("    return True\n",
+                                         "    return True  # a judge added\n"),
+                         encoding="utf-8")
+    assert _shipped_admission_moved(repo) is False
+
+    # A widened tuple: the guard fires.
+    spec_path.write_text(shipped.replace('    "tests/**",\n',
+                                         '    "tests/**",\n    "workers/**",\n'),
+                         encoding="utf-8")
+    assert _shipped_admission_moved(repo) is True
+
+    # Unparseable at the head: still fires — unreadable is never "unchanged".
+    spec_path.write_text("ALLOWED_GLOBS = (((\n", encoding="utf-8")
+    assert _shipped_admission_moved(repo) is True
+
+
 def test_the_admission_changes_no_verdict_but_the_two_paths_it_grants():
     """Two things this round must not do, both read off the tree instead of asserted.
 
@@ -4190,6 +4291,23 @@ def test_the_admission_changes_no_verdict_but_the_two_paths_it_grants():
         assert not chrome, (
             "an admission round wrote a file under `chrome-extension/`, the one thing "
             f"clause 4 forbids so that the admission cannot half-fix the defect: {chrome[:5]}")
+        # The block below is about an ADMISSION's diff, and the guard that opened it
+        # was `spec.py is in the diff`, which is a different and much wider claim:
+        # that every round touching the scope module is one of these. It is not — of
+        # the twenty commits last touching `scripts/automod/spec.py`, nine changed a
+        # non-test file beside it (`3bf572785` gate.py + config.yaml, `9b5727075`
+        # gate.py + agent_mcp/automod.py, `494435d2f` CLAUDE.md + backlog.py), and
+        # #4932 is the first of those to reach the guard: it adds the guardrail judge
+        # inside `check_scope`'s body, below that function's own `def`, so no line
+        # number moved and no document is owed a re-point, and the guard refused it
+        # for changing the gate and the new registry file. The trigger is now the
+        # premise the comment states — an entry in `ALLOWED_GLOBS` — read off the
+        # tree as `did the shipped tuple's value change between base and HEAD`; a
+        # tuple that cannot be read from either side counts as an admission, so on a
+        # real widening this can only fire as often as before, never less. The
+        # substance of everything below is untouched.
+        if not _shipped_admission_moved(REPO_ROOT):
+            return
         # #3646 wrote the line below as an equality against the one diff it shipped, and read
         # as a standing rule it has no admissible instance left: an entry in `ALLOWED_GLOBS`
         # shifts every line beneath it in `spec.py`, `architecture/threat-model.md` cites

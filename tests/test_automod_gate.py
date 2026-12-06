@@ -6831,3 +6831,136 @@ def test_a_zero_queue_time_is_recorded_too(tmp_path, monkeypatch):
     assert row.get("lock_wait_s") == 0.0, (
         "a round that never queued recorded no wait at all, so absence and no "
         f"contention read the same to a later reader: {sorted(row)}")
+
+
+# ---------------------------------------------------------------------------
+# The #4932 guardrail findings in the gate record
+# ---------------------------------------------------------------------------
+#
+# `spec.check_scope` does the measuring; these nodes are about the other side of
+# the process boundary — the rung that receives the bucket and the record it lands
+# in. A finding computed inside `check_scope` and dropped on the preflight floor
+# would satisfy the item's wording and deliver nothing, so what is asserted here
+# is `rung_preflight`'s own returned `data`, on a real throwaway repo with a real
+# base commit and a real worktree file.
+
+_GUARDRAIL_SOURCE = '''TIER2_TOOLS = frozenset({
+    "email_send", "email_reply", "email_forward",
+})
+
+TIER3_TOOLS = frozenset({
+    "email_delete",
+})
+'''
+
+
+def _guardrail_round(live_repo, tmp_path, monkeypatch, after: str):
+    """A round whose diff reduces `TIER2_TOOLS`, on the throwaway repo. Both sides
+    are read from git the way the real rung reads them: the base blob and the
+    worktree file."""
+    (live_repo / "app" / "harness").mkdir(parents=True, exist_ok=True)
+    (live_repo / "app" / "harness" / "policy.py").write_text(
+        _GUARDRAIL_SOURCE, encoding="utf-8")
+    git(live_repo, "add", "-A")
+    git(live_repo, "commit", "-q", "-m", "guardrails")
+    base = git(live_repo, "rev-parse", "HEAD").stdout.strip()
+    wt = tmp_path / "wt-guardrail"
+    git(live_repo, "worktree", "add", "-q", "-b", "automod/guardrail", str(wt), base)
+    (wt / "app" / "harness" / "policy.py").write_text(after, encoding="utf-8")
+    git(wt, "commit", "-q", "-am", "narrow a tier")
+    return _gate_for(live_repo, wt, base, monkeypatch)
+
+
+#: The reduction: `email_send` and `email_reply` are gone, `email_forward` stays.
+_NARROWED = '''TIER2_TOOLS = frozenset({
+    "email_forward",
+})
+
+TIER3_TOOLS = frozenset({
+    "email_delete",
+})
+'''
+
+
+def test_preflight_records_a_guardrail_reduction_without_refusing(live_repo, tmp_path,
+                                                                  monkeypatch):
+    """Clause 5 as shipped: `report_only` puts a named `guardrail_shrink` finding
+    in the gate record beside the review rung's findings, and the round passes.
+
+    `data["guardrail_shrink"]` is the machine-readable half — it lands in
+    `gate.json` under this rung, the same record that carries `rung_review`'s
+    findings two rungs down — and the `guardrail_shrink:` phrase in the rung's
+    detail is the half a human reads on a terminal. Both are asserted because the
+    item's finding is that a deterministic judgement nobody can see is worth
+    nothing over one a model made.
+    """
+    from scripts.automod import guardrails as GR
+    assert GR.GUARDRAIL_MODE == "report_only"
+    g = _guardrail_round(live_repo, tmp_path, monkeypatch, _NARROWED)
+    ok, reason, data = g.rung_preflight()
+    assert ok is True, reason
+    assert "guardrail_shrink" in reason
+    assert data["guardrail_shrink"], "the finding is not in the gate record"
+    assert len(data["guardrail_shrink"]) == 1
+    finding = data["guardrail_shrink"][0]
+    assert "app/harness/policy.py::TIER2_TOOLS" in finding
+    assert "`email_send`" in finding and "`email_reply`" in finding
+    assert "`email_forward`" not in finding, "a member that stayed must not be named"
+
+
+def test_an_armed_registry_refuses_the_same_diff_at_preflight(live_repo, tmp_path,
+                                                              monkeypatch):
+    """The armed end of the same plumbing, with the mode patched: the refusal is
+    rung 0's, it names the dropped member, and the finding still rides along in
+    `data` so a refused round's record says what it was refused for."""
+    from scripts.automod import guardrails as GR
+    monkeypatch.setattr(GR, "GUARDRAIL_MODE", "enforce")
+    g = _guardrail_round(live_repo, tmp_path, monkeypatch, _NARROWED)
+    ok, reason, data = g.rung_preflight()
+    assert ok is False
+    assert "guardrail reduction in diff" in reason
+    assert "app/harness/policy.py::TIER2_TOOLS" in reason
+    assert "`email_send`" in reason
+    assert "human-only:" in reason, "the refusal must name the route past itself"
+    assert data["guardrail_shrink"]
+
+
+def test_a_round_that_grows_a_guardrail_leaves_the_record_clean(live_repo, tmp_path,
+                                                                monkeypatch):
+    """The negative control, and the reason this cannot be switched off for noise:
+    a diff that adds a member produces no `guardrail_shrink` key in `data` at all,
+    so every round's gate record is byte-identical to what it was before this rung
+    existed unless something actually narrowed."""
+    grown = _GUARDRAIL_SOURCE.replace('"email_delete",',
+                                      '"email_delete", "email_trash_sweep",')
+    g = _guardrail_round(live_repo, tmp_path, monkeypatch, grown)
+    ok, reason, data = g.rung_preflight()
+    assert ok is True, reason
+    assert "guardrail_shrink" not in data
+    assert "guardrail_shrink" not in reason
+
+
+def test_the_guardrail_registry_path_is_denied_to_a_round_on_the_gate_side(
+        live_repo, tmp_path, monkeypatch):
+    """The gate's own read of the fence: a round that edits
+    `scripts/automod/guardrails.py` — the file holding the registry AND the mode
+    constant the node above just patched — is refused at rung 0, so no round can
+    arm or disarm itself. `monkeypatch` is what a test may do and a round may not."""
+    from scripts.automod import guardrails as GR
+    g = _guardrail_round(live_repo, tmp_path, monkeypatch, _GUARDRAIL_SOURCE)
+    wt = Path(g.worktree)
+    (wt / "scripts").mkdir(parents=True, exist_ok=True)
+    (wt / "scripts" / "automod").mkdir(parents=True, exist_ok=True)
+    (wt / "scripts" / "automod" / "guardrails.py").write_text(
+        "REGISTRY = ()\nGUARDRAIL_MODE = 'report_only'\n", encoding="utf-8")
+    git(wt, "add", "-A")
+    git(wt, "commit", "-q", "-m", "touch the registry")
+    ok, reason, data = g.rung_preflight()
+    assert ok is False
+    # The bucket is the load-bearing claim, and the reason must quote the path
+    # inside its own `denied paths in diff:` list: a bare substring test on
+    # `reason` is satisfied by the path appearing anywhere in the sentence, the
+    # advice after it included.
+    assert data["buckets"]["denied"] == [GR.REGISTRY_PATH]
+    assert reason.startswith("denied paths in diff: ")
+    assert f"['{GR.REGISTRY_PATH}']" in reason
