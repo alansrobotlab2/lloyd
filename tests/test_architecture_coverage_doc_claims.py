@@ -11817,7 +11817,7 @@ def _percentage_rounds_from_the_pair(fig: dict) -> bool:
     arithmetic keeps the headline honest; a stale percentage beside fresh counts — the
     shape the 2026-10-18 pass left behind, where 3.5% still read plausibly over a
     wrong denominator — fails here instead. `round(…, 1)` is the one-decimal rule as
-    the page applies it: 53 over 1,454 is 3.6453%, printed 3.6%.
+    the page applies it: 69 over 1,684 is 4.0974%, printed 4.1%.
     """
     return fig["pct"] == round(100.0 * fig["num"] / fig["den"], 1)
 
@@ -11834,6 +11834,84 @@ def _figures_agree(page: str, other: str) -> bool:
     return (len(a) == 1 and len(b) == 1
             and (a[0]["num"], a[0]["den"]) == (b[0]["num"], b[0]["den"]))
 
+
+#: #4916 clause 5's ungraded half. The node that grades the figure's SHAPE (#4260)
+#: compares no values on purpose, and the node that grades values against the store
+#: compared only the two ends of the fraction — so the partition written between them,
+#: "`state` (757) and `event` (644) sit over the bound", was read by nothing. It went
+#: stale with the rest of the figure: on 2026-12-06 the store counted `state` 851 and
+#: `event` 764 while the page still named 757 and 644, so even a run that corrected the
+#: two ends exactly as this file's own `Fix:` line says would have left parts of
+#: 757 + 644 + 69 = 1,470 under a printed whole of 1,684 — #3007's self-contradiction
+#: class, one clause over, and green (measured: both pre-round nodes pass that page).
+_HUB_SKIPPED_CATEGORY_RE = re.compile(r"`(?P<cat>[a-z][a-z-]*)`\s*\((?P<rows>\d[\d,]*)\)")
+
+
+def _hub_named_skips(body: str, fig: dict) -> dict[str, int]:
+    """The ``category` (rows)` pairs §2 names between its whole and its figure.
+
+    Windowed on purpose: the one sentence that states the denominator is the only place
+    a skipped category may be named, so a backticked count elsewhere in §2 cannot be
+    read into this figure's partition. Asserted non-empty — the empty-extraction trap
+    this file's header names for every extractor it carries, since a page that names no
+    parts would otherwise pass a sum over nothing.
+    """
+    whole = _HUB_TOTAL_RE.search(body)
+    assert whole, (
+        f"§2 prints the figure {fig['span']!r} with no `… facts over N files` statement "
+        "before it, so there is no sentence for a partition to belong to")
+    window = body[whole.start():fig["start"]]
+    pairs = {m.group("cat"): int(m.group("rows").replace(",", ""))
+             for m in _HUB_SKIPPED_CATEGORY_RE.finditer(window)}
+    assert pairs, (
+        f"§2 says {whole.group(0)!r} and then names no `category` (rows) pair before "
+        f"its figure {fig['span']!r}, so it claims categories are skipped without "
+        "saying which they are or how big — the sizes are what make the fraction's "
+        "denominator checkable rather than merely printed")
+    return pairs
+
+
+def _hub_parts_sum_to_the_whole(body: str, fig: dict) -> bool:
+    """#4916 clause 5: the named sizes plus the scanned numerator ARE the denominator.
+
+    The identity the planner builds — `_rescan_by_category` excludes exactly the
+    categories the detector refused, and `facts_total` is `checked` plus
+    `facts_excluded` — restated as a property of the page, with no store read. That is
+    what lets it sit on the hard rung: a page fails this on its own text, before any
+    nightly re-extraction has had a chance to move anything.
+    """
+    named = _hub_named_skips(body, fig)
+    return sum(named.values()) + fig["num"] == fig["den"]
+
+
+def _store_skips_by_category(counted: dict) -> dict[str, int]:
+    """`counted["skipped"]`'s file names, rewritten as the page's category names.
+
+    The store keys are `QMD-<category>.md` and the page writes the bare category, so
+    this strips the entity prefix and the suffix and nothing else — a category name
+    carrying a dash of its own survives whole rather than being cut twice.
+    """
+    out: dict[str, int] = {}
+    for name, rows in counted["skipped"].items():
+        stem = name[:-3] if name.endswith(".md") else name
+        out[stem.split("-", 1)[1] if "-" in stem else stem] = rows
+    return out
+
+
+def _named_skips_match_the_store(named: dict[str, int], counted: dict) -> bool:
+    """Every over-bound category named and none under-bound, each size inside the band.
+
+    The band is the node's own numerator rule — ±10% or 10 rows, whichever is wider —
+    because a category file sits just over or just under `FACT_GODNODE_THRESHOLD` and
+    the skipped SET moves between re-extractions, which is the same corpus movement
+    `live_vault` exists to keep off a hard rung. Names are compared exactly: a category
+    the store does not skip is a claim that a by-category scan read facts it never read.
+    """
+    store = _store_skips_by_category(counted)
+    if set(named) != set(store):
+        return False
+    return all(abs(named[cat] - rows) <= max(0.10 * rows, 10)
+               for cat, rows in store.items())
 
 
 def _memory_section_2_raw() -> str:
@@ -12057,6 +12135,69 @@ def test_memory_doc_reads_a_hub_scan_as_a_fraction_of_its_facts():
         "assertion above was matching the other field name only")
 
 
+#: The node id says `excluded`, not `skipped`, for a reason a rename will trip over:
+#: `test_the_gate_selection_drops_nothing_and_the_named_node_passes` re-runs this file in
+#: a child pytest with `-v` and then asserts the literal `skipped` appears nowhere in
+#: that output, so a node whose NAME carries that word reddens the selection guard from
+#: inside its own PASSED line. #4916's first round learned it from a `tests` rung failure
+#: naming nothing else. `excluded` is also the planner's own word — `facts_excluded`.
+def test_memory_doc_names_the_excluded_categories_with_sizes_that_sum_to_the_whole():
+    """#4916 clause 5, the half no node read: §2's over-bound categories are named,
+    sized, and their sizes plus the scanned numerator add up to the denominator it
+    prints.
+
+    #4260 split this figure into a shape check here and a value check on
+    `HUB_REMEASURE_NODE`, and both halves stopped at the two ends of the fraction. What
+    §2 writes between them — `1,684 facts over 8 files, of which `state` (851) and
+    `event` (764) sit over the bound and are skipped` — is the arithmetic that makes the
+    denominator mean something, and nothing compared it. So the 2026-12-06 red was only
+    half diagnosed by its own failure text: a fixer who followed the node's `Fix:` line
+    edited the two counts and the stamp, left `state` (757) and `event` (644) in the
+    sentence, and got parts of 757 + 644 + 69 = 1,470 under the printed whole of 1,684.
+    That page passes both nodes this file already had — re-measured on the base commit,
+    2 passed — because neither one reads the partition. This node refuses it, on the
+    page's text alone, with no store and no clock involved.
+    """
+    body = _memory_section_2()
+    fig = _hub_coverage(body)
+    named = _hub_named_skips(body, fig)
+    assert named, (
+        f"§2's partition came back empty over {fig['span']!r} despite naming at least "
+        "one category — the extractor matched what the page did not write")
+    assert _hub_parts_sum_to_the_whole(body, fig), (
+        f"§2 names {named} as over the bound and its figure reads {fig['span']!r}: "
+        f"{sum(named.values())} + {fig['num']} = {sum(named.values()) + fig['num']}, "
+        f"not the {fig['den']} its own denominator prints (#4916 clause 5). A skipped "
+        "category's size is not decoration — it is the only way a reader can tell that "
+        "the facts excluded from the scan are the facts missing from the whole")
+
+    # Can it fail? Both mutations are written here rather than read off the doc, on this
+    # file's pattern. First: one named size off by one row — the parts stop summing to
+    # the whole, which is the exact state the 757/644 pair left behind. Second: the whole
+    # partition struck from the sentence — the claim survives, its evidence does not, and
+    # the extractor has to say so loudly instead of summing an empty dict to zero and
+    # calling the figure consistent.
+    cat, rows = min(named.items())
+    mutated = body.replace(f"`{cat}` ({rows:,})", f"`{cat}` ({rows + 1:,})", 1)
+    assert mutated != body, (
+        f"the mutation wrote nothing: §2 does not print {cat!r}'s size as {rows:,} in "
+        "backticks, so the sum assert above could not have failed for the right reason")
+    assert not _hub_parts_sum_to_the_whole(mutated, fig), (
+        f"{cat} moved from {rows:,} to {rows + 1:,} rows and the sentence still reads as "
+        "self-consistent, so the parts-against-the-whole assert is matching prose")
+    struck = body
+    for name, size in named.items():
+        struck = struck.replace(f"`{name}` ({size:,})", "", 1)
+    assert struck != body, (
+        "stripping every `category` (rows) pair changed nothing, so the extraction "
+        "below was never going to be exercised")
+    with pytest.raises(AssertionError) as got:
+        _hub_named_skips(struck, _hub_coverage(struck))
+    assert "(rows)" in str(got.value), (
+        f"the extractor stayed silent over a sentence with no partition in it: "
+        f"{got.value}")
+
+
 #: #4260 clause 2: the store the figure is counted from, and the bound that decides
 #: which of its category files a by-category rescan reads. Read-only in both
 #: directions — nothing in this file writes the data root, and the two large files
@@ -12148,7 +12289,8 @@ def test_memory_doc_hub_fraction_matches_the_live_fact_store():
     age clause sits beside either band, because a legal stamp can be 40% off —
     freshness here is this comparison, not the clock.
     """
-    fig = _hub_coverage(_memory_section_2())
+    body = _memory_section_2()
+    fig = _hub_coverage(body)
     entity_dir = _hub_entity_dir()
     if entity_dir is None:
         pytest.skip(
@@ -12173,6 +12315,32 @@ def test_memory_doc_hub_fraction_matches_the_live_fact_store():
         "\n  Fix: edit the two counts and the re-measured stamp in §2, and the same "
         "pair in agent_mcp/fact_improvement.py's planner docstring. No test needle "
         "moves with them — that is #4260.")
+
+    # #4916 clause 5, the store's half of the partition. The fraction can sit inside
+    # both bands while the sentence beside it names categories this count never skipped,
+    # because the two ends of a fraction say nothing about how the whole was cut up: on
+    # 2026-12-06 the store skipped `state` at 851 and `event` at 764 while §2 and the
+    # planner docstring both still printed 757 and 644.
+    named = _hub_named_skips(body, fig)
+    store_cats = _store_skips_by_category(counted)
+    assert _named_skips_match_the_store(named, counted), (
+        f"§2 names the skipped categories as {named}, but {entity_dir} skips "
+        f"{store_cats} (files over {counted['threshold']} rows) — the page's partition "
+        "claims facts the by-category scan never read, or omits categories it did "
+        "(#4916 clause 5). Fix: name the over-bound categories with the row counts you "
+        "just counted.")
+    # Can it fail? One mutation per arm, or the set comparison could be satisfied by the
+    # names alone and the sizes graded by nobody — the split that let 757 and 644 age
+    # under a figure that was otherwise inside its band.
+    bumped = {cat: rows + int(max(0.10 * rows, 10)) + 1 for cat, rows in store_cats.items()}
+    if not bumped:
+        bumped = {"no-category-is-over-the-bound": 1}
+    assert not _named_skips_match_the_store(bumped, counted), (
+        "every named size moved outside its band and the comparison still held, so the "
+        "sizes are not being graded")
+    assert not _named_skips_match_the_store({"no-such-category": 0}, counted), (
+        "a category the store does not skip still reads as a match, so the names are not "
+        "being graded")
 
 
 def test_the_hub_remeasure_node_skips_rather_than_passes_on_an_absent_store(tmp_path,
