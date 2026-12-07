@@ -290,8 +290,25 @@ def test_the_two_figures_still_print_apart_and_the_exit_code_is_still_zero(vault
 #| 4 a plain `.md` sharing the prefix clears it | `test_a_plain_md_sharing_the_date_id_prefix_clears_the_text_artifact`, `test_a_plain_md_sharing_the_prefix_clears_an_unstamped_store_too` |
 #| 4 `NOTE_SUFFIXES` is unchanged | `test_note_suffixes_stay_the_witness_family` |
 #| 5 a plain `.md` that does not share it clears nothing | `test_a_plain_md_that_does_not_share_the_prefix_clears_nothing`, `test_a_plain_md_in_another_directory_clears_nothing` |
-#| 5 the real false-clear shape, pinned as the accepted cost | `test_the_family_arm_clears_a_note_about_a_different_extract` |
+#| 5 the real false-clear shape, pinned as the accepted cost | `test_the_family_arm_clears_a_note_about_a_different_extract` — INVERTED by #4943, see the table below |
 #| 3 no write path and no `--record` flag | `test_the_module_gains_no_write_path_and_no_record_flag` |
+#
+# ── #4943: the family arm narrowed by note-name affinity ──────────────────────────
+#
+# #4874's own triage found the cost and called it owed to its owed-check pass: 3 of the 47
+# rows the arm cleared were prefix-only, so a note documenting one extract cleared its
+# siblings too. #4943 settles that ruling by narrowing the PLAIN `.md` half of the arm: the
+# prefix is still necessary, and now the note must also NAME the artifact — as its own stem
+# minus the prefix, or in its front matter under any key. The witness-suffix half is
+# untouched, because a `-witness.md` note documents the run that published it.
+#
+# | clause | node |
+#|---|---|
+#| 1 a prefix-only plain note no longer clears | `test_the_family_arm_no_longer_clears_a_note_about_a_different_extract` |
+#| 2 front matter naming the artifact clears, under any key | `test_a_plain_md_whose_front_matter_names_the_artifact_still_clears_it` |
+#| 3 a witness note still clears a sibling it is not named for | `test_a_witness_note_still_clears_a_sibling_it_is_not_named_for`, `test_note_suffixes_stay_the_witness_family` |
+#| 4 a plain note named for the artifact clears it (the six real stores) | `test_a_plain_md_named_for_the_artifact_clears_the_store_it_names` |
+#| 5 the two #4874 nodes pass with a naming fixture, none deleted | `test_a_plain_md_sharing_the_date_id_prefix_clears_the_text_artifact`, `test_a_plain_md_sharing_the_prefix_clears_an_unstamped_store_too` |
 
 TEXT = "backlog/data/2026-01-06.11-ledger.jsonl"
 #: A real vault pair, quoted from #4874's triage: an item that published several extracts
@@ -308,39 +325,55 @@ def gate_json(vault):
 
 
 def test_a_plain_md_sharing_the_date_id_prefix_clears_the_text_artifact(vault):
-    """Clause 4: the family note clears a text artifact, through `report()` AND the arm.
+    """#4874's clause 4, narrowed by #4943 and kept green by giving the fixture a naming
+    stem: the prefix is still necessary, and now the note must also name the artifact.
 
-    The direct call is asserted too because it is the half that broke silently: widening
-    only `has_sibling_note()` leaves `report()`'s pre-filtered `notes` list blind to plain
-    `.md`, so the function passes this test while the report still flags the file.
+    The fixture note used to be `2026-01-06.11-ledger-run.md` — prefix-sharing, and naming
+    no artifact in particular, which is exactly the shape #4943 stops clearing (its stem
+    `ledger-run` is neither `2026-01-06.11-ledger.jsonl` nor `ledger`). It is now
+    `2026-01-06.11-ledger.md`, the surviving half of #4874's clause 4.
+
+    The direct call is asserted too because it is the half that broke silently in #4874:
+    widening only `has_sibling_note()` leaves `report()`'s pre-filtered `notes` list blind to
+    plain `.md`, so the function passes this test while the report still flags the file.
     """
     (vault / TEXT).write_text('{"a": 1}\n')
     _commit(vault)
     assert W.report(vault)["unstamped_text"] == [TEXT]
 
-    (vault / "backlog/data/2026-01-06.11-ledger-run.md").write_text("captured 2026-01-06\n")
+    (vault / "backlog/data/2026-01-06.11-ledger.md").write_text("captured 2026-01-06\n")
     _commit(vault)
     assert W.report(vault)["unstamped_text"] == [], (
-        "a committed plain .md sharing the `<date>.<id>-` prefix must clear the artifact — "
-        "if this is red while the direct call below is green, the note set in `report()` "
-        "is filtering non-witness names out again")
+        "a committed plain .md sharing the `<date>.<id>-` prefix AND named for the artifact "
+        "must clear it — if this is red while the direct call below is green, the note set "
+        "in `report()` is filtering non-witness names out again")
     assert W.has_sibling_note("2026-01-06.11-ledger.jsonl",
-                              ["2026-01-06.11-ledger-run.md"]) is True
+                              ["2026-01-06.11-ledger.md"]) is True
+    assert W.has_sibling_note("2026-01-06.11-ledger.jsonl",
+                              ["2026-01-06.11-ledger-run.md"]) is False, (
+        "#4943's narrowing: the prefix alone no longer clears")
     assert W.report(vault)["dated"] == 2, "a .md is still never a dated artifact"
 
 
 def test_a_plain_md_sharing_the_prefix_clears_an_unstamped_store_too(vault):
-    """Clause 4 applied to the arm #4262 ruled IS the report.
+    """#4874's clause 4 on the arm #4262 ruled IS the report, narrowed by #4943 to a note
+    whose front matter names the store.
 
-    The arm is not restricted to text: `has_sibling_note()` runs before the store/text
-    split, and #4874's measurement found 6 of the 22 store rows cleared by a note that
-    names its own artifact (`artifact:` front matter, e.g.
-    `2026-10-20.3089-lloyd-data-workers.md` → `…-workers.db`). Pinning that the store arm
-    moves at all is what makes the post-landing check — that no store row is cleared by a
-    note that does not document it — a question with a yes-or-no answer.
+    The arm is not restricted to text: `has_sibling_note()` runs before the store/text split.
+    The fixture used to be `2026-01-02.7-store-x-extract-notes.md` with no front matter at
+    all — a stem that names nothing, the other prefix-only shape #4943 stops clearing. It now
+    carries the `artifact:` key the live store notes carry, which is the half of #4874's
+    clause 4 that survives: the 6 store rows it counted cleared were notes naming their own
+    artifact.
+
+    Pinning that the store arm moves at all is what makes the post-landing check — that no
+    store row is cleared by a note that does not document it — a question with a yes-or-no
+    answer.
     """
     assert W.report(vault)["unstamped_stores"] == [STORE]
-    (vault / "backlog/data/2026-01-02.7-store-x-extract-notes.md").write_text("x\n")
+    (vault / "backlog/data/2026-01-02.7-store-x-extract-notes.md").write_text(
+        "---\nartifact: backlog/data/2026-01-02.7-store-x.db\n---\n"
+        "captured 2026-01-02T00:00Z\n")
     _commit(vault)
     r = W.report(vault)
     assert r["unstamped_stores"] == [], r
@@ -374,25 +407,115 @@ def test_a_plain_md_in_another_directory_clears_nothing(gate_json):
     assert W.report(gate_json)["unstamped_text"] == [f"backlog/data/{GATE_ARTIFACT}"]
 
 
-def test_the_family_arm_clears_a_note_about_a_different_extract(gate_json):
-    """Clause 5's other half: the real false-clear shape, pinned as the ACCEPTED cost.
+#: The live pair for clause 3: one run's witness note, beside two of that run's extracts.
+WITNESS_NOTE = "2026-10-17.2874-SM_20261017_032627-witness.md"
+SIBLING_GATE = "2026-10-17.2874-SM_20261017_032627-gate.json"
+SIBLING_ATTEMPT = "2026-10-17.2874-SM_20261017_032627-gate-attempt2-tests-rung.json"
+#: The six committed stores whose clearing note is named for them (#4874's 6 store rows).
+WORKERS_STORE_IDS = ("2026-10-20.3089", "2026-10-30.3602", "2026-11-02.3713",
+                     "2026-11-06.3547", "2026-11-06.3607", "2026-10-25.3321")
 
-    This is the vault pair triage named — `2026-10-14.2691-lloyd-automod-promotions.md`
-    beside `2026-10-14.2691-SM_20261014_080544-gate.json` — and the prefix arm clears the
-    gate.json although the note documents a different extract of the same item. #4874
-    counts exactly 3 of the 47 rows the arm clears as prefix-only (two `SM_*-gate.json`
-    and one `safety-denials.jsonl`) and rules the choice owed to its owed-check pass:
-    tighten to the `artifact:` front-matter key 44 of the 47 notes already carry, or keep
-    the convention as landed. This node does not settle that. It pins the current
-    behaviour so a tightening round changes it INSTEAD of not noticing it, which is why
-    it asserts the clear rather than the flag.
+
+def test_the_family_arm_no_longer_clears_a_note_about_a_different_extract(gate_json):
+    """Clause 1, and the INVERSION of `test_the_family_arm_clears_a_note_about_a_different_extract`
+    — the node that pinned this same vault pair as #4874's ACCEPTED cost and said in its own
+    message "if #4874's owed ruling tightened this to `artifact:`, rewrite this node to
+    assert the flag instead". This round is that ruling executed.
+
+    The pair is the real one: `2026-10-14.2691-lloyd-automod-promotions.md` beside
+    `2026-10-14.2691-SM_20261014_080544-gate.json`. The committed note has no front matter at
+    all — its first line is a heading — and never names the gate.json, so neither affinity
+    #4943 adds can clear it: its stem minus the prefix, `lloyd-automod-promotions`, is not
+    the artifact's bare name under any spelling, and there is no front matter to name a path.
+    One of the 3 prefix-only rows #4874 counted; the OTHER arm it counted, a witness note
+    clearing a sibling, stays clearing, pinned by
+    `test_a_witness_note_still_clears_a_sibling_it_is_not_named_for`.
     """
     (gate_json / "backlog/data/2026-10-14.2691-lloyd-automod-promotions.md").write_text(
         "documents a different extract of item 2691\n")
     _commit(gate_json)
-    assert W.report(gate_json)["unstamped_text"] == [], (
-        "the prefix arm stopped clearing the same-item note; if #4874's owed ruling "
-        "tightened this to `artifact:`, rewrite this node to assert the flag instead")
+    assert W.report(gate_json)["unstamped_text"] == [f"backlog/data/{GATE_ARTIFACT}"], (
+        "the prefix-only clear came back: a plain .md clears an artifact only when it names "
+        "it, by stem or in its front matter")
+    assert W.has_sibling_note(GATE_ARTIFACT,
+                              ["2026-10-14.2691-lloyd-automod-promotions.md"]) is False, (
+        "the arm itself, not just the report: same directory, same `<date>.<id>-` prefix, "
+        "no affinity — no clear")
+
+
+def test_a_plain_md_whose_front_matter_names_the_artifact_still_clears_it(gate_json):
+    """Clause 2: the front-matter arm, keyed on nothing but the path.
+
+    Seeded on the live shape that survives the narrowing —
+    `2026-11-22.4483-lloyd-automod-promotions.md` names
+    `2026-11-22.4483-SM_20261121_105002-gate.json` under `companion:`, not `artifact:`.
+    #4943's triage counted `artifact` on 41 notes, `witness_of` 3, `labels_file` 2, and one
+    each under `witnesses`, `reference`, `extract`, `companion` and `adjudicates`, so the
+    arm asks only whether the block names this artifact's file, never which key said it: a
+    whitelist would flag a note that states in its own header which file it documents.
+
+    Both value spellings the live notes really use are seeded: the vault-relative path
+    (`backlog/data/…`, the `companion:` and most `artifact:` notes) and the bare name (the
+    `artifact: 2026-11-07.4150-lloyd-data-usage.jsonl` spelling).
+    """
+    for key, value in (("companion", f"backlog/data/{GATE_ARTIFACT}"),
+                       ("artifact", f"backlog/data/{GATE_ARTIFACT}"),
+                       ("witness_of", GATE_ARTIFACT),
+                       ("adjudicates", GATE_ARTIFACT)):
+        (gate_json / "backlog/data/2026-10-14.2691-lloyd-automod-promotions.md").write_text(
+            f"---\n{key}: {value}\n---\ndocuments the gate.json of item 2691\n")
+        _commit(gate_json)
+        assert W.report(gate_json)["unstamped_text"] == [], (key, value)
+        assert W.has_sibling_note(
+            GATE_ARTIFACT, ["2026-10-14.2691-lloyd-automod-promotions.md"],
+            gate_json / "backlog" / "data") is True, (key, value)
+
+
+def test_a_witness_note_still_clears_a_sibling_it_is_not_named_for(vault):
+    """Clause 3: the narrowing is the PLAIN `.md` half of the family arm, and nothing else.
+
+    The live trio is `2026-10-17.2874-SM_20261017_032627-witness.md` beside that same run's
+    `-gate.json` and `-gate-attempt2-tests-rung.json` — two extracts, one note. Strip
+    `-witness.md` and the stem is `2026-10-17.2874-SM_20261017_032627`, which is neither
+    artifact's name under any spelling, so the prefix is the only arm that can clear them —
+    and clause 3 keeps it, because a witness note documents the RUN and everything the run
+    published under its own prefix. Whether those surviving 7 clears should tighten too is
+    #4943's owed ruling; this node pins that this round did not decide it.
+    """
+    (vault / "backlog/data" / SIBLING_GATE).write_text('{"ok": true}\n')
+    (vault / "backlog/data" / SIBLING_ATTEMPT).write_text('{"ok": true}\n')
+    (vault / "backlog/data" / WITNESS_NOTE).write_text("captured 2026-10-17\n")
+    _commit(vault)
+    r = W.report(vault)
+    assert r["unstamped_text"] == [], r
+    assert W.has_sibling_note(SIBLING_GATE, [WITNESS_NOTE]) is True, (
+        "a witness note clearing its own run's sibling is #4874's convention, untouched by "
+        "#4943; only a plain .md was narrowed")
+
+
+@pytest.mark.parametrize("date_id", WORKERS_STORE_IDS)
+def test_a_plain_md_named_for_the_artifact_clears_the_store_it_names(vault, date_id):
+    """Clause 4: the stem half of the new condition, seeded with the six REAL ids, so the
+    store clears that live today are pinned rather than assumed.
+
+    Every pair is the real shape on disk — `2026-10-20.3089-lloyd-data-workers.md` beside
+    `2026-10-20.3089-lloyd-data-workers.db`, no front matter needed. The note's stem minus
+    its `<date>.<id>-` prefix is `lloyd-data-workers`, the artifact's bare name with the `.db`
+    dropped; the `.db` spelling is the other acceptance, and the last assert is the negative
+    that makes the pair mean something: the same id with a note named for a different extract
+    must still flag the store.
+    """
+    store = f"{date_id}-lloyd-data-workers.db"
+    note = f"{date_id}-lloyd-data-workers.md"
+    _db(vault / "backlog/data" / store)
+    (vault / "backlog/data" / note).write_text("captured, no front matter\n")
+    _commit(vault)
+    r = W.report(vault)
+    assert f"backlog/data/{store}" not in r["unstamped_stores"], (
+        store, r["unstamped_stores"])
+    assert W.has_sibling_note(store, [note]) is True
+    assert W.has_sibling_note(store, [f"{date_id}-lloyd-automod-promotions.md"]) is False, (
+        "the note beside the store must name it; sharing the item id is not documentation")
 
 
 def test_note_suffixes_stay_the_witness_family():

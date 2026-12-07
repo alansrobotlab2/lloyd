@@ -41,16 +41,22 @@ committed (an untracked file proves nothing was published):
   * the stem arm — a `*-witness.md` or `*.witness.md` whose own stem names the artifact
     (`usage.db.witness.md` for `….usage.db`). Notes are not required to carry the prefix,
     and 31 of the 85 committed on 2026-11-18 do not.
-  * the family arm (#4874) — ANY committed `.md` sharing the artifact's `<date>.<id>-`
-    prefix, plain `.md` included. #4682's convention publishes an item's extracts and
-    their dated note under one stem, so the dated note beside a run's gate.json or its
-    extracted `.db` documents those bytes without being named `-witness.md`. Measured as
-    a counterfactual over the committed vault on 2026-12-04: 41 of the 145 text rows and
-    6 of the 22 store rows clear. 3 of the 47 are prefix-only — the note documents a
-    different extract of the same item — and whether to tighten to the `artifact:`
-    front-matter key 44 of the 47 notes already carry is ruled owed to #4874's owed-check
-    pass, not settled here. `NOTE_SUFFIXES` stays the witness-suffix family either way;
-    widening the family arm does not widen it.
+  * the family arm (#4874, narrowed by #4943) — a committed `.md` sharing the artifact's
+    `<date>.<id>-` prefix, and for a PLAIN `.md` one condition more: it must NAME the
+    artifact, as its own stem minus the prefix or in its front matter under any key.
+    #4682's convention publishes an item's extracts and their dated note under one stem, so
+    the dated note beside a run's gate.json or its extracted `.db` documents those bytes
+    without being named `-witness.md` — and that is still what clears when the note is
+    witness-suffixed. Measured as a counterfactual over the committed vault on 2026-12-04,
+    when the arm was prefix-only: 41 of the 145 text rows and 6 of the 22 store rows
+    cleared, 3 of the 47 by prefix alone, where the note documented a DIFFERENT extract of
+    the same item. #4874 ruled that cost owed to its owed-check pass; #4943 executed the
+    tightening it named, generalized to any front-matter key because the key that carries a
+    path is not always `artifact:` (see `_front_matter_names`). So a plain note named for
+    the item instead of the file no longer clears: its artifact is flagged, which is what
+    the flag means. `NOTE_SUFFIXES` stays the witness-suffix family throughout — the
+    narrowing is the plain-`.md` half only, and the 7 clears a witness note still grants its
+    run's siblings are owed to #4943's pass, not settled here.
 
 REPORT-ONLY, structurally: it renames nothing, writes nothing, runs no git command that
 takes the index lock (`--no-optional-locks ls-files` only), and neither commit door —
@@ -132,29 +138,105 @@ def _names_of(artifact: str) -> set[str]:
     return out
 
 
-def has_sibling_note(artifact: str, notes: list[str]) -> bool:
+def _plain_stem(note: str) -> str | None:
+    """A plain `.md`'s name minus its extension and its `<date>.<id>-` prefix, or None.
+
+    None is the same guard doing double duty: a note that never carried the artifact's
+    family prefix cannot document it, so it needs no affinity test run against it (#4943).
+    """
+    m = DATE_ID_RE.match(note)
+    if not m:
+        return None
+    return note[len(m.group(0)):-len(".md")]
+
+
+def _front_matter(text: str) -> str:
+    """The body of a note's front-matter fence, or '' when it has none.
+
+    A fence scan, deliberately, not a YAML parse: the arm asks only whether the block NAMES
+    a path, and one malformed note must not stop every artifact in that directory from
+    clearing. An unterminated fence is not front matter, and a note whose first line is a
+    heading — `2026-10-14.2691-lloyd-automod-promotions.md`, the pair #4943 pins — has none.
+    """
+    if not text.startswith("---"):
+        return ""
+    lines = text.splitlines()[1:]
+    for i, line in enumerate(lines):
+        if line.strip() in ("---", "..."):
+            return "\n".join(lines[:i])
+    return ""
+
+
+def _front_matter_names(note_dir: Path | None, note: str, artifact: str) -> bool:
+    """True when the note's front matter names `artifact` — under ANY key, which is the point.
+
+    A whitelist would flag a note that says in its own header which file it documents:
+    #4943's triage counted the keys that name a `backlog/data` path as `artifact` on 41
+    notes, `witness_of` on 3, `labels_file` on 2, and one each under `witnesses`,
+    `reference`, `extract`, `companion` and `adjudicates` — and
+    `2026-11-22.4483-lloyd-automod-promotions.md` names the gate.json beside it under
+    `companion:`. `extracted_from:` is inert here as it should be: it carries the
+    outside-vault origin (`~/.local/state/lloyd-automod/promotions.jsonl`), never a sibling.
+
+    Matched on the artifact's FILE NAME, so both spellings the live values use clear: the
+    vault-relative path (`backlog/data/<name>`, the common one) and the bare `<name>`
+    (`artifact: 2026-11-07.4150-lloyd-data-usage.jsonl`).
+
+    Bytes come from the worktree, exactly as `has_capture_stamp()` reads the store it is
+    grading: `git ls-files` put the note in the list, so the bytes on disk are its committed
+    ones unless a later edit is uncommitted — and an uncommitted note that would clear more
+    is the publisher's own edit to make.
+    """
+    if note_dir is None:
+        return False
+    try:
+        text = (note_dir / note).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    return artifact in _front_matter(text)
+
+
+def has_sibling_note(artifact: str, notes: list[str],
+                     note_dir: Path | None = None) -> bool:
     """True if a committed `.md` in the artifact's own directory documents it.
 
-    Two arms, and only the first one widened for #4874:
+    Two arms. The family arm was widened by #4874 and narrowed back by #4943, which executed
+    #4874's own owed ruling; `note_dir` is what that narrowing needs to read front matter,
+    and with it None the front-matter condition is simply inert:
 
-    * family arm — the note shares the artifact's `<date>.<id>-` prefix, plain `.md`
-      included. #4682 publishes an item's extracts and their dated note under one stem, so
-      the note beside a run's `gate.json`, or beside the `.db` it extracted, documents
-      those bytes without being named `-witness.md`. An artifact never clears another
-      artifact, hence the `.md` guard: a committed `-wal`/`-journal` sidecar shares the
-      prefix and is not documentation.
+    * family arm — the note shares the artifact's `<date>.<id>-` prefix, and then it depends
+      on what kind of note it is. A WITNESS-suffixed one clears every sibling under that
+      prefix: it documents the run, and #4682 publishes a run's extracts under the run's own
+      stem, so its `-gate.json` and its `-gate-attempt2-tests-rung.json` are the same
+      bytes' provenance (#4874's convention; whether those 7 clears tighten too is owed to
+      #4943's pass, not decided here). A PLAIN `.md` must additionally NAME the artifact —
+      as its own stem minus the prefix, or in its front matter under any key — because
+      #4874 measured 3 of the 47 rows it cleared as prefix-only, where the note documented a
+      DIFFERENT extract of the same item and the artifact's provenance read as documented
+      while nothing said anything about it. An artifact never clears another artifact, hence
+      the `.md` guard: a committed `-wal`/`-journal` sidecar shares the prefix and is not
+      documentation.
     * stem arm — a witness note whose stem IS the artifact's name, with or without the
       dated prefix (`usage.db.witness.md` for `….usage.db`). `NOTE_SUFFIXES` stays the
-      witness-suffix family; widening the arm above does not widen it.
+      witness-suffix family; neither the widening nor the narrowing touched it.
     """
     m = DATE_ID_RE.match(artifact)
+    prefix = f"{m.group(1)}-" if m else None
     for note in notes:
-        if m and note.endswith(".md") and note.startswith(m.group(1) + "-"):
-            return True
-        stem = _note_stem(note)
-        if stem is None:
+        if not note.endswith(".md"):
             continue
-        if stem in _names_of(artifact):
+        stem = _note_stem(note)
+        if stem is not None:
+            if stem in _names_of(artifact):
+                return True
+            if prefix is not None and note.startswith(prefix):
+                return True
+            continue
+        if prefix is None or not note.startswith(prefix):
+            continue
+        if _plain_stem(note) in _names_of(artifact):
+            return True
+        if _front_matter_names(note_dir, note, artifact):
             return True
     return False
 
@@ -178,7 +260,7 @@ def report(vault: Path, data_dir: str = DATA_DIR) -> dict:
                 continue
             dated += 1
             rel = f"{d}/{name}" if d else name
-            if has_sibling_note(name, notes):
+            if has_sibling_note(name, notes, vault / d):
                 continue
             if name.endswith(STORE_EXTS):
                 if not has_capture_stamp(vault / rel):
