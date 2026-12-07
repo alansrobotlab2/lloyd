@@ -3003,8 +3003,15 @@ def test_the_claim_audit_weight_why_reports_a_measured_extraction():
 
     Both figures are required, not just the good one: precision is 1.0 over 11
     proposals and recall is 0.1279. Quoting only the precision would advertise an arm
-    whose real limitation is that it sees about one stated claim in eight, and this
-    field is the reason the arm stays at weight 0.0.
+    whose real limitation is what the 0.1279 is NOT — and #4929's adjudication
+    (backlog/data/claim-audit-gold-adjudication-2026-12-06.md) is what settled that:
+    the misses split 31 extractor-gap to 44 correct-rejection, so 0.1279 is a share of
+    a gold that includes 44 assertions this kind does not propose at all. The earlier
+    wording of this sentence restated 0.1279 as how much of what a run states the arm can
+    see, which is the refuted reading; #4975 removed that sentence from the arm and from
+    this docstring together, because leaving it in the node that guards the arm would keep
+    the refuted claim on file. The only place it may still appear in this file is the
+    assertion below that refuses it. This field is why the arm stays at weight 0.0.
     """
     why = EII.CLAIM_AUDIT_INSTRUMENT.weight_why
     assert "is owed a hand-labelled sample" not in why, why
@@ -3021,6 +3028,128 @@ def test_the_claim_audit_weight_why_reports_a_measured_extraction():
     assert EII.CLAIM_AUDIT_INSTRUMENT.averageable is False, (
         "measuring precision does not make the arm averageable; #4263 ruled it "
         "reported-never-averaged and #4169's weights sum to 1.0")
+    # #4975: the refuted reading of the same number must not come back. "About one
+    # stated claim in eight" restated raw recall as a capability, which #4929's
+    # adjudication refuted; a re-word that left the sentence out by luck would let it
+    # be pasted back by the next round that read the 0.1279 alone.
+    assert "one stated claim in eight" not in why, why
+    assert EII.CLAIM_AUDIT_INSTRUMENT.consumer is None, (
+        "reported-never-averaged is also a consumer claim: #4263 left it with no "
+        "consumer, and this item's acceptance keeps it that way")
+
+
+#: The adjudication note #4929 produced, cited by the arm's own wording.
+CLAIM_AUDIT_ADJUDICATION = "claim-audit-gold-adjudication-2026-12-06.md"
+
+#: The vault the labels file and the cited note live in. Resolved through
+#: `app.paths.vault_root()` — the same handle `automod_vault_land` validates against, and
+#: what `tests/conftest.py` points at the real vault for — rather than a literal
+#: `~/obsidian`, so a run against a copied vault reads its own bytes.
+from app.paths import vault_root as _vault_root  # noqa: E402
+
+VAULT = _vault_root()
+
+
+def test_the_claim_audit_weight_why_states_the_adjudicated_miss_split():
+    """Clause 3: raw recall is not a capability measure, and the arm must say why.
+
+    The three figures are one arithmetic, so they are asserted as a set: over the 86
+    gold assertions the extractor found 11 (0.1279); adjudicating the 75 misses found 44
+    of them outside the kind's referent, which leaves 42 legitimately-extractable
+    assertions (0.2619) and caps recall at 42/86 = 0.4884 on this gold however good an
+    extractor became. An arm carrying 0.1279 without those is the sentence that got
+    refuted, because 0.1279 alone reads as "the extractor is weak".
+    """
+    why = EII.CLAIM_AUDIT_INSTRUMENT.weight_why
+    assert "31" in why and "44" in why, (
+        "the adjudicated split over the 75 misses is what re-numbers the recall: " + why)
+    assert "0.2619" in why, why          # 11 / 42 legitimately-extractable
+    assert "0.4884" in why, why          # 42 / 86 hard ceiling on this gold
+    assert "42" in why and "75" in why, (
+        "the denominators the figures are over must travel with them: " + why)
+    assert "11 of the 86" in why, \
+        "0.1279 must stay stated as 11 of 86, the sums the score run prints: " + why
+
+
+def test_the_claim_audit_weight_why_states_the_golds_population_coverage():
+    """Clause 4: the gold is one population, verified against the gold's own bytes.
+
+    Read from the labels file rather than asserted as prose: `population` is a field on
+    every row, so "30 of 30 worker, zero user" is a count a reader can redo, and a
+    weight_why that said otherwise would fail here instead of lying quietly. The three
+    populations are `app.claim_trace_audit.POPULATIONS`, imported not restated.
+    """
+    import json as _json
+
+    from app.claim_trace_audit import POPULATIONS
+
+    labels = VAULT / "backlog" / "data" / CLAIM_AUDIT_LABELS
+    if not labels.is_file():
+        pytest.skip(f"{labels} is not on this machine's vault")
+    rows = [_json.loads(line) for line in
+            labels.read_text(encoding="utf-8").splitlines() if line.strip()]
+    populations = [row.get("population") for row in rows]
+    assert len(rows) == 30, len(rows)
+    assert set(populations) == {"worker"}, \
+        f"the arm's population sentence is only true while the gold is all one: {set(populations)}"
+    assert POPULATIONS == ("user", "worker", "unattributed"), POPULATIONS
+
+    why = EII.CLAIM_AUDIT_INSTRUMENT.weight_why
+    assert "worker" in why and "user" in why, why
+    assert "30 of 30" in why, \
+        "the coverage gap has to be stated as a count, not as an adjective: " + why
+    assert "zero user" in why.lower(), \
+        f"the sentence must say what the pooled rate does not cover: {why}"
+
+
+def test_the_claim_audit_weight_why_cites_the_adjudication_note_beside_the_labels():
+    """Clause 5: the note is cited, and it is the note the figures came from.
+
+    A citation to a file that does not exist is how a figure becomes unfalsifiable
+    again, so the path is checked to resolve in the vault — same route
+    `tests/test_harness_doc_claims.py` takes for a doc's artifact path. The existing
+    assertions already pin the labels file; this one adds the note and refuses a
+    weight_why that quotes 31/44 from nowhere.
+    """
+    why = EII.CLAIM_AUDIT_INSTRUMENT.weight_why
+    assert CLAIM_AUDIT_ADJUDICATION in why, why
+    note = VAULT / "backlog" / "data" / CLAIM_AUDIT_ADJUDICATION
+    assert note.is_file(), f"weight_why cites a note that is not in the vault: {note}"
+    note_text = note.read_text(encoding="utf-8")
+    for figure in ("31", "44", "0.2619", "0.4884", "0.1279"):
+        assert figure in note_text, \
+            f"the arm quotes {figure} from {CLAIM_AUDIT_ADJUDICATION}, which does not " \
+            f"carry it — the citation would be decorative"
+
+
+def test_the_claim_audit_figures_are_what_the_extractor_prints_on_this_gold():
+    """Clause 2, across the boundary: the arm's numbers are `score_labels`' numbers.
+
+    `weight_why` claims precision and recall "as the score run prints them". The only
+    honest check is to run the scorer over the same gold in-process and do the summing
+    the printed report leaves to the reader (there is no pooled key: tp and fn are added
+    across the four kinds by hand, which is exactly where a stale figure hides). This
+    node therefore fails if the extractor changes under the arm, or if the arm's figures
+    are restated from a note instead of measured — and it is read-only:
+    `score_labels` compares proposals to labels and writes nothing.
+    """
+    from app.claim_trace_audit import KINDS, score_labels
+
+    labels = VAULT / "backlog" / "data" / CLAIM_AUDIT_LABELS
+    if not labels.is_file():
+        pytest.skip(f"{labels} is not on this machine's vault")
+    per = score_labels(labels)["kinds"]
+    tp = sum(per[k]["tp"] for k in KINDS)
+    fp = sum(per[k]["fp"] for k in KINDS)
+    fn = sum(per[k]["fn"] for k in KINDS)
+    assert (tp, fp, fn) == (11, 0, 75), \
+        f"the printed sums the arm quotes are 11 proposals, 0 false, 75 misses: {(tp, fp, fn)}"
+    assert tp / (tp + fp) == 1.0
+    assert round(tp / (tp + fn), 4) == 0.1279
+
+    why = EII.CLAIM_AUDIT_INSTRUMENT.weight_why
+    assert "0.1279" in why and "1.0" in why and "11" in why, (
+        "the arm must state what this run prints: " + why)
 
 
 def test_the_claim_audit_comment_no_longer_claims_one_command_or_a_missing_arm():

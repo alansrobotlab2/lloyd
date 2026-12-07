@@ -1449,9 +1449,15 @@ CLAIM_AUDIT_INSTRUMENT = Instrument(
                "backlog/data/claim-audit-labels-2026-12-03.jsonl: 1.0 on all 11 "
                "assertions the extractor proposed, with recall 0.1279 — 11 of the 86 "
                "assertions those same responses state (claim-audit-labels-2026-12-03.md). "
-               "So it detects cleanly and sees about one stated claim in eight, which "
-               "makes its contradicted rate a floor on observed fabrication rather than "
-               "a share of all of it. Nothing gates on it",
+               "That 0.1279 is NOT a capability figure: adjudicating the 75 misses "
+               "(backlog/data/claim-audit-gold-adjudication-2026-12-06.md) splits them "
+               "31 extractor-gap to 44 correct-rejection, because 44 of the 86 labels are "
+               "not what this kind proposes at all — so recall over the 42 "
+               "legitimately-extractable assertions is 0.2619 and this gold caps recall at "
+               "0.4884 however good an extractor got. The gold is also 30 of 30 rows of "
+               "population `worker` against POPULATIONS user/worker/unattributed, so the "
+               "pooled rate carries zero user-row coverage. What survives is a floor on "
+               "observed fabrication, not a share of all of it. Nothing gates on it",
     cadence_days=1,
     hand_run_by_ruling=False,
     scheduled_by="autonomy/109-behaviour-exhibit-daily.md",
