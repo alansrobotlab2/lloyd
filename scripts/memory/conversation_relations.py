@@ -1005,6 +1005,18 @@ def parse_classification(text: str) -> Optional[dict]:
     # `orient_relation`, which every caller routes a verdict through before it is
     # written (#4914 clause 3).
     if rel_type not in VALID_RELATION_TYPES:
+        # The fold used to be mute, which is what made the fold rate unmeasurable:
+        # #4872's owed-check ruling keeps it and refuses to widen the vocabulary,
+        # reopening that question "only on a measured fold rate" — a condition no
+        # run record could answer. One stdout line here is the countable event; the
+        # denominator is the `Classified: N/M` total `cmd_classify` already prints
+        # into the same record. It sits at THIS gate and nowhere else, so the line
+        # means exactly one thing: the model invented a verb. An absent or empty
+        # `type` was defaulted a line above, and a legacy spelling like
+        # `depends-on` was repaired there too — neither reaches this print, so a
+        # silent nightly is "no invented verb", not "no answer". (#4940)
+        print(f"  [classify] rejected type '{rel_type}' is outside "
+              f"VALID_RELATION_TYPES — folded to '{DEFAULT_RELATION_TYPE}'")
         rel_type = DEFAULT_RELATION_TYPE
 
     confidence = _classification_confidence(parsed)

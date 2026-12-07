@@ -4861,3 +4861,134 @@ def test_the_content_date_read_lives_in_the_command_and_not_in_the_orient_seam(
     assert "_content_date_pair" in command_calls, (
         "clause 1: the correction command must CALL the content-date resolver — "
         "prose in its docstring naming it is not the branch")
+
+
+# ── #4940: the out-of-vocabulary fold names the verb it rejected ─────────────
+
+def test_an_invented_type_prints_the_verb_the_fold_replaced(cr, capsys):
+    """Clause 1: a non-empty Stage-2 type outside `VALID_RELATION_TYPES` still
+    returns `related_to`, and the fold now says so on one line naming both verbs.
+
+    The line exists for one reason. #4872's owed-check ruling (run
+    `20261206_174326_owedcheck_87c1`) keeps the fold and refuses to widen
+    `VALID_RELATION_TYPES`, reopening the widening question "only on a measured
+    fold rate" — a condition nothing could falsify, because the vocabulary gate in
+    `parse_classification` printed nothing while the batch's denominator already
+    reaches the nightly #51 run record as `Classified: N/M`. Fold lines counted in
+    that record against its own total ARE the rate. This node pins the line that
+    makes them countable; the vocabulary, the default and the prompt are untouched.
+    """
+    got = cr.parse_classification(json.dumps(
+        {"type": "uses", "reason": "the note cites the tool", "confidence": 0.9}))
+
+    assert got["type"] == cr.DEFAULT_RELATION_TYPE == "related_to", got
+    lines = [ln for ln in capsys.readouterr().out.splitlines() if ln.strip()]
+    assert len(lines) == 1, f"the fold must print exactly one line, got {lines}"
+    assert "'uses'" in lines[0], f"the rejected verb is unnamed: {lines[0]}"
+    assert "'related_to'" in lines[0], f"the fallback is unnamed: {lines[0]}"
+
+
+def test_a_type_inside_the_vocabulary_prints_no_fold_line(cr, capsys):
+    """Clause 2: the print sits at the vocabulary gate and nowhere else, so a
+    verdict the gate accepts is silent.
+
+    The two replies are the two ways an accepted answer arrives. `depends_on` is
+    already the store's canonical spelling and reaches the gate unchanged;
+    `depends-on` is the legacy spelling that `canonical_edge_type` repairs a line
+    EARLIER, before the gate, which is the #1161 fold that must stay silent — a
+    print up there would count repaired spellings as rejections and inflate the
+    very rate #4872's reopen-condition reads. The repaired case is therefore this
+    node's falsifier for the print's placement, not a restatement of the first.
+    `parse_classification` prints nothing else, so an empty capture is the exact
+    assertion here rather than a substring one.
+    """
+    for raw, want in (("depends_on", "depends_on"), ("depends-on", "depends_on")):
+        got = cr.parse_classification(json.dumps(
+            {"type": raw, "reason": "r", "confidence": 0.9}))
+        assert got["type"] == want, raw
+        assert capsys.readouterr().out == "", (
+            f"an accepted answer ({raw!r}) must not print a fold line")
+
+
+def test_the_folded_verdict_keeps_the_three_key_reply_shape(cr):
+    """Clause 3: the fold changes the VALUE of `type` and nothing else — the
+    returned dict stays exactly `type`, `reason`, `confidence`.
+
+    No marker key is added to record that a fold happened. `cmd_classify` writes
+    those three fields onto the proposals row, so a fourth key would be persisted
+    against the edge and would break the exact-dict assertions this file already
+    holds at :3925, :3931 and :4140. The fold's record is the printed line and
+    nothing in the returned shape, which is why this node asserts the whole dict
+    instead of only its keys.
+    """
+    got = cr.parse_classification(json.dumps(
+        {"type": "uses", "reason": "the note cites the tool", "confidence": 0.9}))
+
+    assert got == {"type": "related_to",
+                   "reason": "the note cites the tool",
+                   "confidence": 0.9}, got
+    assert set(got) == {"type", "reason", "confidence"}, list(got)
+
+
+def test_an_empty_or_missing_type_folds_above_the_gate_and_stays_silent(cr, capsys):
+    """Clause 4: an empty or absent `type` is defaulted before the vocabulary gate,
+    so it returns `related_to` and prints no fold line.
+
+    That distinction is what the counted rate means: a nightly with no fold line is
+    "the model invented no verb", not "the model answered nothing".
+    `canonical_edge_type("")` returns the empty string and the `or
+    DEFAULT_RELATION_TYPE` on the same line supplies the default one step ahead of
+    the gate, so both replies below reach the same verdict a rejected verb reaches
+    while printing nothing. A print moved up to that default would fail here.
+    """
+    for body in ({"type": "", "reason": "r", "confidence": 0.9},
+                 {"reason": "r", "confidence": 0.9}):
+        got = cr.parse_classification(json.dumps(body))
+        assert got["type"] == "related_to", body
+        assert capsys.readouterr().out == "", (
+            f"the default for an absent type is not the vocabulary gate: {body}")
+
+
+def test_the_fold_line_and_the_classified_total_share_one_run_record(
+        cr, tmp_path, monkeypatch, capsys):
+    """Clause 1's process boundary: a fold line is a rate only if the nightly #51
+    record carries it in the SAME stdout stream as its `Classified: N/M` total.
+
+    `parse_classification` answers to `classify_relationship`, an HTTP client whose own
+    error line goes to stderr, so the new print crosses the CLI's stdout into whatever
+    the scheduler captures — the boundary the code graph cannot see. Two pairs run
+    through `main`: one answers an invented verb, one a verb that is in the
+    vocabulary. ONE fold line across a two-row batch is what makes the count folds
+    rather than rows, and the folded pair still lands as `related_to` classified by
+    the LLM, so numerator and denominator describe the same pairs.
+    """
+    folded = _batch_proposal("arxiv", "discord", tmp_path)
+    kept = _batch_proposal("songsee", "pokemon-player", tmp_path)
+    props = _stage2_batch(cr, tmp_path, monkeypatch, [folded, kept])
+    _scripted_llm(monkeypatch, cr, {
+        "skills/arxiv/SKILL.md": json.dumps(
+            {"type": "uses", "reason": "the note cites the tool",
+             "confidence": 0.9}),
+        "skills/songsee/SKILL.md": json.dumps(
+            {"type": "related_to", "reason": "opened together",
+             "confidence": 0.6})})
+    monkeypatch.setattr(sys, "argv", ["conversation_relations.py", "--classify"])
+
+    cr.main()
+
+    out = capsys.readouterr().out
+    fold_lines = [ln for ln in out.splitlines() if "folded to" in ln]
+    assert len(fold_lines) == 1, (
+        f"one invented verb across two pairs means exactly one fold line: {out}")
+    assert "'uses'" in fold_lines[0], fold_lines[0]
+    assert "'related_to'" in fold_lines[0], fold_lines[0]
+    assert "Classified: 2/2" in out, (
+        "the denominator is not in the same stream as the fold line, so the two "
+        "cannot be divided into a rate")
+
+    rows = {r["source"]: r for r in json.loads(props.read_text())["proposals"]}
+    folded_row = rows["skills/arxiv/SKILL.md"]
+    assert folded_row["type"] == "related_to", folded_row
+    assert folded_row["classification_source"] == "llm", (
+        "the pair whose verb was rejected was not stored as a classified row, so a "
+        "fold line would not be a subset of the classified total")
