@@ -1607,7 +1607,7 @@ def test_the_flap_count_reads_the_whole_window_not_the_last_200_rows(tmp_path):
 
 
 # ── #2221: the three alert-state fields answer on THIS construction ─────────
-# `_fake_guardian` above (tests/test_guardian_rollback.py:581) is the reason #2221
+# `_fake_guardian` above (line 581 of this file) is the reason #2221
 # needed a class-level default at all: it builds a Guardian with `Guardian.__new__`
 # and hand-assigns the ~12 attributes its routing scenario reads. When the two
 # service-down fields first landed as `__init__`-only assignments, the two routing
@@ -2099,7 +2099,7 @@ def test_the_health_vocabulary_is_per_endpoint(monkeypatch):
 # way for the hours and the other for the minutes, and cannot pass by accident.
 #
 # The three names this section needs are imported HERE, not in the header, because
-# a comment further down this file cites `tests/test_guardian_rollback.py:581` — the
+# a comment further up this file cites line 581 of this file — the
 # last line of `_fake_guardian`'s docstring — and two lines added to the header
 # would leave that citation pointing past the line it means. Verified by text rather
 # than by a line number, which is the thing at risk here: at the base commit

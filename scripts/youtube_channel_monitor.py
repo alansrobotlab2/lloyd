@@ -152,23 +152,23 @@ TMP_CLONES = os.path.expanduser("~/.cache/ai-engineer-clones")
 
 # ── Vault durability (#4015) ───────────────────────────────────────────────
 #
-# Writing a note is not the same as keeping one. An enrichment note that only
-# exists on disk has no history, and three live routes delete an untracked vault
-# file: the guardian's `git stash push -u` and `git clean -fd -- <paths>`
-# (agent-services/guardian/rollback.py:209, :221) and a refused
-# `automod_vault_land` (#3375's `_kept_when_untracked` spares only what it
-# arming covers). Six notes died that way — `knowledge/github/siyan-zhao-OPSD.md`,
-# `-thunlp-OPD.md`, `-StellarCurtain-OPDArena.md` (bundle oAtwkQg4ijI),
-# `-runpod-flash.md`, `-runpod-flash-examples.md` (XczFLWEntiE) and
-# `knowledge/papers/modular-modular.md` (7BcQdtRA3Tc) — and none of them can be
-# recovered, because `git log --all -- <path>` is empty for all six: git never
-# held a copy, so no revert and no stash can give one back. The Obsidian Sync log
-# is the only surviving witness that those files ever existed.
+# An enrichment note that only exists on disk has no history, and one live route
+# can delete it: `ob sync`, bidirectional per its own gate comment and run as
+# `agent-obsidian-sync`, applies a remote-side deletion here with zero git trace.
+# Two others are ruled out, each with a reason: the guardian's stash/clean pair
+# (`preserve_evidence`, `restore_tree`) acts on `policy.REPO` — the code tree —
+# and its clean is scoped to `CLEAN_PATHS`; a refused `automod_vault_land` reverts
+# only what its arming covers, `autonomy/` and `skills/` (`ARMING_PATH_PREFIXES`,
+# #3375), leaving `knowledge/` on disk. Six notes are already gone and none is
+# proven taken by a route above: `knowledge/github/siyan-zhao-OPSD.md`,
+# `-thunlp-OPD.md` and `-StellarCurtain-OPDArena.md` (bundle oAtwkQg4ijI),
+# `-runpod-flash.md` and `-runpod-flash-examples.md` (XczFLWEntiE), and
+# `knowledge/papers/modular-modular.md` (7BcQdtRA3Tc). `git log --all -- <path>`
+# is empty for all six — git never held a copy, so the Sync log is their only
+# surviving witness.
 #
-# The nightly `pre-flight … (unattributed dirty state)` commit normally sweeps a
-# fresh note in within a day, so the exposure is the window between the write and
-# that sweep — which is exactly where the six died. Closing it means putting the
-# note in history at the instant it is written.
+# The nightly `pre-flight … (unattributed dirty state)` sweep normally commits a
+# fresh note within a day; all six died in that write-to-sweep window.
 #
 # `scripts/util/vault-commit.sh` is the route, not a bare `git add`/`git commit`:
 # that door carries the #341 branch guard (never commit a stranded HEAD), the

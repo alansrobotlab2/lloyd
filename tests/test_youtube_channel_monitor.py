@@ -840,9 +840,9 @@ def test_the_backfill_reads_bundles_on_disk_and_only_completed_videos(monkeypatc
 # What killed them is the window between the write and the nightly
 # `pre-flight … (unattributed dirty state)` sweep, which commits a fresh note
 # within a day by way of a whole-tree `git add`. For that day the file is
-# untracked, and an untracked file is exactly what
-# `git stash push -u` (agent-services/guardian/rollback.py:209) and
-# `git clean -fd -- <paths>` (:221) remove.
+# untracked, so whatever takes it away is the last word about it. Which routes can and
+# cannot is recorded once in the Vault durability block of
+# `scripts/youtube_channel_monitor.py`; #4939 deleted the guardian-stash blame here.
 #
 # The boundary is python → bash → the git index, and the claim is about what a
 # later reader finds in history, so every test here runs the real
@@ -1012,7 +1012,7 @@ def test_a_github_note_is_tracked_the_moment_clone_and_note_returns(vault_repo, 
     assert note.is_file()
     assert _vault_tracked(vault_repo, note), (
         f"{_vault_rel(vault_repo, note)} is on disk but not in git: while it is "
-        "untracked, `git clean -fd` and `git stash push -u` delete it and nothing "
+        "untracked the sync client can take it on a remote-side deletion, and nothing "
         "can restore it, because it has no history to restore from")
     assert _vault_history(vault_repo, note), "tracked with no commit behind it"
 

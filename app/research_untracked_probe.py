@@ -30,12 +30,12 @@ script's own gate comment records that "`ob sync` is bidirectional and pushes lo
 deletions as remote ones: on 2026-09-10 and 2026-09-12 it turned two local wipes into two
 cloud wipes". A sync client applying a remote-side state to the local tree deletes a
 never-committed file and leaves zero git trace — the exact signature above. But two ruled
-out already and are not re-opened here: the automod refused-land revert has refused
-`knowledge/` paths since `0ed02062e`, and the guardian's `stash push -u` / `clean -fd`
-(`agent-services/guardian/rollback.py:208,:221`, which
-`scripts/youtube_channel_monitor.py:152-158` wrongly blames for vault deletions) run
-against `policy.REPO`, the code tree. So the probe names the candidate's state over the
-bracket and the reader, or the next round, decides. It never asserts a culprit.
+out already and are not re-opened here: the refused-land revert has kept `knowledge/` out
+of its arming since `0ed02062e` (`ARMING_PATH_PREFIXES` is `autonomy/` and `skills/`,
+#3375) and leaves every other untracked path on disk, and the guardian's
+`preserve_evidence` / `restore_tree` pair — the stash and the scoped clean — acts on
+`policy.REPO`, the code tree, which the monitor's durability block blamed until #4939. So
+the probe names state over the bracket and never asserts a culprit.
 
 What is deliberately NOT here: making the note durable at settle time (arm (b) — commit
 it, so a loss becomes a `git log` deletion). That is a different change with a different
