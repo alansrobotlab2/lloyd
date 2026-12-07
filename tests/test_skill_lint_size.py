@@ -1549,3 +1549,142 @@ def test_the_commit_identity_cite_names_the_function_that_actually_commits():
         assert '_git("commit"' in target or "_git('commit'" in target, (
             f"skill_lint.py cites the commit at vault_round.py:{n}, which reads "
             f"{target.strip()!r}")
+
+
+# ── #4962: every live pointer into vault_round.py, graded at once ────────────
+#
+# The two nodes above each pin ONE cite. That was enough when each was written, and it was
+# not enough on 2026-12-07, when a round that added ~148 lines to `vault_round.py` moved
+# `:3019`, `:2508` and `:1934` off the constructs they named and spent three of its five gate
+# reds on it — each red reported as a lint or a guard failing somewhere else, because the
+# failure is in a DIFFERENT file from the edit that caused it. This node is the missing rung:
+# it reads the pointers out of the two files that make them and grades all of them.
+
+#: What each live citation into `vault_round.py` claims to point at, keyed by the number the
+#: citing comment names. The claim is the point: a new citation has to be registered here with
+#: its construct, which is what makes a pointer that drifts fail LOUDLY at the cite rather than
+#: quietly as somebody else's assertion. Narrative numbers inside docstrings — "`:2474` was a
+#: stderr print", in the node above — are history, not pointers, and are deliberately absent:
+#: a sweep that graded those would fail the first time a note honestly describes a line it
+#: moved, which teaches nobody to trust the suite.
+VAULT_ROUND_CITES = {
+    1934: "not a safe vault-relative path",   # protected_paths.py: the refusal of a non-relative path
+    2508: '_git("commit"',                    # skill_lint.py: where the commit actually happens
+    3019: "new_body > SKILL_BODY_CHAR_CAP",   # skill_lint.py: the growth arm
+}
+
+#: Mentions that are NOT pointers, matched by a fragment of the citing line, with why.
+#: `skill_lint.py:1085` names `vault_round.py:237` to illustrate that the cite was wrong the
+#: day it was written — 237 is `CONTRACT_PATHS`'s `#:` comment line and the def is at 238 — and
+#: grading it would pin a comment whose subject is that a number is dead. `#4962` clause 5 named
+#: `:237` alongside the two live cites as if it were a pointer to re-point; it is not one, and
+#: the census diff moved line 237 either way, so nothing was left behind. Recorded on the item.
+VAULT_ROUND_CITES_NARRATIVE = {
+    "was already wrong the day it was written":
+        "an example of a dead cite, not a cite: it says in its own sentence that :237 is a "
+        "`#:` comment line and `CONTRACT_PATHS` is defined at 238",
+}
+
+#: Cites whose target a diff legitimately MOVED, as `{number: "why, and what it names now"}`.
+#: Empty today, and that is the whole pin: an insertion into this file leaves every pointer
+#: behind unless someone writes down that it did not.
+#:
+#: The convention this enforces is the one #4962 followed — add at the foot of the file, and
+#: reach a dict literal inside a function with a `**` splat on an existing line — which is why
+#: the census advisory is the last block in `vault_round.py` and enters `_land` as two splats
+#: rather than as new key lines. A file that ~60 notes cite by number is a file whose line
+#: numbers are an interface.
+VAULT_ROUND_CITES_MOVED: dict[int, str] = {}
+
+_CITING_FILES = ("scripts/skill_lint.py", "app/harness/protected_paths.py")
+
+
+def _all_vault_round_cites() -> list[tuple[str, int]]:
+    """Every live `vault_round.py:<N>` pointer made by the two modules that cite the door.
+
+    Mentions listed in `VAULT_ROUND_CITES_NARRATIVE` are dropped, so the answer is "pointers a
+    reader would follow", not "occurrences of a shape".
+    """
+    import re
+    found = []
+    for rel in _CITING_FILES:
+        lines = (ROOT / rel).read_text(encoding="utf-8").splitlines()
+        for i, line in enumerate(lines):
+            # The qualification of a cite is usually the NEXT line of the same comment —
+            # "sends the round to a / line number, and that number was already wrong" — so the
+            # marker is looked for in a short window, not one line. Three lines is enough for
+            # that sentence and too short to swallow an unrelated live pointer.
+            window = "\n".join(lines[i:i + 3])
+            if any(mark in window for mark in VAULT_ROUND_CITES_NARRATIVE):
+                continue
+            found.extend((rel, int(m.group(1)))
+                         for m in re.finditer(r"vault_round\.py:(\d{2,5})", line))
+    return found
+
+
+def test_a_narrative_mention_is_not_mistaken_for_a_pointer():
+    """The exclusion has to be reachable, or it is just a hole in the sweep.
+
+    One node on the side so the marker cannot silently stop matching: if the comment at
+    `skill_lint.py:1085` is reworded, its cite becomes a pointer in this node's eyes and this
+    node fails first, with the reason, instead of the sweep failing over a line 237 that holds
+    a `#:` comment.
+    """
+    text = (ROOT / "scripts" / "skill_lint.py").read_text(encoding="utf-8")
+    assert "`scripts/automod/vault_round.py:237`" in text, (
+        "the narrative cite this node excludes is gone or reworded: re-ground "
+        "VAULT_ROUND_CITES_NARRATIVE")
+    for mark, why in VAULT_ROUND_CITES_NARRATIVE.items():
+        assert mark in text, f"the exclusion marker {mark!r} no longer matches anything: {why}"
+
+
+def test_every_live_citation_into_vault_round_resolves():
+    """#4962 clause 5: the three cites in `skill_lint.py` and the one in `protected_paths.py`.
+
+    Three checks over one table. A pointer must be REGISTERED (so an unregistered new cite
+    fails here instead of in a stranger's red), must LAND ON ITS CONSTRUCT (the repair is always
+    by construct, never by arithmetic), and must point at a line the diff did not MOVE — the
+    last of these is the class that cost the refused round three gate runs, and it is invisible
+    to every node in the file the pointer lives in.
+    """
+    cites = _all_vault_round_cites()
+    assert cites, "neither module cites `vault_round.py` any more: re-ground this node"
+    for rel, n in cites:
+        assert n in VAULT_ROUND_CITES, (
+            f"{rel} cites vault_round.py:{n} and this node does not know what it names. "
+            "Add the number and its construct to VAULT_ROUND_CITES — a pointer nobody can "
+            "say the target of is a pointer nobody can keep.")
+        construct = VAULT_ROUND_CITES[n]
+        target = _vault_round_line(n)
+        assert construct in target, (
+            f"{rel} cites {construct!r} at vault_round.py:{n}, which reads "
+            f"{target.strip()!r}. Re-point the cite to the line that holds the construct — "
+            "in this checkout that is `git grep -nF` for the construct, not arithmetic on "
+            "the old number.")
+
+
+def test_an_insertion_leaves_no_citation_into_vault_round_behind():
+    """The shift itself, not just the landing: a cited line's bytes may not change silently.
+
+    Compares each cited line with the same line number in `HEAD`'s copy. Equal means the diff
+    added nothing above it; unequal means a pointer now names a different construct and someone
+    has to say so in `VAULT_ROUND_CITES_MOVED`, which is empty until they do. The comparison is
+    against `HEAD`, so on a clean checkout with no pending change to either file the node is a
+    tautology — which is fine and intended: it is the diff that is being watched, and an
+    unchanged tree is exactly the case where nothing needs watching.
+    """
+    import subprocess
+    base = subprocess.run(["git", "-C", str(ROOT), "show",
+                           "HEAD:scripts/automod/vault_round.py"],
+                          capture_output=True, text=True)
+    assert base.returncode == 0, base.stderr
+    base_lines = base.stdout.splitlines()
+    for _rel, n in _all_vault_round_cites():
+        if n in VAULT_ROUND_CITES_MOVED:
+            continue
+        assert _vault_round_line(n) == base_lines[n - 1], (
+            f"vault_round.py:{n} — cited by {_rel} as naming "
+            f"{VAULT_ROUND_CITES[n]!r} — held {base_lines[n - 1].strip()!r} at HEAD and now "
+            f"holds {_vault_round_line(n).strip()!r}. Either move the addition below the cited "
+            "lines (the convention: append at the foot, and enter an existing dict literal "
+            "with a `**` splat), or record the move in VAULT_ROUND_CITES_MOVED with why.")

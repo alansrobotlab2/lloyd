@@ -2945,3 +2945,148 @@ def test_a_declaration_silences_the_class_before_the_file_it_names_exists(tmp_pa
     assert loud.run("--strict")[0] == 2, (
         "the undeclared leg must still be what a strict run refuses on — that is the half that "
         "keeps a NEW producer from being mistaken for the two settled here")
+
+
+# ── DOC_SKILL_CENSUS (#4962): the doc's two hand-typed figures, re-derived ────
+#
+# `architecture/autonomy-jobs.md` states how many `skill_name:` values and how many
+# id-prefixed task files the board holds, and both figures are typed by hand. The node that
+# re-derives them (`tests/test_autonomy_jobs_doc_claims.py::
+# test_the_orphan_skill_claim_still_matches_the_live_board`) carries `@live_vault` and is
+# deselected by the gate's `TESTS_MARK_EXPR`, so a landing could — and three times did
+# (#4727, #4737, #4917) — put a task file on the board and leave the sentence behind for the
+# nightly to find. These nodes are gate-visible on purpose: the check that replaces the
+# nightly-only one must run in the harness that ships changes, which is the whole argument of
+# `test_the_store_redirect_still_reaches_both_readers` above applied to a second class.
+#
+# Every node below takes its figures from the fixture rather than from the live doc, and none
+# of them reads `~/obsidian`: the live pair is asserted where a live pair is honest, in the
+# `@live_vault` node named above, and a gate-visible node that graded the shared vault would
+# be the same instrument the item exists to fix.
+
+def _census_doc(tmp_path: Path, ids, *, stated_declared: int, stated_files: int,
+                wrap: bool = False, sentence: bool = True) -> Path:
+    """A membership doc in the live doc's shape, with the census sentence spelled into it.
+
+    The tables come from `_membership_doc`, because `doc_membership_warnings` parses them
+    first and returns early on a doc whose headings it cannot find — a fixture without them
+    would exercise the unchecked path while claiming to grade the census. The sentence is the
+    live doc's wording; `wrap=True` breaks it after `across the` exactly as the markdown does
+    at `architecture/autonomy-jobs.md:1244-1245`, and `sentence=False` leaves it out, which is
+    the shape that must come back unchecked rather than in sync.
+    """
+    holder = tmp_path / "cd"
+    holder.mkdir(parents=True, exist_ok=True)
+    doc = _membership_doc(holder, functions=tuple(ids), tiers=tuple(ids))
+    text = doc.read_text(encoding="utf-8")
+    head = f"`skill_name` returns {stated_declared} values "
+    tail = f"across the {stated_files} id-prefixed task files (measured 2026-12-07)."
+    line = f"{head}{tail}" if not wrap else f"{head}\n{tail}"
+    d = tmp_path / "autonomy-jobs.md"
+    d.write_text(text + ("\n\n## The census\n\n" + line + "\n" if sentence else "\n"),
+                 encoding="utf-8")
+    return d
+
+
+def _census_board(tmp_path: Path, ids) -> Path:
+    """A board of `ids` where every job names a DIFFERENT skill.
+
+    Distinct on purpose: a board whose files all declare `heartbeat` re-derives one declared
+    value however many files it holds, which would let a fixture for "3 files, 3 values" pass
+    against a counting rule that ignored the `skill_name:` line entirely.
+    """
+    lint = Linter(tmp_path)
+    for i in ids:
+        lint.add(f"{i}-job.md", id=i, name=f"job {i}", status="draft", frequency="daily",
+                 skill_name=f"skill-{i}")
+    return lint.autonomy_dir
+
+
+def test_doc_skill_census_line_carries_stated_and_live_figures(tmp_path, monkeypatch):
+    """Clause 3: one line, both numbers, into the warning set the doc checks already use.
+
+    Called through `doc_membership_warnings` rather than the CLI because that is the function
+    the clause names and the one both real callers use. The store is redirected, as the
+    `test_the_store_redirect_still_reaches_both_readers` rule above requires, so this is also
+    the node that proves emitting the line appends no journal row.
+    """
+    journal = _redirect_journal(tmp_path, monkeypatch)
+    vt = _load_linter()
+    board = _census_board(tmp_path, (40, 41, 42))
+    doc = _census_doc(tmp_path, (40, 41, 42), stated_declared=2, stated_files=3)
+
+    warns = vt.doc_membership_warnings(board, doc)
+    hits = [w for w in warns if w.startswith("DOC_SKILL_CENSUS:")]
+    assert len(hits) == 1, f"expected exactly one census line, got: {warns}"
+    line = hits[0]
+    assert "returns 2 values across the 3 id-prefixed task files" in line, line
+    assert "3 declared values across 3" in line, line
+    assert "autonomy-jobs.md" in line, line
+    assert ".md: " not in line, (
+        f"the line must not contain the substring the file-level warnings are located by: {line}")
+    assert not journal.exists(), (
+        "emitting a census warning appended to the drift journal, which is `report_at_filing`'s "
+        "store: a second writer would put linter rows among the task creates")
+
+
+def test_doc_skill_census_costs_a_non_strict_run_nothing_and_a_strict_run_exit_2(tmp_path):
+    """The exit-code half: the line rides the same set as DOC_MEMBERSHIP and DRIFT_UNCLOSED.
+
+    Report-only means exactly this — a doc that lags the board costs an ordinary lint nothing,
+    and only `--strict`, the rung the nightly and the gate's own linter step use, turns it into
+    a status. Asserting `0` here is what keeps a later hand from tightening it into a refusal:
+    a task file withheld by its own documentation is the failure this item rules out by name.
+    """
+    root = tmp_path / "drift"
+    root.mkdir()
+    board = _census_board(root, (40, 41, 42))
+    doc = _census_doc(root, (40, 41, 42), stated_declared=2, stated_files=3)
+    plain = subprocess.run([sys.executable, str(SCRIPT), "--autonomy-dir", str(board),
+                            "--jobs-doc", str(doc)], capture_output=True, text=True, timeout=60)
+    out = plain.stdout + plain.stderr
+    assert "DOC_SKILL_CENSUS" in out, out
+    assert plain.returncode == 0, f"a stale census must not fail an ordinary lint: {out}"
+    strict = subprocess.run([sys.executable, str(SCRIPT), "--autonomy-dir", str(board),
+                             "--jobs-doc", str(doc), "--strict"],
+                            capture_output=True, text=True, timeout=60)
+    assert strict.returncode == 2, strict.stdout + strict.stderr
+    under = (strict.stdout + strict.stderr).split("structural warning(s):", 1)
+    assert len(under) == 2 and "DOC_SKILL_CENSUS" in under[1], (
+        f"the line is printed outside the structural warning block: {strict.stdout}")
+
+
+def test_doc_skill_census_agreement_is_silent_and_absence_is_unchecked(tmp_path, monkeypatch):
+    """The two shapes that must print nothing — and the difference between them is the point.
+
+    An agreeing pair prints nothing because there is nothing to fix. A doc with no census
+    sentence prints nothing for the OPPOSITE reason: the check could not run, and `skill_census`
+    answers `unchecked`. A caller that printed on `status != "ok"` would scream at every fixture
+    doc in this file; one that treated `unchecked` as `ok` would call a doc whose sentence was
+    deleted a doc in sync — the false negative that let the live sentence rot behind a landing
+    in the first place, since the deleted-sentence board is indistinguishable from the
+    in-sync one by any rule that only counts matches.
+    """
+    _redirect_journal(tmp_path, monkeypatch)
+    vt = _load_linter()
+    agree = _census_doc(tmp_path / "agree", (40, 41, 42), stated_declared=3, stated_files=3)
+    board = _census_board(tmp_path / "agree", (40, 41, 42))
+    assert [w for w in vt.doc_membership_warnings(board, agree)
+            if w.startswith("DOC_SKILL_CENSUS")] == [], (
+        "a doc whose figures match its board was warned about")
+
+    mute_doc = _census_doc(tmp_path / "mute", (40, 41, 42), stated_declared=3, stated_files=3,
+                           sentence=False)
+    mute_board = _census_board(tmp_path / "mute", (40, 41, 42))
+    assert [w for w in vt.doc_membership_warnings(mute_board, mute_doc)
+            if w.startswith("DOC_SKILL_CENSUS")] == [], (
+        "a doc making no census claim was warned about; the read is unchecked, which is not a "
+        "finding — but see the clause pinned in tests/test_autonomy_task_membership_at_filing.py"
+        ": the READ must still say unchecked, never ok")
+
+    wrapped = _census_doc(tmp_path / "wrap", (40, 41, 42), stated_declared=3, stated_files=3,
+                          wrap=True)
+    wrapped_board = _census_board(tmp_path / "wrap", (40, 41, 42))
+    assert [w for w in vt.doc_membership_warnings(wrapped_board, wrapped)
+            if w.startswith("DOC_SKILL_CENSUS")] == [], (
+        "a sentence that wraps after 'across the' — which is how the live doc writes it — was "
+        "not matched, so the real census would be reported as no claim at all")

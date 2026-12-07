@@ -587,7 +587,7 @@ def dependency_claim_warnings(d: Path, jobs_doc: Path, parser=None,
 
 def doc_membership_warnings(d: Path, jobs_doc: Path,
                             parser=None) -> list[str]:
-    """DOC_MEMBERSHIP, DOC_DEPENDS and DRIFT_UNCLOSED warnings for `d` against `jobs_doc`.
+    """DOC_MEMBERSHIP, DOC_DEPENDS, DOC_SKILL_CENSUS, DRIFT_UNCLOSED warnings for `d`.
 
     Separate from `main()` so `tests/test_validate_tasks_linter.py` can assert on the
     messages over a fixture pair without running the scheduler's whole field validation over
@@ -657,6 +657,34 @@ def doc_membership_warnings(d: Path, jobs_doc: Path,
     # It is passed the text this function already read — one read of the doc for both classes,
     # which is the reason the class rides this seam at all.
     out += dependency_claim_warnings(d, jobs_doc, parser=parser, text=text)
+
+    # DOC_SKILL_CENSUS (#4962) — the third question asked of this same doc and these same
+    # task files, riding the same read for the same reason DOC_DEPENDS did: the scoping rule,
+    # the one doc read and the exit-code bound are all already settled here.
+    #
+    # The doc's orphaned-skill sentence hand-types two figures — how many `skill_name:`
+    # values and how many id-prefixed task files it counted — and the second one is a count
+    # of everything the scheduler has ever been given, so a task file arriving by ANY route
+    # rots it. The node that re-derives them carries `@live_vault` and is deselected by
+    # `scripts/automod/gate.py`'s `TESTS_MARK_EXPR`, so the gate never sees the drift; behind
+    # three landings the sentence went stale and the nightly was the first thing to notice
+    # (#4727, #4737, #4917). The figures are re-derived here through
+    # `jobs_membership.skill_census` — the doc's own sentence pattern and that node's own
+    # counting rule, both spelled once — so this line and the nightly can never disagree
+    # about what the board holds.
+    #
+    # Report-only and never a refusal, and it prints ONLY on drift: an unreadable doc, a doc
+    # with no such sentence and a board that is not a directory all come back `unchecked`,
+    # which is the reader being told the check did not run, not a clean bill. Nothing here
+    # appends a journal row — the drift journal's rows come from `report_at_filing`, and a
+    # second writer into `membership-drift.jsonl` would put fixture rows among the real
+    # ones, which is the reason `tests/test_validate_tasks_linter.py` pins this function's
+    # store reads.
+    census = getattr(jm, "skill_census", None)
+    if callable(census):
+        advisory = jm.census_advisory(census(text, Path(d)), doc=Path(jobs_doc))
+        if advisory:
+            out.append(advisory)
 
     out += drift_journal_warnings(jobs_doc, parser=parser)
     return out

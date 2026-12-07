@@ -12073,3 +12073,109 @@ def test_the_cite_door_lands_a_served_skill_holding_a_non_py_line_cite(vault):
     _stage_text(vault, py_rel, body.replace("prefs.yaml:12", "prefs.py:12"))
     assert len(_cite_errors(V.validate([py_rel])[0])) == 1, \
         "the door stopped refusing `.py` cites, so the assertions above measured a dead gate"
+
+
+# ── The census advisory on the landing door (#4962) ──────────────────────────
+#
+# `architecture/autonomy-jobs.md` hand-types two figures — how many distinct `skill_name:`
+# values and how many id-prefixed task files the board holds — and the node that re-derives
+# them carries `@live_vault`, which the gate's `TESTS_MARK_EXPR` deselects. Two of the three
+# times the sentence went stale (#4727, #4737, #4917) the task file arrived through THIS
+# function, which never reaches `report_at_filing`; the #117 land then reddened four tests at
+# its base and needed a hot fix. The linter already prints the same finding (see
+# `DOC_SKILL_CENSUS` in `tests/test_validate_tasks_linter.py`); these nodes pin that the
+# finding is also emitted by the route that actually puts a file on the board.
+#
+# Report-only by ruling. A door that refused a task file to protect a paragraph in THIS repo
+# would withhold a job in order to fix a sentence it cannot edit in the same commit — the
+# doc is not in the vault, so the lander has no route to the figures at all. Clause 4 is
+# therefore mostly assertions that nothing happened: the commit stands, no path is refused,
+# nothing is reverted, and the refusal chain in `validate()` never sees the census.
+
+CENSUS_TASK_TEXT = "---\nid: 2\nstatus: draft\nskill_name: foo\n---\n\n%s\n\n# new job\n" % CONTRACT
+
+
+def _census_doc(tmp_path, monkeypatch, *, declared: int, files: int) -> Path:
+    """Point `jobs_membership.JOBS_DOC` at a doc claiming these two figures.
+
+    Pointed rather than read for real because the real doc is in this checkout and the board
+    under test is a scratch vault, so the live pair would be a fixed pair of numbers that a
+    doc edit here would silently invalidate; the figures below are derived from what the
+    fixture's board holds after the land, so each node states its own arithmetic.
+    """
+    from scripts.autonomy import jobs_membership as jm
+    doc = tmp_path / "autonomy-jobs.md"
+    doc.write_text(f"## The board\n\n`skill_name` returns {declared} values\n"
+                   f"across the {files} id-prefixed task files (measured 2026-12-07).\n",
+                   encoding="utf-8")
+    monkeypatch.setattr(jm, "JOBS_DOC", doc)
+    return doc
+
+
+def test_a_land_creating_a_task_file_carries_the_census_advisory_and_still_lands(
+        vault, tmp_path, monkeypatch):
+    """Clause 4: the drift is in the outcome AND the ledger row, and the commit is unchanged.
+
+    The vault fixture's board holds `1-task.md`, which declares nothing, so after this land it
+    holds 2 id-prefixed files and 1 declared value; the doc claims 5 and 9, so both figures
+    disagree. The advisory must reach the caller — the agent in the turn that caused the drift
+    — and the row, which is what a later owed-check pass reads without re-deriving anything.
+    """
+    _census_doc(tmp_path, monkeypatch, declared=5, files=9)
+    (vault / "autonomy" / "2-new.md").write_text(CENSUS_TASK_TEXT, encoding="utf-8")
+
+    out = V.land(["autonomy/2-new.md"], "task(#0): roster a new job")
+
+    assert out["ok"] is True, f"the advisory refused the land: {out}"
+    assert out["commit"], out
+    advisory = out.get("census_advisory")
+    assert advisory, f"no advisory in the outcome, though the doc claims 5 and 9: {out}"
+    assert "returns 5 values across the 9 id-prefixed task files" in advisory, advisory
+    assert "1 declared values across 2" in advisory, advisory
+    row = _events("vault_land")[-1]
+    assert row["ok"] is True, row
+    assert row.get("census_advisory") == advisory, (
+        f"the row and the outcome disagree:\n{row}\n{out}")
+    assert "rejected" not in out, out
+
+
+def test_a_land_creating_a_task_file_in_sync_carries_no_census_key(vault, tmp_path, monkeypatch):
+    """The same door, the same new file, the figures agreeing: no key at all, not an empty one.
+
+    The key's ABSENCE is what makes the ledger answerable — "did that land leave the doc's
+    figures behind?" has to be a lookup, not a parse of an empty string — and the same
+    discipline the row already follows for `witness_findings`, `skill_gate` and `skill_body`.
+    The doc here states 1 declared value across 2 id-prefixed files, which is exactly what the
+    board holds once `2-new.md` (the only file that declares a skill) is committed.
+    """
+    _census_doc(tmp_path, monkeypatch, declared=1, files=2)
+    (vault / "autonomy" / "2-new.md").write_text(CENSUS_TASK_TEXT, encoding="utf-8")
+
+    out = V.land(["autonomy/2-new.md"], "task(#0): roster a new job")
+
+    assert out["ok"] is True, out
+    assert "census_advisory" not in out, out
+    assert "census_advisory" not in _events("vault_land")[-1], _events("vault_land")[-1]
+
+
+def test_a_land_that_creates_no_task_file_says_nothing_about_the_census(vault, tmp_path,
+                                                                       monkeypatch):
+    """Two ways to create nothing, and neither is allowed to print a census claim.
+
+    A skill edit and an EDIT to an existing task file both leave the board's counts alone: the
+    census counts files, not touches, so warning about figures that did not move would train a
+    reader to ignore the line. The second path is the one that could lie — the file is named
+    `autonomy/<digits>-*.md`, so a rule keyed on the pathname alone would fire on it.
+    """
+    _census_doc(tmp_path, monkeypatch, declared=99, files=99)
+    (vault / "skills" / "foo" / "SKILL.md").write_text(
+        "---\nname: foo\n---\n# foo\n\nchanged\n", encoding="utf-8")
+    out = V.land(["skills/foo/SKILL.md"], "skills: touch a runbook")
+    assert out["ok"] is True, out
+    assert "census_advisory" not in out, out
+
+    (vault / "autonomy" / "1-task.md").write_text(
+        SEED_TASK_TEXT + "\nA step the round added.\n", encoding="utf-8")
+    out2 = V.land(["autonomy/1-task.md"], "task(#1): edit an existing job")
+    assert out2["ok"] is True, out2
+    assert "census_advisory" not in out2, out2

@@ -646,7 +646,7 @@ def _structural_warnings(out: str) -> list[str]:
     """The lines the linter printed under its `⚠️  N structural warning(s):` header.
 
     Located by the header rather than by matching a code name, for two reasons: the counts
-    block printed ABOVE it (`  UNPARSEABLE: 0`, `scripts/autonomy/validate_tasks.py:788`) is
+    block printed ABOVE it (`  UNPARSEABLE: 0`, `scripts/autonomy/validate_tasks.py:816`) is
     a count and not a warning, and a warning code coined after this helper was written has to
     land in the list rather than be invisible to it.
     """
@@ -1276,3 +1276,185 @@ def test_the_linter_names_the_stale_sentence_when_the_doc_lags_the_fleet(tmp_pat
               if ln.startswith("depends_on:") and ln.split(":", 1)[1].strip().isdigit()]
     assert parent, f"{eight_two[0].name} declares no numeric depends_on"
     assert eight_two[0].name in w and f"depends_on: {parent[0]}" in w, w
+
+
+# ── The census sentence: #4962 arms the read the gate can see ────────────────
+#
+# Everything above this line reconciles the doc's two TABLES. This section reconciles the two
+# FIGURES in its orphaned-skill sentence — "`skill_name` returns 59 values across the 59
+# id-prefixed task files (measured 2026-12-06)" at
+# `architecture/autonomy-jobs.md:1244-1245` — which are typed by hand and rot in the same way,
+# for a sharper reason: the second figure counts every id-prefixed file the board holds, so it
+# is wrong from the moment the next task lands. Three landings left it behind (#4727, #4737,
+# #4917); the #117 land then reddened four tests at its base and needed a hot fix. The only node
+# that re-derived the pair, `tests/test_autonomy_jobs_doc_claims.py::
+# test_the_orphan_skill_claim_still_matches_the_live_board`, carries `@live_vault` — deselected
+# by `scripts/automod/gate.py`'s `TESTS_MARK_EXPR` — so nothing on a landing path could see it.
+#
+# Same discipline as the tables above: every failure MODE is seeded here, and the live pair is
+# asked only the standing question at the foot of the file. `jm.skill_census` is the read,
+# `jm.census_advisory` the one sentence it produces, and both surfaces that print it
+# (`scripts/autonomy/validate_tasks.py`'s linter, `scripts/automod/vault_round.py`'s landing
+# door) share them, so a node below that pins the read pins both printings at once.
+
+CENSUS_STATED = ("`skill_name` returns {declared} values across the {files} id-prefixed task "
+                 "files (measured 2026-12-07).")
+
+
+def census_doc(*, stated_declared: int, stated_files: int, wrap: bool = True) -> str:
+    """A doc whose census sentence claims exactly these two figures.
+
+    `wrap=True` breaks the line after `across the`, because that is what the real markdown does
+    at `architecture/autonomy-jobs.md:1244-1245`. The default is the wrapped shape on purpose:
+    the live sentence is the one this has to match, and an unwrapped-only pattern is the false
+    negative that would leave the real claim unchecked — which reads as silence, not as an error.
+    """
+    sentence = CENSUS_STATED.format(declared=stated_declared, files=stated_files)
+    if wrap:
+        sentence = sentence.replace(" values across the ", " values\nacross the ")
+    return f"## The board\n\n{sentence}\n"
+
+
+def census_board(tmp_path: Path, ids, *, skills: dict[int, str] | None = None,
+                 extra: tuple[str, ...] = ()) -> Path:
+    """A board of `ids` whose files DECLARE skills, which membership fixtures never needed.
+
+    `skill_name:` is what the first figure counts, so a census fixture has to carry it:
+    `fixture_dir` above writes bare files, and a board of bare files re-derives zero declared
+    values whatever it holds — a fixture that then asserted `declared == 3` would pass against
+    a rule that ignored the field completely. `skills` maps id → value, defaulting to one
+    distinct value per id. `extra` adds NON-id-prefixed `*.md` names, which the doc's command
+    globs but its id-prefix filter drops.
+    """
+    d = tmp_path / "autonomy"
+    d.mkdir(parents=True, exist_ok=True)
+    for i in ids:
+        skill = (skills or {}).get(i, f"skill-{i}")
+        (d / f"{i}-job.md").write_text(f"---\ntype: autonomy\nskill_name: {skill}\n---\n\nb\n",
+                                       encoding="utf-8")
+    for name in extra:
+        (d / name).write_text("---\ntype: note\n---\n\nprose about the board\n",
+                              encoding="utf-8")
+    return d
+
+
+def test_the_census_read_names_stated_and_live_for_a_board_the_doc_lags(tmp_path):
+    """Clause 1, the shape this was filed over: 58 files on the board, the doc still saying 57.
+
+    Fifty-eight because that is the real board's order of magnitude and the real number the doc
+    lagged at, and because a fixture with three files would pass against a read that matched a
+    two-digit figure with a pattern tuned to two digits. The sentence is the WRAPPED shape, so
+    this node fails if the match stops flattening whitespace — the exact shape a raw-line match
+    returns nothing for, and nothing is what the nightly-only check has been reporting.
+    """
+    d = census_board(tmp_path, range(1, 59))
+    doc = census_doc(stated_declared=57, stated_files=58)
+
+    got = jm.skill_census(doc, d)
+    assert got["status"] == "drift", f"a board of 58 files against a doc claiming 57: {got}"
+    assert (got["stated_declared"], got["stated_files"]) == (57, 58), got
+    assert (got["declared"], got["task_files"]) == (58, 58), got
+
+    line = jm.census_advisory(got, doc=tmp_path / "autonomy-jobs.md")
+    assert "returns 57 values across the 58 id-prefixed task files" in line, line
+    assert "58 declared values across 58" in line, line
+
+
+def test_the_census_read_counts_by_the_doc_s_own_rule_not_a_second_one(tmp_path):
+    """Clause 1's other half: which files count, and how a value is counted once.
+
+    The four numbers below are the doc's own rule read four ways, and each one is a different
+    way to get it wrong: `files` is every `*.md` (4, including `notes.md`, because the doc's
+    command globs `*.md`); `task_files` is the id-prefixed subset (3); `declared` folds
+    duplicates (2, not 3 — `10-a` and `11-b` name the same skill, and the figure the sentence
+    gives is DISTINCT values, which is why the doc's own command is `sort -u`); and a doc that
+    claims the un-folded 3 is the drift this catches. A second counting rule anywhere would
+    disagree with the printed command, which is how the doc and its tests came to differ.
+    """
+    d = census_board(tmp_path, (10, 11, 12), skills={10: "alpha", 11: "alpha", 12: "gamma"},
+                     extra=("notes.md",))
+    agreed = jm.skill_census(census_doc(stated_declared=2, stated_files=3), d)
+    assert agreed["status"] == "ok", agreed
+    assert (agreed["files"], agreed["task_files"], agreed["declared"]) == (4, 3, 2), agreed
+
+    folded = jm.skill_census(census_doc(stated_declared=3, stated_files=3), d)
+    assert folded["status"] == "drift", (
+        f"two files naming one skill were counted twice: {folded}")
+    assert (folded["declared"], folded["task_files"]) == (2, 3), folded
+
+
+def test_the_census_read_is_unchecked_never_in_sync_when_it_cannot_run(tmp_path):
+    """Clause 2: an unreadable doc, a doc with no such sentence, and no board at all.
+
+    All three must come back `unchecked`, and none of them may come back `ok`, because `ok` is
+    the answer that closes the question. A read that reported agreement when its pattern missed
+    would certify a doc whose sentence had been deleted — and deletion is the cheapest way to
+    pass any check, so this is the leg that stops the arm being satisfied by losing the claim.
+    The advisory is empty for all three too: a sentence naming figures nobody measured is worse
+    than the silence, because it is indistinguishable from a real finding.
+    """
+    d = census_board(tmp_path, (10, 11), )
+    for label, got in (
+            ("unreadable doc", jm.skill_census(None, d)),
+            ("no such sentence", jm.skill_census("## The board\n\nnothing claims a count\n", d)),
+            ("no board", jm.skill_census(census_doc(stated_declared=2, stated_files=2),
+                                         tmp_path / "nowhere")),
+    ):
+        assert got["status"] == "unchecked", f"{label} reported {got}"
+        assert (got["stated_declared"], got["stated_files"]) == (None, None), f"{label}: {got}"
+        assert jm.census_advisory(got, doc=tmp_path / "autonomy-jobs.md") == "", label
+        assert got["why"], f"{label} came back unchecked without saying why: {got}"
+
+
+def test_the_census_read_agrees_when_both_figures_match_the_board(tmp_path):
+    """Clause 2's clean edge, on a board that is NOT the drifted one.
+
+    Without this leg the arm could be a machine that always says drift, and the first report
+    would train everyone to ignore it — the fate of a warning with no false-positive discipline.
+    """
+    d = census_board(tmp_path, (7, 8, 9))
+    got = jm.skill_census(census_doc(stated_declared=3, stated_files=3), d)
+    assert got["status"] == "ok", got
+    assert got["stated_declared"] == got["declared"] == 3, got
+    assert got["stated_files"] == got["task_files"] == 3, got
+    assert jm.census_advisory(got, doc=tmp_path / "autonomy-jobs.md") == ""
+
+
+def test_the_census_read_touches_no_journal_and_no_store(tmp_path, monkeypatch):
+    """Clause 1's word `pure`, made checkable: the read may only look at what it is handed.
+
+    `jm.journal_path` is the one live path this module resolves, and `report_at_filing` writes
+    the drift journal through it — so the spy below makes any journal access by the census read
+    an instant failure rather than a row in a real store that the owed-check job reads a month
+    from now. `~/lloyd-data/_pipeline/arch-review/membership-drift.jsonl` already carries
+    fixture rows from the refused round for #4962, which is precisely the mess this prevents:
+    an advisory that published a row would add to it, and an age derived from prior rows would
+    then count fixtures as history.
+    """
+    calls: list[str] = []
+    monkeypatch.setattr(jm, "journal_path", lambda *a, **k: calls.append("journal_path"))
+    d = census_board(tmp_path, (10, 11))
+    before = sorted(p.name for p in d.iterdir())
+
+    got = jm.skill_census(census_doc(stated_declared=10, stated_files=11), d)
+    jm.census_advisory(got, doc=tmp_path / "autonomy-jobs.md")
+
+    assert calls == [], f"the census read resolved the journal: {calls}"
+    assert sorted(p.name for p in d.iterdir()) == before, "the read modified the board"
+    assert not (tmp_path / "arch-review").exists(), "the read wrote under the pipeline dir"
+
+
+def test_the_census_code_is_not_on_the_list_of_live_tolerances():
+    """Why `DOC_SKILL_CENSUS` is not a third tolerated code, unlike its two neighbours.
+
+    `TOLERATED_LIVE_CODES` above excuses `DOC_MEMBERSHIP` and `DRIFT_UNCLOSED` because the two
+    tables lag as a matter of routine and a `--strict` rung may not go red for something no
+    agent on the box is allowed to edit. The census is not that: this round exists to close it,
+    and the live pair agrees (`architecture/autonomy-jobs.md:1244-1245` states 59 and 59, and
+    the board re-derives 59 and 59), so excusing the code would defuse the arm on the first
+    report. If it ever prints over the live pair, the fix is to retype the two figures in the
+    one sentence — which is what the advisory says, in the same words, in both surfaces.
+    """
+    assert "DOC_SKILL_CENSUS" not in TOLERATED_LIVE_CODES, (
+        "tolerating the census code on the live tree would silence the very drift #4962 arms "
+        "the guard for; retype the doc's two figures instead")

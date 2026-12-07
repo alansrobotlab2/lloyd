@@ -625,3 +625,173 @@ def report_at_filing(task_id: object, *, task_dir: Path | None = None,
     except Exception as exc:  # noqa: BLE001 — a journal that will not open is a field too
         out["journal_error"] = f"{type(exc).__name__}: {exc}"
     return out
+
+
+# ── the census sentence: the doc's two hand-typed figures (#4962) ────────────
+
+#: The two expressions the board is counted with, spelled as the live census node spells
+#: them (see `_census_counts` for the node's address and the one place its behaviour is
+#: deliberately improved on). Module-level and named so that a reader checking the doc's
+#: figures by hand reads the same two expressions the code uses, and so the tests that
+#: seed a fixture board assert against the counting rule rather than a third typing of it.
+#: `TASK_FILE_PREFIX` is the id-prefix half of this module's `TASK_FILE_NAME`.
+TASK_FILE_PREFIX = re.compile(r"^([0-9]+)-")
+SKILL_NAME_LINE = re.compile(r"^skill_name:\s*(\S+)")
+
+#: The sentence whose two figures rot. `architecture/autonomy-jobs.md`'s orphaned-skill
+#: claim states them by hand — "`skill_name` returns 59 values across the 59 id-prefixed
+#: task files (measured 2026-12-06)" — and the second figure is a count of every task file
+#: the scheduler has ever been given, so it is stale from the moment the next one lands.
+#: The only node that re-derives the pair,
+#: `tests/test_autonomy_jobs_doc_claims.py::test_the_orphan_skill_claim_still_matches_the_live_board`,
+#: carries `@live_vault`, which `scripts/automod/gate.py`'s `TESTS_MARK_EXPR` deselects: a
+#: round cannot be stopped for the drift, and the first thing in a day that reads both
+#: sides is a nightly. That is how the sentence went stale behind a landing three times
+#: (#4727, #4737, #4917), twice arriving through `automod_vault_land` — the route that
+#: never reaches `report_at_filing` at all.
+#:
+#: Matched over WHITESPACE-FLATTENED text for the reason the live node flattens
+#: (`tests/test_autonomy_jobs_doc_claims.py::_flat`): the real sentence wraps after
+#: `across the` at `architecture/autonomy-jobs.md:1244-1245`, so a raw-line match finds
+#: nothing there — and "found nothing" is precisely the false negative this constant
+#: exists to avoid.
+SKILL_CENSUS_SENTENCE = re.compile(
+    r"returns (\d+) values across the (\d+) id-prefixed task files")
+
+
+def _flat_census_text(text: str) -> str:
+    """Doc prose with every run of whitespace collapsed to one space.
+
+    The same transformation the live node applies to the same sentence, for the same
+    reason: markdown wraps a paragraph at the author's column, and a claim spanning two
+    source lines is still one claim.
+    """
+    return re.sub(r"\s+", " ", text or "")
+
+
+def _census_counts(d: Path) -> dict:
+    """Count the board `d` the one way it is counted: `files`, `task_files`, `declared`.
+
+    Every `*.md` in `d` counts in `files` — dotfiles and directories not at all, and
+    `_archived/` is never entered, so a retired task is not a fleet member. A TASK file is
+    one whose NAME begins `<digits>-`; that is the minter's convention (`TASK_FILE_NAME`)
+    and the node's (`re.match(r"\\d+-", p.name)`). `declared` is the number of DISTINCT
+    values taken from a line that STARTS `skill_name:` anywhere in those `*.md` files —
+    scanned across every file, not only the id-prefixed ones, exactly as the node reads it.
+
+    Verbatim the rule of
+    `tests/test_autonomy_jobs_doc_claims.py::test_the_orphan_skill_claim_still_matches_the_live_board`,
+    and the only other place it may be spelled, for the reason this whole module was
+    extracted: the membership tables are reconciled through one `table_rows` because two
+    parsers drift, and a second counting rule is the same mistake wearing a different hat.
+    The ONE deliberate deviation: `SKILL_NAME_LINE` is matched with a guard, so a task file
+    whose `skill_name:` has no value contributes nothing here, where the node raises
+    `AttributeError` on it. A board that cannot be counted is not a board whose census
+    agrees.
+    """
+    files = sorted(p for p in Path(d).iterdir() if p.suffix == ".md")
+    task_files = [p for p in files if TASK_FILE_PREFIX.match(p.name)]
+    declared: set[str] = set()
+    for p in files:
+        try:
+            text = p.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue                          # unreadable file: it counts, it declares nothing
+        for ln in text.splitlines():
+            if ln.startswith("skill_name:"):
+                m = SKILL_NAME_LINE.match(ln)
+                if m:
+                    declared.add(m.group(1))
+    return {"files": len(files), "task_files": len(task_files),
+            "declared": len(declared)}
+
+
+def skill_census(text: "str | None", d: Path) -> dict:
+    """Read the doc's two census figures against the board `d` actually holds.
+
+    Pure over (doc text, task dir): no journal row, no writes, no live path resolved —
+    which is what lets the linter, the landing door and a fixture all ask the same
+    question in the same words.
+
+    `status` is one of three words, and the third is not the first:
+
+      * `"ok"` — the sentence matched and both figures equal the re-derivation.
+      * `"drift"` — it matched and at least one figure does not. `stated_declared` /
+        `stated_files` are what the doc claims; `declared` / `task_files` what `d` holds.
+      * `"unchecked"` — the read could not run, so NOTHING was established. A doc that
+        could not be read (`text is None`, the caller's `OSError` path), a doc holding no
+        such sentence, and a board that is not a directory each land here. Agreement is
+        never the answer to a question that was not asked: a caller that read
+        `"unchecked"` as `"ok"` would report a doc whose sentence had been deleted as a
+        doc in sync with a board it never counted.
+
+    A doc that makes no census claim at all still returns `"unchecked"`, and it is the
+    CALLER that decides whether that is worth printing —
+    `validate_tasks.doc_membership_warnings` prints only on `"drift"`, because a fixture
+    board with no such sentence is a fixture, not a finding.
+    """
+    if text is None:
+        return {"status": "unchecked", "stated_declared": None, "stated_files": None,
+                "declared": None, "task_files": None, "files": None,
+                "why": "the doc could not be read"}
+    d = Path(d)
+    if not d.is_dir():
+        return {"status": "unchecked", "stated_declared": None, "stated_files": None,
+                "declared": None, "task_files": None, "files": None,
+                "why": f"no task directory at {d}"}
+    counts = _census_counts(d)
+    m = SKILL_CENSUS_SENTENCE.search(_flat_census_text(text))
+    if not m:
+        return {"status": "unchecked", "stated_declared": None, "stated_files": None,
+                **counts,
+                "why": "no 'returns (N) values across the (M) id-prefixed task files' "
+                       "sentence in the doc"}
+    stated_declared, stated_files = int(m.group(1)), int(m.group(2))
+    drift = (stated_declared != counts["declared"]
+             or stated_files != counts["task_files"])
+    return {"status": "drift" if drift else "ok",
+            "stated_declared": stated_declared, "stated_files": stated_files,
+            **counts, "why": ""}
+
+
+def census_advisory(census: dict, *, doc: Path) -> str:
+    """The one sentence both surfaces print for a drifting census; "" for anything else.
+
+    One definition shared by `validate_tasks.doc_membership_warnings` and the landing door
+    in `scripts/automod/vault_round.py`, so the nightly's line and a land's advisory cannot
+    describe the same drift in two ways and only one of them teaches the fix. It names all
+    four numbers — what the doc claims and what the board re-derives — because a warning
+    that says only "the census is stale" sends a reader to re-derive the census by hand,
+    which is the thing the sentence itself already tells them how to do.
+
+    The doc is named WITHOUT a trailing colon: `tests/test_validate_tasks_linter.py` locates
+    a membership warning by the substring `".md: "`, and a code-first line carrying one in
+    its own prose would be filed under a code it does not hold.
+    """
+    if census.get("status") != "drift":
+        return ""
+    return (f"DOC_SKILL_CENSUS: {_doc_display(doc)} says `skill_name` returns "
+            f"{census['stated_declared']} values across the {census['stated_files']} "
+            f"id-prefixed task files, but the board re-derives {census['declared']} "
+            f"declared values across {census['task_files']} of them. Both figures are "
+            "hand-typed: retype BOTH in that one sentence, keep its `measured <date>` "
+            "stamp and its single statement, or leave them wrong and this line in every "
+            "report until a human does.")
+
+
+def _repo_root() -> Path:
+    """The checkout this module sits in. Only used to print a doc path short — the
+    counting rule never reads it, so a wrong value here cannot move a figure. In a round's
+    worktree this is the worktree's own copy, which is the right one to name in a line that
+    reader will go and open.
+    """
+    return Path(__file__).resolve().parents[2]
+
+
+def _doc_display(doc: Path) -> str:
+    """How to name the doc in a line a person reads: repo-relative when it is in the repo."""
+    p = Path(doc)
+    try:
+        return str(p.resolve().relative_to(_repo_root()))
+    except (OSError, ValueError):
+        return p.name

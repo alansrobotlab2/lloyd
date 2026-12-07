@@ -2577,7 +2577,7 @@ def _land(paths: list[str], message: str, *, item_id: int | None = None,
                     # nothing and the stderr line goes wherever the caller's stdout
                     # goes — which for an autonomy task is its run record, once.
                     **({"sidecar_refusals": refused} if refused else {}),
-                    "message": message.strip()[:200]})
+                    "message": message.strip()[:200], **_census_row(norm)})  # #4962
     return {"ok": True, "commit": sha, "paths": norm, "validated": buckets["validated"],
             "guards": _guards_row(guards),
             "review": review, "review_reason": review_reason,
@@ -2589,7 +2589,7 @@ def _land(paths: list[str], message: str, *, item_id: int | None = None,
             **({"review_findings": review_findings} if review_findings else {}),
             **({"sidecar_refusals": refused} if refused else {}),
             **({"skill_gate": skill_gate} if skill_gate else {}),
-            **({"skill_body": skill_body} if skill_body else {})}
+            **({"skill_body": skill_body} if skill_body else {}), **_census_row(norm)}  # #4962
 
 
 def revert_many(shas: list[str], reason: str = "rollback") -> dict:
@@ -3151,3 +3151,109 @@ def skill_line_cite_errors(paths: list[str]) -> list[str]:
 
 if __name__ == "__main__":
     sys.exit(main())
+
+
+# ── the #4962 census advisory: report-only, on the route that actually lands ──
+#
+# Everything about this rule lives below the last line any note quotes by number
+# (`vault_round.py:3019`, `:2908`, `:2874`, `:2508`, `:1934`, `:237`), because this file's
+# convention is that a cited line is a pointer a human may be holding — the `noqa` beside
+# `VAULT` above keeps a whole clause on one line for exactly that reason. Moving the pointer
+# is the failure mode #4962's refused round spent three of its five gate reds on; the two
+# `**_census_row(...)` splats inside `_land` below are therefore line-count-neutral edits,
+# and `tests/test_skill_lint_size.py::test_every_numbered_citation_into_this_file_still_
+# resolves` is what keeps that true rather than a habit nobody checks.
+#
+# WHY this door at all: the two figures in `architecture/autonomy-jobs.md`'s orphaned-skill
+# sentence — how many `skill_name:` values and how many id-prefixed task files the board
+# holds — are hand-typed, and the only node that re-derives them carries `@live_vault`, which
+# `scripts/automod/gate.py`'s `TESTS_MARK_EXPR` deselects. A task file arriving through
+# `automod_vault_land` therefore reaches the board with nothing on its path able to notice:
+# the sentence went stale behind #4727, #4737 and #4917, twice by this exact route, and the
+# #117 land reddened four tests at its base and needed a hot fix. The linter and the nightly
+# already ask this question through `jobs_membership.skill_census`; this is the same question
+# asked at the instant the board changes, with the same one counting rule.
+#
+# Report-only by ruling, not by timidity: a land that refused a task file would withhold the
+# job to protect a paragraph, and the doc it complains about lives in THIS repo while the
+# commit goes to the vault, so the lander could not fix the figures in the same change even
+# to be rid of the refusal. Nothing below is added to `validate()`'s refusal chain, nothing
+# is reverted, and the doc is never written to.
+
+def _is_task_file_name(path: str) -> bool:
+    """Is `path` an `autonomy/<digits>-slug.md` — the minter's own name shape?
+
+    Spelled with string methods rather than a pattern because this module imports neither `re`
+    nor any `app.*` at module level, and an `import re` at the top would move every line in
+    this file that a note quotes by number — the same constraint that put this rule at the
+    bottom of it. It is the same test as `jobs_membership.TASK_FILE_PREFIX` on the name and
+    `TASK_FILE_NAME` on the suffix: a nested `autonomy/2026/x.md` is not a task file, and a
+    bare `autonomy/notes.md` is prose about the board, not a member of it.
+    """
+    if not path.startswith("autonomy/") or not path.endswith(".md"):
+        return False
+    stem = path[len("autonomy/"):-len(".md")]
+    if "/" in stem:
+        return False
+    id_part, sep, _slug = stem.partition("-")
+    return bool(sep) and id_part.isdigit()
+
+
+def _created_task_files(paths: list[str]) -> list[str]:
+    """The `autonomy/<digits>-*.md` paths in `paths` that THIS commit is the first to make.
+
+    A name the board already held is an edit, and the census counts files, not edits: a land
+    that re-titles a task file's body rots nothing. "First made" is asked after the commit, so
+    it cannot use `_held_by_head` — that looks up HEAD's history, and the commit has just made
+    HEAD the first committer of a genuinely new file, which is the opposite of the answer.
+    `git rev-list --count HEAD -- <path>` is the commit-relative form of the same question: a
+    path with exactly one commit behind it was created by this one. A path the commit did not
+    actually carry — identical to HEAD, or staged away by another job — counts zero or more
+    commits and yields no advisory, which is the honest direction to be wrong in.
+    """
+    out: list[str] = []
+    for p in paths:
+        if not _is_task_file_name(p):
+            continue
+        r = _git("rev-list", "--count", "HEAD", "--", p)
+        if r.returncode == 0 and r.stdout.strip() == "1":
+            out.append(p)
+    return out
+
+
+def _census_advisory(paths: list[str]) -> str:
+    """The advisory for a land that put a NEW task file on the board, or "" to say nothing.
+
+    Says nothing when nothing was created, when the figures agree, and — importantly — when
+    the read could not run: `jobs_membership.skill_census` answers `unchecked` for an
+    unreadable doc, and this door has no business printing a census claim it did not
+    establish. Same silence, for a different reason, if `jobs_membership` will not import at
+    all: a land must never fail because an advisory did.
+    """
+    created = _created_task_files(paths)
+    if not created:
+        return ""
+    try:
+        from scripts.autonomy import jobs_membership as jm
+    except Exception:      # noqa: BLE001 — an unimportable advisory module is not a reason to refuse a land
+        return ""
+    try:
+        text = Path(jm.JOBS_DOC).read_text(encoding="utf-8")
+    except OSError:
+        return ""
+    return jm.census_advisory(jm.skill_census(text, VAULT / "autonomy"), doc=jm.JOBS_DOC)
+
+
+def _census_row(paths: list[str]) -> dict:
+    """`{"census_advisory": <the line>}` when there is one to tell, else `{}`.
+
+    Shaped for a `**` splat so a land whose census agrees writes a row of exactly the shape it
+    wrote before this key existed — the key's presence is then the whole answer to "did that
+    land leave the doc's figures behind?", which is the question the owed-check pass over the
+    next two real task-file lands has to be able to ask of `promotions.jsonl` without parsing
+    prose. One copy of the text goes to the ledger row and one to the returned outcome, so the
+    agent in the turn that caused the drift and the human reading the ledger a week later see
+    the same sentence, with both figures and the fix named once.
+    """
+    advisory = _census_advisory(paths)
+    return {"census_advisory": advisory} if advisory else {}
