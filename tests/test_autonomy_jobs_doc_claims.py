@@ -161,7 +161,8 @@ _WORDS = {
     "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7,
     "eight": 8, "nine": 9, "ten": 10, "eleven": 11, "twelve": 12, "thirteen": 13,
     "fourteen": 14, "fifteen": 15, "sixteen": 16, "seventeen": 17, "eighteen": 18,
-    "nineteen": 19, "twenty": 20, "twenty-one": 21, "thirty": 30, "thirty-one": 31,
+    "nineteen": 19, "twenty": 20, "twenty-one": 21, "twenty-two": 22,
+    "thirty": 30, "thirty-one": 31,
     "thirty-two": 32, "thirty-three": 33, "forty": 40,
 }
 
@@ -343,6 +344,16 @@ WATCH_JOBS = {
     # back, the prohibition the bound its description puts on the run's own reach.
     116: ("weekly", "constraint_conflict", "constraint-conflict-visibility-",
           "pool state"),
+    # #4952: the four probes read off the shipped 117-calibrate-record.md task file and the
+    # skill it names, on 2026-12-07. The file declares `frequency: none`, OUTSIDE the
+    # scheduler vocabulary, so `_frequency_interval_seconds` resolves no interval and the
+    # task is never due: the row records the declared word, and the single fire it can ever
+    # have is hand-invoked. Cadence-derived §Watch Freq cells come from entry 0, so this
+    # also sets the table cell. The reads probe is `review_calibration.jsonl`, the artefact
+    # whose row count the job gates on; the writes probe is the log its detached launch
+    # appends under the data root; the prohibition is the idle-window gate, whose SUBJECT
+    # the sentence has to carry too, because "engine" alone is not enough for the word gate.
+    117: ("none", "review_calibration", "calibrate-record.log", "primary engine"),
 }
 
 #: Every `depends_on` edge the fleet declares, as the wiring diagram's parent ─► child
