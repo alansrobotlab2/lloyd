@@ -1233,7 +1233,25 @@ RETIRED_TOOLS = frozenset({
 # 2026-11-26, #4583: `automod_vault_land` says it can outlast the call timeout and that
 # calling again reports the land in flight. Paid for by its own validation parenthetical
 # (now one clause), the revert mechanics and "like automod_start". 22,495 over 107 tools.
-INTERNAL_CATALOG_TOKEN_CEILING = 22_500
+#
+# 2026-12-07, #4973: `Edit` gained the optional `edits` array (82 tokens: the array,
+# its three entry keys and two short sentences — the entry keys advertise no prose and
+# the description states only order and all-or-nothing). NOT paid from Edit's own
+# description, deliberately: what would have to be deleted to cover 82 tokens is the
+# stale-file rationale and the byte-match guidance, which are the words that keep a
+# model from making the two mistakes `_read_records` and the multi-match check exist to
+# refuse. This box also prices a schema token cheaply and a turn expensively: the
+# #4924 ledger's own decision variable puts the `tools` component at
+# `cache_adjusted_token_share` 0.0108 with prefix-cache hits at 0.9179 since boot,
+# while the census committed at `eval/measurements/edit-granularity-2026-12-07.jsonl`
+# measures a single edit's observation at 929.1 re-sent tokens on the uncached message
+# leg, over a mean 3.351 mutating iterations per edited file at singleton share 0.9741.
+# OWED, and this ceiling comes back down if it fails: re-run that recorder over a week
+# of post-landing sessions — if the singleton share has not moved below 0.9741 the
+# field is dead weight and the arm should be retired rather than the figure re-argued.
+# Measured 22,577 over 107 tools, so headroom is 23 tokens where it was 5 at base: the
+# ratchet is looser by 18 tokens and not by the 100 the field could have cost.
+INTERNAL_CATALOG_TOKEN_CEILING = 22_600
 
 
 def test_retired_tools_stay_retired(names):

@@ -159,6 +159,65 @@ each exclusion — is [[guard-coverage]] and the derived
   this a worker's subagent could call every tier-2 tool unasked.
   `tests/test_task_subagent_authority.py`.
 
+## Mutation granularity: why `Edit` now also takes a batch (measured 2026-12-07)
+
+The turn cost this page defends is per **call**, and the tool took one call per
+hunk. A census of the live session store asked whether that is where the turns
+actually go, and it is. Decision: **change** — `Edit` accepts an optional
+`edits: [{old_string, new_string, replace_all}]` alongside one `file_path`, and
+the single-pair form is untouched.
+
+Measured 2026-12-07T20:54:34Z over `~/lloyd-data/sessions`, window 2026-11-16 →
+2026-12-07, 6,548 session documents read, 64 `source` values, 11,313 mutating
+assistant iterations over 11,696 calls in 969 sessions, grouped at the
+`(turn_id, stats.iteration)` unit:
+
+- **singleton share 0.9741** — 11,020 of 11,313 iterations carry exactly one
+  `Edit`/`Write`. The distribution is `{1: 11020, 2: 247, 3: 22, 4: 12, 5: 7,
+  6: 3, 7: 1, 8: 1}`, so parallel dispatch, which is live, is almost never
+  pointed at two mutations. The item's escape clause ("the model already batches")
+  is refuted by its own instrument.
+- **mean iterations per edited file 3.351** over 3,376 distinct
+  (session, file) pairs, and **71.14%** of mutating calls re-touch a file the same
+  session had already touched. Multi-hunk work on one file is the shape of the
+  work, not an edge case.
+- **the observation an edit buys costs ~929 re-sent tokens.** Mean `Edit` result
+  is 141.0 B over 11,642 results, and only 1,008 of them (8.66%) carry a
+  `<diagnostics>` block at all — `_edit_diagnostics.python_block` returns `''`
+  when the delta is empty, which is the rule this page's §Diagnostics already
+  states. The #4924 ledger reports the amplification rather than this census
+  re-deriving it: `resend_amplification` mean **26.354172854172855**, and the
+  row's own arithmetic is `re_sent_tokens_per_observation` **929.1**.
+
+So the prize is not the bytes — 141 B is small — it is the collapsed iteration
+leg, 929.1 re-sent tokens of message history per avoided round trip at the mean
+amplification. What the batch keeps is the reason the route exists at all: entries
+apply through `_gate_check` and `_read_records` exactly as a single edit does, so
+a file that changed under the session since the Read is still refused, and one
+delta is computed from the batch's pre-image to its final post-image so the
+diagnostics do not eat the saving they were meant to pay for. All-or-nothing is
+the partial-failure policy, and the refusal names the failing `edits[i]` so the
+retry is the right slice.
+
+The run behind every figure above is committed at
+`eval/measurements/edit-granularity-2026-12-07.jsonl` — the whole row, window and
+sample included, because `$LLOYD_DATA` is deletable scratch and a figure whose only
+copy lives there has no history. Re-derive with
+`.venvs/lloyd/bin/python -m scripts.context_cost.edit_granularity --root
+~/lloyd-data/sessions --data-root ~/lloyd-data --since 2026-11-16 --until
+2026-12-07 --json <path>`: the recorder appends one row to the `--json` destination
+and reads the amplification multiplier out of
+`$LLOYD_DATA/_pipeline/context-cost/token-ledger.jsonl`, the #4924 store, rather
+than re-deriving it. `tests/test_edit_granularity_recorder.py` pins the census over
+a seeded fixture whose answer is known by construction, so the census itself cannot
+rot into an unfalsifiable number.
+
+Not measured here, and owed: whether the model uses the arm (a post-landing
+re-run has to show the singleton share below 0.974 or the array is dead schema
+weight), and the paired `requires_runtime:` bench — 0.9179 prefix-cache hit rate
+since boot means the widened `Edit` schema is cheap, but "cheap" is not "free" at
+a 0.25 raw / 0.01 cache-adjusted tool-share (#4924).
+
 ## The long versions (moved from CLAUDE.md, 2026-09-25)
 
 CLAUDE.md keeps one line per layer and points here.

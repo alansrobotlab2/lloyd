@@ -1363,6 +1363,87 @@ def _write(args: dict, mut: _Mutation | None = None) -> str:
 # ---------------------------------------------------------------------------
 
 
+def _edit_steps(args: dict) -> tuple[list[tuple[str, str, bool, str]], str | None]:
+    """The edit steps this call asks for, or the refusal naming what is wrong.
+
+    Two accepted shapes, one rule each. The single top-level pair is unchanged
+    from #3034 — including that the test for its arguments is `key not in args`
+    and never truthiness. The batch shape (#4973) is a non-empty `edits` array
+    of `{old_string, new_string, replace_all}` objects against the same
+    `file_path`, applied in order. A call carrying both, or neither, is refused
+    here rather than guessed at: the pair and the array are two ways of saying
+    one thing, and a handler that silently prefers one of them is a call whose
+    result the model cannot predict.
+
+    The presence-not-truthiness rule is inherited by every entry, and it is the
+    whole reason: defaulting `new_string` to `""` is what once turned a forgotten
+    argument into a destructive success — `Edit` with `file_path` + `old_string`
+    and no `new_string` (a mis-sent `content`, which is `Write`'s key) deleted the
+    matched text and answered `Edited … (1 replacement)`. An entry that arrives
+    with only `old_string` is the same mistake one level in, so it is refused
+    with the same words: `edits[2].new_string is required`. No schema layer is
+    involved — `arguments` is validated nowhere on the dispatch path (#1125's
+    owed entry ruled switching that on NO on 2026-10-19), so this handler is the
+    last place that can refuse. Pinned by tests/test_required_args.py, and the
+    batch arm by tests/test_tool_effects.py.
+
+    `label` is `""` for the single-pair form, which is how that form's result and
+    every one of its refusal strings come back byte-for-byte as before, and
+    `edits[k]` for a batch entry — so a refusal inside a six-entry batch names
+    the slice to retry instead of leaving the model to bisect it.
+    """
+    batch = args.get("edits")
+    if batch is None or batch == []:
+        # Absent, or present-but-empty: the same ask, and the single-pair
+        # presence checks below are what answer it (`edits: []` with no pair is
+        # a call that asked for nothing, and "new_string is required" is the
+        # honest reply rather than a success that changed no bytes).
+        batch = None
+    elif not isinstance(batch, list):
+        return [], json.dumps({"error": (
+            "edits must be an array of {old_string, new_string, replace_all} objects"
+        )})
+
+    if batch is not None:
+        if "old_string" in args or "new_string" in args:
+            return [], json.dumps({"error": (
+                "Edit refused: pass either the top-level old_string/new_string "
+                "or a non-empty edits[] array, not both — edits[] holds the "
+                "whole batch, so nothing here says which one you meant."
+            )})
+        steps: list[tuple[str, str, bool, str]] = []
+        for i, entry in enumerate(batch):
+            label = f"edits[{i}]"
+            if not isinstance(entry, dict):
+                return [], json.dumps({"error": (
+                    f"{label} must be an object with old_string and new_string, "
+                    f"got {type(entry).__name__}"
+                )})
+            for key in ("old_string", "new_string"):
+                if key not in entry:
+                    return [], json.dumps({"error": f"{label}.{key} is required"})
+            old, new = entry["old_string"], entry["new_string"]
+            if old == new:
+                return [], json.dumps({"error": (
+                    f"{label}: old_string and new_string are identical"
+                )})
+            steps.append((old, new, bool(entry.get("replace_all", False)), label))
+        return steps, None
+
+    for key in ("old_string", "new_string"):
+        if key not in args:
+            return [], json.dumps({"error": f"{key} is required"})
+    old, new = args["old_string"], args["new_string"]
+    if old == new:
+        return [], json.dumps({"error": "old_string and new_string are identical"})
+    return [(old, new, bool(args.get("replace_all", False)), "")], None
+
+
+def _labelled(label: str, msg: str) -> str:
+    """`msg`, prefixed with the failing batch entry when there is one."""
+    return f"{label}: {msg}" if label else msg
+
+
 def _edit(args: dict, mut: _Mutation | None = None) -> str:
     mut = mut if mut is not None else _Mutation(kind="edit")
     file_path = _expand(args.get("file_path", ""))
@@ -1372,31 +1453,14 @@ def _edit(args: dict, mut: _Mutation | None = None) -> str:
         return json.dumps({"error": "file_path is required"})
     if not os.path.isabs(file_path):
         return json.dumps({"error": f"file_path must be absolute, got {file_path!r}"})
-    # The two string arguments are read only after their keys are proven
-    # present, and the test is `key not in args`, never truthiness. Defaulting
-    # them to `""` is what turned a forgotten argument into a destructive
-    # success: `Edit` with `file_path` + `old_string` and no `new_string` (a
-    # mis-sent `content`, which is `Write`'s key, is how it arrives) deleted
-    # the matched text and returned `'Edited … (1 replacement)'`, and the same
-    # call with `replace_all: true` and no `old_string` walked past the
-    # multi-match check — `original.count("")` is len+1 — into
-    # `original.replace("", new_string)`, measured on `'abcdef'` as
-    # `'-a-b-c-d-e-f-'` over 7 replacements. `""` is a legitimate value for
-    # `new_string` (the documented delete path), so presence is the only test
-    # that refuses the mistake and keeps that write. It is also the only test
-    # compatible with microcompaction: `shrink_assistant_arguments` spills a
-    # big body by replacing the *value* with `SHRUNK_ARG_MARKER` and leaves the
-    # key in place. No schema layer is involved — `arguments` is validated
-    # nowhere on the dispatch path (#1125's owed entry ruled switching that on
-    # NO on 2026-10-19), so this handler is the last place that can refuse.
-    # Pinned by tests/test_required_args.py.
-    for key in ("old_string", "new_string"):
-        if key not in args:
-            return json.dumps({"error": f"{key} is required"})
-    old_string = args["old_string"]
-    new_string = args["new_string"]
-    if old_string == new_string:
-        return json.dumps({"error": "old_string and new_string are identical"})
+    # Both argument shapes — the single pair and the `edits` batch — are settled
+    # here, once, before any gate or any read, so every guard below sees one
+    # normalized list of steps and no branch of this function has to know which
+    # form the model used. `batch_form` only ever reaches the result sentence.
+    ops, refusal = _edit_steps(args)
+    if refusal is not None:
+        return refusal
+    batch_form = bool(ops[0][3])
     p = Path(file_path)
     if not p.exists():
         return json.dumps({"error": f"file does not exist: {file_path}"})
@@ -1451,27 +1515,40 @@ def _edit(args: dict, mut: _Mutation | None = None) -> str:
                     f"handles text files."
                 )})
 
-            count = original.count(old_string)
-            if count == 0:
-                # `original` is already held under the commit lock, so naming the
-                # nearest candidate line costs one string scan and no second read
-                # of a file the caller is about to re-Read anyway.
-                return json.dumps({"error": _fit_not_found(
-                    "old_string not found in file (must match exactly)",
-                    _near_match_hint(original, old_string))})
-            if count > 1 and not replace_all:
-                return json.dumps({
-                    "error": f"old_string occurs {count} times — pass replace_all=True or expand the old_string for uniqueness"
-                })
-
-            if replace_all:
-                updated = original.replace(old_string, new_string)
-                replaced = count
-            else:
-                updated = original.replace(old_string, new_string, 1)
-                replaced = 1
-
+            # Sequential apply, entirely in memory: entry k is matched against
+            # the image entry k-1 left, and the file keeps its old bytes until
+            # the single `write_text_durable` below. That ordering is the whole
+            # of all-or-nothing — a refusal at entry k of a six-entry batch
+            # returns from inside the lock before anything is written, so there
+            # is no partial batch to reason about and no rollback to get wrong.
+            # The single-pair form is this same loop once, which is why its
+            # result string and every refusal string are unchanged.
             mut.pre_bytes = pre_bytes
+            updated = original
+            replaced = 0
+            for old_string, new_string, replace_all, label in ops:
+                count = updated.count(old_string)
+                if count == 0:
+                    # `updated` is already held under the commit lock, so naming
+                    # the nearest candidate line costs one string scan and no
+                    # second read of a file the caller is about to re-Read
+                    # anyway. Priced on `updated`, not on the file as it stands,
+                    # because after the first entry those are different texts and
+                    # the hint has to point into the one this entry must match.
+                    return json.dumps({"error": _labelled(label, _fit_not_found(
+                        "old_string not found in file (must match exactly)",
+                        _near_match_hint(updated, old_string)))})
+                if count > 1 and not replace_all:
+                    return json.dumps({"error": _labelled(label, (
+                        f"old_string occurs {count} times — pass replace_all=True or expand the old_string for uniqueness"
+                    ))})
+
+                if replace_all:
+                    updated = updated.replace(old_string, new_string)
+                    replaced += count
+                else:
+                    updated = updated.replace(old_string, new_string, 1)
+                    replaced += 1
             # Same ceiling as `Write`, priced on `updated` — the exact bytes about
             # to land — and allowed to shrink an over-ceiling file, which is how a
             # trim through this same lane stays possible after a refusal.
@@ -1521,8 +1598,13 @@ def _edit(args: dict, mut: _Mutation | None = None) -> str:
     # #4121: after the byte this lane has always answered with, so an `Edited … (1
     # replacement)` prefix still matches; "" on every path that is not a loaded memory
     # file at or past its headroom rung.
+    # The entry count is the one thing a batch says that the pair form cannot, so
+    # it goes after the total and before the headroom note: `Edited <path> (4
+    # replacements)` still begins the sentence in both forms, which is what every
+    # existing assertion of this string matches on.
+    tail = f" across {len(ops)} edits" if batch_form else ""
     return (f"Edited {file_path} ({replaced} replacement{'s' if replaced != 1 else ''})"
-            + headroom)
+            + tail + headroom)
 
 
 # ---------------------------------------------------------------------------
@@ -1712,8 +1794,39 @@ async def list_tools():
                         ),
                     },
                     "replace_all": {"type": "boolean", "description": "Replace all occurrences (default false)"},
+                    # The advertised catalog is under a token ratchet
+                    # (tests/test_mcp_layer.py, #4453/#4583 precedent), so this
+                    # description carries the two facts that change what the model
+                    # sends — order and all-or-nothing — and nothing else. The
+                    # rest of the semantics is the refusal's job, and a measured
+                    # figure for what the batch is worth is in
+                    # architecture/editing-safeguards.md.
+                    "edits": {
+                        "type": "array",
+                        "description": (
+                            "Several hunks of THIS one file in one call, in "
+                            "order, each against the image its predecessor left; "
+                            "all-or-nothing. Exclusive with the pair."
+                        ),
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "old_string": {"type": "string"},
+                                "new_string": {"type": "string"},
+                                "replace_all": {"type": "boolean"},
+                            },
+                            "required": ["old_string", "new_string"],
+                        },
+                    },
                 },
-                "required": ["file_path", "old_string", "new_string"],
+                # `file_path` only, not the string pair: the batch arm must be
+                # callable without one. This narrows nothing — `arguments` is
+                # validated nowhere on the dispatch path (#1125's owed entry,
+                # ruled NO 2026-10-19, pinned by
+                # tests/test_required_args.py::test_no_schema_validation_layer_appears_on_the_dispatch_path),
+                # so the pair's presence has always been refused here, in the
+                # handler, and still is — see `_edit_steps`.
+                "required": ["file_path"],
             },
         ),
         Tool(

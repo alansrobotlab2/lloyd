@@ -754,3 +754,70 @@ def test_the_shipped_config_names_the_blast_radius_switch():
     doc = D.config.__doc__
     assert "no `config.yaml` key" not in doc and "human-only" not in doc
     assert "cross-file rail's own switch" in doc
+
+
+# ── the batched arm's single delta (#4973) ───────────────────────────────────
+
+def test_a_batch_that_breaks_the_file_midway_and_repairs_it_reports_nothing(bound, tmp_path):
+    """Entry 0 leaves an undefined name; entry 1 defines it. The result is silent.
+
+    This is the clause from the side it saves on. Each block rides the transcript
+    into every later re-send (the #4924 ledger row measures that amplification at
+    mean 26.35), so an N-entry batch that emitted a block per entry would pay N
+    times the bytes for N-1 of them — and pay them for findings that were never
+    true of any image on disk once the call returned. A delta computed once, from
+    the batch's pre-image to its final post-image, reports nothing here because
+    the final image is clean; a per-entry report would carry `undefined name
+    'helper'` out of the intermediate.
+
+    The intermediate image is syntactically valid on purpose: pyflakes still
+    reports F821 against it, so the only reason it is absent from the answer is
+    that the answer is a delta over the batch rather than over the call.
+    """
+    target = tmp_path / "net_clean.py"
+    target.write_text(CLEAN, encoding="utf-8")
+    FS._read({"file_path": str(target)}, session_id=SID)
+    mut = FS._Mutation(kind="edit", path=str(target), session_id=SID)
+
+    res = FS._edit({"file_path": str(target), "edits": [
+        {"old_string": "    return os.getcwd()", "new_string": "    return helper()"},
+        {"old_string": "import os",
+         "new_string": "import os\n\n\ndef helper():\n    return os.getcwd()\n"},
+    ]}, mut)
+    assert '"error"' not in res, res
+    out = FS._append_diagnostics(res, mut)
+
+    assert "across 2 edits" in out, out
+    assert "<diagnostics" not in out, f"the intermediate image was reported: {out}"
+    assert "helper()" in target.read_text(encoding="utf-8")
+
+
+def test_a_batch_that_leaves_a_finding_reports_it_once_not_per_entry(bound, tmp_path):
+    """One `<diagnostics>` and one `<blast_radius>` for the whole call.
+
+    Undefined-name again rather than a syntax error, because this file's
+    module-level import rule is what keeps module-scope findings reportable and a
+    function-scope finding is invisible to both sides of the delta. The tags are
+    counted, not the lines, because the block prose wraps.
+    """
+    target = tmp_path / "net_dirty.py"
+    target.write_text(CLEAN, encoding="utf-8")
+    FS._read({"file_path": str(target)}, session_id=SID)
+    mut = FS._Mutation(kind="edit", path=str(target), session_id=SID)
+
+    res = FS._edit({"file_path": str(target), "edits": [
+        {"old_string": "return os.getcwd()", "new_string": "return getcwd()"},
+        {"old_string": "def f():", "new_string": "def f(width):"},
+    ]}, mut)
+    assert '"error"' not in res, res
+    out = FS._append_diagnostics(res, mut)
+
+    assert out.count("<diagnostics") == 1, out
+    assert out.count("</diagnostics>") == 1, out
+    # A ceiling, not a presence check: `<blast_radius>` is absent when the code
+    # graph has no inbound callers for the path, and a file under `tmp_path` is in
+    # no indexed tree. What the clause forbids is one block per entry, which here
+    # would be 2.
+    assert out.count("<blast_radius") < 2, out
+    assert out.count("old_string occurs") == 0, "a per-entry refusal leaked into the answer"
+    assert "getcwd" in out, f"the surviving finding is not the one reported: {out}"

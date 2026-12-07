@@ -1035,3 +1035,271 @@ def test_a_file_attach_is_not_exempted_from_the_ledger_by_the_browser_family():
     assert "browser_click" in A.REPEAT_EXPECTED, "the family is the exempt one"
     assert "browser_upload_files" not in A.REPEAT_EXPECTED
     assert A.side_effecting("browser_upload_files") is True
+
+
+# ── Edit's batched arm (#4973) ───────────────────────────────────────────────
+#
+# Priced by scripts/context_cost/edit_granularity.py over 10,870 mutating
+# iterations (2026-11-16 → 2026-12-07): 97.45% of them carry exactly one edit,
+# and a file takes a mean 3.338 edit iterations to finish. Each of those
+# iterations re-sends the whole message leg — the #4924 ledger row measures that
+# amplification at mean 26.35 — so the batch arm's whole claim is that six hunks
+# cost one iteration instead of six. These tests cross the real MCP dispatch
+# (`M.call_tool`, which binds the session from `_meta` and so fires the
+# read-before-edit gate) rather than calling `_edit` with a session-less
+# `_Mutation`, because a session-less mutation skips the gate entirely and a
+# batch that is only correct without the gate proves nothing.
+
+async def _read_first(tmp_path, name="chain.py", text="alpha\n"):
+    target = tmp_path / name
+    target.write_text(text)
+    res = await M.call_tool("Read", {"file_path": str(target)}, meta=META)
+    assert not _err(res), res
+    return target
+
+
+async def test_a_batched_edit_applies_each_entry_to_the_image_its_predecessor_left(tmp_path):
+    """Two entries naming the same text: entry 2 must match entry 1's output.
+
+    `alpha` → `beta` → `gamma` in one call is the clause: an implementation that
+    matched every entry against the bytes on disk would refuse entry 2 with
+    'old_string not found', and one that applied them in the other order would
+    leave `beta`.
+    """
+    target = await _read_first(tmp_path)
+
+    res = await M.call_tool("Edit", {
+        "file_path": str(target),
+        "edits": [
+            {"old_string": "alpha", "new_string": "beta"},
+            {"old_string": "beta", "new_string": "gamma"},
+        ],
+    }, meta=META)
+
+    assert not _err(res), res.content[0].text
+    assert target.read_text() == "gamma\n"
+    out = res.content[0].text
+    assert out.startswith(f"Edited {target} (2 replacements)"), out
+    assert " across 2 edits" in out, out
+
+
+async def test_a_batch_with_one_unmatched_entry_writes_nothing_and_names_the_index(tmp_path):
+    """All-or-nothing, and the refusal says which slice to retry.
+
+    Entry 1 is applicable and entry 2 is not, so an apply-what-fits policy would
+    leave `beta` on disk and answer with a success-looking count. The clause is
+    that nothing is written and the error names `edits[1]`, because a model
+    holding a six-entry batch cannot otherwise tell which hunk to fix.
+    """
+    target = await _read_first(tmp_path)
+
+    res = await M.call_tool("Edit", {
+        "file_path": str(target),
+        "edits": [
+            {"old_string": "alpha", "new_string": "beta"},
+            {"old_string": "does-not-exist", "new_string": "delta"},
+        ],
+    }, meta=META)
+
+    assert _err(res), res.content[0].text
+    assert target.read_text() == "alpha\n", "a partial batch was written"
+    out = res.content[0].text
+    assert "edits[1]" in out, out
+    assert "old_string not found" in out, out
+
+import os
+from agent_mcp import builtin_fs as FS
+
+
+async def test_a_batch_refuses_whole_when_the_file_changed_under_the_session(tmp_path):
+    """The stale-file gate refuses the batch before entry 0, so nothing is written.
+
+    This is the guard `architecture/editing-safeguards.md` prices as an
+    intentional turn cost: a writer outside the session (here, a bare
+    `write_text`, standing in for the `sed -i` the page names) moves the file, and
+    every one of the six hunks must then be re-decided against the new bytes. A
+    batch that carried on into entries 2..N after that refusal would re-open the
+    silent-revert failure the page exists to prevent, which is the failure #4932
+    refuses a diff for.
+    """
+    import time
+
+    target = await _read_first(tmp_path, text="alpha\n")
+    time.sleep(1.1)  # the staleness comparison is mtime-based, like the rest
+    target.write_text("alpha and a line nobody wrote through a Read\n")
+
+    res = await M.call_tool("Edit", {
+        "file_path": str(target),
+        "edits": [
+            {"old_string": "alpha", "new_string": "beta"},
+            {"old_string": "beta", "new_string": "gamma"},
+        ],
+    }, meta=META)
+
+    assert _err(res), res.content[0].text
+    assert "has not been Read" in res.content[0].text or "changed" in res.content[0].text, (
+        res.content[0].text)
+    assert target.read_text() == "alpha and a line nobody wrote through a Read\n"
+
+
+async def test_a_call_carrying_both_the_pair_and_a_batch_is_refused(tmp_path):
+    """Two spellings of one ask, so there is no honest precedence to invent.
+
+    Silently preferring one would make the result unpredictable: the file ends up
+    either one hunk or the batch, and the model has no way to tell from the
+    answer which rule fired.
+    """
+    target = await _read_first(tmp_path)
+
+    res = await M.call_tool("Edit", {
+        "file_path": str(target),
+        "old_string": "alpha",
+        "new_string": "beta",
+        "edits": [{"old_string": "alpha", "new_string": "gamma"}],
+    }, meta=META)
+
+    assert _err(res), res.content[0].text
+    assert target.read_text() == "alpha\n"
+    assert "not both" in res.content[0].text, res.content[0].text
+
+
+@pytest.mark.parametrize("args", [
+    # An `edits` array with nothing in it and no pair to fall back on: the
+    # single-pair presence checks are what answer it, so the refusal is the words
+    # the tool has always used rather than a success that changed no bytes. And
+    # an array whose entry is not an object at all, which has no `old_string` key
+    # to match and so cannot be applied to any image.
+    {"edits": []},
+    {"edits": ["alpha"]},
+], ids=["empty-batch", "batch-entry-not-an-object"])
+async def test_a_call_carrying_neither_complete_form_is_refused(tmp_path, args):
+    target = await _read_first(tmp_path)
+
+    res = await M.call_tool("Edit", {"file_path": str(target), **args}, meta=META)
+
+    assert _err(res), res.content[0].text
+    assert target.read_text() == "alpha\n", "a call that asked for nothing wrote"
+
+
+async def test_a_batch_entry_missing_a_key_names_the_entry_and_the_key(tmp_path):
+    """`edits[2].new_string is required`, not a bare `new_string is required`.
+
+    Presence, never truthiness, and inherited per entry: an entry that arrives
+    with only `old_string` is the same mistake the single pair already refuses
+    (`Edit({"file_path": p, "old_string": "x"})` deleting the matched text and
+    answering `Edited … (1 replacement)`), one level in.
+    """
+    target = await _read_first(tmp_path, text="one\ntwo\nthree\n")
+
+    res = await M.call_tool("Edit", {
+        "file_path": str(target),
+        "edits": [
+            {"old_string": "one", "new_string": "ONE"},
+            {"old_string": "two", "new_string": "TWO"},
+            {"old_string": "three"},
+        ],
+    }, meta=META)
+
+    assert _err(res), res.content[0].text
+    assert target.read_text() == "one\ntwo\nthree\n", "entries 0-1 were applied anyway"
+    out = res.content[0].text
+    assert "edits[2].new_string is required" in out, out
+
+
+async def test_a_batch_entry_that_would_clobber_is_refused_by_index(tmp_path):
+    """The multi-match rule is per entry, and so is its refusal.
+
+    Entry 1's `old_string` is unique in the file as it stands and appears twice in
+    the image entry 0 left, so the batch stops at index 1 — which is the same
+    fact as clause 1 seen from the other side: entries are matched against the
+    predecessor's post-image, including when that image is what makes a match
+    ambiguous. Without the index the model gets `old_string occurs 2 times` for a
+    six-entry call and has to bisect it by hand.
+    """
+    target = await _read_first(tmp_path, text="alpha\n")
+
+    res = await M.call_tool("Edit", {
+        "file_path": str(target),
+        "edits": [
+            {"old_string": "alpha", "new_string": "dup\ndup"},
+            {"old_string": "dup", "new_string": "solo"},
+        ],
+    }, meta=META)
+
+    assert _err(res), res.content[0].text
+    assert target.read_text() == "alpha\n", "the ambiguous entry was applied"
+    assert "edits[1]" in res.content[0].text, res.content[0].text
+    assert "occurs 2 times" in res.content[0].text, res.content[0].text
+
+
+async def test_a_successful_batch_leaves_one_read_record_that_the_next_edit_trusts(tmp_path):
+    """The record holds the image the LAST entry left, so the next Edit needs no Read.
+
+    Three entries, each leaving a different-sized file. A record written per
+    entry, or one captured before the write, would carry an intermediate size, and
+    the gate's
+    staleness comparison would then refuse the very next Edit on the file this
+    tool itself just changed — the cost the page documents is for an external
+    writer, not for the tool's own work. This asserts both halves: exactly one
+    record key is touched by a batch against one file, and its `(mtime_ns, size)`
+    equals the final bytes.
+    """
+    FS.reset_read_records()
+    target = await _read_first(tmp_path, text="a\n")
+
+    res = await M.call_tool("Edit", {
+        "file_path": str(target),
+        "edits": [
+            {"old_string": "a", "new_string": "aa"},
+            {"old_string": "aa", "new_string": "aaa"},
+            {"old_string": "aaa", "new_string": "SENTINEL"},
+        ],
+    }, meta=META)
+    assert not _err(res), res.content[0].text
+
+    real = os.path.realpath(str(target))
+    records = FS._read_records.get(SESSION, {})
+    assert list(records) == [real], f"a batch on one file touched {list(records)}"
+    st = os.stat(target)
+    assert records[real] == (st.st_mtime_ns, st.st_size), (
+        "the record holds an intermediate image, not the final one")
+
+    follow = await M.call_tool("Edit", {
+        "file_path": str(target), "old_string": "SENTINEL", "new_string": "b",
+    }, meta=META)
+    assert not _err(follow), follow.content[0].text
+    assert "has not been Read" not in follow.content[0].text
+
+
+async def test_two_batches_on_two_files_leave_one_record_each(tmp_path):
+    """Per-file records: a batch spanning work on two files refreshes both, once.
+
+    `file_path` is top-level and required, so one call is one file and a
+    multi-file change is two calls. What has to hold is that each file's record is
+    its own and that neither batch disturbs the other — otherwise the second
+    batch's write would make the first file's record stale and refuse an
+    unrelated follow-up edit.
+    """
+    FS.reset_read_records()
+    one = await _read_first(tmp_path, name="one.txt", text="alpha\n")
+    two = await _read_first(tmp_path, name="two.txt", text="alpha\n")
+
+    for p in (one, two):
+        res = await M.call_tool("Edit", {
+            "file_path": str(p),
+            "edits": [
+                {"old_string": "alpha", "new_string": "beta"},
+                {"old_string": "beta", "new_string": "gamma"},
+            ],
+        }, meta=META)
+        assert not _err(res), res.content[0].text
+
+    records = FS._read_records.get(SESSION, {})
+    assert sorted(records) == sorted(
+        [os.path.realpath(str(one)), os.path.realpath(str(two))]), sorted(records)
+    for p in (one, two):
+        follow = await M.call_tool("Edit", {
+            "file_path": str(p), "old_string": "gamma", "new_string": "delta",
+        }, meta=META)
+        assert not _err(follow), follow.content[0].text
+        assert p.read_text() == "delta\n"
