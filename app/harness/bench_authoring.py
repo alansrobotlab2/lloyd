@@ -543,3 +543,29 @@ def record_refusal(where: str, tool: str, path: object, reason: str) -> None:
                               label="bench task without an assertion-set key")
     except Exception:  # noqa: BLE001
         logger.debug("bench_assertion_rail: denial journal unavailable", exc_info=True)
+
+
+def round_worktree_for_session(session_id: "str | None", *,
+                               sessions_dir: "os.PathLike | str | None" = None) -> "str | None":
+    """The repo checkout the calling session's automod round owns; None if it owns none.
+
+    #4974's public form of `_round_worktree_cwd`, which already answers "is this turn a
+    self-modification round, and which checkout is its diff in" for the assertion-table
+    door (#3870 clause 3). Exported because a caller that has to run git in the directory
+    needs the DIRECTORY, not the assertion table inside it:
+    `assertion_table_for_session` is the same read shaped for a reader of pytest output.
+    One resolution, two shapes, so "am I a round?" cannot be answered two ways by two
+    subsystems — which is the reason `_round_worktree_cwd` was split out of
+    `_round_worktree_session` rather than being asked twice.
+
+    None answers three cases at once, and none of them guesses: an empty id, a
+    colon-prefixed subagent, and an unreadable or absent session record all come back None
+    through `_round_worktree_cwd`, which never falls back to `os.getcwd()` — that inference
+    is what once made a grader's cwd look like an author's. A caller that wants to fail
+    closed on "could not tell" therefore cannot get it from here: the resolver has already
+    swallowed the exception into a None. `scripts/automod/vault_round.py`'s #4974 door takes
+    that None as "not a round" and asks only about failures it can see for itself (a
+    worktree that is not a git checkout, a git that will not run), which is the same
+    posture the assertion-table door has.
+    """
+    return _round_worktree_cwd(str(session_id or "").strip(), sessions_dir)

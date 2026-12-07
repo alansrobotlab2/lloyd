@@ -528,7 +528,7 @@ def _front_matter_map(text: str) -> dict | None:
     return front_matter_map(text)
 
 
-def schedule_state_errors(paths: list[str]) -> list[str]:
+def schedule_state_errors(paths: list[str], session_id: "str | None" = None) -> list[str]:
     """Refuse a round that moves an autonomy task's dispatch state (#2190).
 
     The #724 grant rail (`app/harness/policy.py`) refuses an unattended
@@ -602,9 +602,9 @@ def schedule_state_errors(paths: list[str]) -> list[str]:
             continue
         old_fm = _front_matter_map(shown.stdout)
         if first_arm_allowed(p, old_fm, new_fm) or engine_completion_allowed(p, old_fm, new_fm):
-            # The two dispatch moves the #724 rail permits on a file lane: the FIRST arm of a
-            # never-run, unparked task (#3464), and the re-arm the ENGINE wrote itself when a
-            # run completed after its own last commit (#4692). Both predicates are policy's.
+            # #4974: the arm stays, but not across this round's own unwritten code half; and
+            # `continue` either way, so the loop below cannot also demand a grant for it.
+            errors.extend(_first_arm_errors(p, old_fm, new_fm, session_id))
             continue
         for field, old, new in schedule_value_moves(old_fm, new_fm):
             errors.append(
@@ -777,8 +777,8 @@ def validate(paths: list[str], session_id: "str | None" = None) -> tuple[list[st
         # (#4155).
         errors.extend(grants_widening_errors(paths))
         # A task file whose front matter parses is not a task file whose schedule is
-        # unchanged: the #724 rail's second door closes here (#2190).
-        errors.extend(schedule_state_errors(paths))
+        # unchanged: the #724 rail's second door closes here (#2190), #4974 with the session.
+        errors.extend(schedule_state_errors(paths, session_id))
     if not errors:
         # And a description that parses is not a description whose numbers the tree
         # still has: #2317's state-side read, judgement handed to the same checkout
@@ -3257,3 +3257,162 @@ def _census_row(paths: list[str]) -> dict:
     """
     advisory = _census_advisory(paths)
     return {"census_advisory": advisory} if advisory else {}
+
+
+# ── #4974: a first arm across the vault→repo boundary ─────────────────────────
+# The two halves of a self-modification round do not land together. `automod_vault_land`
+# commits to the vault the moment it is called (`scripts/automod/backlog.py:1085-1090`
+# names "half-landing" as the failure this is), while the repo half waits for its gate —
+# measured at 8 minutes and 34 minutes in the one observed case, #115. A task whose file
+# first moves to `up_next` is DUE ON SIGHT: `_is_task_due` (app/autonomy.py:3224) reads
+# `status` and a parseable `frequency` and no run record, and never reads `next_run`. So
+# the window is a dispatch hazard, and the dispatch hazard is on the ARM, not on a
+# timestamp.
+#
+# The item as filed prescribed a land-time rule instead: refuse a NEW task file whose
+# `next_run:` is absent or not future. That rule is NOT implemented here, because it would
+# have let #115 dispatch byte-for-byte unchanged — `next_run` gates nothing, which
+# app/autonomy.py:3169-3175 and architecture/autonomy-jobs.md:2527 both already state and
+# triage re-measured live for this round. Its own clause 3 ("a future `next_run:` task
+# dispatches unchanged") pins that ineffectiveness as an expectation. What is bounded is
+# the ARM, conditionally, on the one lane that can see its own unfinished code half: an
+# automod round's vault land.
+_REPO_ARM_WHY = (
+    "a first arm is DUE ON SIGHT: _is_task_due reads status, frequency and the absence of "
+    "a run record and never reads next_run, so an armed task dispatches within the "
+    "scheduler's next pass — while this vault land commits NOW and the round's repo "
+    "commit is still waiting for its gate (#115: 8 minutes to the dispatch, 34 minutes "
+    "to the code, graded_fail on 'No module named "
+    "scripts.maintenance.witness_naming_journal')"
+)
+
+
+def _repo_code_changes(session_id: "str | None") -> "tuple[list[str], str]":
+    """`(repo paths this round's diff carries, why-the-question-could-not-be-answered)`.
+
+    `([], "")` means the round carries no repo change at all: a vault-only round, for
+    which the #3464 first arm stays exactly as it was — #1684's hand-down is not narrowed.
+    `([], reason)` means the question could not be answered, and the caller refuses on
+    that: a round whose git cannot be read is a round that may be mid-commit.
+
+    The diff is the caller's own worktree measured four ways and unioned, because at the
+    moment an agent lands a task file the code half is usually in only one of these
+    states and a check that read just one would answer "vault-only" for exactly the
+    rounds that are mid-flight: committed on the round's branch since it forked from
+    `main` (`merge-base HEAD main`, so the base is the live tree rather than the branch's
+    own history), then staged-but-uncommitted, then unstaged, then untracked. A deleted
+    file counts as carried: deleting a module is a change the live tree has not taken
+    either, and a `command:` that named it is about to stop resolving.
+
+    "Which checkout" is answered by `bench_authoring.round_worktree_for_session`, the one
+    resolution the assertion-table door also uses — no `os.getcwd()` fallback, because a
+    cwd inference is what once made a grader's directory look like an author's. A session
+    that resolves to no worktree is not a round, which is why that case is `([], "")` and
+    not a refusal: attended lands and every non-round agent take this route daily.
+    """
+    from app.harness import bench_authoring as RAIL  # function-local: #2190's cycle reason
+
+    try:
+        worktree = RAIL.round_worktree_for_session(session_id)
+    except Exception as exc:  # noqa: BLE001 — an unreadable record must not sink the rail
+        # This module has no logger to complain to: its reports ARE the returned errors,
+        # which become the land's refusal text, so the exception type goes to the agent.
+        return [], (f"worktree resolution raised {type(exc).__name__}: {exc}")
+    if not worktree:
+        return [], ""
+    root = Path(worktree)
+    if not (root / ".git").exists():
+        return [], f"round worktree {root} is not a git checkout"
+
+    def git(*args: str) -> "tuple[int, str]":
+        try:
+            proc = subprocess.run(["git", "-C", str(root), *args],
+                                  capture_output=True, text=True, timeout=20)
+        except Exception as exc:  # noqa: BLE001 — git missing, timeout, corrupt repo
+            return 1, f"{type(exc).__name__}: {exc}"
+        return proc.returncode, proc.stdout
+
+    def listed(*args: str) -> "set[str]":
+        code, out = git(*args)
+        if code != 0:
+            raise RuntimeError(f"git {' '.join(args)} in {root} exited {code}")
+        return {line.strip() for line in out.splitlines() if line.strip()}
+
+    carried: "set[str]" = set()
+    try:
+        code, out = git("merge-base", "HEAD", "main")
+        if code != 0 or not out.strip():
+            return [], f"git merge-base HEAD main in {root} exited {code}"
+        carried |= listed("diff", "--name-only", f"{out.strip()}..HEAD")
+        carried |= listed("diff", "--name-only", "HEAD")      # staged and unstaged
+        # `--untracked-files=all`, not the default: porcelain collapses a wholly-new
+        # directory to `?? scripts/`, and a refusal that names `scripts/` does not tell the
+        # agent which module its `command:` cannot import.
+        code, out = git("status", "--porcelain", "--untracked-files=all")
+        if code != 0:
+            return [], f"git status in {root} exited {code}"
+        for line in out.splitlines():
+            # XY PATH, or XY ORIG -> PATH for a rename; both sides are carried paths.
+            if line[:2] == "??":
+                carried.add(line[3:].strip())
+            elif len(line) > 3:
+                carried.update(part.strip() for part in line[3:].split("->") if part.strip())
+    except RuntimeError as exc:
+        return [], str(exc)
+    return sorted(carried), ""
+
+
+def _first_arm_errors(path: str, old_fm: dict, new_fm: dict,
+                      session_id: "str | None") -> "list[str]":
+    """Refuse a FIRST ARM by a round that still owes a repo commit (#4974).
+
+    `first_arm_allowed` (app/harness/policy.py:2042) answers "may an unattended round
+    hand down a runnable cadence at all" — a question about the ACTOR and the STATE,
+    answered once for all three write surfaces, and unchanged here: an attended
+    `vault_write` and a `builtin_fs` write keep their arm exactly as #3464 left it
+    (tests/test_policy_first_arm_allowed.py). This function asks the question that
+    predicate cannot, because it has no idea who else is mid-flight: has THIS round got
+    code that the live tree does not? If yes, the task file lands at `status: draft` and
+    is armed after the code it names is on disk.
+
+    Asks the predicate itself rather than restating its status sets, so the bound is
+    EXACTLY policy's first arm and nothing else: a resubmit of an already-armed status, a
+    cadence move on an armed file, a `done`/`cancelled` completion the engine wrote, and a
+    create (no front matter at HEAD) are not first arms and are not refused here. Those
+    keep the answers this file's other nodes pin. The reason and the fix are in every
+    message: an agent refused without being told to land at `draft` retries the same bytes
+    on a different surface and spends a review attempt.
+
+    Fail-closed on an unreadable diff, deliberately asymmetrical with the rail's usual
+    fail-OPEN: a session with no worktree is the NORMAL case here (attended lands,
+    non-round agents) and must not be refused, so "not a round" answers allowed; but a
+    session that IS a round and whose git could not be read is a round that may well be
+    mid-commit, and refusing one costs an agent one re-land at `draft` while allowing one
+    reproduces #115's graded_fail. The asymmetry is the cost of each error, not a mood.
+    """
+    from app.harness.policy import first_arm_allowed  # function-local: #2190's cycle reason
+
+    if not first_arm_allowed(path, old_fm, new_fm):
+        # Not this round's move to bound: policy answered False (a creation, a claimed
+        # park, an already-run task, a from-status outside `draft`/`paused`/`completed`)
+        # and the rail's cadence loop below reports that refusal; or the grant came from
+        # the ENGINE's completion re-arm (#4692), whose status is unchanged by definition
+        # and which must never be refused here.
+        return []
+    changes, unknown = _repo_code_changes(session_id)
+    if unknown:
+        return [f"{path}: this land first-arms it to `status: "
+                f"{new_fm.get('status')}` and the round's repo diff could not be read "
+                f"({unknown}), so the arm is refused. {_REPO_ARM_WHY}. Land the file at "
+                f"`status: draft` and arm it once the repo half has landed"]
+    if not changes:
+        return []
+    shown = ", ".join(changes[:6]) + (", ..." if len(changes) > 6 else "")
+    return [f"{path}: this land first-arms it to `status: "
+            f"{new_fm.get('status')}`, and this round's diff carries repo file(s) "
+            f"({shown}) — {len(changes)} such file(s) in its diff. {_REPO_ARM_WHY}. "
+            f"Land the file at `status: draft` (a draft is outside the runnable set, so "
+            f"it cannot dispatch) and arm it in a later land, once the repo half has "
+            f"settled and the `command:` it names is on disk. A vault-only round — no "
+            f"repo file in its diff — arms here unchanged; so does an attended "
+            f"`vault_write` or `builtin_fs` write on any round (#3464 is not narrowed)"]

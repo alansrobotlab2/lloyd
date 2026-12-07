@@ -294,3 +294,73 @@ def test_the_predicate_does_not_decide_anything_else_about_the_file():
     _never_run()
     assert P.first_arm_allowed(TASK, DRAFT, dict(DRAFT)) is False
     assert P.first_arm_allowed(TASK, ARMED, dict(ARMED)) is False
+
+
+# ──── #4974: the vault-before-repo bound is the round lane's, and stops there ───
+#
+# A round's vault half commits the instant it is asked while its repo half waits for its
+# gate, so a first arm made in that window can dispatch code that is not on disk (#115:
+# dispatched 8 minutes after its file was created, 34 minutes before the code landed). The
+# bound is real and it is in `scripts/automod/vault_round.py` — but it must not grow here.
+# This predicate is asked by THREE doors (`agent_mcp/vault.py`, `agent_mcp/builtin_fs.py`
+# and the round lane) and the first two are how an attended agent, or a `builtin_fs`
+# caller, hands down a cadence at all. A bound that reached into this function would narrow
+# #3464's grant for the attended lanes too, which is the thing the eight items in the
+# predicate's own header would not accept.
+#
+# So these nodes pin the SHAPE of the boundary rather than its behaviour: the predicate
+# cannot see a round, and the two MCP doors still call it the same three-way way.
+
+
+def test_the_predicate_cannot_see_a_round_at_all(monkeypatch, tmp_path):
+    """The bound is upstream of the shared decision, so an identical call answers identically.
+
+    The strongest form of "not tightened" available at this door: the predicate takes no
+    session, no repo and no working directory, so there is no argument through which a
+    round's pending repo half could reach it. Two calls with the same three arguments
+    CANNOT answer differently, which is what clause 3 asks of the other two lanes.
+    """
+    import inspect as _inspect
+
+    params = list(_inspect.signature(P.first_arm_allowed).parameters)
+    assert params == ["path", "old_fm", "new_fm", "now"], params
+    for cannot_see in ("session_id", "session", "repo", "worktree", "cwd"):
+        assert cannot_see not in params, cannot_see
+
+    # `TASK`/`DRAFT`/`ARMED` are this file's own never-run first arm. The empty
+    # `LLOYD_DATA` is a SIBLING of the fixture's: this module's autouse fixture puts a run
+    # record for task 100 under `tmp_path`, so pointing at `tmp_path` itself would ask about
+    # an already-run task and the answer would correctly be False.
+    fresh = tmp_path / "no-runs-yet"
+    fresh.mkdir()
+    monkeypatch.setenv("LLOYD_DATA", str(fresh))
+    assert P.first_arm_allowed(TASK, DRAFT, ARMED) is True
+    # And the answer is a pure function of those three arguments: asked twice, twice the
+    # same — there is no hidden state and no session through which to add one.
+    assert P.first_arm_allowed(TASK, DRAFT, ARMED) is True
+
+
+def test_the_two_mcp_lanes_still_call_the_predicate_without_a_session(tmp_path):
+    """Structural, across the process boundary this predicate sits behind.
+
+    `agent_mcp/vault.py:2410` and `agent_mcp/builtin_fs.py:849` are separate processes from
+    the round lane, so no test of mine reaches them; what a test CAN pin is that neither
+    call site gained a session argument or a round-aware wrapper, and that their own
+    behaviour nodes (`tests/test_vault_write_schedule_guard.py`'s #3464 section, which lands
+    a first arm through `agent_mcp.vault._vault_write_schedule_guard` end to end and asserts
+    the bytes) are untouched by this diff. `tests/test_vault_write_schedule_guard.py` stays
+    the behavioural home for those two lanes.
+    """
+    import inspect as _inspect
+    import re as _re
+
+    import agent_mcp.builtin_fs as BFS
+    import agent_mcp.vault as MV
+
+    for label, src in (("vault_write", _inspect.getsource(MV)),
+                       ("builtin_fs", _inspect.getsource(BFS))):
+        calls = _re.findall(r"first_arm_allowed\(([^)]*)\)", src)
+        assert calls, f"{label} stopped asking the shared predicate: the rail widened"
+        for call in calls:
+            assert "session" not in call, f"{label} threaded a session into policy: {call}"
+            assert "worktree" not in call, f"{label} threaded a repo into policy: {call}"

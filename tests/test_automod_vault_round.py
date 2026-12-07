@@ -12179,3 +12179,410 @@ def test_a_land_that_creates_no_task_file_says_nothing_about_the_census(vault, t
     out2 = V.land(["autonomy/1-task.md"], "task(#1): edit an existing job")
     assert out2["ok"] is True, out2
     assert "census_advisory" not in out2, out2
+
+
+# ──── #4974: a first arm may not cross the round's own unwritten code half ─────
+#
+# The vault half of a round commits the instant it is asked; the repo half waits for its
+# gate. #115 measured the gap at 8 minutes to a dispatch and 34 minutes to the code that
+# dispatch needed, and graded_fail said so (`No module named
+# scripts.maintenance.witness_naming_journal`). What arms the dispatch is the FIRST ARM —
+# `status: draft -> up_next` on a file that has never run — because a first arm is due on
+# sight. `next_run` is NOT that lever and is not made one here: `_is_task_due` never reads
+# it (app/autonomy.py:3224, stated at app/autonomy.py:3169-3175 and
+# architecture/autonomy-jobs.md:2527, re-measured in this item's triage), which is why the
+# item's original `next_run:` requirement is dropped rather than implemented, and why
+# `test_the_bound_is_not_a_next_run_requirement` below asserts the drop.
+#
+# Every node in this section stubs ONE seam — `round_worktree_for_session`, the resolver
+# that answers "which checkout does this session's round own" — and drives the real
+# `validate()`/`land()` above it. The stub is the boundary: the resolver reads a session
+# record through `app.session_cwd`, which a test cannot honestly write for a round that
+# does not exist, and `test_the_bound_shares_the_resolver_the_assertion_door_uses` pins
+# that the door shares the resolver rather than inventing a second notion of "round".
+
+ROUND_TASK_DRAFT = ("---\nid: 1\nstatus: draft\n---\n\n" + CONTRACT + "\n\n# task\n")
+ROUND_TASK_ARMED = ("---\nid: 1\nstatus: up_next\n---\n\n" + CONTRACT + "\n\n# task\n")
+ROUND_TASK_ARMED_FUTURE_RUN = (
+    "---\nid: 1\nstatus: up_next\nnext_run: '2099-01-01T00:00:00+00:00'\n---\n\n"
+    + CONTRACT + "\n\n# task\n")
+ROUND_TASK_ARMED_WEEKLY = ("---\nid: 1\nstatus: up_next\nfrequency: weekly\n---\n\n"
+                           + CONTRACT + "\n\n# task\n")
+
+
+def _round_repo(tmp_path, *, with_code: bool, staged: str = "committed") -> str:
+    """A stand-in for a self-modification round's repo checkout, as a git repo.
+
+    `with_code=False` leaves a clean checkout holding only the commit the branch forked
+    from — which is what a vault-only round's checkout looks like at the moment its agent
+    lands a task file. `with_code=True` puts a module in the round's diff, in the state
+    named by `staged`: "committed" on the round's branch, or "untracked" (the state a
+    vault land is actually made in — the code is written, the commit is not).
+    """
+    root = tmp_path / "round-repo"
+    root.mkdir()
+
+    def g(*args: str) -> None:
+        subprocess.run(["git", "-C", str(root), *args], capture_output=True,
+                       text=True, check=True)
+
+    g("init", "-q", "-b", "main")
+    g("config", "user.email", "round@lloyd.local")
+    g("config", "user.name", "round")
+    (root / "app").mkdir()
+    (root / "app" / "already_landed.py").write_text("LANDED = 1\n", encoding="utf-8")
+    g("add", "-A")
+    g("commit", "-q", "-m", "the commit this round forked from")
+    g("checkout", "-q", "-b", "automod/SM_20261207_000000")
+    if with_code:
+        (root / "scripts").mkdir()
+        (root / "scripts" / "witness_journal.py").write_text("NEW = 2\n", encoding="utf-8")
+        if staged == "committed":
+            g("add", "-A")
+            g("commit", "-q", "-m", "the code half the task file's command names")
+    return str(root)
+
+
+def _arm_as_round(tmp_path, monkeypatch, body: str, *, repo: "str | None"):
+    """Land `body` as the first arm of task 1, with the round resolver answering `repo`.
+
+    Returns `(validate_errors, land_result, repo_head_count_before_and_after)`. One
+    helper because all five clause nodes differ only in the bytes and in what the
+    resolver says, and the assertions that must NOT change between them (the vault is
+    committed once on a refusal; the file keeps its old bytes) are worth stating once.
+    """
+    vault = _never_armed_task_vault(tmp_path, monkeypatch)
+    (vault / TASK_REL).write_text(body, encoding="utf-8")
+    monkeypatch.setattr(V, "GRADER", None)  # the module's own default reader
+    from app.harness import bench_authoring as BA
+    monkeypatch.setattr(BA, "round_worktree_for_session",
+                        lambda sid, sessions_dir=None: repo)
+    before = int(git(vault, "rev-list", "--count", "HEAD").stdout.strip())
+    errors, _ = V.validate([TASK_REL])
+    # `land()` RAISES on a refusal — `agent_mcp/automod.py` is what turns that exception
+    # into the `{ok: False, validation_errors: [...]}` the tool returns — so a refusal has
+    # to be caught here rather than read off a return value, and the point of calling
+    # `land()` at all is the assertion every caller of this helper gets for free: the
+    # vault's own history did not move.
+    try:
+        res = V.land([TASK_REL], "#4974: arm the task the round built", item_id=4974)
+    except V.VaultRoundError as exc:
+        res = {"ok": False, "raised": str(exc)}
+    after = int(git(vault, "rev-list", "--count", "HEAD").stdout.strip())
+    return errors, res, (before, after), vault
+
+
+def test_a_round_whose_diff_carries_repo_code_cannot_land_the_first_arm(tmp_path,
+                                                                       monkeypatch):
+    """Clause 1: the refusal names the file, the fix, and the reason it is not a timestamp.
+
+    Asserted through `land()` as well as `validate()` for #3464's reason: a predicate that
+    refuses while the lane still commits would satisfy the first assertion and change
+    nothing for the fleet.
+    """
+    repo = _round_repo(tmp_path, with_code=True)
+    errors, res, commits, vault = _arm_as_round(tmp_path, monkeypatch,
+                                                ROUND_TASK_ARMED, repo=repo)
+    assert len(errors) == 1, errors
+    why = errors[0]
+    assert TASK_REL in why, why
+    assert "land the file at `status: draft`" in why.lower(), \
+        f"refused without being told the shape that WOULD land: {why}"
+    assert "scripts/witness_journal.py" in why, \
+        f"the refusal must name what the round still owes: {why}"
+    # The reason is the ARM, and the reason the item's own prescription is not the reason.
+    assert "due on sight" in why.lower(), why
+    assert "_is_task_due" in why and "never reads next_run" in why, \
+        f"a refusal that does not say why a future next_run would not have helped " \
+        f"leaves the next agent to re-propose it: {why}"
+    assert "#115" in why, f"the measured case belongs in the refusal: {why}"
+
+    assert res["ok"] is False
+    assert TASK_REL in res["raised"], res
+    assert commits[0] == commits[1], \
+        "a refused land must not commit the vault — the lander reverts, and a commit " \
+        "here would have armed the task in history even though the call said no"
+    # The refusal reverts the path, so the vault file is left at `status: draft` — the
+    # exact shape the message tells the agent to land. A refusal that left armed bytes on
+    # disk would arm the task on the NEXT land of anything else in this vault.
+    assert "status: draft" in (vault / TASK_REL).read_text(encoding="utf-8")
+    head = git(vault, "show", f"HEAD:{TASK_REL}").stdout
+    assert "status: draft" in head, head
+
+
+def test_the_first_arm_still_lands_for_a_vault_only_round(tmp_path, monkeypatch):
+    """Clause 2: #3464's hand-down is not narrowed — no repo file, the arm lands as bytes.
+
+    This is the node that keeps the bound a CONDITIONAL and not the blanket eight items
+    could not get written. A vault-only round is the common case (#100, #103, #1684's
+    weekly records): if it had to land at `draft` too, the fix would have reintroduced the
+    thing #3464 removed, and the eight items' argument would be true again.
+    """
+    repo = _round_repo(tmp_path, with_code=False)
+    errors, res, commits, vault = _arm_as_round(tmp_path, monkeypatch,
+                                                ROUND_TASK_ARMED, repo=repo)
+    assert errors == [], errors
+    assert res["ok"] is True, res
+    assert commits[1] == commits[0] + 1
+    shown = git(vault, "show", f"{res['commit']}:{TASK_REL}").stdout
+    assert "status: up_next" in shown, shown
+
+
+def test_a_session_that_resolves_to_no_round_worktree_lands_the_arm(tmp_path,
+                                                                   monkeypatch):
+    """The resolver's None is the ordinary case and must not be refused.
+
+    An attended land, a non-round agent's vault change, a subagent — all take this route
+    daily through the same function, and `_round_worktree_cwd` deliberately never falls
+    back to `os.getcwd()`. Refusing None would refuse the fleet to protect one race.
+    """
+    errors, res, _commits, _vault = _arm_as_round(tmp_path, monkeypatch,
+                                                 ROUND_TASK_ARMED, repo=None)
+    assert errors == [], errors
+    assert res["ok"] is True, res
+
+
+def test_an_uncommitted_code_half_refuses_the_first_arm_too(tmp_path, monkeypatch):
+    """The mid-flight state the race actually happens in: written, not committed.
+
+    A reader that diffed only committed history would call this round vault-only — and
+    #115 is exactly a round whose vault half landed while its code half had not even been
+    committed yet (the code landed 34 minutes later in `28232ea2d`).
+    """
+    repo = _round_repo(tmp_path, with_code=True, staged="untracked")
+    errors, res, _commits, _vault = _arm_as_round(tmp_path, monkeypatch,
+                                                 ROUND_TASK_ARMED, repo=repo)
+    assert len(errors) == 1, errors
+    assert "scripts/witness_journal.py" in errors[0], errors[0]
+    assert res["ok"] is False
+
+
+def test_the_bound_is_not_a_next_run_requirement(tmp_path, monkeypatch):
+    """The item's original prescription, asserted as NOT built: a future `next_run` buys
+    nothing, because the guard fires on the arm and `next_run` gates no dispatch.
+
+    #4974 as filed asked for land-time validation of `next_run:` and a clause that a future
+    one dispatches unchanged. Triage measured that a never-run `up_next` task is due on
+    sight with `next_run` absent, six hours ahead and six hours behind alike, so that
+    requirement would have let #115 dispatch byte-for-byte unchanged. It is dropped; this
+    node is the drop, and it is why the file is refused with a `next_run:` three orders of
+    magnitude in the future.
+    """
+    repo = _round_repo(tmp_path, with_code=True)
+    errors, res, _commits, _vault = _arm_as_round(tmp_path, monkeypatch,
+                                                 ROUND_TASK_ARMED_FUTURE_RUN, repo=repo)
+    assert len(errors) == 1, errors
+    assert res["ok"] is False
+    assert "next_run" in errors[0], \
+        f"the refusal should say the timestamp is not the issue: {errors[0]}"
+    # And nothing in the guard reads the field, so no future value can satisfy it.
+    import inspect as _inspect
+    assert "next_run" not in _inspect.getsource(V._first_arm_errors)
+    assert "next_run" not in _inspect.getsource(V._repo_code_changes)
+
+
+def test_the_bound_falls_on_the_first_arm_and_on_no_other_move(tmp_path, monkeypatch):
+    """The bound is one move wide; the states around it keep their current answers.
+
+    Tested against the guard directly because each state needs a different HEAD, and the
+    lane-level versions of three of them already exist in this file
+    (`test_a_round_that_resends_the_same_armed_status_is_accepted`,
+    `test_the_first_arm_is_refused_when_the_task_declares_a_park`,
+    `test_the_first_arm_does_not_let_the_round_move_the_cadence_too`). What is new is that
+    each of those now runs with a repo-carrying round behind it: if the bound leaked past
+    the first arm, one of these answers flips.
+
+    A `draft -> done` completion staying silent matters most of all: `done` is what an
+    engine writes when it finishes a task, and a bound that caught it would strand
+    completions on rounds that also touch code.
+    """
+    from app.harness import bench_authoring as BA
+    repo = _round_repo(tmp_path, with_code=True)
+    monkeypatch.setattr(BA, "round_worktree_for_session",
+                        lambda sid, sessions_dir=None: repo)
+    draft = {"id": 1, "status": "draft"}
+    armed = {"id": 1, "status": "up_next"}
+
+    # `up_next` is the ONLY status policy's predicate treats as a first arm, so `queued`
+    # is not this guard's move either — the rail's cadence loop refuses it as a
+    # dispatch-affecting change, which is what `test_a_round_that_moves_an_existing_task_s_
+    # status_is_refused_by_name` already pins. Asserted here so the boundary is stated as
+    # "exactly policy's first arm", not as "whatever status looks dispatchable to me".
+    refused = {"draft -> up_next": {"status": "up_next"}}
+    for label, new_fm in refused.items():
+        errors = V._first_arm_errors(TASK_REL, draft, new_fm, "SM_round")
+        assert len(errors) == 1, (label, errors)
+        assert TASK_REL in errors[0] and "first-arms" in errors[0], (label, errors[0])
+
+    allowed = {
+        "resubmit of an already-armed status": (armed, armed),
+        "armed file re-writing its cadence": (armed, {"status": "up_next",
+                                                      "frequency": "weekly"}),
+        "the engine completing its own task": (armed, {"status": "done"}),
+        "a creation, whose front matter is absent at HEAD": ({}, {"status": "up_next"}),
+        "a draft staying draft": (draft, draft),
+        "draft -> queued, which policy does not call an arm": (draft, {"status": "queued"}),
+    }
+    for label, (old_fm, new_fm) in allowed.items():
+        assert V._first_arm_errors(TASK_REL, old_fm, new_fm, "SM_round") == [], label
+
+    # A first arm whose file declares a park is the policy predicate's refusal, not this
+    # one's: `first_arm_allowed` answers False, so the rail's cadence loop reports it and
+    # this guard never sees it. Asserted by the pair of nodes this one cites.
+    parked = {"status": "up_next", "parked": "Alan's ruling"}
+    from app.harness.policy import first_arm_allowed
+    assert first_arm_allowed("autonomy/1-task.md", draft, parked) is False
+
+
+def test_a_round_whose_repo_diff_cannot_be_read_is_refused_and_says_so(tmp_path,
+                                                                      monkeypatch):
+    """Fail CLOSED where the round is known and its git is not readable.
+
+    Asymmetrical with the node above on purpose: a session that resolves to no worktree is
+    not a round and refusing it would cost the fleet, whereas a session that IS a round and
+    whose git cannot be read is a round that may be mid-commit. The cheaper error is one
+    agent re-landing at `draft`; the expensive one is another graded_fail.
+    """
+    not_a_repo = tmp_path / "sm_20261207_000000" / "home" / "lloyd"
+    not_a_repo.mkdir(parents=True)
+    errors, res, _commits, _vault = _arm_as_round(tmp_path, monkeypatch,
+                                                 ROUND_TASK_ARMED, repo=str(not_a_repo))
+    assert len(errors) == 1, errors
+    assert "could not be read" in errors[0], errors[0]
+    assert "not a git checkout" in errors[0], errors[0]
+    assert res["ok"] is False
+
+
+def test_the_bound_shares_the_resolver_the_assertion_door_uses(tmp_path):  # noqa: ARG001
+    """Structural: one notion of "this session is a round", and policy is not asked again.
+
+    Three things have to stay true for the guard to keep meaning what it claims:
+      * it asks `bench_authoring.round_worktree_for_session` — the same resolution the
+        assertion-table door (#3870 clause 3) makes, so a session cannot be a round to one
+        door and not to the other;
+      * `schedule_state_errors` keeps its old single-argument call shape, which is what
+        lets `agent_mcp`'s and `builtin_fs`'s routes be untouched by this change;
+      * the policy predicate stays lane-blind: it never heard of a session, so the
+        `vault_write` and `builtin_fs` doors physically cannot be narrowed by this diff.
+    """
+    import ast as _ast
+    import inspect as _inspect
+
+    src = _inspect.getsource(V._repo_code_changes)
+    assert "round_worktree_for_session" in src
+    # Asserted on the parsed CALL graph, not on the text: both functions' docstrings
+    # deliberately say `os.getcwd()` out loud to explain why they do not use it, and a
+    # textual ban would be a ban on the explanation.
+    for fn in (V._repo_code_changes, V._first_arm_errors):
+        tree = _ast.parse(_inspect.getsource(fn))
+        calls = []
+        for node in _ast.walk(tree):
+            if isinstance(node, _ast.Call):
+                calls.append(_ast.unparse(node.func))
+        assert not [c for c in calls if "getcwd" in c], (fn.__name__, calls)
+
+    params = list(_inspect.signature(V.schedule_state_errors).parameters)
+    assert params[:2] == ["paths", "session_id"], params
+    assert _inspect.signature(V.schedule_state_errors).parameters["session_id"
+                                                                 ].default is None
+
+    from app.harness.policy import first_arm_allowed
+    policy_src = _inspect.getsource(first_arm_allowed)
+    for not_mine in ("session", "worktree", "lloyd-work", "bench"):
+        assert not_mine not in policy_src, \
+            f"the shared predicate learned about {not_mine}: the bound must be the " \
+            f"round lane's own, or every lane is narrowed (#3464's grant dies)"
+
+
+def test_the_round_contract_carries_the_draft_first_clause():
+    """Clause 5, read across the boundary: the contract a round runs on says the rule.
+
+    The bound is mechanical in `schedule_state_errors`, and a bound the agent cannot read is
+    a bound it discovers by being refused mid-land. So the sentence is pinned where the
+    refusal's own words are pinned: it must state the SHAPE that lands (`status: draft`),
+    the CONDITION that closes the window (once that code is on disk), and the scope (a round
+    that also changes `~/lloyd`) — plus that `next_run:` is not the lever, since a contract
+    that omitted that would send the next round to implement the item's original
+    prescription.
+
+    Read from the LIVE vault rather than the repo: skill bodies are not git-tracked
+    (`tests/test_skill_files_are_valid_skills.py`'s own header says so), so no repo-side
+    assertion could reach this text. `tests/conftest.py`'s autouse fixture points
+    `LLOYD_VAULT` at the real vault and makes a test that would write it refuse instead,
+    which is what makes this a read of the vault the land actually validates against. The
+    node is skipped-shaped-not: a missing file is a failure here, because the clause and the
+    guard land in the same item.
+    """
+    from app.paths import vault_root
+
+    skill = vault_root() / "skills" / "automod-change-own-code" / "SKILL.md"
+    assert skill.is_file(), f"{skill} is not readable, so the contract cannot be pinned"
+    text = skill.read_text(encoding="utf-8")
+
+    assert "lands at `status: draft`" in text, \
+        "the contract does not name the shape that lands"
+    assert "armed\nonly once that code is on disk" in text or \
+           "armed only once that code is on disk" in text, \
+        "the contract does not say when the arm is allowed"
+    assert "changes `~/lloyd`" in text, \
+        "the contract does not scope the rule to a round that also changes the repo"
+    assert "`next_run:` gates nothing" in text, \
+        "the contract must close the door the item's original prescription came in through"
+    # A vault-only round must not read this as a blanket.
+    assert "A vault-only round arms directly" in text, \
+        "the contract would tell a vault-only round to park its cadence, which is the " \
+        "thing #3464's eight items refused"
+
+
+async def test_the_first_arm_refusal_crosses_the_land_tool_boundary(tmp_path, monkeypatch):
+    """Clause 2: the bound sits on the path the tool walks, not on a parameter it is handed.
+
+    `agent_mcp/automod.py` takes the calling turn's session from `_task_registry`'s
+    contextvar and passes it to `VR.land(session_id=...)`, which passes it to
+    `validate(paths, session_id)` — so round identity is never an argument the caller may
+    leave out, and the minimal legal call (`paths` plus a `message`) is refused exactly as
+    a fully-attributed one. Driving `AM.call_tool` is what makes this clause's assertion:
+    every node above calls `V.land()` or `V.validate()` directly, which only proves the
+    function honours a parameter somebody handed it. The sibling precedent for what counts
+    as crossing this seam is `test_the_witness_finding_survives_the_mcp_tool_boundary` —
+    the real handler, with only the IV gate stubbed.
+    """
+    import inspect
+    import json
+
+    import agent_mcp.automod as AM
+    from agent_mcp import _task_registry
+
+    vault = _never_armed_task_vault(tmp_path, monkeypatch)
+    (vault / TASK_REL).write_text(ROUND_TASK_ARMED, encoding="utf-8")
+    monkeypatch.setattr(V, "GRADER", None)  # the module's own default reader
+    from app.harness import bench_authoring as BA
+    monkeypatch.setattr(BA, "round_worktree_for_session",
+                        lambda sid, sessions_dir=None: _round_repo(tmp_path, with_code=True))
+    monkeypatch.setattr(AM, "_inner_voice_gate", lambda action: None)
+    before = int(git(vault, "rev-list", "--count", "HEAD").stdout.strip())
+
+    token = _task_registry.current_session_id.set("20261208_002508_round")
+    try:
+        # No item_id, no ack, nothing that could carry a round identity: only the two
+        # required arguments. The refusal has to arrive anyway.
+        payload = json.loads((await AM.call_tool("automod_vault_land", {
+            "paths": [TASK_REL],
+            "message": "#4974: arm the task whose module this round has not committed"}))
+            .content[0].text)
+    finally:
+        _task_registry.current_session_id.reset(token)
+
+    assert "error" in payload, f"the tool boundary answered ok: {payload}"
+    err = payload["error"]
+    assert TASK_REL in err, f"the refusal does not name the file: {err}"
+    assert "Land the file at `status: draft`" in err, \
+        f"the refusal does not say the shape that lands: {err}"
+    after = int(git(vault, "rev-list", "--count", "HEAD").stdout.strip())
+    assert after == before, "the tool refused and the vault committed anyway"
+
+    # And the arm is inert-proof the other way too: no handler in this module reads a
+    # session out of its arguments, so omitting (or spoofing) a parameter cannot turn the
+    # bound off — the only route in is the contextvar the harness sets for the turn.
+    assert 'arguments.get("session_id")' not in inspect.getsource(AM), \
+        "a lane that trusts a caller-supplied session id makes the bound optional"
