@@ -2386,3 +2386,133 @@ def test_capability_never_reaches_the_table_the_count_or_the_verdict(tmp_path):
     # qualifies the verdict above — is built from this registry, so a name absent
     # from it can neither take a row's calibration cell nor qualify a verdict.
     assert "CAPABILITY" not in LINT.CATEGORY_TRUST
+
+
+# ── #4965 clause 4: the scoped-skill bucket reports, and touches nothing ───────────
+#
+# `SCOPED_SKILL` executes a command taken from a skill's own front matter, so the
+# question a reader of the nightly report is entitled to ask is whether running it cost
+# them anything: a moved verdict, a shifted finding, or a rewritten skill file. The item
+# forbids all three — "no loader change, no auto-archive, and no write to any skill file"
+# — and #1580 is the reason the ban is worth a node rather than a comment: the legal fix
+# there was a body rewrite that KEPT `status: active`, because
+# `tests/test_archived_skill_artifacts.py:291` asserts a stale skill is still advertised.
+# A bucket that also archived would have gone red on the library's own tests, and a
+# bucket that wrote anything at all would be a second vault writer able to destroy a good
+# skill's text (the item's Risk 1).
+#
+# So this node pins the two halves of "report-only" independently: the finding sets of
+# every PRE-EXISTING category over a fixture library, and the bytes of every file in that
+# library.
+
+def _write_scoped_fixture_skill(root: Path, name: str, description: str,
+                                ends_when: str):
+    """A fixture skill whose front matter carries one `ends_when` block."""
+    _write_fixture_skill(root, name, description)
+    path = root / name / "SKILL.md"
+    text = path.read_text(encoding="utf-8")
+    path.write_text(text.replace("status: active\n",
+                                 f"status: active\n{ends_when}"), encoding="utf-8")
+
+
+def _finding_sets(result: dict) -> dict:
+    """Every reported finding set in a scan, keyed by payload name, as name-sets.
+
+    Dict-valued buckets (`size`, `authorship`, `capability`, the two scoped contexts) are
+    skipped: they are measurements with no finding to move, and `render_report` reads
+    none of them when it decides the verdict. A list of dicts is reduced to the names in
+    it, which is what a category row and the verdict are built from.
+    """
+    out: dict[str, set] = {}
+    for key, value in result.items():
+        if not isinstance(value, list) or not value or not isinstance(value[0], dict):
+            continue
+        out[key] = {str(item.get("name") or item.get("skill") or item)
+                    for item in value}
+    return out
+
+
+def test_the_scoped_skill_bucket_adds_no_finding_to_any_other_category(tmp_path):
+    """Clause 4: over a fixture library, every pre-existing category reports identically.
+
+    The base is the same `lint()` over the same records with `skill_end_condition` made to
+    return `None` for every skill, which is exactly what the corpus walk did at this
+    round's base — the only other option, checking the code out at the base commit, is not
+    something a test can do to itself. `tests/test_skill_lint_scoped.py` owns the verdicts;
+    this node owns the blast radius, so it asserts nothing about which verdict a skill got
+    beyond that the two fixture skills really did produce one due-to-retire and one unmet.
+    """
+    from agent_mcp.skills import iter_active_skills
+
+    root = tmp_path / "skills"
+    # Names and descriptions deliberately far apart: the capability node above learned
+    # that a similar pair makes DUPLICATE fire, and a corpus that fires an unrelated
+    # category cannot show that nothing unrelated fired.
+    _write_fixture_skill(root, "kitchen-utensils", "Use it to organise a drawer.")
+    _write_fixture_skill(root, "telescope-mounting",
+                         "Use this skill to balance a equatorial mount.")
+    _write_scoped_fixture_skill(
+        root, "zod-to-effect-migration",
+        "Use it while converting the validation schemas.",
+        "ends_when:\n"
+        "  command: echo SCOPED-END-CONDITION-SATISFIED\n"
+        "  expect: SCOPED-END-CONDITION-SATISFIED\n")
+    _write_scoped_fixture_skill(
+        root, "sqlite-to-postgres-migration",
+        "Use it while moving the store off sqlite.",
+        "ends_when:\n"
+        "  command: echo still-migrating\n"
+        "  expect: SCOPED-END-CONDITION-SATISFIED\n")
+
+    before = {str(p): p.read_bytes() for p in root.rglob("SKILL.md")}
+    assert len(before) == 4, sorted(before)
+
+    records = list(iter_active_skills(roots=[root]))
+    result = LINT.lint(skill_records=records)
+    due = [r for r in result["scoped_skill"] if r["due_to_retire"]]
+    unmet = [r for r in result["scoped_skill"] if r["verdict"] == "unmet"]
+    assert [r["name"] for r in due] == ["zod-to-effect-migration"], result["scoped_skill"]
+    assert [r["name"] for r in unmet] == ["sqlite-to-postgres-migration"]
+
+    original = LINT.skill_end_condition
+    LINT.skill_end_condition = lambda name, fm, **kw: None
+    try:
+        base = LINT.lint(skill_records=list(iter_active_skills(roots=[root])))
+    finally:
+        LINT.skill_end_condition = original
+
+    # 1. No pre-existing category moved. The two new keys are the ONLY difference
+    #    between the scans, at the key level and at the name-set level.
+    assert base["scoped_skill"] == [] and base["scoped_skill_context"]["declared"] == 0, (
+        "the patched run was supposed to be the base behaviour, which reported nothing "
+        f"here: {base['scoped_skill_context']}")
+    new_sets, base_sets = _finding_sets(result), _finding_sets(base)
+    assert set(new_sets) - set(base_sets) == {"scoped_skill"}
+    for key in base_sets:
+        assert new_sets[key] == base_sets[key], (
+            f"the scoped bucket changed the `{key}` finding set: "
+            f"{new_sets[key] ^ base_sets[key]}")
+
+    # 2. The category table itself. Every category always gets a row — a 0 is printed
+    #    rather than omitted, which is this report's design — so the table cannot "grow a
+    #    row": what has to hold is that the label set is unchanged and exactly ONE row
+    #    changes count, and that row is the new bucket's.
+    rows, base_rows = _category_rows(LINT.render_report(result)), \
+        _category_rows(LINT.render_report(base))
+    counts = {r.split("|")[1].strip(): r.split("|")[2].strip() for r in rows[1:]}
+    base_counts = {r.split("|")[1].strip(): r.split("|")[2].strip() for r in base_rows[1:]}
+    assert set(counts) == set(base_counts), (
+        sorted(set(counts) ^ set(base_counts)))
+    moved = [k for k in counts if counts[k] != base_counts[k]]
+    # The row label is `CATEGORY (what a count of it means)`, so the match is by prefix.
+    assert all(k.startswith(LINT.SCOPED_CATEGORY) for k in moved), \
+        {k: (base_counts[k], counts[k]) for k in moved}
+    assert len(moved) == 1, {k: (base_counts[k], counts[k]) for k in moved}
+    scoped_label = moved[0]
+    assert (base_counts[scoped_label], counts[scoped_label]) == ("**0**", "**1**"), \
+        counts[scoped_label]
+
+    # 3. Nothing was written. The check spawns a shell over the checkout, so the files it
+    #    read about and the files it read from are both covered by this.
+    after = {str(p): p.read_bytes() for p in root.rglob("SKILL.md")}
+    assert after == before, sorted(k for k in after if after.get(k) != before.get(k))

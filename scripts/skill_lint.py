@@ -44,7 +44,7 @@ has a hard gate in the suite, because a report nobody reads is not a check.
 PHANTOM_TOOL → `tests/test_skill_tool_names.py`, MISSING_SCRIPT →
 `tests/test_skill_script_existence.py`, INJECTION_PATTERN →
 `tests/test_skill_lint_gates.py`, DEAD_SYSTEMD_UNIT →
-`tests/test_skill_dead_units.py`.
+`tests/test_skill_dead_units.py`, SCOPED_SKILL (`#4965`, report-only by ruling, so its gate is that the bucket exists and cannot go silent) → `tests/test_skill_lint_scoped.py` + `tests/test_skill_lint_gates.py`.
 
 Origin: Task #334. Methodology documented in that task's description.
 """
@@ -2311,6 +2311,11 @@ def lint(skill_records: Optional[Sequence] = None,
     # so the three capability states sum to `total` and an unreadable or unparseable
     # file cannot vanish out of the census.
     cap_rows: list[dict] = []
+    # #4965. One row per skill that DECLARES an `ends_when`, malformed ones included:
+    # a predicate that cannot be evaluated is the finding, and a skill that states no
+    # end condition states nothing to run. Kept out of `cap_rows` because that census
+    # must sum to `total` and this one deliberately does not.
+    scoped: list[dict] = []
     skills: list[tuple[str, str]] = []
     total = 0
     # Accumulated for `stale_context`: the age of every scanned file read
@@ -2371,6 +2376,14 @@ def lint(skill_records: Optional[Sequence] = None,
         # No finding here, only the reading of what the file declared — see
         # `skill_capability` for what each key is resolved through.
         cap_rows.append(skill_capability(entry.name, fm))
+
+        # #4965, on the same parsed front matter: execute a declared end condition and
+        # keep the row whatever it says. Nothing here writes back — see the block at
+        # the tail of this module for why the retire decision stays a human's.
+        end_condition = skill_end_condition(entry.name, fm)
+        if end_condition is not None:
+            end_condition["path"] = str(skill_file)
+            scoped.append(end_condition)
 
         # Before the dead check: a dead skill is still in the prompt's index, and
         # the index shows it by name alone, which is this bucket's finding too.
@@ -2709,6 +2722,13 @@ def lint(skill_records: Optional[Sequence] = None,
         # is counted, never derived from the other two, because a skill that declared
         # nothing must not read as a skill that was checked and passed.
         "capability": capability_summary(cap_rows),
+        # #4965. One row per declaring skill (`ends_when` present, malformed included),
+        # each with the measured output beside the verdict. The context carries
+        # `declared`, the denominator that tells a 0 in the category row apart from a
+        # check that had nothing to read — and neither key reaches a skill file: this
+        # bucket reports and retires nothing.
+        "scoped_skill": scoped,
+        "scoped_skill_context": scoped_summary(scoped, total),
     }
 
 
@@ -2741,6 +2761,29 @@ DUPLICATE_TRUST_MECHANISM = (
     "a pair is reported only when the names are close AND the descriptions are "
     "close, so a name-close pair whose descriptions differ is suppressed by that "
     "second gate and never counted — a judgment call this report cannot make")
+
+#: Category name of the #4965 bucket. Payload key `scoped_skill`, context
+#: `scoped_skill_context`.
+SCOPED_CATEGORY = "SCOPED_SKILL"
+
+#: How long one `ends_when.command` may run before it is called `unrunnable`. Bounded
+#: because this runs inside the nightly lint over every declaring skill, serially, and
+#: a predicate that hangs must not cost the job its whole report.
+SCOPED_COMMAND_TIMEOUT_SECONDS = 20
+
+#: How much of the measured output the report prints. The row exists so the retire
+#: decision can be made from the report alone, and the output of a completed migration
+#: check is a line or two; past this it is a log, and a log belongs in the run.
+SCOPED_OUTPUT_HEAD_CHARS = 200
+
+#: Where an `ends_when.command` runs: the checkout this script lives in, NOT the
+#: skill's own directory. A scoped skill's predicate names the codebase it migrated
+#: (`git grep -l <old-api>`), and the vault directory holds no such tree, so a
+#: predicate that runs there passes for the wrong reason — the failure class this
+#: item's own risk section names.
+SCOPED_COMMAND_CWD = _REPO_ROOT
+
+
 CATEGORY_TRUST: dict[str, tuple[str, str]] = {
     "DEAD": ("yes", "verified by independent recount over every scanned file"),
     "MISSING_DESC": ("yes", "same recount; every live skill parses and carries a description"),
@@ -2851,6 +2894,19 @@ CATEGORY_TRUST: dict[str, tuple[str, str]] = {
         "on its own line, which is a regex capture group rather than this claim. So "
         "0 means 'no command line re-opens a string inside its own interpolation', "
         "never 'every command in these skills parses'"),
+    # #4965. The denominator is the whole story here, so it is named as a per-run field
+    # rather than as a figure: the check runs against every scanned file, but it can only
+    # ever fire on a skill that declares an end condition, and a library where nobody has
+    # written one prints the same 0 as a library where every migration finished.
+    SCOPED_CATEGORY: (
+        "mostly",
+        "every scanned skill's front matter is read for `ends_when` and every declared "
+        "predicate is executed in a bounded subprocess, so a 0 means no declared "
+        "condition passed and none was malformed — but the population is only the skills "
+        "that declare one, and that denominator is published per run as "
+        "`scoped_skill_context.declared`, never asserted here. `met` is decided on the "
+        "command's own stdout, so a predicate whose answer goes to stderr or to a file "
+        "reads `unmet` while its job is in fact finished"),
 }
 
 TRUST_MARK = {"yes": "✅ yes", "mostly": "⚠️ mostly", "no": "❌ no"}
@@ -3287,6 +3343,12 @@ def render_report(result: dict) -> str:
                           for lines in by_path.values())
     injection = result.get("injection", [])
     n_inj = len(injection)
+    # #4965: the declaring rows and their findings, re-derived from the rows rather
+    # than read out of `scoped_skill_context`, so the table's count and the section's
+    # table below it can never disagree — the same reason the injection per-rule counts
+    # are computed here.
+    scoped_rows = result.get("scoped_skill") or []
+    n_scoped = len(scoped_findings(scoped_rows))
     desc_rows = result.get("description", [])
     desc_missing = [d for d in desc_rows if d.get("reason") == "missing"]
     desc_clipped = [d for d in desc_rows if d.get("reason") == "clipped"]
@@ -3360,6 +3422,16 @@ def render_report(result: dict) -> str:
          n_bad_interp,
          "bind the default above the filter as a jq variable and name that variable "
          "inside the interpolation"),
+        # #4965. The count is findings only — a skill whose `ends_when` now passes, plus
+        # a predicate that cannot be evaluated — because an `unmet` condition is the
+        # healthy state of a scoped job still running and counting it would make every
+        # in-flight migration read as a defect. `scoped_skill_context.declared` says how
+        # many skills could be seen at all, which is the number this row cannot carry.
+        (SCOPED_CATEGORY, "an `ends_when` end condition that already passes, or one "
+                          "that cannot be run",
+         n_scoped,
+         "archive the skill in one revertable commit naming the measured output, or "
+         "repair the predicate so the end condition can be evaluated"),
     ]
     lines.append("| category | count | action | is this count trustworthy? |")
     lines.append("|---|---|---|---|")
@@ -3435,6 +3507,13 @@ def render_report(result: dict) -> str:
             lines.append(f"| `{row['name']}` | {row['state']} | "
                          f"{', '.join(row['missing']) or '—'} |")
     lines.append("")
+    # #4965. The same standing as the two sections above it and the same reason for
+    # needing it: the category row counts only findings, so a skill whose migration is
+    # still running is deliberately not one, and the population it can see is only the
+    # skills that wrote an end condition down. Rendered unconditionally, because the
+    # library declares no `ends_when` today and a section that appeared only on a finding
+    # would make "nothing is due to retire" and "nothing was ever declared" one page.
+    lines.extend(render_scoped(result))
     lines.append("This report is **advisory**. No automatic changes.")
     lines.append("")
 
@@ -3954,6 +4033,11 @@ def main() -> int:
     # `phantom` was absent from this line as well, same class of gap one category
     # earlier: the count reached the report and not the stdout the nightly job's
     # log keeps, so `web_search`-shaped breakage had no line to grep.
+    # #4965: `due/unmet/unrunnable`, printed unconditionally like the capability figures
+    # below it. `scoped_skill=0/0/0` is the truthful state of a library that declares no
+    # end condition, and it has to be greppable in the run log to tell that apart from a
+    # bucket that never ran — the one printout this report's own numbers reach.
+    scoped_ctx = result.get("scoped_skill_context") or {}
     print(f"Totals: total={result['total']}, dead={len(result.get('dead', []))}, "
           f"missing_desc={len(result.get('missing_desc', []))}, "
           f"drift={len(result.get('drift', []))}, dup={len(result.get('duplicates', []))}, "
@@ -3965,7 +4049,9 @@ def main() -> int:
           f"injection={len(result.get('injection', []))}, "
           f"description={len(result.get('description', []))}, "
           f"machine_written={(result.get('authorship') or {}).get('machine_written', 0)}, "
-          f"unrecorded_author={len((result.get('authorship') or {}).get('unrecorded', []))}")
+          f"unrecorded_author={len((result.get('authorship') or {}).get('unrecorded', []))}, "
+          f"scoped_skill={scoped_ctx.get('due_to_retire', 0)}/"
+          f"{scoped_ctx.get('unmet', 0)}/{scoped_ctx.get('unrunnable', 0)}")
     return 0
 
 
@@ -4392,6 +4478,307 @@ def capability_summary(rows: Sequence[dict]) -> dict:
              for r in rows if r["state"] != "undeclared"),
             key=lambda r: r["name"]),
     }
+
+
+# ── #4965: the scoped-skill end condition, executed and reported ────────────────────
+#
+# A migration-scoped skill states a before-state, an end-state and the transition, and
+# it is supposed to die when the end-state is reached. Nothing in the skill surface
+# could say when: the loader's entire lifecycle policy is one string test
+# (`agent_mcp.skills._QUARANTINE_STATUSES`, read by `is_quarantined_skill_file`), and
+# `git grep -l ends_when` over the library returned 0 of 223 `SKILL.md` on 2026-12-07.
+# So the instruction that was only ever needed for one job stays loaded — the failure
+# the source talk names is Zod still naming Zod three weeks after the switch to Effect
+# Schema, and the instance on this box is #1580, where a skill outlived its own
+# retirement banner.
+#
+# This block is the READ half only. It executes every `ends_when: {command, expect}`
+# the corpus declares, publishes exactly one verdict per declaring skill, and names an
+# `active` skill whose condition already passes as due to retire. It changes nothing:
+# no status is written, no file is touched, no loader is consulted, and the archive
+# decision stays a human's. The item's own Risk 1 is why — a nightly that can flip
+# `status: archived` is a second vault writer that can delete a good skill's text, and
+# `tests/test_archived_skill_artifacts.py` already proves a bench can REQUIRE a stale
+# skill to stay loaded. #1603's 2026-10-20 ruling likewise keeps `check_stale`'s
+# `status: active` exemption in place, and this block does not go near it: `STALE` is
+# untouched, so a scoped skill is reported here and aged nowhere else.
+#
+# What is deliberately NOT here, because the item rules each out: the ast-grep-style
+# static-rule half (#2574, parked), an anti-shortcut catalogue (#662, rejected by hand
+# 2026-09-24), and the paired-arm cost benchmark (its owning item #4376 was closed
+# `rejected`, and the harness it names does not exist).
+def run_scoped_command(command: str, *, cwd: Optional[Path] = None,
+                       timeout: int = SCOPED_COMMAND_TIMEOUT_SECONDS) -> dict:
+    """Execute one scoped-skill predicate and return what it printed.
+
+    `shell=True`, because the predicates a migration author writes are pipelines over
+    `git grep`. That makes a skill's front matter a code-execution surface on this box,
+    which is the price of a machine-checkable end condition and is the reason this
+    function only reads a command and never a skill's body, never runs as a different
+    user, and bounds the run by `timeout`. It writes nothing: no `cwd` escape, no
+    cleanup, no retry.
+
+    `failure` is "" for a command that ran, whatever its exit code. It is non-empty only
+    for the two states that are NOT a verdict about the job — the timeout and an
+    exec-level failure — so a caller can tell "the migration is not finished" apart from
+    "the predicate could not be asked".
+    """
+    try:
+        proc = subprocess.run(
+            command, shell=True, cwd=str(cwd if cwd is not None else SCOPED_COMMAND_CWD),
+            capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired as exc:
+        partial = exc.stdout if isinstance(exc.stdout, str) else ""
+        return {"exit_code": None, "stdout": partial, "stderr": "",
+                "failure": f"timed out after {timeout}s"}
+    except OSError as exc:
+        return {"exit_code": None, "stdout": "", "stderr": "",
+                "failure": f"exec failed: {exc}"}
+    return {"exit_code": proc.returncode, "stdout": proc.stdout,
+            "stderr": proc.stderr, "failure": ""}
+
+
+def skill_end_condition(name: str, fm: dict, *, run=None,
+                        cwd: Optional[Path] = None,
+                        timeout: int = SCOPED_COMMAND_TIMEOUT_SECONDS) -> Optional[dict]:
+    """Execute one skill's `ends_when` predicate, or `None` if it declares none.
+
+    `None` is returned ONLY when the `ends_when` key is absent, which is what keeps
+    "no scoped skills here" from becoming a finding. A key that is present and unusable
+    is a declaration that broke, and that is a row: `verdict: "unrunnable"` with the
+    reason. The three malformed shapes named in #4965's clause 2 are all `unrunnable`
+    and none of them can be `met`:
+
+    * a scalar (or list) where `{command, expect}` is expected — the author's intent was
+      a lifecycle and nothing can evaluate a sentence;
+    * a missing or empty `command` — nothing was asked;
+    * a missing, empty or non-string `expect` — an empty `expect` is the worst of the
+      lot, because every string contains it, so it would report EVERY scoped skill as
+      finished on the night it was authored.
+
+    Verdicts, exactly one per declaring skill:
+
+    * `met` — the expect string is in what the command printed on stdout;
+    * `unmet` — the command ran and did not print it (the healthy state for a scoped
+      job still in progress);
+    * `unrunnable` — malformed predicate, or the command could not be run at all.
+
+    `met` is decided on **stdout alone**. A non-zero exit does not change it and does
+    not excuse it either: the exit code is published in the same row, so a `grep -c`
+    that answers `0` while exiting 1 reads as met with its exit visible, and a crash
+    that happens to print the magic word can be argued with from the row. Stderr is a
+    diagnostic, not evidence — when the string is on stderr and not on stdout the row
+    says so rather than quietly calling it met.
+
+    `due_to_retire` is `met` AND `status: active`. A met skill already marked
+    `draft`/`retired` is a job someone already closed, and naming it due to retire
+    again would be noise in the one column a human reads.
+
+    `run` and `cwd` are injectable so a node can name each verdict without spawning a
+    shell; `test_production_defaults_really_execute_the_command` is the node pinning
+    the wiring, in the same way `tests/test_skill_lint_capability.py` pins its
+    resolver's.
+    """
+    do_run = run or run_scoped_command
+    if "ends_when" not in fm:
+        return None
+
+    status = str(fm.get("status") or "").strip().lower()
+    spec = fm.get("ends_when")
+    base = {"name": name, "status": str(fm.get("status") or "(unset)")}
+
+    def broken(reason: str) -> dict:
+        return {**base, "verdict": "unrunnable", "command": None, "expect": None,
+                "exit_code": None, "stdout": "", "stderr": "",
+                "due_to_retire": False, "reasons": [reason]}
+
+    if isinstance(spec, dict):
+        if not spec:
+            return broken("`ends_when:` is empty, so no end condition is stated")
+        command = spec.get("command")
+        expect = spec.get("expect")
+    else:
+        shape = "null" if spec is None else type(spec).__name__
+        return broken(f"`ends_when` is a {shape}, not a `{{command, expect}}` mapping "
+                      f"— a lifecycle written as prose is never evaluated")
+
+    reasons: list[str] = []
+    if not isinstance(command, str) or not command.strip():
+        reasons.append("`command` is missing or empty, so nothing was asked")
+    if not isinstance(expect, str) or not expect:
+        reasons.append("`expect` is missing, empty or not a string; an empty "
+                       "`expect` matches any output, so it can never be treated as met")
+    if reasons:
+        return {**base, "verdict": "unrunnable",
+                "command": command if isinstance(command, str) else None,
+                "expect": expect if isinstance(expect, str) else None,
+                "exit_code": None, "stdout": "", "stderr": "",
+                "due_to_retire": False, "reasons": reasons}
+
+    outcome = do_run(command, cwd=cwd, timeout=timeout)
+    stdout = outcome.get("stdout") or ""
+    stderr = outcome.get("stderr") or ""
+    exit_code = outcome.get("exit_code")
+    if outcome.get("failure"):
+        return {**base, "verdict": "unrunnable", "command": command, "expect": expect,
+                "exit_code": exit_code, "stdout": stdout, "stderr": stderr,
+                "due_to_retire": False, "reasons": [outcome["failure"]]}
+
+    met = expect in stdout
+    if not met and expect in stderr:
+        reasons.append(f"`{expect}` appears on stderr but not on stdout, and the "
+                       "verdict reads stdout only: move the check's own output there")
+    if met and exit_code not in (0, None):
+        reasons.append(f"the command exited {exit_code} — `met` is decided on stdout, "
+                       "so the exit is published here rather than changing the verdict")
+    return {**base, "verdict": "met" if met else "unmet",
+            "command": command, "expect": expect, "exit_code": exit_code,
+            "stdout": stdout, "stderr": stderr,
+            "due_to_retire": bool(met and status == "active"), "reasons": reasons}
+
+
+def scoped_summary(rows: Sequence[dict], scanned: int) -> dict:
+    """The scoped-skill context: the denominator a 0 in the category row needs.
+
+    The category counts findings (`due_to_retire` plus `unrunnable`), so its 0 is
+    ambiguous on its own: it is the same number whether 0 of 211 skills declared a
+    predicate or 12 declared one and every job is unfinished. `declared` is what tells
+    those apart, and it is published per run rather than remembered — the #2451 rule
+    that a measurement in this file is printed by the scan that made it or not at all.
+    `unmet` is counted and never counted as a finding: a scoped job in progress is the
+    state a scoped skill is for.
+    """
+    verdicts = Counter(r["verdict"] for r in rows)
+    due = sum(1 for r in rows if r.get("due_to_retire"))
+    return {
+        "declared": len(rows),
+        "scanned": scanned,
+        "met": verdicts.get("met", 0),
+        "unmet": verdicts.get("unmet", 0),
+        "unrunnable": verdicts.get("unrunnable", 0),
+        "due_to_retire": due,
+        # What the category row's count is: a met-and-active skill (retire it) or a
+        # predicate that cannot be evaluated (fix it). Nothing else is a finding.
+        "findings": due + verdicts.get("unrunnable", 0),
+    }
+
+
+def scoped_findings(rows: Sequence[dict]) -> list[dict]:
+    """The rows that make the category fire: due to retire, or unrunnable.
+
+    Computed from the rows every time rather than stored beside them, so the count in
+    the table and the rows in the section cannot disagree — the same reason
+    `render_report` re-derives the per-rule injection counts.
+    """
+    return [r for r in rows
+            if r.get("due_to_retire") or r.get("verdict") == "unrunnable"]
+
+
+def _one_line(text: str, limit: int = SCOPED_OUTPUT_HEAD_CHARS) -> str:
+    """Measured output as one table cell: whitespace flattened, pipes escaped.
+
+    Pipe becomes `\\|` because every cell of this table sits in a markdown row, and a
+    backtick becomes `'` because the cell is rendered inside backticks — an unescaped
+    one closes the span and the rest of the line stops being code.
+    """
+    flat = " ⏎ ".join(s.strip() for s in text.splitlines() if s.strip())
+    clipped = flat[:limit] + ("…" if len(flat) > limit else "")
+    return clipped.replace("|", "\\|").replace("`", "'")
+
+
+def _code_cell(value, limit: int) -> str:
+    """One `command`/`expect` cell, with a non-string value marked as one.
+
+    A malformed predicate often carries `expect: 0` or no key at all. Printing the
+    Python repr of a non-string is the difference between "the author wrote the integer
+    0" and "the author wrote the two-character string `0`", and the repair differs: one
+    is a quoting mistake, the other is a predicate that will match every grep count.
+    """
+    if value is None:
+        return "_(absent)_"
+    if not isinstance(value, str):
+        return f"`{value!r}` _(not a string)_"
+    return f"`{_one_line(value, limit)}`"
+
+
+def _output_cell(row: dict) -> str:
+    """The `measured output` cell, and the two states where there is none.
+
+    An unrun command has no output at all, and an `unmet` run that printed nothing to
+    stdout but complained on stderr gets its stderr quoted here rather than an empty
+    cell, because "it printed nothing" and "it printed an error" are the two readings a
+    retire decision turns on.
+    """
+    if row.get("exit_code") is None and not (row.get("stdout") or row.get("stderr")):
+        return "not run — the predicate never reached a shell"
+    stdout = row.get("stdout") or ""
+    if stdout.strip():
+        return _one_line(stdout)
+    stderr = row.get("stderr") or ""
+    if stderr.strip():
+        return "stdout empty; stderr: " + _one_line(stderr)
+    return "(no output)"
+
+
+def render_scoped(result: dict) -> list[str]:
+    """The SCOPED_SKILL section: one line per declaring skill, always rendered.
+
+    Rendered unconditionally, like the capability section and the per-rule injection
+    rows, because the corpus declares no `ends_when` today: a section that appeared only
+    on a finding would make "nothing is due to retire" and "the check never had anything
+    to read" the same page.
+    """
+    rows = result.get("scoped_skill") or []
+    ctx = result.get("scoped_skill_context") or scoped_summary(rows, result.get("total", 0))
+    lines: list[str] = []
+    lines.append(f"### {SCOPED_CATEGORY} (`ends_when` end conditions)")
+    lines.append("")
+    lines.append(f"Declared: **{ctx.get('declared', 0)}** of {ctx.get('scanned', 0)} "
+                 f"scanned · met: **{ctx.get('met', 0)}** · "
+                 f"unmet: **{ctx.get('unmet', 0)}** · "
+                 f"unrunnable: **{ctx.get('unrunnable', 0)}** · "
+                 f"due to retire: **{ctx.get('due_to_retire', 0)}**.")
+    lines.append("")
+    lines.append(f"A scoped skill's front matter states `ends_when: {{command, expect}}`;"
+                 " each one is executed here (timeout "
+                 f"{SCOPED_COMMAND_TIMEOUT_SECONDS}s, cwd `{SCOPED_COMMAND_CWD}`) and "
+                 "verdicts are decided on **stdout**: `met` when the output contains "
+                 "`expect`, `unmet` when it does not, `unrunnable` when the predicate is "
+                 "malformed (a scalar, or a missing/empty `command`, or a missing/empty "
+                 "`expect`) or the command could not run. A met condition on a "
+                 "`status: active` skill is **due to retire** — an empty `expect` is "
+                 "`unrunnable` rather than met, because every string contains it.")
+    lines.append("")
+    if not rows:
+        lines.append("Nothing in the scanned library declares an `ends_when`, so every "
+                     "count above is 0 because there was no predicate to run. Read that "
+                     "as 'no scoped skill is due', never as 'every scoped job is "
+                     "finished' — the check cannot see a job whose end state was never "
+                     "written down.")
+        lines.append("")
+        return lines
+    lines.append("This is **report-only**: no status is written, no skill file is "
+                 "touched, and nothing here retires anything. Archiving one is a "
+                 "human edit in one revertable commit naming the output below.")
+    lines.append("")
+    lines.append("| skill | status | verdict | command | expect | exit | measured output |")
+    lines.append("|---|---|---|---|---|---|---|")
+    for row in sorted(rows, key=lambda r: r["name"]):
+        verdict = row["verdict"]
+        if row.get("due_to_retire"):
+            verdict = "met — **DUE TO RETIRE** (`ends_when` now passes)"
+        elif verdict == "met":
+            verdict = "met (status is not `active`, so not named as due to retire)"
+        elif verdict == "unrunnable":
+            verdict = "unrunnable — " + "; ".join(row["reasons"])
+        exit_cell = ("—" if row.get("exit_code") is None
+                     else f"`{row['exit_code']}`")
+        lines.append(f"| `{row['name']}` | {row['status']} | {verdict} | "
+                     f"{_code_cell(row.get('command'), 80)} | "
+                     f"{_code_cell(row.get('expect'), 60)} | "
+                     f"{exit_cell} | {_output_cell(row)} |")
+    lines.append("")
+    return lines
 
 
 if __name__ == "__main__":
