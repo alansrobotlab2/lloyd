@@ -344,16 +344,35 @@ WATCH_JOBS = {
     # back, the prohibition the bound its description puts on the run's own reach.
     116: ("weekly", "constraint_conflict", "constraint-conflict-visibility-",
           "pool state"),
-    # #4952: the four probes read off the shipped 117-calibrate-record.md task file and the
-    # skill it names, on 2026-12-07. The file declares `frequency: none`, OUTSIDE the
-    # scheduler vocabulary, so `_frequency_interval_seconds` resolves no interval and the
-    # task is never due: the row records the declared word, and the single fire it can ever
-    # have is hand-invoked. Cadence-derived §Watch Freq cells come from entry 0, so this
-    # also sets the table cell. The reads probe is `review_calibration.jsonl`, the artefact
-    # whose row count the job gates on; the writes probe is the log its detached launch
-    # appends under the data root; the prohibition is the idle-window gate, whose SUBJECT
-    # the sentence has to carry too, because "engine" alone is not enough for the word gate.
-    117: ("none", "review_calibration", "calibrate-record.log", "primary engine"),
+    # #4948's implement step, rostered repo-side by `6063b6a72`. These four probes are the task
+    # file's OWN phrases: read off ~/obsidian/autonomy/117-calibrate-record.md and re-typed
+    # verbatim, which is why 117 sits in `PROVENANCE_GRADED_WATCH_IDS` (#4960 clause 2) and
+    # `test_the_probes_a_watch_entry_pins_still_trace_to_their_task_file` re-derives every one
+    # of them from the file instead of trusting this line. The first pass typed the fourth from
+    # the doc's own cell — `"primary engine"`, which is the row's wording, while the file at
+    # :14-15 say the run shares the `primary` GRADER with any round in flight — so doc and
+    # constant agreed with each other and with nothing, the exact hole that node exists to close.
+    # That closure runs on the `-m live_vault` path only: the mark is what the default expression
+    # deselects, so the nightly run and any round naming the node explicitly are its graders, and
+    # a gated node still sees doc-against-constant alone. That is the marker's own stated reason
+    # (#4727 clause 5: the board is not the round's to control), not something closable from the
+    # repo side, and it is recorded on #4951 rather than worked around by dropping the mark.
+    # `frequency: none` (file :18) is OUTSIDE the scheduler vocabulary, so
+    # `_frequency_interval_seconds` resolves no interval and the task is never due: the row
+    # records the declared word, and the single fire it can ever have is hand-invoked.
+    # Cadence-derived §Watch Freq cells come from entry 0, so this also sets the table cell. Each
+    # probe also sits in its OWN §Watch cell, and
+    # `test_117s_watch_row_puts_each_probe_in_the_column_its_constant_names` is what grades that,
+    # cell by cell: the parametrised row node asks only that each phrase appear SOMEWHERE in the
+    # row, so without that node a probe relocated into another column would stay green. The reads
+    # probe is the
+    # idle-window guard's pid path (file :13, restated :105), the writes probe the one calibration
+    # row the detached run appends (file :52), and the prohibition the bound the file puts on its
+    # own turn — the row is read on a later pass and is "never reported from the launching turn"
+    # (file :100, lower case there; the description at :16 spells the same bound NEVER, and
+    # containment here is case-sensitive, so the probe cites :100 and not the description).
+    117: ("none", "~/.local/state/lloyd-automod/*.running", "review_calibration.jsonl",
+          "never reported from the launching turn"),
 }
 
 #: Every `depends_on` edge the fleet declares, as the wiring diagram's parent ─► child
@@ -2474,6 +2493,17 @@ WATCH_TIER = {
     # is pinned write-free, and the task file's `acceptance.objective_checks` names `Write`
     # AND `Edit` in `tool_not_called` with `max_tool_calls: 4`. Same test as #113 and #114.
     "#115": "Reports only",
+    # #4960 clause 3, asked of #117 on the same terms as #114 and #115 above. What it may leave
+    # behind is one row in the review grader's own calibration record —
+    # `~/.local/state/lloyd-automod/review_calibration.jsonl`, appended by the detached
+    # `calibrate --record` process it launches, which is the only thing it writes — and it files
+    # nothing: every prohibition in its file bounds WHEN it may launch (an idle window, no live
+    # `*.running` pid) or forbids reporting that row from the launching turn, none is a vault
+    # write, so #102's reports-only ruling is the shape it copies. Seven §Watch ids still have no
+    # key in this map at all — #105 #106 #107 #109 #112 #113 #116 — and the reader below walks
+    # `WATCH_TIER.items()`, so a missing key fails nothing and that gap is the group's, not this
+    # entry's: #4960 is #117-only and does not widen past it.
+    "#117": "Reports only",
 }
 
 
@@ -10250,6 +10280,74 @@ def test_task_114_is_rostered_once_in_every_membership_surface():
         "tier row, and once in the §Watch the machinery heading")
 
 
+def test_task_117_is_rostered_once_in_every_membership_surface():
+    """#4960 clause 4: #117 named once in each of the two tables and in its group's heading.
+
+    #114's red, one task file later, and by the same mechanism: the vault round for #4948 landed
+    `~/obsidian/autonomy/117-calibrate-record.md` at vault `c4c034f5c` at 05:15:16Z on
+    2026-12-07 and the repo-side roster closed it 82 minutes later at `6063b6a72` (06:37:16Z).
+    For those 82 minutes `architecture/autonomy-jobs.md` named `#117` zero times —
+    `git show 6063b6a72^:architecture/autonomy-jobs.md | grep -c '#117'` prints 0 and the group
+    heading still ended at #115 — while the board held the file, because `app/routers/autonomy.py`
+    and `agent_mcp/autonomy.py` call `jobs_membership.report_at_filing` only when THEY create a
+    file: a task file that arrives through `automod_vault_land` passes both, and only a round
+    moves the tables. `validate_tasks.py`'s membership class asks whether every live task file is
+    named by BOTH tables and prints one `DOC_MEMBERSHIP` line per table that lacks the id, so over
+    that head both the functions row and the tier table flagged #117 and
+    `test_validate_tasks_emits_no_doc_membership_warning_for_any_id` was red for every round
+    standing on it — which is what `6063b6a72`'s own subject line records ("main was red at
+    4359e770"). Its test-file half is `_WORDS`'s "twenty-two" and `WATCH_JOBS[117]` alone, so no
+    node named #117 itself before this one.
+
+    Once, not merely present, and in all three surfaces rather than two: a group's membership is
+    spelled twice — its section heading, whose id list is also its GitHub anchor slug, and the
+    functions row's ids cell — so a row added to a table without the heading is a member the
+    section itself does not know, and admitting the id to the heading retires the old slug. That
+    last half is graded by `test_the_functions_table_row_and_every_anchor_follow_the_group_heading`
+    and `test_every_live_link_into_a_job_group_points_at_that_groups_current_slug`, not here.
+    Neither needed an edit when `6063b6a72` appended #117 to the heading and so changed its slug,
+    because each derives the slug from the heading it reads rather than spelling it.
+    """
+    lists = _membership_id_lists()
+    missing = [k for k, v in lists.items() if v.count("#117") != 1]
+    assert not missing, (
+        "#117's rostering is not exactly-once in: "
+        + "; ".join(f"{k} names it {lists[k].count('#117')}x" for k in missing)
+        + " — clause 1 wants once in the functions ids cell, once in one write-authority "
+        "tier row, and once in the §Watch the machinery heading")
+
+
+def test_117s_watch_row_puts_each_probe_in_the_column_its_constant_names():
+    """#4960 clause 1's column half: each of #117's four probes sits in ITS OWN cell.
+
+    `test_each_watch_entry_states_its_schedule_its_reads_its_writes_and_a_prohibition` grades
+    #117's row as ONE string — its assertions are `cells[1] == freq` for the cadence and
+    `want in row` for the other three phrases. That catches a probe missing from the row; it
+    cannot catch a probe present in the WRONG column, so a prohibition sentence relocated into
+    the reads cell would stay green while the table stopped reading cell by cell. This round
+    rewrote #117's row precisely so all four probes are the task file's own words, so the column
+    claim that rewrite makes is pinned here instead of being left to the comment above
+    `WATCH_JOBS`, which is prose and grades nothing.
+
+    Six cells, in the order the table's own header spells them: id, Freq, what it does, reads,
+    writes, prohibition. Containment, not equality — the writes cell legitimately names the
+    calibration row and the launch log together, and the prohibition cell quotes the bound inside
+    a longer sentence about the detached start.
+    """
+    cadence, reads, writes, prohibition = WATCH_JOBS[117]
+    cells = [c.strip() for c in _watch_row("#117").strip().strip("|").split("|")]
+    assert len(cells) == 6, (
+        f"#117's §Watch row has {len(cells)} cells, not the six the table's header has, so no "
+        "column is left to grade a probe against: " + " | ".join(c[:40] for c in cells))
+    for label, want, idx in (("Freq", cadence, 1), ("reads", reads, 3),
+                             ("writes", writes, 4), ("prohibition", prohibition, 5)):
+        assert want in cells[idx], (
+            f"#117's {label} probe {want!r} is not in the row's {label} cell — cell {idx} reads "
+            f"{cells[idx][:110]!r}, and the phrase lives in cell "
+            f"{[i for i, c in enumerate(cells) if want in c]}, so the row no longer reads cell by "
+            "cell even though the row-wide node stays green")
+
+
 #: The two nodes item #4833 names on its acceptance, as `(file, node)` — one for each
 #: of its two red-at-filing clauses, so the node below asks pytest about the ids the
 #: item itself names rather than about a copy of one of them.
@@ -10754,13 +10852,22 @@ def test_the_watch_tier_paragraph_spells_the_split_the_two_tables_count():
 
 #: The §Watch ids whose four `WATCH_JOBS` probes a node re-derives from the live task
 #: file instead of trusting the comment above them. #112 is the first, because #4727
-#: rostered it and a re-typed constant is not a pin. The other members cannot join yet:
+#: rostered it and a re-typed constant is not a pin. #117 joined on 2026-12-07 with
+#: #4951's roster, because its first typing was exactly the failure this set exists for:
+#: the prohibition probe was copied off the doc's own cell — `"primary engine"`, the row's
+#: wording — while the task file says the run shares the `primary` GRADER, so the constant
+#: and the row agreed with each other and with nothing and no gated node could see it.
+#: Membership here buys a probe a grader only on the `-m live_vault` path, because the single
+#: consumer below carries that mark and the default expression deselects it — which is the
+#: marker's stated price, not an accident, and is why joining the set is worth doing one id at a
+#: time with the vault run named as the evidence rather than as a sweep.
+#: The other members cannot join yet:
 #: measured 2026-12-02 over `~/obsidian/autonomy/`, #93's write artefact and #97's read
 #: appear in the doc's cell but not in their task file, and #99 #105 #107 #109 #113 each
 #: carry a prohibition the pinned probe does not quote verbatim. Joining is therefore a
 #: per-id act of reading, which is why this is a set and not a comprehension over
 #: `WATCH_JOBS`.
-PROVENANCE_GRADED_WATCH_IDS = frozenset({112})
+PROVENANCE_GRADED_WATCH_IDS = frozenset({112, 117})
 
 
 @live_vault
