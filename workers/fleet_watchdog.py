@@ -28,12 +28,15 @@ Nine steps live here, and none of them is about enqueuing:
   answered. It is the one seat here that reaches the engine, and only for `/version`, so
   its position in the tick is what keeps a slow answer off the stall alarms' path. A
   detector, not an alarm: it adds no stall assertion and no throughput class;
-- the research-artifact watch (#4273, gate widened by #4743), `_check_research_artifacts`,
-  on its own 6 h cadence: the scheduled reader `app.research_store`'s
-  `stats()["missing_artifacts"]` never had, which records the count and paths every run
-  and alerts whenever a path has newly gone missing since the last record, whatever the
-  count did — a note restored and another lost inside one window holds the count level
-  while a note still goes missing;
+- the research-artifact watch (#4273, gate widened by #4743, second arm by #4971),
+  `_check_research_artifacts`, on its own 6 h cadence: the scheduled reader
+  `app.research_store`'s two absence arms never had — `stats()["missing_artifacts"]`
+  ({count, paths}, a note gone from the working tree) and `stats()["undurable_notes"]`
+  ({count, ids}, a settle whose snapshot copy never landed, so the vault note is the only
+  copy). It records both every run and alerts whenever EITHER arm names a path or a row id
+  the last record did not — one rule over both arms, whatever either count did, so a note
+  restored and another lost inside one window holds the count level while a note still goes
+  missing, and three rows newly unsnapshotted are a fire at a level missing count;
 - the untracked-research-note probe (#4865), `_check_research_untracked`, on its own
   4 min cadence and NOT behind the 6 h gate above, because the exposure it brackets — a
   note written, never committed, then deleted — was measured at 2 min 50 s to 1 h 34 min.
@@ -2721,9 +2724,22 @@ async def _check_engine_build(queue: WorkQueue, *, now=None, runner=None,
 # deterministic reader: no model, no free worker slot needed, on the same seat as the
 # other alarms.
 #
+# `stats()` has produced a second absence arm since #4272 and this seat has read it since
+# #4971: `undurable_notes` ({count, ids}) names a settle whose `_snapshot_note` refused to
+# copy the note into the snapshot store. That refusal never raises and never logs
+# (`app/research_store.py:640-665` returns `(False, error)` into the row's `extra`), so
+# before this arm had a reader the only trace of a failed copy was a payload field nothing
+# opened — and the thing it costs is the copy, not the note: with no snapshot the vault's
+# working tree is the ONLY copy, which is the store whose loss cost eleven notes (#4388)
+# and three more (#4860), recoverable only from `~/lloyd-data/research-note-snapshots`.
+# The two arms stay separate because they are findings about different things —
+# `missing_artifacts` is about the vault, `undurable_notes` about this store — but they are
+# watched by one rule and one record.
+#
 # The rule is a delta against the previous run, not an absolute floor, and since #4743
-# the delta that fires is a path newly naming nothing — NOT a count that rose. The count
-# hides the case that matters: `research_store recover` (#4723) makes a restore routine,
+# the delta that fires is a path newly naming nothing — NOT a count that rose, and since
+# #4971 the same holds of an id. The count hides the case that matters:
+# `research_store recover` (#4723) makes a restore routine,
 # so one note put back and another lost inside one 6 h window leaves `count` exactly
 # level while the path set changes, and only the new path says a note went missing. The
 # payload still names paths without the status of the row behind each one, so a reader
@@ -2741,11 +2757,39 @@ _RESEARCH_ARTIFACT_SCAN_SECONDS = 6 * 3600
 #: Its own watermark source, for the reason `_ENGINE_BUILD_WM_SOURCE` gives.
 _RESEARCH_ARTIFACT_WM_SOURCE = "fleet-watchdog-research-artifacts"
 _RESEARCH_ARTIFACT_SCAN_KEY = "scanned_at"
+# ONE record carrying BOTH arms, under the key that predates the widening. Renaming it
+# would throw away the record `eac75fb2` wrote and is on `workers.db` right now, which is
+# this arm's only baseline — #4971 clause 5 asks that the pre-widening value be READ as the
+# baseline, not discarded for want of a better label — so the name is what it is and the
+# VALUE is what grew: `missing_artifacts` at the top level exactly as it already lived
+# there, `undurable_notes` nested under the same name `stats()` gives it.
 _RESEARCH_ARTIFACT_RECORD_KEY = "missing_artifacts"
+
+#: What an absence arm reads as when the payload does not name it. `stats()` always names
+#: both (#3085), but a watermark record written before #4971 names only the first and an
+#: injected reader may be older still, so both are read with `.get` and never indexed: a
+#: `KeyError` here is swallowed two frames out by a handler that logs "the previous record
+#: is unreadable" and returns None, which reports a shape bug to the next reader as a
+#: registry outage (#4971 clause 5).
+_EMPTY_UNDURABLE = {"count": 0, "ids": []}
+
+
+def _undurable_arm(payload: dict) -> dict:
+    """The `undurable_notes` arm of a payload — `stats()`'s, a reader's, or a watermark
+    record's — normalised to `{count, ids}`.
+    """
+    arm = payload.get("undurable_notes") or _EMPTY_UNDURABLE
+    return {"count": int(arm.get("count") or 0), "ids": list(arm.get("ids") or [])}
 
 
 def _research_missing_artifacts() -> dict:
-    """The registry's own `{count, paths}`, through `app.research_store` and nothing else.
+    """Both absence arms the registry produces, through `app.research_store` and nothing else.
+
+    `missing_artifacts` is the top-level `{count, paths}` — the shape the watermark record
+    has always kept it in — and `undurable_notes` rides beside it as `{count, ids}`, the
+    rows whose snapshot copy refused to land. That refusal never raises and never logs, so
+    this field being read is the only way anyone learns; a row here has NO second copy,
+    which is why its alarm cannot offer a restore.
 
     `app.research_store` is the one module that opens `research.db`
     (`architecture/research-pipeline.md` §2); reading the file here would be a second
@@ -2754,12 +2798,29 @@ def _research_missing_artifacts() -> dict:
     """
     from app import research_store
 
-    missing = research_store.store().stats()["missing_artifacts"]
-    return {"count": int(missing["count"]), "paths": list(missing["paths"])}
+    stats = research_store.store().stats()
+    missing = stats["missing_artifacts"]
+    return {"count": int(missing["count"]), "paths": list(missing["paths"]),
+            "undurable_notes": _undurable_arm(stats)}
 
 
-def _research_artifact_message(previous: dict, current: dict, new_paths: list[str]) -> str:
-    """The alarm body, whose first sentence follows the two counts instead of assuming.
+#: The restore route, offered for a missing note and for nothing else: `recover` reads the
+#: snapshot directory (#4723), so a row that never got a snapshot has nothing for it to
+#: open — advertising it for an undurable id sends a reader to a file that was never
+#: written (#4971 clause 4).
+_RESEARCH_RESTORE_HINT = (
+    "Each is a topic row whose `artifact_path` no longer "
+    "exists (`python -m app.research_store stats` lists them all). To put one back "
+    "from the copy taken when its row settled, run `python -m app.research_store "
+    "recover <artifact_path>` — it refuses when the note is on disk again and says "
+    "so when no copy was ever taken, and only in that last case re-settle the "
+    "topic.")
+
+
+def _research_artifact_message(previous: dict, current: dict,
+                               new_paths: list[str],
+                               new_ids: list | None = None) -> str:
+    """The alarm body: one section per arm that moved, each with the route it actually has.
 
     #4743: the fire condition is a newly-missing path, and a path can be newly missing
     while the count ties (a restore and a loss in the same window) or falls. The old
@@ -2767,39 +2828,62 @@ def _research_artifact_message(previous: dict, current: dict, new_paths: list[st
     from 3 to 2" — a reader triages the magnitude of an alarm before reading its paths,
     and a body that names the wrong direction is worse than the silence it replaced. So
     the verb is chosen by `current` against `previous`, "rose" only when it truly rose,
-    and every branch names both counts and the newly-missing paths.
+    and every branch names both counts and the newly-missing paths. Since #4971 that
+    sentence is computed from the `missing_artifacts` counts ALONE even when the undurable
+    arm is the bigger finding: the two counts count different things, and a body that mixed
+    them would report a rise in notes that are all fine.
+
+    The undurable section is therefore kept apart and given no command to run. Its whole
+    point is that no copy exists, so what it says instead is that the vault note is the
+    only copy — the sentence that tells a reader to go make one durable.
     """
+    new_ids = list(new_ids or [])
     prev, cur = int(previous["count"]), int(current["count"])
-    if cur > prev:
-        moved = f"notes missing from disk rose from {prev} to {cur} since the last check"
-    elif cur == prev:
-        moved = (f"the set of notes missing from disk changed with the count level: "
-                 f"{cur} missing now, {prev} at the last check — so at least one note "
-                 "stopped being missing and at least one newly is")
-    else:
-        moved = (f"notes missing from disk fell from {prev} to {cur} since the last "
-                 f"check, while {len(new_paths)} note(s) that were present then went "
-                 "missing inside the window")
-    shown = "\n".join(f"- {p}" for p in new_paths) or "- (none newly named)"
-    return (
-        f"Research registry: {moved}. Missing now and not at the last "
-        f"check:\n{shown}\n\nEach is a topic row whose `artifact_path` no longer "
-        "exists (`python -m app.research_store stats` lists them all). To put one back "
-        "from the copy taken when its row settled, run `python -m app.research_store "
-        "recover <artifact_path>` — it refuses when the note is on disk again and says "
-        "so when no copy was ever taken, and only in that last case re-settle the "
-        "topic.")
+    sections: list[str] = []
+    if new_paths:
+        if cur > prev:
+            moved = f"notes missing from disk rose from {prev} to {cur} since the last check"
+        elif cur == prev:
+            moved = (f"the set of notes missing from disk changed with the count level: "
+                     f"{cur} missing now, {prev} at the last check — so at least one note "
+                     "stopped being missing and at least one newly is")
+        else:
+            moved = (f"notes missing from disk fell from {prev} to {cur} since the last "
+                     f"check, while {len(new_paths)} note(s) that were present then went "
+                     "missing inside the window")
+        shown = "\n".join(f"- {p}" for p in new_paths)
+        sections.append(f"{moved}. Missing now and not at the last check:\n{shown}\n\n"
+                        f"{_RESEARCH_RESTORE_HINT}")
+    if new_ids:
+        ids = ", ".join(f"#{i}" for i in new_ids)
+        unsnapshotted = (
+            f"{len(new_ids)} settled row(s) have no snapshot copy: topic id {ids}. For "
+            "these `_snapshot_note` refused to copy the note when the row settled, and "
+            "that refusal raised nothing and logged nothing, so no copy exists to restore "
+            "from — the note in the vault working tree is the only copy, and it is the "
+            "copy the two lost cohorts of 2026-11 (4388, 4860) did not have. Re-settling "
+            "row from the note while it is still on disk is what makes it durable; "
+            "`python -m app.research_store stats` re-lists these ids.")
+        if not new_paths:
+            unsnapshotted += (f" Notes missing from disk: {cur} now, {prev} at the last "
+                              "check, none of them newly missing.")
+        sections.append(unsnapshotted)
+    return "Research registry: " + "\n\n".join(sections)
 
 
 async def _check_research_artifacts(queue: WorkQueue, *, now=None,
                                     reader=None) -> dict | None:
-    """Read the missing-artifact set on its cadence; alert when a note newly went missing.
+    """Read both absence arms on their cadence; alert when either gained something new.
 
-    The trigger is `new_paths` being non-empty — a path missing now that the last record
-    did not name — whatever the count did on the way there (#4743). Returns
-    `{"previous", "current", "new_paths", "alerted"}` when the check ran, None when the
-    cadence said not yet or the registry could not be read. The first run has no
-    baseline: it records what it saw and alerts nothing.
+    The trigger is `new_paths` or `new_ids` being non-empty — a path missing now, or a row
+    with no snapshot copy, that the last record did not name — whatever either count did on
+    the way there (#4743's rule, applied to the second arm by #4971). One rule over both
+    arms, not two gates: an unchanged or shrinking set of paths AND ids is silence. Returns
+    `{"previous", "current", "new_paths", "new_ids", "alerted"}` when the check ran, None
+    when the cadence said not yet or the registry could not be read. The first run has no
+    baseline: it records what it saw and alerts nothing — and since #4971 that rule is
+    per arm, so the first run to read an arm the record never named baselines THAT arm
+    while still diffing the one it has always held.
     """
     import json
 
@@ -2827,6 +2911,11 @@ async def _check_research_artifacts(queue: WorkQueue, *, now=None,
         logger.exception("research-artifact watch: the registry could not be read")
         return None
 
+    # Both arms named, whatever this reader returned: the record is what the next window
+    # diffs itself against, and an arm the record omits has no previous value at all, so it
+    # could never fire on any later run (#4971 clause 1).
+    current = {**current, "undurable_notes": _undurable_arm(current)}
+
     previous = None
     try:
         raw = queue.wm_get(_RESEARCH_ARTIFACT_WM_SOURCE, _RESEARCH_ARTIFACT_RECORD_KEY)
@@ -2844,18 +2933,33 @@ async def _check_research_artifacts(queue: WorkQueue, *, now=None,
         logger.exception("research-artifact watch: record not persisted")
 
     if not isinstance(previous, dict) or "count" not in previous:
-        return {"previous": None, "current": current, "new_paths": [], "alerted": False}
+        return {"previous": None, "current": current, "new_paths": [], "new_ids": [],
+                "alerted": False}
     before = set(previous.get("paths") or [])
     new_paths = [p for p in current["paths"] if p not in before]
-    # One condition, not two (#4743): a newly-missing path is the finding whether the
-    # count rose to it, arrived level with a restore, or fell past it. Silence means
-    # `new_paths` is empty — an unchanged set, or a fall made only of restores.
-    fire = bool(new_paths)
+    # An arm the record never named has THIS run as its baseline, not an empty list
+    # (#4971 clause 5). A record written before the widening carries no ids at all, and the
+    # rows the first post-widening read finds may predate this watch by weeks — reporting
+    # them as newly unsnapshotted would be an alarm about the past, and an alarm about the
+    # past is how a real one gets skipped. Same rule the missing arm already applies to a
+    # registry it has never read; absent is not the same as empty.
+    if "undurable_notes" in previous:
+        before_ids = set(_undurable_arm(previous)["ids"])
+        new_ids = [i for i in current["undurable_notes"]["ids"] if i not in before_ids]
+    else:
+        new_ids = []
+    # One condition, not two (#4743, and the same rule over the second arm for #4971): a
+    # newly-named path or id is the finding whether the count rose to it, arrived level
+    # with a restore, or fell past it. Silence means BOTH lists are empty — a set
+    # unchanged, or a fall made only of notes coming back and copies finally landing.
+    fire = bool(new_paths or new_ids)
     if fire:
-        await _alert(_research_artifact_message(previous, current, new_paths))
+        await _alert(_research_artifact_message(previous, current, new_paths, new_ids))
     return {"previous": {"count": int(previous["count"]),
-                         "paths": list(previous.get("paths") or [])},
-            "current": current, "new_paths": new_paths, "alerted": fire}
+                         "paths": list(previous.get("paths") or []),
+                         "undurable_notes": _undurable_arm(previous)},
+            "current": current, "new_paths": new_paths, "new_ids": new_ids,
+            "alerted": fire}
 
 
 # ── #4865: bracketing a research note that is deleted before it is ever committed ─────

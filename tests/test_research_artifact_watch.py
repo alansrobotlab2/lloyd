@@ -1,12 +1,18 @@
-"""The research registry's missing-artifact count has a scheduled reader (#4273).
+"""Both absence arms of the research registry have a scheduled reader (#4273, #4971).
 
-`ResearchStore.stats()["missing_artifacts"]` reports every topic row whose note is gone
-from disk, and until #4273 only a chat `research_stats` call or the CLI ever read it.
-`workers.fleet_watchdog._check_research_artifacts` is the deterministic reader: through
-`app.research_store`, recorded every run, alerting whenever the missing set gained a
-path the last record did not name — whatever the count did on the way there, which is
-what #4743 widened out of #4273's count-rise gate — and naming the newly-missing paths
-under a first sentence that states which way the count actually moved.
+`ResearchStore.stats()` names two ways a note can be gone. `missing_artifacts`
+({count, paths}) reports every topic row whose note is gone from disk, and until #4273
+only a chat `research_stats` call or the CLI ever read it. `undurable_notes`
+({count, ids}) reports every `written` row whose own snapshot copy refused to land, and
+until #4971 nothing at all read it.
+`workers.fleet_watchdog._check_research_artifacts` is now the deterministic reader of
+both: through `app.research_store`, both arms recorded every run, alerting whenever this
+read names a path or a row id the last record did not — one rule over both arms, and
+whatever the count did on the way there, which is what #4743 widened out of #4273's
+count-rise gate. The body names the newly-missing paths under a first sentence that
+states which way the missing count actually moved, and says of an unsnapshotted row that
+the vault note is the only copy rather than offering a restore that has nothing to work
+from.
 
 The registry here is the real `ResearchStore`, on the scratch path
 `tests/conftest.py::_isolate_research_store` gives every test; the queue is a scratch
@@ -67,6 +73,40 @@ def _restore(path: str) -> None:
                      (path,))
 
 
+def _settle_undurable(tmp_path, monkeypatch, name: str) -> int:
+    """A `written` row whose snapshot copy could not land — the producer's own shape.
+
+    `_snapshot_note` never raises and never logs (`app/research_store.py:640-665`), so the
+    whole of the trace is the row's `extra` and the `undurable_notes` arm `stats()` builds
+    from it. Pointing the snapshot root *under a plain file* is the refusal: its
+    `mkdir(parents=True, exist_ok=True)` raises `NotADirectoryError`, an `OSError`, which
+    is exactly what `_snapshot_note` catches. The note itself is on disk, so the row lands
+    in `undurable_notes` and NOT in `missing_artifacts` — which is the point of the two
+    arms being separate.
+    """
+    note = tmp_path / name
+    note.write_bytes(b"# a real note\n\n" + b"x" * 400)
+    blocker = tmp_path / f"blocked-{name}"
+    blocker.write_text("")                       # a file where a directory must be
+    monkeypatch.setattr(research_store, "_default_note_store", blocker / "snaps")
+    s = research_store.store()
+    tid = s.propose(f"a note that cannot be snapshotted: {name}")["id"]
+    s.finish(tid, "written", artifact_path=str(note))
+    return tid
+
+
+def _snapshot_landed(topic_id: int) -> None:
+    """An id leaves the undurable arm: the row now records that its copy did land.
+
+    This is the shrinking half of the arm's movement — the same shape a re-settled row
+    makes from the watch's side, and it must stay silent (#4971 clause 2).
+    """
+    s = research_store.store()
+    with s._connect() as conn:
+        conn.execute("UPDATE topics SET extra=? WHERE id=?",
+                     (json.dumps({"note_durable": True}), int(topic_id)))
+
+
 def _record(queue) -> dict:
     return json.loads(queue.wm_get(fw._RESEARCH_ARTIFACT_WM_SOURCE,
                                    fw._RESEARCH_ARTIFACT_RECORD_KEY))
@@ -76,14 +116,27 @@ def _later(hours: float) -> dt.datetime:
     return NOW + dt.timedelta(hours=hours)
 
 
-def test_the_check_reads_the_count_and_paths_through_the_store(queue):
-    """Clause 1: the figure is the store's own `stats()` payload, and the reader names
-    no database file and no subprocess — `app.research_store` is the only opener."""
+def test_the_check_reads_both_absence_arms_through_the_store(queue, tmp_path, monkeypatch):
+    """#4971 clause 1, first half: both figures are the store's own `stats()` payload, and
+    the reader names no database file and no subprocess — `app.research_store` is the only
+    opener.
+
+    The undurable arm comes from a real settle here, not from a hand-written `extra`: the
+    reader's job is to carry what `_snapshot_note`'s failure leaves behind, and the only
+    thing that proves it is reading the right FIELD is the producer writing it.
+    """
     _lose("/nonexistent/research/one.md")
-    want = research_store.store().stats()["missing_artifacts"]
+    tid = _settle_undurable(tmp_path, monkeypatch, "one.md")
+    stats = research_store.store().stats()
+    want, want_und = stats["missing_artifacts"], stats["undurable_notes"]
     got = fw._research_missing_artifacts()
-    assert got == {"count": want["count"], "paths": want["paths"]} == {
-        "count": 1, "paths": ["/nonexistent/research/one.md"]}
+    assert got == {"count": want["count"], "paths": want["paths"],
+                   "undurable_notes": {"count": want_und["count"],
+                                       "ids": want_und["ids"]}}, got
+    assert got == {"count": 1, "paths": ["/nonexistent/research/one.md"],
+                   "undurable_notes": {"count": 1, "ids": [tid]}}, (got, tid)
+    assert want_und["ids"] == [tid] and want["count"] == 1, (
+        "a row whose copy failed to land must NOT also be counted as missing from disk")
     for fn in (fw._research_missing_artifacts, fw._check_research_artifacts):
         # The executed code only: `ast.unparse` drops comments, and the docstring is
         # removed, since both may NAME the file this reader is forbidden to open.
@@ -309,7 +362,226 @@ def test_the_alarm_body_states_the_direction_the_two_counts_show():
             f"{label}: a path missing at the baseline is not news")
 
 
-# ── #4865 clause 4: the alert for a never-committed loss; nothing new for a tracked one ─
+# ── #4971: the watch reads, records, diffs and alerts on `undurable_notes` too ───────
+
+async def test_the_record_written_on_every_run_names_both_arms(queue, sent, tmp_path,
+                                                               monkeypatch):
+    """#4971 clause 1, second half: the watermark record this run writes names both arms,
+    so the NEXT window diffs against both.
+
+    A first run baselines and stays silent; what it leaves behind is the whole contract,
+    because an arm the record does not name has no previous value to diff against and so
+    can never fire on a later run.
+    """
+    _lose("/nonexistent/research/a.md")
+    tid = _settle_undurable(tmp_path, monkeypatch, "a.md")
+    out = await fw._check_research_artifacts(queue, now=NOW)
+    assert out["alerted"] is False and sent == [], (out, sent)
+    rec = _record(queue)
+    assert rec["count"] == 1 and rec["paths"] == ["/nonexistent/research/a.md"], rec
+    assert rec["undurable_notes"] == {"count": 1, "ids": [tid]}, rec
+    assert rec["at"] == NOW.isoformat(), rec
+
+
+async def test_a_record_written_from_a_reader_lacking_the_arm_still_names_both(queue,
+                                                                              sent):
+    """#4971 clause 1 over a reader that predates it: the record is normalised, not copied.
+
+    `_research_missing_artifacts` names both arms today, but the record is what the next
+    window compares itself against, and a record that silently omits an arm makes that arm
+    unreadable for every later run — the exact hole #4971 is closing.
+    """
+    out = await fw._check_research_artifacts(queue, now=NOW,
+                                             reader=lambda: {"count": 0, "paths": []})
+    assert out is not None and out["alerted"] is False, out
+    assert _record(queue)["undurable_notes"] == {"count": 0, "ids": []}, _record(queue)
+
+
+async def test_one_rule_over_both_arms_a_new_id_fires_a_level_or_shrinking_set_is_silent(
+        queue, sent, tmp_path, monkeypatch):
+    """#4971 clause 2: the fire condition is unchanged, applied to the ids as it is to the
+    paths — newly-unlisted fires, unchanged or shrinking is silent.
+
+    This is the same single rule #4743 settled for paths, not a second gate: an id the
+    last record did not name is the finding whatever either count did, and a row whose
+    copy later lands (the arm shrinking, the twin of a note being restored) is not news.
+    """
+    first = _settle_undurable(tmp_path, monkeypatch, "first.md")
+    await fw._check_research_artifacts(queue, now=NOW)
+
+    tie = await fw._check_research_artifacts(queue, now=_later(7))
+    assert tie["alerted"] is False and tie["new_ids"] == [], tie
+    assert sent == [], sent
+
+    second = _settle_undurable(tmp_path, monkeypatch, "second.md")
+    fire = await fw._check_research_artifacts(queue, now=_later(14))
+    assert fire["alerted"] is True and fire["new_ids"] == [second], fire
+    assert len(sent) == 1, sent
+    # The rendered id LIST, not a substring of the prose: an alert body quotes item
+    # numbers too, and `#1` must be matched against the ids it lists, not the sentences.
+    assert sent[0].partition("topic id ")[2].partition(".")[0] == f"#{second}", sent[0]
+    assert f"#{first}" not in sent[0], sent[0]
+    assert "python -m app.research_store recover" not in sent[0], (
+        "#4971 clause 4 through the check: an undurable-only alert must not advertise a "
+        f"restore for a copy that was never written: {sent[0]}")
+
+    _snapshot_landed(first)
+    fell = await fw._check_research_artifacts(queue, now=_later(21))
+    assert fell["alerted"] is False and fell["new_ids"] == [], fell
+    assert len(sent) == 1, sent
+
+
+async def test_both_arms_reading_zero_alerts_nothing_across_two_windows(queue, sent):
+    """#4971 clause 3, first half: today's live state stays silent.
+
+    Measured on 2026-12-07 at `6bba1ba68`: `stats()` reads `missing_artifacts {count: 0,
+    paths: []}` and `undurable_notes {count: 0, ids: []}`. Silence is therefore the
+    expected outcome of every window until one of the two arms moves, and this node is
+    what stops the widening from turning the watch into a per-window reminder.
+    """
+    def both_zero():
+        return {"count": 0, "paths": [], "undurable_notes": {"count": 0, "ids": []}}
+
+    first = await fw._check_research_artifacts(queue, now=NOW, reader=both_zero)
+    assert first["alerted"] is False and first["new_paths"] == [] \
+        and first["new_ids"] == [], first
+    second = await fw._check_research_artifacts(queue, now=_later(7), reader=both_zero)
+    assert second["alerted"] is False and sent == [], (second, sent)
+    assert _record(queue) == {"count": 0, "paths": [],
+                              "undurable_notes": {"count": 0, "ids": []},
+                              "at": _later(7).isoformat()}, _record(queue)
+
+
+async def test_an_undurable_arm_over_a_record_naming_no_ids_alerts_once_naming_the_id(
+        queue, sent):
+    """#4971 clause 3, second half: `{count: 1, ids: [7]}` over a record naming no id
+    alerts exactly once, and the body names id 7.
+
+    Injected rather than produced, so the number in the alert is the number in the clause
+    and the node says nothing about how the row came to be unsnapshotted — that seam is
+    the real-settle node above.
+    """
+    def none():
+        return {"count": 0, "paths": [], "undurable_notes": {"count": 0, "ids": []}}
+
+    def one():
+        return {"count": 0, "paths": [], "undurable_notes": {"count": 1, "ids": [7]}}
+
+    assert await fw._check_research_artifacts(queue, now=NOW, reader=none) is not None
+    out = await fw._check_research_artifacts(queue, now=_later(7), reader=one)
+    assert out["alerted"] is True and out["new_ids"] == [7], out
+    assert len(sent) == 1, sent
+    assert "#7" in sent[0], sent[0]
+    assert out["previous"]["undurable_notes"] == {"count": 0, "ids": []}, out
+
+
+def test_an_undurable_fire_names_the_row_id_and_says_the_vault_note_is_the_only_copy():
+    """#4971 clause 4, first half: no restore for a row that has nothing to restore from.
+
+    `research_store recover` reads the snapshot directory (#4723), and an undurable row is
+    precisely the one whose snapshot was never written — `recover_note` answers None for
+    it. An alarm that told the reader to run it would send them to a file that does not
+    exist, and the finding would be dismissed as a broken restore rather than acted on as
+    the loss of the store's only second copy.
+    """
+    msg = fw._research_artifact_message(
+        {"count": 0, "paths": [], "undurable_notes": {"count": 0, "ids": []}},
+        {"count": 0, "paths": [], "undurable_notes": {"count": 1, "ids": [7]}},
+        [], [7])
+    assert "#7" in msg, msg
+    assert "have no snapshot copy" in msg, msg
+    assert "the note in the vault working tree is the only copy" in msg, msg
+    assert "python -m app.research_store recover" not in msg, msg
+    assert "rose" not in msg, f"a fire with nothing newly missing may not claim a rise: {msg}"
+
+
+def test_a_mixed_fire_keeps_the_restore_and_its_direction_is_the_missing_arm_s_alone():
+    """#4971 clause 4, second half: the two findings in one body, each with its own route.
+
+    The restore sentence stays for the missing paths — that arm HAS copies — and the rose /
+    level / fell verb keeps being computed from the `missing_artifacts` counts alone, even
+    when the undurable arm is the one that moved most. A body that reported "rose from 0 to
+    3" off a mixture of the two arms would send a reader to count notes that are fine.
+    """
+    msg = fw._research_artifact_message(
+        {"count": 1, "paths": ["/r/old.md"],
+         "undurable_notes": {"count": 0, "ids": []}},
+        {"count": 3, "paths": ["/r/old.md", "/r/a.md", "/r/b.md"],
+         "undurable_notes": {"count": 2, "ids": [7, 9]}},
+        ["/r/a.md", "/r/b.md"], [7, 9])
+    assert "rose from 1 to 3" in msg, msg
+    head, sep, tail = msg.partition("have no snapshot copy")
+    assert sep, f"the undurable section is absent: {msg}"
+    assert "python -m app.research_store recover" in head, msg
+    assert "python -m app.research_store recover" not in tail, (
+        "the restore is offered for the missing paths, never for an unsnapshotted row")
+    assert "#7" in tail and "#9" in tail, msg
+    assert "/r/a.md" in head and "/r/b.md" in head, msg
+
+    level = fw._research_artifact_message(
+        {"count": 2, "paths": ["/r/a.md", "/r/b.md"],
+         "undurable_notes": {"count": 0, "ids": []}},
+        {"count": 2, "paths": ["/r/a.md", "/r/c.md"],
+         "undurable_notes": {"count": 3, "ids": [7, 8, 9]}},
+        ["/r/c.md"], [7, 8, 9])
+    assert "rose" not in level, (
+        "three rows newly unsnapshotted must not turn a level missing count into a rise: "
+        f"{level}")
+
+
+async def test_a_record_from_before_the_widening_baselines_the_undurable_arm(queue, sent,
+                                                                            tmp_path,
+                                                                            monkeypatch):
+    """#4971 clause 5: the live record names no ids, and that is this arm's baseline.
+
+    `_RESEARCH_ARTIFACT_RECORD_KEY` holds the value `eac75fb2` writes today —
+    `{count, paths, at}` — and that is what is on disk right now (measured 2026-12-07 at
+    `6bba1ba68`: `{"count": 0, "paths": [], "at": "2026-12-07T19:15:21.834420+00:00"}`).
+    The first run after this lands therefore reads a payload with no `undurable_notes`
+    key. It must record the ids, alert nothing, and keep diffing the missing arm against
+    that record — and it must not INDEX the missing key, because the `except` two frames
+    out logs "the previous record is unreadable; treating this run as the first" and
+    returns None, which reads to the next reader as a registry outage and not as the shape
+    bug it is.
+    """
+    queue.wm_set(fw._RESEARCH_ARTIFACT_WM_SOURCE, fw._RESEARCH_ARTIFACT_RECORD_KEY,
+                 json.dumps({"count": 1, "paths": ["/nonexistent/research/live.md"],
+                             "at": "2026-12-07T19:15:21.834420+00:00"}))
+    tid = _settle_undurable(tmp_path, monkeypatch, "live.md")
+
+    out = await fw._check_research_artifacts(queue, now=_later(7))
+    assert out is not None, "a record with no undurable key read as an unreadable registry"
+    assert out["alerted"] is False and out["new_paths"] == [] and out["new_ids"] == [], (
+        "the run that first reads the second arm alerted instead of baselining it: that "
+        f"row may have been unsnapshotted for weeks: {out}")
+    assert out["previous"]["count"] == 1 and \
+        out["previous"]["paths"] == ["/nonexistent/research/live.md"], (
+        "the missing arm lost its baseline: the pre-widening record was not used as the "
+        f"previous value: {out}")
+    assert out["previous"]["undurable_notes"] == {"count": 0, "ids": []}, out
+    assert sent == [], sent
+
+    rec = _record(queue)
+    assert rec["undurable_notes"] == {"count": 1, "ids": [tid]}, (
+        f"the record rewrite dropped the new arm: {rec}")
+
+    # The baseline is ONE run, not a permanent blindness, and the missing arm kept its
+    # own: in the next window a path newly gone and a row newly unsnapshotted both fire,
+    # and the id the baseline recorded is not re-reported as news.
+    _lose("/nonexistent/research/after.md")
+    second = _settle_undurable(tmp_path, monkeypatch, "second.md")
+    again = await fw._check_research_artifacts(queue, now=_later(14))
+    assert again["alerted"] is True, again
+    assert again["new_paths"] == ["/nonexistent/research/after.md"], again
+    assert again["new_ids"] == [second], again
+    assert len(sent) == 1, sent
+    assert "python -m app.research_store recover" in sent[0], sent[0]
+    assert sent[0].partition("topic id ")[2].partition(".")[0] == f"#{second}", (
+        "the alert must list exactly the ids that are news, matched against the id list "
+        f"rather than as prose: {sent[0]}")
+    assert f"#{tid}" not in sent[0], (
+        f"an id the last record already named is not news: {sent[0]}")
+
 
 def _bracketed_loss(tracked="never_tracked", pid_b=2836,
                     name="2026-12-04-single-agent-orchestration.md"):

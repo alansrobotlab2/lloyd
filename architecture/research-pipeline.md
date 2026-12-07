@@ -174,16 +174,31 @@ note were never asked, so a corpus note that went missing stayed unreported.
 Judging by path keeps those 294 quiet, because a row that names nothing claims
 nothing, and it leaves the key always present, so a clean registry is `count: 0`
 and never an absent field, which is #3085's rule applied to a count that could
-otherwise disappear. Since #4273 the count also has a scheduled, model-free reader:
+otherwise disappear. Since #4273 that absence has had a scheduled, model-free reader,
+and since #4971 the reader covers both of `stats()`'s absence arms:
 `workers/fleet_watchdog.py::_check_research_artifacts`, a step of the fleet-watch
-seat (`WorkerPool._watch_fleet`) on a 6 h cadence, reads it through `stats()`,
-records `{count, paths}` every run under its own queue watermark, and alerts whenever
-a path has newly gone missing since the last record, naming those paths. The trigger
-is the path set and not the count (#4743): once `recover` made a restore routine, one
-note put back and another lost inside a single 6 h window held the count exactly level
-while a note still went missing, and a count-rise gate prints nothing for the one
-window a reader most needs to see. It alarms on a newly-missing path rather than on
-`written`-status paths because the payload carries no status per path.
+seat (`WorkerPool._watch_fleet`) on a 6 h cadence, reads `missing_artifacts`
+(`{count, paths}`, a note gone from the working tree) and `undurable_notes`
+(`{count, ids}`, a settle whose snapshot copy refused to land), records BOTH every run
+under its own queue watermark, and alerts whenever either arm names a path or a row id
+the last record did not. That is ONE rule over the two arms, not a gate per arm, and
+the rule is the set and never a count (#4743): once `recover` made a restore routine,
+one note put back and another lost inside a single 6 h window held the count exactly
+level while a note still went missing, and a count-rise gate prints nothing for the one
+window a reader most needs to see. The same holds of an id, so three rows newly
+unsnapshotted fire against a missing count that did not move, and a set that only
+shrank — notes coming back, copies finally landing — is silent. An arm the previous
+record never named is the one exception, and it is #4743's own first-run rule applied
+per arm: this run baselines it instead of diffing it against nothing, which is what
+stops the first post-widening window reading the record #4743's reader left behind and
+declaring every row that was already unsnapshotted to be news. Absent is not the same
+as empty. It alarms on a newly-named path rather than on `written`-status paths because
+the payload carries no status per path. The two arms are reported apart and answered
+apart, because what each
+costs is different: a missing note still has the snapshot, so its alarm ends in
+`research_store recover`, while an unsnapshotted row has no second copy at all, so its
+alarm names the row id, says the vault note is the only copy, and offers no restore —
+the command would be reading a snapshot directory that was never written to.
 
 The other half of #3190 is on the write side, and it is a rule about *where* a
 card may land rather than what is in it. `workers/sources/deep_research.py::note_path_for`
