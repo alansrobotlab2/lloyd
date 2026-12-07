@@ -534,6 +534,82 @@ def test_amend_writes_pending_and_the_next_review_ratifies_or_restores(isolated)
     assert B.settle_amendments(601, "SM_b", ratified=True) == [], "settled once"
 
 
+# ── a sentinel clause is amendable without the grader's word ───────────────
+#
+# #4951 reached the review rung holding the triage sentinel `PLACEHOLDER` as its
+# clause 1, and the grader wrote in its own note that the clause "states no
+# condition any diff could satisfy" — while booking the verdict as `partial`.
+# The amendment route asks only for the token `unsatisfiable`, that token appears
+# nowhere in such a grading, and so the one tool built to replace a sentinel
+# refused to replace one: two rounds spent, and an item in the pool with no
+# contract it can pass. The arm added here decides from the STORED TEXT — a row
+# that is nothing but a sentinel word states no condition by definition, whatever
+# the grader called it — and leaves every other clause exactly as it was.
+
+def test_a_sentinel_clause_is_amendable_on_the_graders_own_partial(isolated):
+    """#4953 clause 1: the repair route opens on a stored sentinel word.
+
+    The word list is owed.py's `_PLACEHOLDER_NAMES` plus `fixme`, so the row is
+    recognised case-insensitively and after `clean_clauses` folded a numbered row
+    into `PLACEHOLDER PLACEHOLDER`.
+    """
+    path = write_item(isolated, 4951, clauses=["PLACEHOLDER", "clause b"])
+    _review("SM_4951", 4951, head="h" * 40, clauses={1: "partial", 2: "met"})
+    want = "task 117 is rostered once in every membership surface"
+    rec = B.amend_clause(4951, 1, want, "the stored clause is a sentinel, not a condition",
+                         round_id="SM_4951")
+    assert rec["state"] == "pending" and rec["was"] == "PLACEHOLDER" and rec["now"] == want
+    assert rec["round_id"] == "SM_4951" and rec["clause"] == 1
+    fm = _fm(path)
+    assert fm["acceptance_clauses"] == [want, "clause b"]
+    assert B.pending_amendments(fm) == [rec]
+    assert B.acceptance_clauses_of({}, fm) == [want, "clause b"]
+    log = fm["activity_log"][-1]
+    assert "amended clause 1" in log
+    assert "judged it unsatisfiable" not in log, (
+        "the log must not book a grading this round never got")
+    # Every sentinel spelling that can reach disk, and the folded row, open the
+    # same arm. Lowercase `todo`/`tbd`/`fixme` cannot be stored at all — a bare
+    # lowercase word is the payload-key shape `names_a_demand` refuses — so the
+    # spellings on disk are the uppercase ones, and the rest of the vocabulary is
+    # checked on the predicate itself below.
+    for n, stored in ((4952, "TODO"), (4953, "FIXME"), (4954, "Follow-up"),
+                      (4955, "PLACEHOLDER PLACEHOLDER")):
+        write_item(isolated, n, clauses=[stored])
+        _review(f"SM_{n}", n, head="h" * 40, clauses={1: "partial"})
+        rec = B.amend_clause(n, 1, "a condition a diff can meet", "sentinel",
+                             round_id=f"SM_{n}")
+        assert rec["was"] == stored, f"{stored!r} did not read as a sentinel: {rec}"
+    # The whole vocabulary, and the false positive that must stay graded.
+    assert [w for w in ("placeholder", "PLACEHOLDER", "PLACEHOLDER placeholder", "todo", "tbd",
+                        "tbd.", "1. FIXME", "follow-up", "follow up", "none", "TBD.")
+            if not B.clause_is_placeholder(w)] == [], "a sentinel spelling read as a condition"
+    assert not B.clause_is_placeholder("the placeholder fixture is renamed")
+    assert not B.clause_is_placeholder("the item is filed under the name TODO and reaped")
+
+
+def test_a_real_clause_still_needs_the_graders_word_after_the_sentinel_arm(isolated):
+    """#4953 clause 2: the new arm opens on a sentinel and on nothing else.
+
+    `test_amend_refuses_a_clause_the_reviewer_did_not_call_unsatisfiable` is the
+    node that pins the old rule; this one pins that the rule still holds on the
+    SAME item where a neighbouring clause is now amendable, with the refusal
+    message byte-for-byte what it was — it names the round and the clause index.
+    """
+    path = write_item(isolated, 602, clauses=["PLACEHOLDER", "clause b"])
+    _review("SM_e", 602, head="h" * 40, clauses={1: "partial", 2: "partial"})
+    with pytest.raises(ValueError) as exc:
+        B.amend_clause(602, 2, "b, narrowed", "because", round_id="SM_e")
+    assert str(exc.value) == (
+        "the review rung has not judged clause 2 unsatisfiable in round SM_e; only a "
+        "clause the grader marked unsatisfiable may be amended")
+    assert _fm(path)["acceptance_clauses"] == ["PLACEHOLDER", "clause b"]
+    assert B.pending_amendments(_fm(path)) == []
+    # …while the sentinel clause on the same item is amendable right now.
+    assert B.amend_clause(602, 1, "a real condition", "sentinel",
+                          round_id="SM_e")["was"] == "PLACEHOLDER"
+
+
 # ── a prose-only contract is still a contract the amender can see ─────────
 #
 # The review rung reads an item's clauses through `acceptance_clauses_of`

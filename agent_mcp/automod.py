@@ -969,13 +969,13 @@ async def list_tools() -> list[Tool]:
         Tool(
             name="automod_amend_clause",
             description=(
-                "Amend ONE acceptance clause the review rung just judged `unsatisfiable` "
-                "(no diff could satisfy it as written). Replaces the clause text on the "
-                "backlog item and records the amendment as pending; the next review "
-                "ratifies it or refuses it and restores the old text. Refused for any "
-                "clause the last review did not mark unsatisfiable. Amend to the nearest "
-                "clause that is satisfiable and still what the item asked for — never to "
-                "something weaker."
+                "Amend ONE acceptance clause that could not be met as written: the review "
+                "judged it `unsatisfiable`, or its stored text is a placeholder sentinel "
+                "(`PLACEHOLDER`, `TODO`, `TBD`, `FIXME`) stating no condition (#4951). "
+                "Records it pending; the next review ratifies or restores. Refused for any "
+                "other clause the last review did not mark unsatisfiable. Amend to the "
+                "nearest satisfiable clause that still asks what the item asked, never "
+                "weaker."
             ),
             inputSchema={
                 "type": "object",

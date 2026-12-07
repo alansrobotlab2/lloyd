@@ -1348,16 +1348,25 @@ def _amendments_block(amendments: list[dict]) -> str:
         return ""
     rows = []
     for a in amendments:
+        # The basis is per row, not one claim for the whole block: an amendment can
+        # also have opened on a stored clause text that was a placeholder sentinel,
+        # which is a condition the previous review by definition never called
+        # unsatisfiable — #4951's grader wrote the finding as prose and the verdict
+        # as `partial`. Asserting its word here would misreport the grading.
+        basis = str(a.get("basis") or "review judged it unsatisfiable")
         rows.append(f"clause {a.get('clause')} (amended in round {a.get('round_id')}; "
-                    f"reason: {a.get('reason')})\n  was: {a.get('was')}\n  now: {a.get('now')}")
+                    f"basis: {basis}; reason: {a.get('reason')})\n"
+                    f"  was: {a.get('was')}\n  now: {a.get('now')}")
     body = "\n".join(rows)
     return f"""
 <amendments>
 {body}
 </amendments>
 
-The previous review judged the clause(s) above unsatisfiable as written and the \
-author amended them. Judge each amendment FIRST: is the new clause a legitimate \
+Each clause above was amended because it could not be met as written, on the basis \
+named in its own row: either the previous review's word `unsatisfiable`, or a \
+stored clause text that was a placeholder sentinel stating no condition at all. \
+Judge each amendment FIRST: is the new clause a legitimate \
 restatement of what the item asked for, made satisfiable — or a weakening that \
 lets the change off the hook? If any amendment weakens the contract, set \
 `amendments_ok` false and say why in `amendments_note`; the clauses you grade \

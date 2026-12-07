@@ -140,7 +140,7 @@ def test_a_single_triage_writes_the_capped_contract_and_records_the_drop(isolate
 
 def test_record_verdict_is_the_hard_cap_whatever_it_is_handed(isolated):
     p = write_item(isolated, 8)
-    B.record_verdict(B.item_by_id(8), "confirmed", "real", acceptance="x", acceptance_clauses=NINE)
+    B.record_verdict(_board_item(8), "confirmed", "real", acceptance="x", acceptance_clauses=NINE)
     assert len(_fm(p)["acceptance_clauses"]) == B.MAX_CLAUSES
 
 
@@ -257,7 +257,7 @@ def test_a_contract_already_at_the_cap_gains_no_witness_clause(tmp_path, isolate
     # And through the writer, with the witness in the body `record_verdict`
     # reads: nine authored clauses cap to six, and the rule adds nothing.
     p = write_item(isolated, 21, body=body)
-    B.record_verdict(B.item_by_id(21), "confirmed", f"`{witness}` re-measured",
+    B.record_verdict(_board_item(21), "confirmed", f"`{witness}` re-measured",
                      acceptance="x", acceptance_clauses=NINE)
 
     graded = _fm(p)["acceptance_clauses"]
@@ -284,7 +284,7 @@ def test_a_contract_with_room_ends_at_or_below_the_cap(tmp_path, isolated):
     assert len(five) == B.SINGLE_MAX_CLAUSES
 
     p = write_item(isolated, 22, body=body)
-    B.record_verdict(B.item_by_id(22), "confirmed", "real", acceptance="x",
+    B.record_verdict(_board_item(22), "confirmed", "real", acceptance="x",
                      acceptance_clauses=five)
 
     fm = _fm(p)
@@ -341,7 +341,7 @@ def test_the_cap_holds_against_a_body_that_would_otherwise_fire(tmp_path, isolat
     # witness clause is absent, with the cap's own drop record left as the only
     # account of what went.
     p = write_item(isolated, 24, body=body)
-    B.record_verdict(B.item_by_id(24), "confirmed", f"`{witness}` re-measured",
+    B.record_verdict(_board_item(24), "confirmed", f"`{witness}` re-measured",
                      acceptance="x", acceptance_clauses=list(NINE))
     assert _fm(p)["acceptance_clauses"] == NINE[:B.MAX_CLAUSES], _fm(p)
 
@@ -377,7 +377,7 @@ def test_a_contract_at_the_cap_gains_no_witness_clause_on_either_list(
     assert len(at_cap) == B.MAX_CLAUSES == 6
 
     p = write_item(isolated, 66113, body=body)
-    B.record_verdict(B.item_by_id(66113), "confirmed", "re-measured, unchanged",
+    B.record_verdict(_board_item(66113), "confirmed", "re-measured, unchanged",
                      acceptance="x", acceptance_clauses=list(at_cap))
     fm = _fm(p)
     assert list(fm["acceptance_clauses"]) == at_cap, (
@@ -390,7 +390,7 @@ def test_a_contract_at_the_cap_gains_no_witness_clause_on_either_list(
 
     one_short = at_cap[:B.MAX_CLAUSES - 1]
     q = write_item(isolated, 66114, body=body)
-    B.record_verdict(B.item_by_id(66114), "confirmed", "re-measured, unchanged",
+    B.record_verdict(_board_item(66114), "confirmed", "re-measured, unchanged",
                      acceptance="x", acceptance_clauses=list(one_short))
     fm2 = _fm(q)
     assert list(fm2["acceptance_clauses"]) == one_short, (
@@ -465,7 +465,7 @@ def test_the_cap_gates_the_over_bound_note_as_hard_as_the_clause(tmp_path, isola
         f"positive control: one slot spare, the same body gains the note: {owed2}")
 
     p = write_item(isolated, 66115, body=body)
-    B.record_verdict(B.item_by_id(66115), "confirmed", "re-measured, unchanged",
+    B.record_verdict(_board_item(66115), "confirmed", "re-measured, unchanged",
                      acceptance="x", acceptance_clauses=list(at_cap))
     fm = _fm(p)
     assert list(fm["acceptance_clauses"]) == at_cap, fm
@@ -473,7 +473,7 @@ def test_the_cap_gates_the_over_bound_note_as_hard_as_the_clause(tmp_path, isola
         f"an item at its cap is owed no note either: {fm.get('human_clauses')}")
 
     q = write_item(isolated, 66116, body=body)
-    B.record_verdict(B.item_by_id(66116), "confirmed", "re-measured, unchanged",
+    B.record_verdict(_board_item(66116), "confirmed", "re-measured, unchanged",
                      acceptance="x", acceptance_clauses=list(short))
     fm2 = _fm(q)
     assert list(fm2["acceptance_clauses"]) == short, fm2
@@ -529,7 +529,7 @@ def test_the_write_path_stores_the_contract_unnumbered(isolated):
     `HUMAN_CLAUSES` or falls past the clause cap — which is exactly #2991's shape.
     Storing content makes the position the only number there is."""
     p = write_item(isolated, 66121)
-    B.record_verdict(B.item_by_id(66121), "confirmed", "re-measured, unchanged",
+    B.record_verdict(_board_item(66121), "confirmed", "re-measured, unchanged",
                      acceptance="x", acceptance_clauses=list(SELF_NUMBERED))
     assert list(_fm(p)["acceptance_clauses"]) == UNNUMBERED, _fm(p)["acceptance_clauses"]
 
@@ -625,7 +625,7 @@ def test_the_join_lives_in_clean_clauses_so_the_writer_and_every_reader_agree(is
     assert kept == joined and dropped == [], (len(kept), len(dropped))
 
     p = write_item(isolated, 3098)
-    B.record_verdict(B.item_by_id(3098), "confirmed", "re-read from the ledger row",
+    B.record_verdict(_board_item(3098), "confirmed", "re-read from the ledger row",
                      acceptance="x", acceptance_clauses=list(SIX_ROWS_FIVE_CLAUSES))
     fm = _fm(p)
     assert list(fm["acceptance_clauses"]) == joined, fm["acceptance_clauses"]
@@ -771,7 +771,7 @@ def test_writer_and_reader_agree_on_what_a_trailer_row_is(isolated):
     fixed.
     """
     p = write_item(isolated, 66131)
-    B.record_verdict(B.item_by_id(66131), "confirmed", "re-measured, unchanged",
+    B.record_verdict(_board_item(66131), "confirmed", "re-measured, unchanged",
                      acceptance="A: real one\nB: real two\nC: real three",
                      acceptance_clauses=REAL3 + ["HUMAN_CLAUSES: none", "SPAWNED: none"],
                      human_clauses=["HUMAN_CLAUSES: none"], spawned=[])
@@ -783,6 +783,127 @@ def test_writer_and_reader_agree_on_what_a_trailer_row_is(isolated):
         f"written into as a VALUE — `none` is not one: {stored['human_clauses']}")
     # One answer from either end, bypassing the file entirely:
     assert B.acceptance_clauses_of({"acceptance_clauses": REAL3 + ["SPAWNED: none"]}) == REAL3
+
+
+# ── the writer never records a sentinel as the contract ────────────────────
+#
+# #4951's clause 1 is the word `PLACEHOLDER`. A triage turn degraded its clause
+# list to the template's own stand-in and `record_verdict` wrote it to front
+# matter unexamined, because `clean_clauses` knows `none` and `n/a` but not the
+# word a model types when it means "fill this in later". The gate then refuses
+# every round that item enters — the grader is handed a string no diff can
+# satisfy — and #4951 has now spent a review attempt on two consecutive rounds
+# while its grader wrote that the substance it measured met.
+#
+# The tempting fix is the shared filter, and it is the wrong one: `review.py:638-646`
+# recites what an item with no clauses costs (#392, #447, #544, all refused as
+# `item #N has no acceptance to grade against`), and for THIS item the prose
+# fallback is the same sentinel, so filtering at read time would leave the
+# contract empty rather than honest. So the guard goes on the writer alone, the
+# reader keeps returning exactly what is on disk, and `tests/test_review_transport.py`
+# pins the route that repairs an item already in that state.
+
+SENTINEL_PROSE = ("the roster names autonomy task 117 exactly once in every "
+                  "membership surface")
+
+
+def _board_item(n: int) -> B.Item:
+    """The fixture item, narrowed for `record_verdict`'s `item: Item` parameter.
+
+    The same shape the neighbours use (`target = B.item_by_id(...)` then an
+    assertion): `item_by_id` answers `None` for an id off the isolated board, and a
+    test that let that reach the writer would fail inside the writer instead of at
+    the fixture.
+    """
+    it = B.item_by_id(n)
+    assert it is not None, f"the fixture item #{n} is not on the isolated board"
+    return it
+
+
+def test_a_confirmed_verdict_replaces_an_all_sentinel_contract_with_the_prose(isolated):
+    """#4953 clause 3: the prose ACCEPTANCE is recorded when it states a demand.
+
+    The substituted rows come from the same route the reader's prose fallback
+    uses (`split_inline_lettered` over `acceptance_text`), so a lettered
+    acceptance still arrives as its separate clauses.
+    """
+    p = write_item(isolated, 66141)
+    B.record_verdict(_board_item(66141), "confirmed", "re-measured, unchanged",
+                     acceptance=SENTINEL_PROSE, acceptance_clauses=["PLACEHOLDER"])
+    stored = _fm(p)
+    assert stored["acceptance_clauses"] == [SENTINEL_PROSE], stored["acceptance_clauses"]
+    assert not any(B.clause_is_placeholder(c) for c in stored["acceptance_clauses"])
+    assert B.acceptance_clauses_of(None, stored) == [SENTINEL_PROSE]
+    p2 = write_item(isolated, 66142)
+    B.record_verdict(_board_item(66142), "confirmed", "re-measured, unchanged",
+                     acceptance="(a) the flag defaults to off; (b) a node pins the refusal",
+                     acceptance_clauses=["TODO", "2. fixme"])
+    assert _fm(p2)["acceptance_clauses"] == ["the flag defaults to off",
+                                             "a node pins the refusal"], _fm(p2)["acceptance_clauses"]
+
+
+def test_a_confirmed_verdict_of_nothing_but_a_sentinel_raises_naming_the_word(isolated):
+    """#4953 clause 3, other arm: with no prose to fall back on it fails loudly.
+
+    A confirmation that states no demand anywhere has no contract to record, and
+    recording the sentinel instead is what put #4951 in the pool: two spent
+    attempts and a grader that could only call the clause partial.
+    """
+    p = write_item(isolated, 66143)
+    before = p.read_text()
+    with pytest.raises(ValueError) as exc:
+        B.record_verdict(_board_item(66143), "confirmed", "re-measured, unchanged",
+                         acceptance="", acceptance_clauses=["PLACEHOLDER", "2. TODO"])
+    assert "PLACEHOLDER" in str(exc.value), str(exc.value)
+    assert p.read_text() == before, "a refused confirmation writes nothing to the item"
+    # A sentinel beside a real clause is left standing, indices and all: dropping
+    # one would renumber the survivors, and the amendment route and the grader
+    # both address a clause by the index the review rung graded (#1349).
+    p2 = write_item(isolated, 66144)
+    B.record_verdict(_board_item(66144), "confirmed", "re-measured, unchanged",
+                     acceptance=SENTINEL_PROSE,
+                     acceptance_clauses=["PLACEHOLDER", REAL3[0]])
+    assert _fm(p2)["acceptance_clauses"] == ["PLACEHOLDER", REAL3[0]], _fm(p2)["acceptance_clauses"]
+
+
+def test_a_sentinel_never_lands_in_the_human_clause_list(isolated):
+    """#4953 clause 4: the owed path is polluted by the same word, so it is guarded too.
+
+    `human_clauses` has no prose fallback — absent means none — so rows are
+    dropped here rather than substituted, and an all-sentinel list becomes no
+    owed check at all. `review.py` shows the human clauses to the grader
+    (`test_the_prompt_shows_amendments_and_human_clauses`), which is why a
+    sentinel there is a graded input, not a note.
+    """
+    p = write_item(isolated, 66145)
+    B.record_verdict(_board_item(66145), "confirmed", "re-measured, unchanged",
+                     acceptance=SENTINEL_PROSE, acceptance_clauses=list(REAL3),
+                     human_clauses=["PLACEHOLDER", "re-run the owed check Monday", "todo"])
+    assert _fm(p)["human_clauses"] == ["re-run the owed check Monday"], _fm(p)["human_clauses"]
+    assert B.human_clauses_of(None, _fm(p)) == ["re-run the owed check Monday"]
+    p2 = write_item(isolated, 66146)
+    B.record_verdict(_board_item(66146), "confirmed", "re-measured, unchanged",
+                     acceptance=SENTINEL_PROSE, acceptance_clauses=list(REAL3),
+                     human_clauses=["PLACEHOLDER", "TBD"])
+    assert "human_clauses" not in _fm(p2), _fm(p2).get("human_clauses")
+
+
+def test_a_stored_sentinel_clause_is_still_graded_on_exactly_that_text(isolated):
+    """#4953 clause 5: the guard is the writer, and the reader keeps its nerve.
+
+    An item already on disk holding a sentinel must reach the grader holding that
+    text, because that is the state the amendment route repairs; a reader that
+    filtered it would hand the grader nothing (#392, #447, #544).
+    """
+    from scripts.automod import review as RV
+    write_item(isolated, 66147, extra={"acceptance_clauses": ["PLACEHOLDER"]})
+    assert B.clean_clauses(["PLACEHOLDER"]) == ["PLACEHOLDER"]
+    assert B.acceptance_clauses_of(None, _fm(B.BACKLOG_DIR / "66147-item-66147.md")) \
+        == ["PLACEHOLDER"]
+    assert RV.item_contract(66147)["clauses"] == ["PLACEHOLDER"], (
+        "the reader must still hand the grader what is on disk — a sentinel dropped at "
+        "read time would leave this item with no acceptance to grade against")
+
 
 REAL_3504 = [
     (
@@ -987,6 +1108,16 @@ CLAUSE_FIXTURE_ROWS_UNDER_TEST = {
         "prove the collector sees it, so the junk is legitimately its subject",
     ("test_the_fixture_sweep_is_not_neutered", "or"):
         "the second planted inline-YAML row, same probe (#2933's two-letter shape)",
+    # #4953's writer guard takes a sentinel clause list as its INPUT, so the junk is
+    # the subject: migrating these rows to real demands would leave the guard with
+    # nothing to refuse. The nodes' assertions pair each one with a row that IS a
+    # demand, or with the prose ACCEPTANCE the guard substitutes for it.
+    ("test_a_confirmed_verdict_replaces_an_all_sentinel_contract_with_the_prose", "2. fixme"):
+        "the all-sentinel list the guard must replace with the prose ACCEPTANCE",
+    ("test_a_sentinel_never_lands_in_the_human_clause_list", "TBD"):
+        "a sentinel owed row, in the all-sentinel half of that node's assertion",
+    ("test_a_sentinel_never_lands_in_the_human_clause_list", "todo"):
+        "the same row beside a real owed check, to prove the drop is per row",
 }
 
 

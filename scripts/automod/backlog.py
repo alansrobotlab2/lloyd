@@ -2097,6 +2097,14 @@ def amend_clause(item_id: int, clause: int, text: str, reason: str, *,
     reason, or a clause already amended and awaiting ratification. Returns
     the amendment record, state `pending`.
 
+    One clause needs no grading to be amendable: a stored row that is nothing but
+    a placeholder sentinel word (`clause_is_placeholder`) states no condition any
+    diff could satisfy, which is the very defect the route exists for, so the arm
+    that opens on the grader's word cannot also be the only way to repair a
+    sentinel the grader graded as `partial` instead. The record's `basis` names
+    which of the two doors opened, and the next review still ratifies or refuses
+    the new text like any other amendment (#4951).
+
     An item whose front matter holds no clauses is seeded from the source the
     grader itself read — `acceptance_clauses_of` over the confirmed triage
     event — and that seeded list is what lands on disk, so the index being
@@ -2148,7 +2156,17 @@ def amend_clause(item_id: int, clause: int, text: str, reason: str, *,
                          f"has no graded code review: {VAULT_NO_AMENDMENT_ROUTE}")
     verdicts = {int(c.get("clause") or 0): str(c.get("verdict") or "")
                 for c in ((review or {}).get("clauses") or []) if isinstance(c, dict)}
-    if verdicts.get(idx) != "unsatisfiable":
+    # Two ways in, one lock. The grader's word `unsatisfiable` is the general door;
+    # the second decides from the STORED TEXT, because a clause that is nothing but
+    # a sentinel word states no condition for any diff whatever the grader called
+    # it, and waiting for that word is what made the repair unreachable. #4951 is
+    # the case: the review rung's note read "The graded clause text is the literal
+    # string PLACEHOLDER, so it states no condition any diff could satisfy and the
+    # contract line is the defect, not the code", the verdict beside it read
+    # `partial`, the token `unsatisfiable` appeared nowhere in that gate.json, and
+    # the one tool built to replace a sentinel refused to replace one.
+    sentinel = clause_is_placeholder(clauses[idx - 1])
+    if verdicts.get(idx) != "unsatisfiable" and not sentinel:
         raise ValueError(f"the review rung has not judged clause {idx} unsatisfiable in round "
                          f"{round_id}; only a clause the grader marked unsatisfiable may be amended")
     if any(int(a.get("clause") or 0) == idx for a in pending_amendments(fm)):
@@ -2157,12 +2175,15 @@ def amend_clause(item_id: int, clause: int, text: str, reason: str, *,
     old = clauses[idx - 1]
     clauses[idx - 1] = text
     fm["acceptance_clauses"] = clauses
+    basis = ("review judged it unsatisfiable" if verdicts.get(idx) == "unsatisfiable"
+             else f"its stored text was the placeholder sentinel {old!r}, which states no "
+                  f"condition any diff can satisfy")
     rec = {"clause": idx, "was": old, "now": text, "reason": reason,
-           "round_id": str(round_id), "at": stamp, "state": "pending"}
+           "round_id": str(round_id), "at": stamp, "state": "pending", "basis": basis}
     fm[AMENDMENTS_KEY] = list(fm.get(AMENDMENTS_KEY) or []) + [rec]
     log = list(fm.get("activity_log") or [])
-    log.append(f"**{stamp}** — automod round {round_id} amended clause {idx} (review judged it "
-               f"unsatisfiable; awaiting ratification by the next review). Was: {old} — Now: "
+    log.append(f"**{stamp}** — automod round {round_id} amended clause {idx} ({basis}; awaiting "
+               f"ratification by the next review). Was: {old} — Now: "
                f"{text} — Reason: {reason}"
                + (f" — The item held no `acceptance_clauses` on disk; the list was seeded from "
                   f"{seeded_from}, the same route the review rung grades with, and the seeded "
@@ -2747,6 +2768,64 @@ def acceptance_text(value) -> str:
     if s.strip(" -<>()[].:'\"").lower() in _ACCEPTANCE_PLACEHOLDERS:
         return ""
     return s
+
+
+#: The stand-in word a triage turn writes when it means "fill this in later", and
+#: the state it leaves behind. #4951's clause 1 is the word `PLACEHOLDER`: the
+#: grader handed it wrote that the clause "states no condition any diff could
+#: satisfy", booked the verdict `partial` — a word the amendment route does not
+#: read — and the item has since spent a review attempt on two consecutive rounds
+#: while the code it asked for sat complete on a branch.
+#:
+#: The vocabulary is owed.py's `_PLACEHOLDER_NAMES`, the list that already
+#: recognises a follow-up filed under the name `TODO`, DERIVED by import rather
+#: than copied so the two cannot drift apart at their next encounter, plus
+#: `fixme`. `owed` is imported lazily because `owed` imports this module.
+_CLAUSE_SENTINEL_EXTRA = frozenset({"fixme"})
+_SENTINEL_ROW_TOKEN = re.compile(r"[a-z0-9]+(?:[-/][a-z0-9]+)*")
+
+
+def clause_sentinel_words() -> frozenset:
+    """The words that, alone on a clause row, state no condition at all."""
+    from scripts.automod import owed as _O
+    return frozenset(_O._PLACEHOLDER_NAMES) | _CLAUSE_SENTINEL_EXTRA
+
+
+def clause_is_placeholder(row) -> bool:
+    """True when a clause row says nothing but a stand-in word, e.g. `PLACEHOLDER`.
+
+    Whole-row, never a substring: `the placeholder fixture is renamed` is a real
+    requirement and stays graded byte-for-byte, which is the same false-positive
+    bar the sibling trailer filter holds (see
+    `test_a_clause_that_only_names_a_trailer_label_survives_byte_for_byte`). A row
+    that repeated or mixed sentinel words — `PLACEHOLDER PLACEHOLDER`, the shape a
+    numbered row folds into inside `clean_clauses` — counts as one sentinel, as
+    does any spelling that survives case folding, an enumerator or trailing
+    punctuation.
+    """
+    s = _LEADING_ENUMERATOR_RX.sub("", str(row or ""), count=1).lower()
+    words = _SENTINEL_ROW_TOKEN.findall(s)
+    if not words:
+        return False
+    vocab = clause_sentinel_words()
+    if " ".join(words) in vocab:
+        return True
+    return all(w in vocab or w.replace("/", "-") in vocab for w in words)
+
+
+def sentinels_only(clauses) -> str:
+    """The first row of `clauses` when NOTHING but sentinels are in it; else "".
+
+    An empty list answers `""` — an item with no rows is the reader's prose
+    fallback case, not this guard's. Deciding on the whole list and not per row is
+    deliberate: a sentinel dropped out of a MIXED contract renumbers the
+    survivors, and both the grader and the amendment route address a clause by the
+    index the review rung graded (#1349).
+    """
+    rows = list(clauses or [])
+    if not rows or not all(clause_is_placeholder(r) for r in rows):
+        return ""
+    return " ".join(str(rows[0]).split())
 
 
 #: A verdict trailer written as if it were a clause: `HUMAN_CLAUSES: none`,
@@ -7811,6 +7890,15 @@ def record_verdict(item: Item, verdict: str, evidence: str, *,
     row is what the two graders read, and the item is what the next human reads. A
     label that moved in one of the two and not the other is an unexplained
     disagreement, which is the failure this parameter exists to prevent.
+
+    A `confirmed` verdict RAISES (ValueError) since #4953 when the clause list it
+    would store is nothing but placeholder sentinel words and the prose ACCEPTANCE
+    states no demand: #4951 was confirmed exactly that way — clause 1 is the word
+    `PLACEHOLDER` — and has spent a review attempt on two consecutive rounds on a
+    contract no diff can satisfy. When the prose does state a demand the verdict is
+    recorded and the clauses come from the prose instead. A caller must not write a
+    `backlog_triage` row for a call that raised: the item did not move, and the
+    ledger row is what both graders read.
     """
     if verdict not in VERDICTS:
         raise ValueError(f"unknown verdict {verdict!r}")
@@ -7914,6 +8002,35 @@ def record_verdict(item: Item, verdict: str, evidence: str, *,
             fm["status"] = IMPLEMENT_POOL_STATUS
     clauses, past_cap = cap_new_clauses(acceptance_clauses)
     past_cap = list(dropped_clauses) + past_cap
+    # #4953: a confirmed contract of nothing but sentinel words is no contract, and
+    # it is the kind no round can pass. `clean_clauses` already refuses `none` and
+    # `n/a`, but a triage that degraded to the template's own stand-in writes
+    # `PLACEHOLDER`, and that survives cleaning into front matter — #4951 has since
+    # spent a review attempt on two consecutive rounds holding it while its grader
+    # wrote that the substance it measured met. The first move is the substitution,
+    # not a filter: the verdict's prose ACCEPTANCE states the same demand in words,
+    # and that is the route `acceptance_clauses_of` would take anyway. Only when the
+    # prose states no demand does the confirmation fail loudly, because then there is
+    # genuinely nothing to be met — and an item that enters the pool with nothing to
+    # be met is the `item #N has no acceptance to grade against` refusal review.py
+    # recites for #392, #447 and #544. The guard is on WHAT WOULD BE STORED, so a
+    # row `clean_clauses` already dropped keeps its old quiet answer, and a MIXED
+    # list is left standing: dropping one row renumbers the survivors, and both the
+    # grader and `amend_clause` address a clause by the index the review rung
+    # graded (#1349). Repairing an item already on disk with a sentinel is
+    # `amend_clause`'s other door, not this writer's.
+    if verdict == "confirmed":
+        sentinel = sentinels_only(clauses)
+        if sentinel:
+            prose = acceptance_text(acceptance)
+            if not prose:
+                raise ValueError(
+                    f"item #{item.id} cannot be confirmed on an acceptance clause that is the "
+                    f"placeholder sentinel {sentinel!r}: the verdict's ACCEPTANCE states no "
+                    f"demand to record in its place, so nothing on disk would be gradeable. "
+                    f"Record the acceptance in prose, or return a verdict that does not confirm.")
+            clauses, prose_dropped = cap_new_clauses(split_inline_lettered(prose) or [prose])
+            past_cap = list(past_cap) + prose_dropped
     # #2289: the witness demands this verdict generates, which go to the owed list
     # rather than the graded contract. A list because #2382 put a second demand on the
     # same route — the copy demand for a small witness and the extract note for an
@@ -7956,7 +8073,15 @@ def record_verdict(item: Item, verdict: str, evidence: str, *,
             item_id=item.id)
     clauses, moved_later = split_post_landing_clauses(clauses)
     moved_later = list(moved_later) + list(witness_owed)
-    human = clean_clauses(list(human_clauses) + moved_later)
+    # The owed path takes the same sentinel from the same triage turn: `PLACEHOLDER`
+    # reached #4951's `human_clauses` beside its graded clause, and `review.py` shows
+    # the human clauses to the grader (`test_the_prompt_shows_amendments_and_human_clauses`
+    # in tests/test_review_transport.py), so a stand-in row there is a graded input,
+    # not a note. Dropped rather than substituted, because `human_clauses_of` has no
+    # prose fallback — an empty owed list is the honest answer, and `absent means
+    # none` is already its documented reading.
+    human = clean_clauses([c for c in (list(human_clauses) + list(moved_later))
+                           if not clause_is_placeholder(c)])
     if verdict == "confirmed" and clauses:
         # On the item, not only in the ledger: the review rung reads the
         # contract from disk, and a human editing the clauses here is editing
