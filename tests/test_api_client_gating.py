@@ -190,7 +190,15 @@ class _FakePool:
         return self._paused
 
     def pause(self, paused: bool = True, owner: str = "operator",
-              holder_kind: str = "", actor: str | None = None) -> None:
+              holder_kind: str = "", actor: str | None = None,
+              release_at=None, ttl_minutes=None) -> None:
+        # `release_at`/`ttl_minutes` (#4938) are taken and NOT recorded: what this file
+        # grades is that a trusted peer's pause POST reaches the pool through the gate,
+        # and the declared end's own persistence, round-trip and clearing are pinned by
+        # tests/test_pause_actor_attribution.py over a real WorkerPool. They are in the
+        # signature because the route forwards both on EVERY call, so a double that
+        # could not take them TypeErrors on a request that has no release in it at all
+        # — which is exactly how these five nodes went red on the first gate run.
         # `holder_kind` is the route's #2498 parameter, and this double takes it
         # with no usable default on purpose: a double that accepted the argument and
         # discarded it stays green through a route that stopped threading a kind at

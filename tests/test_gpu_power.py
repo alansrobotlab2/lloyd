@@ -42,7 +42,11 @@ class _Pool:
         self.paused_by = list(paused_by)
         self.calls = []
 
-    def pause(self, paused, owner="operator", holder_kind="person", actor=None):
+    def pause(self, paused, owner="operator", holder_kind="person", actor=None,
+              release_at=None, ttl_minutes=None):
+        # #4938's two new fields, so this double keeps the signature the pause route
+        # forwards on every call; what they persist is pinned in
+        # tests/test_pause_actor_attribution.py, not here.
         self.calls.append(paused)
         self.paused_by = ["operator"] if paused else []
 

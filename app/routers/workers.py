@@ -554,6 +554,13 @@ async def workers_pause_state():
     comes `machine_lease_age_s`: how long ago a machine hold last refreshed its
     lease, i.e. whether a live process is still behind it. A person's hold reports
     null there, meaning "this hold is never judged by age", not "0 seconds old".
+
+    #4938 adds `declared_release`: the instant the hold says it ends, verbatim from the
+    same database the guardian reads, or null when the hold names no end. It is reported
+    here as well as in the POST response because a hold's END belongs to the hold, not to
+    the call that took it — a minute-old reader and a week-old one must see the same
+    answer, and `windowwatch.prefire_notice` bounds an undeclared hold to a 24 h horizon,
+    so "null" is itself the fact that decides whether a weekly window gets a page.
     """
     pool = get_pool()
     if not pool:
@@ -564,6 +571,7 @@ async def workers_pause_state():
         "paused_since": getattr(pool, "paused_since", None),
         "holder_kind": getattr(pool, "holder_kind", None),
         "machine_lease_age_s": getattr(pool, "machine_lease_age_s", None),
+        "declared_release": getattr(pool, "paused_release", None),
     })
 
 
@@ -590,6 +598,19 @@ async def workers_pause(request: Request):
     and said only `unattributed` — while a resume that DOES name itself keeps its own
     name. A take or lift that names nobody over a hold that named nobody is still
     recorded as `unattributed`.
+
+    #4938 adds the two OPTIONAL fields that give a hold an end: `release_at`, an absolute
+    instant (ISO-8601 with an offset, or a numeric epoch), or `ttl_minutes`, a number of
+    minutes from now. `release_at` wins if both are named; `ttl_minutes` is what a panel
+    click should send, because a duration computed server-side cannot be miszoned. What
+    they resolve to is persisted on the `_pool|operator_pause_release` watermark and
+    echoed back as `declared_release`, which is the value
+    `agent-services/guardian/windowwatch.py` reads to decide whether a live hold still
+    covers a weekly measurement window's next fire. A take that names NEITHER declares
+    nothing, exactly as before this field existed — and a declaration this route cannot
+    place is dropped with a warning rather than refusing the hold: losing a fleet-wide
+    halt to a mistyped TTL puts the failure on the wrong side, and an undeclared hold is
+    the guardian's safer reading, not its silenced one.
     """
     pool = get_pool()
     if not pool:
@@ -611,7 +632,16 @@ async def workers_pause(request: Request):
     # resume means "say whose hold this was" and on a take means `unattributed`, the
     # name that replaced the `0` this question used to be answered with.
     actor = str(data.get("actor") or "").strip() or None
-    pool.pause(paused, owner=owner, holder_kind=holder_kind, actor=actor)
+    # #4938: the declared END, passed through UNPARSED. The route does not validate it,
+    # because `workers.pool.pause_release_stamp` is the one reader of these two fields and
+    # the pool that owns the row has to be the thing that interprets them — a second parser
+    # here is a second opinion about the same instant, which is how the write side and the
+    # guardian's read side drift apart. Empty-string and missing both mean "nothing
+    # declared", which on a take BLANKS any stamp an earlier hold left behind.
+    release_at = data.get("release_at")
+    ttl_minutes = data.get("ttl_minutes")
+    pool.pause(paused, owner=owner, holder_kind=holder_kind, actor=actor,
+               release_at=release_at, ttl_minutes=ttl_minutes)
     return JSONResponse({"paused": pool.paused,
                          "paused_by": getattr(pool, "paused_by", None),
                          # #1550: the response to the click that took the pause is
@@ -622,7 +652,12 @@ async def workers_pause(request: Request):
                          # caller that took the hold is told what it signed up for.
                          "holder_kind": getattr(pool, "holder_kind", None),
                          "machine_lease_age_s": getattr(pool,
-                                                        "machine_lease_age_s", None)})
+                                                        "machine_lease_age_s", None),
+                         # #4938's clause: the echo of what was declared, read
+                         # back off the database rather than from the caller's own
+                         # string, so a refused (naive or malformed) declaration is visible
+                         # as a null here instead of a silent lie in the response.
+                         "declared_release": getattr(pool, "paused_release", None)})
 
 
 @router.post("/api/workers/enable")

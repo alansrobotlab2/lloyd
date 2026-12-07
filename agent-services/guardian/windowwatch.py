@@ -125,16 +125,31 @@ PAUSE_WM_KEY = "operator_paused"
 PAUSE_WM_HOLDER_KEY = "operator_pause_holder"
 PAUSE_WM_ACTOR_KEY = "operator_pause_actor"
 
-#: A hold's DECLARED release instant. **Nothing writes this row today.** The pause route
-#: (`app/routers/workers.py`) accepts `paused`/`owner`/`holder_kind`/`actor` and NO duration,
-#: and `workers/pool.py`'s `pause_state` returns only `paused`/`since`/`holder`/`lease_age_s`,
-#: so an operator hold has no declared end: #4857's original phrase "the hold's remaining
-#: span" names a field that does not exist. This key is the seam that makes the arm
-#: observable the day that route grows an optional TTL — until then every live hold reads as
-#: "declares no release" and therefore covers every window fire still ahead of now. Whether
-#: the route SHOULD grow one is a ruling this warn-only check may not make (owed to
-#: owed-check), and this module never writes the row.
+#: A hold's DECLARED release instant, in offset-bearing ISO-8601. #4938 wrote the producer:
+#: `POST /api/workers/pause` now takes an optional `release_at` or `ttl_minutes`, and
+#: `workers/pool.py` persists what it resolves to under this exact key spelling
+#: (`PAUSE_WM_RELEASE_KEY`, written by `WorkerPool.pause` and cleared by every route back to
+#: no-hold). A hold whose caller named no end leaves the row ABSENT, which is what this
+#: module reads as "declares no release" — and this check still never writes the row.
+#: #4857's original phrase "the hold's remaining span" named a field that did not exist until
+#: that commit; the arm it made observable is the one pinned below a declared release.
 PAUSE_WM_RELEASE_KEY = "operator_pause_release"
+
+#: How far ahead a hold that declares NO release is read as covering. Without a declared end
+#: the old reading was every tracked fire still ahead of now, which for two weekly timers
+#: reaches a full week out. Replayed over the real holds in `pause_journal` ids 39-84 (23
+#: spans, 2026-11-08 to 2026-12-03, 24.9 days) against the tracked fires and this module's
+#: own hourly gate (`CHECK_INTERVAL_S`), that reading projects 12 page events = 0.48/day of
+#: which only 4 fell inside a span that really did consume a fire — 33% precision. The same
+#: replay bounded to one day gives 2 pages: one is the #4695 shape (span id 75, live 12 h 53 m
+#: before BOTH 2026-11-23 fires) and the other a hold whose fire was 4 h off and still
+#: liftable. Both timers are weekly, so a fire worth a page is never further than the day
+#: before it, and the bound costs no preventable recall: the three spans that lost a window
+#: on Nov 9, 16 and 30 each landed 1m55s-2m26s AFTER the fire they consumed, which no advance
+#: notice could have served either way. It applies ONLY where nothing is declared: a release
+#: this check was handed but cannot place keeps the unbounded reading, because there the wide
+#: answer is the one that cannot invent a silence over a fire that will be consumed.
+PREFIRE_HORIZON_S = 86400.0
 
 #: The env override for the hold database, named as a literal here exactly like `SKIPS_ENV`:
 #: the test seam for a store read. Unset means the data root's `workers.db`. A node that did
@@ -565,9 +580,12 @@ def live_hold(db_path: "str | Path | None" = None) -> dict:
     notice nobody trusts after the first disk hiccup. Absent file, unopenable file and an
     unreadable `watermarks` table each say which in `detail`.
 
-    `release_epoch` is None for every production hold, because no writer names a release
-    instant (`PAUSE_WM_RELEASE_KEY`); a seeded row is the only way to exercise that arm,
-    which is exactly what the node that pins it does.
+    `release_epoch` is None for every hold whose caller named no end — the common case, and
+    the one that reads as "declares no release". #4938 gave the pause route its producer
+    (`release_at`/`ttl_minutes`), so a hold taken with a declared end now arrives here with
+    `release` set and `release_epoch` placed by `_epoch_of`. A stamp that cannot be placed
+    keeps `release_epoch` None beside a non-empty `release`, which is how the caller tells
+    "nothing declared" from "something declared that this check cannot read".
     """
     out = {"live": False, "since": None, "holder": None, "actor": None,
            "release": None, "release_epoch": None, "release_detail": "",
@@ -724,11 +742,15 @@ def prefire_notice(hold: dict, fires: dict, now: float,
     """The predicate alone: does a live hold cover a window unit's next fire?
 
     Covers means: the hold is live, the unit's next fire is at or after now (a fire already
-    gone is #4695's post-hoc skip log's business, not this one's), and the hold is not
-    cleared before that instant — which, since no production hold declares a release, is
-    every fire still ahead. A declared release STRICTLY before the fire leaves that unit
-    silent: a hold that lifts at 01:00 cannot consume a 02:11 slot, and paging about it
-    would be the noise that got the enabledness check trusted over this one.
+    gone is #4695's post-hoc skip log's business, not this one's), the hold is not cleared
+    before that instant, and — for a hold that declares no end at all — the fire is within
+    `PREFIRE_HORIZON_S`. A declared release STRICTLY before the fire leaves that unit silent:
+    a hold that lifts at 01:00 cannot consume a 02:11 slot, and paging about it would be the
+    noise that got the enabledness check trusted over this one. A hold that declares NOTHING
+    is read as covering every fire inside the horizon and none beyond it (#4938: the
+    unbounded arm projected 0.48 pages/day at 33% precision and the 24 h bound keeps both
+    pages that were worth sending). A release that was DECLARED but cannot be placed keeps
+    the unbounded reading — the direction that cannot silence a warning.
 
     Returns `{"notice": str | None, "evidence": str, "covered": [unit], "no_release": bool,
     "detail": str}`. `notice` is the alert body — an operator-actionable sentence naming each
@@ -752,6 +774,13 @@ def prefire_notice(hold: dict, fires: dict, now: float,
         out["no_release"] = True
         out["detail"] = "the hold declares no release"
     rel = hold.get("release_epoch")
+    # The horizon applies to a hold that declares NOTHING (#4938). A release this check was
+    # handed but cannot place keeps the unbounded reading: `rel is None` with a non-empty
+    # `declared` means a release exists and this module cannot read it, and guessing "it is
+    # more than a day away" from an unreadable value is the one move that can silence a real
+    # warning — the #4695 direction, which is why `_epoch_of` answers None for garbage.
+    beyond = []        # covered by an undeclared hold, but further off than the horizon
+    horizon_applied = not declared
     covered = []
     released = []      # ahead of now, but the hold declares it lifts first
     for unit in units:
@@ -763,10 +792,18 @@ def prefire_notice(hold: dict, fires: dict, now: float,
         if rel is not None and rel < fire:
             released.append(unit)
             continue
+        if horizon_applied and fire - now > PREFIRE_HORIZON_S:
+            beyond.append(unit)
+            continue
         covered.append(unit)
     out["covered"] = covered
     if not covered:
-        if rel is not None and not out["no_release"]:
+        if beyond:
+            out["detail"] = (f"no tracked window unit's next fire falls inside the "
+                             f"{PREFIRE_HORIZON_S / 3600.0:.0f} h horizon this check applies "
+                             f"to an undeclared hold ({len(beyond)} unit(s) fire further "
+                             f"ahead: {', '.join(beyond)})")
+        elif rel is not None and not out["no_release"]:
             out["detail"] = "the hold clears before every window fire still ahead"
         elif not out["detail"]:
             out["detail"] = "no tracked window unit has a next fire this hold covers"
@@ -782,17 +819,23 @@ def prefire_notice(hold: dict, fires: dict, now: float,
     quiet = [f"  - {u}: next fire {(fires[u].get('raw') or '?').strip()}, "
              f"before the hold's declared release {hold.get('release')}"
              for u in released]
+    far = [f"  - {u}: next fire {(fires[u].get('raw') or '?').strip()}, further off than "
+           f"the {PREFIRE_HORIZON_S / 3600.0:.0f} h horizon applied to an undeclared hold"
+           for u in beyond]
     who = (f"holder={hold.get('holder') or 'unknown'}"
            f" actor={hold.get('actor') or 'unattributed'}")
     since = hold.get("since") or "?"
     if out["no_release"] and not declared:
-        decl = ("The hold declares NO release instant — `POST /api/workers/pause` accepts no "
-                "duration and `workers/pool.py`'s `pause_state` returns no end — so every "
-                "window fire still ahead of now sits inside it.")
+        decl = ("The hold declares NO release instant — `POST /api/workers/pause` accepts an "
+                "optional `release_at`/`ttl_minutes` and this hold names neither — so every "
+                f"window fire inside the {PREFIRE_HORIZON_S / 3600.0:.0f} h horizon this "
+                "check applies to an undeclared hold sits inside it, and a fire further off "
+                "is deliberately not paged.")
     elif out["no_release"]:
         decl = (f"The hold declares a release at {declared}, which this check cannot place as "
-                "an instant, so it is read as declaring none and every window fire still "
-                "ahead of now sits inside it.")
+                "an instant, so it is read as declaring none and — with no horizon applied, "
+                "because an unreadable value cannot be read as being far off — every window "
+                "fire still ahead of now sits inside it.")
     else:
         decl = (f"The hold declares a release at {declared}, which is not before those "
                 "fires.")
@@ -819,6 +862,11 @@ def prefire_notice(hold: dict, fires: dict, now: float,
     ]
     if quiet:
         lines += ["", "Not covered (a declared release clears before the fire):", *quiet]
+    if far:
+        # Its own heading, never folded into the release one: these units are absent because
+        # this check chose a horizon, not because the hold said anything about them.
+        lines += ["", "Not covered (further off than the horizon for an undeclared hold):",
+                  *far]
     lines += ["", "This check pages only: it does not release, extend or defer the hold, "
                   "and it adds no make-up fire."]
     out["notice"] = "\n".join(lines)

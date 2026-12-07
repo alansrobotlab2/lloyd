@@ -1224,3 +1224,364 @@ def test_a_lease_beat_that_names_nobody_leaves_the_standing_name_for_the_lift_to
         ("0", "machine", "eval-window:4594")], (
         "a beat that named nobody erased who was holding, and the lift inherited the "
         "blank")
+
+
+# ── #4938: a hold may declare when it ends ────────────────────────────────────
+#
+# Every node above answers "who took this hold". These answer the question the hold still
+# could not answer: WHEN DOES IT END. That field is not decoration — `agent-services/
+# guardian/windowwatch.py`'s `prefire_notice` reasons about it to decide whether a live
+# dispatch hold still covers the weekly measurement windows' next fire, and until #4938 wrote
+# this producer its only two writers were test seeders, so the arm was production-unreachable
+# and every real hold read as declaring nothing. The row's spelling is the contract between
+# the two trees: `workers/pool.py`'s `PAUSE_WM_RELEASE_KEY` and windowwatch's own
+# `PAUSE_WM_RELEASE_KEY` are the same string, and a node below reads the table with raw SQL
+# so a rename on one side fails here rather than silently splitting the seam.
+
+
+def _release_row(pool):
+    """The `_pool|operator_pause_release` row's value, or None if there is NO SUCH ROW.
+
+    Raw SQL, deliberately, and returning None only for an absent row: clauses 1 and 3 are
+    about the row existing and being gone, and `pool.paused_release` cannot tell an empty
+    value from no row at all. `sqlite3` returns no row for a deleted one, which is the state
+    "the fleet declares no end" has to be stored as.
+    """
+    from workers.pool import PAUSE_WM_RELEASE_KEY, PAUSE_WM_SOURCE
+
+    with sqlite3.connect(str(pool.queue.db_path)) as conn:
+        row = conn.execute("SELECT value FROM watermarks WHERE source=? AND key=?",
+                           (PAUSE_WM_SOURCE, PAUSE_WM_RELEASE_KEY)).fetchone()
+    return None if row is None else row[0]
+
+
+def _windowwatch():
+    """The guardian's `windowwatch.py`, the actual reader of the row these nodes write.
+
+    Imported by path exactly as `tests/test_guardian_window_staleness.py` imports it, because
+    clause 2 is a claim about the REAL reader's parser, not about a paraphrase of it. The
+    module is stdlib-only and its `load_policy` falls back to sane defaults without a
+    config.yaml, so it needs no fixture.
+    """
+    import importlib.util
+
+    name = "pause_release_windowwatch_reader"
+    if name in sys.modules:
+        return sys.modules[name]
+    path = ROOT / "agent-services" / "guardian" / "windowwatch.py"
+    assert path.is_file(), f"{path} is gone, so the reader of the release row moved"
+    spec = importlib.util.spec_from_file_location(name, path)
+    assert spec and spec.loader, f"{path} could not be loaded as a module"
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_a_take_naming_ttl_minutes_persists_the_end_every_surface_reads(monkeypatch, tmp_path):
+    """Clause 1, the arm a panel can actually click: a TTL becomes the row and the answer.
+
+    `ttl_minutes` rather than an instant is the field Mission Control's hold button can send
+    without a zone hazard, because the interval is resolved server-side. The three surfaces
+    that must agree are the POST response (what the click renders), `GET /api/workers/pause`
+    (what a later reader renders) and the watermark row (what the guardian reads) — and the
+    instant is checked against the clock, not against a fixture, because "30 minutes" is what
+    the caller asked for and a stamp that silently means something else is the failure.
+    """
+    import time
+
+    client, pool = _route_client(monkeypatch, tmp_path, db="ttl.db")
+    requested = time.time()
+    res = _post_raw(client, {"paused": True, "actor": "mission-control",
+                             "ttl_minutes": 30})
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["paused"] is True, body
+    declared = body["declared_release"]
+    assert isinstance(declared, str) and declared, (
+        f"a take that named ttl_minutes=30 reported {declared!r}; the field would be a "
+        "no-op and the pre-fire notice would keep reading the hold as declaring nothing")
+
+    row = _release_row(pool)
+    assert row == declared, (
+        f"the POST echoed {declared!r} but the row says {row!r}: the caller was told one "
+        "end and the guardian will read another")
+    fetched = client.request("GET", PAUSE_URL).json()
+    assert fetched["declared_release"] == declared, (
+        f"GET /api/workers/pause reports {fetched['declared_release']!r} for the hold the "
+        "POST just declared — one hold, one end, every surface")
+
+    placed = _windowwatch()._epoch_of(row)
+    assert placed is not None, f"the reader cannot place the value the writer wrote: {row!r}"
+    assert abs(placed - (requested + 1800)) <= 1.0, (
+        f"a 30-minute hold asked at {requested!r} is readable as firing at {placed!r}, "
+        f"{placed - (requested + 1800):+.1f} s off — clause 2's one-second round-trip")
+
+
+def test_a_take_naming_release_at_persists_that_instant_to_the_second(monkeypatch, tmp_path):
+    """Clause 2's first half: the instant written is the instant the guardian places.
+
+    An absolute `release_at` is what a caller with a real deadline sends — the eval window
+    that knows its own end, a person leaving for a named appointment. The value below is
+    offset-bearing on purpose: it is the reading of "Monday 02:10 UTC" that
+    `windowwatch.parse_next_elapse` also gives systemd's stamps, and clause 2 is that the
+    caller's instant survives the round trip through `_epoch_of` within a second.
+    """
+    from datetime import datetime, timezone
+
+    client, pool = _route_client(monkeypatch, tmp_path, db="release-at.db")
+    asked = datetime(2026, 12, 7, 2, 10, tzinfo=timezone.utc)
+    res = _post_raw(client, {"paused": True, "actor": "mission-control",
+                             "release_at": "2026-12-07T02:10:00+00:00"})
+    assert res.status_code == 200, res.text
+    assert _release_row(pool) == "2026-12-07T02:10:00+00:00", (
+        f"the row holds {_release_row(pool)!r}, not the instant the caller named")
+
+    placed = _windowwatch()._epoch_of(_release_row(pool))
+    assert placed is not None, "the reader could not place an offset-bearing UTC stamp"
+    assert abs(placed - asked.timestamp()) <= 1.0, (
+        f"{asked.isoformat()} was read back {placed - asked.timestamp():+.1f} s off its own "
+        "instant — the caller's deadline and the guardian's are different instants")
+
+
+def test_a_naive_release_at_declares_nothing_but_still_takes_the_hold(monkeypatch, tmp_path):
+    """Clause 2's other half: an offset-less stamp is refused, and the halt is not.
+
+    `datetime.fromisoformat("2026-12-07T02:10:00")` succeeds, and `windowwatch._epoch_of`
+    then places it through `.timestamp()` as THIS box's local time — 10:10 UTC on a UTC-8
+    box. A caller who meant UTC is heard 8 hours late (a wider notice, the safe direction);
+    one who meant local and wrote it bare is heard 8 hours EARLY, which makes the pre-fire
+    notice answer "the hold lifts before that fire" over a window that is about to be
+    consumed — #4695's exact failure with a timestamp as the cause. So the write side
+    refuses a stamp it cannot place a zone on. It refuses the DECLARATION only: dropping a
+    fleet-wide halt over a mistyped string would put the failure on the wrong side.
+    """
+    client, pool = _route_client(monkeypatch, tmp_path, db="naive.db")
+    res = _post_raw(client, {"paused": True, "actor": "mission-control",
+                             "release_at": "2026-12-07T02:10:00"})
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["paused"] is True, (
+        f"an unparseable end refused the HOLD: {body} — the declaration is what is dropped")
+    assert body["declared_release"] is None, (
+        f"a naive stamp was accepted as {body['declared_release']!r}; read back as local "
+        "time by the guardian, that is a release its caller never meant")
+    assert _release_row(pool) is None, (
+        f"the naive stamp is on the row as {_release_row(pool)!r} anyway")
+
+
+def test_a_take_naming_neither_field_declares_no_release(monkeypatch, tmp_path):
+    """Clause 1's tail: naming neither field is the pre-#4938 request, byte for byte.
+
+    Mission Control's existing click sends `{paused, owner, holder_kind, actor}` and nothing
+    else, and it is deliberately unchanged. This node is what the frontend's silence is
+    pinned to: the hold must be taken, and both surfaces must report no end rather than
+    inventing a default (a default end would silently narrow the pre-fire notice for every
+    hold nobody timed, which is the opposite of what a default should do).
+    """
+    client, pool = _route_client(monkeypatch, tmp_path, db="undeclared.db")
+    res = _post_raw(client, {"paused": True, "actor": "mission-control",
+                             "holder_kind": "person"})
+    assert res.status_code == 200, res.text
+    assert res.json()["paused"] is True, res.json()
+    assert res.json()["declared_release"] is None, (
+        f"a hold that named no end reported {_release_row(pool)!r} — a default that "
+        "quietly bounds the notice")
+    assert _release_row(pool) is None, (
+        f"naming neither field still wrote a release row: {_release_row(pool)!r}")
+    assert client.request("GET", PAUSE_URL).json()["declared_release"] is None
+
+
+def test_a_leftover_release_row_is_blanked_by_the_next_take_that_declares_nothing(
+        monkeypatch, tmp_path):
+    """Clause 3's hazard: a stamp must never reach into a hold whose caller named nothing.
+
+    The state is planted rather than routed, because the current code cannot produce it any
+    more — that is the point. Before #4938 the boot reconcile wrote the pause row `0`
+    directly and no path ever deleted a release row, so a database can arrive at a take with
+    a stamp behind it that belongs to a hold somebody else lifted a week ago.
+    `windowwatch.live_hold` consults the release row whenever the pause row reads `1`, so
+    that leftover becomes THIS holder's declared end, and an end earlier than the truth is
+    the one reading that silences a pre-fire page that should have been sent.
+    """
+    import time
+
+    from workers.pool import (PAUSE_WM_KEY, PAUSE_WM_RELEASE_KEY, PAUSE_WM_SOURCE,
+                              WorkerPool)
+
+    client, pool = _route_client(monkeypatch, tmp_path, db="leftover.db")
+    with sqlite3.connect(str(pool.queue.db_path)) as conn:
+        conn.execute("INSERT OR REPLACE INTO watermarks (source,key,value,updated_at) "
+                     "VALUES (?,?,?,?)",
+                     (PAUSE_WM_SOURCE, PAUSE_WM_KEY, "1", time.strftime(
+                         "%Y-%m-%dT%H:%M:%S+00:00", time.gmtime())))
+        conn.execute("INSERT OR REPLACE INTO watermarks (source,key,value,updated_at) "
+                     "VALUES (?,?,?,?)",
+                     (PAUSE_WM_SOURCE, PAUSE_WM_RELEASE_KEY, "2025-01-01T00:00:00+00:00",
+                      "2025-01-01T00:00:00+00:00"))
+        conn.commit()
+    # A stamp in the past, which is the aggressive case: read as a declared end it releases
+    # the hold before EVERY fire, so the notice would answer "the hold clears before every
+    # window fire still ahead" for a hold that has nothing to clear.
+    assert _release_row(pool) == "2025-01-01T00:00:00+00:00"
+
+    # A SECOND pool over the same database is the new holder: it inherits the halt from the
+    # row (`_load_operator_pause`), so the take below is `paused=True` on a pool that already
+    # believes it is holding — the non-transition case where nothing about the request says
+    # "new hold", and therefore the case a `wm_set`-only writer gets wrong. The route is
+    # re-pointed at it so the POST drives this holder, not the one that was built before the
+    # rows were planted.
+    holder = WorkerPool(pool.queue, slots=1)
+    monkeypatch.setattr(router, "get_pool", lambda: holder)
+    assert holder.paused is True, (
+        "the planted hold was not inherited, so the take below is not an over-a-leftover")
+    res = _post_raw(client, {"paused": True, "actor": "mission-control"})
+    assert res.status_code == 200, res.text
+    assert _release_row(holder) is None, (
+        f"the new holder's undeclared take left {_release_row(holder)!r} standing: the "
+        "guardian will read another holder's end as this hold's")
+    assert res.json()["declared_release"] is None
+
+
+def test_a_resume_clears_the_declared_end(monkeypatch, tmp_path):
+    """Clause 3, the ordinary route: a lift does not leave an end behind.
+
+    Checked through the row AND both read surfaces, because a resume is the commonest way a
+    stamp becomes a lie and the failure is invisible from the response alone: the row would
+    say the fleet is not held while a stale instant waits there for the next holder.
+    """
+    client, pool = _route_client(monkeypatch, tmp_path, db="resume.db")
+    assert _post_raw(client, {"paused": True, "actor": "mission-control",
+                              "ttl_minutes": 45}).status_code == 200
+    assert _release_row(pool), "the take wrote nothing, so the lift below proves nothing"
+
+    res = _post_raw(client, {"paused": False, "actor": "mission-control"})
+    assert res.status_code == 200, res.text
+    assert res.json()["paused"] is False, res.json()
+    assert _release_row(pool) is None, (
+        f"a resume left the end on the row as {_release_row(pool)!r}")
+    assert res.json()["declared_release"] is None
+    assert client.request("GET", PAUSE_URL).json()["declared_release"] is None, (
+        "the panel would still render an end for a fleet nobody is holding")
+
+
+def test_the_startup_reconcile_of_a_dead_machine_hold_clears_its_declared_end(
+        monkeypatch, tmp_path):
+    """Clause 3's third route, and the one a `pause()` change cannot cover.
+
+    `_release_dead_machine_pause` writes the pause row `0` itself and never enters
+    `pause()`, so it is the one path back to no-hold that would keep a stamp even after the
+    method learned to clear it — and it is a real producer of exactly that state: a machine
+    hold with a declared end whose setter died is the shape the promote path takes when it
+    posts a TTL and never comes back. The aged lease is planted the same way the #2615
+    reconcile node above plants it, so this is the same boot, one field later.
+    """
+    import datetime as dt
+
+    from workers.pool import (MACHINE_LEASE_STALE_SECONDS, PAUSE_WM_HOLDER_KEY,
+                              PAUSE_WM_SOURCE, WorkerPool)
+    from workers.queue import WorkQueue
+
+    client, pool = _route_client(monkeypatch, tmp_path, db="dead-end.db")
+    assert _post_raw(client, {"paused": True, "holder_kind": "machine",
+                              "actor": "eval-window:4594",
+                              "ttl_minutes": 240}).status_code == 200
+    declared = _release_row(pool)
+    assert declared, "the take named a ttl and wrote no release row"
+
+    stale = (dt.datetime.now(dt.timezone.utc)
+             - dt.timedelta(seconds=MACHINE_LEASE_STALE_SECONDS + 60)).isoformat()
+    with sqlite3.connect(str(pool.queue.db_path)) as conn:
+        conn.execute("UPDATE watermarks SET updated_at=? WHERE source=? AND key=?",
+                     (stale, PAUSE_WM_SOURCE, PAUSE_WM_HOLDER_KEY))
+        conn.commit()
+
+    reborn = WorkerPool(WorkQueue(pool.queue.db_path), slots=1)   # the boot that reconciles
+    assert reborn.paused is False, (
+        "the boot did not reconcile the aged machine hold, so the row below was not "
+        "cleared by the path this node is about")
+    assert _release_row(reborn) is None, (
+        f"the reconcile released the fleet and left its end on the row as {declared!r}: "
+        "the next holder's undeclared hold would be read as ending then")
+    assert reborn.paused_release is None
+
+
+def test_a_lease_beat_overwrites_a_declared_end_only_when_it_declares_one(tmp_path):
+    """The beat arm of the row, decided the same way #4594 decided the actor's.
+
+    A machine hold's take write IS its lease, so a harness keeping itself alive calls
+    `pause(True)` every minute. If a beat that repeats nothing blanked the end, a declared
+    4-hour deadline would vanish a minute after it was stated and the notice would widen
+    back out on a hold that DID say when it ends. A beat that states a new end — a window
+    that runs long and re-declares — overwrites, because that is a statement, not a refresh.
+    """
+    from workers.pool import WorkerPool
+    from workers.queue import WorkQueue
+
+    pool = WorkerPool(WorkQueue(tmp_path / "beat.db"), slots=1)
+    pool.pause(True, owner="operator", holder_kind="machine",
+               actor="eval-window:4594", ttl_minutes=240)
+    declared = pool.paused_release
+    assert declared, "the take named ttl_minutes=240 and the read surface reports nothing"
+
+    pool.pause(True, owner="operator", holder_kind="machine")            # the lease beat
+    assert pool.paused_release == declared, (
+        f"a beat that declared nothing rewrote the end to {pool.paused_release!r} — the "
+        "deadline is what the pre-fire notice is waiting on")
+
+    pool.pause(True, owner="operator", holder_kind="machine",
+               release_at="2026-12-31T00:00:00+00:00")                   # a beat that speaks
+    assert pool.paused_release == "2026-12-31T00:00:00+00:00", (
+        f"a beat that named a new end was ignored: {pool.paused_release!r}")
+
+    pool.pause(False, owner="operator")
+    assert pool.paused_release is None, (
+        f"the resume left {pool.paused_release!r} standing")
+
+
+def test_the_two_declared_end_fields_have_one_reader_and_release_at_wins(tmp_path):
+    """`pause_release_stamp` is the single parser, and its precedence is pinned here.
+
+    The route forwards both fields UNPARSED, so precedence, epoch tolerance and the
+    garbage arms all live in one function — and a caller that names both must not get a
+    reading that depends on which one the pool happened to look at first. `release_at` is
+    the specific deadline and wins; a numeric epoch is accepted because that is the shape a
+    script with a `time.time()` at hand sends; a non-positive or unparseable TTL declares
+    nothing rather than ending the hold immediately, since `ttl_minutes: 0` is far more
+    likely a caller that meant "no end" than one that meant "expire now".
+    """
+    from datetime import datetime, timezone
+
+    from workers.pool import pause_release_stamp
+
+    import workers.pool as pool_module
+    real_now = pool_module.datetime
+
+    class _Now(real_now):
+        @classmethod
+        def now(cls, tz=None):
+            return real_now(2026, 12, 6, 12, 0, tzinfo=timezone.utc)
+
+    pool_module.datetime = _Now
+    try:
+        assert pause_release_stamp("2026-12-07T02:10:00+00:00", 30) == (
+            "2026-12-07T02:10:00+00:00"), (
+            "naming both fields did not resolve to the absolute deadline")
+        assert pause_release_stamp(None, 30) == "2026-12-06T12:30:00+00:00", (
+            "a 30-minute TTL from 12:00Z resolved to something other than 12:30Z")
+        assert pause_release_stamp(None, "1.5") == "2026-12-06T12:01:30+00:00", (
+            "a TTL arriving as a form-encoded string was dropped or mis-scaled")
+        assert pause_release_stamp("1764900000", None) == (
+            datetime.fromtimestamp(1764900000, timezone.utc).isoformat()), (
+            "a numeric epoch was not read as an epoch")
+        assert pause_release_stamp(1764900000000, None) == (
+            datetime.fromtimestamp(1764900000, timezone.utc).isoformat()), (
+            "a millisecond epoch was read as a second one, putting the end 55 years out")
+        for junk in (None, "", "   ", "next monday", 0, -5, "abc", False):
+            assert pause_release_stamp(None, junk) is None, (
+                f"ttl_minutes={junk!r} declared {pause_release_stamp(None, junk)!r} instead "
+                "of nothing")
+        assert pause_release_stamp("2026-12-07T02:10:00", None) is None, (
+            "a naive release_at was placed anyway")
+    finally:
+        pool_module.datetime = real_now

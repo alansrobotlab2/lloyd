@@ -819,6 +819,20 @@ PAUSE_WM_HOLDER_KEY = "operator_pause_holder"
 #: reaches backwards into a hold that did not earn it.
 PAUSE_WM_ACTOR_KEY = "operator_pause_actor"
 
+#: WHEN a hold declares it ends, as offset-bearing ISO-8601 UTC (#4938). Written only by a
+#: take that named one: `POST /api/workers/pause` accepts an optional `release_at` (an
+#: absolute instant) or `ttl_minutes` (relative to now, so a browser click cannot miszone
+#: it), and `pause()` persists what those resolve to under this key. A missing row means the
+#: hold declares no end — the reading of every hold taken before this change and of every
+#: hold whose caller named nothing. `agent-services/guardian/windowwatch.py` reads this exact
+#: spelling as its own `PAUSE_WM_RELEASE_KEY` to decide whether a live hold still covers a
+#: weekly measurement window's next fire, which is why CLEARING the row on every route back
+#: to no-hold is not tidiness: that reader consults it only while the pause row reads `1`, so
+#: a stamp left behind by a lifted hold becomes a release the NEXT holder never declared, and
+#: a release earlier than the truth is the one reading that silences the warning #4695 is
+#: about. So a TAKE that names no release blanks the row rather than leaving what it finds.
+PAUSE_WM_RELEASE_KEY = "operator_pause_release"
+
 #: A human, through Mission Control or a curl, or anything that names no kind
 #: (a guardian trip names an ACTOR and no kind — `{"paused": true,
 #: "actor": "guardian-vault-trip"}` — and waits for a person; #2846).
@@ -901,6 +915,70 @@ def lease_is_stale(lease_age_s: Optional[float]) -> bool:
     return lease_age_s is None or lease_age_s > MACHINE_LEASE_STALE_SECONDS
 
 
+def pause_release_stamp(release_at: Any, ttl_minutes: Any) -> Optional[str]:
+    """What the caller declared about a hold's END, as a persistable stamp or None.
+
+    The ONE reader of the two request fields (#4938), living beside the row it produces so
+    the route, the pool and any later caller cannot each parse them differently. `release_at`
+    is an absolute instant and wins over `ttl_minutes` when both are named: an ISO-8601 stamp
+    or a numeric epoch (seconds, or milliseconds by the same 1e11 magnitude seam
+    `windowwatch._epoch_of` uses). `ttl_minutes` is a positive number of minutes from now,
+    and is the field a Mission Control click can send without a zone hazard at all.
+
+    The persisted form is always UTC with an explicit `+00:00` offset, because a NAIVE stamp
+    is refused rather than guessed at. That is the whole of the one-clock rule on the write
+    side: `windowwatch._epoch_of` places a naive ISO string through `datetime.fromisoformat`,
+    which yields a naive datetime whose `.timestamp()` reads it as THIS box's local time,
+    while `parse_next_elapse` reads systemd's stamp as local too — so a caller who meant
+    02:10 UTC and wrote `"2026-12-07T02:10:00"` on a UTC-8 box would be believed as 10:10
+    UTC, which is a later end (safe) — and one who meant local and wrote it bare is read as
+    UTC, which is an EARLIER end. An end earlier than the truth makes
+    `windowwatch.prefire_notice` answer "the hold lifts before that fire" and stay silent
+    over a week that is actually being consumed: the exact failure #4695 is about, and the
+    one direction this field may not point in. Refusing costs the declaration and never the
+    hold.
+
+    Nothing raises. A declaration this cannot place is the same as no declaration — the halt
+    is still taken, the row stays absent, and the guardian falls back to the bounded
+    no-release reading. Dropping a fleet-wide halt because an operator's TTL string had a
+    typo would put the failure on the wrong side.
+    """
+    text = "" if release_at is None else str(release_at).strip()
+    if text:
+        try:
+            num = float(text)
+        except ValueError:
+            try:
+                stamp = datetime.fromisoformat(text.replace("Z", "+00:00"))
+            except ValueError:
+                logger.warning("Worker pool: pause `release_at=%r` is neither an ISO-8601 "
+                               "instant nor an epoch; the hold is taken with no declared end",
+                               release_at)
+                return None
+        else:
+            stamp = datetime.fromtimestamp(
+                num / 1000.0 if abs(num) > 1e11 else num, tz=timezone.utc)
+        if stamp.tzinfo is None:
+            logger.warning("Worker pool: pause `release_at=%r` carries no UTC offset; the "
+                           "hold is taken with no declared end rather than a guessed zone "
+                           "(windowwatch reads a naive stamp as local time)", release_at)
+            return None
+        return stamp.astimezone(timezone.utc).isoformat()
+    if ttl_minutes is None or (isinstance(ttl_minutes, str)
+                               and not ttl_minutes.strip()):
+        return None
+    try:
+        minutes = float(ttl_minutes)
+    except (TypeError, ValueError):
+        minutes = 0.0
+    if minutes <= 0:
+        logger.warning("Worker pool: pause `ttl_minutes=%r` is not a positive number; the "
+                       "hold is taken with no declared end", ttl_minutes)
+        return None
+    return (datetime.now(timezone.utc)
+            + timedelta(minutes=minutes)).astimezone(timezone.utc).isoformat()
+
+
 def _holder_kind(raw: Optional[str]) -> str:
     """Normalise a holder row's value to one of the two kinds."""
     return HOLDER_MACHINE if raw == HOLDER_MACHINE else HOLDER_DEFAULT
@@ -922,13 +1000,13 @@ def _actor_or_default(raw: Optional[str]) -> str:
 
 
 def operator_pause_state(queue: WorkQueue) -> dict[str, Any]:
-    """The OPERATOR pause as the DATABASE sees it: ``{"paused", "since", "holder", "lease_age_s"}``.
+    """The OPERATOR pause as the DATABASE sees it: ``{"paused", "since", "holder", "lease_age_s", "release"}``.
 
     ONE read for both surfaces that have to agree (#1550). The pool's own flag is
     in-process and dies with it; the watermark row is what survives a restart, and
     it is the only thing an alert raised in the scheduler can consult — the
     scheduler's tick and the pool that started it are not guaranteed to be the same
-    process's memory, and on 2026-09-24/25 the alert that consulted neither
+    process's state, and on 2026-09-24/25 the alert that consulted neither
     produced eight `autonomy scheduler may be stalled` lines about a pause.
 
     `since` is the row's `updated_at`: the instant `pause()` last wrote it, which is
@@ -946,6 +1024,13 @@ def operator_pause_state(queue: WorkQueue) -> dict[str, Any]:
     every database written before #2498 — reads as `person`, the kind that is
     never auto-released.
 
+    `release` (#4938) is the hold's DECLARED end, verbatim from
+    `PAUSE_WM_RELEASE_KEY`: None whenever nothing was declared, the pool is not
+    operator-held, or the caller named an instant this side could not place. It is
+    the value `windowwatch.prefire_notice` reasons about, reported here so the
+    panel, the POST response and the guardian quote one string rather than three
+    readings of it.
+
     Never raises: an unreadable watermark is reported as "no pause held" with a loud
     line, because every caller of this is a read surface (boot, status, an alert),
     and a database hiccup must not claim a hold that is not there.
@@ -957,12 +1042,15 @@ def operator_pause_state(queue: WorkQueue) -> dict[str, Any]:
         lease_age_s = (
             _lease_age_seconds(queue.wm_updated_at(PAUSE_WM_SOURCE, PAUSE_WM_HOLDER_KEY))
             if holder == HOLDER_MACHINE else None)
+        declared = ((queue.wm_get(PAUSE_WM_SOURCE, PAUSE_WM_RELEASE_KEY) or "").strip()
+                    if paused else "")
     except Exception:
         logger.exception("Worker pool: could not read the persisted operator "
                          "pause; reporting it as not held")
-        return {"paused": False, "since": None, "holder": None, "lease_age_s": None}
+        return {"paused": False, "since": None, "holder": None, "lease_age_s": None,
+                "release": None}
     return {"paused": paused, "since": since, "holder": holder,
-            "lease_age_s": lease_age_s}
+            "lease_age_s": lease_age_s, "release": declared or None}
 
 
 class WorkerPool:
@@ -1186,6 +1274,19 @@ class WorkerPool:
         # later reader from wondering whether the announcement re-derived it after the
         # row was already rewritten to `0`.
         inherited["lease_age_judged_s"] = inherited.get("lease_age_s")
+        # #4938, and the reason it is its own `try` rather than the one above: this path
+        # writes the pause row directly and never enters `pause()`, so it is the one route
+        # back to no-hold that would otherwise leave a declared end behind. The fleet is
+        # already released by the write above, so a failure here must NOT re-claim that the
+        # halt stands — it leaves a stale stamp, which is a different and smaller bug, and
+        # the next TAKE blanks it either way.
+        try:
+            self.queue.wm_delete(PAUSE_WM_SOURCE, PAUSE_WM_RELEASE_KEY)
+        except Exception:
+            logger.exception("Worker pool: released the %s pause but could NOT clear its "
+                             "declared release; `%s|%s` is a stale stamp until the next hold "
+                             "overwrites it", inherited.get("holder"),
+                             PAUSE_WM_SOURCE, PAUSE_WM_RELEASE_KEY)
         self._journal_pause(value="0",
                             holder_kind=inherited.get("holder") or HOLDER_DEFAULT,
                             actor=PAUSE_ACTOR_RECONCILE)
@@ -1302,7 +1403,8 @@ class WorkerPool:
 
     def pause(self, paused: bool = True, owner: str = "operator",
               holder_kind: str = HOLDER_PERSON,
-              actor: Optional[str] = None) -> None:
+              actor: Optional[str] = None,
+              release_at: Any = None, ttl_minutes: Any = None) -> None:
         """Pause or resume. `owner` is `operator` (persisted) or `automod` (not).
 
         An automod resume lifts only its own pause, so a person's pause taken
@@ -1316,6 +1418,25 @@ class WorkerPool:
         startup by `_load_operator_pause`. Anything that names no kind is a
         person's hold, which is what the guardian's vault trip and every database
         written before this change are.
+
+        `release_at` and `ttl_minutes` (#4938) are the hold's DECLARED END — an
+        absolute instant or a number of minutes from now — persisted on
+        `PAUSE_WM_RELEASE_KEY` so the guardian's pre-fire notice can answer whether a
+        live hold still covers a measurement window's next fire instead of assuming it
+        covers every one. Resolved by `pause_release_stamp`, which refuses a naive
+        stamp; the resolution is the same for a first take and a lease BEAT. Two arms,
+        and the split is #4594's actor rule one more time: an end this call states is
+        written, and when it states none the row is BLANKED whenever the call is a
+        STATEMENT — a resume, a new hold, or a take that names who it is — so a stamp
+        can never reach into a hold whose caller never named one. It survives only
+        across a silent BEAT (a refresh that says nothing but its own kind), so a
+        harness refreshing its lease without repeating its TTL cannot erase the end it
+        did state. A RESUME clears it unconditionally, because a release the fleet is
+        not holding must not be readable as a release the next holder chose, and the
+        startup reconcile of a dead machine hold clears it too (#4938) — that path
+        writes the pause row `0` itself and never enters this method. An automod hold is
+        in-memory by design, so a declared end on one is ignored — there is no durable
+        row for it to live in.
 
         `actor` (#2615) is who or what named it — a free string a caller sends
         (a Mission Control user, a harness name, a pid), not a new enum, and the
@@ -1341,6 +1462,11 @@ class WorkerPool:
         kind = HOLDER_MACHINE if holder_kind == HOLDER_MACHINE else HOLDER_PERSON
         named = bool((actor or "").strip())
         journal_actor = _actor_or_default(actor)
+        # Resolved BEFORE any early return, so the one parser is the only place the two
+        # spellings of a declared end are read, and a lease refresh that states a new end can
+        # still write it. An automod pause persists nothing, so its declaration is dropped
+        # with the rest of it — this row belongs to the durable operator bucket.
+        release = pause_release_stamp(release_at, ttl_minutes)
         if owner == "automod":
             refresh = paused and self._automod_paused()
             self._paused_automod = paused
@@ -1397,6 +1523,25 @@ class WorkerPool:
                     if transitioned or named:
                         self.queue.wm_set(PAUSE_WM_SOURCE, PAUSE_WM_ACTOR_KEY,
                                           journal_actor)
+                # The declared END (#4938). An end this call states is always written. When it
+                # states none, the row goes away whenever this call is a STATEMENT — a resume,
+                # a new hold, or a take that names who it is — and survives only across a
+                # silent lease BEAT, which says nothing but its own kind. That is #4594's
+                # actor rule one more time, and it is the direction that matters: a caller who
+                # identifies itself and names no end has taken an UNTIMED hold, so any stamp
+                # still on the row is somebody else's, and
+                # `windowwatch.live_hold` consults it the moment the pause row reads `1`. A
+                # release EARLIER than the truth is the one reading that silences a pre-fire
+                # warning that should have paged — the #4695 direction — whereas the row's
+                # absence only ever widens the notice to the horizon. A machine refreshing its
+                # lease minute after minute therefore keeps the deadline it stated once, and a
+                # RESUME always clears it, transition or not. `wm_delete` rather than an empty
+                # value, so `select * from watermarks where source='_pool'` says what a reader
+                # of `live_hold` concludes.
+                if release:
+                    self.queue.wm_set(PAUSE_WM_SOURCE, PAUSE_WM_RELEASE_KEY, release)
+                elif not paused or transitioned or named:
+                    self.queue.wm_delete(PAUSE_WM_SOURCE, PAUSE_WM_RELEASE_KEY)
             except Exception:
                 # The pause still holds for this process; only its survival of
                 # a restart is lost, and that is worth a loud line, not a refusal.
@@ -1482,6 +1627,22 @@ class WorkerPool:
         if not self._paused_operator:
             return None
         return operator_pause_state(self.queue)["since"]
+
+    @property
+    def paused_release(self) -> Optional[str]:
+        """When the OPERATOR pause DECLARES it ends (ISO), or None if it names no end.
+
+        #4938. The read that makes a hold's remaining span statable at all, on the same
+        per-call basis as `paused_since`: the answer belongs to the row, not to this
+        process, so the POST that took the hold, a later GET, and
+        `windowwatch.prefire_notice` all quote one string. None means the caller named
+        no end — which is not the same as "no end exists", and is precisely the reading
+        the guardian bounds to its 24 h horizon rather than assuming the hold covers
+        every window fire still ahead.
+        """
+        if not self._paused_operator:
+            return None
+        return operator_pause_state(self.queue)["release"]
 
     @property
     def holder_kind(self) -> Optional[str]:

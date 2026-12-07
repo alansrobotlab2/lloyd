@@ -48,7 +48,7 @@ enabled it on 2026-11-23 — the enable its own §4 entry records, which this pa
 went on asserting against for a day. `failure-ledger` itself was the last source to get
 a block, on 2026-10-06 (#2309). Until that block
 existed `WorkerPool._scheduler_pass` read an empty dict for the source
-(`workers/pool.py:2106`) and stepped past it at `:2107` without calling its
+(`workers/pool.py:2267`) and stepped past it at `:2268` without calling its
 `enqueue_if_due`, which is why its **on** column was the only **no** in the table and
 why its cadence was a module constant rather than a configured interval (see §6's
 last entry). Priority is `DEFAULT_PRIORITY` unless config overrides it —
@@ -378,15 +378,15 @@ and each stops the reporting of the problem along with the work:
 
 - **`workers.enabled: false` at boot.** `start_worker_pool()`
   (`app/routers/workers.py:1151`) returns before `WorkerPool` is constructed, so
-  `_scheduler_loop` (`workers/pool.py:2059`) never runs at all.
+  `_scheduler_loop` (`workers/pool.py:2220`) never runs at all.
 - **`POST /api/workers/enable {"enabled": false}`.** `app/routers/workers.py:663`
   awaits `pool.stop()`, which clears `_running` and cancels `_scheduler_task`
-  (`workers/pool.py:1108`).
+  (`workers/pool.py:1201`).
 
 What either one silences is everything that rides that loop, not just dispatch: the
 parse announcement and both stall alarms above, `workers/service_probe.py`'s port
 watch, and — because the sources that *create* work are polled from `_scheduler_pass`
-on the same loop (`workers/pool.py:2089`, body `:2105`) — the entire autonomy/nightly chain,
+on the same loop (`workers/pool.py:2250`, body `:2266`) — the entire autonomy/nightly chain,
 including the job that would have written the alert. `/api/workers/status` and
 `/health` both publish the state honestly (`{"initialized": false}` on the boot
 route, with no `pool` key at all, because `get_queue()` raises to tell "switched off"
@@ -1796,8 +1796,8 @@ is five bullets now, the last three of them the ones #2893, #3281 and #3607 adde
   this source swept — and nothing about the day's outcome: a day with findings and a
   day with none move it identically. The pool's own pair answers a different question
   and neither one is "a pass completed": `last_enqueue_check` is stamped on every ask
-  whether or not the call returned (`_scheduler_pass` at `workers/pool.py:2129`) and
-  `last_enqueue_ok` only on a clean return (`_scheduler_pass` at `workers/pool.py:2140`,
+  whether or not the call returned (`_scheduler_pass` at `workers/pool.py:2290`) and
+  `last_enqueue_ok` only on a clean return (`_scheduler_pass` at `workers/pool.py:2301`,
   read by `workers/dispatch_watch.py`), so
   both advance once per pool ask, per source. A fresh `last_enqueue_ok` therefore says
   the pool is still asking, not that this source swept: `enqueue_if_due` returns early
@@ -1851,7 +1851,7 @@ the review this module owns, read off its own store (measured 2026-12-06):
 judgeable from 2026-11-27, 4 day-seats, 3 dispatched runs finished `success`,
 `keep_criterion: unmet` and `fix_commit: null`; the criterion is satisfied only by a named
 landed fix and none was ever named, so the clock closed unmet rather than pending. What the
-flip stops is the pool's ask: `WorkerPool._scheduler_pass` (`workers/pool.py:2107`) reads
+flip stops is the pool's ask: `WorkerPool._scheduler_pass` (`workers/pool.py:2268`) reads
 that leaf and steps past the source. The ledger itself is untouched — the store, its schema
 and `review_state()` still answer every question above, and a future investigation that
 does name a landed fix would be a fresh ruling, not this item's call. This line used to

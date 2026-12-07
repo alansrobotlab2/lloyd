@@ -713,10 +713,15 @@ def _seed_hold_db(path: Path, *, paused: str = "1", since: str = SINCE,
     that table: a fixture whose columns were renamed would stay green against a reader that
     got them wrong, which is the drift this seam exists to catch.
 
-    `release` is the row NO production writer creates today — the pause route accepts no
-    duration, which is why #4857's original phrase "the hold's remaining span" names a field
-    that does not exist — so this seeder is the only route by which clause 3's releasing arm
-    can be exercised at all. See `windowwatch.PAUSE_WM_RELEASE_KEY`.
+    `release` is the declared END. Since #4938 production writes it too —
+    `POST /api/workers/pause` accepts an optional `release_at`/`ttl_minutes` and
+    `WorkerPool.pause` persists what they resolve to under this key — but seeding it is still
+    the only way to exercise clause 3's releasing arm from the READER's side, which is what
+    this file is: a hold taken with a TTL in the real system must arrive here as this exact
+    row, pinned by `tests/test_pause_actor_attribution.py`. A row this seeder omits is the
+    common case, not the missing one: a caller that names no end writes no release row, and
+    `windowwatch.PREFIRE_HORIZON_S` is how far ahead that reading reaches. See
+    `windowwatch.PAUSE_WM_RELEASE_KEY`.
     """
     con = sqlite3.connect(str(path))
     con.execute("CREATE TABLE IF NOT EXISTS watermarks ("
@@ -756,7 +761,7 @@ def prefire(tmp_path: Path, monkeypatch, tree: Path, *, hold: dict | None = {},
 
 def test_a_live_hold_covering_both_next_fires_pages_naming_each_unit(tmp_path, tree,
                                                                     monkeypatch):
-    """Clause 1: a live hold plus a fire still ahead is a notice, and it names every unit.
+    """Clause 1: a live hold plus a fire inside the horizon is a notice naming every unit.
 
     The hold is the 2026-11-23 shape — a person's hold through Mission Control with no
     declared end — and the fires are the two Monday slots that hold consumed. Both units have
@@ -779,14 +784,17 @@ def test_a_live_hold_covering_both_next_fires_pages_naming_each_unit(tmp_path, t
     assert EGRESS in pf["evidence"] and PERSIST in pf["evidence"], pf["evidence"]
 
 
-def test_a_hold_that_declares_no_release_covers_every_fire_still_ahead(tmp_path, tree,
-                                                                      monkeypatch):
-    """Clause 2: no declared end means the whole rest of the schedule is inside the hold.
+def test_a_hold_that_declares_no_release_covers_every_fire_inside_the_day(tmp_path, tree,
+                                                                        monkeypatch):
+    """Clause 2: a hold naming no end covers every fire the horizon reaches, and says so.
 
-    This is the arm production actually exercises — `pause_state` returns
-    `paused`/`since`/`holder`/`lease_age_s` and the pause route takes no duration — and the
-    reason the notice has to SAY it: a reader who is told "a hold covers Monday 02:10" may
-    assume the hold lifts before 06:26, which is precisely the assumption that cost both
+    The fixture's fires are 15 h 10 m and 19 h 26 m ahead of the pinned `now`, so both sit
+    inside `PREFIRE_HORIZON_S` and both are covered; #4938's own nodes below are the pair that
+    tests the bound itself, one minute either side of it. This is still the arm production
+    exercises most, because a caller may name no end — `POST /api/workers/pause` accepts an
+    optional `release_at`/`ttl_minutes` and Mission Control's existing click names neither —
+    and it is the reason the notice has to SAY it: a reader told "a hold covers Monday 02:10"
+    may assume the hold lifts before 06:26, which is precisely the assumption that cost both
     windows on 2026-11-23.
     """
     pf = prefire(tmp_path, monkeypatch, tree, hold={"paused": "1"})
@@ -794,8 +802,8 @@ def test_a_hold_that_declares_no_release_covers_every_fire_still_ahead(tmp_path,
     assert pf["covered"] == [EGRESS, PERSIST], pf
     assert "declares NO release" in pf["notice"], pf["notice"]
     assert "declares no release" in pf["evidence"], pf["evidence"]
-    # The same hold one day later, with the fires moved past BOTH slots, still covers them:
-    # nothing about the widening depends on how far out the fire is.
+    # The same hold read a day later, once `now` has moved past BOTH slots: a consumed fire is
+    # not an upcoming one, and the notice must not re-page a fire it can no longer protect.
     later = prefire(tmp_path, monkeypatch, tree, now=NOW_2026_11_29 + 86400.0)
     assert later["no_release"] is True and later["covered"] == [], \
         "a fire already consumed must not be re-paged as upcoming"
@@ -1029,3 +1037,165 @@ def test_the_notice_never_changes_the_checks_exit_code(tmp_path, tree, monkeypat
                  msg="back to a stale corpus")
     assert WW.main([]) == 1, capsys.readouterr().out
     assert "STALE" in capsys.readouterr().out
+
+
+# ── #4938: the no-release reading is bounded to a day, and stays unbounded ────
+#
+# `prefire_notice`'s undeclared-hold arm used to mean "every fire still ahead", which for two
+# weekly timers is a week. Replayed over the real holds in `pause_journal` ids 39-84 (23 spans
+# across 24.9 days) against the tracked fires and this module's hourly gate, that projected 12
+# page events — 0.48 a day, of which only 4 landed inside a span that actually consumed a
+# fire: 33% precision. Bounded to 24 h the same replay gives 2 pages, one of them the 2026-11-23
+# incident shape. The three spans that DID lose a window (Nov 9, Nov 16, Nov 30) each landed
+# 1m55s-2m26s AFTER the fire they consumed, so no advance notice could have served them, bound
+# or unbound. Those nodes are the projection, not an observation: the notice landed 2026-12-04
+# and has paged zero times.
+#
+# What the bound may NEVER do is weaken the reading for a hold that DID declare and whose
+# declaration this check cannot read. The nodes below pin the asymmetry from both sides.
+
+
+#: 12 h 53 m — the age the 2026-11-23 hold (`pause_journal` id 75) had when it went live
+#: before BOTH Monday fires, which is the shape this notice exists for.
+INCIDENT_LEAD_S = 12 * 3600 + 53 * 60
+
+
+def _fire_epoch(raw: str) -> float:
+    """Where this file's own fixture stamp lands, according to the module's parser.
+
+    Derived from `FIRE_PERSIST` rather than written again so the horizon nodes below cannot
+    drift out of the fixture they are arguing about: if the parser's reading of systemd's
+    format changes, these nodes move with it instead of asserting a boundary the reader has
+    stopped applying.
+    """
+    placed = WW.parse_next_elapse(raw)
+    assert placed is not None, f"{raw!r} does not place as an instant"
+    return placed
+
+
+def test_an_undeclared_hold_with_no_fire_inside_a_day_pages_nothing(tmp_path, tree,
+                                                                   monkeypatch):
+    """Clause 4: the bound's negative case — a Monday more than a day off is not a page.
+
+    Four days of silence before a weekly window used to be one page per hour of the hold, and
+    the hold here is the ordinary one: a person's, through Mission Control, naming no end. The
+    fires are this file's own Monday slots, read at a `now` 24 h 1 m before the earlier of
+    them, which is the smallest excursion past the bound — the boundary is what a horizon has
+    to be tested at, and a node 6 days out would pass even under a 5-day constant.
+
+    The `detail` is asserted as well as the silence: `notice is None` is the same answer a
+    crashed check gives, and the whole reason `prefire_state` returns a reason is so a quiet
+    week can be told apart from a check that never ran.
+    """
+    just_out = _fire_epoch(FIRE_PERSIST) - (WW.PREFIRE_HORIZON_S + 60.0)
+    pf = prefire(tmp_path, monkeypatch, tree, hold={"paused": "1"}, now=just_out)
+    assert pf["no_release"] is True, pf
+    assert pf["notice"] is None, f"a fire {WW.PREFIRE_HORIZON_S + 60.0:.0f} s out still paged: {pf['notice']}"
+    assert pf["covered"] == [], pf
+    assert "horizon" in pf["detail"], (
+        f"the silence blames something other than the horizon, so a reader cannot tell this "
+        f"from an unrelated quiet week: {pf['detail']!r}")
+    assert PERSIST in pf["detail"] and EGRESS in pf["detail"], (
+        f"the detail does not name the units it declined to page: {pf['detail']!r}")
+
+
+def test_an_undeclared_hold_with_a_fire_inside_a_day_pages_that_unit(tmp_path, tree,
+                                                                    monkeypatch):
+    """Clause 4's positive case, at the same boundary: one minute inside and it pages.
+
+    The pair with the node above is the check. One node inside a day and one outside, at the
+    same distance from the bound in opposite directions, is what makes the constant's VALUE
+    the thing under test rather than merely the fact that some bound exists — a horizon of 12
+    or 36 hours passes one of these two nodes and fails the other.
+
+    The horizon is applied per unit, and this fixture shows what that means: the persistence
+    slot is 23 h 59 m ahead and covered, while the egress slot — 4 h 16 m later, so 28 h 15 m
+    out — is not. A notice that named both here would be paging about a fire the bound exists
+    to exclude, and one that stayed silent would lose the fire that IS inside.
+    """
+    just_in = _fire_epoch(FIRE_PERSIST) - (WW.PREFIRE_HORIZON_S - 60.0)
+    pf = prefire(tmp_path, monkeypatch, tree, hold={"paused": "1"}, now=just_in)
+    assert pf["no_release"] is True, pf
+    assert pf["covered"] == [PERSIST], (
+        f"the horizon was not applied unit by unit: {pf['covered']!r} for fires "
+        f"{WW.PREFIRE_HORIZON_S - 60.0:.0f} s and "
+        f"{_fire_epoch(FIRE_EGRESS) - just_in:.0f} s ahead")
+    body = pf["notice"]
+    assert body and PERSIST in body, body
+    assert EGRESS not in body.split("Not covered")[0], (
+        f"the covered list names only persistence but the page leads with egress: {body}")
+    assert "horizon" in body, (
+        f"the page does not say a horizon was applied, so the reader is left assuming the "
+        f"hold itself is what bounds the risk: {body}")
+
+
+def test_the_incident_shape_still_pages_both_units_under_the_bound(tmp_path, tree,
+                                                                  monkeypatch):
+    """Clause 5: the bound must not cost this check the one page it exists to send.
+
+    The 2026-11-23 hold went live 12 h 53 m before the 02:10 persistence fire, and both that
+    and the 06:26 egress fire were consumed — `pause_journal` ids 75→76, the loss #4695 is
+    about. 12 h 53 m is inside any horizon worth having, so the same incident, replayed at its
+    own lead time under the bound, must still name BOTH units. This node is the reason the
+    bound is 24 h and not, say, 6: a shorter constant would have silenced the only true
+    positive in the 23-span replay.
+    """
+    incident_now = _fire_epoch(FIRE_PERSIST) - INCIDENT_LEAD_S
+    pf = prefire(tmp_path, monkeypatch, tree, hold={"paused": "1"}, now=incident_now)
+    assert pf["no_release"] is True, pf
+    assert pf["covered"] == [EGRESS, PERSIST], (
+        "the #4695 shape is no longer covered by the notice — the horizon has cost this check "
+        "the one true positive its whole history contains")
+    body = pf["notice"]
+    assert PERSIST in body and EGRESS in body, (
+        f"the page names one unit where the incident lost two: {body}")
+    assert "declares NO release" in body, body
+
+
+def test_a_release_this_check_cannot_place_keeps_the_unbounded_reading(
+        tmp_path, tree, monkeypatch):
+    """Clause 5's other half: an unreadable declaration must never become a silence.
+
+    The same tree and the same `now` as the node that bounds an undeclared hold — the fires
+    are ~24 h 1 m out, further than the horizon — but this hold DECLARES an end, in a form
+    `_epoch_of` cannot place. An undeclared hold at this distance is silent; a declared-but-
+    unreadable one must page anyway. That asymmetry is the safe direction: guessing "more than
+    a day away" from a value this module could not parse would release the hold before every
+    fire and answer "the hold clears before every window fire still ahead", which is
+    silence bought with a parse failure. A release the reader CAN place, strictly before the
+    fire, still releases the unit — that arm is the node above this section's neighbour, and
+    the pair together is why `_epoch_of` returning None means "absent" for a missing row and
+    "unreadable" for a present one.
+    """
+    just_out = _fire_epoch(FIRE_PERSIST) - (WW.PREFIRE_HORIZON_S + 60.0)
+    pf = prefire(tmp_path, monkeypatch, tree,
+                 hold={"paused": "1", "release": "sometime after the backups"},
+                 now=just_out)
+    assert pf["no_release"] is True, (
+        "an unreadable declaration read as a PLACED release, so the wide reading below is "
+        "the wrong arm being tested")
+    assert pf["covered"] == [EGRESS, PERSIST], (
+        f"a declaration this check cannot parse was treated as no declaration, and the hold "
+        f"went silent ~24 h out: {pf}")
+    body = pf["notice"]
+    assert body and "cannot place" in body, (
+        f"the page does not say the declaration was unreadable, so the reader cannot tell "
+        f"which end they are being told the hold does not have: {body}")
+
+    placed = prefire(tmp_path, monkeypatch, tree,
+                     hold={"paused": "1", "release": _iso_local(just_out - 60.0)},
+                     now=just_out)
+    assert placed["covered"] == [] and placed["notice"] is None, (
+        "a PARSEABLE release strictly before the fires still covered them — the bound and "
+        "the declaration are being read by the same code path, which is the confusion this "
+        "node's asymmetry exists to keep apart")
+
+
+def _iso_local(epoch: float) -> str:
+    """An offset-bearing ISO stamp for an epoch, the shape `pool.pause` now persists.
+
+    Local to this section because it exists to hand the seeder a value in the exact form
+    #4938's writer produces (UTC with an explicit offset), so the parseable half of the node
+    above is testing a round trip the production writer can actually perform.
+    """
+    return datetime.fromtimestamp(epoch, timezone.utc).isoformat()
