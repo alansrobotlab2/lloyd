@@ -211,8 +211,8 @@ the tree, and its text is recoverable from git history alone, at
   (`config.yaml` records djev as answering "three production seams in shadow"
   while `djev_shadow.SEAMS` holds four, and the same file's `shadow:` block
   sizes itself off those four),
-  #4142 (`.gitignore:188-192` still prescribes moving a retired doc into the
-  gitignored retired-doc home that has not existed since `f80c9d00` — the one
-  retirement route that defeats this page's "recoverable from git history
-  alone") and #4143 (the parity rail's presence check reads whole-file
-  wikilinks, so a doc can lose its row and stay green).
+  #4142 (`.gitignore:188-192` still prescribed moving a retired doc into the
+  gitignored retired-doc home that had not existed since `f80c9d00` — the one
+  retirement route that defeated this page's "recoverable from git history
+  alone", ended by commit `d20b6b06`) and #4143 (the parity rail's presence
+  check reads whole-file wikilinks, so a doc can lose its row and stay green).
