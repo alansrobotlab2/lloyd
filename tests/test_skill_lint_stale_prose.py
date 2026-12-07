@@ -202,18 +202,56 @@ def test_the_landed_vault_edit_did_not_grow_the_over_cap_skill():
     no `skill body size` row for this skill — because a `would_refuse` row is only
     absent if the guard is armed, and an empty list from a disabled check is the green
     that reads as clean while nobody looks.
+
+    #4958 re-anchored the middle of those three on 2026-12-07, because as written the
+    node could go red but never be green again: it measured the LIVE file against
+    `PRE_4617_BODY_CHARS` and charged every difference to #4617, while a live figure is
+    not a record of a past landing. `nightly: knowledge write 2026-12-07` (`de3b7a616`)
+    authored 1,137 counted body chars of its own into this same skill — 104,650 to
+    105,787 — through the nightly commit wrapper `scripts/util/vault-commit.sh`, which
+    carries report-only guards but never runs the growth-only arm, and the node then
+    failed at base `4cee851a` reporting that #4617 had grown the file. Clause 5's claim
+    is about #4617's landing, so it is graded over that landing's own before/after pair,
+    the pair the arm reads for a landing in progress: the body at `dda77a82f^` (104,803)
+    against the body at `dda77a82f` (104,759 — net-shrinking, which is the only shape
+    that could land). Vault history is append-only, so that assertion has one answer
+    forever and is measurable from any base, which is the same reason this module reads
+    the live vault unmarked rather than `live_vault`. The growth the old assertion
+    misattributed is not dropped: the control below runs the identical comparison on
+    `de3b7a616` and requires it to report a growth, which both proves the comparison can
+    bite and records where the unguarded surface actually put its characters.
     """
     assert VR.SKILL_CONTRACT_ENFORCE is True, (
         "the skill contract route is switched off, so the empty finding list below "
         "would prove nothing")
     assert VR.SKILL_BODY_CHAR_CAP == 12_000, VR.SKILL_BODY_CHAR_CAP
 
-    body_chars = VR._skill_desc_and_body(SKILL_FILE.read_text(encoding="utf-8"))[1]
-    assert body_chars <= PRE_4617_BODY_CHARS, (
-        f"{SKILL_REL} is {body_chars:,} body chars against the {PRE_4617_BODY_CHARS:,} "
-        "measured before #4617: the age arm's fix grew an over-cap skill, which the "
-        "vault route refuses for every future landing of this file")
-    assert body_chars > VR.SKILL_BODY_CHAR_CAP, (
+    pre_body = _vault_skill_body_at(LANDING_4617, parent=True)
+    post_body = _vault_skill_body_at(LANDING_4617)
+    assert pre_body == PRE_4617_BODY_CHARS, (
+        f"{SKILL_REL} measured {pre_body:,} counted body chars at vault {LANDING_4617}^ "
+        f"against the {PRE_4617_BODY_CHARS:,} this node was written with: the pre-edit "
+        "figure and the commit it was measured on no longer agree, so the landing pair "
+        "below is not the one #4617 shipped")
+    assert post_body <= pre_body, (
+        f"{SKILL_REL} went {pre_body:,} to {post_body:,} counted body chars across "
+        f"{LANDING_4617}: #4617 GREW an over-cap skill, which the growth-only arm at "
+        "`vault_round.py:3019` refuses — the age arm's fix could not have landed as it "
+        "is recorded as landing")
+
+    # Positive control for the pair above: the same comparison across the landing that
+    # DID grow this file has to report a growth. Without it the assertion passes on a
+    # measurement that can no longer move, which is the green-nobody-looks-at shape the
+    # `SKILL_CONTRACT_ENFORCE` assert two lines up exists to close.
+    nightly_before = _vault_skill_body_at(NIGHTLY_GROWTH_2026_12_07, parent=True)
+    nightly_after = _vault_skill_body_at(NIGHTLY_GROWTH_2026_12_07)
+    assert nightly_after > nightly_before, (
+        f"{SKILL_REL} did NOT grow across {NIGHTLY_GROWTH_2026_12_07} "
+        f"({nightly_before:,} to {nightly_after:,}), so the before/after instrument above "
+        "cannot see a growth at all and its #4617 verdict is unreadable")
+
+    live_body = VR._skill_desc_and_body(SKILL_FILE.read_text(encoding="utf-8"))[1]
+    assert live_body > VR.SKILL_BODY_CHAR_CAP, (
         f"{SKILL_REL} is now UNDER the {VR.SKILL_BODY_CHAR_CAP:,} cap, so this node's "
         "non-growing claim is no longer the binding constraint — retire it against the "
         "spill that got it there rather than leaving a test that checks nothing")
@@ -222,3 +260,39 @@ def test_the_landed_vault_edit_did_not_grow_the_over_cap_skill():
             if row.get("skill") == "nightly-skills-management"
             and row.get("gate") == "skill body size"]
     assert rows == [], rows
+
+
+# ── #4958: the vault-history instrument clause 5 is graded with ────────────────────
+#
+# Declared at the tail rather than beside the other constants for the reason
+# `tests/test_vault_round_skill_gate.py:954` records above its own appended nodes: the
+# nodes above are cited by line number — that comment names this file's line 199 — so
+# nothing here may insert a line before it.
+
+#: The vault landing of #4617 (`dda77a82f` "nightly-skills-management: drop the frozen
+#: age comparison from the stale_context bullet") and the landing that grew the same
+#: skill by 1,137 counted body chars on 2026-12-07. Both are reachable from the vault's
+#: `main`, so the figures they carry are the ones the next landing cannot re-write —
+#: which is what makes the clause above re-checkable instead of merely unfalsified.
+LANDING_4617 = "dda77a82f"
+NIGHTLY_GROWTH_2026_12_07 = "de3b7a616"
+
+
+def _vault_skill_body_at(rev: str, parent: bool = False) -> int:
+    """Counted body chars of `SKILL_REL` at a vault revision, through the route's instrument.
+
+    The measurement the growth-only arm itself makes — `_skill_desc_and_body` over the
+    file's text, its `old_body` read from `git show HEAD:<rel>` at
+    `scripts/automod/vault_round.py:3001-3003` — pointed at a named revision instead of
+    at the landing in progress, so a claim about a past landing is graded on the same two
+    numbers the guard would have seen. `VR._git` is read-only and the vault is the one
+    shared tree this module already reads at `HEAD`, so no round's base can make it
+    stale.
+    """
+    ref = f"{rev}^:{SKILL_REL}" if parent else f"{rev}:{SKILL_REL}"
+    proc = VR._git("show", ref)
+    assert proc.returncode == 0, (
+        f"cannot read {ref} from the vault repo: {str(proc.stderr).strip()[:200]} — with "
+        "the history gone, the landing pair clause 5 is graded over is unmeasurable, not "
+        "passing")
+    return VR._skill_desc_and_body(proc.stdout)[1]
