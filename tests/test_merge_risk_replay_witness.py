@@ -22,7 +22,10 @@ without re-running the scorer:
   merged ledger, whose 2-day `lock_wait_s` coverage is printed as a fraction of the
   `tests` rows it applies to, so it cannot read as a 90-day figure (clause 4).
 
-Reads the live vault, so `live_vault`; takes ~2 s.
+Reads the live vault, so `live_vault` on the six witness nodes; takes ~2 s. The mark is
+per-function as of #4941, not module-level: the clause-1 node added there reads only the
+harness's own `front_matter`, and the gate runs `-m "not live_vault"`, so a clause pinned
+only under a module-wide mark would be pinned in a file the gate never executes.
 """
 import calendar
 import json
@@ -32,14 +35,25 @@ import time
 from pathlib import Path
 
 import pytest
-
-pytestmark = pytest.mark.live_vault
+import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(ROOT / "scripts" / "maintenance"))
 
 from app.data_root import vault_root  # noqa: E402
+
+#: The harness whose `publish` subcommand writes the artifact this file witnesses.
+HARNESS = ROOT / "scripts" / "maintenance" / "merge_risk_replay.py"
+
+import merge_risk_replay as MRR  # noqa: E402
+
+#: The nine keys the published artifact's front matter carries, as read off the landed
+#: `2026-12-06.4933-merge-risk-replay.md`. #4941 clause 3's comparison object: the
+#: rendered block and the published one must agree on exactly this set.
+NINE_KEYS = ("type", "timestamp", "item", "source_item", "artifact", "extracted_from",
+             "producing_script", "tool", "measured_at")
 
 #: #4834 step 3's positive class, as written: refused at a behaviour rung. The
 #: provisional pass used {tests, review, static, preflight} instead and differed by
@@ -80,6 +94,68 @@ def _front_matter(md_text: str) -> dict:
     return out
 
 
+def _fenced_yaml(block: str) -> dict:
+    """`yaml.safe_load` over `---<block>---`, fed the way a reader feeds it.
+
+    The slice between the two fences is what a front-matter reader hands the parser — the
+    shape #4941's own reproducing command uses. `safe_load` over the whole fenced string
+    is a different question: in a YAML stream a closing `---` opens a second document, so
+    a well-formed block raises `ComposerError: expected a single document in the stream`
+    for a reason that has nothing to do with the artifact. Asserting on the slice is what
+    makes a red here mean the block is unparseable.
+    """
+    fenced = f"---\n{block}---\n"
+    m = list(re.finditer(r"^---[ \t]*$", fenced, re.M))
+    assert len(m) == 2, f"a rendered block must sit between exactly two `---` fences: {block!r}"
+    fm = yaml.safe_load(fenced[m[0].end():m[1].start()])
+    assert isinstance(fm, dict), f"safe_load over the fences gave {type(fm).__name__}, not a mapping"
+    return fm
+
+
+def test_the_front_matter_the_harness_emits_is_one_yaml_document():
+    """#4941 clause 1: the `producing_script` line is one quoted scalar, nothing after it.
+
+    The landed `2026-12-06.4933-merge-risk-replay.md` shipped with front matter that no
+    YAML parser can read: the generator closed the quote after the bare path and left the
+    parenthetical standing as bare prose, so line 8 carries two scalars and `safe_load`
+    raises `expected <block end>, but found '<scalar>'` at line 8 column 62. It shipped
+    green because the only reader of it in this file — `_front_matter` above, a
+    `partition(":")` splitter that strips quotes — reads it happily. So this node does not
+    use `_front_matter`; it renders the harness block and puts a parser on it.
+
+    No vault read and no replay: `MRR.front_matter` is the callable #4941 clause 2 put
+    behind `cmd_publish`, which is the only reason this is assertable at all, and the
+    reason this file's `live_vault` mark moved off the module (the gate runs
+    `-m "not live_vault"`).
+    """
+    block = MRR.front_matter("2026-12-06T21:34:08Z",
+                            "backlog/data/2026-12-06.4933-merge-risk-replay.jsonl",
+                            1701, 16)
+    line = next((l for l in block.splitlines() if l.startswith("producing_script:")), None)
+    assert line is not None, f"the rendered block has no producing_script line: {block!r}"
+    m = re.fullmatch(r'producing_script: "([^"]*)"', line)
+    assert m, (f'the line must be `producing_script: "<one scalar>"` with nothing between '
+               f'the closing quote and the end of the line; the harness writes {line!r}')
+    # The whole sentence is inside the scalar, so the value that reaches a reader still
+    # carries the parenthetical the first draft had parked outside the quotes.
+    assert m.group(1).startswith("scripts/maintenance/merge_risk_replay.py"), m.group(1)
+    assert "(the file's own source is embedded below" in m.group(1), m.group(1)
+    assert m.group(1).endswith("without the repo)"), m.group(1)
+
+    # The YAML-level half: a trailing bare scalar is a ParserError, so a mapping back
+    # whose `producing_script` is the whole quoted text is the proof, not the regex.
+    assert _fenced_yaml(block)["producing_script"] == m.group(1)
+
+    # One emitter only: the inline block inside `cmd_publish` that produced the bad bytes
+    # is gone, so the key is spelled in exactly one place, inside `front_matter`.
+    src = HARNESS.read_text(encoding="utf-8")
+    body = src[src.index("def front_matter("):src.index("def cmd_publish(")]
+    assert "producing_script:" in body
+    assert src.count("producing_script:") == 1, (
+        "a second `producing_script:` emitter is back outside `front_matter`, so the "
+        "block this node parses is not the block `publish` writes")
+
+
 def _epoch(iso: str) -> float:
     """Parse a UTC stamp as UTC.
 
@@ -90,6 +166,7 @@ def _epoch(iso: str) -> float:
     return calendar.timegm(time.strptime(iso[:20], "%Y-%m-%dT%H:%M:%SZ"))
 
 
+@pytest.mark.live_vault
 def test_the_pair_is_the_shape_clause_1_describes():
     """Clause 1: dated pair, front matter, one row per tip-held round, named producer."""
     js, md = _pair()
@@ -125,6 +202,7 @@ def test_the_pair_is_the_shape_clause_1_describes():
                                     "provisional run's evidence lived only in tmpfs")
 
 
+@pytest.mark.live_vault
 def test_the_header_quotes_its_own_sizes_against_the_real_bytes():
     """Clause 1's `wc -l -c`: the quoted figures are re-measured, never re-quoted."""
     js, md = _pair()
@@ -154,6 +232,7 @@ def test_the_header_quotes_its_own_sizes_against_the_real_bytes():
         f"header quotes {m.group(2)} B, the file is {len(md_text.encode())} B")
 
 
+@pytest.mark.live_vault
 def test_the_tpr_fpr_table_re_derives_from_the_rows_alone():
     """Clause 3: the .md's table is a function of the extract — no store read.
 
@@ -201,6 +280,7 @@ def test_the_tpr_fpr_table_re_derives_from_the_rows_alone():
                          f"{b_pos} refused / {b_neg} not refused")
 
 
+@pytest.mark.live_vault
 def test_no_row_is_the_unknown_score_signature():
     """The trap this replay is built to avoid: an all-`unknown` score bands all-high.
 
@@ -221,6 +301,7 @@ def test_no_row_is_the_unknown_score_signature():
         "a row with no round_start base carries no diff to score"
 
 
+@pytest.mark.live_vault
 def test_the_coverage_bound_is_measured_from_the_rows_not_carried():
     """Clause 2: the window's bound is this artifact's own measurement.
 
@@ -268,6 +349,7 @@ def test_the_coverage_bound_is_measured_from_the_rows_not_carried():
         "the .md must state that >= 90 days is held tips plus main's landed history"
 
 
+@pytest.mark.live_vault
 def test_the_cost_table_re_derives_and_the_lock_wait_split_states_its_coverage():
     """Clause 4: shares, the replaced median, and the queue/run split's denominator."""
     js, md = _pair()
@@ -312,3 +394,68 @@ def test_the_cost_table_re_derives_and_the_lock_wait_split_states_its_coverage()
         f"is stale and the sentence must be re-measured, not inherited")
     assert "2-day sample" in md_text or re.search(r"\b\d+-day sample", md_text), \
         "the lock_wait split must name how many days of rows it actually covers"
+
+
+@pytest.mark.live_vault
+def test_the_rendered_front_matter_is_the_published_one_value_for_value(monkeypatch):
+    """#4941 clause 3: nine keys in common, and every value unchanged but the quoting.
+
+    The quoting fix must be quoting-only, so the published note is the comparison object
+    and its values are re-read rather than transcribed — a copy here would drift the first
+    time the replay ran again. `measured_at`, the artifact path, the held-tip count and
+    the shard count are the four values `cmd_publish` interpolates, and all four are
+    recovered out of the note itself, which makes this a like-for-like re-render of the
+    same publish rather than a fresh one.
+
+    `extracted_from` is the one value built from the harness's *environment*: it
+    interpolates `MRR.REPO` and `MRR.STATE`, both read from `$MR4933_REPO` /
+    `$LLOYD_AUTOMOD_STATE` at import, and the suite runs with `LLOYD_AUTOMOD_STATE` pointed
+    at a basetemp (`/tmp/lloyd-test-state-*/automod`), so an unpinned render disagrees with
+    the note about where the ledger lives and says nothing about the quoting. Both are
+    therefore pinned to the paths the note itself names, recovered from the same template
+    `front_matter` writes — which also pins that template's fixed prose, since a render
+    that no longer reproduces the published sentence is precisely a value change.
+
+    `_front_matter`, the lenient line splitter, stays the reader for the PUBLISHED note:
+    its front matter does not parse today, and re-publishing it is the owed ask this item
+    settles after landing. The node survives a re-publish because it compares values and
+    treats quoting as explicitly non-comparable.
+    """
+    _, md = _pair()
+    pub = _front_matter(md.read_text(encoding="utf-8"))
+    t = re.fullmatch(
+        r"(?P<repo>.+) at refs/automod/rounds/\* \((?P<tips>[\d,]+) held tips, scored "
+        r"with the shipped merge_risk scorer\) plus (?P<state>.+)/promotions\.jsonl "
+        r"and its promotions-archive-\*\.jsonl\.gz rotations",
+        pub["extracted_from"])
+    assert t, (f"the published extracted_from is not the sentence `front_matter` renders, "
+               f"so the fixed half of the template already moved: {pub['extracted_from']!r}")
+    monkeypatch.setattr(MRR, "REPO", Path(t["repo"]))
+    monkeypatch.setattr(MRR, "STATE", Path(t["state"]))
+    tips_n = int(t["tips"].replace(",", ""))
+    n_shards = int(re.search(r"replay x(\d+) shards", pub["tool"]).group(1))
+    fm = _fenced_yaml(MRR.front_matter(pub["measured_at"], pub["artifact"],
+                                       tips_n, n_shards))
+
+    # The tip count is recovered as an int and re-rendered through `_fmt`, so a
+    # thousands-separator lost between the two readings would silently change the value
+    # the note's own body cross-references.
+    assert f"({tips_n:,} held tips" in fm["extracted_from"], (tips_n, fm["extracted_from"])
+    assert set(fm) == set(pub) == set(NINE_KEYS), (
+        f"rendered {sorted(fm)} vs published {sorted(pub)} vs the nine keys "
+        f"{sorted(NINE_KEYS)}")
+    assert len(fm) == 9 == len(pub), (len(fm), len(pub))
+    for key in sorted(set(fm) - {"producing_script"}):
+        assert str(fm[key]) == pub[key], (
+            f"{key}: the rendered block says {fm[key]!r}, the published artifact says "
+            f"{pub[key]!r} — only `producing_script` may differ")
+
+    # The one value that did change differs in its quoting and nothing else: strip the
+    # quote characters and the two must be the same sentence, and that sentence must
+    # still name the script that wrote the artifact.
+    unquote = lambda s: s.replace('"', "").replace("'", "")  # noqa: E731
+    assert unquote(fm["producing_script"]) == unquote(pub["producing_script"]), (
+        f"rendered {fm['producing_script']!r} is not the published "
+        f"{pub['producing_script']!r} minus its quoting")
+    assert fm["producing_script"].startswith("scripts/maintenance/merge_risk_replay.py"), \
+        fm["producing_script"]

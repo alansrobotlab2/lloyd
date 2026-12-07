@@ -29,18 +29,47 @@ import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "tests"))
+sys.path.insert(0, str(ROOT / "scripts" / "maintenance"))
 
 from app.data_root import vault_root  # noqa: E402
+
+import merge_risk_replay as MRR  # noqa: E402
 
 BEHAVIOUR = {"tests", "review", "canary_boot", "canary_smoke"}
 PREDICTOR = "blast high OR cx high"
 AXES = ("blast_radius", "complexity", "damage")
 HARNESS = ROOT / "scripts" / "maintenance" / "merge_risk_replay.py"
+
+#: The four values `cmd_publish` interpolates, as the published
+#: `2026-12-06.4933-merge-risk-replay.md` carries them: the UTC capture stamp, the
+#: vault-relative artifact path, the held-tip count, and the replay's shard count.
+PUBLISH_STAMP = "2026-12-06T21:34:08Z"
+PUBLISH_ART = "backlog/data/2026-12-06.4933-merge-risk-replay.jsonl"
+PUBLISH_TIPS_N = 1701
+PUBLISH_SHARDS = 16
+
+
+def _fm(block: str) -> dict:
+    """`yaml.safe_load` over the region between the fences of `---<block>---`.
+
+    That region is what a front-matter reader feeds a parser, and what #4941's own
+    reproducing command feeds it. `safe_load` over the whole fenced string is a different
+    question and a misleading one: in a YAML stream a closing `---` opens a second
+    document, so a well-formed block raises `ComposerError: expected a single document in
+    the stream`. A red here therefore means the block itself does not parse.
+    """
+    fenced = f"---\n{block}---\n"
+    m = list(re.finditer(r"^---[ \t]*$", fenced, re.M))
+    assert len(m) == 2, f"the rendered block must sit between two `---` fences: {block!r}"
+    fm = yaml.safe_load(fenced[m[0].end():m[1].start()])
+    assert isinstance(fm, dict), f"safe_load returned {type(fm).__name__}, not a mapping"
+    return fm
 
 
 def _mini_repo(tmp_path: Path) -> tuple[Path, str]:
@@ -100,6 +129,61 @@ def test_an_all_unknown_score_bands_every_axis_high():
     assert all(ev["bands"][a] == "high" for a in AXES), ev["bands"]
 
 
+def test_the_front_matter_callable_renders_a_yaml_mapping_with_no_replay_behind_it():
+    """#4941 clause 2: the block `publish` writes is callable, and a parser can read it.
+
+    `cmd_publish` is unreachable from a test: it needs the shard rows in `$MR4933_OUT`,
+    the merged ledger and a writable vault, which in practice means the 1,701-round replay.
+    So the nine front-matter lines had never been looked at by a YAML parser before the
+    artifact landed — which is exactly why an artifact that raises
+    `ParserError: expected <block end>, but found '<scalar>'` at line 8 column 62 shipped
+    green: the only reader in the suite, `test_merge_risk_replay_witness._front_matter`,
+    splits lines on the first colon and strips quotes, and reads the bad line happily.
+
+    `MRR.front_matter` is that block behind a callable taking the four values
+    `cmd_publish` interpolates, so this node renders it and calls `yaml.safe_load` itself:
+    no replay, no vault, no ledger, no subprocess.
+
+    No `live_vault` mark, deliberately — the gate runs `-m "not live_vault"`, and a clause
+    about the generator's own bytes can be graded by the gate or it is graded by nobody.
+    """
+    fm = _fm(MRR.front_matter(PUBLISH_STAMP, PUBLISH_ART, PUBLISH_TIPS_N, PUBLISH_SHARDS))
+    assert len(fm) == 9, f"the published artifact's front matter has nine keys: {sorted(fm)}"
+    # The four arguments land where `cmd_publish` put them.
+    assert fm["timestamp"] == PUBLISH_STAMP, fm["timestamp"]
+    assert fm["measured_at"] == PUBLISH_STAMP, fm["measured_at"]
+    assert fm["artifact"] == PUBLISH_ART, fm["artifact"]
+    assert f"{PUBLISH_TIPS_N:,} held tips" in fm["extracted_from"], fm["extracted_from"]
+    assert fm["tool"] == "merge_risk_replay.py pop + replay x16 shards + publish", fm["tool"]
+    # The constants are still constants.
+    assert fm["type"] == "note" and fm["item"] == 4933 and fm["source_item"] == 4834, fm
+    assert fm["producing_script"].startswith("scripts/maintenance/merge_risk_replay.py"), \
+        fm["producing_script"]
+
+    # Arguments are arguments, not decoration: a different publish must move all four
+    # values and leave the fixed ones alone, or the callable is a constant with params.
+    other = _fm(MRR.front_matter("2026-01-01T00:00:00Z",
+                                 "backlog/data/2026-01-01.4933-merge-risk-replay.jsonl",
+                                 12, 3))
+    assert other["timestamp"] == other["measured_at"] == "2026-01-01T00:00:00Z", other
+    assert other["artifact"] == "backlog/data/2026-01-01.4933-merge-risk-replay.jsonl", other
+    assert "12 held tips" in other["extracted_from"], other["extracted_from"]
+    assert other["tool"] == "merge_risk_replay.py pop + replay x3 shards + publish", other
+    assert (other["type"], other["item"], other["source_item"]) == \
+        (fm["type"], fm["item"], fm["source_item"]), other
+
+    # And the instrument itself: the line the pre-#4941 generator wrote — a quoted scalar
+    # followed by bare prose — is what a parser refuses. Without this arm the node above
+    # could be green because `safe_load` was never actually asked to judge a trailing
+    # scalar, which is the whole defect.
+    bad = ("type: note\n"
+           "producing_script: 'scripts/maintenance/merge_risk_replay.py' "
+           "(the file's own source is embedded below, so the artifact re-derives "
+           "without the repo)\n")
+    with pytest.raises(yaml.YAMLError):
+        yaml.safe_load(bad)
+
+
 def _artifact_pair() -> tuple[list[dict], str]:
     data = vault_root() / "backlog" / "data"
     mds = sorted(data.glob("*.4933-merge-risk-replay.md"))
@@ -150,26 +234,51 @@ def test_the_architecture_page_records_the_measured_fpr_and_the_saturated_axis()
 
 @pytest.mark.live_vault
 def test_the_published_md_carries_the_committed_harness_verbatim():
-    """Clause 1's provenance half: the source the `.md` embeds is the committed file.
+    """Clause 1's provenance half: the source the `.md` embeds is a committed file.
 
     The provisional harness was `/tmp/mr_*.py` — gone at the next reboot, which is how
     the measurement got lost once. Embedding it is only worth something if the embedded
-    text is the file a re-run would use, so the two are compared byte for byte, and the
-    load-bearing ref string has to be in it.
+    text is retrievable code rather than a script that no longer exists, so it is
+    compared byte for byte against `git show <rev>:<path>`, and the load-bearing ref
+    string has to be in it.
+
+    #4941 moved the comparison from "the file as it stands at HEAD" to "the file at some
+    committed revision", and the reason is that the first is a claim about the future. The
+    artifact carries the generator's bytes as of publish time, so the moment anything edits
+    this maintenance script — and #4941's own quoting fix is exactly such an edit — the two
+    differ by construction. A node that goes red for that freezes the script against every
+    later fix while staying off the gate (`live_vault`), so the red lands on the next author
+    who touches an unrelated file, which is the failure mode this item tripped over in the
+    other direction. The defect the node was built to kill is an uncommitted `/tmp` script,
+    and a byte-for-byte match against `git show` is still what kills it: bytes matching no
+    revision are bytes a re-reader can never run. Provenance is a claim about history, so
+    the node reads only revisions — never the working file, which an unrelated in-flight
+    edit would otherwise redden for somebody else's change, the exact reason `live_vault`
+    keeps these nodes off the hard gate (pytest.ini). Re-aligning the landed note with the
+    fixed generator is the owed re-publish, not this node's job.
     """
     _, md_text = _artifact_pair()
     assert HARNESS.is_file(), f"{HARNESS} must be committed: an owed ask whose harness " \
                               f"lives in deletable scratch expires silently"
-    src = HARNESS.read_text(encoding="utf-8")
+    rel = HARNESS.relative_to(ROOT).as_posix()
     head, _, tail = md_text.partition("\n```python\n")
     assert tail, "the .md embeds no python block"
     # The dump contains its own ``` fences (`REPRODUCE` carries two), so the block runs
     # to the file's LAST fence: a non-greedy match truncates at the first inner one and
     # then fails for the wrong reason — comparing a third of the file.
     embedded = tail[:tail.rindex("\n```")].rstrip("\n")
-    assert embedded == src.rstrip("\n"), (
-        "the .md's embedded harness is not the committed file: a re-reader would run "
-        "code nobody has")
+    revs = subprocess.run(["git", "-C", str(ROOT), "log", "--format=%H", "--", rel],
+                          capture_output=True, text=True, check=True).stdout.split()
+    assert revs, f"no commit in this checkout's history touches {rel}, so the .md's " \
+                 f"embedded harness cannot be a committed file"
+    committed = [r for r in revs
+                 if subprocess.run(["git", "-C", str(ROOT), "show", f"{r}:{rel}"],
+                                   capture_output=True, text=True)
+                 .stdout.rstrip("\n") == embedded]
+    assert committed, (
+        f"the .md embeds {len(embedded.splitlines())} lines of harness matching none of " \
+        f"the {len(revs)} committed revisions of {rel}: an embedded /tmp script is how " \
+        f"this measurement got lost once, and a re-reader would run code nobody has")
     assert "refs/automod/rounds/" in embedded
     assert "head=" in embedded and "score(" in embedded
     assert "def cmd_replay" in embedded and "def cmd_publish" in embedded

@@ -469,6 +469,48 @@ def _vault_data() -> Path:
     return vault_root() / "backlog" / "data"
 
 
+#: The whole `producing_script` sentence, one value. #4941: the first draft closed the
+#: quote after the bare path and left the parenthetical standing as bare prose, which
+#: YAML reads as a second scalar on the same line, so the published artifact's front
+#: matter raises `ParserError: expected <block end>, but found '<scalar>'` at line 8.
+#: Every reader that splits lines by hand cannot see that; a YAML parser is the only
+#: instrument for it, and a YAML parser is only reachable if the block is buildable
+#: without a replay — hence `front_matter` below rather than an f-string inside
+#: `cmd_publish`.
+PRODUCING_SCRIPT = ("scripts/maintenance/merge_risk_replay.py (the file's own source is "
+                    "embedded below, so the artifact re-derives without the repo)")
+
+
+def front_matter(stamp: str, art_rel: str, tips_n: int, n_shards: int) -> str:
+    """The published `.md`'s front matter block, fences and trailing blank line excluded.
+
+    Split out of `cmd_publish` by #4941 so the block is checkable without the
+    1,701-tip replay behind `publish`: `cmd_publish` needs the shard rows in `$MR4933_OUT`,
+    a writable vault and the merged ledger, so until now the only way to read these nine
+    keys was to run the replay and hand a parser over its output — which is exactly the
+    check that was missing, and why an unparseable artifact shipped green.
+
+    The arguments are the four values `cmd_publish` interpolates: the UTC capture stamp
+    (written twice, as `timestamp` and as `measured_at`), the vault-relative `.jsonl`
+    path, the held-tip count, and the number of replay shards. Every line here must be one
+    key and one scalar — quoted or plain, with nothing between the closing quote and the
+    end of the line — because a stray scalar after a quoted value is a `ParserError` that
+    no hand-rolled line splitter can see. `tests/test_merge_risk_replay_method.py` puts
+    the rendered block against `yaml.safe_load` on exactly that point.
+    """
+    return (f"type: note\n"
+            f"timestamp: '{stamp}'\n"
+            f"item: 4933\n"
+            f"source_item: 4834\n"
+            f"artifact: {art_rel}\n"
+            f"extracted_from: '{REPO} at refs/automod/rounds/* "
+            f"({_fmt(tips_n)} held tips, scored with the shipped merge_risk scorer) plus "
+            f"{STATE}/promotions.jsonl and its promotions-archive-*.jsonl.gz rotations'\n"
+            f"producing_script: \"{PRODUCING_SCRIPT}\"\n"
+            f"tool: 'merge_risk_replay.py pop + replay x{n_shards} shards + publish'\n"
+            f"measured_at: '{stamp}'\n")
+
+
 def cmd_publish(run_date):
     stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     vault_data = _vault_data()
@@ -751,21 +793,21 @@ replay above be re-run from the artifact alone. The provisional run's evidence o
 expires silently.
 """
 
-    fm = (f"---\ntype: note\ntimestamp: '{stamp}'\nitem: 4933\nsource_item: 4834\n"
-          f"artifact: {art_rel}\n"
-          f"extracted_from: '{REPO} at refs/automod/rounds/* "
-          f"({_fmt(tips_n)} held tips, scored with the shipped merge_risk scorer) plus "
-          f"{STATE}/promotions.jsonl and its promotions-archive-*.jsonl.gz rotations'\n"
-          f"producing_script: 'scripts/maintenance/merge_risk_replay.py' "
-          f"(the file's own source is embedded below, so the artifact re-derives without the repo)\n"
-          f"tool: 'merge_risk_replay.py pop + replay x{len(logs)} shards + publish'\n"
-          f"measured_at: '{stamp}'\n---\n\n")
+    # The same nine keys and the same bytes as the inline block this replaces, on one
+    # condition: the four interpolated values. What changed is the quoting of the
+    # `producing_script` value (#4941), and the block lives behind `front_matter` so a
+    # test can put a YAML parser on it without running the replay. The fences and the
+    # blank line after them stay here — that is how the file is written, not what the
+    # front matter holds.
+    fm = f"---\n{front_matter(stamp, art_rel, tips_n, len(logs))}---\n\n"
 
     # The harness dump is appended AFTER the size substitution, never through it: this
     # file's own text contains the «MDL» / «MDB» tokens (they are in this very
     # template), so a dump that passed through the substitution would arrive in the .md
-    # with its own tokens rewritten — a source that is not the file on disk, which is
-    # what the verbatim test in tests/test_merge_risk_replay_witness.py exists to catch.
+    # with its own tokens rewritten — a source that is not the file it claims to be,
+    # which is what the verbatim test in tests/test_merge_risk_replay_method.py exists to
+    # catch (`test_the_published_md_carries_the_committed_harness_verbatim`, which puts
+    # the dump against `git show` of this path).
     source_block = ("\n```python\n" + Path(__file__).read_text().rstrip() + "\n```\n")
 
     # Self-quoted sizes resolve to a fixed point over the WHOLE file — front matter and
