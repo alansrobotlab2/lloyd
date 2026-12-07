@@ -3984,19 +3984,19 @@ CERT_LEAF_ALERT_TITLE = "The tailnet TLS leaf is expired, missing or unreadable"
 
 #: Why the pair may be gone, in the words the alert publishes. Both causes have to be
 #: named together or the alert misreads #2209's own fallback as a fresh fault:
-#: `scripts/renew-tailnet-cert.sh` step 5 MOVES a pair it failed to renew out of the
-#: cert dir into `.expired-$HOST/` within 24 h of its notAfter and restarts the
-#: frontend, precisely so Vite's `fs.existsSync` selection falls back to the
+#: `scripts/renew-tailnet-cert.sh` step 5 MOVES a pair it failed to renew into
+#: `.expired-$HOST/` INSIDE the cert dir within 24 h of its notAfter and restarts
+#: the frontend, precisely so Vite's `fs.existsSync` selection falls back to the
 #: still-valid `lloyd.crt`. That is a designed degraded state, and an absent pair is
 #: now as often that as a box the leaf was never minted on.
 CERT_LEAF_ABSENT_CAUSES = (
     "Two causes produce a missing pair, and they need different fixes: the leaf was "
     "NEVER MINTED on this box (`tailscale cert <host>` has not been run here), or "
     "`scripts/renew-tailnet-cert.sh` QUARANTINED it (#2209) — a run that could not "
-    "mint a replacement moved the pair out of the cert dir into `.expired-<host>/` "
-    "beside it, so Vite would stop serving a dead leaf tailnet-wide and fall back to "
-    "the private `lloyd.crt`. The second means a mint was REFUSED, and only the "
-    "unit's own journal says why."
+    "mint a replacement moved the pair into `.expired-<host>/` INSIDE the cert dir, "
+    "off the two names Vite reads, so Vite would stop serving a dead leaf "
+    "tailnet-wide and fall back to the private `lloyd.crt`. The second means a mint "
+    "was REFUSED, and only the unit's own journal says why."
 )
 
 #: Where to go read, in every body this watch publishes. #1727's ruling made the

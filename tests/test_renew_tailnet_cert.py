@@ -16,11 +16,19 @@ the thing under test and a fabricated `notAfter=` string would only prove the
 parser agrees with itself.
 
 #2209 added the other half of that story: when a mint attempt has failed and the
-pair still on disk is inside 24 h of its `notAfter`, the script moves it out of the
-cert dir into `.expired-<host>` beside it and restarts the frontend once, so
+pair still on disk is inside 24 h of its `notAfter`, the script moves it off the two
+names Vite reads into `.expired-<host>` and restarts the frontend once, so
 `fs.existsSync` is false and Vite serves `lloyd.crt`. Those tests assert on which
 files left the cert dir, where they landed, the argv issued after the mint, and
 that the fallback pair's bytes were never touched.
+
+#4956 moved that quarantine: it used to land at `$CERT_DIR/../.expired-<host>`, one
+level UP and outside the only cert rule `.gitignore` carries (`/agent-services/cert/`
+at :99), so the first quarantine that ever fired left an untracked directory beside
+the cert dir that no retention store covers. It now lands INSIDE the cert dir, where
+that rule already covers it. The git half of that is pinned here against the real
+repository with `git check-ignore -v`, on the path the script's own `qdir` literal
+resolves to and on the sibling it used to resolve to.
 
 #4908 added the third: a mint that SUCCEEDS and is handed back the leaf already on
 disk is not a failed renewal. `tailscale cert` answers out of tailscaled's cache and
@@ -38,6 +46,7 @@ Run: .venvs/lloyd/bin/python -m pytest tests/test_renew_tailnet_cert.py
 import json
 import os
 import pwd
+import re
 import shutil
 import subprocess
 import time
@@ -162,7 +171,8 @@ class Run:
     """One invocation of the script, with its captured argv and stderr."""
 
     def __init__(self, proc, calls, cert_dir, before, after, elapsed=0.0,
-                 newer=None):
+                 newer=None, cert_names_before=None, cert_names_after=None,
+                 parent_names_before=None, parent_names_after=None):
         self.proc = proc
         self.calls = calls
         self.cert_dir = cert_dir
@@ -171,6 +181,14 @@ class Run:
         self.elapsed = elapsed
         self.newer = newer
         self.out = proc.stdout + proc.stderr
+        # Every entry name in the cert dir, and every entry in the directory the
+        # cert dir sits in, taken immediately before and after this one invocation
+        # (#4956: a quarantining run must put nothing beside the cert dir, and the
+        # two `parent_names_*` lists are how that is pinned).
+        self.cert_names_before = cert_names_before
+        self.cert_names_after = cert_names_after
+        self.parent_names_before = parent_names_before
+        self.parent_names_after = parent_names_after
 
     def minted(self):
         return [c for c in self.calls if c["name"] == "tailscale"]
@@ -182,9 +200,25 @@ class Run:
         return [l for l in self.out.splitlines() if "tailscale set --operator=" in l]
 
     def quarantine_dir(self) -> Path:
-        """Where #2209 moves a pair it could not renew: beside the cert dir, and
-        named by the same `$CERT_DIR/../.expired-$HOST` the script builds."""
-        return self.cert_dir.parent / f".expired-{HOST}"
+        """Where #2209 moves a pair it could not renew: INSIDE the cert dir, named
+        by the same `$CERT_DIR/.expired-$HOST` the script builds (#4956 — it used to
+        be `$CERT_DIR/../.expired-$HOST`, one level up and outside the
+        `/agent-services/cert/` rule in `.gitignore`)."""
+        return self.cert_dir / f".expired-{HOST}"
+
+
+def _files(dir_: Path) -> dict:
+    """`name -> bytes` for the FILES directly in `dir_`. The quarantining run leaves
+    a directory in the cert dir as of #4956, and reading that as a file would raise,
+    so the byte-for-byte comparisons get the files and the entry-name comparisons get
+    `_entries`."""
+    return {p.name: p.read_bytes() for p in sorted(dir_.iterdir()) if p.is_file()}
+
+
+def _entries(dir_: Path) -> list:
+    """Every entry name directly in `dir_`, files and directories alike, sorted.
+    This is what "nothing appeared beside the cert dir" is asserted against."""
+    return sorted(p.name for p in dir_.iterdir())
 
 
 def _notafter_iso(path: Path) -> str:
@@ -256,7 +290,7 @@ def _run(tmp_path: Path, key_pem: Path, *, current_days: float, behaviour: str =
         src.mkdir(parents=True, exist_ok=True)
         shutil.copy(_leaf(src, "lloyd-leaf.crt", key_pem, 300.0), cert_dir / "lloyd.crt")
         shutil.copy(key_pem, cert_dir / "lloyd.key")
-    before = {p.name: p.read_bytes() for p in sorted(cert_dir.iterdir())}
+    before = _files(cert_dir)
 
     fixture = tmp_path / "fixture"
     fixture.mkdir(parents=True, exist_ok=True)
@@ -301,13 +335,22 @@ def _run(tmp_path: Path, key_pem: Path, *, current_days: float, behaviour: str =
     log = tmp_path / "argv.jsonl"
     log.write_text("", encoding="utf-8")
 
+    # The two directory listings are taken here rather than with `before`, because
+    # everything above this point is scaffolding this file creates (`bin`, `fixture`,
+    # `argv.jsonl`) and a run's own additions are only distinguishable from the state
+    # the script itself started in.
+    cert_names_before, parent_names_before = _entries(cert_dir), _entries(cert_dir.parent)
     started = time.monotonic()
     proc = subprocess.run(["bash", str(SCRIPT)], env=env, cwd=ROOT,
                           capture_output=True, text=True, timeout=120)
     elapsed = time.monotonic() - started
     calls = [json.loads(l) for l in log.read_text(encoding="utf-8").splitlines()] if log.exists() else []
-    after = {p.name: p.read_bytes() for p in sorted(cert_dir.iterdir())}
-    return Run(proc, calls, cert_dir, before, after, elapsed, fix_crt2)
+    after = _files(cert_dir)
+    return Run(proc, calls, cert_dir, before, after, elapsed, fix_crt2,
+               cert_names_before=cert_names_before,
+               cert_names_after=_entries(cert_dir),
+               parent_names_before=parent_names_before,
+               parent_names_after=_entries(cert_dir.parent))
 
 def test_outside_the_window_it_reads_the_leaf_and_touches_nothing(tmp_path, key_pem):
     """Clause 1: at 82 days out — the real distance to the leaf on this box on
@@ -504,9 +547,12 @@ def test_a_failed_restart_says_the_new_leaf_is_on_disk(tmp_path, key_pem):
 # the directory, and the still-valid lloyd.crt is never reached.
 # The only lever there is to remove the
 # pair, so after a mint attempt has failed the script moves a pair that is inside
-# 24 h of its notAfter out to `.expired-<host>` beside the cert dir and restarts
+# 24 h of its notAfter into `.expired-<host>` inside the cert dir and restarts
 # the frontend once — and still exits non-zero, because the renewal did not
-# happen.
+# happen. (#4956: that destination used to be `$CERT_DIR/../.expired-<host>`, above
+# the cert dir and outside the reach of `/agent-services/cert/`, the one cert rule
+# `.gitignore` carries, so the first quarantine left an untracked directory in the
+# checkout.)
 
 
 @pytest.mark.parametrize("behaviour,fixture_days", [
@@ -519,7 +565,7 @@ def test_a_dead_leaf_is_quarantined_when_no_better_pair_is_published(
         tmp_path, key_pem, behaviour, fixture_days):
     """Clause 1: 12 hours from notAfter and every one of the four failed-mint
     shapes — refused, empty, unparseable, not-later — ends with the pair gone from
-    the cert dir, present under `cert_dir/../.expired-<host>` byte-for-byte, the
+    the cert dir, present under `cert_dir/.expired-<host>` byte-for-byte, the
     `lloyd.crt` fallback untouched, and a non-zero exit."""
     run = _run(tmp_path, key_pem, current_days=0.5, behaviour=behaviour,
                fixture_days=fixture_days, fallback_pair=True)
@@ -561,7 +607,7 @@ def test_quarantining_restarts_the_frontend_exactly_once_after_the_mint(
 def test_a_quarantining_run_with_a_failing_restart_still_exits_non_zero(
         tmp_path, key_pem):
     """A restart that fails does not turn the fallback into a success: the pair is
-    out of the cert dir either way, the run says the restart failed, and the unit
+    off the names Vite reads either way, the run says the restart failed, and the unit
     still reports failure — the renewal never happened."""
     run = _run(tmp_path, key_pem, current_days=0.5, behaviour="refuse", restart_rc="1")
     assert run.proc.returncode != 0, run.out
@@ -636,31 +682,212 @@ def test_the_run_after_a_quarantine_mints_and_moves_nothing(tmp_path, key_pem):
         [c["argv"] for c in day_two.calls]
 
 
-def test_quarantining_writes_nothing_outside_moving_the_pair(tmp_path, key_pem):
-    """Clause 5 as far as a temp tree can pin it: the quarantining run leaves the
-    cert dir holding exactly the untouched fallback pair, creates nothing anywhere
-    under the temp root but the quarantine dir itself, and the only two commands it
-    issued name neither `gen-cert.sh`, the CA, the trust stores, nor the fallback
-    pair — which is the whole of what this script is allowed to touch."""
+def test_quarantining_writes_nothing_beside_the_cert_dir(tmp_path, key_pem):
+    """Clause 2 of #4956, and clause 5 of #2209, on the same run: the quarantining
+    run creates NOTHING beside or above the cert dir — the entry list of the
+    directory holding `cert/` is byte-for-byte the same list before and after — and
+    the cert dir ends holding exactly the untouched `lloyd.crt` and `lloyd.key` plus
+    the one `.expired-<host>` directory the pair moved into. Before #4956 this is the
+    assertion that failed: the run added `.expired-<host>` to the level above
+    `cert/`, where nothing ignored it. The only two commands it issued name neither
+    `gen-cert.sh`, the CA, the trust stores, nor the fallback pair — which is the
+    whole of what this script is allowed to touch."""
     run = _run(tmp_path, key_pem, current_days=0.5, behaviour="refuse",
                fallback_pair=True)
     assert run.proc.returncode != 0, run.out
+    # The files: only the fallback pair, and untouched.
     assert set(run.after) == {"lloyd.crt", "lloyd.key"}, run.after
     assert run.after["lloyd.crt"] == run.before["lloyd.crt"]
     assert run.after["lloyd.key"] == run.before["lloyd.key"]
-    # Everything here but the quarantine dir is this file's own scaffolding: the
-    # stub pair (`bin`), the cert dir, the day's leaf before it was copied in
-    # (`current.crt`), the mint fixture, the fallback leaf's source and the argv
-    # log. A quarantining run adds exactly one entry, and it is the quarantine.
+    # The cert dir's full entry list, directories included: exactly the fallback
+    # pair and the single quarantine that replaced the live pair.
+    assert run.cert_names_after == [f".expired-{HOST}", "lloyd.crt", "lloyd.key"], \
+        run.cert_names_after
+    # Nothing beside the cert dir. Everything in this list is this file's own
+    # scaffolding: the stub pair (`bin`), the cert dir, the day's leaf before it was
+    # copied in (`current.crt`), the mint fixture, the fallback leaf's source and the
+    # argv log. A quarantining run adds no entry here at all.
+    assert run.parent_names_after == run.parent_names_before, \
+        (run.parent_names_before, run.parent_names_after)
     assert sorted(p.name for p in tmp_path.iterdir()) == sorted([
-        f".expired-{HOST}", "argv.jsonl", "bin", "cert", "current.crt", "fixture",
+        "argv.jsonl", "bin", "cert", "current.crt", "fixture",
         "src"]), sorted(p.name for p in tmp_path.iterdir())
+    assert f".expired-{HOST}" not in run.parent_names_after, run.parent_names_after
     assert [c["name"] for c in run.calls] == ["tailscale", "supervisorctl"]
     for call in run.calls:
         joined = " ".join(call["argv"])
         for forbidden in ("gen-cert", "ca.crt", "update-ca", "lloyd.crt", "lloyd.key",
                           "/etc/ca-certificates"):
             assert forbidden not in joined, f"{forbidden} appeared in {call['argv']}"
+
+
+# --------------------------------------------------------------------------- #
+# #4956 — where the quarantine itself lives.
+#
+# #2209 chose `$CERT_DIR/../.expired-<host>` for the same reason the staging tree
+# goes beside the cert dir, and it was the wrong reason for a MOVE: the staging tree
+# is deleted by its own `trap cleanup EXIT`, while the quarantine is the evidence a
+# human and the next run both come back to read. One level above the cert dir it sits
+# outside `/agent-services/cert/`, the only cert rule `.gitignore` carries, so the
+# first quarantine that ever fired left an untracked directory — private key included
+# — that no retention store covers and nothing deletes. The nodes below pin the new
+# location from both ends: the temp tree proves WHERE the bytes land, and
+# `git check-ignore` proves the repository agrees that that place is covered.
+
+
+def _qdir_literal() -> str:
+    """The quarantine path exactly as the script writes it — the right-hand side of
+    the single `local qdir=` assignment in `quarantine_dead_leaf`, `$CERT_DIR` and
+    `$HOST` still unexpanded. Every assertion about WHERE the pair goes follows this
+    string rather than a copy of it, so a change to the script's destination moves the
+    assertions with it instead of leaving them proving the old place."""
+    text = SCRIPT.read_text(encoding="utf-8")
+    m = re.search(r'local qdir="([^"]*)"', text)
+    assert m, ("the script no longer builds the quarantine path with one "
+               "`local qdir=` assignment, so this file can no longer follow where it "
+               "moves the pair")
+    return m.group(1)
+
+
+def _qdir_at_cert_dir(cert_dir_rel: str) -> str:
+    """`_qdir_literal()` expanded for a production-shaped run: `$CERT_DIR` is the
+    repo-relative cert dir the script's own `CERT_DIR=` default resolves to, and
+    `$HOST` is the host."""
+    return _qdir_literal().replace("$CERT_DIR", cert_dir_rel).replace("$HOST", HOST)
+
+
+def _check_ignore(relpath: str):
+    """`git check-ignore -v` for one path against THIS checkout, as `(rc, output)`.
+    With `-v` the answer is the rule that decided it — `<source>:<line>:<pattern>`,
+    then a tab and the path — so the assertions can name the rule rather than merely
+    the verdict, and a newly-added rule cannot pass for the pre-existing one. The path
+    need not exist: the question is what the ignore machinery would say about it."""
+    proc = subprocess.run(["git", "-C", str(ROOT), "check-ignore", "-v", "--", relpath],
+                          capture_output=True, text=True)
+    return proc.returncode, proc.stdout.strip()
+
+
+def test_the_quarantine_is_a_child_of_the_cert_dir_with_no_parent_traversal(
+        tmp_path, key_pem):
+    """Clause 1: after a refused mint the quarantine is a directory whose own parent
+    IS the cert dir, the destination the script logged is that directory's two
+    deterministic names with no `..` anywhere in it, and the pair reads back
+    byte-identical there. The logged path is the half that matters operationally — it
+    is what the journal says, after the script's own `pwd -P` — and the filesystem
+    parent is the half that matters to the repository, so both are asserted."""
+    run = _run(tmp_path, key_pem, current_days=0.5, behaviour="refuse",
+               fallback_pair=True)
+    assert run.proc.returncode != 0, run.out
+    qdir = run.quarantine_dir()
+    assert qdir.is_dir(), f"{qdir} was not created"
+    assert qdir.resolve().parent == run.cert_dir.resolve(), \
+        f"{qdir} is not a child of the cert dir"
+    assert qdir.name == f".expired-{HOST}"
+
+    assert ".." not in _qdir_literal(), \
+        f"the quarantine is still built by parent traversal: {_qdir_literal()}"
+
+    # The destination the script itself reported, read off its `moved` line.
+    moved_lines = [l for l in run.out.splitlines() if " -> " in l]
+    assert len(moved_lines) == 1, moved_lines
+    dests = [chunk.split()[0] for chunk in moved_lines[0].split(" -> ")[1:]]
+    assert sorted(dests) == sorted([str(qdir / f"{HOST}.crt"),
+                                    str(qdir / f"{HOST}.key")]), dests
+    assert all(".." not in d for d in dests), dests
+
+    assert (qdir / f"{HOST}.crt").read_bytes() == run.before[f"{HOST}.crt"], \
+        "the quarantined leaf is not the bytes that were at the live path"
+    assert (qdir / f"{HOST}.key").read_bytes() == run.before[f"{HOST}.key"], \
+        "the quarantined key is not the bytes that were at the live path"
+    assert not (run.cert_dir / f"{HOST}.crt").exists()
+    assert not (run.cert_dir / f"{HOST}.key").exists()
+
+
+def test_the_quarantine_lands_where_the_cert_ignore_rule_already_reaches():
+    """Clause 3, measured against the real repository rather than a temp tree, and
+    from both directions: `git check-ignore -v` on the path the script's own `qdir`
+    literal resolves to in production exits 0 and names the pre-existing
+    `/agent-services/cert/` rule in `.gitignore`, while the same command on the
+    sibling that literal used to resolve to still exits 1. That pair is the whole of
+    this fix and the whole of what keeps it from being widened by the back door: the
+    new place is covered by a rule this diff does not touch, the old one is still
+    uncovered, and `.gitignore` says nothing about `.expired` at all — so anyone who
+    'fixes' the litter by adding an ignore rule for the sibling instead of moving the
+    directory turns one of these assertions red."""
+    inside = f"{_qdir_at_cert_dir('agent-services/cert')}/x"
+    rc_inside, out_inside = _check_ignore(inside)
+    assert rc_inside == 0, f"{inside} is NOT ignored, so a quarantine is still litter"
+    assert out_inside.startswith(".gitignore:"), out_inside
+    assert "/agent-services/cert/" in out_inside.split("\t")[0], out_inside
+
+    above = f"agent-services/.expired-{HOST}/x"
+    rc_above, out_above = _check_ignore(above)
+    assert rc_above == 1, f"the old sibling {above} became ignored: {out_above!r}"
+
+    assert ".expired" not in (ROOT / ".gitignore").read_text(encoding="utf-8"), \
+        "an ignore rule was added for the quarantine instead of moving it"
+
+
+def test_two_quarantines_of_one_host_leave_exactly_one_pair(tmp_path, key_pem):
+    """Clause 4, asserted as UNCHANGED behaviour and not as a mechanism: `dest` is
+    `${f##*/}` under a host-named directory and the move is `mv -f`, so a second
+    quarantine of the same host overwrites the first in place. Two quarantining runs
+    over one cert dir — the 12-hour leaf of the first replaced by a 6-hour one, so
+    'newest wins' is a measurement and not two copies of one file — leave exactly two
+    entries under `.expired-<host>`, the `.crt` and the `.key`, holding the second
+    run's bytes. Nothing prunes and nothing accumulates, which is what keeps a
+    subdirectory inside a cert dir that `pre-reimage-backup.sh` rsyncs bounded."""
+    first = _run(tmp_path, key_pem, current_days=0.5, behaviour="refuse",
+                 fallback_pair=True)
+    assert first.proc.returncode != 0, first.out
+    qdir = first.quarantine_dir()
+    assert (qdir / f"{HOST}.crt").read_bytes() == first.before[f"{HOST}.crt"]
+
+    second = _run(tmp_path, key_pem, current_days=0.25, behaviour="refuse",
+                  fallback_pair=True)
+    assert second.proc.returncode != 0, second.out
+    assert sorted(p.name for p in qdir.iterdir()) == [f"{HOST}.crt", f"{HOST}.key"], \
+        sorted(p.name for p in qdir.iterdir())
+    assert (qdir / f"{HOST}.crt").read_bytes() == second.before[f"{HOST}.crt"], \
+        "the second quarantine did not replace the first pair's bytes"
+    assert (qdir / f"{HOST}.crt").read_bytes() != first.before[f"{HOST}.crt"], \
+        "both runs minted the same leaf, so 'newest wins' was never tested"
+    assert second.cert_names_after == [f".expired-{HOST}", "lloyd.crt", "lloyd.key"], \
+        second.cert_names_after
+
+
+def test_the_script_and_the_published_alarm_name_the_cert_dir_as_the_destination():
+    """Clause 5: the two surfaces a human reads when this fallback fires — the
+    script's header, which is the only manual a daily unit with no log of its own has,
+    and the causes text the guardian publishes when the pair is gone — both have to
+    put the pair INSIDE `agent-services/cert/`. 'Beside it' is now the wrong direction
+    and the wrong promise, because it is precisely the direction that leaves an
+    untracked directory in the checkout, and a reader told to look beside the cert dir
+    after #4956 will find nothing there and conclude the pair was deleted."""
+    prose = _header_prose()
+    step5 = prose[prose.index("5. When the mint did NOT produce"):
+                  prose.index("Failure paths never overwrite a byte")]
+    assert "$CERT_DIR/.expired-$HOST/" in step5, step5
+    assert "INSIDE the cert dir" in step5, step5
+    assert "$CERT_DIR/../" not in prose, prose
+
+    failure_paths = prose[prose.index("Failure paths never overwrite a byte"):
+                          prose.index("It never truncates or replaces in place")]
+    assert "`.expired-$HOST/` inside the cert dir" in failure_paths, failure_paths
+
+    for line in SCRIPT.read_text(encoding="utf-8").splitlines():
+        if ".expired" in line:
+            assert ".." not in line, f"built by parent traversal: {line}"
+
+    guardian = (ROOT / "agent-services/guardian/guardian.py").read_text(encoding="utf-8")
+    causes_at = guardian.index("CERT_LEAF_ABSENT_CAUSES = (")
+    causes = guardian[causes_at:guardian.index("CERT_LEAF_RENEW_READOUT", causes_at)]
+    assert "INSIDE the cert dir" in causes, causes
+    assert "beside" not in causes, causes
+    comment_at = guardian.index("#: Why the pair may be gone")
+    comment = guardian[comment_at:causes_at]
+    assert "INSIDE the cert dir" in comment, comment
+    assert "beside" not in comment, comment
 
 
 # --------------------------------------------------------------------------- #
@@ -792,8 +1019,8 @@ def test_a_re_ask_that_is_still_no_later_publishes_nothing(tmp_path, key_pem):
 def test_a_re_ask_that_is_still_no_later_still_quarantines_a_dying_leaf_once(
         tmp_path, key_pem):
     """Clause 3's other half: the retry does not move the #2209 fallback. A 12-hour
-    leaf and two stale answers ends with the pair out of the cert dir and under
-    `.expired-<host>` byte for byte, the `lloyd.crt` fallback untouched, and the
+    leaf and two stale answers ends with the pair off the names Vite reads and under
+    `cert_dir/.expired-<host>` byte for byte, the `lloyd.crt` fallback untouched, and the
     frontend restarted exactly ONCE — the retry re-asks the mint, not the
     quarantine."""
     run = _run(tmp_path, key_pem, current_days=0.5, behaviour="stale_always",

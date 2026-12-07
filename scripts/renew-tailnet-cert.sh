@@ -19,13 +19,17 @@
 #      it reads the cert at startup (SETUP.md:1513-1514).
 #   5. When the mint did NOT produce a replacement and the pair still on disk is
 #      inside CERT_QUARANTINE_WITHIN_SECONDS (24 h by default) of its notAfter,
-#      move that pair out of the cert dir to $CERT_DIR/../.expired-$HOST/ and
-#      restart the frontend once, then exit non-zero anyway. Vite selects the
-#      tailnet pair by `fs.existsSync` alone (web/vite.config.ts:20), so a dead
-#      pair left standing in the cert dir is a dead leaf served tailnet-wide and
-#      the valid `lloyd.crt` fallback is never reached; taking the pair out is
-#      the only lever that selection responds to. The next daily run then lands
-#      in the "no leaf at all" branch below and mints a replacement. (#2209)
+#      move that pair into $CERT_DIR/.expired-$HOST/ — INSIDE the cert dir, but off
+#      the two fixed names Vite reads — and restart the frontend once, then exit
+#      non-zero anyway. Vite selects the tailnet pair by `fs.existsSync` alone
+#      (web/vite.config.ts:20), so a dead pair left standing at those names is a
+#      dead leaf served tailnet-wide and the valid `lloyd.crt` fallback is never
+#      reached; taking the pair off those names is the only lever that selection
+#      responds to. The quarantine stays inside `agent-services/cert/` because that
+#      is the one cert path `.gitignore` covers (`/agent-services/cert/` at
+#      .gitignore:99), so a run that quarantines leaves nothing untracked beside
+#      the cert dir (#4956). The next daily run then lands in the "no leaf at all"
+#      branch below and mints a replacement. (#2209)
 #
 # Failure paths never overwrite a byte: a refused mint, a zero-byte file, an
 # unparseable leaf, or a minted notAfter that is not later than the current one
@@ -34,7 +38,7 @@
 # where the unit's stderr goes) the read-only surface that says the renewal did
 # not happen. The one thing a failed mint may still do is the #2209 quarantine in
 # step 5, and it MOVES rather than deletes: the pair's bytes stay on disk under
-# .expired-$HOST beside the cert dir, for the next run to mint over and for a
+# `.expired-$HOST/` inside the cert dir, for the next run to mint over and for a
 # human to read. Of the four, a not-later answer is the one with an innocent
 # cause, tailscaled's ASYNC renewal, and it is spelled out here because the
 # journal line it used to write read as a broken mint when it was not (#4908):
@@ -76,7 +80,8 @@ CERT_DIR="${CERT_DIR:-$REPO/agent-services/cert}"
 HOST="${TAILNET_CERT_HOST:-goliath.taile37041.ts.net}"
 WINDOW_DAYS="${CERT_RENEW_WINDOW_DAYS:-14}"
 # How close to notAfter a pair this script failed to renew has to be before it is
-# moved out of the cert dir. 24 h, deliberately far tighter than WINDOW_DAYS:
+# moved into the quarantine inside the cert dir. 24 h, deliberately far tighter
+# than WINDOW_DAYS:
 # inside the window a mint is merely worth attempting, whereas a leaf a day from
 # expiry is one Vite will still be serving when it stops validating.
 QUARANTINE_WITHIN="${CERT_QUARANTINE_WITHIN_SECONDS:-86400}"
@@ -125,14 +130,19 @@ not_after_epoch() {
 
 # The fallback for a mint that did not happen (#2209). Vite selects the tailnet
 # leaf by `fs.existsSync` alone (web/vite.config.ts:20), so while a dead pair sits
-# in the cert dir it keeps being served tailnet-wide and the still-valid
-# `lloyd.crt` is never reached — removing the pair is the only lever Vite responds
-# to. It is MOVED, never deleted, and moved BESIDE the cert dir for the same
-# reason the staging tree is (see STAGE below): a rename across filesystems is a
-# copy, and a half-written key at a live path is worse than the dead leaf. Then
-# the frontend restarts exactly once, because Vite reads the cert at startup and
-# a fallback nobody restarted is still the dead leaf being served. The caller
-# still exits non-zero: the renewal did not happen and the unit has to say so.
+# at the two names it reads it keeps being served tailnet-wide and the still-valid
+# `lloyd.crt` is never reached — taking the pair off those names is the only lever
+# Vite responds to. It is MOVED, never deleted, and moved into a subdirectory
+# INSIDE the cert dir, which keeps the rename on one filesystem (a rename across
+# filesystems is a copy — see STAGE below) and keeps every byte the script writes
+# under `agent-services/cert/`, the one cert path `.gitignore:99` covers, so a
+# quarantining run leaves nothing untracked beside the cert dir (#4956). Nothing
+# picks the cert dir's contents by listing it: Vite tests two fixed names
+# (web/vite.config.ts:18-19) and so does the guardian's leaf watch, so a
+# subdirectory in the cert dir is inert to both. Then the frontend restarts exactly
+# once, because Vite reads the cert at startup and a fallback nobody restarted is
+# still the dead leaf being served. The caller still exits non-zero: the renewal did
+# not happen and the unit has to say so.
 #
 # A pair with more than QUARANTINE_WITHIN left is deliberately not moved — Vite is
 # serving it correctly today and the next daily run gets another chance — and so
@@ -144,14 +154,15 @@ quarantine_dead_leaf() {
   if ! (( CURRENT < NOW + QUARANTINE_WITHIN )); then
     return 0
   fi
-  local qdir="$CERT_DIR/../.expired-$HOST" moved="" f dest
+  local qdir="$CERT_DIR/.expired-$HOST" moved="" f dest
   if ! mkdir -p "$qdir"; then
     warn "cannot create the quarantine dir $qdir; leaving the dead leaf where it is"
     return 0
   fi
-  # Resolve it before logging, so the journal names one unambiguous place rather
-  # than a path with `..` in it.
-  qdir="$(cd "$qdir" && pwd -P)" || qdir="$CERT_DIR/../.expired-$HOST"
+  # Resolve it before logging, so the journal names one absolute place assembled
+  # the same way for every reader rather than one spelled relative to however
+  # $CERT_DIR itself was written.
+  qdir="$(cd "$qdir" && pwd -P)" || qdir="$CERT_DIR/.expired-$HOST"
   for f in "$CRT" "$KEY"; do
     [[ -e "$f" ]] || continue
     dest="$qdir/${f##*/}"
@@ -167,7 +178,8 @@ quarantine_dead_leaf() {
   done
   # Vite requires both to exist (`fs.existsSync(tsCert) && fs.existsSync(tsKey)`,
   # web/vite.config.ts:20), so a pair with either half gone is a pair it no longer
-  # selects. Nothing left the cert dir then there is no fallback to restart into.
+  # selects. Nothing moved off those names then there is no fallback to restart
+  # into.
   if [[ -z "$moved" ]] || { [[ -e "$CRT" ]] && [[ -e "$KEY" ]]; }; then
     return 0
   fi
@@ -175,7 +187,7 @@ quarantine_dead_leaf() {
   warn "  moved$moved"
   warn "  quarantined leaf notAfter $(date -u -d "@$CURRENT" '+%Y-%m-%dT%H:%M:%SZ')"
   if ! "$SUPERVISORCTL" -c "$SUPERVISORD_CONF" restart "$MC_PROGRAM"; then
-    warn "the dead pair is out of $CERT_DIR but the restart failed; Vite keeps serving it until $MC_PROGRAM restarts"
+    warn "the dead pair is off the names Vite reads but the restart failed; Vite keeps serving it until $MC_PROGRAM restarts"
   fi
   return 0
 }
