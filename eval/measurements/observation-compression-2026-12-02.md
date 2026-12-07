@@ -125,9 +125,10 @@ comparable decision, which are excluded from the agreement rate.
 eval/run_observation_compression_eval.py score --corpus <corpus.yaml> \
     --compressor <name> --budget <frac> --out <run.jsonl>   # once per arm
 eval/run_observation_compression_eval.py harvest --out <corpus.yaml> \
-    # prints the scanned row count and the four skip buckets; save
-    # HarvestSkips.as_dict() as <skips.json> for the line below -- a note
-    # prints a count only beside the run it came from, or prints gaps
+    --skips-out <skips.json>   # the JSON tally `report --skips` reads
+    # No hand-written tally: the flag writes that file (#4738). A note
+    # prints a skip count only beside the harvest run it names as its
+    # tally source, and a named gap for every bucket that tally omits.
 eval/run_observation_compression_eval.py report --run <run.jsonl> \
     --corpus <corpus.yaml> --floor 0.9 --floor-stipulated 'The agreement floor was not measured: this record holds no repeat of any arm, and the full-arm self-consistency spread item 4507 measured off it is in nats, a different quantity from a rate, so no spread of agreement exists to derive a floor from. 0.9 is adopted here as the bar meaning nine of ten scored rows must keep the recorded next action'
 ```

@@ -27,6 +27,7 @@ import inspect
 import json
 import math
 import re
+import shlex
 import subprocess
 import shutil
 import sys
@@ -2368,6 +2369,205 @@ def test_rerunning_report_on_the_same_jsonl_floor_and_date_reproduces_the_note(t
     assert re_rendered == PUBLISHED_NOTE.read_bytes(), (
         "the committed note is not the bytes `report` renders from the same JSONL, floor "
         "and date — it was edited after rendering, or the renderer moved")
+
+
+#: ---------------------------------------------------------------------------
+#:
+#: #4949: the note's `## Reproduce` block is an INSTRUCTION, and until this item it
+#: instructed a hop that no longer exists. `harvest --skips-out` has written the tally
+#: file since ecb3e6de (#4738, in `main`), while the block still read
+#: `# prints the scanned row count and the four skip buckets; save / #
+#: HarvestSkips.as_dict() as <skips.json> for the line below`. That hop was never
+#: executable either: harvest prints `harvested N rows …` and `scanned N tool rows = …`,
+#: which is prose, and `load_skips` reads JSON — so an operator following the published
+#: block could not produce the file its own `report --skips` line names. These nodes read
+#: the block out of a rendered note and out of the committed note, assert what it now
+#: says, and then RUN the commands it prints.
+#:
+#: ---------------------------------------------------------------------------
+
+#: #4770 clause 3's rule, which the block has to keep stating in its own words: a
+#: published count is attributed to exactly one harvest run, and everything else is a
+#: named gap. Nothing pinned this phrase before #4949 — it lived only in a comment.
+REPRO_COUNT_RULE = ("a note prints a skip count only beside the harvest run it names as "
+                    "its tally source, and a named gap for every bucket that tally omits")
+
+
+def _repro_block(note: str) -> str:
+    """The inside of the note's fenced `## Reproduce` block, verbatim."""
+    assert "## Reproduce" in note, "the note lost its Reproduce section"
+    parts = note.split("## Reproduce", 1)[1].split("```")
+    assert len(parts) >= 3, "the Reproduce section is not a fenced code block"
+    return parts[1]
+
+
+def _outside_reproduce(note: str) -> str:
+    """Everything but the inside of that fence: header, tables, tallies, verdicts."""
+    head, _, tail = note.partition("## Reproduce")
+    parts = tail.split("```", 2)
+    assert len(parts) >= 3, "the Reproduce section is not a fenced code block"
+    return head + parts[0] + parts[2]
+
+
+def _flat(text: str) -> str:
+    """One lower-cased line, comment markers dropped.
+
+    A rule sentence in this block is wrapped over several `#` lines, so a matcher that
+    kept the markers would be reading `#` in the middle of the prose it is looking for.
+    """
+    return " ".join(t for t in text.split() if t != "#").lower()
+
+
+def _repro_command(block: str, sub: str, subs: dict[str, str]) -> list[str]:
+    """The one command `block` prints for `sub`, as argv, placeholders substituted.
+
+    Comment lines and trailing `# …` asides are dropped and `\\` continuations joined, so
+    what comes back is the command a reader would type. That is the whole point of going
+    through the text: re-word the block and the argv below changes with it, while a node
+    that re-typed the flags by hand would stay green over a deleted step.
+    """
+    cmds: list[list[str]] = []
+    buf = ""
+    for raw in block.splitlines():
+        line = raw.strip()
+        if not line or (not buf and line.startswith("#")):
+            continue
+        line = line.split(" # ", 1)[0].rstrip()
+        if line.endswith("\\"):
+            buf = (buf + " " if buf else "") + line[:-1].rstrip()
+            continue
+        joined = (buf + " " if buf else "") + line
+        buf = ""
+        for placeholder, value in subs.items():
+            joined = joined.replace(placeholder, value)
+        argv = shlex.split(joined)
+        cmds.append(argv[1:])              # argv[0] is the script path, not a subcommand
+    assert not buf, f"the Reproduce block ends on a dangling continuation: {buf!r}"
+    hits = [c for c in cmds if c and c[0] == sub]
+    assert len(hits) == 1, (
+        f"the Reproduce block prints {len(hits)} `{sub}` steps, not exactly one")
+    return hits[0]
+
+
+def test_the_reproduce_block_names_the_skips_out_flag_and_no_hand_saved_tally(tmp_path):
+    """#4949 clauses 1 and 2: the harvest step hands its tally over by flag, and the
+    block still says in its own words what a published count is worth.
+
+    Checked twice: on a freshly rendered note, and on the committed one, which is the
+    copy an operator actually follows (`#4770` shipped the dead hop as repo content, at
+    `eval/measurements/observation-compression-2026-12-02.md`). The block must name
+    `--skips-out <skips.json>` on the harvest step, must not tell anyone to save
+    `HarvestSkips.as_dict()` by hand, and must still carry the count-alongside rule that
+    only the note's own tally is attributed a count. It must not point at a `--skips`
+    that the printed `report` line does not contain, either — `repro_skips` is empty
+    whenever no tally was published, and the committed note is exactly that case.
+    """
+    run, corpus = _note_run(tmp_path)
+    rendered = _note_text(tmp_path, run, corpus, skips=_note_skips_file(tmp_path),
+                          date="2026-11-26")
+    for label, block in (("the rendered note", _repro_block(rendered)),
+                         ("the committed note", _repro_block(_published_note_text()))):
+        text = _flat(block)
+        assert "--skips-out <skips.json>" in text, (
+            f"{label}'s Reproduce block still asks for a hand-saved tally instead of "
+            f"the flag that writes it: {block!r}")
+        assert "harvestskips.as_dict()" not in text, (
+            f"{label}'s Reproduce block still instructs the deleted manual hop")
+        assert "save" not in text, (
+            f"{label}'s Reproduce block still instructs a save step: {block!r}")
+        assert "for the line below" not in text, (
+            f"{label}'s block points at a report line that may not carry --skips")
+        assert REPRO_COUNT_RULE in text, (
+            f"{label}'s Reproduce block no longer states the rule that a count belongs "
+            f"to the named harvest run and everything else is a gap: {block!r}")
+
+
+def test_the_commands_the_reproduce_block_prints_run_end_to_end(tmp_path):
+    """#4949 clause 3: the documented chain is executable, not merely quoted.
+
+    Both argvs are PARSED OUT of the rendered block (`_repro_command`), so what runs here
+    is the text a reader would copy. The two steps are then wired to each other the way
+    the block wires them: the tally path is read back out of the harvest command's own
+    `--skips-out` argument and fed to the report command's `--skips`. The fixture supplies
+    only what the block cannot name — the sessions store it harvests, the run record
+    `report` reads, and an `--out-dir`/`--date` pair, because the default directory is the
+    repo's own. A corpus is a stand-in on the report side (this node re-scores no arms),
+    which is why the two steps substitute it differently.
+    """
+    run, corpus = _note_run(tmp_path)                        # tmp_path/"sessions" too
+    block = _repro_block(_note_text(tmp_path, run, corpus,
+                                    skips=_note_skips_file(tmp_path), date="2026-11-26"))
+    doc = tmp_path / "doc"
+    tally = doc / "skips.json"
+    harvest = _repro_command(block, "harvest", {
+        "<corpus.yaml>": str(doc / "corpus.yaml"), "<skips.json>": str(tally)})
+    assert "--skips-out" in harvest[1:], harvest
+    assert R.main(harvest + ["--sessions-dir", str(tmp_path / "sessions"),
+                             "--min-bytes", str(MIN)]) == 0, (
+        "`harvest`, run exactly as the Reproduce block prints it, exited non-zero")
+    assert tally.is_file(), f"the printed command wrote no tally at {tally}"
+    got = json.loads(tally.read_text(encoding="utf-8"))
+    assert isinstance(got, dict), f"the tally is a {type(got).__name__}, not an object"
+    assert set(R.HARVEST_SKIP_REASONS) <= set(got), (
+        f"the tally omits buckets the note renders by name: {sorted(got)}")
+
+    report = _repro_command(block, "report", {
+        "<corpus.yaml>": str(corpus), "<skips.json>": str(tally),
+        "<run.jsonl>": str(run)})
+    assert "--skips" in report[1:], report
+    out = doc / "measurements"
+    assert R.main(report + ["--out-dir", str(out), "--date", "2026-11-26"]) == 0, (
+        "`report --skips <the file harvest --skips-out wrote>` refused the file its own "
+        "block documents — the chain the item exists to fix is still not executable")
+    note = (out / "observation-compression-2026-11-26.md").read_text(encoding="utf-8")
+    section = note.split("## Harvest skips", 1)[1].split("\n## ", 1)[0]
+    assert R.SKIP_GAP_LABEL not in section, (
+        f"the note the documented chain published still prints a gap: {section}")
+    for reason in R.HARVEST_SKIP_REASONS:
+        assert f"- {reason} {got[reason]}" in section, (
+            f"{reason} did not publish the count the harvest run wrote ({got[reason]})")
+
+
+def test_the_republished_note_moved_only_inside_its_reproduce_block():
+    """#4949 clause 4: the committed note was re-rendered, and nothing but the
+    Reproduce block came along.
+
+    Lineage, not a re-render: `git show` the two most recent committed versions of the
+    note and compare everything outside the fence. A `render_note` edit that leaked — a
+    reworded header, a Per-budget cell that reflowed, a `## Harvest skips` block that
+    stopped printing its four GAPs — fails here even though the byte-identity node above
+    would also go red, because this one says WHICH part of the note moved. The
+    `--date 2026-12-02` re-render is what #4770 clause 5's node forces, so a round that
+    edited the renderer and skipped the republish fails on the `differ` assert below.
+    """
+    rel = str(PUBLISHED_NOTE.relative_to(ROOT))
+    versions = subprocess.run(["git", "log", "--format=%H", "--", rel],
+                              cwd=ROOT, capture_output=True, text=True)
+    assert versions.returncode == 0, versions.stderr.strip()
+    shas = versions.stdout.split()
+    assert len(shas) >= 2, (
+        f"{rel} has {len(shas)} committed version(s): nothing to compare the republish "
+        "against, so the note has not been re-rendered in a commit yet")
+
+    def shown(rev: str) -> str:
+        got = subprocess.run(["git", "show", f"{rev}:{rel}"],
+                             cwd=ROOT, capture_output=True, text=True)
+        assert got.returncode == 0, got.stderr.strip()
+        return got.stdout
+
+    cur, prev = shown(shas[0]), shown(shas[1])
+    assert cur != prev, (
+        f"{rel} is byte-identical to its previous commit: the renderer changed and the "
+        "published note was never re-rendered")
+    assert _outside_reproduce(cur) == _outside_reproduce(prev), (
+        "the republish touched something outside the fenced Reproduce block")
+    assert "--skips-out <skips.json>" in _repro_block(cur), (
+        "the re-rendered note's Reproduce block is not the one render_note now prints")
+    assert cur.count(R.SKIP_GAP_LABEL) == 4, (
+        "the note no longer prints the four named gaps — the header and the Harvest "
+        "skips section are not clause 4's unchanged content for free")
+    assert "Tally source: none" in cur, "the Harvest skips attribution line moved"
+    assert "## Per-budget cells" in cur, "the Per-budget cells moved"
 
 
 def test_a_stipulated_floor_never_takes_the_measured_voice(tmp_path):

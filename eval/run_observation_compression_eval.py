@@ -2357,8 +2357,11 @@ def render_note(records: Sequence[dict], *, corpus, skips: dict | None = None,
     # Three faithful-details rules, all of them clause 5: the command block must RE-RUN to
     # the bytes above. `--skips` is printed only when a tally was actually published, or a
     # reader who copy-pasted it would hand the note a tally it never had and call the
-    # differing file the same measurement. A stipulated floor is reproduced with its
-    # provenance verbatim, because the provenance is printed in the header and dropping it
+    # differing file the same measurement. The harvest step names `--skips-out` for the
+    # same reason (#4949): the tally reaches a note through a file that flag writes, and
+    # never through one an operator re-types off harvest's prose stdout. A stipulated
+    # floor is reproduced with its provenance verbatim, because the provenance is printed
+    # in the header and dropping it
     # would re-render the same number in the measured voice. And an unmeasured floor is
     # never reproduced as a number: the command that published this note took a floor, and a
     # reader who re-ran it with `None` would get a different file and call it a check.
@@ -2370,9 +2373,10 @@ def render_note(records: Sequence[dict], *, corpus, skips: dict | None = None,
               "eval/run_observation_compression_eval.py score --corpus <corpus.yaml> \\",
               "    --compressor <name> --budget <frac> --out <run.jsonl>   # once per arm",
               "eval/run_observation_compression_eval.py harvest --out <corpus.yaml> \\",
-              "    # prints the scanned row count and the four skip buckets; save",
-              "    # HarvestSkips.as_dict() as <skips.json> for the line below -- a note",
-              "    # prints a count only beside the run it came from, or prints gaps",
+              "    --skips-out <skips.json>   # the JSON tally `report --skips` reads",
+              "    # No hand-written tally: the flag writes that file (#4738). A note",
+              "    # prints a skip count only beside the harvest run it names as its",
+              "    # tally source, and a named gap for every bucket that tally omits.",
               "eval/run_observation_compression_eval.py report --run <run.jsonl> \\",
               f"    --corpus <corpus.yaml>{repro_skips} {repro_floor}",
               "```", ""]
