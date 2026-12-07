@@ -1715,6 +1715,163 @@ def _nonprobe_budget(skill_md: Path) -> tuple[int, int, int]:
     return budget, body, region
 
 
+#: How far BELOW the parsed budget the synthetic ratchet node parks its control copy. This figure is
+#: the whole of that node's trip point, and it is written down rather than read off the live file,
+#: because both of its arms resolve on `residue + n > budget`: a control copy borrowed from the live
+#: text therefore puts the ceiling wherever the tree happens to sit. Measured on 2026-12-06, with the
+#: live residue at 60,961 against `NRS_NONPROBE_BODY_BUDGET = 62,000` — 1,039 chars of room — that
+#: left the arms green only inside a window nobody owns: a fold of 461 characters moved the "+1,500
+#: must trip" arm to the clearing side, where the node reported the ceiling "is not a ratchet any
+#: more" about a tree whose ceiling was intact, and one ordinary nightly paragraph (the appended
+#: incident block measured at +940, under the live leg's own room) moved the "+200 must clear" arm to
+#: the tripping side. At this slack both published sizes land where they are published to land at any
+#: headroom: +200 finishes 800 under the budget, +1,500 finishes 500 over it.
+NRS_NONPROBE_CONTROL_SLACK = 1_000
+
+#: Body text for a tmp copy of the skill, used to lengthen a copy that sits under its target residue.
+#: It ends with a real character before its newline because `parse_frontmatter` hands the body over
+#: `.strip()`ed, so a trailing whitespace run is not counted at all: padding cut at a space, or padded
+#: at its end, measures SHORTER than the characters it added — nine trailing spaces measured +1,491
+#: against a 1,500-char append — and a copy built that way has a residue that is not the figure its
+#: builder named.
+NRS_SYNTH_BODY_LINE = ("# Synthetic body text outside the probe section, for the non-probe ratchet "
+                       "legs (#4947).\n")
+
+#: The legs' append: exactly 100 characters, so 15 copies of it are exactly the +1,500 the published
+#: ceiling exists to refuse (`7e0498a2e` was +1,468) and 2 are exactly the +200 it has to admit.
+NRS_NONPROBE_APPEND_LINE = ("# Ceiling probe — prose appended outside the probe section to measure "
+                            "this ratchet exactly (#4880).\n")
+
+
+def _body_pad(chars: int) -> str:
+    """Exactly `chars` of body text, ending on a character the body ruler counts.
+
+    `NRS_SYNTH_BODY_LINE` repeated and cut to length would land on whitespace about half the time, and
+    the caller's whole point is that the copy measures what it was built to measure — so the cut tail
+    is closed with dots. Length is what the caller works in, never a line count, because the leg sizes
+    this feeds are characters.
+    """
+    assert chars >= 1, chars
+    block = (NRS_SYNTH_BODY_LINE * (chars // len(NRS_SYNTH_BODY_LINE) + 2))[:chars].rstrip()
+    return block + "." * (chars - len(block))
+
+
+def _body_floor(skill_md: Path) -> int:
+    """Characters of `skill_md` up to and including its probe region's end-anchor line.
+
+    Everything at or after this offset is dated prose after the region, and it is the only text a copy
+    may lose: `NRS_PROBE_END` has to stay a single line-start occurrence after the heading
+    (`_probe_region_bytes` asserts exactly one) and the region's own byte count has to stay put,
+    because the residue this budget bounds is body − region — a copy that trimmed a line out of the
+    region would report a BIGGER residue for exactly the body it was trimmed from, which is the
+    inversion the whole measurement exists to avoid. The section's own rotation rule already treats
+    everything after the anchor as movable text.
+    """
+    lines = skill_md.read_text(encoding="utf-8").split("\n")
+    starts = [i for i, ln in enumerate(lines) if ln.startswith(NRS_PROBE_HEADING)]
+    assert starts, (
+        f"`{skill_md}` has no line beginning `{NRS_PROBE_HEADING}`, so there is no region to keep "
+        "whole and no offset below which a copy may be trimmed")
+    ends = [i for i in range(starts[0] + 1, len(lines)) if lines[i].startswith(NRS_PROBE_END)]
+    assert len(ends) == 1, (
+        f"`{skill_md}` begins `{NRS_PROBE_END}` on {len(ends)} lines after its probe heading, so the "
+        "offset below which a copy may be trimmed is ambiguous — and the reading that would shorten "
+        "the measure is the shortest of them")
+    return sum(len(ln) + 1 for ln in lines[: ends[0] + 1])
+
+
+def _nonprobe_copy_at_slack(source: Path, dst: Path, slack: int) -> tuple[int, int, int]:
+    """Copy `source` to `dst`, sized below the probe region until its residue is `budget − slack`.
+
+    This is the trip point of the ratchet node, taken out of the live file's hands and made arithmetic.
+    Both directions are implemented because a one-way builder is only half independent of the live
+    headroom it is meant to replace: a body that has GROWN past the target has to be trimmed, and one
+    that has been FOLDED below it has to be padded — and measured at filing, the live residue (60,961)
+    already sat 39 characters BELOW `budget − 1,000`, so a trim-only builder would have red on exactly
+    the nightly fold this item is about. A negative `slack` puts a copy over the budget, which is how
+    the node that follows synthesises a skill that has already crossed the ceiling.
+
+    Every pass writes the file, re-reads it through `_nonprobe_budget`, and checks both sides of the
+    residue here: same parsed budget, same region byte count. A copy that lost the budget bullet or
+    moved the region therefore fails by naming itself instead of reporting a residue that means
+    something else. The file is left ending in exactly one newline — the same normalisation the legs
+    append on top of — because the body ruler strips a trailing whitespace run and a control copy left
+    without a final newline made a 1,500-char append measure +1,499, tripping the exactness leg for a
+    reason that has nothing to do with the append.
+
+    Returns the last `_nonprobe_budget` reading of `dst`. The caller asserts the residue equals
+    `budget − slack`, so a copy that failed to converge is a red leg printing both figures, not a
+    silent near-miss.
+    """
+    budget, _src_body, src_region = _nonprobe_budget(source)
+    target = budget - slack
+    floor = _body_floor(source)
+    text = source.read_text(encoding="utf-8").rstrip("\n")
+    assert text, f"`{source}` has no body text at all, so there is nothing to size a copy from"
+    got = (budget, 0, src_region)
+    for _ in range(12):
+        dst.write_text(text + "\n", encoding="utf-8")
+        got = _nonprobe_budget(dst)
+        assert got[0] == budget, (
+            f"the copy at `{dst}` parses NRS_NONPROBE_BODY_BUDGET = {got[0]} where `{source}` "
+            f"publishes {budget}: sizing the copy moved the bullet that bounds the residue")
+        assert got[2] == src_region, (
+            f"the copy at `{dst}` has a {got[2]:,}-byte probe region where `{source}` has "
+            f"{src_region:,}: the copy lost region text as well as body text, so its residue is not "
+            "the same measurement taken at a different size")
+        residue = got[1] - got[2]
+        if residue == target:
+            return got
+        if residue > target:
+            delta = residue - target
+            assert len(text) - delta >= floor, (
+                f"`{source}` leaves only {len(text) + 1 - floor:,} characters after its "
+                f"`{NRS_PROBE_END}` anchor and this copy has to drop {delta:,} of them to reach "
+                f"budget − {slack:,} = {target:,}. Nothing at or before that anchor may move: it is "
+                "the region the residue subtracts.")
+            text = text[: len(text) - delta].rstrip()
+        else:
+            text = text + _body_pad(target - residue)
+    return got
+
+
+def _nonprobe_legs(control: Path, tmp_path: Path, budget: int, region: int) -> dict[int, bool]:
+    """Append +1,500 and +200 to `control` outside the region, and report which of them tripped.
+
+    The teeth run first and are asserted here, because an arm's verdict means nothing unless the copy
+    grew the way the ceiling counts growth: an append read as part of the probe region leaves the
+    residue where it was and would read as "clears" for the wrong reason, and an append the body ruler
+    under-counts moves the residue by less than the leg's own figure. `{chars: tripped}` comes back for
+    the CALLER to judge, so which published size has to trip, and which has to clear, stays in the node
+    that publishes it.
+    """
+    ctl_budget, ctl_body, ctl_region = _nonprobe_budget(control)
+    assert (ctl_budget, ctl_region) == (budget, region), (
+        f"the control copy `{control}` parses budget {ctl_budget} and region {ctl_region} where the "
+        f"source publishes {budget} and {region}: the copy is not the same instrument at a different "
+        "size")
+    assert len(NRS_NONPROBE_APPEND_LINE) == 100, (
+        f"`NRS_NONPROBE_APPEND_LINE` is {len(NRS_NONPROBE_APPEND_LINE)} characters, not the 100 the "
+        "published legs are assembled from: 15 copies are the +1,500 the ceiling exists to refuse and "
+        "2 are the +200 it must admit, so a line of any other length quietly renames both figures")
+    ctl_text = control.read_text(encoding="utf-8")
+    outcomes: dict[int, bool] = {}
+    for size in (1_500, 200):
+        block = NRS_NONPROBE_APPEND_LINE * (size // len(NRS_NONPROBE_APPEND_LINE))
+        assert len(block) == size, (len(block), size)
+        copy = tmp_path / f"SKILL-plus-{size}.md"
+        copy.write_text(ctl_text + block, encoding="utf-8")
+        got_budget, got_body, got_region = _nonprobe_budget(copy)
+        assert (got_budget, got_region) == (budget, region), (
+            f"the +{size} copy moved a number that should not move: budget {got_budget} vs {budget}, "
+            f"region {got_region} vs {region} — the append is being read as part of the probe region")
+        assert got_body - ctl_body == size, (
+            f"appending {size} chars to `{control}` moved the body by {got_body - ctl_body}: the copy "
+            "is not growing the residue the way the published ceiling counts it")
+        outcomes[size] = (got_body - got_region) > budget
+    return outcomes
+
+
 def test_the_non_probe_body_sits_within_its_published_ratchet():
     """#4880: `skills/nightly-reflection-signals` keeps body − probe region under its own number.
 
@@ -1731,10 +1888,16 @@ def test_the_non_probe_body_sits_within_its_published_ratchet():
     see it was a paragraph.
     """
     budget, body, region = _nonprobe_budget(NRS_SKILL)
-    assert body - region <= budget, (
+    # One measurement, named once, and read by the assert and by its message alike. The wording matters
+    # too: this leg compares with LESS-THAN-OR-EQUAL, and #4947's published absence check greps the
+    # residue's three names followed by that operator, so as written it matched this live ratchet — the
+    # one leg the item exists to KEEP — and reported it as the coupling it removes. Naming the residue
+    # changes what this leg reads off, not what it accepts.
+    residue = body - region
+    assert residue <= budget, (
         f"{NRS_SKILL}: body {body:,} chars minus the probe region's {region:,} bytes leaves a "
-        f"non-probe residue of {body - region:,} — over the published NRS_NONPROBE_BODY_BUDGET = "
-        f"{budget:,} by {body - region - budget:,}. The ratchet refuses growth and never a shrink: "
+        f"non-probe residue of {residue:,} — over the published NRS_NONPROBE_BODY_BUDGET = "
+        f"{budget:,} by {residue - budget:,}. The ratchet refuses growth and never a shrink: "
         "pay for the append in the same commit by rotating a dated probe entry into "
         "`probes-archive.md` verbatim or moving a dated incident verbatim to a sibling of that "
         "folder, and move the number DOWN in the commit that shrinks the body — never up to meet an "
@@ -1749,56 +1912,117 @@ def test_the_non_probe_ratchet_refuses_a_growing_append_and_clears_a_small_one(t
     line: outside the probe region, because that region's `awk` program exits at
     `Write the structured signal report`, and outside the front matter, so the body grows by exactly
     the figure named and the region cannot move.
-    """
-    raw = NRS_SKILL.read_text(encoding="utf-8")
-    budget, body, region = _nonprobe_budget(NRS_SKILL)
-    # A control copy laid down with the same normalisation the append legs get, so their delta is the
-    # append and nothing else. Measured against the live file the same append reads one char long:
-    # the ruler does not count the file's own trailing newline as body, and the append uncovers it.
-    control = tmp_path / "SKILL-control.md"
-    control.write_text(raw.rstrip("\n") + "\n", encoding="utf-8")
-    _cb, ctl_body, _cr = _nonprobe_budget(control)
-    assert body - region < budget, (
-        f"{NRS_SKILL}: the live residue {body - region:,} is already at or over "
-        f"NRS_NONPROBE_BODY_BUDGET = {budget:,}, so no headroom is left here to measure. "
-        "`test_the_non_probe_body_sits_within_its_published_ratchet` names the fold that is owed.")
 
-    # The ruler also drops a trailing run of WHITESPACE, so an append padded at its end reports
-    # FEWER body chars than the bytes it added: nine trailing spaces measured +1,491 against a
-    # 1,500-char append. So the line below is exactly 100 characters with a real character in its
-    # last position before the newline, and every leg is a whole number of such lines — 15 of them
-    # is exactly the 1,500 the clause names, 2 of them exactly the 200 that has to clear.
-    filler = ("# Ceiling probe — prose appended outside the probe section to measure this ratchet "
-              "exactly (#4880).\n")
-    assert len(filler) == 100, len(filler)
-    ctl_text = control.read_text(encoding="utf-8")
-    for target, clears in ((1_500, False), (200, True)):
-        block = filler * (target // len(filler))
-        copy = tmp_path / f"SKILL-{target}.md"
-        copy.write_text(ctl_text + block, encoding="utf-8")
-        n = len(block)
-        got_budget, got_body, got_region = _nonprobe_budget(copy)
-        assert (got_budget, got_region) == (budget, region), (
-            f"the +{n} copy moved a number that should not move: budget {got_budget} vs {budget}, "
-            f"region {got_region} vs {region} — the append is being read as part of the probe region")
-        assert got_body - ctl_body == n, (
-            f"appending {n} chars to the control copy moved the body by {got_body - ctl_body}: the "
-            "copy is not growing the residue the way the published ceiling counts it")
-        assert abs(n - target) <= 40, (
-            f"the {target}-char leg grew the body by {n}: too far from the figure the clause names")
-        residue = got_body - got_region
-        if clears:
-            assert residue <= got_budget, (
-                f"a {n}-char append cleared nothing: {got_body:,} - {got_region:,} = {residue:,} is "
-                f"over NRS_NONPROBE_BODY_BUDGET = {got_budget:,}, so the bound leaves only "
-                f"{budget - (body - region)} chars of room and refuses an ordinary paragraph as "
-                "growth.")
+    #4947 moved that tmp copy off the live skill's slack and onto a figure of its own. It used to be
+    the live text verbatim, pre-asserted to have room, which made the arms measure the tree instead of
+    the ratchet: at the 1,039 chars of room the skill measured on 2026-12-06 the node was green only
+    between a fold of 461 characters and a paragraph of 839, and outside that window it went red while
+    pointing at the ceiling — whose published number `_nonprobe_budget` had just parsed correctly. The
+    control copy now sits at `NRS_NONPROBE_BODY_BUDGET − NRS_NONPROBE_CONTROL_SLACK` (62,000 − 1,000 =
+    61,000 as this is written) however the live file reads, so +200 lands 800 under the ceiling and
+    +1,500 lands 500 over it by construction. What the arms test is the measurement, not the headroom:
+    a copy whose append was read into the region, or whose body grew by less than the leg claims, is
+    what their messages name. `test_the_non_probe_ratchet_arms_hold_whatever_the_source_s_headroom_is`
+    is the failure half of that claim, over sources on both sides of it.
+    """
+    budget, _live_body, region = _nonprobe_budget(NRS_SKILL)
+    control = tmp_path / "SKILL-control.md"
+    _cb, ctl_body, ctl_region = _nonprobe_copy_at_slack(NRS_SKILL, control,
+                                                        NRS_NONPROBE_CONTROL_SLACK)
+    # The figure the arms resolve against, pinned rather than assumed: `_nonprobe_copy_at_slack`
+    # returns the last reading it took, so a copy that could not get there — a tail too short to trim,
+    # a source whose region moved — reaches the legs with a different residue and fails HERE, naming
+    # both numbers, instead of leaving a red arm to speculate about the tree.
+    assert ctl_body - ctl_region == budget - NRS_NONPROBE_CONTROL_SLACK, (
+        f"the control copy `{control}` measures a residue of {ctl_body - ctl_region:,} (body "
+        f"{ctl_body:,} minus region {ctl_region:,}) instead of budget − "
+        f"{NRS_NONPROBE_CONTROL_SLACK:,} = {budget - NRS_NONPROBE_CONTROL_SLACK:,}: the arms below "
+        "would be measuring the live file's headroom again, which is the coupling #4947 exists to cut")
+    tripped = _nonprobe_legs(control, tmp_path, budget, region)
+    assert tripped[1_500], (
+        "a 1,500-char append outside the probe region did NOT trip NRS_NONPROBE_BODY_BUDGET = "
+        f"{budget:,} from a control copy that starts {NRS_NONPROBE_CONTROL_SLACK:,} under it: the leg "
+        f"measured a copy that clears, so either the append was read as region (the teeth above would "
+        "have said so) or the copy did not start where this node says it did. 1,500 is the size the "
+        "ratchet exists to refuse — `7e0498a2e` was +1,468 — and the node below is the arm that proves "
+        "it bites on a source with room to spare.")
+    assert not tripped[200], (
+        f"a 200-char append tripped NRS_NONPROBE_BODY_BUDGET = {budget:,} from a control copy "
+        f"{NRS_NONPROBE_CONTROL_SLACK:,} under it, so the copy finished {NRS_NONPROBE_CONTROL_SLACK - 200:,} "
+        "under the ceiling and still refused: that is an append of two lines, smaller than the smallest "
+        "paragraph the nightly knowledge write appends. Either the ceiling no longer parses to the "
+        "number the legs compared against, or the control copy is not at its published residue.")
+
+
+def test_the_non_probe_ratchet_arms_hold_whatever_the_source_s_headroom_is(tmp_path):
+    """#4947's failure half: the same two legs over a folded, a crossed and the live skill.
+
+    One node reading one live file proves the published sizes land correctly at ONE headroom figure,
+    and nothing else — which is how the coupling outlived the node that had it. Here the source is put
+    on both sides of the ceiling on purpose, by the same builder the control copies use, so nothing here
+    depends on where the live tree happens to sit today:
+
+    * `folded` — trimmed to `budget − 3,000`, the shape of a nightly rotation that folds dated prose
+      into `probes-archive.md`. The live residue sat 1,039 under the budget, so this is 1,961 chars of
+      fold: less than half of what one dated incident line and its blank line can cost the file, and
+      the state in which the OLD node's "+1,500 must trip" arm went red while calling the ceiling a
+      non-ratchet.
+    * `crossed` — grown to `budget + 1,000`, the state
+      `test_the_non_probe_body_sits_within_its_published_ratchet` exists to go red about. The OLD node's
+      "+200 must clear" arm went red here too, blaming the bound for refusing an ordinary paragraph.
+    * `live` — the file as it stands, which is the anchor the other two are compared to.
+
+    For each source the control copy is built at `budget − NRS_NONPROBE_CONTROL_SLACK` — padded for the
+    folded source, trimmed for the crossed one, which is the point: the builder has to work in both
+    directions for the arms to be independent of the headroom — and the selfsame legs run. Three
+    sources, one verdict each: +1,500 trips, +200 clears. The control copy of a source that has crossed
+    the ceiling is a tmp file, so no live skill is folded, grown or damaged to prove this.
+    """
+    budget, live_body, region = _nonprobe_budget(NRS_SKILL)
+    sources = {"live": NRS_SKILL}
+    residues = {"live": live_body - region}
+    for name, slack in (("folded", 3_000), ("crossed", -1_000)):
+        src = tmp_path / f"SKILL-source-{name}.md"
+        _sb, src_body, src_region = _nonprobe_copy_at_slack(NRS_SKILL, src, slack)
+        # Three different places relative to the ceiling, or this node is one claim written three
+        # times: the fold has to land under the control copy's own residue, the crossing at or over
+        # the budget the live leg is supposed to police.
+        assert src_body - src_region == budget - slack, (
+            f"the `{name}` source measures {src_body - src_region:,}, not budget − {slack:,} = "
+            f"{budget - slack:,}, so the comparison below is not the comparison this node names")
+        if slack > NRS_NONPROBE_CONTROL_SLACK:
+            # A fold big enough that the OLD node's trip arm cleared: under the control copy's own
+            # residue, so the +1,500 leg has to climb back over the ceiling from below it.
+            assert src_body - src_region < budget - NRS_NONPROBE_CONTROL_SLACK, (
+                f"the `{name}` source's residue {src_body - src_region:,} is not below the control "
+                f"copy's published {budget - NRS_NONPROBE_CONTROL_SLACK:,}, so it exercises the same "
+                "arm the live source does instead of the folded one this node is about")
         else:
-            assert residue > got_budget, (
-                f"a {n}-char append outside the probe region did NOT trip NRS_NONPROBE_BODY_BUDGET = "
-                f"{got_budget:,}: {got_body:,} - {got_region:,} = {residue:,} still clears it. The "
-                f"bound leaves {got_budget - (body - region):,} chars of room, more than the append "
-                "it exists to refuse (`7e0498a2e` was +1,468), so it is not a ratchet any more.")
+            # A crossing: at or over the budget, where the +200 leg used to call an ordinary
+            # paragraph growth it had to refuse.
+            assert src_body - src_region >= budget, (
+                f"the `{name}` source's residue {src_body - src_region:,} is still under "
+                f"NRS_NONPROBE_BODY_BUDGET = {budget:,}, so it is not the crossed state this leg is "
+                "about and the live source would be proving it twice")
+        sources[name] = src
+        residues[name] = src_body - src_region
+
+    for name, src in sources.items():
+        where = tmp_path / name
+        where.mkdir()
+        control = where / "SKILL-control.md"
+        _cb, ctl_body, ctl_region = _nonprobe_copy_at_slack(src, control,
+                                                            NRS_NONPROBE_CONTROL_SLACK)
+        assert ctl_body - ctl_region == budget - NRS_NONPROBE_CONTROL_SLACK, (
+            f"the `{name}` source (residue {residues[name]:,}) yielded a control copy at "
+            f"{ctl_body - ctl_region:,} instead of budget − {NRS_NONPROBE_CONTROL_SLACK:,} = "
+            f"{budget - NRS_NONPROBE_CONTROL_SLACK:,}: its arms would be measuring that source's "
+            "headroom, which is the coupling #4947 removes")
+        assert _nonprobe_legs(control, where, budget, region) == {1_500: True, 200: False}, (
+            f"the published sizes landed on the wrong side of NRS_NONPROBE_BODY_BUDGET = {budget:,} "
+            f"for the `{name}` source (its own residue {residues[name]:,}, control copy at "
+            f"{ctl_body - ctl_region:,}): +1,500 must trip and +200 must clear, whatever the source's "
+            "headroom — a verdict that moves with the tree is a verdict about the tree")
 
 
 def test_the_non_probe_publication_guards_fire_on_absence_duplication_and_displacement(tmp_path):
