@@ -1113,33 +1113,50 @@ LINE_CITE_RE = re.compile(r"[A-Za-z0-9_/]+\.py:\s*\n?\s*\d+")
 #
 # #4776's owed-check ruled that the GRADED ban stays `.py`-only, and that ruling left a
 # sentence quotable: `skill_lint: LINE_CITE 0` reads as "the corpus has no line cites" while
-# 42 `path.<ext>:<line>` cites sit in 16 served SKILL.md, counted by nothing — 43 the moment
-# before this round's own vault repair deleted the stale `prefs.yaml:20` cite (measured over the
-# same served set `lint()` walks — `skill_roots()` minus `is_quarantined_skill_file`). #4858 settled
+# `path.<ext>:<line>` cites sat in the served SKILL.md, counted by nothing (measured over the
+# same served set `lint()` walks — `skill_roots()` minus `is_quarantined_skill_file`; **50** cites
+# in **19** served SKILL.md on 2026-12-06, the day this block was widened, and 41 in 16 before
+# that widening). #4858 settled
 # that failure shape on the sibling axis: count it, name it, fail nothing. This is that answer
 # moved to the extension axis, and it is deliberately a SEPARATE symbol, because
 # `scripts/automod/vault_round.py` calls `check_line_cites` directly at its commit door: widen
-# `LINE_CITE_RE` instead, and a land touching any of those 16 skills is refused, which is the
+# `LINE_CITE_RE` instead, and a land touching any of the carrying skills is refused, which is the
 # bulk refusal #4776's ruling and #4858's both declined.
 #
+# FIGURES IN THIS BLOCK ARE NOT CARRIED. `test_the_non_py_comment_records_a_taken_decision_with__
+# figures_the_corpus_still_gives` re-derives every number below with a matcher written in the test
+# module and reddens this file if the block contradicts the corpus, which is the only reason a
+# comment is allowed to hold a count. Its instrument is the served set named above, measured
+# 2026-12-06: 50 non-.py line cites in 19 served SKILL.md (14 records exempt), and over every
+# `.md` in the loader's skill roots (siblings and quarantined files included — the wider corpus a
+# ban would meet if it ever grew past SKILL.md) `127.0.0.1:<digits>` 44 times and `.tsv:<digits>`
+# 1 time.
+#
 # The extension set is an ALLOWLIST and its exclusions are as deliberate as its inclusions. An
-# open `.ext:` matcher is unusable here: over the whole served set it also matches
-# `127.0.0.1:8080` 20 times (every one with `ext == '1'`), plus `mmr.lambda: 0` and
-# `temporalDecay.halfLifeDays: 14` — all measured 2026-12-04 by #4875's triage over every
-# served SKILL.md, not just the carrying ones.
-# These seven produce no such noise today — 30 `.md`, 9 `.sh`, 3 `.yaml`, zero
-# `.yml`/`.toml`/`.json`/`.txt` — and they silently drop three classes that ARE cites: `.conf`
-# ×4 (`retention-sweep`'s `supervisord.conf:2`, `voice-mode`'s `tts.conf:49` and
-# `worker.conf:33`), `.ts` ×4 (`ralph-loop`'s `src/main.ts:45`, `service-health-check`'s
-# `config.ts:20`, `system-health-check`'s `config.ts:15`) and `.log` ×2
-# (`supply-chain-inventory-regen`'s `download.log:2` and `:7`). Widening the set is #4776's
-# ruling, still owed, so it is named here rather than quietly taken.
-_NON_PY_LINE_CITE_EXT = r"(?:md|yaml|yml|sh|toml|json|txt)"
+# open `.ext:` matcher is unusable here: it reads `127.0.0.1:8080` as a cite on the `.1` extension
+# (every one of those 44 hits above arrives with `ext == '1'`), plus `mmr.lambda: 0`,
+# `temporalDecay.halfLifeDays: 14` and one `.tsv:` table column, and the `(?![\w-])` tail below is
+# what keeps `report.mdv2:9` and `a.tsv:3` out. The ten classes the set ships — md yaml yml sh
+# toml json txt conf ts log — produce no such noise at all, and their live counts are:
+# md=29 sh=9 yaml=3 conf=4 ts=3 log=2 yml=0 toml=0 json=0 txt=0.
+#
+# #4944 (2026-12-06) TOOK the three classes the first draft's seven silently dropped, on the count each one
+# contributed — an allowlist that discards a shape because nobody weighed it is how the figure
+# under-reports: `conf` 4 cites (`retention-sweep`'s `agent-services/supervisor/supervisord.conf:2`,
+# `voice-mode`'s `agent-tts.conf:49` and `lloyd-agent-worker.conf:33`, `documentation-digester`'s
+# `agent-llm-primary.conf:90`), `ts` 3 (`system-health-check`'s `config.ts:15`,
+# `service-health-check`'s `config.ts:20`, `ralph-loop`'s `src/main.ts:45` — cited at two lines of
+# that skill and deduped to one, which is why an earlier note read `.ts` ×4), and `log` 2
+# (`supply-chain-inventory-regen`'s `download.log:2` and `:7`). That is 9 cites across 7 served
+# SKILL.md with 0 noise hits, and 3 of those 7 carried nothing countable before, which is what
+# moved the published figure from 41/16 to 50/19 — and it left the graded ban untouched, because
+# the two matchers are separate symbols for exactly that reason.
+_NON_PY_LINE_CITE_EXT = r"(?:md|yaml|yml|sh|toml|json|txt|conf|ts|log)"
 
 #: Path class admits `-`, which `LINE_CITE_RE`'s does not, and that difference is a measurement:
-#: over the served set the hyphen is worth 1 cite and 1 skill — 41/15 under a strict
-#: `[A-Za-z0-9_/]+` against the 42/16 this ships, and 42/15 against 43/16 one vault commit
-#: earlier — because `[A-Za-z0-9_/]+` stops at the hyphen and reduces `memory/2026-11-25.md:12` to
+#: over the served set the hyphen is worth 1 cite and 1 skill — 49/18 under a strict
+#: `[A-Za-z0-9_/]+` against the 50/19 this ships, both re-measured 2026-12-06 by the node named
+#: above — because `[A-Za-z0-9_/]+` stops at the hyphen and reduces `memory/2026-11-25.md:12` to
 #: the key `25.md:12` and `signals-latest-2026-10-24-0500.md:80` to `0500.md:80`. A cite keyed
 #: `25.md:12` cannot be classified as a record, so the hyphen is what lets the rule below fire.
 #: `(?![\w-])` is copied from `_INSTR_EXT` above — same tail, different question — so
@@ -1149,10 +1166,12 @@ NON_PY_LINE_CITE_RE = re.compile(
 )
 
 #: Cites that are RECORDS rather than anchors, decided from the cite's own text, never from a
-#: list of skills. Each arm is named with the count it matched over the 42-cite served set this
-#: round measured (43 the moment before this round's own vault repair deleted one), and
+#: list of skills. Each arm is named with the count it matched over the 50-cite served set as
+#: measured 2026-12-06, and
 #: `test_the_published_non_py_count_is_the_corpus_recounted_not_a_carried_number` asserts every
-#: arm still matches at least one live cite — which is how the item's `memory/-` arm would have
+#: arm still matches at least one live cite while
+#: `test_the_non_py_comment_records_a_taken_decision_with_figures_the_corpus_still_gives` pins
+#: each count below to the number the corpus actually gives — which is how the item's `memory/-` arm would have
 #: died: written against a path class that could not reach a hyphen, it matched nothing and
 #: reported a clean rule. The same rule is why the item's `runs/` arm is NOT here: it measured
 #: **0** over the 42, because today's run logs all arrive through `autonomy-runs/` below, and a
@@ -1165,12 +1184,12 @@ NON_PY_LINE_CITE_RE = re.compile(
 #:                             so the cite names one run and nothing else. Overlaps the stamp
 #:                             arm below on every one of those 7, and the planted fixture in
 #:                             `tests/test_skill_lint_gates.py` pins both by exact arm set.
-#:   `\d{4}-\d{2}-\d{2}`     — 6, e.g. `memory/2026-11-25.md:12`. The date in the name is the
+#:   `\d{4}-\d{2}-\d{2}`     — 5, e.g. `memory/2026-11-25.md:12`. The date in the name is the
 #:                             retention key, which is the same argument as above.
 #:   `\d{8}_\d{6}`           — 7: the stamp a run id ends with, so it overlaps the arm above.
 #:   `\blatest-\d`           — 1, `signals-latest-2026-10-24-0500.md:80`: a rolling pointer to
 #:                             the freshest record, so the line it names moves by itself.
-#:   `(?:^|/)memory/`        — 3, e.g. `memory/2026-11-02.md:39`. The daily-note directory,
+#:   `(?:^|/)memory/`        — 2, e.g. `memory/2026-11-02.md:39`. The daily-note directory,
 #:                             named for the class the date arm catches — and reachable only
 #:                             with the hyphenated path class, which is why that class is here.
 #:   `(?:^|/)autonomy/`      — 2, e.g. `autonomy/56-nightly-trajectory-extraction.md:33`. Task
@@ -1178,13 +1197,14 @@ NON_PY_LINE_CITE_RE = re.compile(
 #:                             command's argument, and an archived task is not dispatchable at
 #:                             all (`app/autonomy.py:108`'s scan is non-recursive).
 #:
-#: 15 of the 42 land here, and the counts above sum past 15 because 11 of those 15 match more
+#: 14 of the 50 land here, and the counts above sum past 14 because 10 of those 14 match more
 #: than one arm — a run-log name carries a date inside it. The published K is the UNION, not the
-#: sum. The other 27 do NOT, and publishing that is the point: cross-skill `*/SKILL.md:<n>` cites
+#: sum. The other 36 do NOT, and publishing that is the point: cross-skill `*/SKILL.md:<n>` cites
 #: (`correction-handling`'s 8), `lloyd/USER.md:20`, `architecture/testing.md:30` and the `.sh`
-#: anchors are dated witnesses or real anchors, and whether a dated witness counts as a record
-#: is #4776's ruling, still owed to owed-check. Treating them as exempt here would be the
-#: hand-exemption #4858 refused one axis over.
+#: anchors are dated witnesses or real anchors. #4944 took only the extension-set decision;
+#: whether a dated witness counts as a record is still owed-check's to rule, and the count it
+#: would move is the 36 above — treating them as exempt here would be the hand-exemption #4858
+#: refused one axis over.
 RECORD_CITE_RES: tuple[str, ...] = (
     r"(?:^|/)autonomy-runs/",
     r"\brun_\d+",

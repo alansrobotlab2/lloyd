@@ -1203,15 +1203,26 @@ def test_a_planted_cite_is_reported_as_its_own_category(tmp_path):
 # #4776's owed-check ruled the GRADED ban stays `.py`-only, and #4858 established the answer
 # to "so a green scan is quoted as a clean corpus": count it, name it, fail nothing. This is
 # that precedent moved from the sibling axis to the extension axis. The figures below are what
-# `lint()`'s own served set holds after this round's clause-5 vault repair: **42**
-# `path.<ext>:<line>` cites with ext in md|yaml|yml|sh|toml|json|txt in **16** served SKILL.md,
-# **15** of them classified as records by `RECORD_CITE_RES` and 27 not. It was 43 in 16 the
-# moment before that repair deleted the stale `prefs.yaml:20` cite, and 42 in 15 under a strict
+# `lint()`'s own served set held on 2026-12-06, the day #4944 widened the extension set with
+# conf|ts|log: **50** `path.<ext>:<line>` cites with ext in md|yaml|yml|sh|toml|json|txt|conf|ts|log
+# in **19** served SKILL.md, **14** of them classified as records by `RECORD_CITE_RES` and 36 not.
+# Before that widening it was 41 in 16 with the same 14 records, and 40 in 15 under a strict
 # `[A-Za-z0-9_/]+` path class, which cannot see a hyphen and so reduces
-# `memory/2026-11-25.md:12` to the key `25.md:12`.
+# `memory/2026-11-25.md:12` to the key `25.md:12`. Re-derived by
+# `test_the_published_non_py_count_is_the_corpus_recounted_not_a_carried_number`, never carried.
 
 _OTHER_EXT_FIGURES = re.compile(
     r"(\d[\d,]*) non-\.py line cites in (\d[\d,]*) served SKILL\.md \((\d[\d,]*) records exempt\)")
+
+#: The recount's own matcher, written here rather than borrowed. Clause 4 of #4944: the second
+#: instrument used to call `sl._non_py_line_cites`, so a bug in the shipped pattern moved BOTH
+#: sides of `counted == by_hand` together and the comparison could not see it. This one is a
+#: separate expression of the same shape — path class, extension alternation, and the
+#: `(?![\w-])` tail that keeps `report.tsv:3` out — and only the RECORD rule is still the
+#: shipped one, because the record rule is what is being audited, not the thing auditing it.
+_NON_PY_RECOUNT_RE = re.compile(
+    r"[A-Za-z0-9_/-]+\.(?:md|yaml|yml|sh|toml|json|txt|conf|ts|log)(?![\w-]):\s*\n?\s*\d+"
+)
 
 
 def _line_cite_row(report: str) -> str:
@@ -1470,20 +1481,578 @@ def test_no_record_arm_touches_an_ordinary_anchor():
             "witness class is owed to #4776's ruling and is not this round's to exempt")
 
 
+def _corpus_cites() -> list[str]:
+    """Every non-.py cite this module's OWN matcher finds in the served `SKILL.md` set.
+
+    One read, three uses: the per-arm figures, the per-class figures and the published triple
+    all have to come from the same recount, or the comment is being checked against three
+    slightly different corpora.
+    """
+    return [cite for rec in _live_records()
+            if (Path(rec.directory) / "SKILL.md").is_file()
+            for cite in _recount_cites(
+                (Path(rec.directory) / "SKILL.md").read_text(encoding="utf-8", errors="replace"))]
+
+
+def _figure(root: Path) -> tuple[int, int, int]:
+    """(cites, carrying SKILL.md, records) for a fixture corpus, by the independent recount."""
+    return _non_py_cites_by_hand(_cite_records(root))
+
+
+def test_a_planted_conf_ts_and_log_cite_is_counted_and_refuses_nothing(tmp_path):
+    """Clause 1: the three classes the allowlist dropped are counted now, and still cost nothing.
+
+    Each shape is one the served corpus actually holds — `retention-sweep`'s
+    `agent-services/supervisor/supervisord.conf:2`, `system-health-check`'s `config.ts:15`,
+    `supply-chain-inventory-regen`'s `download.log:2` — written three times rather than once, so
+    the figure is 3 cites and not a dedupe artifact. The second half is the half that decides
+    whether this widening is safe to ship at all: `check_line_cites` is the function
+    `scripts/automod/vault_round.py` calls at its commit door, and it returns nothing for all
+    three, so counting a shape and refusing a land over it stay separate decisions.
+    """
+    root = tmp_path / "skills"
+    _write_skill(root, "counts-three-classes",
+                 "conf `agent-services/supervisor/supervisord.conf:12`\n"
+                 "ts `app/harness/config.ts:3`\n"
+                 "log `lloyd-data/backlog/data/download.log:9`")
+    scan = sl.lint(skill_records=_cite_records(root))
+    rows = scan["line_cite_other_ext"]
+    assert len(rows) == 1, f"the three cites landed in {len(rows)} skill rows, expected 1"
+    assert sum(len(r["cites"]) for r in rows) == 3, (
+        f"the shipped bucket counted {sum(len(r['cites']) for r in rows)} cites, expected 3: "
+        f"{rows[0]['cites']}")
+    assert sum(len(r["records"]) for r in rows) == 0, (
+        "none of these three is a run record, so none may be exempt from the published anchor "
+        "figure")
+    assert _figure(root) == (3, 1, 0), "the independent recount disagrees about the same corpus"
+    assert scan["line_cite"] == [], (
+        "the graded LINE_CITE category is no longer empty, so a counted non-.py cite became an "
+        "offence and both commit doors would refuse it")
+    text = (root / "counts-three-classes" / "SKILL.md").read_text(encoding="utf-8")
+    assert sl.check_line_cites("counts-three-classes", text) == [], (
+        "check_line_cites — the function the gate's commit door calls directly — returned a "
+        "finding for a cite that is only supposed to be counted")
+
+
+def test_the_noise_the_allowlist_exists_to_keep_out_stays_out_after_widening(tmp_path):
+    """Clause 2: the three shapes that are not cites still count zero, with `ts` now in the set.
+
+    `127.0.0.1:8080` is the reason an open `.ext:` matcher is unusable here — it reads as an
+    extension on `.1`, and it occurs 44 times over every `.md` in the loader's skill roots.
+    `a.tsv:3` is that corpus's single `.tsv:` hit: with `ts` now allowed, only the `(?![\\w-])`
+    tail stops the matcher from matching the first two letters of `tsv` and inventing a cite, so
+    this fixture is the proof the tail is load-bearing and not decoration. `app.configure:1` is
+    the attribute-access shape the triage measured (`mmr.lambda: 0`,
+    `temporalDecay.halfLifeDays: 14`). The last assertion puts all four shapes in one line: the
+    real `.conf` cite is counted and none of the noise is.
+    """
+    root = tmp_path / "skills"
+    _write_skill(root, "noise-only",
+                 "listen on `127.0.0.1:8080` for the health probe\n"
+                 "the table column `a.tsv:3` is not a file\n"
+                 "the attribute `app.configure:1` is a call site")
+    scan = sl.lint(skill_records=_cite_records(root))
+    assert scan.get("line_cite_other_ext", []) == [], (
+        f"the widened set counted noise as cites: {scan['line_cite_other_ext']}")
+    assert _figure(root) == (0, 0, 0)
+    assert sl._non_py_line_cites(
+        "see `x.conf:12` not `127.0.0.1:8080` nor `a.tsv:3` nor `app.configure:1`\n"
+    ) == ["x.conf:12"], "the widened matcher reached past the allowlist or past its own tail"
+
+
+def test_the_widening_reaches_the_figure_and_not_the_ban(tmp_path):
+    """Clause 3: three things that must not be confused — the ban, the door and the figure.
+
+    * `LINE_CITE_RE` is what both doors grade, so it must still name `.py` and nothing else: no
+      `conf`, `ts` or `log` may appear in it. And the gate still reaches the ban through exactly
+      one call site, which is the guarantee that keeps a counted figure from becoming a refusal —
+      read out of the gate's own bytes rather than from a docstring.
+    * The widened bucket still reaches the gate's FILTER with zero findings: the filter is the
+      pass-through that turns a cite into a row, so if it started dropping the bucket the report
+      would publish a figure the door never saw.
+    * `supervisord.conf:2` broken across two lines is counted ONCE, with the collapsed span as
+      its key — the same whole-file contract the `.py` ban has always had, so a wrapped cite
+      cannot inflate the published count.
+    """
+    assert ".py" in sl.LINE_CITE_RE.pattern, "the graded ban no longer names .py at all"
+    for cls in ("conf", "ts", "log"):
+        assert f".{cls}" not in sl.LINE_CITE_RE.pattern.replace(".py", ""), (
+            f"{cls} reached LINE_CITE_RE, so a land touching a {cls} cite is now refused")
+    gate_src = (ROOT / "scripts" / "automod" / "vault_round.py").read_text(encoding="utf-8")
+    assert gate_src.count("check_line_cites(") == 1, (
+        f"the gate calls the ban from {gate_src.count('check_line_cites(')} places, not 1: the "
+        "single-surfaced guarantee this whole design rests on is gone")
+
+    body = "see `agent-services/supervisor/supervisord.conf:\n2` for the program list"
+    assert sl._non_py_line_cites(body) == ["agent-services/supervisor/supervisord.conf:2"], (
+        "a cite broken across a newline did not collapse to one whole key: it is the same "
+        "whole-file read the ban has always had, and a line-at-a-time matcher finds nothing here")
+    root = tmp_path / "skills"
+    _write_skill(root, "wrapped-cite", body)
+    assert _figure(root) == (1, 1, 0)
+    scan = sl.lint(skill_records=_cite_records(root))
+    assert sum(len(r["cites"]) for r in scan["line_cite_other_ext"]) == 1, (
+        "the wrapped .conf cite reached the figure as something other than one cite")
+    assert sl.unlisted_line_cite_findings(scan) == [], (
+        "the gate's filter — the function that turns the scan into land-refusing findings — "
+        f"picked up the widened bucket: {sl.unlisted_line_cite_findings(scan)}")
+
+
+def test_the_recount_instrument_no_longer_borrows_the_shipped_matcher():
+    """Clause 4's independence, pinned at the source because an agreement cannot prove it.
+
+    Two instruments that call the same function agree, and they agree for the worst possible
+    reason: until this round `_non_py_cites_by_hand` called `sl._non_py_line_cites`, so a bug in
+    that one pattern moved BOTH sides of `counted == by_hand` together and the comparison could
+    not see it — the shipped figure and its check were the same code. So this asserts the
+    property that makes that comparison worth running: the recount counts through
+    `_recount_cites`, its pattern is a different object that still describes the same shape, and
+    the instrument's own source never names the function it used to borrow. The four-shape table
+    at the end puts both expressions on the same strings, so "independent" cannot quietly mean
+    "wrong in a different direction".
+    """
+    import ast
+    import inspect
+
+    fn = ast.parse(inspect.getsource(_non_py_cites_by_hand)).body[0]
+    # The docstring NAMES the function this node forbids, because the whole point of it is
+    # that the borrow used to be there. Only the executable statements are under test.
+    body = "\n".join(
+        ast.unparse(s) for s in fn.body
+        if not (isinstance(s, ast.Expr) and isinstance(s.value, ast.Constant)
+                and isinstance(s.value.value, str)))
+    assert "_non_py_line_cites" not in body, (
+        "the recount calls the shipped matcher again, so one bug there moves both sides of the "
+        "published-figure comparison together")
+    assert "_recount_cites" in body, "the recount no longer uses this module's own matcher"
+    # `re` caches by pattern string, so `is not` between two identical patterns is always
+    # False and would be a lie to assert. Independence is the separate SOURCE expression
+    # above plus the pattern equality below: same shape, two definitions, one bug cannot
+    # move both.
+    assert _NON_PY_RECOUNT_RE.pattern == sl.NON_PY_LINE_CITE_RE.pattern, (
+        "the recount's pattern no longer describes the same shape, so it stopped being a second "
+        "read of the same quantity")
+    for text, expected in (("see `x.conf:12`\n", 1), ("see `y.ts:3`\n", 1),
+                           ("see `z.log:9`\n", 1), ("listen on `127.0.0.1:8080`\n", 0),
+                           ("column `a.tsv:3`\n", 0), ("`app.configure:1`\n", 0)):
+        assert len(_recount_cites(text)) == len(sl._non_py_line_cites(text)) == expected, text
+
+
+def _comment_above(src: str, anchor: str) -> str:
+    """The contiguous `#` lines immediately above `anchor`, as one string.
+
+    Walks back from the definition and stops at the first line that is neither a comment nor
+    the blank line this file leaves above a constant, so the region is the block that documents
+    the symbol and not the whole preamble before it.
+    """
+    at = src.index(anchor)
+    out: list[str] = []
+    for line in reversed(src[:at].splitlines(keepends=True)):
+        if line.startswith("#"):
+            out.insert(0, line)
+            continue
+        if line.strip() == "" and out:
+            continue
+        break
+    return "".join(out)
+
+
+def _non_py_comment() -> tuple[str, str]:
+    """The two figure-bearing comment regions of `scripts/skill_lint.py`, verbatim.
+
+    The first is the non-`.py` region: every contiguous comment block above
+    `_NON_PY_LINE_CITE_EXT` and above `NON_PY_LINE_CITE_RE`, which together carry the extension
+    list, the per-class counts, the noise counts and the hyphen trade. The second is the
+    `RECORD_CITE_RES` header, which carries the per-arm counts and the record/anchor split. Read
+    out of the module's own bytes, the way
+    `test_the_preamble_publishes_the_numbers_the_table_actually_holds` reads the ban's preamble: a
+    figure in a comment is only checkable if the check reads the comment instead of a copy.
+    """
+    src = Path(sl.__file__).read_text(encoding="utf-8")
+    ext = _comment_above(src, "\n_NON_PY_LINE_CITE_EXT = ") + _comment_above(
+        src, "\nNON_PY_LINE_CITE_RE = re.compile(")
+    rec = _comment_above(src, "\nRECORD_CITE_RES: tuple")
+    return ext, rec
+
+
+def _live_non_py_figures() -> dict:
+    """Every figure those two regions publish, measured by this module's own reads.
+
+    The cite set comes from `_recount_cites` — never the shipped matcher — over the served
+    `SKILL.md` files the loader's own records name. The noise set is wider on purpose: every
+    `.md` under `skill_roots()`, which is the corpus an open matcher would actually meet if the
+    counted set ever grew past `SKILL.md`, and the scope the comment names beside its numbers.
+    """
+    from agent_mcp.skills import skill_roots
+
+    classes = ("md", "yaml", "yml", "sh", "toml", "json", "txt", "conf", "ts", "log")
+    alt = "|".join(classes)
+    strict_rx = re.compile(r"[A-Za-z0-9_/]+\.(?:" + alt + r")(?![\w-]):\s*\n?\s*\d+")
+    old_rx = re.compile(r"[A-Za-z0-9_/-]+\.(?:md|yaml|yml|sh|toml|json|txt)(?![\w-]):"
+                        r"\s*\n?\s*\d+")
+    new_rx = re.compile(r"\.(?:conf|ts|log)(?![\w-]):\s*\n?\s*\d+")
+    per_class = dict.fromkeys(classes, 0)
+    strict = [0, 0]
+    old = [0, 0]
+    published = [0, 0, 0]
+    multi_arm = 0
+    new_cites = new_carrying = joined = 0
+    for rec in _live_records():
+        skill_file = Path(rec.directory) / "SKILL.md"
+        if not skill_file.is_file():
+            continue
+        text = skill_file.read_text(encoding="utf-8", errors="replace")
+        found = _recount_cites(text)
+        if found:
+            published[0] += len(found)
+            published[1] += 1
+            records = [c for c in found if sl._record_cite_arms(c)]
+            published[2] += len(records)
+            multi_arm += sum(1 for c in records if len(sl._record_cite_arms(c)) > 1)
+        for cite in found:
+            per_class[cite.rsplit(".", 1)[-1].split(":")[0]] += 1
+        # Counted out of `found`, not the file: one cite can be cited twice
+        # (`ralph-loop`'s `src/main.ts:45` sits at two lines of that skill), and
+        # the published figure counts a cite once per file, so the widening's own
+        # number has to be measured on that same basis.
+        mine = [c for c in found if new_rx.search(c)]
+        new_cites += len(mine)
+        new_carrying += 1 if mine else 0
+        joined += 1 if mine and not old_rx.findall(text) else 0
+        strict_found = {"|".join(m.group(0).replace("$", "").split())
+                        for m in strict_rx.finditer(text)} - {"|"}
+        old_found = {"|".join(m.group(0).replace("$", "").split())
+                     for m in old_rx.finditer(text)} - {"|"}
+        strict[0] += len(strict_found)
+        strict[1] += 1 if strict_found else 0
+        old[0] += len(old_found)
+        old[1] += 1 if old_found else 0
+    ip = tsv = 0
+    for root in skill_roots():
+        for doc in Path(root).rglob("*.md"):
+            doc_text = doc.read_text(encoding="utf-8", errors="replace")
+            ip += len(re.findall(r"127\.0\.0\.1:\d", doc_text))
+            tsv += len(re.findall(r"\.tsv:\d", doc_text))
+    cites = _corpus_cites()
+    return {"published": tuple(published), "anchors": published[0] - published[2],
+            "multi_arm": multi_arm, "per_class": per_class, "strict": tuple(strict),
+            "old": tuple(old), "new_cites": new_cites, "new_carrying": new_carrying,
+            "joined": joined, "ip": ip, "tsv": tsv,
+            "arms": [sum(1 for c in cites if re.search(arm, c)) for arm in sl.RECORD_CITE_RES]}
+
+
+def _flat_comment(region: str) -> str:
+    """A comment region with its `#`s stripped and its whitespace collapsed onto one line.
+
+    The file wraps its prose mid-phrase — `cites in` then `# **19** served` — so a figure that is
+    plainly present is invisible to any pattern written against lines. Every figure check below
+    runs on this flattening, and the teeth test flattens its own mutant the same way, so "the
+    comment states no such figure" can only mean the figure is really absent.
+    """
+    return " ".join(re.sub(r"(?m)^#\s?", "", region).split())
+
+
+def _stated_figures(ext_flat: str, rec_flat: str) -> dict:
+    """Every figure the two comment regions publish, parsed from the flattened text.
+
+    The two regions are parsed separately and their figures kept apart on purpose: the extension
+    block and the `RECORD_CITE_RES` header publish different numbers, so one undifferentiated
+    sweep reports the record header's arm counts as missing from the extension block — a false
+    red about a comment that is already right. A figure its region does not state comes back
+    `None`, which is how the caller distinguishes absent from wrong.
+    """
+    def grab(pattern: str, flat: str) -> tuple[int, ...] | None:
+        found = re.search(pattern, flat)
+        return (None if found is None
+                else tuple(int(g.replace(",", "")) for g in found.groups()))
+
+    counts = re.search(r"(?:^| )((?:[a-z]+=-?\d+ ?)+[a-z]+=-?\d+)\.", ext_flat)
+    named = re.search(r"the set ships — ([a-z ]+?) —", ext_flat)
+    return {
+        "published": grab(r"(\d+) non-\.py line cites in (\d+) served SKILL\.md "
+                          r"\((\d+) records exempt\)", ext_flat),
+        "bold": grab(r"\*\*(\d+)\*\* cites in \*\*(\d+)\*\* served SKILL\.md on "
+                     r"\d{4}-\d{2}-\d{2}, the day this block was widened, and (\d+) in (\d+) "
+                     r"before", ext_flat),
+        "noise": grab(r"`127\.0\.0\.1:<digits>` (\d+) times and `\.tsv:<digits>` (\d+) time",
+                      ext_flat),
+        "widening": grab(r"That is (\d+) cites across (\d+) served SKILL\.md with (\d+) noise "
+                         r"hits, and (\d+) of those", ext_flat),
+        "hyphen_worth": grab(r"the hyphen is worth (\d+) cite and (\d+) skill", ext_flat),
+        "strict": grab(r"(\d+)/(\d+) under a strict", ext_flat),
+        "ships": grab(r"against the (\d+)/(\d+) this ships", ext_flat),
+        "classes": None if named is None else tuple(named.group(1).split()),
+        "per_class": None if counts is None else {
+            key: int(val) for key, val in (p.split("=") for p in counts.group(1).split())},
+        # One figure per shipped arm, looked up by the arm's OWN text rather than by a
+        # positional sweep: two of the seven arm lines give their count as `— 7: the stamp …`
+        # or `— 1, \`signals-…\``, not `— N, e.g.`, so a pattern keyed on the gloss would
+        # silently drop them and then report 5 figures for 7 arms. Keying on the arm text also
+        # means an arm that is renamed loses its figure lookup, which is the failure we want.
+        "arms": tuple(int(a) for a in (_arm_figure(rec_flat, arm) for arm in sl.RECORD_CITE_RES)
+                      if a is not None),
+        "record_split": grab(r"(\d+) of the (\d+) land here", rec_flat),
+        "multi_arm": grab(r"(\d+) of those (\d+) match more", rec_flat),
+        "anchors": grab(r"The other (\d+) do NOT", rec_flat),
+    }
+
+
+def _arm_figure(rec_flat: str, arm: str) -> int | None:
+    """The count the record-rule header publishes beside one arm's own pattern text.
+
+    `None` when the header states no figure for that arm, which the caller counts as a missing
+    figure rather than a zero — the difference matters, because a deleted count is a rot signal
+    and a 0 is a claim that the arm matches nothing.
+    """
+    found = re.search(re.escape(f"`{arm}`") + r" — (\d+)[,:]", rec_flat)
+    return None if found is None else int(found.group(1))
+
+
+def _figure_problems(ext_comment: str, rec_comment: str) -> list[str]:
+    """Where the two comment regions contradict each other, their own matcher, or arithmetic.
+
+    This is the corpus-free half of the check, and it is the half that catches the rot this block
+    is famous for: a figure parked beside an open sentence goes unread, and once two figures in
+    the same block disagree the block is describing a corpus nobody measured. Everything here is
+    decidable from the comment's own text plus `_NON_PY_LINE_CITE_EXT`, so it grades in any
+    environment — including one where the vault the published figure was measured over cannot be
+    reached. Whether those figures match the live corpus is the other node's question, and that
+    one is marked `live_vault`.
+    """
+    stated = _stated_figures(_flat_comment(ext_comment), _flat_comment(rec_comment))
+    shipped = tuple(sl._NON_PY_LINE_CITE_EXT.removeprefix("(?:").removesuffix(")").split("|"))
+    out: list[str] = []
+
+    missing = [k for k, v in stated.items() if not v]
+    if missing:
+        out.append(f"figures the comment does not state: {sorted(missing)}")
+        return out
+    if stated["classes"] != shipped:
+        out.append(f"classes: comment {stated['classes']}, matcher {shipped}")
+    if set(stated["per_class"]) != set(shipped):
+        out.append(f"per-class figures cover {sorted(stated['per_class'])}, matcher ships "
+                   f"{sorted(shipped)}")
+        return out
+
+    cites, skills, records = stated["published"]
+    total = sum(stated["per_class"][c] for c in shipped)
+    if total != cites:
+        out.append(f"per-class counts sum to {total}, the published cite count is {cites}")
+    widened = sum(stated["per_class"][c] for c in ("conf", "ts", "log"))
+    if widened != stated["widening"][0]:
+        out.append(f"conf+ts+log is {widened}, the widening sentence claims "
+                   f"{stated['widening'][0]}")
+    if stated["widening"][3] > stated["widening"][1]:
+        out.append(f"{stated['widening'][3]} newly-carrying skills cannot exceed the "
+                   f"{stated['widening'][1]} the widening covers")
+    if stated["widening"][2] != 0:
+        out.append(f"the widening reports {stated['widening'][2]} noise hits, and a non-zero "
+                   f"figure there means the allowlist no longer excludes its own counterexamples")
+    before_cites, before_skills = stated["bold"][2], stated["bold"][3]
+    if before_cites + widened != cites:
+        out.append(f"before {before_cites} + widened {widened} != published {cites}")
+    if before_skills + stated["widening"][3] != skills:
+        out.append(f"before {before_skills} + {stated['widening'][3]} newly-carrying != "
+                   f"published {skills}")
+    if stated["bold"][:2] != (cites, skills):
+        out.append(f"the bolded figure {stated['bold'][:2]} is not the rendered figure "
+                   f"{(cites, skills)}")
+    if stated["ships"] != (cites, skills):
+        out.append(f"the hyphen paragraph ships {stated['ships']}, the rendered figure is "
+                   f"{(cites, skills)}")
+    if (cites - stated["strict"][0], skills - stated["strict"][1]) != stated["hyphen_worth"]:
+        out.append(f"strict {stated['strict']} vs shipped {(cites, skills)} is worth "
+                   f"{(cites - stated['strict'][0], skills - stated['strict'][1])}, the comment "
+                   f"says {stated['hyphen_worth']}")
+    if stated["noise"][1] < 1:
+        out.append("the `.tsv:` noise figure is 0, and the `(?![\\w-])` tail's only witness in "
+                   "the served corpus is that one hit — with `ts` allowed, a corpus that reports "
+                   "no `.tsv:` is a corpus that was not walked")
+    if stated["record_split"] != (records, cites):
+        out.append(f"'{stated['record_split'][0]} of the {stated['record_split'][1]}' contradicts "
+                   f"the published {records} records in {cites} cites")
+    if stated["multi_arm"][1] != records or stated["multi_arm"][0] > records:
+        out.append(f"'{stated['multi_arm'][0]} of those {stated['multi_arm'][1]} match more' is "
+                   f"not a subset of the {records} records")
+    if stated["anchors"] != (cites - records,):
+        out.append(f"'the other {stated['anchors'][0]}' is not cites minus records "
+                   f"({cites - records})")
+    arms = stated["arms"]
+    if len(arms) != len(sl.RECORD_CITE_RES):
+        out.append(f"{len(arms)} arm figures for {len(sl.RECORD_CITE_RES)} arms")
+    elif any(a < 1 for a in arms):
+        out.append(f"a record arm matches nothing on the corpus the comment describes: {arms} — "
+                   f"it should be deleted, not left to imply a rule that never fires")
+    elif not max(arms) <= records <= sum(arms):
+        out.append(f"the union {records} must sit between the largest arm {max(arms)} and the "
+                   f"sum {sum(arms)}")
+    return out
+
+
+def test_the_non_py_comment_records_a_taken_decision_and_ties_to_its_own_counts():
+    """Clause 5a: the block records a DECISION, and its numbers cannot contradict one another.
+
+    Both halves are read out of the module's own bytes — a figure in a comment is only checkable
+    if the check reads the comment instead of a copy of it.
+
+    *The decision half.* The extension region must carry `#4944 (2026-12-06) TOOK` and must
+    contain no `still owed` sentence about the set: the block used to end BOTH of its
+    load-bearing sentences that way, which is the failure mode this module keeps having, because
+    a parked question is a sentence nobody re-reads. The record header must still say its own
+    ruling is owed — this round took only the extension-set decision, and the premise #4875
+    proposed the dated-witness ruling from (`lloyd/USER.md:20` rotted) measured FALSE at triage,
+    so claiming that one here would be a decision resting on a refuted figure.
+
+    *The figures half.* The classes named in the comment must be the classes the matcher ships,
+    every shipped class must carry a figure, and the figures must tie to each other and to their
+    own arithmetic: per-class counts summing to the published cite count, conf+ts+log equal to the
+    widening's own total, before-plus-newly-carried equal to the published pair, the strict-path
+    pair short of the shipped pair by exactly the worth the comment claims, `X of the Y land here`
+    and `The other Z` consistent with the published triple, the record arms all alive with their
+    union between the biggest arm and the sum, and a non-zero `.tsv:` hit — that single hit is the
+    only witness that the `(?![\\w-])` tail is load-bearing now that `ts` is allowed.
+
+    Those checks need no corpus, which is the point: a self-contradictory comment is decidable
+    from its own text, so this node grades wherever the suite runs — including a gate environment
+    where the vault the published figure was measured over is redirected and unreachable. The
+    live-corpus comparison is `live_vault` for exactly that reason and lives in
+    `test_the_non_py_comment_figures_are_the_ones_the_live_corpus_gives`.
+
+    The teeth: one digit changed in a copy of the comment has to make the same check complain.
+    """
+    ext_comment, rec_comment = _non_py_comment()
+    assert "#4944 (2026-12-06) TOOK" in ext_comment, (
+        "the widening is not recorded as a decision naming the item and date that took it")
+    assert "still owed" not in ext_comment, (
+        "the extension-set block parks a ruling in an open sentence again instead of recording "
+        "the decision #4944 took")
+    assert "still owed" in rec_comment, (
+        "the dated-witness ruling must stay visibly OPEN: its premise measured false at triage, "
+        "so the sentence keeping it owed-check's is the honest one")
+    assert _figure_problems(ext_comment, rec_comment) == [], \
+        _figure_problems(ext_comment, rec_comment)
+
+    # Teeth, one mutant per KIND of tie, so no check in `_figure_problems` is vacuous: a figure
+    # that contradicts the sum, the arithmetic, the arm roster, the matcher's own class list, or
+    # the tail's only witness. Each mutant is asserted to have applied, so a rewording that drops
+    # one of these strings fails here instead of quietly removing a check.
+    # Teeth, one mutant per KIND of tie, so no check in `_figure_problems` is vacuous: a figure
+    # that contradicts the sum, the arithmetic, the arm roster, the matcher's own class list, or
+    # the tail's only witness. Each mutant is asserted to have APPLIED, so a rewording that drops
+    # one of these anchor strings fails here instead of quietly deleting a check. `"ext"`/`"rec"`
+    # is which comment region the anchor lives in.
+    mutants = [
+        ("per-class figure contradicting the cite sum", "ext", "md=29", "md=99"),
+        ("published count contradicting the per-class sum", "ext",
+         "50 non-.py line cites", "48 non-.py line cites"),
+        ("widening total contradicting conf+ts+log", "ext",
+         "That is 9 cites", "That is 11 cites"),
+        ("strict-path pair contradicting the hyphen worth", "ext",
+         "49/18 under a strict", "50/18 under a strict"),
+        ("record split contradicting the published triple", "rec",
+         "14 of the 50 land here", "16 of the 50 land here"),
+        ("anchors-left contradicting cites minus records", "rec",
+         "The other 36 do NOT", "The other 20 do NOT"),
+        ("an arm figure deleted from the roster", "rec",
+         "`\\blatest-\\d`           — 1,", "`\\blatest-\\d`           — ,"),
+        ("the tail's only noise witness zeroed", "ext",
+         "`.tsv:<digits>`\n# 1 time", "`.tsv:<digits>`\n# 0 time"),
+        ("a class dropped from the named list", "ext",
+         "md yaml yml sh\n# toml json txt conf ts log", "md yaml yml sh\n# toml json txt conf ts"),
+    ]
+    for label, region, needle, repl in mutants:
+        regions = {"ext": ext_comment, "rec": rec_comment}
+        assert needle in regions[region], f"{label}: anchor text {needle!r} is gone from {region}"
+        regions[region] = regions[region].replace(needle, repl, 1)
+        assert _figure_problems(regions["ext"], regions["rec"]), (
+            f"{label}: the check certifies it anyway")
+
+
+@pytest.mark.live_vault
+def test_the_non_py_comment_figures_are_the_ones_the_live_corpus_gives():
+    """Clause 5b: those figures are the ones the LIVE served corpus gives, today.
+
+    Reads the served `SKILL.md` set file by file with this module's own matcher — never the
+    shipped one, because a check that re-uses the pattern it is checking certifies nothing, which
+    is also why `_non_py_cites_by_hand` holds its own — and compares every stated figure with what
+    the walk counted. Measured 2026-12-06: 50 cites / 19 carrying files / 14 records, 36 left over
+    as anchors, 9 conf|ts|log cites over 7 files with 3 of those newly carrying, the strict-path
+    class at 49/18, and 44 `127.0.0.1:<digits>` plus 1 `.tsv:<digits>` over every `.md` under the
+    loader's skill roots.
+
+    `live_vault` because the answer is a property of this machine's vault, which no round under
+    test controls (pytest.ini): redirected to an empty corpus the recount returns 0/0/0, and the
+    comment would then look false when it is not. The guard below says so out loud instead of
+    reporting a contradiction about a corpus that was never walked, and it names the roots so a
+    reader can tell which tree was measured.
+    """
+    from agent_mcp.skills import skill_roots
+
+    live = _live_non_py_figures()
+    assert live["published"][1] >= 15, (
+        f"the recount found {live['published'][1]} carrying SKILL.md over "
+        f"{[str(r) for r in skill_roots()]}: that is not the served corpus the published figure "
+        f"is measured over, so nothing here can be compared")
+    stated = _stated_figures(*(_flat_comment(r) for r in _non_py_comment()))
+    expected = {
+        "published": live["published"],
+        "bold": live["published"][:2] + live["old"],
+        "noise": (live["ip"], live["tsv"]),
+        "widening": (live["new_cites"], live["new_carrying"], 0, live["joined"]),
+        "strict": live["strict"],
+        "ships": live["published"][:2],
+        "hyphen_worth": (live["published"][0] - live["strict"][0],
+                         live["published"][1] - live["strict"][1]),
+        "per_class": live["per_class"],
+        "arms": tuple(live["arms"]),
+        "record_split": (live["published"][2], live["published"][0]),
+        "multi_arm": (live["multi_arm"], live["published"][2]),
+        "anchors": (live["anchors"],),
+    }
+    # `classes` is not a measured figure: it is the set the matcher ships, and
+    # `_figure_problems` already ties the comment's list to it. The rest must equal the walk.
+    assert {k: v for k, v in stated.items() if k != "classes"
+            and v != expected[k]} == {}, (
+        {k: (stated[k], expected[k]) for k, v in stated.items()
+         if k != "classes" and v != expected[k]})
+
+def _recount_cites(text: str) -> list[str]:
+    """Non-.py line cites in one file, counted by this module's OWN matcher.
+
+    The key is normalised the same way the shipped one normalises it (strip the `$` the
+    markdown can carry, collapse the whitespace a wrapped cite breaks on, dedupe
+    first-occurrence), and that equivalence is the point: two independent expressions of the
+    same shape have to agree, while a bug inside either one makes them disagree.
+    """
+    out: list[str] = []
+    seen: set[str] = set()
+    for match in _NON_PY_RECOUNT_RE.finditer(text):
+        key = "".join(match.group(0).replace("$", "").split())
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(key)
+    return out
+
+
 def _non_py_cites_by_hand(records) -> tuple[int, int, int]:
     """(cites, served SKILL.md, records) recounting a corpus file by file.
 
-    A second instrument on purpose: `lint()` reaches the files through its own walk of the
-    skill records, so a recount that re-called the walk would only agree with itself. This
-    one opens the one file each record names and counts with the shipped matcher, which is
-    the matcher whose figure is actually published.
+    A second instrument in both senses, which is what #4944 clause 4 asked for. `lint()`
+    reaches the files through its own walk of the skill records, so a recount that re-called
+    the walk would only agree with itself; and until this round the recount called
+    `sl._non_py_line_cites`, so it was independent of the WALK only — one bug in that shipped
+    pattern moved both sides of `counted == by_hand` together and the comparison could not see
+    it. It now counts with `_NON_PY_RECOUNT_RE`, written in this module. Only the RECORD rule is
+    still borrowed: the record rule is what the figure is claimed about, and the instrument
+    auditing a published count has no business re-deciding its own exemption rule.
     """
     cites = skills = exempt = 0
     for rec in records:
         skill_file = Path(rec.directory) / "SKILL.md"
         if not skill_file.is_file():
             continue
-        found = sl._non_py_line_cites(skill_file.read_text(encoding="utf-8", errors="replace"))
+        found = _recount_cites(skill_file.read_text(encoding="utf-8", errors="replace"))
         if not found:
             continue
         cites += len(found)
