@@ -3435,15 +3435,78 @@ def run_side_copy_route(name: str, *, swap: bool, dry_run: bool, as_json: bool) 
 #: fires past it is a DETACHED launch rather than a note to a person.
 SCHEDULED_BUILD_BUDGET_S = 2400
 
-#: The one committed measurement of a WHOLE fresh side-copy build on this corpus, and the
-#: vectors it covered: 4,272.0 s at 78,980 live vectors = 0.054089642947581666 s per vector.
-#: Transcribed on 2026-11-24 from the route's own artifact,
-#: `~/lloyd-data/_pipeline/reflection/qmd-side-copy-rebuild-20261108-2026-11-08T050033.json`
-#: (`elapsed_s`, `side_after.vectors_live`) — that file is runtime data under the retention
-#: sweep, so the figure lives here rather than in a fixture, the way the two committed
-#: 2026-10 hand builds (2149.8 s, 2197.0 s) live in `tests/fixtures/`. It is a RATE, not a
-#: duration, because the corpus grows ~1,000 vectors a night: 91,791 live on 2026-11-24,
-#: which prices a fresh rebuild at 4,964.9 s against a 2,400 s budget.
+#: The two dated measurements of a build over N PENDING HASHES, each naming its own date,
+#: its own count and its own elapsed seconds, which is what `fresh_build_projection` prices
+#: a fresh build from (#4957). Pending hashes are the driver because the build's `embed` legs
+#: cost per hash, not per live vector: the 2026-11-08 build printed
+#: `update rc=0 in 40s (10313 unique hashes need vectors)` and finished at 4,272.0 s with
+#: 10,349 documents on the copy (`side_after.documents`, so the printed count and the finished
+#: copy agree to 99.6%), and the 2026-11-28 build-route invocation printed
+#: `update rc=0 in 4s (7474 unique hashes need vectors)` over `embed #1 ... in 1803s` /
+#: `embed #2 ... in 164s` / `cleanup rc=0 in 18s` and reported `elapsed_s: 2026.2`.
+#:
+#: Labelled by route, because only one of them is a fresh build: the 2026-11-08 one is the
+#: fresh `rebuild-20261108` witness committed at
+#: `backlog/data/qmd-side-copy-rebuild-20261108-2026-11-08T050033.json` (a `wc -l -c` on those
+#: bytes answers `69 1830`), and the 2026-11-28 one is an invocation over a copy minted the
+#: previous evening, so it is a build-route invocation over N pending hashes and must never be
+#: quoted as a fresh build. The runtime file is under the retention sweep, so the figures live
+#: here rather than in a fixture, the way the two committed 2026-10 hand builds (2149.8 s,
+#: 2197.0 s) live in `tests/fixtures/`.
+#:
+#: The rate a projection uses is the MEAN of these two, computed from the pairs below and
+#: never transcribed as a constant: they disagree by 1.53x (0.2711 vs 0.4142 s/hash) and no
+#: third large witness exists to choose between them, so the figure that prices a bound is
+#: shown as the mid-point of what has actually been measured, with both endpoints printed
+#: beside it. The band is regime-specific and this rate must never be applied to a small
+#: count: sub-500-hash top-ups measured 0.599-1.189 s/hash (33 hashes cost 1.076 each, 3
+#: hashes 3.833), which is fixed overhead dominating, and the projection is priced on the
+#: FRESH branch only, where the pending count is always ~the whole corpus.
+SIDE_COPY_BUILD_HASH_WITNESSES = (
+    {"date": "2026-11-28", "hashes_pending": 7_474, "elapsed_s": 2026.2,
+     "route": "a build-route invocation over a copy minted the previous evening"},
+    {"date": "2026-11-08", "hashes_pending": 10_313, "elapsed_s": 4272.0,
+     "route": "the fresh rebuild-20261108 build"},
+)
+
+#: The two legs of a build whose cost does not scale with the hash count, carried as measured
+#: ranges with their dates and NOT added to a projection: the elapsed seconds above are whole
+#: build durations that already contain them (the 2026-11-28 witness's own action lines sum to
+#: 1,989 s inside its 2,026.2 s, and the 2026-11-08 one leaves 69 s between its action lines
+#: and its `elapsed_s`). They are here so a reader can see how much of a small projection is
+#: floor: across the 23 route reports that printed a pending count, `update` spans 2-47 s (47 s
+#: is the 2026-10-05 build) and `cleanup` spans 8-26 s, though neither of the two witnesses
+#: above is a clean pair — the 2026-11-08 build printed no `cleanup rc=` line at all.
+SIDE_COPY_BUILD_OVERHEAD_S = {
+    "update": {"min_s": 2, "max_s": 47, "measured": "23 route reports, 2026-10-05 to 2026-11-28"},
+    "cleanup": {"min_s": 8, "max_s": 26, "measured": "the same 23 reports"},
+}
+
+#: Which regime the witnesses above were measured in, and the figures that are deliberately
+#: NOT in the band. Re-derived 2026-12-07 over all 23 route reports under
+#: `~/lloyd-data/_pipeline/reflection/` that printed a pending count: the five LARGE ones
+#: (6,933 / 7,040 / 7,474 / 9,694 / 10,313 hashes) span 0.2711-0.4142 s/hash, while top-ups
+#: under 500 hashes span 0.599-1.189 s/hash. A fresh build's pending count is always ~the whole
+#: corpus, so the large-build band is the one that prices one; this record is here so the
+#: small-count end of that 4x spread is never applied to a fresh projection.
+SIDE_COPY_BUILD_HASH_REGIME_S = {
+    "large_min_hashes": 6_933,
+    "large_min_hash_rate": 0.2711,
+    "large_max_hash_rate": 0.4142,
+    "small_max_hashes": 500,
+    "small_min_hash_rate": 0.599,
+    "small_max_hash_rate": 1.189,
+}
+
+#: The FALLBACK price, used only when this run measured no pending-hash count at all: the one
+#: committed measurement of a whole fresh build divided by the LIVE VECTORS it sat on —
+#: 4,272.0 s at 78,980 live vectors = 0.054089642947581666 s per vector, transcribed on
+#: 2026-11-24 from the same 2026-11-08 artifact (`elapsed_s`, `side_after.vectors_live`).
+#: It is labelled a fallback in every string the projection prints, because it is the
+#: mispricer #4957 exists to demote: it prices the whole live corpus as if every stored vector
+#: needed re-embedding, which over-priced the 2026-11-28 build at ~5,142 s against the
+#: 2,026.2 s it took, and on the 2026-12-07 index (111,058 live vectors over 12,036 active
+#: distinct hashes) it still projects 6,007.1 s where the two witnesses above price 3,263-4,986.
 SIDE_COPY_BUILD_WITNESS_ELAPSED_S = 4272.0
 SIDE_COPY_BUILD_WITNESS_VECTORS_LIVE = 78_980
 
@@ -3592,33 +3655,111 @@ def scheduled_build_window(at: datetime, build_s: float | None = None) -> dict:
     }
 
 
-def fresh_build_projection(vectors_live) -> dict | None:
-    """What a FRESH rebuild would cost, priced off the committed witness rate.
+def pending_hash_count(index: Path | None = None) -> int | None:
+    """The hashes a FRESH copy would still need vectors for, measured BEFORE the build.
 
-    `rate_s_per_vector x vectors_live`, where the rate is
-    `SIDE_COPY_BUILD_WITNESS_ELAPSED_S / SIDE_COPY_BUILD_WITNESS_VECTORS_LIVE` and
-    `vectors_live` is the count THIS run just measured — the same number its report already
-    carries under `before.vectors_live`. The window guard above asks only where a build
-    would END; this asks whether it would FINISH, which is the question that matters now
-    that the corpus (~91,800 vectors on 2026-11-24) prices a build at twice the budget. The
-    two together return the four numbers a reader needs to re-derive the answer from the
-    report alone.
+    `select count(distinct hash) from documents where active = 1` over `index` (the live
+    `INDEX` by default), opened `mode=ro` like every other read here. For a copy that does not
+    exist yet that IS the whole active corpus, and it is the same quantity the build's own
+    `update` leg prints once the copy exists — the 2026-11-08 fresh build printed 10,313 and
+    the copy finished at 10,349 documents, so a pre-build count and the in-build print agree
+    to 99.6% and the pre-build number is the only one available in time to price the decision.
 
-    Returns None when the run measured no live vectors. An unmeasured index is not a cheap
-    one — but the bound's whole claim is a build it can PROVE will not fit, and a
-    measurement gap proves nothing, so the caller builds as it does today and says the
-    projection was unavailable rather than inventing a second silent skip.
+    Returns None on any failure to read it — no index, no `documents` table, an index held by
+    another writer, an unparseable answer. That is the honest answer, and
+    `fresh_build_projection` treats it as "no count", which routes the price to the labelled
+    fallback rather than inventing a count.
+    """
+    index = INDEX if index is None else index
+    try:
+        con = sqlite3.connect(f"file:{index}?mode=ro", uri=True, timeout=30)
+    except sqlite3.Error:
+        return None
+    try:
+        return int(con.execute(
+            "select count(distinct hash) from documents where active = 1").fetchone()[0])
+    except (sqlite3.Error, TypeError, ValueError):
+        return None
+    finally:
+        con.close()
+
+
+def fresh_build_projection(vectors_live, hashes_pending=None) -> dict | None:
+    """What a FRESH rebuild would cost, priced off pending hashes where they are measurable.
+
+    **The driver (#4957).** A build's cost is its `embed` legs, and those run over the hashes
+    that still need vectors, not over the vectors already stored: `hashes_pending x
+    SIDE_COPY_BUILD_HASH_WITNESSES`' mean rate, where `hashes_pending` is the count this run
+    measured BEFORE the build (`pending_hash_count`, the same number the copy's `update` leg
+    later prints) and each witness names its own date, count and elapsed seconds. Priced on
+    today's index (12,036 active distinct hashes) that is 4,124.3 s; on the 2026-11-28
+    witness's own inputs (7,474) it is 2,561.1 s, inside the 2,026.2-3,096.0 s the two
+    witnesses bracket, where the old per-vector figure priced the same night at ~5,142 s
+    against the 2,026.2 s it took.
+
+    **The fallback, and only here.** When `hashes_pending` is None, 0 or unparseable the price
+    falls back to `rate_s_per_vector x vectors_live` — the labelled
+    `SIDE_COPY_BUILD_WITNESS_ELAPSED_S / SIDE_COPY_BUILD_WITNESS_VECTORS_LIVE` figure — and
+    says so in every string, because that figure prices the whole live corpus rather than the
+    work to be done. `basis` is the key a test pins, and no line prints an s/vector rate while
+    a hash count was available.
+
+    Returns None only when NEITHER count is measurable. An unmeasured index is not a cheap one
+    — but the bound's whole claim is a build it can PROVE will not fit, and a measurement gap
+    proves nothing, so the caller builds as it does today and says the projection was
+    unavailable rather than inventing a second silent skip.
+
+    Both rates are regime-specific: the hash witnesses are large builds (7,474 and 10,313
+    pending) and sub-500-hash top-ups run 0.599-1.189 s/hash, so this function belongs on the
+    FRESH branch, where the count is ~the whole corpus, and never on a top-up.
     """
     try:
         live = int(vectors_live)
     except (TypeError, ValueError):
-        return None
-    if live <= 0:
+        live = None
+    if live is not None and live <= 0:
+        live = None
+    try:
+        pending = int(hashes_pending)
+    except (TypeError, ValueError):
+        pending = None
+    if pending is not None and pending <= 0:
+        pending = None
+
+    if pending is not None:
+        rates = [w["elapsed_s"] / w["hashes_pending"]
+                 for w in SIDE_COPY_BUILD_HASH_WITNESSES]
+        rate = sum(rates) / len(rates)
+        band = sorted(r * pending for r in rates)
+        witnesses = " and ".join(
+            f"the {w['date']} witness, {w['elapsed_s']:,.1f} s at {w['hashes_pending']:,} "
+            f"hashes" for w in SIDE_COPY_BUILD_HASH_WITNESSES)
+        return {
+            "basis": "hashes_pending", "rate_s_per_hash": rate,
+            "hashes_pending": pending, "projected_s": rate * pending,
+            "budget_s": SCHEDULED_BUILD_BUDGET_S,
+            "witness_band_s": band,
+            "vectors_live": live,
+            "basis_print": (f"{rate:.6f} s/hash over {pending:,} hashes pending "
+                            f"(the mid-point of {witnesses}; those endpoints alone price "
+                            f"this build at {band[0]:,.0f}-{band[-1]:,.0f} s)"),
+            "overhead_s": SIDE_COPY_BUILD_OVERHEAD_S,
+        }
+    if live is None:
         return None
     rate = (SIDE_COPY_BUILD_WITNESS_ELAPSED_S
             / SIDE_COPY_BUILD_WITNESS_VECTORS_LIVE)
-    return {"rate_s_per_vector": rate, "vectors_live": live,
-            "projected_s": rate * live, "budget_s": SCHEDULED_BUILD_BUDGET_S}
+    return {
+        "basis": "live_vector_fallback", "rate_s_per_vector": rate,
+        "vectors_live": live, "projected_s": rate * live,
+        "budget_s": SCHEDULED_BUILD_BUDGET_S,
+        "hashes_pending": None,
+        "basis_print": (f"the labelled live-vector fallback rate of {rate:.6f} s/vector over "
+                        f"{live:,} live vectors, used ONLY because no pending-hash count was "
+                        f"measurable — this prices every stored vector as if it still needed "
+                        f"re-embedding, so it over-prices a build"),
+        "overhead_s": SIDE_COPY_BUILD_OVERHEAD_S,
+    }
 
 
 #: The in-flight sentinel for the two FRESH-build paths (#4654): one small JSON file,
@@ -3988,7 +4129,8 @@ def spawn_detached_side_copy_build(name: str, log_path: Path | None = None) -> d
     return {"pid": proc.pid, "name": name, "argv": argv, "log_path": str(log_path)}
 
 
-def scheduled_side_copy_build(started: datetime, vectors_live=None) -> dict:
+def scheduled_side_copy_build(started: datetime, vectors_live=None,
+                              hashes_pending=None) -> dict:
     """Launch the BUILD half of the side-copy route from the nightly run (#3460).
 
     #3071's 2026-10-25 ruling accepts a ~2-3-week rebuild only if it stops being a
@@ -4086,6 +4228,12 @@ def scheduled_side_copy_build(started: datetime, vectors_live=None) -> dict:
         name = held
         out["name"] = name
         out["reused"] = name
+        # This branch is never priced (#3460 clause 2 stands): a top-up of a copy that exists
+        # is not a fresh build, and pricing it at a fresh build's cost would refuse the cheap
+        # half of this route on the strength of the expensive one. Recorded so a reader of the
+        # report cannot mistake the absence of a projection for a projection that came out
+        # under budget — and so the large-build s/hash band is never applied to a small count.
+        out["hashes_measurable"] = False
         # #4827: `reused` alone is honest only when the copy is finished, and this line cannot
         # tell that on its own — `newest_held_side_copy` selected it on `side_copy_exists`,
         # which the build's own first-second marker satisfies. So the stamp is read here and
@@ -4106,8 +4254,9 @@ def scheduled_side_copy_build(started: datetime, vectors_live=None) -> dict:
         # gets the same four numbers in its report, which is what lets a reader see that
         # the bound ran and did not fire, rather than distinguishing it from a version of
         # this script that had none.
-        projection = fresh_build_projection(vectors_live)
+        projection = fresh_build_projection(vectors_live, hashes_pending)
         out["projection"] = projection
+        out["hashes_measurable"] = hashes_pending is not None
         # #4654 clause 4: from here the guard prices the END with this run's own projection,
         # because the projection is the build's real duration and the 2,400 s budget is a
         # policy figure borrowed for the arithmetic. The top-level check above stays on the
@@ -4184,8 +4333,8 @@ def scheduled_side_copy_build(started: datetime, vectors_live=None) -> dict:
                 budget_s=SCHEDULED_BUILD_BUDGET_S,
                 end_hour=window["end_hour"],
                 reason=(f"a fresh copy of this index projects to "
-                        f"{projection['projected_s']:,.0f} s at the committed witness rate "
-                        f"of {projection['rate_s_per_vector']:.6f} s/vector, over this "
+                        f"{projection['projected_s']:,.0f} s from "
+                        f"{projection['basis_print']}, over this "
                         f"route's {SCHEDULED_BUILD_BUDGET_S} s build budget, so the build is "
                         f"started in its own session instead of being left for a terminal "
                         f"(#4654, replacing #4540's refusal on this path)"),
@@ -4199,9 +4348,8 @@ def scheduled_side_copy_build(started: datetime, vectors_live=None) -> dict:
                     "file lock, with the embed leg additionally behind the per-directory "
                     "lock the build holds, so the exposure is contention, not corruption."),
             )
-            print(f"  side copy BUILD DETACHED  {name}: {projection['vectors_live']:,} live "
-                  f"vectors project to {projection['projected_s']:,.0f} s at the committed "
-                  f"witness rate of {projection['rate_s_per_vector']:.6f} s/vector, over "
+            print(f"  side copy BUILD DETACHED  {name}: this build projects to "
+                  f"{projection['projected_s']:,.0f} s from {projection['basis_print']}, over "
                   f"this route's {SCHEDULED_BUILD_BUDGET_S} s budget, so the build is "
                   f"started in its own session as pid {spawn['pid']} (log "
                   f"{spawn['log_path']}) and this run goes on with the night: no service "
@@ -4565,8 +4713,14 @@ def main() -> int:
         # the sentence is why the overlap is contention rather than corruption, and it is
         # repeated verbatim into the block's `detached.concurrency` so the dated report
         # carries the reasoning and not only the pid.
+        # `hashes_pending` is read HERE, before the build is decided, because it is the driver
+        # of what a fresh build costs (#4957) and the build's own `update` leg only prints it
+        # once the copy exists — too late to price the decision that precedes it. It is read
+        # from the same live index this run already read for `vectors_live`, and a None here is
+        # what routes the price to the labelled live-vector fallback.
         report["side_copy_build"] = scheduled_side_copy_build(
-            started, before.get("vectors_live"))
+            started, before.get("vectors_live"),
+            hashes_pending=pending_hash_count())
         # #3978 (Alan's ruling on #3119): the same run then takes the SWAP for the copy it
         # just made, when its own measured occupancy is below the ceiling. ABOVE the work
         # gate for #2709's reason — the nights that need a swap are exactly the nights that

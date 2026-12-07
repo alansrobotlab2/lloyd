@@ -3877,7 +3877,7 @@ def _run_over_shape(monkeypatch, tmp_path, shape: dict, capsys,
     # the printed summary, not the build. `scheduled_side_copy_build` and the route
     # behind it are #3460's own nodes' subject, driven in-band there.
     monkeypatch.setattr(m, "scheduled_side_copy_build",
-                        lambda started, vectors_live=None: {
+                        lambda started, vectors_live=None, hashes_pending=None: {
         "name": m.scheduled_side_copy_name(started), "build_launched": False,
         "stubbed": "this helper's subject is the exit code, not the build (#3460)"})
     if not probe_via_sh:
@@ -9208,6 +9208,278 @@ def test_the_fresh_build_projection_is_derived_and_re_derivable_from_the_report(
     assert proj["budget_s"] == m.SCHEDULED_BUILD_BUDGET_S, proj
     assert proj["projected_s"] == pytest.approx(
         proj["rate_s_per_vector"] * proj["vectors_live"], rel=1e-12), proj
+
+
+# ── #4957: what a fresh build is priced ON.
+#
+# The bound above is worth keeping only if the figure inside it is honest, and this one was
+# not: `fresh_build_projection` multiplied the live-vector count by a per-VECTOR rate, so
+# 2026-11-28 projected ~5,142 s against the 2,026.2 s the build took. The four nodes below
+# price off pending hashes (#4957 clauses 1-4), which is the quantity the `embed` legs
+# actually cost, and keep the per-vector rate alive only as a labelled fallback.
+#
+# The two witnesses, both dated, both naming their own count and their own seconds:
+#   2026-11-28  7,474 pending hashes  ->  2,026.2 s   (0.2710998126839711 s/hash)
+#   2026-11-08  10,313 pending hashes ->  4,272.0 s   (0.41423446135944925 s/hash)
+# The 11-28 one is a build-route invocation over a copy minted the previous evening, not a
+# fresh build, and is never quoted as one; the 11-08 one is the fresh `rebuild-20261108`
+# build, whose own `update` leg printed 10,313 while the copy finished at 10,349 documents.
+
+HASH_WITNESS_2026_11_28 = {"date": "2026-11-28", "hashes_pending": 7_474,
+                           "elapsed_s": 2026.2}
+HASH_WITNESS_2026_11_08 = {"date": "2026-11-08", "hashes_pending": 10_313,
+                           "elapsed_s": 4272.0}
+#: The live index's active distinct-hash count as measured 2026-12-07 (read-only,
+#: `select count(distinct hash) from documents where active = 1`), the count the triage
+#: priced at 3,262-4,985 s where the per-vector figure projected 6,007.1 s.
+HASHES_PENDING_2026_12_07 = 12_036
+
+
+def test_a_fresh_build_is_priced_from_pending_hashes_at_dated_witness_rates():
+    """Clause 1 and clause 2 together: the driver is hashes, and its price names its dates.
+
+    Down from the witnesses: each pair must carry its own date, count and seconds, and each
+    must re-derive its own rate (0.2711 and 0.4142 s/hash), so the price is two measurements
+    and not a coefficient somebody typed. The figure the bound fires on is the mid-point of
+    those two, because they disagree by 1.53x and no third large witness decides between
+    them — and both endpoints are reported beside it, so a reader sees the band.
+
+    Back up from the reports: priced at 2026-11-28's own 7,474 pending hashes the projection
+    must land inside the 2,026.2-3,096.0 s those two witnesses bracket, which is where the
+    2,026.2 s the build ACTUALLY took sits — not the ~5,142 s the per-vector rate gave. And
+    at 2026-12-07's 12,036 it must land inside 3,263.0-4,985.7 s, not 6,007.1 s.
+
+    The rate is derived, not carried: swap the witness tuple for one of its own making and
+    the price moves with it. A hidden constant would survive that swap, which is exactly what
+    this node is for.
+    """
+    w28, w08 = m.SIDE_COPY_BUILD_HASH_WITNESSES
+    assert w28["date"] == HASH_WITNESS_2026_11_28["date"], w28
+    assert w28["hashes_pending"] == 7_474 and w28["elapsed_s"] == 2026.2, w28
+    assert w08["date"] == HASH_WITNESS_2026_11_08["date"], w08
+    assert w08["hashes_pending"] == 10_313 and w08["elapsed_s"] == 4272.0, w08
+    for w in (w28, w08):
+        assert set(w) == {"date", "hashes_pending", "elapsed_s", "route"}, (
+            f"a witness must name its date, its count, its seconds and which route it came "
+            f"from, because only one of these two is a fresh build: {w}")
+        assert w["elapsed_s"] / w["hashes_pending"] * w["hashes_pending"] == pytest.approx(
+            w["elapsed_s"], rel=1e-12), w
+
+    rate_28 = 2026.2 / 7_474
+    rate_08 = 4272.0 / 10_313
+    assert rate_28 == pytest.approx(0.2710998126839711, rel=1e-12)
+    assert rate_08 == pytest.approx(0.41423446135944925, rel=1e-12)
+
+    proj = m.fresh_build_projection(111_058, HASHES_PENDING_2026_12_07)
+    assert proj["basis"] == "hashes_pending", proj
+    assert proj["hashes_pending"] == HASHES_PENDING_2026_12_07, proj
+    assert proj["rate_s_per_hash"] == pytest.approx((rate_28 + rate_08) / 2, rel=1e-12), proj
+    assert proj["projected_s"] == pytest.approx(0.34266713702171014 * 12_036,
+                                                abs=0.05), proj
+    assert 3_263.0 <= proj["projected_s"] <= 4_985.7, proj
+    assert proj["witness_band_s"] == pytest.approx(
+        [rate_28 * 12_036, rate_08 * 12_036], rel=1e-9), proj
+
+    at_11_28 = m.fresh_build_projection(91_791, 7_474)
+    assert at_11_28["basis"] == "hashes_pending", at_11_28
+    assert 2_026.2 <= at_11_28["projected_s"] <= 3_096.0, at_11_28
+    assert at_11_28["witness_band_s"][0] == pytest.approx(2026.2, abs=0.05), at_11_28
+    assert at_11_28["projected_s"] < 5_142.0, (
+        f"the per-vector rate is pricing this build again: {at_11_28['projected_s']} s is the "
+        f"figure #4957 exists to retire")
+
+    # Derived, not carried: one witness of our own, and the price follows the witness.
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(m, "SIDE_COPY_BUILD_HASH_WITNESSES",
+                   ({"date": "2026-01-01", "hashes_pending": 1_000, "elapsed_s": 100.0,
+                     "route": "a made-up witness, to prove the rate is derived"},))
+        swapped = m.fresh_build_projection(None, 1_000)
+    assert swapped["rate_s_per_hash"] == pytest.approx(0.1, rel=1e-12), swapped
+    assert swapped["projected_s"] == pytest.approx(100.0, rel=1e-12), swapped
+    assert swapped["witness_band_s"] == pytest.approx([100.0], rel=1e-9), swapped
+    assert "2026-01-01" in swapped["basis_print"], swapped["basis_print"]
+
+    # The overhead legs are carried as measured ranges, and are NOT added on top: the
+    # witnesses' elapsed seconds already contain them.
+    assert m.SIDE_COPY_BUILD_OVERHEAD_S["update"]["min_s"] == 2, m.SIDE_COPY_BUILD_OVERHEAD_S
+    assert m.SIDE_COPY_BUILD_OVERHEAD_S["update"]["max_s"] == 47, m.SIDE_COPY_BUILD_OVERHEAD_S
+    assert m.SIDE_COPY_BUILD_OVERHEAD_S["cleanup"]["min_s"] == 8, m.SIDE_COPY_BUILD_OVERHEAD_S
+    assert m.SIDE_COPY_BUILD_OVERHEAD_S["cleanup"]["max_s"] == 26, m.SIDE_COPY_BUILD_OVERHEAD_S
+    assert proj["overhead_s"] is m.SIDE_COPY_BUILD_OVERHEAD_S, proj
+
+
+def test_the_hash_count_is_measured_off_the_live_index_before_the_build(tmp_path):
+    """Clause 1's other half: the count is the live index's ACTIVE distinct hashes.
+
+    This is the number the build's own `update` leg prints once a copy exists (the 2026-11-08
+    build printed 10,313 and the copy finished at 10,349 documents), and a pre-build count is
+    the only reading available in time to price the decision. So the SQL is pinned against a
+    real database here, not against a stub: active hashes counted once each, inactive rows
+    excluded, and every failure to read answered None so the caller falls back rather than
+    inventing a count.
+    """
+    import sqlite3
+
+    def make(path, ddl, rows=()):
+        con = sqlite3.connect(str(path))
+        con.executescript(ddl)
+        con.executemany("insert into documents (hash, active) values (?, ?)", rows)
+        con.commit()
+        con.close()
+
+    good = tmp_path / "good.sqlite"
+    make(good, "create table documents (hash text, active integer);",
+         [("a", 1), ("a", 1), ("b", 1), ("c", 0), ("c", 1)])
+    assert m.pending_hash_count(good) == 3, (
+        "3 distinct hashes are active (a, b, c) — `a` twice must count once and the inactive "
+        "`c` row must not add a hash of its own")
+
+    empty = tmp_path / "empty.sqlite"
+    make(empty, "create table documents (hash text, active integer);")
+    assert m.pending_hash_count(empty) == 0, "an index with no active hash has no count"
+
+    no_table = tmp_path / "no-table.sqlite"
+    make_no_table = sqlite3.connect(str(no_table))
+    make_no_table.executescript("create table content_vectors (hash text, seq integer);")
+    make_no_table.close()
+    assert m.pending_hash_count(no_table) is None, (
+        "an index without a `documents` table is an unmeasurable count, not a zero")
+
+    assert m.pending_hash_count(tmp_path / "no-such-file.sqlite") is None, (
+        "no index at all is None, which is what routes the price to the labelled fallback")
+
+
+def test_the_live_vector_rate_survives_only_as_a_labelled_fallback():
+    """Clause 1's edge, and clause 2's label: no count means the fallback, and says which.
+
+    None, 0, a negative and an unparseable count all route to the per-vector figure — 0 is NOT
+    a cheap build, it is a count that was never taken, and pricing a fresh build at 0 s would
+    sail past the bound every night the count failed. The fallback keeps #4540's arithmetic
+    exactly (4,272.0 / 78,980 x 91,791 = 4,964.9 s) and names itself in its own basis string,
+    because a reader must be able to tell the honest figure from the borrowed one. With
+    NEITHER count measurable it is still None: a measurement gap proves nothing.
+    """
+    rate = m.SIDE_COPY_BUILD_WITNESS_ELAPSED_S / m.SIDE_COPY_BUILD_WITNESS_VECTORS_LIVE
+    assert m.SIDE_COPY_BUILD_WITNESS_ELAPSED_S == 4272.0
+    assert m.SIDE_COPY_BUILD_WITNESS_VECTORS_LIVE == 78_980
+
+    for unmeasured in (None, 0, -5, "not a count"):
+        proj = m.fresh_build_projection(OVER_BUDGET_LIVE_VECTORS, unmeasured)
+        assert proj["basis"] == "live_vector_fallback", (unmeasured, proj)
+        assert proj["hashes_pending"] is None, (unmeasured, proj)
+        assert proj["rate_s_per_vector"] == pytest.approx(rate, rel=1e-12), proj
+        assert proj["projected_s"] == pytest.approx(OVER_BUDGET_PROJECTED_S, abs=0.05), proj
+        assert "fallback" in proj["basis_print"], proj
+        assert "s/vector" in proj["basis_print"], proj
+
+    assert m.fresh_build_projection(None, None) is None
+    assert m.fresh_build_projection("not a count", None) is None
+    # A hash count prices on its own even with no live-vector reading beside it.
+    solo = m.fresh_build_projection(None, 7_474)
+    assert solo["basis"] == "hashes_pending" and solo["vectors_live"] is None, solo
+
+
+def test_the_hash_basis_prints_its_driver_and_the_budget_still_only_detaches(
+        monkeypatch, tmp_path, capsys):
+    """Clause 3 and clause 4: the print names the driver it used, and the bound still detaches.
+
+    With a pending count measurable, both the report's `detached.reason` and the printed
+    DETACHED line must say s/hash over hashes pending and must NOT print an s/vector figure —
+    that is the line #4957 is about, because an unmeasured coefficient looked exactly like a
+    measurement on the console. What the bound then DOES is unchanged by this item:
+    `SCHEDULED_BUILD_BUDGET_S` is still 2,400 s, the hash-priced 12,036-hash build projects
+    4,124.3 s which is over it, and the night launches the build detached — one name to the
+    spawner, nothing run in-process, no `refused` key. #4654's bound is not what was wrong.
+    """
+    monkeypatch.setattr(m, "pending_hash_count", lambda index=None: HASHES_PENDING_2026_12_07)
+    at = _local_wallclock(5, 1)
+    spawns: list[str] = []
+    rc, report, out, shell, builds, err = _detaching_nightly(
+        monkeypatch, tmp_path, capsys, at=at, spawns=spawns)
+    block = report["side_copy_build"]
+    proj = block["projection"]
+
+    assert m.SCHEDULED_BUILD_BUDGET_S == 2400
+    assert proj["basis"] == "hashes_pending", proj
+    assert proj["hashes_pending"] == HASHES_PENDING_2026_12_07, proj
+    assert proj["projected_s"] == pytest.approx(4124.3, abs=0.05), proj
+    assert proj["budget_s"] == 2400 and proj["projected_s"] > proj["budget_s"], proj
+    assert block["hashes_measurable"] is True, block
+    assert "refused" not in block, block
+    assert builds == [], f"a hash-priced build ran in-process: {builds}"
+    assert spawns == [f"rebuild-{at:%Y%m%d}"], spawns
+    detached = block["detached"]
+    assert detached["projected_s"] == proj["projected_s"], detached
+    assert detached["budget_s"] == 2400, detached
+    assert "s/hash" in detached["reason"] and "hashes pending" in detached["reason"], detached
+    assert "s/vector" not in detached["reason"], detached["reason"]
+    assert "s/hash" in out and "hashes pending" in out, out
+    assert "s/vector" not in out, out
+
+
+def test_the_printed_fallback_is_labelled_one_when_no_hash_count_is_measurable(
+        monkeypatch, tmp_path, capsys):
+    """Clause 4's other edge: the s/vector line may appear ONLY with the fallback beside it.
+
+    Same over-budget night, no index on disk for `pending_hash_count` to read — the shape a
+    locked or missing index leaves — so the per-vector rate prices the build and must say so
+    on the same line it prints its rate on. The night still detaches exactly as #4654
+    specified: what this node forbids is an unlabelled s/vector, not the fallback itself.
+    """
+    at = _local_wallclock(5, 1)
+    spawns: list[str] = []
+    rc, report, out, shell, builds, err = _detaching_nightly(
+        monkeypatch, tmp_path, capsys, at=at, spawns=spawns)
+    block = report["side_copy_build"]
+    proj = block["projection"]
+
+    assert m.pending_hash_count() is None, "this fixture must leave no readable index"
+    assert proj["basis"] == "live_vector_fallback", proj
+    assert block["hashes_measurable"] is False, block
+    assert proj["projected_s"] == pytest.approx(OVER_BUDGET_PROJECTED_S, abs=0.05), proj
+    assert spawns == [f"rebuild-{at:%Y%m%d}"] and builds == [], (spawns, builds)
+    assert "s/vector" in out and "fallback" in out, out
+    assert "s/hash" not in out, out
+    assert "fallback" in block["detached"]["reason"], block["detached"]["reason"]
+
+
+def test_the_hash_band_is_the_large_build_regime_and_names_its_small_counts():
+    """The regime #4957's triage insists on, pinned on the witnesses themselves.
+
+    The two witnesses are large builds (7,474 and 10,313 pending hashes). A fresh build's
+    pending count is always ~the whole corpus, so the large-build regime is the right one to
+    price it with — but sub-500-hash TOP-UPS measured 0.599-1.189 s/hash, where fixed overhead
+    dominates, so applying this band to a small count would be a second mispricing of exactly
+    the kind this item fixes. That is why the band is carried as two endpoints and not one
+    number, and why the projection's basis string names the regime in its own words: a reader
+    who reaches for it on a 33-hash night should see that these two measurements were not made
+    there. The small-count figures are named here so the 4x spread the skill page quotes
+    (0.271 to 1.188 s/hash) has a source in the code as well as the page.
+    """
+    assert len(m.SIDE_COPY_BUILD_HASH_WITNESSES) == 2, m.SIDE_COPY_BUILD_HASH_WITNESSES
+    counts = [w["hashes_pending"] for w in m.SIDE_COPY_BUILD_HASH_WITNESSES]
+    assert counts == [7_474, 10_313], counts
+    rates = [w["elapsed_s"] / w["hashes_pending"] for w in m.SIDE_COPY_BUILD_HASH_WITNESSES]
+    assert max(rates) / min(rates) == pytest.approx(0.41423446135944925 / 0.2710998126839711,
+                                                   rel=1e-12), rates
+    assert max(rates) / min(rates) > 1.5, (
+        f"the two large witnesses disagree by only {max(rates) / min(rates):.3f}x, so a "
+        f"mid-point is not the honest summary of them: {rates}")
+    assert all(w["hashes_pending"] > 500 for w in m.SIDE_COPY_BUILD_HASH_WITNESSES), (
+        "both witnesses must be large builds: this band is not measured on a top-up")
+    regime = m.SIDE_COPY_BUILD_HASH_REGIME_S
+    assert regime["large_min_hashes"] == 6_933, regime
+    assert regime["large_min_hash_rate"] == 0.2711 and regime["large_max_hash_rate"] == 0.4142, (
+        regime)
+    assert regime["small_max_hashes"] == 500, regime
+    assert regime["small_min_hash_rate"] == 0.599 and regime["small_max_hash_rate"] == 1.189, (
+        regime)
+    assert regime["small_min_hash_rate"] > max(rates), (
+        "the small-count end of the 4x spread must sit ABOVE the band a fresh build is priced "
+        f"with, which is why the two regimes are recorded apart: {regime} vs {rates}")
+    proj = m.fresh_build_projection(None, 12_036)
+    assert "witness" in proj["basis_print"], proj["basis_print"]
+    assert proj["witness_band_s"][0] < proj["projected_s"] < proj["witness_band_s"][1], proj
 
 
 def test_the_bound_refuses_only_the_over_budget_fresh_night_and_moves_no_exit_code(
