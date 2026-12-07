@@ -549,3 +549,18 @@ FITNESS_NOISE_PATH = DATA_ROOT / "eval" / "fitness_noise.json"
 # instrument index carries it as a zero-weight arm, and no gate, promotion rule or
 # rollback path reads it.
 CLAIM_AUDIT_DIR = DATA_ROOT / "eval" / "claim-audit"
+# The run-provenance record (#4969): dated JSONL under `_pipeline/` — one row per
+# worker production naming what it produced, what its prompt and read tool calls
+# consumed, and what its own output cited — plus the Arm-A rediscovery report cut
+# from those rows. Written by `app/run_provenance.py` / `app/run_rediscovery.py`,
+# which create this directory themselves at the moment they publish (the way
+# `autonomy._write_run_record` already does), so it is deliberately NOT in
+# `RUNTIME_STATE_DIRS`, which `tests/test_paths_ensure_dirs.py` pins to the five
+# directories a boot must create: an offline measure of the fleet must not acquire
+# a startup hook. Report-only like the arm above: no gate, promotion rule, dispatch
+# decision or memory-write path reads these rows, and every row carries
+# `gated_on: null`. Declared LAST because this file's line numbers are anchors —
+# the round that inserted a constant at line 238 (`SM_20261207_183608`) moved
+# `app/paths.py:310` and `:334` out from under their citations and its own
+# `tests` rung went red on six nodes for it.
+RUN_PROVENANCE_DIR = PIPELINE_DIR / "run-provenance"
