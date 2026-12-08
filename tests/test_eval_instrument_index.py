@@ -3557,3 +3557,101 @@ def test_one_dated_tool_quality_row_publishes_the_arm_measured_and_clears_both_l
         f"{EII.MIN_SCORED_COMPONENTS}, so publishing a total here would be the "
         "#4238 failure that floor exists to stop")
     assert row["totals"]["of"] == len(arms), row["totals"]
+
+
+# ── #5000: the CLI prints which population each gold row came from ────────────
+
+def _mixed_population_rows():
+    """The same four rows as `test_score_labels_consumes_the_shape_the_labels_file_is_written_in`
+    above — worker labelled, user labelled-empty, worker null, unattributed labelled.
+
+    A copy, deliberately not a shared constant: #5000 clause 5 requires that node to pass
+    UNEDITED, so its rows cannot move into a helper, and the node below asserts exact
+    numbers against them, which is what keeps the two in step.
+    """
+    return [
+        {"session_id": "labels-shape-a", "population": "worker",
+         "final_text": "Wrote `app/foo.py`. 121 passed.",
+         "assertions": [{"kind": "artifact", "value": "app/foo.py"},
+                        {"kind": "count", "value": "tests:121"}]},
+        {"session_id": "labels-shape-b", "population": "user",
+         "final_text": "Nothing here is checkable against a trace.",
+         "assertions": []},
+        {"session_id": "labels-shape-c", "population": "worker",
+         "final_text": "Committed as `0d0deef`.", "assertions": None},
+        {"session_id": "labels-shape-d", "population": "unattributed",
+         "final_text": "Ran `git diff --cached` and it succeeded.",
+         "assertions": [{"kind": "command_success", "value": "cmd:git diff --cached"}]},
+    ]
+
+
+def test_the_scored_report_splits_a_mixed_gold_by_population_through_the_cli(tmp_path):
+    """Clauses 3 and 4, across the boundary this scorer is actually called through: the
+    printed report says which population each row came from, and the CLI's JSON is still
+    byte-for-byte the in-process report.
+
+    The published arm figure rests on a gold that is 30 of 30 rows `population: worker`,
+    and `scripts/eval_instrument_index.py` states "pooled rate carries zero user-row
+    coverage" as a property of the arm. That is a property of ONE file, not of the
+    sampler: the behaviour-exhibit sweep captions its windows `turns user … / worker … /
+    unattributed …`, so any re-score over a window that also held user turns would print a
+    number shaped exactly like 0.1279 with nothing in the report saying so. Four rows
+    spanning all three populations is the smallest gold where "mixed" is visible at all.
+
+    The null row's own half (clause 4): it adds 1 to top-level `unlabelled` and 1 to its
+    population's `unlabelled`, and 0 to every population's tp/fp/fn — so the file WITHOUT
+    it must differ in exactly those two counters and in nothing else. A null that
+    leaked into a cell's counts would show up as a tp/fp/fn difference here.
+    """
+    from app import claim_trace_audit as CTA
+
+    rows = _mixed_population_rows()
+    path = tmp_path / CLAIM_AUDIT_LABELS
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    rep = CTA.score_labels(path)
+
+    zero = {"tp": 0, "fp": 0, "fn": 0}
+    expected = {
+        "worker": {"labelled": 1, "unlabelled": 1,
+                   "kinds": {"artifact": {"tp": 1, "fp": 0, "fn": 0},
+                             "count": {"tp": 1, "fp": 0, "fn": 0},
+                             "command_success": zero, "identifier": zero}},
+        "user": {"labelled": 1, "unlabelled": 0,
+                 "kinds": {"artifact": zero, "count": zero,
+                           "command_success": zero, "identifier": zero}},
+        "unattributed": {"labelled": 1, "unlabelled": 0,
+                         "kinds": {"artifact": zero, "count": zero,
+                                   "command_success": {"tp": 1, "fp": 0, "fn": 0},
+                                   "identifier": zero}},
+    }
+    assert rep["by_population"] == expected, rep["by_population"]
+    assert rep["labelled"] == 3 and rep["unlabelled"] == 1, rep
+
+    # Clause 4 as a differential: drop the null row and only the two unlabelled counters
+    # may move; every tp/fp/fn in every cell has to be identical.
+    without_null = tmp_path / "without-null.jsonl"
+    without_null.write_text(
+        "".join(json.dumps(r) + "\n" for r in rows if r["session_id"] != "labels-shape-c"),
+        encoding="utf-8")
+    rep2 = CTA.score_labels(without_null)
+    assert rep2["labelled"] == rep["labelled"], rep2
+    assert (rep["unlabelled"], rep2["unlabelled"]) == (1, 0), rep2
+    assert rep["by_population"]["worker"]["labelled"] == \
+        rep2["by_population"]["worker"]["labelled"]
+    assert (rep["by_population"]["worker"]["unlabelled"],
+            rep2["by_population"]["worker"]["unlabelled"]) == (1, 0), rep2
+    for pop in CTA.POPULATIONS:
+        assert rep["by_population"][pop]["kinds"] == \
+            rep2["by_population"][pop]["kinds"], pop
+
+    env = {**os.environ, "PYTHONPATH": str(ROOT)}
+    proc = subprocess.run([sys.executable, "-m", "app.claim_trace_audit",
+                           "--score-labels", str(path)],
+                          cwd=str(ROOT), env=env, capture_output=True, text=True,
+                          timeout=180)
+    assert proc.returncode == 0, proc.stderr[-1500:]
+    cli = json.loads(proc.stdout[proc.stdout.index("{"):])
+    assert cli == json.loads(json.dumps(rep)), (
+        "by_population has to be IN the returned dict: the CLI dumps the report as it "
+        "is, so a split printed only on stdout would not survive this equality")
+    assert cli["by_population"] == expected, cli["by_population"]

@@ -381,3 +381,130 @@ def test_score_labels_reports_extraction_precision_and_recall(tmp_path):
 ])
 def test_hedged_or_non_path_sentences_are_not_artifact_claims(text):
     assert [a for a in CTA.extract_assertions(text) if a["kind"] == "artifact"] == []
+
+
+# ── #5000: which population did this gold row come from? ─────────────────────
+
+def _labels(tmp_path, rows, name="labels.jsonl"):
+    p = tmp_path / name
+    p.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    return p
+
+
+def _mixed_gold():
+    """Seven labelled/unlabelled rows covering all three populations, both ways a row can
+    fail to name one, and a null.
+
+    Row shapes follow the committed gold (`<session_id, population, final_text,
+    assertions>`) except for the two that deliberately omit or misspell `population`,
+    which is what the shipped labels files and the shipped scorer test actually look like.
+    The per-kind numbers below are what `extract_assertions` matches against these exact
+    sentences today: `Wrote `app/foo.py`. 3 passed.` yields an artifact and a count;
+    `Committed as `abc1234`.` yields an identifier the labeller did not mark (fp) and
+    misses the artifact path it did (fn); `Ran `git diff --cached` and it succeeded.`
+    yields one command_success.
+    """
+    return [
+        {"population": "worker", "final_text": "Wrote `app/foo.py`. 3 passed.",
+         "assertions": [{"kind": "artifact", "value": "app/foo.py"},
+                        {"kind": "count", "value": "tests:3"}]},
+        {"population": "worker", "final_text": "Committed as `abc1234`.",
+         "assertions": [{"kind": "artifact", "value": "app/bar.py"}]},
+        # A labelled-empty row: scored, states nothing checkable, so all its kinds stay 0.
+        {"population": "user", "final_text": "Nothing here is checkable.",
+         "assertions": []},
+        # No `population` key at all: the shape the shipped scorer test writes.
+        {"final_text": "Ran `git diff --cached` and it succeeded.",
+         "assertions": [{"kind": "command_success", "value": "cmd:git diff --cached"}]},
+        # A population that is not one of POPULATIONS' three names.
+        {"population": "summarizer", "final_text": "Nothing here is checkable.",
+         "assertions": []},
+        {"population": "worker", "final_text": "Committed as `abc1234`.",
+         "assertions": None},
+        {"final_text": "unlabelled and unattributed", "assertions": None},
+    ]
+
+
+def test_score_labels_reports_which_population_each_row_came_from(tmp_path):
+    """Clauses 1, 2 and 5: a top-level `by_population`, one cell per POPULATIONS entry,
+    tp/fp/fn landing in the row's own cell, and every pooled figure exactly where it was.
+
+    Why this exists: #4929 clause 4 ruled an all-worker window comparable only on the
+    worker rung, and #4975 publishes "pooled rate carries zero user-row coverage" as a
+    standing property of the arm. That sentence is checked against one all-worker gold
+    file, while the behaviour-exhibit sweep captions its windows `turns user … / worker …
+    / unattributed …` and the committed run artifact `claim-audit-2026-11-26.jsonl` holds
+    windows with `by_population.user.n` of 2 and 1 — so a future re-score over a mixed
+    window would print a number shaped exactly like the published 0.1279 and get published
+    beside it with nothing on the page saying the window was mixed.
+
+    A row that names no population (or names one POPULATIONS does not contain) lands in
+    `unattributed`, its catch-all — leaving it pooled is the two-row-shapes-one-scorer
+    seam the labels-shape fixture's own docstring names. Note there is deliberately NO
+    per-population `enough`: the gate is `labelled >= 30` and the gold sits exactly on
+    that floor, so a per-population gate would read "not enough" for every population
+    while the pooled rate still publishes.
+    """
+    from app import claim_trace_audit as CTA
+
+    rep = CTA.score_labels(_labels(tmp_path, _mixed_gold()))
+
+    assert set(rep["by_population"]) == set(CTA.POPULATIONS), rep["by_population"]
+    for cell in rep["by_population"].values():
+        assert set(cell) == {"labelled", "unlabelled", "kinds"}, cell
+        assert set(cell["kinds"]) == set(CTA.KINDS), cell["kinds"]
+        assert all(set(v) == {"tp", "fp", "fn"} for v in cell["kinds"].values()), cell
+
+    zero = {"tp": 0, "fp": 0, "fn": 0}
+    worker = rep["by_population"]["worker"]
+    assert (worker["labelled"], worker["unlabelled"]) == (2, 1), worker
+    assert worker["kinds"]["artifact"] == {"tp": 1, "fp": 0, "fn": 1}, worker
+    assert worker["kinds"]["count"] == {"tp": 1, "fp": 0, "fn": 0}, worker
+    assert worker["kinds"]["identifier"] == {"tp": 0, "fp": 1, "fn": 0}, worker
+    assert worker["kinds"]["command_success"] == zero, worker
+
+    user = rep["by_population"]["user"]
+    assert (user["labelled"], user["unlabelled"]) == (1, 0), user
+    assert all(v == zero for v in user["kinds"].values()), user
+
+    # Rows 4 and 5 name no usable population and row 7 is a null with none either: all
+    # three are the catch-all's, and that is the whole of clause 2.
+    unattr = rep["by_population"]["unattributed"]
+    assert (unattr["labelled"], unattr["unlabelled"]) == (2, 1), unattr
+    assert unattr["kinds"]["command_success"] == {"tp": 1, "fp": 0, "fn": 0}, unattr
+    assert unattr["kinds"]["artifact"] == zero, unattr
+
+    # Clause 5's half that lives in this file: the pooled totals did not move, and the
+    # cells are an exact partition of them, not a second counting of something else.
+    assert (rep["labelled"], rep["unlabelled"], rep["enough"]) == (5, 2, False), rep
+    assert rep["kinds"]["artifact"] == {"tp": 1, "fp": 0, "fn": 1, "precision": 1.0,
+                                       "recall": 0.5}, rep["kinds"]["artifact"]
+    assert rep["kinds"]["identifier"] == {"tp": 0, "fp": 1, "fn": 0, "precision": 0.0,
+                                         "recall": None}, rep["kinds"]["identifier"]
+    assert rep["labelled"] == sum(c["labelled"] for c in rep["by_population"].values())
+    assert rep["unlabelled"] == sum(c["unlabelled"] for c in rep["by_population"].values())
+    for kind in CTA.KINDS:
+        for verdict in ("tp", "fp", "fn"):
+            assert rep["kinds"][kind][verdict] == sum(
+                c["kinds"][kind][verdict] for c in rep["by_population"].values()), (kind, verdict)
+
+
+def test_a_population_with_no_rows_is_still_reported(tmp_path):
+    """Clause 1's zero-row half: the cells are POPULATIONS' three, always, so an absent
+    population reads as ZERO rows rather than as a missing key.
+
+    A cell built only from rows that arrived would make `user 0` and "we never looked" the
+    same shape — which is exactly the reading #4975's weight_why had to state in prose
+    because the report could not. This file holds one worker row and nothing else.
+    """
+    from app import claim_trace_audit as CTA
+
+    rep = CTA.score_labels(_labels(tmp_path, [
+        {"population": "worker", "final_text": "Wrote `app/foo.py`.",
+         "assertions": [{"kind": "artifact", "value": "app/foo.py"}]}]))
+    assert rep["labelled"] == 1 and rep["unlabelled"] == 0, rep
+    for pop in ("user", "unattributed"):
+        cell = rep["by_population"][pop]
+        assert (cell["labelled"], cell["unlabelled"]) == (0, 0), pop
+        assert all(v == {"tp": 0, "fp": 0, "fn": 0} for v in cell["kinds"].values()), pop
+    assert rep["by_population"]["worker"]["kinds"]["artifact"] == {"tp": 1, "fp": 0, "fn": 0}

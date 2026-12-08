@@ -950,31 +950,62 @@ def score_labels(path: Path) -> "dict[str, Any]":
     assertions a person says the response makes, in the `value` spelling
     `extract_assertions` emits (`--sample` writes the template). Lines whose `assertions`
     is still null are unlabelled and skipped, and counted.
+
+    The report also says WHICH POPULATION its gold came from, in `by_population`: one cell
+    per entry of `POPULATIONS` — always all three, so an absent population reads as zero
+    rows and not as a missing key — each carrying `labelled`, `unlabelled` and the
+    per-kind `tp`/`fp`/`fn` of that population's rows. A row naming no population, or one
+    `POPULATIONS` does not contain, is `unattributed`'s, which is what a labels file
+    written without the field (the shape the shipped scorer test writes) actually is.
+
+    The split exists because the pooled figure is not comparable across populations:
+    #4929 clause 4 ruled an all-worker window comparable only on the worker rung, and the
+    published arm states "pooled rate carries zero user-row coverage" — a property of the
+    one all-worker gold it was scored against, not of the sampler, whose behaviour-exhibit
+    windows do contain user turns. Without the split a re-score over a mixed window prints
+    a number shaped exactly like the published one. There is deliberately NO
+    per-population `enough`: the gate is `labelled >= 30` and the gold sits exactly on that
+    floor, so a per-population gate would read "not enough" for every population while the
+    pooled rate still publishes. No rates per cell either, for the same small-n reason.
     """
     per = {k: {"tp": 0, "fp": 0, "fn": 0} for k in KINDS}
+    by_population = {p: {"labelled": 0, "unlabelled": 0,
+                         "kinds": {k: {"tp": 0, "fp": 0, "fn": 0} for k in KINDS}}
+                    for p in POPULATIONS}
     labelled = unlabelled = 0
     for line in Path(path).read_text(encoding="utf-8").splitlines():
         if not line.strip():
             continue
         row = json.loads(line)
+        pop = row.get("population")
+        # ONE fold deciding the cell this row accumulates into, used by both counters and
+        # both tallies below, so no reader can pick a different catch-all than another.
+        cell = by_population[pop if pop in POPULATIONS else "unattributed"]
         gold_raw = row.get("assertions")
         if gold_raw is None:
             unlabelled += 1
+            cell["unlabelled"] += 1
             continue
         labelled += 1
+        cell["labelled"] += 1
         gold = {(g["kind"], str(g["value"])) for g in gold_raw}
         got = {(a["kind"], a["value"]) for a in extract_assertions(row.get("final_text", ""))}
         for kind in KINDS:
             g = {x for x in gold if x[0] == kind}
             e = {x for x in got if x[0] == kind}
-            per[kind]["tp"] += len(g & e)
-            per[kind]["fp"] += len(e - g)
-            per[kind]["fn"] += len(g - e)
+            hit, extra, missed = len(g & e), len(e - g), len(g - e)
+            # The pooled and the per-population totals come off ONE set of three numbers,
+            # so the cells cannot drift from the figures published beside them.
+            for tally in (per[kind], cell["kinds"][kind]):
+                tally["tp"] += hit
+                tally["fp"] += extra
+                tally["fn"] += missed
     for kind, t in per.items():
         t["precision"] = (round(t["tp"] / (t["tp"] + t["fp"]), 4)
                           if t["tp"] + t["fp"] else None)
         t["recall"] = round(t["tp"] / (t["tp"] + t["fn"]), 4) if t["tp"] + t["fn"] else None
-    return {"labelled": labelled, "unlabelled": unlabelled, "kinds": per,
+    return {"labelled": labelled, "unlabelled": unlabelled,
+            "by_population": by_population, "kinds": per,
             "enough": labelled >= 30}
 
 
