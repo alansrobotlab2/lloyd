@@ -325,6 +325,13 @@ def rs(tmp_path, monkeypatch):
         # pointer one (`_pipeline/autonomy-watermarks.json`).
         ("PIPELINE_RUN_LOGS_DIR", "run-logs", True),
         ("AUTONOMY_WATERMARKS_PATH", "autonomy-watermarks.json", False),
+        # Store 37 (#5006): the dated `vllm_prefix_miss_<YYYY-MM-DD>.json` extracts the daily
+        # prefix-cache window job writes. The directory IS created, store 33's reason: the arm
+        # globs and unlinks from it, an EMPTY root is the bounded state every `_store_report`
+        # comparison below reads, and the line has to print on every node so the published
+        # count is one number. The absent case (`no vllm-prefix-miss store`) belongs to its
+        # own node, which passes a root that does not exist — the arm never makes one.
+        ("VLLM_PREFIX_MISS_ROOT", "vllm-prefix-miss", True),
     ):
         if hasattr(mod, attr):
             monkeypatch.setattr(mod, attr, tmp_path / sub)
@@ -2084,14 +2091,14 @@ def test_the_skill_says_twenty_stores_and_its_table_has_a_row_per_report_line(
     rows = _skill_table_rows(text)
 
     report = _store_report
-    assert len(report) == 36, f"the sweep prints {len(report)} store lines: {report}"
+    assert len(report) == 37, f"the sweep prints {len(report)} store lines: {report}"
     _assert_table_rows_match_report(rows, report, "skills/retention-sweep/SKILL.md")
     # "29 stores", not "29 unbounded-growth stores": the 28th store is held by ruling and
     # measured, so the skill's description bounds 28 of the 29 and a phrase that said
     # otherwise would be a count paid for with a falsehood (#4060).
-    assert "36 stores" in text, (
+    assert "37 stores" in text, (
         "the skill's description states a store count other than 36")
-    assert "36 in all" in text, "the skill's body states a store count other than 36"
+    assert "37 in all" in text, "the skill's body states a store count other than 37"
 
     pair_row = next((ln for store, ln in rows.items()
                      if "groundskeeper-queue.json" in store), None)
@@ -2386,6 +2393,11 @@ _STORE_COUNT_WORDS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six
                       # past 30 days and never deleted), so a vault file saying
                       # "36 stores are reported" is graded against the 36 lines.
                       "36": 36,
+                      # #5006 appended the thirty-seventh store
+                      # (`$LLOYD_DATA/vllm-prefix-miss/`, the dated prefix-miss extracts),
+                      # so `37 stores` / `37 in all` / "37 stores are reported" are all
+                      # graded against the 37 lines the sweep now prints.
+                      "37": 37,
 
                       "1": 1, "2": 2, "3": 3, "4": 4,
                       "5": 5, "6": 6, "7": 7, "8": 8, "9": 9, "10": 10, "11": 11,
@@ -2449,7 +2461,7 @@ def test_the_line_rule_counts_both_automod_stores_the_suffix_test_missed(
     # unread report files), #4206 the thirtieth (the fact write-gate's decision journal) and
     # #4592 the thirty-first (the `facts-snapshot-*` undo trees sharing store 18's root), so
     # the census this guard compares prose against moved 24 → 25 → 26 → 27 → 28 → 29 → 30 → 31.
-    assert len(_store_report) == 36, (
+    assert len(_store_report) == 37, (
         f"the sweep prints {len(_store_report)} store lines, not the 31 its report "
         f"has had since #4592 added the facts-snapshot store: {_store_report}")
 
@@ -2642,7 +2654,7 @@ def test_a_run_outside_the_production_checkout_reports_thirty_two_stores_and_one
     out = _dry_run_report(rs, monkeypatch, capsys, refused=True)
     report = _store_report_lines(out)
 
-    assert len(report) == 33, f"a refusal run should report thirty-three stores: {report}"
+    assert len(report) == 34, f"a refusal run should report thirty-four stores: {report}"
     assert any("tool-quality rows" in ln for ln in report), (
         f"the reported-only store vanished from a refused run, so a sandbox reader cannot "
         f"tell a store that never deletes from a store that went missing: {report}")
@@ -2854,7 +2866,7 @@ def test_the_task_description_names_every_store_the_sweep_prints(
 
     items = _assert_description_names_the_reported_stores(description, _store_report,
                                                           "autonomy/79-retention-sweep.md")
-    assert len(items) == len(_store_report) == 36, (
+    assert len(items) == len(_store_report) == 37, (
         f"the guard compared {len(items)} items against {len(_store_report)} lines")
 
     # Clause 5 of #1835: the two stores the self-modification loop leaves behind it are
@@ -5903,7 +5915,7 @@ def test_the_census_rides_store_17s_line_and_costs_no_34th_store_line(rs, monkey
 
     assert "tool-quality rows" in line, (
         f"the census is on its own line, which is a 34th store line: {line}")
-    assert len(_store_report_lines(out)) == 36, (
+    assert len(_store_report_lines(out)) == 37, (
         f"the census cost a store line: {_store_report_lines(out)}")
 
 
@@ -5922,9 +5934,9 @@ def test_the_census_costs_no_recount_of_the_skill_or_the_task_description(rs, _s
         pytest.skip(f"the vault skill is not reachable from here: {skill}")
     text = skill.read_text(encoding="utf-8")
 
-    assert len(_store_report) == 36, _store_report
-    assert "36 stores" in text and "36 in all" in text, (
-        "the skill's store count moved, so the census became a 36th store")
+    assert len(_store_report) == 37, _store_report
+    assert "37 stores" in text and "37 in all" in text, (
+        "the skill's store count moved, so the census became a 37th store")
     assert "eval-out" not in text, "the census reached the skill's store wording"
     assert "observation-compression" not in text, "the census reached the skill's store wording"
 
@@ -6004,9 +6016,9 @@ def test_the_shipped_apply_run_leaves_every_planted_eval_evidence_file_in_place(
     # so the census added a segment to neither mode's report and a line to neither's either.
     dry_lines = _store_report_lines(dry.stdout)
     applied_lines = _store_report_lines(applied.stdout)
-    assert len(applied_lines) == len(dry_lines) == 33, (
+    assert len(applied_lines) == len(dry_lines) == 34, (
         f"the shipped run's store census moved: apply {len(applied_lines)} vs dry "
-        f"{len(dry_lines)} — this fixture root measured 30 lines at base and 32 with #4767's two arms")
+        f"{len(dry_lines)} — this fixture root measured 30 lines at base, 33 before #5006 and 34 with it")
 
 
 def test_no_store_the_sweep_resolves_lands_on_the_eval_corpus_or_a_trial_dir(tmp_path,
@@ -9688,8 +9700,8 @@ def test_the_skill_carries_one_row_for_the_quarantine_store_naming_its_age_const
     # typography while the thing it is for — does the skill count what the sweep prints —
     # went ungraded. The count itself is checked against the printed lines by the
     # table-row node and by `test_the_task_description_names_every_store_the_sweep_prints`.
-    assert "36 stores" in front, front[:200]
-    assert "36 in all" in text, "the skill's body states a count other than 36"
+    assert "37 stores" in front, front[:200]
+    assert "37 in all" in text, "the skill's body states a count other than 37"
     rows = _skill_table_rows(text)
     # Selected on the row's OWN head cell — the path it is a row about — not across the body.
     # #4592's snapshot store is the other tenant of this same root, and its acceptance clause
@@ -10823,17 +10835,17 @@ def test_the_injection_canary_store_prints_twelfth_last_and_survives_the_refusal
     """
     _canary_store(Path(rs.INJECTION_CANARY_DIR).parents[2], windows=2)
     lines = _canary_lines(_canary_run(rs, monkeypatch, capsys, False))
-    assert len(lines) == 36, f"a production run prints 36 store lines: {lines}"
+    assert len(lines) == 37, f"a production run prints 37 store lines: {lines}"
     # #3499 appended the memory-graph store below it, #3789 the safety-denial store below
     # that, #3951 the kg index residue and #4060 the held rounds store, so this line sits
     # twelve from the end.
-    assert lines[-(17)].split(":")[0].strip().startswith("injection-canary corpus"), lines[-(17)]
+    assert lines[-(18)].split(":")[0].strip().startswith("injection-canary corpus"), lines[-(18)]
 
     monkeypatch.setattr(rs, "automod_rung_refusal", lambda tree=None: _REFUSAL_SENTENCE)
     refused = _canary_lines(_canary_run(rs, monkeypatch, capsys, False))
-    assert len(refused) == 33, (
-        f"a refused run prints thirty-two store lines plus the refusal: {refused}")
-    assert refused[-(17)].split(":")[0].strip().startswith("injection-canary corpus"), refused[-(17)]
+    assert len(refused) == 34, (
+        f"a refused run prints thirty-four store lines plus the refusal: {refused}")
+    assert refused[-(18)].split(":")[0].strip().startswith("injection-canary corpus"), refused[-(18)]
 
 
 # ── #2924 store 19 (the 21st printed line): the ceiling's sample rows ──────────
@@ -11135,12 +11147,12 @@ def test_the_ceiling_sample_store_prints_seventh_last_and_survives_the_refusal(r
     """
     _ceiling_seed(rs, [_ceiling_row(3.0, unit="live.unit")])
     report = _store_report_lines(_dry_run_report(rs, monkeypatch, capsys))
-    assert len(report) == 36, f"a production run prints 36 store lines: {report}"
-    assert report[-(16)].split(":")[0].strip().startswith("ceiling sample rows"), report[-(16)]
+    assert len(report) == 37, f"a production run prints 37 store lines: {report}"
+    assert report[-(17)].split(":")[0].strip().startswith("ceiling sample rows"), report[-(17)]
 
     refused = _store_report_lines(_dry_run_report(rs, monkeypatch, capsys, refused=True))
-    assert len(refused) == 33, f"a refused run prints thirty-two store lines: {refused}"
-    assert refused[-(16)].split(":")[0].strip().startswith("ceiling sample rows"), refused[-(16)]
+    assert len(refused) == 34, f"a refused run prints thirty-four store lines: {refused}"
+    assert refused[-(17)].split(":")[0].strip().startswith("ceiling sample rows"), refused[-(17)]
 
 
 # ── #3188 store 20 (the 22nd printed line): the canary fold's tool-call captures ──
@@ -11333,12 +11345,12 @@ def test_the_capture_store_prints_sixth_last_and_survives_the_refusal(rs, monkey
     """
     _capture(rs, "kv-bfloat16", days=40)
     report = _store_report_lines(_dry_run_report(rs, monkeypatch, capsys))
-    assert len(report) == 36, f"a production run prints 36 store lines: {report}"
-    assert report[-(15)].split(":")[0].strip().startswith("canary tool-call captures"), report[-(15)]
+    assert len(report) == 37, f"a production run prints 37 store lines: {report}"
+    assert report[-(16)].split(":")[0].strip().startswith("canary tool-call captures"), report[-(16)]
 
     refused = _store_report_lines(_dry_run_report(rs, monkeypatch, capsys, refused=True))
-    assert len(refused) == 33, f"a refused run prints thirty-two store lines: {refused}"
-    assert refused[-(15)].split(":")[0].strip().startswith("canary tool-call captures"), refused[-(15)]
+    assert len(refused) == 34, f"a refused run prints thirty-four store lines: {refused}"
+    assert refused[-(16)].split(":")[0].strip().startswith("canary tool-call captures"), refused[-(16)]
 
 
 # ── #3209 store 21 (the 23rd printed line): the per-session Bash scratch dirs ──────────
@@ -12142,16 +12154,16 @@ def test_the_temp_store_line_prints_third_last_and_survives_the_refusal(rs, monk
     # "one candidate" rather than "the one candidate was held because it is the newest".
     monkeypatch.setattr(rs, "TMP_SCRATCH_KEEP_DIRS", 0)
     report = _store_report_lines(_dry_run_report(rs, monkeypatch, capsys))
-    assert len(report) == 36, f"a production run prints 36 store lines: {report}"
-    last = report[-(13)]
+    assert len(report) == 37, f"a production run prints 37 store lines: {report}"
+    last = report[-(14)]
     assert last.split(":")[0].strip().startswith("/tmp scratch dirs"), last
     assert "1 would delete" in last, last
     assert "inode(s) candidate" in last, last
     assert victim.is_dir(), "the dry run deleted"
 
     refused = _store_report_lines(_dry_run_report(rs, monkeypatch, capsys, refused=True))
-    assert len(refused) == 33, f"a refused run prints thirty-two store lines: {refused}"
-    assert refused[-(13)].split(":")[0].strip().startswith("/tmp scratch dirs"), refused[-(13)]
+    assert len(refused) == 34, f"a refused run prints thirty-four store lines: {refused}"
+    assert refused[-(14)].split(":")[0].strip().startswith("/tmp scratch dirs"), refused[-(14)]
 
 
 def test_the_temp_root_constant_is_the_system_temp_dir_and_is_registered(rs, tmp_path,
@@ -12476,7 +12488,7 @@ def test_the_memory_graph_horizon_is_one_constant_quoted_in_the_store_and_regist
     # #4205, #4206, #4592's snapshot store, #4674's run logs and now #4767's two arms, which is
     # why this reads eleventh-to-last. This node's list is every indented line of the report,
     # `data root:` header included, so its offset runs one ahead of the store-line-only lists.
-    assert lines.index(mg[0]) == len(lines) - 12, (
+    assert lines.index(mg[0]) == len(lines) - 13, (
         "the store does not print eleventh-to-last, the slot #3499's append left it in once "
         "#3789 appended the safety-denial store, #3951 the kg index residue store, #4060 "
         "the held rounds store, #4205 the ceiling report store, #4206 the fact write-gate "
@@ -14087,7 +14099,7 @@ def test_the_skill_row_names_the_shape_record_and_the_substring_the_line_prints_
     # a second count, is what fails here — a store added by someone else moves ONE number, and
     # both of the guards named above move with it.
     flat = text.replace("\n", " ")
-    assert flat.count("36 stores") == 1 and "36 in all" in flat, (
+    assert flat.count("37 stores") == 1 and "37 in all" in flat, (
         "the store counts moved off the shipped 30: the shape record must fold into store 26's "
         "existing line, not become a store of its own")
     assert "31 stores" not in flat and "29 stores" not in flat and "28 stores" not in flat, (
@@ -14795,11 +14807,11 @@ def test_main_prints_the_index_residue_line_as_the_twenty_eighth_store(rs, capsy
     assert len(kg) == 1, f"expected exactly one index-residue line in {lines}"
     # #4060's held-rounds line, #4427's data-root tmp, #4674's run-log store and #4767's two
     # vault-derived arms all landed below it, so the residue line sits ninth-from-the-end now.
-    assert kg[0] == lines[-(10)], (
-        f"the store is not tenth-to-last (lines[-(10)]), so something moved below it: "
-        f"{lines[-11:]}")
+    assert kg[0] == lines[-(11)], (
+        f"the store is not eleventh-to-last (lines[-(11)]), so something moved below it: "
+        f"{lines[-12:]}")
     assert "no store yet" in kg[0], kg[0]
-    assert len(lines) == 36, f"a run prints {len(lines)} store lines: {lines}"
+    assert len(lines) == 37, f"a run prints {len(lines)} store lines: {lines}"
 
     argv.append("--apply")
     rs.main()
@@ -15275,17 +15287,17 @@ def test_the_ceiling_report_store_prints_last_and_survives_the_refusal(rs, _stor
     """
     _ceiling_report(rs, "lloyd-bash-ceiling-8111-aaaa9999.report", days=30)
     report = _store_report_lines(_dry_run_report(rs, monkeypatch, capsys))
-    assert len(report) == 36, f"a production run prints 36 store lines: {report}"
-    assert report[-(8)].split(":")[0].strip().startswith("ceiling report files"), report[-(8)]
-    assert f">{rs.CEILING_REPORT_MAX_AGE_DAYS}d" in report[-(8)], report[-(8)]
+    assert len(report) == 37, f"a production run prints 37 store lines: {report}"
+    assert report[-(9)].split(":")[0].strip().startswith("ceiling report files"), report[-(9)]
+    assert f">{rs.CEILING_REPORT_MAX_AGE_DAYS}d" in report[-(9)], report[-(9)]
     assert [ln.split(":")[0].strip() for ln in report[:-1]] == \
         [ln.split(":")[0].strip() for ln in _store_report[:-1]], (
         "appending the 29th line moved one of items 1-28, which task 79's enumeration is "
         "matched to by index")
 
     refused = _store_report_lines(_dry_run_report(rs, monkeypatch, capsys, refused=True))
-    assert len(refused) == 33, f"a refused run prints thirty-two store lines: {refused}"
-    assert refused[-(8)].split(":")[0].strip().startswith("ceiling report files"), refused[-(8)]
+    assert len(refused) == 34, f"a refused run prints thirty-four store lines: {refused}"
+    assert refused[-(9)].split(":")[0].strip().startswith("ceiling report files"), refused[-(9)]
 def test_the_report_the_writer_actually_writes_is_the_file_this_store_reclaims(rs, tmp_path):
     """#4205: the process boundary the store exists to sit on, crossed for real.
 
@@ -15638,9 +15650,9 @@ def test_the_write_gate_line_is_the_last_store_line_and_survives_the_refusal(
     reason registering the store does anything for a file that had, until now, no bound.
     """
     report = _store_report_lines(_dry_run_report(rs, monkeypatch, capsys))
-    assert len(report) == 36, f"a production run prints 36 store lines: {report}"
-    assert report[-(7)].split(":")[0].strip().startswith("fact-write-gate rows"), report[-(7)]
-    assert f">{rs.FACT_WRITE_GATE_ARCHIVE_AGE_DAYS}d" in report[-(7)], report[-(7)]
+    assert len(report) == 37, f"a production run prints 37 store lines: {report}"
+    assert report[-(8)].split(":")[0].strip().startswith("fact-write-gate rows"), report[-(8)]
+    assert f">{rs.FACT_WRITE_GATE_ARCHIVE_AGE_DAYS}d" in report[-(8)], report[-(8)]
     assert [ln.split(":")[0].strip() for ln in report[:-1]] == \
         [ln.split(":")[0].strip() for ln in _store_report[:-1]], (
         "appending the 30th line moved one of items 1-29, which task 79's enumeration "
@@ -15648,8 +15660,8 @@ def test_the_write_gate_line_is_the_last_store_line_and_survives_the_refusal(
 
     monkeypatch.setattr(rs, "automod_rung_refusal", lambda tree=None: _REFUSAL_SENTENCE)
     refused = _store_report_lines(_dry_run_report(rs, monkeypatch, capsys, refused=True))
-    assert len(refused) == 33, f"a refused run prints thirty-two store lines: {refused}"
-    assert refused[-(7)].split(":")[0].strip().startswith("fact-write-gate rows"), refused[-(7)]
+    assert len(refused) == 34, f"a refused run prints thirty-four store lines: {refused}"
+    assert refused[-(8)].split(":")[0].strip().startswith("fact-write-gate rows"), refused[-(8)]
 
 
 def test_the_write_gate_window_constant_states_the_floor_under_it():
@@ -16096,11 +16108,11 @@ def test_the_store_prints_exactly_one_line_naming_each_candidate_with_its_bytes(
     _snap_seed(rs.FACTS_SNAPSHOT_ROOT, _SNAP_OLD)
     out = _dry_run_report(rs, monkeypatch, capsys)
     report = _store_report_lines(out)
-    assert len(report) == 36, report
+    assert len(report) == 37, report
     mine = [line for line in report if "facts snapshot dirs" in line]
     assert len(mine) == 1, mine
-    assert report[-(6)] == mine[0], ("the #4592 store line is not sixth-to-last: #4427, #4674, "
-                                       "#4767's two arms and #4843 appended below it")
+    assert report[-(7)] == mine[0], ("the #4592 store line is not seventh-to-last: #4427, #4674, "
+                                       "#4767's two arms, #4843 and #5006 appended below it")
     assert mine[0] == (
         "facts snapshot dirs (facts-snapshot-* >30d, keep newest 7): 2 dir(s), 4 KiB "
         "candidate — facts-snapshot-20261017T143100Z 2 KiB/1f, "
@@ -16172,11 +16184,11 @@ def test_the_script_row_and_the_shipped_skill_table_each_gained_one_row(rs):
         pytest.skip(f"the vault skill is not reachable from here: {skill}")
     text = skill.read_text(encoding="utf-8")
     rows = _skill_table_rows(text)
-    assert len(rows) == 36, [k[:60] for k in rows]
+    assert len(rows) == 37, [k[:60] for k in rows]
     mine = [row for row in rows.values() if "facts-snapshot-*" in row]
     assert len(mine) == 1, mine
     assert "FACTS_SNAPSHOT_MAX_AGE_DAYS" in mine[0] and "FACTS_SNAPSHOT_KEEP" in mine[0], mine[0]
-    assert "36 stores" in text and "36 in all" in text, text[:300]
+    assert "37 stores" in text and "37 in all" in text, text[:300]
 
 
 def test_the_retag_skill_still_owns_the_number_seven(rs):
@@ -16459,9 +16471,9 @@ def test_the_data_root_tmp_store_survives_the_refusal_and_prints_outside_the_loo
     appended the run-log store behind it, so the claim kept here is the one that still holds:
     the line is in both reports, and a refused run does not lose it."""
     report = _store_report_lines(_dry_run_report(rs, monkeypatch, capsys))
-    assert len(report) == 36 and report[-(5)].startswith("data-root tmp"), report[-(3)]
+    assert len(report) == 37 and report[-(6)].startswith("data-root tmp"), report[-(4)]
     refused = _store_report_lines(_dry_run_report(rs, monkeypatch, capsys, refused=True))
-    assert len(refused) == 33 and refused[-(5)].startswith("data-root tmp"), refused[-(3)]
+    assert len(refused) == 34 and refused[-(6)].startswith("data-root tmp"), refused[-(4)]
     body = " ".join((rs.__doc__ or "")[(rs.__doc__ or "").index("32. "):].split())
     assert "DATA_ROOT_TMP_MAX_AGE_HOURS = 24" in body, body[:300]
     assert "`_scratch`, `scratch`, `_tmp_reviewprobe`" in body, body[:400]
@@ -16810,8 +16822,8 @@ def test_the_run_log_line_prints_once_last_and_the_published_counts_agree_on_33(
     table row all say 33 — the row being the cell an operator reads to learn which directory this
     bound reaches.
     """
-    assert len(_store_report) == 36, _store_report
-    assert _store_report[-(4)].startswith(_PRL_LABEL), _store_report[-1]
+    assert len(_store_report) == 37, _store_report
+    assert _store_report[-(5)].startswith(_PRL_LABEL), _store_report[-1]
     assert sum(1 for ln in _store_report if ln.startswith("pipeline run logs")) == 1
 
     doc = rs.__doc__ or ""
@@ -16826,17 +16838,17 @@ def test_the_run_log_line_prints_once_last_and_the_published_counts_agree_on_33(
         pytest.skip(f"the vault skill is not reachable from here: {skill}")
     text = skill.read_text(encoding="utf-8")
     rows = _skill_table_rows(text)
-    assert len(rows) == 36, [k[:60] for k in rows]
+    assert len(rows) == 37, [k[:60] for k in rows]
     mine = [row for key, row in rows.items() if "run-logs" in key]
     assert len(mine) == 1, mine
     assert "data-pipeline-run-*" in mine[0], mine[0]
     assert "PIPELINE_RUN_LOG_MAX_AGE_DAYS" in mine[0], mine[0]
     assert "PIPELINE_RUN_LOG_KEEP_NEWEST" in mine[0], mine[0]
-    assert "36 stores" in text and "36 in all" in text, text[:300]
+    assert "37 stores" in text and "37 in all" in text, text[:300]
 
     fm = _task79_front_matter(rs)
     if fm is not None:
-        assert "36 stores are reported" in fm[0], fm[0][:400]
+        assert "37 stores are reported" in fm[0], fm[0][:400]
 
 
 # ── #4674 clause 5: the fleet page's store count, and the one line citation this arm moves ───
@@ -17472,9 +17484,9 @@ def test_the_two_new_lines_print_last_and_the_published_counts_agree_on_35(rs, _
     """The 34th and 35th lines are the two new ones, the store count is one number, and the
     repo doc says it too (clause 5)."""
     report = list(_store_report)
-    assert len(report) == 36, report
-    assert report[-(3)].startswith("kg quarantine dbs"), report[-(3)]
-    assert report[-(2)].startswith("entity-vectors prev dirs"), report[-(2)]
+    assert len(report) == 37, report
+    assert report[-(4)].startswith("kg quarantine dbs"), report[-(4)]
+    assert report[-(3)].startswith("entity-vectors prev dirs"), report[-(3)]
 
     doc = (_SCRIPT.parents[2] / "architecture" / "autonomy-jobs.md").read_text(encoding="utf-8")
     row = [ln for ln in doc.splitlines() if ln.startswith("| #79 ")][0]
@@ -17491,14 +17503,14 @@ def test_the_two_new_lines_print_last_and_the_published_counts_agree_on_35(rs, _
     if not skill.is_file():
         pytest.skip(f"the vault skill is not reachable from here: {skill}")
     text = skill.read_text(encoding="utf-8")
-    assert "36 stores" in text and "36 in all" in text, text[:300]
+    assert "37 stores" in text and "37 in all" in text, text[:300]
     fm = _task79_front_matter(rs)
     assert fm is not None, (
         "task #79's front matter is unreadable from the vault, so the count the daily worker "
         "is dispatched with is unpinned while the doc and skill say 35")
-    assert "36 stores are reported" in fm[0], fm[0][:400]
+    assert "37 stores are reported" in fm[0], fm[0][:400]
     flat = " ".join(fm)
-    assert "Report all 36 lines." in flat, flat[-200:]
+    assert "Report all 37 lines." in flat, flat[-200:]
 
 
 def test_the_skill_carries_one_row_per_new_store_naming_its_constants(rs, _store_report):
@@ -18440,8 +18452,8 @@ def test_the_pipeline_report_line_is_one_new_line_naming_both_directories(
 
     Two runs of the real `main()` over ONE tree this node owns. Empty roots first, because a
     store that has never archived anything still has to hold the line's shape and the count —
-    `len(_store_report_lines(...))` is 36, one more than the 35 the census held before this
-    store, and the line appears exactly once. Then one aged dated file in EACH root and a second
+    `len(_store_report_lines(...))` is 37, two more than the 35 the census held before this
+    store (#4843's own, and #5006's behind it), and the line appears exactly once. Then one aged dated file in EACH root and a second
     run, which is where the per-directory requirement is graded: an operator reading one line
     about two directories must be able to tell which figure came from which root, so the line
     carries `N in reflection` and `N in skills` together. `_store_label` — the cut the shipped
@@ -18469,17 +18481,19 @@ def test_the_pipeline_report_line_is_one_new_line_naming_both_directories(
         ("reflection", tmp_path / "_pipeline" / "reflection"),
         ("skills", tmp_path / "_pipeline" / "skills")])
     empty = _store_report_lines(_dry_run_report(rs, monkeypatch, capsys))
-    assert len(empty) == 36, len(empty)
+    assert len(empty) == 37, len(empty)
     lines = [ln for ln in empty if "pipeline dated reports" in ln]
     assert len(lines) == 1, empty
     assert lines[0].startswith(
         "pipeline dated reports (reflection + skills root) >30d: "), lines[0]
     assert lines[0].endswith("no dated reports yet"), lines[0]
-    # Printed LAST: `main()` appends this line rather than inserting it, which is what keeps
-    # items 1-35 of task 79's enumeration matched by index (#2862's reason). An insert in the
-    # middle would leave every count here true and move fifteen positional asserts below it.
-    assert empty[-1] == lines[0], (
-        f"the new store line is not the last line the sweep prints: {empty[-1]!r}")
+    # Printed SECOND-TO-LAST, and #4843's claim was `[-1]` until #5006 appended its line
+    # behind it. `main()` APPENDS a new store rather than inserting one, which is what keeps
+    # items 1-36 of task 79's enumeration matched by index (#2862's reason) and leaves every
+    # count above it true; an insert in the middle would move every from-end assert below.
+    assert empty[-2] == lines[0], (
+        f"the #4843 store line is not second-to-last, so #5006 did not append behind it: "
+        f"{empty[-2:]!r}")
     assert _store_label(lines[0]) == "pipeline dated reports", repr(
         _store_label(lines[0]))
 
@@ -18488,7 +18502,7 @@ def test_the_pipeline_report_line_is_one_new_line_naming_both_directories(
              skills={_PR_DATED_COMPACT: {"age": 60}})
     assert sorted(p.name for p in ref.iterdir()) == sorted([_PR_DATED_ISO, _PR_YOUNG]), list(ref.iterdir())
     filled = _store_report_lines(_dry_run_report(rs, monkeypatch, capsys))
-    assert len(filled) == 36, len(filled)
+    assert len(filled) == 37, len(filled)
     lines = [ln for ln in filled if "pipeline dated reports" in ln]
     assert len(lines) == 1, filled
     line = lines[0]
@@ -18498,8 +18512,403 @@ def test_the_pipeline_report_line_is_one_new_line_naming_both_directories(
     assert "would archive" in line, f"the report fixture runs dry: {line}"
     assert "original kept, nothing deleted" in line, (
         f"an archive-only store must say so on its own line: {line}")
-    assert filled[-1] == line, (
-        f"the line that names both roots is not printed last, so one of the thirty-five above "
-        f"it moved and task #79's positional enumeration is off by one: {filled[-1]!r}")
+    assert filled[-2] == line, (
+        f"the line that names both roots is not second-to-last, so one of the lines above "
+        f"it moved or #5006 did not append behind it, and task #79's positional enumeration "
+        f"is off by one: {filled[-2:]!r}")
     assert not list(ref.glob("*.gz")) and not list(skl.glob("*.gz")), (
         "a dry run wrote an archive")
+
+
+# ── #5006 store 37 (the 37th printed line): the dated vllm-prefix-miss extracts ──
+#
+# `$LLOYD_DATA/vllm-prefix-miss/` held 69 files and 11,865,078 B on 2026-12-08 spanning
+# 2026-09-30 to 2026-12-07 with no missing day-name, which is the arithmetic proof that
+# nothing had ever deleted one: `ls -1 … | wc -l` equals the calendar span exactly. The
+# writer is `scripts/vllm_prefix_miss_window.py`, whose only write is
+# `write_extract.write_text(...)` at :371 and whose only removal is none — `git grep -nE
+# 'unlink|os.remove|rmtree|keep_days|KEEP' -- scripts/vllm_prefix_miss_window.py` reads rc=1
+# at filing. So the store arrived unbounded, in the sense the shipped skill's table gives:
+# "a store missing from this table is a store nothing bounds".
+#
+# The two rails below are the whole design. Age comes from the ISO date in the NAME and never
+# from mtime, because these files are written once and never opened again — so mtime agrees
+# with the name today, which is precisely why it may not be the rule: the job RE-DERIVES a day
+# by rewriting its file, and an mtime rule would let that re-derive make an old day immortal.
+# And the horizon is paired with a keep-newest floor, because a dated extract is the sole local
+# copy of a day's reading and 31 of the 39 extracts past 30 days had no
+# `tests/fixtures/vllm_prefix_miss_<day>.json` on main at `75ab4f073`, a set growing by ~1 a
+# day. A hold keyed to "fixture absent from main" would therefore have retained an
+# ever-growing set and re-created the unbounded store it was filed to prevent; the bound has to
+# be a horizon plus a floor. 90 days is three windows against the measured lag between a day
+# being measured and a round landing its fixture (the store floor was 69 days old at filing and
+# `tests/fixtures/` ended two days behind the store), and it is why the first applying pass on
+# this box deletes nothing: the oldest extract present is inside it.
+
+_VPM_NOW = datetime(2026, 12, 8, tzinfo=timezone.utc).timestamp()
+_VPM_RECENT = [f"vllm_prefix_miss_2026-11-{d}.json" for d in range(28, 31)] \
+    + [f"vllm_prefix_miss_2026-12-{d:02d}.json" for d in range(1, 8)]   # 10, all <90d
+_VPM_OLD = [f"vllm_prefix_miss_2026-06-{d:02d}.json" for d in range(1, 11)]  # 10, all >90d
+
+
+def _rs_unredirected():
+    """A second load of the sweep script with NONE of the `rs` fixture's redirects applied.
+
+    The fixture moves every store constant into `tmp_path`, which is what makes an applying
+    sweep safe to run at all; it also means `rs.<CONSTANT>` can never show what the file ships.
+    The store's directory is exactly the kind of constant a test must read as shipped — the
+    redirected value is a scratch path no operator ever has a file in — so this node reads a
+    fresh module the same way the fixture does and discards it.
+    """
+    path = Path(__file__).resolve().parents[1] / "scripts/groundskeeper/retention-sweep.py"
+    spec = importlib.util.spec_from_file_location("retention_sweep_shipped", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def writer_data_root_default() -> Path:
+    """The default `--data-root` the prefix-miss window job takes for itself, read out of its own
+    `add_argument` line rather than copied here, so the store's location is the job's answer and
+    not a second answer this file maintains.
+    """
+    src = (Path(__file__).resolve().parents[1]
+           / "scripts/vllm_prefix_miss_window.py").read_text(encoding="utf-8")
+    m = re.search(r'"--data-root",\s*type=Path,\s*default=([A-Za-z_.]+)', src)
+    assert m, "the writer no longer declares a --data-root default this node can read"
+    assert m.group(1) == "PRODUCTION_DATA_ROOT", (
+        f"the writer's default root is now {m.group(1)}, so the sweep's constant and the job's "
+        "output directory are no longer pinned to the same place by name")
+    from app.paths import PRODUCTION_DATA_ROOT
+    return PRODUCTION_DATA_ROOT
+
+
+def _vpm_seed(root: Path, names, size: int = 2048, mtime: "float | None" = None) -> list[Path]:
+    """Plant `vllm_prefix_miss_*.json` files in `root` and return them.
+
+    `mtime` exists for one node only — the one that has to prove a fresh timestamp buys a stale
+    extract nothing. Everything else in this store is aged by its name, so a node that seeded
+    files by mtime would be pinning the rule this arm refuses to implement.
+    """
+    root.mkdir(parents=True, exist_ok=True)
+    made = []
+    for name in names:
+        p = root / name
+        p.write_bytes(b"x" * size)
+        if mtime is not None:
+            os.utime(p, (mtime, mtime))
+        made.append(p)
+    return made
+
+
+def test_the_vllm_prefix_miss_root_aims_at_the_writer_and_the_floors_are_the_item_s(rs):
+    """Clauses 1 and 3, at the constants: the root is the writer's directory, the glob is its
+    own basename, and neither rail sits below the floor the item names (horizon >=90 days,
+    keep >=7).
+
+    The root is compared as `DATA_ROOT / "vllm-prefix-miss"` rather than as an absolute path
+    because `tests/conftest.py::_data_root_to_scratch` moves `DATA_ROOT` itself into a scratch
+    tree when `LLOYD_DATA` is unset — the gate runs it that way — and an absolute pin would
+    then be a node about a scratch directory. That join IS the writer's:
+    `scripts/vllm_prefix_miss_window.py` resolves its own root from `$LLOYD_DATA` the same way,
+    so the two can only drift apart by this constant changing, which the node then refuses.
+    """
+    shipped = _rs_unredirected()
+    # The constant resolves the data root at import, and `tests/conftest.py` points `LLOYD_DATA`
+    # at a scratch tree for the whole session, so the shipped value cannot be compared to an
+    # absolute path in-process. What CAN be pinned is the expression that produces it — a
+    # data-root join on this one basename — which is the half that can drift: rename the
+    # directory and the join changes, retarget the root and the resolver call moves.
+    src = Path(rs.__file__).read_text(encoding="utf-8")
+    decl = re.search(r"^VLLM_PREFIX_MISS_ROOT = (.+)$", src, re.MULTILINE)
+    assert decl, "the store's root is no longer a module-level constant this node can read"
+    assert decl.group(1).strip() == 'DATA_ROOT / "vllm-prefix-miss"', decl.group(1)
+    assert shipped.VLLM_PREFIX_MISS_ROOT.name == "vllm-prefix-miss"
+    assert shipped.VLLM_PREFIX_MISS_GLOB == "vllm_prefix_miss_*.json"
+    # ... and the writer writes under the production data root by default, so the two agree.
+    assert writer_data_root_default() == paths.PRODUCTION_DATA_ROOT
+    assert paths.PRODUCTION_DATA_ROOT.name == "lloyd-data"
+    assert rs.VLLM_PREFIX_MISS_MAX_AGE_DAYS >= 90, (
+        f"{rs.VLLM_PREFIX_MISS_MAX_AGE_DAYS}d would have deleted 62 of the 69 extracts on this "
+        "box on the first applying tick; the horizon is the window in which a round can still "
+        "pin a day, and 31 of the 39 past 30 days had no fixture on main at 75ab4f073")
+    assert rs.VLLM_PREFIX_MISS_KEEP >= 7, (
+        f"keep={rs.VLLM_PREFIX_MISS_KEEP} is below the seven-day floor the item names, and "
+        "every extract on the box was past 30 days at filing")
+
+
+def test_an_extract_is_deleted_only_past_the_horizon_and_outside_the_newest_keep(rs, tmp_path):
+    """Clause 1, at the arm: both rails have to say yes before a file goes.
+
+    Twenty extracts: ten named inside the horizon and ten named past it. The newest seven by
+    NAME are held whatever their age, three of the ten recent ones fall outside that floor and
+    are held by the horizon instead, and only the ten named past 90 days leave. A dry run names
+    them as candidates and writes nothing.
+    """
+    root = tmp_path / "store"
+    _vpm_seed(root, _VPM_RECENT + _VPM_OLD)
+
+    dry = rs.sweep_vllm_prefix_miss(False, _VPM_NOW, root=root)
+    assert dry["present"] and not dry["unreadable"], dry
+    assert dry["dated"] == 20 and dry["removed"] == 0, dry
+    assert dry["kept_newest"] == 7, dry
+    assert dry["held_by_horizon"] == 3, dry
+    assert len(dry["candidates"]) == 10, dry
+    assert {row["name"] for row in dry["candidates"]} == set(_VPM_OLD), dry
+    assert dry["bytes"] == 10 * 2048 and dry["freed"] == 0, dry
+    assert all(p.exists() for p in root.iterdir()), "a dry run deleted"
+
+    out = rs.sweep_vllm_prefix_miss(True, _VPM_NOW, root=root)
+    assert out["removed"] == 10 and out["freed"] == 10 * 2048, out
+    assert out["kept_newest"] == 7 and out["held_by_horizon"] == 3, out
+    assert sorted(p.name for p in root.iterdir()) == sorted(_VPM_RECENT), list(root.iterdir())
+    assert out["unparseable"] == 0 and out["refused"] == 0, out
+
+
+def test_the_vllm_prefix_miss_keep_floor_holds_the_newest_seven_whatever_their_age(rs,
+                                                                                  tmp_path):
+    """Clause 1's floor, measured alone: every extract is past the horizon and exactly the
+    newest seven survive.
+
+    This is the state the store is in on this box today — 69 extracts, every one of them past
+    30 days — which is why the floor is not decoration. With a horizon alone the first applying
+    tick takes 62 of 69; with the floor it takes none of the newest week, and the newest week is
+    the span in which an operator notices a day is missing and asks the job to re-derive it.
+    """
+    root = tmp_path / "all-old"
+    _vpm_seed(root, _VPM_OLD)
+    out = rs.sweep_vllm_prefix_miss(True, _VPM_NOW, root=root)
+    assert out["kept_newest"] == 7 and out["held_by_horizon"] == 0, out
+    assert out["removed"] == 3, out
+    assert sorted(p.name for p in root.iterdir()) == _VPM_OLD[-7:], list(root.iterdir())
+
+
+def test_a_vllm_prefix_miss_extract_ages_on_its_name_and_never_on_its_mtime(rs, tmp_path):
+    """Clause 2: `touch`-ing a past-horizon extract buys it nothing, and an ancient mtime on a
+    fresh name buys it nothing either.
+
+    Both directions are needed. The fresh-mtime case is the live one — the job re-derives a day
+    by rewriting its file, which refreshes the timestamp while leaving the dated name — and the
+    stale-mtime case is what an `rsync -a` restore off a backup does to a whole store at once.
+    """
+    root = tmp_path / "mtimes"
+    # Eleven extracts so the newest-seven floor is not what is holding these three in place:
+    # with ten files or fewer the floor alone would keep every one of them and this node would
+    # pass while proving nothing about mtime.
+    _vpm_seed(root, [f"vllm_prefix_miss_2026-06-{d:02d}.json" for d in range(3, 12)])
+    stale_name = _vpm_seed(root, ["vllm_prefix_miss_2026-06-01.json"],
+                           mtime=_VPM_NOW - 400 * 86_400)[0]
+    fresh_name = _vpm_seed(root, ["vllm_prefix_miss_2026-12-07.json"],
+                           mtime=_VPM_NOW - 400 * 86_400)[0]
+    touch = _vpm_seed(root, ["vllm_prefix_miss_2026-06-02.json"])[0]
+    os.utime(touch, (_VPM_NOW, _VPM_NOW))          # the `touch` the clause names
+
+    out = rs.sweep_vllm_prefix_miss(True, _VPM_NOW, root=root)
+    assert out["dated"] == 12 and out["kept_newest"] == 7, out
+    assert not touch.exists(), "a past-horizon extract survived only because it was touched"
+    assert out["removed"] == 5, out
+    assert fresh_name.exists(), "an extract was aged on its mtime, not its name"
+    assert not stale_name.exists(), "an old mtime on a fresh name was honoured over the name"
+    assert out["unparseable"] == 0, out
+
+
+def test_a_vllm_prefix_miss_name_whose_date_will_not_read_is_held_and_counted_apart(rs,
+                                                                                    tmp_path):
+    """Clause 2's other half: the glob is wider than the date rule on purpose, and what falls
+    between them is HELD in its own column.
+
+    Three names the store's glob matches but no calendar date explains: somebody's notes file,
+    a month-13 day-45 stamp whose digits are shaped right but name no moment, and a name with a
+    date glued to the wrong end. Each has to survive `--apply`, and its count has to sit in a
+    column of its own — folded into the aged set it would be deleted on a filename the rule
+    cannot parse, and folded into the deleted count the report line would claim a deletion it
+    never aged. A `.bak` is not even in the glob, and a symlink is held in a third column.
+    """
+    root = tmp_path / "unreadable-names"
+    held = _vpm_seed(root, ["vllm_prefix_miss_notes.json",
+                            "vllm_prefix_miss_2026-13-45.json",
+                            "vllm_prefix_miss_2026-11-29.bak"])
+    assert not list(root.glob(rs.VLLM_PREFIX_MISS_GLOB + ".bak"))
+    aged = _vpm_seed(root, _VPM_OLD)
+    link = root / "vllm_prefix_miss_2026-01-01.json"
+    link.symlink_to(root / "nowhere.json")
+    assert held[2].name not in [p.name for p in root.glob(rs.VLLM_PREFIX_MISS_GLOB)], \
+        "a .bak is inside the glob, so this store's rule would reach a backup file"
+
+    out = rs.sweep_vllm_prefix_miss(True, _VPM_NOW, root=root)
+    assert out["unparseable"] == 2, out            # notes + month 13; the .bak is not globbed
+    assert out["held_link"] == 1, out
+    assert out["removed"] == 3, out                # 10 aged, 7 held by the floor, nothing else
+    assert [p for p in aged if not p.exists()] == aged[:3], (
+        "the three that went should be the three oldest names; the newest seven of the aged "
+        f"ten are the floor's: {sorted(p.name for p in root.iterdir())}")
+    assert held[0].exists() and held[1].exists() and held[2].exists(), list(root.iterdir())
+    assert link.is_symlink() and link.exists() is False, "the arm followed a symlink"
+    line = rs._vllm_prefix_miss_line(out)
+    assert "2 name(s) whose date will not read HELD" in line, line
+    assert "1 symlink(s) held (never followed)" in line, line
+    assert out["removed"] == 3 and "3 file(s)" in line, (
+        f"the held names leaked into the deleted count: {line}")
+
+
+def test_the_vllm_prefix_miss_arm_never_creates_its_store_and_reaches_nothing_else(rs,
+                                                                                   tmp_path):
+    """Clause 3: an absent root prints its own line and writes nothing, and only the store's own
+    `vllm_prefix_miss_<YYYY-MM-DD>.json` names are ever candidates.
+
+    The decoys are the three neighbours this store lives next to: the writer's scratch root
+    beside it, a fixtures-shaped directory, and a subdirectory of the store itself holding the
+    same-shaped name — which the glob does not walk, because the arm takes its one level at the
+    root and no `rglob`. The real `tests/fixtures/` is never in reach for the same reason: the
+    glob is joined to this root alone, so a fixture copy is not a candidate by construction
+    rather than by a filter somebody could widen by accident.
+    """
+    absent = tmp_path / "not" / "yet" / "vllm-prefix-miss"
+    out = rs.sweep_vllm_prefix_miss(True, _VPM_NOW, root=absent)
+    assert not out["present"] and out["removed"] == 0, out
+    assert not absent.exists(), "the sweep created the store it was reporting absent"
+    assert not absent.parent.exists(), "the sweep created its parent directories too"
+    line = rs._vllm_prefix_miss_line(out)
+    assert "no vllm-prefix-miss store (absent, never created here)" in line, line
+
+    root = tmp_path / "vllm-prefix-miss"
+    mine = _vpm_seed(root, _VPM_OLD)[0]      # 10 so the newest-7 floor holds none but 7
+    sub = root / "sub"
+    sibling = _vpm_seed(tmp_path / "vllm-prefix-miss-scratch", _VPM_OLD[:2])[0]
+    fixtures = _vpm_seed(tmp_path / "fixtures", _VPM_OLD[:2])[0]
+    inside_sub = _vpm_seed(sub, _VPM_OLD[:2])[0]
+
+    out = rs.sweep_vllm_prefix_miss(True, _VPM_NOW, root=root)
+    assert out["removed"] == 3, out
+    assert not mine.exists()
+    for untouched in (sibling, fixtures, inside_sub):
+        assert untouched.exists(), f"the arm reached {untouched} outside its one directory"
+    assert not sub.exists() or sub.is_dir(), "the arm removed a directory it did not own"
+
+
+def test_the_vllm_prefix_miss_store_gets_its_own_line_on_every_run(rs, tmp_path, monkeypatch,
+                                                                   capsys):
+    """Clause 4: one line, printed by `main()` in dry run as in apply, word-identical between
+    the two modes except the figures, and distinguishing the two zero-candidate states.
+
+    A run that bounded nothing and a run that found nothing present are different facts, and an
+    operator reading one report has to be able to tell them apart from the line alone: an absent
+    root says `no vllm-prefix-miss store (absent, never created here)`, a present store whose
+    every extract the rails hold says `0 file(s), 0 KiB candidate` and still prints its held
+    counts. The bytes are the store's own sum, so a line that bounded 10 files of 2 KiB each and
+    a line that bounded 1 file of 20 KiB are not the same sentence either.
+    """
+    _vpm_seed(rs.VLLM_PREFIX_MISS_ROOT, _VPM_RECENT + _VPM_OLD)
+    out = _dry_run_report(rs, monkeypatch, capsys)
+    lines = [ln for ln in _store_report_lines(out) if "vllm-prefix-miss extracts" in ln]
+    assert len(lines) == 1, _store_report_lines(out)
+    assert _store_label(lines[0]) == "vllm-prefix-miss extracts", repr(_store_label(lines[0]))
+    assert ">90d" in lines[0], lines[0]
+    assert "keep newest 7" in lines[0], lines[0]
+    assert "10 kept as the newest 7" not in lines[0]
+    assert "7 kept as the newest 7, 3 held <90d" in lines[0], lines[0]
+    assert "10 file(s), 20 KiB candidate" in lines[0], lines[0]
+
+    applied = rs._vllm_prefix_miss_line(
+        rs.sweep_vllm_prefix_miss(True, _VPM_NOW, root=rs.VLLM_PREFIX_MISS_ROOT))
+    # `main()` indents every store line by two; the helper strips it for the table, so the
+    # comparison strips it here too and what is compared is the sentence, not the indent.
+    assert applied.strip().split(";")[0] == lines[0].split(";")[0], (
+        f"dry run and apply disagree about the store's shape:\n {lines[0]}\n {applied}")
+    assert "10 file(s), 20 KiB freed" in applied, applied
+
+    monkeypatch.setattr(rs, "VLLM_PREFIX_MISS_ROOT", tmp_path / "absent" / "vllm-prefix-miss")
+    empty = _store_report_lines(_dry_run_report(rs, monkeypatch, capsys))
+    mine = [ln for ln in empty if "vllm-prefix-miss extracts" in ln]
+    assert len(mine) == 1, empty
+    assert "no vllm-prefix-miss store" in mine[0], mine[0]
+
+    monkeypatch.setattr(rs, "VLLM_PREFIX_MISS_ROOT", tmp_path / "held")
+    _vpm_seed(rs.VLLM_PREFIX_MISS_ROOT, _VPM_RECENT)
+    held = _store_report_lines(_dry_run_report(rs, monkeypatch, capsys))
+    mine = [ln for ln in held if "vllm-prefix-miss extracts" in ln]
+    assert len(mine) == 1, held
+    assert "0 file(s), 0 KiB candidate" in mine[0], mine[0]
+    assert "no vllm-prefix-miss store" not in mine[0], mine[0]
+
+
+def test_the_vllm_prefix_miss_line_is_the_thirty_seventh_and_survives_the_refusal(
+        rs, monkeypatch, capsys):
+    """Clause 4's placement: the line is the 37th and last, and it prints outside the automod
+    refusal guard.
+
+    `main()` APPENDS it rather than inserting it, which is what keeps items 1-36 of task #79's
+    enumeration matched by index (#2862's reason, inherited through #2924, #3188, #3209, #3379,
+    #3499, #3789, #3951, #4060, #4205, #4206, #4592, #4427, #4674, #4767 and #4843). The line
+    also prints on a refused run: the refusal declines the loop's three branch/ledger rungs,
+    and a data-root directory the tree resolver has already decided this tree may reach is not
+    one of them (#1415).
+    """
+    _vpm_seed(rs.VLLM_PREFIX_MISS_ROOT, _VPM_OLD[:2])
+    report = _store_report_lines(_dry_run_report(rs, monkeypatch, capsys))
+    assert len(report) == 37, report
+    assert report[-1].startswith("vllm-prefix-miss extracts"), report[-1]
+    assert report[-(2)].startswith("pipeline dated reports"), report[-(2)]
+
+    refused = _store_report_lines(_dry_run_report(rs, monkeypatch, capsys, refused=True))
+    assert len(refused) == 34, refused
+    assert refused[-1].startswith("vllm-prefix-miss extracts"), refused[-1]
+
+
+def test_the_module_docstring_row_37_names_the_vllm_prefix_miss_constants(rs):
+    """Clause 1 and 5's repo-doc half: the script's own numbered list carries a 37th row naming
+    both constants, the horizon and the age-from-name rule.
+
+    Read exactly as store 32's and 33's rows are read: the body after `"37. "`, whitespace
+    collapsed. A row that described the store without the two constant names would leave an
+    operator with a number to change and no name to change it under.
+    """
+    doc = rs.__doc__ or ""
+    assert "37. " in doc, "the module docstring has no 37th row"
+    body = " ".join(doc[doc.index("37. "):].split())
+    assert "vllm-prefix-miss" in body, body[:300]
+    assert "VLLM_PREFIX_MISS_MAX_AGE_DAYS = 90" in body, body[:300]
+    assert "VLLM_PREFIX_MISS_KEEP = 7" in body, body[:300]
+    assert "fixture on main" in body, body[:400]
+
+
+def test_the_skill_row_names_the_vllm_prefix_miss_store_within_its_body_cap(rs):
+    """Clause 5: the shipped procedure carries a row for this store naming its horizon, its KEEP
+    floor and its age-from-name rule, and the landing that added it left the counted body at or
+    under the 41,513 chars it measured at HEAD with the description byte-neutral.
+
+    The row's cell is what `agent_mcp`'s loader hands the daily worker, so it has to be
+    self-contained: the constant names, both numbers, and the fact that age is read from the
+    filename. The cap is the one `scripts/automod/vault_round.py` enforces
+    (`SKILL_CONTRACT_ENFORCE = True`, and past `SKILL_BODY_CHAR_CAP` it refuses a body that
+    GREW), measured by that module's own `_skill_desc_and_body` so this node and the landing
+    gate read the same number rather than two numbers that happen to agree today. The row had to
+    be paid for in the same landing by moving reference prose into the sibling file the `##
+    Files in this skill` section lists, and that section has to stay after the procedure: the
+    cadence guard reads the run-order text before it, and prose moved into that region moves
+    graded text out of what it reads (#4850).
+    """
+    from scripts.automod.vault_round import _skill_desc_and_body
+
+    skill = rs.vault_root() / "skills" / "retention-sweep" / "SKILL.md"
+    if not skill.is_file():
+        pytest.skip(f"the vault skill is not reachable from here: {skill}")
+    text = skill.read_text(encoding="utf-8")
+    rows = _skill_table_rows(text)
+    assert len(rows) == 37, [k[:60] for k in rows]
+    mine = [row for row in rows.values() if "vllm-prefix-miss" in row]
+    assert len(mine) == 1, mine
+    cell = mine[0]
+    assert "VLLM_PREFIX_MISS_MAX_AGE_DAYS" in cell and "90" in cell, cell
+    assert "VLLM_PREFIX_MISS_KEEP" in cell and "7" in cell, cell
+    assert "NAME" in cell or "name" in cell, cell
+    assert "37 stores" in text and "37 in all" in text, text[:300]
+
+    desc, body_chars = _skill_desc_and_body(text)
+    assert body_chars <= 41_513, (
+        f"the counted body is {body_chars} chars, above the 41,513 it measured at HEAD: the "
+        "cap refuses a GROWTH landing past SKILL_BODY_CHAR_CAP, so the row has to be paid for "
+        "by spilling reference prose into a sibling .md")
+    assert "37 stores (36 bounded, 1 held)" in desc, desc
+    files = text[text.index("## Files in this skill"):]
+    assert "report-interpretation.md" in files, files[:400]

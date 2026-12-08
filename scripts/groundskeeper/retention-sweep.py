@@ -612,6 +612,22 @@ that bounds them, and the two report-only stores say so in as many words. `test_
     (`REPORT_CYCLE_LOOKBACK_DAYS = 7`, `RETIRED_COPY_WINDOW_DAYS = 7`), never the ceiling — the
     ceiling is what §2e's probes still have to be re-run against after the first pruning sweep
     (#4843).
+37. `$LLOYD_DATA/vllm-prefix-miss/vllm_prefix_miss_<YYYY-MM-DD>.json` — the daily prefix-cache
+    extract `scripts/vllm_prefix_miss_window.py` writes and NOTHING pruned: 69 files / 11,865,078
+    B spanning 2026-09-30 to 2026-12-07 with no missing day-name at filing, which is the
+    arithmetic proof that no delete has ever run. Deleted only when the ISO date IN ITS NAME puts
+    it past `VLLM_PREFIX_MISS_MAX_AGE_DAYS = 90` days AND it sits outside the newest
+    `VLLM_PREFIX_MISS_KEEP = 7` extracts — the conjunction again, because a dated extract is the
+    sole local copy of a day's reading and at filing every one of the 69 was past 30 days, so a
+    horizon alone would have taken 62 on the first applying tick including two days with no
+    fixture on main. Age is the name and never mtime (a re-derive that rewrote an old day would
+    otherwise buy it immortality), a name the glob matches whose date will not read is HELD in
+    its own column and never folded into the deleted count, a symlink is held and never
+    followed, the root is never created, and the glob is joined to that one directory so
+    `tests/fixtures/` and the data root's own siblings are out of reach by construction. The
+    horizon is the window in which a round can still pin a day, not a size judgement: 31 of the
+    39 extracts past 30 days had no fixture on main and that set grows by ~1 a day, which is
+    why the bound could not be keyed to "fixture absent" (#5006).
 
 Usage:
     retention-sweep.py            # dry run — report only
@@ -8615,6 +8631,220 @@ def _pipeline_reports_line(p: dict) -> str:
         tail += f" ({p['write_errors']} would not write, left in place)"
     return f"{label}: {head}{tail}"
 
+# ---------------------------------------------------------------------------
+# Store 37 (#5006): `$LLOYD_DATA/vllm-prefix-miss/` — the dated daily extracts
+# `scripts/vllm_prefix_miss_window.py` writes and NOTHING has ever pruned.
+# ---------------------------------------------------------------------------
+#: The store, spelled against `DATA_ROOT` like every other data-root root here. The writer
+#: (`scripts/vllm_prefix_miss_window.py`) builds the same join from `$LLOYD_DATA`, and the
+#: node `test_the_vllm_prefix_miss_root_is_the_directory_its_writer_writes` pins the two
+#: spellings against each other rather than against this constant, because a root that
+#: drifted from its writer's would be a report line about a directory no writer writes.
+VLLM_PREFIX_MISS_ROOT = DATA_ROOT / "vllm-prefix-miss"
+
+#: The glob, and it is this store's alone. The prefix is the writer's own filename stem
+#: (`vllm_prefix_miss_<YYYY-MM-DD>.json`), so a name that does not start with it — a sibling
+#: in the data root, or the tracked copies under `tests/fixtures/` — is outside the glob by
+#: construction. `test_the_vllm_prefix_miss_arm_reaches_no_name_outside_its_own_directory`
+#: plants the aged decoys in both places and asserts every byte still stands after `--apply`.
+VLLM_PREFIX_MISS_GLOB = "vllm_prefix_miss_*.json"
+
+#: 90 days, and the number is the WINDOW IN WHICH A ROUND PINS A DAY, not a size judgement.
+#: The item's own measurement is why the horizon could not be this sweep's common 30:
+#: of the 39 extracts past 30 days, 31 had no `tests/fixtures/vllm_prefix_miss_<day>.json`
+#: on main at `75ab4f073`, and that set GROWS by ~1 a day — so a hold keyed to "fixture
+#: absent from main" would retain an ever-growing set and re-create the unbounded store it
+#: was filed to prevent. The horizon therefore comes from the other side: an extract is
+#: expendable once no round is still able to ask for it, and the tree's own durable copy of
+#: a day is the fixture (`tests/fixtures/.gitignore`: "the counted-day extracts are the
+#: tree's durable copy of a measurement that otherwise disappears"), so the window has to be
+#: wider than the lag between a day being measured and a round landing its fixture. 90 days
+#: is three such windows against the measured lag (the store floor 2026-09-30 was 69 days
+#: old at filing and `tests/fixtures/` ended 2 days behind the store), and it is the reason
+#: the first applying pass deletes NOTHING: the oldest extract on the box is inside it.
+VLLM_PREFIX_MISS_MAX_AGE_DAYS = 90
+
+#: How many extracts survive whatever their age. Seven, the same floor store 31's
+#: `FACTS_SNAPSHOT_KEEP` and `skills/retag-untagged-facts/SKILL.md` Step 4 hold, and it is
+#: the rail that makes the horizon safe to apply on a store nobody has ever pruned: at filing
+#: the store held 69 files and every one of them was past 30 days, so a horizon-only rule
+#: would have taken 62 of 69 on the first tick, including the two days (`12-06`, `12-07`)
+#: whose only other copies are outside this repo. The newest 7 is a week of readings — the
+#: span in which an operator notices a day is missing and asks the job to re-derive it.
+VLLM_PREFIX_MISS_KEEP = 7
+
+#: Anchored at both ends and requiring a full ISO date, so `vllm_prefix_miss_notes.json` and
+#: `vllm_prefix_miss_2026-1.json` reach the HELD column instead of being aged on a guess. The
+#: glob above is deliberately wider than this regex: a name the GLOB matches but this regex
+#: refuses is the case clause 2 is about — somebody's dated extract whose date cannot be
+#: read, which must be held and counted apart rather than folded into the deleted count.
+VLLM_PREFIX_MISS_NAME_RE = re.compile(
+    r"^vllm_prefix_miss_(\d{4}-\d{2}-\d{2})\.json$")
+
+
+def _vllm_prefix_miss_age(path: Path, now) -> "float | None":
+    """Age in days from the ISO date in the file NAME, or None when the name has none.
+
+    Never mtime. The store's files are written once and then never opened, so mtime and name
+    agree today — and that is exactly why mtime may not be the rule: a `cp -a`, a restore from
+    a backup, or a re-derive that rewrites an old day refreshes the mtime and the extract
+    becomes immortal, which is the failure shape store 18, 31, 34 and 35 each already refuse.
+    `test_a_vllm_prefix_miss_extract_ages_on_its_name_and_never_on_its_mtime` touches a
+    past-horizon extract to NOW and expects it deleted anyway.
+    """
+    match = VLLM_PREFIX_MISS_NAME_RE.match(path.name)
+    if match is None:
+        return None
+    return _name_tag_age_days(match.group(1), "%Y-%m-%d", now)
+
+
+def sweep_vllm_prefix_miss(apply: bool, now, *, root: "Path | None" = None,
+                           max_age_days: "int | None" = None,
+                           keep: "int | None" = None) -> dict:
+    """Bound `$LLOYD_DATA/vllm-prefix-miss/` (#5006): delete a dated extract only when its
+    NAME puts it past `max_age_days` AND it sits outside the newest `keep`.
+
+    The same conjunction stores 31 and 35 run on, and both halves carry weight here for the
+    store's own reason. A dated extract is the SOLE local copy of a day's prefix-cache
+    reading — `scripts/vllm_prefix_miss_window.py`'s only write is `write_extract.write_text`
+    at :371 and its only removal is none at all, `git grep -nE
+    'unlink|os.remove|rmtree|keep_days|KEEP' -- scripts/vllm_prefix_miss_window.py` reading
+    rc=1 — so a horizon alone would have taken 62 of the 69 files on the box on the first
+    applying tick, the newest two of which have no fixture on main. A keep alone would let a
+    2027 extract age into a reading nobody can name a reason for.
+
+    Age is the ISO date in the name and never mtime (`_vllm_prefix_miss_age`). A name the
+    glob matches whose date will not read is HELD in `unparseable` and never enters the
+    candidate list, so it cannot be folded into the deleted count either. A symlink is held
+    and never followed, a non-file is left alone, the root is never created, and the glob is
+    joined to `root` alone, which is what keeps `tests/fixtures/` and the rest of the data
+    root out of reach by construction rather than by a filter.
+    """
+    root = VLLM_PREFIX_MISS_ROOT if root is None else Path(root)
+    days = (VLLM_PREFIX_MISS_MAX_AGE_DAYS if max_age_days is None
+            else int(max_age_days))
+    keep = VLLM_PREFIX_MISS_KEEP if keep is None else int(keep)
+    out = {"apply": bool(apply), "root": root, "present": False,
+           "unreadable": False, "max_age_days": days, "keep": keep,
+           "dated": 0, "kept_newest": 0, "held_by_horizon": 0, "unparseable": 0,
+           "held_link": 0, "not_a_file": 0, "removed": 0, "refused": 0,
+           "bytes": 0, "freed": 0, "store_bytes": 0, "store_files": 0,
+           "candidates": [], "held": []}
+    try:
+        out["present"] = root.is_dir() and not root.is_symlink()
+    except OSError:
+        out["present"] = False
+    if not out["present"]:
+        return out
+    try:
+        matches = sorted(root.glob(VLLM_PREFIX_MISS_GLOB), key=lambda p: p.name)
+    except OSError:
+        out["unreadable"] = True
+        return out
+
+    ranked: list[dict] = []
+    for entry in matches:
+        if entry.is_symlink():
+            out["held_link"] += 1                      # never followed, never removed
+            out["held"].append({"name": entry.name, "bytes": 0, "why": "symlink"})
+            continue
+        if not entry.is_file():
+            out["not_a_file"] += 1
+            out["held"].append({"name": entry.name, "bytes": 0, "why": "not a file"})
+            continue
+        try:
+            size = entry.stat().st_size
+        except OSError:
+            out["held"].append({"name": entry.name, "bytes": 0, "why": "unreadable"})
+            continue
+        age = _vllm_prefix_miss_age(entry, now)
+        if age is None:
+            # The glob matched, so it LOOKS like one of this store's extracts, and its date
+            # cannot be read. Held, and counted in its own column: folding it into the aged
+            # set would delete a reading on the strength of a filename this rule cannot
+            # parse, and folding its count into `removed` would make the line report a
+            # deletion it did not age.
+            out["unparseable"] += 1
+            out["held"].append({"name": entry.name, "bytes": size,
+                                "why": "date will not read"})
+            continue
+        out["dated"] += 1
+        out["store_files"] += 1
+        out["store_bytes"] += size
+        ranked.append({"path": entry, "name": entry.name, "bytes": size, "age": age})
+
+    # NEWEST FIRST on ages means ASCENDING, the ranking stores 34 and 35 use: the youngest
+    # extract has the SMALLEST age, so the keep window is the head of the sort and the rail
+    # cannot be defeated by a pile of candidates sorting ahead of a few recent files.
+    ranked.sort(key=lambda row: row["age"])
+    for rank, row in enumerate(ranked):
+        if rank < keep:
+            out["kept_newest"] += 1
+        elif row["age"] <= days:
+            out["held_by_horizon"] += 1
+        else:
+            out["candidates"].append(row)
+
+    for row in list(out["candidates"]):
+        out["bytes"] += row["bytes"]
+        if not apply:
+            continue
+        try:
+            row["path"].unlink()
+        except OSError as exc:
+            out["refused"] += 1
+            out["candidates"].remove(row)
+            out["bytes"] -= row["bytes"]
+            print(f"  ! skip {row['name']}: {exc}", file=sys.stderr)
+            continue
+        out["removed"] += 1
+        out["freed"] += row["bytes"]
+    if apply:
+        out["candidates"] = []
+    return out
+
+
+def _vllm_prefix_miss_line(p: dict) -> str:
+    """One report line, word-identical in dry run and apply except the figures (#5006 clause 4).
+
+    The line prints on EVERY run, including a dry run and including the two states that
+    reclaimed nothing, because the two are different facts and the operator has to be able
+    to tell them apart from the line alone: an absent root prints `no vllm-prefix-miss store
+    (absent, never created here)` — the writer's own `mkdir` owns that path — while a present
+    store whose every extract the horizon or the keep rail holds prints its counts and says
+    `0 file(s), 0 KiB candidate`. A run that bounded nothing and a run that found nothing
+    present are never the same sentence. The tail is the candidate/freed pair every
+    byte-bearing line in this file ends in, and the held counts print before it even at zero
+    candidates, because on this box the arm holds all 69 extracts and a bare `0 file(s)`
+    would read as an empty store rather than as two rails that fired.
+    """
+    label = (f"  vllm-prefix-miss extracts ({VLLM_PREFIX_MISS_GLOB} "
+             f">{p['max_age_days']}d, keep newest {p['keep']})")
+    if not p["present"]:
+        head = "no vllm-prefix-miss store (absent, never created here)"
+    elif p["unreadable"]:
+        head = "vllm-prefix-miss root unreadable, left alone"
+    else:
+        head = (f"of {p['dated']} dated extract(s) "
+                f"({p['store_bytes'] / 1024:.0f} KiB), "
+                f"{p['kept_newest']} kept as the newest {p['keep']}, "
+                f"{p['held_by_horizon']} held <{p['max_age_days']}d")
+        notes = []
+        if p["unparseable"]:
+            notes.append(f"{p['unparseable']} name(s) whose date will not read HELD")
+        if p["held_link"]:
+            notes.append(f"{p['held_link']} symlink(s) held (never followed)")
+        if p["not_a_file"]:
+            notes.append(f"{p['not_a_file']} non-file(s) left alone")
+        if p["refused"]:
+            notes.append(f"{p['refused']} could not be removed, left in place")
+        head += "".join(f", {note}" for note in notes)
+    n = p["removed"] if p["apply"] else len(p["candidates"])
+    unit = "freed" if p["apply"] else "candidate"
+    size = p["freed"] if p["apply"] else p["bytes"]
+    return f"{label}: {head}; {n} file(s), {size / 1024:.0f} KiB {unit}"
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--apply", action="store_true",
@@ -8984,6 +9214,17 @@ def main() -> int:
     # reason, inherited through #2924, #3188, #3209, #3379, #3499, #3789, #3951, #4060,
     # #4205, #4206, #4592, #4427, #4674 and #4767), and this is the 36th line.
     print(_pipeline_reports_line(sweep_pipeline_reports(args.apply, now)))
+    # Store 37 (#5006): the dated `vllm_prefix_miss_<YYYY-MM-DD>.json` extracts the daily
+    # window job writes into `$LLOYD_DATA/vllm-prefix-miss/`, which no code anywhere pruned.
+    # Printed LAST and outside the refusal guard like the fourteen lines above it: it is a
+    # data-root store that DELETES, and the guard declines a deletion that could name a
+    # production checkout's refs, which a directory under the root
+    # `resolve_data_root_for_tree` has already decided this tree may reach is not (#1415).
+    # Appending rather than inserting keeps items 1-36 of task 79's enumeration where the
+    # positional guard reads them — #2862's reason, inherited through #2924, #3188, #3209,
+    # #3379, #3499, #3789, #3951, #4060, #4205, #4206, #4592, #4427, #4674, #4767 and #4843 —
+    # and this is the 37th line.
+    print(_vllm_prefix_miss_line(sweep_vllm_prefix_miss(args.apply, now)))
     if refusal and args.apply:
         return NOT_PRODUCTION_EXIT
     return 0
