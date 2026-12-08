@@ -1120,6 +1120,30 @@ def test_the_preamble_publishes_the_numbers_the_table_actually_holds():
         f"corus gets {recount}".replace("corus", "corpus"))
 
 
+#: The two symbols #4718 re-pointed out of line numbers, named here so the loop below
+#: and its teeth node ask about the same pair rather than each spelling them out.
+REPOINTED_SYMBOLS = ("CONTRACT_PATHS", "SKILL_BODY_CHAR_CAP")
+
+
+def _symbol_holders(folder: Path, body: str, symbol: str) -> tuple[list[str], list[str]]:
+    """Which `.md` of one skill folder names `symbol`, and which of those the body reaches.
+
+    Returns `(holders, reachable)`, both filename lists in sorted order. A skill is SERVED
+    as `SKILL.md` alone — `agent_mcp`'s loader takes that file and nothing else — but a
+    spilled section lives in a sibling the body names by filename, and
+    `tests/skill_sibling_reachability.py` records twice over (#4190, #4307) that a reader
+    of `SKILL.md` alone reports such a MOVED rule as a DELETED one. So a symbol counts as
+    still named when the served body holds it, or when a file of the folder holds it AND
+    the body names that file in backticks, the shape a `## Files in this skill` index uses.
+    A symbol no file of the folder names is a deletion; a symbol held only by a sibling the
+    body never mentions is a rule the served skill points at nothing.
+    """
+    holders = sorted(p.name for p in sorted(folder.glob("*.md"))
+                     if symbol in p.read_text(encoding="utf-8"))
+    reachable = [h for h in holders if h == "SKILL.md" or f"`{h}`" in body]
+    return holders, reachable
+
+
 def test_the_banned_skill_body_itself_carries_no_line_cite():
     """Clause 5's corpus half: the skill that TEACHES Lloyd's cite rules carries no
     line-number cite, so it is repaired rather than exempted.
@@ -1132,6 +1156,18 @@ def test_the_banned_skill_body_itself_carries_no_line_cite():
     above the assignment away from joining its neighbour. Both name symbols now (vault
     `c26b0a02d`). The skill is in neither exemption list, which is the point: a rule
     taught by a file that breaks it is a rule that gets copied wrong.
+
+    Vault `85ec65ad7` (#4974) is why the symbol arm reads the folder and not one file. That
+    land had to buy its own added clause with a spill — the body sits over
+    `SKILL_BODY_CHAR_CAP`, so the cap's GROWTH-only arm refuses it for net characters — and
+    it paid by moving the `PROTECTED_WRITE_ROOTS` digression, the sentence that held the
+    `CONTRACT_PATHS` name, into the sibling it then named in the body (body 27,990 ->
+    27,961 chars, both under the 27,996 ceiling this node asserts below). A substring test
+    over `SKILL.md` alone can only read that as a deletion, so the suite went red on a
+    prose change with no code diff and no code bug — item #4976. What the pin is actually
+    about is whether the served skill still reaches the symbol, and the loop below asks
+    exactly that: it stays green across a spill that names its sibling, and still goes red
+    when the name leaves every file of the folder or hides in one the body never mentions.
     """
     from agent_mcp.skills import skill_roots
     hits = [r / "automod-change-own-code" / "SKILL.md" for r in skill_roots()]
@@ -1140,6 +1176,7 @@ def test_the_banned_skill_body_itself_carries_no_line_cite():
         f"the skill is in none of the loader's roots, so this node measured nothing: "
         f"{[str(h) for h in hits]}")
     text = skill.read_text(encoding="utf-8")
+    _, body, _yaml_err = sl.parse_frontmatter(text)
 
     assert "vault_round.py:237" not in text, (
         "the off-by-one cite is back: the CONTRACT_PATHS def is at 238 and 237 is a "
@@ -1147,9 +1184,16 @@ def test_the_banned_skill_body_itself_carries_no_line_cite():
     assert "vault_round.py:2908" not in text, (
         "the SKILL_BODY_CHAR_CAP cite went back to a line number, which is correct "
         "today and wrong after any insertion above it")
-    assert "CONTRACT_PATHS" in text and "SKILL_BODY_CHAR_CAP" in text, (
-        "the symbols the cites named must stay named — the re-point keeps the rule, "
-        "it does not delete it")
+    for symbol in REPOINTED_SYMBOLS:
+        holders, reachable = _symbol_holders(skill.parent, body, symbol)
+        assert holders, (
+            f"{symbol} is named by no file of `automod-change-own-code/`, so the name that "
+            "replaced the line cite has been deleted — the re-point keeps the rule, it does "
+            "not delete it")
+        assert reachable, (
+            f"{symbol} survives only in {holders}, and the body names none of them, so the "
+            "served skill cannot reach the rule: a spill has to name the sibling it moved "
+            "the text to")
     assert sl._line_cites(text) == [], (
         f"a line-number cite is back in the skill that teaches the rule: "
         f"{sl._line_cites(text)}")
@@ -1159,11 +1203,53 @@ def test_the_banned_skill_body_itself_carries_no_line_cite():
     # for adding ~95 characters here. 27,996 is the body length at vault `c26b0a02d^`,
     # the state before the re-point that is 6 characters SHORTER. A growth past it is a
     # landing the cap will refuse, so it fails here first instead of at the door.
-    _, body, _yaml_err = sl.parse_frontmatter(text)
     assert len(body) <= 27_996, (
         f"this over-cap skill GREW by {len(body) - 27_996} characters; "
         "`SKILL_BODY_CHAR_CAP` refuses a growing landing, so pay for new prose with a "
         "shrink or spill it to a sibling")
+
+
+def test_a_moved_symbol_is_reachable_only_when_the_body_names_its_sibling(tmp_path):
+    """Teeth for the symbol arm above: four planted shapes, two reachable and two not.
+
+    A node that only reads the live folder cannot show that the widened arm still bites, so
+    this plants each shape in its own folder and asserts the verdict. Shape 2 is vault
+    `85ec65ad7`: the text moved to a sibling and the body names that sibling, which is a
+    MOVE and must pass. Shape 3 is the same move with the pointer dropped, and shape 4 is
+    the deletion #4718's pin exists to catch — both must still be reported unreachable, or
+    the arm would have been widened into a check that cannot fail.
+    """
+    SYMBOL = "CONTRACT_PATHS"
+    SIBLING = "vault-write-deny-set.md"
+
+    def plant(name: str, body: str, sibling: str | None) -> Path:
+        d = tmp_path / name
+        d.mkdir(parents=True)
+        (d / "SKILL.md").write_text(body, encoding="utf-8")
+        if sibling is not None:
+            (d / SIBLING).write_text(sibling, encoding="utf-8")
+        return d
+
+    served = f"The body itself names {SYMBOL}.\n"
+    spilled = f"The sibling holds {SYMBOL} now.\n"
+    pointer = f"The body points at `{SIBLING}` for the detail.\n"
+
+    # 1. The served body holds it: one holder, reachable.
+    assert _symbol_holders(plant("in-body", served, None), served, SYMBOL) == (
+        ["SKILL.md"], ["SKILL.md"])
+
+    # 2. #4974's shape: the sibling holds it and the body names the sibling.
+    assert _symbol_holders(plant("spilled", pointer, spilled), pointer, SYMBOL) == (
+        [SIBLING], [SIBLING])
+
+    # 3. Moved, but the body never names where — unreachable, and the pointer's
+    #    absence is the only difference between this folder and the one above.
+    assert _symbol_holders(plant("unnamed", "Nothing points anywhere.\n", spilled),
+                           "Nothing points anywhere.\n", SYMBOL) == ([SIBLING], [])
+
+    # 4. Deleted from the folder entirely: no holder at all.
+    assert _symbol_holders(plant("deleted", "No symbol here.\n", "Nor here.\n"),
+                           "No symbol here.\n", SYMBOL) == ([], [])
 
 
 def test_a_planted_cite_is_reported_as_its_own_category(tmp_path):
