@@ -30,6 +30,7 @@ import importlib.util
 import shutil
 import sqlite3
 import tempfile
+import yaml
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -44,7 +45,7 @@ ejm = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(ejm)
 
 from app.entity_naming import looks_like_junk_entity  # noqa: E402
-from app.kg_store import KGStore  # noqa: E402
+from app.kg_store import KGStore, parse_fact_file  # noqa: E402
 from app.paths import VAULT_DERIVED_ROOT, VAULT_FACTS_ROOT  # noqa: E402
 
 # The tree #4361's gate measured: `kg_rebuild.py:57` binds REBUILD_FACTS to this, and
@@ -1464,3 +1465,540 @@ def test_nothing_on_the_live_machine_schedules_this_route_unattended():
     """
     scan = unattended_schedule_scan(**_live_schedule_roots())
     assert [v.state for v in scan.values()] == [SCHEDULE_CLEAN] * 4, _verdicts(scan)
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# #5018: the repair must read the field the way the WRITER wrote it, and reach the
+#        files no pair can reach
+# ══════════════════════════════════════════════════════════════════════════════
+#
+# Clauses 3-5 above build every tree with `fact_body`, which hand-writes `entity: NAME`
+# bare. That is the shape PyYAML emits for a pure-ASCII name, so it is the only shape
+# those nodes can exercise — and it is not the shape the live writer ships.
+# `scripts/memory/next-gen-memory/fact_extractor.py:784` dumps front matter with
+# `yaml.dump(frontmatter, default_flow_style=False, sort_keys=False)` and no
+# `allow_unicode=True`, so every non-ASCII entity name leaves the emitter double-quoted
+# and unicode-escaped. `rewrite_entity` compared the raw bytes that follow the colon, so
+# it skipped exactly those scalars. The 2026-12-08 attended `--apply` demonstrated the
+# defect on production rather than on a fixture: both files under
+# `~/lloyd-data/_pipeline/vault-derived/facts/Patricija Žemaitytė/` had their PLAIN body
+# lines rewritten to the survivor while their two front-matter `entity:` fields — top
+# level and per-fact — still carried the clipped name escaped (read on 2026-12-08).
+# Through `app.kg_store.store()` those same two rows are still served under a name with
+# no row in `entities` — the one indexed entity the registry has lost — so the route as
+# shipped leaves the clipped entity in the store it exists to clear.
+#
+# The second half is a class the pair walk cannot reach at all. `apply_pairs` iterates
+# `pairs` and nothing else, and a fact file that already SITS in the survivor's directory
+# while its own front matter names a dirless clipped name belongs to no pair. The live
+# residue is exactly that shape, and the live dry run reports `0 pairs ready`, so a repair
+# hung inside `apply_pairs` would never fire on it; `orphan_field_files` is therefore
+# driven from `run()`. It keys on the front matter because the index keys on the front
+# matter (`kg_store.py::_rows_for_file`: `fm.get("entity") or path.parent.name`).
+
+#: The live pair, verbatim off the tree: the escape the byte compare refused to match is
+#: specific to these bytes.
+LIVE_JUNK = "Patricija Žemait..."
+LIVE_SURVIVOR = "Patricija Žemaitytė"
+
+#: The refused name's field exactly as the writer's emitter puts it on disk, and exactly
+#: what `key[len(prefix):].strip() == junk` saw and would not match. Raw literal: the
+#: backslash is one of the bytes being asserted.
+LIVE_JUNK_FIELD = r'entity: "Patricija \u017Demait..."'
+
+#: Two further pairs, chosen for the WIDTH of the escape rather than for the name:
+#: PyYAML emits U+00FC as `\xFC`, the Latin-1 byte, and U+0126 as `\u0126`, which Latin-1
+#: has no byte for. A decoder that unescaped one width only would repair part of the
+#: tree's 108 non-ASCII directories and silently fail the rest, so both are pinned.
+LATIN1_JUNK, LATIN1_SURVIVOR = "Münster Roboti...", "Münster Robotics"
+NONLATIN_JUNK, NONLATIN_SURVIVOR = "Ħal Far Raci...", "Ħal Far Racing"
+
+
+def writer_fact_body(entity: str, n: int, category: str = "event") -> str:
+    r"""One fact file in the byte shape the SHIPPED WRITER produces, escape included.
+
+    `fact_body` above spells `entity: NAME` bare, which is what PyYAML emits for an
+    ASCII name and nothing else: a node built only on it stays green against an
+    implementation that decodes nothing, because its fixture holds no escape to fail on.
+    This builder makes the front matter with the call
+    `scripts/memory/next-gen-memory/fact_extractor.py:784` makes —
+    `yaml.dump(frontmatter, default_flow_style=False, sort_keys=False)`, no
+    `allow_unicode` — so the fixture's bytes are the writer's bytes rather than an
+    approximation of them, and the clipped name arrives double-quoted and escaped exactly
+    as the two live files carry it.
+
+    The body under the second `---` is deliberately NOT escaped, because the writer does
+    not escape it: it f-strings `# {entity} - Event` and `**Entity:** {entity}` as
+    markdown. That asymmetry is the whole defect, and it is why the December apply
+    rewrote those two lines and left the two above them alone.
+    """
+    frontmatter = {
+        "type": "facts",
+        "entity": entity,
+        "category": category,
+        "facts": [{
+            "entity": entity,
+            "fact": f"Fact {n} about {entity}.",
+            "confidence": 0.9,
+            "category": category,
+            "provenance": "EXTRACTED",
+            "source_doc": f"projects/lloyd/test-{n}.md",
+            "id": f"fact-{n:03d}",
+        }],
+    }
+    return ("---\n"
+            + yaml.dump(frontmatter, default_flow_style=False, sort_keys=False)
+            + "---\n\n"
+            + f"# {entity} - Event\n\n**Entity:** {entity}\n**Category:** {category}\n\n"
+            + f"## Facts\n\n### fact-{n:03d}\n\n**Fact:** Fact {n} about {entity}.\n")
+
+
+def writer_tree(root, junk=(), accepted=()):
+    """`tree()`'s arithmetic in the writer's byte shape: 4 fact files per refused dir.
+
+    Filenames carry their directory's name as `tree()`'s do, so the `--apply` arithmetic
+    stays readable and no two directories collide unless a node plants a collision.
+    """
+    root = Path(root)
+    root.mkdir(parents=True, exist_ok=True)
+    for group, names in (("junk", junk), ("accepted", accepted)):
+        for name in names:
+            d = root / name
+            d.mkdir(parents=True, exist_ok=True)
+            for k in range(4 if group == "junk" else 2):
+                (d / f"2026-11-17-{name}-fact-{k}.md").write_text(
+                    writer_fact_body(name, k), encoding="utf-8")
+    return root
+
+
+def entity_fields_of(path) -> "tuple[str, list[str]]":
+    """(front-matter entity, every per-fact entity) as the SHIPPED parser reads them.
+
+    Read through `app.kg_store.parse_fact_file`, not by splitting the file's lines: the
+    column this route exists to fix is derived by that parser, so a test that parsed the
+    field its own way could agree with a repair that the index still reads wrong.
+    """
+    fm, facts = parse_fact_file(Path(path))
+    return str(fm.get("entity")), [str(f.get("entity")) for f in facts]
+
+
+# ── Clause 1: the merge retargets an escaped field, and touches nothing else ──
+
+def test_an_applied_merge_retargets_the_escaped_entity_fields_of_a_writer_shaped_file(tmpdir, store):
+    r"""Clause 1, on the bytes the live writer actually ships.
+
+    The refused directory holds a `type: facts` file whose `entity:` is quoted and
+    unicode-escaped at top level AND per-fact — the shape of the two files under
+    `Patricija Žemaitytė/` — and the merge must retarget both fields while leaving the
+    quoted fact prose byte-for-byte alone. The prose assertion is a line-by-line diff, not
+    a substring search, because the failure it guards against is a repair that re-emits
+    the whole front matter (decoding the escaped `fact:` line into raw UTF-8 on the way):
+    that would leave the prose readable, would still contain the entity name, and would
+    rewrite the quoted text this clause exists to protect.
+    """
+    root = writer_tree(tmpdir / "facts", junk=[LIVE_JUNK], accepted=[LIVE_SURVIVOR])
+    src = root / LIVE_JUNK / f"2026-11-17-{LIVE_JUNK}-fact-0.md"
+    before = src.read_text(encoding="utf-8")
+
+    # The fixture is the live file's shape, asserted rather than assumed: the field the
+    # repair must reach is quoted AND escaped on disk, and it is that escaped spelling
+    # the shipped parser decodes back to the clipped name.
+    assert LIVE_JUNK_FIELD in before, before
+    assert entity_fields_of(src)[0] == LIVE_JUNK, (
+        "fixture: the index keys on the escaped field, so this file is served under the "
+        "clipped name until the repair decodes it")
+
+    out = ejm.run(root, apply=True, get_store=store)
+    assert out["moved"] == 4 and out["failures"] == []
+    moved = root / LIVE_SURVIVOR / f"2026-11-17-{LIVE_JUNK}-fact-0.md"
+    after = moved.read_text(encoding="utf-8")
+
+    top, per_fact = entity_fields_of(moved)
+    assert top == LIVE_SURVIVOR, f"the top-level entity field reads {top!r}"
+    assert per_fact == [LIVE_SURVIVOR], f"the per-fact entity field reads {per_fact!r}"
+
+    before_lines, after_lines = before.splitlines(), after.splitlines()
+    assert len(before_lines) == len(after_lines), (
+        "the repair re-emitted the file instead of retargeting the fields it names")
+    changed = [i for i, (a, b) in enumerate(zip(before_lines, after_lines)) if a != b]
+    assert len(changed) == 4, (
+        f"a writer-shaped fact file names its entity on exactly four lines: the top-level "
+        f"`entity:`, the per-fact `- entity:`, the `# <name> - Event` heading and the "
+        f"`**Entity:**` line. The repair changed {len(changed)} of "
+        f"{len(before_lines)}: {[before_lines[i] for i in changed]}")
+    for i in changed:
+        site = before_lines[i].strip()
+        assert (site.startswith("entity:") or site.startswith("- entity:")
+                or site.startswith("# ") or site.startswith("**Entity:**")), (
+            f"line {i + 1} names no entity field and was changed anyway: "
+            f"{before_lines[i]!r}")
+    prose = [ln for ln in before_lines if ln.strip().startswith("fact:")]
+    assert len(prose) == 1 and r"\u017D" in prose[0], (
+        f"fixture: the fact prose must itself carry the escape, or the clause has "
+        f"nothing to protect: {prose}")
+    assert prose[0] in after_lines, (
+        "the fact TEXT is quoted from the source note and is left byte-for-byte alone, "
+        "escape and clipped name included")
+
+
+def test_a_field_yaml_will_not_parse_still_retargets_on_bytes(tmpdir, store):
+    r"""The byte arm of the new matcher is a superset guard, pinned rather than asserted.
+
+    `entity: Eyal: Bl...` is not a YAML scalar: the value token cannot start there, the
+    whole front matter raises `ScannerError`, and `parse_fact_file` — verified on this
+    shape, not assumed — returns `({}, [])`, so `facts_idx` holds no row for the file at
+    all. That puts it outside the orphan pass, which takes only files the index can serve.
+    The pair path still reaches it, because `rewrite_entity` runs on whatever the merge is
+    moving. The shipped matcher repaired that field on the bytes; a matcher that decoded
+    first and ONLY decoded would stop repairing it. Repairing less than the version it
+    replaced, silently, on a tree nobody is watching, is #4780's shape — so the fallback
+    arm is asserted here rather than trusted.
+    """
+    # The survivor is `Eyal: Bl`, not `Eyal Bl`: pairing completes a clipped name by STEM,
+    # so the accepted directory must be the clipped name minus the ellipsis exactly — and
+    # the colon has to be in both halves or this fixture tests a pair that cannot form.
+    junk, survivor = "Eyal: Bl...", "Eyal: Bl"
+    root = tmpdir / "facts"
+    (root / junk).mkdir(parents=True)
+    (root / survivor).mkdir()
+    src = root / junk / "2026-11-17-colon.md"
+    src.write_text("---\n"
+                   "type: facts\n"
+                   f"entity: {junk}\n"
+                   "category: event\n"
+                   "facts:\n"
+                   f"- entity: {junk}\n"
+                   "  fact: A fact whose entity field cannot be a YAML scalar.\n"
+                   "  id: fact-000\n"
+                   "---\n\n"
+                   f"# {junk} - Event\n\n**Entity:** {junk}\n\n"
+                   "### fact-000\n\n**Fact:** A fact whose entity field cannot be a "
+                   "YAML scalar.\n", encoding="utf-8")
+    assert parse_fact_file(src) == ({}, []), (
+        "fixture: this front matter must be the one YAML refuses, or the byte arm has "
+        "nothing left to cover")
+
+    pairs, unpaired, _ = ejm.plan(root)
+    assert [p["junk"] for p in pairs] == [junk], (
+        "the clipped directory must still pair, or nothing calls the rewrite at all")
+    # And the residue this arm covers is ON DISK, not in the index: no parsed fact, so no
+    # row — which is also why the orphan pass leaves this file to the pair walk.
+    _index(store, root)
+    assert store.facts_idx.for_entity(junk, include_expired=True) == []
+
+    moved, failures = ejm.apply_pairs(root, pairs, apply=True)
+    assert failures == [] and moved[0]["moved"] == 1
+    assert moved[0]["rewritten"] == 4, (
+        "two `entity:` fields, the heading and the `**Entity:**` line — the same four "
+        "sites as every other fact file; fewer means the undecodable field was skipped")
+    dst = root / survivor / "2026-11-17-colon.md"
+    top, per_fact = entity_fields_of(dst)
+    assert (top, per_fact) == (survivor, [survivor]), (
+        f"the repaired file reads {top!r} / {per_fact!r}: the byte arm has to retarget the "
+        f"field AND write it back in a spelling YAML accepts, because the whole point of "
+        f"the field is that the index reads it back")
+    after = dst.read_text(encoding="utf-8")
+    assert junk not in after, after
+    assert "**Fact:** A fact whose entity field cannot be a YAML scalar." in after, after
+
+
+# ── Clause 2: what the store's own parser reads back, at either escape width ───
+
+@pytest.mark.parametrize("junk,survivor,escape", [
+    (LATIN1_JUNK, LATIN1_SURVIVOR, r"\xFC"),      # U+00FC: Latin-1 has this byte
+    (NONLATIN_JUNK, NONLATIN_SURVIVOR, r"\u0126"),  # U+0126: Latin-1 has no byte for it
+])
+def test_a_rewritten_file_re_parses_to_the_survivor_whichever_width_of_escape_it_carried(
+        tmpdir, store, junk, survivor, escape):
+    r"""Clause 2: `parse_fact_file` must read the survivor back out of every rewrite.
+
+    Both widths are pinned because the writer's emitter picks the shorter escape that
+    fits, so a decoder written against the live `Patricija Žemaitytė` pair — whose name
+    needs four hex digits — would never be asked about a two-digit one, and a decoder
+    written against a two-digit one would leave every `\uXXXX` name in the tree's 108
+    non-ASCII directories unrepairable. Which arm of the pair a run lands on is the
+    writer's accident, not the route's business.
+    """
+    non_ascii = [c for c in junk if not c.isascii()]
+    assert non_ascii, f"fixture: {junk!r} carries no non-ASCII character to escape"
+    for ch in non_ascii:
+        if escape == r"\xFC":
+            assert ch.encode("latin-1") == bytes([int(escape[2:], 16)]), (
+                f"{ch!r} must be the character whose escape fits in Latin-1")
+        else:
+            with pytest.raises(UnicodeEncodeError):
+                ch.encode("latin-1")
+
+    root = writer_tree(tmpdir / "facts", junk=[junk], accepted=[survivor])
+    src = root / junk / f"2026-11-17-{junk}-fact-0.md"
+    assert escape in src.read_text(encoding="utf-8"), (
+        f"fixture: the emitter must escape the name with {escape!r}, or the two widths "
+        f"this node parametrizes over are not two widths")
+
+    out = ejm.run(root, apply=True, get_store=store)
+    assert out["moved"] == 4 and out["failures"] == []
+    moved = sorted((root / survivor).glob(f"2026-11-17-{junk}-fact-*.md"))
+    assert len(moved) == 4, "the merge moved nothing into the survivor"
+    for md in moved:
+        top, per_fact = entity_fields_of(md)
+        assert top == survivor, f"{md.name}: front-matter entity reads {top!r}"
+        assert per_fact and set(per_fact) == {survivor}, (
+            f"{md.name}: per-fact entity reads {per_fact!r}")
+        assert escape in md.read_text(encoding="utf-8"), (
+            f"{md.name}: the survivor was written back without the escape the writer "
+            f"would have used for it, so the file left the writer's shape")
+
+
+# ── Clause 3: the clause-5 index property, at the escaped fixture shape ────────
+
+def test_an_applied_run_leaves_no_orphan_index_row_for_an_escaped_merged_name(tmpdir, store):
+    r"""Clause 3: `test_an_applied_run_leaves_no_orphan_index_row_for_the_merged_name`
+    has to hold for the shape the live tree has, not only for the tidy one.
+
+    That node's `Eyal Bl...` fixture is pure ASCII, so its `entity:` lands plain and its
+    `rewritten` count is 16 whether or not anything decodes. The same run over a
+    writer-shaped tree reports 8 under a byte compare — the escaped fields are skipped —
+    and the two rows the December apply failed to retarget are exactly what those missing
+    8 leave behind in `facts_idx`. The rewrite count is therefore asserted here before the
+    index is read: the green at the end of this node is only worth what that number is.
+    """
+    root = writer_tree(tmpdir / "facts", junk=[LIVE_JUNK], accepted=[LIVE_SURVIVOR])
+    _index(store, root)
+    assert len(store.facts_idx.for_entity(LIVE_JUNK, include_expired=True)) == 4, (
+        "fixture: the clipped name is indexed off its escaped field and served")
+    assert len(store.facts_idx.for_entity(LIVE_SURVIVOR, include_expired=True)) == 2
+
+    pairs, unpaired, _ = ejm.plan(root)
+    assert [p["junk"] for p in pairs] == [LIVE_JUNK] and unpaired == []
+    moved, failures = ejm.apply_pairs(root, pairs, apply=True)
+    assert failures == []
+    assert sum(m["rewritten"] for m in moved) == 16, (
+        "4 files x 4 name-bearing lines each: two escaped entity fields, the heading and "
+        "the `**Entity:**` line. 8 means the escaped pair was skipped, which is the "
+        "defect — the index would then still serve the merged name")
+    ejm.reindex(root, [m["junk"] for m in moved], get_store=lambda: store)
+    assert store.facts_idx.for_entity(LIVE_JUNK, include_expired=True) == [], (
+        "the store still serves a name the tree no longer holds")
+    assert len(store.facts_idx.for_entity(LIVE_SURVIVOR, include_expired=True)) == 6, (
+        "the survivor's rows must survive the reindex")
+
+
+# ── Clause 4: the orphan-field pass, keyed on front matter, renaming nothing ───
+
+def test_the_orphan_field_pass_retargets_by_front_matter_and_renames_nothing(tmpdir, store, capsys):
+    r"""Clause 4, on the directory layout the live residue has.
+
+    The refused name has no directory of its own: `apply_pairs` has nothing to move, and
+    the file that names it is already sitting in the survivor's directory. Three controls
+    are planted beside it, each answering a different way the pass could be wrong:
+
+      * a file whose FILENAME carries the clipped stem but whose front matter is clean —
+        the index keys on `fm["entity"]`, so the field is the only thing worth keying on,
+        and a pass that matched names would "repair" this file and change nothing;
+      * a `type: overview` file with the same orphan field — the pass's own words are "a
+        `type: facts` file", `facts_idx` indexes facts files only, and the duplicate
+        clipped overview in that live directory is owed a separate ruling;
+      * a survivor-named file already present where a rename would have put the repaired
+        one, which is the live `Patricija Žemaitytė-relationship.md` collision: the
+        no-overwrite rule at `apply_pairs` :334-335 is why this repair renames nothing at
+        all rather than renaming and choosing a copy.
+    """
+    root = tmpdir / "facts"
+    surv = root / LIVE_SURVIVOR
+    surv.mkdir(parents=True)
+    orphan = surv / f"{LIVE_JUNK}-event.md"
+    orphan.write_text(writer_fact_body(LIVE_JUNK, 0), encoding="utf-8")
+    named_clean = surv / f"{LIVE_JUNK}-relationship.md"
+    named_clean.write_text(writer_fact_body(LIVE_SURVIVOR, 1), encoding="utf-8")
+    # A `type: overview` file carrying the same orphan field — and GIVEN a `facts:` list on
+    # purpose. A real overview has no facts list, so `parse_fact_file` returns none and the
+    # "indexable at all" arm would exclude it by itself, leaving the type filter pinned by
+    # nothing; with a list present, only the type arm stands between this file and a
+    # rewrite. It mirrors `kg_store._rows_for_file`, where an explicit `type` wins.
+    overview = surv / f"{LIVE_JUNK}-overview.md"
+    overview.write_text("---\n"
+                        + yaml.dump({"type": "overview", "entity": LIVE_JUNK,
+                                     "facts": [{"entity": LIVE_JUNK,
+                                                "fact": "an overview that carries facts"}]},
+                                    default_flow_style=False, sort_keys=False)
+                        + "---\n\n# overview\n", encoding="utf-8")
+    occupant = surv / "2026-11-17-occupant.md"
+    occupant.write_text("the survivor's own record\n", encoding="utf-8")
+
+    assert entity_fields_of(orphan)[0] == LIVE_JUNK
+    assert not (root / LIVE_JUNK).is_dir(), (
+        "fixture: the refused name must have no directory of its own, or the pair walk "
+        "would own this file and the pass under test would be untested")
+
+    before = {p.name: p.read_bytes() for p in surv.iterdir()}
+    capsys.readouterr()
+    out = ejm.run(root, apply=True, get_store=store)
+    logged = capsys.readouterr().out
+
+    assert out["pairs"] == 0 and out["moved"] == 0, (
+        "a dirless refused name pairs with nothing, so this repair must not be reached "
+        "through the pair walk")
+    assert out["orphan_fields_repaired"] == 1, out
+    assert "orphan-field fact files: 1" in logged, logged
+    assert LIVE_SURVIVOR in logged and LIVE_JUNK in logged, (
+        "the report must name both the field it found and where it is sending it")
+
+    assert {p.name for p in surv.iterdir()} == set(before), (
+        "the repair renamed a file; the index derives its entity from the front matter, "
+        "so a rename buys nothing and collides where the live tree already collides")
+    assert orphan.exists(), "the repaired file left the path it was repaired at"
+    top, per_fact = entity_fields_of(orphan)
+    assert top == LIVE_SURVIVOR, f"the orphan field reads {top!r} after the run"
+    assert per_fact == [LIVE_SURVIVOR], f"the per-fact orphan field reads {per_fact!r}"
+    assert orphan.read_bytes() != before[orphan.name], "nothing was rewritten"
+
+    assert occupant.read_bytes() == before[occupant.name], (
+        "the file standing where a rename would have landed was overwritten")
+    assert named_clean.read_bytes() == before[named_clean.name], (
+        "a clean file was rewritten because its FILENAME carried the clipped stem")
+    assert entity_fields_of(overview)[0] == LIVE_JUNK, (
+        "a type: overview file is not this pass's — facts_idx indexes facts files, and "
+        "the duplicate overview is owed its own ruling")
+
+
+def test_the_orphan_field_pass_repairs_a_run_that_has_no_pairs_at_all(tmpdir, store, capsys):
+    r"""Clause 4's "whether or not that run has any pair", which is the live case.
+
+    The residue the December 8 run left reports `0 pairs ready`: the clipped name has no
+    directory, so `plan()` has nothing to pair and `apply_pairs` iterates an empty list.
+    A pass hung inside `apply_pairs` therefore never runs, and the shipped `run()` prints
+    both its branches with no early exit at zero pairs — so this node's tree has exactly
+    one directory, exactly one fact file, no pair, and the pass must still fire.
+    """
+    root = tmpdir / "facts"
+    surv = root / LIVE_SURVIVOR
+    surv.mkdir(parents=True)
+    orphan = surv / f"{LIVE_JUNK}-event.md"
+    orphan.write_text(writer_fact_body(LIVE_JUNK, 0), encoding="utf-8")
+
+    assert ejm.plan(root)[0] == [], "fixture: this tree has no pair to move"
+    capsys.readouterr()
+    out = ejm.run(root, apply=True, get_store=store)
+    logged = capsys.readouterr().out
+    assert out["pairs"] == 0
+    assert out["orphan_fields_repaired"] == 1, out
+    assert "0 pair" in logged, logged
+    assert entity_fields_of(orphan)[0] == LIVE_SURVIVOR
+
+
+def test_a_pair_move_cannot_leave_the_file_it_moved_naming_a_refused_name(tmpdir, store, capsys):
+    r"""The post-condition is about the tree a run LEAVES, so this pins where the pass sits.
+
+    One fact file, one refused directory that pairs, and a field naming a DIFFERENT clipped
+    name that has no directory: `rewrite_entity` is called with that directory's own name, so
+    it matches none of this file's four sites, and the merge would file it under `Eyal Bl/`
+    still indexed as `Stray Kl...`. Only a scan that runs AFTER the walk can see it — the file
+    is in a refused directory beforehand, which is the directory class this pass deliberately
+    leaves to the pair. Zero such files exist on the live tree today, which is why the shape
+    needs a fixture: it is the only way the ordering is pinned rather than assumed.
+    """
+    root = tmpdir / "facts"
+    (root / "Eyal Bl...").mkdir(parents=True)
+    (root / "Eyal Bl").mkdir()
+    src = root / "Eyal Bl..." / "2026-11-17-stray.md"
+    src.write_text(writer_fact_body("Stray Kl...", 0), encoding="utf-8")
+    assert not (root / "Stray Kl...").is_dir()
+
+    capsys.readouterr()
+    out = ejm.run(root, apply=True, get_store=store)
+    logged = capsys.readouterr().out
+    assert out["pairs"] == 1 and out["moved"] == 1, out
+    assert out["orphan_fields_repaired"] == 1, (
+        f"the merge filed the file under its survivor and left the field alone: {out}")
+    assert "orphan-field fact files: 1" in logged, logged
+
+    dst = root / "Eyal Bl" / "2026-11-17-stray.md"
+    assert dst.exists() and not src.exists(), "the pair move did not happen as described"
+    top, per_fact = entity_fields_of(dst)
+    assert (top, per_fact) == ("Eyal Bl", ["Eyal Bl"]), (
+        f"the tree this run left has {top!r} / {per_fact!r}: the acceptance is that no merge "
+        f"leaves a fact file naming a refused name, and an index row for `Stray Kl...` is "
+        f"exactly such a file")
+    assert store.facts_idx.for_entity("Stray Kl...", include_expired=True) == []
+
+
+def test_the_orphan_pass_takes_a_name_the_run_just_retired_but_not_one_still_on_disk(tmpdir, store):
+    r"""Clause 4's other edge, stated where the pass actually runs: after the pair walk.
+
+    Two files sit in the survivor's directory `Eyal Bl/`, both naming a refused name, and the
+    run retires one of those names and not the other:
+
+      * `merged.md` names `Eyal Bl...`, which the pair walk merges and REMOVES. Before the
+        walk that name still has a directory, so the pass must skip it; after the walk it has
+        none, and leaving it would be the residue this clause forbids. This is the file that
+        makes the pass's position load-bearing — a scan run before the walk skips it and the
+        run then finishes with an orphan it promised not to leave.
+      * `standing.md` names `Zzqq Xy...`, a refused name with no completion, which `plan()`
+        reports unpaired and leaves on disk. That name still has its directory at the end of
+        the run, so it is that directory's own residue, for a run that pairs it — and a pass
+        that reached into it would be retargeting a name whose refused directory is still
+        standing, which is how a merge ends up with two owners for one name.
+    """
+    root = writer_tree(tmpdir / "facts", junk=["Eyal Bl...", "Zzqq Xy..."],
+                       accepted=["Eyal Bl"])
+    merged = root / "Eyal Bl" / "2026-11-17-merged.md"
+    merged.write_text(writer_fact_body("Eyal Bl...", 7), encoding="utf-8")
+    standing = root / "Eyal Bl" / "2026-11-17-standing.md"
+    standing.write_text(writer_fact_body("Zzqq Xy...", 8), encoding="utf-8")
+    assert (root / "Eyal Bl...").is_dir() and (root / "Zzqq Xy...").is_dir(), (
+        "fixture: both refused names must start with a directory of their own")
+
+    out = ejm.run(root, apply=True, get_store=store)
+    assert out["pairs"] == 1 and out["moved"] == 4, out
+    assert not (root / "Eyal Bl...").exists(), "the pair retired the name as described"
+    assert (root / "Zzqq Xy...").is_dir(), (
+        "fixture: an unpaired refused dir must still be standing at the end of the run, or "
+        "the standing half of this control tests nothing")
+
+    assert entity_fields_of(merged)[0] == "Eyal Bl", (
+        "the name this run retired is still named by a file inside its survivor")
+    assert entity_fields_of(standing)[0] == "Zzqq Xy...", (
+        "the pass retargeted a name whose refused directory is still on disk")
+    assert out["orphan_fields_repaired"] == 1, out
+
+
+# ── Clause 5: the dry pass reports the count and moves nothing ────────────────
+
+def test_the_dry_pass_prints_the_orphan_field_count_and_moves_nothing(tmpdir, store, capsys):
+    r"""Clause 5, read off stdout the way an attended operator reads it.
+
+    The count is the number an operator is deciding on, so it is asserted as printed text
+    and it is asserted at zero on a clean tree: a dry run that reported nothing on a clean
+    root and something on a dirty one would be indistinguishable from a pass that never
+    ran, which is #4780's shape — a green that cannot fire.
+    """
+    root = tmpdir / "facts"
+    surv = root / LIVE_SURVIVOR
+    surv.mkdir(parents=True)
+    for name in ("event", "relationship"):
+        (surv / f"{LIVE_JUNK}-{name}.md").write_text(
+            writer_fact_body(LIVE_JUNK, 0), encoding="utf-8")
+    (root / CLEAN).mkdir()
+    (root / CLEAN / f"{CLEAN}-event.md").write_text(fact_body(CLEAN, 0), encoding="utf-8")
+
+    before = {p: p.read_bytes() for p in root.rglob("*.md")}
+    capsys.readouterr()
+    out = ejm.run(root, get_store=store)
+    logged = capsys.readouterr().out
+
+    assert out["dry_run"] is True
+    assert out["orphan_fields"] == 2, out
+    assert "orphan-field fact files: 2" in logged, logged
+    assert "would retarget" in logged, logged
+    assert "DRY RUN" in logged and "--apply" in logged
+    assert {p: p.read_bytes() for p in root.rglob("*.md")} == before, (
+        "a dry run repaired something")
+    assert (root / LIVE_SURVIVOR).is_dir() and entity_fields_of(
+        surv / f"{LIVE_JUNK}-event.md")[0] == LIVE_JUNK
+
+    clean = writer_tree(tmpdir / "clean", junk=["Eyal Bl..."], accepted=["Eyal Bl"])
+    capsys.readouterr()
+    clean_out = ejm.run(clean, get_store=store)
+    clean_logged = capsys.readouterr().out
+    assert clean_out["orphan_fields"] == 0, clean_out
+    assert "orphan-field fact files: 0" in clean_logged, clean_logged

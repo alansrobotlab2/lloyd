@@ -29,11 +29,22 @@ schedule (the #4782 owed ruling).
 
     ~/lloyd/.venvs/lloyd/bin/python ~/lloyd/scripts/memory/entity_junk_merge.py
     ~/lloyd/.venvs/lloyd/bin/python ~/lloyd/scripts/memory/entity_junk_merge.py --apply
+
+TWO CLASSES OF FILE RETARGET, not one (#5018). A pair's merge rewrites the fields of the
+files it MOVES; but a fact file can also be sitting in a survivor's directory already,
+naming in its own front matter a refused name that has no directory of its own — nothing
+pairs with it, so `apply_pairs` never reaches it. `orphan_field_files` finds those from
+`run()`, which is also the only place it can be driven from: `apply_pairs` iterates
+`pairs` and nothing else, and the live residue reports `0 pairs ready`. Both classes
+retarget the FIELD and rename no file, because `facts_idx` derives its entity column from
+the front matter (`kg_store.py::_rows_for_file`: `fm.get("entity") or path.parent.name`).
 """
 import argparse
 import sys
 from pathlib import Path
 from typing import Any
+
+import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
@@ -250,6 +261,54 @@ def plan(root: Path) -> "tuple[list[dict], list[dict], list[str]]":
     return pairs, unpaired, accepted
 
 
+def _field_names(raw: str, name: str) -> bool:
+    r"""Does a YAML front-matter field's raw text hold the scalar `name`?
+
+    The byte compare this route shipped (`raw == name`) is necessary but not sufficient,
+    because the writer does not emit bytes the way this route's fixtures do.
+    `scripts/memory/next-gen-memory/fact_extractor.py:784` dumps front matter with
+    `yaml.dump(frontmatter, default_flow_style=False, sort_keys=False)` and no
+    `allow_unicode=True`, so every non-ASCII entity name leaves PyYAML's emitter
+    DOUBLE-QUOTED AND UNICODE-ESCAPED — `"Patricija \u017Demait..."` for the live
+    `Patricija Žemait...`. The 2026-12-08 attended `--apply` is the proof: it rewrote the
+    plain markdown body lines of both those files and left their two escaped `entity:`
+    fields naming the clipped name, so the merge reported a clean run while the index went
+    on serving the name the registry had dropped.
+
+    So the comparison is made on the DECODED scalar, with the raw compare kept as the
+    fallback arm rather than replaced: a value YAML will not decode to a string (a name
+    carrying `: ` parses to a mapping) still matches byte-for-byte as it always did. That
+    ordering matters — a decode-only matcher would be NARROWER than the one it replaced
+    and would silently un-repair a file that used to work.
+    """
+    if raw == name:
+        return True
+    try:
+        decoded = yaml.safe_load(raw)
+    except yaml.YAMLError:
+        return False
+    return isinstance(decoded, str) and decoded == name
+
+
+def _writer_field(value: str) -> str:
+    r"""Render a survivor's name the way the shipped writer renders an entity field.
+
+    Not cosmetic: writing the survivor back bare would DECODE a file that arrived escaped,
+    so the repaired file would sit in the tree in a shape no writer produces and the next
+    extraction pass would re-escape it — the same field in two spellings, which is the
+    family-splitting class `kg_store._canonical_key` exists to prevent. This is
+    `yaml.dump` with `fact_extractor.py:784`'s own arguments, so the bytes this route
+    writes are the bytes that writer would have written for that name (escape width
+    included). `width` is the one difference and the one thing it must not share: the
+    writer's default 80 folds a long escaped name onto a second line, and this route
+    rewrites one field per line, so a fold would put a line in the file that the
+    line-walker never wrote.
+    """
+    dumped = yaml.dump({"entity": value}, default_flow_style=False, sort_keys=False,
+                       width=10 ** 9)
+    return dumped[len("entity: "):].rstrip("\n")
+
+
 def rewrite_entity(path: Path, junk: str, survivor: str) -> int:
     """Point one moved fact file's ENTITY FIELD at the survivor. Returns rewrites.
 
@@ -264,6 +323,12 @@ def rewrite_entity(path: Path, junk: str, survivor: str) -> int:
     `**Entity:** <name>` line. The fact TEXT is left byte-for-byte alone — it is
     quoted from the source note, and rewriting quoted prose is a different and much
     wider claim than renaming a directory.
+
+    The two `entity:` arms are YAML, so they are matched by `_field_names` (decoded) and
+    written by `_writer_field` (re-escaped); the heading and the `**Entity:**` line are
+    markdown the writer f-strings raw, so they are compared and written as plain text.
+    That asymmetry is not tidiness — it is the shape of the files, and a decoder that
+    reached into the prose would rewrite quoted text lifted from a source note.
     """
     text = path.read_text(encoding="utf-8")
     out = []
@@ -274,24 +339,107 @@ def rewrite_entity(path: Path, junk: str, survivor: str) -> int:
         # prefix, not of the key: strip it for the match and put it back on write
         bullet = "- " if stripped.startswith("- ") else ""
         key = stripped[len(bullet):]
-        for prefix in ("entity:", "**Entity:**"):
-            if key.startswith(prefix) and key[len(prefix):].strip() == junk:
+        prefix = next((p for p in ("entity:", "**Entity:**") if key.startswith(p)), None)
+        if prefix is not None:
+            raw = key[len(prefix):].strip()
+            hit = (_field_names(raw, junk) if prefix == "entity:" else raw == junk)
+            if hit:
                 indent = line[:len(line) - len(line.lstrip())]
-                out.append(f"{indent}{bullet}{prefix} {survivor}"
+                value = (_writer_field(survivor) if prefix == "entity:" else survivor)
+                out.append(f"{indent}{bullet}{prefix} {value}"
                            + ("\n" if line.endswith("\n") else ""))
                 n += 1
-                break
-        else:
-            if stripped.startswith("# ") and " - " in stripped:
-                head = stripped[2:].split(" - ")[0].strip()
-                if head == junk:
-                    out.append(line.replace(junk, survivor, 1))
-                    n += 1
-                    continue
-            out.append(line)
+                continue
+        if stripped.startswith("# ") and " - " in stripped:
+            head = stripped[2:].split(" - ")[0].strip()
+            if head == junk:
+                out.append(line.replace(junk, survivor, 1))
+                n += 1
+                continue
+        out.append(line)
     if n:
         path.write_text("".join(out), encoding="utf-8")
     return n
+
+
+def orphan_field_files(root: Path) -> "list[dict]":
+    """Every `type: facts` file whose own front matter names a refused, DIRLESS entity.
+
+    The class the pair walk cannot reach. A pair is a directory that has to move; a file
+    already sitting in the survivor's directory while its `entity:` field names a clipped
+    name that has no directory of its own pairs with nothing, so `apply_pairs` iterates
+    past it forever. Both live residue files are this shape: `Patricija Žemait...-event.md`
+    and `-relationship.md` sit under `Patricija Žemaitytė/` since the December apply moved
+    them, and their front matter still names the clipped name — which is also why the
+    repair must be driven from `run()` rather than hung inside `apply_pairs`, whose
+    `pairs` list is empty for exactly this residue.
+
+    Keyed on the front matter, never the filename stem, because the stem is not what the
+    index reads: `_rows_for_file` takes `fm.get("entity")` and falls back to
+    `path.parent.name` only when the field is absent. So a file named after a clipped name
+    with clean front matter needs nothing, and a cleanly-named file with a clipped field
+    needs everything.
+
+    Measured, not inferred: run read-only over `VAULT_FACTS_ROOT` on 2026-12-08 (19,155
+    entity directories, 54,877 markdown files, 108 of those directories non-ASCII, 30 s)
+    this returns exactly TWO records — the two files above, both under
+    `Patricija Žemaitytė/`. The class is that small tree-wide, which is also why the
+    whole-root walk is affordable enough to sit in front of the pair walk.
+
+    Each record is `{"file", "dir", "field"}` — the survivor is the directory it sits in,
+    which is why no rename is needed and none is done: `apply_pairs` refuses to overwrite a
+    filename the survivor already holds (`:334-335`), and half the live collision cases
+    (`Patricija Žemaitytė-relationship.md`, 4 rows) are exactly where a rename would land.
+    """
+    # the shipped parser, read per call: the index's own decode is the only definition of
+    # "what that file's entity is" that cannot disagree with what retrieval then serves.
+    from app.kg_store import parse_fact_file
+
+    found: list[dict] = []
+    for d in sorted(root.iterdir()):
+        if not d.is_dir() or _protected(d) or looks_like_junk_entity(d.name, None):
+            continue                      # a refused dir is a pair's business, not this one
+        for path in sorted(d.glob("*.md")):
+            if _protected(path) or path.is_symlink():
+                continue
+            fm, facts = parse_fact_file(path)
+            # the same rule the index applies (`_rows_for_file`: an explicit `type` wins,
+            # and a file with no fact dict yields no row): a file `facts_idx` will never
+            # serve is not this route's residue. The live duplicate overview is a
+            # separate, already-owed ruling (#5018).
+            if not facts or fm.get("type") != "facts":
+                continue
+            field = fm.get("entity")
+            field = str(field) if field is not None else ""
+            # The cheap guard goes first because this walk is tree-wide (19,145 entity
+            # directories, 54,836 markdown files, measured 2026-12-08): a file whose field
+            # already agrees with its directory is the overwhelming majority of them, and
+            # the two calls below are the only ones that decide residue.
+            if not field or field == d.name:
+                continue
+            # An accepted field is not residue, and a refused name that still HAS a
+            # directory is that pair's to retarget — `plan` pairs it, `apply_pairs` moves
+            # its files and `rewrite_entity` retargets them. This pass takes only the
+            # dirless half, which is the half no pair can reach.
+            if not looks_like_junk_entity(field, None) or (root / field).is_dir():
+                continue
+            found.append({"file": path, "dir": d.name, "field": field})
+    return found
+
+
+def repair_orphan_fields(orphan_fields: "list[dict]", *, apply: bool = False
+                         ) -> "tuple[int, int]":
+    """(files found, files retargeted) over an `orphan_field_files` result.
+
+    `apply=False` counts and touches nothing, so what a dry run prints is what the same
+    command with `--apply` does — the same rule `inspect_dir` computes the pair plan under.
+    """
+    repaired = 0
+    if apply:
+        for o in orphan_fields:
+            if rewrite_entity(o["file"], o["field"], o["dir"]):
+                repaired += 1
+    return len(orphan_fields), repaired
 
 
 def apply_pairs(root: Path, pairs: list[dict], *, apply: bool = False
@@ -384,7 +532,11 @@ def _n(count: int, one: str, many: str) -> str:
 
 
 def run(root: Path, *, apply: bool = False, get_store=None) -> dict:
-    """Report every pair, and move only when told to."""
+    """Report every pair and every orphan-field file; move or retarget only when told.
+
+    Both repair classes are driven from here, and the dry run reports both counts, so an
+    operator approving this output is approving the whole `--apply` and not half of it.
+    """
     if not root.is_dir():
         print(f"[error] facts root is not a directory: {root}")
         return {"error": str(root)}
@@ -411,6 +563,28 @@ def run(root: Path, *, apply: bool = False, get_store=None) -> dict:
     movable = [r for r in records if not r["held"]]
     moved = sum(r["moved"] for r in movable)
     coll = sum(len(r["collisions"]) for r in movable)
+
+    # The second repair class, and the reason it sits HERE rather than inside
+    # `apply_pairs`: that function iterates `pairs` and nothing else, and the live residue
+    # reports `0 pairs ready`, so a pass hung in it would never fire on these files. It also
+    # sits AFTER the walk rather than before it, because the post-condition owed is about the
+    # tree a run LEAVES — no fact file may end up inside a survivor's directory still naming
+    # a refused name, and a pair move can be the thing that puts it there. What that ordering
+    # can hide is measured rather than argued: the class only the position distinguishes (an
+    # orphan sitting inside a REFUSED dir, which the merge is about to relocate) is ZERO
+    # tree-wide on 2026-12-08, so a dry run's count and its --apply's count cannot disagree
+    # on the current tree, and the two files this pass exists for are reported in both modes.
+    orphans = orphan_field_files(root)
+    for o in orphans:
+        where = o["dir"] + "/" + o["file"].name
+        print(f"  ORPHAN {where!r} — its entity field names {o['field']!r}, a refused "
+              f"name with no dir of its own: "
+              + (f"retargeted to {o['dir']!r}" if apply
+                 else f"would retarget to {o['dir']!r}"))
+    n_orphans, orphans_repaired = repair_orphan_fields(orphans, apply=apply)
+    print(f"[info] orphan-field fact files: {n_orphans}"
+          + (f", {orphans_repaired} retargeted" if apply else ""))
+
     if not apply:
         print(f"[info] DRY RUN — no file moved, no directory removed. "
               f"{_n(len(movable), 'pair', 'pairs')} ready "
@@ -440,7 +614,8 @@ def run(root: Path, *, apply: bool = False, get_store=None) -> dict:
           f"{_n(len(unpaired), 'unpaired dir', 'unpaired dirs')})")
     return {"pairs": len(pairs), "unpaired": len(unpaired), "held": len(held),
             "moved": moved, "collisions": coll, "failures": failures,
-            "dry_run": not apply}
+            "dry_run": not apply,
+            "orphan_fields": n_orphans, "orphan_fields_repaired": orphans_repaired}
 
 
 def main(argv: list[str] | None = None) -> int:
