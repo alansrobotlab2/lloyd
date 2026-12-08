@@ -23,6 +23,8 @@ not by the variable, so in a gate worktree the two answers are different directo
 from __future__ import annotations
 
 import datetime as dt
+import inspect
+import re
 from pathlib import Path
 
 import pytest
@@ -364,3 +366,206 @@ def test_the_two_mcp_lanes_still_call_the_predicate_without_a_session(tmp_path):
         for call in calls:
             assert "session" not in call, f"{label} threaded a session into policy: {call}"
             assert "worktree" not in call, f"{label} threaded a repo into policy: {call}"
+
+
+# ──── #5001: the stamp has to reach a file, not just be returned ─────────────────
+#
+# Everything above this line proves the predicate DECIDES the first arm correctly and, since
+# #4974, stamps its own decision onto `P.logger`. That stamp had never once been readable:
+# `agent_mcp/` configured no logging at all, so the root logger had no handler,
+# `logging.lastResort` at WARNING dropped the INFO record, and `grep -c 'schedule-rail'`
+# printed 0 across `mcp.log` and its rotations, `server.log`, `server.err` and `mcp.err` on
+# 2026-12-08. `tests/test_agent_mcp_logging_sink.py` pins the sink that fixes it. What these
+# nodes pin is the half that sink alone cannot prove — that the arm decision is *written*,
+# in the shared format, once per decision, and that a refusal writes nothing.
+#
+# One correction the mechanism depends on: `test_the_allowance_stamps_what_it_permitted`'s
+# docstring below says `app.harness.policy` sets `logger.propagate = False`. It does not —
+# `grep -nE 'propagate|addHandler' app/harness/policy.py` returns nothing, and
+# `P.logger.propagate` reads True at runtime — so records DO reach the root handler, which
+# is precisely how a line written here ends up in `logs/mcp.err`. That node still passes,
+# because attaching its own handler to `P.logger` works under either setting; only its
+# explanation of why `caplog` was avoided is wrong, and the mistake is not repeated below.
+
+
+@pytest.fixture
+def aggregator_sink():
+    """The aggregator's real sink, aimed at a buffer, and taken back out afterwards.
+
+    `agent_mcp.main.configure_logging` is the code that runs at boot; calling it here is
+    what makes these nodes tests of the pipeline rather than of `caplog`. It writes to the
+    process stderr, which in a test session is pytest's capture, so the buffer argument is
+    what makes the bytes readable. Root is global and this sets its level to INFO, so
+    everything is handed back on the way out — a leaked INFO root changes the log level of
+    every node that runs after this file.
+    """
+    import io
+    import logging
+
+    import agent_mcp.main as M
+
+    root = logging.getLogger()
+    saved_handlers = list(root.handlers)
+    saved_level = root.level
+    saved_quiet = {name: logging.getLogger(name).level for name in M.QUIET_LOGGERS}
+    buf = io.StringIO()
+    try:
+        yield M.configure_logging(stream=buf), buf
+    finally:
+        for handler in list(root.handlers):
+            if handler not in saved_handlers:
+                root.removeHandler(handler)
+                handler.close()
+        root.setLevel(saved_level)
+        for name, level in saved_quiet.items():
+            logging.getLogger(name).setLevel(level)
+
+
+def _rail_lines(buf) -> list[str]:
+    """Every `[schedule-rail]` record the sink was handed, in order."""
+    return [line for line in buf.getvalue().splitlines() if "[schedule-rail]" in line]
+
+
+#: The bracketed shape every Lloyd service writes: `%(asctime)s [%(levelname)s] %(name)s:
+#: %(message)s`, copied from `server.py`'s `basicConfig` line. Pinned as a prefix because
+#: the owed check for this item is a bare `grep 'schedule-rail'` over a file that also
+#: holds uvicorn's own lines, and a record in some other shape is invisible to it.
+SINK_LINE = re.compile(
+    r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2},\d{3} \[INFO\] lloyd-harness-policy: ")
+
+
+# ── clause 2: a first arm leaves one greppable line in the sink ──
+
+def test_a_first_arm_writes_one_rail_record_to_the_aggregator_sink(aggregator_sink):
+    """Clause 2: the decision is written to the sink, and the return value proves nothing.
+
+    `first_arm_allowed` has returned True since #3464 and wrote a line that nobody could
+    read, which is the whole of #5001: "which route armed task N" was unanswerable from any
+    store, and vault git could not answer it either — `autonomy/115-witness-naming-weekly-
+    record.md` has exactly one commit, `92b4f4840`, whose bytes already read `status: draft`
+    while the live file carries `last_run: 2026-12-05T08:15:08`, so the arm and the run both
+    happened outside every commit that names them.
+
+    So the read-back here goes through the handler `configure_logging` installed, never
+    through the `is True` — the assertion that would have passed for two years of dropped
+    records is exactly the one left out. The refused call underneath it is the other half:
+    a node that only counted the allowed line would also pass on a predicate that logs on
+    every call, and a rail that logs refusals too would bury the answer under the writes
+    that were declined.
+    """
+    _sink, buf = aggregator_sink
+    _never_run()
+
+    assert P.first_arm_allowed(TASK, DRAFT, ARMED) is True
+
+    assert P.first_arm_allowed(TASK, ARMED, DRAFT) is False, "the control call stopped refusing"
+
+    lines = _rail_lines(buf)
+    assert len(lines) == 1, f"expected one rail record from one arm, got: {lines!r}"
+    stamped = lines[0]
+    assert SINK_LINE.match(stamped), f"not the shared format: {stamped!r}"
+    assert "[schedule-rail] #3464 first arm" in stamped, stamped
+    assert TASK_ID in stamped, f"the task id is missing: {stamped}"
+    assert TASK in stamped, f"the path is missing: {stamped}"
+    # The three reasons, because the sentence a later reader needs is why as well as what:
+    # this is the line that replaces the "unattributed dirty state" commit message.
+    assert "never run" in stamped and "no park" in stamped, stamped
+
+
+def test_a_refused_arm_writes_nothing_even_after_an_allowed_one(aggregator_sink):
+    """Clause 2's negative, on its own so its count is unambiguous: zero lines, no arm.
+
+    The count in the node above is one *because* this is zero. Split apart, each node owns
+    one number, and a regression that logs a refusal is caught by a node whose whole subject
+    is that it must not be.
+    """
+    _sink, buf = aggregator_sink
+    _never_run()
+
+    assert P.first_arm_allowed(TASK, {**DRAFT, "parked": "Alan's ruling 2026-09-17 (#68)"},
+                               ARMED) is False
+    assert P.first_arm_allowed(TASK, DRAFT, {**ARMED, "frequency": "weekly"}) is False
+
+    assert _rail_lines(buf) == [], buf.getvalue()
+
+
+# ── clause 3: the engine's own re-arm is written to the same sink ──
+
+#: The measured #79 pair from `tests/test_policy_engine_completion_allowed.py`: HEAD holding
+#: a mid-run `in_progress`, the working tree holding the engine's completion 24 h later.
+T0 = "2026-11-28T06:01:38.416605+00:00"
+T1 = "2026-11-29T06:02:46.452634+00:00"
+COMPLETED_TASK = "autonomy/79-retention-sweep.md"
+RUNNING = {"status": "in_progress", "frequency": "daily", "preferred_hours": "06:00-07:00",
+           "model": "primary", "last_run": T0, "last_attempt": T0, "updated": T0}
+REARMED = {**RUNNING, "status": "up_next", "last_run": T1, "last_attempt": T1, "updated": T1}
+
+
+def test_an_engine_completion_rearm_writes_its_record_to_the_same_sink(aggregator_sink):
+    """Clause 3: #4692's re-arm is dated in the same place, with the stamps it advanced.
+
+    The second of the two rail lines, and the more interesting one to persist: this is the
+    move the ENGINE makes to itself, so a reader who cannot tell it from a round arming a
+    task will either blame a round for a scheduler's write or forgive a round that really
+    did arm something. The line therefore has to name the id, the path, the direction, and
+    which stamps carry the proof — `last_run`, `last_attempt`, `updated`, which is what
+    distinguishes a completion from an arm and why an unadvanced stamp is refused.
+    """
+    _sink, buf = aggregator_sink
+
+    assert P.engine_completion_allowed(COMPLETED_TASK, RUNNING, REARMED) is True
+
+    lines = _rail_lines(buf)
+    assert len(lines) == 1, f"expected one rail record from one re-arm, got: {lines!r}"
+    stamped = lines[0]
+    assert SINK_LINE.match(stamped), f"not the shared format: {stamped!r}"
+    assert "[schedule-rail] #4692 engine completion re-arm" in stamped, stamped
+    assert "79" in stamped, f"the task id is missing: {stamped}"
+    assert COMPLETED_TASK in stamped, f"the path is missing: {stamped}"
+    assert "in_progress -> up_next" in stamped, stamped
+    for field in P.ENGINE_COMPLETION_STAMPS:
+        assert field in stamped, f"{field} not named as evidence: {stamped}"
+
+
+def test_a_rearm_with_an_unadvanced_stamp_writes_nothing(aggregator_sink):
+    """Clause 3's negative: no forward stamp, no allowance, no line.
+
+    `engine_completion_allowed` is a predicate about evidence, and the record it writes is
+    the record of evidence found. A stamp that did not move forward is not that, so the
+    sink stays empty and the lane keeps its own refusal wording.
+    """
+    _sink, buf = aggregator_sink
+
+    assert P.engine_completion_allowed(COMPLETED_TASK, RUNNING,
+                                        {**RUNNING, "status": "up_next"}) is False
+
+    assert _rail_lines(buf) == [], buf.getvalue()
+
+
+# ── clause 5: none of this moved the predicate ──
+
+def test_the_predicate_keeps_the_signature_and_the_verdicts_the_sink_was_built_around():
+    """Clause 5: the sink is a new outlet for an unchanged decision.
+
+    #5001 is a logging change, and the risk it carries is an edit that "improves" the
+    predicate while wiring its output — a fifth parameter for a caller-supplied sink, or a
+    verdict that flips because the author now has to see the line. Both are pinned dead
+    here. `inspect.signature` names the four parameters and `now` still defaults to `None`,
+    which is what lets the stamp fall back to the clock it reads rather than a clock a
+    caller was required to hand it.
+
+    The verdicts are not re-listed: the matrix is the twenty-odd nodes above this line —
+    the allowance, the park in either map's bytes, the six cadence fields, the four wrong
+    paths, the unreadable map, the create, the two answers about an unlistable runs root —
+    and they are unedited by this diff. The three checks below are the corners of that
+    matrix re-said inside one node so that a reader of THIS node can see a pass and a fail
+    together: same arguments as an allowed arm, a parked draft, a task that has run.
+    """
+    params = inspect.signature(P.first_arm_allowed).parameters
+    assert list(params) == ["path", "old_fm", "new_fm", "now"], list(params)
+    assert params["now"].default is None, params["now"].default
+
+    _never_run()
+    assert P.first_arm_allowed(TASK, DRAFT, ARMED) is True
+    assert P.first_arm_allowed(TASK, _parked(), ARMED) is False
+    assert P.first_arm_allowed(TASK, ARMED, DRAFT) is False

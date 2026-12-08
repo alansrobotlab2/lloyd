@@ -1170,5 +1170,93 @@ starlette_app = combined.streamable_http_app(
 # into a restart storm.
 starlette_app = aggregator_auth.require_credential(starlette_app)
 
-if __name__ == "__main__":
+# ---------------------------------------------------------------------------
+# The process's log sink (#5001)
+# ---------------------------------------------------------------------------
+
+#: The format every other Lloyd service already writes its app records in — the
+#: format string on `server.py`'s own `logging.basicConfig` line, which is why
+#: `logs/server.err` reads `2026-12-08 05:09:10,376 [INFO] lloyd-harness-loop: …`.
+#: #5001 asks this process for the sink those rails already have, so the format is
+#: copied rather than invented, and `tests/test_agent_mcp_logging_sink.py` fails if
+#: the two strings ever drift apart.
+LOG_FORMAT = "%(asctime)s [%(levelname)s] %(name)s: %(message)s"
+
+#: Stamped on the handler `configure_logging` installs, so a second call replaces
+#: its own sink instead of stacking a second copy of every line onto stderr.
+SINK_HANDLER_NAME = "lloyd-aggregator-stderr"
+
+#: Loggers that stay at WARNING once the app rails go to INFO. This is the bound
+#: #5001 puts on its own fix: the backend, which has run root-at-INFO since
+#: `server.py:47`, is dominated in `logs/server.err` by third-party HTTP records —
+#: `grep -c '[INFO] httpx2:'` printed 48,114 and `grep -c '[INFO] httpx:'` 24,039
+#: on 2026-12-08 — and the MCP SDK's client sits on httpx here too. Without this
+#: pin, the 10 MB `logs/mcp.err` becomes an HTTP access log and rotates the one
+#: line this change exists to keep out of sight within days.
+QUIET_LOGGERS = ("httpx", "httpcore", "urllib3")
+
+
+def configure_logging(stream: Any = None) -> logging.Handler:
+    """Send this process's app records to stderr at INFO, in the shared format.
+
+    One `logging.basicConfig` call's worth of configuration, written out instead of
+    called because `basicConfig` does nothing in a process whose root already has a
+    handler — which is every test session, and a test that silently configured
+    nothing is a test that proves nothing. At boot the condition `basicConfig`
+    dislikes is the premise instead: `grep -rE 'basicConfig|addHandler|setup_logging'
+    agent_mcp/` returned nothing before this function existed, so the root had no
+    handler, `logging.lastResort` sat at WARNING, and every INFO record this process
+    made — including `policy.py`'s two `[schedule-rail]` lines — was dropped.
+
+    The sink is the process's stderr, which is the file supervisor already captures:
+    `agent-services/supervisor/conf.d/lloyd-mcp.conf` redirects stderr to
+    `logs/mcp.err` at 10 MB rotation. No `FileHandler`, no new path, no unit edit —
+    which file the record lands in is the parent's choice, and this function only
+    writes to the one stream a process always has. `stream` exists so a test can read
+    the bytes the handler writes; it changes the destination and nothing else.
+
+    Idempotent by name. A repeat call drops the handler it installed last time and
+    installs a fresh one, which also re-binds to the *current* `sys.stderr`: a handler
+    built in one pytest node points at that node's captured stream, so a leaked one
+    would write into a closed temp file rather than into the sink.
+    """
+    root = logging.getLogger()
+    for previous in list(root.handlers):
+        if getattr(previous, "name", "") == SINK_HANDLER_NAME:
+            root.removeHandler(previous)
+            previous.close()
+    sink = logging.StreamHandler(stream)  # stream None -> sys.stderr, as basicConfig's does
+    sink.setFormatter(logging.Formatter(LOG_FORMAT))
+    sink.name = SINK_HANDLER_NAME
+    root.addHandler(sink)
+    root.setLevel(logging.INFO)
+    for name in QUIET_LOGGERS:
+        logging.getLogger(name).setLevel(logging.WARNING)
+    return sink
+
+
+def main() -> None:
+    """Boot the aggregator: install the log sink, then serve on the resolved port.
+
+    The sink is installed here rather than at module scope on purpose. Importing this
+    module is a normal thing to do — `agent_mcp/_shared.py` does it from inside this
+    very process, the promotion gate's `static` rung runs
+    `python -c "import server, agent_mcp.main"`, and `tests/test_aggregator_auth.py`
+    imports it in a test session — and a module-level call would set the root level
+    to INFO for every one of those, including the whole pytest run it lands in.
+    Nothing that actually serves this service bypasses `__main__`: the unit's command
+    is `python -m agent_mcp.main`, and the egress-window systemd unit launches the
+    same way.
+
+    Uvicorn's own `dictConfig` runs after this and does not undo it: its
+    `LOGGING_CONFIG` names no root logger and sets `disable_existing_loggers: False`.
+    Checked by measurement, not by reading — install the sink, call
+    `uvicorn.config.Config(...).configure_logging()`, and the INFO record still comes
+    back out of the sink.
+    """
+    configure_logging()
     uvicorn.run(starlette_app, host="127.0.0.1", port=PORT)
+
+
+if __name__ == "__main__":
+    main()
