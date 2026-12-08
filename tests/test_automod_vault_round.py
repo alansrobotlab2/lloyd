@@ -7185,14 +7185,21 @@ def test_a_zero_test_proposed_draw_marks_the_heavy_rung_as_having_given_no_verdi
 
 def test_a_draw_that_ran_but_could_not_attribute_its_failures_is_not_the_zero_test_shape(
         tmp_path, monkeypatch, vault, guard_tree):
-    """#3718 clause 3's other half: the two skips stay two different keys.
+    """#3718 clause 3's other half: the two skips stay two different SENTENCES.
 
     The item's own correction is that what the caller lacked was "a key separating 'the
     heavy rung ran nothing' from 'it ran and could not attribute'". Here the draw DID
     run — 4 s short of a re-ask, with two failures seen — so the row has a real
-    denominator and `unadjudicated` ids, and it must not borrow the zero-test marker:
-    saying "no verdict" about a draw that judged 12,000 nodes would make the marker worth
-    less than it says.
+    denominator and `unadjudicated` ids, and the key it carries must not read like the
+    zero-test one: a draw that judged 12,000 nodes is not a rung that judged nothing.
+
+    #3925 answered that by keeping this shape marker-free and pinned it that way. #5009
+    clause 4 reverses the exclusion — not the distinction — on the ledger: every one of
+    the 185 landed rows that carry a `guards` dict is this shape or the zero-test one, so
+    a key silent here was silent on the only lands it was written for. Both shapes now
+    carry `heavy_rung_verdict`, and THIS node is what keeps them distinguishable without
+    reading source: this one names the failures it SAW and never claims a draw ran 0
+    tests or that no draw was launched.
     """
     _disagreement_vault(vault)
     re_asked = _budget_runs(monkeypatch, parallel={"seconds": 296.0,
@@ -7204,7 +7211,10 @@ def test_a_draw_that_ran_but_could_not_attribute_its_failures_is_not_the_zero_te
     assert rep["state"] == "skipped" and rep["refuse"] is False, rep["reason"]
     assert re_asked == [], "the re-ask ran, so this is not the budget-short shape"
     assert rep["candidate"]["ran"] >= 1 and rep["unadjudicated"] == [SEEN_A, SEEN_B], rep
-    assert "heavy_rung_verdict" not in rep, rep
+    assert rep["heavy_rung_verdict"].startswith("no heavy-rung verdict"), rep
+    assert "2 failure(s) it SAW" in rep["heavy_rung_verdict"], rep["heavy_rung_verdict"]
+    assert "ran 0 tests" not in rep["heavy_rung_verdict"], rep["heavy_rung_verdict"]
+    assert "no test draw" not in rep["heavy_rung_verdict"], rep["heavy_rung_verdict"]
 
 
 def test_the_no_heavy_verdict_marker_reaches_the_land_row_and_the_land_result(
@@ -7384,34 +7394,48 @@ def test_every_skip_that_never_launched_a_draw_carries_the_no_verdict_marker(
         assert "no test draw" in mark and "ran 0 tests" not in mark, (label, mark)
 
 
-def test_a_draw_that_ran_never_borrows_the_no_verdict_marker(
+def test_a_skip_on_the_pre_land_side_never_borrows_the_no_verdict_marker(
         tmp_path, monkeypatch, vault, guard_tree):
-    """#3925 clause 3: the key keeps meaning "the heavy rung judged nothing".
+    """#3925 clause 3, as narrowed by #5009: the key never says "judged nothing" when
+    the proposed side judged the failures fine and only the PRE-LAND side failed.
 
-    Three skips where a real draw came back. Two are the baseline-side pair
-    (`the pre-land run could not start`, `the pre-land run answered nothing`), which
-    #3925's triage put under owed-check as a RULING rather than a round precisely because
-    they carry a non-zero `candidate.ran` and so sit outside #3718's ruling and outside
-    this item's no-`candidate` rule; pinning them marker-free is what stops this round
-    making that ruling by default. The third is #3718's own excluded family — a parallel
-    run that SAW failures and could not re-ask them, which keeps `unadjudicated` beside
-    its denominator and never the marker.
+    Two skips are left under this node's rule, the baseline-side pair
+    (`the pre-land run could not start`, `the pre-land run answered nothing`). Both
+    carry a non-zero `candidate.ran` and a COMPLETED proposed side, and their failures
+    were attributed against the vault as proposed — what could not run was the
+    comparison that would have cancelled them. Marking those with the heavy-rung key
+    would say the heavy rung judged nothing, which is the one sentence this key must
+    never say.
+
+    #5009 moved this node's third block — the parallel run that SAW failures and could
+    not re-ask them — to
+    `test_a_land_over_failures_it_saw_names_them_on_the_row_loudly`, which pins that
+    shape WITH the key now. That is #3925's owed ruling being taken on the rows, not
+    quietly dropped: the shape #3925 excluded as the rare exception turned out to be
+    every one of the 185 landed `guards` dicts, so the key was silent on precisely the
+    lands it most needed to speak about. The citation to this node's old name,
+    `test_a_draw_that_ran_never_borrows_the_no_verdict_marker`, sits in
+    `backlog/3925-give-the-lock-busy-vault-land-skip-the-no-verdict-.md`; the move is
+    recorded on #5009.
 
     The last block is the contrast that keeps the two sentences from collapsing into one:
     the `ran: 0` draw, whose marker still says the draw ran nothing rather than that none
     was launched.
 
     What this node can refuse is the obvious over-reach — a `done()` that keys the marker
-    on `state == "skipped"` alone. That rule marks all three of the reports below (each
-    measured: the node fails at block (a)'s assertion) while still passing the two nodes
-    that prove the marker appears, which is the whole content of clause 3: the key means
-    "the heavy rung judged nothing", and a draw that judged 12,000 nodes and could not
-    attribute two of them is not that.
+    on `state == "skipped"` alone. That rule marks both pre-land-side reports below (the
+    first was measured: the node fails at block (a)'s assertion) while still passing the
+    nodes that prove the marker appears, and it can only be told apart from the right rule
+    by these two blocks.
     """
     _disagreement_vault(vault)
     ledger = tmp_path / "no-ledger-here.jsonl"
 
-    # (a) #3718's excluded family: 2 failures seen, no re-ask could start.
+    # (a) #3718's excluded family, now marked (#5009 clause 4): 2 failures seen, no
+    # re-ask could start, so this land commits over them — and the key says THAT, not
+    # that no draw was launched. Its own node owns the full row hop; this assertion is
+    # here because the shapes below are all `skipped` and the difference between them is
+    # what the key does or does not say.
     _budget_runs(monkeypatch, parallel={"seconds": 296.0, "failed": [SEEN_A, SEEN_B]},
                  queue_wait_s=0.0)
     not_re_asked = _probe_here(tmp_path, guard_tree, vault, budget_ledger=ledger)
@@ -7420,7 +7444,7 @@ def test_a_draw_that_ran_never_borrows_the_no_verdict_marker(
         not_re_asked["reason"]
     assert not_re_asked["candidate"]["ran"] >= 1, not_re_asked["candidate"]
     assert not_re_asked["unadjudicated"] == [SEEN_A, SEEN_B], not_re_asked
-    assert "heavy_rung_verdict" not in not_re_asked, not_re_asked
+    assert "2 failure(s) it SAW" in not_re_asked["heavy_rung_verdict"], not_re_asked
 
     # (b) the pre-land side cannot start: 289.0 + 2 x 1.0 of a 300.0 s working budget
     # leaves 9.0 s, and 9.0 / 2 draws owed is 4.5 s, under the 5.0 s a draw needs.
@@ -12586,3 +12610,259 @@ async def test_the_first_arm_refusal_crosses_the_land_tool_boundary(tmp_path, mo
     # bound off — the only route in is the contextvar the harness sets for the turn.
     assert 'arguments.get("session_id")' not in inspect.getsource(AM), \
         "a lane that trusts a caller-supplied session id makes the bound optional"
+
+
+# --------------------------------------------------------------------------- #
+# #5009: the serial re-ask is drawn over the failing NODES, and a probe that
+# finishes its draws says `checked` instead of always `skipped`.
+#
+# The measurement that owns these nodes is in the item: over every `vault_land`
+# row in `~/.local/state/lloyd-automod/promotions.jsonl` carrying a `guards`
+# dict — 185 rows, 2026-11-24T09:29:42Z to 2026-12-08T15:55:37Z — `guards.state`
+# is `"skipped"` on ALL 185 and `"checked"` on NONE. The probe that reddened
+# main (item 5006, vault commit `d4494057c`, row `created_at
+# 2026-12-08T15:25:55Z`) spent 627.5 s of its 900.0 s budget on the candidate
+# draw over 370 files / 16,563 nodes, leaving 271.4 s, which `_draw_allowance`
+# split into two ~135 s serial draws — each of which was handed the 84 failing
+# nodes collapsed into their 22 WHOLE FILES and re-run serially. Two draws at
+# 133.6 s and 133.5 s, both unfinished, both `ran: 0`, and the land committed.
+# --------------------------------------------------------------------------- #
+
+
+def test_the_re_ask_hands_pytest_the_failing_node_ids_on_its_argv(monkeypatch, tmp_path):
+    """#5009 clause 1, at the boundary the child is actually spawned over.
+
+    `_run_selection` is the only place the pytest command line is built, and after
+    #5009 its `files` parameter carries node ids for the serial re-ask. What a fake
+    of `_run_selection` cannot show is that pytest is handed
+    `tests/test_guard.py::test_the_prose_states_the_count_the_script_prints` rather
+    than the file around it, so this records `subprocess.Popen` the way
+    `test_the_proposed_vault_run_gets_the_gates_worker_count_on_its_argv` does and
+    reads the argv.
+
+    The two denominators are asserted beside it because they are what the ledger row
+    now reports per draw: this command line names TWO targets inside ONE file, which is
+    the whole cost difference — the store-37 re-ask was 84 targets over 22 files asked
+    as 22 files, i.e. thousands of nodes re-run to adjudicate dozens.
+    """
+    cmds: list[list[str]] = []
+
+    class OnePassRun:
+        pid = 4321
+        returncode = 0
+
+        def communicate(self, timeout=None):
+            return "collected 2 items\n2 passed in 0.2s\n", ""
+
+    monkeypatch.setattr(VG.subprocess, "Popen",
+                        lambda cmd, **kw: (cmds.append([str(c) for c in cmd]),
+                                           OnePassRun())[1])
+    r = VG._run_selection(Path(sys.executable), tmp_path,
+                          [COUNT_NODE, PINNED_NODE],
+                          tmp_path / "vault", tmp_path / "data", None, 30.0, 1)
+
+    pytest_cmds = [c for c in cmds if "pytest" in c]
+    assert len(pytest_cmds) == 1, f"the probe launched {len(pytest_cmds)} children: {cmds}"
+    argv = pytest_cmds[0]
+    assert argv[-2:] == [COUNT_NODE, PINNED_NODE], (
+        f"the re-ask did not put the failing node ids on the command line: {argv}")
+    assert "::" in argv[-1] and "::" in argv[-2], (
+        "a re-ask argument that is only a path re-runs the whole file, which is the "
+        "draw this clause removes")
+    assert r["targets"] == 2 and r["files"] == 1, (
+        f"`targets` is the arguments named and `files` the distinct files they live in: {r}")
+
+
+def test_the_serial_re_ask_is_drawn_over_the_failing_nodes_not_their_files(
+        tmp_path, monkeypatch, vault, guard_tree):
+    """#5009 clause 1 through `agreement`, plus the two shapes that keep file scope.
+
+    `_budget_runs` returns the argument list of every serial proposed-side draw, so
+    this is the probe's own decision — not a fake's — read off the calls it made.
+
+    Three shapes, because file scope is not gone, it is demoted to a fallback:
+      * the failing ids go out as ids (the normal case, and the one that had been
+        costing 22 whole files);
+      * a failure set whose ids carry no `::` part — the gate's `_failed_node_ids`
+        also emits bare `ERROR tests/test_x.py` lines for a file that will not
+        collect — passes through as the FILE argument it already is, dropping nothing;
+      * a set past `RE_ASK_MAX_NODES` (the 12,503-node broken-tree family) falls back
+        to the file-scoped re-ask the file ceiling still bounds, rather than being
+        handed a 12,503-argument command line.
+    """
+    _disagreement_vault(vault)
+    ledger = tmp_path / "no-ledger-here.jsonl"
+
+    re_asked = _budget_runs(monkeypatch, parallel={"seconds": 2.0,
+                                                   "failed": [SEEN_A, SEEN_B]},
+                            re_ask=[{"seconds": 1.0, "failed": []},
+                                    {"seconds": 1.0, "failed": []}],
+                            queue_wait_s=0.0)
+    rep = _probe_here(tmp_path, guard_tree, vault, budget_ledger=ledger)
+    assert len(re_asked) == VG.PROPOSED_DRAWS, re_asked
+    assert re_asked[0] == [SEEN_A, SEEN_B], (
+        f"the re-ask was not launched over the failing node ids: {re_asked[0]}")
+    assert rep["retry_scope"] == "node", rep["retry_scope"]
+
+    # A collection error names a file and nothing finer: the bare id must survive as
+    # the file argument, not be dropped into an empty command line.
+    re_asked = _budget_runs(monkeypatch, parallel={"seconds": 2.0,
+                                                   "failed": ["tests/test_guard.py"]},
+                            re_ask=[{"seconds": 1.0, "failed": []},
+                                    {"seconds": 1.0, "failed": []}],
+                            queue_wait_s=0.0)
+    rep = _probe_here(tmp_path, guard_tree, vault, budget_ledger=ledger)
+    assert re_asked[0] == ["tests/test_guard.py"], re_asked[0]
+
+    # Past the node cap the question is too wide to ask node by node, and what the
+    # probe falls back to is the file-scoped re-ask — MORE work per draw, so a node
+    # can only be dismissed more easily, never refused more easily.
+    with monkeypatch.context() as m:
+        m.setattr(VG, "RE_ASK_MAX_NODES", 2)
+        re_asked = _budget_runs(monkeypatch, parallel={"seconds": 2.0, "failed": [
+                                    "tests/test_guard.py::a", "tests/test_guard.py::b",
+                                    "tests/test_guard2.py::c"]},
+                                re_ask=[{"seconds": 1.0, "failed": []},
+                                        {"seconds": 1.0, "failed": []}],
+                                queue_wait_s=0.0)
+        rep = _probe_here(tmp_path, guard_tree, vault, budget_ledger=ledger)
+    assert rep["retry_scope"] == "file", rep["retry_scope"]
+    assert re_asked[0] == ["tests/test_guard.py", "tests/test_guard2.py"], re_asked[0]
+
+
+def test_a_node_that_wins_the_file_scoped_witness_draw_is_a_flake_not_a_refusal(
+        tmp_path, monkeypatch, vault, guard_tree):
+    """#5009 clause 2: narrowing the first draw must not drop #2283's witness.
+
+    #2283's rule is that a node is a disagreement only after a draw over its WHOLE
+    FILE at the vault as proposed also loses it — four lands were refused on two nodes
+    whose whole world is `tmp_path`, over a file no test in the tree reads. Node-scope
+    the first draw and that witness has to be put back on purpose, so this pins both
+    edges of it:
+
+      * the draw after the node draw IS the file draw: its argument list is every file
+        the failures name, not a single node id;
+      * a node that loses the node draw and wins the file draw is dismissed under
+        `flake_only_failures` (it lost some but not every proposed draw) and the probe
+        refuses nothing.
+    """
+    _disagreement_vault(vault)
+    ledger = tmp_path / "no-ledger-here.jsonl"
+    re_asked = _budget_runs(monkeypatch, parallel={"seconds": 2.0, "failed": [SEEN_A]},
+                            re_ask=[{"seconds": 1.0, "failed": [SEEN_A]},
+                                    {"seconds": 1.0, "failed": []}],
+                            queue_wait_s=0.0)
+    rep = _probe_here(tmp_path, guard_tree, vault, budget_ledger=ledger)
+    assert len(re_asked) == VG.PROPOSED_DRAWS, re_asked
+    assert re_asked[1] == ["tests/test_guard.py"], (
+        "the second proposed-side draw is #2283's file-scope witness over the files of "
+        f"the nodes still standing, not another node draw: {re_asked[1]}")
+    assert rep["refuse"] is False, rep["reason"]
+    assert rep["flake_only_failures"] == [SEEN_A], rep
+
+
+def test_a_node_that_loses_the_file_draw_too_is_the_only_kind_that_refuses(
+        tmp_path, monkeypatch, vault, guard_tree):
+    """#5009 clause 2's other edge: the file draw still has to be able to refuse.
+
+    The same node, losing the node draw AND the file-scope witness draw, is confirmed
+    against the vault as proposed, goes on to the pre-land baseline, and — passing
+    there — is this land's to answer. If the narrowing had made a disagreement cheaper
+    to reach than #2283 allows, this is the node that would notice.
+    """
+    _disagreement_vault(vault)
+    ledger = tmp_path / "no-ledger-here.jsonl"
+    re_asked = _budget_runs(monkeypatch, parallel={"seconds": 2.0, "failed": [SEEN_A]},
+                            re_ask=[{"seconds": 1.0, "failed": [SEEN_A]},
+                                    {"seconds": 1.0, "failed": [SEEN_A]}],
+                            base=[{"seconds": 1.0, "failed": []}],
+                            queue_wait_s=0.0)
+    rep = _probe_here(tmp_path, guard_tree, vault, budget_ledger=ledger)
+    assert re_asked[1] == ["tests/test_guard.py"], re_asked[1]
+    assert rep["proposed_runs"] == VG.PROPOSED_DRAWS, rep
+    assert rep["refuse"] is True, rep["reason"]
+    assert rep["nodes"] == [SEEN_A], rep["nodes"]
+
+
+def test_a_probe_that_finishes_its_draws_returns_checked_whatever_they_say(
+        tmp_path, monkeypatch, vault, guard_tree):
+    """#5009 clause 3: `checked` has to be an outcome the probe can reach.
+
+    `guards.state == "checked"` has occurred on 0 of the 185 landed rows that carry a
+    `guards` dict; every one of them is a `skipped`, and the ones that reddened main
+    for every round gating behind them were the budget-short shape this round narrows.
+    A probe whose serial draws completed must therefore report a verdict, and it must
+    do so for both dismissals the tree already knows how to make — a failure that is
+    parallelism alone, and a failure that is the box rather than the land:
+
+      * every failure loses only the parallel run: `checked`, nothing refused, the
+        ids named under `parallel_only_failures`;
+      * every failure loses the proposed draws AND the pre-land draws: `checked`,
+        nothing refused, the ids named under `pre_existing`.
+
+    `proposed_runs >= VG.PROPOSED_DRAWS` is asserted in both because the clause is
+    about the probe finishing its question, not about which answer it came to.
+    """
+    _disagreement_vault(vault)
+    ledger = tmp_path / "no-ledger-here.jsonl"
+
+    _budget_runs(monkeypatch, parallel={"seconds": 2.0, "failed": [SEEN_A, SEEN_B]},
+                 re_ask=[{"seconds": 1.0, "failed": []},
+                         {"seconds": 1.0, "failed": []}],
+                 queue_wait_s=0.0)
+    dismissed = _probe_here(tmp_path, guard_tree, vault, budget_ledger=ledger)
+    assert dismissed["state"] == "checked", dismissed["reason"]
+    assert dismissed["proposed_runs"] >= VG.PROPOSED_DRAWS, dismissed["proposed_runs"]
+    assert dismissed["refuse"] is False, dismissed["reason"]
+    assert dismissed["parallel_only_failures"] == [SEEN_A, SEEN_B], dismissed
+
+    _budget_runs(monkeypatch, parallel={"seconds": 2.0, "failed": [SEEN_A]},
+                 re_ask=[{"seconds": 1.0, "failed": [SEEN_A]},
+                         {"seconds": 1.0, "failed": [SEEN_A]}],
+                 base=[{"seconds": 1.0, "failed": [SEEN_A]},
+                       {"seconds": 1.0, "failed": [SEEN_A]}],
+                 queue_wait_s=0.0)
+    pre_existing = _probe_here(tmp_path, guard_tree, vault, budget_ledger=ledger)
+    assert pre_existing["state"] == "checked", pre_existing["reason"]
+    assert pre_existing["proposed_runs"] >= VG.PROPOSED_DRAWS, pre_existing
+    assert pre_existing["baseline_runs"] >= VG.BASELINE_DRAWS, pre_existing
+    assert pre_existing["refuse"] is False, pre_existing["reason"]
+    assert pre_existing["pre_existing"] == [SEEN_A], pre_existing
+
+
+def test_a_land_over_failures_it_saw_names_them_on_the_row_loudly(
+        tmp_path, monkeypatch, vault, guard_tree):
+    """#5009 clause 4: the skip that committed over seen failures is loud on the row.
+
+    #3925 left this shape marker-free and pinned it that way, on the reasoning that a
+    draw which judged 12,000 nodes should not claim it judged nothing. The rows say the
+    excluded shape is not the exception: all 185 landed `guards` dicts are this shape or
+    its neighbour, and the reader who did not know to look for `unadjudicated` saw a
+    `skipped` with no loud key beside an `ok: true` and a commit sha.
+
+    Both hops are asserted, because the clause is about the row: the report carries
+    `heavy_rung_verdict` beside `unadjudicated_count`, and `_guards_row` writes both to
+    the ledger row and the dict `land()` returns. The string has to say WHICH verdict is
+    missing — it must not claim no draw was launched, since one was, and it did judge.
+    """
+    import scripts.automod.vault_round as VR
+
+    _disagreement_vault(vault)
+    ledger = tmp_path / "no-ledger-here.jsonl"
+    _budget_runs(monkeypatch, parallel={"seconds": 296.0, "failed": [SEEN_A, SEEN_B]},
+                 queue_wait_s=0.0)
+    rep = _probe_here(tmp_path, guard_tree, vault, budget_ledger=ledger)
+    assert rep["state"] == "skipped" and rep["refuse"] is False, rep
+    assert rep["candidate"]["ran"] >= 1, rep["candidate"]
+    assert rep["unadjudicated"] == [SEEN_A, SEEN_B], rep
+    mark = rep["heavy_rung_verdict"]
+    assert mark.startswith("no heavy-rung verdict"), mark
+    assert "2 failure(s) it SAW" in mark, mark
+    assert "no test draw" not in mark, "a draw WAS launched; the key must say which"
+    # `_guards_row` returns the guards dict itself; the `guards` key is what `land()`
+    # wraps it in, and what the ledger row and the tool result carry.
+    g = VR._guards_row(rep)
+    assert g["unadjudicated_count"] == 2, g
+    assert g["heavy_rung_verdict"] == mark[:400], g
+    assert json.loads(json.dumps({"guards": g}))["guards"]["heavy_rung_verdict"] == \
+        mark[:400], "the tool result is a JSON dump of this dict"

@@ -37,10 +37,15 @@ that a prose land onto an already-red count is waved through; the cost of the
 wider one is that the vault route stops working.
 
 The proposed run goes out on pytest-xdist, on the gate's own worker count
-(#2044), because the selection it runs is 196 files that cost several times this
-budget serially. Parallelism is a second thing to get right, not a free speedup:
+(#2044), because the selection it runs is 370 files — measured 2026-12-08 by
+`guard_selection()` on this checkout, against the 196 the budget calibration below
+still quotes — that cost several times this budget serially. Parallelism is a second
+thing to get right, not a free speedup:
 eight workers make load, so a node that fails there is re-asked serially against
-the SAME vault — the proposed one — before it is allowed to refuse anything, and
+the SAME vault — the proposed one — before it is allowed to refuse anything. Since
+#5009 that serial re-ask is drawn over the failing NODE ids themselves, not over the
+files that contain them (the first draw node by node, the draw after it over their
+WHOLE FILES as #2283's witness), and
 only a node that loses EVERY one of those `PROPOSED_DRAWS` draws goes on to the
 pre-land baseline, which is itself drawn `BASELINE_DRAWS` times. #2283 is why one
 draw of one side is not evidence: four lands were refused on a single lost draw of
@@ -321,6 +326,56 @@ def _failing_files(node_ids: list[str]) -> list[str]:
         f = nid.split("::", 1)[0]
         if f and f not in out:
             out.append(f)
+    return out
+
+
+#: How wide a failure set the re-ask may still be drawn node by node (#5009).
+#:
+#: Measured off every `vault_land` row in `~/.local/state/lloyd-automod/promotions.jsonl`
+#: that carries a `guards` dict and a completed candidate run (163 rows read 2026-12-08):
+#: the 90th percentile of `candidate.failed` is **84** and the modal value 74-78 — the
+#: store-37 row #5009 cites is 84 — while the maximum is **12,503**, which is not a
+#: disagreement at all but a run that broke. 400 sits ~5x over the p90, so every failure
+#: set this box has ever produced on a real land stays node-scoped, and a set past it is
+#: the broken-tree family the node path was never meant to adjudicate.
+#:
+#: This cap does NOT replace `Gate.PARALLEL_RETRY_MAX_FILES`. That ceiling is still
+#: checked on the failure set's file count whatever scope the re-ask takes, because what it
+#: bounds is the file-scope witness that follows the node draw — #2283's, un-narrowed — and
+#: a set naming 41 files cannot fit that draw however cheaply the first one is asked (the
+#: 12,503-node broken-tree family is the same case at scale). What the cap adds is a bound
+#: on the command line itself: pytest takes one argument per failing node, and a
+#: 12,503-argument invocation is not an adjudication of anything. Past it the re-ask falls
+#: back to file scope, and the direction is the safe one: a file-scoped draw re-runs MORE
+#: than the node ids do, so a node the cap pushed back can only be dismissed more easily,
+#: never refused more easily.
+RE_ASK_MAX_NODES = 400
+
+
+def _node_targets(node_ids: list[str]) -> list[str]:
+    """The re-ask's command line: the failing ids themselves, in first-seen order (#5009).
+
+    #5009's clause 1. The re-ask used to be launched over `_failing_files(cand["failed"])`
+    — the 84 failing nodes of the store-37 row collapsed into 22 WHOLE files and re-run
+    serially, twice, on the scraps of budget the candidate draw left (~135 s each). Whole
+    files is why those draws never finished and why all 185 landed rows say `skipped`:
+    the probe's most expensive step was re-running thousands of nodes to ask about
+    dozens. The ids the parallel run already reported are the question, so they go on the
+    command line as they came back: `tests/test_x.py::test_y`.
+
+    An id with no `::` part survives as itself, and that IS the file-scoped fallback: the
+    gate's `_failed_node_ids` also returns bare `ERROR tests/test_x.py` lines for a file
+    that could not be collected, and pytest takes a bare path as "run that file". Nothing
+    is dropped by this function except an id whose file part is empty, which names
+    nothing a command line can run — and `agreement` reads an EMPTY return as "this
+    failure set names nothing re-askable" and answers with the could-not-attribute
+    non-answer, exactly as `_failing_files`'s emptiness does today.
+    """
+    out: list[str] = []
+    for nid in node_ids:
+        nid = str(nid or "").strip()
+        if nid.split("::", 1)[0] and nid not in out:
+            out.append(nid)
     return out
 
 
@@ -696,6 +751,15 @@ def _run_selection(python: Path, tree: Path, files: list[str], vault: Path,
                    workers: int = 1) -> dict:
     """One pytest run of `files` against `vault`, with the gate's mark expression.
 
+    **`files` is what goes on the pytest command line, and since #5009 that is not
+    always files.** The proposed-vault draw and the pre-land draw pass whole test files;
+    the serial re-ask of a parallel failure passes the failing NODE ids themselves
+    (`_node_targets`), so the same run reports both denominators: `files` is the
+    DISTINCT test files the command line names and `targets` is how many arguments it
+    names, 84 failing nodes over 22 files being the store-37 row #5009 measured. The
+    parameter keeps its name and its position because 30 tests replace this function
+    with a fake of that shape, and the arity is the seam those fakes bind to.
+
     **This child gets a steered `HOME`, derived from `vault` rather than passed**
     (#3033). `agreement` lays every draw's mirror at `<home>/obsidian`, so the home
     this run must be pointed at IS `vault.parent`, and deriving it is what makes the
@@ -755,6 +819,12 @@ def _run_selection(python: Path, tree: Path, files: list[str], vault: Path,
     mark, failed_ids, summary = _gate_tools()
     started = time.time()
     data_root.mkdir(parents=True, exist_ok=True)
+    # The two denominators of the command line (#5009): the arguments handed to pytest
+    # and the distinct test files those arguments live in. Equal for a whole-file run,
+    # 84 over 22 for the node-scoped re-ask, and the difference is the whole cost
+    # question — the re-ask that collapsed 84 nodes into 22 whole files is the reason
+    # every landed probe says `skipped`.
+    named = _failing_files(list(files))
     # The child gets a steered `HOME`, derived from the mirror it is being shown
     # (#3033). Never `os.environ`'s, and never a fallback to it: a child left with the
     # account's home opens the LIVE `~/obsidian` for every guard that anchors on
@@ -767,7 +837,7 @@ def _run_selection(python: Path, tree: Path, files: list[str], vault: Path,
         home_err = probe_home(home, lloyd_target=tree)
     if home is None or home_err:
         return {"ran": 0, "failed": [], "seconds": round(time.time() - started, 1),
-                "files": len(files), "workers": workers,
+                "files": len(named), "targets": len(files), "workers": workers,
                 "note": f"the probe child's home could not be built: {home_err}",
                 "excerpt": ""}
     env = {**os.environ,
@@ -820,8 +890,8 @@ def _run_selection(python: Path, tree: Path, files: list[str], vault: Path,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 start_new_session=True)
     except OSError as exc:
-        return {"ran": 0, "failed": [], "seconds": spent(), "files": len(files),
-                "workers": workers,
+        return {"ran": 0, "failed": [], "seconds": spent(), "files": len(named),
+                "targets": len(files), "workers": workers,
                 "note": f"pytest would not start: {exc}", "excerpt": ""}
     try:
         out, err = proc.communicate(timeout=budget)
@@ -839,10 +909,12 @@ def _run_selection(python: Path, tree: Path, files: list[str], vault: Path,
             reaped = (reaped or f"process group {proc.pid} was killed") + \
                      ", and something outside it still holds the run's pipes"
         tail = _tail(exc.output) or _tail(exc.stderr) or _tail(late_out) or _tail(late_err)
-        return {"ran": 0, "failed": [], "seconds": spent(), "files": len(files),
-                "workers": workers,
+        return {"ran": 0, "failed": [], "seconds": spent(), "files": len(named),
+                "targets": len(files), "workers": workers,
                 "note": (f"timed out after {spent():.1f}s (the {budget:.0f}s it was "
-                         f"given) over {len(files)} vault-reading file(s)"
+                         f"given) over {len(named)} vault-reading file(s)"
+                         + (f" named by {len(files)} target(s)"
+                            if len(files) != len(named) else "")
                          + (f" on {workers} worker(s)" if workers > 1 else "")
                          + (f"; {reaped}" if reaped else "")
                          + (f": {tail}" if tail else ", with no output captured")),
@@ -859,11 +931,11 @@ def _run_selection(python: Path, tree: Path, files: list[str], vault: Path,
     ran = int(counts["collected"]) - int(counts["tests_skipped"])
     if not int(counts["collected"]):
         return {"ran": 0, "failed": failed_ids(text), "seconds": spent(),
-                "files": len(files), "workers": workers,
+                "files": len(named), "targets": len(files), "workers": workers,
                 "note": f"pytest produced no summary (rc={rc}): {tail}",
                 "excerpt": text[-1500:]}
     return {"ran": ran, "failed": failed_ids(text), "seconds": spent(),
-            "files": len(files), "workers": workers,
+            "files": len(named), "targets": len(files), "workers": workers,
             "note": (f"collected {counts['collected']} ({counts['tests_skipped']} "
                      f"skipped), failed {counts['failed']}, errors {counts['errors']} "
                      f"(rc={rc}) on {workers} worker(s)"),
@@ -1445,18 +1517,27 @@ def agreement(*, paths: list[str], ack: list[str] | None = None,
     `flake_only_failures` (failed some draws and not others), and a node that
     failed the pre-land side too is pre-existing rather than this land's.
     `reason` says which of the non-answers it was whenever `state` is `skipped`,
-    and each run's own `seconds`, `files` and captured `excerpt` ride along so a
-    non-answer explains itself. `heavy_rung_verdict` is #3718's marker for the
+    and each run's own `seconds`, `files`, `targets` and captured `excerpt` ride along so
+    a non-answer explains itself. `heavy_rung_verdict` is #3718's marker for the
     non-answer a green result hid, and since #3925 it names every way this probe can
     reach a verdict of nothing: a proposed-vault draw that ran ZERO tests, and a probe
     that never launched a draw at all — the gate's tests lock stayed busy for the whole
     queue, no usable pytest-xdist, no room for a run in what is left of the budget, a
     mirror or a baseline or a proposal commit that could not be made. In every one of
-    those shapes the land committed anyway with `ok: true` and a sha. The key's ONE
-    exclusion is the other non-answer — a draw that ran, saw failures, and could not
-    attribute them — which carries `unadjudicated` beside a non-zero `candidate.ran`
-    instead, because saying "no verdict" about a draw that judged 12,000 nodes would
-    make the key worth less than it says.
+    those shapes the land committed anyway with `ok: true` and a sha.
+
+    #5009 adds the fourth shape: a draw that ran, SAW failures, and could not attribute
+    them. #3925 excluded it — "saying 'no verdict' about a draw that judged 12,000 nodes
+    would make the key worth less than it says" — and pinned it marker-free so no later
+    round took that ruling by default. This is the round that takes it, on the rows: the
+    excluded shape is not the rare case, it is ALL 185 `vault_land` rows that carry a
+    `guards` dict (`state: skipped` on every one, `checked` on none), and the two lands
+    that reddened main for every round gating behind them were that shape. Each shape
+    keeps its own sentence, so the key still says WHICH verdict is missing — a draw that
+    judged nothing, or a draw that judged thousands and is committing over the failures
+    it watched — and `candidate.ran` tells them apart without the prose. The one shape
+    that stays marker-free is a skip on the PRE-LAND side, where the proposed draws
+    completed and their failures were attributed.
     """
     # The budget is settled before anything else, including the nesting guard below,
     # because a row that carried no `budget` would leave "what was this probe allowed"
@@ -1512,9 +1593,14 @@ def agreement(*, paths: list[str], ack: list[str] | None = None,
         # is what `ok: true` beside a commit sha used to hide. One rule at the one place
         # every skip is written, so the next pre-launch `return done(...)` cannot
         # re-open the hole the way the ten pre-launch returns did. A skip that DID launch a
-        # draw keeps its own shape (`unadjudicated` beside a non-zero `candidate.ran`,
-        # and no key), and the `ran: 0` branch sets its own string before calling this,
-        # which `setdefault` leaves alone.
+        # draw sets its own string before calling this and `setdefault` leaves it alone:
+        # the `ran: 0` branch says the draw ran nothing, and `_name_unadjudicated`
+        # (#5009) says the draw ran, saw these node(s) fail, and could not attribute them
+        # — the shape #3925 left marker-free and #5009 marks, because on the ledger it
+        # turned out to be every row there is. A `skipped` whose skip comes from the
+        # PRE-LAND side still carries no key: there the proposed draws completed and their
+        # failures were attributed, so the one sentence this key must never say is the one
+        # about judging nothing.
         if report["state"] == "skipped" and "candidate" not in report:
             report.setdefault("heavy_rung_verdict", NO_DRAW_VERDICT_MARKER)
         return report
@@ -1787,12 +1873,60 @@ def agreement(*, paths: list[str], ack: list[str] | None = None,
             the pre-land side means the proposed draws completed and their failures were
             already attributed — naming them again would say the opposite of what
             happened.
+
+            #3925 clause 3 deliberately left this shape WITHOUT #3718's loud key, on the
+            reasoning that "saying 'no verdict' about a draw that judged 12,000 nodes
+            would make the key worth less than it says", and pinned it marker-free so a
+            later round could not take that ruling by default. #5009 is the round that
+            takes it, because the ruling's premise is not what the rows say: over all 185
+            `vault_land` rows carrying a `guards` dict (2026-11-24 → 2026-12-08) the
+            seen-failure shape is not the rare exception worth protecting, it is
+            EVERY ROW — `state: skipped` on 185 of 185, `checked` on none — and the two
+            lands that reddened main for every round gating behind them were this shape.
+            A reader of `promotions.jsonl` therefore had to know to look for
+            `unadjudicated` and then read three `reason` sentences to find out that a
+            green `ok: true` land had committed over failures its own probe had watched.
+            The key now names that too, and the shapes stay distinguishable by what the
+            string says and by `candidate.ran`: a draw that judged 12,000 nodes and could
+            not attribute two of them says so in its own sentence, and never claims that
+            no draw was launched.
             """
             union = _failed_union([cand] + asked)
             report["unadjudicated"] = union[:10]
             report["unadjudicated_count"] = len(union)
+            if union and cand["ran"]:
+                report["heavy_rung_verdict"] = (
+                    f"no heavy-rung verdict on {len(union)} failure(s) it SAW: the draw "
+                    f"against the vault as proposed ran {cand['ran']} test(s), these "
+                    f"node(s) failed, and the re-ask that would attribute them did not "
+                    f"answer — this land commits over failures the probe watched")
 
         retry_files = _failing_files(cand["failed"])
+        # #5009 clause 1: the FIRST serial re-ask is drawn over the failing NODE ids the
+        # parallel run already reported, not over the files that contain them. The
+        # store-37 row that reddened main collapsed 84 failing nodes into 22 WHOLE files
+        # and re-ran them serially twice on the 271.4 s the candidate left of its 900.0 s,
+        # each draw handed `_draw_allowance`'s half of the scrap (~135 s), and neither
+        # finished — `proposed_runs: 0`, `state: skipped`, `refuse: false`, and the vault
+        # committed. That is the shape on 185 of 185 landed rows.
+        #
+        # The draw after it stays FILE-scoped over every file the failures name, which is
+        # #2283's witness and is not narrowed at all — see the loop below. So the economy
+        # is not in asking a smaller question twice, it is in asking the cheap question
+        # first: a node draw over 84 ids costs a fraction of a 22-file draw, and
+        # `share()` recomputes `left()` after every run, so the file draw inherits whatever
+        # the node draw did not spend instead of a pre-cut half.
+        #
+        # A failure set whose ids carry no `::` part — the gate's `_failed_node_ids` also
+        # emits bare `ERROR tests/test_x.py` lines for a file that will not collect — is
+        # asked at file scope from the first draw, because a bare path is already the right
+        # argument for it and nothing is dropped. Past `RE_ASK_MAX_NODES` the same
+        # fallback applies, and both directions of it are SAFE: a file-scoped draw re-runs
+        # MORE than the node ids would, so a node the fallback moves can only be dismissed
+        # more easily, never refused more easily.
+        retry_nodes = _node_targets(cand["failed"])
+        node_scoped = bool(retry_nodes) and len(retry_nodes) <= RE_ASK_MAX_NODES
+        report["retry_scope"] = "node" if node_scoped else "file"
         max_files = _parallel_retry_max_files()
         if not retry_files or len(retry_files) > max_files:
             # Past the gate's ceiling the failure set is a broken tree, not
@@ -1820,7 +1954,22 @@ def agreement(*, paths: list[str], ack: list[str] | None = None,
             room = share(PROPOSED_DRAWS - len(draws))
             if room < MIN_RUN_SECONDS:
                 break
-            draws.append(_run_selection(interp, tree, retry_files, proposed_vault,
+            # #5009 clause 2: #2283 is NOT narrowed by the cheaper first draw, because the
+            # draw after it is the file-scope one over every file the failures name —
+            # `retry_files`, unchanged, not the files of the nodes still standing. #2283's
+            # rule is that a node is a disagreement only after a draw over its WHOLE FILE
+            # at the vault as proposed also loses it, because a node re-asked alone can
+            # pass on the order its neighbours were run in — which is what the four
+            # refusals of 2026-10-06 were, and what
+            # `test_a_node_that_loses_one_serial_draw_and_wins_the_next_is_a_flake_not_a_refusal`
+            # keeps a real order-dependent flaker in the tree to prove: dismissed at node
+            # scope, still caught by this draw. A node that passes the file draw fails the
+            # "lost every proposed draw" test and is dismissed under
+            # `flake_only_failures`/`parallel_only_failures`, never as a disagreement. With
+            # one draw configured there would be no cheap node draw at all, which is why
+            # the condition is "the first draw" rather than "every draw".
+            targets = retry_nodes if (node_scoped and not draws) else retry_files
+            draws.append(_run_selection(interp, tree, targets, proposed_vault,
                                         probe_data, mark_expr or mark, room, 1))
             # No break on `ran: 0` any more, and #2521 is why the old rule came off.
             # It read "the budget that just failed to buy one will not buy two", which
@@ -1832,6 +1981,10 @@ def agreement(*, paths: list[str], ack: list[str] | None = None,
             # a probe that still had half its remainder unused, and the row would say
             # the budget ran out when it did not.
         for i, draw in enumerate(draws):
+            # No per-draw scope key: which scope each draw had is `retry_scope` plus the
+            # index (`parallel_retry` is the cheap node draw, `parallel_retry_2` the
+            # file-scope witness), and the block's exact key set is pinned elsewhere in
+            # this file's own tests as the shape of the ledger row.
             report["parallel_retry" if i == 0 else f"parallel_retry_{i + 1}"] = {
                 "ran": draw["ran"], "failed": draw["failed"], "note": draw["note"],
                 "seconds": draw["seconds"], "files": draw["files"],

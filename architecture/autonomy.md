@@ -847,7 +847,7 @@ bind-mount reason and not for a second one: a Bash child authors a body with `ca
 `sed -i`, so there is no write-time rail for it to reach. What enforces it here instead
 is the land-time probe: the environment it builds hands that probe its vault down
 both routes a node can resolve one by — `LLOYD_VAULT_ROOT`
-(`scripts/automod/vault_guards.py:781`) and the child's own home directory (`HOME`),
+(`scripts/automod/vault_guards.py:851`) and the child's own home directory (`HOME`),
 each naming the same directory — and the corpus the probe grades is
 `tests/test_research_doc_claims.py::_task_files`, which is why a shell-authored body
 naming an undelivered tool reddens the next round's base probe rather than the turn that

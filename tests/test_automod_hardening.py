@@ -2861,3 +2861,64 @@ def test_the_worker_automod_ban_tuple_itself_is_untouched_by_the_exception():
     assert C.WORKER_AUTOMOD_BAN is TB.WORKER_AUTOMOD_BAN
     for tool in LOOP_CONTROL_TOOLS + ("automod_vault_land",):
         assert tool in TB.WORKER_AUTOMOD_BAN
+
+
+def test_a_row_that_committed_over_seen_failures_carries_both_keys_together():
+    """#5009 clause 4, on the projection that writes `promotions.jsonl`.
+
+    `_guards_row` is the one place the probe report becomes a ledger row (and the dict
+    `land()` returns, which the MCP tool serialises whole), so the clause "a skipped that
+    committed over seen failures is legible on the row without reading source" is a claim
+    about THIS function, not about `vault_guards`.
+
+    The report below is the store-37 shape as the code builds it — the row that reddened
+    main, `created_at 2026-12-08T15:25:55Z`, item 5006, vault commit `d4494057c`: 84
+    failing nodes over a candidate draw that ran 16,563 tests in 627.5 s of a 900.0 s
+    budget, and a probe that committed anyway with `ok: true`. Two things are asserted:
+    the loud key rides on the row BESIDE the count (a reader needs no source read to see
+    that a green land went over failures it watched), and the count survives the 10-id
+    cap, because 10 ids and 84 failures are different statements.
+
+    The contrast block is the shape that stays marker-free: a skip on the PRE-LAND side,
+    where the proposed draws completed and attributed their failures and only the
+    comparison to the old vault could not run.
+    """
+    from scripts.automod import vault_round as VR
+
+    mark = ("no heavy-rung verdict on 84 failure(s) it SAW: the draw against the vault "
+            "as proposed ran 16563 test(s), these node(s) failed, and the re-ask that "
+            "would attribute them did not answer — this land commits over failures the "
+            "probe watched")
+    seen = [f"tests/test_retention_sweep.py::test_node_{i}" for i in range(84)]
+    # `_guards_row` returns the projected guards dict itself; `land()` is what wraps it
+    # under a `guards` key for the ledger row and the tool result.
+    g = VR._guards_row({
+        "state": "skipped", "refuse": False, "seconds": 1716.9, "budget": 900.0,
+        "lock_wait_s": 816.9,
+        # `failed` is the LIST of node ids in the report and a COUNT on the row:
+        # `_guards_row` is what collapses it, and this is the row's shape, so the
+        # fixture feeds the report's shape.
+        "candidate": {"ran": 16563, "failed": seen, "seconds": 627.5, "files": 370,
+                      "workers": 8, "note": "collected 16563 items"},
+        "proposed_runs": 0,
+        "unadjudicated": seen[:10], "unadjudicated_count": 84,
+        "heavy_rung_verdict": mark})
+    assert g["state"] == "skipped" and g["refuse"] is False, g
+    assert g["unadjudicated_count"] == 84, g
+    assert g["candidate"]["failed"] == 84, (
+        "`failed` is the node COUNT on the row, the list is in the report")
+    assert len(g["unadjudicated"]) == 10, "the cap is what keeps the row a row"
+    assert g["heavy_rung_verdict"] == mark, (
+        "the loud key has to sit beside the count, not replace it")
+    assert "it SAW" in g["heavy_rung_verdict"], g["heavy_rung_verdict"]
+
+    pre_land = VR._guards_row({
+        "state": "skipped", "refuse": False, "seconds": 300.0, "budget": 300.0,
+        "candidate": {"ran": 16563, "failed": ["tests/test_guard.py::a"],
+                      "seconds": 289.0, "files": 370,
+                      "workers": 8, "note": "collected 16563 items"},
+        "proposed_runs": 2, "baseline_runs": 0})
+    assert "heavy_rung_verdict" not in pre_land, (
+        "a proposed side that completed and attributed its failures is not a heavy rung "
+        "that judged nothing")
+    assert "unadjudicated" not in pre_land, pre_land

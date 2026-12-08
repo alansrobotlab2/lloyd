@@ -1498,11 +1498,11 @@ def _guards_row(guards: dict) -> dict:
     measurement `vault_guards.probe_budget` reads back off these very rows — no row ever
     wrote it, so no budget could be derived from measured cost before this.
 
-    `heavy_rung_verdict` (#3718) is the marker for the skip that a green result used to
-    hide entirely: a proposed-vault draw that ran zero tests, so nothing about the land
-    was checked by the heavy rung and the commit went out anyway. It is written by this
-    one projection, which is why it reaches BOTH surfaces at once — the ledger row and
-    the dict `land()` returns, the latter being what the MCP tool serialises whole.
+    `heavy_rung_verdict` (#3718) is the marker for the skip a green result used to hide:
+    a proposed-vault draw that ran zero tests, and since #5009 also a draw that ran
+    thousands of nodes, SAW failures, and is committing without attributing them — which
+    is why it arrives beside `unadjudicated_count`. Written by this one projection, so it
+    reaches BOTH surfaces at once, the ledger row and the dict `land()` returns.
     """
     out: dict = {"state": guards.get("state", "skipped"),
                  "refuse": bool(guards.get("refuse"))}
@@ -1603,10 +1603,10 @@ def _guards_row(guards: dict) -> dict:
         # commit sha, and a heavy rung that ran zero tests — the shape that committed 85
         # times by 2026-11-02 while the caller got nothing but `ok`. It goes on the row
         # and into `land()`'s return (both are this one projection) because the
-        # alternative was a refusal, which the ruling above forbids. A row that ran its
-        # draw and could not attribute a failure has no key here: it has `unadjudicated`
-        # and a non-zero `candidate.ran`, and saying "no verdict" about a draw that
-        # judged 12,000 nodes would make the key worth less than it is.
+        # alternative was a refusal, which the ruling above forbids. Since #5009 the same
+        # key rides on the OTHER hiding too — a draw that ran, SAW failures, and could not
+        # attribute them — beside `unadjudicated_count` below, each shape worded so it says
+        # which verdict is missing.
         out["heavy_rung_verdict"] = str(guards["heavy_rung_verdict"])[:400]
     if guards.get("unadjudicated") is not None:
         # #2383 clause 1. The probe reached a completed run, saw failures in it, and is
