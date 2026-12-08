@@ -468,32 +468,87 @@ CAP_HEADROOM = {"nightly-reflection-knowledge-write": 88}
 #: 98 of `MAX_BODY_LINES` 100 is 2 lines of headroom, and the node guarding the cap is
 #: still green because 98 <= 100, which is the distinction #3028 asked for.
 #:
-#: The three that did NOT move are unchanged from 2026-10-04, which is checkable: the
-#: paths were last touched by `49e5c410` (powerpoint, deep-research, 2026-09-24) and
-#: `c0e889d4` (entity-resolution-sweep, 2026-09-26), both before the triage that recorded
-#: them.
-SAMPLE_BASELINE = {"powerpoint": 92, "deep-research": 96,
+#: `deep-research` is unchanged from 2026-10-04, and still checkable: its path was last
+#: moved by `49e5c410` (2026-09-24), before the triage that recorded the figure.
+#:
+#: `powerpoint` has now moved the way `system-health-check` did, and this is that refresh:
+#: 92 → 91 on vault `ad2e55cfd` (2026-12-08, `nightly-reflection: post-improvement`), which
+#: replaced the `thumbnail.py` visual-overview step and its `pip install Pillow` line with
+#: `unzip` plus the render commands in `skills/powerpoint/qa.md` — one body line net, in the
+#: direction that buys room rather than spending it. Both sides re-measure on `git show`
+#: bytes with `skill_size`'s own ruler: `ad2e55cfd^` is 92, `ad2e55cfd` is 91. The pair is
+#: pinned by `test_a_refreshed_figure_names_the_commit_that_moved_it`, so the next refresh
+#: cannot be a bare edit to this dict.
+#:
+#: That commit is not a rail landing and the file says so on its face: its message declares
+#: "unattributed dirty state: 12 path(s) in this commit not on this job's declared write
+#: list", so the job that committed it is not necessarily the author of these lines. That is
+#: a reason to re-measure before accepting the figure, not a reason to ignore the bytes:
+#: HEAD is what the next landing is judged against, exactly as `skill_body_findings` will
+#: judge it.
+#:
+#: A refresh moves the parametrized case's id with it. `#4994` names the case
+#: `test_the_other_sampled_skills_are_untouched[powerpoint-92]`; after this refresh the same
+#: case is `[powerpoint-91]`. The id embeds the figure, so a legitimate refresh renames the
+#: case, and `test_the_refreshed_figure_is_measured_and_waives_no_case` now pins that the
+#: four cases ARE the four pinned figures — a rename can only ever travel with its value.
+#:
+#: `entity-resolution-sweep` is the one the pins cannot see, and it is worth naming because
+#: it makes a stale comment here invisible for 3 weeks: its path was last moved not by
+#: `c0e889d4` (2026-09-26), which is what this comment claimed until #4994, but by
+#: `ece1e5fe6` (2026-11-16, #4181's quick-start line) — a 1-line edit in place, 91 body
+#: lines before and 91 after. Nothing reddened, because the pin holds a figure and that
+#: figure did not move.
+SAMPLE_BASELINE = {"powerpoint": 91, "deep-research": 96,
                    "system-health-check": 98, "entity-resolution-sweep": 91}
+
+#: Every control figure that has been REFRESHED, as the ordered steps that moved it:
+#: `(vault commit, body lines before, body lines after)`, both figures read from the
+#: vault's committed bytes with `skill_size`'s own `body_lines` row — the ruler
+#: `vault_round.skill_body_findings` refuses on, so the history and the pin are measured by
+#: one instrument. This is the provenance `#3722`'s node could only describe: of the four
+#: ways to make a drifted figure green, it pinned three (delete the entry, mark the node,
+#: mark the module) and the fourth — re-type the number until the vault stops contradicting
+#: it — left no trace. `test_a_refreshed_figure_names_the_commit_that_moved_it` re-measures
+#: both sides of every step here, so that fourth way is now a red instead of a sentence.
+#: Measured today: `e5dc16417^` 95 → `e5dc16417` 98, and `ad2e55cfd^` 92 → `ad2e55cfd` 91.
+#: Keys stay inside `SAMPLE_BASELINE`: a history for a skill no longer pinned is a waived
+#: check wearing a provenance.
+#:
+#: Only steps that CHANGED the figure belong here. Two same-count commits sit in these
+#: histories and are deliberately absent: `761da49c1` (system-health-check, 2026-11-02, one
+#: line rewritten in place, 98 before and 98 after) and `ece1e5fe6` (entity-resolution-sweep,
+#: 2026-11-16, 91 before and 91 after). They are also why this table keys on a changed
+#: figure rather than on "the last commit to touch the path": an exact pin reddens only when
+#: a figure moves, so a same-count edit silently strands any prose that names a mover —
+#: which is exactly what happened to the comment above `SAMPLE_BASELINE`.
+FIGURE_REFRESHES = {
+    "system-health-check": [("e5dc16417", 95, 98)],
+    "powerpoint": [("ad2e55cfd", 92, 91)],
+}
 
 
 def _vault() -> Path:
     return Path.home() / "obsidian"
 
 
-def _committed_skill_text(vault: Path, name: str) -> str:
-    """`SKILL.md` as the vault's HEAD has it, not as some writer's disk has it.
+def _committed_skill_text(vault: Path, name: str, rev: str = "HEAD") -> str:
+    """`SKILL.md` as the vault's `rev` has it, not as some writer's disk has it.
 
     Read through `git show` because the enforcement these pins defend
-    (`vault_round.skill_body_findings`) runs on a landing — on committed bytes.
+    (`vault_round.skill_body_findings`) runs on a landing — on committed bytes. `rev`
+    defaults to HEAD, which is every existing caller; the provenance node below asks the
+    same question of an older commit, so a refresh and the current figure are read by one
+    reader rather than by two.
     """
-    rel = f"HEAD:skills/{name}/SKILL.md"
+    rel = f"{rev}:skills/{name}/SKILL.md"
     shown = subprocess.run(["git", "-C", str(vault), "show", rel],
                            capture_output=True, text=True, timeout=30)
     assert shown.returncode == 0, f"{name}: git show {rel} failed: {shown.stderr[:120]}"
     return shown.stdout
 
 
-def _committed_body_lines(vault: Path, name: str) -> int:
+def _committed_body_lines(vault: Path, name: str, rev: str = "HEAD") -> int:
     """The figure a landing is judged by, from one ruler.
 
     `skill_size` and not a copy of its expression, for the reason the headroom node
@@ -501,7 +556,7 @@ def _committed_body_lines(vault: Path, name: str) -> int:
     thing it defends. (The count is unchanged either way for all five sampled skills on
     2026-10-19, so this half of the change moves no figure.)
     """
-    text = _committed_skill_text(vault, name)
+    text = _committed_skill_text(vault, name, rev)
     _, body = sl.parse_frontmatter(text)[:2]
     return sl.skill_size(name, vault / "skills" / name / "SKILL.md",
                          text, body)["body_lines"]
@@ -523,6 +578,10 @@ def test_the_refreshed_figure_is_measured_and_waives_no_case(tmp_path):
       parametrized one would merely go quiet;
     * the control node carries no suppression mark at function or module level — the only
       mark on it is the `parametrize` that builds its four cases;
+    * the parametrized pairs ARE the pinned figures, so a case cannot move away from the
+      pin or drop out while the header stays green. A case id embeds its figure, so a
+      legitimate refresh renames the case (#4994 renames `powerpoint-92` to
+      `powerpoint-91`); this pins the rename to a value change;
     * where this vault holds the four `SKILL.md` files — the condition under which the
       control node's absent-path guard does NOT skip — each pinned figure is re-read from
       the vault's committed bytes and asserted; where it does not, this node skips on that
@@ -545,6 +604,14 @@ def test_the_refreshed_figure_is_measured_and_waives_no_case(tmp_path):
     assert "parametrize" in fn_marks, (
         "the control node is no longer parametrized over the pinned figures, so this "
         "file's green no longer says the four figures were checked")
+    # The cases themselves, not only the mark that builds them: the parametrize args are
+    # bound at import from `SAMPLE_BASELINE`, so this is where a renamed or thinned case
+    # shows up. `#4994` is the first round to move one of the ids by moving its figure.
+    parametrize = next(m for m in control.pytestmark if m.name == "parametrize")
+    assert dict(parametrize.args[1]) == dict(SAMPLE_BASELINE), (
+        f"the control node's cases are {dict(parametrize.args[1])} but the pinned figures "
+        f"are {dict(SAMPLE_BASELINE)} — a case whose value left the pin, or vanished, is a "
+        "check waived under a green header")
     module_marks = {m.name for m in globals().get("pytestmark", [])}
     assert not module_marks & suppressed, f"the module is waived: {sorted(module_marks)}"
 
@@ -610,6 +677,164 @@ def test_the_other_sampled_skills_are_untouched(name, expected):
         f"refresh SAMPLE_BASELINE, which is a recorded measurement and not a ceiling; "
         f"the ceiling is MAX_BODY_LINES, guarded by "
         f"test_no_sampled_skill_sits_past_the_cap_the_lint_refuses_on.")
+
+
+def _resolve_commit(vault: Path, rev: str) -> str:
+    """Full sha for `rev`, or the empty string when this vault has no such commit.
+
+    Empty rather than raising: the reader has to be told WHICH recorded commit is missing,
+    and a `CalledProcessError` out of a helper says only that git disliked an argument.
+    """
+    got = subprocess.run(["git", "-C", str(vault), "rev-parse", "--verify", "--quiet",
+                          f"{rev}^{{commit}}"],
+                         capture_output=True, text=True, timeout=30)
+    return (got.stdout or "").strip()
+
+
+def _commits_touching(vault: Path, name: str) -> set[str]:
+    """Every commit that has moved this path, as full shas.
+
+    `--` and the path as SEPARATE argv entries, for the reason `_moving_commit` gives: as
+    one token the path is an unknown option, git prints nothing, and a membership test
+    against an empty log reads as "no commit has ever touched this file".
+    """
+    log = subprocess.run(["git", "-C", str(vault), "log", "--format=%H", "--",
+                          f"skills/{name}/SKILL.md"],
+                         capture_output=True, text=True, timeout=30)
+    return set((log.stdout or "").split())
+
+
+def test_a_refreshed_figure_names_the_commit_that_moved_it():
+    """#4994 clause 2: a refresh is a measurement with an author, never an edit to a number.
+
+    `SAMPLE_BASELINE` is the only place a control figure lives, so a stale one is fixed by
+    changing it — and until now nothing in this file could tell a re-measurement from a
+    re-typing. A re-typing is not harmless: it goes green on a vault that never moved, and
+    it goes green on a vault that moved at some OTHER commit, leaving the new figure with no
+    provenance to be re-checked against. That is the shape #3028's red had (a figure the
+    vault had outgrown) and the shape a bare number edit would leave behind again.
+
+    So a refresh now carries its steps in `FIGURE_REFRESHES` and this node re-runs them
+    against the vault's own history, with the ruler a landing is judged by:
+
+    * the refreshed skills are still pinned ones, so provenance cannot outlive its pin;
+    * every recorded step CHANGED the figure — a step whose two numbers agree is a
+      restatement, and same-count commits are common in these histories (`761da49c1`,
+      `ece1e5fe6`);
+    * consecutive steps are contiguous, so a chain cannot skip a mover and still claim to
+      end at HEAD;
+    * each step's commit exists in this vault and is one of the commits that moved that
+      path, so no figure can be credited to an unrelated landing;
+    * both sides of each step re-measure to the recorded pair, read at `<rev>^` and `<rev>`;
+    * the chain ends at the figure HEAD reports, which is what the control node compares the
+      pin to — so pin, chain and HEAD agree transitively, and a refresh that is merely some
+      past figure reddens HERE instead of in next month's red tree.
+
+    The vault-absent skip is the convention the control node and
+    `test_the_refreshed_figure_is_measured_and_waives_no_case` document — a gate round that
+    repoints HOME at a root with no vault has no history that could contradict a recorded
+    pair. It is taken only after the pin-and-key assertions above, none of which need it.
+    """
+    assert set(FIGURE_REFRESHES) <= set(SAMPLE_BASELINE), (
+        f"{sorted(set(FIGURE_REFRESHES) - set(SAMPLE_BASELINE))} has refresh provenance but "
+        f"no pinned figure: the history guards a check that is no longer run — the waived-"
+        "in-disguise case #3722 refuses")
+
+    vault = _vault()
+    absent = [name for name in FIGURE_REFRESHES
+              if not (vault / "skills" / name / "SKILL.md").is_file()]
+    if absent:
+        pytest.skip(f"{sorted(absent)} not in {vault}: its history cannot contradict a "
+                    "recorded pair, and the control node skips these same cases on this "
+                    "machine-absent convention")
+
+    for name, steps in sorted(FIGURE_REFRESHES.items()):
+        for rev, before, after in steps:
+            assert before != after, (
+                f"{name}: FIGURE_REFRESHES records {rev} as {before} → {after}, which is "
+                "not a change. A step that moves no figure belongs in prose: it is how "
+                "`ece1e5fe6` (entity-resolution-sweep, 91 before and 91 after) would pass "
+                "itself off as the author of a figure it never touched")
+        for earlier, later in zip(steps, steps[1:]):
+            assert earlier[2] == later[1], (
+                f"{name}: the refresh chain is broken — {earlier[0]} ends at "
+                f"{earlier[2]} but {later[0]} starts at {later[1]}, so a mover between them "
+                "is unaccounted for and HEAD is not this chain's end")
+
+        movers = _commits_touching(vault, name)
+        for rev, before, after in steps:
+            sha = _resolve_commit(vault, rev)
+            assert sha, (
+                f"{name}: {rev} is not a commit in {vault}, so the refresh credits a figure "
+                "change to something this vault has never seen")
+            assert sha in movers, (
+                f"{name}: {rev} ({sha[:9]}) is not among the commits that moved "
+                f"skills/{name}/SKILL.md, so it did not produce the {before} → {after} step "
+                "recorded here")
+            assert _committed_body_lines(vault, name, f"{rev}^") == before, (
+                f"{name}: {rev}^ disagrees with the {before} this step records — the "
+                "refresh was never measured on this side")
+            assert _committed_body_lines(vault, name, rev) == after, (
+                f"{name}: {rev} disagrees with the {after} this step records — the "
+                "refresh was never measured on that side")
+
+        head = _committed_body_lines(vault, name)
+        assert head == steps[-1][2], (
+            f"{name}: the chain ends at {steps[-1][2]} (after {steps[-1][0]}) but the "
+            f"vault's HEAD reports {head} — the pin is a stale refresh, the red that filed "
+            "#3028. Re-measure and extend FIGURE_REFRESHES; do not edit SAMPLE_BASELINE "
+            "alone")
+
+
+def test_a_wrong_refresh_figure_reddens_the_provenance_node(tmp_path, monkeypatch):
+    """The chain above must be able to fail, and fail without anyone editing a live skill.
+
+    A throwaway vault, committed twice: 3 body lines, then 5. With `FIGURE_REFRESHES`
+    pointed at that pair the provenance node passes; with the recorded `after` one line off
+    it reddens on the far side of the step; with a step whose two figures agree it reddens on
+    the step not being a change. Each question is asked of a vault this file made, so the
+    node's green on the live vault is the same green it would refuse on a wrong number — the
+    property `test_the_control_reads_committed_bytes_and_ignores_an_in_flight_edit`
+    establishes for the reader, established here for the history.
+    """
+    mod = sys.modules[__name__]
+    vault = tmp_path / "vault"
+    path = _skill(vault / "skills", "system-health-check", 3)
+    subprocess.run(["git", "init", "-q", str(vault)], check=True)
+    _git(vault, "add", "-A")
+    _git(vault, "commit", "-qm", "before")
+    committed = path.read_text(encoding="utf-8")
+    fm_end = committed.index("---\n\n") + len("---\n\n")
+    path.write_text(committed[:fm_end]
+                    + "\n".join(f"line {i} of system-health-check" for i in range(5))
+                    + "\n", encoding="utf-8")
+    _git(vault, "add", "-A")
+    _git(vault, "commit", "-qm", "after")
+    sha = _resolve_commit(vault, "HEAD")
+    assert sha, "the fixture committed nothing, so no step below can be attributed"
+
+    # The fixture has to BE a two-commit figure change for the reader both nodes use;
+    # without these two lines the refusals below could be fired by a fixture that had
+    # stopped being a change at all.
+    assert _committed_body_lines(vault, "system-health-check", f"{sha}^") == 3
+    assert _committed_body_lines(vault, "system-health-check", sha) == 5
+
+    monkeypatch.setattr(mod, "_vault", lambda: vault)
+    monkeypatch.setattr(mod, "FIGURE_REFRESHES",
+                        {"system-health-check": [(sha, 3, 5)]})
+    test_a_refreshed_figure_names_the_commit_that_moved_it()
+
+    monkeypatch.setattr(mod, "FIGURE_REFRESHES",
+                        {"system-health-check": [(sha, 3, 6)]})
+    with pytest.raises(AssertionError) as off_by_one:
+        test_a_refreshed_figure_names_the_commit_that_moved_it()
+    assert "never measured on that side" in str(off_by_one.value), str(off_by_one.value)
+
+    monkeypatch.setattr(mod, "FIGURE_REFRESHES",
+                        {"system-health-check": [(sha, 5, 5)]})
+    with pytest.raises(AssertionError) as not_a_change:
+        test_a_refreshed_figure_names_the_commit_that_moved_it()
+    assert "not a change" in str(not_a_change.value), str(not_a_change.value)
 
 
 def test_the_control_reads_committed_bytes_and_ignores_an_in_flight_edit(tmp_path):
