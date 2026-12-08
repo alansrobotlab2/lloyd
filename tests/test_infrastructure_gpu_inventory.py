@@ -272,17 +272,18 @@ def test_the_retired_vendored_tts_is_not_a_tenant_anywhere():
             assert "retired" in row, f"GPU {i} row names the vendored TTS as live: {row!r}"
 
 
-# --- clause 3: GPU 4 says so in words -------------------------------------
+# --- clause 3: qmd's card says so in words ---------------------------------
 
-def test_gpu_4_row_names_both_qmd_programs_the_confs_pin_there():
-    """GPU 4 was "nothing pinned" from 2026-10-07 to 2026-11-10; qmd's daemon and
-    watcher moved there that day. The row must name both, and both confs must pin 4."""
-    row = " | ".join(_gpus_rows()[4])
+def test_gpu_0_row_names_both_qmd_programs_the_confs_pin_there():
+    """qmd's daemon and watcher moved to GPU 4 on 2026-11-10 and back to GPU 0 on
+    2026-12-08, when GPU 4 was cleared for another use. GPU 0's row must name both,
+    both confs must pin 0, and GPU 4's row must say nothing is pinned there."""
+    row = " | ".join(_gpus_rows()[0])
     pins = _cuda_pins()
     for prog in ("agent-qmd-daemon", "agent-qmd-watcher"):
-        assert pins.get(prog) == "4", (prog, pins.get(prog))
-        assert prog in row, f"the GPU 4 row does not name {prog}: {row!r}"
-    assert not re.search(r"\bnothing pinned\b", row, re.I), row
+        assert pins.get(prog) == "0", (prog, pins.get(prog))
+        assert prog in row, f"the GPU 0 row does not name {prog}: {row!r}"
+    assert re.search(r"\bnothing pinned\b", " | ".join(_gpus_rows()[4]), re.I)
     # Derived from the tree: which indices do the confs actually pin? A UUID pin
     # names a card, not an index, so it is attributed through the launcher that
     # carries it — and only agent-tts-omni pins by UUID on this box.
@@ -1423,8 +1424,8 @@ def test_every_index_map_row_with_a_tenant_names_a_program_pinned_to_that_card()
     assert _card_pin("agent-llm-primary") == "1"
     assert _card_pin("agent-tts-omni") == "3"
     assert _card_pin("agent-djev") == "2"
-    # qmd moved off card 0 on 2026-11-10; the worker is what stays there.
-    assert "agent-qmd-daemon" in _named_programs(rows[4]["serves"], declared)
+    # qmd moved to card 4 on 2026-11-10 and back to card 0 on 2026-12-08.
+    assert "agent-qmd-daemon" in _named_programs(rows[0]["serves"], declared)
     assert "lloyd-agent-worker" in _named_programs(rows[0]["serves"], declared)
 
 
@@ -1474,19 +1475,19 @@ def test_a_row_says_nothing_pins_its_card_exactly_when_no_conf_pins_that_index()
 def test_the_unowned_card_check_follows_the_confs_and_not_a_hardcoded_four():
     """The unowned set is derived, and proved from both directions.
 
-    Since 2026-11-10 every card has a pin (qmd took card 4, the last spare), so no row
-    may say otherwise; the day a card loses its last pin, its row has to say so.
-    Splicing "nothing pins it" into card 4's row while qmd still pins it, and then
-    removing the primary's pin from card 1, shows the check moves with the map
-    instead of with a remembered spare-card number.
+    From 2026-11-10 every card had a pin (qmd took card 4, the last spare); since
+    2026-12-08 card 4 is spare again and its row says so. Splicing "nothing pins it"
+    into card 0's row while qmd and the worker still pin it, and then removing the
+    primary's pin from card 1, shows the check moves with the map instead of with a
+    remembered spare-card number.
     """
     rows, owned = _index_map_rows(), _card_ownership()
     says = [i for i, r in sorted(rows.items()) if _NOTHING_PINNED.search(r["serves"])]
     unowned = [i for i in sorted(rows) if str(i) not in owned]
     assert says == unowned, (says, unowned, sorted(owned))
-    spare_claim = {**rows, 4: {**rows[4], "serves": "nothing pins it"}}
+    spare_claim = {**rows, 0: {**rows[0], "serves": "nothing pins it"}}
     gained = _ownership_wording_problems(spare_claim, owned)
-    assert len(gained) == 1 and gained[0].startswith("index 4:"), gained
+    assert len(gained) == 1 and gained[0].startswith("index 0:"), gained
     lost = _ownership_wording_problems(
         rows, {k: v for k, v in owned.items() if k != "1"})
     assert len(lost) == 1 and lost[0].startswith("index 1:"), lost

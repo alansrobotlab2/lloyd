@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""How much the eval pin costs production qmd on GPU 4 (#1495): read it off the logs.
+"""How much the eval pin costs production qmd on GPU 0 (#1495): read it off the logs.
 
 Production's daemon (:8181) logs every `/query` with its phases
 (`[fts=.. embed=.. vec=.. chunk=.. rerank=..]`, UTC wall clock, no date). The
@@ -9,7 +9,7 @@ question #1495 is waiting on without booting anything: is a production request
 slower while a pin is serving an eval on the same card, and how often does that
 happen?
 
-Only the GPU phases can be contended by a second daemon on GPU 4 — `embed` (the
+Only the GPU phases can be contended by a second daemon on GPU 0 — `embed` (the
 query embedding) and `rerank` (the cross-encoder, which production only reaches on
 the recall's fallback path, `vault_search`, and backlog dedupe since djev ranks
 the recall, #1336). `vec` is the in-memory VecIndex on the CPU. Two things are
@@ -17,11 +17,10 @@ co-resident with production qmd on that card: this script's own eval pin, and
 `agent-qmd-watcher`, the inotify writer that re-embeds the vault and pins the same
 card the daemon's conf does (see its own supervisord conf), so the join prices the
 eval pin and the watcher's embedding writes are the part of the card's load no
-`/query` line ever shows. TTS pins a different card, and the vendored TTS server
-that used to live on qmd's was retired in the move that brought qmd here (a372c876,
-2026-11-10).
+`/query` line ever shows. TTS pins a different card; the desktop shares this one,
+and its load shows in no `/query` line either.
 
-GPU 4 is the card `agent-services/supervisor/conf.d/agent-qmd-daemon.conf` sets, not
+GPU 0 is the card `agent-services/supervisor/conf.d/agent-qmd-daemon.conf` sets, not
 a value this script reads: it opens only the logs below. That is why the number
 above is a claim about the conf rather than a constant.
 `tests/test_qmd_contention.py::test_the_docstring_names_the_card_the_daemon_conf_pins`

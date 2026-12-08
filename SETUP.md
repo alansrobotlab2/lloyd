@@ -1407,7 +1407,7 @@ lsup reread && lsup update
 | `lloyd-mc:lloyd-mcp` | 8500 | `.venvs/lloyd/bin/python -m agent_mcp.main` | yes |
 | `lloyd-agent-worker` | — | `.venvs/lloyd/bin/python agent-services/livekit_worker.py` | yes |
 | `agent-livekit-server` | 7880 | `bin/start-livekit-server.sh` | yes |
-| `agent-qmd-daemon` | 8181 | `node ~/lloyd/qmd/dist/cli/qmd.js mcp --http` — **the fork**, on GPU 4 | yes |
+| `agent-qmd-daemon` | 8181 | `node ~/lloyd/qmd/dist/cli/qmd.js mcp --http` — **the fork**, on GPU 0 | yes |
 | `agent-qmd-watcher` | — | `scripts/qmd-watcher.sh` (inotify → reindex) | yes |
 | `agent-obsidian-sync` | — | `bin/start-obsidian-sync.sh` (`ob sync --continuous`) | yes |
 

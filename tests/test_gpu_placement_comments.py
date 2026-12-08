@@ -213,9 +213,9 @@ def test_the_derivation_reads_the_environment_line_not_its_prose():
 def test_the_map_covers_the_cards_this_box_has_tenants_on():
     """#1447's second half, still unverified when #2698 was filed: the map read
     `GPU 0 / GPU 1 / GPU 2` and nothing else. The map's set is the cards with a pinned
-    tenant, and it grows only when a conf names a new one — card 4 joined on 2026-11-10,
-    when qmd moved there."""
-    assert sorted(_map_rows()) == ["0", "1", "2", "3", "4"], sorted(_map_rows())
+    tenant, and it moves only when a conf does — card 4 joined on 2026-11-10, when qmd
+    moved there, and left on 2026-12-08, when qmd moved back to card 0."""
+    assert sorted(_map_rows()) == ["0", "1", "2", "3"], sorted(_map_rows())
 
 
 def test_the_gpu_3_row_names_the_voice_tts_and_when_it_arrived():
@@ -305,6 +305,11 @@ CLEANUP_UNIT = SYSTEMD / "lloyd-qmd-cleanup.service"
 #: guard in the tree — `_derived_cards` above — iterates `conf.d/*.conf`, so the file
 #: that went stale was never opened by anything that could have noticed it. A fourth
 #: qmd runner has to be swept the day it appears, not the day someone remembers this.
+#: The card qmd was last moved OFF (2026-12-08, GPU 4 -> GPU 0; before that,
+#: 2026-11-10, GPU 0 -> GPU 4). The drift every control below models is a runner
+#: left behind on it, which is what #4473 and #4572 both were. Update it on the
+#: next move; the controls assert it differs from the daemon's card.
+RETIRED_QMD_CARD = "4"
 QMD_RUNNER_SURFACES = {CONF_D: "agent-qmd-*.conf", SYSTEMD: "lloyd-qmd-*"}
 
 #: supervisord spells the key `environment=` and systemd spells it `Environment=`.
@@ -463,20 +468,22 @@ def test_qmd_runners_are_swept_from_both_surfaces_and_agree_on_one_card():
 
 def test_the_sweep_goes_red_when_the_unit_slips_back_off_the_daemons_card():
     """The node above has to be able to fail, and fail the way the real drift looked:
-    the unit naming card 0 while both confs stay on the daemon's card. The drift is
+    the unit naming the retired card while both confs stay on the daemon's card. The drift is
     cut into the unit's text in memory, so the shipped unit is never edited to prove a
     test works, and the cut is asserted to bite — the same control
     `test_the_map_harvester_notices_a_deleted_card_line` runs."""
     runners = _qmd_runners()
     card = runners["agent-qmd-daemon.conf"]
     text = CLEANUP_UNIT.read_text(encoding="utf-8")
-    drifted = re.sub(rf"CUDA_VISIBLE_DEVICES={card}", "CUDA_VISIBLE_DEVICES=0", text)
+    assert card != RETIRED_QMD_CARD, "RETIRED_QMD_CARD names the daemon's own card"
+    drifted = re.sub(rf"CUDA_VISIBLE_DEVICES={card}\b",
+                     f"CUDA_VISIBLE_DEVICES={RETIRED_QMD_CARD}", text)
     assert drifted != text, (
         f"the unit no longer sets CUDA_VISIBLE_DEVICES={card} where this cut expects it, "
         "so the control below proves nothing")
-    assert _runner_pin(drifted) == "0", "the drifted text does not read as card 0"
+    assert _runner_pin(drifted) == RETIRED_QMD_CARD, "the drifted text does not read as the retired card"
     off = _off_card({**runners, CLEANUP_UNIT.name: _runner_pin(drifted)})
-    assert off == {CLEANUP_UNIT.name: "0"}, off
+    assert off == {CLEANUP_UNIT.name: RETIRED_QMD_CARD}, off
 
 
 def test_the_conf_only_guard_could_not_have_seen_this_drift():
@@ -504,18 +511,18 @@ def test_the_cleanup_unit_pins_the_card_the_qmd_daemon_conf_pins():
         f"agent-qmd-daemon.conf runs it on card {daemon_card}")
 
 
-def test_no_cuda_visible_devices_zero_survives_under_agent_services_systemd():
-    """Clause 1's second half, taken literally. `0` is not "none" — it is a specific
-    card, the 3090 the desktop sits on with 3653 MiB in use as this item was filed,
-    which is the card qmd was moved off. Whole files, so a comment that spells the
-    retired assignment trips this too; `GPU 0` is the spelling for prose."""
+def test_no_cuda_visible_devices_on_the_retired_card_survives_under_agent_services_systemd():
+    """Clause 1's second half, taken literally: no unit still assigns the card qmd was
+    last moved off (`RETIRED_QMD_CARD`). When #4473 was filed that was card 0; since
+    2026-12-08 it is card 4. Whole files, so a comment that spells the retired
+    assignment trips this too; `GPU 4` is the spelling for prose."""
     offenders = sorted(
         str(p.relative_to(SYSTEMD)) for p in SYSTEMD.rglob("*")
-        if p.is_file() and "0" in _cuda_cards_in(p.read_text(encoding="utf-8",
-                                                              errors="replace")))
+        if p.is_file() and RETIRED_QMD_CARD in _cuda_cards_in(
+            p.read_text(encoding="utf-8", errors="replace")))
     assert not offenders, (
         f"these files under agent-services/systemd/ still assign CUDA_VISIBLE_DEVICES to "
-        f"card 0: {offenders}. qmd's card is derived from agent-qmd-daemon.conf; a unit "
+        f"card {RETIRED_QMD_CARD}: {offenders}. qmd's card is derived from agent-qmd-daemon.conf; a unit "
         "naming a card of its own is how #4473 happened.")
 
 
@@ -598,13 +605,14 @@ def test_the_nightly_script_is_qmds_fourth_runner_on_the_daemons_card():
     assert runners[MAINTENANCE.name] == runners["agent-qmd-daemon.conf"], _off_card_detail(runners)
 
 
-def test_no_cuda_visible_devices_zero_survives_in_the_nightly_script():
-    """Clause 1's second half, the literal one. Whole file, so a comment that spells
-    the retired assignment trips it too — `0` is not "no card", it is the desktop's
-    3090, the card 6+ GiB of embedder must not land on."""
+def test_no_cuda_visible_devices_on_the_retired_card_survives_in_the_nightly_script():
+    """Clause 1's second half, the literal one: the nightly may not assign the card qmd
+    was last moved off (`RETIRED_QMD_CARD`; card 0 when #4572 was filed, card 4 since
+    2026-12-08). Whole file, so a comment that spells the retired assignment trips it
+    too."""
     cards = _cuda_cards_in(MAINTENANCE.read_text(encoding="utf-8"))
-    assert "0" not in cards, (
-        f"{MAINTENANCE.name} still assigns CUDA_VISIBLE_DEVICES to card 0: {cards}. "
+    assert RETIRED_QMD_CARD not in cards, (
+        f"{MAINTENANCE.name} still assigns CUDA_VISIBLE_DEVICES to card {RETIRED_QMD_CARD}: {cards}. "
         "qmd's card is derived from agent-qmd-daemon.conf; a runner naming a card of "
         "its own is how #4473 and then #4572 happened.")
 
@@ -640,16 +648,17 @@ def test_the_sweep_goes_red_when_the_nightly_dict_slips_off_the_daemons_card():
     different fix and would send the next reader hunting for a missing line."""
     text = MAINTENANCE.read_text(encoding="utf-8")
     card = _qmd_runners()["agent-qmd-daemon.conf"]
+    assert card != RETIRED_QMD_CARD, "RETIRED_QMD_CARD names the daemon's own card"
     drifted = re.sub(r'("CUDA_VISIBLE_DEVICES":\s*")\d(")',
-                     lambda m: f"{m.group(1)}0{m.group(2)}", text)
+                     lambda m: f"{m.group(1)}{RETIRED_QMD_CARD}{m.group(2)}", text)
     assert drifted != text, (
         "the nightly's QMD_ENV no longer pins a card in the shape this cut expects, so "
         "the control below proves nothing")
     pin = _qmd_env_pin(drifted)
-    assert pin == "0", f"the drifted dict reads as card {pin!r}, not as card 0"
+    assert pin == RETIRED_QMD_CARD, f"the drifted dict reads as card {pin!r}, not as card {RETIRED_QMD_CARD}"
     detail = _off_card_detail({**_qmd_runners(), MAINTENANCE.name: pin})
     assert detail == [
-        f"{MAINTENANCE.name} pins CUDA_VISIBLE_DEVICES=0 while agent-qmd-daemon.conf "
+        f"{MAINTENANCE.name} pins CUDA_VISIBLE_DEVICES={RETIRED_QMD_CARD} while agent-qmd-daemon.conf "
         f"pins CUDA_VISIBLE_DEVICES={card}"], detail
     assert "no card pinned" not in detail[0], detail
 
@@ -673,11 +682,11 @@ def test_a_glob_widening_alone_would_have_missed_the_nightly():
 def test_the_widened_reader_still_parses_both_service_surfaces():
     """`_CUDA_ASSIGN` grew a second separator for the dict spelling. The widening must
     stay additive, so the two surfaces it already read are asserted here at their real
-    values: supervisord's quoted `CUDA_VISIBLE_DEVICES="4"` inside a comma-joined
-    `environment=` field, and systemd's bare `CUDA_VISIBLE_DEVICES=4` on a line that
-    carries three variables."""
-    assert _runner_pin(QMD_DAEMON_CONF.read_text(encoding="utf-8")) == "4"
-    assert _runner_pin(CLEANUP_UNIT.read_text(encoding="utf-8")) == "4"
+    values: supervisord's quoted `CUDA_VISIBLE_DEVICES="0"` inside a comma-joined
+    `environment=` field, and systemd's bare `CUDA_VISIBLE_DEVICES=0` on a line that
+    carries three variables (card 4 until 2026-12-08)."""
+    assert _runner_pin(QMD_DAEMON_CONF.read_text(encoding="utf-8")) == "0"
+    assert _runner_pin(CLEANUP_UNIT.read_text(encoding="utf-8")) == "0"
     assert _cuda_cards_in('"CUDA_VISIBLE_DEVICES": "4"') == {"4"}, (
         "the dict spelling is what this widening was for")
     assert _cuda_cards_in("CUDA_VISIBLE_DEVICES=0") == {"0"}

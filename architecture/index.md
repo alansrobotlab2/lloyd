@@ -96,11 +96,11 @@ each index is lives in [[vllm]] §2. This table is the glance map.
 
 | GPU | Hardware | Serves |
 |---|---|---|
-| 0 | RTX 3090 24 GB | desktop compositor, the LiveKit voice worker |
+| 0 | RTX 3090 24 GB | desktop compositor, the LiveKit voice worker, qmd: the daemon (`agent-qmd-daemon`, :8181) and the watcher's embeds, since 2026-12-08 |
 | 1 | RTX PRO 6000 96 GB | primary LLM (vLLM) |
 | 2 | RTX 3090 24 GB | `agent-djev` (DiffusionGemma on vLLM) — or the secondary LLM, llama.cpp (`agent-llm-secondary`, un-armed); one tenant at a time |
 | 3 | RTX 3090 24 GB | the TTS the voice path actually uses (`agent-tts-omni`, :8093) since 2026-10-09 |
-| 4 | RTX 3090 24 GB | qmd: the daemon (`agent-qmd-daemon`, :8181) and the watcher's embeds, since 2026-11-10 |
+| 4 | RTX 3090 24 GB | nothing pinned since 2026-12-08 (qmd's from 2026-11-10); cleared for another use |
 
 ## Retired (in git history alone)
 
@@ -203,7 +203,7 @@ the tree, and its text is recoverable from git history alone, at
   still agrees with `agent-services/supervisor/conf.d`, with
   `[[infrastructure]]` §GPUs and with the box
   (`test_infrastructure_gpu_inventory.py` 22 passed — `agent-decider`'s
-  2026-11-11 removal and qmd's 2026-11-10 move to GPU 4 are both reflected), the
+  2026-11-11 removal and qmd's 2026-11-10 move to GPU 4 were both reflected; qmd went back to GPU 0 on 2026-12-08), the
   conventions hold (`app/harness/loop.py::run_query`, `app/kg_store.py`,
   `research.db`, `GET /api/dashboard`, `/compact`, the desktop tools'
   non-chat refusal in `call_tool` at `agent_mcp/main.py:553`), and

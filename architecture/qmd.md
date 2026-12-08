@@ -9,7 +9,7 @@ date: 2026-11-21
 qmd (upstream `tobi/qmd`) indexes markdown into SQLite and answers hybrid
 queries: BM25 over an FTS5 table, cosine over chunk embeddings, fused, optionally
 cross-encoder reranked. Lloyd runs **one build of it**, a fork, as a long-lived
-daemon on GPU 4 (GPU 0 until 2026-11-10). This doc is qmd itself: the fork, the daemon, the index and its
+daemon on GPU 0 (GPU 4 from 2026-11-10 to 2026-12-08). This doc is qmd itself: the fork, the daemon, the index and its
 config, the API Lloyd depends on, the jobs that keep it healthy, and how it
 fails. How `vault_recall` *uses* it — the pool, djev ranking, the gold set and
 every measured change — is `architecture/retrieval.md`.
@@ -63,7 +63,7 @@ and `db52729`) in §8, the 2026-09-24 cache fix (`d01b049`) in §9, and the
 
 ```
 supervisord program agent-qmd-daemon
-  /usr/bin/node ~/lloyd/qmd/dist/cli/qmd.js mcp --http --port 8181      (GPU 4)
+  /usr/bin/node ~/lloyd/qmd/dist/cli/qmd.js mcp --http --port 8181      (GPU 0)
   index  ~/.cache/qmd/index.sqlite        (the default index name, "index")
   config ~/.config/qmd/index.yml          (collections + models)
   REST   POST /query, GET /health          MCP  /mcp
@@ -507,7 +507,7 @@ tracked template, tagged `pair: pin/live` and recommending `retake_pin`, since t
 template re-sync cannot reconcile that pair; until #3158 that job published
 `in_sync: true` over exactly this drift because the pin's file was in nobody's compared
 set. Report-only like template drift, and it never moves that job's exit code. A pin shares qmd's card with
-production (it takes the daemon conf's environment, so GPU 4 since 2026-11-10); the regression runner's pins ran 42% of wall time on 2026-09-21 and
+production (it takes the daemon conf's environment, so GPU 0 since 2026-12-08); the regression runner's pins ran 42% of wall time on 2026-09-21 and
 slowed production's reranks ~1.8×. Experiments use their own index name and port
 (`reap_stale` matches only its own), and prepared snapshots (a re-embedded or
 re-titled copy) are served by patching `snapshot()` — the pattern
@@ -536,8 +536,9 @@ the build rather than the setting is what changed.
 - **Any write to the index** used to force a full blocking rebuild of the
   in-memory vector index on the next query (+0.85 s, ~1 s at 37k vectors); since the incremental
   refresh it is ~165 ms for a small change.
-- **Measurement traps** — do not time qmd while something else owns its card (GPU 4
-  since 2026-11-10; before that GPU 0, shared with the desktop and the TTS), and
+- **Measurement traps** — do not time qmd while something else owns its card (GPU 0
+  since 2026-12-08, shared with the desktop; GPU 4 from 2026-11-10; before that GPU 0
+  with the desktop and the TTS), and
   read `meta.phases` and `nvidia-smi` before believing a number: on GPU 0 a TTS restart ran a ~4 min compile
   that made qmd read 4× slow; an eval pin on qmd's card does the same to production;
   repeated query text is answered from the rerank cache in ~0.1–0.25 s (a fresh
@@ -555,7 +556,7 @@ the build rather than the setting is what changed.
 - `agent-services/conf/qmd-index.yml` (template), `~/.config/qmd/index.yml`, `~/.config/qmd/evalpin.yml`
 - `scripts/maintenance/qmd_index_maintenance.py`, `scripts/qmd_fork_landing.py`, `scripts/automod/evalpin.py`
 - `app/qmd_health.py`, `agent_mcp/vault.py`
-- `eval/qmd_contention.py` — the join that prices contention on qmd's own card by parsing the daemon's own `/query` lines (§2's log) against the regression runner's windows. The card is whatever `agent-qmd-daemon.conf` pins — GPU 4 since 2026-11-10 — and since `evalpin.production_daemon` takes that conf's environment the pin sits on the same card, so the join measures a real contention; only the card's number moved when the stack did, and the docstring named the card it left until `3c64711c` (2026-11-24) said otherwise (#4474). Two tenants are co-resident with production qmd on that card, not one: the eval pin, and `agent-qmd-watcher`, which sets the same `CUDA_VISIBLE_DEVICES` in its own conf and re-embeds there — the join puts that load in both arms and cannot separate it, which `eval/measurements/qmd-contention-gpu4-2026-11-27.md` §8 states as a caveat (#4631). Read §7's measurement trap before quoting its figure.
+- `eval/qmd_contention.py` — the join that prices contention on qmd's own card by parsing the daemon's own `/query` lines (§2's log) against the regression runner's windows. The card is whatever `agent-qmd-daemon.conf` pins — GPU 0 since 2026-12-08 (GPU 4 from 2026-11-10) — and since `evalpin.production_daemon` takes that conf's environment the pin sits on the same card, so the join measures a real contention; only the card's number moved when the stack did, and the docstring named the card it left until `3c64711c` (2026-11-24) said otherwise (#4474). Two tenants are co-resident with production qmd on that card, not one: the eval pin, and `agent-qmd-watcher`, which sets the same `CUDA_VISIBLE_DEVICES` in its own conf and re-embeds there — the join puts that load in both arms and cannot separate it, which `eval/measurements/qmd-contention-gpu4-2026-11-27.md` §8 states as a caveat (#4631). Read §7's measurement trap before quoting its figure.
 - tests: `test_qmd_single_build.py`, `test_qmd_index_template.py`, `test_qmd_index_maintenance.py`, `test_qmd_fork_landing.py`, `test_qmd_query_shape.py`, `test_qmd_health.py`, `test_qmd_maintenance_health.py`, `test_service_health_check_qmd.py`, `test_qmd_doc_claims.py`, `test_qmd_contention.py`
 
 ## Review log

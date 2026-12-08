@@ -424,8 +424,8 @@ VEC0_REBUILD_RULED_OUT = (
     "the backup put back automatically if the check after the swap fails. A command-line "
     "`--swap` still needs a terminal.")
 
-#: qmd's card, GPU 4 since 2026-11-10 (a372c876, "move qmd's whole stack onto the
-#: 3090 at index 4"). This dict is qmd's FOURTH runner: every qmd CLI call this route
+#: qmd's card, GPU 0 since 2026-12-08 (GPU 4 from 2026-11-10, a372c876, until that
+#: card was cleared for another use). This dict is qmd's FOURTH runner: every qmd CLI call this route
 #: makes passes it as `env=`, and `subprocess` replaces the child's environment
 #: wholesale, so the card named here is the card the nightly's `qmd embed` — a
 #: multi-GB GGUF load — lands on. Until #4572 it named the card qmd had been moved
@@ -447,7 +447,7 @@ QMD_ENV = {
     "HOME": str(Path.home()),
     "PATH": f"/opt/cuda/bin:{Path.home()}/.local/bin:/usr/local/bin:/usr/bin:/bin",
     "CUDA_DEVICE_ORDER": "PCI_BUS_ID",
-    "CUDA_VISIBLE_DEVICES": "4",
+    "CUDA_VISIBLE_DEVICES": "0",
     "CUDA_PATH": "/opt/cuda",
     "CUDA_HOME": "/opt/cuda",
     "LD_LIBRARY_PATH": "/usr/lib:/opt/cuda/lib64",

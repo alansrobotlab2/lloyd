@@ -623,8 +623,9 @@ One SQLite queue drained by `workers.slots` asyncio workers inside the backend
   change is a full re-embed swapped in.
 - Change how the daemon runs only in `agent-qmd-daemon.conf`'s `environment=`
   (the regression pin reads it there).
-- qmd (daemon + watcher) is on GPU 4 since 2026-11-10; do not time it while
-  something else owns that card; read `meta.phases` and `nvidia-smi` first.
+- qmd (daemon + watcher) is on GPU 0 with the desktop since 2026-12-08 (GPU 4
+  2026-11-10..12-08); do not time it while something else is busy on that card;
+  read `meta.phases` and `nvidia-smi` first.
 - **A qmd collection is reachable only if the recall names it** (`VAULT_SEGMENTS`,
   plus `lloyd-architecture` — the checkout's own docs — under
   `vault_search.architecture: both`); a config entry alone is never asked for (#3076).
