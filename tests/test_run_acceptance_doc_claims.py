@@ -19,6 +19,7 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
+from app.run_acceptance import BOOKKEEPING_TOOLS
 from scripts.autoresearch.judge import (
     CHECK_TYPES,
     NOT_MEASURABLE,
@@ -84,6 +85,25 @@ def _paragraphs(doc: str) -> list[str]:
     return [_flat(p) for p in doc.split("\n\n") if p.strip()]
 
 
+#: The module docstring as #5003 found it: the two-evidence split stated
+#: correctly, the graded BLOCK not. It has a `final_text` paragraph, so only the
+#: #5003 guards below can fire on it — which is what makes them guards and not
+#: decoration.
+PRE_5003_MODULE_DOC = """Grade an autonomy run against the acceptance its task declares (#623).
+
+**`final_text`.** `contains` and `regex` are graded by `judge._match_check` off
+the trace's `final_text`, and `find_all` is measured off `final_text` too, so the
+pattern must name a token the task's own `SKILL.md` mandates. A run that did the
+work and described it in other words is graded `graded_fail`, and that is a
+phrasing miss, not false completion.
+
+**Dispatch record.** `tool_called`, `tool_not_called`, `attempt_not_made`,
+`max_tool_calls`, `artifact_written`, `no_invented_required_arg`,
+`required_arg_used` are graded off the run's own dispatch record with no prose
+fallback, so an unmeasurable one is `not_measurable` and never a pass.
+"""
+
+
 def _acceptance_section(arch: str) -> str:
     """The one architecture paragraph about the declared-acceptance grade."""
     start = arch.find("**A declared acceptance is graded")
@@ -121,6 +141,24 @@ def _doc_defects(doc: str) -> list[str]:
     if "mandat" not in final_text or "skill.md" not in final_text:
         defects.append("the final_text paragraph does not require a token the "
                        "task's own SKILL.md mandates")
+    # Clause 5 of #5003: the paragraph has to name the block it reads, because
+    # `terminal_text` is a DIFFERENT block (#1507) and the two only stay apart
+    # while the prose says so. `BOOKKEEPING_TOOLS` is read from the module, so a
+    # tool added to the walk without documenting it fails here.
+    if "acceptance_text" not in final_text:
+        defects.append("the final_text paragraph does not name acceptance_text "
+                       "as the function that picks the graded block")
+    for name in sorted(BOOKKEEPING_TOOLS):
+        if name.lower() not in final_text:
+            defects.append(f"{name} is not named in the final_text paragraph, so "
+                           "the bookkeeping the walk skips is undocumented")
+    if "terminal_text" not in final_text:
+        defects.append("nothing says terminal_text keeps reading the true last "
+                       "block, so the graded block and the sentinel's block read "
+                       "as one thing")
+    if "#1507" not in final_text:
+        defects.append("the widened block is not tied to #1507, the reason the "
+                       "sentinel and the record stay on the last block")
     if "phrasing" not in flat or "graded_fail" not in flat:
         defects.append("nothing says a prose-only graded_fail is a phrasing miss")
     if "false completion" not in flat:
@@ -200,6 +238,13 @@ def test_the_guards_reject_the_wording_they_were_written_against():
     assert any("is not named in the dispatch-record paragraph" in d
                for d in module_defects), module_defects
     assert any("dropped the prose rule" in d for d in module_defects), module_defects
+
+    pre_5003 = _doc_defects(PRE_5003_MODULE_DOC)
+    assert "the final_text paragraph does not name acceptance_text as the " \
+           "function that picks the graded block" in pre_5003, pre_5003
+    assert any("is not named in the final_text paragraph, so the bookkeeping" in d
+               for d in pre_5003), pre_5003
+    assert any("#1507" in d for d in pre_5003), pre_5003
 
     arch_defects = _arch_defects(OLD_ARCH_SECTION)
     assert any("whole-grade claim" in d for d in arch_defects), arch_defects

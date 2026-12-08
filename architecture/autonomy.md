@@ -1130,7 +1130,10 @@ deterministic layer, over two kinds of evidence that a check's own type picks
 between: the `TOOL_BEHAVIOUR_CHECKS` members (`tool_called` and its six
 siblings) are graded over the run's own dispatch record (`tool_trace_authoritative`,
 hook-refused calls filed as denied) with no prose fallback, while `contains` and
-`regex` are graded off the trace's `final_text` — so such a pattern has to name
+`regex` are graded off the trace's `final_text` — the last assistant block that is
+not a sign-off reached across only the todo and goal bookkeeping calls (#5003),
+deliberately not the block the silent sentinel and the run record read (#1507) —
+so such a pattern has to name
 a token the task's own `SKILL.md` mandates, and a `graded_fail` resting only on
 prose is a phrasing miss rather than a false completion. The
 grade (`graded_pass` / `graded_fail` / `no_acceptance` / `acceptance_invalid` /

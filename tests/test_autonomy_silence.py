@@ -325,3 +325,82 @@ def test_empty_assistant_blocks_do_not_make_an_empty_run_look_silent(
     assert fm["empty"] is True
     # `silent` is never written on the failure path at all: no verdict was made.
     assert "silent" not in fm
+
+
+# ── #5003: what acceptance grades moved; the sentinel did not ─────────────────
+
+#: Task #24's mandated verdict line, and the closing sentence that
+#: `skills/turn-end-todo-bookkeeping` requires once the Inner Voice guard has had
+#: the run mark its todos completed. Since #5003 a `regex`/`contains` acceptance
+#: check is scored on VERDICT; `terminal_text`, which the sentinel and the
+#: indicator scan read, is still SIGN_OFF.
+VERDICT = "Task #24 Data Pipeline ran. PIPELINE_RESULT status=ran files_processed=7"
+SIGN_OFF = "All six steps closed; list cleared."
+PIPELINE_CHECK = {"objective_checks": [{"type": "regex", "value": r"PIPELINE_RESULT"}]}
+
+
+def _guarded_run(*, sign_off: str = SIGN_OFF) -> list[dict]:
+    """VERDICT, a bookkeeping round, then the sign-off.
+
+    One `assistant_message` flush per iteration as the real loop emits them, each
+    carrying its OWN calls: the guard's `TodoWrite` is a whole iteration of its
+    own with no text of its own, which is what puts the sign-off one call away
+    from the verdict rather than one paragraph away.
+    """
+    events = [{"type": "text_delta", "text": VERDICT + "\n"},
+              {"type": "assistant_message", "text": VERDICT + "\n",
+               "tool_calls": [], "iteration": 1, "finish_reason": "tool_calls"},
+              {"type": "assistant_message", "text": "",
+               "tool_calls": [{"name": "TodoWrite"}],
+               "iteration": 2, "finish_reason": "tool_calls"},
+              {"type": "tool_call", "call_id": "b1", "name": "TodoWrite",
+               "args_json": "{}", "summary": "Closing the list"},
+              {"type": "tool_result", "call_id": "b1",
+               "content": "All items were completed, so the list has been cleared."}]
+    if sign_off:
+        events += [{"type": "text_delta", "text": sign_off + "\n"},
+                   {"type": "assistant_message", "text": sign_off + "\n",
+                    "tool_calls": [], "iteration": 3, "finish_reason": "stop"}]
+    events.append({"type": "result", "stop_reason": "stop", "num_turns": 3,
+                   "usage": {}})
+    return events
+
+
+def test_a_guarded_run_grades_its_verdict_and_is_still_judged_on_its_sign_off(
+        harness, runs_dir):
+    """The two surfaces, held apart by one run.
+
+    Task #24's 2026-12 prose fails graded `graded_fail` because the grader read
+    SIGN_OFF; widening it to VERDICT must not move the four readers #1507 put on
+    the true last block. Here `silent` is false because SIGN_OFF is ordinary
+    prose, and the `## Response` body still ends on it.
+    """
+    harness(_task(acceptance=PIPELINE_CHECK), _guarded_run())
+
+    out = asyncio.run(autonomy.run_task(68))
+
+    fm, body = _record(runs_dir, 68)
+    assert fm["silent"] is False and out["meta"]["silent"] is False
+    assert fm["silent_failure_indicators"] == 0
+    assert out["meta"]["acceptance_grade"]["grade"] == "graded_pass"
+    response = body.split("## Response", 1)[1]
+    assert VERDICT in response
+    assert [l for l in response.splitlines() if l.strip()][-1].strip() == SIGN_OFF
+
+
+def test_a_guarded_run_that_signs_off_silent_is_still_recorded_silent(
+        harness, runs_dir):
+    """The edge that would be a regression: widening the graded block past a
+    `[SILENT]` sign-off would un-silence runs that asked not to be surfaced, so
+    the sentinel keeps reading the last block while the grade reads the one the
+    bookkeeping round sits across.
+    """
+    harness(_task(acceptance=PIPELINE_CHECK), _guarded_run(sign_off="[SILENT]"))
+
+    out = asyncio.run(autonomy.run_task(68))
+
+    fm, body = _record(runs_dir, 68)
+    assert fm["silent"] is True and out["meta"]["silent"] is True
+    assert out["meta"]["acceptance_grade"]["grade"] == "graded_pass"
+    assert [l for l in body.split("## Response", 1)[1].splitlines()
+            if l.strip()][-1].strip() == "[SILENT]"

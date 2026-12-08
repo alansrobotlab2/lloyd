@@ -83,7 +83,7 @@ AUTONOMY_DIR = vault_root() / "autonomy"
 from app.paths import AUTONOMY_RUNS_DIR  # anchored to DATA_ROOT
 from app.run_acceptance import (
     GRADE_KEY as _ACCEPTANCE_GRADE_KEY,
-    DispatchTrace,
+    DispatchTrace, acceptance_text, block_call_names,
     grade_run,
     parse_acceptance,
 )
@@ -5841,6 +5841,12 @@ async def run_task(task_id, *, max_duration: int | None = None) -> dict:
         # run that signs off with a tool call and no prose is still judged on
         # the last thing it said.
         last_block: Optional[str] = None
+        # The same flushes as `(text, the tool names that iteration emitted)` in
+        # iteration order, which is what the acceptance grade walks: a run whose
+        # last block is a sign-off reached across a `TodoWrite` is graded on the
+        # block before it (#5003). `last_block` above keeps reading the TRUE last
+        # block, because the sentinel and the record read that one (#1507).
+        blocks: list[tuple[str, list[str]]] = []
         stop_reason = None
         usage = None
         num_turns = None
@@ -5892,6 +5898,8 @@ async def run_task(task_id, *, max_duration: int | None = None) -> dict:
                         # non-empty one is how the run ended.
                         if evt.get("text"):
                             last_block = evt["text"]
+                        blocks.append((str(evt.get("text") or ""),
+                                       block_call_names(evt.get("tool_calls"))))
                     elif evt["type"] == "tool_call":
                         saw_tool_call = True
                         # #2670: the name, for the ceiling's would-strip record.
@@ -6020,7 +6028,13 @@ async def run_task(task_id, *, max_duration: int | None = None) -> dict:
                     task, task_id, run_id, started_at, now, duration, artifact,
                     stop_reason=stop_reason, usage=usage, num_turns=num_turns,
                     tool_errors=tool_errors, session_id=session_id,
-                    grade=_acceptance_grade(task, dispatch, ""))
+                    # Same walk as the success path below, and an empty run
+                    # returns "" from it: this branch is reached because the
+                    # join is empty, so the graded text is empty too unless a
+                    # block carried prose the join lost — and the regrade of
+                    # this transcript reads those same blocks (#5003).
+                    grade=_acceptance_grade(task, dispatch,
+                                            acceptance_text(blocks)))
             infra = (not saw_tool_call) and duration < _INFRA_EMPTY_MAX_SECONDS
             kind = "infra" if infra else "task"
             summary = (f"empty response after {duration:.0f}s "
@@ -6105,8 +6119,16 @@ async def run_task(task_id, *, max_duration: int | None = None) -> dict:
                 "this task, because a dispatch that could reach no tool produced "
                 "nothing to complete."))
         # Recorded beside the literal `status="success"` below, never instead of
-        # it: the grade decides nothing yet (#623, grade-only).
-        grade = _acceptance_grade(task, dispatch, terminal_text)
+        # it: the grade decides nothing yet (#623, grade-only). The text it reads
+        # is `acceptance_text`, not `terminal_text`: a run that printed its
+        # mandated verdict token and then only reconciled its todo list is
+        # graded on the verdict, while `terminal_text` two readings up still
+        # decides silence and the record (#1507, #5003). With no block event at
+        # all there is nothing to walk, so the join stands, exactly as the
+        # sentinel's fallback reads it.
+        grade = _acceptance_grade(
+            task, dispatch,
+            terminal_text if last_block is None else acceptance_text(blocks))
         if grade is not None:
             meta[_ACCEPTANCE_GRADE_KEY] = grade
         # #2619: into the record file ONLY when an alarm was observed. On disk

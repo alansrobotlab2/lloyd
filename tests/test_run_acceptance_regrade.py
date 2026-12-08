@@ -87,6 +87,112 @@ def test_the_terminal_text_is_the_last_non_empty_assistant_block():
     assert trace_from_transcript(msgs)["final_text"] == "final report"
 
 
+# ── #5003: a sign-off across a todo round does not move the graded block ──────
+
+#: Task #24's prose check, as its `acceptance:` block spells it
+#: (`autonomy/24-data-pipeline.md`, in the tree since vault `905753a00` for
+#: #623). Every one of the four `graded_fail` runs in its 2026-12 window failed
+#: this check and no other, and three of the four had printed the token.
+PIPELINE_REGEX = (r"files_processed|status=(?:ran|noop|locked)|PIPELINE_RESULT")
+PIPELINE_CHECK = {"objective_checks": [{"type": "regex", "value": PIPELINE_REGEX}]}
+
+#: Msg 152 of session `20261208_010417_autonomy_d67d`, the run
+#: `run_scheduled-task_20261208_090417_d711e7` — the verdict the task mandates.
+VERDICT = ("Task #24 Data Pipeline \u2014 run 2026-12-08 09:05Z, **status=ran**.\n\n"
+           "PIPELINE_RESULT status=ran files_processed=7")
+#: The same run's msg 156, and the block the grade used to be taken off.
+SIGN_OFF = "All six steps closed; list cleared."
+
+
+def _guarded_transcript(middle: list[str], *, prose: bool = True) -> list[dict]:
+    """The transcript a guarded run leaves: verdict block, one assistant/tool
+    round per name in `middle`, then the sign-off block.
+
+    Each round is its own prose-less assistant message plus its `tool` result,
+    which is what msgs 153 and 154 of the session named above are: the Inner
+    Voice guard's `TodoWrite` is a whole iteration of its own, and the sign-off
+    `skills/turn-end-todo-bookkeeping` asks for is the iteration after it.
+    `prose=False` is the run that said nothing at all — task #24's
+    `run_scheduled-task_20261202_030454_669c48`.
+    """
+    msgs: list[dict] = [{"role": "user",
+                         "content": [{"type": "text", "text": "run the pipeline"}]}]
+    if prose:
+        msgs.append({"role": "assistant", "content": [{"type": "text", "text": VERDICT}]})
+    for i, name in enumerate(middle, start=1):
+        cid = f"c{i}"
+        msgs += [{"role": "assistant", "content": [{"type": "text", "text": ""}],
+                  "tool_calls": [{"id": cid, "call_id": cid, "type": "function",
+                                  "function": {"name": name,
+                                               "arguments": "{}"}}]},
+                 {"role": "tool", "tool_call_id": cid,
+                  "content": [{"type": "text", "text": "ok"}]}]
+    if prose:
+        msgs.append({"role": "assistant", "content": [{"type": "text", "text": SIGN_OFF}]})
+    return msgs
+
+
+def test_a_sign_off_reached_across_a_todo_write_grades_the_verdict_block():
+    """The regrade half of the #5003 fix: the run is read on what it reported.
+
+    This transcript is task #24's three prose fails in its 2026-12 window — the
+    verdict token in the earlier block, a guard-driven `TodoWrite`, one closing
+    sentence — and each booked a `graded_fail` against a check the run had
+    satisfied. The dispatch record still carries the bookkeeping call, because
+    only the graded TEXT moved.
+    """
+    trace = trace_from_transcript(_guarded_transcript(["TodoWrite"]))
+    assert trace["final_text"] == VERDICT
+    assert [c["name"] for c in trace["tool_calls"]] == ["TodoWrite"]
+    assert grade_run({"acceptance": PIPELINE_CHECK}, trace)["grade"] == "graded_pass"
+
+
+def test_two_bookkeeping_rounds_in_a_row_do_not_walk_past_the_verdict():
+    """`SetGoal` and `ClearGoal` are bookkeeping beside `TodoWrite`, and the walk
+    hops repeatedly, so a run that reconciled its list twice is read on the
+    block it reported from rather than on its last sentence."""
+    trace = trace_from_transcript(_guarded_transcript(["TodoWrite", "SetGoal"]))
+    assert trace["final_text"] == VERDICT
+    assert grade_run({"acceptance": PIPELINE_CHECK}, trace)["grade"] == "graded_pass"
+
+
+def test_a_tool_call_after_the_verdict_is_not_bookkeeping_and_grades_the_sign_off():
+    """The bound. A run that printed its token, then went and used `Bash`, then
+    signed off is the run a mandated token exists to catch, so the walk stops at
+    the `Bash` and the grade comes off the sign-off, which has no token in it.
+    """
+    trace = trace_from_transcript(_guarded_transcript(["Bash"]))
+    assert trace["final_text"] == SIGN_OFF
+    grade = grade_run({"acceptance": PIPELINE_CHECK}, trace)
+    assert grade["grade"] == "graded_fail"
+    assert grade["checks"] == [{"type": "regex", "value": PIPELINE_REGEX,
+                                "passed": False}]
+
+
+def test_a_second_block_with_nothing_dispatched_between_it_is_the_answer():
+    """The gap has to hold a call. Two blocks with no call between them are the
+    run restating itself \u2014 an observer inject continues the loop without
+    dispatching anything \u2014 and a run that ignored #4830's terminal-verdict
+    rule is graded on what it last said, not on the sentence it withdrew."""
+    msgs = [{"role": "user", "content": [{"type": "text", "text": "go"}]},
+            {"role": "assistant", "content": [{"type": "text", "text": VERDICT}]},
+            {"role": "assistant", "content": [{"type": "text", "text": SIGN_OFF}]}]
+    trace = trace_from_transcript(msgs)
+    assert trace["final_text"] == SIGN_OFF
+    assert grade_run({"acceptance": PIPELINE_CHECK}, trace)["grade"] == "graded_fail"
+
+
+def test_a_run_that_printed_no_prose_at_all_grades_an_empty_final_text():
+    """Task #24's fourth fail, and the one this fix leaves failed. It has no
+    assistant text anywhere, so the walk has nothing to hop back to. That is a
+    different case from a run whose LAST block is blank after a bookkeeping
+    round, which clause 1 reads on its verdict block.
+    """
+    trace = trace_from_transcript(_guarded_transcript(["Bash"], prose=False))
+    assert trace["final_text"] == ""
+    assert grade_run({"acceptance": PIPELINE_CHECK}, trace)["grade"] == "graded_fail"
+
+
 @pytest.mark.parametrize("block, needle", [
     ({"objective_checks": [{"type": "regex", "value": "(unclosed"}]}, "does not compile"),
     ({"objective_checks": [{"type": "find_all", "value": "gold_member",

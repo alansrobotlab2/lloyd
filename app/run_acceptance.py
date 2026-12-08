@@ -39,6 +39,22 @@ and task 30's `held` check (#4642, vault `ee3d85dd`) failed an honest run that
 had no `held` line to print. `false_completion_rate` counts these rows, so that
 share moves on wording as well as on behaviour.
 
+**Which assistant block carries `final_text`.** A run says several things before
+it stops, and the block a prose check is graded off is `acceptance_text`: the
+last assistant block that is not a closing one. A closing block is a sign-off
+separated from the block before it by nothing but bookkeeping calls —
+`BOOKKEEPING_TOOLS`, the todo and goal tools (`TodoWrite`, `SetGoal`,
+`ClearGoal`) — because `app/inner_voice/guards` tells a run that ended on its
+verdict line to mark its todos completed, and
+`skills/turn-end-todo-bookkeeping` then requires a sentence agreeing with the
+list. A run obeying both therefore puts its mandated token one message before
+the block that used to be graded, which is the mechanism behind task #24's
+2026-12-08 `graded_fail`s (#5003). Any other call in that gap — the `Bash` that
+went and checked something after the verdict — ends the walk, an empty run is
+still graded off an empty `final_text`, and `app/autonomy.py` keeps the TRUE
+last block as `terminal_text` for the `[SILENT]` sentinel and the run record
+(#1507), so widening the graded text moves neither of them.
+
 **Record only.** The grade goes onto the run's `meta` (so into `runs.meta_json`
 and the run record's front matter) and changes nothing else: not the status,
 not the retry, not the task's schedule. Whether a grade may ever gate a run is
@@ -96,6 +112,15 @@ except Exception as _e:  # pragma: no cover - exercised only on a broken tree
 #: The key the grade rides under, on the run's `meta` and on the result dict
 #: the scheduled-task source hands the pool.
 GRADE_KEY = "acceptance_grade"
+
+#: The tools whose only effect is the run's own bookkeeping, so a block of prose
+#: reached across them says nothing about the work (#5003). This is not a
+#: judgement about the model: the instructions that put these calls after a
+#: verdict line are the harness's own — `app/inner_voice/guards.py` tells a run
+#: that ended on its verdict line to "mark them completed with TodoWrite and
+#: stop", and `skills/turn-end-todo-bookkeeping` step 5 then asks for a closing
+#: message that agrees with the list.
+BOOKKEEPING_TOOLS = frozenset({"TodoWrite", "SetGoal", "ClearGoal"})
 
 GRADED = ("graded_pass", "graded_fail")
 
@@ -268,6 +293,73 @@ def _call_args(fn: dict) -> dict:
     return parsed if isinstance(parsed, dict) else {}
 
 
+def block_call_names(tool_calls) -> list[str]:
+    """The names of the calls one assistant block emitted, in the order it emitted them.
+
+    One extractor for both surfaces, because the two spell the same call
+    differently: a transcripted call nests its name under `function`
+    (`app/run_recorder.py`, replayed as the JSON string `_call_args` parses),
+    while a live `assistant_message` event carries the OpenAI-shaped dict
+    `app/harness/loop.py::_commit_tool_calls` returns, which has that same
+    `function.name` on it.
+
+    It reads the block's OWN calls rather than the dispatch record on purpose: a
+    call some rail then refused still closed that iteration, and this answers
+    "what sits between these two blocks of prose", not "what reached a server".
+    """
+    names: list[str] = []
+    for tc in tool_calls or []:
+        if not isinstance(tc, dict):
+            continue
+        fn = tc.get("function") if isinstance(tc.get("function"), dict) else {}
+        names.append(str(tc.get("name") or fn.get("name") or ""))
+    return names
+
+
+def acceptance_text(blocks: list[tuple[str, list[str]]]) -> str:
+    """The text an acceptance `contains`/`regex` check is graded off (#5003).
+
+    `blocks` is the run's assistant output in order, oldest first, as
+    `(that block's text, the tool names that block emitted)` pairs — the exact
+    pairing a transcript's assistant messages and the live `assistant_message`
+    events both carry, so the live grade and a regrade of the same run walk the
+    same list.
+
+    Start at the last non-empty block, and it stays the answer unless a closing
+    sign-off sits on top of it. The gap between two adjacent text blocks is
+    every call emitted from the earlier block's own iteration onward — the loop
+    flushes the text BEFORE dispatching that iteration's calls
+    (`app/harness/loop.py`), so those calls come after the verdict they follow —
+    up to but excluding the later block's iteration. A gap of at least one call
+    in which every name is in `BOOKKEEPING_TOOLS` means the later block is a
+    sign-off, and the walk hops back; it hops repeatedly, so a run that
+    reconciled its list twice is still read on its verdict.
+
+    Two other cases keep the last block. An empty gap is the run restating
+    itself with nothing dispatched between (an observer inject continues the
+    loop without a call, and #4830's terminal-verdict rule is what a run that
+    ignored it is graded on), and a gap holding any other name — the `Bash` that
+    went and checked something after the verdict, a second `Write` — is the run
+    still working, which is exactly what a mandated token exists to catch.
+
+    An all-empty run returns `""`: task #24's
+    `run_scheduled-task_20261202_030454_669c48` printed no text at all and stays
+    a `graded_fail` whatever the walk would find earlier.
+    """
+    idx = [i for i, (text, _) in enumerate(blocks) if text.strip()]
+    if not idx:
+        return ""
+    p = len(idx) - 1
+    while p > 0:
+        later, earlier = idx[p], idx[p - 1]
+        gap = [name for i in range(earlier, later) for name in blocks[i][1]]
+        if gap and all(name in BOOKKEEPING_TOOLS for name in gap):
+            p -= 1
+            continue
+        break
+    return blocks[idx[p]][0].strip()
+
+
 def trace_from_transcript(messages: list[dict]) -> dict:
     """A finished run's dispatch trace, rebuilt from its session transcript.
 
@@ -275,31 +367,31 @@ def trace_from_transcript(messages: list[dict]) -> dict:
     this module existed): every background run writes its transcript
     (`app/run_recorder.py`), and the transcript keeps each tool call on its
     assistant message and each result as a `tool` message — the same two events
-    `DispatchTrace` reads live, replayed in order. The final text is the last
-    non-empty assistant text, which is what `run_task` grades as `terminal_text`.
+    `DispatchTrace` reads live, replayed in order. Each assistant message also
+    becomes one `(text, call names)` block, so the graded text is
+    `acceptance_text` over the same walk `run_task` performs live.
     """
     dispatch = DispatchTrace()
     names: dict[str, str] = {}
-    terminal = ""
+    blocks: list[tuple[str, list[str]]] = []
     for m in messages:
         role = m.get("role")
         if role == "assistant":
-            for tc in m.get("tool_calls") or []:
+            calls = m.get("tool_calls") or []
+            for tc in calls:
                 cid = tc.get("call_id") or tc.get("id") or ""
                 fn = tc.get("function") or {}
                 name = fn.get("name", "")
                 names[cid] = name
                 dispatch.observe({"type": "tool_call", "call_id": cid, "name": name,
                                   "args_dict": _call_args(fn)})
-            text = _block_text(m.get("content")).strip()
-            if text:
-                terminal = text
+            blocks.append((_block_text(m.get("content")), block_call_names(calls)))
         elif role == "tool":
             cid = m.get("tool_call_id") or ""
             dispatch.observe({"type": "tool_result", "call_id": cid,
                               "name": names.get(cid, ""),
                               "content": _block_text(m.get("content"))})
-    return dispatch.as_trace(terminal)
+    return dispatch.as_trace(acceptance_text(blocks))
 
 
 def grade_run(task: dict, trace: dict) -> Optional[dict]:

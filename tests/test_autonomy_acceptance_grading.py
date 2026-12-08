@@ -112,6 +112,116 @@ def test_a_rubric_is_recorded_as_ungraded_not_scored():
 
 # ── clause 6: the switch, and the report ────────────────────────────────────
 
+# ── #5003: the graded block, on the live surface and on the replay ────────────
+
+#: Task #24's mandated verdict line, and the closing sentence
+#: `skills/turn-end-todo-bookkeeping` requires after the Inner Voice guard has
+#: had the run mark its todos completed. A run obeying both leaves the token one
+#: message before the block that used to be graded.
+VERDICT = "Task #24 Data Pipeline \u2014 status=ran.\n\nPIPELINE_RESULT status=ran files_processed=7"
+SIGN_OFF = "All six steps closed; list cleared."
+PIPELINE_CHECK = {"objective_checks": [{"type": "regex", "value": r"PIPELINE_RESULT"}]}
+
+
+def _guarded(middle: str, *, prose: bool = True) -> tuple[list[dict], list[dict]]:
+    """One guarded run, as the harness event stream AND as a session transcript.
+
+    Both readings come off the same spec on purpose: #945's lesson is that two
+    hand-written fixtures agree by construction and disagree in production, and
+    the claim here is precisely that the live grade and a later regrade of the
+    same run are the same grade. `middle` is the tool the iteration between the
+    two text blocks dispatches; `prose=False` is a run that said nothing at all.
+    """
+    def _tc(name: str, cid: str) -> dict:
+        return {"id": cid, "call_id": cid, "type": "function",
+                "function": {"name": name, "arguments": "{}"}}
+
+    events: list[dict] = []
+    msgs: list[dict] = [{"role": "user", "content": "run the pipeline"}]
+    if prose:
+        events += [{"type": "text_delta", "text": VERDICT + "\n"},
+                   {"type": "assistant_message", "text": VERDICT + "\n",
+                    "tool_calls": [], "iteration": 1, "finish_reason": "tool_calls"}]
+        msgs.append({"role": "assistant", "content": VERDICT})
+    events += [{"type": "assistant_message", "text": "", "tool_calls": [_tc(middle, "c1")],
+                "iteration": 2, "finish_reason": "tool_calls"},
+               {"type": "tool_call", "call_id": "c1", "name": middle,
+                "args_json": "{}", "args_dict": {}},
+               {"type": "tool_result", "call_id": "c1", "name": middle,
+                "content": "Todos have been modified successfully."}]
+    msgs += [{"role": "assistant", "content": None, "tool_calls": [_tc(middle, "c1")]},
+             {"role": "tool", "tool_call_id": "c1",
+              "content": "Todos have been modified successfully."}]
+    if prose:
+        events += [{"type": "text_delta", "text": SIGN_OFF + "\n"},
+                   {"type": "assistant_message", "text": SIGN_OFF + "\n",
+                    "tool_calls": [], "iteration": 3, "finish_reason": "stop"}]
+        msgs.append({"role": "assistant", "content": SIGN_OFF})
+    events.append({"type": "result", "stop_reason": "stop", "num_turns": 3, "usage": {}})
+    return events, msgs
+
+
+def test_a_todo_round_between_verdict_and_sign_off_grades_the_verdict():
+    """The run that obeyed both instructions is read on its verdict (#5003).
+
+    Task #24's three prose fails in its 2026-12 window are this shape, and each
+    stored `acceptance_grade: graded_fail` in `runs.meta_json` against a check
+    whose token it had printed: the grader took `terminal_text`, the guard's
+    closing sentence, while the verdict sat one block back.
+    """
+    msgs = _guarded("TodoWrite")[1]
+    grade = grade_run({"acceptance": PIPELINE_CHECK}, trace_from_transcript(msgs))
+    assert grade["grade"] == "graded_pass"
+    assert grade["checks"] == [{"type": "regex", "value": r"PIPELINE_RESULT",
+                                "passed": True}]
+
+
+def test_a_bash_round_between_verdict_and_sign_off_grades_the_sign_off():
+    """The widening is bookkeeping-only. Swap the `TodoWrite` for a `Bash` and the
+    run kept working after it reported, which is the behaviour the mandated token
+    is there to catch, so the grade comes off the sign-off and fails.
+    """
+    msgs = _guarded("Bash")[1]
+    grade = grade_run({"acceptance": PIPELINE_CHECK}, trace_from_transcript(msgs))
+    assert grade["grade"] == "graded_fail"
+    assert trace_from_transcript(msgs)["final_text"] == SIGN_OFF
+
+
+async def test_the_stored_grade_and_a_regrade_of_the_same_run_agree(real_run, tmp_path):
+    """The seam #5003 could break: one run, two graders, one answer.
+
+    `app/autonomy.py` walks the live event stream, `scripts/autonomy/regrade_runs.py`
+    walks the transcript, and #76's weekly readout only means anything if a run
+    that passed live still passes when its history is re-scored under a later
+    block. Driven through the real adapter and pool, then re-graded from the
+    messages, for both sides of the bookkeeping boundary.
+    """
+    stub, _ = real_run
+    for middle, expected in (("TodoWrite", "graded_pass"), ("Bash", "graded_fail")):
+        events, msgs = _guarded(middle)
+        stub(_task(id=902, acceptance=PIPELINE_CHECK), events)
+        q = WorkQueue(tmp_path / f"w-{middle}.db")
+        q.enqueue(source="scheduled-task", kind="run", payload={"task_id": 902})
+        pool = WorkerPool(q, slots=1)
+        pool._running = True
+        worker = asyncio.create_task(pool._worker_loop("worker-0"))
+        for _ in range(100):
+            await asyncio.sleep(0.05)
+            if q.list_runs(source="scheduled-task") and not q.list_items(
+                    state="running", source="scheduled-task"):
+                break
+        pool._running = False
+        worker.cancel()
+        try:
+            await worker
+        except asyncio.CancelledError:
+            pass
+        stored = json.loads(q.list_runs(source="scheduled-task")[0]["meta_json"])
+        replayed = grade_run(_task(id=902, acceptance=PIPELINE_CHECK),
+                             trace_from_transcript(msgs))["grade"]
+        assert stored["acceptance_grade"]["grade"] == replayed == expected
+
+
 def test_grader_false_grades_nothing():
     assert grade_run({"grader": False, "acceptance": BASH_CHECK},
                      _trace(_events(bash=None))) is None
