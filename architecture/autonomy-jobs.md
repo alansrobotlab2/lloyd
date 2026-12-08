@@ -2204,6 +2204,25 @@ A run row also outlives its task. Rows for **#52** (deep-dive research, last run
 2026-09-09, superseded by the `youtube-digest` worker source) fall inside the
 window with no task file behind them.
 
+**Every scheduled-task run shares one ceiling that no task file can raise.**
+`workers.sources.scheduled-task.max_duration_seconds` is 3600 in `config.yaml`, and the
+pool clamps every dispatch to it minus `app/autonomy.py`'s `_POOL_TIMEOUT_MARGIN` of 30
+seconds, so the effective bound is **3570 s — 59.5 minutes** — and a task whose own
+`timeout_seconds` is larger than that is clamped down to it rather than honoured. The key
+**stays at 3600**: that is the ruling on #4948's owed entry, written here so a later round
+does not re-derive it by spending the one edit that would lift every scheduled task's
+ceiling to accommodate a single long job. It is worth naming how thin that protection is:
+the key is in neither of the two places a gate refuses a config edit on its own —
+`spec.CONFIG_DENIED_KEYS` does not reach it, and `spec.py` fences the leaf name
+`max_duration_seconds` only under `CONFIG_LOOP_SOURCES`, the loop's own three sources, of
+which this is not one. So nothing refuses the change; what it costs a round is only that a
+`config_value` edit arms the gate's drill rung. The remedy
+that ruling chose is the detached launch, which is what #102 and #117 already do — start the
+long driver with `setsid nohup`, let the session end, and read its output on a later pass.
+The mechanism itself, both clocks and the one reader of that key, is in [[autonomy]]
+§Two timeouts, and the thirty seconds between them; this line is the roster's note that the
+ceiling is there to be obeyed.
+
 ## Related
 
 - [[autonomy]] — the mechanism: due-gates, failure ladder, deadline anchor, run records, fleet health

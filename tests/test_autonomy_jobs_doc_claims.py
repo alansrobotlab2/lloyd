@@ -12791,3 +12791,195 @@ def test_the_cadence_string_move_left_the_module_provenance_and_the_watch_cells(
     assert moved != chc.CADENCE and moved.split(" ")[0] != cell, (
         f"seeding 'fortnightly' over the shipped token produced {moved!r}, which still matches "
         f"the §Watch cell {cell!r} — the comparison above graded a fixture that cannot disagree")
+
+
+# ── the scheduled-task ceiling, and the ruling that keeps it ────────────────────
+#
+# #4948's owed entry ended in a ruling with no round to write it down: keep
+# `workers.sources.scheduled-task.max_duration_seconds` at 3600 rather than lift the ceiling
+# of all 63 scheduled tasks to fit one measurement, and reach for the detached launch
+# instead. The number was already legible in the file — #102's roster row says "1.5-2.5 h
+# against the pool's 3570 s cap" — but a figure inside one task's row answers only for that
+# task, and the key itself appeared nowhere, which is exactly how a later round comes to
+# re-derive the question and answer it by editing config. So the four nodes below grade the
+# prose #4983 adds: that it names the key and the value `config.yaml` really carries, that
+# its 3570 is still what the live margin derives and that a longer declared timeout is
+# clamped rather than honoured, that it records the ruling and the remedy it chose, and that
+# it defers the mechanism to architecture/autonomy.md instead of growing a second copy.
+
+CEILING_KEY = "workers.sources.scheduled-task.max_duration_seconds"
+CEILING_VALUE = 3600
+CEILING_EFFECTIVE = 3570
+
+
+def _ceiling_raw() -> str:
+    """The one block of the doc that names the ceiling key, unflattened."""
+    blocks = [b for b in re.split(r"\n\s*\n", _text()) if "max_duration_seconds" in b]
+    assert blocks, (
+        "autonomy-jobs.md names no `max_duration_seconds` anywhere, so the cap every "
+        "scheduled run is clamped to has no home in the document that schedules them; "
+        "#4983's whole deliverable is that the key and the ruling sit where a round adding a "
+        "long task will read them")
+    assert len(blocks) == 1, (
+        f"the ceiling key appears in {len(blocks)} blocks, so the doc carries {len(blocks)} "
+        "accounts of one cap and only one of them can be the current one")
+    return blocks[0]
+
+
+def _ceiling_block() -> str:
+    """That block with the doc's 88-column wraps rejoined."""
+    return _flat(_ceiling_raw())
+
+
+def test_the_ceiling_block_names_the_key_and_the_value_config_yaml_carries():
+    """The key, in full, beside the number the config file really has.
+
+    Acceptance clause 1, and the reason the node reads config rather than trusting the
+    sentence: a roster line that names a value the config has moved off is worse than no
+    line, because it reads like an answer.
+    """
+    import yaml
+
+    block = _ceiling_block()
+    assert CEILING_KEY in block, (
+        f"the ceiling paragraph does not spell out {CEILING_KEY}; 'the pool cap' is not "
+        "greppable, and #4983 exists so that nobody greps for nothing and re-derives the "
+        "question")
+    assert str(CEILING_VALUE) in block, (
+        f"the paragraph names the key but not the {CEILING_VALUE} it is configured to")
+
+    cfg = yaml.safe_load((ROOT / "config.yaml").read_text(encoding="utf-8"))
+    real = cfg["workers"]["sources"]["scheduled-task"]["max_duration_seconds"]
+    assert int(real) == CEILING_VALUE, (
+        f"config.yaml sets the key to {real}, not {CEILING_VALUE}: the paragraph and the "
+        "ruling are about a value that has moved, and the prose was never going to survive "
+        "that quietly — this assert is the thing that notices")
+    assert str(int(real)) in block, (
+        f"the paragraph states a configured value other than the live {real}")
+
+    # The control that makes naming the key the deliverable rather than the number: the
+    # figure was in this file before #4983, inside one task's row, and it stopped nobody.
+    said_3570 = [ln for ln in _text().splitlines() if "3570" in ln]
+    assert said_3570, "the number 3570 has left the file, so #102's row has been re-cut"
+    assert not any("max_duration_seconds" in ln for ln in said_3570), (
+        "a table row now carries the key as well as the figure, so the single-block guard "
+        "above is measuring two surfaces and the roster's row has become the authority the "
+        "paragraph is supposed to be")
+
+
+def test_the_ceiling_block_derives_3570_from_the_live_margin_and_clamps_a_longer_task():
+    """3570 is arithmetic the code still performs, and a bigger `timeout_seconds` loses.
+
+    Acceptance clause 2. The margin is read out of `app/autonomy.py` rather than written
+    here twice, and the clamp is checked as an expression: the paragraph promises a task
+    cannot raise its own ceiling, which is true only while the dispatch is a `min`.
+    """
+    src = (ROOT / "app" / "autonomy.py").read_text(encoding="utf-8")
+    found = re.search(r"_POOL_TIMEOUT_MARGIN\s*=\s*(\d+)", src)
+    assert found, (
+        "app/autonomy.py no longer defines _POOL_TIMEOUT_MARGIN, so the 30 seconds the "
+        "paragraph subtracts is prose with no constant behind it")
+    margin = int(found.group(1))
+    assert margin == 30 and CEILING_VALUE - margin == CEILING_EFFECTIVE, (
+        f"the ceiling is now {CEILING_VALUE} - {margin} = {CEILING_VALUE - margin}, and the "
+        f"paragraph says {CEILING_EFFECTIVE}")
+    block = _ceiling_block()
+    assert str(CEILING_EFFECTIVE) in block, (
+        "the paragraph names the key but never the bound it clamps to")
+    assert "59.5 minutes" in block and CEILING_EFFECTIVE / 60 == 59.5, (
+        f"{CEILING_EFFECTIVE} s is {CEILING_EFFECTIVE / 60} min, so the paragraph's '~59 min' "
+        "reading needs re-figuring")
+
+    clamp = re.search(r"max\(60,\s*min\(declared_timeout,\s*int\(max_duration\)\s*-\s*"
+                      r"_POOL_TIMEOUT_MARGIN\)\)", src)
+    assert clamp, (
+        "app/autonomy.py's dispatch timeout is no longer max(60, min(declared_timeout, "
+        "cap - margin)); the paragraph tells a round adding a task that its timeout_seconds "
+        "is clamped down rather than honoured, and that stopped being true the moment the "
+        "min went away")
+    assert max(60, min(7200, CEILING_VALUE - margin)) == CEILING_EFFECTIVE, (
+        "a 7200 s declared timeout no longer lands on the ceiling, so the clamping the "
+        "paragraph promises is not what the clamp does")
+    for want in ("clamped down", "rather than honoured"):
+        assert want in block, (
+            f"the paragraph lost {want!r}, the half of clause 2 that tells a task author its "
+            "own timeout_seconds does not lift the cap")
+
+
+def test_the_ceiling_block_records_the_ruling_and_the_detached_remedy():
+    """Keep 3600, and launch detached — with the fence claim checked against the fence.
+
+    Acceptance clause 3. The paragraph's case for existing is that the protection is thin,
+    so the thinness is verified rather than asserted: if the leaf ever gains a real fence,
+    this node stops the round that would otherwise have to re-argue the ruling from nothing.
+    """
+    from scripts.automod import spec as _deny
+
+    block = _ceiling_block()
+    assert "stays at 3600" in block, (
+        "the paragraph no longer records the ruling as a ruling; a figure without a verdict "
+        "attached is what a future round re-litigates")
+    assert "#4948" in block, (
+        "the ruling lost its parent, so nobody can ask what it was a ruling about")
+
+    leaf = "max_duration_seconds"
+    assert leaf not in _deny.CONFIG_DENIED_KEYS, (
+        f"CONFIG_DENIED_KEYS now denies {leaf!r}, so the key IS fenced and the paragraph's "
+        "'neither of the two places a gate refuses a config edit' is the old story — the "
+        "ruling needs re-arguing on the new fence, not this sentence carried forward")
+    assert leaf in _deny.CONFIG_LOOP_SOURCE_LEAVES and "autocode" in _deny.CONFIG_LOOP_SOURCES, (
+        "the leaf is no longer fenced under the loop's own three sources, so the paragraph's "
+        "narrower claim — fenced there, not here — has lost its positive half and would be "
+        "true of nothing")
+    assert "scheduled-task" not in _deny.CONFIG_LOOP_SOURCES, (
+        "scheduled-task joined CONFIG_LOOP_SOURCES, which is the fence the paragraph says "
+        "does not exist; the keep-at-3600 prose has been overtaken by a real control")
+
+    assert "config_value" in block and "drill" in block, (
+        "the paragraph dropped what an edit there actually costs — a `config_value` path "
+        "arms the gate's drill rung — and without that it reads as though the key were free")
+
+    assert "setsid nohup" in block and "later pass" in block, (
+        "the remedy is gone, leaving a prohibition with no alternative: the ruling is that a "
+        "run over the ceiling is launched detached and read on a later pass")
+    for tid in ("102", "117"):
+        assert f"#{tid}" in block, (
+            f"the paragraph stopped citing task #{tid}, one of the two jobs that live by this "
+            "remedy rather than by a raised ceiling")
+        assert re.search(rf"\| #{tid} \|", _text()), (
+            f"#{tid} is not a roster row, so the precedent the remedy leans on is not the "
+            "job the fleet actually runs")
+
+
+def test_the_ceiling_block_is_prose_that_defers_the_mechanism_to_autonomy_md():
+    """Where it sits, and what it refuses to duplicate.
+
+    Placement and non-duplication are the two ways this edit could have been wrong while
+    passing the clause nodes: as a new table row it would have disturbed the roster's graded
+    shape, and as a second mechanism section it would have created a document that can
+    disagree with [[autonomy]] about a clamp the code owns.
+    """
+    raw = _ceiling_raw()
+    assert not any(ln.startswith("|") for ln in raw.splitlines()), (
+        "the ceiling note has become a table row; the roster's shape and counts are graded "
+        "elsewhere and this claim belongs in prose")
+    at = _text().index("max_duration_seconds")
+    head = max(_text().rfind("\n## ", 0, at), _text().rfind("\n### ", 0, at))
+    heading = _text()[head:head + 80].splitlines()[1]
+    assert heading.startswith("## What the fleet actually costs"), (
+        f"the ceiling note now sits under {heading!r}; #4983 named the preamble or the cost "
+        "section because those are what an author of a long task reads before the table")
+
+    block = _ceiling_block()
+    assert "[[autonomy]]" in block and "Two timeouts" in block, (
+        "the paragraph no longer points at the mechanism, so the reader of the roster has "
+        "only this sentence to go on and the next question is where the rest of it lives")
+    mech = (ROOT / "architecture" / "autonomy.md").read_text(encoding="utf-8")
+    assert "Two timeouts, and the thirty seconds between them" in mech, (
+        "architecture/autonomy.md no longer has the section the paragraph defers to, so the "
+        "pointer is dead and the mechanism has no home")
+    for owned in ("max(60", "source_max_duration_seconds"):
+        assert owned not in block, (
+            f"the roster now restates the mechanism ({owned!r}), which [[autonomy]] owns and "
+            "`tests/test_autonomy_timeout.py` pins; two copies of a clamp are two ways to be "
+            "wrong")
