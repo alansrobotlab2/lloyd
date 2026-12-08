@@ -645,6 +645,63 @@ def test_the_data_pipeline_body_is_folded_under_the_probe_headroom(tmp_path):
         f"fold, so the two clean results above say nothing: {head_grown}")
 
 
+def test_the_vault_s_committed_head_carries_the_same_headroom(tmp_path):
+    """The durable-state twin of the two size nodes: `git show HEAD:`, not the working tree.
+
+    Both nodes above measure the skill off `SKILLS_DIR`, so what they grade is the live vault's
+    MUTABLE working tree — one `nightly-vault-maintenance` reflow, or one fold that never got
+    committed, away from the state every later reader sees. Round SM_20261208_201143 proved the
+    gap on itself: at its first gate the body measured 10,210 chars on disk while the vault's
+    `HEAD:` held the unfolded 10,899, and both size nodes reported green across that whole
+    window. The item's acceptance is a committed proposition — the tests pass at live HEAD — so
+    it needs a committed instrument. This node reads the same file through
+    `git -C ~/obsidian show HEAD:skills/autonomy-data-pipeline/SKILL.md`, the read
+    `scripts/automod/vault_round.py` already makes for the baseline side of its own size row,
+    and holds the bytes it gets to `PIPELINE_BODY_TARGET`.
+
+    The control is what makes that read an instrument and not a second copy of the same number:
+    a throwaway vault whose `HEAD:` holds a body grown past the ceiling while its working tree
+    holds the folded one. A read that fell back to the disk would report the folded figure and
+    pass; the `HEAD:` read has to report the over-cap one. The pair this round's first gate sat
+    in — folded tree, unfolded HEAD — is that control exactly.
+    """
+    rel = f"skills/{PIPELINE_SLUG}/SKILL.md"
+    skill = SKILLS_DIR / PIPELINE_SLUG / "SKILL.md"
+    shown = subprocess.run(["git", "-C", str(VAULT), "show", f"HEAD:{rel}"],
+                           capture_output=True, text=True)
+    assert shown.returncode == 0, (
+        f"`git show HEAD:{rel}` exited {shown.returncode} in {VAULT}: "
+        f"{shown.stderr.strip()[:200]!r} — with no committed baseline there is no durable "
+        "state to measure, which is not a pass")
+    disk = skill.read_text(encoding="utf-8", errors="replace")
+    head_body, disk_body = _body_chars(shown.stdout), _body_chars(disk)
+    assert head_body <= PIPELINE_BODY_TARGET, (
+        f"{PIPELINE_SLUG}'s body is {head_body} chars in the vault's HEAD while the working "
+        f"tree holds {disk_body}: the fold lives only in uncommitted bytes, and a clean vault "
+        "checkout reproduces #5014's two failures")
+
+    repo = tmp_path / "vault-head-ahead"
+    target = repo / rel
+    target.parent.mkdir(parents=True)
+    target.write_text(disk + "\n## Overflow\n\n"
+                      + "x" * max(50, PIPELINE_BODY_TARGET - disk_body + 50) + "\n",
+                      encoding="utf-8")
+    for cmd in (["init", "-q", "-b", "main", "."], ["add", "-A"],
+                ["-c", "user.email=t@lloyd.local", "-c", "user.name=lloyd-test",
+                 "commit", "-qm", "head grown past the ceiling"]):
+        subprocess.run(["git", "-C", str(repo), *cmd], check=True, capture_output=True,
+                       text=True)
+    planted = subprocess.run(["git", "-C", str(repo), "show", f"HEAD:{rel}"],
+                             capture_output=True, text=True)
+    assert planted.returncode == 0, planted.stderr.strip()[:200]
+    target.write_text(disk, encoding="utf-8")  # the folded tree a round would leave behind
+    assert (_body_chars(planted.stdout) > PIPELINE_BODY_TARGET
+            >= _body_chars(target.read_text(encoding="utf-8"))), (
+        "the control vault stopped being the pair this node reads: its HEAD must sit over "
+        f"{PIPELINE_BODY_TARGET} with its working tree under, which is the only arrangement "
+        "where a silent fallback to the disk would show up")
+
+
 def _rows_in_scratch_vault(findings, paths: list[str], root, name: str, *,
                            head: str, worktree: str) -> list[dict]:
     """`findings(paths)` against a throwaway vault whose `HEAD:` holds `head` and whose
@@ -709,13 +766,17 @@ def test_a_probe_edit_on_the_folded_body_stays_under_the_gate_ceiling(tmp_path, 
     what makes the probe arm's silence a measurement; without it this node is the inert-check
     complaint `scripts/skill_lint.py` records against its own time rule.
 
-    Measured on the bytes this round shipped, 2026-12-04, which is what the two arms are
-    built from and what the assertion window on the delta is for: the body, after #4832
-    folded the `### NEVER pass `--apply`` rationale out to `step2-5-denominators.md`, is
-    10,472 chars, the probe edit adds 1,493 and lands at 11,965 — 35 under the ceiling —
-    and the control body reaches 12,026, past it. The margin is thin on purpose: 10,500 is
-    the tripwire, and the next edit to this body is meant to trip it into folding something
-    else out rather than quietly landing at 12,000.
+    Measured on the bytes this round ships, 2026-12-08, which is what the two arms are built
+    from and what the assertion window on the delta is for: the body, after #5014 folded the
+    Bash vault-write-lane mechanism out to `vault-write-lane.md` and the #4830 `graded_fail`
+    rationale out to `post-flight.md` (vault commit `6d128a174`), is 10,210 chars, the probe
+    edit adds 1,493 and lands at 11,703 — 297 under the ceiling — and the control body reaches
+    12,026, past it. (The figures before this fold: #4832 left the body at 10,472 and the probe
+    at 11,965, 35 under; growth since then reached 10,899 and tripped the tripwire, which is the
+    state this round folded out.) `test_the_vault_s_committed_head_carries_the_same_headroom` is
+    what re-checks those bytes against the vault's HEAD rather than its working tree. The margin
+    is thin on purpose: 10,500 is the tripwire, and the next edit to this body is meant to trip
+    it into folding something else out rather than quietly landing at 12,000.
     """
     import subprocess
 
