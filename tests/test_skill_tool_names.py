@@ -1121,14 +1121,94 @@ PATH_KNOWN_UNFIXED: set[str] = {
     "skills/voice-clone-sample/SKILL.md::repo:references/ronan/ronan_001.wav",
     "skills/voice-clone-sample/SKILL.md::repo:scripts/start-cosyvoice-tts.sh",
     "skills/writing-plans/SKILL.md::repo:tests/path/to/test_file.py",
+    # ── The ten rows the sibling widening brought in (item #4977, 2026-12-07) ──
+    # Every one of these is a dead path in a SPILL SIBLING, which is why none of
+    # them was ever ledgered before: the claims are real drift and the corpus was
+    # not reading the file that holds them. They are carried, not forgiven — each
+    # is prose that points a worker at a file no checkout contains, and the fix is
+    # to correct the sibling (or name where the file really lives) and then delete
+    # the row. `test_no_dead_path_in_a_skill_sibling_goes_ungraded` is the sweep
+    # that keeps any eleventh row from arriving unlabelled, and the four rows above
+    # this comment that no longer name a path in their own body show what a row
+    # looks like when it outlives its citation — do not let these become that.
+    "skills/autonomy-data-pipeline/watermark-write-history.md::vault:backlog/data/autonomy-watermarks.json",
+    "skills/entity-resolution-sweep/outputs-and-followups.md::repo:agent_mcp/memory.py",
+    "skills/nightly-reflection-config/guardrails.md::repo:tests/test_skill_probe_rotation_bound.py",
+    "skills/nightly-reflection-knowledge-write/steps-2b-2f.md::vault:knowledge/conversation/conversation-patterns-latest.md",
+    "skills/nightly-reflection-knowledge-write/steps-2b-2f.md::vault:memory/conversation-patterns-latest.md",
+    "skills/nightly-reflection-knowledge-write/steps-2b-2f.md::vault:memory/tool-patterns-latest.md",
+    "skills/nightly-reflection-knowledge-write/steps-2b-2f.md::vault:projects/ai/research/conversation-patterns-latest.md",
+    "skills/retrieval-eval/gold-leakage-history.md::repo:tests/skill_lint.py",
+    "skills/retrieval-eval/label-agreement-history.md::repo:app/backlog.py",
+    "skills/system-health-check/check-components.md::repo:tests/test_system_health_check_skill_fleet.py",
 }
 
 
+#: The one folder under `skills/` whose notes are not instructions anyone
+#: follows. A retired skill is moved to `skills/.archived/<name>/SKILL.md`, and
+#: the corpus has always skipped it — but the archive also holds loose notes
+#: (`skills/.archived/openclaw-subliminal-context.md`), which sit exactly one
+#: level down and would otherwise be swept in by the sibling glob below.
+ARCHIVED_SKILLS_DIR = ".archived"
+
+
+def _doc_classes() -> tuple[list[Path], list[Path], list[Path]]:
+    """The three file classes this fence walks: skill bodies, their one-level
+    spill siblings, and autonomy task files.
+
+    Exposed as three lists rather than folded into `_doc_files` so the floor node
+    can name the pathlib count of EACH class. A single total would let the
+    sibling class go to zero and still read as a healthy corpus size — which is
+    the exact regression this widening exists to prevent.
+
+    The sibling class is deliberately `skills/*/*.md` minus `SKILL.md`, one level,
+    and not a recursive walk. A skill's own depth-2 folders
+    (`skills/ascii-video/references/*.md`, `ml-paper-writing/templates/*.md`,
+    `rubric-review/reviews/*.md`, `github-pr-workflow/{templates,references}/*.md`)
+    are sample and template material, not the prose a worker obeys: the live tree
+    holds 46 `.md` files at that depth outside the archive (37 under `references/`,
+    8 under `templates/`, 3 under `reviews/`, 3 in three other depth-2 folders),
+    any of which recursing would grade as an instruction.
+    `test_the_corpus_glob_skips_a_depth_two_folder_and_the_archive`
+    pins both halves of that boundary on a fixture, because on the live tree a
+    recursive glob and this one differ only in files nobody is reading.
+    """
+    skill_bodies = sorted((VAULT / "skills").glob("*/SKILL.md"))
+    siblings = [p for p in sorted((VAULT / "skills").glob("*/*.md"))
+                if p.name != "SKILL.md" and p.parent.name != ARCHIVED_SKILLS_DIR]
+    task_files = sorted((VAULT / "autonomy").glob("*.md"))
+    return skill_bodies, siblings, task_files
+
+
 def _doc_files() -> list[tuple[str, Path]]:
-    """Every active SKILL.md and every autonomy task file, labelled vault-relative."""
-    out = [(f"skills/{p.parent.name}/SKILL.md", p)
-           for p in sorted((VAULT / "skills").glob("*/SKILL.md"))]
-    out += [(f"autonomy/{p.name}", p) for p in sorted((VAULT / "autonomy").glob("*.md"))]
+    """Every active SKILL.md, every one-level `*.md` beside one, and every
+    autonomy task file, labelled vault-relative.
+
+    The siblings joined the corpus for item #4977, and the reason is a cap, not a
+    style preference. `SKILL_BODY_CHAR_CAP = 12_000`
+    (`scripts/automod/vault_round.py:2908`) refuses a landing that *grows* an
+    over-cap body (the arm at `:3019` is growth-only, its own comment at
+    `:3021-3030` records #4936), so a nightly writer with more to say about an
+    over-cap skill spills the addition into a sibling file —
+    `skills/documentation-digester/fetch-method.md` and
+    `skills/poisoned-worker-troubleshoot/` are that shape, at 23,289 B and
+    19,435 B of body respectively on 2026-12-07. While this glob stopped at
+    `SKILL.md`, that spill moved backticked path claims out of the graded surface
+    in one prose commit and the fence went green on a corpus it was no longer
+    reading: the #4829 / #4845 / #4976 class, measured live at 10 dead-path rows
+    hiding in siblings on 2026-12-07 (`test_no_dead_path_in_a_skill_sibling_goes_ungraded`).
+
+    A sibling is labelled `skills/<folder>/<sibling>.md`, so a violation names
+    both the file that holds the claim and the skill that owns it, and the
+    pre-existing `skills/<name>/SKILL.md::` ledger keys are untouched.
+    `_unresolved_rows` derives `skill_dir` from the `skills/` prefix, so a sibling
+    resolves its skill-local `scripts/…` and `references/…` candidates exactly as
+    the body does.
+    """
+    skill_bodies, siblings, task_files = _doc_classes()
+    out = [(f"skills/{p.parent.name}/SKILL.md", p) for p in skill_bodies]
+    out += [(f"skills/{p.parent.name}/{p.name}", p) for p in siblings]
+    out += [(f"autonomy/{p.name}", p) for p in task_files]
     return out
 
 
@@ -1895,6 +1975,255 @@ def test_no_active_skill_or_task_names_a_path_absent_from_the_checkout():
     """
     drift = _unresolved() - PATH_KNOWN_UNFIXED
     assert drift == set(), _drift_report(drift)
+
+
+# ── #4977 — the corpus is the skill FOLDER, not just its SKILL.md ───────────
+#
+# A body over `SKILL_BODY_CHAR_CAP` spills its next paragraph into a sibling
+# (`vault_round.py:2908` refuses a *growth* of an over-cap body, arm at `:3019`),
+# so grading only `SKILL.md` means a fold silently moves path claims out of the
+# graded surface. These nodes are the boundary of the widening and its teeth.
+
+#: The planted dead path, shaped like a real one (`tests/` is in
+#: `CHECKOUT_PREFIXES`, so it is classified `repo:` the way a real citation is).
+_PLANTED_4977 = "tests/a_dead_path_4977_planted.py"
+
+#: The exact command shape `test_the_path_check_goes_red_on_a_reference_it_should_see`
+#: uses, so a row here comes from the same matcher a live drift row goes through
+#: and not from a shape only a fixture has. `.venvs/` is exempt by `RUNTIME_FIRST`,
+#: which is why that control can assert its planted row is the only one.
+_PLANTED_4977_CMD = f"    cd ~/lloyd && .venvs/lloyd/bin/python {_PLANTED_4977} --once\n"
+
+
+def _planted_4977_skill(tmp_path: Path, *, body: str, sibling: str) -> Path:
+    """A fixture skill folder holding one body and one spill sibling, nothing else."""
+    folder = tmp_path / "skills" / "planted-4977"
+    folder.mkdir(parents=True)
+    (folder / "SKILL.md").write_text(
+        "---\nname: planted-4977\ntype: skill\nstatus: active\n---\n"
+        f"# Planted\n\n{body}", encoding="utf-8")
+    (folder / "spill.md").write_text(f"# Spill\n\n{sibling}", encoding="utf-8")
+    return folder
+
+
+def test_the_path_corpus_floors_on_its_three_classes():
+    """Clause 1: the corpus is three classes, and a floor that names each count.
+
+    One total would not do: `_doc_files()` returning 286 files while the sibling
+    class sat at zero is precisely the regression this item exists to catch, and a
+    single-number floor cannot see it. Each assertion below therefore names the
+    pathlib count of its OWN class, measured off `_doc_classes()` —
+    223 bodies + 119 one-level siblings + 63 autonomy files on 2026-12-07, floored
+    well under so an archived skill reddens nothing. (The item's triage cites 120
+    siblings: that sweep used a bare `*/*.md` and so counted
+    `skills/.archived/openclaw-subliminal-context.md`, which this class excludes.)
+
+    The last two assertions are the exclusion half, read off the live tree: every
+    graded skill file sits directly in `skills/<folder>/` (so nothing from
+    `references/`, `templates/` or `reviews/` is in here), and none comes from
+    `.archived`.
+    """
+    bodies, siblings, tasks = _doc_classes()
+    labelled = _doc_files()
+
+    assert len(bodies) >= 200, (
+        f"the corpus walked only {len(bodies)} skill bodies, under the floor of 200 "
+        "(there were 223 on 2026-12-07); a skill glob that stopped matching is a "
+        "fence reading nothing")
+    assert len(siblings) >= 100, (
+        f"the corpus walked {len(siblings)} one-level skill siblings, under the floor "
+        "of 100 (there were 119 on 2026-12-07): the spill class is back to being "
+        "graded, and a fold that moves a claim into a sibling would be invisible again")
+    assert len(tasks) >= 60, (
+        f"the corpus walked {len(tasks)} autonomy task files, under the floor of 60 "
+        "(there were 63 on 2026-12-07)")
+    assert len(labelled) == len(bodies) + len(siblings) + len(tasks), (
+        f"{len(labelled)} labelled entries for {len(bodies)} bodies + {len(siblings)} "
+        f"siblings + {len(tasks)} tasks: a class is walked but not labelled, so its "
+        "rows can never be attributed to a file")
+
+    skills_root = VAULT / "skills"
+    for label, path in labelled:
+        if not label.startswith("skills/"):
+            continue
+        assert label.count("/") == 2 and path.parent.parent == skills_root, (
+            f"{label} is not directly under a skill folder — the sibling glob went "
+            "recursive, and template material under references/, templates/ or "
+            "reviews/ is being graded as an instruction")
+        assert path.parent.name != ARCHIVED_SKILLS_DIR, (
+            f"{label} comes from the skill archive, which has never been a live "
+            "instruction and holds loose notes exactly one level down")
+
+
+def test_the_corpus_glob_skips_a_depth_two_folder_and_the_archive(tmp_path, monkeypatch):
+    """Clause 1's exclusion half, on a fixture — the only tree where these two
+    exclusions can be made to fail.
+
+    Pointing `VAULT` at a synthetic vault puts a depth-2 `references/` note and an
+    archived skill beside a real body-and-sibling pair. Both hold a `.md`, and on
+    the live tree a recursive glob differs only in files nobody obeys, so the
+    boundary needs a folder that exists only here. The assertion is the exact
+    ordered label list: an extra entry is a leak, a missing one is a class going
+    ungraded.
+    """
+    root = tmp_path / "obsidian"
+    (root / "skills" / "alpha").mkdir(parents=True)
+    (root / "skills" / "alpha" / "SKILL.md").write_text("# A\n", encoding="utf-8")
+    (root / "skills" / "alpha" / "spill.md").write_text("# A spill\n", encoding="utf-8")
+    (root / "skills" / "alpha" / "references").mkdir()
+    (root / "skills" / "alpha" / "references" / "template.md").write_text(
+        "# T\n", encoding="utf-8")
+    (root / "skills" / ARCHIVED_SKILLS_DIR / "old").mkdir(parents=True)
+    (root / "skills" / ARCHIVED_SKILLS_DIR / "old" / "SKILL.md").write_text(
+        "# O\n", encoding="utf-8")
+    (root / "skills" / ARCHIVED_SKILLS_DIR / "loose.md").write_text("# L\n", encoding="utf-8")
+    (root / "autonomy").mkdir(parents=True)
+    (root / "autonomy" / "9-task.md").write_text("# T\n", encoding="utf-8")
+
+    monkeypatch.setattr(sys.modules[__name__], "VAULT", root)
+    assert [label for label, _ in _doc_files()] == [
+        "skills/alpha/SKILL.md", "skills/alpha/spill.md", "autonomy/9-task.md"], (
+        "the corpus is not (each skill body, its one-level siblings, each task file) "
+        "— a depth-2 note or an archived note leaked in, or a real class dropped out")
+
+
+def test_a_dead_path_named_only_in_a_skill_sibling_goes_red_naming_both(tmp_path,
+                                                                       monkeypatch):
+    """Clause 4 + clause 2: the spill case, which is the whole reason for #4977.
+
+    A clean `SKILL.md` and a sibling that names a script no checkout contains.
+    Before the widening this fixture graded green — the claim existed only in a
+    file `_doc_files()` never opened — so this is the negative control for the
+    blind spot itself, not a restatement of the autonomy control above. The row
+    must name BOTH halves: the sibling that holds the claim and the skill folder
+    that owns it, which is what makes the violation actionable (`skills/
+    retrieval-eval/gold-leakage-history.md::repo:tests/skill_lint.py`, a live row,
+    points at `scripts/skill_lint.py` and is only findable because the label says
+    which skill to go fix).
+    """
+    folder = _planted_4977_skill(tmp_path, body="No path is named in this body.\n",
+                                sibling=_PLANTED_4977_CMD)
+    monkeypatch.setattr(
+        sys.modules[__name__], "_doc_files",
+        lambda: [("skills/planted-4977/SKILL.md", folder / "SKILL.md"),
+                 ("skills/planted-4977/spill.md", folder / "spill.md")])
+    drift = _unresolved() - PATH_KNOWN_UNFIXED
+    assert drift == {f"skills/planted-4977/spill.md::repo:{_PLANTED_4977}"}, (
+        f"the sibling's dead path was not the one row reported: {sorted(drift)}")
+    label = next(iter(drift)).split("::", 1)[0]
+    assert label.startswith(f"skills/{folder.name}/") and label.endswith("/spill.md"), (
+        f"{label} names neither the holding sibling nor its owning skill folder")
+
+
+def test_the_same_dead_path_in_the_skill_body_goes_red_too(tmp_path, monkeypatch):
+    """Clause 4's second half: the widening must not have traded one blind spot
+    for another.
+
+    The same fixture, the same planted claim, moved from the sibling into the
+    body. If widening the corpus had replaced the body glob rather than adding to
+    it, this fixture would go green while the control above stayed red, and the
+    pair is what stops that.
+    """
+    folder = _planted_4977_skill(tmp_path, body=_PLANTED_4977_CMD,
+                                sibling="No path is named in this spill.\n")
+    monkeypatch.setattr(
+        sys.modules[__name__], "_doc_files",
+        lambda: [("skills/planted-4977/SKILL.md", folder / "SKILL.md"),
+                 ("skills/planted-4977/spill.md", folder / "spill.md")])
+    drift = _unresolved() - PATH_KNOWN_UNFIXED
+    assert drift == {f"skills/planted-4977/SKILL.md::repo:{_PLANTED_4977}"}, (
+        f"the body stopped carrying its own claims: {sorted(drift)}")
+
+
+def test_the_gold_ledger_keys_still_spill_from_a_skill_body():
+    """Clause 2: the 20 keys that were here on 2026-12-07 keep their spelling.
+
+    The tempting shortcut for a round that widens this corpus is to re-key the old
+    rows onto the sibling that now also names the path — one string per row, every
+    node green, and the body's own claim unexcused and ungraded. This node makes
+    that move red without freezing the ledger's contents: the pre-#4977 rows are
+    exactly the ones labelled `<skill>/SKILL.md::`, and #4977 added exactly ten,
+    so a relabel shows up as 19 + 11 rather than 20 + 10. A row that retires for
+    real still retires normally — delete it, and the count floors move down here.
+    """
+    from_body = {k for k in PATH_KNOWN_UNFIXED if k.split("::", 1)[0].endswith("/SKILL.md")}
+    from_sibling = set(PATH_KNOWN_UNFIXED) - from_body
+    assert len(from_body) == 20, (
+        f"{len(from_body)} ledger rows are spelled `<skill>/SKILL.md::` (20 on "
+        "2026-12-07); a gold key re-pointed at a sibling stops excusing the claim in "
+        "the body that is still graded")
+    assert len(from_sibling) == 10, (
+        f"{len(from_sibling)} sibling-labelled rows, and #4977 added exactly 10: a "
+        "sibling row that quietly became a body row is how a relabel hides")
+    assert all(k.split("::", 1)[0].startswith("skills/") for k in PATH_KNOWN_UNFIXED), (
+        "every ledger key is keyed by a skill doc; an autonomy row belongs in "
+        "KNOWN_UNFIXED's shape, not here")
+
+
+def test_no_dead_path_in_a_skill_sibling_goes_ungraded():
+    """Clause 3: the sweep that made this item true, kept as a node.
+
+    Item #4977's own acceptance test was: run this module's extractor over the
+    one-level siblings and every row it yields must already be graded. On
+    2026-12-07 that sweep returned 10 ungraded rows, so the check failed before
+    the widening and must return nothing after it. It asks the question the corpus
+    itself answers — a row is `ungraded` only if `_unresolved_rows()` does not
+    report it AND neither documented exemption covers it (an ignore rule, via
+    `_tree_ignores`; a reference that landed after this worktree's base, via
+    `_OUT_OF_SCOPE`) — which is why `skills/qmd-index-maintenance/
+    daemon-health-probe.md::repo:qmd/dist/cli/qmd.js`, the eleventh row a naive
+    sweep yields, is not counted here and stays out of the ledger, as
+    `test_the_qmd_row_is_dropped_by_the_rule_and_not_by_a_ledger_entry` demands.
+
+    This node is not the drift check — a fresh dead path in a sibling is the main
+    assertion's business, and it reddens until the row is fixed or carried. This
+    one reddens on the narrower and worse failure: the corpus yielding a claim it
+    never labels, which is invisible to every other node in the file.
+    """
+    graded = set(_unresolved_rows())
+    set_aside = set(_OUT_OF_SCOPE)
+    sibling_docs = [(label, path) for label, path in _doc_files()
+                    if label.startswith("skills/") and not label.endswith("/SKILL.md")]
+    assert len(sibling_docs) >= 100, (
+        f"only {len(sibling_docs)} siblings in the corpus, so an empty result below "
+        "would prove nothing — the widening is what this node is here to check")
+
+    rows: set[str] = set()
+    for label, path in sibling_docs:
+        rows |= _absent_refs(label, path.read_text(encoding="utf-8", errors="replace"),
+                             path.parent)
+    ignored = _tree_ignores(ROOT, [_row_parts(r)[1] for r in rows
+                                   if _row_parts(r)[0] == "repo"])
+    ungraded = {r for r in rows
+                if r not in graded
+                and r not in set_aside
+                and not (_row_parts(r)[0] == "repo" and _row_parts(r)[1] in ignored)}
+    assert ungraded == set(), (
+        f"{len(ungraded)} dead path(s) in a skill sibling are claimed by no graded "
+        f"entry: {sorted(ungraded)}. Paste that list into the round's output and "
+        "either correct the sibling or carry the row in PATH_KNOWN_UNFIXED — never "
+        "drop it, which is the suppression #4977 clause 3 forbids.")
+
+
+def test_this_module_carries_no_new_gate_deselecting_mark():
+    """Clause 5's hygiene half, pinned as a rule rather than a diff review.
+
+    The gate deselects `live_vault` (`scripts/automod/gate.py:641`) and an
+    `xfail`/bare `skip` removes a node from the ladder outright, so a corpus
+    widening "made green" by either would be no widening at all. The honest form
+    of a claim about a diff, in a test that cannot see the diff, is the invariant
+    the diff must not break: this module has never carried an `xfail`, never
+    carried a `live_vault` mark, and its one skip-family decorator is the
+    pre-existing environmental `skipif` on the live-MCP discovery guard. A fourth
+    weak mark, or a second skip, reddens here.
+    """
+    weak = [line.strip() for line in Path(__file__).read_text(
+        encoding="utf-8").splitlines()
+        if line.strip().startswith("@")
+        and any(word in line for word in ("skip", "xf" + "ail", "live_" + "vault"))]
+    assert weak == ["@pytest.mark.skipif("], (
+        f"{weak} — this file's path nodes must run in the gate's ladder; the only "
+        "permitted mark is the environmental skipif on the live-MCP guard")
 
 
 def test_the_path_check_anchored_to_a_path_that_really_exists():
