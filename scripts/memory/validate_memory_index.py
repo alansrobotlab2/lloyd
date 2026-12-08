@@ -224,6 +224,45 @@ def check(root: Path, *, ceiling: int, mode: str = "full",
             errors.append(f"topic file {p.name} is {tb:,} B, over the "
                           f"{topic_bound:,} B topic ceiling")
 
+    # The mis-rooted topic directory (#4989). The scan above walks `root/memory`, which is
+    # the only topic root a loader reads — `app/memory_ceiling.MEMORIES_DIR /
+    # TOPICS_SUBDIR`, i.e. `<vault>/lloyd/memory/<slug>.md`. A writer that names the vault
+    # path literally instead lands the same note at `<vault>/memory/topics/<slug>.md`: the
+    # identical path minus the `lloyd/` segment, plus a `topics/` segment that exists NOWHERE
+    # in the loader. Such a file is invisible to every instrument this repo has — the scan
+    # above never sees it, `scripts/util/orphan_topic_findings.py` reads `lloyd/memory`
+    # through git, and `app/memory_ceiling._topic_file_name()` compares against the loader's
+    # realpath, so no ceiling, slug rule or ledger bound applies to it either. The cost so far
+    # is a hand deletion, twice in six days: `4c448d17b` (2026-12-01, #4760), then vault
+    # `b73362798` wrote one again (autonomy-data-pipeline, 2026-12-04, +53 lines), then
+    # `4dcc27618` (#4942, 2026-12-06) deleted it. So the recurrence is reported the night it
+    # happens, by the instrument that already runs nightly.
+    #
+    # `root.parent / TOPICS_SUBDIR / "topics"`, not a new constant: the mis-root IS this path
+    # with `lloyd/` dropped, so deriving it from the same segment the loader uses is what
+    # keeps the two in step if `TOPICS_SUBDIR` ever moves.
+    #
+    # A filesystem glob over `*.md`, NOT a git read. `git ls-files memory/topics/` is the check
+    # a human reaches for and it is not evidence of absence: after #4942's delete the directory
+    # is still there on disk, untracked and empty, and git has no representation for an empty
+    # directory — so that command prints nothing about a root that is one write away from being
+    # populated again. And an arm that reported the DIRECTORY's existence would be red on the
+    # live vault tonight over a directory holding nothing, which is how a real detector gets
+    # grandfathered into silence; the unit reported is a file.
+    stale_dir = root.parent / mc.TOPICS_SUBDIR / "topics"
+    stale = sorted(stale_dir.glob("*.md")) if stale_dir.is_dir() else []
+    report["stale_topic_files"] = len(stale)
+    for p in stale:
+        # One finding per file, each naming its own path: an aggregated line would leave the
+        # operator to find them, and this arm's whole job is to name a file nobody can see.
+        # Both spellings are printed — vault-relative (what a human deletes) and absolute (what
+        # a script unlinks) — because the root is a `--root` argument, not a constant.
+        errors.append(
+            f"topic file {p.relative_to(root.parent)} ({p}) sits under {stale_dir}, which no "
+            f"loader reads: topic files live in {tdir / (p.name)} "
+            f"(app/memory_ceiling.MEMORIES_DIR / TOPICS_SUBDIR). Delete this copy or move it "
+            f"under {tdir}/ and add an index line ending → topics/{p.stem}")
+
     linked = links(text)
     report["links"] = len(linked)
     for slug in sorted(set(linked)):
