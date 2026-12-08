@@ -10860,14 +10860,40 @@ def test_the_watch_tier_paragraph_spells_the_split_the_two_tables_count():
 #: Membership here buys a probe a grader only on the `-m live_vault` path, because the single
 #: consumer below carries that mark and the default expression deselects it — which is the
 #: marker's stated price, not an accident, and is why joining the set is worth doing one id at a
-#: time with the vault run named as the evidence rather than as a sweep.
-#: The other members cannot join yet:
-#: measured 2026-12-02 over `~/obsidian/autonomy/`, #93's write artefact and #97's read
-#: appear in the doc's cell but not in their task file, and #99 #105 #107 #109 #113 each
-#: carry a prohibition the pinned probe does not quote verbatim. Joining is therefore a
-#: per-id act of reading, which is why this is a set and not a comprehension over
-#: `WATCH_JOBS`.
-PROVENANCE_GRADED_WATCH_IDS = frozenset({112, 117})
+#: time with the vault run named as the evidence rather than as a sweep. Fourteen more joined on
+#: 2026-12-07 (#4988) and that rule is what made the join safe to make: each was measured by
+#: itself — that id alone added to the set, the node re-deriving its four probes from its own
+#: task file — so the sixteen below are sixteen readings with one per-id run behind each, not
+#: one sweep over `WATCH_JOBS`.
+#: Six members cannot join, measured 2026-12-07 over `~/obsidian/autonomy/` by adding each id
+#: alone to this set and running the node below. Their divergences are not all one kind, so
+#: each names its failing probe and the task file that probe must be a phrase of, and the next
+#: reader re-runs one measurement instead of re-typing a claim:
+#: #93 artefact 'backlog draft', absent from `93-step-conformance-replay.md`;
+#: #97 read 'automod ledger', absent from `97-landed-outcomes-daily-record.md`;
+#: #99 prohibition '`Write` or `Edit`' from `99-supply-chain-inventory-regen.md`, #107
+#: prohibition 'never add `--ledger`' from `107-scheduled-ceiling-flip-gate-daily-record.md`
+#: and #109 prohibition 'never add `--out`' from `109-behaviour-exhibit-daily.md`;
+#: #113 parts twice over, its read probe 'workers.db' AND its prohibition 'never pass
+#: `--days`' both absent from `113-funnel-census-weekly.md` — a per-id run reports only the
+#: read, because the node's loop stops at the first failure, which is why this line names both.
+#: All six agree with their file on `frequency:`, so it is the probe wording that keeps them
+#: out and never the cadence. Joining is therefore a per-id act of reading, which is why this
+#: is a set and not a comprehension over `WATCH_JOBS`.
+#: #105 joined, which grades its cadence two ways on purpose: off `check_health_census.CADENCE`
+#: by `test_watch_105_cadence_is_the_module_not_its_frozen_field`, the surface its `command:`
+#: actually runs and the reason the note beside `WATCH_JOBS[105]` gives, and off its task file's
+#: `frequency:` field by the node below. The two agree today; if the field is hand-typed away
+#: from the module again this node is the red that says so, and that extra witness is the cost
+#: #4988 took on rather than leave the row graded off the module alone.
+#: What grades these lines is a reader, and what grades the set runs one way only: an id whose
+#: probes no longer trace cannot be a member, because the node below reddens on it, while an id
+#: DELETED from this frozenset reddens nothing — the node re-derives the members it is handed
+#: and never asks whether another §Watch row is missing from them. Measured that way on
+#: 2026-12-07: the set reduced to {112, 117} still passed, and each of the six above added
+#: alone failed on its own probe. So the sixteen below are the half a run checks and the six
+#: names are the half a reader checks, which is the price of a set that is not a comprehension.
+PROVENANCE_GRADED_WATCH_IDS = frozenset({91, 92, 94, 95, 96, 100, 101, 102, 103, 105, 106, 112, 114, 115, 116, 117})
 
 
 @live_vault
