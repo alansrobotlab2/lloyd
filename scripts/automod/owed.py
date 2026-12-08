@@ -1093,11 +1093,11 @@ hold_note = _hold_note
 # for a reader to notice it. The routes, named by symbol because the line numbers under
 # them move (`backlog.py`, this commit):
 #
-#   * the landing sweep's `_close_settled_items` `if close:` hold — :5207;
-#   * the member-fold in that same sweep — :5270;
-#   * `desired_statuses`' met-landing branch — :6148;
+#   * the landing sweep's `_close_settled_items` `if close:` hold — :5285;
+#   * the member-fold in that same sweep — :5348;
+#   * `desired_statuses`' met-landing branch — :6226;
 #   * `record_verdict`'s RETIRING branch, which reaches `done` on a `stale`/
-#     `already_done` triage with no landing and no sha behind it at all — :7947.
+#     `already_done` triage with no landing and no sha behind it at all — :8025.
 #
 # The first three are the met-landing routes `hand_run_pending`'s docstring enumerates
 # beside this one; the retiring branch is a fourth road, and the only thing it asks of
@@ -1112,8 +1112,8 @@ hold_note = _hold_note
 # unguarded met-landing routes (50 came through owed-check), and 296 of those 448 named
 # a step no OPEN item names today, so a widened guard would have held 296 met-landing
 # closes in one month. And a held met-landing does not rest; it goes back to work:
-# `desired_statuses` answers it `out[iid] = ("draft", …)` at :6150, reached from the
-# `hand_run_pending` call at :6148, which returns the item to the pool the dispatcher
+# `desired_statuses` answers it `out[iid] = ("draft", …)` at :6228, reached from the
+# `hand_run_pending` call at :6226, which returns the item to the pool the dispatcher
 # serves. That is what made it a capability removed, not a caution added — and it is
 # also why #3017 is not the precedent to copy: that widening followed a death measured
 # on the sweep's OWN route (#2998), while #3812 and #4008/#4009 are owed-check's route
@@ -1121,7 +1121,7 @@ hold_note = _hold_note
 #
 # Three pieces of evidence would re-open it, and all three are rows rather than
 # opinion: one `owed_check` row with a non-empty `result.carrier_guard` counted over
-# `promotions.jsonl` AND its monthly rotations (`_ledger_rows_merged`, :2620, is the
+# `promotions.jsonl` AND its monthly rotations (`_ledger_rows_merged`, :2698, is the
 # reader that sees rolled-off rows — the live file alone under-counts, and the key is
 # written EMPTY on an ordinary pass, so a non-empty list is a refusal and never an
 # absence); or a rotation surfaced by `ledger_rows_merged` whose refused step is also
@@ -1171,7 +1171,7 @@ def _cites_item(text: str, item_id: int) -> bool:
 
 def _item_id_of_path(path: Path | None) -> int | None:
     """The id an item file's name carries, by `load_item`'s own pattern
-    (`backlog.py:2386`), so the guard needs no second parse of the file."""
+    (`backlog.py:2464`), so the guard needs no second parse of the file."""
     if path is None:
         return None
     # `path.name`, not the whole path: `load_item` matches the item file's NAME, and

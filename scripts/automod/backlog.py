@@ -2043,9 +2043,63 @@ def orphan_stale_amendments(item_id: int, round_id: str) -> list[int]:
 
 
 def last_graded_review(ledger: Path, round_id: str) -> dict | None:
+    """The one round's own last graded review, and nothing item-wide (#860).
+
+    `amend_clause`'s third arm needs an item's PRIOR round's verdict, and it gets it
+    from `resumed_prior_review` below — a separate lookup — rather than from here, so
+    this stays the round-scoped read the pinned claim at
+    `tests/test_review_transport.py:483` demands.
+    """
     rows = [d for d in _ledger_events(ledger, "review", require_item=False)
             if str(d.get("round_id") or "") == str(round_id) and d.get("ok")]
     return rows[-1] if rows else None
+
+
+def _clause_verdicts(review: dict | None) -> dict[int, str]:
+    """One review row's clause index -> verdict."""
+    return {int(c.get("clause") or 0): str(c.get("verdict") or "")
+            for c in ((review or {}).get("clauses") or []) if isinstance(c, dict)}
+
+
+def resumed_round_of(ledger: Path, round_id: str) -> str:
+    """The round id whose branch `round_id` was opened resuming, or "".
+
+    A resume is readable from the ledger alone: `round.start` names the branch it
+    cut the worktree from as `automod/<prior round id>` and copies it onto the
+    `round_start` row. Three readings are refused here rather than one key trusted,
+    because the key is written on EVERY start that was given a `from_branch`
+    (`round.py:229-231`): a name equal to the round's own `automod/<this round>` is
+    the case `round.py:100` skips the resume for, and `from_branch_conflict` /
+    `from_branch_missing` mean the worktree is FRESH — none of those three carries
+    the prior commit's content, which is the only reason a verdict spoken to the
+    prior round should bind this one (#4992).
+    """
+    rows = [d for d in _ledger_events(ledger, "round_start", require_item=False)
+            if str(d.get("round_id") or "") == str(round_id)]
+    if not rows:
+        return ""
+    row = rows[-1]
+    branch = str(row.get("from_branch") or "")
+    if not branch or row.get("from_branch_conflict") or row.get("from_branch_missing"):
+        return ""
+    src = branch[len("automod/"):] if branch.startswith("automod/") else branch
+    return "" if src == str(round_id) else src
+
+
+def resumed_prior_review(ledger: Path, item_id: int, round_id: str) -> tuple[str, dict | None]:
+    """`(prior round id, its last graded review)` for a resumed round, else `("", None)`.
+
+    The item scoping is `review_events_for_item`'s own: a row only reaches here if
+    that round belongs to THIS item, so a prior round's verdict on some other
+    item's clause cannot open this one. `ok` is required for the same reason
+    `last_graded_review` requires it — a grader that failed to run graded nothing.
+    """
+    src = resumed_round_of(ledger, round_id)
+    if not src:
+        return "", None
+    rows = [d for d in review_events_for_item(ledger, int(item_id))
+            if str(d.get("round_id") or "") == src and d.get("ok")]
+    return src, (rows[-1] if rows else None)
 
 
 def _write_item(path: Path, fm: dict, body: str) -> None:
@@ -2092,18 +2146,21 @@ def amend_clause(item_id: int, clause: int, text: str, reason: str, *,
                  round_id: str, ledger: Path | None = None) -> dict:
     """Replace one acceptance clause the review rung judged unsatisfiable.
 
-    Refuses (ValueError) for a clause the last graded review of `round_id`
-    did not mark `unsatisfiable`, an index off the list, empty text or
-    reason, or a clause already amended and awaiting ratification. Returns
-    the amendment record, state `pending`.
+    Refuses (ValueError) for a clause no admitted review marked `unsatisfiable`, an
+    index off the list, empty text or reason, or a clause already amended and
+    awaiting ratification. Returns the amendment record, state `pending`.
 
-    One clause needs no grading to be amendable: a stored row that is nothing but
-    a placeholder sentinel word (`clause_is_placeholder`) states no condition any
-    diff could satisfy, which is the very defect the route exists for, so the arm
-    that opens on the grader's word cannot also be the only way to repair a
-    sentinel the grader graded as `partial` instead. The record's `basis` names
-    which of the two doors opened, and the next review still ratifies or refuses
-    the new text like any other amendment (#4951).
+    The second door decides from the STORED TEXT: a stored row that is nothing but a
+    placeholder sentinel word (`clause_is_placeholder`) states no condition any diff
+    could satisfy, which is the very defect the route exists for, so the arm that
+    opens on the grader's word cannot also be the only way to repair a sentinel the
+    grader graded as `partial` instead. The third door is the resumed round's: when
+    THIS round was opened resuming another round's branch (`resumed_round_of`, so the
+    worktree carries that round's commit) and that round's last graded review of THIS
+    item marked the same clause index `unsatisfiable`, the amendment is admitted even
+    though this round's own grader used another word for the identical clause. The
+    record's `basis` names which of the three doors opened, and the next review still
+    ratifies or refuses the new text like any other amendment (#4951, #4992).
 
     An item whose front matter holds no clauses is seeded from the source the
     grader itself read — `acceptance_clauses_of` over the confirmed triage
@@ -2154,9 +2211,8 @@ def amend_clause(item_id: int, clause: int, text: str, reason: str, *,
         # here would be a claim about a review this lookup cannot see.
         raise ValueError(f"item #{item_id} is confirmed on the vault surface and {round_id!r} "
                          f"has no graded code review: {VAULT_NO_AMENDMENT_ROUTE}")
-    verdicts = {int(c.get("clause") or 0): str(c.get("verdict") or "")
-                for c in ((review or {}).get("clauses") or []) if isinstance(c, dict)}
-    # Two ways in, one lock. The grader's word `unsatisfiable` is the general door;
+    verdicts = _clause_verdicts(review)
+    # Three ways in, one lock. The grader's word `unsatisfiable` is the general door;
     # the second decides from the STORED TEXT, because a clause that is nothing but
     # a sentinel word states no condition for any diff whatever the grader called
     # it, and waiting for that word is what made the repair unreachable. #4951 is
@@ -2166,18 +2222,40 @@ def amend_clause(item_id: int, clause: int, text: str, reason: str, *,
     # `partial`, the token `unsatisfiable` appeared nowhere in that gate.json, and
     # the one tool built to replace a sentinel refused to replace one.
     sentinel = clause_is_placeholder(clauses[idx - 1])
+    prior_rid, prior_review = "", None
     if verdicts.get(idx) != "unsatisfiable" and not sentinel:
-        raise ValueError(f"the review rung has not judged clause {idx} unsatisfiable in round "
-                         f"{round_id}; only a clause the grader marked unsatisfiable may be amended")
+        # The third door, and it is narrow on purpose. The rung may issue its amend
+        # instruction from a verdict the PRIOR round's review recorded (`gate.py`'s
+        # `contract_refusal` reads any clause graded `unsatisfiable`, and a resumed
+        # round reads the instruction off the round directory it inherited), yet
+        # until #4992 this door could not hear that verdict: the implementer that
+        # obeyed was refused, and the item went to `review_escalated` with the
+        # amendment it was told to make still unreachable. Admitting it costs the
+        # narrow door nothing it exists to catch, because what makes the prior
+        # verdict this round's business is the commit: only a round opened from the
+        # prior branch is grading the same file blob, and an implementer still
+        # cannot rewrite its own contract on its own grader's soft label — a first
+        # `partial`/`unmet` with no `unsatisfiable` on the item anywhere still
+        # refuses, on the same wording, naming the same round.
+        prior_rid, prior_review = resumed_prior_review(ledger, item_id, round_id)
+        if _clause_verdicts(prior_review).get(idx) != "unsatisfiable":
+            raise ValueError(f"the review rung has not judged clause {idx} unsatisfiable in round "
+                             f"{round_id}; only a clause the grader marked unsatisfiable may be "
+                             f"amended")
     if any(int(a.get("clause") or 0) == idx for a in pending_amendments(fm)):
         raise ValueError(f"clause {idx} is already amended and awaiting the next review")
     stamp = now_stamp()
     old = clauses[idx - 1]
     clauses[idx - 1] = text
     fm["acceptance_clauses"] = clauses
-    basis = ("review judged it unsatisfiable" if verdicts.get(idx) == "unsatisfiable"
-             else f"its stored text was the placeholder sentinel {old!r}, which states no "
-                  f"condition any diff can satisfy")
+    own = verdicts.get(idx)
+    basis = (
+        f"round {prior_rid}, whose branch this round resumed, judged it unsatisfiable "
+        f"while this round's own review "
+        f"{('graded it ' + own) if own else 'has graded nothing yet'}" if prior_rid else
+        ("review judged it unsatisfiable" if own == "unsatisfiable"
+         else f"its stored text was the placeholder sentinel {old!r}, which states no "
+              f"condition any diff can satisfy"))
     rec = {"clause": idx, "was": old, "now": text, "reason": reason,
            "round_id": str(round_id), "at": stamp, "state": "pending", "basis": basis}
     fm[AMENDMENTS_KEY] = list(fm.get(AMENDMENTS_KEY) or []) + [rec]

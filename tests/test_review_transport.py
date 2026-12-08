@@ -459,6 +459,279 @@ def _unsat_review(rid, item_id, clause):
     _review(rid, item_id, head="h" * 40, clauses={clause: "unsatisfiable"})
 
 
+def _implement(item_id, rid):
+    """The row `review_events_for_item` needs to attribute a round to an item."""
+    S.append_event({"event": "backlog_implement", "item_id": item_id, "phase": "finished",
+                    "round_id": rid, "stop_reason": "stop", "num_turns": 5}, path=S.LEDGER_PATH)
+
+
+def _round_start(rid, *, item_id=None, **extra):
+    row = {"event": "round_start", "round_id": rid, "base": "b" * 40}
+    if item_id:
+        row["item_id"] = int(item_id)
+    S.append_event({**row, **extra}, path=S.LEDGER_PATH)
+
+
+def _resume_of(item):
+    """The round id each #4992-clause-2 negative opens under."""
+    return {4993: "SM_none", 4994: "SM_wrong", 4995: "SM_self",
+            4996: "SM_conflict", 4997: "SM_missing"}[item]
+
+
+# ── a resumed round inherits the amendment its prior round was told to make ─
+#
+# #4992, measured on #4988 across two rounds and one byte-identical file
+# (`tests/test_autonomy_jobs_doc_claims.py` is blob c2cb97b9bd59ad94d2c3eccf6f045f0f9ae59513
+# at both a20024825 and ac45fda72). Round SM_20261208_074120's last graded review
+# booked clause 4 `unsatisfiable` and its rung told the round to amend it with
+# `automod_amend_clause`; that turn died on `turn_timeout` without amending. The
+# round that followed, SM_20261208_084458, was opened `from_branch=automod/SM_20261208_074120`
+# — same commit content, new head after the rebase — and graded the same clause
+# `partial`. The door asked only for THIS round's word, refused naming the round
+# that was never told anything, and the item ended in `review_escalated` at
+# 2026-12-08T09:09:01Z with its unattended attempts spent.
+#
+# The asymmetry is the defect: the rung may speak from the prior round's verdict
+# (`gate.py` builds the amend instruction off any clause graded `unsatisfiable`)
+# while the door could not hear it. The third arm below admits exactly one thing —
+# the resumed round, the same item, the same clause index.
+
+def test_a_resumed_round_amends_the_clause_its_prior_round_was_told_to_amend(isolated):
+    """#4992 clause 1: the replay of the #4988 sequence."""
+    path = write_item(isolated, 4988, clauses=["clause a", "clause b", "clause c", "clause d",
+                                               "clause e"])
+    for rid in ("SM_20261208_074120", "SM_20261208_084458"):
+        _implement(4988, rid)
+    _round_start("SM_20261208_084458", item_id=4988,
+                 from_branch="automod/SM_20261208_074120", rebased_onto="e" * 40)
+    _review("SM_20261208_074120", 4988, head="a2002482" + "0" * 32,
+            clauses={1: "met", 2: "met", 3: "met", 4: "unsatisfiable", 5: "met"})
+    _review("SM_20261208_084458", 4988, head="ac45fda7" + "0" * 32,
+            clauses={1: "met", 2: "met", 3: "met", 4: "partial", 5: "met"})
+    want = "the header comment names only divergences whose kind is stated in the table"
+    rec = B.amend_clause(4988, 4, want, "no node grades comment prose, so no diff can meet it",
+                         round_id="SM_20261208_084458")
+    assert rec["state"] == "pending" and rec["clause"] == 4
+    assert rec["round_id"] == "SM_20261208_084458", "recorded under THIS round, settled by its next review"
+    assert rec["was"] == "clause d" and rec["now"] == want
+    assert "SM_20261208_074120" in rec["basis"], rec["basis"]
+    assert "unsatisfiable" in rec["basis"] and "partial" in rec["basis"], rec["basis"]
+    fm = _fm(path)
+    assert fm["acceptance_clauses"] == ["clause a", "clause b", "clause c", want, "clause e"]
+    assert B.pending_amendments(fm) == [rec]
+    log = fm["activity_log"][-1]
+    assert "amended clause 4" in log and "SM_20261208_074120" in log
+    assert f"round SM_20261208_084458 amended clause 4 ({rec['basis']}" in log
+
+
+def test_a_resumed_round_can_amend_before_its_own_review_has_run(isolated):
+    """The first refusal in the real case fired at ~08:5xZ, before SM_20261208_084458
+    had a review row of its own at all (its only row is ts 1796720689, 09:04Z). A
+    round obeying the instruction it was handed must not need its own grading first."""
+    path = write_item(isolated, 4989, clauses=["clause a", "clause b", "clause c", "clause d"])
+    for rid in ("SM_p", "SM_c"):
+        _implement(4989, rid)
+    _round_start("SM_c", item_id=4989, from_branch="automod/SM_p")
+    _unsat_review("SM_p", 4989, 4)
+    assert B.last_graded_review(S.LEDGER_PATH, "SM_c") is None
+    rec = B.amend_clause(4989, 4, "clause d, narrowed", "no grader can cite a node for it",
+                         round_id="SM_c")
+    assert rec["state"] == "pending" and "SM_p" in rec["basis"]
+    assert _fm(path)["acceptance_clauses"] == ["clause a", "clause b", "clause c",
+                                               "clause d, narrowed"]
+
+
+def test_a_resumed_round_writes_the_resume_the_amender_can_read(monkeypatch, tmp_path, isolated):
+    """The two halves of the third arm live in different modules: `round.start`
+    writes the `round_start` row and `amend_clause` reads it. This drives the real
+    `start()` over a resume — a branch that exists, a rebase that succeeds, the old
+    branch deleted — so the key the door trusts is the one that is actually
+    written, not one the test invented."""
+    path = write_item(isolated, 5011, clauses=["clause a", "clause b", "clause c", "clause d"])
+    _implement(5011, "SM_PRIOR")
+    _unsat_review("SM_PRIOR", 5011, 4)
+    monkeypatch.setattr(S, "ensure_dirs", lambda: None)
+    monkeypatch.setattr(S, "require_enabled", lambda *a, **k: None)
+    monkeypatch.setattr(S, "is_halted", lambda: False)
+    monkeypatch.setattr(S, "is_broken", lambda: False)
+
+    class _Lock:
+        def __init__(self, **k): pass
+        def acquire(self): return self
+        def release(self): pass
+    monkeypatch.setattr(S, "Lock", _Lock)
+    monkeypatch.setattr(W, "dirty_paths", lambda repo=None: [])
+    monkeypatch.setattr(W, "prune", lambda repo=None: None)
+    monkeypatch.setattr(W, "prune_orphans", lambda repo=None: [])
+    monkeypatch.setattr(W, "branch_exists", lambda repo, branch: True)
+    monkeypatch.setattr(W, "create_from_branch", lambda rid, branch, repo=None: tmp_path / "wt")
+    monkeypatch.setattr(W, "rebase_onto", lambda wt, onto, *, upstream=None: (True, "", []))
+    monkeypatch.setattr(W, "delete_branch", lambda repo, branch: True)
+    monkeypatch.setattr(R, "_round_id", lambda: "SM_RESUME")
+    out = R.start("implement #5011", base="a" * 40, item_id=5011,
+                  from_branch="automod/SM_PRIOR")
+    assert out["from_branch"] == "automod/SM_PRIOR" and out["rebased_onto"] == "a" * 40
+    rec = B.amend_clause(5011, 4, "clause d, narrowed", "the prior round's grader called it "
+                                                      "unsatisfiable", round_id="SM_RESUME")
+    assert rec["state"] == "pending" and "SM_PRIOR" in rec["basis"]
+    assert _fm(path)["acceptance_clauses"][3] == "clause d, narrowed"
+
+
+def test_the_prior_verdict_only_opens_the_door_for_a_round_that_resumed_that_branch(isolated):
+    """#4992 clause 2: the resume is what the prior verdict buys, so every other
+    shape of `from_branch` keeps the old refusal, byte for byte, naming THIS round.
+    `round.py` writes the key on EVERY round start — including a resume that
+    conflicted or found no branch, which leaves a FRESH worktree — so a key
+    present is not a resume."""
+    for item, extra in {
+            4993: {},                                        # no from_branch at all
+            4994: {"from_branch": "automod/SM_other"},        # a different round's branch
+            4995: {"from_branch": "automod/SM_self"},         # the round's OWN name
+            4996: {"from_branch": "automod/SM_p", "from_branch_conflict": ["app/x.py"]},
+            4997: {"from_branch": "automod/SM_p", "from_branch_missing": True},
+    }.items():
+        path = write_item(isolated, item, clauses=["clause a", "clause b", "clause c", "clause d"])
+        rid = _resume_of(item)
+        _implement(item, "SM_p")
+        _implement(item, rid)
+        _unsat_review("SM_p", item, 4)
+        _round_start(rid, item_id=item, **extra)
+        with pytest.raises(ValueError) as exc:
+            B.amend_clause(item, 4, "clause d, narrowed", "because", round_id=rid)
+        assert str(exc.value) == (
+            f"the review rung has not judged clause 4 unsatisfiable in round {rid}; "
+            "only a clause the grader marked unsatisfiable may be amended"), item
+        assert not B.pending_amendments(_fm(path))
+        assert _fm(path)["acceptance_clauses"] == ["clause a", "clause b", "clause c", "clause d"]
+
+
+def test_the_look_back_is_per_item_and_per_clause_index(isolated):
+    """#4992 clause 3: a prior `unsatisfiable` opens only its own item's own clause."""
+    # Same item, a different clause index: clause 2 was the unsatisfiable one.
+    write_item(isolated, 5001, clauses=["clause a", "clause b", "clause c", "clause d"])
+    for rid in ("SM_p1", "SM_r1"):
+        _implement(5001, rid)
+    _round_start("SM_r1", item_id=5001, from_branch="automod/SM_p1")
+    _unsat_review("SM_p1", 5001, 2)
+    with pytest.raises(ValueError, match="not judged clause 4 unsatisfiable in round SM_r1"):
+        B.amend_clause(5001, 4, "clause d, narrowed", "because", round_id="SM_r1")
+    # …and the clause the prior round really did call unsatisfiable does open.
+    assert B.amend_clause(5001, 2, "clause b, narrowed", "same defect",
+                          round_id="SM_r1")["clause"] == 2
+    # A prior graded review belonging to a DIFFERENT item does not travel.
+    write_item(isolated, 5002, clauses=["clause a", "clause b", "clause c", "clause d"])
+    write_item(isolated, 5003, clauses=["clause a"])
+    _implement(5003, "SM_p2")            # the resumed round's item was 5003
+    _implement(5002, "SM_r2")            # this round is on 5002
+    _round_start("SM_r2", item_id=5002, from_branch="automod/SM_p2")
+    _unsat_review("SM_p2", 5003, 4)
+    with pytest.raises(ValueError, match="not judged clause 4 unsatisfiable in round SM_r2"):
+        B.amend_clause(5002, 4, "clause d, narrowed", "because", round_id="SM_r2")
+    # Only the PRIOR round's LAST graded review counts. A first `unsatisfiable`
+    # that its own next review walked back to `partial` is not a standing verdict.
+    write_item(isolated, 5004, clauses=["clause a", "clause b", "clause c", "clause d"])
+    for rid in ("SM_p3", "SM_r3"):
+        _implement(5004, rid)
+    _round_start("SM_r3", item_id=5004, from_branch="automod/SM_p3")
+    _review("SM_p3", 5004, head="f" * 40, clauses={4: "unsatisfiable"})
+    _review("SM_p3", 5004, head="g" * 40, clauses={4: "partial"})
+    with pytest.raises(ValueError, match="not judged clause 4 unsatisfiable in round SM_r3"):
+        B.amend_clause(5004, 4, "clause d, narrowed", "because", round_id="SM_r3")
+    # A review row that never graded (`ok` false) is not a grading either.
+    write_item(isolated, 5005, clauses=["clause a", "clause b", "clause c", "clause d"])
+    for rid in ("SM_p4", "SM_r4"):
+        _implement(5005, rid)
+    _round_start("SM_r4", item_id=5005, from_branch="automod/SM_p4")
+    _review("SM_p4", 5005, head="h" * 40, ok=False, blocking=False,
+            clauses={4: "unsatisfiable"})
+    with pytest.raises(ValueError, match="not judged clause 4 unsatisfiable in round SM_r4"):
+        B.amend_clause(5005, 4, "clause d, narrowed", "because", round_id="SM_r4")
+
+
+def test_a_prior_basis_amendment_is_settled_by_this_rounds_next_review(isolated):
+    """#4992 clause 4: the record rides THIS round's id, so ratification keeps the
+    new text and a refusal restores the old — exactly as for an amendment the
+    round's own grader opened."""
+    path = write_item(isolated, 5006, clauses=["clause a", "clause b", "clause c", "clause d"])
+    for rid in ("SM_p5", "SM_r5"):
+        _implement(5006, rid)
+    _round_start("SM_r5", item_id=5006, from_branch="automod/SM_p5")
+    _unsat_review("SM_p5", 5006, 4)
+    _review("SM_r5", 5006, head="h" * 40, clauses={4: "partial"})
+    B.amend_clause(5006, 4, "clause d, narrowed", "prior round said unsatisfiable",
+                   round_id="SM_r5")
+    assert B.settle_amendments(5006, "SM_r5", ratified=True) == [4]
+    fm = _fm(path)
+    assert fm["acceptance_clauses"][3] == "clause d, narrowed"
+    assert fm["clause_amendments"][-1]["state"] == "ratified"
+    # A refusal, on a fresh amendment opened the same way, puts the text back.
+    path2 = write_item(isolated, 5007, clauses=["clause a", "clause b", "clause c", "clause d"])
+    for rid in ("SM_p6", "SM_r6"):
+        _implement(5007, rid)
+    _round_start("SM_r6", item_id=5007, from_branch="automod/SM_p6")
+    _unsat_review("SM_p6", 5007, 4)
+    _review("SM_r6", 5007, head="h" * 40, clauses={4: "partial"})
+    B.amend_clause(5007, 4, "clause d, weakened", "prior round said unsatisfiable",
+                   round_id="SM_r6")
+    assert B.settle_amendments(5007, "SM_r6", ratified=False, note="weaker than the held-out half") == [4]
+    fm = _fm(path2)
+    assert fm["acceptance_clauses"] == ["clause a", "clause b", "clause c", "clause d"]
+    assert fm["clause_amendments"][-1]["state"] == "refused"
+    assert B.pending_amendments(fm) == []
+
+
+def test_a_prior_basis_amendment_buys_no_extra_graded_review(monkeypatch, tmp_path, isolated):
+    """#4992 clause 4, the other half: an unratified one is orphaned like any
+    leftover and cannot lift the two-attempt cap (`:1166`'s guard, this time on an
+    amendment whose basis names a round that is not the gate's own)."""
+    path = write_item(isolated, 5008, clauses=["clause a", "clause b", "clause c", "clause d"])
+    for rid in ("SM_p7", "SM_r7"):
+        _implement(5008, rid)
+    _round_start("SM_r7", item_id=5008, from_branch="automod/SM_p7")
+    _unsat_review("SM_p7", 5008, 4)
+    B.amend_clause(5008, 4, "clause d, narrowed", "prior round said unsatisfiable",
+                   round_id="SM_r7")
+    real_contract = RV.item_contract
+    grade = _grader(UNMET)
+    _arm(monkeypatch, tmp_path, grade=grade, head="c" * 40,
+         prior=[_refusal("a" * 40, 1, "first"), _refusal("b" * 40, 2, "second")])
+    monkeypatch.setattr(RV, "item_contract", real_contract)
+    ok, detail, data = _Gate(5008, ["app/x.py"], tmp_path).rung_review()
+    assert ok is False and data["review_exhausted"] and grade.calls == []
+    fm = _fm(path)
+    assert fm["clause_amendments"][0]["state"] == "orphaned"
+    assert fm["acceptance_clauses"] == ["clause a", "clause b", "clause c", "clause d"]
+
+
+def test_the_narrow_door_still_catches_an_implementer_rewriting_its_own_contract(isolated):
+    """#4992 clause 5: a first-time `partial` with no `unsatisfiable` anywhere on
+    the item still refuses — and the look-back is a SEPARATE lookup, so
+    `last_graded_review` still sees nothing item-wide."""
+    path = write_item(isolated, 5009, clauses=["clause a", "clause b", "clause c", "clause d"])
+    _implement(5009, "SM_solo")
+    _round_start("SM_solo", item_id=5009)
+    _review("SM_solo", 5009, head="h" * 40, clauses={4: "partial"})
+    with pytest.raises(ValueError, match="not judged clause 4 unsatisfiable in round SM_solo"):
+        B.amend_clause(5009, 4, "clause d, narrowed", "because", round_id="SM_solo")
+    # An `unmet` is the same case, and a stored sentinel still opens on the
+    # grader's own `partial` with no prior round on the item at all.
+    _review("SM_solo", 5009, head="i" * 40, clauses={3: "unmet"})
+    with pytest.raises(ValueError, match="not judged clause 3 unsatisfiable in round SM_solo"):
+        B.amend_clause(5009, 3, "clause c, narrowed", "because", round_id="SM_solo")
+    assert _fm(path)["acceptance_clauses"] == ["clause a", "clause b", "clause c", "clause d"]
+    # The separate-lookup claim: the prior round HAS a graded review and this
+    # round resumes it, yet `last_graded_review` still returns None for a round
+    # with no rows of its own (#860, pinned at :483).
+    write_item(isolated, 5010, clauses=["clause a", "clause b", "clause c", "clause d"])
+    for rid in ("SM_p8", "SM_r8"):
+        _implement(5010, rid)
+    _round_start("SM_r8", item_id=5010, from_branch="automod/SM_p8")
+    _unsat_review("SM_p8", 5010, 4)
+    assert B.last_graded_review(S.LEDGER_PATH, "SM_r8") is None, "#860: nothing item-wide"
+    assert B.amend_clause(5010, 4, "clause d, narrowed", "prior round",
+                          round_id="SM_r8")["state"] == "pending"
+
+
 def test_amend_refuses_a_clause_the_reviewer_did_not_call_unsatisfiable(isolated):
     path = write_item(isolated, 600, clauses=["clause a", "clause b"])
     with pytest.raises(ValueError, match="not judged clause 1 unsatisfiable"):
