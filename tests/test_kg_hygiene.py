@@ -951,7 +951,11 @@ def test_the_packet_drops_every_cluster_an_apply_report_says_is_merged(tmp_path)
     """
     graph = _queue_after_an_apply(tmp_path)
 
-    records = kg_hygiene.suffix_review_packet(graph, today=APPLIED_ON)
+    # The packet learned a second subtraction while this node was written (#4998): a
+    # human HOLD ruling. One of this fixture's stand-in canonicals is `Skill System`, a
+    # pair the shipped ruling does hold, and this node is about apply-report subtraction
+    # only - so the ruling axis is switched off here and pinned in its own nodes below.
+    records = kg_hygiene.suffix_review_packet(graph, today=APPLIED_ON, hold_rulings={})
 
     assert len(records) == 12, [r["canonical"] for r in records]
     assert sorted(r["canonical"] for r in records) == sorted(QUEUE_AFTER_APPLY), records
@@ -959,7 +963,8 @@ def test_the_packet_drops_every_cluster_an_apply_report_says_is_merged(tmp_path)
     assert not (named & set(APPLIED_PAIRS)), named & set(APPLIED_PAIRS)
 
     (graph / APPLY_REPORT_NAME).unlink()
-    assert len(kg_hygiene.suffix_review_packet(graph, today=APPLIED_ON)) == 24, \
+    assert len(kg_hygiene.suffix_review_packet(graph, today=APPLIED_ON,
+                                              hold_rulings={})) == 24, \
         "without the report the plans still hold 24; the exclusion is the reports"
 
 
@@ -994,7 +999,7 @@ def test_a_cluster_that_only_lends_its_canonical_name_stays_in_the_packet(tmp_pa
     _apply_report(graph, {"Reviewer": "Reviewer Agent"},
                   name="entity-merges-applied-2026-11-19-20261119T020857Z.json")
 
-    records = kg_hygiene.suffix_review_packet(graph, today=APPLIED_ON)
+    records = kg_hygiene.suffix_review_packet(graph, today=APPLIED_ON, hold_rulings={})
 
     assert len(records) == 12, [r["canonical"] for r in records]
     assert "Reviewer Agent" in [r["canonical"] for r in records], records
@@ -1083,9 +1088,194 @@ def test_an_unreadable_apply_report_never_shrinks_the_queue(tmp_path):
 
     q = kg_hygiene.merge_queue_report(graph, today=APPLIED_ON)
     assert (q["suffix_clusters"], q["suffix_applied"]) == (24, 0), q
-    assert len(kg_hygiene.suffix_review_packet(graph, today=APPLIED_ON)) == 24
+    assert len(kg_hygiene.suffix_review_packet(graph, today=APPLIED_ON,
+                                              hold_rulings={})) == 24
 
     _apply_report(graph, APPLIED_PAIRS, date=None)
     dated = kg_hygiene.merge_queue_report(graph, today=APPLIED_ON)
     assert dated["suffix_applied"] == 12, dated
     assert dated["suffix_applied_on"] == "2026-11-19", dated
+
+
+# ── #4998: the human HOLD ruling is a population, not a rumour ────────────────
+
+#: The ten pairs that were still in the plan set on 2026-12-08 and that Alan ruled HOLD
+#: on 2026-11-09, in the direction the store actually holds them: the SHORT name is the
+#: canonical and the suffixed one is the variant (`Reviewer` <- `Reviewer Agent`), which
+#: is the opposite of the stand-in direction `QUEUE_AFTER_APPLY` uses above. Keyed by the
+#: packet's own join key, `normalize_punct(canonical)`.
+HELD_BY_ALAN = {
+    "autolink": ("Autolink", "Autolink System"),
+    "reviewer": ("Reviewer", "Reviewer Agent"),
+    "s2sauthenticationservice": ("S2S Authentication Service", "S2S Authentication"),
+    "skillsystem": ("Skill System", "Skill"),
+    "youtubecontentpipeline": ("youtube-content pipeline", "youtube-content"),
+    "workerssystem": ("Workers System", "Workers"),
+    "tessl": ("Tessl", "Tessl Agent"),
+    "rig": ("Rig", "rig-agent"),
+    "verifier": ("Verifier", "Verifier Agent"),
+    "planner": ("Planner", "Planner Agent"),
+}
+#: The eleventh cluster in the same plan set, and the only one with no ruling: the gate
+#: approved it on 2026-11-11, after the 2026-11-09 split, so no row in the ruling file
+#: names it and no round may add one. Whether to merge it is Alan's, and it is 27 days
+#: old on RULING_DAY - under the threshold, and therefore the one cluster a person has
+#: actually not decided, printed with no marker at all.
+UNRULED = ("Decider Service", "Decider")
+RULING_DAY = dt.date(2026, 12, 8)
+#: The two approval dates the live plan set carries for these eleven clusters.
+HELD_FIRST_APPROVED = "2026-09-24"
+UNRULED_FIRST_APPROVED = "2026-11-11"
+
+
+def _ruled_queue(tmp_path: Path) -> Path:
+    """The live 2026-12-08 plan set: ten HOLD-ruled clusters plus one unruled.
+
+    Two dated plans, because the ages the packet prints come from the dates in the
+    filenames: the held pairs were first approved on 2026-09-24 (75 days by RULING_DAY,
+    which is the figure the nightly line quoted for four nights) and `Decider Service`
+    on 2026-11-11 (27 days). The newest plan carries all eleven rows, so it is the one
+    that wins the walk, exactly as the live 2026-12-07 pair of plans does.
+    """
+    graph = tmp_path / "memory-graph"
+    graph.mkdir()
+    held = [_pair_row(variant, canonical) for canonical, variant in HELD_BY_ALAN.values()]
+    older = graph / f"entity-merges-{HELD_FIRST_APPROVED}-20260924T160000Z.jsonl"
+    older.write_text("\n".join(json.dumps(r) for r in held) + "\n", encoding="utf-8")
+    newest = graph / f"entity-merges-{UNRULED_FIRST_APPROVED}-20261111T160000Z.jsonl"
+    newest.write_text("\n".join(json.dumps(r)
+                                for r in held + [_pair_row(UNRULED[1], UNRULED[0])]) + "\n",
+                      encoding="utf-8")
+    return graph
+
+
+def test_a_held_pair_is_out_of_the_packet_and_counted_as_held(tmp_path):
+    """Clauses 1 and 2: the packet holds one cluster, prints no OVERDUE, and says where
+    the other ten went.
+
+    Four nightly packets, and four nightly daily-note lines reading "11 gate-approved
+    suffix merge clusters are waiting for a person: 10 of them over 30 days, the oldest
+    75" (`memory/2026-12-05.md:12` through `12-08:12`). Every one of the ten OVERDUE
+    clusters was a pair Alan ruled HOLD on 2026-11-09 with a written reason - a skill
+    versus the run it defines, a mechanism versus the service implementing it, a crate
+    versus the library holding it - and the single cluster that genuinely awaited a
+    ruling, `Decider Service` <- `Decider`, sat at 27 days under the threshold and
+    printed nothing. The alarm asked for ten decisions already made and never named the
+    one not made.
+
+    The counts below are the live figures for 2026-12-08: 11 clusters in the packet then,
+    1 now; `over_threshold` 10 then, 0 now; the oldest WAITING wait 75 days then, 27 now.
+    """
+    graph = _ruled_queue(tmp_path)
+
+    records = kg_hygiene.suffix_review_packet(graph, today=RULING_DAY)
+    assert [r["canonical"] for r in records] == ["Decider Service"], records
+    assert not any(r["overdue"] for r in records), records
+
+    held = kg_hygiene.suffix_held_review_records(graph, today=RULING_DAY)
+    assert sorted(h["key"] for h in held) == sorted(HELD_BY_ALAN), sorted(held)
+    assert held[0]["ruling"]["ruled_on"] == "2026-11-09", held[0]
+    assert held[0]["ruling"]["reason"], "a held record with no reason is an unargued claim"
+
+    path = kg_hygiene.write_suffix_review_packet(graph, today=RULING_DAY)
+    text = path.read_text(encoding="utf-8")
+    assert "10 cluster(s) of this tier are HELD by a human ruling" in text
+    assert "0 cluster(s) of this tier are ALREADY APPLIED" in text
+    assert "OVERDUE" not in text, "no held cluster may carry the stamp it was held for"
+    assert "Decider Service" in text
+    assert text.index("ALREADY APPLIED") < text.index("HELD by a human ruling"), \
+        "the held population belongs beside the applied one, not below the list"
+    # The held rows are listed under their own heading, so a reader can tell a pair that
+    # was ANSWERED from one that went missing - and the ten are not in the waiting list
+    # above it, which is what the count of one record checked.
+    held_section = text.split("## Held by a human ruling")[1]
+    assert len([ln for ln in held_section.splitlines() if ln[:1].isdigit()]) == 10
+    for canonical, variant in HELD_BY_ALAN.values():
+        assert f"`{canonical}`" in held_section, canonical
+        assert f"`{variant}`" in held_section, variant
+    # The held section has to say who ruled and when, or it reads as a filter with no
+    # author - which is how the 2026-11-09 ruling came to be invisible in the first place.
+    assert "2026-11-09" in text
+
+
+def test_the_ages_the_alarm_quotes_are_the_waiting_ages(tmp_path):
+    """Clause 2: waiting, over_threshold, oldest_age_days and oldest_first_approved all
+    come from the unheld population, and `held` is its own number.
+
+    `over_threshold` is the ONLY thing the daily-note line tests (`suffix_queue_note`
+    returns None when it is falsy), so before this split the line's whole trigger was
+    the held population: today it is 10, every one of them answered, and the age it
+    quoted - `oldest_age_days`, 75 - was the wait of a pair whose wait ended on
+    2026-11-09 by definition. The three figures below are the ones the packet of
+    2026-12-08 printed (11 / 10 / 75) and the ones it must print instead (1 / 0 / 27).
+    """
+    graph = _ruled_queue(tmp_path)
+    review = kg_hygiene.suffix_review_summary(graph, today=RULING_DAY)
+    assert review["waiting"] == 1, review
+    assert review["over_threshold"] == 0, review
+    assert review["oldest_age_days"] == 27, review
+    assert review["oldest_first_approved"] == UNRULED_FIRST_APPROVED, review
+    assert review["held"] == 10, review
+    assert review["threshold_days"] == kg_hygiene.SUFFIX_AGE_THRESHOLD_DAYS == 30, review
+
+
+def test_a_ruling_written_beside_the_plans_wins_and_the_shipped_seed_survives(tmp_path):
+    """The two-copy read: the runtime file adds to and overrides the seed, and deleting
+    it never un-holds a pair the seed holds.
+
+    The seed is tracked in the tree because the durable copy the 2026-11-09 record told
+    the operator to keep (`_pipeline/memory-graph/suffix-hold-cache.jsonl`) is not on
+    disk today - it was a scratch file, and scratch is gone. A ruling that lives only in
+    the pipeline directory can be deleted by the retention sweep or an errant apply; one
+    that lives only in the tree cannot be amended by a person working beside the plans.
+    Both are read, the runtime file per key, and neither alone is authoritative.
+    """
+    graph = _ruled_queue(tmp_path)
+    assert "morningbriefing" not in kg_hygiene.suffix_hold_rulings(graph)
+    (graph / kg_hygiene.SUFFIX_RULINGS_FILENAME).write_text(json.dumps(
+        {"rulings": [{"key": "Morning Briefing", "canonical": "Morning Briefing",
+                      "verdict": "hold", "ruled_on": "2026-12-08", "ruled_by": "Alan"}]}),
+        encoding="utf-8")
+    rulings = kg_hygiene.suffix_hold_rulings(graph)
+    assert "morningbriefing" in rulings, "a hand-written key must fold onto the plan's"
+    assert rulings["autolink"]["ruled_by"] == "Alan", "the seed still stands beside it"
+    (graph / kg_hygiene.SUFFIX_RULINGS_FILENAME).unlink()
+    assert kg_hygiene.suffix_review_summary(graph, today=RULING_DAY)["held"] == 10
+
+
+def test_the_shipped_rulings_record_is_the_2026_11_09_ruling_and_no_more():
+    """Clause 5: the record that ships holds a HOLD row for each of the 13 pairs the
+    split ruled HOLD, a row for each of the ten still in the plan, and NO row for
+    `Decider Service` <- `Decider`.
+
+    The 12 pairs the same split ruled APPLY get no row at all: an applied cluster is
+    already subtracted by the sweep's apply report (#4369), and an APPLY row here would
+    be a second owner of a fact the store already records. `Decider Service` was approved
+    on 2026-11-11, two days AFTER the split, so it is unadjudicated and adding a row for
+    it would be this round making a ruling it was explicitly told not to make.
+
+    Keyed by the packet's join key, computed with the sweep's own `normalize_punct`
+    rather than typed by hand, because a mistyped key would silently protect nothing -
+    and the ten clusters whose protection is the whole point of the file.
+    """
+    rulings = kg_hygiene.suffix_hold_rulings()
+    assert len(rulings) == 13, sorted(rulings)
+    for key, (canonical, variant) in HELD_BY_ALAN.items():
+        row = rulings[key]
+        assert row["verdict"] == "HOLD", key
+        assert row["canonical"] == canonical, (key, row)
+        assert row["variant"] == variant, (key, row)
+        assert row["ruled_on"] == "2026-11-09", key
+        assert row["ruled_by"] == "Alan", key
+        assert row["reason"], key
+    assert kg_hygiene.suffix_ruling_key("Decider Service") not in rulings, \
+        "the unruled pair must not be held by a round"
+    # The three HOLD rows that are not in today's packet are here because the split
+    # ruled them and the gate has not re-approved them since; a plan may bring any of
+    # them back, and the ruling must still be there when it does.
+    assert sorted(set(rulings) - set(HELD_BY_ALAN)) == \
+        ["anomalydetection", "planning", "posttraining"], sorted(rulings)
+    source = kg_hygiene.SHIPPED_SUFFIX_RULINGS_PATH
+    assert source.name == kg_hygiene.SUFFIX_RULINGS_FILENAME
+    assert "suffix-safe-split-2026-11-09" in source.read_text(encoding="utf-8"), \
+        "the record has to name the ruling it came from"

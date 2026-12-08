@@ -2162,3 +2162,87 @@ def test_an_aged_but_unapproved_queue_writes_no_daily_note_line(tmp_path):
     bodies2 = [p.read_text(encoding="utf-8")
                for p in (vault2 / "memory").glob("*.md")]
     assert all("SUFFIX_SAFE" not in b for b in bodies2), bodies2
+
+
+# ── #4998: the suffix line in the daily note, and who it is allowed to nag ─────
+
+def _suffix_graph(tmp_path, rows, *, name):
+    """One dated plan file holding `rows`, in the shape a real sweep writes."""
+    graph = tmp_path / "memory-graph"
+    graph.mkdir(exist_ok=True)
+    (graph / name).write_text("\n".join(json.dumps(r) for r in rows) + "\n",
+                              encoding="utf-8")
+    return graph
+
+
+def _suffix_rows(pairs):
+    """SAFE SUFFIX_SAFE plan rows for `(canonical, variant)` pairs.
+
+    `norm_key` comes from the sweep's own `normalize_punct`, the function that minted
+    the key in the live plans and the key the packet joins on - an invented key here
+    would pass against code that could not read a real plan.
+    """
+    np = _kg_hygiene().sweep().normalize_punct
+    out = []
+    for canonical, variant in pairs:
+        out.append({"canonical": canonical, "norm_key": np(canonical),
+                    "variants": [[canonical, 9], [variant, 4]],
+                    "tier": "SUFFIX_SAFE", "status": "SAFE",
+                    "decision": "SUFFIX_JUDGED — every judge: SAME",
+                    "gate": {n: {"decision": "SAME",
+                                 "judges": {"j1": {"verdict": "SAME",
+                                                   "reason": "one thing, two names"}}}
+                             for n in (canonical, variant)}})
+    return out
+
+
+def _hygiene_with_queue(graph, today):
+    """The hygiene dict `compute_hygiene` hands `suffix_queue_note`, built the same way."""
+    kh = _kg_hygiene()
+    return {"merge_queue": {
+        "suffix_review": kh.suffix_review_summary(graph, today=today),
+        "suffix_packet": str(graph / "suffix-review.md"),
+    }}
+
+
+def test_the_daily_note_line_stops_nagging_about_clusters_already_ruled(tmp_path):
+    """Clause 3: the note fires only for clusters no person has ruled, and not at all
+    when the only over-threshold ones are held.
+
+    Four consecutive notes (`memory/2026-12-05.md:12`, `12-06:12`, `12-07:42`,
+    `12-08:12`) each carried "11 gate-approved suffix merge clusters are waiting for a
+    person: 10 of them over 30 days, the oldest 75". All ten were pairs Alan ruled HOLD
+    on 2026-11-09; the note's whole trigger is `over_threshold`, and that tally was
+    being taken over the held population, so the line could only ever fire on decisions
+    that were already made. No separate alarm-side switch was needed or wanted: with
+    the held pairs subtracted upstream, `over_threshold` is 0 and this returns None.
+
+    The second half is the other edge, and the one that must not be lost - a real
+    undecided wait still gets the line, with the real number and the real age.
+    """
+    import datetime as dt
+    today = dt.date(2026, 12, 8)
+    held = [("Reviewer", "Reviewer Agent"), ("Planner", "Planner Agent"),
+            ("Tessl", "Tessl Agent")]
+
+    graph = _suffix_graph(tmp_path, _suffix_rows(held),
+                          name="entity-merges-2026-09-24-20260924T160000Z.jsonl")
+    hygiene = _hygiene_with_queue(graph, today)
+    review = hygiene["merge_queue"]["suffix_review"]
+    assert (review["waiting"], review["over_threshold"], review["held"]) == (0, 0, 3), review
+    assert khr.suffix_queue_note(hygiene) is None, \
+        "three 75-day-old clusters, every one of them ruled HOLD by a person on 2026-11-09"
+
+    # Now the same store with one genuinely undecided pair past the threshold - a
+    # pair this fixture invents, because the point is the mechanism and not the name: the
+    # note has to come back, and it has to count only THAT pair.
+    graph = _suffix_graph(tmp_path, _suffix_rows(held + [("Widget Factory", "Widget")]),
+                          name="entity-merges-2026-10-01-20261001T160000Z.jsonl")
+    hygiene = _hygiene_with_queue(graph, today)
+    review = hygiene["merge_queue"]["suffix_review"]
+    assert (review["waiting"], review["over_threshold"], review["held"]) == (1, 1, 3), review
+    line = khr.suffix_queue_note(hygiene)
+    assert line and line.startswith("1 gate-approved suffix merge clusters are waiting"), line
+    assert "1 of them over 30 days, the oldest 68 days" in line, line
+    assert "first approved 2026-10-01" in line, line
+    assert "3 gate-approved" not in line, "the held count must never reach the note"

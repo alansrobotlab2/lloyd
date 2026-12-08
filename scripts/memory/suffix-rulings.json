@@ -1,0 +1,139 @@
+{
+  "schema": "suffix-rulings-v1",
+  "source": "~/obsidian/backlog/data/suffix-safe-split-2026-11-09.md",
+  "ruled_on": "2026-11-09",
+  "ruled_by": "Alan",
+  "note": "A human verdict on a gate-approved SUFFIX_SAFE cluster. `verdict: HOLD` means do not merge it, and is the state the 2026-11-09 hand-split recorded in prose for 13 of the 25 approved clusters and no machine-readable surface ever carried — so a held pair aged on the same counter as an undecided one and a whole-tier apply would merge it (#4998). Keyed by the sweep's own cluster key, `normalize_punct(canonical)`, which is the join key `suffix_review_packet` already uses. Only HOLD rows live here: an APPLY pair needs no row, because an applied cluster is subtracted by the sweep's apply report (#4369).",
+  "rulings": [
+    {
+      "key": "anomalydetection",
+      "canonical": "Anomaly Detection",
+      "variant": "Anomaly Detection System",
+      "verdict": "HOLD",
+      "ruled_on": "2026-11-09",
+      "ruled_by": "Alan",
+      "split_row": 2,
+      "reason": "Anomaly Detection is the general technique; Anomaly Detection System is one vendor product's claims. Merging folds one product's numbers into a technique."
+    },
+    {
+      "key": "s2sauthenticationservice",
+      "canonical": "S2S Authentication Service",
+      "variant": "S2S Authentication",
+      "verdict": "HOLD",
+      "ruled_on": "2026-11-09",
+      "ruled_by": "Alan",
+      "split_row": 3,
+      "reason": "S2S Authentication Service is the concrete component facing AVEVA Connect; S2S Authentication is the protocol mechanism. A mechanism is not the service that implements it."
+    },
+    {
+      "key": "rig",
+      "canonical": "Rig",
+      "variant": "rig-agent",
+      "verdict": "HOLD",
+      "ruled_on": "2026-11-09",
+      "ruled_by": "Alan",
+      "split_row": 4,
+      "reason": "Rig is the Rust library as a whole; rig-agent is one crate inside that workspace. A crate's default-feature flag is not a fact about the library."
+    },
+    {
+      "key": "youtubecontentpipeline",
+      "canonical": "youtube-content pipeline",
+      "variant": "youtube-content",
+      "verdict": "HOLD",
+      "ruled_on": "2026-11-09",
+      "ruled_by": "Alan",
+      "split_row": 5,
+      "reason": "youtube-content is a skill (skills/youtube-content/SKILL.md); youtube-content pipeline is the workflow that skill runs. A skill definition and the run it defines are two things."
+    },
+    {
+      "key": "planning",
+      "canonical": "Planning",
+      "variant": "Planning System",
+      "verdict": "HOLD",
+      "ruled_on": "2026-11-09",
+      "ruled_by": "Alan",
+      "split_row": 9,
+      "reason": "Planning is the capability/concept area; Planning System is a named component with a defined job list. The component sits inside the concept."
+    },
+    {
+      "key": "planner",
+      "canonical": "Planner",
+      "variant": "Planner Agent",
+      "verdict": "HOLD",
+      "ruled_on": "2026-11-09",
+      "ruled_by": "Alan",
+      "split_row": 10,
+      "reason": "Planner is already an overloaded directory (Sandcastle's planner, Nav2's path planners); Planner Agent is AutoLab's specific agent with its own job queue."
+    },
+    {
+      "key": "posttraining",
+      "canonical": "Post-Training",
+      "variant": "Post-Training Pipeline",
+      "verdict": "HOLD",
+      "ruled_on": "2026-11-09",
+      "ruled_by": "Alan",
+      "split_row": 11,
+      "reason": "Post-Training is the field and process; Post-Training Pipeline is the concrete pipeline that runs the stages. One artifact would be folded into the field it belongs to."
+    },
+    {
+      "key": "skillsystem",
+      "canonical": "Skill System",
+      "variant": "Skill",
+      "verdict": "HOLD",
+      "ruled_on": "2026-11-09",
+      "ruled_by": "Alan",
+      "split_row": 12,
+      "reason": "Skill is the abstract unit; Skill System is Lloyd's own library machinery that stores and consolidates those units. The unit and the system holding the units."
+    },
+    {
+      "key": "workerssystem",
+      "canonical": "Workers System",
+      "variant": "Workers",
+      "verdict": "HOLD",
+      "ruled_on": "2026-11-09",
+      "ruled_by": "Alan",
+      "split_row": 13,
+      "reason": "Workers System is the queue implementation (workers.db, /api/workers/status); Workers is the implementer role in a role-separation pattern. Two different things sharing a word."
+    },
+    {
+      "key": "verifier",
+      "canonical": "Verifier",
+      "variant": "Verifier Agent",
+      "verdict": "HOLD",
+      "ruled_on": "2026-11-09",
+      "ruled_by": "Alan",
+      "split_row": 17,
+      "reason": "Verifier is the verification role in Lloyd's own loop; Verifier Agent's facts belong to another architecture (RSIAgent) plus a generic recommendation."
+    },
+    {
+      "key": "reviewer",
+      "canonical": "Reviewer",
+      "variant": "Reviewer Agent",
+      "verdict": "HOLD",
+      "ruled_on": "2026-11-09",
+      "ruled_by": "Alan",
+      "split_row": 18,
+      "reason": "Reviewer is Lloyd's reviewing subagent; Reviewer Agent mixes its facts with other products' agents (an API-gateway 'centralized brain', a Spec Reviewer Agent, FrontierPhysics)."
+    },
+    {
+      "key": "autolink",
+      "canonical": "Autolink",
+      "variant": "Autolink System",
+      "verdict": "HOLD",
+      "ruled_on": "2026-11-09",
+      "ruled_by": "Alan",
+      "split_row": 19,
+      "reason": "Autolink is the skill (skills/autolink/SKILL.md); Autolink System is the daily vault relinking run that skill describes."
+    },
+    {
+      "key": "tessl",
+      "canonical": "Tessl",
+      "variant": "Tessl Agent",
+      "verdict": "HOLD",
+      "ruled_on": "2026-11-09",
+      "ruled_by": "Alan",
+      "split_row": 24,
+      "reason": "Tessl is the company and platform (tessl.io); Tessl Agent is one product feature of it. Merging the feature into the company attributes one feature's behaviour to its maker."
+    }
+  ]
+}

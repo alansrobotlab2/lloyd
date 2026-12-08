@@ -84,6 +84,13 @@ from app.atomic_io import atomic_write_text
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _invocation import invocation_ledger  # noqa: E402
+# The human ruling on a suffix pair has ONE reader (#4998). The report that tells a
+# person a pair is held and this apply that must not merge it both call
+# `kg_hygiene.suffix_hold_rulings`, so the two surfaces cannot disagree about which
+# pairs are held — which matters because the packet can be wrong without consequence
+# and this apply cannot. `kg_hygiene` loads this module only lazily through
+# `kg_hygiene.sweep()`, so importing it here starts no cycle.
+import kg_hygiene  # noqa: E402
 
 OUT_DIR = PIPELINE_DIR / "memory-graph"
 BASELINE_PATH = OUT_DIR / "graph-baseline.json"
@@ -421,14 +428,25 @@ def decide_merge(
 
 
 def build_plan(edges: list[dict], existing_dirs: set[str],
-               gate=None, allowed_tiers=None) -> dict:
+               gate=None, allowed_tiers=None, hold_rulings=None) -> dict:
     """Compute clusters and classify into a merge plan.
 
     `gate` is an entity_semantic_gate.SemanticGate (or any object with a
     `verdict(a, b) -> {"decision": ...}`); without one, SUFFIX_SAFE clusters go
     to review. `allowed_tiers` restricts which tiers may auto-merge.
+
+    `hold_rulings` maps a folded cluster key to the human ruling that held it (#4998).
+    Left as None it loads the shipped record, which is the durable one, so a caller that
+    never heard of the argument still cannot lose the ruling; `main` passes the shipped
+    record merged with the runtime file beside the plans. A matching SAFE SUFFIX cluster
+    is ANNOTATED, not removed: the plan keeps reporting the gate's own verdict as the
+    gate gave it, and `apply_merges` is what refuses the merge. Deleting the row here
+    would instead move the cluster out of the status the queue counts, so the hygiene
+    row's tier arithmetic (approved + refused = tier total) would stop adding up.
     """
     allowed_tiers = set(allowed_tiers or ALL_TIERS)
+    if hold_rulings is None:
+        hold_rulings = kg_hygiene.suffix_hold_rulings(None)
     gate_stats = {"asked": 0, "same": 0, "review": 0}
     # degree = appearances as source or target in active edges
     degrees: dict[str, int] = collections.Counter()
@@ -639,6 +657,19 @@ def build_plan(edges: list[dict], existing_dirs: set[str],
         }
         if gate_info is not None:
             base["gate"] = gate_info
+        # A human ruling travels IN the plan (#4998), not only in the report that
+        # describes it. Annotating the cluster rather than dropping it keeps every
+        # existing count honest — the gate's `SAFE` stands for what the gate judged —
+        # while giving `apply_merges` the one thing it needs to refuse: a field on the
+        # row it is about to consume. It also makes the written plan self-explaining:
+        # a reader who finds a held cluster in a plan file can see why it was not
+        # merged without going and re-deriving the ruling from prose.
+        if cluster_worst == "SUFFIX_SAFE":
+            ruling = hold_rulings.get(kg_hygiene.suffix_ruling_key(norm_key))
+            if ruling is not None:
+                base["human_ruling"] = {k: ruling[k] for k in
+                                        ("verdict", "ruled_on", "ruled_by", "split_row",
+                                         "reason") if k in ruling}
 
         if auto_ok:
             merges = []
@@ -991,6 +1022,16 @@ def apply_merges(
 ) -> dict:
     """Execute all SAFE merges in the plan against the store and the fact tree.
 
+    A cluster the plan marks with a human HOLD ruling is NOT executed (#4998), and this
+    function is where that is enforced because it is the only code that reaches the
+    store: the review packet and the daily-note line describe the queue, this applies
+    to it. `--apply --tiers SUFFIX_SAFE` has no per-pair flag, so before this guard a
+    tier apply would have merged all 11 clusters still sitting in the plan on the
+    2026-12-08 tree — 10 of them pairs a person ruled HOLD on 2026-11-09 with written
+    reasons. What is skipped is counted into `held_by_ruling` and written to the apply
+    report, so a run that merged nothing because everything was held is distinguishable
+    from a run that found nothing.
+
     `report_path` is the apply report this run is about to write. Every alias
     row the apply creates carries it, so a later reader can answer "which run
     said this surface means that entity, and under what gate" without re-deriving
@@ -1023,8 +1064,27 @@ def apply_merges(
     """
     variant_to_canonical: dict[str, str] = {}
     variant_tier: dict[str, str] = {}
+    # Clusters the plan carries a human HOLD on. This is the ONLY place the ruling
+    # becomes an outcome: every later step of this function derives from
+    # `variant_to_canonical`, so a pair left out here gets no alias row, no edge
+    # rewrite and no fact-directory move — it is not partially merged, it is not
+    # touched (#4998).
+    held_by_ruling: list[dict] = []
     for cluster in plan["safe_merges"]:
         canonical = cluster["canonical"]
+        ruling = cluster.get("human_ruling") or {}
+        if str(ruling.get("verdict", "")).upper() == kg_hygiene.SUFFIX_HOLD_VERDICT:
+            held_by_ruling.append({
+                "canonical": canonical,
+                "norm_key": cluster.get("norm_key"),
+                "variants": [v for v, *_ in (
+                    (x if isinstance(x, (list, tuple)) else [x])
+                    for x in (cluster.get("variants") or []))],
+                "ruled_on": ruling.get("ruled_on"),
+                "ruled_by": ruling.get("ruled_by"),
+                "reason": ruling.get("reason"),
+            })
+            continue
         for m in cluster["merges"]:
             variant_to_canonical[m["variant"]] = canonical
             variant_tier[m["variant"]] = m.get("subtier") or cluster.get("tier") or "OTHER"
@@ -1063,6 +1123,12 @@ def apply_merges(
         "alias_writes": alias_writes,
         "dir_operations": dir_ops,
         "variant_to_canonical": variant_to_canonical,
+        # Named in the report, not just skipped (#4998). `--apply --tiers SUFFIX_SAFE`
+        # has no per-pair filter and never gets one, so the ONLY way a person can tell
+        # "the 10 held pairs were refused" from "the run found nothing to do" is this
+        # field: an empty apply and a held-blocked apply otherwise look identical on
+        # disk, and `applied_clusters: 0` has already been misread once (#4196).
+        "held_by_ruling": held_by_ruling,
     }
 
 
@@ -1432,12 +1498,20 @@ def print_plan(plan: dict) -> None:
 
     if plan["safe_merges"]:
         print("── SAFE merges (auto-apply with --apply) ──")
+        held = [c for c in plan["safe_merges"]
+                if (c.get("human_ruling") or {}).get("verdict")]
+        if held:
+            print(f"  NOTE: {len(held)} of these carry a human ruling and WILL NOT be "
+                  f"applied (see [HELD] below) — the ruling is read by `apply_merges`, "
+                  f"not by this print (#4998).")
         for c in sorted(
             plan["safe_merges"], key=lambda x: -max(v[1] for v in x["variants"])
         ):
             print(
                 f"  [{c['norm_key']}] canonical = {c['canonical']!r}  "
                 f"tier={c['tier']}  ({c['decision']})"
+                + (f"  [HELD by ruling {c['human_ruling'].get('ruled_on', '')}]"
+                   if c.get("human_ruling") else "")
             )
             for m in c["merges"]:
                 print(
@@ -1939,7 +2013,14 @@ def main() -> int:
                     else SemanticGate(facts_root, cache_path=Path(args.gate_cache)))
         except Exception as e:  # no judge reachable → suffix clusters go to review
             print(f"  [gate] unavailable ({type(e).__name__}: {e}); SUFFIX_SAFE → review")
-    plan = build_plan(active_edges, existing_dirs, gate=gate, allowed_tiers=allowed_tiers)
+    # The human ruling on a suffix pair, loaded where the plans live so a later ruling
+    # written beside them wins per key over the shipped seed (#4998). `build_plan`
+    # annotates the clusters it matches and `apply_merges` refuses those, so this is the
+    # only place the file location is chosen — one reader, one place, as on the report
+    # side which calls the same function.
+    hold_rulings = kg_hygiene.suffix_hold_rulings(Path(out_dir))
+    plan = build_plan(active_edges, existing_dirs, gate=gate,
+                      allowed_tiers=allowed_tiers, hold_rulings=hold_rulings)
     plan["tiers_allowed"] = sorted(allowed_tiers)
 
     baseline_path = out_dir / "graph-baseline.json"   # lives with the plans/reports it guards
@@ -2086,6 +2167,12 @@ def main() -> int:
     # Report
     print(f"  Edges rewritten:   {report['rewritten_edges']}")
     print(f"  Alias writes:      {report['alias_writes']}")
+    # Named here as loudly as the merges are (#4998): a run that merged nothing because
+    # every candidate was held must not read as a run that found nothing to do.
+    for held in report.get("held_by_ruling", []):
+        print(f"    {held['canonical']!r}: HELD by ruling"
+              + (f" {held['ruled_on']}" if held.get("ruled_on") else "")
+              + " — not merged")
     print(f"  Dir operations:    {len(report['dir_operations'])}")
     for op in report["dir_operations"]:
         if op.get("action") == "skip_no_variant_dir":

@@ -840,37 +840,94 @@ SUFFIX_APPLY_FORM = "--apply --tiers SUFFIX_SAFE"
 #: threshold is Alan's call, so every surface that uses it names the number it used.
 SUFFIX_AGE_THRESHOLD_DAYS = 30
 
+#: The machine-readable home for a human verdict on a gate-approved SUFFIX cluster
+#: (#4998). The 2026-11-09 hand-split ruled 12 APPLY and 13 HOLD, and HOLD was never a
+#: state anywhere a machine could read it: the ruling existed only as prose in one
+#: markdown table, so a pair Alan had decided NOT to merge aged on the same counter as
+#: a pair nobody had looked at, printed `OVERDUE` at him every night for four nights,
+#: and stayed inside the population a whole-tier apply would merge.
+#:
+#: TWO copies, one logical record, read by `suffix_hold_rulings`:
+#:   * `SHIPPED_SUFFIX_RULINGS_PATH` — the seed, tracked in the tree beside this module.
+#:     It has to be: the durable cache the 2026-11-09 record told the operator to make
+#:     (`_pipeline/memory-graph/suffix-hold-cache.jsonl`) is not on disk today, because a
+#:     ruling kept in a deletable scratch directory is gone the moment the scratch is.
+#:   * `<memory_graph_dir>/suffix-rulings.json` — a later ruling, written by a person
+#:     beside the plans it concerns. It wins per key and may add keys; the seed is never
+#:     rewritten, so a wiped pipeline directory cannot silently un-hold a pair.
+SUFFIX_RULINGS_FILENAME = "suffix-rulings.json"
+SHIPPED_SUFFIX_RULINGS_PATH = Path(__file__).resolve().parent / SUFFIX_RULINGS_FILENAME
+#: The only verdict this module acts on. An APPLY pair needs no row: a merged cluster is
+#: already subtracted by the sweep's apply report (#4369), so a row would be redundant.
+SUFFIX_HOLD_VERDICT = "HOLD"
 
-def suffix_review_packet(memory_graph_dir: Path,
-                         today: dt.date | None = None) -> list[dict]:
-    """One record per WAITING gate-approved SUFFIX cluster, oldest first (#4228).
 
-    `merge_queue_report` answers "how big is the queue"; this answers "what is in it",
-    because a reviewer handed a count of 24 cannot dispose of one. Each record carries
-    what a decision needs: the canonical and variant names, the semantic gate's
-    decision and its per-judge reasons, the first date the cluster was approved, how
-    long it has waited since, and the apply command that drains it.
+def suffix_ruling_key(value: object) -> str:
+    """Fold a ruling key for lookup: lowercase, alphanumerics only.
 
-    The population is `merge_queue_report`'s, re-derived the same way from the same
-    files, so the two can never disagree about who is waiting: rows of tier
-    SUFFIX_SAFE with status SAFE in the plan that wins the walk (the last
-    `_plan_date`-bearing file, apply plans excluded), keyed by `norm_key` then
-    canonical then old, first approved in some earlier plan, and never since refused.
-    A REFUSED row is the gate having answered no — 42 of the tier as at 2026-11-17 —
-    and a person working this packet must never be handed one.
+    Both sides of this join are already in the sweep's own space. The packet's key is
+    the plan's `norm_key`, which the sweep mints with `normalize_punct(canonical)`
+    (`entity-resolution-sweep.py`), and the shipped record's keys were computed with
+    that same function rather than typed — so the fold is identity for every key the
+    seed carries. It is here for the runtime file a person writes by hand, where
+    `Youtube-Content Pipeline` must still land on `youtubecontentpipeline`.
+    """
+    return re.sub(r"[^0-9a-z]+", "", str(value).casefold())
 
-    `SAFE` is the semantic gate's unanimous SAME, which is why every record's
-    `gate_decision` reads `SUFFIX_JUDGED — every judge: SAME`. Opens the plan JSONL
-    files and the sweep's APPLY REPORTS and nothing else: no `kg.sqlite`, no fact
-    directory, no merge.
 
-    A cluster an apply report has committed is NOT a row here (#4369). The plans are
-    the only other thing the packet used to read, and a plan keeps a merged cluster in
-    its population for as long as the file is on disk, so the 2026-11-19 13:00Z packet
-    printed 24 rows of which 12 named a pair the 01:09Z apply had already merged — each
-    still headed `OVERDUE` and each ending with the command to re-run the whole tier.
-    A queue that never loses a row is not a queue, and a person following its top rows
-    would have been told to merge 12 clusters that are already merged.
+def _rulings_rows(path: Path) -> list[dict]:
+    """The rows of one rulings file, or none. An unreadable file is an empty list.
+
+    Both shapes are accepted: a bare JSON list, or an object with a `rulings` list,
+    which is the shape the shipped seed carries because it also carries its provenance
+    (`source`, `ruled_on`, `ruled_by`). Never raises — this feeds a report row and one
+    malformed file must not take the whole hygiene report down (#3407's rule).
+    """
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    if isinstance(doc, dict):
+        doc = doc.get("rulings")
+    return [r for r in doc if isinstance(r, dict)] if isinstance(doc, list) else []
+
+
+def suffix_hold_rulings(memory_graph_dir: Path | None = None) -> dict[str, dict]:
+    """Every pair a human has ruled HOLD, keyed by the packet's own join key.
+
+    Keyed by the folded `key` field (the sweep's cluster key) so a caller holding a
+    plan population can test membership without a second normalisation step, and
+    missing either way is never fatal: an absent or unparseable file yields the seed,
+    and an absent seed yields `{}` — which fails OPEN on the report and fails the apply
+    only in the direction of the pre-fix behaviour. That asymmetry is why the seed is
+    tracked rather than generated: it is the copy that has to survive.
+
+    This is the ONE reader of the ruling. `suffix_review_packet`, the daily-note line
+    that follows from it, and `apply_merges` all ask this function; a ruling read by
+    only one of the three is how a report can say "held" while the apply merges it.
+    """
+    out: dict[str, dict] = {}
+    paths = [SHIPPED_SUFFIX_RULINGS_PATH]
+    if memory_graph_dir is not None:
+        paths.append(Path(memory_graph_dir) / SUFFIX_RULINGS_FILENAME)
+    for path in paths:
+        for row in _rulings_rows(path):
+            if str(row.get("verdict") or "").strip().upper() != SUFFIX_HOLD_VERDICT:
+                continue
+            key = suffix_ruling_key(row.get("key") or row.get("canonical") or "")
+            if key:
+                out[key] = {**row, "key": key}
+    return out
+
+
+def _suffix_cluster_records(memory_graph_dir: Path,
+                            today: dt.date | None = None) -> list[dict]:
+    """The plan-side population in full, before any human ruling is applied to it.
+
+    Split out of `suffix_review_packet` so ONE walk of the plans and apply reports can
+    feed both populations the packet now reports (waiting and held). The definition of
+    the population — and the two subtractions it carries — is documented once, on the
+    public `suffix_review_packet`; it is not restated here.
     """
     today = today or dt.date.today()
     memory_graph_dir = Path(memory_graph_dir)
@@ -955,6 +1012,79 @@ def suffix_review_packet(memory_graph_dir: Path,
     return out
 
 
+def suffix_review_packet(memory_graph_dir: Path,
+                         today: dt.date | None = None, *,
+                         hold_rulings: dict[str, dict] | None = None) -> list[dict]:
+    """One record per WAITING gate-approved SUFFIX cluster, oldest first (#4228).
+
+    `merge_queue_report` answers "how big is the queue"; this answers "what is in it",
+    because a reviewer handed a count of 24 cannot dispose of one. Each record carries
+    what a decision needs: the canonical and variant names, the semantic gate's
+    decision and its per-judge reasons, the first date the cluster was approved, how
+    long it has waited since, and the apply command that drains it.
+
+    The population is `merge_queue_report`'s, re-derived the same way from the same
+    files, so the two can never disagree about who is waiting: rows of tier
+    SUFFIX_SAFE with status SAFE in the plan that wins the walk (the last
+    `_plan_date`-bearing file, apply plans excluded), keyed by `norm_key` then
+    canonical then old, first approved in some earlier plan, and never since refused.
+    A REFUSED row is the gate having answered no — 42 of the tier as at 2026-11-17 —
+    and a person working this packet must never be handed one.
+
+    `SAFE` is the semantic gate's unanimous SAME, which is why every record's
+    `gate_decision` reads `SUFFIX_JUDGED — every judge: SAME`. Opens the plan JSONL
+    files and the sweep's APPLY REPORTS and nothing else: no `kg.sqlite`, no fact
+    directory, no merge.
+
+    A cluster an apply report has committed is NOT a row here (#4369). The plans are
+    the only other thing the packet used to read, and a plan keeps a merged cluster in
+    its population for as long as the file is on disk, so the 2026-11-19 13:00Z packet
+    printed 24 rows of which 12 named a pair the 01:09Z apply had already merged — each
+    still headed `OVERDUE` and each ending with the command to re-run the whole tier.
+    A queue that never loses a row is not a queue, and a person following its top rows
+    would have been told to merge 12 clusters that are already merged.
+
+    A pair a person has ruled HOLD is NOT a row here either (#4998), and this is the
+    third subtraction for the same reason as the other two: the gate's `SAFE` says the
+    NAMES denote one thing, and it says nothing about whether the two entity
+    directories should be joined. The 2026-11-09 hand-split decided that second
+    question — 12 APPLY, 13 HOLD — and because the verdict lived only as prose, every
+    one of the 10 still-approved HOLD pairs kept printing here as `OVERDUE`, oldest 75
+    days, while the one cluster genuinely awaiting a ruling (`Decider Service` ←
+    `Decider`, approved 2026-11-11, after the split) sat under the threshold with no
+    marker at all. The alarm was asking for ten decisions already made and never named
+    the one not made. What this returns is therefore the ACTIONABLE population:
+    unapplied, unrefused, unheld. `suffix_held_review_records` is the held population,
+    and `suffix_review_summary` counts the two apart.
+    """
+    held = (suffix_hold_rulings(memory_graph_dir) if hold_rulings is None
+            else hold_rulings)
+    return [r for r in _suffix_cluster_records(memory_graph_dir, today=today)
+            if suffix_ruling_key(r["key"]) not in held]
+
+
+def suffix_held_review_records(memory_graph_dir: Path,
+                               today: dt.date | None = None, *,
+                               hold_rulings: dict[str, dict] | None = None) -> list[dict]:
+    """The clusters of this tier a human has ruled HOLD, oldest approval first (#4998).
+
+    Same records as the packet, same derivation, partitioned by the ruling instead of
+    filtered away — because a population that is only subtracted is invisible, and the
+    packet has to say where its missing rows went or the next reader re-files the same
+    question. Each record carries the ruling itself under `ruling` (`ruled_on`,
+    `reason`, `split_row`) so the packet can name who decided and when rather than
+    asserting a decision with no date behind it.
+    """
+    held = (suffix_hold_rulings(memory_graph_dir) if hold_rulings is None
+            else hold_rulings)
+    out: list[dict] = []
+    for rec in _suffix_cluster_records(memory_graph_dir, today=today):
+        ruling = held.get(suffix_ruling_key(rec["key"]))
+        if ruling is not None:
+            out.append({**rec, "ruling": ruling})
+    return out
+
+
 def suffix_review_summary(memory_graph_dir: Path,
                           today: dt.date | None = None) -> dict:
     """The queue as a reviewer needs it: how many, how long, and where the packet is.
@@ -962,8 +1092,21 @@ def suffix_review_summary(memory_graph_dir: Path,
     `over_threshold` counts clusters waiting LONGER than `SUFFIX_AGE_THRESHOLD_DAYS`,
     strictly — a cluster at exactly 30 days is not yet overdue. `oldest_age_days` is
     the age of the longest wait, 0 when nothing waits.
+
+    Every one of those four figures is the ACTIONABLE population only, and `held` is
+    reported beside them as its own count rather than folded into any of them (#4998).
+    That partition is load-bearing and not cosmetic: `over_threshold` is the sole
+    trigger of the daily-note line (`suffix_queue_note` returns None when it is 0), so
+    before this split the line fired off the held population and nothing else — four
+    consecutive nights, every cluster it nagged about already ruled HOLD, and the age it
+    quoted (`oldest_age_days`) was the age of a pair whose wait is over by definition
+    because a person has answered it. Subtract the held pairs and today's
+    `over_threshold` is 0, which is why the alarm needs no switch of its own.
     """
-    records = suffix_review_packet(memory_graph_dir, today=today)
+    held = suffix_hold_rulings(memory_graph_dir)
+    records = suffix_review_packet(memory_graph_dir, today=today, hold_rulings=held)
+    held_records = suffix_held_review_records(memory_graph_dir, today=today,
+                                              hold_rulings=held)
     return {
         "waiting": len(records),
         "over_threshold": sum(1 for r in records if r["overdue"]),
@@ -971,6 +1114,7 @@ def suffix_review_summary(memory_graph_dir: Path,
         "apply_form": SUFFIX_APPLY_FORM,
         "oldest_age_days": records[0]["age_days"] if records else 0,
         "oldest_first_approved": records[0]["first_approved"] if records else None,
+        "held": len(held_records),
     }
 
 
@@ -998,9 +1142,18 @@ def write_suffix_review_packet(memory_graph_dir: Path,
     2026-11-19 13:00Z packet could not: it announced 24 waiting clusters twelve hours
     after 12 of them had been merged, and every one of those 12 rows told the reader to
     run the tier apply that had just run (#4369).
+
+    It now states the third population the same way (#4998): what a person has already
+    ruled HOLD, counted beside the applied figure and listed with the ruling's date and
+    reason at the foot of the file. A packet that silently dropped 10 of its own rows
+    would leave the next reader unable to tell a held cluster from a lost one — which is
+    how #4998's predecessor concluded the queue had "no owner".
     """
     today = today or dt.date.today()
-    records = suffix_review_packet(memory_graph_dir, today=today)
+    rulings = suffix_hold_rulings(memory_graph_dir)
+    records = suffix_review_packet(memory_graph_dir, today=today, hold_rulings=rulings)
+    held_records = suffix_held_review_records(memory_graph_dir, today=today,
+                                              hold_rulings=rulings)
     ledger = suffix_apply_ledger(memory_graph_dir)
     applied_dates = sorted({r["applied_on"] for r in ledger.values() if r["applied_on"]})
     dest = Path(out_dir) if out_dir is not None else Path(memory_graph_dir)
@@ -1017,6 +1170,11 @@ def write_suffix_review_packet(memory_graph_dir: Path,
         "",
         f"{len(ledger)} cluster(s) of this tier are ALREADY APPLIED"
         + (f" - most recent apply {applied_dates[-1]}" if applied_dates else ""),
+        "",
+        f"{len(held_records)} cluster(s) of this tier are HELD by a human ruling"
+        + (f" - not waiting, not applicable; ruled by {held_records[0]['ruling'].get('ruled_by', 'a person')}"
+           f" on {held_records[0]['ruling'].get('ruled_on', 'unknown date')}"
+           if held_records else ""),
         "",
         "Every cluster below has already been judged SAFE by the semantic gate. The",
         "rule is that a SUFFIX merge is never applied on schedule",
@@ -1037,6 +1195,32 @@ def write_suffix_review_packet(memory_graph_dir: Path,
             lines.append(f"   - judge reason ({name}): {reason}")
         lines.append(f"   - to apply: `{SUFFIX_APPLY_FORM}`")
         lines.append("")
+    if held_records:
+        lines += [
+            "## Held by a human ruling",
+            "",
+            "Not waiting. The semantic gate agreed the two NAMES denote one system, and a",
+            "person then decided the two entity directories must still stay apart - a",
+            "skill versus the run it defines, a mechanism versus the service implementing",
+            "it, a crate versus the library holding it. Those pairs are excluded from every",
+            f"count and every age above, and `{SUFFIX_APPLY_FORM}` will not merge them:",
+            "the apply reads the same rulings record this section is generated from",
+            "(#4998).",
+            "",
+        ]
+        for i, rec in enumerate(held_records, start=1):
+            ruling = rec["ruling"]
+            variants = ", ".join(f"`{v}`" for v in rec["variants"]) or "(none named)"
+            lines.append(f"{i}. `{rec['canonical']}` <- {variants}")
+            lines.append(
+                f"   - {ruling.get('verdict', 'HOLD')}"
+                + (f" by {ruling['ruled_by']}" if ruling.get("ruled_by") else "")
+                + (f" on {ruling['ruled_on']}" if ruling.get("ruled_on") else "")
+                + (f" (split row {ruling['split_row']})" if ruling.get("split_row") else "")
+                + f"; first approved {rec['first_approved']}, approved {rec['age_days']} days ago")
+            if ruling.get("reason"):
+                lines.append(f"   - why: {ruling['reason']}")
+            lines.append("")
     dest.mkdir(parents=True, exist_ok=True)
     path.write_text("\n".join(lines), encoding="utf-8")
     return path

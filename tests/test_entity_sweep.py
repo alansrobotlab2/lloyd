@@ -2489,3 +2489,90 @@ def test_a_gate_verdict_written_to_the_durable_cache_carries_its_judgement_date(
     assert again["cached"] is True and again["judged_at"] == rows[0]["judged_at"], again
     rows2 = [json.loads(l) for l in cache.read_text(encoding="utf-8").splitlines() if l]
     assert len(rows2) == 1, "the cached pair was re-judged and re-dated"
+
+
+# ── #4998: a human HOLD stops the merge, not just the report ──────────────────
+
+def test_a_tier_apply_leaves_a_held_pair_unmerged_and_names_it(tmp_path):
+    """Clause 4: `--apply --tiers SUFFIX_SAFE` with no per-pair flag cannot merge a pair
+    Alan ruled HOLD, and the apply report says which pairs it refused.
+
+    The CLI exposes `--apply`, `--tiers`, `--gate-cache` and `--resume` and nothing that
+    selects a pair, and it will not get one: #4228 already recorded that a tier apply
+    takes the whole tier, so the only place a per-pair ruling can bind is the code that
+    consumes `safe_merges`. On the 2026-12-08 plan set that is the difference between a
+    ruling and a rumour - the durable copy the 2026-11-09 split told the operator to keep
+    (`memory-graph/suffix-hold-cache.jsonl`) is not on disk, the verdict cache still
+    answers SAME as the latest row for all ten held pairs, and so a bare tier apply that
+    day would have merged 11 clusters, 10 of them against a written human ruling.
+
+    Both edges are crossed here on purpose: `build_plan` with the DEFAULT rulings (the
+    shipped record, no argument passed) must put the ruling on the cluster, and
+    `apply_merges` must act on it. The assertion that matters is on the store - no alias
+    row for the held variant - because that absence is the whole of what "not merged"
+    means, and the report field beside it is what tells a person it happened.
+    """
+    st = KGStore(tmp_path / "kg.sqlite")
+    dirs = {"Reviewer", "Reviewer Agent", "Morning Briefing", "Morning Briefing System"}
+    gate = FakeGate({("Reviewer Agent", "Reviewer"): "SAME",
+                     ("Morning Briefing System", "Morning Briefing"): "SAME"})
+    plan = ers.build_plan(_edges([("Reviewer", "Alan"), ("Morning Briefing", "Alan")]),
+                          dirs, gate=gate, allowed_tiers={"SUFFIX_SAFE"})
+
+    safe = {c["canonical"]: c for c in plan["safe_merges"]}
+    assert sorted(safe) == ["Morning Briefing", "Reviewer"], sorted(safe)
+    assert safe["Reviewer"]["human_ruling"]["verdict"] == "HOLD", safe["Reviewer"]
+    assert safe["Reviewer"]["human_ruling"]["ruled_on"] == "2026-11-09"
+    assert "human_ruling" not in safe["Morning Briefing"], safe["Morning Briefing"]
+
+    report = ers.apply_merges(plan, st, tmp_path / "facts", rebuild_aliases=False,
+                              existing_dirs=dirs)
+
+    assert st.aliases.resolve("Reviewer Agent") is None, \
+        "a held pair must not be reachable through an alias after a tier apply"
+    assert st.aliases.resolve("Reviewer") is None, \
+        "the held canonical is not merged into anything either"
+    assert report["variant_to_canonical"] == {"Morning Briefing System": "Morning Briefing"}, \
+        report["variant_to_canonical"]
+    assert st.aliases.resolve("Morning Briefing System") == "Morning Briefing"
+    held = report["held_by_ruling"]
+    assert [h["canonical"] for h in held] == ["Reviewer"], held
+    assert held[0]["ruled_on"] == "2026-11-09" and held[0]["ruled_by"] == "Alan", held
+    st.close()
+
+
+def test_a_held_cluster_stays_counted_and_out_of_the_store(tmp_path):
+    """The ruling annotates the cluster rather than deleting it, and the tier arithmetic
+    still adds up.
+
+    Removing a held cluster from `safe_merges` inside `build_plan` would have moved it to
+    `ambiguous` and changed its status, so the hygiene row's `approved + refused ==
+    tier total` would stop adding up and the queue would look two clusters smaller for a
+    reason no report explains. It is also the difference between a plan that says "the
+    gate approved this and a person held it" and a plan that looks like the gate never
+    passed it - the reading that made #4998's predecessor conclude the queue had no
+    owner. The two clusters here are SAFE at tier SUFFIX_SAFE with the ruling attached;
+    and an apply of that plan moves nothing, which is the empty-but-not-silent case the
+    `held_by_ruling` field exists to distinguish from "nothing to do".
+    """
+    st = KGStore(tmp_path / "kg.sqlite")
+    dirs = {"Reviewer", "Reviewer Agent", "Planner", "Planner Agent"}
+    gate = FakeGate({("Reviewer Agent", "Reviewer"): "SAME",
+                     ("Planner Agent", "Planner"): "SAME"})
+    plan = ers.build_plan(_edges([("Reviewer", "Alan"), ("Planner", "Alan")]),
+                          dirs, gate=gate, allowed_tiers={"SUFFIX_SAFE"})
+    assert plan["safe_clusters"] == 2, plan["safe_clusters"]
+    # `status` is written by `write_plan_jsonl` at serialise time, so in memory the
+    # cluster is SAFE by membership of `safe_merges` plus its tier and the gate's word.
+    assert all(c["tier"] == "SUFFIX_SAFE" for c in plan["safe_merges"]), plan["safe_merges"]
+    assert all(c["decision"].startswith("SUFFIX_JUDGED") for c in plan["safe_merges"])
+    assert all(c["human_ruling"]["verdict"] == "HOLD" for c in plan["safe_merges"])
+
+    report = ers.apply_merges(plan, st, tmp_path / "facts", rebuild_aliases=False,
+                              existing_dirs=dirs)
+    assert report["variant_to_canonical"] == {}, report["variant_to_canonical"]
+    assert report["alias_writes"] == 0
+    assert report["rewritten_edges"] == 0
+    assert sorted(h["canonical"] for h in report["held_by_ruling"]) == \
+        ["Planner", "Reviewer"], report["held_by_ruling"]
+    st.close()
