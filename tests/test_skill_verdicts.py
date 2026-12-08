@@ -8191,6 +8191,189 @@ def test_a_reanchored_tombstone_stays_out_of_the_input_lost_tally(tmp_path, mirr
     assert sv.candidate_input_lost(corrected) is not None, (
         "the command is named input-lost even with the exemption matcher removed, so "
         "the None asserted above was blindness, not the exemption")
+# ── One store, one `keys:` figure: `repair`'s denominator joins `audit`'s (#4995) ──
+#
+# #3591 partitioned `audit` and `list` so that a `keys:` figure means the PATTERN population, and
+# left `cmd_repair` printing `len(load_verdicts(store))` — the whole latest-wins table. That
+# round's own review named the leftover at land time ("cmd_repair's closing keys: … still counts
+# the whole table, so three surfaces use the word `keys:` for three denominators") and ruled it
+# outside #3591's blast radius, so it survived five weeks unreconciled. Measured on this round's
+# base over the live 1095-row ledger: `audit` 204, `list` 204, `repair --dry-run` 276, `check`'s
+# `keys_compared:` 276. The 72 between them is exactly the `run:<date>-nightly-mining` cohort
+# #3591 excluded, and nothing on `repair`'s stdout said which filter its line carried — so a
+# reader re-deriving the ledger's size found two sizes in one file and re-filed what #3591 had
+# already settled (#4995's own filing note says that is what happened).
+#
+# What lands answers the label question with the number rather than with a label: `repair`'s
+# `keys:` now counts what `audit`'s counts, by the one predicate `is_run_bookkeeping_key`, and the
+# population it leaves out is named on the same stdout one line above the tally. `cmd_check` is
+# NOT narrowed — its `keys_compared:` is the denominator of the mirror classes and both trees
+# mirror run rows, so narrowing it would make the classes fail to account for their own
+# denominator, which is the defect class this whole file exists to keep shut.
+#
+# Fixtures below are #3591's own `mixed_ledger_3591`: four latest-wins keys, two pattern decisions
+# and two run rows, one of each population declaring its denominator and one not. The figures are
+# quoted from running these fixtures against this round's code, not from the live ledger, so they
+# hold on a gate machine with no `_pipeline` on it.
+
+def test_repair_publishes_the_keys_figure_audit_and_list_publish(store, tmp_path):
+    """#4995 clause 1: three subcommands, one store, one `keys:` figure — and it is 2, not 4.
+
+    The absolute value is the assertion, and the cross-surface equality with it is what makes
+    a shared bug visible rather than comfortable: two surfaces agreeing on 4 would be exactly
+    tonight's defect, so `audit` and `list` are read here as well as `repair`, and all three have
+    to answer 2 over four keys. Un-partitioned, this ledger prints `keys: 4` — which is #3591's
+    own red, arriving again through the one `keys:` figure that never got the filter.
+    """
+    mixed_ledger_3591(store)
+    dead, live = moved_root(tmp_path)
+
+    rc, out = run_repair(store, dead, live, "--dry-run", "--timeout", "5")
+
+    assert out.splitlines()[-1] == ("repaired: 0  reanchored: 0  disposed: 0  "
+                                    "needs_rerecord: 0  unparseable: 0  refused: 0  "
+                                    "keys: 2"), out
+    assert rc == 0, out
+
+    assert run_audit(store, 5)[1].splitlines()[-1] == "keys: 2 unrunnable: 0"
+    assert run_list(store)[1].splitlines()[-1] == "keys: 2"
+
+
+def test_repair_names_the_run_rows_its_keys_figure_leaves_out(store, tmp_path):
+    """#4995 clause 2: the excluded population is printed, and the two figures are the table.
+
+    `keys: 2` alone would be a denominator with no account of where the rest went — the shape
+    #3591 was filed to stop. So the node asks for the OTHER figure and adds them up: 2 pattern
+    keys + 2 run rows = the 4 latest-wins keys `load_verdicts` returns for this store, each
+    counted once. That sum is the property; the printed pair is how a reader gets there without
+    opening the file.
+
+    The zero form is asserted second because a figure that only appears when run rows exist
+    cannot tell a ledger with none from a pass nobody ran (#3591's reason for `audit`'s zero
+    form, applied to the line that replaced it here).
+    """
+    mixed_ledger_3591(store)
+    dead, live = moved_root(tmp_path)
+
+    rc, out = run_repair(store, dead, live, "--dry-run", "--timeout", "5")
+    assert rc == 0, out
+    lines = out.splitlines()
+    run_rows = [ln for ln in lines if ln.startswith("run_rows: ")]
+    assert run_rows == ["run_rows: 2"], out
+
+    keys = int(lines[-1].rsplit("keys: ", 1)[1])
+    assert keys + 2 == len(sv.load_verdicts(store)) == 4, out
+    assert lines.index(run_rows[0]) < len(lines) - 1, (
+        f"the run-row figure sits at or below the tally, so the published last line moved: {out}")
+
+    only_patterns = tmp_path / "patterns-only.jsonl"
+    stored_row(only_patterns, "Bash/timeout", DECLARED_3591)
+    _, quiet = run_repair(only_patterns, dead, live, "--dry-run", "--timeout", "5")
+    assert quiet.splitlines()[-2] == "run_rows: 0", quiet
+    assert quiet.splitlines()[-1].endswith("keys: 1"), quiet
+
+
+def test_a_run_row_alone_still_makes_repair_report_and_fail(store, tmp_path):
+    """#4995 clause 3: a narrowed figure, not a narrowed pass — a run row still counts as outstanding.
+
+    The whole objection #3591 raised against counting run rows is that a population becomes
+    invisible in a DENOMINATOR. The failure mode of fixing it badly is the opposite one: the
+    filter reaching the pass or the exit, so a ledger whose only broken key is a run row reports
+    `keys: 0`, `needs_rerecord: 0` and exit 0 over a defect it did see. So the fixture's only
+    outstanding key IS a run row — `run:2026-10-23-nightly-mining` whose dated corpus retention
+    pruned, the shape no rewrite reaches — and the pass must still name it and still fail.
+
+    The control is the same ledger without that line: the pattern key alone exits 0, which is
+    what makes the asserted exit 1 above attributable to the run row and not to the fixture.
+    """
+    dead, live = moved_root(tmp_path)
+    pruned = f"{dead}/skills/candidates/candidate-x-20260908.md"
+    stored_row(store, "Bash/timeout", DECLARED_3591)
+    only_run_row = tmp_path / "run-row-outstanding.jsonl"
+    stored_row(only_run_row, "Bash/timeout", DECLARED_3591)
+    stored_row(only_run_row, RUN_KEY_A, f"grep -c '^status:' {pruned}",
+               verdict="below_threshold")
+
+    rc, out = run_repair(only_run_row, dead, live, "--dry-run", "--timeout", "5")
+
+    assert f"NEEDS_RERECORD {RUN_KEY_A} [dated_corpus]" in out, out
+    assert out.splitlines()[-1] == ("repaired: 0  reanchored: 0  disposed: 0  "
+                                    "needs_rerecord: 1  unparseable: 0  refused: 0  "
+                                    "keys: 1"), out
+    assert rc == 1, out
+
+    rc_alone, out_alone = run_repair(store, dead, live, "--dry-run", "--timeout", "5")
+    assert rc_alone == 0 and "NEEDS_RERECORD" not in out_alone, out_alone
+
+
+def test_a_run_row_is_still_repaired_though_the_figure_excludes_it(store, tmp_path):
+    """#4995 clause 3, the other half: a run row an author can fix is still fixed.
+
+    Same argument as above, on the branch that WRITES. `root_move_row` names the dead data root
+    for a date retention still holds, so the rewrite reaches it — and it reaches it here although
+    this key is by construction absent from every figure on the line below it. `--dry-run` keeps
+    the ledger whole; `REPAIRED … (dry-run)` is the pass reporting that it would append, and
+    `repaired: 1` puts it in the count that drives the exit even though `keys:` reads 1 for the
+    pattern key alone.
+    """
+    dead, live = moved_root(tmp_path)
+    reanchored = tmp_path / "run-row-repairable.jsonl"
+    stored_row(reanchored, "Bash/timeout", DECLARED_3591)
+    root_move_row(reanchored, RUN_KEY_A, dead, "candidate-x-20260927",
+                  verdict="below_threshold")
+
+    rc, out = run_repair(reanchored, dead, live, "--dry-run", "--timeout", "5")
+
+    assert f"REPAIRED {RUN_KEY_A} (dry-run)" in out, out
+    assert out.splitlines()[-1].startswith("repaired: 1"), out
+    assert out.splitlines()[-1].endswith("keys: 1"), out
+    assert rc == 1, out
+
+
+def test_the_repair_denominator_moves_no_published_line(store, mirror, tmp_path, capsys):
+    """#4995 clause 4: every figure a runbook reads by position or by spelling is where it was.
+
+    Both runbooks locate their numbers by POSITION off the end of `audit` (`keys:` at -1,
+    `run_rows:` at -6, `denominators:` at -2 — `nightly-skill-consolidation/SKILL.md` step 0.0)
+    and quote `repair`'s tally by its ENDING (`…  refused: N  keys: N` — same file step 0.0b and
+    `nightly-skills-management`'s rail). So the assertions here are the positions and the ending,
+    stated as the runbooks state them, over #3591's mixed ledger:
+
+    * `audit` is untouched by this round, and its whole seven-line tail is asserted verbatim so a
+      future figure landing inside the block reddens here instead of in a nightly's front matter;
+    * `repair`'s last line still ENDS `refused: 0  keys: 2` — the new figure is above it, which is
+      the rule every previous tally in this file follows for exactly this reason;
+    * `check`'s `keys_compared:` still reads 4 on a store whose 4 keys include 2 run rows. That
+      is the number this round could have narrowed and deliberately did not: the mirror classes
+      below it count run rows, so a narrowed denominator would leave `lagged + disagreeing +
+      missing + lost` over-summing the keys it claims to have compared.
+    """
+    mixed_ledger_3591(store)
+    dead, live = moved_root(tmp_path)
+
+    _, audit_out = run_audit(store, 5)
+    tail = audit_out.splitlines()
+    assert tail[-1] == "keys: 2 unrunnable: 0", audit_out
+    assert tail[-2] == "denominators: empty_input 0 undeclared 1", audit_out
+    assert tail[-3] == "stranded: case_sensitive_grep 0", audit_out
+    assert tail[-4] == "candidate_body_scoping: whole_file 0 dead_strip 0 input_lost 0", audit_out
+    assert tail[-5] == "exit_drivers: none", audit_out
+    assert tail[-6] == "run_rows: 2 undeclared 1", audit_out
+    assert tail[-7].startswith("vacuous_pins: latest_wins 0"), audit_out
+
+    _, repair_out = run_repair(store, dead, live, "--dry-run", "--timeout", "5")
+    assert repair_out.splitlines()[-1].endswith("refused: 0  keys: 2"), repair_out
+    assert "run_rows: 2" in repair_out.splitlines()[-2], repair_out
+
+    mirror.write_text(store.read_text(encoding="utf-8"), encoding="utf-8")
+    cands = tmp_path / "candidates"
+    cands.mkdir(exist_ok=True)
+    assert sv.main(["check", "--candidates", str(cands), "--store", str(store)]) == 0
+    checked = capsys.readouterr().out
+    assert ("ledger_mirror: keys_compared: 4  lagged: 0  disagreeing: 0  missing: 0  lost: 0  "
+            f"durable: {mirror}") in checked, checked
+
+
 # ── Bounding a re-anchor burst by a ledger-tail count (#4318) ────────────────
 #
 # One `--re-anchor-leg` append RESTARTS a key's 60-day date leg: `first_decided_at` stops being

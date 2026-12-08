@@ -4158,6 +4158,17 @@ def cmd_repair(args: argparse.Namespace) -> int:
     `--dry_run` the keys it *would* have written count as outstanding too: rehearsal zero
     has to mean "this pass would change nothing", or a preview and the real thing report
     the same success and only one of them is evidence.
+
+    The tally's `keys:` is the PATTERN population — the latest-wins keys that
+    `is_run_bookkeeping_key` says are not per-run rows — which is the population `audit`
+    and `list` both publish under that same word, so one store answers one number to all
+    three (#4995). `run_rows:` on the line above it is the population this figure leaves
+    out, and the two together are the table, each key counted once. Only that one figure is
+    split: the six counts before it and the exit code stay whole-ledger, exactly as
+    `audit`'s `unrunnable:` does (#3591's rule that a defect is never a denominator), so a
+    ledger whose only outstanding key is a run row still prints `NEEDS_RERECORD run:…` and
+    still exits 1. Narrowing a denominator is how a population becomes invisible; narrowing
+    the pass that fixes it is the bug that split was raised to prevent.
     """
     store = store_path(args.store)
     rewrites = [tuple(r) for r in args.rewrite] if args.rewrite else None
@@ -4191,11 +4202,23 @@ def cmd_repair(args: argparse.Namespace) -> int:
                    + len(tally["refused"])
                    + (len(tally["repaired"]) + len(tally["reanchored"])
                       + len(tally["disposed"]) if args.dry_run else 0))
+    # Read after the pass, as the tally always did: a real repair appends, and the figure
+    # the nightly reads has to describe the store the pass left behind, not the one it read.
+    table = load_verdicts(store)
+    run_keys = [key for key in table if is_run_bookkeeping_key(key)]
+    # ABOVE the tally, never inside it, for the two reasons the module already applies to its
+    # own new tallies (`audit` :4007-4012, #2166's rule at :4029-4033): a figure added below
+    # the published line would move `splitlines()[-1]`, which is how
+    # skills/nightly-skill-consolidation/SKILL.md locates repair's tally, and a figure that
+    # only prints when run rows exist cannot tell a ledger with none from a pass nobody ran.
+    # `keys:` below it is then the pattern population, so the two figures here add up to
+    # `len(table)` and agree with `audit`'s pair over the same file.
+    print(f"run_rows: {len(run_keys)}")
     print(f"repaired: {len(tally['repaired'])}  reanchored: {len(tally['reanchored'])}  "
           f"disposed: {len(tally['disposed'])}  "
           f"needs_rerecord: {len(tally['needs_rerecord'])}  "
           f"unparseable: {len(tally['unparseable'])}  refused: {len(tally['refused'])}  "
-          f"keys: {len(load_verdicts(store))}")
+          f"keys: {len(table) - len(run_keys)}")
     return 1 if outstanding else 0
 
 
