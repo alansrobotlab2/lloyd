@@ -2054,33 +2054,62 @@ def test_the_non_py_comment_records_a_taken_decision_and_ties_to_its_own_counts(
             f"{label}: the check certifies it anyway")
 
 
-@pytest.mark.live_vault
-def test_the_non_py_comment_figures_are_the_ones_the_live_corpus_gives():
-    """Clause 5b: those figures are the ones the LIVE served corpus gives, today.
+#: The one figure the shipped block may state as a lower bound rather than an equality. Its
+#: corpus is not a property of the ban but of a directory other jobs write into: a dated
+#: `run-log-YYYY-MM-DD.md` under a served skill root carries `127.0.0.1:<port>` cites of its own,
+#: and 5 of the 8 newest such hits arrived in the two days before this was written. Weighing that
+#: count for equality re-armed a red main on somebody else's landing — #4996 is 44 stated on
+#: 2026-12-06 against 46 counted on 2026-12-08, with no defect in any of the three. Every other
+#: figure the block states still has to equal the walk, and
+#: `test_the_floor_reaches_only_the_noise_figure` reddens each of them if it ever stops doing so.
+_FLOOR_FIGURES = ("noise",)
 
-    Reads the served `SKILL.md` set file by file with this module's own matcher — never the
-    shipped one, because a check that re-uses the pattern it is checking certifies nothing, which
-    is also why `_non_py_cites_by_hand` holds its own — and compares every stated figure with what
-    the walk counted. Measured 2026-12-06: 50 cites / 19 carrying files / 14 records, 36 left over
-    as anchors, 9 conf|ts|log cites over 7 files with 3 of those newly carrying, the strict-path
-    class at 49/18, and 44 `127.0.0.1:<digits>` plus 1 `.tsv:<digits>` over every `.md` under the
-    loader's skill roots.
+#: The eleven figures that keep exact equality with the walk, written as a literal and NOT computed as
+#: "everything except the floor". Computed, the roster would be derived from `_FLOOR_FIGURES` itself,
+#: so widening the floor would quietly remove a figure from the check meant to catch the widening — the
+#: self-referential waiver clause 2 exists to prevent. This tuple is what
+#: `test_the_floor_reaches_only_the_noise_figure` asserts the equality set against, so a leak has to
+#: pass through a red node that names it.
+EQUALITY_FIGURES = (
+    "published", "bold", "widening", "strict", "ships", "hyphen_worth",
+    "per_class", "arms", "record_split", "multi_arm", "anchors",
+)
 
-    `live_vault` because the answer is a property of this machine's vault, which no round under
-    test controls (pytest.ini): redirected to an empty corpus the recount returns 0/0/0, and the
-    comment would then look false when it is not. The guard below says so out loud instead of
-    reporting a contradiction about a corpus that was never walked, and it names the roots so a
-    reader can tell which tree was measured.
+#: The two arms of the noise pair, named as the shipped block names them, in the order the pair is
+#: held. A mismatch key carries the arm's name because "noise is off" sends whoever opens the
+#: failure to both halves of one sentence.
+_NOISE_TERMS = ("127.0.0.1:<digits>", ".tsv:<digits>")
+
+#: When the floor was last re-measured. The shipped block carries the same date inside its own
+#: sentence and this node's docstring carries it too, and
+#: `test_the_live_node_docstring_and_the_shipped_block_state_one_figure_set` requires all three to
+#: agree, because an undated floor is a number nobody can tell a refresh from a stale copy of one.
+NOISE_MEASURED_AT = "2026-12-08"
+BASE_MEASURED_AT = "2026-12-06"
+
+
+def _block_stated() -> dict:
+    """The shipped block's figures, parsed by the file's ONE parser rather than a second one.
+
+    A helper, not a repeated call, because five nodes below need the same parse and each writing
+    `_stated_figures(*(_flat_comment(r) for r in _non_py_comment()))` by hand is how two nodes end
+    up reading the block through matchers that no longer agree with each other. It calls
+    `_stated_figures`, the shipped-shape parser the live node uses, so a figure cannot be "true"
+    here and unreadable there.
     """
-    from agent_mcp.skills import skill_roots
+    return _stated_figures(*(_flat_comment(r) for r in _non_py_comment()))
 
-    live = _live_non_py_figures()
-    assert live["published"][1] >= 15, (
-        f"the recount found {live['published'][1]} carrying SKILL.md over "
-        f"{[str(r) for r in skill_roots()]}: that is not the served corpus the published figure "
-        f"is measured over, so nothing here can be compared")
-    stated = _stated_figures(*(_flat_comment(r) for r in _non_py_comment()))
-    expected = {
+
+def _non_py_expected(live: dict) -> dict:
+    """What the block would have to state to agree with one walk — the live node's own shape.
+
+    Derived here rather than inline so the mutants can be weighed against the same arithmetic the
+    live node weighs: `ships`, `hyphen_worth`, `record_split`, `multi_arm` and `anchors` are
+    computed from the walk, not counted from it, and a mutant that broke the derivation instead of
+    the number must not read as a pass. The tuple shapes are the ones `_stated_figures` parses out
+    of the block, which is what makes the two sides comparable.
+    """
+    return {
         "published": live["published"],
         "bold": live["published"][:2] + live["old"],
         "noise": (live["ip"], live["tsv"]),
@@ -2095,12 +2124,357 @@ def test_the_non_py_comment_figures_are_the_ones_the_live_corpus_gives():
         "multi_arm": (live["multi_arm"], live["published"][2]),
         "anchors": (live["anchors"],),
     }
-    # `classes` is not a measured figure: it is the set the matcher ships, and
-    # `_figure_problems` already ties the comment's list to it. The rest must equal the walk.
-    assert {k: v for k, v in stated.items() if k != "classes"
-            and v != expected[k]} == {}, (
-        {k: (stated[k], expected[k]) for k, v in stated.items()
-         if k != "classes" and v != expected[k]})
+
+
+def _non_py_mismatches(stated: dict, expected: dict) -> dict:
+    """Every figure the block states that this comparison refutes; empty when it refutes none.
+
+    Pulled out of the live node for the reason this file pulls every other shared core out: a
+    comparison only the live tree can be run through is a rerun, not a falsifier. The nodes below
+    hand it a walk that does not exist; the live node hands it the one that does, through this
+    door, so no mutant can pass by exercising a looser copy of the rule.
+
+    `classes` is absent because it is not a measurement — it is the set the matcher ships, and
+    `_figure_problems` already ties the block's own list to it. `_FLOOR_FIGURES` is absent from the
+    equality and present in the floor loop below, which is the distinction the whole change turns
+    on: a floor is still refuted, in one direction, and only in the direction that talks a
+    maintainer out of a gate that works.
+    """
+    mismatched = {
+        k: (stated[k], expected[k]) for k in stated
+        if k != "classes" and k not in _FLOOR_FIGURES and stated[k] != expected[k]
+    }
+    for name in _FLOOR_FIGURES:
+        for i, term in enumerate(_NOISE_TERMS):
+            if expected[name][i] < stated[name][i]:
+                mismatched[f"{name}[{term}]"] = (stated[name], expected[name])
+    return mismatched
+
+
+def _noise_at(pair: tuple[int, int], i: int, delta: int) -> tuple[int, int]:
+    """The noise pair with arm `i` moved by `delta`, the other arm left exactly as counted.
+
+    One arm at a time everywhere it is used, because a mutant that lifted both arms could be
+    absorbed by whichever half the comparison happens not to be reading, and would then be reported
+    against the wrong term.
+    """
+    return pair[:i] + (pair[i] + delta,) + pair[i + 1:]
+
+
+def _nudge(value, delta: int = 1):
+    """One off a figure's value, at whatever depth the figure is held.
+
+    Raises on an unhandled shape rather than returning the value unchanged: a figure this function
+    silently failed to move would show up as "the comparison missed it", which is the opposite of
+    what happened, and would be debugged as a hole in the gate rather than as a missing branch here.
+    """
+    if isinstance(value, int):
+        return value + delta
+    if isinstance(value, tuple):
+        return (value[0] + delta,) + value[1:]
+    if isinstance(value, list):
+        return [value[0] + delta] + value[1:]
+    if isinstance(value, dict):
+        return {k: _nudge(v, delta) for k, v in value.items()}
+    raise AssertionError(f"unhandled figure shape {type(value).__name__}: {value!r}")
+
+
+@pytest.mark.live_vault
+def test_the_non_py_comment_figures_are_the_ones_the_live_corpus_gives():
+    """The shipped block's numbers are the corpus's, not a reviewer's memory of it.
+
+    The block is where a future maintainer decides whether this ban is load-bearing, and a number
+    in it that has quietly rotted talks them out of a gate that works — which is why #1717 clause 5
+    weighs every figure against a walk of the corpus rather than trusting a carried count. Measured
+    2026-12-06, with the noise pair re-measured 2026-12-08: 50 cites / 19 carrying files / 14
+    records, 36 left over as anchors, 9 conf|ts|log cites over 7 files with 3 of those newly
+    carrying, the strict-path class at 49/18, and 46 `127.0.0.1:<digits>` plus 1 `.tsv:<digits>`
+    over every `.md` under the loader's skill roots.
+
+    Eleven of those figures are weighed for equality and one pair is a floor. `noise` counts a
+    corpus other jobs write into — a dated run-log filed under a served skill root carries host:port
+    cites of its own, and 5 of its 8 newest hits arrived in the two days before this line was
+    written — so what keeps its claim true is `counted >= stated`, and #4996 is precisely the red an
+    equality there produces on somebody else's landing. The direction that lies is overstating it,
+    and `test_a_stated_noise_count_one_above_the_walk_redds_the_live_node` reddens THIS node, in
+    each noise arm separately, to prove the bound bites. `noise` is also the only figure the floor
+    reaches: `test_the_floor_reaches_only_the_noise_figure` hands every other figure a walk one
+    count off and requires this same comparison to refuse it. And
+    `test_the_live_node_docstring_and_the_shipped_block_state_one_figure_set` pins the figures in
+    the paragraph above to the block they describe, because a paragraph repeating a stale count is
+    what sent the first diagnosis of #4996 to the wrong file.
+    """
+    live = _live_non_py_figures()
+    from agent_mcp.skills import skill_roots
+    assert live["published"][1] >= 15, (
+        f"the recount found {live['published'][1]} carrying SKILL.md over "
+        f"{[str(r) for r in skill_roots()]}: that is not the served corpus the published figure "
+        f"is measured over, so nothing here can be compared")
+    # `classes` is not a measured figure: it is the set the matcher ships, and `_figure_problems`
+    # already ties the comment's list to it. The rest answers to the walk — `noise` as a lower bound
+    # per arm, every other figure exactly.
+    assert _non_py_mismatches(_block_stated(), _non_py_expected(live)) == {}, (
+        _block_stated(), _non_py_expected(live))
+
+
+def test_a_corpus_grown_past_the_stated_noise_leaves_the_comparison_green():
+    """#4996 clause 1: growth is the direction the floor exists to absorb, and it is shown both ways.
+
+    "Stays green as the corpus grows, without a per-refresh edit" cannot be demonstrated on today's
+    tree, which counts 46 however the node is written. So the comparison the live node runs is
+    replayed here over the block's OWN stated figures as the walk, and then over that walk with each
+    noise arm grown — the ip arm by ten, the tsv arm by four, the sizes the run-logs actually added
+    over the last two days. Green on a richer corpus is the clause.
+
+    Green on growth is worthless unless the same comparison still refuses a poorer one, so the other
+    arm is asserted here too: one cite LESS than the block states comes back named, per term. That
+    is what separates a floor from a waiver, and it is why this node checks both directions of both
+    arms instead of only the direction the red arrived from.
+
+    This node reads no vault: both sides come from the shipped block, so the gate's own selection
+    runs it and the mechanism is graded even on a machine whose vault is elsewhere.
+    """
+    stated = _block_stated()
+
+    assert _non_py_mismatches(stated, dict(stated)) == {}, stated
+    for i in range(len(_NOISE_TERMS)):
+        grown = dict(stated, noise=_noise_at(stated["noise"], i, +10))
+        assert _non_py_mismatches(stated, grown) == {}, (_NOISE_TERMS[i], grown)
+        poorer = dict(stated, noise=_noise_at(stated["noise"], i, -1))
+        assert list(_non_py_mismatches(stated, poorer)) == [f"noise[{_NOISE_TERMS[i]}]"], (
+            _NOISE_TERMS[i], poorer)
+
+
+def test_the_floor_reaches_only_the_noise_figure():
+    """#4996 clause 2: exactly one figure is a floor; the other eleven are still equalities.
+
+    A loosening that leaks is worse than the red it removed. The figures left exact are the ones that
+    describe the ban itself — `published`, `bold`, `widening`, `strict`, `ships`, `hyphen_worth`,
+    `per_class`, `arms`, `record_split`, `multi_arm`, `anchors`: how many cites ship, which classes
+    carry them, how the ten arms and the hyphen-worth split between strict and published. Each in
+    turn is given a walk one count off and the live node's own comparison has to refuse it, naming
+    that figure and nothing else. Then the floor is checked to reach both of its arms, so a
+    loosening wired to one arm of the pair and accidentally tightened on the other cannot pass.
+
+    No vault here either, for the same reason as the node above: the walk is the block's stated
+    figures, so this is a claim about the comparison, which is what clause 2 is about.
+    """
+    stated = _block_stated()
+
+    # The assert that matters most in this node, and the reason the roster above is a literal: a set
+    # derived from `_FLOOR_FIGURES` removes its own witness when the floor is widened, so the loop
+    # below could never see that leak. This one sees it, and sees it by name.
+    equality = {k for k in stated if k not in _FLOOR_FIGURES and k != "classes"}
+    assert equality == set(EQUALITY_FIGURES), (
+        f"the set of figures weighed for equality moved: "
+        f"{sorted(equality ^ set(EQUALITY_FIGURES))}. The lower bound belongs to `noise` alone, so a "
+        "figure leaving this set is the leak clause 2 forbids")
+
+    for name in EQUALITY_FIGURES:
+        wrong = dict(stated, **{name: _nudge(stated[name])})
+        mismatched = _non_py_mismatches(stated, wrong)
+        assert list(mismatched) == [name], (
+            f"a walk one count off on {name} went uncaught, so the noise loosening reached a figure "
+            f"that describes the ban. Caught: {sorted(mismatched)}")
+
+    for i, term in enumerate(_NOISE_TERMS):
+        poorer = dict(stated, noise=_noise_at(stated["noise"], i, -1))
+        assert list(_non_py_mismatches(stated, poorer)) == [f"noise[{term}]"], (
+            f"the floor does not reach the {term} arm: {_non_py_mismatches(stated, poorer)}")
+
+
+@pytest.mark.live_vault
+def test_a_stated_noise_count_one_above_the_walk_redds_the_live_node(monkeypatch):
+    """#4996 clause 3: the bound bites the LIVE node, and this node reddens ITSELF to prove it.
+
+    Every other loosening risk in this file is caught by a mutant on the shared core. This one has to
+    be caught by the live node, because the clause is about the live node: the shipped block is
+    rewritten to state a noise count one ABOVE what the corpus holds — once on the ip arm, once on
+    the tsv arm, the other arm held exact each time — and
+    `test_the_non_py_comment_figures_are_the_ones_the_live_corpus_gives` is called and must raise.
+    Mutating the shipped TEXT rather than the walk is the whole difference: a reader whose comment
+    overstates is what a floor exists to catch, and #4994's stale-figure red arrived from exactly
+    that direction.
+
+    The two numbers to inflate are read off the block, not typed here, so a legitimate re-measure of
+    the floor cannot strand this node into a second pin on the number it exists to test. Nothing is
+    marked, skipped or xfailed, and
+    `test_the_noise_floor_nodes_keep_the_marks_they_started_with` walks each node in this section for
+    the marks that would fake a red instead of taking one.
+    """
+    mod = sys.modules[__name__]
+    ext, rec = _non_py_comment()
+    said_ip, said_tsv = _block_stated()["noise"]
+    live = _live_non_py_figures()
+    assert (live["ip"], live["tsv"]) == (said_ip, said_tsv), (
+        "the live walk already disagrees with the block on noise, so a mutant below could be reported "
+        "as biting when it was only restoring the disagreement this tree arrived with")
+
+    ip_needle = f"`127.0.0.1:<digits>` {said_ip} times"
+    tsv_needle = f"`.tsv:<digits>`\n# {said_tsv} time"
+    mutations = (
+        (ip_needle, f"`127.0.0.1:<digits>` {said_ip + 1} times", "127.0.0.1:<digits>"),
+        (tsv_needle, f"`.tsv:<digits>`\n# {said_tsv + 1} time", ".tsv:<digits>"),
+    )
+    for needle, replacement, term in mutations:
+        assert ext.count(needle) == 1, (
+            f"needle {needle!r} appears {ext.count(needle)}x in the shipped block, so this mutant "
+            "would edit the wrong sentence or several")
+        monkeypatch.setattr(mod, "_non_py_comment",
+                            lambda mutated=ext.replace(needle, replacement, 1): (mutated, rec))
+        with pytest.raises(AssertionError) as raised:
+            test_the_non_py_comment_figures_are_the_ones_the_live_corpus_gives()
+        assert term in str(raised.value), (
+            f"the {term} arm was overstated and the failure did not name it: {raised.value}")
+
+    monkeypatch.undo()
+    test_the_non_py_comment_figures_are_the_ones_the_live_corpus_gives()
+
+
+def test_the_noise_floor_nodes_keep_the_marks_they_started_with():
+    """#4996 clause 3, second half: the bound bites, and nothing about how these nodes RUN changed.
+
+    A floor is the first loosening this file has made to a live-corpus comparison, and every way of
+    making such a node green without measuring anything is one decorator away: `skip`, `skipif`,
+    `xfail`, a module-level `pytestmark`, or moving a node out of the gate's `-m "not live_vault"`
+    selection. Each would leave this section reading as enforcement while executing nothing.
+
+    So the marks are read off the objects, and the ruling is per node rather than blanket. The live
+    node must still carry exactly `{"live_vault"}` — it always has, because it walks
+    `/home/alansrobotlab/obsidian/skills`, which no round under test controls — and losing that mark
+    would be as real a change as gaining one: the node would start running inside a gate round and
+    blame the round for a corpus it did not touch. The three new nodes that read only the test file
+    and the shipped block must carry NO mark, so the gate's own selection runs them; the one new node
+    that reads the corpus carries `live_vault` for the same reason the node it reddens does. None of
+    the five may carry a suppressor.
+    """
+    nodes = {
+        test_the_non_py_comment_figures_are_the_ones_the_live_corpus_gives: {"live_vault"},
+        test_a_corpus_grown_past_the_stated_noise_leaves_the_comparison_green: set(),
+        test_the_floor_reaches_only_the_noise_figure: set(),
+        test_a_stated_noise_count_one_above_the_walk_redds_the_live_node: {"live_vault"},
+        test_the_live_node_docstring_and_the_shipped_block_state_one_figure_set: set(),
+    }
+    for node, expected_marks in nodes.items():
+        marks = {m.name for m in getattr(node, "pytestmark", [])}
+        assert marks == expected_marks, (
+            f"{node.__name__} carries {sorted(marks)}, expected {sorted(expected_marks)}: a mark "
+            "moved on a live-corpus node is a waiver with a green check beside it")
+        assert not marks & {"skip", "skipif", "xfail"}, (
+            f"{node.__name__} carries a suppressor {sorted(marks)}")
+
+    assert not globals().get("pytestmark"), (
+        "a module-level mark appeared in this file, suppressing every node in it rather than one — "
+        "the widest way to make this section read green while running nothing")
+
+
+def _docstring_figure_gaps(doc: str, stated: dict) -> dict:
+    """Where a docstring reporting these figures disagrees with the shipped block; empty if nowhere.
+
+    Read with its own pattern per figure, because the two texts are written in different shapes — the
+    block says "50 non-.py line cites in 19 served SKILL.md (14 records exempt)", the node's
+    docstring says "50 cites / 19 carrying files / 14 records" — so what can agree is the tuple. A
+    figure the docstring does not state at all is a gap rather than a skip: prose that dropped a
+    number misleads exactly as much as prose that got one wrong, and #4996's first diagnosis went
+    looking in this file precisely because a paragraph stated a count nobody was checking.
+
+    A function rather than inline asserts so the teeth at the end of the node can hand it a
+    docstring this tree does not contain, without recursing into the node that owns the claim.
+    """
+    flat = " ".join(doc.split())
+    shapes = {
+        "published": r"(\d+) cites / (\d+) carrying files / (\d+) records",
+        "anchors": r"(\d+) left over as anchors",
+        "widening": (r"(\d+) conf\|ts\|log cites over (\d+) files with (\d+) of those newly "
+                     r"carrying"),
+        "strict": r"strict-path class at (\d+)/(\d+)",
+        "noise": r"(\d+) `127\.0\.0\.1:<digits>` plus (\d+) `\.tsv:<digits>`",
+    }
+    block = {
+        "published": stated["published"],
+        "anchors": stated["anchors"],
+        # Slots 0, 1 and 3, not the first three. The shipped widening quadruple is
+        # (cites, skills, noise-hits, newly-carrying), and the third slot is the widening's OWN noise
+        # figure — required to be 0 by `_figure_problems` at :1934 and never restated in prose. A
+        # [:3] slice here would compare the docstring's "3 newly carrying" against that zero and call
+        # a correct pair a disagreement, which is exactly the false red this node must not add.
+        "widening": (stated["widening"][0], stated["widening"][1], stated["widening"][3]),
+        "strict": stated["strict"],
+        "noise": stated["noise"],
+    }
+    gaps = {}
+    for name, pattern in shapes.items():
+        found = re.search(pattern, flat)
+        said = None if found is None else tuple(int(g) for g in found.groups())
+        if said != block[name]:
+            gaps[name] = (said, block[name])
+    return gaps
+
+
+def test_the_live_node_docstring_and_the_shipped_block_state_one_figure_set():
+    """#4996 clause 5: the paragraph about the block and the block cannot drift apart again.
+
+    This is the bug that made #4996's own triage wrong. The live node's docstring re-states every
+    figure in the shipped block in prose, and nothing anywhere compared the two — so when the noise
+    count went stale, the item's first draft named THIS file as the fix site, because the stale 44 a
+    reader met was the one in the docstring, and the parsed 44 that actually reddened the node was in
+    `scripts/skill_lint.py`. Bullet 10 of that item is this drift, and bullet 2 is the diagnosis it
+    produced. The fix is not to delete the prose — it is the only place a person reading the failing
+    node learns what the numbers mean — it is to make the copy answer to the original.
+
+    Each figure has to read the same both ways, in the shape each text uses. The dating is part of
+    the claim: the block says "measured 2026-12-06" for the served set and "noise re-measured
+    2026-12-08" for the floor, so this node requires both dates on BOTH sides. A docstring that
+    dropped the re-measurement date would leave a reader holding 46 with no way to tell it from the
+    44 it replaced, which is how #3028 and #3722 each read as fresh defects instead of refreshes.
+    """
+    mod = sys.modules[__name__]
+    stated = _block_stated()
+    live_doc = getattr(mod, "test_the_non_py_comment_figures_are_the_ones_the_live_corpus_gives")
+    doc = live_doc.__doc__
+    assert doc, (
+        "the live node has no docstring, so the figures it reports exist nowhere but the shipped "
+        "block — the single-source arrangement this node exists to enforce, reached by deleting the "
+        "copy rather than by pinning it")
+
+    assert _docstring_figure_gaps(doc, stated) == {}, (
+        f"the live node's docstring and the shipped block disagree: "
+        f"{_docstring_figure_gaps(doc, stated)}")
+
+    ext_flat = _flat_comment(_non_py_comment()[0])
+    # `[Mm]easured`, not `measured`: this node's own docstring opens "Measured 2026-12-06", and a
+    # lowercase-only pattern would read that sentence as stating no date and demand one the prose
+    # already carries.
+    block_dates = set(re.findall(r"[Mm]easured (\d{4}-\d{2}-\d{2})", ext_flat))
+    # On the flattened docstring, not the raw one: this node's own prose wraps as "Measured\n    #
+    # 2026-12-06", and a scan of the raw text would miss the date that is plainly there — a pin that
+    # fails because of a line break is a pin that gets deleted.
+    doc_dates = set(re.findall(r"[Mm]easured (\d{4}-\d{2}-\d{2})", " ".join(doc.split())))
+    assert block_dates == doc_dates == {BASE_MEASURED_AT, NOISE_MEASURED_AT}, (
+        f"measured-dates block={sorted(block_dates)} doc={sorted(doc_dates)}: the block dates the "
+        f"served set {BASE_MEASURED_AT} and the noise floor {NOISE_MEASURED_AT}, and a reader "
+        "comparing the two texts has to see both on each side")
+
+    # And the figure each date belongs to: a refreshed number with the stale date beside it is a
+    # refresh nobody can age, which is the trap #4994's provenance node exists to close.
+    assert re.search(rf"noise re-measured {NOISE_MEASURED_AT}", ext_flat), (
+        "the shipped block no longer dates the noise figure separately, so 46 reads as a 2026-12-06 "
+        "count and a reader cannot tell a refresh from the stale copy it replaced")
+
+    # Teeth: the same comparison over a docstring that states one ip cite MORE than the block. It has
+    # to refuse, or the pin above is a comment with a green check beside it — the failure mode this
+    # item blames for sending its own diagnosis to the wrong file.
+    flat_doc = " ".join(doc.split())
+    inflated = flat_doc.replace(
+        f"{stated['noise'][0]} `127.0.0.1:<digits>`",
+        f"{stated['noise'][0] + 1} `127.0.0.1:<digits>`", 1)
+    assert inflated != flat_doc, (
+        "the docstring's ip figure could not be inflated in the shape this pin reads, so the pin "
+        "would pass on a docstring that states no noise count at all")
+    gaps = _docstring_figure_gaps(inflated, stated)
+    assert list(gaps) == ["noise"], (
+        f"an overstated docstring figure went uncaught; gaps were {gaps}")
+
 
 def _recount_cites(text: str) -> list[str]:
     """Non-.py line cites in one file, counted by this module's OWN matcher.

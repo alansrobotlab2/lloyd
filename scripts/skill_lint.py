@@ -1123,18 +1123,33 @@ LINE_CITE_RE = re.compile(r"[A-Za-z0-9_/]+\.py:\s*\n?\s*\d+")
 # `LINE_CITE_RE` instead, and a land touching any of the carrying skills is refused, which is the
 # bulk refusal #4776's ruling and #4858's both declined.
 #
-# FIGURES IN THIS BLOCK ARE NOT CARRIED. `test_the_non_py_comment_records_a_taken_decision_with__
-# figures_the_corpus_still_gives` re-derives every number below with a matcher written in the test
-# module and reddens this file if the block contradicts the corpus, which is the only reason a
-# comment is allowed to hold a count. Its instrument is the served set named above, measured
-# 2026-12-06: 50 non-.py line cites in 19 served SKILL.md (14 records exempt), and over every
-# `.md` in the loader's skill roots (siblings and quarantined files included — the wider corpus a
-# ban would meet if it ever grew past SKILL.md) `127.0.0.1:<digits>` 44 times and `.tsv:<digits>`
-# 1 time.
+# FIGURES IN THIS BLOCK ARE NOT CARRIED. Two nodes own these numbers, and they are written here
+# unwrapped because the citation this block carried for two days was one wrapped in half, naming a
+# node that never existed:
+# `test_the_non_py_comment_figures_are_the_ones_the_live_corpus_gives` re-derives every number
+# below with a matcher written in the test module and reddens this file if the block contradicts
+# the corpus, which is the only reason a comment is allowed to hold a count, and
+# `test_the_non_py_comment_records_a_taken_decision_and_ties_to_its_own_counts` ties those numbers
+# to each other and to the classes this matcher ships. Its instrument is the served set named
+# above, measured 2026-12-06: 50 non-.py line cites in 19 served SKILL.md (14 records exempt),
+# and over every `.md` in the loader's skill roots (siblings and quarantined files included — the
+# wider corpus a ban would meet if it ever grew past SKILL.md) `127.0.0.1:<digits>` 46 times and
+# `.tsv:<digits>`
+# 1 time (noise re-measured 2026-12-08).
+#
+# THE NOISE PAIR IS A FLOOR, NOT AN EQUALITY, and it is written down so no later reader takes the
+# floor for a waiver. That corpus grows by itself: a dated run-log filed under a served skill root
+# carries host:port cites of its own, and 5 of the 8 hits they carry arrived in the two days before
+# this line — so an equality there re-arms a red main on somebody else's landing, which is how 44
+# stated on 2026-12-06 sat against 46 counted on 2026-12-08. The live node therefore weighs
+# `noise` as measured >= stated and weighs every figure above, including the ones that describe
+# the ban itself, for equality. The direction that lies is the other one: state MORE noise than the
+# corpus holds and that node reddens, on the ip term or on the tsv term, which the overstatement
+# mutants pin.
 #
 # The extension set is an ALLOWLIST and its exclusions are as deliberate as its inclusions. An
 # open `.ext:` matcher is unusable here: it reads `127.0.0.1:8080` as a cite on the `.1` extension
-# (every one of those 44 hits above arrives with `ext == '1'`), plus `mmr.lambda: 0`,
+# (every one of those 46 hits above arrives with `ext == '1'`), plus `mmr.lambda: 0`,
 # `temporalDecay.halfLifeDays: 14` and one `.tsv:` table column, and the `(?![\w-])` tail below is
 # what keeps `report.mdv2:9` and `a.tsv:3` out. The ten classes the set ships — md yaml yml sh
 # toml json txt conf ts log — produce no such noise at all, and their live counts are:
@@ -1170,7 +1185,7 @@ NON_PY_LINE_CITE_RE = re.compile(
 #: measured 2026-12-06, and
 #: `test_the_published_non_py_count_is_the_corpus_recounted_not_a_carried_number` asserts every
 #: arm still matches at least one live cite while
-#: `test_the_non_py_comment_records_a_taken_decision_with_figures_the_corpus_still_gives` pins
+#: `test_the_non_py_comment_records_a_taken_decision_and_ties_to_its_own_counts` pins
 #: each count below to the number the corpus actually gives — which is how the item's `memory/-` arm would have
 #: died: written against a path class that could not reach a hyphen, it matched nothing and
 #: reported a clean rule. The same rule is why the item's `runs/` arm is NOT here: it measured
