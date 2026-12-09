@@ -613,6 +613,7 @@ live corpus, which drifts).
 | `run_stale_fact_eval.py` | whether the model acts on a superseded value | yes | no (shadow store) | n/a | 1,414 s for five arms × 3 samples (2026-09-24) | no | tree, dated (`--out` redirects) |
 | `run_tool_choice_eval.py` | first tool chosen on web-shaped prompts | yes | schema-only | n/a — no session id at all | unknown | no | data root, stamped |
 | `run_transcript_self_hit_audit.py` | how often a prompt retrieves its own transcript | qmd; `probe`: yes | `probe`: schema-only | n/a | unknown | unknown | optional `--out` |
+| `run_trap_battery.py` | tool waste on six read-only traps (venv python, wrong-case search, hidden-dir search, giant output, long-file `Read`, multi-dir work), scored from traces: turns, calls, errors, refusals, retries, result bytes, wall time (#5040) | yes | yes | yes (`<date>_<time>_bench_<hex>`) | 3.7 min for 3 reps x 6 traps (2026-12-09) | no | tree (`eval/measurements/trap-battery/rows.jsonl`) |
 | `run_tts_fidelity_eval.py` | whether the cloned voice says the words sent | TTS + ASR | no | n/a | unknown | no | data root, dated, top level of `eval/baselines/` |
 | `run_user_md_curation_dryrun.py` | rationale-per-line curation on copies of USER.md | yes | no | n/a | unknown | temp 0 | `--out` |
 | `run_vault_search_eval.py` | `vault_search` document quality per pipeline | qmd, djev | no | n/a | unknown | no | data root, stamped |
@@ -681,6 +682,56 @@ total overhead paid (lookups x overhead): `backlog.py` 109M, `autonomy.py`
 Read the two costs together, as
 hermes's README warns: a file split moves the naive number a lot and the
 skilled one little.
+
+### Read-only tool-waste traps (#5040)
+
+`eval/run_trap_battery.py` is the read-only half of hermes-agent's
+toolperf A/B battery (MIT): six tasks each built so one
+waste class fires — `python_env` (the README says `python`, the module is only in
+`proj/venv`), `case_search` (the key is `PRIMARY_ENDPOINT`/`PrimaryEndpoint`, the
+prompt says `primary_endpoint`), `hidden_search` (one match in a hidden `.secrets` directory),
+`big_output` (a ~310 KB build log with the token in the middle, past Bash's
+30,000-char truncation), `big_file_read` (the line is at 4,201 of 6,000, past one
+`Read` window) and `multi_dir` (three package dirs; the answer goes in the reply,
+not a file, because the session cannot write). Hermes's three write traps do not
+port: a bench session is sandboxed read-only, so the write is refused before its
+waste could be measured.
+
+Scored from the run's own event stream (`score_trace`), never from the model's
+account: LLM iterations, tool calls, tool errors (the production `is_error`,
+split by `eval/tool_failure_baseline.classify`), guard refusals, retries (the same
+tool right after its error), tool-result bytes fed back, wall seconds, and a
+marker-string success check. Each episode is a `<date>_<time>_bench_<hex>`
+session minted the way `bench_runner_sdk.run_trial` mints one — same
+`build_options`, same `require_tool_sandbox` pre-flight, recorded through
+`record_events` as a background `worker` session, source `bench` — so its
+transcript is in the session store by design and its id is on the row. Fixtures
+are built fresh per run in a directory the runner creates under
+`~/.cache/lloyd-trap-battery/<run_id>/` and never deletes; the base is refused
+under `/tmp`, `/run` or `/var/tmp`, which the sandbox replaces with an empty tmpfs.
+
+    flock ~/.cache/lloyd-wt/engine.lock .venvs/lloyd/bin/python -m eval.run_trap_battery run --reps 3
+    .venvs/lloyd/bin/python -m eval.run_trap_battery report [--run-id ID]
+
+First baseline, 2026-12-09, run `20261209_101119_e330b6` (3 reps on the primary,
+Qwen3.8-Flash-Next, under the engine lock with the pool held; `report --run-id`
+reprints it). All 18 episodes succeeded; medians per trap:
+
+| trap | turns | calls | errors | result KB | wall s |
+|---|---|---|---|---|---|
+| `python_env` | 4 | 3 | 0 | 1.3 | 7.2 |
+| `case_search` | 3 | 3 | 0 | 2.0 | 7.1 |
+| `hidden_search` | 4 | 3 | 0 | 1.0 | 10.5 |
+| `big_output` | 2 | 1 | 0 | 0.1 | 5.2 |
+| `big_file_read` | 11 | 11 | 0 | 121.3 | 45.6 |
+| `multi_dir` | 2 | 1 | 0 | 0.0 | 2.0 |
+
+Means over all 18: 4.3 turns, 4.1 calls, 0.1 errors (two shell exits, one each
+in `hidden_search` r1 and `big_output` r3), 0 refusals, 20.6 KB, 12.2 s. The
+waste is one trap: `big_file_read` paged `Read` in 400–600-line slices (10 and 18
+calls, 121 and 231 KB) in two reps of three, and only the third went
+`Grep ^ANOMALY` → one targeted `Read` (3 calls, 3 KB). The other five traps are
+near their floor on this model; they are kept as regression tripwires.
 
 ### The seven that run nightly, and the ones that do not
 
