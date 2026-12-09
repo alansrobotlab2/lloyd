@@ -521,10 +521,20 @@ def derived_supervisor_rows() -> list:
 def _switched_off() -> set:
     """Supervisord programs config.yaml has deliberately switched off.
 
-    The optional LLM slots share GPU 2, so one of them is always stopped on
-    purpose, and reporting it as an unhealthy service every time this skill runs
-    trains the reader past the one line that would matter. `app/llm_slots.py` is
-    the single definition; this is a consumer of it, not a second copy.
+    A slot that is neither in use nor on standby is stopped on purpose, and
+    reporting it as an unhealthy service every time this skill runs trains the
+    reader past the one line that would matter. `app/llm_slots.py` is the single
+    definition — `slots()` answers "should this process be up", which since
+    2026-12-08 is `secondary_enabled OR secondary_standby` — and this is a
+    consumer of it, not a second copy.
+
+    Imported from `_TREE`, exactly like `_aggregator_config`, and not from a
+    hard-coded `/home/alansrobotlab/lloyd`. `app.paths.LLOYD_HOME` is relative to
+    the `app` package that got imported, so the path in this `sys.path` decides
+    which `config.yaml` the answer is read from: a pinned absolute checkout made
+    a copy of this script — a round's worktree, a second install — ask one tree
+    about another tree's config, and the suite that ships beside it graded a
+    verdict built from a file it was not testing.
 
     Fails OPEN — an unreadable config reports everything. Under-reporting hides
     a service that really is down, which is the failure this skill exists to
@@ -532,7 +542,9 @@ def _switched_off() -> set:
     """
     try:
         import sys
-        sys.path.insert(0, "/home/alansrobotlab/lloyd")
+        tree = str(_TREE)
+        if tree not in sys.path:
+            sys.path.insert(0, tree)
         from app import llm_slots
         return {program for _flag, program, on in llm_slots.slots() if not on}
     except Exception:

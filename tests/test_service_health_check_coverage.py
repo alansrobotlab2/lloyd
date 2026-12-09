@@ -31,14 +31,20 @@ import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "scripts" / "service_health_check.py"
 SKILL = Path.home() / "obsidian" / "skills" / "service-health-check" / "SKILL.md"
 
 # The twelve programs supervisor reports on this box today, verbatim, plus one
-# unit this machine has never had. `agent-llm-secondary` is STOPPED by config, so
-# `supervisorctl status` exits 3 for that reason alone on every real run.
+# unit this machine has never had. `agent-llm-secondary` is the STOPPED one: a slot
+# config.yaml neither enables nor puts on standby is stopped on purpose, and the
+# report must say `expected stopped` over it. That premise is declared, not
+# inherited — see CONFIG_OFF. On the box itself the slot has been RUNNING since
+# 2026-12-08, when `secondary_standby: true` started booting it on GPU 4 with
+# nothing routed to it, and `supervisorctl status` exits 3 there for whatever other
+# program happens to be down.
 FLEET_LINES = [
     "agent-djev                       RUNNING   pid 3439624, uptime 2 days, 14:34:33",
     "agent-livekit-server             RUNNING   pid 4262, uptime 3 days, 23:03:45",
@@ -57,6 +63,23 @@ FLEET_LINES = [
 LIVE_PROGRAMS = [line.split()[0] for line in FLEET_LINES if "brand-new" not in line]
 NEVER_READ = ["agent-livekit-server", "agent-obsidian-sync", "agent-qmd-watcher",
               "agent-tts", "lloyd-agent-worker"]
+
+#: The config every `_cli` run is graded against.
+#:
+#: `_switched_off()` asks `app.llm_slots.slots()`, which asks `app.config.CONFIG`,
+#: which reads the `config.yaml` of the tree the script was run from — a tracked
+#: file this suite neither owns nor may edit. Leaving that read to inherit the box
+#: is what #5022 cost: `secondary_standby: true` landed on 2026-12-08, the tree's
+#: config stopped saying "the secondary is switched off", and the three nodes that
+#: grade the whole report went red with the script and the fleet fixture both
+#: unchanged.
+#:
+#: It is merged over that file by `app/config.py::_apply_config_overlay` through
+#: `$LLOYD_CONFIG_OVERLAY` — the seam a canary uses to own its ports without
+#: dirtying a worktree — so the child process, which no `monkeypatch` can reach,
+#: gets this fleet's premise the way the in-process nodes get theirs from
+#: `_fleet(switched_off=...)`.
+CONFIG_OFF = {"secondary_enabled": False, "secondary_standby": False}
 
 
 def _load():
@@ -696,7 +719,7 @@ def _probe_listeners():
     return mapping, sockets
 
 
-def _stub(tmp_path, lines, per_name=None, probe_map=None):
+def _stub(tmp_path, lines, per_name=None, probe_map=None, overlay=None):
     """Write the stand-in supervisorctl and return (env, path).
 
     Two roles for one file, because the script reaches supervisor in two ways: by
@@ -710,9 +733,16 @@ def _stub(tmp_path, lines, per_name=None, probe_map=None):
     from `_probe_listeners()` — and the seam in the script reports an unmapped port as
     closed. Without it the default run reads the host's ports, and #3653 is what that
     cost: two nodes that grade the report went red because GPU 2 could not load djev.
+
+    `overlay` is the fourth role, and the same mistake one seam further on: the
+    script asks `app.config.CONFIG` which program config.yaml has switched off, and
+    `CONFIG` reads the tracked `config.yaml` of the tree it was run from. Writing
+    `overlay` to a file and naming it in `$LLOYD_CONFIG_OVERLAY` makes the child grade
+    the config this fleet assumes instead of the box's — #5022, whose three red nodes
+    were a config edit, not a code change. Default `CONFIG_OFF`.
     """
     bin_dir = tmp_path / "bin"
-    bin_dir.mkdir(exist_ok=True)
+    bin_dir.mkdir(parents=True, exist_ok=True)
     stub = bin_dir / "supervisorctl"
     stub.write_text(_FLEET_SCRIPT.format(lines="\n".join(lines),
                                          per_name=per_name or {}))
@@ -723,22 +753,30 @@ def _stub(tmp_path, lines, per_name=None, probe_map=None):
     systemctl = bin_dir / "systemctl"
     systemctl.write_text("#!/bin/sh\necho enabled\n")
     systemctl.chmod(0o755)
+    cfg = CONFIG_OFF if overlay is None else overlay
+    overlay_file = tmp_path / "config-overlay.yaml"
+    overlay_file.write_text(yaml.safe_dump(cfg, sort_keys=True))
     env = dict(PATH=f"{bin_dir}:/usr/bin:/bin", UNIT=str(stub.resolve()),
-               PYTEST_CURRENT_TEST="seam")
+               PYTEST_CURRENT_TEST="seam",
+               LLOYD_CONFIG_OVERLAY=str(overlay_file.resolve()))
     if probe_map:
         env["PROBE_PORTS"] = ",".join(f"{declared}={actual}"
                                       for declared, actual in sorted(probe_map.items()))
     return env, stub
 
 
-def _cli(tmp_path, extra_args=(), lines=None, per_name=None):
+def _cli(tmp_path, extra_args=(), lines=None, per_name=None, overlay=None, script=None):
     # No declared port of the child's is dialled on the host: it gets this process's
     # own listeners, and the sockets have to stay open until the child has finished
     # probing, so the run is wrapped rather than the map being built and dropped.
+    # `overlay` is the config the child grades, for the same reason (#5022), and
+    # `script` is which copy of the script to run — a second checkout, for the node
+    # that asks which checkout a read is answered from.
     probe_map, listeners = _probe_listeners()
     try:
-        env, _ = _stub(tmp_path, lines or FLEET_LINES, per_name, probe_map)
-        r = subprocess.run([sys.executable, str(SCRIPT), "--format", "json", *extra_args],
+        env, _ = _stub(tmp_path, lines or FLEET_LINES, per_name, probe_map, overlay)
+        r = subprocess.run([sys.executable, str(script or SCRIPT), "--format", "json",
+                            *extra_args],
                            capture_output=True, text=True, env=env, timeout=180)
     finally:
         for sock in listeners:
@@ -775,6 +813,41 @@ def test_the_default_cli_run_names_every_program(tmp_path):
     # And the switched-off slot is in the report, not excused from it.
     sec = [s for s in doc["services"] if s["name"] == "agent-llm-secondary"]
     assert sec and sec[0]["status"].startswith("expected stopped"), doc["services"]
+
+
+def test_the_expected_stopped_excuse_follows_the_config_the_run_grades(tmp_path):
+    """Which slot is excused is decided by config, and the child reads the one it is given.
+
+    `_switched_off()` asks `app.llm_slots.slots()`, which asks `app.config.CONFIG`,
+    which reads `config.yaml`. So the excuse over `agent-llm-secondary` is decided by
+    a tracked file this suite neither owns nor may edit — and until #5022 the child
+    processes here had no way to say which config they meant and inherited the tree's.
+    What that cost: `secondary_standby: true` landed on 2026-12-08, `should_run`
+    started answering "yes, boot it" for the secondary, the STOPPED fleet line was no
+    longer an excusable one, and three nodes went red over a config edit with the
+    script and this fixture unchanged — on a box where the secondary is in fact RUNNING
+    and nothing at all was wrong.
+
+    One fleet, two configs, through `$LLOYD_CONFIG_OVERLAY`. Both directions are here
+    on purpose: a node that only ever asserted `expected stopped` would keep passing on
+    any tree whose config happened to switch the slot off, so the standby run is what
+    proves the overlay is reaching the verdict rather than the box agreeing by chance.
+    """
+    _, doc_off = _cli(tmp_path / "off")
+    _, doc_stby = _cli(tmp_path / "standby",
+                       overlay={"secondary_enabled": False, "secondary_standby": True})
+
+    off = [s for s in doc_off["services"] if s["name"] == "agent-llm-secondary"]
+    assert off and off[0]["healthy"] is True, doc_off["services"]
+    assert off[0]["status"].startswith("expected stopped"), off[0]["status"]
+
+    stby = [s for s in doc_stby["services"] if s["name"] == "agent-llm-secondary"]
+    assert stby and stby[0]["healthy"] is False, \
+        "a standby slot is meant to be running, so STOPPED is a fault"
+    assert "expected stopped" not in stby[0]["status"], stby[0]["status"]
+    assert "STOPPED" in stby[0]["status"], stby[0]["status"]
+    # The one heading that row lives under moves with it: this is a report, not a note.
+    assert doc_stby["summary"]["supervisor"] == "degraded", doc_stby["summary"]
 
 
 def test_the_cli_run_is_a_health_report_that_can_fail(tmp_path):
@@ -948,3 +1021,48 @@ def test_the_default_run_re_asks_by_name_for_a_sync_line_with_no_state(tmp_path)
     assert row and row[0]["healthy"] is True, doc["services"]
     assert "RUNNING" in row[0]["status"]
     assert r.returncode in (0, 1)
+
+
+def test_the_switched_off_set_comes_from_the_tree_the_script_runs_from(tmp_path):
+    """`_switched_off()` asks its own checkout, never a hard-coded absolute one.
+
+    The read used to be `sys.path.insert(0, "/home/alansrobotlab/lloyd")`. Because
+    `app.paths.LLOYD_HOME` is relative to the `app` package that got imported, that
+    one string decided whose `config.yaml` graded the fleet — so a copy of this script
+    in any other checkout (a round's worktree, a second install) asked one tree about
+    another tree's config, while every other read in the file is `_TREE`-relative and
+    `_aggregator_config` below already does it this way. The suite beside the script
+    could not see the difference: in the only checkout, both answers are the same file.
+
+    A second tree answers differently on purpose. Its `app/llm_slots.py` is a stub
+    saying `agent-unloved-unit` is the switched-off one and the secondary is not, so
+    the report built from THIS tree excuses the unit that has never existed and grades
+    the secondary as a fault; a read that walked out to `/home/alansrobotlab/lloyd`
+    does the exact reverse, which is what the second assertion refuses.
+    `app/aggregator_config.py` is stubbed alongside because a tree-relative import is
+    all-or-nothing: the path-sandbox row reaches into the same package.
+    """
+    tree = tmp_path / "tree"
+    (tree / "scripts").mkdir(parents=True)
+    (tree / "app").mkdir(parents=True)
+    (tree / "scripts" / "service_health_check.py").write_text(SCRIPT.read_text())
+    (tree / "app" / "__init__.py").write_text("")
+    (tree / "app" / "llm_slots.py").write_text(
+        "def slots(config=None):\n"
+        "    return [('secondary_enabled', 'agent-llm-secondary', True),\n"
+        "            ('djev.enabled', 'agent-unloved-unit', False)]\n")
+    (tree / "app" / "aggregator_config.py").write_text(
+        "def route(name):\n"
+        "    return 'http://127.0.0.1:1/' + name\n\n"
+        "def auth_headers_for(url):\n"
+        "    return {}\n")
+
+    _, doc = _cli(tmp_path, lines=FLEET_LINES + [
+        "agent-unloved-unit         STOPPED   Not started"],
+        script=tree / "scripts" / "service_health_check.py")
+    rows = {s["name"]: s for s in doc["services"]}
+
+    assert rows["agent-unloved-unit"]["status"].startswith("expected stopped"), \
+        "this tree's slots say that unit is switched off; the read went elsewhere"
+    assert "expected stopped" not in rows["agent-llm-secondary"]["status"], \
+        "the live checkout's config excuses the secondary, so the report came from it"
