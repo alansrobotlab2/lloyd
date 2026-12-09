@@ -55,6 +55,7 @@ from agent_mcp import (
     _path_sandbox,
     _resource_ceiling,
     _rpc,
+    _secret_scrub,
     _subagent_registry,
     aggregator_auth,
     _task_registry,
@@ -697,6 +698,10 @@ async def call_tool(name: str, arguments: dict, meta: Any = None):
                     "lookup resolves it",
                     name, type(exc).__name__, effect_scope, effect.key[:16])
             raise
+        # #5024: every stored credential value out of every text result, before
+        # the effect ledger stores it for a replay — so neither the model, the
+        # transcript nor the ledger holds the bytes. Never raises.
+        result = await _secret_scrub.scrub_result_async(name, result, session_id=sid)
         if effect.key:
             await _tool_effects.finish(effect.key, *_effect_text(result))
         # P10 seam 2: instruction-shaped text in what a background session

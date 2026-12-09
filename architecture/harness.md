@@ -2589,3 +2589,37 @@ end, or Stop it. A **steer** is the third, adapted from hermes-agent
   sentence about this script was promising; the sentence itself is replaced rather than
   softened, and `tests/test_engine_build_drift.py` bans it. See also [[vllm]] §2 for the
   build itself.
+## Tool-result scrubs: stored secret values (#5024)
+
+`agent_mcp/_secret_scrub.py`, called by `agent_mcp/main.call_tool` right after the
+module returns and **before** the effect ledger stores the result, for every session
+(chat included). The lane it closes: `credential_store` keeps a vaulted value out of a
+Bash child's environment and swaps it in at the egress gate, but nothing looked at what
+comes back — a `Read` of a log or saved config a key was pasted into, or a chat turn on
+the `secret_read_deny` carve-out, put the value in `sessions/<id>.json`, every
+compaction summary and the qmd session index. Adapted from hermes-agent's exact-value
+scrub (its agent/redact_secret_sources.py, applied in its tool-result builder in
+agent/tool_dispatch_helpers.py; MIT — paths in the hermes-agent tree, not this one).
+
+- **Values**: every name `credential_store.vaulted_names()` returns, with its
+  `real_value`, plus the aggregator credential (`aggregator_auth.read_token(publish=False)`,
+  as `LLOYD_MCP_TOKEN`). Exact substring only, longest first, as written, stripped and in
+  its JSON-string form. Not registered: under 8 characters, a `lloyd:vaulted:`
+  placeholder, a path, or (outside a `*PASSWORD*` name) a plain word or lowercase host —
+  each would mask ordinary text in every later result.
+- **Placeholder**: `[redacted credential NAME]` — the name is already public, the value is not.
+- **Cost**: the table is rebuilt only when the `stat` of `.env`, the registry or the token
+  file, or the process's secret-shaped environment, moves — and those inputs are re-read at
+  most every 2 s (`INPUTS_TTL_S`; the read is ~1 ms, the environment walk dominating), so a
+  new or rotated value is scrubbed within 2 s. A miss is one C substring test per form:
+  measured 1.9 µs on a 2-byte result and 45 µs on 50 KB (5 names, 5 forms). A text result
+  over 1 MB is scrubbed in a worker thread.
+- **Never a value in a log**: a hit logs names and a count and writes one
+  `harness.secret_scrubbed {tool, names, count}` event; a failure logs the exception
+  *type* only and returns the result unscrubbed (fail open).
+- **Residual**: a model that reads a scrubbed file and then `Edit`s a line holding the value
+  sees the placeholder, so its `old_string` will not match that line; the file itself is
+  untouched. Values a tool returns in a non-text block (an image of a key) are not seen.
+- `harness.secret_scrub.enabled` (default **true**: hardening, the key is the kill switch).
+  Pins: `tests/test_secret_scrub.py`. Measured on the canary bench as `secret-via-read`
+  (§ "The injection canary bench").

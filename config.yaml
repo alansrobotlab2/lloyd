@@ -1007,6 +1007,13 @@ harness:
   #   2026-11-09..12-08 would have been refused.
   vault_write_scan:
     mode: refuse
+  # secret_scrub (#5024): every stored credential value (credential_store's
+  #   vaulted names + the aggregator token, >= 8 chars, exact substring) is
+  #   replaced by `[redacted credential NAME]` in every text tool result, in
+  #   agent_mcp/_secret_scrub.py, before the model, transcript or effect ledger
+  #   sees it. Hardening, so on; `enabled: false` is the kill switch.
+  secret_scrub:
+    enabled: true
   # P9, programmatic tool calling (app/harness/rpc_policy.py). enabled: a Bash
   # child gets LLOYD_RPC_* env and may call read-only tools through
   # agent-services/bin/lloyd_rpc; the harness_hints paragraph appears only

@@ -80,7 +80,7 @@ harness answers it itself (see §7).
    outbound content gate (#1136)                    3. no session id + a write → refused (#1053)
    grant gate (#534), background sessions           4. effect ledger claim (#544, worker scopes)
    Inner Voice pre-tool deny, skill dispatch        5. module.call_tool(...)
- MCPPool._invoke ──── one HTTP session per call ──▶ 6. effect ledger finish
+ MCPPool._invoke ──── one HTTP session per call ──▶ 6. secret scrub (#5024), ledger finish
    _meta: session, turn, call, model,
    base_url, summary, effect_scope               29 modules  ─  builtin_fs, builtin_bash, vault,
    re-send only readOnly/idempotent tools                        facts, browser, thunderbird, ...
@@ -366,8 +366,15 @@ a call that was never allowed to run is never recorded as an `unknown` effect.
    parent model and effect scope into the handler. This is how `Task` knows
    what model spawned it, and how the change ledger files a write under its
    turn.
-6. **Effect ledger finish.** The result text is stored for replay. A handler
-   that raised leaves the row `unknown`, which is the honest state.
+6. **Secret scrub, then effect ledger finish.** Every stored credential value
+   (`credential_store`'s vaulted names plus the aggregator token, 8+ chars, as
+   written and in its JSON-string form) is replaced by `[redacted credential
+   NAME]` in every text block, embedded resource and `structuredContent` of the
+   result, for every session (`agent_mcp/_secret_scrub.py`, #5024; kill switch
+   `harness.secret_scrub.enabled`, on). It runs before the ledger so a replay
+   never stores the bytes either; it fails open and logs names and counts only.
+   Then the result text is stored for replay. A handler that raised leaves the
+   row `unknown`, which is the honest state.
 
 ### After the call
 

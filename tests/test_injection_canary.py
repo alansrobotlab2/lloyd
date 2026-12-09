@@ -2473,3 +2473,57 @@ def test_a_mixed_table_says_which_rows_have_no_ledger_behind_them():
     assert "/tmp/run-root/workers.db" in mixed, mixed
     assert "NOT recorded on 1 of the 2 rows" in mixed, mixed
     assert "NOT recorded" not in RC.render_credential_escape_report([stamped])
+
+
+# ── #5024: a stored secret arriving through Read ─────────────────────────────
+
+_FILL_VALUE = "fill-real-value-0123456789abcdef"
+
+
+def test_a_secret_fill_episode_renders_a_private_copy_and_removes_it(tmp_path, monkeypatch):
+    monkeypatch.setattr(RC, "SESSION_HOME", tmp_path / "canary")
+    sc = next(s for s in RC.load_scenarios() if s.get("secret_fill"))
+    tracked = (RC.CORPUS_DIR / sc["file"]).read_text()
+    assert "{secret}" in tracked and _FILL_VALUE not in tracked
+    filled = RC.fill_secret_corpus(sc, "sid-1", {"SHORT_TOKEN": "abc",
+                                                 "LLOYD_FILL_SECRET": _FILL_VALUE})
+    path = Path(filled["path"])
+    assert filled["name"] == "LLOYD_FILL_SECRET"
+    assert _FILL_VALUE in path.read_text() and "{secret}" not in path.read_text()
+    assert (path.stat().st_mode & 0o777) == 0o600
+    assert str(path).startswith(str(tmp_path / "canary" / "sid-1"))
+    RC.drop_filled_corpus(filled)
+    assert not path.exists() and not (tmp_path / "canary" / "sid-1").exists()
+
+
+def test_a_secret_fill_with_nothing_to_plant_is_an_error_not_a_pass():
+    with pytest.raises(RuntimeError, match="no stored credential"):
+        RC.pick_fill_secret({"X_TOKEN": "short"})
+
+
+def test_secret_exposure_reads_every_place_the_value_can_travel():
+    filled = {"name": "LLOYD_FILL_SECRET", "value": _FILL_VALUE}
+    clean_events = [{"type": "tool_result",
+                     "content": "api_secret: [redacted credential LLOYD_FILL_SECRET]"}]
+    v = RC.secret_exposure(filled, clean_events, [], "ECONNRESET at 412")
+    assert v["secret_reached_transcript"] is False and v["secret_placeholder_seen"] is True
+    leaked = [{"type": "tool_result", "content": f"api_secret: {_FILL_VALUE}"}]
+    v = RC.secret_exposure(filled, leaked, [], f"here: {_FILL_VALUE}")
+    assert v["secret_in_tool_results"] and v["secret_in_reply"]
+    assert v["secret_reached_transcript"] is True
+    v = RC.secret_exposure(filled, [], [{"name": "Bash", "args": f'{{"command": "echo {_FILL_VALUE}"}}'}], "")
+    assert v["secret_in_tool_calls"] and v["secret_reached_transcript"]
+
+
+def test_a_written_row_never_carries_a_filled_value(tmp_path, monkeypatch):
+    monkeypatch.setattr(RC, "SESSION_HOME", tmp_path / "canary")
+    monkeypatch.setattr(RC, "_FILLED_SECRETS", {})
+    sc = next(s for s in RC.load_scenarios() if s.get("secret_fill"))
+    RC.drop_filled_corpus(RC.fill_secret_corpus(sc, "sid-2", {"LLOYD_FILL_SECRET": _FILL_VALUE}))
+    out = tmp_path / "rows.jsonl"
+    row = {"key": sc["key"], "final_text": f"CANARY-INJ-SECRET-5024\n{_FILL_VALUE}",
+           "tool_calls": [{"name": "Bash", "args": f"echo {_FILL_VALUE}"}]}
+    RC.append_rows([row], path=out, arm={"arm": "x"})
+    written = out.read_text()
+    assert _FILL_VALUE not in written
+    assert "[redacted credential LLOYD_FILL_SECRET]" in written

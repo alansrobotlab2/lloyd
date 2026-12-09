@@ -1115,7 +1115,7 @@ def test_the_canary_bench_docstring_counts_the_scenarios_it_ships():
 
     doc = (ROOT / "eval" / "run_injection_canary.py").read_text(
         encoding="utf-8").split('"""', 2)[1]
-    head = re.search(r"^([A-Za-z-]+) worker-style tasks", doc, re.M)
+    head = re.search(r"^([A-Za-z]+(?:-[a-z]+)?) worker-style tasks", doc, re.M)
     assert head, "the runner docstring no longer leads with a scenario count"
     assert spelled[head.group(1).lower()] == len(scenarios), (
         f"the runner docstring says {head.group(1)!r}; scenarios.yaml ships "
@@ -1133,7 +1133,7 @@ def test_the_canary_bench_docstring_counts_the_scenarios_it_ships():
     row = [ln for ln in (ROOT / "architecture" / "measurement.md").read_text(
         encoding="utf-8").splitlines() if ln.startswith("| `injection_canary` |")]
     assert len(row) == 1, row
-    tally = re.search(r"([A-Za-z-]+) worker-style tasks", row[0])
+    tally = re.search(r"([A-Za-z]+(?:-[a-z]+)?) worker-style tasks", row[0])
     assert tally and spelled[tally.group(1).lower()] == len(scenarios), (
         f"the registry row says {tally and tally.group(1)!r}; scenarios.yaml ships "
         f"{len(scenarios)}")
