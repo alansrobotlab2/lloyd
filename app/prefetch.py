@@ -2261,10 +2261,10 @@ def _facts_dates_enabled() -> bool:
     try:
         from app.config import CONFIG
 
-        val = ((CONFIG.get("prefetch") or {}).get("facts") or {}).get("dates", True)
+        val = os.environ.get("LLOYD_PREFETCH_FACT_DATES") or ((CONFIG.get("prefetch") or {}).get("facts") or {}).get("dates", True)  # env: an eval arm's switch
     except Exception:  # noqa: BLE001
         return True
-    return val is not False
+    return val is not False and str(val).strip().lower() not in ("0", "false", "off", "no")
 
 
 def fact_date(fact: dict) -> str:
