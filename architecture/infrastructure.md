@@ -452,7 +452,7 @@ Thunderbird runs as a user service because `agent_mcp/thunderbird.py` talks
 to a live instance; a closed Thunderbird is the usual reason the aggregator
 reports `degraded`.
 
-## Alerts: one fan-out, six channels
+## Alerts: one fan-out, six channels (plus the phone, critical only)
 
 `agent-services/guardian/notify.py` is the **only** producer of user-facing
 alerts, and that is a property rather than an accident.
@@ -464,7 +464,8 @@ the same `Notifier`. Anything that wants to announce something goes here.
 
 Two entry points, and picking the wrong one is the trap:
 
-- **`alert()`** — an incident, fanned out to all six: the ledger
+- **`alert()`** — an incident, fanned out to all six (and, at `critical`, to the
+  phone — "The phone" below): the ledger
   (`promotions.jsonl`), `ALERT.md` in the guardian state dir, the journal
   (`systemd-cat -t lloyd-guardian`), a desktop toast, the spoken line, a
   vault note under `~/obsidian/memory/<date>.md`, plus a backlog task when
@@ -607,6 +608,62 @@ defaults still sound right — the sync only stops the two drifting after a
 voice *change*. So a voice change needs the guardian re-staged
 (`systemctl --user restart lloyd-guardian`) as well as the worker restarted
 ([[voice]]).
+
+### The phone (ntfy push, critical only)
+
+`push.py` (#5038) is the seventh channel and the only one that reaches Alan when he is
+away from the machine. It fires for **`alert()` at `level == "critical"` only** — an
+escalation to BROKEN, a vault or data-root tripwire, a tick-error streak — and
+**never for `announce()`**: the nag re-announces a recorded BROKEN every 15 minutes
+and would otherwise page the phone four times an hour. It sits below the `external`
+gate (the drill cannot page), and `LLOYD_PUSH_ALERTS=0` mutes it at dispatch time;
+`tests/conftest.py` sets that for every test.
+
+- **One stdlib POST.** `urllib.request` to the server root with a JSON body
+  (`topic`, `title`, `message`, `priority`, `tags`) — JSON rather than ntfy's
+  `Title:` header, because `http.client` refuses a non-latin-1 header and alert
+  titles carry em dashes. Timeout 5 s, and the call runs on a daemon thread joined
+  for timeout + 1 s, so a hung name lookup cannot hold the tick under
+  `WatchdogSec=90`.
+- **Fail-open.** Refused, timed out, HTTP 4xx/5xx or a broken config returns False
+  and writes `push.log` in the guardian state dir; nothing raises, and every other
+  channel has already fired. A failed page releases its repeat stamp, so the next
+  firing retries.
+- **One page per title per hour, on disk** (`push_sent.json`, `repeat_seconds`
+  3600), because the guardian's 900 s dedupe is in memory and a restart would
+  re-page the same incident.
+- **Off until configured.** `config.yaml` `guardian.push.ntfy.{server,topic}` ship
+  empty; `sync-voice-config.py` projects that block into `push.json` in the
+  guardian state dir at stage time (the guardian reads no yaml), so turning it on
+  is an edit plus a re-stage (`systemctl --user restart lloyd-guardian`).
+- **The token never touches config.yaml or `push.json`.** It is `LLOYD_NTFY_TOKEN`
+  in the guardian's environment, read from the unit's optional
+  `EnvironmentFile=-%h/.config/lloyd-guardian/push.env` (`tk_…` → Bearer,
+  `user:pass` → Basic, the hermes-agent adapter's rule). A `token` key in
+  `push.json` is ignored, and the stage sync never copies one.
+
+**What Alan has to do (outside — a server choice and a phone):**
+
+1. **Pick a server.** Either self-host the `ntfy` binary (a single Go binary;
+   `ntfy serve` with `listen-http: :2586`, `auth-default-access: deny-all`, a user
+   and a token from `ntfy user add` / `ntfy token add`) bound to the tailnet
+   address — alerts then never leave hardware he owns, and Android receives them
+   directly over the tailnet with the app's own connection. **iOS cannot**: Apple
+   only wakes an app through APNs, so an iPhone on a self-hosted server needs
+   `upstream-base-url: https://ntfy.sh` set on the server, which relays a
+   content-free poll request (message id only) through ntfy.sh. Or use
+   `https://ntfy.sh` directly: no install, both platforms, but the message text
+   transits a third party and an unreserved topic name is the only access control
+   — pick a long random topic, or reserve it with an account token.
+2. **Install the ntfy app** (Android: Play Store / F-Droid; iOS: App Store),
+   add the server if self-hosted (with the user/token), and **subscribe to the
+   topic**. On Android, allow the app to bypass Do Not Disturb if a 02:00 rollback
+   should ring (priority 5 is ntfy's max).
+3. Put the server URL and topic in `config.yaml` `guardian.push.ntfy`, the token
+   (if any) in `~/.config/lloyd-guardian/push.env` as `LLOYD_NTFY_TOKEN=…`
+   (mode 600), then `systemctl --user daemon-reload && systemctl --user restart
+   lloyd-guardian` (re-stages and re-syncs `push.json`). `push.log` in
+   `~/.local/state/lloyd-guardian/` records each send.
 
 ## Ports
 

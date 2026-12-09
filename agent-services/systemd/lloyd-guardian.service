@@ -39,6 +39,11 @@ Environment=DISPLAY=:1
 Environment=WAYLAND_DISPLAY=wayland-1
 Environment=XDG_RUNTIME_DIR=/run/user/1000
 Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus
+# The phone push channel's ntfy token (#5038, guardian/push.py), if the server
+# needs one: `LLOYD_NTFY_TOKEN=tk_...` (or `user:pass`). Optional (`-`) — absent,
+# the channel publishes unauthenticated, or stays off when config.yaml's
+# guardian.push.ntfy names no server/topic. Never in config.yaml, which is tracked.
+EnvironmentFile=-%h/.config/lloyd-guardian/push.env
 
 [Install]
 WantedBy=default.target

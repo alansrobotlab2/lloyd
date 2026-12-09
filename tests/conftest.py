@@ -374,6 +374,9 @@ def _no_voice_alerts_in_tests(monkeypatch):
     ones that exercise the channel assert on the dispatch decision instead.
     """
     monkeypatch.setenv("LLOYD_VOICE_ALERTS", "0")
+    # The phone push (#5038) is off until push.json names a server, but a test that
+    # points a Notifier at the live guardian state dir must not page a phone either.
+    monkeypatch.setenv("LLOYD_PUSH_ALERTS", "0")
     # A hand-run receipt's reading is cached for two minutes in production;
     # a test that changes a store and asks again is asking a new question.
     monkeypatch.setenv("LLOYD_RECEIPT_CACHE_SECONDS", "0")

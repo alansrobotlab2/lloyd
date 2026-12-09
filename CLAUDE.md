@@ -298,11 +298,11 @@ checks a fork sha: it runs `node scripts/build.mjs` and
 
 `agent-services/guardian/notify.py` is the only producer of user-facing
 alerts. `alert()` is an incident (ledger, ALERT.md, journal, toast, voice,
-vault note, backlog task when critical); `announce()` is news with no
+vault note, backlog task and configured ntfy push when critical); `announce()` is news with no
 bookkeeping (journal, toast, voice). Re-announcing a recorded state through
 `alert()` files a duplicate task. Speech has quiet hours under
-`guardian.voice`, never `livekit.tts`; `LLOYD_VOICE_ALERTS=0` in every test.
-`architecture/infrastructure.md` "Alerts" and "The spoken channel".
+`guardian.voice`, never `livekit.tts`; `LLOYD_VOICE_ALERTS=0` and `LLOYD_PUSH_ALERTS=0`
+in every test. `architecture/infrastructure.md` "Alerts", "The spoken channel", "The phone".
 
 ### The unattended loop
 

@@ -49,6 +49,33 @@ def build(tts: dict, guardian_voice: dict | None = None) -> dict:
     return out
 
 
+# The phone push channel (#5038, `agent-services/guardian/push.py`) rides the same
+# stage-time projection: the guardian cannot read yaml. Only these keys cross, and
+# never a token — `push.py` reads that from `LLOYD_NTFY_TOKEN` in the unit's
+# environment, so config.yaml (tracked) and push.json (a projection of it) never
+# hold one. An empty server or topic is written as-is and means "off".
+PUSH_KEYS = ("server", "topic", "priority", "tags", "timeout", "repeat_seconds", "click")
+PUSH_DEST = DEST.with_name("push.json")
+
+
+def build_push(guardian: dict | None) -> dict:
+    ntfy = (((guardian or {}).get("push") or {}).get("ntfy") or {})
+    return {k: ntfy[k] for k in PUSH_KEYS if k in ntfy and ntfy[k] is not None}
+
+
+def sync_push(cfg: dict) -> None:
+    try:
+        payload = build_push(cfg.get("guardian") or {})
+        PUSH_DEST.parent.mkdir(parents=True, exist_ok=True)
+        tmp = PUSH_DEST.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+        os.replace(tmp, PUSH_DEST)
+        state = "on" if payload.get("server") and payload.get("topic") else "off"
+        print(f"sync-voice-config: wrote {PUSH_DEST} (phone push {state})", file=sys.stderr)
+    except Exception as exc:
+        print(f"sync-voice-config: push: {type(exc).__name__}: {exc}", file=sys.stderr)
+
+
 def main() -> int:
     try:
         import yaml
@@ -58,6 +85,7 @@ def main() -> int:
         return 0
     try:
         cfg = yaml.safe_load((REPO / "config.yaml").read_text(encoding="utf-8")) or {}
+        sync_push(cfg)
         tts = ((cfg.get("livekit") or {}).get("tts") or {})
         if not tts:
             print("sync-voice-config: livekit.tts is empty — nothing to sync",

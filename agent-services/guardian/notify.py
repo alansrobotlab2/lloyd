@@ -1,6 +1,6 @@
 """Alert fan-out. Stdlib only, and no channel may raise.
 
-Six channels, ordered so the most reliable goes first. They fail differently
+Six channels (seven with the critical-only phone push, `push.py`, #5038), ordered so the most reliable goes first. They fail differently
 on purpose: the ledger works when the network is down, the journal works when
 the filesystem state dir is unreadable, the desktop notification works when
 nobody is looking at a browser, the spoken alert works when nobody is looking
@@ -670,6 +670,8 @@ class Notifier:
         results["journal"] = self._journal(level, f"{title} :: {body}")
         results["desktop"] = self._desktop(level, title, body)
         results["voice"] = self._speak(level, title, body)
+        if level == "critical":         # the phone, critical incidents only (#5038)
+            results["push"] = _push_channel(level, title, body, self.state_dir)
         results["vault"] = self._vault_note(title, text, coalesce=coalesce,
                                             measured_root=measured_root)
         # Four ways into the one channel that becomes work: a terminal state, a
@@ -2354,3 +2356,18 @@ class Notifier:
             gstate.write_json_atomic(path, data)
         except Exception:
             return
+
+
+def _push_channel(level: str, title: str, body: str, state_dir) -> bool:
+    """The phone (`push.py`, #5038): critical `alert()` incidents only, never
+    `announce()`. Off until `push.json` names a server and a topic; fail-open.
+
+    Below the `external` gate with the vault note and the backlog task, so the
+    rollback drill cannot page a phone. Imported lazily like `speak`, so a snapshot
+    staged before `push.py` existed still alerts on every other channel.
+    """
+    try:
+        import push
+        return push.dispatch(level, title, body, Path(state_dir))
+    except Exception:
+        return False

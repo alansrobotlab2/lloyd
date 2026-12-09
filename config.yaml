@@ -1186,6 +1186,20 @@ guardian:
       start: 23              # local hour speech stops
       end: 7                 # local hour it resumes (wraps midnight)
       allow_critical: false  # true = a rollback still wakes you
+  push:
+    # Phone push for CRITICAL alert() incidents only (#5038,
+    # agent-services/guardian/push.py; never announce(), so the 15-minute nag
+    # does not page). OFF until both server and topic are set. Projected into
+    # the guardian state dir's push.json at stage time (guardian-stage.sh ->
+    # sync-voice-config.py), so a change here needs the guardian re-staged.
+    # The access token NEVER goes here (this file is tracked): it is
+    # LLOYD_NTFY_TOKEN in ~/.config/lloyd-guardian/push.env, the unit's
+    # optional EnvironmentFile. architecture/infrastructure.md "Alerts".
+    ntfy:
+      server: ""             # e.g. http://<host>.<tailnet>.ts.net:2586, or https://ntfy.sh
+      topic: ""
+      priority: 5            # ntfy 1..5; 5 = max (breaks through Do Not Disturb)
+      repeat_seconds: 3600   # one page per incident title per hour, on disk
 
 livekit:
   url: ws://127.0.0.1:7880
