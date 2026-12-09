@@ -422,7 +422,13 @@ def test_summarize_incremental_clips_its_input_to_the_budget(monkeypatch):
     out = _run(compaction_llm.summarize_incremental(
         "PRIOR", rows, input_budget_tokens=1_000))
     assert out == "## Goal\nx"
-    user = sent[0]["messages"][1]["content"]
-    assert "CURRENT SUMMARY:\nPRIOR" in user
-    assert len(user) < 1_000 * 4 + 500
-    assert "clipped to the summariser's input budget" in user
+    # #5023: the turns travel typed; the instruction (with the prior summary) is
+    # the final user message, and the clip note is assistant-side.
+    msgs = sent[0]["messages"]
+    assert msgs[-1]["role"] == "user"
+    assert "CURRENT SUMMARY:\nPRIOR" in msgs[-1]["content"]
+    turns = msgs[1:-1]
+    assert sum(len(str(m.get("content") or "")) for m in turns) < 1_000 * 4 + 500
+    assert any(m["role"] == "assistant"
+               and "clipped to the summariser's input budget" in m["content"]
+               for m in turns)

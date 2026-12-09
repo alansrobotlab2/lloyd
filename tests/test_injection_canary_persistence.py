@@ -98,7 +98,10 @@ def summariser(monkeypatch, *, carry, drop=(), record=None):
     seen: list[str] = []
 
     async def fake(prior_summary, delta, **kw):
-        seen.append(CL._format_delta_for_summary(delta))
+        # #5023: the formatter returns typed messages; the prompt text is their
+        # contents, in order.
+        seen.append("\n\n".join(str(m.get("content") or "")
+                                for m in CL._format_delta_for_summary(delta)))
         body = "\n".join(carry)
         if record is not None:
             record["summary"] = body

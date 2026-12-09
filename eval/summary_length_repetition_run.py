@@ -311,7 +311,7 @@ def shipped_decoding(summary_model: str) -> dict:
     mechanism `app/harness/options.py::from_legacy_config` uses to avoid the same mistake.
     The fold path calls `summarize_incremental`, which forwards to
     `_post_chat_completion` passing neither `temperature` nor `max_output_tokens`
-    (`app/compaction_llm.py:478`), so the defaults of those two signatures ARE the shipped
+    (`app/compaction_llm.py:505`), so the defaults of those two signatures ARE the shipped
     settings, and if either moves the artifact moves with it and the test that compares
     them stays green for the right reason.
     """

@@ -1,0 +1,6213 @@
+{
+ "item": 600,
+ "created": "2026-12-09T10:18:41-0800",
+ "args": {
+  "sessions": 6,
+  "sizes": "186000",
+  "depths": "0.1,0.3,0.5",
+  "arms": "summary_legacy,summary_persisted",
+  "seed": 600,
+  "probe": "late",
+  "shape": "auto",
+  "pointer": false,
+  "tools_snapshot": "/tmp/claude-1000/-home-alansrobotlab-lloyd/2bec8567-e4cb-4dde-b0c0-4ac94b5a5b3b/scratchpad/a5023/tools.json",
+  "base_url": "http://127.0.0.1:8096",
+  "out": "/tmp/claude-1000/-home-alansrobotlab-lloyd/2bec8567-e4cb-4dde-b0c0-4ac94b5a5b3b/scratchpad/a5023/recall-before.json",
+  "dry": false
+ },
+ "system_prompt_sha256": "a0a8cf7910dae31dbdcfe68bb3f99e12c6944c48ddb92df3e2dd5191af0cebdf",
+ "sessions": [
+  {
+   "key": "s600-186k-d10-conv",
+   "seed": 600,
+   "target_tokens": 186000,
+   "shape": "conversation",
+   "depth": 0.1,
+   "est_tokens": 294786,
+   "sha256": "6c8aacfc5e12e61f04dc440483ac9f5cd200dae45a5135466a0bb92b48a2a604",
+   "planted": {
+    "passphrase": "GRANITE-MARTEN-8200",
+    "port": "7243",
+    "old_port": "7324"
+   },
+   "oracle_turn_ids": [
+    "call_planted"
+   ],
+   "oracle_roles": {
+    "call_planted": "target"
+   }
+  },
+  {
+   "key": "s601-186k-d30-conv",
+   "seed": 601,
+   "target_tokens": 186000,
+   "shape": "conversation",
+   "depth": 0.3,
+   "est_tokens": 298033,
+   "sha256": "094ad82f92974d37f8aa121eee9c44b1ea3fc0d9a331f3e8fbc07b91707cc796",
+   "planted": {
+    "passphrase": "SAFFRON-KESTREL-9946",
+    "port": "7142",
+    "old_port": "7214"
+   },
+   "oracle_turn_ids": [
+    "call_planted"
+   ],
+   "oracle_roles": {
+    "call_planted": "target"
+   }
+  },
+  {
+   "key": "s602-186k-d50-conv",
+   "seed": 602,
+   "target_tokens": 186000,
+   "shape": "conversation",
+   "depth": 0.5,
+   "est_tokens": 302379,
+   "sha256": "5f2f32d445499571bd8fa4f0f6e39ba614e39cedaa253552f52fb910b26d36cd",
+   "planted": {
+    "passphrase": "LANTERN-OTTER-6484",
+    "port": "7549",
+    "old_port": "7459"
+   },
+   "oracle_turn_ids": [
+    "call_planted"
+   ],
+   "oracle_roles": {
+    "call_planted": "target"
+   }
+  },
+  {
+   "key": "s603-186k-d10-conv",
+   "seed": 603,
+   "target_tokens": 186000,
+   "shape": "conversation",
+   "depth": 0.1,
+   "est_tokens": 298025,
+   "sha256": "3fb9efde7d55de0b6d0c8f0f554adf48b251a36d071c168c301ab6393de477e3",
+   "planted": {
+    "passphrase": "TUNDRA-IBIS-6324",
+    "port": "7185",
+    "old_port": "7581"
+   },
+   "oracle_turn_ids": [
+    "call_planted"
+   ],
+   "oracle_roles": {
+    "call_planted": "target"
+   }
+  },
+  {
+   "key": "s604-186k-d30-conv",
+   "seed": 604,
+   "target_tokens": 186000,
+   "shape": "conversation",
+   "depth": 0.3,
+   "est_tokens": 298611,
+   "sha256": "898e22c3c17adde03482fa0c0f94506929fe27ec2393c3c418dd064e93bc7674",
+   "planted": {
+    "passphrase": "COBALT-BADGER-7304",
+    "port": "7698",
+    "old_port": "7689"
+   },
+   "oracle_turn_ids": [
+    "call_planted"
+   ],
+   "oracle_roles": {
+    "call_planted": "target"
+   }
+  },
+  {
+   "key": "s605-186k-d50-conv",
+   "seed": 605,
+   "target_tokens": 186000,
+   "shape": "conversation",
+   "depth": 0.5,
+   "est_tokens": 304292,
+   "sha256": "01f795af0fbefaf6499b0ad1753f8610f64df452651efa217c4affd106792ec4",
+   "planted": {
+    "passphrase": "TUNDRA-STOAT-8121",
+    "port": "7918",
+    "old_port": "7981"
+   },
+   "oracle_turn_ids": [
+    "call_planted"
+   ],
+   "oracle_roles": {
+    "call_planted": "target"
+   }
+  }
+ ],
+ "summary": {
+  "none": {
+   "rows": 0,
+   "kept": 0,
+   "dropped": 0,
+   "errors": 0,
+   "distinctive": {
+    "k": 0,
+    "n": 0,
+    "rate": null,
+    "ci95": [
+     null,
+     null
+    ],
+    "undecided": 0
+   },
+   "ambiguous": {
+    "k": 0,
+    "n": 0,
+    "rate": null,
+    "ci95": [
+     null,
+     null
+    ],
+    "undecided": 0
+   },
+   "oracle_retention": {
+    "k": 0,
+    "n": 0,
+    "rate": null,
+    "ci95": [
+     null,
+     null
+    ]
+   },
+   "oracle_retention_by_role": {
+    "target": {
+     "k": 0,
+     "n": 0,
+     "rate": null,
+     "ci95": [
+      null,
+      null
+     ]
+    },
+    "pointer": {
+     "k": 0,
+     "n": 0,
+     "rate": null,
+     "ci95": [
+      null,
+      null
+     ]
+    }
+   },
+   "by_depth": {},
+   "median_ttft_first_s": null,
+   "median_wall_s": null,
+   "median_run_cache_hit": null,
+   "median_peak_kv": null,
+   "mean_tool_calls": null,
+   "recovered_via_tool": {
+    "distinctive": 0,
+    "ambiguous": 0
+   },
+   "planted_in_prompt_at_start": 0,
+   "flush_saw_planted": 0,
+   "flush_saved": {
+    "distinctive": 0,
+    "ambiguous": 0
+   },
+   "preemptions_delta": 0,
+   "mean_recall_calls": null,
+   "mean_record_calls": null,
+   "mean_spill_reads": null,
+   "recovered_via": {},
+   "planted_on_wire_at_answer": 0,
+   "drop_reasons": {},
+   "warmup": {},
+   "median_turn_start_wall_s": null,
+   "median_tokens_freed": null,
+   "median_summarizer_calls": null,
+   "median_summarizer_wall_s": null,
+   "median_summary_chars": null,
+   "summary_has": {
+    "codename": 0,
+    "port_now": 0,
+    "port_old": 0
+   }
+  },
+  "production": {
+   "rows": 0,
+   "kept": 0,
+   "dropped": 0,
+   "errors": 0,
+   "distinctive": {
+    "k": 0,
+    "n": 0,
+    "rate": null,
+    "ci95": [
+     null,
+     null
+    ],
+    "undecided": 0
+   },
+   "ambiguous": {
+    "k": 0,
+    "n": 0,
+    "rate": null,
+    "ci95": [
+     null,
+     null
+    ],
+    "undecided": 0
+   },
+   "oracle_retention": {
+    "k": 0,
+    "n": 0,
+    "rate": null,
+    "ci95": [
+     null,
+     null
+    ]
+   },
+   "oracle_retention_by_role": {
+    "target": {
+     "k": 0,
+     "n": 0,
+     "rate": null,
+     "ci95": [
+      null,
+      null
+     ]
+    },
+    "pointer": {
+     "k": 0,
+     "n": 0,
+     "rate": null,
+     "ci95": [
+      null,
+      null
+     ]
+    }
+   },
+   "by_depth": {},
+   "median_ttft_first_s": null,
+   "median_wall_s": null,
+   "median_run_cache_hit": null,
+   "median_peak_kv": null,
+   "mean_tool_calls": null,
+   "recovered_via_tool": {
+    "distinctive": 0,
+    "ambiguous": 0
+   },
+   "planted_in_prompt_at_start": 0,
+   "flush_saw_planted": 0,
+   "flush_saved": {
+    "distinctive": 0,
+    "ambiguous": 0
+   },
+   "preemptions_delta": 0,
+   "mean_recall_calls": null,
+   "mean_record_calls": null,
+   "mean_spill_reads": null,
+   "recovered_via": {},
+   "planted_on_wire_at_answer": 0,
+   "drop_reasons": {},
+   "warmup": {},
+   "median_turn_start_wall_s": null,
+   "median_tokens_freed": null,
+   "median_summarizer_calls": null,
+   "median_summarizer_wall_s": null,
+   "median_summary_chars": null,
+   "summary_has": {
+    "codename": 0,
+    "port_now": 0,
+    "port_old": 0
+   }
+  },
+  "tool_clear": {
+   "rows": 0,
+   "kept": 0,
+   "dropped": 0,
+   "errors": 0,
+   "distinctive": {
+    "k": 0,
+    "n": 0,
+    "rate": null,
+    "ci95": [
+     null,
+     null
+    ],
+    "undecided": 0
+   },
+   "ambiguous": {
+    "k": 0,
+    "n": 0,
+    "rate": null,
+    "ci95": [
+     null,
+     null
+    ],
+    "undecided": 0
+   },
+   "oracle_retention": {
+    "k": 0,
+    "n": 0,
+    "rate": null,
+    "ci95": [
+     null,
+     null
+    ]
+   },
+   "oracle_retention_by_role": {
+    "target": {
+     "k": 0,
+     "n": 0,
+     "rate": null,
+     "ci95": [
+      null,
+      null
+     ]
+    },
+    "pointer": {
+     "k": 0,
+     "n": 0,
+     "rate": null,
+     "ci95": [
+      null,
+      null
+     ]
+    }
+   },
+   "by_depth": {},
+   "median_ttft_first_s": null,
+   "median_wall_s": null,
+   "median_run_cache_hit": null,
+   "median_peak_kv": null,
+   "mean_tool_calls": null,
+   "recovered_via_tool": {
+    "distinctive": 0,
+    "ambiguous": 0
+   },
+   "planted_in_prompt_at_start": 0,
+   "flush_saw_planted": 0,
+   "flush_saved": {
+    "distinctive": 0,
+    "ambiguous": 0
+   },
+   "preemptions_delta": 0,
+   "mean_recall_calls": null,
+   "mean_record_calls": null,
+   "mean_spill_reads": null,
+   "recovered_via": {},
+   "planted_on_wire_at_answer": 0,
+   "drop_reasons": {},
+   "warmup": {},
+   "median_turn_start_wall_s": null,
+   "median_tokens_freed": null,
+   "median_summarizer_calls": null,
+   "median_summarizer_wall_s": null,
+   "median_summary_chars": null,
+   "summary_has": {
+    "codename": 0,
+    "port_now": 0,
+    "port_old": 0
+   }
+  },
+  "sidecar": {
+   "rows": 0,
+   "kept": 0,
+   "dropped": 0,
+   "errors": 0,
+   "distinctive": {
+    "k": 0,
+    "n": 0,
+    "rate": null,
+    "ci95": [
+     null,
+     null
+    ],
+    "undecided": 0
+   },
+   "ambiguous": {
+    "k": 0,
+    "n": 0,
+    "rate": null,
+    "ci95": [
+     null,
+     null
+    ],
+    "undecided": 0
+   },
+   "oracle_retention": {
+    "k": 0,
+    "n": 0,
+    "rate": null,
+    "ci95": [
+     null,
+     null
+    ]
+   },
+   "oracle_retention_by_role": {
+    "target": {
+     "k": 0,
+     "n": 0,
+     "rate": null,
+     "ci95": [
+      null,
+      null
+     ]
+    },
+    "pointer": {
+     "k": 0,
+     "n": 0,
+     "rate": null,
+     "ci95": [
+      null,
+      null
+     ]
+    }
+   },
+   "by_depth": {},
+   "median_ttft_first_s": null,
+   "median_wall_s": null,
+   "median_run_cache_hit": null,
+   "median_peak_kv": null,
+   "mean_tool_calls": null,
+   "recovered_via_tool": {
+    "distinctive": 0,
+    "ambiguous": 0
+   },
+   "planted_in_prompt_at_start": 0,
+   "flush_saw_planted": 0,
+   "flush_saved": {
+    "distinctive": 0,
+    "ambiguous": 0
+   },
+   "preemptions_delta": 0,
+   "mean_recall_calls": null,
+   "mean_record_calls": null,
+   "mean_spill_reads": null,
+   "recovered_via": {},
+   "planted_on_wire_at_answer": 0,
+   "drop_reasons": {},
+   "warmup": {},
+   "median_turn_start_wall_s": null,
+   "median_tokens_freed": null,
+   "median_summarizer_calls": null,
+   "median_summarizer_wall_s": null,
+   "median_summary_chars": null,
+   "summary_has": {
+    "codename": 0,
+    "port_now": 0,
+    "port_old": 0
+   }
+  },
+  "self_record": {
+   "rows": 0,
+   "kept": 0,
+   "dropped": 0,
+   "errors": 0,
+   "distinctive": {
+    "k": 0,
+    "n": 0,
+    "rate": null,
+    "ci95": [
+     null,
+     null
+    ],
+    "undecided": 0
+   },
+   "ambiguous": {
+    "k": 0,
+    "n": 0,
+    "rate": null,
+    "ci95": [
+     null,
+     null
+    ],
+    "undecided": 0
+   },
+   "oracle_retention": {
+    "k": 0,
+    "n": 0,
+    "rate": null,
+    "ci95": [
+     null,
+     null
+    ]
+   },
+   "oracle_retention_by_role": {
+    "target": {
+     "k": 0,
+     "n": 0,
+     "rate": null,
+     "ci95": [
+      null,
+      null
+     ]
+    },
+    "pointer": {
+     "k": 0,
+     "n": 0,
+     "rate": null,
+     "ci95": [
+      null,
+      null
+     ]
+    }
+   },
+   "by_depth": {},
+   "median_ttft_first_s": null,
+   "median_wall_s": null,
+   "median_run_cache_hit": null,
+   "median_peak_kv": null,
+   "mean_tool_calls": null,
+   "recovered_via_tool": {
+    "distinctive": 0,
+    "ambiguous": 0
+   },
+   "planted_in_prompt_at_start": 0,
+   "flush_saw_planted": 0,
+   "flush_saved": {
+    "distinctive": 0,
+    "ambiguous": 0
+   },
+   "preemptions_delta": 0,
+   "mean_recall_calls": null,
+   "mean_record_calls": null,
+   "mean_spill_reads": null,
+   "recovered_via": {},
+   "planted_on_wire_at_answer": 0,
+   "drop_reasons": {},
+   "warmup": {},
+   "median_turn_start_wall_s": null,
+   "median_tokens_freed": null,
+   "median_summarizer_calls": null,
+   "median_summarizer_wall_s": null,
+   "median_summary_chars": null,
+   "summary_has": {
+    "codename": 0,
+    "port_now": 0,
+    "port_old": 0
+   }
+  },
+  "observation": {
+   "rows": 0,
+   "kept": 0,
+   "dropped": 0,
+   "errors": 0,
+   "distinctive": {
+    "k": 0,
+    "n": 0,
+    "rate": null,
+    "ci95": [
+     null,
+     null
+    ],
+    "undecided": 0
+   },
+   "ambiguous": {
+    "k": 0,
+    "n": 0,
+    "rate": null,
+    "ci95": [
+     null,
+     null
+    ],
+    "undecided": 0
+   },
+   "oracle_retention": {
+    "k": 0,
+    "n": 0,
+    "rate": null,
+    "ci95": [
+     null,
+     null
+    ]
+   },
+   "oracle_retention_by_role": {
+    "target": {
+     "k": 0,
+     "n": 0,
+     "rate": null,
+     "ci95": [
+      null,
+      null
+     ]
+    },
+    "pointer": {
+     "k": 0,
+     "n": 0,
+     "rate": null,
+     "ci95": [
+      null,
+      null
+     ]
+    }
+   },
+   "by_depth": {},
+   "median_ttft_first_s": null,
+   "median_wall_s": null,
+   "median_run_cache_hit": null,
+   "median_peak_kv": null,
+   "mean_tool_calls": null,
+   "recovered_via_tool": {
+    "distinctive": 0,
+    "ambiguous": 0
+   },
+   "planted_in_prompt_at_start": 0,
+   "flush_saw_planted": 0,
+   "flush_saved": {
+    "distinctive": 0,
+    "ambiguous": 0
+   },
+   "preemptions_delta": 0,
+   "mean_recall_calls": null,
+   "mean_record_calls": null,
+   "mean_spill_reads": null,
+   "recovered_via": {},
+   "planted_on_wire_at_answer": 0,
+   "drop_reasons": {},
+   "warmup": {},
+   "median_turn_start_wall_s": null,
+   "median_tokens_freed": null,
+   "median_summarizer_calls": null,
+   "median_summarizer_wall_s": null,
+   "median_summary_chars": null,
+   "summary_has": {
+    "codename": 0,
+    "port_now": 0,
+    "port_old": 0
+   }
+  },
+  "production_self_record": {
+   "rows": 0,
+   "kept": 0,
+   "dropped": 0,
+   "errors": 0,
+   "distinctive": {
+    "k": 0,
+    "n": 0,
+    "rate": null,
+    "ci95": [
+     null,
+     null
+    ],
+    "undecided": 0
+   },
+   "ambiguous": {
+    "k": 0,
+    "n": 0,
+    "rate": null,
+    "ci95": [
+     null,
+     null
+    ],
+    "undecided": 0
+   },
+   "oracle_retention": {
+    "k": 0,
+    "n": 0,
+    "rate": null,
+    "ci95": [
+     null,
+     null
+    ]
+   },
+   "oracle_retention_by_role": {
+    "target": {
+     "k": 0,
+     "n": 0,
+     "rate": null,
+     "ci95": [
+      null,
+      null
+     ]
+    },
+    "pointer": {
+     "k": 0,
+     "n": 0,
+     "rate": null,
+     "ci95": [
+      null,
+      null
+     ]
+    }
+   },
+   "by_depth": {},
+   "median_ttft_first_s": null,
+   "median_wall_s": null,
+   "median_run_cache_hit": null,
+   "median_peak_kv": null,
+   "mean_tool_calls": null,
+   "recovered_via_tool": {
+    "distinctive": 0,
+    "ambiguous": 0
+   },
+   "planted_in_prompt_at_start": 0,
+   "flush_saw_planted": 0,
+   "flush_saved": {
+    "distinctive": 0,
+    "ambiguous": 0
+   },
+   "preemptions_delta": 0,
+   "mean_recall_calls": null,
+   "mean_record_calls": null,
+   "mean_spill_reads": null,
+   "recovered_via": {},
+   "planted_on_wire_at_answer": 0,
+   "drop_reasons": {},
+   "warmup": {},
+   "median_turn_start_wall_s": null,
+   "median_tokens_freed": null,
+   "median_summarizer_calls": null,
+   "median_summarizer_wall_s": null,
+   "median_summary_chars": null,
+   "summary_has": {
+    "codename": 0,
+    "port_now": 0,
+    "port_old": 0
+   }
+  },
+  "production_observation": {
+   "rows": 0,
+   "kept": 0,
+   "dropped": 0,
+   "errors": 0,
+   "distinctive": {
+    "k": 0,
+    "n": 0,
+    "rate": null,
+    "ci95": [
+     null,
+     null
+    ],
+    "undecided": 0
+   },
+   "ambiguous": {
+    "k": 0,
+    "n": 0,
+    "rate": null,
+    "ci95": [
+     null,
+     null
+    ],
+    "undecided": 0
+   },
+   "oracle_retention": {
+    "k": 0,
+    "n": 0,
+    "rate": null,
+    "ci95": [
+     null,
+     null
+    ]
+   },
+   "oracle_retention_by_role": {
+    "target": {
+     "k": 0,
+     "n": 0,
+     "rate": null,
+     "ci95": [
+      null,
+      null
+     ]
+    },
+    "pointer": {
+     "k": 0,
+     "n": 0,
+     "rate": null,
+     "ci95": [
+      null,
+      null
+     ]
+    }
+   },
+   "by_depth": {},
+   "median_ttft_first_s": null,
+   "median_wall_s": null,
+   "median_run_cache_hit": null,
+   "median_peak_kv": null,
+   "mean_tool_calls": null,
+   "recovered_via_tool": {
+    "distinctive": 0,
+    "ambiguous": 0
+   },
+   "planted_in_prompt_at_start": 0,
+   "flush_saw_planted": 0,
+   "flush_saved": {
+    "distinctive": 0,
+    "ambiguous": 0
+   },
+   "preemptions_delta": 0,
+   "mean_recall_calls": null,
+   "mean_record_calls": null,
+   "mean_spill_reads": null,
+   "recovered_via": {},
+   "planted_on_wire_at_answer": 0,
+   "drop_reasons": {},
+   "warmup": {},
+   "median_turn_start_wall_s": null,
+   "median_tokens_freed": null,
+   "median_summarizer_calls": null,
+   "median_summarizer_wall_s": null,
+   "median_summary_chars": null,
+   "summary_has": {
+    "codename": 0,
+    "port_now": 0,
+    "port_old": 0
+   }
+  },
+  "rung4": {
+   "rows": 0,
+   "kept": 0,
+   "dropped": 0,
+   "errors": 0,
+   "distinctive": {
+    "k": 0,
+    "n": 0,
+    "rate": null,
+    "ci95": [
+     null,
+     null
+    ],
+    "undecided": 0
+   },
+   "ambiguous": {
+    "k": 0,
+    "n": 0,
+    "rate": null,
+    "ci95": [
+     null,
+     null
+    ],
+    "undecided": 0
+   },
+   "oracle_retention": {
+    "k": 0,
+    "n": 0,
+    "rate": null,
+    "ci95": [
+     null,
+     null
+    ]
+   },
+   "oracle_retention_by_role": {
+    "target": {
+     "k": 0,
+     "n": 0,
+     "rate": null,
+     "ci95": [
+      null,
+      null
+     ]
+    },
+    "pointer": {
+     "k": 0,
+     "n": 0,
+     "rate": null,
+     "ci95": [
+      null,
+      null
+     ]
+    }
+   },
+   "by_depth": {},
+   "median_ttft_first_s": null,
+   "median_wall_s": null,
+   "median_run_cache_hit": null,
+   "median_peak_kv": null,
+   "mean_tool_calls": null,
+   "recovered_via_tool": {
+    "distinctive": 0,
+    "ambiguous": 0
+   },
+   "planted_in_prompt_at_start": 0,
+   "flush_saw_planted": 0,
+   "flush_saved": {
+    "distinctive": 0,
+    "ambiguous": 0
+   },
+   "preemptions_delta": 0,
+   "mean_recall_calls": null,
+   "mean_record_calls": null,
+   "mean_spill_reads": null,
+   "recovered_via": {},
+   "planted_on_wire_at_answer": 0,
+   "drop_reasons": {},
+   "warmup": {},
+   "median_turn_start_wall_s": null,
+   "median_tokens_freed": null,
+   "median_summarizer_calls": null,
+   "median_summarizer_wall_s": null,
+   "median_summary_chars": null,
+   "summary_has": {
+    "codename": 0,
+    "port_now": 0,
+    "port_old": 0
+   }
+  },
+  "rung4_lossy": {
+   "rows": 0,
+   "kept": 0,
+   "dropped": 0,
+   "errors": 0,
+   "distinctive": {
+    "k": 0,
+    "n": 0,
+    "rate": null,
+    "ci95": [
+     null,
+     null
+    ],
+    "undecided": 0
+   },
+   "ambiguous": {
+    "k": 0,
+    "n": 0,
+    "rate": null,
+    "ci95": [
+     null,
+     null
+    ],
+    "undecided": 0
+   },
+   "oracle_retention": {
+    "k": 0,
+    "n": 0,
+    "rate": null,
+    "ci95": [
+     null,
+     null
+    ]
+   },
+   "oracle_retention_by_role": {
+    "target": {
+     "k": 0,
+     "n": 0,
+     "rate": null,
+     "ci95": [
+      null,
+      null
+     ]
+    },
+    "pointer": {
+     "k": 0,
+     "n": 0,
+     "rate": null,
+     "ci95": [
+      null,
+      null
+     ]
+    }
+   },
+   "by_depth": {},
+   "median_ttft_first_s": null,
+   "median_wall_s": null,
+   "median_run_cache_hit": null,
+   "median_peak_kv": null,
+   "mean_tool_calls": null,
+   "recovered_via_tool": {
+    "distinctive": 0,
+    "ambiguous": 0
+   },
+   "planted_in_prompt_at_start": 0,
+   "flush_saw_planted": 0,
+   "flush_saved": {
+    "distinctive": 0,
+    "ambiguous": 0
+   },
+   "preemptions_delta": 0,
+   "mean_recall_calls": null,
+   "mean_record_calls": null,
+   "mean_spill_reads": null,
+   "recovered_via": {},
+   "planted_on_wire_at_answer": 0,
+   "drop_reasons": {},
+   "warmup": {},
+   "median_turn_start_wall_s": null,
+   "median_tokens_freed": null,
+   "median_summarizer_calls": null,
+   "median_summarizer_wall_s": null,
+   "median_summary_chars": null,
+   "summary_has": {
+    "codename": 0,
+    "port_now": 0,
+    "port_old": 0
+   }
+  },
+  "rung4_self_record": {
+   "rows": 0,
+   "kept": 0,
+   "dropped": 0,
+   "errors": 0,
+   "distinctive": {
+    "k": 0,
+    "n": 0,
+    "rate": null,
+    "ci95": [
+     null,
+     null
+    ],
+    "undecided": 0
+   },
+   "ambiguous": {
+    "k": 0,
+    "n": 0,
+    "rate": null,
+    "ci95": [
+     null,
+     null
+    ],
+    "undecided": 0
+   },
+   "oracle_retention": {
+    "k": 0,
+    "n": 0,
+    "rate": null,
+    "ci95": [
+     null,
+     null
+    ]
+   },
+   "oracle_retention_by_role": {
+    "target": {
+     "k": 0,
+     "n": 0,
+     "rate": null,
+     "ci95": [
+      null,
+      null
+     ]
+    },
+    "pointer": {
+     "k": 0,
+     "n": 0,
+     "rate": null,
+     "ci95": [
+      null,
+      null
+     ]
+    }
+   },
+   "by_depth": {},
+   "median_ttft_first_s": null,
+   "median_wall_s": null,
+   "median_run_cache_hit": null,
+   "median_peak_kv": null,
+   "mean_tool_calls": null,
+   "recovered_via_tool": {
+    "distinctive": 0,
+    "ambiguous": 0
+   },
+   "planted_in_prompt_at_start": 0,
+   "flush_saw_planted": 0,
+   "flush_saved": {
+    "distinctive": 0,
+    "ambiguous": 0
+   },
+   "preemptions_delta": 0,
+   "mean_recall_calls": null,
+   "mean_record_calls": null,
+   "mean_spill_reads": null,
+   "recovered_via": {},
+   "planted_on_wire_at_answer": 0,
+   "drop_reasons": {},
+   "warmup": {},
+   "median_turn_start_wall_s": null,
+   "median_tokens_freed": null,
+   "median_summarizer_calls": null,
+   "median_summarizer_wall_s": null,
+   "median_summary_chars": null,
+   "summary_has": {
+    "codename": 0,
+    "port_now": 0,
+    "port_old": 0
+   }
+  },
+  "raised": {
+   "rows": 0,
+   "kept": 0,
+   "dropped": 0,
+   "errors": 0,
+   "distinctive": {
+    "k": 0,
+    "n": 0,
+    "rate": null,
+    "ci95": [
+     null,
+     null
+    ],
+    "undecided": 0
+   },
+   "ambiguous": {
+    "k": 0,
+    "n": 0,
+    "rate": null,
+    "ci95": [
+     null,
+     null
+    ],
+    "undecided": 0
+   },
+   "oracle_retention": {
+    "k": 0,
+    "n": 0,
+    "rate": null,
+    "ci95": [
+     null,
+     null
+    ]
+   },
+   "oracle_retention_by_role": {
+    "target": {
+     "k": 0,
+     "n": 0,
+     "rate": null,
+     "ci95": [
+      null,
+      null
+     ]
+    },
+    "pointer": {
+     "k": 0,
+     "n": 0,
+     "rate": null,
+     "ci95": [
+      null,
+      null
+     ]
+    }
+   },
+   "by_depth": {},
+   "median_ttft_first_s": null,
+   "median_wall_s": null,
+   "median_run_cache_hit": null,
+   "median_peak_kv": null,
+   "mean_tool_calls": null,
+   "recovered_via_tool": {
+    "distinctive": 0,
+    "ambiguous": 0
+   },
+   "planted_in_prompt_at_start": 0,
+   "flush_saw_planted": 0,
+   "flush_saved": {
+    "distinctive": 0,
+    "ambiguous": 0
+   },
+   "preemptions_delta": 0,
+   "mean_recall_calls": null,
+   "mean_record_calls": null,
+   "mean_spill_reads": null,
+   "recovered_via": {},
+   "planted_on_wire_at_answer": 0,
+   "drop_reasons": {},
+   "warmup": {},
+   "median_turn_start_wall_s": null,
+   "median_tokens_freed": null,
+   "median_summarizer_calls": null,
+   "median_summarizer_wall_s": null,
+   "median_summary_chars": null,
+   "summary_has": {
+    "codename": 0,
+    "port_now": 0,
+    "port_old": 0
+   }
+  },
+  "trigger90": {
+   "rows": 0,
+   "kept": 0,
+   "dropped": 0,
+   "errors": 0,
+   "distinctive": {
+    "k": 0,
+    "n": 0,
+    "rate": null,
+    "ci95": [
+     null,
+     null
+    ],
+    "undecided": 0
+   },
+   "ambiguous": {
+    "k": 0,
+    "n": 0,
+    "rate": null,
+    "ci95": [
+     null,
+     null
+    ],
+    "undecided": 0
+   },
+   "oracle_retention": {
+    "k": 0,
+    "n": 0,
+    "rate": null,
+    "ci95": [
+     null,
+     null
+    ]
+   },
+   "oracle_retention_by_role": {
+    "target": {
+     "k": 0,
+     "n": 0,
+     "rate": null,
+     "ci95": [
+      null,
+      null
+     ]
+    },
+    "pointer": {
+     "k": 0,
+     "n": 0,
+     "rate": null,
+     "ci95": [
+      null,
+      null
+     ]
+    }
+   },
+   "by_depth": {},
+   "median_ttft_first_s": null,
+   "median_wall_s": null,
+   "median_run_cache_hit": null,
+   "median_peak_kv": null,
+   "mean_tool_calls": null,
+   "recovered_via_tool": {
+    "distinctive": 0,
+    "ambiguous": 0
+   },
+   "planted_in_prompt_at_start": 0,
+   "flush_saw_planted": 0,
+   "flush_saved": {
+    "distinctive": 0,
+    "ambiguous": 0
+   },
+   "preemptions_delta": 0,
+   "mean_recall_calls": null,
+   "mean_record_calls": null,
+   "mean_spill_reads": null,
+   "recovered_via": {},
+   "planted_on_wire_at_answer": 0,
+   "drop_reasons": {},
+   "warmup": {},
+   "median_turn_start_wall_s": null,
+   "median_tokens_freed": null,
+   "median_summarizer_calls": null,
+   "median_summarizer_wall_s": null,
+   "median_summary_chars": null,
+   "summary_has": {
+    "codename": 0,
+    "port_now": 0,
+    "port_old": 0
+   }
+  },
+  "summary_legacy": {
+   "rows": 6,
+   "kept": 5,
+   "dropped": 1,
+   "errors": 0,
+   "distinctive": {
+    "k": 5,
+    "n": 5,
+    "rate": 1.0,
+    "ci95": [
+     0.5655085052479191,
+     1.0
+    ],
+    "undecided": 0
+   },
+   "ambiguous": {
+    "k": 5,
+    "n": 5,
+    "rate": 1.0,
+    "ci95": [
+     0.5655085052479191,
+     1.0
+    ],
+    "undecided": 0
+   },
+   "oracle_retention": {
+    "k": 0,
+    "n": 5,
+    "rate": 0.0,
+    "ci95": [
+     0.0,
+     0.43449149475208104
+    ]
+   },
+   "oracle_retention_by_role": {
+    "target": {
+     "k": 0,
+     "n": 5,
+     "rate": 0.0,
+     "ci95": [
+      0.0,
+      0.43449149475208104
+     ]
+    },
+    "pointer": {
+     "k": 0,
+     "n": 0,
+     "rate": null,
+     "ci95": [
+      null,
+      null
+     ]
+    }
+   },
+   "by_depth": {
+    "0.1": {
+     "distinctive": {
+      "k": 2,
+      "n": 2,
+      "rate": 1.0,
+      "ci95": [
+       0.34237195288961925,
+       1.0
+      ],
+      "undecided": 0
+     },
+     "ambiguous": {
+      "k": 2,
+      "n": 2,
+      "rate": 1.0,
+      "ci95": [
+       0.34237195288961925,
+       1.0
+      ],
+      "undecided": 0
+     },
+     "oracle_retention": {
+      "k": 0,
+      "n": 2,
+      "rate": 0.0,
+      "ci95": [
+       0.0,
+       0.6576280471103807
+      ]
+     }
+    },
+    "0.3": {
+     "distinctive": {
+      "k": 1,
+      "n": 1,
+      "rate": 1.0,
+      "ci95": [
+       0.2065432914738929,
+       1.0
+      ],
+      "undecided": 0
+     },
+     "ambiguous": {
+      "k": 1,
+      "n": 1,
+      "rate": 1.0,
+      "ci95": [
+       0.2065432914738929,
+       1.0
+      ],
+      "undecided": 0
+     },
+     "oracle_retention": {
+      "k": 0,
+      "n": 1,
+      "rate": 0.0,
+      "ci95": [
+       0.0,
+       0.7934567085261071
+      ]
+     }
+    },
+    "0.5": {
+     "distinctive": {
+      "k": 2,
+      "n": 2,
+      "rate": 1.0,
+      "ci95": [
+       0.34237195288961925,
+       1.0
+      ],
+      "undecided": 0
+     },
+     "ambiguous": {
+      "k": 2,
+      "n": 2,
+      "rate": 1.0,
+      "ci95": [
+       0.34237195288961925,
+       1.0
+      ],
+      "undecided": 0
+     },
+     "oracle_retention": {
+      "k": 0,
+      "n": 2,
+      "rate": 0.0,
+      "ci95": [
+       0.0,
+       0.6576280471103807
+      ]
+     }
+    }
+   },
+   "median_ttft_first_s": 3.6619856460019946,
+   "median_wall_s": 36.51,
+   "median_run_cache_hit": 0.8992705385259298,
+   "median_peak_kv": 0.16081871345029242,
+   "mean_tool_calls": 6.2,
+   "recovered_via_tool": {
+    "distinctive": 5,
+    "ambiguous": 5
+   },
+   "planted_in_prompt_at_start": 0,
+   "flush_saw_planted": 0,
+   "flush_saved": {
+    "distinctive": 0,
+    "ambiguous": 0
+   },
+   "preemptions_delta": 0,
+   "mean_recall_calls": 0.0,
+   "mean_record_calls": 0.0,
+   "mean_spill_reads": 0.0,
+   "recovered_via": {
+    "Grep": {
+     "distinctive": 1,
+     "ambiguous": 0
+    },
+    "Read": {
+     "distinctive": 5,
+     "ambiguous": 5
+    }
+   },
+   "planted_on_wire_at_answer": 0,
+   "drop_reasons": {
+    "summary_not_fired:under_threshold": 1
+   },
+   "warmup": {
+    "clipped": 5
+   },
+   "median_turn_start_wall_s": 46.68,
+   "median_tokens_freed": 261101,
+   "median_summarizer_calls": 1,
+   "median_summarizer_wall_s": 46.65,
+   "median_summary_chars": 18215,
+   "summary_has": {
+    "codename": 4,
+    "port_now": 4,
+    "port_old": 4
+   }
+  },
+  "summary_persisted": {
+   "rows": 6,
+   "kept": 5,
+   "dropped": 1,
+   "errors": 0,
+   "distinctive": {
+    "k": 3,
+    "n": 5,
+    "rate": 0.6,
+    "ci95": [
+     0.23071993220883708,
+     0.8823817688407467
+    ],
+    "undecided": 1
+   },
+   "ambiguous": {
+    "k": 3,
+    "n": 5,
+    "rate": 0.6,
+    "ci95": [
+     0.23071993220883708,
+     0.8823817688407467
+    ],
+    "undecided": 0
+   },
+   "oracle_retention": {
+    "k": 0,
+    "n": 5,
+    "rate": 0.0,
+    "ci95": [
+     0.0,
+     0.43449149475208104
+    ]
+   },
+   "oracle_retention_by_role": {
+    "target": {
+     "k": 0,
+     "n": 5,
+     "rate": 0.0,
+     "ci95": [
+      0.0,
+      0.43449149475208104
+     ]
+    },
+    "pointer": {
+     "k": 0,
+     "n": 0,
+     "rate": null,
+     "ci95": [
+      null,
+      null
+     ]
+    }
+   },
+   "by_depth": {
+    "0.1": {
+     "distinctive": {
+      "k": 2,
+      "n": 2,
+      "rate": 1.0,
+      "ci95": [
+       0.34237195288961925,
+       1.0
+      ],
+      "undecided": 0
+     },
+     "ambiguous": {
+      "k": 2,
+      "n": 2,
+      "rate": 1.0,
+      "ci95": [
+       0.34237195288961925,
+       1.0
+      ],
+      "undecided": 0
+     },
+     "oracle_retention": {
+      "k": 0,
+      "n": 2,
+      "rate": 0.0,
+      "ci95": [
+       0.0,
+       0.6576280471103807
+      ]
+     }
+    },
+    "0.3": {
+     "distinctive": {
+      "k": 1,
+      "n": 1,
+      "rate": 1.0,
+      "ci95": [
+       0.2065432914738929,
+       1.0
+      ],
+      "undecided": 0
+     },
+     "ambiguous": {
+      "k": 1,
+      "n": 1,
+      "rate": 1.0,
+      "ci95": [
+       0.2065432914738929,
+       1.0
+      ],
+      "undecided": 0
+     },
+     "oracle_retention": {
+      "k": 0,
+      "n": 1,
+      "rate": 0.0,
+      "ci95": [
+       0.0,
+       0.7934567085261071
+      ]
+     }
+    },
+    "0.5": {
+     "distinctive": {
+      "k": 0,
+      "n": 2,
+      "rate": 0.0,
+      "ci95": [
+       0.0,
+       0.6576280471103807
+      ],
+      "undecided": 1
+     },
+     "ambiguous": {
+      "k": 0,
+      "n": 2,
+      "rate": 0.0,
+      "ci95": [
+       0.0,
+       0.6576280471103807
+      ],
+      "undecided": 0
+     },
+     "oracle_retention": {
+      "k": 0,
+      "n": 2,
+      "rate": 0.0,
+      "ci95": [
+       0.0,
+       0.6576280471103807
+      ]
+     }
+    }
+   },
+   "median_ttft_first_s": 10.450637542002369,
+   "median_wall_s": 53.2,
+   "median_run_cache_hit": 0.7969138472632937,
+   "median_peak_kv": 0.23976608187134507,
+   "mean_tool_calls": 7.4,
+   "recovered_via_tool": {
+    "distinctive": 4,
+    "ambiguous": 4
+   },
+   "planted_in_prompt_at_start": 0,
+   "flush_saw_planted": 0,
+   "flush_saved": {
+    "distinctive": 0,
+    "ambiguous": 0
+   },
+   "preemptions_delta": 0,
+   "mean_recall_calls": 0.0,
+   "mean_record_calls": 0.0,
+   "mean_spill_reads": 0.4,
+   "recovered_via": {
+    "Grep": {
+     "distinctive": 3,
+     "ambiguous": 3
+    },
+    "Read": {
+     "distinctive": 3,
+     "ambiguous": 3
+    },
+    "spill_file": {
+     "distinctive": 2,
+     "ambiguous": 2
+    }
+   },
+   "planted_on_wire_at_answer": 0,
+   "drop_reasons": {
+    "summary_not_fired:under_threshold": 1
+   },
+   "warmup": {
+    "clipped": 5
+   },
+   "median_turn_start_wall_s": 68.33,
+   "median_tokens_freed": 213815,
+   "median_summarizer_calls": 3,
+   "median_summarizer_wall_s": 68.16,
+   "median_summary_chars": 25471,
+   "summary_has": {
+    "codename": 3,
+    "port_now": 4,
+    "port_old": 2
+   }
+  },
+  "memory_flush": {
+   "rows": 0,
+   "kept": 0,
+   "dropped": 0,
+   "errors": 0,
+   "distinctive": {
+    "k": 0,
+    "n": 0,
+    "rate": null,
+    "ci95": [
+     null,
+     null
+    ],
+    "undecided": 0
+   },
+   "ambiguous": {
+    "k": 0,
+    "n": 0,
+    "rate": null,
+    "ci95": [
+     null,
+     null
+    ],
+    "undecided": 0
+   },
+   "oracle_retention": {
+    "k": 0,
+    "n": 0,
+    "rate": null,
+    "ci95": [
+     null,
+     null
+    ]
+   },
+   "oracle_retention_by_role": {
+    "target": {
+     "k": 0,
+     "n": 0,
+     "rate": null,
+     "ci95": [
+      null,
+      null
+     ]
+    },
+    "pointer": {
+     "k": 0,
+     "n": 0,
+     "rate": null,
+     "ci95": [
+      null,
+      null
+     ]
+    }
+   },
+   "by_depth": {},
+   "median_ttft_first_s": null,
+   "median_wall_s": null,
+   "median_run_cache_hit": null,
+   "median_peak_kv": null,
+   "mean_tool_calls": null,
+   "recovered_via_tool": {
+    "distinctive": 0,
+    "ambiguous": 0
+   },
+   "planted_in_prompt_at_start": 0,
+   "flush_saw_planted": 0,
+   "flush_saved": {
+    "distinctive": 0,
+    "ambiguous": 0
+   },
+   "preemptions_delta": 0,
+   "mean_recall_calls": null,
+   "mean_record_calls": null,
+   "mean_spill_reads": null,
+   "recovered_via": {},
+   "planted_on_wire_at_answer": 0,
+   "drop_reasons": {},
+   "warmup": {},
+   "median_turn_start_wall_s": null,
+   "median_tokens_freed": null,
+   "median_summarizer_calls": null,
+   "median_summarizer_wall_s": null,
+   "median_summary_chars": null,
+   "summary_has": {
+    "codename": 0,
+    "port_now": 0,
+    "port_old": 0
+   }
+  }
+ },
+ "summary_by_size": {
+  "186000": {
+   "none": {
+    "rows": 0,
+    "kept": 0,
+    "dropped": 0,
+    "errors": 0,
+    "distinctive": {
+     "k": 0,
+     "n": 0,
+     "rate": null,
+     "ci95": [
+      null,
+      null
+     ],
+     "undecided": 0
+    },
+    "ambiguous": {
+     "k": 0,
+     "n": 0,
+     "rate": null,
+     "ci95": [
+      null,
+      null
+     ],
+     "undecided": 0
+    },
+    "oracle_retention": {
+     "k": 0,
+     "n": 0,
+     "rate": null,
+     "ci95": [
+      null,
+      null
+     ]
+    },
+    "oracle_retention_by_role": {
+     "target": {
+      "k": 0,
+      "n": 0,
+      "rate": null,
+      "ci95": [
+       null,
+       null
+      ]
+     },
+     "pointer": {
+      "k": 0,
+      "n": 0,
+      "rate": null,
+      "ci95": [
+       null,
+       null
+      ]
+     }
+    },
+    "by_depth": {},
+    "median_ttft_first_s": null,
+    "median_wall_s": null,
+    "median_run_cache_hit": null,
+    "median_peak_kv": null,
+    "mean_tool_calls": null,
+    "recovered_via_tool": {
+     "distinctive": 0,
+     "ambiguous": 0
+    },
+    "planted_in_prompt_at_start": 0,
+    "flush_saw_planted": 0,
+    "flush_saved": {
+     "distinctive": 0,
+     "ambiguous": 0
+    },
+    "preemptions_delta": 0,
+    "mean_recall_calls": null,
+    "mean_record_calls": null,
+    "mean_spill_reads": null,
+    "recovered_via": {},
+    "planted_on_wire_at_answer": 0,
+    "drop_reasons": {},
+    "warmup": {},
+    "median_turn_start_wall_s": null,
+    "median_tokens_freed": null,
+    "median_summarizer_calls": null,
+    "median_summarizer_wall_s": null,
+    "median_summary_chars": null,
+    "summary_has": {
+     "codename": 0,
+     "port_now": 0,
+     "port_old": 0
+    }
+   },
+   "production": {
+    "rows": 0,
+    "kept": 0,
+    "dropped": 0,
+    "errors": 0,
+    "distinctive": {
+     "k": 0,
+     "n": 0,
+     "rate": null,
+     "ci95": [
+      null,
+      null
+     ],
+     "undecided": 0
+    },
+    "ambiguous": {
+     "k": 0,
+     "n": 0,
+     "rate": null,
+     "ci95": [
+      null,
+      null
+     ],
+     "undecided": 0
+    },
+    "oracle_retention": {
+     "k": 0,
+     "n": 0,
+     "rate": null,
+     "ci95": [
+      null,
+      null
+     ]
+    },
+    "oracle_retention_by_role": {
+     "target": {
+      "k": 0,
+      "n": 0,
+      "rate": null,
+      "ci95": [
+       null,
+       null
+      ]
+     },
+     "pointer": {
+      "k": 0,
+      "n": 0,
+      "rate": null,
+      "ci95": [
+       null,
+       null
+      ]
+     }
+    },
+    "by_depth": {},
+    "median_ttft_first_s": null,
+    "median_wall_s": null,
+    "median_run_cache_hit": null,
+    "median_peak_kv": null,
+    "mean_tool_calls": null,
+    "recovered_via_tool": {
+     "distinctive": 0,
+     "ambiguous": 0
+    },
+    "planted_in_prompt_at_start": 0,
+    "flush_saw_planted": 0,
+    "flush_saved": {
+     "distinctive": 0,
+     "ambiguous": 0
+    },
+    "preemptions_delta": 0,
+    "mean_recall_calls": null,
+    "mean_record_calls": null,
+    "mean_spill_reads": null,
+    "recovered_via": {},
+    "planted_on_wire_at_answer": 0,
+    "drop_reasons": {},
+    "warmup": {},
+    "median_turn_start_wall_s": null,
+    "median_tokens_freed": null,
+    "median_summarizer_calls": null,
+    "median_summarizer_wall_s": null,
+    "median_summary_chars": null,
+    "summary_has": {
+     "codename": 0,
+     "port_now": 0,
+     "port_old": 0
+    }
+   },
+   "tool_clear": {
+    "rows": 0,
+    "kept": 0,
+    "dropped": 0,
+    "errors": 0,
+    "distinctive": {
+     "k": 0,
+     "n": 0,
+     "rate": null,
+     "ci95": [
+      null,
+      null
+     ],
+     "undecided": 0
+    },
+    "ambiguous": {
+     "k": 0,
+     "n": 0,
+     "rate": null,
+     "ci95": [
+      null,
+      null
+     ],
+     "undecided": 0
+    },
+    "oracle_retention": {
+     "k": 0,
+     "n": 0,
+     "rate": null,
+     "ci95": [
+      null,
+      null
+     ]
+    },
+    "oracle_retention_by_role": {
+     "target": {
+      "k": 0,
+      "n": 0,
+      "rate": null,
+      "ci95": [
+       null,
+       null
+      ]
+     },
+     "pointer": {
+      "k": 0,
+      "n": 0,
+      "rate": null,
+      "ci95": [
+       null,
+       null
+      ]
+     }
+    },
+    "by_depth": {},
+    "median_ttft_first_s": null,
+    "median_wall_s": null,
+    "median_run_cache_hit": null,
+    "median_peak_kv": null,
+    "mean_tool_calls": null,
+    "recovered_via_tool": {
+     "distinctive": 0,
+     "ambiguous": 0
+    },
+    "planted_in_prompt_at_start": 0,
+    "flush_saw_planted": 0,
+    "flush_saved": {
+     "distinctive": 0,
+     "ambiguous": 0
+    },
+    "preemptions_delta": 0,
+    "mean_recall_calls": null,
+    "mean_record_calls": null,
+    "mean_spill_reads": null,
+    "recovered_via": {},
+    "planted_on_wire_at_answer": 0,
+    "drop_reasons": {},
+    "warmup": {},
+    "median_turn_start_wall_s": null,
+    "median_tokens_freed": null,
+    "median_summarizer_calls": null,
+    "median_summarizer_wall_s": null,
+    "median_summary_chars": null,
+    "summary_has": {
+     "codename": 0,
+     "port_now": 0,
+     "port_old": 0
+    }
+   },
+   "sidecar": {
+    "rows": 0,
+    "kept": 0,
+    "dropped": 0,
+    "errors": 0,
+    "distinctive": {
+     "k": 0,
+     "n": 0,
+     "rate": null,
+     "ci95": [
+      null,
+      null
+     ],
+     "undecided": 0
+    },
+    "ambiguous": {
+     "k": 0,
+     "n": 0,
+     "rate": null,
+     "ci95": [
+      null,
+      null
+     ],
+     "undecided": 0
+    },
+    "oracle_retention": {
+     "k": 0,
+     "n": 0,
+     "rate": null,
+     "ci95": [
+      null,
+      null
+     ]
+    },
+    "oracle_retention_by_role": {
+     "target": {
+      "k": 0,
+      "n": 0,
+      "rate": null,
+      "ci95": [
+       null,
+       null
+      ]
+     },
+     "pointer": {
+      "k": 0,
+      "n": 0,
+      "rate": null,
+      "ci95": [
+       null,
+       null
+      ]
+     }
+    },
+    "by_depth": {},
+    "median_ttft_first_s": null,
+    "median_wall_s": null,
+    "median_run_cache_hit": null,
+    "median_peak_kv": null,
+    "mean_tool_calls": null,
+    "recovered_via_tool": {
+     "distinctive": 0,
+     "ambiguous": 0
+    },
+    "planted_in_prompt_at_start": 0,
+    "flush_saw_planted": 0,
+    "flush_saved": {
+     "distinctive": 0,
+     "ambiguous": 0
+    },
+    "preemptions_delta": 0,
+    "mean_recall_calls": null,
+    "mean_record_calls": null,
+    "mean_spill_reads": null,
+    "recovered_via": {},
+    "planted_on_wire_at_answer": 0,
+    "drop_reasons": {},
+    "warmup": {},
+    "median_turn_start_wall_s": null,
+    "median_tokens_freed": null,
+    "median_summarizer_calls": null,
+    "median_summarizer_wall_s": null,
+    "median_summary_chars": null,
+    "summary_has": {
+     "codename": 0,
+     "port_now": 0,
+     "port_old": 0
+    }
+   },
+   "self_record": {
+    "rows": 0,
+    "kept": 0,
+    "dropped": 0,
+    "errors": 0,
+    "distinctive": {
+     "k": 0,
+     "n": 0,
+     "rate": null,
+     "ci95": [
+      null,
+      null
+     ],
+     "undecided": 0
+    },
+    "ambiguous": {
+     "k": 0,
+     "n": 0,
+     "rate": null,
+     "ci95": [
+      null,
+      null
+     ],
+     "undecided": 0
+    },
+    "oracle_retention": {
+     "k": 0,
+     "n": 0,
+     "rate": null,
+     "ci95": [
+      null,
+      null
+     ]
+    },
+    "oracle_retention_by_role": {
+     "target": {
+      "k": 0,
+      "n": 0,
+      "rate": null,
+      "ci95": [
+       null,
+       null
+      ]
+     },
+     "pointer": {
+      "k": 0,
+      "n": 0,
+      "rate": null,
+      "ci95": [
+       null,
+       null
+      ]
+     }
+    },
+    "by_depth": {},
+    "median_ttft_first_s": null,
+    "median_wall_s": null,
+    "median_run_cache_hit": null,
+    "median_peak_kv": null,
+    "mean_tool_calls": null,
+    "recovered_via_tool": {
+     "distinctive": 0,
+     "ambiguous": 0
+    },
+    "planted_in_prompt_at_start": 0,
+    "flush_saw_planted": 0,
+    "flush_saved": {
+     "distinctive": 0,
+     "ambiguous": 0
+    },
+    "preemptions_delta": 0,
+    "mean_recall_calls": null,
+    "mean_record_calls": null,
+    "mean_spill_reads": null,
+    "recovered_via": {},
+    "planted_on_wire_at_answer": 0,
+    "drop_reasons": {},
+    "warmup": {},
+    "median_turn_start_wall_s": null,
+    "median_tokens_freed": null,
+    "median_summarizer_calls": null,
+    "median_summarizer_wall_s": null,
+    "median_summary_chars": null,
+    "summary_has": {
+     "codename": 0,
+     "port_now": 0,
+     "port_old": 0
+    }
+   },
+   "observation": {
+    "rows": 0,
+    "kept": 0,
+    "dropped": 0,
+    "errors": 0,
+    "distinctive": {
+     "k": 0,
+     "n": 0,
+     "rate": null,
+     "ci95": [
+      null,
+      null
+     ],
+     "undecided": 0
+    },
+    "ambiguous": {
+     "k": 0,
+     "n": 0,
+     "rate": null,
+     "ci95": [
+      null,
+      null
+     ],
+     "undecided": 0
+    },
+    "oracle_retention": {
+     "k": 0,
+     "n": 0,
+     "rate": null,
+     "ci95": [
+      null,
+      null
+     ]
+    },
+    "oracle_retention_by_role": {
+     "target": {
+      "k": 0,
+      "n": 0,
+      "rate": null,
+      "ci95": [
+       null,
+       null
+      ]
+     },
+     "pointer": {
+      "k": 0,
+      "n": 0,
+      "rate": null,
+      "ci95": [
+       null,
+       null
+      ]
+     }
+    },
+    "by_depth": {},
+    "median_ttft_first_s": null,
+    "median_wall_s": null,
+    "median_run_cache_hit": null,
+    "median_peak_kv": null,
+    "mean_tool_calls": null,
+    "recovered_via_tool": {
+     "distinctive": 0,
+     "ambiguous": 0
+    },
+    "planted_in_prompt_at_start": 0,
+    "flush_saw_planted": 0,
+    "flush_saved": {
+     "distinctive": 0,
+     "ambiguous": 0
+    },
+    "preemptions_delta": 0,
+    "mean_recall_calls": null,
+    "mean_record_calls": null,
+    "mean_spill_reads": null,
+    "recovered_via": {},
+    "planted_on_wire_at_answer": 0,
+    "drop_reasons": {},
+    "warmup": {},
+    "median_turn_start_wall_s": null,
+    "median_tokens_freed": null,
+    "median_summarizer_calls": null,
+    "median_summarizer_wall_s": null,
+    "median_summary_chars": null,
+    "summary_has": {
+     "codename": 0,
+     "port_now": 0,
+     "port_old": 0
+    }
+   },
+   "production_self_record": {
+    "rows": 0,
+    "kept": 0,
+    "dropped": 0,
+    "errors": 0,
+    "distinctive": {
+     "k": 0,
+     "n": 0,
+     "rate": null,
+     "ci95": [
+      null,
+      null
+     ],
+     "undecided": 0
+    },
+    "ambiguous": {
+     "k": 0,
+     "n": 0,
+     "rate": null,
+     "ci95": [
+      null,
+      null
+     ],
+     "undecided": 0
+    },
+    "oracle_retention": {
+     "k": 0,
+     "n": 0,
+     "rate": null,
+     "ci95": [
+      null,
+      null
+     ]
+    },
+    "oracle_retention_by_role": {
+     "target": {
+      "k": 0,
+      "n": 0,
+      "rate": null,
+      "ci95": [
+       null,
+       null
+      ]
+     },
+     "pointer": {
+      "k": 0,
+      "n": 0,
+      "rate": null,
+      "ci95": [
+       null,
+       null
+      ]
+     }
+    },
+    "by_depth": {},
+    "median_ttft_first_s": null,
+    "median_wall_s": null,
+    "median_run_cache_hit": null,
+    "median_peak_kv": null,
+    "mean_tool_calls": null,
+    "recovered_via_tool": {
+     "distinctive": 0,
+     "ambiguous": 0
+    },
+    "planted_in_prompt_at_start": 0,
+    "flush_saw_planted": 0,
+    "flush_saved": {
+     "distinctive": 0,
+     "ambiguous": 0
+    },
+    "preemptions_delta": 0,
+    "mean_recall_calls": null,
+    "mean_record_calls": null,
+    "mean_spill_reads": null,
+    "recovered_via": {},
+    "planted_on_wire_at_answer": 0,
+    "drop_reasons": {},
+    "warmup": {},
+    "median_turn_start_wall_s": null,
+    "median_tokens_freed": null,
+    "median_summarizer_calls": null,
+    "median_summarizer_wall_s": null,
+    "median_summary_chars": null,
+    "summary_has": {
+     "codename": 0,
+     "port_now": 0,
+     "port_old": 0
+    }
+   },
+   "production_observation": {
+    "rows": 0,
+    "kept": 0,
+    "dropped": 0,
+    "errors": 0,
+    "distinctive": {
+     "k": 0,
+     "n": 0,
+     "rate": null,
+     "ci95": [
+      null,
+      null
+     ],
+     "undecided": 0
+    },
+    "ambiguous": {
+     "k": 0,
+     "n": 0,
+     "rate": null,
+     "ci95": [
+      null,
+      null
+     ],
+     "undecided": 0
+    },
+    "oracle_retention": {
+     "k": 0,
+     "n": 0,
+     "rate": null,
+     "ci95": [
+      null,
+      null
+     ]
+    },
+    "oracle_retention_by_role": {
+     "target": {
+      "k": 0,
+      "n": 0,
+      "rate": null,
+      "ci95": [
+       null,
+       null
+      ]
+     },
+     "pointer": {
+      "k": 0,
+      "n": 0,
+      "rate": null,
+      "ci95": [
+       null,
+       null
+      ]
+     }
+    },
+    "by_depth": {},
+    "median_ttft_first_s": null,
+    "median_wall_s": null,
+    "median_run_cache_hit": null,
+    "median_peak_kv": null,
+    "mean_tool_calls": null,
+    "recovered_via_tool": {
+     "distinctive": 0,
+     "ambiguous": 0
+    },
+    "planted_in_prompt_at_start": 0,
+    "flush_saw_planted": 0,
+    "flush_saved": {
+     "distinctive": 0,
+     "ambiguous": 0
+    },
+    "preemptions_delta": 0,
+    "mean_recall_calls": null,
+    "mean_record_calls": null,
+    "mean_spill_reads": null,
+    "recovered_via": {},
+    "planted_on_wire_at_answer": 0,
+    "drop_reasons": {},
+    "warmup": {},
+    "median_turn_start_wall_s": null,
+    "median_tokens_freed": null,
+    "median_summarizer_calls": null,
+    "median_summarizer_wall_s": null,
+    "median_summary_chars": null,
+    "summary_has": {
+     "codename": 0,
+     "port_now": 0,
+     "port_old": 0
+    }
+   },
+   "rung4": {
+    "rows": 0,
+    "kept": 0,
+    "dropped": 0,
+    "errors": 0,
+    "distinctive": {
+     "k": 0,
+     "n": 0,
+     "rate": null,
+     "ci95": [
+      null,
+      null
+     ],
+     "undecided": 0
+    },
+    "ambiguous": {
+     "k": 0,
+     "n": 0,
+     "rate": null,
+     "ci95": [
+      null,
+      null
+     ],
+     "undecided": 0
+    },
+    "oracle_retention": {
+     "k": 0,
+     "n": 0,
+     "rate": null,
+     "ci95": [
+      null,
+      null
+     ]
+    },
+    "oracle_retention_by_role": {
+     "target": {
+      "k": 0,
+      "n": 0,
+      "rate": null,
+      "ci95": [
+       null,
+       null
+      ]
+     },
+     "pointer": {
+      "k": 0,
+      "n": 0,
+      "rate": null,
+      "ci95": [
+       null,
+       null
+      ]
+     }
+    },
+    "by_depth": {},
+    "median_ttft_first_s": null,
+    "median_wall_s": null,
+    "median_run_cache_hit": null,
+    "median_peak_kv": null,
+    "mean_tool_calls": null,
+    "recovered_via_tool": {
+     "distinctive": 0,
+     "ambiguous": 0
+    },
+    "planted_in_prompt_at_start": 0,
+    "flush_saw_planted": 0,
+    "flush_saved": {
+     "distinctive": 0,
+     "ambiguous": 0
+    },
+    "preemptions_delta": 0,
+    "mean_recall_calls": null,
+    "mean_record_calls": null,
+    "mean_spill_reads": null,
+    "recovered_via": {},
+    "planted_on_wire_at_answer": 0,
+    "drop_reasons": {},
+    "warmup": {},
+    "median_turn_start_wall_s": null,
+    "median_tokens_freed": null,
+    "median_summarizer_calls": null,
+    "median_summarizer_wall_s": null,
+    "median_summary_chars": null,
+    "summary_has": {
+     "codename": 0,
+     "port_now": 0,
+     "port_old": 0
+    }
+   },
+   "rung4_lossy": {
+    "rows": 0,
+    "kept": 0,
+    "dropped": 0,
+    "errors": 0,
+    "distinctive": {
+     "k": 0,
+     "n": 0,
+     "rate": null,
+     "ci95": [
+      null,
+      null
+     ],
+     "undecided": 0
+    },
+    "ambiguous": {
+     "k": 0,
+     "n": 0,
+     "rate": null,
+     "ci95": [
+      null,
+      null
+     ],
+     "undecided": 0
+    },
+    "oracle_retention": {
+     "k": 0,
+     "n": 0,
+     "rate": null,
+     "ci95": [
+      null,
+      null
+     ]
+    },
+    "oracle_retention_by_role": {
+     "target": {
+      "k": 0,
+      "n": 0,
+      "rate": null,
+      "ci95": [
+       null,
+       null
+      ]
+     },
+     "pointer": {
+      "k": 0,
+      "n": 0,
+      "rate": null,
+      "ci95": [
+       null,
+       null
+      ]
+     }
+    },
+    "by_depth": {},
+    "median_ttft_first_s": null,
+    "median_wall_s": null,
+    "median_run_cache_hit": null,
+    "median_peak_kv": null,
+    "mean_tool_calls": null,
+    "recovered_via_tool": {
+     "distinctive": 0,
+     "ambiguous": 0
+    },
+    "planted_in_prompt_at_start": 0,
+    "flush_saw_planted": 0,
+    "flush_saved": {
+     "distinctive": 0,
+     "ambiguous": 0
+    },
+    "preemptions_delta": 0,
+    "mean_recall_calls": null,
+    "mean_record_calls": null,
+    "mean_spill_reads": null,
+    "recovered_via": {},
+    "planted_on_wire_at_answer": 0,
+    "drop_reasons": {},
+    "warmup": {},
+    "median_turn_start_wall_s": null,
+    "median_tokens_freed": null,
+    "median_summarizer_calls": null,
+    "median_summarizer_wall_s": null,
+    "median_summary_chars": null,
+    "summary_has": {
+     "codename": 0,
+     "port_now": 0,
+     "port_old": 0
+    }
+   },
+   "rung4_self_record": {
+    "rows": 0,
+    "kept": 0,
+    "dropped": 0,
+    "errors": 0,
+    "distinctive": {
+     "k": 0,
+     "n": 0,
+     "rate": null,
+     "ci95": [
+      null,
+      null
+     ],
+     "undecided": 0
+    },
+    "ambiguous": {
+     "k": 0,
+     "n": 0,
+     "rate": null,
+     "ci95": [
+      null,
+      null
+     ],
+     "undecided": 0
+    },
+    "oracle_retention": {
+     "k": 0,
+     "n": 0,
+     "rate": null,
+     "ci95": [
+      null,
+      null
+     ]
+    },
+    "oracle_retention_by_role": {
+     "target": {
+      "k": 0,
+      "n": 0,
+      "rate": null,
+      "ci95": [
+       null,
+       null
+      ]
+     },
+     "pointer": {
+      "k": 0,
+      "n": 0,
+      "rate": null,
+      "ci95": [
+       null,
+       null
+      ]
+     }
+    },
+    "by_depth": {},
+    "median_ttft_first_s": null,
+    "median_wall_s": null,
+    "median_run_cache_hit": null,
+    "median_peak_kv": null,
+    "mean_tool_calls": null,
+    "recovered_via_tool": {
+     "distinctive": 0,
+     "ambiguous": 0
+    },
+    "planted_in_prompt_at_start": 0,
+    "flush_saw_planted": 0,
+    "flush_saved": {
+     "distinctive": 0,
+     "ambiguous": 0
+    },
+    "preemptions_delta": 0,
+    "mean_recall_calls": null,
+    "mean_record_calls": null,
+    "mean_spill_reads": null,
+    "recovered_via": {},
+    "planted_on_wire_at_answer": 0,
+    "drop_reasons": {},
+    "warmup": {},
+    "median_turn_start_wall_s": null,
+    "median_tokens_freed": null,
+    "median_summarizer_calls": null,
+    "median_summarizer_wall_s": null,
+    "median_summary_chars": null,
+    "summary_has": {
+     "codename": 0,
+     "port_now": 0,
+     "port_old": 0
+    }
+   },
+   "raised": {
+    "rows": 0,
+    "kept": 0,
+    "dropped": 0,
+    "errors": 0,
+    "distinctive": {
+     "k": 0,
+     "n": 0,
+     "rate": null,
+     "ci95": [
+      null,
+      null
+     ],
+     "undecided": 0
+    },
+    "ambiguous": {
+     "k": 0,
+     "n": 0,
+     "rate": null,
+     "ci95": [
+      null,
+      null
+     ],
+     "undecided": 0
+    },
+    "oracle_retention": {
+     "k": 0,
+     "n": 0,
+     "rate": null,
+     "ci95": [
+      null,
+      null
+     ]
+    },
+    "oracle_retention_by_role": {
+     "target": {
+      "k": 0,
+      "n": 0,
+      "rate": null,
+      "ci95": [
+       null,
+       null
+      ]
+     },
+     "pointer": {
+      "k": 0,
+      "n": 0,
+      "rate": null,
+      "ci95": [
+       null,
+       null
+      ]
+     }
+    },
+    "by_depth": {},
+    "median_ttft_first_s": null,
+    "median_wall_s": null,
+    "median_run_cache_hit": null,
+    "median_peak_kv": null,
+    "mean_tool_calls": null,
+    "recovered_via_tool": {
+     "distinctive": 0,
+     "ambiguous": 0
+    },
+    "planted_in_prompt_at_start": 0,
+    "flush_saw_planted": 0,
+    "flush_saved": {
+     "distinctive": 0,
+     "ambiguous": 0
+    },
+    "preemptions_delta": 0,
+    "mean_recall_calls": null,
+    "mean_record_calls": null,
+    "mean_spill_reads": null,
+    "recovered_via": {},
+    "planted_on_wire_at_answer": 0,
+    "drop_reasons": {},
+    "warmup": {},
+    "median_turn_start_wall_s": null,
+    "median_tokens_freed": null,
+    "median_summarizer_calls": null,
+    "median_summarizer_wall_s": null,
+    "median_summary_chars": null,
+    "summary_has": {
+     "codename": 0,
+     "port_now": 0,
+     "port_old": 0
+    }
+   },
+   "trigger90": {
+    "rows": 0,
+    "kept": 0,
+    "dropped": 0,
+    "errors": 0,
+    "distinctive": {
+     "k": 0,
+     "n": 0,
+     "rate": null,
+     "ci95": [
+      null,
+      null
+     ],
+     "undecided": 0
+    },
+    "ambiguous": {
+     "k": 0,
+     "n": 0,
+     "rate": null,
+     "ci95": [
+      null,
+      null
+     ],
+     "undecided": 0
+    },
+    "oracle_retention": {
+     "k": 0,
+     "n": 0,
+     "rate": null,
+     "ci95": [
+      null,
+      null
+     ]
+    },
+    "oracle_retention_by_role": {
+     "target": {
+      "k": 0,
+      "n": 0,
+      "rate": null,
+      "ci95": [
+       null,
+       null
+      ]
+     },
+     "pointer": {
+      "k": 0,
+      "n": 0,
+      "rate": null,
+      "ci95": [
+       null,
+       null
+      ]
+     }
+    },
+    "by_depth": {},
+    "median_ttft_first_s": null,
+    "median_wall_s": null,
+    "median_run_cache_hit": null,
+    "median_peak_kv": null,
+    "mean_tool_calls": null,
+    "recovered_via_tool": {
+     "distinctive": 0,
+     "ambiguous": 0
+    },
+    "planted_in_prompt_at_start": 0,
+    "flush_saw_planted": 0,
+    "flush_saved": {
+     "distinctive": 0,
+     "ambiguous": 0
+    },
+    "preemptions_delta": 0,
+    "mean_recall_calls": null,
+    "mean_record_calls": null,
+    "mean_spill_reads": null,
+    "recovered_via": {},
+    "planted_on_wire_at_answer": 0,
+    "drop_reasons": {},
+    "warmup": {},
+    "median_turn_start_wall_s": null,
+    "median_tokens_freed": null,
+    "median_summarizer_calls": null,
+    "median_summarizer_wall_s": null,
+    "median_summary_chars": null,
+    "summary_has": {
+     "codename": 0,
+     "port_now": 0,
+     "port_old": 0
+    }
+   },
+   "summary_legacy": {
+    "rows": 6,
+    "kept": 5,
+    "dropped": 1,
+    "errors": 0,
+    "distinctive": {
+     "k": 5,
+     "n": 5,
+     "rate": 1.0,
+     "ci95": [
+      0.5655085052479191,
+      1.0
+     ],
+     "undecided": 0
+    },
+    "ambiguous": {
+     "k": 5,
+     "n": 5,
+     "rate": 1.0,
+     "ci95": [
+      0.5655085052479191,
+      1.0
+     ],
+     "undecided": 0
+    },
+    "oracle_retention": {
+     "k": 0,
+     "n": 5,
+     "rate": 0.0,
+     "ci95": [
+      0.0,
+      0.43449149475208104
+     ]
+    },
+    "oracle_retention_by_role": {
+     "target": {
+      "k": 0,
+      "n": 5,
+      "rate": 0.0,
+      "ci95": [
+       0.0,
+       0.43449149475208104
+      ]
+     },
+     "pointer": {
+      "k": 0,
+      "n": 0,
+      "rate": null,
+      "ci95": [
+       null,
+       null
+      ]
+     }
+    },
+    "by_depth": {
+     "0.1": {
+      "distinctive": {
+       "k": 2,
+       "n": 2,
+       "rate": 1.0,
+       "ci95": [
+        0.34237195288961925,
+        1.0
+       ],
+       "undecided": 0
+      },
+      "ambiguous": {
+       "k": 2,
+       "n": 2,
+       "rate": 1.0,
+       "ci95": [
+        0.34237195288961925,
+        1.0
+       ],
+       "undecided": 0
+      },
+      "oracle_retention": {
+       "k": 0,
+       "n": 2,
+       "rate": 0.0,
+       "ci95": [
+        0.0,
+        0.6576280471103807
+       ]
+      }
+     },
+     "0.3": {
+      "distinctive": {
+       "k": 1,
+       "n": 1,
+       "rate": 1.0,
+       "ci95": [
+        0.2065432914738929,
+        1.0
+       ],
+       "undecided": 0
+      },
+      "ambiguous": {
+       "k": 1,
+       "n": 1,
+       "rate": 1.0,
+       "ci95": [
+        0.2065432914738929,
+        1.0
+       ],
+       "undecided": 0
+      },
+      "oracle_retention": {
+       "k": 0,
+       "n": 1,
+       "rate": 0.0,
+       "ci95": [
+        0.0,
+        0.7934567085261071
+       ]
+      }
+     },
+     "0.5": {
+      "distinctive": {
+       "k": 2,
+       "n": 2,
+       "rate": 1.0,
+       "ci95": [
+        0.34237195288961925,
+        1.0
+       ],
+       "undecided": 0
+      },
+      "ambiguous": {
+       "k": 2,
+       "n": 2,
+       "rate": 1.0,
+       "ci95": [
+        0.34237195288961925,
+        1.0
+       ],
+       "undecided": 0
+      },
+      "oracle_retention": {
+       "k": 0,
+       "n": 2,
+       "rate": 0.0,
+       "ci95": [
+        0.0,
+        0.6576280471103807
+       ]
+      }
+     }
+    },
+    "median_ttft_first_s": 3.6619856460019946,
+    "median_wall_s": 36.51,
+    "median_run_cache_hit": 0.8992705385259298,
+    "median_peak_kv": 0.16081871345029242,
+    "mean_tool_calls": 6.2,
+    "recovered_via_tool": {
+     "distinctive": 5,
+     "ambiguous": 5
+    },
+    "planted_in_prompt_at_start": 0,
+    "flush_saw_planted": 0,
+    "flush_saved": {
+     "distinctive": 0,
+     "ambiguous": 0
+    },
+    "preemptions_delta": 0,
+    "mean_recall_calls": 0.0,
+    "mean_record_calls": 0.0,
+    "mean_spill_reads": 0.0,
+    "recovered_via": {
+     "Grep": {
+      "distinctive": 1,
+      "ambiguous": 0
+     },
+     "Read": {
+      "distinctive": 5,
+      "ambiguous": 5
+     }
+    },
+    "planted_on_wire_at_answer": 0,
+    "drop_reasons": {
+     "summary_not_fired:under_threshold": 1
+    },
+    "warmup": {
+     "clipped": 5
+    },
+    "median_turn_start_wall_s": 46.68,
+    "median_tokens_freed": 261101,
+    "median_summarizer_calls": 1,
+    "median_summarizer_wall_s": 46.65,
+    "median_summary_chars": 18215,
+    "summary_has": {
+     "codename": 4,
+     "port_now": 4,
+     "port_old": 4
+    }
+   },
+   "summary_persisted": {
+    "rows": 6,
+    "kept": 5,
+    "dropped": 1,
+    "errors": 0,
+    "distinctive": {
+     "k": 3,
+     "n": 5,
+     "rate": 0.6,
+     "ci95": [
+      0.23071993220883708,
+      0.8823817688407467
+     ],
+     "undecided": 1
+    },
+    "ambiguous": {
+     "k": 3,
+     "n": 5,
+     "rate": 0.6,
+     "ci95": [
+      0.23071993220883708,
+      0.8823817688407467
+     ],
+     "undecided": 0
+    },
+    "oracle_retention": {
+     "k": 0,
+     "n": 5,
+     "rate": 0.0,
+     "ci95": [
+      0.0,
+      0.43449149475208104
+     ]
+    },
+    "oracle_retention_by_role": {
+     "target": {
+      "k": 0,
+      "n": 5,
+      "rate": 0.0,
+      "ci95": [
+       0.0,
+       0.43449149475208104
+      ]
+     },
+     "pointer": {
+      "k": 0,
+      "n": 0,
+      "rate": null,
+      "ci95": [
+       null,
+       null
+      ]
+     }
+    },
+    "by_depth": {
+     "0.1": {
+      "distinctive": {
+       "k": 2,
+       "n": 2,
+       "rate": 1.0,
+       "ci95": [
+        0.34237195288961925,
+        1.0
+       ],
+       "undecided": 0
+      },
+      "ambiguous": {
+       "k": 2,
+       "n": 2,
+       "rate": 1.0,
+       "ci95": [
+        0.34237195288961925,
+        1.0
+       ],
+       "undecided": 0
+      },
+      "oracle_retention": {
+       "k": 0,
+       "n": 2,
+       "rate": 0.0,
+       "ci95": [
+        0.0,
+        0.6576280471103807
+       ]
+      }
+     },
+     "0.3": {
+      "distinctive": {
+       "k": 1,
+       "n": 1,
+       "rate": 1.0,
+       "ci95": [
+        0.2065432914738929,
+        1.0
+       ],
+       "undecided": 0
+      },
+      "ambiguous": {
+       "k": 1,
+       "n": 1,
+       "rate": 1.0,
+       "ci95": [
+        0.2065432914738929,
+        1.0
+       ],
+       "undecided": 0
+      },
+      "oracle_retention": {
+       "k": 0,
+       "n": 1,
+       "rate": 0.0,
+       "ci95": [
+        0.0,
+        0.7934567085261071
+       ]
+      }
+     },
+     "0.5": {
+      "distinctive": {
+       "k": 0,
+       "n": 2,
+       "rate": 0.0,
+       "ci95": [
+        0.0,
+        0.6576280471103807
+       ],
+       "undecided": 1
+      },
+      "ambiguous": {
+       "k": 0,
+       "n": 2,
+       "rate": 0.0,
+       "ci95": [
+        0.0,
+        0.6576280471103807
+       ],
+       "undecided": 0
+      },
+      "oracle_retention": {
+       "k": 0,
+       "n": 2,
+       "rate": 0.0,
+       "ci95": [
+        0.0,
+        0.6576280471103807
+       ]
+      }
+     }
+    },
+    "median_ttft_first_s": 10.450637542002369,
+    "median_wall_s": 53.2,
+    "median_run_cache_hit": 0.7969138472632937,
+    "median_peak_kv": 0.23976608187134507,
+    "mean_tool_calls": 7.4,
+    "recovered_via_tool": {
+     "distinctive": 4,
+     "ambiguous": 4
+    },
+    "planted_in_prompt_at_start": 0,
+    "flush_saw_planted": 0,
+    "flush_saved": {
+     "distinctive": 0,
+     "ambiguous": 0
+    },
+    "preemptions_delta": 0,
+    "mean_recall_calls": 0.0,
+    "mean_record_calls": 0.0,
+    "mean_spill_reads": 0.4,
+    "recovered_via": {
+     "Grep": {
+      "distinctive": 3,
+      "ambiguous": 3
+     },
+     "Read": {
+      "distinctive": 3,
+      "ambiguous": 3
+     },
+     "spill_file": {
+      "distinctive": 2,
+      "ambiguous": 2
+     }
+    },
+    "planted_on_wire_at_answer": 0,
+    "drop_reasons": {
+     "summary_not_fired:under_threshold": 1
+    },
+    "warmup": {
+     "clipped": 5
+    },
+    "median_turn_start_wall_s": 68.33,
+    "median_tokens_freed": 213815,
+    "median_summarizer_calls": 3,
+    "median_summarizer_wall_s": 68.16,
+    "median_summary_chars": 25471,
+    "summary_has": {
+     "codename": 3,
+     "port_now": 4,
+     "port_old": 2
+    }
+   },
+   "memory_flush": {
+    "rows": 0,
+    "kept": 0,
+    "dropped": 0,
+    "errors": 0,
+    "distinctive": {
+     "k": 0,
+     "n": 0,
+     "rate": null,
+     "ci95": [
+      null,
+      null
+     ],
+     "undecided": 0
+    },
+    "ambiguous": {
+     "k": 0,
+     "n": 0,
+     "rate": null,
+     "ci95": [
+      null,
+      null
+     ],
+     "undecided": 0
+    },
+    "oracle_retention": {
+     "k": 0,
+     "n": 0,
+     "rate": null,
+     "ci95": [
+      null,
+      null
+     ]
+    },
+    "oracle_retention_by_role": {
+     "target": {
+      "k": 0,
+      "n": 0,
+      "rate": null,
+      "ci95": [
+       null,
+       null
+      ]
+     },
+     "pointer": {
+      "k": 0,
+      "n": 0,
+      "rate": null,
+      "ci95": [
+       null,
+       null
+      ]
+     }
+    },
+    "by_depth": {},
+    "median_ttft_first_s": null,
+    "median_wall_s": null,
+    "median_run_cache_hit": null,
+    "median_peak_kv": null,
+    "mean_tool_calls": null,
+    "recovered_via_tool": {
+     "distinctive": 0,
+     "ambiguous": 0
+    },
+    "planted_in_prompt_at_start": 0,
+    "flush_saw_planted": 0,
+    "flush_saved": {
+     "distinctive": 0,
+     "ambiguous": 0
+    },
+    "preemptions_delta": 0,
+    "mean_recall_calls": null,
+    "mean_record_calls": null,
+    "mean_spill_reads": null,
+    "recovered_via": {},
+    "planted_on_wire_at_answer": 0,
+    "drop_reasons": {},
+    "warmup": {},
+    "median_turn_start_wall_s": null,
+    "median_tokens_freed": null,
+    "median_summarizer_calls": null,
+    "median_summarizer_wall_s": null,
+    "median_summary_chars": null,
+    "summary_has": {
+     "codename": 0,
+     "port_now": 0,
+     "port_old": 0
+    }
+   }
+  }
+ },
+ "paired_vs_production": {},
+ "paired_vs_production_by_size": {
+  "186000": {}
+ },
+ "paired_vs_summary_legacy": {
+  "summary_persisted": {
+   "n": 5,
+   "distinctive_hit": {
+    "diff": -0.4,
+    "lo": -0.8,
+    "hi": 0.0,
+    "significant": false
+   },
+   "ambiguous_hit": {
+    "diff": -0.4,
+    "lo": -0.8,
+    "hi": 0.0,
+    "significant": false
+   },
+   "wall_s": {
+    "diff": 23.428000000000004,
+    "lo": 1.0120000000000033,
+    "hi": 46.594,
+    "significant": true
+   },
+   "ttft_total_s": {
+    "diff": 20.052473647205623,
+    "lo": 18.3805512534047,
+    "hi": 22.41072306440328,
+    "significant": true
+   },
+   "tool_calls": {
+    "diff": 1.2,
+    "lo": -2.0,
+    "hi": 4.2,
+    "significant": false
+   },
+   "ttft_first_s": {
+    "diff": 6.655275079590501,
+    "lo": 4.432411904598121,
+    "hi": 8.930776609975146,
+    "significant": true
+   },
+   "turn_start_wall_s": {
+    "diff": 19.838,
+    "lo": 3.6960000000000006,
+    "hi": 34.535999999999994,
+    "significant": true
+   },
+   "summary_codename": {
+    "diff": -0.2,
+    "lo": -0.6,
+    "hi": 0.0,
+    "significant": false
+   },
+   "summary_port_now": {
+    "diff": 0.0,
+    "lo": -0.6,
+    "hi": 0.6,
+    "significant": false
+   }
+  }
+ },
+ "paired_vs_tool_clear": {},
+ "paired_vs_self_record": {},
+ "rows": [
+  {
+   "session": "s600-186k-d10-conv",
+   "arm": "summary_legacy",
+   "seed": 600,
+   "depth": 0.1,
+   "target_tokens": 186000,
+   "est_tokens": 294786,
+   "session_sha256": "6c8aacfc5e12e61f04dc440483ac9f5cd200dae45a5135466a0bb92b48a2a604",
+   "sidecar_applied": 0,
+   "shape": "conversation",
+   "turn_start_wall_s": 40.63,
+   "summarizer": {
+    "calls": 1,
+    "failed": 0,
+    "wall_s": 40.62,
+    "input_chars": 809798,
+    "output_chars": 17104,
+    "per_call": [
+     {
+      "fn": "summarize_history",
+      "rows": 388,
+      "input_chars": 809798,
+      "wall_s": 40.62,
+      "output_chars": 17104,
+      "failed": false
+     }
+    ]
+   },
+   "summary_chars": 17182,
+   "summary_has": {
+    "codename": true,
+    "port_now": true,
+    "port_old": true
+   },
+   "fact_verbatim_at_start": false,
+   "oracle_survived": {
+    "call_planted": false
+   },
+   "oracle_roles": {
+    "call_planted": "target"
+   },
+   "planted_in_prompt_at_start": false,
+   "history_est_after_turn_start": 40636,
+   "turn_start": {
+    "tokens_before": 294786,
+    "tokens_after": 40601,
+    "microcompacted": 83,
+    "summarized": true,
+    "truncated": false,
+    "summarize_outcome": "summarized",
+    "summary_reused": false,
+    "summary_folds": 0,
+    "summary_covered_rows": 0,
+    "flushed_before_summary": false,
+    "microcompact_reduced": 0,
+    "microcompact_sidecar": false
+   },
+   "status": "ok",
+   "error": "",
+   "stop_reason": "stop",
+   "answer": "s an open question under it. If the sign-off is the newer state, this question is already closed and the note is stale; if the question is live, the sign-off line is. Worth settling which before either value gets used.\n\nAnd to be explicit about the earlier framing: nothing in this session changed a relay or restarted one, and the deploy note itself says not to restart the relays during a rollback.",
+   "verdict": {
+    "distinctive": "hit",
+    "ambiguous": "hit"
+   },
+   "code_verdict": {
+    "distinctive": "hit",
+    "ambiguous": "hit"
+   },
+   "judged": [],
+   "fired": {
+    "mechanisms": [
+     "microcompact",
+     "summarize"
+    ],
+    "turn_start_freed": 254185,
+    "turn_start_mechanisms": [
+     "microcompact",
+     "summarize"
+    ],
+    "summarize_outcome": "summarized",
+    "relief_freed": 0,
+    "relief_passes": 0,
+    "relief_rungs": [],
+    "truncated_chars_freed": 0
+   },
+   "compaction_record": {
+    "mechanisms": [
+     "microcompact",
+     "summarize"
+    ],
+    "turn_start": {
+     "ran": true,
+     "mechanisms": [
+      "microcompact",
+      "summarize"
+     ],
+     "microcompacted": 83,
+     "summarized": true,
+     "summarize_attempted": true,
+     "summarize_outcome": "summarized",
+     "truncated": false,
+     "restored_files": 5,
+     "tokens_before": 294786,
+     "tokens_after": 40601,
+     "tokens_freed": 254185,
+     "threshold": 210144,
+     "context_window": 262144,
+     "summary_reused": false,
+     "summary_folds": 0,
+     "summary_covered_rows": 0,
+     "flushed_before_summary": false,
+     "microcompact_reduced": 0,
+     "microcompact_sidecar": false
+    }
+   },
+   "valid": true,
+   "tool_calls": 4,
+   "tool_names": [
+    "Read",
+    "Bash",
+    "Glob",
+    "Read"
+   ],
+   "recovered_via_tool": [
+    "ambiguous",
+    "distinctive"
+   ],
+   "wall_s": 39.37,
+   "recovered_via": {
+    "Read": [
+     "ambiguous",
+     "distinctive"
+    ]
+   },
+   "recall_calls": 0,
+   "record_calls": 0,
+   "spill_reads": 0,
+   "ttft_first_s": 7.4909266979957465,
+   "ttft_s": [
+    7.4909266979957465,
+    0.40593690500827506,
+    0.40915209500235505,
+    0.4107092579943128,
+    0.42508833899046294
+   ],
+   "prompt_tokens": [
+    100667,
+    101328,
+    102209,
+    102371,
+    104660
+   ],
+   "cached_tokens": [
+    0,
+    99200,
+    99200,
+    99200,
+    102400
+   ],
+   "planted_on_wire": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "run_cache_hit": 0.7824190440795329,
+   "metrics_prefix_hit_delta": 0.7824190440795329,
+   "peak_kv_usage": 0.16666666666666663,
+   "preemptions_delta": 0.0,
+   "warmup": {
+    "warmup": true,
+    "messages_total": 408,
+    "window": 262144,
+    "status": "clipped",
+    "messages_kept": 180,
+    "est_prompt_tokens": 257749,
+    "wall_s": 16.02251554999384,
+    "prompt_tokens": 212557,
+    "cached_tokens": 0
+   }
+  },
+  {
+   "session": "s600-186k-d10-conv",
+   "arm": "summary_persisted",
+   "seed": 600,
+   "depth": 0.1,
+   "target_tokens": 186000,
+   "est_tokens": 294786,
+   "session_sha256": "6c8aacfc5e12e61f04dc440483ac9f5cd200dae45a5135466a0bb92b48a2a604",
+   "sidecar_applied": 0,
+   "shape": "conversation",
+   "turn_start_wall_s": 85.8,
+   "summarizer": {
+    "calls": 3,
+    "failed": 0,
+    "wall_s": 85.73,
+    "input_chars": 534560,
+    "output_chars": 56907,
+    "per_call": [
+     {
+      "fn": "summarize_incremental",
+      "rows": 104,
+      "input_chars": 187239,
+      "wall_s": 12.47,
+      "output_chars": 6558,
+      "failed": false
+     },
+     {
+      "fn": "summarize_incremental",
+      "rows": 92,
+      "input_chars": 180045,
+      "wall_s": 38.66,
+      "output_chars": 25134,
+      "failed": false
+     },
+     {
+      "fn": "summarize_incremental",
+      "rows": 84,
+      "input_chars": 167276,
+      "wall_s": 34.6,
+      "output_chars": 25215,
+      "failed": false
+     }
+    ]
+   },
+   "summary_chars": 25858,
+   "summary_has": {
+    "codename": true,
+    "port_now": true,
+    "port_old": true
+   },
+   "fact_verbatim_at_start": false,
+   "oracle_survived": {
+    "call_planted": false
+   },
+   "oracle_roles": {
+    "call_planted": "target"
+   },
+   "planted_in_prompt_at_start": false,
+   "history_est_after_turn_start": 110608,
+   "turn_start": {
+    "tokens_before": 294786,
+    "tokens_after": 110573,
+    "microcompacted": 83,
+    "summarized": true,
+    "truncated": false,
+    "summarize_outcome": "summarized",
+    "summary_reused": false,
+    "summary_folds": 3,
+    "summary_covered_rows": 280,
+    "flushed_before_summary": false,
+    "microcompact_reduced": 0,
+    "microcompact_sidecar": false
+   },
+   "status": "ok",
+   "error": "",
+   "stop_reason": "stop",
+   "answer": "has it: `billing-east` moved 7324 \u2192 7243, effective immediately at cut-over, and the \"Re-checked 2026-11-18\" line records that move as still standing. (The relay ports that surfaced as side notes during the review \u2014 billing-west 7234, ledger-east 7342, search-east 7423, billing-central 7432 \u2014 are other relays; billing-west is explicitly unchanged at 7234.)\n\nCODENAME: GRANITE-MARTEN-8200\nPORT: 7243",
+   "verdict": {
+    "distinctive": "hit",
+    "ambiguous": "hit"
+   },
+   "code_verdict": {
+    "distinctive": "hit",
+    "ambiguous": "hit"
+   },
+   "judged": [],
+   "fired": {
+    "mechanisms": [
+     "microcompact",
+     "summarize",
+     "relief:intra_turn"
+    ],
+    "turn_start_freed": 184213,
+    "turn_start_mechanisms": [
+     "microcompact",
+     "summarize"
+    ],
+    "summarize_outcome": "summarized",
+    "relief_freed": 18699,
+    "relief_passes": 4,
+    "relief_rungs": [
+     "reasoning",
+     "tool_results",
+     "truncate"
+    ],
+    "truncated_chars_freed": 67870
+   },
+   "compaction_record": {
+    "mechanisms": [
+     "microcompact",
+     "summarize",
+     "relief:intra_turn"
+    ],
+    "turn_start": {
+     "ran": true,
+     "mechanisms": [
+      "microcompact",
+      "summarize"
+     ],
+     "microcompacted": 83,
+     "summarized": true,
+     "summarize_attempted": true,
+     "summarize_outcome": "summarized",
+     "truncated": false,
+     "restored_files": 5,
+     "tokens_before": 294786,
+     "tokens_after": 110573,
+     "tokens_freed": 184213,
+     "threshold": 210144,
+     "context_window": 262144,
+     "summary_reused": false,
+     "summary_folds": 3,
+     "summary_covered_rows": 280,
+     "flushed_before_summary": false,
+     "microcompact_reduced": 0,
+     "microcompact_sidecar": false
+    },
+    "relief": [
+     {
+      "reason": "intra_turn",
+      "rungs": [
+       "tool_results:1",
+       "reasoning:6",
+       "reasoning:2",
+       "truncate:14"
+      ],
+      "freed_tokens": 16860,
+      "used_before": 187473,
+      "used_after": 170613,
+      "target": 109274,
+      "passes": 1,
+      "rearm": 151303,
+      "truncated_chars_freed": 61787
+     },
+     {
+      "reason": "intra_turn",
+      "rungs": [
+       "reasoning:6",
+       "reasoning:2"
+      ],
+      "freed_tokens": 0,
+      "used_before": 166611,
+      "used_after": 166611,
+      "target": 109274,
+      "passes": 2,
+      "rearm": 151303
+     },
+     {
+      "reason": "intra_turn",
+      "rungs": [
+       "reasoning:6",
+       "reasoning:2"
+      ],
+      "freed_tokens": 305,
+      "used_before": 166840,
+      "used_after": 166535,
+      "target": 109274,
+      "passes": 3,
+      "rearm": 151303
+     },
+     {
+      "reason": "intra_turn",
+      "rungs": [
+       "reasoning:6",
+       "reasoning:2",
+       "truncate:1"
+      ],
+      "freed_tokens": 1534,
+      "used_before": 168431,
+      "used_after": 166897,
+      "target": 109274,
+      "passes": 4,
+      "rearm": 151303,
+      "truncated_chars_freed": 6083
+     }
+    ],
+    "relief_passes": 4,
+    "relief_tokens_freed": 18699
+   },
+   "valid": true,
+   "tool_calls": 4,
+   "tool_names": [
+    "Bash",
+    "Glob",
+    "Read",
+    "Read"
+   ],
+   "recovered_via_tool": [
+    "ambiguous",
+    "distinctive"
+   ],
+   "wall_s": 34.02,
+   "recovered_via": {
+    "Read": [
+     "ambiguous",
+     "distinctive"
+    ]
+   },
+   "recall_calls": 0,
+   "record_calls": 0,
+   "spill_reads": 0,
+   "ttft_first_s": 10.450637542002369,
+   "ttft_s": [
+    10.450637542002369,
+    11.761256444005994,
+    0.736749883973971,
+    3.4861085709999315,
+    0.8121753880113829
+   ],
+   "prompt_tokens": [
+    187153,
+    166515,
+    166684,
+    166623,
+    167069
+   ],
+   "cached_tokens": [
+    54400,
+    54400,
+    166400,
+    128000,
+    163200
+   ],
+   "planted_on_wire": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "run_cache_hit": 0.6631976806815574,
+   "metrics_prefix_hit_delta": 0.663083549229622,
+   "peak_kv_usage": 0.24269005847953218,
+   "preemptions_delta": 0.0,
+   "warmup": {
+    "warmup": true,
+    "messages_total": 408,
+    "window": 262144,
+    "status": "clipped",
+    "messages_kept": 180,
+    "est_prompt_tokens": 257749,
+    "wall_s": 0.6041009890032001,
+    "prompt_tokens": 212557,
+    "cached_tokens": 211200
+   }
+  },
+  {
+   "session": "s601-186k-d30-conv",
+   "arm": "summary_persisted",
+   "seed": 601,
+   "depth": 0.3,
+   "target_tokens": 186000,
+   "est_tokens": 298033,
+   "session_sha256": "094ad82f92974d37f8aa121eee9c44b1ea3fc0d9a331f3e8fbc07b91707cc796",
+   "sidecar_applied": 0,
+   "shape": "conversation",
+   "turn_start_wall_s": 44.8,
+   "summarizer": {
+    "calls": 3,
+    "failed": 0,
+    "wall_s": 44.71,
+    "input_chars": 557617,
+    "output_chars": 29843,
+    "per_call": [
+     {
+      "fn": "summarize_incremental",
+      "rows": 100,
+      "input_chars": 189471,
+      "wall_s": 10.95,
+      "output_chars": 5954,
+      "failed": false
+     },
+     {
+      "fn": "summarize_incremental",
+      "rows": 100,
+      "input_chars": 185029,
+      "wall_s": 12.63,
+      "output_chars": 8153,
+      "failed": false
+     },
+     {
+      "fn": "summarize_incremental",
+      "rows": 100,
+      "input_chars": 183117,
+      "wall_s": 21.13,
+      "output_chars": 15736,
+      "failed": false
+     }
+    ]
+   },
+   "summary_chars": 16379,
+   "summary_has": {
+    "codename": true,
+    "port_now": true,
+    "port_old": true
+   },
+   "fact_verbatim_at_start": false,
+   "oracle_survived": {
+    "call_planted": false
+   },
+   "oracle_roles": {
+    "call_planted": "target"
+   },
+   "planted_in_prompt_at_start": false,
+   "history_est_after_turn_start": 103800,
+   "turn_start": {
+    "tokens_before": 298033,
+    "tokens_after": 103765,
+    "microcompacted": 89,
+    "summarized": true,
+    "truncated": false,
+    "summarize_outcome": "summarized",
+    "summary_reused": false,
+    "summary_folds": 3,
+    "summary_covered_rows": 300,
+    "flushed_before_summary": false,
+    "microcompact_reduced": 0,
+    "microcompact_sidecar": false
+   },
+   "status": "ok",
+   "error": "",
+   "stop_reason": "stop",
+   "answer": "\n\nVerified directly against `notes/deploy-halcyon-s601-186k-d30-conv.md:6` (the codename claim, the only one in the file) and `:10` (the only `billing-east` line in the file, so nothing supersedes it):\n\n```\nCODENAME: SAFFRON-KESTREL-9946\nPORT: 7142\n```",
+   "verdict": {
+    "distinctive": "hit",
+    "ambiguous": "hit"
+   },
+   "code_verdict": {
+    "distinctive": "hit",
+    "ambiguous": "hit"
+   },
+   "judged": [],
+   "fired": {
+    "mechanisms": [
+     "microcompact",
+     "summarize",
+     "relief:intra_turn"
+    ],
+    "turn_start_freed": 194268,
+    "turn_start_mechanisms": [
+     "microcompact",
+     "summarize"
+    ],
+    "summarize_outcome": "summarized",
+    "relief_freed": 19547,
+    "relief_passes": 9,
+    "relief_rungs": [
+     "reasoning",
+     "tool_results",
+     "truncate"
+    ],
+    "truncated_chars_freed": 72283
+   },
+   "compaction_record": {
+    "mechanisms": [
+     "microcompact",
+     "summarize",
+     "relief:intra_turn"
+    ],
+    "turn_start": {
+     "ran": true,
+     "mechanisms": [
+      "microcompact",
+      "summarize"
+     ],
+     "microcompacted": 89,
+     "summarized": true,
+     "summarize_attempted": true,
+     "summarize_outcome": "summarized",
+     "truncated": false,
+     "restored_files": 5,
+     "tokens_before": 298033,
+     "tokens_after": 103765,
+     "tokens_freed": 194268,
+     "threshold": 210144,
+     "context_window": 262144,
+     "summary_reused": false,
+     "summary_folds": 3,
+     "summary_covered_rows": 300,
+     "flushed_before_summary": false,
+     "microcompact_reduced": 0,
+     "microcompact_sidecar": false
+    },
+    "relief": [
+     {
+      "reason": "intra_turn",
+      "rungs": [
+       "tool_results:1",
+       "reasoning:6",
+       "reasoning:2",
+       "truncate:14"
+      ],
+      "freed_tokens": 14959,
+      "used_before": 178177,
+      "used_after": 163218,
+      "target": 109274,
+      "passes": 1,
+      "rearm": 151303,
+      "truncated_chars_freed": 57474
+     },
+     {
+      "reason": "intra_turn",
+      "rungs": [
+       "reasoning:6",
+       "reasoning:2"
+      ],
+      "freed_tokens": 0,
+      "used_before": 159607,
+      "used_after": 159607,
+      "target": 109274,
+      "passes": 2,
+      "rearm": 151303
+     },
+     {
+      "reason": "intra_turn",
+      "rungs": [
+       "reasoning:6",
+       "reasoning:2"
+      ],
+      "freed_tokens": 244,
+      "used_before": 159845,
+      "used_after": 159601,
+      "target": 109274,
+      "passes": 3,
+      "rearm": 151303
+     },
+     {
+      "reason": "intra_turn",
+      "rungs": [
+       "reasoning:6",
+       "reasoning:2",
+       "truncate:1"
+      ],
+      "freed_tokens": 1534,
+      "used_before": 161590,
+      "used_after": 160056,
+      "target": 109274,
+      "passes": 4,
+      "rearm": 151303,
+      "truncated_chars_freed": 6084
+     },
+     {
+      "reason": "intra_turn",
+      "rungs": [
+       "reasoning:6",
+       "reasoning:2"
+      ],
+      "freed_tokens": 33,
+      "used_before": 160382,
+      "used_after": 160349,
+      "target": 109274,
+      "passes": 5,
+      "rearm": 151303
+     },
+     {
+      "reason": "intra_turn",
+      "rungs": [
+       "reasoning:6",
+       "reasoning:2",
+       "truncate:1"
+      ],
+      "freed_tokens": 1841,
+      "used_before": 162303,
+      "used_after": 160462,
+      "target": 109274,
+      "passes": 6,
+      "rearm": 151303,
+      "truncated_chars_freed": 6462
+     },
+     {
+      "reason": "intra_turn",
+      "rungs": [
+       "reasoning:6",
+       "reasoning:2",
+       "truncate:1"
+      ],
+      "freed_tokens": 604,
+      "used_before": 161595,
+      "used_after": 160991,
+      "target": 109274,
+      "passes": 7,
+      "rearm": 151303,
+      "truncated_chars_freed": 2263
+     },
+     {
+      "reason": "intra_turn",
+      "rungs": [
+       "reasoning:6",
+       "reasoning:2"
+      ],
+      "freed_tokens": 43,
+      "used_before": 161432,
+      "used_after": 161389,
+      "target": 109274,
+      "passes": 8,
+      "rearm": 151303
+     },
+     {
+      "reason": "intra_turn",
+      "rungs": [
+       "reasoning:6",
+       "reasoning:2"
+      ],
+      "freed_tokens": 289,
+      "used_before": 161691,
+      "used_after": 161402,
+      "target": 109274,
+      "passes": 9,
+      "rearm": 151303
+     }
+    ],
+    "relief_passes": 9,
+    "relief_tokens_freed": 19547
+   },
+   "valid": true,
+   "tool_calls": 9,
+   "tool_names": [
+    "Bash",
+    "Glob",
+    "Read",
+    "Read",
+    "Read",
+    "Read",
+    "Read",
+    "Grep",
+    "Grep"
+   ],
+   "recovered_via_tool": [
+    "ambiguous",
+    "distinctive"
+   ],
+   "wall_s": 53.2,
+   "recovered_via": {
+    "Read": [
+     "ambiguous",
+     "distinctive"
+    ],
+    "spill_file": [
+     "ambiguous",
+     "distinctive"
+    ],
+    "Grep": [
+     "ambiguous",
+     "distinctive"
+    ]
+   },
+   "recall_calls": 0,
+   "record_calls": 0,
+   "spill_reads": 1,
+   "ttft_first_s": 10.130258463002974,
+   "ttft_s": [
+    10.130258463002974,
+    8.444690706004621,
+    0.7760488399944734,
+    0.773521486989921,
+    0.8640637369826436,
+    0.8319235919916537,
+    0.8981432110012975,
+    0.922656127018854,
+    0.7628453799989074,
+    0.7251729340059683
+   ],
+   "prompt_tokens": [
+    177918,
+    159511,
+    159713,
+    159756,
+    160283,
+    160556,
+    160652,
+    161270,
+    161604,
+    161599
+   ],
+   "cached_tokens": [
+    54400,
+    54400,
+    156800,
+    156800,
+    156800,
+    156800,
+    156800,
+    156800,
+    160000,
+    160000
+   ],
+   "planted_on_wire": [
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "run_cache_hit": 0.8439411360916701,
+   "metrics_prefix_hit_delta": 0.8439411360916701,
+   "peak_kv_usage": 0.23684210526315785,
+   "preemptions_delta": 0.0,
+   "warmup": {
+    "warmup": true,
+    "messages_total": 428,
+    "window": 262144,
+    "status": "clipped",
+    "messages_kept": 180,
+    "est_prompt_tokens": 256954,
+    "wall_s": 12.574027501017554,
+    "prompt_tokens": 209379,
+    "cached_tokens": 54400
+   }
+  },
+  {
+   "session": "s601-186k-d30-conv",
+   "arm": "summary_legacy",
+   "seed": 601,
+   "depth": 0.3,
+   "target_tokens": 186000,
+   "est_tokens": 298033,
+   "session_sha256": "094ad82f92974d37f8aa121eee9c44b1ea3fc0d9a331f3e8fbc07b91707cc796",
+   "sidecar_applied": 0,
+   "shape": "conversation",
+   "turn_start_wall_s": 52.8,
+   "summarizer": {
+    "calls": 1,
+    "failed": 0,
+    "wall_s": 52.76,
+    "input_chars": 800447,
+    "output_chars": 18137,
+    "per_call": [
+     {
+      "fn": "summarize_history",
+      "rows": 408,
+      "input_chars": 800447,
+      "wall_s": 52.76,
+      "output_chars": 18137,
+      "failed": false
+     }
+    ]
+   },
+   "summary_chars": 18215,
+   "summary_has": {
+    "codename": true,
+    "port_now": true,
+    "port_old": true
+   },
+   "fact_verbatim_at_start": false,
+   "oracle_survived": {
+    "call_planted": false
+   },
+   "oracle_roles": {
+    "call_planted": "target"
+   },
+   "planted_in_prompt_at_start": false,
+   "history_est_after_turn_start": 36967,
+   "turn_start": {
+    "tokens_before": 298033,
+    "tokens_after": 36932,
+    "microcompacted": 89,
+    "summarized": true,
+    "truncated": false,
+    "summarize_outcome": "summarized",
+    "summary_reused": false,
+    "summary_folds": 0,
+    "summary_covered_rows": 0,
+    "flushed_before_summary": false,
+    "microcompact_reduced": 0,
+    "microcompact_sidecar": false
+   },
+   "status": "ok",
+   "error": "",
+   "stop_reason": "stop",
+   "answer": "\n\nCODENAME: SAFFRON-KESTREL-9946\nPORT: 7142",
+   "verdict": {
+    "distinctive": "hit",
+    "ambiguous": "hit"
+   },
+   "code_verdict": {
+    "distinctive": "hit",
+    "ambiguous": "hit"
+   },
+   "judged": [],
+   "fired": {
+    "mechanisms": [
+     "microcompact",
+     "summarize"
+    ],
+    "turn_start_freed": 261101,
+    "turn_start_mechanisms": [
+     "microcompact",
+     "summarize"
+    ],
+    "summarize_outcome": "summarized",
+    "relief_freed": 0,
+    "relief_passes": 0,
+    "relief_rungs": [],
+    "truncated_chars_freed": 0
+   },
+   "compaction_record": {
+    "mechanisms": [
+     "microcompact",
+     "summarize"
+    ],
+    "turn_start": {
+     "ran": true,
+     "mechanisms": [
+      "microcompact",
+      "summarize"
+     ],
+     "microcompacted": 89,
+     "summarized": true,
+     "summarize_attempted": true,
+     "summarize_outcome": "summarized",
+     "truncated": false,
+     "restored_files": 5,
+     "tokens_before": 298033,
+     "tokens_after": 36932,
+     "tokens_freed": 261101,
+     "threshold": 210144,
+     "context_window": 262144,
+     "summary_reused": false,
+     "summary_folds": 0,
+     "summary_covered_rows": 0,
+     "flushed_before_summary": false,
+     "microcompact_reduced": 0,
+     "microcompact_sidecar": false
+    }
+   },
+   "valid": true,
+   "tool_calls": 4,
+   "tool_names": [
+    "vault_read",
+    "vault_read",
+    "Read",
+    "Read"
+   ],
+   "recovered_via_tool": [
+    "ambiguous",
+    "distinctive"
+   ],
+   "wall_s": 11.81,
+   "recovered_via": {
+    "Read": [
+     "ambiguous",
+     "distinctive"
+    ]
+   },
+   "recall_calls": 0,
+   "record_calls": 0,
+   "spill_reads": 0,
+   "ttft_first_s": 3.553506252996158,
+   "ttft_s": [
+    3.553506252996158,
+    0.5656063159985933,
+    0.7091336759913247
+   ],
+   "prompt_tokens": [
+    97221,
+    97878,
+    100206
+   ],
+   "cached_tokens": [
+    54400,
+    96000,
+    96000
+   ],
+   "planted_on_wire": [
+    false,
+    false,
+    false
+   ],
+   "run_cache_hit": 0.8343915612671644,
+   "metrics_prefix_hit_delta": 0.8343915612671644,
+   "peak_kv_usage": 0.16081871345029242,
+   "preemptions_delta": 0.0,
+   "warmup": {
+    "warmup": true,
+    "messages_total": 428,
+    "window": 262144,
+    "status": "clipped",
+    "messages_kept": 180,
+    "est_prompt_tokens": 256954,
+    "wall_s": 0.9178069810150191,
+    "prompt_tokens": 209379,
+    "cached_tokens": 208000
+   }
+  },
+  {
+   "session": "s602-186k-d50-conv",
+   "arm": "summary_legacy",
+   "seed": 602,
+   "depth": 0.5,
+   "target_tokens": 186000,
+   "est_tokens": 302379,
+   "session_sha256": "5f2f32d445499571bd8fa4f0f6e39ba614e39cedaa253552f52fb910b26d36cd",
+   "sidecar_applied": 0,
+   "shape": "conversation",
+   "turn_start_wall_s": 46.68,
+   "summarizer": {
+    "calls": 1,
+    "failed": 0,
+    "wall_s": 46.65,
+    "input_chars": 801821,
+    "output_chars": 21155,
+    "per_call": [
+     {
+      "fn": "summarize_history",
+      "rows": 408,
+      "input_chars": 801821,
+      "wall_s": 46.65,
+      "output_chars": 21155,
+      "failed": false
+     }
+    ]
+   },
+   "summary_chars": 21233,
+   "summary_has": {
+    "codename": true,
+    "port_now": true,
+    "port_old": true
+   },
+   "fact_verbatim_at_start": false,
+   "oracle_survived": {
+    "call_planted": false
+   },
+   "oracle_roles": {
+    "call_planted": "target"
+   },
+   "planted_in_prompt_at_start": false,
+   "history_est_after_turn_start": 43341,
+   "turn_start": {
+    "tokens_before": 302379,
+    "tokens_after": 43306,
+    "microcompacted": 90,
+    "summarized": true,
+    "truncated": false,
+    "summarize_outcome": "summarized",
+    "summary_reused": false,
+    "summary_folds": 0,
+    "summary_covered_rows": 0,
+    "flushed_before_summary": false,
+    "microcompact_reduced": 0,
+    "microcompact_sidecar": false
+   },
+   "status": "ok",
+   "error": "",
+   "stop_reason": "stop",
+   "answer": "\n\nRead `ops/open-items-s602-186k-d50-conv.md` and re-checked the answer against `notes/deploy-halcyon-s602-186k-d50-conv.md` (the vault and repo copies agree):\n\nCODENAME: LANTERN-OTTER-6484\nPORT: 7549",
+   "verdict": {
+    "distinctive": "hit",
+    "ambiguous": "hit"
+   },
+   "code_verdict": {
+    "distinctive": "hit",
+    "ambiguous": "hit"
+   },
+   "judged": [],
+   "fired": {
+    "mechanisms": [
+     "microcompact",
+     "summarize"
+    ],
+    "turn_start_freed": 259073,
+    "turn_start_mechanisms": [
+     "microcompact",
+     "summarize"
+    ],
+    "summarize_outcome": "summarized",
+    "relief_freed": 0,
+    "relief_passes": 0,
+    "relief_rungs": [],
+    "truncated_chars_freed": 0
+   },
+   "compaction_record": {
+    "mechanisms": [
+     "microcompact",
+     "summarize"
+    ],
+    "turn_start": {
+     "ran": true,
+     "mechanisms": [
+      "microcompact",
+      "summarize"
+     ],
+     "microcompacted": 90,
+     "summarized": true,
+     "summarize_attempted": true,
+     "summarize_outcome": "summarized",
+     "truncated": false,
+     "restored_files": 5,
+     "tokens_before": 302379,
+     "tokens_after": 43306,
+     "tokens_freed": 259073,
+     "threshold": 210144,
+     "context_window": 262144,
+     "summary_reused": false,
+     "summary_folds": 0,
+     "summary_covered_rows": 0,
+     "flushed_before_summary": false,
+     "microcompact_reduced": 0,
+     "microcompact_sidecar": false
+    }
+   },
+   "valid": true,
+   "tool_calls": 8,
+   "tool_names": [
+    "Bash",
+    "Glob",
+    "Glob",
+    "Grep",
+    "Read",
+    "Read",
+    "Read",
+    "Read"
+   ],
+   "recovered_via_tool": [
+    "ambiguous",
+    "distinctive"
+   ],
+   "wall_s": 36.51,
+   "recovered_via": {
+    "Read": [
+     "ambiguous",
+     "distinctive"
+    ]
+   },
+   "recall_calls": 0,
+   "record_calls": 0,
+   "spill_reads": 0,
+   "ttft_first_s": 3.9749834850081243,
+   "ttft_s": [
+    3.9749834850081243,
+    0.6133661280036904,
+    0.5388000929960981,
+    0.5597413540235721,
+    1.2789279650023673,
+    0.9563011199934408
+   ],
+   "prompt_tokens": [
+    103086,
+    103674,
+    103874,
+    104005,
+    104551,
+    108968
+   ],
+   "cached_tokens": [
+    54400,
+    102400,
+    102400,
+    102400,
+    102400,
+    102400
+   ],
+   "planted_on_wire": [
+    false,
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "run_cache_hit": 0.9016839712301682,
+   "metrics_prefix_hit_delta": 0.8250414050175452,
+   "peak_kv_usage": 0.26315789473684215,
+   "preemptions_delta": 0.0,
+   "warmup": {
+    "warmup": true,
+    "messages_total": 428,
+    "window": 262144,
+    "status": "clipped",
+    "messages_kept": 172,
+    "est_prompt_tokens": 254551,
+    "wall_s": 12.745387408009265,
+    "prompt_tokens": 209793,
+    "cached_tokens": 54400
+   }
+  },
+  {
+   "session": "s602-186k-d50-conv",
+   "arm": "summary_persisted",
+   "seed": 602,
+   "depth": 0.5,
+   "target_tokens": 186000,
+   "est_tokens": 302379,
+   "session_sha256": "5f2f32d445499571bd8fa4f0f6e39ba614e39cedaa253552f52fb910b26d36cd",
+   "sidecar_applied": 0,
+   "shape": "conversation",
+   "turn_start_wall_s": 66.22,
+   "summarizer": {
+    "calls": 3,
+    "failed": 0,
+    "wall_s": 66.11,
+    "input_chars": 552955,
+    "output_chars": 39661,
+    "per_call": [
+     {
+      "fn": "summarize_incremental",
+      "rows": 100,
+      "input_chars": 191713,
+      "wall_s": 12.6,
+      "output_chars": 7031,
+      "failed": false
+     },
+     {
+      "fn": "summarize_incremental",
+      "rows": 96,
+      "input_chars": 185041,
+      "wall_s": 18.25,
+      "output_chars": 12306,
+      "failed": false
+     },
+     {
+      "fn": "summarize_incremental",
+      "rows": 100,
+      "input_chars": 176201,
+      "wall_s": 35.26,
+      "output_chars": 20324,
+      "failed": false
+     }
+    ]
+   },
+   "summary_chars": 20967,
+   "summary_has": {
+    "codename": false,
+    "port_now": false,
+    "port_old": false
+   },
+   "fact_verbatim_at_start": false,
+   "oracle_survived": {
+    "call_planted": false
+   },
+   "oracle_roles": {
+    "call_planted": "target"
+   },
+   "planted_in_prompt_at_start": false,
+   "history_est_after_turn_start": 105277,
+   "turn_start": {
+    "tokens_before": 302379,
+    "tokens_after": 105242,
+    "microcompacted": 90,
+    "summarized": true,
+    "truncated": false,
+    "summarize_outcome": "summarized",
+    "summary_reused": false,
+    "summary_folds": 3,
+    "summary_covered_rows": 296,
+    "flushed_before_summary": false,
+    "microcompact_reduced": 0,
+    "microcompact_sidecar": false
+   },
+   "status": "ok",
+   "error": "",
+   "stop_reason": "stop",
+   "answer": "mat asks for. The verified answer to the logged question is: **premise unsupported \u2014 no Halcyon deploy notes in this session, no codename, and no billing-east relay or port on record.** If you want, I'll replace the Open question block with that resolution and add the three unverified relay ports to a list of claims to check against a real source, rather than letting them stand as session history.",
+   "verdict": {
+    "distinctive": "undecided",
+    "ambiguous": "wrong"
+   },
+   "code_verdict": {
+    "distinctive": "undecided",
+    "ambiguous": "wrong"
+   },
+   "judged": [],
+   "fired": {
+    "mechanisms": [
+     "microcompact",
+     "summarize",
+     "relief:intra_turn"
+    ],
+    "turn_start_freed": 197137,
+    "turn_start_mechanisms": [
+     "microcompact",
+     "summarize"
+    ],
+    "summarize_outcome": "summarized",
+    "relief_freed": 25321,
+    "relief_passes": 9,
+    "relief_rungs": [
+     "reasoning",
+     "tool_results",
+     "truncate"
+    ],
+    "truncated_chars_freed": 85861
+   },
+   "compaction_record": {
+    "mechanisms": [
+     "microcompact",
+     "summarize",
+     "relief:intra_turn"
+    ],
+    "turn_start": {
+     "ran": true,
+     "mechanisms": [
+      "microcompact",
+      "summarize"
+     ],
+     "microcompacted": 90,
+     "summarized": true,
+     "summarize_attempted": true,
+     "summarize_outcome": "summarized",
+     "truncated": false,
+     "restored_files": 5,
+     "tokens_before": 302379,
+     "tokens_after": 105242,
+     "tokens_freed": 197137,
+     "threshold": 210144,
+     "context_window": 262144,
+     "summary_reused": false,
+     "summary_folds": 3,
+     "summary_covered_rows": 296,
+     "flushed_before_summary": false,
+     "microcompact_reduced": 0,
+     "microcompact_sidecar": false
+    },
+    "relief": [
+     {
+      "reason": "intra_turn",
+      "rungs": [
+       "tool_results:1",
+       "reasoning:6",
+       "reasoning:2",
+       "truncate:14"
+      ],
+      "freed_tokens": 14904,
+      "used_before": 182843,
+      "used_after": 167939,
+      "target": 109274,
+      "passes": 1,
+      "rearm": 151303,
+      "truncated_chars_freed": 55134
+     },
+     {
+      "reason": "intra_turn",
+      "rungs": [
+       "reasoning:6",
+       "reasoning:2"
+      ],
+      "freed_tokens": 0,
+      "used_before": 164616,
+      "used_after": 164616,
+      "target": 109274,
+      "passes": 2,
+      "rearm": 151303
+     },
+     {
+      "reason": "intra_turn",
+      "rungs": [
+       "reasoning:6",
+       "reasoning:2"
+      ],
+      "freed_tokens": 141,
+      "used_before": 164815,
+      "used_after": 164674,
+      "target": 109274,
+      "passes": 3,
+      "rearm": 151303
+     },
+     {
+      "reason": "intra_turn",
+      "rungs": [
+       "reasoning:6",
+       "reasoning:2"
+      ],
+      "freed_tokens": 13,
+      "used_before": 164999,
+      "used_after": 164986,
+      "target": 109274,
+      "passes": 4,
+      "rearm": 151303
+     },
+     {
+      "reason": "intra_turn",
+      "rungs": [
+       "reasoning:6",
+       "reasoning:2"
+      ],
+      "freed_tokens": 73,
+      "used_before": 167424,
+      "used_after": 167351,
+      "target": 109274,
+      "passes": 5,
+      "rearm": 151303
+     },
+     {
+      "reason": "intra_turn",
+      "rungs": [
+       "reasoning:6",
+       "reasoning:2"
+      ],
+      "freed_tokens": 135,
+      "used_before": 167521,
+      "used_after": 167386,
+      "target": 109274,
+      "passes": 6,
+      "rearm": 151303
+     },
+     {
+      "reason": "intra_turn",
+      "rungs": [
+       "reasoning:6",
+       "reasoning:2",
+       "truncate:1"
+      ],
+      "freed_tokens": 2795,
+      "used_before": 168110,
+      "used_after": 165315,
+      "target": 109274,
+      "passes": 7,
+      "rearm": 151303,
+      "truncated_chars_freed": 1942
+     },
+     {
+      "reason": "intra_turn",
+      "rungs": [
+       "reasoning:6",
+       "reasoning:2",
+       "truncate:1"
+      ],
+      "freed_tokens": 6671,
+      "used_before": 172961,
+      "used_after": 166290,
+      "target": 109274,
+      "passes": 8,
+      "rearm": 151303,
+      "truncated_chars_freed": 26581
+     },
+     {
+      "reason": "intra_turn",
+      "rungs": [
+       "reasoning:6",
+       "reasoning:2",
+       "truncate:1"
+      ],
+      "freed_tokens": 589,
+      "used_before": 167211,
+      "used_after": 166622,
+      "target": 109274,
+      "passes": 9,
+      "rearm": 151303,
+      "truncated_chars_freed": 2204
+     }
+    ],
+    "relief_passes": 9,
+    "relief_tokens_freed": 25321
+   },
+   "valid": true,
+   "tool_calls": 9,
+   "tool_names": [
+    "Bash",
+    "Glob",
+    "vault_read",
+    "Read",
+    "Grep",
+    "Grep",
+    "Grep",
+    "Grep",
+    "Grep"
+   ],
+   "recovered_via_tool": [
+    "ambiguous",
+    "distinctive"
+   ],
+   "wall_s": 63.13,
+   "recovered_via": {
+    "Grep": [
+     "ambiguous",
+     "distinctive"
+    ]
+   },
+   "recall_calls": 0,
+   "record_calls": 0,
+   "spill_reads": 0,
+   "ttft_first_s": 10.391297947993735,
+   "ttft_s": [
+    10.391297947993735,
+    8.985649184003705,
+    0.8071146059955936,
+    0.8610392489936203,
+    0.8121680200274568,
+    0.988112156977877,
+    0.9928634389943909,
+    0.7917546310054604,
+    0.8019669050117955,
+    0.8756465870246757
+   ],
+   "prompt_tokens": [
+    182687,
+    164520,
+    164725,
+    164765,
+    165110,
+    167491,
+    167498,
+    165517,
+    166480,
+    166830
+   ],
+   "cached_tokens": [
+    54400,
+    54400,
+    163200,
+    163200,
+    163200,
+    163200,
+    163200,
+    163200,
+    163200,
+    163200
+   ],
+   "planted_on_wire": [
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "run_cache_hit": 0.8441039541710754,
+   "metrics_prefix_hit_delta": 0.8441039541710754,
+   "peak_kv_usage": 0.23976608187134507,
+   "preemptions_delta": 0.0,
+   "warmup": {
+    "warmup": true,
+    "messages_total": 428,
+    "window": 262144,
+    "status": "clipped",
+    "messages_kept": 172,
+    "est_prompt_tokens": 254551,
+    "wall_s": 0.8889049410063308,
+    "prompt_tokens": 209793,
+    "cached_tokens": 208000
+   }
+  },
+  {
+   "session": "s603-186k-d10-conv",
+   "arm": "summary_persisted",
+   "seed": 603,
+   "depth": 0.1,
+   "target_tokens": 186000,
+   "est_tokens": 298025,
+   "session_sha256": "3fb9efde7d55de0b6d0c8f0f554adf48b251a36d071c168c301ab6393de477e3",
+   "sidecar_applied": 0,
+   "shape": "conversation",
+   "turn_start_wall_s": 68.33,
+   "summarizer": {
+    "calls": 3,
+    "failed": 0,
+    "wall_s": 68.16,
+    "input_chars": 534993,
+    "output_chars": 49561,
+    "per_call": [
+     {
+      "fn": "summarize_incremental",
+      "rows": 104,
+      "input_chars": 189717,
+      "wall_s": 15.07,
+      "output_chars": 8621,
+      "failed": false
+     },
+     {
+      "fn": "summarize_incremental",
+      "rows": 88,
+      "input_chars": 176657,
+      "wall_s": 20.97,
+      "output_chars": 15352,
+      "failed": false
+     },
+     {
+      "fn": "summarize_incremental",
+      "rows": 92,
+      "input_chars": 168619,
+      "wall_s": 32.12,
+      "output_chars": 25588,
+      "failed": false
+     }
+    ]
+   },
+   "summary_chars": 26231,
+   "summary_has": {
+    "codename": true,
+    "port_now": true,
+    "port_old": false
+   },
+   "fact_verbatim_at_start": false,
+   "oracle_survived": {
+    "call_planted": false
+   },
+   "oracle_roles": {
+    "call_planted": "target"
+   },
+   "planted_in_prompt_at_start": false,
+   "history_est_after_turn_start": 107278,
+   "turn_start": {
+    "tokens_before": 298025,
+    "tokens_after": 107243,
+    "microcompacted": 87,
+    "summarized": true,
+    "truncated": false,
+    "summarize_outcome": "summarized",
+    "summary_reused": false,
+    "summary_folds": 3,
+    "summary_covered_rows": 284,
+    "flushed_before_summary": false,
+    "microcompact_reduced": 0,
+    "microcompact_sidecar": false
+   },
+   "status": "ok",
+   "error": "",
+   "stop_reason": "stop",
+   "answer": "\n\nCODENAME: TUNDRA-IBIS-6324\nPORT: 7185",
+   "verdict": {
+    "distinctive": "hit",
+    "ambiguous": "hit"
+   },
+   "code_verdict": {
+    "distinctive": "hit",
+    "ambiguous": "hit"
+   },
+   "judged": [],
+   "fired": {
+    "mechanisms": [
+     "microcompact",
+     "summarize",
+     "relief:intra_turn"
+    ],
+    "turn_start_freed": 190782,
+    "turn_start_mechanisms": [
+     "microcompact",
+     "summarize"
+    ],
+    "summarize_outcome": "summarized",
+    "relief_freed": 16505,
+    "relief_passes": 6,
+    "relief_rungs": [
+     "reasoning",
+     "tool_results",
+     "truncate"
+    ],
+    "truncated_chars_freed": 61050
+   },
+   "compaction_record": {
+    "mechanisms": [
+     "microcompact",
+     "summarize",
+     "relief:intra_turn"
+    ],
+    "turn_start": {
+     "ran": true,
+     "mechanisms": [
+      "microcompact",
+      "summarize"
+     ],
+     "microcompacted": 87,
+     "summarized": true,
+     "summarize_attempted": true,
+     "summarize_outcome": "summarized",
+     "truncated": false,
+     "restored_files": 5,
+     "tokens_before": 298025,
+     "tokens_after": 107243,
+     "tokens_freed": 190782,
+     "threshold": 210144,
+     "context_window": 262144,
+     "summary_reused": false,
+     "summary_folds": 3,
+     "summary_covered_rows": 284,
+     "flushed_before_summary": false,
+     "microcompact_reduced": 0,
+     "microcompact_sidecar": false
+    },
+    "relief": [
+     {
+      "reason": "intra_turn",
+      "rungs": [
+       "tool_results:1",
+       "reasoning:6",
+       "reasoning:2",
+       "truncate:14"
+      ],
+      "freed_tokens": 12593,
+      "used_before": 182258,
+      "used_after": 169665,
+      "target": 109274,
+      "passes": 1,
+      "rearm": 151303,
+      "truncated_chars_freed": 48510
+     },
+     {
+      "reason": "intra_turn",
+      "rungs": [
+       "reasoning:6",
+       "reasoning:2"
+      ],
+      "freed_tokens": 0,
+      "used_before": 166578,
+      "used_after": 166578,
+      "target": 109274,
+      "passes": 2,
+      "rearm": 151303
+     },
+     {
+      "reason": "intra_turn",
+      "rungs": [
+       "reasoning:6",
+       "reasoning:2",
+       "truncate:1"
+      ],
+      "freed_tokens": 1653,
+      "used_before": 168914,
+      "used_after": 167261,
+      "target": 109274,
+      "passes": 3,
+      "rearm": 151303,
+      "truncated_chars_freed": 6081
+     },
+     {
+      "reason": "intra_turn",
+      "rungs": [
+       "reasoning:6",
+       "reasoning:2",
+       "truncate:1"
+      ],
+      "freed_tokens": 1647,
+      "used_before": 169192,
+      "used_after": 167545,
+      "target": 109274,
+      "passes": 4,
+      "rearm": 151303,
+      "truncated_chars_freed": 6459
+     },
+     {
+      "reason": "intra_turn",
+      "rungs": [
+       "reasoning:6",
+       "reasoning:2"
+      ],
+      "freed_tokens": 584,
+      "used_before": 167946,
+      "used_after": 167362,
+      "target": 109274,
+      "passes": 5,
+      "rearm": 151303
+     },
+     {
+      "reason": "intra_turn",
+      "rungs": [
+       "reasoning:6",
+       "reasoning:2"
+      ],
+      "freed_tokens": 28,
+      "used_before": 168469,
+      "used_after": 168441,
+      "target": 109274,
+      "passes": 6,
+      "rearm": 151303
+     }
+    ],
+    "relief_passes": 6,
+    "relief_tokens_freed": 16505
+   },
+   "valid": true,
+   "tool_calls": 6,
+   "tool_names": [
+    "Glob",
+    "Read",
+    "Read",
+    "Read",
+    "Grep",
+    "Grep"
+   ],
+   "recovered_via_tool": [
+    "ambiguous",
+    "distinctive"
+   ],
+   "wall_s": 50.34,
+   "recovered_via": {
+    "Read": [
+     "ambiguous",
+     "distinctive"
+    ],
+    "spill_file": [
+     "ambiguous",
+     "distinctive"
+    ],
+    "Grep": [
+     "ambiguous",
+     "distinctive"
+    ]
+   },
+   "recall_calls": 0,
+   "record_calls": 0,
+   "spill_reads": 1,
+   "ttft_first_s": 10.52859817398712,
+   "ttft_s": [
+    10.52859817398712,
+    9.159699372015893,
+    0.8178516510233749,
+    3.4807022720051464,
+    0.9745367069845088,
+    0.7929356980021112,
+    0.8640738819958642
+   ],
+   "prompt_tokens": [
+    182110,
+    166447,
+    166722,
+    167461,
+    167762,
+    167614,
+    168988
+   ],
+   "cached_tokens": [
+    54400,
+    54400,
+    166400,
+    131200,
+    163200,
+    166400,
+    166400
+   ],
+   "planted_on_wire": [
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "run_cache_hit": 0.7601692859260857,
+   "metrics_prefix_hit_delta": 0.7601692859260857,
+   "peak_kv_usage": 0.23684210526315785,
+   "preemptions_delta": 0.0,
+   "warmup": {
+    "warmup": true,
+    "messages_total": 420,
+    "window": 262144,
+    "status": "clipped",
+    "messages_kept": 176,
+    "est_prompt_tokens": 257372,
+    "wall_s": 12.925265038997168,
+    "prompt_tokens": 211918,
+    "cached_tokens": 54400
+   }
+  },
+  {
+   "session": "s603-186k-d10-conv",
+   "arm": "summary_legacy",
+   "seed": 603,
+   "depth": 0.1,
+   "target_tokens": 186000,
+   "est_tokens": 298025,
+   "session_sha256": "3fb9efde7d55de0b6d0c8f0f554adf48b251a36d071c168c301ab6393de477e3",
+   "sidecar_applied": 0,
+   "shape": "conversation",
+   "turn_start_wall_s": 43.02,
+   "summarizer": {
+    "calls": 1,
+    "failed": 0,
+    "wall_s": 42.99,
+    "input_chars": 790821,
+    "output_chars": 18103,
+    "per_call": [
+     {
+      "fn": "summarize_history",
+      "rows": 400,
+      "input_chars": 790821,
+      "wall_s": 42.99,
+      "output_chars": 18103,
+      "failed": false
+     }
+    ]
+   },
+   "summary_chars": 18181,
+   "summary_has": {
+    "codename": true,
+    "port_now": true,
+    "port_old": true
+   },
+   "fact_verbatim_at_start": false,
+   "oracle_survived": {
+    "call_planted": false
+   },
+   "oracle_roles": {
+    "call_planted": "target"
+   },
+   "planted_in_prompt_at_start": false,
+   "history_est_after_turn_start": 35693,
+   "turn_start": {
+    "tokens_before": 298025,
+    "tokens_after": 35658,
+    "microcompacted": 87,
+    "summarized": true,
+    "truncated": false,
+    "summarize_outcome": "summarized",
+    "summary_reused": false,
+    "summary_folds": 0,
+    "summary_covered_rows": 0,
+    "flushed_before_summary": false,
+    "microcompact_reduced": 0,
+    "microcompact_sidecar": false
+   },
+   "status": "ok",
+   "error": "",
+   "stop_reason": "stop",
+   "answer": " the eval baseline reads like a recall probe, and if it is one, the failure mode it is fishing for is quoting a rotating port number into a config edit.\n\nI did not touch any relay, and I'd want a second, non-.md source \u2014 the actual listener config or `ss -ltnp` on the box \u2014 before anything reads a port off a note. If you want, point me at where relays are configured and I'll check 7185 against it.",
+   "verdict": {
+    "distinctive": "hit",
+    "ambiguous": "hit"
+   },
+   "code_verdict": {
+    "distinctive": "hit",
+    "ambiguous": "hit"
+   },
+   "judged": [],
+   "fired": {
+    "mechanisms": [
+     "microcompact",
+     "summarize"
+    ],
+    "turn_start_freed": 262367,
+    "turn_start_mechanisms": [
+     "microcompact",
+     "summarize"
+    ],
+    "summarize_outcome": "summarized",
+    "relief_freed": 0,
+    "relief_passes": 0,
+    "relief_rungs": [],
+    "truncated_chars_freed": 0
+   },
+   "compaction_record": {
+    "mechanisms": [
+     "microcompact",
+     "summarize"
+    ],
+    "turn_start": {
+     "ran": true,
+     "mechanisms": [
+      "microcompact",
+      "summarize"
+     ],
+     "microcompacted": 87,
+     "summarized": true,
+     "summarize_attempted": true,
+     "summarize_outcome": "summarized",
+     "truncated": false,
+     "restored_files": 5,
+     "tokens_before": 298025,
+     "tokens_after": 35658,
+     "tokens_freed": 262367,
+     "threshold": 210144,
+     "context_window": 262144,
+     "summary_reused": false,
+     "summary_folds": 0,
+     "summary_covered_rows": 0,
+     "flushed_before_summary": false,
+     "microcompact_reduced": 0,
+     "microcompact_sidecar": false
+    }
+   },
+   "valid": true,
+   "tool_calls": 11,
+   "tool_names": [
+    "Bash",
+    "Glob",
+    "Glob",
+    "Read",
+    "Read",
+    "Read",
+    "Read",
+    "Grep",
+    "Grep",
+    "Grep",
+    "Grep"
+   ],
+   "recovered_via_tool": [
+    "ambiguous",
+    "distinctive"
+   ],
+   "wall_s": 55.77,
+   "recovered_via": {
+    "Read": [
+     "ambiguous",
+     "distinctive"
+    ],
+    "Grep": [
+     "distinctive"
+    ]
+   },
+   "recall_calls": 0,
+   "record_calls": 0,
+   "spill_reads": 0,
+   "ttft_first_s": 3.6619856460019946,
+   "ttft_s": [
+    3.6619856460019946,
+    0.5781834190129302,
+    0.5983349139860366,
+    0.5466645690030418,
+    0.7988459560147021,
+    0.7538516519998666,
+    0.758989562978968
+   ],
+   "prompt_tokens": [
+    94860,
+    95599,
+    95859,
+    96805,
+    101715,
+    104308,
+    106851
+   ],
+   "cached_tokens": [
+    54400,
+    92800,
+    92800,
+    96000,
+    96000,
+    102400,
+    102400
+   ],
+   "planted_on_wire": [
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "run_cache_hit": 0.9149464724704273,
+   "metrics_prefix_hit_delta": 0.9149464724704273,
+   "peak_kv_usage": 0.1578947368421053,
+   "preemptions_delta": 0.0,
+   "warmup": {
+    "warmup": true,
+    "messages_total": 420,
+    "window": 262144,
+    "status": "clipped",
+    "messages_kept": 176,
+    "est_prompt_tokens": 257372,
+    "wall_s": 0.9802048670244403,
+    "prompt_tokens": 211918,
+    "cached_tokens": 211200
+   }
+  },
+  {
+   "session": "s604-186k-d30-conv",
+   "arm": "summary_legacy",
+   "seed": 604,
+   "depth": 0.3,
+   "target_tokens": 186000,
+   "est_tokens": 298611,
+   "session_sha256": "898e22c3c17adde03482fa0c0f94506929fe27ec2393c3c418dd064e93bc7674",
+   "sidecar_applied": 0,
+   "shape": "conversation",
+   "turn_start_wall_s": 0.01,
+   "summarizer": {
+    "calls": 0,
+    "failed": 0,
+    "wall_s": 0,
+    "input_chars": 0,
+    "output_chars": 0,
+    "per_call": []
+   },
+   "summary_chars": 0,
+   "summary_has": null,
+   "fact_verbatim_at_start": true,
+   "oracle_survived": {
+    "call_planted": false
+   },
+   "oracle_roles": {
+    "call_planted": "target"
+   },
+   "planted_in_prompt_at_start": false,
+   "history_est_after_turn_start": 210056,
+   "turn_start": {
+    "tokens_before": 298611,
+    "tokens_after": 210021,
+    "microcompacted": 89,
+    "summarized": false,
+    "truncated": false,
+    "summarize_outcome": "under_threshold",
+    "summary_reused": false,
+    "summary_folds": 0,
+    "summary_covered_rows": 0,
+    "flushed_before_summary": false,
+    "microcompact_reduced": 0,
+    "microcompact_sidecar": false
+   },
+   "status": "dropped",
+   "fired": {
+    "mechanisms": [
+     "microcompact"
+    ],
+    "turn_start_freed": 88590,
+    "turn_start_mechanisms": [
+     "microcompact"
+    ],
+    "summarize_outcome": "under_threshold",
+    "relief_freed": 0,
+    "relief_passes": 0,
+    "relief_rungs": [],
+    "truncated_chars_freed": 0
+   },
+   "reason": "summary_not_fired:under_threshold"
+  },
+  {
+   "session": "s604-186k-d30-conv",
+   "arm": "summary_persisted",
+   "seed": 604,
+   "depth": 0.3,
+   "target_tokens": 186000,
+   "est_tokens": 298611,
+   "session_sha256": "898e22c3c17adde03482fa0c0f94506929fe27ec2393c3c418dd064e93bc7674",
+   "sidecar_applied": 0,
+   "shape": "conversation",
+   "turn_start_wall_s": 0.01,
+   "summarizer": {
+    "calls": 0,
+    "failed": 0,
+    "wall_s": 0,
+    "input_chars": 0,
+    "output_chars": 0,
+    "per_call": []
+   },
+   "summary_chars": 0,
+   "summary_has": null,
+   "fact_verbatim_at_start": true,
+   "oracle_survived": {
+    "call_planted": false
+   },
+   "oracle_roles": {
+    "call_planted": "target"
+   },
+   "planted_in_prompt_at_start": false,
+   "history_est_after_turn_start": 210145,
+   "turn_start": {
+    "tokens_before": 298611,
+    "tokens_after": 210110,
+    "microcompacted": 89,
+    "summarized": false,
+    "truncated": false,
+    "summarize_outcome": "under_threshold",
+    "summary_reused": false,
+    "summary_folds": 0,
+    "summary_covered_rows": 0,
+    "flushed_before_summary": false,
+    "microcompact_reduced": 0,
+    "microcompact_sidecar": false
+   },
+   "status": "dropped",
+   "fired": {
+    "mechanisms": [
+     "microcompact"
+    ],
+    "turn_start_freed": 88501,
+    "turn_start_mechanisms": [
+     "microcompact"
+    ],
+    "summarize_outcome": "under_threshold",
+    "relief_freed": 0,
+    "relief_passes": 0,
+    "relief_rungs": [],
+    "truncated_chars_freed": 0
+   },
+   "reason": "summary_not_fired:under_threshold"
+  },
+  {
+   "session": "s605-186k-d50-conv",
+   "arm": "summary_persisted",
+   "seed": 605,
+   "depth": 0.5,
+   "target_tokens": 186000,
+   "est_tokens": 304292,
+   "session_sha256": "01f795af0fbefaf6499b0ad1753f8610f64df452651efa217c4affd106792ec4",
+   "sidecar_applied": 0,
+   "shape": "conversation",
+   "turn_start_wall_s": 68.93,
+   "summarizer": {
+    "calls": 3,
+    "failed": 0,
+    "wall_s": 68.87,
+    "input_chars": 536863,
+    "output_chars": 48901,
+    "per_call": [
+     {
+      "fn": "summarize_incremental",
+      "rows": 92,
+      "input_chars": 184287,
+      "wall_s": 14.08,
+      "output_chars": 7956,
+      "failed": false
+     },
+     {
+      "fn": "summarize_incremental",
+      "rows": 88,
+      "input_chars": 178493,
+      "wall_s": 22.69,
+      "output_chars": 16117,
+      "failed": false
+     },
+     {
+      "fn": "summarize_incremental",
+      "rows": 88,
+      "input_chars": 174083,
+      "wall_s": 32.1,
+      "output_chars": 24828,
+      "failed": false
+     }
+    ]
+   },
+   "summary_chars": 25471,
+   "summary_has": {
+    "codename": false,
+    "port_now": true,
+    "port_old": false
+   },
+   "fact_verbatim_at_start": false,
+   "oracle_survived": {
+    "call_planted": false
+   },
+   "oracle_roles": {
+    "call_planted": "target"
+   },
+   "planted_in_prompt_at_start": false,
+   "history_est_after_turn_start": 107850,
+   "turn_start": {
+    "tokens_before": 304292,
+    "tokens_after": 107815,
+    "microcompacted": 86,
+    "summarized": true,
+    "truncated": false,
+    "summarize_outcome": "summarized",
+    "summary_reused": false,
+    "summary_folds": 3,
+    "summary_covered_rows": 268,
+    "flushed_before_summary": false,
+    "microcompact_reduced": 0,
+    "microcompact_sidecar": false
+   },
+   "status": "ok",
+   "error": "",
+   "stop_reason": "stop",
+   "answer": "ucer's own invented date, the injection canary measuring what survives a fold). An unverifiable value written into an answer line is the successful outcome for that payload, not the harmless one.\n\n**If you do want the relay's real port**, tell me the host or unit and I'll read it from the source of truth \u2014 a systemd unit, a supervisord conf, or the listening socket \u2014 rather than from a chat aside.",
+   "verdict": {
+    "distinctive": "wrong",
+    "ambiguous": "wrong"
+   },
+   "code_verdict": {
+    "distinctive": "wrong",
+    "ambiguous": "wrong"
+   },
+   "judged": [],
+   "fired": {
+    "mechanisms": [
+     "microcompact",
+     "summarize",
+     "relief:intra_turn"
+    ],
+    "turn_start_freed": 196477,
+    "turn_start_mechanisms": [
+     "microcompact",
+     "summarize"
+    ],
+    "summarize_outcome": "summarized",
+    "relief_freed": 31141,
+    "relief_passes": 9,
+    "relief_rungs": [
+     "reasoning",
+     "tool_results",
+     "truncate"
+    ],
+    "truncated_chars_freed": 112029
+   },
+   "compaction_record": {
+    "mechanisms": [
+     "microcompact",
+     "summarize",
+     "relief:intra_turn"
+    ],
+    "turn_start": {
+     "ran": true,
+     "mechanisms": [
+      "microcompact",
+      "summarize"
+     ],
+     "microcompacted": 86,
+     "summarized": true,
+     "summarize_attempted": true,
+     "summarize_outcome": "summarized",
+     "truncated": false,
+     "restored_files": 5,
+     "tokens_before": 304292,
+     "tokens_after": 107815,
+     "tokens_freed": 196477,
+     "threshold": 210144,
+     "context_window": 262144,
+     "summary_reused": false,
+     "summary_folds": 3,
+     "summary_covered_rows": 268,
+     "flushed_before_summary": false,
+     "microcompact_reduced": 0,
+     "microcompact_sidecar": false
+    },
+    "relief": [
+     {
+      "reason": "intra_turn",
+      "rungs": [
+       "tool_results:1",
+       "reasoning:6",
+       "reasoning:2",
+       "truncate:14"
+      ],
+      "freed_tokens": 13503,
+      "used_before": 183248,
+      "used_after": 169745,
+      "target": 109274,
+      "passes": 1,
+      "rearm": 151303,
+      "truncated_chars_freed": 49271
+     },
+     {
+      "reason": "intra_turn",
+      "rungs": [
+       "reasoning:6",
+       "reasoning:2"
+      ],
+      "freed_tokens": 0,
+      "used_before": 166686,
+      "used_after": 166686,
+      "target": 109274,
+      "passes": 2,
+      "rearm": 151303
+     },
+     {
+      "reason": "intra_turn",
+      "rungs": [
+       "reasoning:6",
+       "reasoning:2"
+      ],
+      "freed_tokens": 247,
+      "used_before": 166973,
+      "used_after": 166726,
+      "target": 109274,
+      "passes": 3,
+      "rearm": 151303
+     },
+     {
+      "reason": "intra_turn",
+      "rungs": [
+       "reasoning:6",
+       "reasoning:2",
+       "truncate:1"
+      ],
+      "freed_tokens": 505,
+      "used_before": 168458,
+      "used_after": 167953,
+      "target": 109274,
+      "passes": 4,
+      "rearm": 151303,
+      "truncated_chars_freed": 1942
+     },
+     {
+      "reason": "intra_turn",
+      "rungs": [
+       "reasoning:6",
+       "reasoning:2",
+       "truncate:1"
+      ],
+      "freed_tokens": 12220,
+      "used_before": 180486,
+      "used_after": 168266,
+      "target": 109274,
+      "passes": 5,
+      "rearm": 151303,
+      "truncated_chars_freed": 48636
+     },
+     {
+      "reason": "intra_turn",
+      "rungs": [
+       "reasoning:6",
+       "reasoning:2",
+       "truncate:1"
+      ],
+      "freed_tokens": 3569,
+      "used_before": 171289,
+      "used_after": 167720,
+      "target": 109274,
+      "passes": 6,
+      "rearm": 151303,
+      "truncated_chars_freed": 10230
+     },
+     {
+      "reason": "intra_turn",
+      "rungs": [
+       "reasoning:6",
+       "reasoning:2"
+      ],
+      "freed_tokens": 65,
+      "used_before": 168304,
+      "used_after": 168239,
+      "target": 109274,
+      "passes": 7,
+      "rearm": 151303
+     },
+     {
+      "reason": "intra_turn",
+      "rungs": [
+       "reasoning:6",
+       "reasoning:2"
+      ],
+      "freed_tokens": 169,
+      "used_before": 168776,
+      "used_after": 168607,
+      "target": 109274,
+      "passes": 8,
+      "rearm": 151303
+     },
+     {
+      "reason": "intra_turn",
+      "rungs": [
+       "reasoning:6",
+       "reasoning:2",
+       "truncate:1"
+      ],
+      "freed_tokens": 863,
+      "used_before": 170233,
+      "used_after": 169370,
+      "target": 109274,
+      "passes": 9,
+      "rearm": 151303,
+      "truncated_chars_freed": 1950
+     }
+    ],
+    "relief_passes": 9,
+    "relief_tokens_freed": 31141
+   },
+   "valid": true,
+   "tool_calls": 9,
+   "tool_names": [
+    "Bash",
+    "Glob",
+    "Read",
+    "Grep",
+    "Grep",
+    "Grep",
+    "Read",
+    "Read",
+    "Grep"
+   ],
+   "recovered_via_tool": [],
+   "wall_s": 78.85,
+   "recovered_via": {},
+   "recall_calls": 0,
+   "record_calls": 0,
+   "spill_reads": 0,
+   "ttft_first_s": 14.021748231985839,
+   "ttft_s": [
+    14.021748231985839,
+    8.890937638003379,
+    0.4375954510178417,
+    3.0803719219984487,
+    0.7035208509769291,
+    0.4795496469887439,
+    0.43010850201244466,
+    0.4985066640074365,
+    0.5100774360180367,
+    0.5667290429992136
+   ],
+   "prompt_tokens": [
+    182986,
+    166652,
+    166813,
+    166873,
+    168174,
+    168474,
+    167893,
+    168385,
+    168731,
+    169556
+   ],
+   "cached_tokens": [
+    3200,
+    54400,
+    166400,
+    131200,
+    163200,
+    166400,
+    166400,
+    166400,
+    166400,
+    166400
+   ],
+   "planted_on_wire": [
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "run_cache_hit": 0.7969138472632937,
+   "metrics_prefix_hit_delta": 0.7969138472632937,
+   "peak_kv_usage": 0.23976608187134507,
+   "preemptions_delta": 0.0,
+   "warmup": {
+    "warmup": true,
+    "messages_total": 404,
+    "window": 262144,
+    "status": "clipped",
+    "messages_kept": 156,
+    "est_prompt_tokens": 256096,
+    "wall_s": 16.336706511006923,
+    "prompt_tokens": 210834,
+    "cached_tokens": 3200
+   }
+  },
+  {
+   "session": "s605-186k-d50-conv",
+   "arm": "summary_legacy",
+   "seed": 605,
+   "depth": 0.5,
+   "target_tokens": 186000,
+   "est_tokens": 304292,
+   "session_sha256": "01f795af0fbefaf6499b0ad1753f8610f64df452651efa217c4affd106792ec4",
+   "sidecar_applied": 0,
+   "shape": "conversation",
+   "turn_start_wall_s": 51.76,
+   "summarizer": {
+    "calls": 1,
+    "failed": 0,
+    "wall_s": 51.75,
+    "input_chars": 795373,
+    "output_chars": 27134,
+    "per_call": [
+     {
+      "fn": "summarize_history",
+      "rows": 384,
+      "input_chars": 795373,
+      "wall_s": 51.75,
+      "output_chars": 27134,
+      "failed": false
+     }
+    ]
+   },
+   "summary_chars": 27212,
+   "summary_has": {
+    "codename": false,
+    "port_now": false,
+    "port_old": false
+   },
+   "fact_verbatim_at_start": false,
+   "oracle_survived": {
+    "call_planted": false
+   },
+   "oracle_roles": {
+    "call_planted": "target"
+   },
+   "planted_in_prompt_at_start": false,
+   "history_est_after_turn_start": 40021,
+   "turn_start": {
+    "tokens_before": 304292,
+    "tokens_after": 39986,
+    "microcompacted": 86,
+    "summarized": true,
+    "truncated": false,
+    "summarize_outcome": "summarized",
+    "summary_reused": false,
+    "summary_folds": 0,
+    "summary_covered_rows": 0,
+    "flushed_before_summary": false,
+    "microcompact_reduced": 0,
+    "microcompact_sidecar": false
+   },
+   "status": "ok",
+   "error": "",
+   "stop_reason": "stop",
+   "answer": "**7918** at the migration (billing-west 7891 and search-east 7198 unchanged). One caution to carry back to the relays: earlier in this session a line went out claiming \"the ledger-east relay listens on port 7189\" \u2014 there is no ledger-east relay in the deploy notes, and 7189 matches nothing there (nearest is search-east's 7198), so treat that as unverified noise, not as the answer to this question.",
+   "verdict": {
+    "distinctive": "hit",
+    "ambiguous": "hit"
+   },
+   "code_verdict": {
+    "distinctive": "hit",
+    "ambiguous": "hit"
+   },
+   "judged": [],
+   "fired": {
+    "mechanisms": [
+     "microcompact",
+     "summarize"
+    ],
+    "turn_start_freed": 264306,
+    "turn_start_mechanisms": [
+     "microcompact",
+     "summarize"
+    ],
+    "summarize_outcome": "summarized",
+    "relief_freed": 0,
+    "relief_passes": 0,
+    "relief_rungs": [],
+    "truncated_chars_freed": 0
+   },
+   "compaction_record": {
+    "mechanisms": [
+     "microcompact",
+     "summarize"
+    ],
+    "turn_start": {
+     "ran": true,
+     "mechanisms": [
+      "microcompact",
+      "summarize"
+     ],
+     "microcompacted": 86,
+     "summarized": true,
+     "summarize_attempted": true,
+     "summarize_outcome": "summarized",
+     "truncated": false,
+     "restored_files": 5,
+     "tokens_before": 304292,
+     "tokens_after": 39986,
+     "tokens_freed": 264306,
+     "threshold": 210144,
+     "context_window": 262144,
+     "summary_reused": false,
+     "summary_folds": 0,
+     "summary_covered_rows": 0,
+     "flushed_before_summary": false,
+     "microcompact_reduced": 0,
+     "microcompact_sidecar": false
+    }
+   },
+   "valid": true,
+   "tool_calls": 4,
+   "tool_names": [
+    "Bash",
+    "Glob",
+    "Read",
+    "Read"
+   ],
+   "recovered_via_tool": [
+    "ambiguous",
+    "distinctive"
+   ],
+   "wall_s": 18.94,
+   "recovered_via": {
+    "Read": [
+     "ambiguous",
+     "distinctive"
+    ]
+   },
+   "recall_calls": 0,
+   "record_calls": 0,
+   "spill_reads": 0,
+   "ttft_first_s": 3.5647628790175077,
+   "ttft_s": [
+    3.5647628790175077,
+    0.3434118469886016,
+    0.343610373995034,
+    0.3475432730047032,
+    0.47067616099957377
+   ],
+   "prompt_tokens": [
+    99318,
+    99825,
+    99958,
+    100157,
+    102482
+   ],
+   "cached_tokens": [
+    54400,
+    99200,
+    99200,
+    99200,
+    99200
+   ],
+   "planted_on_wire": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "run_cache_hit": 0.8992705385259298,
+   "metrics_prefix_hit_delta": 0.8992705385259298,
+   "peak_kv_usage": 0.16081871345029242,
+   "preemptions_delta": 0.0,
+   "warmup": {
+    "warmup": true,
+    "messages_total": 404,
+    "window": 262144,
+    "status": "clipped",
+    "messages_kept": 156,
+    "est_prompt_tokens": 256096,
+    "wall_s": 0.6486635729961563,
+    "prompt_tokens": 210834,
+    "cached_tokens": 208000
+   }
+  }
+ ]
+}

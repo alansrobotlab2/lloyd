@@ -1268,7 +1268,11 @@ run past the truncation threshold).
   `min(summary_input_budget_tokens, summary window − 8k − 2k) − prior summary`
   (re-chunked after each fold; an over-budget turn is reduced, never split),
   `compaction_llm.summarize_incremental(prior, chunk)` with fixed sections
-  Goal / Constraints / Progress / Decisions / Next steps, the record saved
+  Goal / Constraints / Progress / Decisions / Next steps / Unverified / Working
+  Hypotheses (#5023), the chunk sent as typed messages — real roles, tool output
+  as role=tool, reasoning dropped, the prior summary in the final user
+  instruction (`architecture/context-window.md`, "The summariser reads real
+  roles"), the record saved
   after **each** fold (`save_record` → `sessions_io.mutate_session(path=…)`,
   writes only that key, re-validated under the lock, always placed after
   `messages` so the retention sweep's 4 KB prefix read still finds
