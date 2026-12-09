@@ -1772,6 +1772,33 @@ tool shape) was 24/24 `error`, and fixed it would still have compared nothing.
 - Pins: `tests/test_turn_options.py` (one parse per POST, racy-fresh files not
   cached, a cached reader cannot poison the cache, a rewritten file is re-read).
 
+### #5033 — the loop guard and the lag sampler (2026-12-09)
+
+P13.5 moved the two big writers off the loop by hand; nothing told anyone when a
+write came back onto it, and the loop was blocked three more times
+(2026-11-05, 11-12, active-procs) — each found by reading code after Mission
+Control stalled. `app/loop_guard.py` (adapted from hermes-agent
+`hermes_state_loop_guard.py`, MIT) adds the two instruments:
+
+- **Call-site guard.** Every `sessions_io` write lands through the module's
+  `atomic_write_text`, which the bottom of `sessions_io.py` rebinds to a wrapper
+  that calls `loop_guard.check("sessions_io.<writer>")` first. On a thread running
+  an event loop it records the **caller's** `file:line` (frames in
+  `sessions_io`/`atomic_io`/`loop_guard` skipped) and logs ONE warning with a short
+  stack per site, then at most one reminder per site per hour with the count
+  since. `mutate_session` and `_save_session_meta` write from `to_thread` and never
+  fire; the synchronous `create_session` fires from its async callers.
+  `server.loop_guard.mode`: `warn` (default) | `record` (sites kept, nothing
+  logged — tests) | `off`. **No mode raises**: the guard is never a decision
+  input, and every failure inside it is swallowed.
+- **Lag sampler.** A startup task sleeps `lag_interval_s` (0.5) and records how
+  late it woke; the last `lag_window` (1200 = 10 min) samples' p50/p99/max, the
+  max since boot and a count over `lag_warn_ms` (1000, logged at most once a
+  minute) are on `GET /health` under `loop.lag`, beside `loop.blocking_calls`
+  (sites, calls, the top ten sites by count). In-memory; a sort of ≤1200 floats
+  per `/health`.
+- Pins: `tests/test_loop_guard.py`.
+
 ### P13.6 — `POST /api/message` deleted
 
 Callers searched before deleting: the whole repo, `web/src`,

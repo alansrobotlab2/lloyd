@@ -985,11 +985,11 @@ async def create_session(request: Request):
     # this endpoint read `SESSIONS_DIR` as imported here, and the collision
     # check, the write and the listing have to be about one file.
     try:
-        sessions_io.create_session(
+        await asyncio.to_thread(lambda: sessions_io.create_session(  # off the loop (#5033)
             session_id, platform=platform, model=model or "",
             inner_voice=iv, inner_voice_evaluate_user_turns=iv_user,
             experiment_id=experiment_id, exist_ok=False,
-            sessions_dir=SESSIONS_DIR)
+            sessions_dir=SESSIONS_DIR))
     except FileExistsError:
         # Astronomically unlikely with the timestamp+token shape, but
         # surface rather than overwrite if it ever fires.

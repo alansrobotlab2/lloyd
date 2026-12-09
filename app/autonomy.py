@@ -5533,18 +5533,18 @@ async def run_task(task_id, *, max_duration: int | None = None) -> dict:
                 task_id, task.get("name"), task_model, timeout)
     task_inner_voice = _task_inner_voice(task)
     try:
-        create_session(
+        await asyncio.to_thread(lambda: create_session(  # off the loop (#5033)
             session_id, platform="autonomy", model=task_model,
             title=f"#{task_id} {str(task.get('name') or '').strip()}"[:80],
             source=f"autonomy-task:{task_id}",
             inner_voice=task_inner_voice,
             preview=str(task.get("description") or task.get("name") or ""),
-        )
+        ))
         # #1906, immediately after the record exists — `stamp` reads and rewrites that
-        # JSON, so a record that was never created is a silent no-op, and a failure
-        # here is its own log line rather than the "could not create its session" one
-        # below (which would say something that did not happen).
-        _stamp_session_start_cwd(session_id, task_id)
+        # JSON, so a record never created is a silent no-op; a failure here is its own
+        # log line, not the "could not create its session" one below. Both writes run
+        # off the event loop: #5033's guard flagged this mint (132 calls in tests).
+        await asyncio.to_thread(lambda: _stamp_session_start_cwd(session_id, task_id))
     except Exception as exc:  # noqa: BLE001 — a record is not the run
         logger.warning("Task #%s: could not create its session %s: %s",
                        task_id, session_id, exc)

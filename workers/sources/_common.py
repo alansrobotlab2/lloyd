@@ -832,9 +832,9 @@ async def run_prompt_on_primary(prompt: str, max_turns: int = 20, *,
     options = _worker_run_options(max_turns, source=source, session_id=session_id,
                                   extra_disallowed=extra_disallowed)
     try:
-        create_session(session_id, platform="worker", model="primary",
-                       title=(title or f"{source} run")[:80], source=source,
-                       inner_voice=False, preview=prompt[:60])
+        await asyncio.to_thread(lambda: create_session(  # off the loop (#5033)
+            session_id, platform="worker", model="primary",
+            title=(title or f"{source} run")[:80], source=source, inner_voice=False, preview=prompt[:60]))
         # Same reason as the autonomy path: `turn_id` is what switches on the
         # per-turn change ledger, so what an unattended turn writes to disk is
         # recorded with pre-images and can be reverted.

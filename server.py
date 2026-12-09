@@ -447,6 +447,13 @@ from app import engine_pressure as _engine_pressure  # noqa: E402
 app.on_event("startup")(_engine_pressure.start)
 app.on_event("shutdown")(_engine_pressure.stop)
 
+# The event loop's own lag (#5033): a task that sleeps and records how late it
+# woke, so a blocking call shows up as p99/max on /health instead of as a
+# stalled Mission Control someone has to explain afterwards.
+from app import loop_guard as _loop_guard  # noqa: E402
+app.on_event("startup")(_loop_guard.start)
+app.on_event("shutdown")(_loop_guard.stop)
+
 # The job prompt's pre-warm (#3771): one `max_tokens=1` request over the worker
 # system prompt, paid at the moments the engine's cache is known to be empty — a
 # boot, or a prompt-surface rewrite. Registered AFTER the sampler above because both

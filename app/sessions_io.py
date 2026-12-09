@@ -1644,3 +1644,33 @@ def scan_session_heads(directory, ceiling: int = SESSION_SCAN_CEILING, *,
         if not isinstance(data, dict):
             continue
         yield path, data
+
+
+# ---------------------------------------------------------------------------
+# #5033 — the write path's event-loop guard. Every session write in this module
+# lands through `atomic_write_text` (looked up in this module's globals at call
+# time), so rebinding it here covers `create_session`, `mutate_session` and
+# `_save_session_meta` at once — appended rather than threaded through each
+# writer, so no line the docs cite moves. The two `to_thread` bodies never fire
+# (P13.5); a synchronous `create_session` from a coroutine does, once per call
+# site (`app/loop_guard.py`). Never raises.
+# ---------------------------------------------------------------------------
+
+from app import loop_guard as _loop_guard  # noqa: E402
+
+_raw_atomic_write_text = atomic_write_text
+#: The inner closures' names, mapped to the public writer they belong to.
+_WRITER_NAMES = {"_rmw": "mutate_session", "_write": "_save_session_meta"}
+
+
+def _guarded_atomic_write_text(path, *args, **kwargs):
+    try:
+        import sys as _sys
+        name = _sys._getframe(1).f_code.co_name
+        _loop_guard.check(f"sessions_io.{_WRITER_NAMES.get(name, name)}")
+    except Exception:  # noqa: BLE001 — the guard never costs a write
+        pass
+    return _raw_atomic_write_text(path, *args, **kwargs)
+
+
+atomic_write_text = _guarded_atomic_write_text  # noqa: F811

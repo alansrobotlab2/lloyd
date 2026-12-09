@@ -39,6 +39,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
 from app import component_manifest as _manifest
+from app import loop_guard as _loop_guard
 from app.config import CONFIG, MODEL_CONFIGS, service_url
 from app.gitinfo import head_branch, head_commit
 from app.paths import LLOYD_HOME
@@ -166,6 +167,8 @@ def _health_payload(request: Request) -> tuple[dict, int]:
         "turns": turns,
         "workers": {"enabled": workers_enabled},
         "manifest": _manifest_section(),
+        # #5033: loop lag p50/p99/max and blocking calls caught on the loop.
+        "loop": _loop_guard.health_section(),
         "checks_failed": checks_failed,
     }
     return payload, (200 if status == "ok" else 503)

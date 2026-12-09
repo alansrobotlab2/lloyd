@@ -1843,6 +1843,18 @@ backlog:
 server:
   host: 0.0.0.0
   port: 8080
+  # #5033 — event-loop block detection (app/loop_guard.py). `mode: warn` logs
+  # once per call site when a sessions_io write runs on the loop thread
+  # (`record` keeps the sites silently; `off` disables both halves); the lag
+  # sampler sleeps lag_interval_s and records how late it woke — p50/p99/max
+  # of the last lag_window samples are on GET /health under `loop`. Pure
+  # hardening and never a decision input (no mode raises), so on by default.
+  loop_guard:
+    mode: warn
+    lag_sampler: true
+    lag_interval_s: 0.5
+    lag_window: 1200
+    lag_warn_ms: 1000
 services:
   backend: http://127.0.0.1:8080
   lloyd_mcp: http://127.0.0.1:8500/mcp
