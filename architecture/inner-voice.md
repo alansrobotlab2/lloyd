@@ -73,6 +73,7 @@ The senses (pure predicates in `app/inner_voice/guards.py`):
 | `failure_payload` | a non-error result whose head says `[stopped: max_turns]`, a timeout, or an empty response — once per tool name per turn | do not treat it as a result |
 | `todo_gate` | a turn that called `TodoWrite` ends with its own items still open — once per turn | mark them or keep working; do not restate the answer |
 | `round_open` | an unattended turn ends with an automod round it opened still open — twice at most, and the second only after the turn did new tool calls (`round_gate_due`, `ROUND_GATE_MAX_FIRES` 2; a second stop straight after the first nudge is not told again) | commit, gate, land or abort |
+| `empty_turn` (#5030) | the terminal iteration wrote no visible text — empty, or reasoning only — and the iteration before it ran tools (a `tool_result` arrived since the last `assistant_message`) — once per turn | thinking-only: your conclusion is inside your reasoning, write it as plain text or make the call; empty: read the results and continue |
 | `capability_fault` | the terminal text carries a tool call written as prose (`looks_like_prose_tool_call`) | **no inject**: `logger.error`, a `harness.capability_fault` event, and a guardian `announce(level="warning")` at most every 30 min — more text cannot supply a missing tool pool |
 
 Mechanics:
@@ -94,6 +95,34 @@ Mechanics:
   `repetition_window`, `repetition_threshold`, `repetition_exempt_tools`,
   `deterministic_inject_budget`; the old `inner_voice.observer.*` keys still
   read as fallback.
+
+### The empty-turn nudge (#5030)
+
+`is_terminal_stall("")` is False, so before this guard a turn whose last
+iteration ran tools, read the results and then wrote nothing visible ended
+silently: the chat router wrote its `synthetic_empty_terminal` placeholder
+("Lloyd completed its tool calls but did not produce a summary") and a worker
+lost its verdict. The guard tracks whether a `tool_result` arrived since the
+last `assistant_message`; a terminal iteration with blank text after one is
+nudged once per turn, with the thinking-only wording when the iteration
+reasoned (words adapted from hermes-agent's `_EMPTY_TOOL_RESPONSE_NUDGE` and
+`_CODEX_INCOMPLETE_NUDGE`, MIT). A second empty end in the same turn is not
+told again — the placeholder takes over. Switch `turn_guards.empty_turn`,
+shipped **on**. Pins: `app/harness/tests/test_empty_turn_guard.py` (replay).
+
+Measured over the stored corpus on 2026-12-09 (31,053 session documents,
+plain and `.json.gz`; a turn's end is its last row that is not `thinking` or
+`subliminal`, joined to that turn's `brain1.result_message` stop reason in
+`event_logs/`; chat vs worker by `NON_USER_PLATFORMS`): of the turns that used
+tools and stopped normally (`stop`), **135 of 24,898 worker turns (0.54%)**
+ended empty right after a tool result, **0 of 273 chat turns**, and 3 of 1,203
+bench turns. All 135 are thinking-only — no turn stopped normally with no
+reasoning either — and the hand-read ones wrote their final report inside the
+reasoning block (`20260923_095039_autocode_1bb7`: the thinking ends
+`SPAWNED: none`, the row after it is the placeholder). The rate is steady:
+0.90% in September, 0.42% October, 0.56% November, 0.69% in December to date
+(16 of 2,304). Turns that ended empty after a tool for another reason —
+cancelled (298 worker, 18 chat), `max_turns` (22) — are not this guard's case.
 
 ## 2. The observer — one terminal review
 

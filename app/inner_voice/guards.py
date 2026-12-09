@@ -1381,3 +1381,43 @@ _INJECTED_BLOCK_RE = re.compile(
 def strip_injected_blocks(text: str) -> str:
     """The user's own words: harness- and system-injected blocks removed."""
     return _INJECTED_BLOCK_RE.sub("", text or "").strip()
+
+
+# ---------------------------------------------------------------------------
+# Empty or thinking-only turn end after a tool result (#5030)
+# ---------------------------------------------------------------------------
+#
+# `is_terminal_stall("")` is False, so a turn whose last iteration ran tools,
+# read their results and then said nothing visible ended silently: the router
+# wrote its `synthetic_empty_terminal` placeholder, and a worker lost its
+# verdict. Measured 2026-12-09 over the stored corpus: 135 of 24,898 worker
+# turns that used tools and stopped normally (0.54%) ended this way, every one
+# of them thinking-only — the report written inside the reasoning block, where
+# nothing reads it. Words adapted from hermes-agent
+# `session_rules/turns.py` (`_EMPTY_TOOL_RESPONSE_NUDGE`,
+# `_CODEX_INCOMPLETE_NUDGE`, MIT).
+
+EMPTY_AFTER_TOOL_CONTENT = (
+    "You ran tools and then ended your turn without writing anything. Nothing "
+    "was delivered. Read the tool results above and continue: make the next "
+    "tool call, or write your answer now as plain text."
+)
+
+THINKING_ONLY_AFTER_TOOL_CONTENT = (
+    "Your last reply was reasoning only — nothing visible was written, so "
+    "whatever you concluded inside your reasoning was not delivered. Do not "
+    "keep thinking: write your answer (or report) now as plain text, or make "
+    "the tool call you were planning."
+)
+
+
+def is_empty_turn_end(text: str) -> bool:
+    """True when a terminal iteration wrote no visible text at all."""
+    return not (text or "").strip()
+
+
+def empty_turn_content(*, thinking: str) -> str:
+    """The nudge, by whether the empty iteration at least reasoned."""
+    if (thinking or "").strip():
+        return THINKING_ONLY_AFTER_TOOL_CONTENT
+    return EMPTY_AFTER_TOOL_CONTENT

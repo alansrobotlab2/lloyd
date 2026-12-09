@@ -93,6 +93,8 @@ def _cfg() -> dict[str, Any]:
     tg.setdefault("todo_gate", True)
     tg.setdefault("round_open", True)
     tg.setdefault("capability_fault", True)
+    # #5030: a turn ending empty or thinking-only right after a tool result.
+    tg.setdefault("empty_turn", True)
     return tg
 
 
@@ -125,7 +127,7 @@ def _load_todos(session_id: str) -> list[dict[str, Any]]:
 class GuardFire:
     """One deterministic inject, as the observer's listener sees it."""
 
-    guard: str          # stall_rescue | repetition | failure_payload | todo_gate | round_open
+    guard: str          # stall_rescue | repetition | failure_payload | todo_gate | round_open | empty_turn | verify_before_finish
     trigger: str        # pretool | assistant_message | tool_result
     reason: str
     content: str
@@ -154,6 +156,10 @@ class TurnGuardState:
     tool_calls_at_round_fire: int = 0
     failure_tools_fired: set[str] = field(default_factory=set)
     last_iteration: int = 0
+    # #5030: a tool result arrived since the last assistant message, and the
+    # empty-turn nudge has been spent for this turn.
+    tool_result_since_message: bool = False
+    empty_turn_fired: bool = False
     sequence: int = 0
     listeners: list[Callable[[GuardFire], None]] = field(default_factory=list)
 
@@ -368,6 +374,7 @@ def install_turn_guards(
             await _on_assistant_message(evt)
 
     async def _on_tool_result(evt: dict[str, Any]) -> None:
+        state.tool_result_since_message = True
         name = evt.get("name", "") or ""
         bare = name.rsplit("__", 1)[-1]
         is_error = bool(evt.get("is_error", False))
@@ -398,9 +405,27 @@ def install_turn_guards(
 
     async def _on_assistant_message(evt: dict[str, Any]) -> None:
         state.last_iteration = int(evt.get("iteration", 0) or 0)
+        after_tool = state.tool_result_since_message
+        state.tool_result_since_message = False
         if evt.get("tool_calls"):
             return
         text = evt.get("text", "") or ""
+        # #5030: ran tools, read the results, then wrote nothing visible.
+        # Once per turn: a second empty end straight after the nudge is a
+        # model that heard it, and the router's placeholder takes over.
+        if (
+            cfg.get("empty_turn", True) and after_tool
+            and not state.empty_turn_fired and _g.is_empty_turn_end(text)
+        ):
+            state.empty_turn_fired = True
+            thinking = evt.get("thinking", "") or ""
+            kind = "thinking-only" if thinking.strip() else "empty"
+            await state.fire(
+                guard="empty_turn", trigger="assistant_message",
+                reason=f"deterministic: turn ending {kind} right after a tool result",
+                content=_g.empty_turn_content(thinking=thinking),
+            )
+            return
         # A tool call written as prose: the capability is missing, and more
         # text cannot supply it. Raised to a person, never injected.
         if cfg.get("capability_fault", True) and _g.looks_like_prose_tool_call(text):

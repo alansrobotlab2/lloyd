@@ -269,6 +269,11 @@ inner_voice:
     round_open: true
     # A tool call written as prose: logged and announced, never injected.
     capability_fault: true
+    # #5030: a turn that ran tools and then ended empty or thinking-only —
+    # nudged once a turn. ON: 135 of 24,898 tool-using worker turns that
+    # stopped normally (0.54%) ended this way in the stored corpus, every one
+    # thinking-only, the report written inside the reasoning (2026-12-09).
+    empty_turn: true
     # Ceiling on these injects per turn. Exempt from the observer's budget,
     # not unbounded: on 2026-09-04 the repetition guard fired 19 times in
     # one evening.
