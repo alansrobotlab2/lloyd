@@ -105,3 +105,35 @@ describe("fleetEvidenceState", () => {
 // the file through vite's `?raw` import: this runner has no `@types/node`, so
 // `node:fs` does not type-check here, and a test that cannot compile is a test
 // that never ran.
+
+describe("runStatusView (#5029)", () => {
+  it("renders a monitor run that opened no session as its own state", () => {
+    expect(autonomyHealth.runStatusView({ status: "success", monitor: "no_change" }))
+      .toEqual({ label: "no change", tone: "no_change" });
+  });
+
+  it("keeps a monitor run that DID open a session a plain success", () => {
+    expect(autonomyHealth.runStatusView({ status: "success", monitor: "changed" }))
+      .toEqual({ label: "success", tone: "success" });
+  });
+
+  it("never lets the monitor marker relabel a failure", () => {
+    // A failed source is an error, never a change — and never a "no change".
+    expect(autonomyHealth.runStatusView({ status: "failed", monitor: "no_change" }))
+      .toEqual({ label: "failed", tone: "failed" });
+    expect(autonomyHealth.runStatusView({ status: "failed", monitor: "error" }))
+      .toEqual({ label: "failed", tone: "failed" });
+  });
+
+  it("passes unknown words through in the neutral tone", () => {
+    expect(autonomyHealth.runStatusView({ status: "interrupted" }))
+      .toEqual({ label: "interrupted", tone: "other" });
+    expect(autonomyHealth.runStatusView({})).toEqual({ label: "unknown", tone: "other" });
+  });
+
+  it("gives every tone a class", () => {
+    for (const tone of ["success", "failed", "running", "timeout", "no_change", "other"] as const) {
+      expect(autonomyHealth.RUN_STATUS_CLASS[tone]).toMatch(/^text-/);
+    }
+  });
+});

@@ -18,7 +18,7 @@ import {
 import { api, type AutonomyTask, type AutonomyHealth } from "../../api";
 import { WorkersWindowNote } from "./WorkersWindowNote";
 import {
-  evidenceCellState, fleetEvidenceState, noBundleState,
+  evidenceCellState, fleetEvidenceState, noBundleState, runStatusView, RUN_STATUS_CLASS,
 } from "./autonomyHealth";
 import { Button } from "@/components/ui/button";
 import {
@@ -99,6 +99,14 @@ export function HealthStrip({ health, showAll, onToggle }: {
         </span>
         {f.timeout_runs > 0 && <span className={chip}>{f.timeout_runs} timeouts</span>}
         {f.empty_runs > 0 && <span className={chip}>{f.empty_runs} empty</span>}
+        {/* #5029: monitor runs whose source was unchanged — successes that opened
+            no session, so a watcher skipping most days reads as working. */}
+        {(f.no_change_runs ?? 0) > 0 && (
+          <span className={`${chip} text-sky-400`}
+                title="Monitor-mode runs whose source was unchanged: no model session was opened">
+            {f.no_change_runs} no-change
+          </span>
+        )}
         {/* Four states, and the unevaluable one must not borrow the clean
             one's colour: a window whose runs all carried no claims bundle is a
             window with no verdict, whatever its arithmetic would say (#713). */}
@@ -300,7 +308,7 @@ function TaskModal({
   const [frequency, setFrequency] = useState(task?.frequency || "");
   const [maxRetries, setMaxRetries] = useState(task?.max_retries?.toString() || "");
   const [preferredHours, setPreferredHours] = useState(task?.preferred_hours || "");
-  const [runs, setRuns] = useState<Array<{id: number; started: string; started_at?: string; completed: string | null; completed_at?: string; status: string; summary: string | null; activity_log: string | null; duration_seconds: number | null}>>([]);
+  const [runs, setRuns] = useState<Array<{id: number; started: string; started_at?: string; completed: string | null; completed_at?: string; status: string; monitor?: string | null; summary: string | null; activity_log: string | null; duration_seconds: number | null}>>([]);
   const [logsLoading, setLogsLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -731,14 +739,14 @@ function TaskModal({
                     ) : (
                       <div className="space-y-2">
                         {runs.map((run) => {
-                          const statusColor = run.status === 'success' ? 'text-emerald-400' :
-                            run.status === 'failed' ? 'text-red-400' :
-                            run.status === 'running' ? 'text-amber-400' :
-                            run.status === 'timeout' ? 'text-orange-400' : 'text-muted-foreground';
+                          // #5029: a monitor run that opened no session is `no change`,
+                          // not a green success with nothing in it.
+                          const view = runStatusView(run);
+                          const statusColor = RUN_STATUS_CLASS[view.tone];
                           return (
                             <div key={run.id} className="bg-black/30 rounded p-2 space-y-1">
                               <div className="flex items-center gap-2">
-                                <span className={`text-[10px] font-semibold uppercase ${statusColor}`}>{run.status}</span>
+                                <span className={`text-[10px] font-semibold uppercase ${statusColor}`}>{view.label}</span>
                                 <span className="text-[10px] text-muted-foreground">{new Date(run.started_at || run.started).toLocaleString()}</span>
                                 {run.duration_seconds && (
                                   <span className="text-[10px] text-muted-foreground/70">{run.duration_seconds}s</span>

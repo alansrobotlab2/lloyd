@@ -336,6 +336,20 @@ autonomy:
   # in front of every chat turn, for runs nobody asked to have watched.
   # Recording (`harness.background_recording`) is unconditional and separate.
   inner_voice: false
+  # #5029 monitor mode (`app/autonomy_monitor.py`, architecture/autonomy.md
+  # "Monitor mode"): a task declaring `monitor_script:` or `monitor_url:` runs
+  # that cheap source first and opens no session when its output hash is
+  # unchanged. On by default because it acts only on a task that declares a
+  # source; `enabled: false` makes every such task run a full session each
+  # period, exactly as before the field existed.
+  monitor:
+    enabled: true
+    timeout_seconds: 60        # per task: `monitor_timeout_seconds`, capped below
+    max_timeout_seconds: 300
+    max_bytes: 262144          # 256 KiB of script stdout / URL body
+    max_diff_chars: 4000
+    max_output_chars: 8000
+    max_redirects: 5
 autoresearch:
   bench_dir: ~/obsidian/lloyd/bench
   # Only for a round run by hand without --budget; a scheduled round's budget

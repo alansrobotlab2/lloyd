@@ -910,6 +910,8 @@ export interface AutonomyHealthTask {
   silent_indicator_runs?: number;
   max_turns_runs?: number;
   tool_error_runs?: number;
+  /** #5029: monitor-mode runs whose source was unchanged (no session opened). */
+  no_change_runs?: number;
   fail_rate: number;
   silent_rate: number;
   gpu_hours: number;
@@ -1012,6 +1014,8 @@ export interface AutonomyHealth {
     wasted_hours: number;
     empty_runs: number;
     timeout_runs: number;
+    /** #5029: monitor-mode runs whose source was unchanged (no session opened). */
+    no_change_runs?: number;
     active_tasks: number;
     failed_tasks: string[];
     paused_tasks: string[];

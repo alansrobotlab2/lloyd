@@ -2560,11 +2560,17 @@ def test_the_health_payload_keeps_every_key_today_s_consumers_read(aut, monkeypa
         # visibly clean fleet night. It is NOT part of #1807's split: these rows are
         # successes, so they are in `failures` never at all, and folding them into
         # `infra_failures` would silently re-cut #1085's ceiling.
-        "tool_surface_unavailable_runs"}, (
+        "tool_surface_unavailable_runs",
+        # #5029: monitor-mode runs whose source was unchanged, so no session
+        # opened. Successes, additive like the two above: no pre-snapshot key
+        # changed meaning, and without it a watcher that skips most days reads as
+        # a task that ran and did nothing.
+        "no_change_runs"}, (
         f"the fleet block gained {sorted(set(h['fleet']) - old_fleet_keys)} — "
         "the clause permits the two clamp keys, #713's unevaluable reason, "
         "#1807's infra/task split, #2619's script_alarm_runs, #4664's "
-        "max_turns_runs and #4920's tool_surface_unavailable_runs")
+        "max_turns_runs, #4920's tool_surface_unavailable_runs and #5029's "
+        "no_change_runs")
     assert isinstance(h["fleet"]["runs"], int)
     assert isinstance(h["fleet"]["fail_rate"], float)
     assert h["fleet"]["runs"] == sum(t["runs"] for t in h["tasks"]), (

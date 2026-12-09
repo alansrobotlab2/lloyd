@@ -5504,6 +5504,30 @@ async def run_task(task_id, *, max_duration: int | None = None) -> dict:
                 "refusal": "unconfigured_model"}
 
     _update_task_field(task_id, status="in_progress", updated=now_iso)
+    # #5029 monitor mode: a declared cheap source runs BEFORE any session exists.
+    # Unchanged → a `no_change` success and no model; failed → a task failure that
+    # leaves the stored hash alone; changed → its diff is appended to the prompt.
+    from app import autonomy_monitor
+    try:
+        monitor = await autonomy_monitor.check(task, run_id=run_id, now=now)
+    except Exception as exc:  # noqa: BLE001 — a broken check is a failed source
+        logger.exception("Task #%s: monitor check raised", task_id)
+        monitor = autonomy_monitor.MonitorOutcome(
+            ok=False, kind=str((autonomy_monitor.declared_source(task) or ("?",))[0]),
+            error=f"monitor check raised {type(exc).__name__}: {exc}")
+    if monitor is not None and not monitor.ok:
+        return await _record_failure(
+            task, task_id, run_id, now_iso, now,
+            summary=f"monitor source failed: {monitor.error}",
+            body=(f"## Monitor source failed\n\n{monitor.error}\n\nAn error, never a "
+                  "change: the stored hash is untouched and no session was opened."),
+            kind="task", extra=monitor.meta())
+    if monitor is not None and not monitor.changed:
+        return autonomy_monitor.record_no_change(task, task_id, run_id, now_iso, now,
+                                                 monitor)
+    if monitor is not None and max_duration:
+        # The check spent part of the pool's cap; the session gets what is left.
+        max_duration = max(1, int(max_duration - monitor.seconds))
     prompt = _build_task_prompt(task, skill_content)
     # #624: this route splices the whole SKILL.md in, uncapped, for the run —
     # the one where a shorter body is a real saving, so it is the one measured.
@@ -5515,6 +5539,8 @@ async def run_task(task_id, *, max_duration: int | None = None) -> dict:
                        source_chars=len(skill_content))
     # Appended payload only — see `_evidence_prompt` for the cache reasoning.
     prompt += _evidence_prompt(task_id)
+    if monitor is not None and monitor.context_block:
+        prompt += "\n\n" + monitor.context_block
 
     model_env = _get_model_env(task_model)
     declared_timeout = int(task.get("timeout_seconds") or 1800)
@@ -6093,7 +6119,9 @@ async def run_task(task_id, *, max_duration: int | None = None) -> dict:
                 "silent_failure_indicators": len(silent_failures),
                 # The join from a run record to the transcript of that run.
                 # Without it the two records exist and nothing connects them.
-                "session_id": session_id}
+                "session_id": session_id,
+                # #5029: `changed` / `first_run` / `redelivered` on a monitor task.
+                **(monitor.meta() if monitor is not None else {})}
         # #4920: beside the literal `status="success"` below, never instead of it.
         # A run that reached a turn with no working MCP server is not a task that
         # claimed a completion it did not earn, and until this key existed the only
@@ -6802,6 +6830,10 @@ def compute_health(rows: list[dict], tasks: list[dict], days: int,
             # `fail_rate` 0.0 is the exact failure this field exists to make
             # visible, and "3" is what the watchdog's line has to print.
             "script_alarm_runs": 0,
+            # #5029: monitor-mode runs whose source was unchanged, so no session
+            # opened. Successes, never failures, empty or silent runs — a count so
+            # a watcher that skips most days reads as working, not as idle.
+            "no_change_runs": 0,
             "_streak_open": True,
         })
         e["runs"] += 1
@@ -6858,6 +6890,8 @@ def compute_health(rows: list[dict], tasks: list[dict], days: int,
         # this field never has to open the report file.
         if meta.get("script_alarm"):
             e["script_alarm_runs"] += 1
+        if meta.get("monitor") == "no_change":
+            e["no_change_runs"] += 1
         # #4920: the run's own `meta_json` marker again, never a re-derivation
         # here — the writer, the regrade script and this rollup all read
         # `app.tool_surface`, so the count and the rate cannot disagree.
@@ -6943,7 +6977,7 @@ def compute_health(rows: list[dict], tasks: list[dict], days: int,
              # #4664 adds `max_turns_runs` for the same reason #2619's own node
              # names: an idle row is where a stopped task lands, and a watchdog
              # that prints a column for every row must not die on this one.
-             "script_alarm_runs": 0, "max_turns_runs": 0,
+             "script_alarm_runs": 0, "max_turns_runs": 0, "no_change_runs": 0,
              "wasted_hours": 0.0, "avg_seconds": 0.0, "max_seconds": 0.0,
              "runs_with_bundle": 0, "runs_without_bundle": 0,
              "claims_checked": 0, "claims_verified": 0, "claims_refuted": 0,
@@ -7048,6 +7082,8 @@ def compute_health(rows: list[dict], tasks: list[dict], days: int,
             # no other fleet number — each of the 2026-10-10..12 nights left
             # fail_rate, silent_rate and consecutive_failures untouched.
             "script_alarm_runs": sum(t["script_alarm_runs"] for t in out_tasks),
+            # #5029: monitor runs that opened no session (source unchanged).
+            "no_change_runs": sum(t["no_change_runs"] for t in out_tasks),
             # #4664: a run the harness stopped at its turn cap is recorded
             # `success` whenever its task declares no `output_artifact` — #3596
             # and #3623's deliberate rule, untouched here — so #74's two cap

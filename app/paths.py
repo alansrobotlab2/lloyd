@@ -564,3 +564,10 @@ CLAIM_AUDIT_DIR = DATA_ROOT / "eval" / "claim-audit"
 # `app/paths.py:310` and `:334` out from under their citations and its own
 # `tests` rung went red on six nodes for it.
 RUN_PROVENANCE_DIR = PIPELINE_DIR / "run-provenance"
+# Monitor mode for autonomy tasks (#5029): one JSON state file per task that declares
+# `monitor_script:` or `monitor_url:` — the hash of the source's last observed output,
+# when it last changed, and that output itself for the next diff. Written by
+# `app/autonomy_monitor.py`, which creates the directory when it first saves; runtime
+# state, so it lives under the data root and never in the vault note or the tree.
+# Declared LAST for the same line-anchor reason as the two constants above.
+AUTONOMY_MONITOR_DIR = DATA_ROOT / "autonomy-monitor"

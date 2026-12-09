@@ -590,6 +590,9 @@ async def autonomy_runs(task_id: int = 0, limit: int = 20):
                 "run_id": rfm.get("run_id", 0),
                 "task_id": rfm.get("task_id", task_id),
                 "status": rfm.get("status", ""),
+                # #5029: `no_change` on a monitor run that opened no session.
+                "monitor": rfm.get("monitor"),
+                "summary": rfm.get("summary"),
                 "duration_seconds": rfm.get("duration_seconds"),
                 "started_at": _to_iso(rfm.get("started_at")),
                 "completed_at": _to_iso(rfm.get("completed_at")),

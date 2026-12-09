@@ -466,6 +466,10 @@ AUTONOMY_TASK_FIELDS: tuple[str, ...] = (
     # weigh". That gap predates #3623 and is its own bug in the same branch: closing it
     # changes what a degraded task file declares, which is not this item's call.
     "artifact_complete_marker",
+    # #5029: monitor mode (`app/autonomy_monitor.py`). Lost on recovery, a monitor
+    # task degrades to a full session every period — the safe direction — but the
+    # recovered file would then be written back without its source, so keep them.
+    "monitor_script", "monitor_url", "monitor_timeout_seconds",
 )
 
 #: Backlog #951: an autonomy task file's markdown body is documentation plus the

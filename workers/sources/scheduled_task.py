@@ -683,7 +683,10 @@ async def execute(item: QueueItem) -> dict[str, Any]:
                      if result.get("run_id") else "")
     out = {
         "status": status,
-        "summary": (result.get("response_preview") or result.get("error") or "")[:500],
+        # `summary` is the #5029 `no_change` run's line: it opened no session, so it
+        # has no response to preview.
+        "summary": (result.get("response_preview") or result.get("error")
+                    or result.get("summary") or "")[:500],
         "task_id": str(task_id),
         # The path is recorded UNCHANGED whether or not the file is on disk: it is a
         # path, and `pool.normalize_result` copies it verbatim into `runs.artifact_path`,

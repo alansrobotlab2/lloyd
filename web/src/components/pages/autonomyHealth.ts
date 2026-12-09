@@ -75,3 +75,41 @@ export function fleetEvidenceState(
     ? { tone: "bad", text: `${art.artifacts_with_refutations} artifact(s) misreported` }
     : { tone: "clean", text: `evidence clean · ${art.claims_checked} claims` };
 }
+
+// ── Run-log status (#5029) ─────────────────────────────────────────────────
+//
+// A monitor-mode task whose cheap source was unchanged opens no session: its run
+// record says `status: success` (it did its job, and the scheduler must treat it as
+// a success) with `monitor: no_change` beside it. Rendering that row as a green
+// SUCCESS beside a 0 s duration and no response reads as a session that produced
+// nothing; rendering the bare word `no_change` in the failure-ish grey reads as a
+// skipped run. It is its own state: checked, nothing new, no model spent.
+
+export type RunStatusTone =
+  | "success" | "failed" | "running" | "timeout" | "no_change" | "other";
+
+export interface RunStatusInput {
+  status?: string | null;
+  monitor?: string | null;
+}
+
+export function runStatusView(run: RunStatusInput): { label: string; tone: RunStatusTone } {
+  const status = (run.status ?? "").trim().toLowerCase();
+  if (status === "success" && run.monitor === "no_change") {
+    return { label: "no change", tone: "no_change" };
+  }
+  if (status === "success" || status === "failed" || status === "running"
+      || status === "timeout") {
+    return { label: status, tone: status };
+  }
+  return { label: status || "unknown", tone: "other" };
+}
+
+export const RUN_STATUS_CLASS: Record<RunStatusTone, string> = {
+  success: "text-emerald-400",
+  failed: "text-red-400",
+  running: "text-amber-400",
+  timeout: "text-orange-400",
+  no_change: "text-sky-400",
+  other: "text-muted-foreground",
+};

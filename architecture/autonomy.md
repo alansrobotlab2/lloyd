@@ -10,7 +10,7 @@ timestamp: '2026-11-12T00:00:00'
 # Autonomy System Architecture
 
 **Created:** 2026-03-22
-**Last updated:** 2026-11-12
+**Last updated:** 2026-12-09
 **Status:** Active — 53 task files, dispatched by the `scheduled-task` worker source
 
 ## Overview
@@ -235,6 +235,10 @@ asked in order. Anything that answers no is a **hold**, not a failure:
    on `infra_rest_until` is inside both, and the weaker claim must not win the
    explanation), then the retry cooldown.
 5. **The current hour is a preferred hour.**
+
+None of the five reads content. A task's `monitor_script`/`monitor_url` (#5029) is not
+a sixth gate: it runs after dispatch, inside `run_task`, and decides only whether a
+model session opens — see *Monitor mode*, below.
 
 `hold_reason(task, all_tasks)` mirrors those gates *in the same order and
 through the same predicates*, returning the first that bites — `"no skill"`,
@@ -703,6 +707,87 @@ A budget only helps a task that knows when it is done. All three of the
   extractor talks to the primary on :8096 and that engine restarted mid-run, so
   every remaining document raised `Connection refused`. Unhashed files retry.)
 
+## Monitor mode: skip the session when a cheap source is unchanged (#5029)
+
+The five gates decide *when* a task may run; none of them looks at *whether there is
+anything to do*, so a watcher whose work is "check X for new things" spent a whole
+session finding nothing. #53 Documentation Digester is the measured case: 15 runs from
+2026-11-25 to 2026-12-08 averaged 797 s (11,959 s in all), and in the eight daily
+windows of 2026-12-01..08 — the span the five sources' release feeds cover in full —
+one window saw no upstream release at all (six of fifteen over the whole span, an
+upper bound because a feed lists only its newest entries). Adapted from hermes-agent
+cron/monitor.py, an outside repo (MIT); the code is `app/autonomy_monitor.py`.
+
+**The fields.** A task file may declare ONE of:
+
+| field | what runs |
+|---|---|
+| `monitor_script` | a shell command, in a **read-only** bubblewrap sandbox: `agent_mcp/_tool_sandbox.bwrap_argv` (the bench sandbox) with the network namespace shared (`--share-net`), the resolver file bound back in, and every `PROTECTED_READ_ROOTS` entry masked; a minimal environment (`PATH`, `HOME`, `USER`, `LANG`…), never the backend's. No bwrap is a refusal, never an unsandboxed run. Stdout capped at `max_bytes`; a non-zero exit is a failure |
+| `monitor_url` | one bounded GET (256 KiB, raw bytes, `Accept-Encoding: identity`). Redirects are followed by hand, at most 5, and **every hop** is put to `agent_mcp.egress.guard("http_fetch", …)` — the `http_fetch` lane's decision and its telemetry row, so an enforced egress policy refuses a monitor exactly as it refuses the tool — and to the private/internal floor (`egress._is_private_host`), which applies with `enforce` off as well |
+| `monitor_timeout_seconds` | the source's own bound; default `autonomy.monitor.timeout_seconds` (60), capped at `max_timeout_seconds` (300) |
+
+Declaring both is a configuration error (a failed run, below). Vault text becoming a
+command is why the script lane is read-only: a task file can already make its model
+run Bash, so a monitor command is no new authority — but a model's Bash passes the
+safety hooks, and this does not, so it gets the bench sandbox's walls instead: it
+can read and reach the network, and it cannot write, signal a service over a socket,
+or read a credential file.
+
+**Where it runs.** In `run_task`, after the `in_progress` flip and before the prompt
+is built or any session exists. Monitor mode is not a sixth gate: the task is due
+and dispatched exactly as before, so `hold_reason` and Mission Control's overdue split
+are unchanged. Three outcomes:
+
+- **Unchanged** (sha256 of the exact output equals the stored hash, same source) — no
+  session, no model. `autonomy_monitor.record_no_change` writes a run record with
+  `status: success` and `monitor: no_change` (plus `monitor_hash`,
+  `monitor_last_changed_at`, `monitor_seconds`, `silent: false`), stamps the task file as
+  a success (`last_run`, `last_attempt`, `next_run`, `failure_count: 0`) and appends a
+  `— no_change` activity line. `success` is deliberate: `last_run` means "the last
+  success", the run-record veto (`_already_ran_this_period`) and the stall alarm read
+  `success` records, and a check that found nothing did its job. `compute_health` counts
+  the row in `no_change_runs` (per task and fleet) and never as a failure, an empty run
+  or a `[SILENT]` one; the autonomy tab's run log renders it `NO CHANGE`, not a green
+  `SUCCESS` with nothing in it. No Discord notice: there is no response to post.
+- **Changed, or the first observation** — the new state (hash, `last_changed_at`, the
+  output itself, and the block delivered) is saved **before** the model runs, then a
+  `## MONITOR CHANGE DETECTED` block — a unified diff capped at `max_diff_chars` (4000)
+  and the new output capped at `max_output_chars` (8000) — is appended to the end of
+  the task prompt, framed as data rather than instructions and fenced longer than any
+  backtick run inside it. A first observation (or a changed `monitor_*` value) gets a
+  `## Monitor baseline (first run)` block instead. The run record's meta says
+  `monitor: changed` / `first_run`. The session's deadline is shortened by the seconds
+  the check spent, so the pool's cap still wins the race (*Two timeouts*).
+- **Source failure** (non-zero exit, timeout, egress or floor refusal, HTTP ≥ 400, a
+  network error) — **an error, never a change**. The stored state is not touched, no
+  session opens, and `_record_failure(kind="task")` books it like any task failure:
+  `monitor: error` on the record, the period-derived backoff, and at `max_retries` the
+  task is disabled with an alert — a broken monitor cannot silently stop watching.
+
+**One rule Hermes does not have: a failed session gets the change again.** Hermes
+saves state at detection so a failed agent run does not re-alert forever; here a
+change handed to a session that then failed would otherwise be swallowed, because the
+next check reads "unchanged". So the state remembers which run was handed the change
+(`delivered_run_id`) and the block itself; when the source is unchanged but that run's
+record is not `success` (failed, or missing because the pool killed it), the block is
+delivered again (`monitor: redelivered`). The retry ladder above bounds it.
+
+**State** is one JSON file per task under `app.paths.AUTONOMY_MONITOR_DIR`
+(`~/lloyd-data/autonomy-monitor/<id>.json`): `source`, `hash`, `last_changed_at`,
+`last_checked_at`, `output`, `delivered_run_id`, `delivered_block`. Never in the vault
+note and never in the tree, so it survives a backend restart and a vault revert alike;
+an unreadable file is a first run (a baseline is delivered), never a suppression.
+A monitor's output must be stable: a timestamp or a download counter in it is a
+change every period. `autonomy.monitor.enabled: false` (config.yaml) turns the mode off
+fleet-wide; every monitor task then runs a full session each period, as before. All
+three fields are in `AUTONOMY_TASK_FIELDS`, so a YAML-broken task file keeps them.
+
+**In the fleet:** #53 Documentation Digester (vault `e335e421d`), whose
+`monitor_script` prints the newest five release ids of its five upstream feeds plus the
+primary's `/version` and the djev engine's vLLM dist-info — the deployed builds the
+skill says an upstream tag cannot stand in for. Measured 2026-12-09 in the sandbox:
+5.8 s cold, 0.9 s warm, identical hash on consecutive reads.
+
 ## The task file
 
 Read by the scheduler, and therefore worth getting right:
@@ -723,6 +808,7 @@ Read by the scheduler, and therefore worth getting right:
 | `inner_voice` | per-task observer opt-in |
 | `notify_on_complete` | whether the completion notice posts to Discord — read by `execute` *after* the run, and only for a successful non-`[SILENT]` result, so a failed or timed-out run cannot notify whatever this says |
 | `grants` | #534 authority; an unreadable block makes the task **not runnable** |
+| `monitor_script`, `monitor_url`, `monitor_timeout_seconds` | #5029 monitor mode: a cheap source checked before the session; unchanged → a `no_change` success and no session (*Monitor mode*, above) |
 
 Written and displayed, read by no scheduling decision: `agent_id`,
 `preemptible`, `auto_advance`, `pipeline_mode`, `pipeline`, `cron_id`. They are
