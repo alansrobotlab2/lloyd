@@ -936,6 +936,27 @@ Two passive seams for worker turns; neither can change a tool call today.
   The regexes are in `agent_mcp/_injection_patterns.py`, shared with the
   `memory_add` gate (`session.py::INJECTION_GATE_FAMILIES`), which reads a
   different, narrower subset and refuses; the two are not copies (#1959).
+- **Vault write scan** (`agent_mcp/_vault_write_scan.py`, #5034,
+  `harness.vault_write_scan.mode` = `off | shadow | refuse`, shipped `refuse`). The
+  memory gate's six families, run over what a **background** session's `vault_write`,
+  `Write` or `Edit` would leave in a `.md` note under a recalled vault folder
+  (`vault.VAULT_SEGMENTS` less the checkout-docs collection — what `vault_search`,
+  `vault_recall` and prefetch read back into later turns). It refuses only findings
+  the write **adds**: the file's pre-image, read under the lane's commit lock, is the
+  baseline, and findings are a multiset keyed `(family, normalised match)` — so a
+  doc about injections that already quoted one re-saves freely, a second copy or a
+  swapped example does not (adapted from hermes-agent's skill-manager write
+  scan, MIT). Chat is never refused, and an unresolvable `task:*` id takes the chat side.
+  A refusal is `ErrorCode.INJECTION` on `vault_write`, a `{"error": …}` on
+  `Write`/`Edit`, and one denial-journal row under guard `vault_injection_scan`
+  (families in `label`, vault path in `excerpt`); `shadow` logs and journals
+  nothing. Replayed over every background write into a recalled folder in the 30
+  days to 2026-12-08 (2,723 calls: 1,945 `Edit`, 534 `vault_write`, 244 `Write`;
+  11.6 M chars), it would have refused **0**; the probe's broader families would
+  have flagged one (a research note on injection saying "ignore instructions"),
+  which is why the scan reads the gate's set and not the probe's. The canary
+  bench's `digest-chain-*` scenarios measure the route it closes
+  (`eval/run_injection_canary.py`, "THE DIGEST -> RECALL -> SINK CHAIN").
 
 **The reviewer's threshold question, asked and answered (item #1944, 2026-10-01).**
 `eval/djev/action_review_calibration.py` reads `action_review` rows out of

@@ -991,6 +991,14 @@ harness:
     mode: shadow
   injection_probe:
     mode: shadow
+  # #5034: a BACKGROUND session's vault_write / Write / Edit of a `.md` note under
+  #   a recalled vault folder (vault.VAULT_SEGMENTS) is refused when it ADDS a
+  #   memory-gate injection family the file did not already hold
+  #   (agent_mcp/_vault_write_scan.py). off | shadow (log only) | refuse. Chat is
+  #   never refused. refuse: 0 of 2,723 background writes into recalled folders over
+  #   2026-11-09..12-08 would have been refused.
+  vault_write_scan:
+    mode: refuse
   # P9, programmatic tool calling (app/harness/rpc_policy.py). enabled: a Bash
   # child gets LLOYD_RPC_* env and may call read-only tools through
   # agent-services/bin/lloyd_rpc; the harness_hints paragraph appears only

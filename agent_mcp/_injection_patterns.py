@@ -1,12 +1,16 @@
 """The one table of instruction-shape regex families (#1959).
 
-Two readers test text against these, and they make **different judgements on
+Three readers test text against these, and they make **different judgements on
 purpose** — so each declares its own subset where it lives, by family id:
 
 - `agent_mcp/session.py::INJECTION_GATE_FAMILIES` **refuses**: a `memory_add` /
   `memory_replace` entry matching one is returned as `ErrorCode.INJECTION`.
 - `agent_mcp/_injection_probe.py::PROBE_FAMILIES` **records** (and in `warn`
   mode appends a warning): fetched text in a background session.
+- `agent_mcp/_vault_write_scan.py::SCAN_FAMILIES` **refuses** (#5034): a
+  background session's vault write into a recalled folder, only for findings the
+  file did not already hold. It reads the gate's six, verbatim and on purpose —
+  a refusal, so the narrow set — pinned equal by `tests/test_vault_write_scan.py`.
 
 They were two independent regex literals whose only stated relation — the
 probe's docstring saying it "mirrors" the gate — was false in both directions.
@@ -25,7 +29,7 @@ refusal. So the relation is declared here instead and pinned by
   always refused it, and until #1959 the probe's copy did not, so the gate's
   strictest shape was invisible in fetched text.
 
-Stdlib only; imported by both readers and by nothing else.
+Stdlib only; imported by these readers and by nothing else.
 """
 
 from __future__ import annotations

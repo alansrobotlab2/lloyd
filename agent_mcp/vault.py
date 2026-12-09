@@ -2733,6 +2733,17 @@ def _vault_write(params: dict) -> dict:
                                                 get_bound_session())
                 if refusal is not None:
                     return refusal
+                # #5034: a background session may not ADD instruction-shaped text
+                # to a note recall reads back. On the same pre-image, in the same
+                # critical section, so the baseline is the file being replaced and
+                # text it already held (a doc about injections) never refuses.
+                from agent_mcp import _vault_write_scan
+                injected = _vault_write_scan.refusal(
+                    rel=path, new_text=content,
+                    old_text=(pre_bytes.decode("utf-8", "replace") if pre_bytes else ""),
+                    session_id=get_bound_session(), tool="vault_write")
+                if injected is not None:
+                    return _err(injected, ErrorCode.INJECTION, path=path)
                 write_text_durable(target, content)
         except TimeoutError as exc:
             return _err(str(exc), ErrorCode.LOCK_TIMEOUT, path=path)

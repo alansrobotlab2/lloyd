@@ -343,6 +343,7 @@ def _apply_config_overlay(raw: dict) -> dict:
 GUARD_MODE_KEYS: dict[str, tuple[str, ...]] = {
     "harness.action_review.mode": ("off", "shadow", "warn"),
     "harness.injection_probe.mode": ("off", "shadow", "warn"),
+    "harness.vault_write_scan.mode": ("off", "shadow", "refuse"),
 }
 
 

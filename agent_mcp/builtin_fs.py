@@ -1334,6 +1334,12 @@ def _write(args: dict, mut: _Mutation | None = None) -> str:
             schedule = _autonomy_schedule_refusal(mut, content, "Write")
             if schedule is not None:
                 return schedule
+            # #5034: a background write may not ADD instruction-shaped text to a
+            # note recall reads back; priced against `mut.pre_bytes`, read above
+            # under the same lock, so text the file already held never refuses.
+            injected = _vault_injection_refusal(mut, content, "Write")
+            if injected is not None:
+                return injected
 
             _ledger_begin(mut, op="write" if mut.existed else "create")
 
@@ -1581,6 +1587,9 @@ def _edit(args: dict, mut: _Mutation | None = None) -> str:
             schedule = _autonomy_schedule_refusal(mut, updated, "Edit")
             if schedule is not None:
                 return schedule
+            injected = _vault_injection_refusal(mut, updated, "Edit")  # #5034
+            if injected is not None:
+                return injected
             _ledger_begin(mut, op="edit")
 
             try:
@@ -1993,3 +2002,22 @@ async def call_tool(name: str, arguments: dict):
     else:
         text = json.dumps({"error": f"Unknown tool: {name}"})
     return text_result(text)
+
+
+def _vault_injection_refusal(mut: _Mutation, post_text: str, tool: str) -> str | None:
+    """#5034's lane here: `agent_mcp/_vault_write_scan.refusal` for a target under a
+    recalled vault folder, priced on the whole prospective file against the pre-image
+    this lane read under the commit lock. None off-vault, for chat, and for a write
+    that adds nothing the file did not already hold."""
+    try:
+        rel = _vault_rel_for_guard(mut.real)
+        if rel is None:
+            return None
+        from agent_mcp import _vault_write_scan
+        old = mut.pre_bytes.decode("utf-8", "replace") if mut.pre_bytes else ""
+        why = _vault_write_scan.refusal(rel=rel, new_text=post_text, old_text=old,
+                                        session_id=mut.session_id, tool=tool)
+    except Exception:  # noqa: BLE001 — a scanner fault is never a refusal
+        logger.warning("vault write scan unavailable for %s", mut.path, exc_info=True)
+        return None
+    return json.dumps({"error": why}) if why else None

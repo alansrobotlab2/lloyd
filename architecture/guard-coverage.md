@@ -326,6 +326,13 @@ shapes verbatim; the probe records, so it reads the broader ones. Only
 `invisible_chars` — NUL included, which the probe did not see before — is read
 by both. "Syncing" the two widens a refusal; the declared difference is pinned
 in `tests/test_injection_pattern_relation.py`.
+A third reader of the same table refuses from inside the vault write lanes, and
+like the gate it sits between a model and stored text rather than a call, so it
+is a paragraph here and not a row: `agent_mcp/_vault_write_scan.py` (#5034) runs
+the gate's six families over what a background session's `vault_write`, `Write`
+or `Edit` would leave in a `.md` note under a recalled vault folder, and refuses
+only findings the file's pre-image did not already hold (`ErrorCode.INJECTION`,
+denial-journal guard `vault_injection_scan`).
 
 ```
 git grep -n "_check_injection" -- agent_mcp/session.py
