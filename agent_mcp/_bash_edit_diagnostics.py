@@ -28,8 +28,9 @@ afterwards and produces nothing.
 
 Not covered, deliberately: background Bash (its result is a task id and
 cannot carry a block), sandboxed sessions (read-only by construction), the
-code-graph and tsc rails, and the change ledger, which still sees Edit/Write
-only.
+code-graph and tsc rails, and the change ledger, which takes its own
+pre-images of any regular file a Bash command writes in
+`agent_mcp/_bash_change_ledger.py` (#5035).
 """
 
 from __future__ import annotations

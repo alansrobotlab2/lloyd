@@ -28,7 +28,7 @@ each exclusion — is [[guard-coverage]] and the derived
 | Diagnostics on the edit | `agent_mcp/_edit_diagnostics.py` | `harness.edit_diagnostics.python` | learning about a broken edit minutes later at the gate; reports only *introduced* pyflakes findings |
 | Blast radius on the edit | same, via `agent_mcp/code_graph.py` | `harness.edit_diagnostics.blast_radius` | changing an interface without seeing its callers in other files |
 | TypeScript diagnostics, later | `agent_mcp/_tsc_runner.py` | `harness.edit_diagnostics.typescript` | a `.tsx` edit that breaks the build; whole-project tsc is ~5 s, so it rides the drain queue |
-| The per-turn change ledger | `agent_mcp/_change_ledger.py` | `harness.change_ledger.enabled` | an edit with no record and no undo; `GET /changes`, `POST /changes/revert` |
+| The per-turn change ledger | `agent_mcp/_change_ledger.py` (+ `agent_mcp/_bash_change_ledger.py` for Bash) | `harness.change_ledger.enabled`; Bash writes also `harness.change_ledger.bash` | an edit — or a `sed -i`/redirect/`tee`/`cp`/`mv` from foreground Bash — with no record and no undo; `GET /changes`, `POST /changes/revert` |
 | The effect ledger | `agent_mcp/_tool_effects.py` | `harness.effect_ledger.enabled` | a requeued worker item re-landing every side effect its first attempt made |
 | Destructive-Bash patterns | `app/harness/safety.py` | — no config read at all, so no kill switch | `rm -rf` and friends — on *every* Bash call, because the aggregator's dispatch check runs the same function for every session whatever hooks its caller installed; one label set is still hook-only (below) |
 | The grant gate (#534) | `app/harness/policy.py`, `agent_mcp/builtin_grants.py` | armed per session platform | an unattended turn minting its own authority |
@@ -81,7 +81,11 @@ each exclusion — is [[guard-coverage]] and the derived
   (`agent_mcp/vault.py` since 2026-09-20), whose `_ledger_scope` delegates to
   `builtin_fs._ledger_scope` so both honour one switch and one first-writer
   rule — and since `vault_write` is `IDEMPOTENT` and so kept out of the effect
-  ledger, this is its only undo. A Bash `sed -i` is invisible to both.
+  ledger, this is its only undo. A third records since #5035 (2026-12-09): a
+  foreground Bash command's write targets — `sed -i`, `perl -i`, `>`/`>>`, `tee`,
+  the destination of `cp`/`mv`/`install` — are pre-imaged before the shell starts
+  and recorded (`op: bash`, or `create`) when their bytes changed, so revert puts
+  them back (`agent_mcp/_bash_change_ledger.py`; below, "Bash writes").
   `turn_id` is what switches the whole thing on, so until 2026-09-10 every
   background run left no pre-images and no undo — the gap that made an
   autonomy task both the prime suspect in the vault wipe and impossible to
@@ -416,6 +420,31 @@ alone.
   would be deleting the record it exists to protect.
 - Known imperfection, documented: a create made *through* a dangling symlink
   reverts by unlinking the symlink path, not the target it pointed at.
+- **Bash writes** (#5035, `agent_mcp/_bash_change_ledger.py`, called from
+  `builtin_bash._bash`). Before the shell starts, the command's text is parsed for
+  write targets: `sed -i`/`--in-place` and `perl -i` file operands, `>` `>>` `>|`
+  `&>` (and `N>`) redirection targets, `tee` operands, and the destination of
+  `cp`/`mv`/`install` (a destination directory or `-t DIR` names
+  `DIR/<basename>`). Each segment resolves against the cwd as moved by the `cd`s
+  before it, globs expand the way the shell will, and heredoc bodies are dropped
+  so a script's text is never a target. Each existing regular-file target's bytes
+  are the pre-image; after the command — exit 0 or not, timed out or cancelled — a
+  target whose bytes changed is recorded through the same `begin`/`snapshot_pre`/
+  `commit` as `Write`, `op: bash`, and one that did not exist and does now is
+  `op: create` (reverts by unlinking). An unchanged target records nothing. The
+  rules above hold because they are the ledger's: an `Edit` earlier in the turn
+  keeps its pre-image and the Bash write moves the entry's post-image forward;
+  revert refuses a file that moved since. Bounds: `bash_max_targets` (16) per
+  call and `bash_max_bytes` (2 MiB) per pre-image; a target over the size bound
+  is skipped whole — and if the turn already held an entry for it, that entry's
+  post-image is now stale, so its revert refuses rather than restoring over the
+  Bash write. Not covered: background Bash, sandboxed sessions, writes the text
+  does not name (a Python heredoc's `write_text`, `make`, `git checkout`, `xargs
+  sed -i`, a `$(…)` target), the source a `mv` removes (the ledger has no delete
+  op), and paths under `/dev` `/proc` `/sys` `/run`, the temp directories and the
+  ledger's own root. `harness.change_ledger.bash: false` turns this half off.
+  Measured over stored sessions before it shipped: see "Bash writes outside git"
+  in the review log.
 
 `GET /changes?session=&turn=` and `POST /changes/revert` on the aggregator;
 `/state.changes` for the dashboard. `harness.change_ledger.enabled: false`
@@ -556,3 +585,17 @@ and `tests/test_automod_hardening.py::test_worker_turns_cannot_drive_the_loop`.
   records, not live claims); `tests/test_architecture_coverage_doc_claims.py`
   pins the measured pair and its command on this page. The 30 / 261 pair and
   its 2026-11-14 measurement stand unchanged.
+- 2026-12-09 — **Bash writes outside git** (#5035, measured before the Bash half
+  of the change ledger shipped). Every foreground `Bash` call in the stored
+  sessions from 2026-10-13 (ISO 2026-W42) to 2026-12-08, parsed with
+  `_bash_change_ledger.targets` and with `/dev` `/proc` `/sys` `/run` `/tmp`
+  `/var/tmp` targets dropped: 400–775 write-looking calls a week out of
+  25k–52k `Bash` calls, almost all background (chat: 0–11 a week). Calls with a
+  target outside any git work tree, per week W42..W49: 47, 54, 86, 109, 65,
+  152, 223, 259 (W50, two days: 38) — `~/lloyd-data/_pipeline` 460 targets,
+  `~/lloyd-data/session-cwd` 216, `~/lloyd-data/witness` 112 lead. Those are the
+  writes neither `git` nor any ledger could put back. A further 65–586 calls a
+  week named only directories that no longer exist (mostly deleted round
+  worktrees under `~/lloyd-work`), so whether they were in git is unknown and
+  they are counted in neither column. "Inside git" is judged against today's
+  tree, not the tree at the time of the call.

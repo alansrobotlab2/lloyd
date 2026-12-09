@@ -61,7 +61,9 @@ SNAPSHOT_MAX_BYTES = 8 * 1024 * 1024
 # In-memory mirror, bounded. The index on disk is the durable copy.
 _TURNS_MAX = 512
 
-_DEFAULTS = {"enabled": True, "retention_days": 7, "max_total_mb": 256}
+_DEFAULTS = {"enabled": True, "retention_days": 7, "max_total_mb": 256,
+             # #5035: foreground Bash writes (`agent_mcp/_bash_change_ledger.py`).
+             "bash": True, "bash_max_targets": 16, "bash_max_bytes": 2 * 1024 * 1024}
 
 
 def config() -> dict:

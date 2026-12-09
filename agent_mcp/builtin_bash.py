@@ -87,9 +87,9 @@ from typing import Any
 
 from mcp.types import Tool
 
-from agent_mcp import (_bash_edit_diagnostics, _bash_egress_proxy, _bash_schema_hint,
-                       _bash_tree_strays, _path_sandbox, _resource_ceiling, _rpc,
-                       _task_registry, _tool_sandbox)
+from agent_mcp import (_bash_change_ledger, _bash_edit_diagnostics, _bash_egress_proxy,
+                       _bash_schema_hint, _bash_tree_strays, _path_sandbox,
+                       _resource_ceiling, _rpc, _task_registry, _tool_sandbox)
 from agent_mcp._shared import get_bound_session, text_result
 # #3846: the child's environment is credential-filtered at every spawn site.
 # `app.harness` is imported from `agent_mcp` elsewhere too (`capabilities` at
@@ -282,7 +282,7 @@ async def _bash(args: dict[str, Any]) -> str:
     cwd = _effective_cwd(cwd)
 
     sandboxed = _tool_sandbox.current_sandboxed.get()
-    snap = None
+    snap = lsnap = None
     if args.get("run_in_background"):
         if sandboxed:  # `main.call_tool` refuses this first; never rely on it
             _bash_failed.set(True)
@@ -373,6 +373,7 @@ async def _bash(args: dict[str, Any]) -> str:
             except Exception:
                 logger.warning("bash edit snapshot failed", exc_info=True)
                 snap = None
+            lsnap = await _ledger_snapshot(command, cwd)  # #5035: undo for Bash writes
             # Every session that is allowed to change this machine still may
             # not change these paths, and the guarantee is the kernel's, not
             # the parser's: `_path_sandbox` hands the same command to bwrap
@@ -434,6 +435,7 @@ async def _bash(args: dict[str, Any]) -> str:
             await asyncio.wait_for(proc.wait(), timeout=2.0)
         except asyncio.TimeoutError:
             pass
+        await _ledger_record(lsnap)
         _bash_failed.set(True)
         return json.dumps({
             "error": f"command timed out after {timeout_ms}ms",
@@ -448,8 +450,11 @@ async def _bash(args: dict[str, Any]) -> str:
             await asyncio.wait_for(proc.wait(), timeout=2.0)
         except asyncio.TimeoutError:
             pass
+        if lsnap is not None:  # a cancelled task cannot await; hand it to a thread
+            asyncio.get_running_loop().run_in_executor(None, _bash_change_ledger.record, lsnap)
         raise
 
+    await _ledger_record(lsnap)
     output = stdout.decode("utf-8", errors="replace") if stdout else ""
 
     # #4049: peel the capture's marker off the tail BEFORE the truncation check, so
@@ -927,3 +932,26 @@ async def call_tool(name: str, arguments: dict):
     else:
         text = json.dumps({"error": f"Unknown tool: {name}"})
     return text_result(text)
+
+
+async def _ledger_snapshot(command: str, cwd: str | None):
+    """#5035: pre-images of this foreground command's write targets for the change
+    ledger (`agent_mcp/_bash_change_ledger.py`), off the loop; None on any failure."""
+    try:
+        return await asyncio.to_thread(
+            _bash_change_ledger.snapshot, command, cwd, get_bound_session() or "",
+            turn_id=_task_registry.current_turn_id.get(),
+            call_id=_task_registry.current_call_id.get())
+    except Exception:  # noqa: BLE001 — undo bookkeeping never fails the command
+        logger.warning("bash change-ledger snapshot failed", exc_info=True)
+        return None
+
+
+async def _ledger_record(lsnap) -> None:
+    """#5035: record what the command changed, off the loop; never raises."""
+    if lsnap is None:
+        return
+    try:
+        await asyncio.to_thread(_bash_change_ledger.record, lsnap)
+    except Exception:  # noqa: BLE001
+        logger.warning("bash change-ledger record failed", exc_info=True)

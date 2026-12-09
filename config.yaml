@@ -852,6 +852,14 @@ harness:
     enabled: true
     retention_days: 7
     max_total_mb: 256
+    # #5035: a foreground Bash command's write targets (sed -i, perl -i, > / >>,
+    # tee, cp/mv/install destination) are pre-imaged before the shell starts and
+    # recorded op `bash` (or `create`) when their bytes changed, so revert puts them
+    # back. At most bash_max_targets per call; a target over bash_max_bytes is
+    # skipped whole. agent_mcp/_bash_change_ledger.py.
+    bash: true
+    bash_max_targets: 16
+    bash_max_bytes: 2097152
   # #544 effect ledger (agent_mcp/_tool_effects.py): a worker item that is
   # cancelled at its budget and requeued re-runs its whole turn, so every
   # side-effecting tool call the first attempt landed would land again. One
