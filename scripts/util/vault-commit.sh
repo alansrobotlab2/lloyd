@@ -444,6 +444,79 @@ else
     fi
 fi
 
+# #4913: a line THIS commit writes puts a bare line-number cite into a served SKILL.md.
+# `scripts/skill_lint.py::check_line_cites` defines the class once, and the land rail
+# (`scripts/automod/vault_round.py::skill_line_cite_errors`, #4806) has refused it at
+# `automod_vault_land` since — but that door sees only the paths a round hands it, and the
+# lane that actually writes served skills at night commits through THIS wrapper, which ran
+# its eight checks with no cite check among them. At #4913's base `grep -in cite` over this
+# 906-line script answered nothing, and `git grep -n check_line_cites` reached the ban from
+# exactly one commit door. A guard on one of two write surfaces is not a guard (#2468).
+#
+# The class arrived here unrefused three times in four days: vault `7e0498a2e` (2026-12-03,
+# #4805), #4832, and vault `281f96324` "nightly: knowledge write 2026-12-06", which put a
+# line cite for the autonomy module back into a skill three days after #4858 had moved that
+# skill's cites out (#4911) — reddening four nodes of `tests/test_skill_lint_gates.py` at
+# `main`, where the gate's `base_probe` files them as not-the-round's and passes every later
+# promotion over the red tree. And `a9d39fad4` (2026-12-08) added one more cite that survives
+# only because the carry table already names it: the exemption map, not any door, is what
+# kept `main` green.
+#
+# HARD-REFUSED, like the timezone rung above and for its shared reason: printing is proved
+# insufficient — the reporting copy is a pytest node over the live corpus that speaks hours
+# after the write, by which time nobody holding the commit is in the room. What makes a
+# refusal satisfiable rather than a nightly-wide red is that the check is DIFF-RELATIVE: only
+# cites inside a `+` range of this commit's own staged diff are judged, so the ~135
+# grandfathered carries in the served corpus and every re-stage of an untouched skill commit
+# exactly as they do now. That relativity is the answer to the objection the land rail
+# records against widening — `LINE_CITE_EXEMPT` is CODE, so a lane that LOSES a carry has no
+# edit it is allowed to make in answer — because the only lines refused here are lines this
+# commit added, and the author's remedy is to re-point them to a symbol, which is precisely
+# what #4911's repair did.
+#
+# The matcher is `skill_line_cite_findings.py` beside this script, and it imports the ban
+# rather than restating it: no pattern of this rung's own exists, so the two doors cannot
+# disagree about what the class is. It reads the INDEX and the staged blob, never the working
+# tree, because a scoped commit (#1867, #2245) can leave a fix dirty and unstaged — and the
+# commit that ships the bad cite anyway is the commit this rung exists to catch. Scope is the
+# land rail's scope: served `skills/<slug>/SKILL.md`, two slashes, nothing deeper. A skill's
+# sibling `.md` is NOT refused, on two settled rulings rather than an oversight — #4776's
+# owed-check keeps the graded ban `.py`-only, and #4718's closed ledger rules against
+# widening to sibling files, which are dated-witness archives whose figures must be carried
+# and re-dated, never re-pointed. Refused paths come back on stdout one per line and are
+# pulled out of the index below for the #3545 reason: a refused path left staged becomes the
+# NEXT commit's path, and the next job's snapshot is then refused for prose it never wrote.
+# The bytes stay on disk, so editing the line and re-staging is the whole remedy. Exit 1 is
+# the refusal; past 1 is the rung failing, said out loud because a check that goes blind looks
+# exactly like a corpus with no stale cites.
+LINE_CITE_RUNG="$SCRIPT_DIR/skill_line_cite_findings.py"
+if [ ! -f "$LINE_CITE_RUNG" ]; then
+    echo "vault-commit.sh: skill line-cite CHECK SKIPPED (missing $LINE_CITE_RUNG)" >&2
+elif [ -z "$PY" ]; then
+    echo "vault-commit.sh: skill line-cite CHECK SKIPPED (no python interpreter)" >&2
+else
+    set +e
+    LINE_CITE_PATHS="$("$PY" "$LINE_CITE_RUNG" --vault "$VAULT")"
+    LINE_CITE_RC=$?
+    set -e
+    if [ "$LINE_CITE_RC" -eq 1 ]; then
+        while IFS= read -r LINE_CITE_PATH; do
+            [ -n "$LINE_CITE_PATH" ] || continue
+            # `|| true`, the reason stated in the orphan rung: a vault whose first commit
+            # is the one being refused has no HEAD entry for `reset` to consult.
+            git -C "$VAULT" reset -q -- "$LINE_CITE_PATH" || true
+        done <<< "$LINE_CITE_PATHS"
+        # Column 0 and before the index readback below, for the #1070 reason that governs
+        # the no-change block. Single-quoted because the remedy spells backticks: in double
+        # quotes bash would run them. The per-line refusal — path, line, cite and the two
+        # ways out — came out of the rung on this same stderr.
+        echo 'vault-commit.sh: SKILL LINE-CITE CHECK REFUSED the commit above: nothing is committed, and the files named are pulled out of the index (their bytes are untouched, so re-staging an edited line is the whole fix). Change each cite named to a symbol — `path.py::symbol`, not a bare line number — or, if the number is itself the evidence, carry it in LINE_CITE_EXEMPT in scripts/skill_lint.py with the reason (#4913).' >&2
+        exit 1
+    elif [ "$LINE_CITE_RC" -gt 1 ]; then
+        echo "vault-commit.sh: skill line-cite CHECK FAILED (exit $LINE_CITE_RC); committing whatever the index holds" >&2
+    fi
+fi
+
 # #3589: a commit that removes a loaded index line and leaves its ledger row live.
 # `lloyd/MEMORY.md` and `lloyd/USER.md` are the prompt's own index, and
 # `lloyd/memory/memory-md-ledger.md` / `user-md-ledger.md` carry one row per line —
