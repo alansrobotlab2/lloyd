@@ -1717,3 +1717,78 @@ async def clear_session(request: Request):
         if meta_path.exists():
             meta_path.unlink()
     return JSONResponse({"success": True})
+
+
+# ── Reply feedback: thumbs on one assistant reply ─────────────────────────────
+#
+# Appended last: this file's line numbers are cited by docs (`sessions.py:1158`,
+# `:1413`, …). The store is `usage.db` `reply_feedback` (`app.usage_store`, the one
+# writer); `eval/assistant_signals.py` reads it. A rating is keyed by the PERSISTED
+# message id, resolved here against the transcript, because the chat client shows
+# provisional ids while a turn streams and replaces them on its next poll — a
+# rating on an id the transcript does not hold would join to nothing, so it is a
+# 409 the client retries after that poll, never a row.
+
+import re as _re  # noqa: E402 — appended block; see the note above
+
+_FEEDBACK_SESSION_RE = _re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+
+
+def _locate_reply(session_id: str, message_id: str) -> tuple[int, dict] | None:
+    """(index, message) of a rateable assistant reply in the transcript, or None."""
+    data = json.loads((SESSIONS_DIR / f"{session_id}.json").read_text())
+    for i, m in enumerate(data.get("messages") or []):
+        if m.get("id") == message_id:
+            text = "".join(str(c.get("text") or "") for c in (m.get("content") or [])
+                           if isinstance(c, dict))
+            if m.get("role") == "assistant" and not m.get("tool_calls") and text.strip():
+                return i, m
+            return None
+    return None
+
+
+@router.get("/api/sessions/{session_id}/feedback")
+async def get_reply_feedback(session_id: str):
+    """`{"feedback": {message_id: {rating, note, …}}}` for one session."""
+    from app import usage_store
+    if not _FEEDBACK_SESSION_RE.match(session_id):
+        raise HTTPException(status_code=400, detail="bad session id")
+    rows = await asyncio.to_thread(usage_store.reply_feedback_for_session, session_id)
+    return JSONResponse({"session_key": session_id, "feedback": rows})
+
+
+@router.post("/api/sessions/{session_id}/feedback")
+async def set_reply_feedback(session_id: str, request: Request):
+    """Alan's thumb on one reply: `{"message_id", "rating": "up"|"down"|null,
+    "note"?}`. `null` clears it. 404 for an unknown session, 409 for a message id
+    the transcript does not hold as a final assistant reply (yet)."""
+    from app import usage_store
+    if not _FEEDBACK_SESSION_RE.match(session_id):
+        raise HTTPException(status_code=400, detail="bad session id")
+    body = await request.json()
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="Body must be a JSON object")
+    message_id = body.get("message_id")
+    rating = body.get("rating")
+    note = body.get("note")
+    if not isinstance(message_id, str) or not message_id:
+        raise HTTPException(status_code=400, detail="message_id is required")
+    if rating not in (*usage_store.REPLY_RATINGS, None):
+        raise HTTPException(status_code=400, detail="rating must be 'up', 'down' or null")
+    if note is not None and not isinstance(note, str):
+        raise HTTPException(status_code=400, detail="note must be a string")
+    if not (SESSIONS_DIR / f"{session_id}.json").exists():
+        raise HTTPException(status_code=404, detail="Session not found")
+    try:
+        found = await asyncio.to_thread(_locate_reply, session_id, message_id)
+    except (OSError, ValueError) as exc:
+        raise HTTPException(status_code=503, detail=f"transcript unreadable: {type(exc).__name__}")
+    if found is None:
+        raise HTTPException(status_code=409, detail="not a saved assistant reply in this "
+                                                    "session yet — retry after the transcript refreshes")
+    index, msg = found
+    row = await asyncio.to_thread(
+        usage_store.set_reply_feedback, session_id, message_id, rating, note=note,
+        turn_id=msg.get("turn_id"), message_index=index)
+    return JSONResponse({"session_key": session_id, "message_id": message_id,
+                         "rating": rating, "feedback": row})

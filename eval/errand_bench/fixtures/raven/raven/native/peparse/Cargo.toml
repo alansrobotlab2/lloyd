@@ -1,0 +1,11 @@
+[package]
+name = "peparse"
+version = "0.4.2"
+edition = "2021"
+rust-version = "1.85"
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+goblin = "0.9"

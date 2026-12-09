@@ -1,0 +1,41 @@
+Why Robot Hands Are Still Hard — Kestrel Robotics talk (auto-generated captions)
+https://www.youtube.com/watch?v=Rb7Hd0exmpl
+Duration 24:51
+
+[00:00] hey everybody thanks for having me so I'm going to talk about why
+[00:04] robot hands are still the hardest part of a humanoid and what we did about it
+[00:11] over the last eighteen months at Kestrel
+[00:16] so first the obvious one the human hand has twenty two degrees of freedom
+[00:22] and most commercial grippers have one or two
+[00:27] our hand the K3 has sixteen degrees of freedom which is the most we could fit
+[00:33] while keeping every actuator inside the palm and the forearm
+[00:41] people ask why not twenty two and the answer is the thumb the thumb alone
+[00:46] is five of those and it's where all the wiring has to go
+[01:02] the second thing is touch you cannot do dexterous manipulation blind
+[01:08] each fingertip on the K3 carries three hundred forty taxels
+[01:13] that's tactile pixels so roughly one every millimeter on the pad
+[01:20] and the palm has another nine hundred
+[01:31] the sensor itself isn't the hard part the hard part is the cable
+[01:36] every flex cycle is a fatigue cycle and we killed a lot of fingers learning that
+[02:10] okay so data
+[02:14] we collected forty thousand hours of teleoperation data
+[02:19] across about sixty operators wearing a glove that maps onto the K3
+[02:27] and that turned out to matter more than anything we did in simulation
+[02:35] sim to real for contact is still not there friction models are just wrong
+[02:42] when a towel folds over itself
+[03:30] so here's the headline result
+[03:34] on our laundry folding benchmark the policy went from thirty one percent success
+[03:40] with the previous hand to seventy eight percent with the K3 and the new data
+[03:47] same policy architecture same training budget
+[03:52] the difference is almost entirely touch plus the teleop data
+[04:40] failures the remaining failures are mostly two things
+[04:44] thin fabrics where the taxels can't tell one layer from two
+[04:49] and anything wet
+[06:10] cost cost is the other reason hands are hard
+[06:14] the K3 costs us about eleven thousand dollars to build today
+[06:19] our target for volume production is five thousand dollars per hand
+[06:25] and most of that comes from replacing the custom tendon drives with a molded part
+[08:00] questions I get a lot will you open source it
+[08:04] we're going to release the policy weights and the teleop dataset in March 2027
+[08:10] the hardware design stays closed for now
+[09:15] and with that I'll take questions thank you

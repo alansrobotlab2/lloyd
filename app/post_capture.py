@@ -977,6 +977,7 @@ async def _extract_facts_past_watermark(session_id: str) -> int:
             f"{len(new_user)} new user messages past message {watermark}"
         )
 
+    await _personal_capture_pass(session_id, data, watermark, covered)
     apply = _set_fact_watermark(covered, expect=watermark)
     await mutate_session(session_id, apply)
     if apply.result != "advanced":
@@ -985,3 +986,26 @@ async def _extract_facts_past_watermark(session_id: str) -> int:
             f"({apply.result}): was {watermark}, target {covered}"
         )
     return len(facts or [])
+
+
+async def _personal_capture_pass(session_id: str, data: dict, start: int, end: int):
+    """Commitments and people over the window the fact pass just read (`start..end`).
+
+    A second, separate question — `app.personal_capture` — never a change to the
+    fact prompt (#5028). Runs after the fact write and before the watermark
+    advances, so it reads exactly the messages the watermark is about to cover;
+    a raised fact call returns before reaching here and the window is retried
+    whole. Never raises: a failed pass costs its own items, never the fact
+    watermark. Behind `personal.capture.enabled` (default on).
+    """
+    try:
+        from app import personal_capture
+        if not personal_capture.enabled():
+            return None
+        import functools
+        return await asyncio.get_event_loop().run_in_executor(None, functools.partial(
+            personal_capture.capture_window, session_id, data.get("messages", []),
+            start, end, created_at=data.get("created_at")))
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"Personal capture pass failed for {session_id}: {e}")
+        return None

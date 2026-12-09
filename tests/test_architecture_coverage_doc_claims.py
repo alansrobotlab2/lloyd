@@ -159,7 +159,7 @@ NEW_DOCS = ("measurement.md", "context-window.md", "authority-surfaces.md",
 #: a sweep over "every doc" pass by sweeping nothing. A doc landing here moves
 #: the number, and that is the sweep admitting its new subject, which is the
 #: #1890 ruling: every doc is graded, so every doc has to be in the surface.
-ARCH_DOC_SURFACE = 36   # + threat-model.md (#2563, 2026-10-11)
+ARCH_DOC_SURFACE = 37   # + assistant.md (2026-12-09)
 
 #: The heading every doc in `NEW_DOCS` carries, in the words clause 3 asks for.
 NOT_COVERED = "What this doc does not cover"
@@ -8168,7 +8168,7 @@ def test_no_architecture_doc_cites_a_command_its_module_does_not_dispatch():
     # graded rather than excused. A doc that started making checkable command claims
     # is what this sweep exists to collect, not a defect; the entry above, whose
     # module has no chain, is the shape that would need reading.
-    assert graded_by == {"automod.md", "autonomy-jobs.md", "harness.md",
+    assert graded_by == {"assistant.md", "automod.md", "autonomy-jobs.md", "harness.md",
                          "infrastructure.md", "measurement.md", "testing.md", "workers.md",
                          "research-pipeline.md", "voice.md", "workers-jobs.md"}, (
         f"graded claims came from {sorted(graded_by)}; harness.md among them is "
@@ -13534,9 +13534,9 @@ def test_the_unreadable_line_citation_check_sees_every_kind_it_names():
     # claim node would still have passed it. `ARCH_DOC_SURFACE` stays where clause
     # 1 wants it — the claim node's own vacuity guard — and does no work here.
     on_disk = len(list(ARCH.glob("*.md")))
-    assert len(swept) == on_disk == 36, (
+    assert len(swept) == on_disk == 37, (
         f"the control swept {len(swept)} docs while the glob finds {on_disk} and "
-        "#3292 measured 36, so a green seeded run says nothing about the corpus "
+        "#3292 measured 36 (37 with assistant.md), so a green seeded run says nothing about the corpus "
         "the claim node grades")
 
 

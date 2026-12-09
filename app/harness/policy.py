@@ -826,7 +826,7 @@ def grant_scope_for_source(source: str, payload: dict | None = None) -> str:
     An autonomy task gets its own scope rather than sharing `worker:scheduled-task`
     with every other task, because that is the difference between a human
     granting `email_send` to the nightly mail job and granting it to whatever
-    runs on that source next. Anything else is its source.
+    runs on that source next. An errand is `worker:errand:<id>`; anything else is its source.
 
     This is the one mapping. `workers.pool.grant_scope_for` delegates here, and
     so does `agent_mcp.egress.scope_context` on the aggregator side — which
@@ -836,10 +836,10 @@ def grant_scope_for_source(source: str, payload: dict | None = None) -> str:
     one side stops being readable by the gate on the other.
     """
     payload = payload if isinstance(payload, dict) else {}
-    if str(source or "") == "scheduled-task":
-        task_id = payload.get("task_id")
-        if task_id is not None:
-            return f"autonomy-task:{task_id}"
+    if str(source or "") == "scheduled-task" and payload.get("task_id") is not None:
+        return f"autonomy-task:{payload.get('task_id')}"
+    if str(source or "") == "errand" and str(payload.get("errand_id") or "").isdigit():
+        return f"worker:errand:{payload['errand_id']}"  # one errand, one scope (app/errands.py)
     return f"worker:{source}"
 
 

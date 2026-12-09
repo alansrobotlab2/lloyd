@@ -80,20 +80,20 @@ from agent_mcp import (
     code_graph,
     desktop,
     discord_bot,
-    djev,
+    djev, errands,
     egress,
     facts,
     http_tools,
     ide,
     mission_control,
-    mission_control_ui,
+    mission_control_ui, personal,
     recall_observation,
     research,
     automod,
     session,
     skills,
     thunderbird,
-    vault,
+    vault, watches,
 )
 # #544: the effect-scope contextvar the harness loop reads at dispatch. Bound
 # here around each dispatch so a `Task` subagent's nested loop inherits it.
@@ -165,19 +165,19 @@ MODULES = [
     desktop,
     code_graph,
     discord_bot,
-    djev,
+    djev, errands,  # errands: durable errands, chat surface (app/errands.py)
     facts,
     vault,
     session,
     mission_control,
     mission_control_ui,
     ide,
-    recall_observation,
+    recall_observation, personal,
     research,
     automod,
     skills,
     http_tools,
-    thunderbird,
+    thunderbird, watches,  # watches: topic watches, app/watches.py
 ]
 
 
@@ -1272,6 +1272,19 @@ def main() -> None:
     """
     configure_logging()
     uvicorn.run(starlette_app, host="127.0.0.1", port=PORT)
+
+
+
+# Reminders (`agent_mcp/reminders.py`, `architecture/assistant.md`). Mounted here,
+# after `main()`, rather than in the import block and `MODULES` literal above,
+# because line numbers in this file are cited by the docs and tests (`:1171` among
+# them). `MODULES` is read at call time by `list_tools`, `/health` and the
+# lifespan, so appending before `__main__` runs is the same as listing it there.
+from agent_mcp import reminders as _reminders_module  # noqa: E402
+
+_check_module(_reminders_module)
+if _reminders_module not in MODULES:
+    MODULES.append(_reminders_module)
 
 
 if __name__ == "__main__":

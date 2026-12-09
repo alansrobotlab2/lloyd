@@ -202,7 +202,7 @@ def test_the_line_start_rule_loses_no_badge_the_renderer_can_emit():
     this goes through the real row builder rather than a hand-glued string.
 
     `<skill-hint>` cannot appear in the same block as the others: its branch is
-    `if show_skill_hint and not skills`, so the 11 badges exist only across the
+    `if show_skill_hint and not skills`, so the 12 badges exist only across the
     two renders the renderer can actually produce. The union is the claim.
     """
     from app import prompt_builder as pb, prompt_layout
@@ -226,6 +226,11 @@ def test_the_line_start_rule_loses_no_badge_the_renderer_can_emit():
                                content="body", enqueued_at=1.0, expires_at=2.0)])
     spliced = (block.rsplit("</context>", 1)[0]
                + "<ide_state>\n  visible_file: x.py\n</ide_state>\n</context>")
+    # `<open_loops>` goes in after `<ide_state>`, through the production splicer.
+    from concurrent.futures import Future
+    loops = Future()
+    loops.set_result(("<open_loops>\n- due Fri 12-11: renew the domain\n</open_loops>", []))
+    spliced = prefetch._splice_open_loops(spliced, loops, time.monotonic())
     tail = prompt_layout.TAIL_SEP.join([
         pb.build_session_state_block(
             todos=[{"content": "do it", "status": "in_progress",
@@ -245,7 +250,7 @@ def test_the_line_start_rule_loses_no_badge_the_renderer_can_emit():
         "2026-11-01T16:00:00")
     assert hint_row["subliminal"]["sources"] == ["hint"]
 
-    assert len(_SUBLIMINAL_SOURCE_TAGS) == 11
+    assert len(_SUBLIMINAL_SOURCE_TAGS) == 12
     assert (set(row["subliminal"]["sources"])
             | set(hint_row["subliminal"]["sources"])) == {
         name for name, _ in _SUBLIMINAL_SOURCE_TAGS}, "a badge became unearnable"
@@ -342,10 +347,10 @@ def test_the_renderer_cannot_emit_a_section_the_tuple_does_not_name():
         "`prefetch.CONTEXT_SECTION_TAGS` does not name — the section would be "
         "invisible to the #562 size map and to the subliminal badge guard alike")
     # The subset check above is not grading an empty set: the two blocks do
-    # exercise every tag the tuple names except `ide_state`, which is spliced in
-    # after the render, so a renderer that silently stopped emitting a part shows
+    # exercise every tag the tuple names except `ide_state` and `open_loops`,
+    # which are spliced in after the render, so a renderer that silently stopped emitting a part shows
     # up here rather than shrinking what the first assertion can see.
-    assert emitted == set(prefetch.CONTEXT_SECTION_TAGS) - {"ide_state"}, emitted
+    assert emitted == set(prefetch.CONTEXT_SECTION_TAGS) - {"ide_state", "open_loops"}, emitted
 
 
 # ── Focus tracking ────────────────────────────────────────────────────────────

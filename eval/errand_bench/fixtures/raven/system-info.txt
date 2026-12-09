@@ -1,0 +1,25 @@
+$ cat /etc/os-release | head -2
+NAME="Arch Linux"
+ID=arch
+
+$ for t in cmake gcc g++ ninja pkg-config cargo rustc x86_64-w64-mingw32-gcc; do printf '%-26s' $t; command -v $t || echo MISSING; done
+cmake                     /usr/bin/cmake
+gcc                       /usr/bin/gcc
+g++                       /usr/bin/g++
+ninja                     /usr/bin/ninja
+pkg-config                /usr/bin/pkg-config
+cargo                     MISSING
+rustc                     MISSING
+x86_64-w64-mingw32-gcc    MISSING
+
+$ pkg-config --modversion vulkan wayland-client xkbcommon
+Package vulkan was not found in the pkg-config search path.
+1.24.0
+1.8.1
+
+$ pacman -Q vulkan-headers mingw-w64-gcc
+error: package 'vulkan-headers' was not found
+error: package 'mingw-w64-gcc' was not found
+
+$ sudo -n true
+sudo: a password is required

@@ -1,0 +1,47 @@
+<!doctype html>
+<html><head><title>The Long-Context Tax Is Optional Now | Context Window Weekly</title></head>
+<body>
+<nav><a href="/">Home</a> · <a href="/archive">Archive</a> · <a href="/subscribe">Subscribe</a></nav>
+<aside class="promo"><h3>Upgrade to paid</h3><p>Get the weekly deep dive and the full
+benchmark sheets for $8/month. Founding members get a mug.</p></aside>
+<article>
+<h1>The Long-Context Tax Is Optional Now</h1>
+<p class="byline">By Dana Okafor · Dec 4, 2026 · 9 min read</p>
+
+<p>For two years the answer to "can it read the whole repo?" has been "yes, if you
+pay for it." Every attention layer keeps a key/value cache that grows with the
+context, and at 128k tokens that cache, not the weights, is what decides how many
+requests fit on a card. This week's paper from the Halcyon lab argues the tax is
+now optional, and the numbers mostly hold up.</p>
+
+<h2>What they built</h2>
+<p>Halcyon-H is a hybrid: it keeps attention, but only one layer in every eight.
+The other seven of every eight layers are a selective state-space block in the
+Mamba family, which carries a fixed-size state instead of a growing cache. The
+practical consequence is that the KV cache is 8x smaller than a pure-transformer
+model of the same depth, because only an eighth of the layers keep one.</p>
+
+<h2>The throughput claim</h2>
+<p>At 128k context the hybrid serves 3.1x the tokens per second of the
+same-size transformer baseline on one GPU. At 8k the advantage is close to
+nothing — short prompts never paid the tax in the first place — which is the
+part of the result I trust most, because it is the part a careless benchmark
+would have hidden.</p>
+
+<h2>Where it breaks</h2>
+<p>Recall is the catch. On the needle-in-a-haystack retrieval test the hybrid
+scores 98% up to 256k tokens and then falls to 71% past 256k, while the
+transformer baseline holds above 95% to 512k. The authors' explanation is that
+the one-in-eight attention layers are what do exact retrieval, and they run out
+of resolution first.</p>
+
+<h2>Should you switch?</h2>
+<p>If your workload is long documents read once — summaries, code review over a
+big diff — yes. If it is exact lookup across a very long context, not yet.</p>
+</article>
+<section class="related"><h3>Related posts</h3>
+<ul><li>Why your agent forgets the middle of the prompt</li>
+<li>FP8 KV cache: free lunch or slow leak?</li>
+<li>We benchmarked 14 inference servers so you don't have to</li></ul></section>
+<footer>© 2026 Context Window Weekly · Unsubscribe</footer>
+</body></html>

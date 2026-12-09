@@ -593,6 +593,22 @@ async def _stop_file_watcher() -> None:
     file_watcher.shutdown()
 
 
+# Reminders and event triggers (`architecture/assistant.md`): two asyncio tasks on
+# this process's own loop, NOT the worker pool, which pauses for every landing.
+# Registered after `_mark_ready` on purpose — it only creates tasks, and placing it
+# here keeps every line cited above where its citation says. `LLOYD_ASSISTANT_LOOP=0`
+# and the canary overlay's `assistant:` switches keep it off where it must not run.
+from app import assistant_loop as _assistant_loop  # noqa: E402
+from app.routers import assistant as _assistant_router  # noqa: E402
+app.include_router(_assistant_router.router)
+app.on_event("startup")(_assistant_loop.start)
+app.on_event("shutdown")(_assistant_loop.stop)
+# Durable errands (app/errands.py): list / detail / resume / cancel for Mission
+# Control. Registered down here so no line above moves (see the prewarm note).
+from app.routers import errands as _errands_router  # noqa: E402
+app.include_router(_errands_router.router)
+
+
 if __name__ == "__main__":
     host = CONFIG.get("server", {}).get("host", "0.0.0.0")
     port = CONFIG.get("server", {}).get("port", 8080)

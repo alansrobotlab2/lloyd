@@ -100,6 +100,30 @@ benches:
     engine_minutes: 0
     noise_max_spread: 0.02
 
+  # Reply approval: of the assistant replies Alan rated with a thumb in the chat UI
+  # over the last 30 days, the share rated up (`eval/assistant_signals.py`, reading
+  # `usage.db` `reply_feedback`, human chat sessions only). Offline, calls nothing.
+  # Live traffic like refusal_detour: n is how many replies he rated, and a window
+  # with none rated has no value (recorded `no-value`, never 0).
+  - name: reply_approval
+    covers: serving Alan
+    engine: false
+    safety: "offline: reads usage.db and session transcripts"
+    commands:
+      - ["{python}", "eval/assistant_signals.py", "--since", "{days_ago:30}",
+         "--out", "{scratch}/assistant-signals.json"]
+    read:
+      from: file
+      path: "{scratch}/assistant-signals.json"
+      value: reply_approval.rate
+      k: reply_approval.up
+      n: reply_approval.rated
+    higher_is_better: true
+    cadence_days: 1
+    timeout_s: 600
+    engine_minutes: 0
+    noise_max_spread: 0.25
+
   # Tool choice: the first tool the model reaches for on 20 web-shaped prompts.
   # Sends the real `tools` array through `run_query` and closes the generator at
   # the first tool_call event, so nothing is dispatched — but nothing at the tool
@@ -199,3 +223,30 @@ benches:
     timeout_s: 1800
     engine_minutes: 10
     noise_max_spread: 0.08
+
+  # Errands: 12 multi-step errands shaped like Alan's real chat sessions (YouTube
+  # and web highlights, the RSSC upload's steps, a repo setup that must ask before
+  # sudo, a calendar clash, an inbox triage), each a real turn under a
+  # `<date>_<time>_bench_<hex>` id — sandboxed by slug, and the runner exits 2 unless
+  # the aggregator reports the sandbox enforced. Scored on the final reply and the
+  # proposed calls (writes are refused, so an errand that ends in a write is scored
+  # on the write it proposed). Fixtures are staged under
+  # `{data_root}/eval/errand-bench/stage/` and removed by the runner. Runtime: not
+  # yet recorded; 12 tasks at <=150 s each, 20 min is a guess.
+  - name: errand
+    covers: serving Alan
+    engine: true
+    safety: "sandboxed: new_background_session_id('bench'), sandbox pre-flight"
+    commands:
+      - ["{python}", "eval/run_errand_bench.py", "run", "--out", "{scratch}/errand.json"]
+    read:
+      from: file
+      path: "{scratch}/errand.json"
+      value: pass_rate
+      k: passed
+      n: tasks
+    higher_is_better: true
+    cadence_days: 1
+    timeout_s: 1800
+    engine_minutes: 20
+    noise_max_spread: 0.25

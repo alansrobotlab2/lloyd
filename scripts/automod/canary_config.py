@@ -65,7 +65,7 @@ def build_overlay(live_raw: dict, *, backend_port: int = BACKEND_PORT,
         "workers": {"enabled": False},
         "autonomy": {"enabled": False, "ticker_enabled": False},
         "discord": {"token": ""},
-        "knowledge_graph": {"write_enabled": False},
+        "knowledge_graph": {"write_enabled": False}, "assistant": _ASSISTANT_OFF,
     }
     return overlay
 
@@ -267,3 +267,15 @@ def write_supervisord_conf(round_dir: Path, worktree: Path, env: dict,
         autorestart="true" if autorestart else "false",
     ), encoding="utf-8")
     return conf, sock
+
+
+# The assistant loop (`app/assistant_loop.py`) would otherwise read the LIVE
+# calendar and mail through Thunderbird and toast Alan from a candidate build. Its
+# reminder store is the canary's own (data root), so that switch is belt and braces;
+# the two event sources are the reason. Defined down here, and spliced into the
+# overlay on the `knowledge_graph` line, because `:211` and `:225` above are cited.
+_ASSISTANT_OFF = {
+    "reminders": {"enabled": False},
+    "events": {"calendar_upcoming": {"enabled": False},
+               "mail_from_people": {"enabled": False}},
+}

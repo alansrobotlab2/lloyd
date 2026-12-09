@@ -575,11 +575,11 @@ def grant_scope_for(item: QueueItem) -> str:
     granting `email_send` to the nightly mail job and granting it to whatever
     runs on that source next. Anything else is its source.
     """
-    if item.source == "scheduled-task":
-        task_id = item.payload.get("task_id")
-        if task_id is not None:
-            return f"autonomy-task:{task_id}"
-    return f"worker:{item.source}"
+    # The one mapping lives in `app.harness.policy.grant_scope_for_source`, which
+    # the aggregator's egress guard also derives from; an errand maps to
+    # `worker:errand:<id>` there, so a grant to one errand covers no other.
+    from app.harness.policy import grant_scope_for_source
+    return grant_scope_for_source(item.source, item.payload)
 
 def effect_scope_for(item: QueueItem) -> str:
     """The effect scope a claimed item runs under (#544).

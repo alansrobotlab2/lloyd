@@ -403,13 +403,21 @@ async def execute(item: QueueItem) -> dict[str, Any]:
     )
     _mark_done(Path(session_path).name, "distilled")
     _clear_failures(Path(session_path).name)
+    # One finding from a HUMAN chat session → one draft `class: improvement` item
+    # naming the bench that would show it fixed (`workers/sources/_distill_filing.py`,
+    # `workers.sources.session-distill.file_improvements`, default on). Off the loop,
+    # bounded, journaled, and it never raises into the distill.
+    from workers.sources import _distill_filing as distill_filing
+    filing = await distill_filing.maybe_file(session_path, turn.text)
     return {
         "status": "success",
         "summary": f"distilled {session_name}",
         "response": turn.text,
         "artifact_path": str(path),
         "meta": {"stop_reason": turn.stop_reason, "num_turns": turn.num_turns,
-                 "facts_without_source": without_source},
+                 "facts_without_source": without_source,
+                 "improvement_filing": {k: filing.get(k) for k in
+                                        ("decision", "item_id", "metric", "why")}},
     }
 
 

@@ -103,3 +103,15 @@ register(_cost_investigate)
 from workers.sources import fitness as _fitness  # noqa: E402,F401
 
 register(_fitness)
+# Durable errands (`app/errands.py`): the multi-step jobs Alan hands Lloyd in chat,
+# each worked in its own visible session. Appended, import and registration
+# together, for the same reason as `fitness` above.
+from workers.sources import errand as _errand  # noqa: E402,F401
+
+register(_errand)
+
+# Topic watches (`app/watches.py`): Alan's short-lived recurring watches, one job
+# per due watch. Appended, import and registration together, for the same reason.
+from workers.sources import watch as _watch  # noqa: E402,F401
+
+register(_watch)

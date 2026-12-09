@@ -100,6 +100,12 @@ CASE_ROWS: dict[str, str] = {
     "memory_history": (
         "per-question rows under `rows` of `{scratch}/memeval/lloydmemeval-fitness.json` "
         "(re-run with `--keep-scratch`)"),
+    "reply_approval": (
+        "per-reply rows: `rows` of `{scratch}/assistant-signals.json` (re-run with "
+        "`--keep-scratch`), or the `reply_feedback` table in `{data_root}/usage.db`"),
+    "errand": (
+        "per-task rows with every failed check and the proposed calls under `rows` of "
+        "the newest `{data_root}/eval/errand-bench/run-*.json` (kept after the run)"),
 }
 NO_CASE_ROWS = "no per-case rows"
 

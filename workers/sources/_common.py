@@ -1404,3 +1404,14 @@ async def run_prompt_in_session(prompt: str, *, title: str, source: str,
             raise
         raise
     return out
+
+
+def new_source_session(*, title: str, source: str, model: str = "primary") -> str:
+    """`new_worker_session` with the observer read from config, never a literal.
+
+    For a source that mints its session ahead of `run_prompt_in_session` because
+    it must record the id before the turn starts (an errand keeps one session
+    across many runs). `source_inner_voice` stays the one reader of the switch.
+    """
+    return new_worker_session(title=title, source=source, model=model,
+                              inner_voice=source_inner_voice(source))

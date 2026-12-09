@@ -1,0 +1,31 @@
+I Cut My Homelab Power Bill in Half — Rack & Rail (auto-generated captions)
+https://www.youtube.com/watch?v=Hl4bPw2exmpl
+Duration 18:07
+
+[00:00] so my homelab was pulling way too much power and I finally did something about it
+[00:06] let's start with the baseline the whole rack idled at ninety four watts
+[00:12] that's the NAS the mini PCs the switch and the router all together
+[00:20] measured at the wall with a smart plug over a full week
+[00:41] first fix was the BIOS I enabled the deeper package C-states on both mini PCs
+[00:48] and turned on ASPM for the PCIe devices
+[00:55] that alone took the idle from ninety four watts down to sixty one watts
+[01:03] which honestly surprised me it's the cheapest change in this whole video
+[01:30] but before we go further today's video is sponsored by NordWave VPN
+[01:34] NordWave encrypts your traffic and lets you browse from forty countries
+[01:39] go to nordwave dot example slash racknrail and use code LABPOWER20
+[01:44] for twenty percent off your first year that's code LABPOWER20
+[01:50] thanks to NordWave for sponsoring okay back to the rack
+[02:15] second fix the hard drives
+[02:19] the NAS has four spinning drives and they never slept
+[02:24] I set a twenty minute spin down on the ZFS pool for the media datasets
+[02:31] and that saved another eighteen watts when the pool is idle
+[02:38] you do pay for it with a ten second wake up when you open a movie
+[03:30] third fix I swapped the old managed switch for a fanless eight port one
+[03:36] that was only about four watts but it also made the closet silent
+[04:50] so where did we end up the rack now idles at thirty nine watts
+[04:56] at my rate of thirty eight cents a kilowatt hour
+[05:01] that's about one hundred twelve dollars a year saved
+[05:07] and the BIOS change paid for itself the moment I hit save
+[05:40] the one thing I would not do again is undervolting the NAS CPU
+[05:45] it saved two watts and caused a scrub to fail so I reverted it
+[06:10] that's it see you in the next one

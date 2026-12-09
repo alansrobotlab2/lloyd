@@ -25,7 +25,7 @@ Three layers of context injection operate independently:
 1. **System prompt** (per-session, static): SOUL.md + memories + skills index +
    goal/plan/todos
 2. **Prefetch** (per-message, dynamic, ≤300 ms): skills, facts, vault, sessions,
-   backlog refs, ambient signals, IDE state
+   backlog refs, ambient signals, IDE state, open loops (human turns only)
 3. **Agent tools** (on-demand): `vault_recall`, `vault_search`, `fact_get`,
    `skills_search`, `memory_read`
 
@@ -72,6 +72,7 @@ User message arrives at app/routers/messages.py (or voice.py)
     │       ⤷ stragglers abandoned at the deadline, left running detached
     │
     ├─→ _format_ide_state()                         [in-process MC state mirror]
+    ├─→ open_loops_block()  [own 1-thread pool from t0, same wall; human turns] — assistant.md
     │
     ├─→ Memory nudge injection            [stream path only, every 20 user turns]
     │   <system-reminder> nudge to capture undocumented decisions
@@ -283,7 +284,7 @@ facts@6ms vault@140ms` shows when each one arrived.
   Both helpers live in `agent_mcp/retrieval.py` since the #340 module split
   and are re-exported from `agent_mcp/facts.py` under their old underscore
   names, which is what prefetch still imports.
-- **Output:** top 2 entities × 3 facts each = ≤6 fact lines
+- **Output:** top 2 entities × 3 facts each = ≤6 fact lines, each dated `(YYYY-MM-DD, conf c)` when its record has a date — `event_date`, then `valid_at`, a date in `source_doc`, then `created_at` (`prefetch.fact_date`; `prefetch.facts.dates`, code default on, +5 chars a line) — else `(confidence: c)` as before
 - **Query (#4032, shipped off):** this leg and the skills leg normally search the
   raw message. With `prefetch.followup.focus_legs` on, a message carrying fewer
   than `FOLLOWUP_MAX_CONTENT_WORDS` (8) noise-filtered content words is handed to
@@ -718,8 +719,8 @@ Five injection shapes are classified (first match wins), in this order:
 | `memory_delta` | leading `<memory_delta>` |
 
 Source badges are detected by tag presence, in rendering order: `ambient`,
-`notes`, `skills`, `backlog`, `facts`, `vault`, `sessions`, `hint`, `ide`,
-`state`, `memory_delta` — eleven names over the nine section tags in
+`notes`, `skills`, `backlog`, `facts`, `vault`, `sessions`, `hint`, `ide`, `loops`,
+`state`, `memory_delta` — twelve names over the ten section tags in
 `prefetch.CONTEXT_SECTION_TAGS`, the two extras being `state` and `memory_delta`,
 which ride the P1 turn tail rather than the context block. `notes` is
 `<next-session-notes>`'s badge: #3081 found the section rendered since #1516 with

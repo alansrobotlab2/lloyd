@@ -649,3 +649,19 @@ One SQLite queue drained by `workers.slots` asyncio workers inside the backend
 - `LLOYD_FACTS_ROOT` / `LLOYD_KG_DB` point a rebuild elsewhere; the extraction
   corpus is an allow-list in `pipeline_config.yaml`.
 - `architecture/knowledge-graph.md`.
+
+## Personal assistant surface
+
+What Lloyd does *for Alan* (`architecture/assistant.md`, one section each):
+- **Reaching Alan unprompted goes through `app.delivery.deliver()` only** —
+  desk (guardian `announce`), phone (ntfy, absent until `guardian.push.ntfy` is
+  set), next-session note; chosen by urgency and coarse presence, journaled.
+  Blocks: call it off the event loop. `LLOYD_DELIVERY=0` in every test.
+- Reminders and calendar/mail triggers fire from a backend loop
+  (`app/assistant_loop.py`), **not** the worker pool, which pauses for landings.
+  Autonomy stays recurring-only; a reminder is not an autonomy task.
+- Errands (`errand` source) and topic watches (`watch` source) run as visible
+  sessions; an errand parks `blocked` on Alan and resumes in the same session.
+- Commitments/people/routines live in `app.personal_store` (one writer);
+  post-chat capture keeps only items whose quote is verbatim in the window.
+- Measured by the `errand` and `reply_approval` fitness benches.

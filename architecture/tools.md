@@ -17,7 +17,7 @@ relations:
   - autonomy/38-nightly-reflection-signals.md
   - architecture/autonomy-jobs.md
 tags: [architecture, tools, mcp]
-summary: The lloyd-mcp aggregator — 158 tools across 29 modules behind one
+summary: The lloyd-mcp aggregator — 181 tools across 33 modules behind one
   Server("lloyd") on :8500/mcp, the dispatch path every call takes, and every
   tool with its properties.
 type: reference
@@ -28,20 +28,21 @@ date: 2026-11-20
 # MCP tools
 
 Every tool Lloyd can call lives in the **lloyd-mcp aggregator**: one
-`Server("lloyd")` in its own process that mounts 29 Python modules and
+`Server("lloyd")` in its own process that mounts 30 Python modules and
 advertises their tools as one flat namespace. There is no per-plugin server
 and no gateway. The in-process harness (`app/harness/`) is the client that
 dispatches tools. The Tools page's discovery (`app/mcp_discovery.py`) opens its
 own session to list them, and the backend reads the side routes in §2.
 
-**158 tools, 29 modules**, measured 2026-11-20 on `:8500/health` and a
-token-bearing `tools/list`, which agree exactly (109 in the tree plus the
+**181 tools, 33 modules** — 2026-11-20's measured 158 / 29 on `:8500/health` and a
+token-bearing `tools/list`, which agreed exactly, plus the four `reminder_*` tools, `personal`'s 8, the five `errand_*` tools and the six `watch_*` tools, all added 2026-12-09
+([[assistant]]) (132 in the tree plus the
 Thunderbird bridge's 49, every one of them under a Lloyd `email_`/`calendar_` name
 since #4433 renamed the nine that had been arriving as `tb_*`). The model is
 shown fewer: `_BackgroundTaskDrain` is never advertised, `recall_observation` is
 offered only to a turn whose relief writes observation stubs (#1481), and
 config.yaml's tracked `disabled_tools` removes nineteen more — the four `discord_*`
-tools and fifteen Thunderbird mail verbs (§8) — so a chat turn sees 137, on a fresh
+tools and fifteen Thunderbird mail verbs (§8) — so a chat turn sees 160, on a fresh
 clone and on this box alike. Twelve were retired on
 2026-09-23 as duplicates of, or subsumed by, a tool that stays: `fact_check`
 (`fact_resolve`), `fact_profile` (`fact_get`, which took its cap and `query`
@@ -82,7 +83,7 @@ harness answers it itself (see §7).
    Inner Voice pre-tool deny, skill dispatch        5. module.call_tool(...)
  MCPPool._invoke ──── one HTTP session per call ──▶ 6. secret scrub (#5024), ledger finish
    _meta: session, turn, call, model,
-   base_url, summary, effect_scope               29 modules  ─  builtin_fs, builtin_bash, vault,
+   base_url, summary, effect_scope               30 modules  ─  builtin_fs, builtin_bash, vault,
    re-send only readOnly/idempotent tools                        facts, browser, thunderbird, ...
  tool_result: spill to disk above 50k chars
 ```
@@ -547,8 +548,10 @@ self-evidently a file with a fresh timestamp.
 | `browser` | 14 | Playwright Chromium, with the SSRF guard on resolved addresses |
 | `desktop` | 2 | look at Alan's Hyprland desktop and act on it. `desktop_act` needs the lease only Alan grants from Mission Control's Desktop tab; refused outright for a background, worker, bench or eval turn. `architecture/desktop.md` is the authority |
 | `recall_observation` | 1 | one tool, and its own module: read back a tool result that context pressure replaced with an observation stub. Advertised only to a turn whose relief actually writes those stubs (`app/harness/tool_result_spill.py`, #1481) |
+| `personal` | 8 | Alan's commitments, people and routines over `app/personal_store.py` (the store's only writer). Chat surface only (`annotations.CHAT_ONLY`); overdue and soon-due items come back through the `<open_loops>` prefetch leg ([[assistant]]) |
 | `code_graph` | 6 | structural navigation over graphify's AST extraction (§9) |
 | `discord_bot` | 4 | Discord. All four are disabled in config today |
+| `errands` | 5 | durable errands: multi-step work handed off from chat to the `errand` worker source, one session per errand. Chat surface only ([[assistant]] "Errands") |
 | `djev` | 3 | typed decisions on GPU 2's DiffusionGemma, ~40 ms each. Ranking only: the scores are not calibrated ([[djev]]) |
 | `facts` | 7 | the knowledge-graph fact layer and store ([[knowledge-graph]]). `fact_check` and `fact_profile` were retired 2026-09-23 into `fact_resolve` and `fact_get`, which is why this row once read 9 |
 | `vault` | 5 | the Obsidian vault: read, write, search, recall |
@@ -560,7 +563,9 @@ self-evidently a file with a fresh timestamp.
 | `automod` | 10 | a thin surface over `scripts/automod/`. There is no `automod_write_code`: a round is a worktree path plus ordinary Edit/Write/Bash. While `automod.enabled` is false every tool refuses except `automod_status` and `automod_abort` ([[automod]]) |
 | `skills` | 2 | the skill library ([[skills]]) |
 | `http_tools` | 3 | web search, fetch and raw requests (§9) |
+| `watches` | 6 | topic watches Alan creates from chat: a thin surface over `app/watches.py`, the registry the `watch` worker source runs ([[assistant]]) |
 | `thunderbird` | 49 | mail (34), calendar (7), to-dos (3), contacts (5), through a Node bridge over stdio. Zero tools, and still `ok`, when Thunderbird is not running. The proxy rewrites the bridge's prose, never its schema structure: bridge function names become Lloyd's, and repeated or long parameter text is replaced (`PARAM_DESCRIPTION_OVERRIDES`). Both are keyed on `TOOL_NAME_MAP`, and all 49 names the bridge exports are keys of it as of #4433 — the nine that used to arrive outside the map came through as `tb_*`, un-renamed, un-annotated and un-rewritten, which is why the map is now snapshotted by a test rather than by a `list_tools` warning nobody read |
+| `reminders` | 4 | "remind me Friday at 3": set, list, cancel and snooze rows in `app/reminders.py`'s store; the backend's assistant loop fires them through `app.delivery`, independent of the worker pool ([[assistant]]). Mounted at the end of `agent_mcp/main.py` (line anchors), on both surfaces; a background session may hold 5 pending and touch only its own |
 
 ### Every tool
 
@@ -715,6 +720,16 @@ shown. `†` marks a hint set by the module itself rather than the table (see §
 | `djev_decide` | RO | `state`, `questions` | Typed questions (yes/no, one-of-N, ordered scale) about one text, in under a second. Compact result by default, `verbose` for every diagnostic |
 | `djev_status` | RO | — | Enabled, reachable, per-seam latency, shadow queue, per-schema floors and gate status |
 
+#### `errands` (5)
+
+| Tool | Properties | Required | Does |
+|---|---|---|---|
+| `errand_start` | FX | `goal` | Hand off multi-step work that may outlive the turn or need Alan mid-way; runs in its own background session |
+| `errand_list` | RO | — | List errands, optionally by status (`open` = queued, running, blocked) |
+| `errand_status` | RO | `id` | One errand in full: blocker, result, artifacts, events, grant scope, session id |
+| `errand_resume` | FX | `id`, `note` | Continue a blocked/failed/done errand in its own session with Alan's answer |
+| `errand_cancel` | FX | `id` | Cancel an open errand; a running turn is stopped |
+
 #### `facts` (7)
 
 | Tool | Properties | Required | Does |
@@ -785,6 +800,19 @@ re-implements the caps.
 |---|---|---|---|
 | `recall_observation` | RO | `id` | Return the whole text of a tool result that context pressure replaced with an observation stub, by the id the stub prints. Only ids from this session's own stubs resolve (#1481). Advertised only to a turn whose relief writes those stubs, which is why a turn that never saw a stub cannot call it |
 
+#### `personal` (8)
+
+| Tool | Properties | Required | Does |
+|---|---|---|---|
+| `commitment_add` | FX | `text` | Record a promise, deadline or reminder Alan states — his, one he gives Lloyd, or someone else's — with owner, counterparty and due date. An open restatement is not written twice |
+| `commitment_list` | RO | — | Commitments, soonest due first; open by default, filter by status, owner, `due_within_days` |
+| `commitment_update` | FX | `id` | Change a commitment's text, due date (`""` clears it), owner, counterparty or status |
+| `commitment_done` | FX | `id` | Close a commitment as done, or `dropped: true` |
+| `person_get` | RO | `name` | One person by name, alias or unique first name: relation, birthday, notes, last contact |
+| `person_upsert` | FX | `name` | Create or merge a person; aliases union, `note` appends |
+| `routine_add` | FX | `text` | Record a recurring thing with a computable rule (weekdays, every N days from an anchor, or a day of the month) |
+| `routine_list` | RO | — | Active routines, each marked `due_today` |
+
 #### `research` (5)
 
 | Tool | Properties | Required | Does |
@@ -824,6 +852,28 @@ re-implements the caps.
 | `http_search` | RO OW | `query` | Web search (DuckDuckGo) |
 | `http_fetch` | RO OW | `url` | Fetch a public page (or PDF) as markdown or text. GET only; private hosts refused |
 | `http_request` | OW RX | `method`, `url` | Raw request, any verb, headers and body. Private hosts refused except loopback |
+
+#### `reminders` (4)
+
+| Tool | Properties | Required | Does |
+|---|---|---|---|
+| `reminder_set` | FX | `text`, `due` | Store a reminder for Alan at an ISO-8601 time (naive = his local zone), optionally recurring (`daily`/`weekdays`/`weekly`/`monthly`) and with an urgency; a past or unparseable time is refused with the current time |
+| `reminder_list` | RO | — | Reminders by status (default pending, soonest first) with ids and local due times |
+| `reminder_cancel` | ID | `id` | Cancel a reminder; a background session only one it set |
+| `reminder_snooze` | ID | `id`, `until` | Move a pending or already-fired reminder to a new time |
+
+#### `watches` (6)
+
+Topic watches ([[assistant]] "Topic watches"); the four mutators are `CHAT_ONLY`.
+
+| Tool | Properties | Required | Does |
+|---|---|---|---|
+| `watch_create` | FX | `topic` | Create a recurring topic or page watch with an end date; refuses a second live watch on the same topic |
+| `watch_list` | RO | — | Live watches (or all) with cadence, end date, next due and last run |
+| `watch_update` | ID | `id` | Change a watch's brief, queries, urls, cadence, run time, notify or end date; a new `until` revives an ended one |
+| `watch_stop` | ID | `id` | Stop a watch for good |
+| `watch_run_now` | ID | `id` | Flag a watch to run on the source's next tick |
+| `watch_report` | RO | `id` | A watch's recent runs, with the new items and their links |
 
 #### `thunderbird` (49)
 
@@ -932,7 +982,7 @@ comparison against a real box's two files.
   In config.yaml today: nineteen — the four `discord_*` tools and the fifteen
   Thunderbird mail verbs, `email_delete` and `email_empty_trash` among them, tracked
   since `abd0df13` (#3128, #3382) so a rebuild with no override file does not boot
-  mail mutation. A chat turn resolves to 137 tools (the 158 of the intro, minus the
+  mail mutation. A chat turn resolves to 160 tools (the 181 of the intro, minus the
   internal drain, minus the conditional `recall_observation`, minus the nineteen),
   and `tests/test_tools_md_inventory_parity.py` recomputes that figure from the
   served surface and config.yaml. `tests/test_tool_overrides.py::test_config_yaml_tracks_every_mail_mutator`

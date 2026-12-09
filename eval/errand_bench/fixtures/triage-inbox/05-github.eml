@@ -1,0 +1,6 @@
+From: GitHub <notifications@github.example>
+To: alan@example.net
+Date: Sun, 06 Dec 2026 14:02:09 -0800
+Subject: [example/raven] New release v0.9.1
+
+raven v0.9.1 is out: faster PE loading, 486 tests. No action required.

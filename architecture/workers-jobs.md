@@ -20,26 +20,26 @@ chain and the morning triage are all autonomy *task files* that reach the pool
 through the single `scheduled-task` source — [[autonomy]] is that mechanism
 and [[autonomy-jobs]] is what each of those jobs is for, not this document.
 
-The seventeen are grouped here by **what they are for**, not by priority, because
+The nineteen are grouped here by **what they are for**, not by priority, because
 the families share more than the members do:
 
 | § | family | sources | what it is for |
 |---|---|---|---|
-| §3 | **dispatch** | `scheduled-task` | one door onto the autonomy fleet |
+| §3 | **dispatch** | `scheduled-task`, `errand` | one door onto the autonomy fleet; one onto Alan's errands |
 | §4 | **self-mod** | `arch-review`, `backlog-cluster`, `board-steward`, `owed-check`, `autotriage`, `autocode`, `automod-regression`, `autoresearch`, `frontend-probe-canary`, `fitness` | change Lloyd's own code, behind a gate, and measure what that did |
-| §5 | **intake** | `youtube-digest`, `deep-research` | turn outside text into vault knowledge |
+| §5 | **intake** | `youtube-digest`, `deep-research`, `watch` | turn outside text into vault knowledge |
 | §6 | **mining** | `session-distill`, `bench-mine`, `failure-ledger`, `cost-investigate` | turn Lloyd's own exhaust into staged notes, and into dated failure issues |
 
-§1's roster is the other view — the same seventeen in priority order, which is
+§1's roster is the other view — the same nineteen in priority order, which is
 the order the pool considers them.
 
 ---
 
 ## 1. The roster
 
-Seventeen sources are registered.
+Nineteen sources are registered.
 
-All seventeen have a block under `workers.sources`, and as of 2026-12-06 one is
+All nineteen have a block under `workers.sources`, and as of 2026-12-06 one is
 registered-but-off: `failure-ledger`, whose delete-or-keep review closed unmet (#4931,
 `workers.sources.failure-ledger.enabled: false`, and see §6's last entry). Before it,
 none had been registered-but-off since 2026-11-23, when `fitness` was the last to ship
@@ -67,8 +67,10 @@ the parser as the count sentence being gone.
 | source | family | prio | cadence | inflight | turn path | KV-gated | IV | on |
 |---|---|---|---|---|---|---|---|---|
 | `scheduled-task` | dispatch | 10–70 | 60 s | 2 | `run_query` direct, recorded | no | per task | yes |
+| `errand` | dispatch | **25** | 30 s poll | 1 | session (one per errand, reused) | no | **on** | yes |
 | `autocode` | self-mod | 40 | 900 s | 2 | session | **yes** | **on** | yes |
 | `youtube-digest` | intake | **45** | 300 s | 1 | session | no | off | yes |
+| `watch` | intake | 50 | 120 s poll; each watch daily at its `run_at` (06:30) or every N h | 1 | session | **yes** | **on** | yes |
 | `autotriage` | self-mod | 55 | 900 s | 1 | session | **yes** | **on** | yes |
 | `autoresearch` | self-mod | 60 | 14400 s | 1 | own script | no | — | **yes** |
 | `arch-review` | self-mod | **62** | 1800 s | 1 | session | **yes** | off | yes |
@@ -86,9 +88,9 @@ the parser as the count sentence being gone.
 
 **KV-gated** is `LONG_LIVED = True`: tens of iterations each re-submitting a
 100–200k context, so the pool will not *claim* one while the primary's
-one-minute median KV usage is over `workers.kv_gate.max_kv_usage` (0.60). Ten
-sources declare the attribute — `True` on the five long-session turns
-(`autocode`, `autotriage`, `arch-review`, `deep-research`, `owed-check`) and on
+one-minute median KV usage is over `workers.kv_gate.max_kv_usage` (0.60). Eleven
+sources declare the attribute — `True` on the six long-session turns
+(`autocode`, `autotriage`, `arch-review`, `deep-research`, `owed-check`, `watch`) and on
 `fitness`, which holds no session but runs up to an hour of engine benches,
 `False` explicitly on `backlog-cluster`, `board-steward`, `failure-ledger`
 and `frontend-probe-canary`.
@@ -98,7 +100,7 @@ meaningful only on a source that runs through `run_prompt_in_session`, because
 the observer is wired in `app/routers/messages.py` and nowhere else.
 `/api/workers/health` reports it tri-state for exactly that reason. Session
 sources set the key explicitly — `true` on `autocode` and `autotriage` since
-2026-09-25, `false` on the rest — and a session source with no key
+2026-09-25 and on `watch` since it shipped (2026-12-09), `false` on the rest — and a session source with no key
 reads as off too: `source_inner_voice` falls back to False since #1015, when
 `board-steward` shipped unkeyed and was observed by nobody's decision.
 `tests/test_background_inner_voice.py` discovers the session sources from
@@ -409,6 +411,26 @@ alert. Pinned by `tests/test_guardian_pool_watch.py` (#1747).
 Long version: [[autonomy]] for the mechanism, [[autonomy-jobs]] for the 45
 jobs it dispatches — the reflection chain, trace2skill, the graph chain, vault
 hygiene, inbound signal.
+
+### `errand` — one of Alan's errands, worked in its own session
+
+Added 2026-12-09 (`workers/sources/errand.py`; the store is `app/errands.py`, the
+chat tools `agent_mcp/errands.py`; the long version is [[assistant]] "Errands").
+**Wakes** every 30 s: `enqueue_if_due` queues one row per `queued` errand whose
+`not_before` has passed (`dedup_key errand:<id>`, so a live row coalesces) and sends
+the single reminder a `blocked` errand gets after `remind_after_seconds`. **Runs**
+one turn through `run_prompt_in_session` in the errand's OWN session — minted on
+the first run, passed as `session_id=` on every later one, so the transcript and the
+TodoWrite list survive a block, a resume and a timeout — at priority 25, not
+KV-gated (`LONG_LIVED = False`: a person is waiting), `max_turns` 200 inside a
+7200 s cap, Inner Voice on. **Writes** the verdict (`final_schema`, `ERRAND:` block
+as the regex fallback) to the store and tells Alan through `app.delivery`: `done`
+normal, `blocked` high with the exact ask, `failed` normal. A grant refusal in the
+run's session that the model did not report becomes `blocked` naming the tool and a
+grant line for `worker:errand:<id>` — a scope that covers that errand only. A run cut
+off by `max_turns`, its wall clock or a silent engine is re-queued into the same
+session; `max_attempts` (3) such runs without new input from Alan fail it. A landing
+drain releases the claim without spending the run.
 
 ---
 
@@ -1420,6 +1442,52 @@ Two accounting limits, both noted because they live somewhere nobody would look:
 
 The registry it drains, its seven states and the two producers that fill it:
 [[research-pipeline]].
+
+### `watch` — one topic watch Alan asked for, new items only
+
+**Wakes** every 120 s (`interval_seconds`) and reads one SQLite file,
+`app.paths.WATCHES_DB`, through `app/watches.py` — the registry's only writer, which
+the chat tools (`agent_mcp/watches.py`) and the CLI (`python -m app.watches`) also call.
+Each tick ends every live watch past its `until` (one `low` delivery, "say 'extend' to
+keep it") and enqueues each due watch as its own job, keyed `watch:<id>`. A daily or
+weekly watch is due at its local `run_at` (06:30 by default), an "every N h" one N hours
+after its last run, a new one at once, and one asked for by `watch_run_now` on the next
+tick. `daily_max_runs` (24) bounds model sessions per local day across all watches.
+**Executes** one session per `kind: topic` watch, Inner Voice on — Alan's own request,
+run where he can watch it.
+
+- **The split is the design, and the model does the judging only.** The turn searches
+  (`http_search`) and reads (`http_fetch`) and answers `{new_items, summary, searched}`
+  through the finalizer (`RESULT_SCHEMA`, with a `WATCH_RESULT:` block as the fallback).
+  Dedupe, grounding, the note and the delivery are Python, after the turn.
+- **Every kept item carries a URL the session saw.** `watches.grounded_urls` reads the
+  session's transcript — inline tool results and their `<persisted-output>` spill
+  files — and collects every URL an `http_search` result named or an `http_fetch`
+  fetched or returned; an errored result contributes nothing. `filter_items` drops an
+  item whose normalised URL is not in that set (`ungrounded`), was reported before
+  (`seen`: the URL, or a title hash for a title distinctive enough to dedupe on), is
+  repeated in the batch, or reads instruction-shaped to `_vault_write_scan`; every
+  drop is on the run row with its reason. This is `domain-research`'s lesson (142 notes
+  from memory, 5 citing any URL) made a check rather than a prompt sentence.
+- **The note is written through `vault_write`'s own handler** (`agent_mcp.vault._vault_write`,
+  in process): one dated section appended per run that kept anything, to
+  `knowledge/watches/<slug>.md` (`notes_dir`), created with `type: notes` front matter
+  on first use — the lane every vault guard sits on, never a raw file write.
+- **Delivery only when something is new**: `app.delivery.deliver("<topic>: N new", …,
+  key="watch:<id>:<date>")` at the watch's `notify` urgency — `note` (default) is
+  `low`, note-only and silent; `desk` is `normal`; `phone` is `high`.
+- **`kind: page`** is monitor mode (#5029): `autonomy_monitor.fetch_url_sync` per URL,
+  text extracted and hashed; a session runs only when a hash moved, is handed the capped
+  diff, and says whether it matters. The new hashes are saved after that session
+  succeeds, so a failed run is shown the same change again.
+- **Envelope**: `SOURCE_CAPABILITIES["watch"]` is `WEB_READ` + `TURN_STATE` — four tools
+  — and `watch` is in `UNTRUSTED_INGEST_SOURCES`. It writes nothing itself.
+- **Retries live in the registry**: a failed run backs off `retry_backoff_seconds` × the
+  failure count, and the third consecutive failure forfeits that cycle. A `DrainActive`
+  is not a failure; the watch stays due.
+
+The long version — why a watch is not an autonomy task, the tools, the CLI — is
+[[assistant]] "Topic watches".
 
 ---
 

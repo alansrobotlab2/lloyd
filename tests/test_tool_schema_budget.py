@@ -35,7 +35,13 @@ from app.harness.tool_schema import add_summary_param, build_tool_list
 #: Measured 31,025 on 2026-09-24 (105 tools on the chat surface, Thunderbird
 #: excluded). Raise it on purpose, with the new figure, when a tool surface
 #: is deliberately grown; do not raise it to make a red run go green.
-FULL_SCHEMA_TOKEN_CEILING = 33_000
+#: 2026-12-09: raised on purpose for the five durable-errand tools
+#: (`agent_mcp/errands.py`, ~500 tokens; architecture/assistant.md "Errands"),
+#: measured 33,040 over 112 tools with them, against 33,000.
+# 2026-12-09 combined: reminders, personal, errands and watches together measured
+# 37,279 over 130 tools on the integrated tree (each package alone fit under 33,600),
+# trigger clauses ("Use when ...") included so #641's guidance floor holds.
+FULL_SCHEMA_TOKEN_CEILING = 37_350
 
 #: Below this the pool is broken, not lean — an empty discovery must not pass
 #: a ceiling test (see "An empty tool pool is the worst failure" in CLAUDE.md).

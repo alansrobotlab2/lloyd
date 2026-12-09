@@ -1338,7 +1338,7 @@ GATE_ARM_POINTS: tuple[str, ...] = (
     # `hooks=GRANT_HOOKS`), so its turn can address a sender tool and the roster
     # is where that gets recorded. The reason it is armed is the reason a
     # diagnosis turn needs arming: its output is a root cause stated to Alan.
-    "eval/diagnosis_fanout_replay.py",
+    "eval/diagnosis_fanout_replay.py", "eval/run_errand_bench.py",  # errand bench: sandboxed live turns (2026-12-09)
 )
 
 #: Which dispatch files are outside the roster because their turns cannot reach a

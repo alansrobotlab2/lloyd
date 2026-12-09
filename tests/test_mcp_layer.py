@@ -1251,7 +1251,46 @@ RETIRED_TOOLS = frozenset({
 # field is dead weight and the arm should be retired rather than the figure re-argued.
 # Measured 22,577 over 107 tools, so headroom is 23 tokens where it was 5 at base: the
 # ratchet is looser by 18 tokens and not by the 100 the field could have cost.
-INTERNAL_CATALOG_TOKEN_CEILING = 22_600
+#
+# 2026-12-09, raised on purpose for a deliberately grown surface: the four
+# `reminder_*` tools (`agent_mcp/reminders.py`, `architecture/assistant.md`) —
+# "remind me Friday at 3" had no tool at all. Their descriptions were cut from ~650
+# to ~450 estimated tokens first (the relative-time rule is stated once, on
+# `reminder_set`, and `reminder_snooze` points at it); what is left is mostly the
+# JSON frame of four schemas, which no prose cut reaches. Measured 23,045 over 111
+# tools; the ceiling keeps the same ~25-token ratchet it had.
+#
+# 2026-12-09, the personal store: `agent_mcp/personal.py` adds eight tools
+# (commitments, people, routines) — 1,094 tokens measured, 23,671 over 115 tools on its own branch.
+# Raised, not paid for from other descriptions: they are a new capability, not a
+# rewording, and every one is in `annotations.CHAT_ONLY`, so a worker turn — the
+# bulk of engine traffic — is never shown them; this box prices them as if it were.
+# Their descriptions are already at the floor `test_tool_descriptions_are_useful`
+# holds (60 chars) for the two list tools. Headroom stays ~30 tokens.
+#
+# 2026-12-09, durable errands (`agent_mcp/errands.py`, architecture/assistant.md
+# "Errands"): five chat-only tools Alan specified by name, ~504 estimated tokens after
+# their descriptions were cut to the routing sentence (errand_start says when to
+# delegate; the other four are one line each). Not paid from other tools' prose: this
+# is a deliberate surface growth, and the raise is the stated budget. Measured 23,081
+# over 112 tools; headroom 119.
+#
+# 2026-12-09, topic watches (`agent_mcp/watches.py`, six tools, ~863 estimated tokens):
+# a deliberate growth of the surface — the first chat-side capability of the personal-
+# assistant work (architecture/assistant.md) — and RAISED, not paid for, because there
+# were 23 tokens of headroom and no description left whose cut would not remove a
+# trigger clause. Kept as cheap as the shape allows: `watch_update` restates none of
+# `watch_create`'s field prose ("As in watch_create."), and the four mutators are
+# `CHAT_ONLY`, so a worker turn's catalog does not carry them at all. Measured 23,440
+# over 113 tools; the ceiling keeps the same ~60-token ratchet it had.
+#
+# Combined, all four 2026-12-09 surfaces above (reminders 4, personal 8, errands 5,
+# watches 6) measured 25,662 over 130 tools on the integrated tree, trigger clauses
+# included (#641 floor); the per-package
+# figures above were each measured on its own branch. The ceiling keeps the ~40-token
+# ratchet. Every tool here is Alan-facing; the personal/errand/watch mutators are
+# CHAT_ONLY, so worker turns do not pay for them.
+INTERNAL_CATALOG_TOKEN_CEILING = 25_700
 
 
 def test_retired_tools_stay_retired(names):

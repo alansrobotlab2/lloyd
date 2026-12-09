@@ -5776,7 +5776,7 @@ class Gate:
         one: nothing outside `RV.confirm_refusal`'s fail-closed reading can
         change a verdict, and an exception from the reader upholds the entry.
         """
-        from scripts.automod import review as RV
+        from scripts.automod import review as RV, secondary_reader as _SR
         # Normalised here as well as in `confirm_policy`: whatever that returns
         # — a state, a legacy bool, something unexpected — resolves to one of
         # the three states, and anything unrecognised is off.
@@ -5790,7 +5790,7 @@ class Gate:
         diff, truncated = RV.diff_text(self.worktree, self.base)
         reader = RV.confirm_reader(round_id=self.round_id, item_id=self.item_id,
                                    clauses=list(contract["clauses"]), diff=diff,
-                                   diff_truncated=truncated, run_grader_fn=run_grader_fn)
+                                   diff_truncated=truncated, run_grader_fn=run_grader_fn or _SR.confirm_engine_fn())
         verdict = RV.confirm_refusal(decision, plan, reader=reader)
         return {"policy_on": on, "mode": mode, **verdict,
                 "seconds": time.monotonic() - started}

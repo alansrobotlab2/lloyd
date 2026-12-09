@@ -8,6 +8,7 @@
   "board-steward",
   "cost-investigate",
   "deep-research",
+  "errand",
   "failure-ledger",
   "fitness",
   "frontend-probe-canary",
@@ -970,6 +971,134 @@
     "unreferenced_envelopes": []
    }
   },
+  "errand": {
+   "bash_held": true,
+   "co_present": true,
+   "declared": false,
+   "durable_writes": [
+    "Edit",
+    "Write",
+    "ambient_decide",
+    "autonomy_config_set",
+    "autonomy_run_task",
+    "autoresearch_rollback",
+    "backlog_write_task",
+    "browser_upload_files",
+    "calendar_create",
+    "contacts_create",
+    "email_display",
+    "email_forward",
+    "email_reply",
+    "email_save_draft",
+    "email_send",
+    "email_update",
+    "fact_add",
+    "fact_relate",
+    "fact_resolve_apply",
+    "grant_list",
+    "grant_revoke",
+    "memory_add",
+    "research_propose",
+    "session_inject_context",
+    "tasks_create",
+    "tb_batchGetMessageHeaders",
+    "tb_createVirtualFolder",
+    "tb_deleteVirtualFolder",
+    "tb_dryRunCompose",
+    "tb_getMessageHeaders",
+    "tb_listVirtualFolders",
+    "tb_refreshCalendar",
+    "tb_refreshFolder",
+    "tb_searchAttachments",
+    "vault_write"
+   ],
+   "egress_reads": [
+    "browser_click",
+    "browser_cookies",
+    "browser_drag",
+    "browser_evaluate",
+    "browser_fill",
+    "browser_navigate",
+    "browser_press",
+    "browser_screenshot",
+    "browser_scroll",
+    "browser_select",
+    "browser_snapshot",
+    "browser_tabs",
+    "browser_wait",
+    "http_fetch",
+    "http_request",
+    "http_search"
+   ],
+   "envelopes": {
+    "turn": {
+     "durable_writes": [
+      "Edit",
+      "Write",
+      "ambient_decide",
+      "autonomy_config_set",
+      "autonomy_run_task",
+      "autoresearch_rollback",
+      "backlog_write_task",
+      "browser_upload_files",
+      "calendar_create",
+      "contacts_create",
+      "email_display",
+      "email_forward",
+      "email_reply",
+      "email_save_draft",
+      "email_send",
+      "email_update",
+      "fact_add",
+      "fact_relate",
+      "fact_resolve_apply",
+      "grant_list",
+      "grant_revoke",
+      "memory_add",
+      "research_propose",
+      "session_inject_context",
+      "tasks_create",
+      "tb_batchGetMessageHeaders",
+      "tb_createVirtualFolder",
+      "tb_deleteVirtualFolder",
+      "tb_dryRunCompose",
+      "tb_getMessageHeaders",
+      "tb_listVirtualFolders",
+      "tb_refreshCalendar",
+      "tb_refreshFolder",
+      "tb_searchAttachments",
+      "vault_write"
+     ],
+     "egress_reads": [
+      "browser_click",
+      "browser_cookies",
+      "browser_drag",
+      "browser_evaluate",
+      "browser_fill",
+      "browser_navigate",
+      "browser_press",
+      "browser_screenshot",
+      "browser_scroll",
+      "browser_select",
+      "browser_snapshot",
+      "browser_tabs",
+      "browser_wait",
+      "http_fetch",
+      "http_request",
+      "http_search"
+     ],
+     "reachable": 129
+    }
+   },
+   "narrowing": {
+    "dispatch_sites": 1,
+    "envelopes": [],
+    "unmeasured_sites": [
+     "execute:turn#1"
+    ],
+    "unreferenced_envelopes": []
+   }
+  },
   "failure-ledger": {
    "bash_held": true,
    "co_present": true,
@@ -1546,6 +1675,32 @@
     "unreferenced_envelopes": []
    }
   },
+  "watch": {
+   "bash_held": false,
+   "co_present": false,
+   "declared": true,
+   "durable_writes": [],
+   "egress_reads": [
+    "http_fetch",
+    "http_search"
+   ],
+   "envelopes": {
+    "turn": {
+     "durable_writes": [],
+     "egress_reads": [
+      "http_fetch",
+      "http_search"
+     ],
+     "reachable": 4
+    }
+   },
+   "narrowing": {
+    "dispatch_sites": 1,
+    "envelopes": [],
+    "unmeasured_sites": [],
+    "unreferenced_envelopes": []
+   }
+  },
   "youtube-digest": {
    "bash_held": false,
    "co_present": true,
@@ -1618,6 +1773,7 @@
  "sources_with_unmeasured_narrowing": [
   "autotriage",
   "board-steward",
+  "errand",
   "owed-check"
  ],
  "untrusted_ingest_sources_with_unmeasured_bash": [

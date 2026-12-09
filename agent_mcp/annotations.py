@@ -62,8 +62,10 @@ READ_ONLY: frozenset[str] = frozenset({
     "autoresearch_status",
     # research_next is read-only by construction: it peeks, the worker claims.
     "research_list", "research_stats", "research_next",
+    # Topic watches (`agent_mcp/watches.py`): list and report read the registry.
+    "watch_list", "watch_report",
     # Mission control
-    "mc_get_state",
+    "mc_get_state", "commitment_list", "person_get", "routine_list",  # + personal store reads
     # Code graph. These may fill the graph cache (`<data root>/code-graph/`) on
     # first use, which is derived state and not part of the tree — and plan
     # mode is exactly when a blast-radius question needs answering, so
@@ -102,7 +104,7 @@ READ_ONLY: frozenset[str] = frozenset({
     # prefix is what makes `is_open_world` say so; unclassified, all nine of the
     # bridge's late arrivals served `openWorldHint=false` to every consumer.
     "email_message_headers", "email_message_headers_batch",
-    "email_attachment_search", "email_virtual_folders", "email_compose_dry_run",
+    "email_attachment_search", "email_virtual_folders", "email_compose_dry_run", "errand_list", "errand_status",
 })
 
 # ---------------------------------------------------------------------------
@@ -148,6 +150,8 @@ IDEMPOTENT: frozenset[str] = frozenset({
     "contacts_delete", "contacts_update",
     "tasks_update", "fact_invalidate",
     "research_complete",
+    # Setters on one watch row: a second identical call changes nothing more.
+    "watch_update", "watch_stop", "watch_run_now",
     "ide_open_file", "ide_open_folder", "ide_close_tab",
     "mc_navigate", "mc_close_modal",
     # Rebuilding an up-to-date graph writes the same graph again.
@@ -388,6 +392,14 @@ CHAT_ONLY: frozenset[str] = frozenset({
     "mc_get_state", "mc_navigate", "mc_close_modal",
     "ide_open_file", "ide_open_folder", "ide_close_tab",
     "grant_create", "grant_list", "grant_revoke",
+    # Alan's commitments, people and routines (`agent_mcp/personal.py`).
+    "commitment_add", "commitment_list", "commitment_update", "commitment_done",
+    "person_get", "person_upsert", "routine_add", "routine_list",
+    # Durable errands are Alan's to start and answer, never a worker turn's —
+    # an errand's own run included (agent_mcp/errands.py).
+    "errand_start", "errand_list", "errand_status", "errand_resume", "errand_cancel",
+    # A watch is a request a person makes; a background turn reads them, never starts one.
+    "watch_create", "watch_update", "watch_stop", "watch_run_now",
 })
 
 WORKER_ONLY: frozenset[str] = frozenset({
@@ -405,3 +417,16 @@ def hidden_on_surface(surface: str) -> frozenset[str]:
     if surface == SURFACE_CHAT:
         return WORKER_ONLY
     return frozenset()
+
+
+# ---------------------------------------------------------------------------
+# Reminders (`agent_mcp/reminders.py`). Appended rather than written into the
+# tables above because this file's line numbers are cited (`:55`, `:82`, `:84`,
+# `:110`, `:197`); every reader looks these names up at call time, so a rebind
+# here is the same table. `reminder_set` is deliberately in none of them: it
+# creates a row, so it is side-effecting (effect-ledgered in a worker scope,
+# blocked in plan mode). Cancel and snooze converge on the same state when
+# repeated; list observes.
+# ---------------------------------------------------------------------------
+READ_ONLY = READ_ONLY | frozenset({"reminder_list"})
+IDEMPOTENT = IDEMPOTENT | frozenset({"reminder_cancel", "reminder_snooze"})

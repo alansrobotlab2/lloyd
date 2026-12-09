@@ -733,7 +733,7 @@ calls, 121 and 231 KB) in two reps of three, and only the third went
 `Grep ^ANOMALY` → one targeted `Read` (3 calls, 3 KB). The other five traps are
 near their floor on this model; they are kept as regression tripwires.
 
-### The seven that run nightly, and the ones that do not
+### The nine that run nightly, and the ones that do not
 
 `eval/fitness/manifest.yaml` is the list. A bench is in it only if it cannot
 change the machine (sandboxed id, or no live tools), yields one 0..1 share with
@@ -750,10 +750,12 @@ marked which — until `fitness noise` has timed each bench once.
 | `refusal_detour` | refusal detour | `refusal_detour_baseline.py --since <30 d ago> --no-devset` | `all.same_effect_rate` (`all.measurable`) | down | 0 (offline) |
 | `skill_match` | skill match | `run_skill_match_eval.py` (lexical arm) | `arms.lexical.recall@5` (labelled turns) | up | 0 (offline) |
 | `skill_activation` | skill match | `run_skill_activation_eval.py` | `corpus.recall` (positives) | up | 0 (offline) |
+| `reply_approval` | serving Alan | `assistant_signals.py --since <30 d ago>` | `reply_approval.rate` (`reply_approval.rated`; none rated = no-value) | up | 0 (offline) |
+| `errand` | serving Alan | `run_errand_bench.py run` (12 errands, sandboxed) | `pass_rate` (`tasks`) | up | 20 (guess: 12 tasks at ≤150 s) |
 
-35 estimated engine minutes against a budget of 60; the loader refuses a
+55 estimated engine minutes against a budget of 60; the loader refuses a
 manifest whose `engine_minutes` add up to more than `budget_engine_minutes`.
-The manifest lists the three offline benches first: the nightly run stops
+The manifest lists the four offline benches first: the nightly run stops
 *starting* benches when its budget runs short, so whatever is last is what a
 slow night drops.
 

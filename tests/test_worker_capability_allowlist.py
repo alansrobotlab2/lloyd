@@ -47,6 +47,7 @@ import pytest
 import workers.sources.autotriage as autotriage
 import workers.sources.deep_research as deep_research
 import workers.sources.session_distill as session_distill
+import workers.sources.watch as watch_source
 import workers.sources.youtube_digest as youtube_digest
 from app.harness import guard_arm_matrix as gam
 from app.harness import capabilities as caps
@@ -68,7 +69,8 @@ FIXTURE = Path(__file__).parent / "fixtures" / "worker_capability_baseline.json"
 #: The sources the item names as untrusted-ingest: their turn's whole input is
 #: text somebody else wrote. Named here as well as in `capabilities` so that
 #: widening the fleet's most-protected list needs an edit in two files.
-UNTRUSTED = ("session-distill", "youtube-digest", "deep-research")
+#: `watch` (2026-12-09): a topic watch's whole input is the open web.
+UNTRUSTED = ("session-distill", "youtube-digest", "deep-research", "watch")
 
 #: The three names the acceptance clause singles out, one per family, each a
 #: tool whose whole job is mutating something outside this machine's filesystem.
@@ -100,6 +102,9 @@ JOBS_MUST_STILL_WORK = {
     "session-distill": ("fact_add", "Bash", "Read"),
     "youtube-digest": ("vault_write", "Write", "fact_add", "backlog_write_task"),
     "deep-research": ("vault_write", "fact_add", "http_fetch"),
+    # The watch turn writes nothing itself (Python writes the note after it);
+    # its job is the two web readers.
+    "watch": ("http_search", "http_fetch"),
     TRIAGE_SOURCE: ("backlog_write_task", "Read", "Bash"),
 }
 
@@ -113,6 +118,7 @@ SOURCE_MODULES = {
     "session-distill": session_distill,
     "youtube-digest": youtube_digest,
     "deep-research": deep_research,
+    "watch": watch_source,
     # #2671. `autotriage` has no module-level `DISALLOWED`: its single-item and
     # group paths pass no `extra_disallowed` at all, so the `getattr` below
     # compiles exactly what those two turn shapes ship. Its third path narrows
@@ -1838,7 +1844,10 @@ CO_PRESENT_AT_2026_10_23 = frozenset({
     "arch-review", "autocode", "automod-regression", "autoresearch",
     "backlog-cluster", "board-steward", "cost-investigate", "deep-research",
     "failure-ledger", "frontend-probe-canary", "owed-check", "scheduled-task",
-    "youtube-digest", "fitness"})  # fitness: 2026-11-22, undeclared, subprocess-only, no model turn
+    "youtube-digest", "fitness",  # fitness: 2026-11-22, undeclared, subprocess-only, no model turn
+    # errand: 2026-12-09, undeclared like scheduled-task — Alan's own multi-step work,
+    # which needs mail and the browser; bounded by the per-errand grant scope.
+    "errand"})
 
 #: How many verb families the recording node commits. The corpus measured at
 #: triage was 720 Bash commands in 111 transcripts across 180 families, so a
@@ -2916,8 +2925,9 @@ async def test_the_reverted_video_turn_is_co_present_by_decision_and_the_report_
                       if s != youtube_digest.NAME], (
         f"the live list of unsplit co-present sources disagrees with the report: "
         f"live={others}")
-    assert len(others) == 13, (  # 12 until 2026-11-22, when `fitness` registered undeclared
-        f"expected the 13 co-present sources left unsplit, got {len(others)}: "
+    # 12 until 2026-11-22 (`fitness`), 13 until 2026-12-09 (`errand`), each registered undeclared
+    assert len(others) == 14, (
+        f"expected the 14 co-present sources left unsplit, got {len(others)}: "
         f"{others}")
     assert "deep-research" in others, (
         "deep-research holds browser_* beside vault_write/fact_add at triage and must "

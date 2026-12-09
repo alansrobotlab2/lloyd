@@ -571,3 +571,43 @@ RUN_PROVENANCE_DIR = PIPELINE_DIR / "run-provenance"
 # state, so it lives under the data root and never in the vault note or the tree.
 # Declared LAST for the same line-anchor reason as the two constants above.
 AUTONOMY_MONITOR_DIR = DATA_ROOT / "autonomy-monitor"
+# The personal-assistant triggers (`architecture/assistant.md`, "Reminders and event
+# triggers"): the reminder store, whose one writer is `app/reminders.py`, and the
+# event sources' seen/state store, whose one writer is `app/assistant_events.py`.
+# Both modules create the directory on first open, so neither is in
+# `RUNTIME_STATE_DIRS`. Declared LAST because this file's line numbers are anchors.
+ASSISTANT_DIR = DATA_ROOT / "assistant"
+REMINDERS_DB = ASSISTANT_DIR / "reminders.sqlite"
+ASSISTANT_EVENTS_DB = ASSISTANT_DIR / "events.sqlite"
+# The personal store (commitments, people, routines): one SQLite file whose only
+# writer is `app/personal_store.py`, which creates the directory on first open.
+# Runtime data about Alan, so it lives under the data root and never in the tree or
+# the vault. Declared LAST for the same line-anchor reason as the constants above.
+PERSONAL_DB = DATA_ROOT / "personal" / "personal.sqlite"
+# The errand bench (`eval/run_errand_bench.py`): one `run-<stamp>.json` per live run
+# (rows + summary) and `stage/<run>/<task>/`, the per-run copy of each task's fixture
+# that the sandboxed turn reads — under the data root rather than /tmp because the
+# bench sandbox gives Bash a fresh empty /tmp. The runner creates and removes its own
+# stage directory; nothing else writes here. Declared LAST for the line-anchor reason
+# above.
+EVAL_ERRAND_DIR = DATA_ROOT / "eval" / "errand-bench"
+# The assistant signals report (`eval/assistant_signals.py`): one dated JSON per run —
+# per-week sessions, user turns, reply thumbs, cancelled turns, Inner Voice injections
+# and reopened tasks over Alan's chat sessions only. Report-only.
+ASSISTANT_SIGNALS_DIR = DATA_ROOT / "eval" / "assistant-signals"
+# Session-distill → backlog filings (`workers/sources/_distill_filing.py`): one JSONL row
+# per decision — filed (with the item id), merged into an open item, or held and why.
+# Its one writer is that module, which also reads it back for the per-day cap.
+DISTILL_FILINGS_LOG = PIPELINE_DIR / "session-distill" / "filings.jsonl"
+# Durable errands (`app/errands.py`): one JSON store of the multi-step jobs Alan
+# hands Lloyd in chat, each worked by the `errand` worker source in its own visible
+# session. `app.errands` is its one writer and creates the directory on first write,
+# so it is not in `RUNTIME_STATE_DIRS`. Declared LAST for the line-anchor reason above.
+ERRANDS_DIR = DATA_ROOT / "errands"
+# Topic watches (`app/watches.py`): the registry of short-lived recurring watches
+# Alan creates from chat ("keep an eye on X"), the items each one has already
+# reported, and its run history — one SQLite file, written only by that module.
+# Runtime state, so under the data root; the dated digest a run produces goes to
+# the vault note the module names, never here. Declared LAST for the same
+# line-anchor reason as the constants above.
+WATCHES_DB = DATA_ROOT / "watches" / "watches.db"

@@ -636,7 +636,7 @@ def scope_context(effect_scope: str = "") -> dict:
     effect = effect_scope or _effect_scope()
     source, item_id = _split_effect(effect)
     task_id = _task_id_for_item(item_id) if source == "scheduled-task" else ""
-    payload = {"task_id": task_id} if task_id else {}
+    payload = {"task_id": task_id} if task_id else _errand_payload(source, item_id)
     return {
         "effect_scope": effect,
         "scope": grant_scope_for_source(source, payload) if source else "",
@@ -1829,3 +1829,27 @@ def _floored_addr(parsed) -> bool:
     if mapped is not None:
         return _floored_addr(mapped)
     return parsed.version == 4 and parsed in _SHARED_ADDRESS_SPACE
+
+
+# ── errands (appended; `scope_context` calls this for an `errand` row) ──────
+
+def _errand_payload(source: str, item_id: str) -> dict:
+    """`{"errand_id": …}` for an `errand` queue row, so `scope_context` derives the
+    same `worker:errand:<id>` scope the pool binds (`grant_scope_for_source`): a
+    destination grant Alan mints for one errand is then readable on this side too.
+    Any other source, or an unreadable row, gets `{}` — the source-wide scope."""
+    if source != "errand" or not str(item_id).isdigit():
+        return {}
+    conn = _connect(create=False)
+    if conn is None:
+        return {}
+    try:
+        row = conn.execute("SELECT payload_json FROM queue WHERE id=?",
+                           (int(item_id),)).fetchone()
+        payload = json.loads(row[0]) if row and row[0] else {}
+    except (sqlite3.Error, ValueError, TypeError):
+        return {}
+    finally:
+        conn.close()
+    errand_id = payload.get("errand_id") if isinstance(payload, dict) else None
+    return {"errand_id": errand_id} if errand_id is not None else {}

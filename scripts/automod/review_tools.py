@@ -696,7 +696,7 @@ def main(argv=None) -> int:
                              "reader would have overturned. Runs no model unless --engine "
                              "grader, and appends nothing to any store.")
     rc.add_argument("--since", default=None, help="ISO time; naive means UTC. Default: all rows")
-    rc.add_argument("--engine", default="none", choices=["none", "grader"],
+    rc.add_argument("--engine", default="none", choices=["none", "grader", "secondary"],
                     help="`none` counts which recorded blocks WOULD be put to the second "
                          "reader and judges none of them; `grader` asks the live grader once "
                          "per offered entry (that is the owed check on #1903, not CI)")
@@ -800,8 +800,8 @@ def main(argv=None) -> int:
         return 0
     if args.cmd == "replay-confirm":
         out = replay_confirm(since_ts=(_since_ts(args.since) if args.since else 0.0),
-                             reader_factory=(live_replay_reader
-                                             if args.engine == "grader" else None),
+                             reader_factory=(_replay_reader_for(args.engine)
+                                             if args.engine != "none" else None),
                              limit=args.limit)
         if args.json:
             print(json.dumps(out, indent=2, default=str))
@@ -846,6 +846,18 @@ def main(argv=None) -> int:
             print(f"{out['approximated_clauses']} clause(s) approximated — {out['note']}")
         return 0
     return 2
+
+
+
+def _replay_reader_for(engine: str):
+    """`replay-confirm --engine`: `grader` re-asks the grader (same weights);
+    `secondary` asks the Qwen4 secondary (`scripts/automod/secondary_reader.py`).
+    Appended last because this module's line numbers are cited."""
+    if engine == "secondary":
+        from functools import partial
+        from scripts.automod.secondary_reader import secondary_grader_fn
+        return partial(live_replay_reader, run_grader_fn=secondary_grader_fn)
+    return live_replay_reader
 
 
 if __name__ == "__main__":

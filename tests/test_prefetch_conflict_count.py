@@ -118,18 +118,20 @@ def test_the_two_rendered_line_formats_both_parse_including_their_variants():
     carried-semantic-hit variant of the meta and a vault hit with no `file:` key."""
     items = P.parse_items(block(
         facts("- [Voice Pipeline] Barge-in is ON since 2026-09-24 (confidence: 0.9)",
-              "- [djev] No confidence suffix at all"),
+              "- [djev] No confidence suffix at all",
+              "- [Dated] A dated line keeps its value (2026-11-30, conf 0.95)"),
         vault("- **X** (score: 1.00, file: backlog/12-x.md, line: 52): excerpt one",
               "- **Y** (score: 0.50, semantic hit from the previous turn's query): excerpt two",
               "- **Z** (score: 0.40): excerpt three")))
-    assert [i.section for i in items] == ["facts", "facts", "vault-context",
+    assert [i.section for i in items] == ["facts", "facts", "facts", "vault-context",
                                           "vault-context", "vault-context"]
     assert items[0].entity == "Voice Pipeline"
     assert items[0].value == "barge-in is on since 2026-09-24"     # confidence stripped
     assert items[1].value == "no confidence suffix at all"
-    assert items[2].source == "backlog/12-x.md"
-    assert items[3].source == "Y"              # no file: key -> the title is the source
-    assert items[4].value == "excerpt three"
+    assert items[2].value == "a dated line keeps its value"       # date + conf stripped
+    assert items[3].source == "backlog/12-x.md"
+    assert items[4].source == "Y"              # no file: key -> the title is the source
+    assert items[5].value == "excerpt three"
     assert P.parse_items(block(facts("- not a fact line"), vault("plain prose"))) == []
     assert P.turn_report(block("<facts>\n</facts>"))["has_prefetch"] is False
 

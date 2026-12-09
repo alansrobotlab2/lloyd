@@ -51,7 +51,7 @@ _SUBLIMINAL_SOURCE_TAGS = (
     ("vault",    "<vault-context>"),
     ("sessions", "<recent-sessions>"),
     ("hint",     "<skill-hint>"),
-    ("ide",      "<ide_state>"),
+    ("ide",      "<ide_state>"), ("loops",    "<open_loops>"),
     ("state",    "<session_state>"),
     ("memory_delta", "<memory_delta>"),
 )

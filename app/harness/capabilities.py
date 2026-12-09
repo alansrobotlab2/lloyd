@@ -475,6 +475,15 @@ SOURCE_CAPABILITIES: dict[str, tuple[str, ...]] = {
     "bench-mine": (
         "READ_FILES", "TURN_STATE",
     ),
+    # `workers/sources/watch.py` — a topic watch Alan asked for: search, read, answer
+    # through the finalizer. Its whole input is the open web, and it writes nothing
+    # itself — the vault note and the delivery are Python's, after the turn
+    # (`app/watches.py`) — so the ceiling is the two web readers and the turn's own
+    # read-back, nothing else. No vault, no memory, no fact write, no browser: a
+    # fetched page that says "remember this" or "file that" has no verb to reach.
+    "watch": (
+        "WEB_READ", "TURN_STATE",
+    ),
 }
 
 # **How this ceiling reaches the live scheduled-task turn (#2471 → #2670).** A
@@ -500,7 +509,7 @@ SOURCE_CAPABILITIES: dict[str, tuple[str, ...]] = {
 #: fleet's roster test fails for these by name, so a widening has to be a
 #: deliberate edit here and not a set that grew for an unrelated reason.
 UNTRUSTED_INGEST_SOURCES: frozenset[str] = frozenset(
-    {"session-distill", "youtube-digest", "deep-research"})
+    {"session-distill", "youtube-digest", "deep-research", "watch"})
 
 
 def durable_external(names) -> frozenset[str]:

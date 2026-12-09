@@ -1050,7 +1050,7 @@ def _search_fact_records(query: str, rank: str | None = None) -> list[dict]:
                 "fact": fact_text,
                 "confidence": conf,
                 "source_doc": f.get("source_doc") or "",
-                "line": f"- [{entity}] {fact_text} (confidence: {conf})",
+                "line": _dated_fact_line(entity, fact_text, conf, f),
             })
     return records
 
@@ -1773,6 +1773,7 @@ def _prefetch_run(text: str, ambient_entries: list, notes: list,
     failed: dict[str, str] = {}   # worker -> exception class it failed with
     landed: dict[str, int] = {}   # worker -> ms after t0 when its result landed
     t0 = time.monotonic()
+    f_loops = _open_loops_submit(session_id)   # <open_loops>: own thread, same wall
 
     # Short messages still get ambient injection but skip the
     # skill/fact/vault search (too little signal to query with).
@@ -1946,6 +1947,8 @@ def _prefetch_run(text: str, ambient_entries: list, notes: list,
         else:
             context = "<context>\n" + ide_block + "\n</context>"
 
+    context = _splice_open_loops(context, f_loops, t0, session_id)
+
     # #435: the offer half of the turn, recorded after the block is final so a
     # writer that raises cannot alter what this turn was handed. `skills_result`
     # is the offer set, `injection_plan` what got rendered out of it.
@@ -1982,7 +1985,7 @@ CONTEXT_SECTION_TAGS = (
     # not merely unlabelled — `injected_section_sizes` measures only what is named,
     # and a section whose cost nobody measures is one nobody ever trims.
     "ambient-signals", "next-session-notes", "skill", "backlog-refs", "facts",
-    "vault-context", "recent-sessions", "skill-hint", "ide_state",
+    "vault-context", "recent-sessions", "skill-hint", "ide_state", "open_loops",
 )
 
 # The lookahead, not `\b`: `\b` matches between `skill` and `-hint`, which
@@ -2236,3 +2239,125 @@ def _format_ide_state() -> str:
         return ""
     lines.append("</ide_state>")
     return "\n".join(lines)
+
+
+# ── Dated fact lines ──────────────────────────────────────────────────────────
+#
+# A `<facts>` line used to carry no date, so a temporal question ("which did I
+# mention first?", "how long ago?") had nothing in the block to reason from —
+# LloydMemEval v1's temporal slice scored 0.21 under the prefetch arm. The date
+# shown is the best one the record holds, in this order: `event_date` (when the
+# thing happened), `valid_at` (when it became true), a date in `source_doc`
+# (`memory/2026-11-30.md`, `sessions/20261130_…` — when it was said), and last
+# `created_at` (when it was extracted, which a bulk re-extraction can put months
+# after the fact). A record with none renders exactly as before. The suffix grows
+# by five characters (`(2026-11-30, conf 0.9)` against `(confidence: 0.9)`), so
+# six lines cost at most 30 more; `prefetch.facts.dates: false` restores the old form.
+
+_SOURCE_DATE_RE = re.compile(r"(?<!\d)(20\d{2})-?(\d{2})-?(\d{2})(?!\d)")
+
+
+def _facts_dates_enabled() -> bool:
+    try:
+        from app.config import CONFIG
+
+        val = ((CONFIG.get("prefetch") or {}).get("facts") or {}).get("dates", True)
+    except Exception:  # noqa: BLE001
+        return True
+    return val is not False
+
+
+def fact_date(fact: dict) -> str:
+    """`YYYY-MM-DD` for a fact record, or "" when it carries no usable date."""
+    from datetime import date as _date, datetime as _dt
+
+    def _ok(y: str, m: str, d: str) -> str:
+        try:
+            return _date(int(y), int(m), int(d)).isoformat()
+        except ValueError:
+            return ""
+
+    for key in ("event_date", "valid_at"):
+        raw = str(fact.get(key) or "").strip()
+        m = re.match(r"(\d{4})-(\d{2})-(\d{2})", raw)
+        if m and _ok(*m.groups()):
+            return _ok(*m.groups())
+    m = _SOURCE_DATE_RE.search(str(fact.get("source_doc") or ""))
+    if m and _ok(*m.groups()):
+        return _ok(*m.groups())
+    raw = str(fact.get("created_at") or "").strip()
+    if raw:
+        try:
+            from zoneinfo import ZoneInfo
+            stamp = _dt.fromisoformat(raw.replace("Z", "+00:00"))
+            if stamp.tzinfo is not None:
+                stamp = stamp.astimezone(ZoneInfo("America/Los_Angeles"))
+            return stamp.date().isoformat()
+        except ValueError:
+            m = re.match(r"(\d{4})-(\d{2})-(\d{2})", raw)
+            if m:
+                return _ok(*m.groups())
+    return ""
+
+
+def _dated_fact_line(entity: str, fact_text: str, conf, fact: dict) -> str:
+    """The `<facts>` bullet for one record: dated when the record has a date."""
+    when = fact_date(fact) if _facts_dates_enabled() else ""
+    if when:
+        return f"- [{entity}] {fact_text} ({when}, conf {conf})"
+    return f"- [{entity}] {fact_text} (confidence: {conf})"
+
+
+# ── The <open_loops> leg (personal store) ─────────────────────────────────────
+#
+# `app.personal_surface.open_loops_block` decides what (if anything) a turn gets;
+# this is only the plumbing that keeps it inside the turn's wall. It is submitted
+# at t0 on its own one-thread pool (never the six-leg pool, whose width is the
+# retrieval legs') and awaited only for what is left of `PREFETCH_BUDGET_MS` after
+# the other legs; a leg that misses the wall is dropped for the turn. Spliced
+# before `</context>` after `<ide_state>`, so a turn with no other context still
+# gets a block of its own.
+
+_open_loops_pool: ThreadPoolExecutor | None = None
+_open_loops_pool_lock = threading.Lock()
+
+
+def _open_loops_submit(session_id: str | None):
+    if not session_id or is_background_session_name(session_id):
+        return None
+    try:
+        from app.personal_surface import open_loops_enabled, pick_open_loops
+        if not open_loops_enabled():
+            return None
+        global _open_loops_pool
+        with _open_loops_pool_lock:
+            if _open_loops_pool is None:
+                _open_loops_pool = ThreadPoolExecutor(max_workers=1,
+                                                      thread_name_prefix="open-loops")
+        return _open_loops_pool.submit(pick_open_loops, session_id)
+    except Exception:  # noqa: BLE001
+        logger.warning("open_loops: could not start the leg", exc_info=True)
+        return None
+
+
+def _splice_open_loops(context: str, fut, t0: float, session_id: str | None = None) -> str:
+    if fut is None:
+        return context
+    remaining = PREFETCH_BUDGET_MS / 1000.0 - (time.monotonic() - t0)
+    try:
+        got = fut.result(timeout=max(0.0, remaining))
+    except Exception as exc:  # noqa: BLE001 — a timeout included: dropped, said so
+        logger.info("prefetch open_loops dropped (%s)", type(exc).__name__)
+        return context
+    block, picked = got if isinstance(got, tuple) else (got, [])
+    if not block:
+        return context
+    if picked and session_id:
+        # Marked only now that the block is in the turn: a leg that missed the
+        # wall above has shown nothing, and its items stay eligible next turn.
+        from app.personal_surface import mark_shown
+        mark_shown(session_id, picked)
+    if context:
+        head = context.rsplit("</context>", 1)
+        return head[0] + block + "\n</context>"
+    return "<context>\n" + block + "\n</context>"

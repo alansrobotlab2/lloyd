@@ -90,8 +90,9 @@ DEFAULT_SESSIONS = Path.home() / "lloyd-data" / "sessions"
 #: The two injected sections whose items reach a prompt as ranked top-K lists.
 SECTIONS = ("facts", "vault-context")
 
-# `- [Entity] fact text (confidence: 0.9)`  — app/prefetch.py:858
-FACT_LINE = re.compile(r"^-\s+\[(?P<entity>[^\]]+)\]\s+(?P<text>.*?)(?:\s*\(confidence:[^)]*\))?\s*$")
+# `- [Entity] fact text (confidence: 0.9)`, or dated `(2026-11-30, conf 0.9)` — app/prefetch.py:858
+FACT_LINE = re.compile(r"^-\s+\[(?P<entity>[^\]]+)\]\s+(?P<text>.*?)"
+                       r"(?:\s*\((?:confidence:|\d{4}-\d{2}-\d{2}, conf )[^)]*\))?\s*$")
 # `- **Title** (score: 1.00, file: a/b.md, line: 52): excerpt`  — app/prefetch.py:1353,
 # and the same line with `, semantic hit from the previous turn's query` before the colon.
 VAULT_LINE = re.compile(

@@ -159,7 +159,7 @@ ordinary Tuesday.
 ### The KV budget gate
 
 A source that declares `LONG_LIVED = True` — `autocode`, `autotriage`,
-`deep-research`, `arch-review`, `owed-check`, `fitness` — is not claimed while the primary's KV usage
+`deep-research`, `arch-review`, `owed-check`, `fitness`, `watch` — is not claimed while the primary's KV usage
 is above `workers.kv_gate.max_kv_usage` (0.60); every other source claims as
 before. The flag in `workers/sources/<name>.py` is the truth and this list is
 a copy of it: `tests/test_kv_gate_docs.py` fails when a source flips the flag
@@ -602,6 +602,7 @@ what it reads, what it writes, and the measured state of it.
 | source | prio | what it does | turn path |
 |---|---|---|---|
 | `scheduled-task` | 10–70 | runs `~/obsidian/autonomy/*.md` via `autonomy.run_task` | its own, recorded; IV per task |
+| `errand` | 25 | one run of one of Alan's durable errands, in that errand's own session (`app/errands.py`, [[assistant]] "Errands") | session (reused per errand), IV on |
 | `autotriage` | 55 | triages one backlog item, or consolidates one cluster | session, IV on (since 2026-09-25) |
 | `autocode` | 40 | one gated automod round per confirmed item | session, IV on (since 2026-09-25) |
 | `backlog-cluster` | 65 | nightly clustering of the open board for the above | none (numpy, off-loop) |
@@ -614,6 +615,7 @@ what it reads, what it writes, and the measured state of it.
 | `autoresearch` | 60 | one prompt-optimisation round | its own |
 | `deep-research` | 70 | one registry topic, through the deep-dive-research skill | session, IV off |
 | `youtube-digest` | 45 | one tracked-channel video: transcript → vault note → Lloyd eval → backlog draft | session, IV off |
+| `watch` | 50 | one due topic watch Alan asked for: search and read, then Python keeps only new, URL-grounded items, appends the vault note and delivers (`app/watches.py`) | session, IV on |
 | `session-distill` | 70 | mines finished chats for gaps and patterns | direct |
 | `bench-mine` | 80 | new bench tasks from failed autonomy runs, and from baseline losses when the ledger has any it can read | direct |
 | `failure-ledger` | 75 | sweeps the automod promotions ledger into the failure-issue ledger and sends one investigation a day after the strongest family — registered so a claimed row runs instead of being poisoned (#2079), and on a timer since its `workers.sources` block landed on 2026-10-06 (#2309) | direct |

@@ -954,7 +954,7 @@ def test_the_gate_is_armed_at_its_pinned_number_of_arm_points():
     Eleven since P13.4: the chat router's builds and the voice build became
     one builder, `app/routers/turn_options.py`, so two roster entries became one.
     """
-    assert len(OC.GATE_ARM_POINTS) == 14, OC.GATE_ARM_POINTS  # +1: eval/diagnosis_fanout_replay.py (#2258)
+    assert len(OC.GATE_ARM_POINTS) == 15, OC.GATE_ARM_POINTS  # +1 #2258, +1 eval/run_errand_bench.py
     assert OC.stale_gate_arm_points() == [], \
         f"stale arm points: {OC.stale_gate_arm_points()}"
     # Two denominators from two sources: the syntax finds every dispatch build in
@@ -1291,13 +1291,13 @@ def test_the_unarmed_paths_on_the_real_tree_are_the_unreachable_ones():
     # 2026-10-13). What it dispatches is closed a different way: the corpus loader
     # refuses any tool outside KNOWN_TOOLS, which holds no sender tool, pinned by
     # tests/test_substrate_fuzz_safety.py::test_the_surface_arm_a_drives_names_no_sending_tool.
-    assert len(builds) == 18, len(builds)
+    assert len(builds) == 19, len(builds)  # +1: eval/run_errand_bench.py
     unreachable = sorted({b.file for b in builds if not b.sender_reachable})
     assert unreachable == ["app/routers/ide.py",
                            "eval/run_harness_replay_diff.py",
                            "eval/substrate_fuzz/runner.py"], unreachable
     assert OC.sender_unreachable_dispatch_files() == unreachable
-    assert len(OC.dispatch_registry_sites()) == 14, OC.dispatch_registry_sites()  # +1: eval/diagnosis_fanout_replay.py (#2258)
+    assert len(OC.dispatch_registry_sites()) == 15, OC.dispatch_registry_sites()  # +1 #2258, +1 eval/run_errand_bench.py
     assert len(OC.GATE_ARM_POINTS) == len(
         set(OC.dispatch_registry_sites_files()) | {OC.FLOOR_MODULE})
 

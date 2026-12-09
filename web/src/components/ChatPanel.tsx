@@ -10,6 +10,9 @@ import TodoList from './TodoList'
 import PlanHeader from './PlanHeader'
 import GoalHeader from './GoalHeader'
 import ObservationBubble from './ObservationBubble'
+import { ReplyFeedback, useReplyFeedback } from './ReplyFeedback'
+import { isRateable } from '@/lib/replyFeedback'
+import type { ReplyFeedbackRow } from '../api'
 import { actionStyle, parseObservationTime } from './innerVoiceStyles'
 import { cn } from '@/lib/utils'
 import { appendQueued, composerAction, isSteerShortcut } from '@/lib/composerAction'
@@ -183,6 +186,10 @@ interface MessageRowProps {
   /** The session this row belongs to. Only the changed-files footer needs
    *  it — reverting is addressed by (session, turn). */
   sessionId?: string
+  /** Alan's thumb on this reply, if any, and where a new one is reported. Only
+   *  the plain message list passes these; a reply with no `sessionId` has none. */
+  feedback?: ReplyFeedbackRow | null
+  onFeedbackSaved?: (messageId: string, row: ReplyFeedbackRow | null) => void
 }
 
 /** "changed 2 files: a.py, b.tsx · revert", with the undo behind a confirm.
@@ -385,6 +392,8 @@ const MessageRow = memo(function MessageRow({
   forceLeftAlign = false,
   compact = false,
   sessionId = '',
+  feedback,
+  onFeedbackSaved,
 }: MessageRowProps) {
   // Above the content guard on purpose: a thinking row's text lives in
   // `reasoning`, not in a content block, so it has nothing for the guard
@@ -602,6 +611,14 @@ const MessageRow = memo(function MessageRow({
               )}
             </>)
           })()}
+          {isAssistant && sessionId && isRateable(msg) && (
+            <ReplyFeedback
+              sessionId={sessionId}
+              messageId={msg.id}
+              feedback={feedback}
+              onSaved={onFeedbackSaved}
+            />
+          )}
           {msg.context_tokens != null && msg.context_tokens > 0 && isTool && (() => {
             const pct = (msg.context_tokens / 262144 * 100).toFixed(1)
             return <span>ctx: {msg.context_tokens.toLocaleString()} ({pct}%)</span>
@@ -696,6 +713,7 @@ export default function ChatPanel({
   compact = false,
 }: ChatPanelProps = {}) {
   const [sessionKey, setSessionKey] = useState<string | null>(null)
+  const replyFeedback = useReplyFeedback(sessionKey)
   const [messages, setMessages] = useState<ApiMessage[]>([])
   const [input, setInput] = useState('')
   const [thinking, setThinking] = useState(false)
@@ -1736,6 +1754,8 @@ export default function ChatPanel({
             toolCallIndex={toolCallIndex}
             compact={compact}
             sessionId={sessionKey ?? ''}
+            feedback={replyFeedback.map[msg.id]}
+            onFeedbackSaved={replyFeedback.update}
           />
         ))}
 

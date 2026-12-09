@@ -1,0 +1,295 @@
+"""Reminders: parsing, the store, firing, recurrence, and the MCP surface.
+
+Every test points the store at its own file (`LLOYD_REMINDERS_DB`) and passes a
+fixed `now`, so nothing here depends on the wall clock or the live data root.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
+
+import pytest
+
+from app import reminders as R
+
+LA = ZoneInfo("America/Los_Angeles")
+# Wed 2026-12-09 10:00 PST
+NOW = datetime(2026, 12, 9, 18, 0, tzinfo=timezone.utc)
+CHAT = "20261209_100000_iv1a2b"
+WORKER = "20261209_100000_errand_ab12"
+
+
+@pytest.fixture(autouse=True)
+def _store(tmp_path, monkeypatch):
+    monkeypatch.setenv(R.DB_ENV, str(tmp_path / "reminders.sqlite"))
+    monkeypatch.setattr(R, "assistant_cfg", lambda: {"timezone": "America/Los_Angeles",
+                                                     "reminders": {"late_after_minutes": 10}})
+    return tmp_path
+
+
+class _Sent:
+    def __init__(self):
+        self.calls = []
+
+    def __call__(self, title, body, **kw):
+        self.calls.append({"title": title, "body": body, **kw})
+
+        class D:
+            planned = ["desk", "note"]
+            sent = {"desk": False, "note": True}
+            suppressed = False
+        return D()
+
+
+# ── parsing ─────────────────────────────────────────────────────────────
+
+def test_a_naive_time_is_alans_local_wall_time():
+    dt = R.parse_due("2026-12-11T15:00", now=NOW)
+    assert dt == datetime(2026, 12, 11, 23, 0, tzinfo=timezone.utc)  # 15:00 PST
+
+
+def test_an_offset_or_z_time_is_taken_as_given():
+    assert R.parse_due("2026-12-11T15:00Z", now=NOW) == datetime(2026, 12, 11, 15, 0,
+                                                                 tzinfo=timezone.utc)
+    assert R.parse_due("2026-12-11T15:00-05:00", now=NOW) == datetime(
+        2026, 12, 11, 20, 0, tzinfo=timezone.utc)
+
+
+def test_a_past_time_is_refused_with_the_current_time_in_the_message():
+    with pytest.raises(R.ReminderError) as e:
+        R.parse_due("2026-12-09T09:00", now=NOW)
+    assert "in the past" in str(e.value)
+    assert "2026-12-09 10:00 PST" in str(e.value)
+
+
+@pytest.mark.parametrize("bad", ["Friday at 3", "in 20 minutes", "tomorrow", "", "25:00"])
+def test_an_unparseable_time_is_refused_and_says_to_resolve_it(bad):
+    with pytest.raises(R.ReminderError) as e:
+        R.parse_due(bad, now=NOW)
+    assert "ISO-8601" in str(e.value) or "required" in str(e.value)
+
+
+def test_a_date_without_a_time_is_refused():
+    with pytest.raises(R.ReminderError, match="no time of day"):
+        R.parse_due("2026-12-11", now=NOW)
+
+
+def test_a_time_years_away_is_refused_as_a_likely_typo():
+    with pytest.raises(R.ReminderError, match="check the year"):
+        R.parse_due("2062-12-11T15:00", now=NOW)
+
+
+# ── recurrence ──────────────────────────────────────────────────────────
+
+def test_a_daily_reminder_keeps_its_wall_time_across_dst():
+    anchor = R.parse_due("2027-03-12T09:00", now=NOW)  # Fri, PST
+    nxt = R.next_occurrence(anchor, "daily", anchor + timedelta(days=2), LA)  # past Sun DST
+    assert nxt.astimezone(LA).strftime("%Y-%m-%d %H:%M %Z") == "2027-03-15 09:00 PDT"
+
+
+def test_weekdays_skip_the_weekend():
+    anchor = R.parse_due("2026-12-11T08:00", now=NOW)  # Friday
+    nxt = R.next_occurrence(anchor, "weekdays", anchor, LA)
+    assert nxt.astimezone(LA).strftime("%a %H:%M") == "Mon 08:00"
+
+
+def test_monthly_clamps_to_the_month_end_and_returns_to_the_anchor_day():
+    anchor = R.parse_due("2027-01-31T12:00", now=NOW)
+    feb = R.next_occurrence(anchor, "monthly", anchor, LA)
+    assert feb.astimezone(LA).date().isoformat() == "2027-02-28"
+    mar = R.next_occurrence(anchor, "monthly", feb, LA)
+    assert mar.astimezone(LA).date().isoformat() == "2027-03-31"
+
+
+def test_none_has_no_next_occurrence():
+    anchor = R.parse_due("2026-12-11T08:00", now=NOW)
+    assert R.next_occurrence(anchor, "none", anchor, LA) is None
+
+
+# ── the store ───────────────────────────────────────────────────────────
+
+def test_add_list_cancel_round_trip():
+    r = R.add("call the dentist", "2026-12-11T15:00", now=NOW, created_from=CHAT)
+    assert r["status"] == "pending" and r["due_local"] == "Fri 2026-12-11 15:00 PST"
+    assert r["due_at"] == "2026-12-11T23:00:00+00:00"
+    assert [x["id"] for x in R.list_reminders()] == [r["id"]]
+    c = R.cancel(r["id"], now=NOW)
+    assert c["status"] == "cancelled"
+    assert R.cancel(r["id"], now=NOW)["status"] == "cancelled"  # idempotent
+    assert R.list_reminders() == []
+    assert [x["id"] for x in R.list_reminders("cancelled")] == [r["id"]]
+
+
+def test_bad_fields_are_refused():
+    with pytest.raises(R.ReminderError, match="text is required"):
+        R.add("  ", "2026-12-11T15:00", now=NOW)
+    with pytest.raises(R.ReminderError, match="recurrence"):
+        R.add("x", "2026-12-11T15:00", recurrence="hourly", now=NOW)
+    with pytest.raises(R.ReminderError, match="urgency"):
+        R.add("x", "2026-12-11T15:00", urgency="urgent", now=NOW)
+    with pytest.raises(R.ReminderError, match="status"):
+        R.list_reminders("bogus")
+
+
+def test_a_background_session_is_capped_and_may_touch_only_its_own():
+    for i in range(R.BACKGROUND_PENDING_CAP):
+        R.add(f"follow up {i}", "2026-12-11T15:00", now=NOW, created_from=WORKER)
+    with pytest.raises(R.ReminderError, match="cap"):
+        R.add("one more", "2026-12-11T15:00", now=NOW, created_from=WORKER)
+    alans = R.add("Alan's own", "2026-12-11T15:00", now=NOW, created_from=CHAT)
+    with pytest.raises(R.ReminderError, match="only its own"):
+        R.cancel(alans["id"], actor=WORKER, now=NOW)
+    with pytest.raises(R.ReminderError, match="only its own"):
+        R.snooze(alans["id"], "2026-12-12T15:00", actor=WORKER, now=NOW)
+    # a chat session (and the operator, actor="") may
+    assert R.cancel(alans["id"], actor=CHAT, now=NOW)["status"] == "cancelled"
+
+
+def test_a_chat_session_is_not_capped():
+    for i in range(R.BACKGROUND_PENDING_CAP + 2):
+        R.add(f"r{i}", "2026-12-11T15:00", now=NOW, created_from=CHAT)
+
+
+# ── firing ──────────────────────────────────────────────────────────────
+
+def test_a_due_reminder_fires_once_with_its_key_and_urgency():
+    r = R.add("stretch", "2026-12-09T10:05", urgency="high", now=NOW)
+    sent = _Sent()
+    assert R.fire_due(now=NOW, deliver_fn=sent) == []  # not yet due
+    at = NOW + timedelta(minutes=5, seconds=10)
+    fired = R.fire_due(now=at, deliver_fn=sent)
+    assert [f["id"] for f in fired] == [r["id"]] and not fired[0]["late"]
+    (call,) = sent.calls
+    assert call["source"] == "reminder" and call["urgency"] == "high"
+    assert call["key"] == f"reminder:{r['id']}:{r['due_at']}"
+    assert call["title"] == "Reminder: stretch"
+    assert R.fire_due(now=at + timedelta(minutes=1), deliver_fn=sent) == []
+    row = R.get(r["id"])
+    assert row["status"] == "delivered" and row["fire_count"] == 1
+    assert row["last_delivery"]["sent"] == {"desk": False, "note": True}
+
+
+def test_a_reminder_that_came_due_while_down_fires_on_the_first_tick_marked_late():
+    r = R.add("take the bread out", "2026-12-09T10:05", now=NOW)
+    sent = _Sent()
+    boot = NOW + timedelta(hours=2)
+    fired = R.fire_due(now=boot, deliver_fn=sent)
+    assert fired[0]["id"] == r["id"] and fired[0]["late"] is True
+    assert sent.calls[0]["title"].endswith("(late)")
+    assert "late" in sent.calls[0]["body"]
+
+
+def test_a_recurring_reminder_fires_once_for_missed_occurrences_and_moves_past_now():
+    r = R.add("drink water", "2026-12-09T10:05", recurrence="daily", now=NOW)
+    sent = _Sent()
+    boot = NOW + timedelta(days=3, hours=1)  # missed three
+    R.fire_due(now=boot, deliver_fn=sent)
+    assert len(sent.calls) == 1
+    row = R.get(r["id"])
+    assert row["status"] == "pending" and row["fire_count"] == 1
+    assert row["due_local"] == "Sun 2026-12-13 10:05 PST"
+
+
+def test_snooze_rearms_a_delivered_reminder_and_cancel_stops_a_recurring_one():
+    r = R.add("stretch", "2026-12-09T10:05", now=NOW)
+    R.fire_due(now=NOW + timedelta(minutes=6), deliver_fn=_Sent())
+    s = R.snooze(r["id"], "2026-12-09T10:30", now=NOW + timedelta(minutes=6))
+    assert s["status"] == "pending" and s["snooze_count"] == 1
+    sent = _Sent()
+    R.fire_due(now=NOW + timedelta(minutes=31), deliver_fn=sent)
+    assert len(sent.calls) == 1 and R.get(r["id"])["status"] == "delivered"
+
+    d = R.add("daily", "2026-12-09T10:05", recurrence="daily", now=NOW)
+    R.cancel(d["id"], now=NOW)
+    assert R.fire_due(now=NOW + timedelta(days=2), deliver_fn=_Sent()) == []
+    with pytest.raises(R.ReminderError, match="cancelled"):
+        R.snooze(d["id"], "2026-12-12T10:00", now=NOW)
+
+
+def test_one_failing_delivery_does_not_stop_the_rest():
+    a = R.add("a", "2026-12-09T10:01", now=NOW)
+    b = R.add("b", "2026-12-09T10:02", now=NOW)
+    calls = []
+
+    def flaky(title, body, **kw):
+        calls.append(title)
+        if title.endswith(": a"):
+            raise RuntimeError("boom")
+        return None
+
+    fired = R.fire_due(now=NOW + timedelta(minutes=5), deliver_fn=flaky)
+    assert {f["id"] for f in fired} == {a["id"], b["id"]}
+    assert "error" in next(f for f in fired if f["id"] == a["id"])
+    assert R.get(a["id"])["status"] == "pending"   # retried next tick
+    assert R.get(b["id"])["status"] == "delivered"
+
+
+def test_fire_due_goes_through_app_delivery_by_default(monkeypatch, tmp_path):
+    monkeypatch.setenv("LLOYD_DELIVERY_JOURNAL", str(tmp_path / "deliveries.jsonl"))
+    r = R.add("real path", "2026-12-09T10:01", urgency="low", now=NOW)
+    R.fire_due(now=NOW + timedelta(minutes=2))
+    rows = [json.loads(x) for x in (tmp_path / "deliveries.jsonl").read_text().splitlines()]
+    assert rows[-1]["source"] == "reminder" and rows[-1]["planned"] == ["note"]
+    assert rows[-1]["key"] == f"reminder:{r['id']}:{r['due_at']}"
+
+
+# ── the MCP module ──────────────────────────────────────────────────────
+
+def _call(name, args, session=CHAT):
+    from agent_mcp import _task_registry
+    from agent_mcp import reminders as M
+
+    async def go():
+        tok = _task_registry.current_session_id.set(session)
+        try:
+            res = await M.call_tool(name, args)
+        finally:
+            _task_registry.current_session_id.reset(tok)
+        return res
+    res = asyncio.run(go())
+    return json.loads(res.content[0].text), res.is_error
+
+
+def test_the_tools_are_classified_and_described():
+    from agent_mcp import annotations as A
+    from agent_mcp import reminders as M
+
+    names = {t.name for t in asyncio.run(M.list_tools())}
+    assert names == {"reminder_set", "reminder_list", "reminder_cancel", "reminder_snooze"}
+    assert "reminder_list" in A.READ_ONLY
+    assert {"reminder_cancel", "reminder_snooze"} <= A.IDEMPOTENT
+    assert A.side_effecting("reminder_set")
+    assert not A.hidden_on_surface("worker") & names and not A.hidden_on_surface("chat") & names
+    set_desc = next(t for t in asyncio.run(M.list_tools()) if t.name == "reminder_set").description
+    assert "<now>" in set_desc and "America/Los_Angeles" in set_desc
+
+
+def test_the_tools_set_list_snooze_cancel_through_the_store(monkeypatch):
+    monkeypatch.setattr(R, "_now", lambda now=None: NOW if now is None else now)
+    out, err = _call("reminder_set", {"text": "call mum", "due": "2026-12-11T15:00"})
+    assert not err and out["reminder"]["due_local"] == "Fri 2026-12-11 15:00 PST"
+    rid = out["reminder"]["id"]
+    assert R.get(rid)["created_from"] == CHAT
+    out, err = _call("reminder_list", {})
+    assert [r["id"] for r in out["reminders"]] == [rid]
+    out, err = _call("reminder_snooze", {"id": rid, "until": "2026-12-11T16:00"})
+    assert out["reminder"]["due_local"] == "Fri 2026-12-11 16:00 PST"
+    out, err = _call("reminder_cancel", {"id": rid})
+    assert out["reminder"]["status"] == "cancelled"
+
+
+def test_a_past_due_from_the_tool_is_an_error_result(monkeypatch):
+    monkeypatch.setattr(R, "_now", lambda now=None: NOW if now is None else now)
+    out, err = _call("reminder_set", {"text": "x", "due": "2026-12-01T09:00"})
+    assert err and "in the past" in out["error"]
+
+
+def test_a_task_child_is_bounded_like_a_background_session():
+    child = "task:abc123"
+    for i in range(R.BACKGROUND_PENDING_CAP):
+        R.add(f"c{i}", "2026-12-11T15:00", now=NOW, created_from=child)
+    with pytest.raises(R.ReminderError, match="cap"):
+        R.add("over", "2026-12-11T15:00", now=NOW, created_from=child)

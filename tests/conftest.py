@@ -377,6 +377,12 @@ def _no_voice_alerts_in_tests(monkeypatch):
     # The phone push (#5038) is off until push.json names a server, but a test that
     # points a Notifier at the live guardian state dir must not page a phone either.
     monkeypatch.setenv("LLOYD_PUSH_ALERTS", "0")
+    # `app.delivery` (reminders, watches, errands → Alan) runs its policy and
+    # journal under test but sends on no channel.
+    monkeypatch.setenv("LLOYD_DELIVERY", "0")
+    # `app.personal_capture` asks an engine for commitments after a chat window;
+    # under test it calls none unless the test hands it a model.
+    monkeypatch.setenv("LLOYD_PERSONAL_CAPTURE", "0")
     # A hand-run receipt's reading is cached for two minutes in production;
     # a test that changes a store and asks again is asking a new question.
     monkeypatch.setenv("LLOYD_RECEIPT_CACHE_SECONDS", "0")
@@ -1483,6 +1489,15 @@ def guardian_sink_vault(tmp_path_factory) -> Path:
     vault = Path(tmp_path_factory.getbasetemp()) / "guardian-sink-vault"
     (vault / "memory").mkdir(parents=True, exist_ok=True)
     return vault
+
+
+@pytest.fixture(autouse=True)
+def _no_assistant_loop_in_tests(monkeypatch):
+    """The assistant loop (`app/assistant_loop.py`) fires reminders and polls the
+    live calendar through a Thunderbird bridge it spawns. A test that runs the
+    backend's lifespan must start neither; the loop's own tests drive one pass at
+    a time with fakes instead of starting it."""
+    monkeypatch.setenv("LLOYD_ASSISTANT_LOOP", "0")
 
 
 @pytest.fixture(autouse=True)

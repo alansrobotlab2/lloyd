@@ -2918,3 +2918,50 @@ export interface RetryFrame {
   discarded_text_chars?: number
   discarded_thinking_chars?: number
 }
+
+/** Alan's thumb on one assistant reply (`usage.db` `reply_feedback`, written by
+ *  `POST /api/sessions/{id}/feedback` in app/routers/sessions.py). Keyed by the
+ *  transcript's persisted message id; `eval/assistant_signals.py` reads it. */
+export type ReplyRating = 'up' | 'down'
+
+export interface ReplyFeedbackRow {
+  session_id: string
+  message_id: string
+  turn_id?: string | null
+  message_index?: number | null
+  rating: ReplyRating
+  note?: string | null
+  created_at: string
+  updated_at: string
+}
+
+/** 409 from the route: the id is the browser's provisional one for a reply the
+ *  transcript has not saved yet. The next transcript poll replaces it. */
+export class ReplyNotSavedYet extends Error {}
+
+export const replyFeedbackApi = {
+  list: (sessionId: string): Promise<Record<string, ReplyFeedbackRow>> =>
+    fetch(`${API_BASE}/sessions/${encodeURIComponent(sessionId)}/feedback`)
+      .then(r => {
+        if (!r.ok) throw new Error(`feedback list ${r.status}`)
+        return r.json()
+      })
+      .then((body: { feedback?: Record<string, ReplyFeedbackRow> }) => body.feedback ?? {}),
+
+  set: (
+    sessionId: string,
+    messageId: string,
+    rating: ReplyRating | null,
+    note?: string,
+  ): Promise<ReplyFeedbackRow | null> =>
+    fetch(`${API_BASE}/sessions/${encodeURIComponent(sessionId)}/feedback`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message_id: messageId, rating, note: note ?? null }),
+    }).then(async r => {
+      if (r.status === 409) throw new ReplyNotSavedYet('reply not saved yet')
+      if (!r.ok) throw new Error(`feedback failed: ${r.status}`)
+      const body = await r.json() as { feedback?: ReplyFeedbackRow | null }
+      return body.feedback ?? null
+    }),
+}

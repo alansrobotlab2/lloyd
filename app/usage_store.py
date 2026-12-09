@@ -1710,3 +1710,123 @@ def compaction_freed_tokens(compaction: Any) -> int:
     """
     ev = _freeing_evidence(compaction)
     return ev["turn_start_freed"] + ev["relief_freed"]
+
+
+# ── Reply feedback: Alan's thumbs on one assistant reply ─────────────────────
+#
+# Appended at the bottom for the reason the block above gives (this file's line
+# numbers are cited). The table is created lazily by `_reply_feedback_conn`, not in
+# `_init_schema`, so no line above moves. One row per (session, message): a second
+# thumb replaces the first, `None` removes it. Keyed by the transcript's own message
+# `id` — the persisted `id` in `sessions/<session>.json`, which the route resolves
+# before writing — with the message's `turn_id` and its index in that transcript at
+# rating time beside it, so a reader can join a rating to the reply and to the turn
+# that produced it. Read by `eval/assistant_signals.py` (fitness bench
+# `reply_approval`). The `/api/sessions/{id}/feedback` routes are the one writer.
+
+REPLY_RATINGS = ("up", "down")
+REPLY_NOTE_MAX = 500
+
+
+def _reply_feedback_conn() -> sqlite3.Connection:
+    conn = _conn()
+    conn.executescript("""
+        CREATE TABLE IF NOT EXISTS reply_feedback (
+            session_id    TEXT NOT NULL,
+            message_id    TEXT NOT NULL,
+            turn_id       TEXT,
+            message_index INTEGER,
+            rating        TEXT NOT NULL,       -- 'up' | 'down'
+            note          TEXT,
+            created_at    TEXT NOT NULL,       -- local-naive ISO, like created_at above
+            updated_at    TEXT NOT NULL,
+            PRIMARY KEY (session_id, message_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_reply_feedback_updated ON reply_feedback(updated_at);
+    """)
+    return conn
+
+
+def set_reply_feedback(session_id: str, message_id: str, rating: Optional[str], *,
+                       note: Optional[str] = None, turn_id: Optional[str] = None,
+                       message_index: Optional[int] = None) -> Optional[dict]:
+    """Record (or with `rating=None` remove) one thumb. Returns the stored row, or
+    None after a removal. A rating outside `REPLY_RATINGS` raises; the note is
+    stripped and clipped to `REPLY_NOTE_MAX`, and an empty one is stored as NULL."""
+    if rating is not None and rating not in REPLY_RATINGS:
+        raise ValueError(f"rating must be one of {REPLY_RATINGS} or None")
+    if not session_id or not message_id:
+        raise ValueError("session_id and message_id are required")
+    conn = _reply_feedback_conn()
+    if rating is None:
+        conn.execute("DELETE FROM reply_feedback WHERE session_id = ? AND message_id = ?",
+                     (session_id, message_id))
+        conn.commit()
+        return None
+    clean = (note or "").strip()[:REPLY_NOTE_MAX] or None
+    now = datetime.now().isoformat()
+    conn.execute(
+        """INSERT INTO reply_feedback
+               (session_id, message_id, turn_id, message_index, rating, note,
+                created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(session_id, message_id) DO UPDATE SET
+               rating = excluded.rating, note = excluded.note,
+               turn_id = COALESCE(excluded.turn_id, reply_feedback.turn_id),
+               message_index = COALESCE(excluded.message_index, reply_feedback.message_index),
+               updated_at = excluded.updated_at""",
+        (session_id, message_id, turn_id, message_index, rating, clean, now, now))
+    conn.commit()
+    row = conn.execute("SELECT * FROM reply_feedback WHERE session_id = ? AND message_id = ?",
+                       (session_id, message_id)).fetchone()
+    return dict(row) if row else None
+
+
+def reply_feedback_for_session(session_id: str) -> dict[str, dict]:
+    """`{message_id: row}` for one session — what the chat UI paints its thumbs from."""
+    rows = _reply_feedback_conn().execute(
+        "SELECT * FROM reply_feedback WHERE session_id = ?", (session_id,)).fetchall()
+    return {r["message_id"]: dict(r) for r in rows}
+
+
+def read_reply_feedback_readonly(db_path, since_ts: str = "") -> list[dict]:
+    """Every rating updated at or after `since_ts`, through a read-only handle that
+    never creates the table: a store with no `reply_feedback` yet answers `[]`.
+    The offline report's reader — it must not write to the live store."""
+    try:
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    except sqlite3.Error:
+        return []
+    try:
+        conn.row_factory = sqlite3.Row
+        have = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
+                            "AND name='reply_feedback'").fetchone()
+        if not have:
+            return []
+        rows = conn.execute("SELECT * FROM reply_feedback WHERE updated_at >= ? "
+                            "ORDER BY updated_at", (since_ts,)).fetchall()
+        return [dict(r) for r in rows]
+    except sqlite3.Error:
+        return []
+    finally:
+        conn.close()
+
+
+def read_inner_voice_actions_readonly(db_path, since_ts: str = "",
+                                      action: str = "inject") -> list[dict]:
+    """`(session_id, turn_id, created_at)` of every Inner Voice observation with this
+    `action` at or after `since_ts`, read-only; `[]` when the table is absent."""
+    try:
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    except sqlite3.Error:
+        return []
+    try:
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute(
+            "SELECT session_id, turn_id, created_at FROM inner_voice_observations "
+            "WHERE action = ? AND created_at >= ?", (action, since_ts)).fetchall()
+        return [dict(r) for r in rows]
+    except sqlite3.Error:
+        return []
+    finally:
+        conn.close()

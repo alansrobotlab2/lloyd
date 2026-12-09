@@ -1777,9 +1777,9 @@ automod:
     # clause amendment rather than a release. Re-arming `on` needs a structurally
     # different second reader; #2017 settled djev cannot be one (it truncates at
     # 1200 chars and cannot express per-entry retire/keep). The `shadow` arm and
-    # its ledger fields ship unchanged. An absent or unrecognised value is
-    # `off`.
+    # its ledger fields ship unchanged. An absent or unrecognised value is `off`.
     confirm: off
+    confirm_engine: grader   # or `secondary` (Qwen4, GPU 4): scripts/automod/secondary_reader.py
   landing:
     # How long the backend may stay busy with NOTHING of the pool's in flight
     # (a chat turn, a leaked counter) before a landing gives up. While a
@@ -2038,7 +2038,7 @@ workers:
   # so at 5 every round's `tests` rung was red on a test no round had touched.
   slots: 6
   # KV budget gate (workers/pool.py). A source that declares LONG_LIVED —
-  # autocode, autotriage, deep-research, arch-review, owed-check, fitness: tens of iterations, each
+  # autocode, autotriage, deep-research, arch-review, owed-check, fitness, watch: tens of iterations, each
   # re-submitting a 100-200k context — is not claimed while the primary's KV
   # usage is above `max_kv_usage`; everything else claims as before. A held
   # item stays queued with its attempt intact, and no reading means open.
@@ -3007,8 +3007,8 @@ workers:
       # 60 rather than bench-mine's 150 because the one reader these notes have
       # (`skills/research-queue-generator`, over the last three days) stops
       # reading a note on day four. Same named skip, same `/api/workers/health`
-      # `staged_pending` row; the value is owed a ruling, like bench-mine's.
-      max_staged_pending: 60
+      # `staged_pending` row. Raised 60 -> 200 on 2026-12-09: the 105 stuck notes had held the source off since 10-28, and its findings now also file to the backlog (`_distill_filing.py`).
+      max_staged_pending: 200
     # Turns the automod promotions ledger and the guard logs into dated, counted
     # failure issues (`${LLOYD_DATA}/failure-ledger.db`, `app/failure_ledger.py`
     # owns the schema) and sends ONE investigation turn a day after the strongest
@@ -3099,6 +3099,24 @@ workers:
       window_end_hour: 4
       max_inflight: 1
       max_duration_seconds: 4500
+    # Durable errands (app/errands.py; architecture/assistant.md "Errands").
+    # max_open 5 / max_attempts 3 / remind_after_seconds 86400 are code defaults.
+    errand:
+      enabled: true
+      interval_seconds: 30
+      max_inflight: 1
+      priority: 25
+      max_duration_seconds: 7200
+      max_turns: 200
+      inner_voice: true
+    # Topic watches (app/watches.py; bounds are its DEFAULTS). Inner Voice on.
+    watch:
+      enabled: true
+      interval_seconds: 120
+      max_inflight: 1
+      inner_voice: true
+      max_duration_seconds: 1200
+      max_turns: 40
   staging_root: ${LLOYD_DATA}/_pipeline/vault-derived/pending-research
 
 # Fact writes through the fact_add MCP tool. The rebuild sets this
@@ -3218,3 +3236,22 @@ retrieval:
     episodic_floors: true
   session_recall:
     backend: tokens            # tokens | qmd
+# ── Personal assistant: reminders and event triggers (architecture/assistant.md) ─
+# On the backend's own loop (app/assistant_loop.py), never the worker pool. Every
+# other knob (tick, poll intervals, all-day hour, timezone…) has its default in
+# app/reminders.py / app/assistant_events.py `DEFAULTS` and may be added here.
+assistant:
+  reminders:
+    enabled: true
+  events:
+    calendar_upcoming:
+      enabled: true
+      lead_minutes: 10
+    mail_from_people:
+      enabled: false           # off until Alan supplies `vip`
+      vip: []                  # exact sender addresses; never a domain, never his own
+      stale_hours: 12
+# Alan's commitments/people/routines (app/personal_store.py; architecture/assistant.md).
+personal:
+  capture: {enabled: true}      # post-chat commitments + people pass, grounded quotes only
+  open_loops: {enabled: true}   # <open_loops> prefetch leg, human chat/voice turns only

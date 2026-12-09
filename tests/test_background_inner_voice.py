@@ -346,7 +346,11 @@ def _session_backed_sources():
 #: polling exemptions in the repetition guard (09-11), the terminal-only review
 #: that reads the whole trajectory (R2), and the worker note and report-ask
 #: rail (`observer._worker_note`, `_apply_decision_guards`).
-OBSERVED_SOURCES = {"autocode", "autotriage"}
+#: `errand` (2026-12-09, architecture/assistant.md "Errands"): work Alan handed
+#: over and will read, observed by his decision when the source was specified.
+#: `watch` (2026-12-09) shipped observed: it is judging work Alan asked for, and
+#: his rule is that such work runs as a visible, watched session.
+OBSERVED_SOURCES = {"autocode", "autotriage", "errand", "watch"}
 
 
 def test_only_the_named_session_backed_sources_are_observed_in_the_shipped_config():

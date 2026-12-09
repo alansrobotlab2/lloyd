@@ -5147,3 +5147,28 @@ cannot measure.
 | Tried | What the measurement said, and what is kept instead |
 |---|---|
 | Firing a merge-risk **green lane** — skipping the `tests` rung when the preflight scorer called the diff small — on the axes the scorer already records (§4.6). #4834 step 4 was gated on a ≥90-day replay; step 3 published nothing and the round was re-offered on 2026-12-05 with the gate still unfired. | **Not taken, on #4834's own falsification test, at full population.** All 1,701 retained `refs/automod/rounds/*` tips replayed through the shipped `scripts/automod/merge_risk.score(root, base, head=...)` against each round's own recorded base, labelled from the gate ledger merged over the live file plus all three `promotions-archive-*.jsonl.gz` rotations: `(blast_radius high OR complexity high)` predicts a behaviour-rung refusal (`tests`, `review`, `canary_boot`, `canary_smoke` — **517 of 1,701 rounds, a 30.4 % base rate**) at **TPR 0.894 / FPR 0.797**, separation **+0.096** — below step 3's own bar ("TPR noticeably above FPR"), and the all-`unknown` baseline is 0.00, so the signal that exists is +0.096 wide. `complexity` is the **saturated axis**: `high` in **1,406 of 1,701 rounds (82.7 %)**, so the OR is that axis alone — dropping `blast_radius` changes the numbers by nothing (0.894 / 0.797 / +0.096) while it is `high` in only 105 rounds (TPR 0.09 / FPR 0.05 on its own). Blast radius is the *near-degenerate* axis, the opposite of the fear that wrote the step. Nor does a different axis pay: `damage high` alone is the least-saturated option that still catches real refusals, and it spends 24.5 % of clean rounds (290 of 1,184) to cover 188 of 517. What is kept: the scorer stays **a record, not a predictor**, and the ladder stays whole. Artifact `~/obsidian/backlog/data/2026-12-06.4933-merge-risk-replay.md` + its `.jsonl` (1,701 rows), harness `scripts/maintenance/merge_risk_replay.py`, re-derived by `tests/test_merge_risk_replay_witness.py`; the population reaches 2026-09-29 (67.8 d) on tips, not 90 — bound and re-derivation are in the artifact. (#4933, closed by measurement.) |
+
+## Appendix: a second reader on a different model (2026-12-09)
+
+§4.5f's confirm pass stayed `off` because its reader graded on the first pass's
+own weights (#2305: "re-arming `on` needs a structurally different second
+reader"). Since 2026-12-08 GPU 4 serves Qwen4-35B-A3B (`models.secondary`, on
+standby). `scripts/automod/secondary_reader.py` makes it a reader:
+`secondary_grader_fn` has `review.run_grader`'s signature and answer shape and
+is one schema-bound completion with no tools, so it drops into
+`review.confirm_reader(run_grader_fn=...)` unchanged. It bypasses
+`resolve_model_alias` on purpose (that rewrite keeps *turns* off the card) and
+answers `ok: False` — an upheld entry — unless `/v1/models` serves
+`expect_model`, so it can never silently become the same-weights reader again.
+Each vote is appended to `secondary-reader.jsonl` under the data root's
+`automod` directory.
+
+- `automod.review.confirm_engine: grader | secondary` picks the gate's reader
+  (`Gate._review_confirm`); outside the fence, like `confirm`. It changes nothing
+  while `confirm` is `off`.
+- `review_tools replay-confirm --engine secondary` replays recorded blocks
+  through it; `eval/second_reader_agreement.py` joins those votes to the
+  same-model shadow votes of 2026-10-01..06 and prints the agreement table.
+
+The measurement and the decision are recorded in `architecture/assistant.md`
+§ "Verifier on a different model".

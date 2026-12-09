@@ -379,8 +379,10 @@ def test_the_carve_out_is_named_by_label_and_bound_to_its_scope(
     # The fleet is exactly those three bare names. #4899 tightened a `task:` child's
     # carve-out by reading a scope prefix, never by widening the fleet, and this is
     # the pin that fails if a name is ever added here to get that effect.
-    assert UNTRUSTED == ["deep-research", "session-distill", "youtube-digest"], (
-        "the untrusted fleet is no longer the three sources #3524 named")
+    # 2026-12-09: `watch` (topic watches, `architecture/assistant.md`) joined: it reads
+    # the open web for Alan, so it is untrusted ingest exactly like the three.
+    assert UNTRUSTED == ["deep-research", "session-distill", "watch", "youtube-digest"], (
+        "the untrusted fleet is no longer the three sources #3524 named plus `watch`")
     # …and a `worker:`-prefixed spelling of one of them carves nothing either (#4899).
     # `app/harness/policy.py::grant_scope_for_source` mints a worker turn's scope as
     # `worker:<source>`, and `agent_mcp/builtin_task.py` arms that turn's `task:` child

@@ -201,11 +201,11 @@ roster is measured against — and the hook-installed guards each one can arm:
 (`app/harness/guard_arm_matrix.py`). An arm is read from the installer's **body**,
 so `app/routers/turn_options.py` shows the outbound gate although it never names
 it, and a path that calls only the floor is credited with the floor and what the
-floor's body arms, nothing more. On 2026-10-06 it prints 13 rows: the
+floor's body arms, nothing more. On 2026-12-09 it prints 14 rows: the
 interactive builder arming all four; `builtin_task.py` three (no reviewer);
 `app/autonomy.py` and `workers/sources/_common.py` the policy hook and the gate
 and **no** safety hook — the state until #4129 armed the floor on both, so those
-two rows read three guards deep now; eight `eval/`
+two rows read three guards deep now; nine `eval/`
 drivers and one `scripts/autoresearch/` bench driver the floor and the gate, of
 which `eval/run_injection_canary.py` arms the reviewer as well. A cell means the
 path *can* arm the guard —
