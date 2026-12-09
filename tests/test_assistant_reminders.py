@@ -293,3 +293,20 @@ def test_a_task_child_is_bounded_like_a_background_session():
         R.add(f"c{i}", "2026-12-11T15:00", now=NOW, created_from=child)
     with pytest.raises(R.ReminderError, match="cap"):
         R.add("over", "2026-12-11T15:00", now=NOW, created_from=child)
+
+
+def test_the_digest_runs_once_a_day_after_seven_thirty(monkeypatch):
+    """`assistant_loop._maybe_digest`: nothing before 07:30 local, one attempt
+    after, and none again the same day (a restart is caught by delivery's key)."""
+    import asyncio
+    from datetime import datetime, timezone
+    from app import assistant_loop as L
+    from app import personal_surface as PS
+    calls = []
+    monkeypatch.setattr(PS, "deliver_digest", lambda now: calls.append(now) or {"status": "sent"})
+    L._digest_day[0] = ""
+    early = datetime(2026, 12, 10, 15, 0, tzinfo=timezone.utc)    # 07:00 PST
+    late = datetime(2026, 12, 10, 16, 0, tzinfo=timezone.utc)     # 08:00 PST
+    assert asyncio.run(L._maybe_digest(early)) is None and calls == []
+    assert asyncio.run(L._maybe_digest(late)) == {"status": "sent"} and len(calls) == 1
+    assert asyncio.run(L._maybe_digest(late)) is None and len(calls) == 1

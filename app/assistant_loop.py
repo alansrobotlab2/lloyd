@@ -139,6 +139,7 @@ async def _run_events() -> None:
             except (TypeError, ValueError):
                 every = 60.0
             due_at[name] = time.monotonic() + every
+        await _maybe_digest()
         if now - last_prune > 6 * 3600:
             last_prune = now
             try:
@@ -146,6 +147,36 @@ async def _run_events() -> None:
             except Exception:
                 pass
         await asyncio.sleep(EVENTS_WAKE_S)
+
+
+#: The local date the personal digest was last attempted for (`_maybe_digest`).
+_digest_day: list[str] = [""]
+DIGEST_AT = (7, 30)
+
+
+async def _maybe_digest(now=None) -> dict | None:
+    """Once per local day, at or after 07:30, deliver `personal_surface`'s digest
+    (due/overdue commitments, birthdays this week, routines due today). Low
+    urgency, so it lands as a next-session note; `deliver`'s per-day key keeps a
+    restart from sending it twice. Switch: `personal.digest.enabled` (default on).
+    Never raises."""
+    try:
+        from app.config import CONFIG
+        if not (((CONFIG.get("personal") or {}).get("digest") or {}).get("enabled", True)):
+            return None
+        from app.personal_store import zone
+        local = (now or datetime.now(timezone.utc)).astimezone(zone())
+        day = local.date().isoformat()
+        if _digest_day[0] == day or (local.hour, local.minute) < DIGEST_AT:
+            return None
+        _digest_day[0] = day
+        from app.personal_surface import deliver_digest
+        res = await asyncio.to_thread(deliver_digest, local)
+        _status.setdefault("digest", {})["last"] = {"day": day, **(res or {})}
+        return res
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("assistant loop: digest failed: %s", exc)
+        return None
 
 
 async def start() -> None:

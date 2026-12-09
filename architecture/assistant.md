@@ -184,7 +184,9 @@ median 2.3 ms, p95 2.4 ms with the session read; 0 ms on a worker id. Switch
 routines whose rule falls today, birthdays this week — or None;
 `python -m app.personal_surface digest [--dry-run]` delivers it via
 `deliver(source="personal-digest", urgency="low", key="digest:<date>")` with a
-one-day repeat window, so a second run the same day is journaled `suppressed`.
+one-day repeat window, so a second run the same day is journaled `suppressed`. The assistant
+loop (`app/assistant_loop.py` `_maybe_digest`) calls it once per local day at or after
+07:30; `personal.digest.enabled` (default on) turns that off.
 
 **Birthdays from Thunderbird** — `app/personal_birthdays.py` calls only the bridge's
 `searchContacts` read (the stdio `mcp-bridge.cjs` through `MCPPool`, as
