@@ -324,3 +324,232 @@ def _table_rows(text: str) -> dict:
         rows[g["skill"]] = out
     assert rows, f"no runner table found in:\n{text[:400]}"
     return rows
+
+
+# ── the cross-inventory pass (#5015) ──────────────────────────────────────────
+#
+# Everything above `gate()` scores the skill the diff touched. #5015 is the other
+# half of the door: a landing that ADDS a skill rewrites no covered file at all, so
+# `gate()` finds no eval for it and cannot refuse it, while injection has only two
+# slots and a new competitor can push a covered skill out of both. These nodes plant
+# that competitor into the live inventory and ask whether the pass sees the theft.
+#
+# The plant is the defect and the inert skill is the control: an arm that fires on
+# both is measuring noise, and an arm that fires on neither is the #903 check that
+# cannot fail and reports a clean corpus forever. Both halves run over the real
+# corpus and the real live inventory — 8 covered slugs against 212 active skills,
+# both measured 2026-12-08 — because a fixture cannot show that the matcher
+# genuinely prefers the plant.
+
+THIEF = "voice-mode-alternative"
+INERT = "zephyr-garden-tending"
+
+#: The matcher counts any token of 3+ characters, so a planted description of
+#: `lets/i/and` matches everything and nothing: only content words carry a turn.
+_FILLER = frozenset("""a an and are as at be but by for from had has have he she i if in is
+it its me my of on or our so that the this to we you your""".split())
+
+
+def _planted(slug: str, words: list[str]) -> str:
+    """A SKILL.md whose name, description and tags are the given tokens, with no
+    body prose to dilute them — the shape `agent_mcp.skills._skill_token_sets`
+    reads, which is the whole surface the matcher can see."""
+    return ("---\n"
+            f"name: {slug}\n"
+            "description: >-\n"
+            f"  {' '.join(words)}\n"
+            "tags:\n"
+            + "".join(f"  - {w}\n" for w in words[:14])
+            + f"---\n# {slug}\n")
+
+
+def _words_that_carry(records, slug: str, want: int = 30) -> list[str]:
+    """The content tokens of `slug`'s labelled positives — what makes those turns
+    match it, and therefore what a thief has to wear to take its slot."""
+    return sorted({w.strip(".,?!;:").lower()
+                   for r in records if slug in (r.get("expected_skills") or [])
+                   for w in r["turn"].split()
+                   if len(w.strip(".,?!;:")) > 2
+                   and w.strip(".,?!;:").lower() not in _FILLER})[:want]
+
+
+@pytest.fixture(scope="module")
+def corpus():
+    """The shipped corpus and the live inventory, read once for this section: every
+    node here scores the same 45 labelled positives twice, and the load is the slow
+    part (a full cross pass measures ~0.4 s over the live library)."""
+    spec = A.load_spec()
+    return (spec, A.load_records(spec),
+            sorted(A.base_skills(), key=lambda s: str(s.get("name"))))
+
+
+def test_the_planted_thief_lowers_a_covered_skill_s_recall_and_is_named_as_culprit(corpus):
+    """#5015 clause 1: the theft is detected, attributed, and named on a case id.
+
+    The plant wears the tokens of `voice-mode`'s own labelled positives, so the
+    matcher prefers it and `voice-mode` stops being injected on turns that belong to
+    it. The row must carry the four things a person needs in order to act: victim,
+    culprit, case ids, and recall before → after.
+    """
+    spec, records, base = corpus
+    thief = _planted(THIEF, _words_that_carry(records, "voice-mode"))
+    findings = A.cross_inventory_findings([THIEF], {THIEF: thief}, {THIEF: None},
+                                          spec=spec, records=records, base=base)
+    victims = {f["victim"]: f for f in findings}
+    assert "voice-mode" in victims, (
+        f"a skill wearing voice-mode's own positive tokens took no case from it; the "
+        f"pass reported {sorted(victims)} — the arm has gone blind, #903")
+    row = victims["voice-mode"]
+    assert row["kind"] == "cross_inventory"
+    assert row["culprit"] == THIEF
+    assert row["recall_before"] is not None and row["recall_after"] is not None
+    assert row["recall_after"] < row["recall_before"], (
+        f"recall {row['recall_before']} -> {row['recall_after']}: the clause is a "
+        "strictly negative delta, not merely that a row exists")
+    assert row["cases"], "a row that names no case id cannot be acted on"
+    positives = {c["id"] for c in A.build_cases(records, ["voice-mode"])["voice-mode"]
+                 if c["should_trigger"]}
+    assert set(row["cases"]) <= positives, "a stolen case must be a labelled positive"
+    assert THIEF in set(row["winners"].values()), (
+        "the plant has to appear as the winner on at least one named case, which is the "
+        f"attribution the acceptance names: {row['winners']}")
+    assert row["would_refuse"] is True
+    assert row["skills_before"] == len(base) and row["skills_after"] == len(base) + 1
+    for token in ("voice-mode", THIEF, row["cases"][0], f"{row['recall_before']}",
+                  f"{row['recall_after']}"):
+        assert token in row["reason"], f"the reason does not name {token}: {row['reason']}"
+
+
+def test_a_topically_inert_plant_takes_no_slot(corpus):
+    """#5015 clause 2, first half: the control. A skill that competes with nothing
+    must produce nothing, or the arm fires on every consolidation landing and the
+    logged window would measure the arm's noise floor instead of interference."""
+    spec, records, base = corpus
+    inert = _planted(INERT, ["zephyr", "garden", "tending", "hydrangea", "compost",
+                             "seedling", "trellis"])
+    assert A.cross_inventory_findings([INERT], {INERT: inert}, {INERT: None},
+                                      spec=spec, records=records, base=base) == []
+    # The same bytes on both sides — an unchanged tree — report nothing whatever the
+    # slug, because nothing moved.
+    thief = _planted(THIEF, _words_that_carry(records, "voice-mode"))
+    assert A.cross_inventory_findings([THIEF], {THIEF: thief}, {THIEF: thief},
+                                      spec=spec, records=records, base=base) == []
+    # A landing that touches no skill is not an abstention either: no question asked.
+    assert A.cross_inventory_findings([], {}, {}, spec=spec, records=records, base=base) == []
+
+
+def test_a_rate_over_an_empty_population_stays_none_inside_the_cross_pass(corpus):
+    """#5015 clause 2, second half: the None-not-0.0 rule holds on the new path too.
+
+    A skill with positives and no negatives has no population to have a false
+    trigger rate over, so the rate is None while the count beside it is 0 — two
+    different facts, which is the rule
+    `test_the_absence_of_a_negative_population_is_never_reported_as_zero` pins for
+    the corpus, re-asserted where the cross pass does its arithmetic because a
+    printed `0.0` would read to the next reader as "measured clean".
+    """
+    spec, records, base = corpus
+    positives_only = [c for c in A.build_cases(records, ["voice-mode"])["voice-mode"]
+                      if c["should_trigger"]][:3]
+    assert positives_only, "the corpus no longer carries voice-mode's positives"
+    scored = A.score_skill("voice-mode", positives_only, base)
+    assert scored["false_triggers"] == 0
+    assert scored["false_trigger_rate"] is None
+    empty = A.evaluate({}, base)
+    assert empty["corpus"]["recall"] is None
+    assert empty["corpus"]["false_trigger_rate"] is None
+
+
+def test_the_two_passes_cannot_read_each_other_s_winners(corpus, monkeypatch):
+    """#5015 clause 3: the memo trap, named and pinned.
+
+    One `_memo` keyed on case text alone is how this arm would go quietly blind: the
+    post-change pass is answered out of the HEAD pass, before and after come back
+    identical whatever the new skill's description says, and the check reports a
+    clean library forever (#903). So the memo key is (turn, inventory) and
+    `inventory_key()` hashes the four token sets the matcher reads.
+
+    Three arms. (a) The two inventories get different keys and the delta through a
+    SHARED memo is strictly negative — a memo that could not tell the passes apart
+    could not produce one. (b) Re-scoring the HEAD inventory out of that same memo
+    returns the same numbers, so the key separates the passes without breaking
+    reuse. (c) Stub the key to a constant and the arm goes blind, which is the
+    proof that the guard is load-bearing and not decorative.
+    """
+    spec, records, base = corpus
+    cases = A.build_cases(records, sorted(spec["skills"]))
+    thief = _planted(THIEF, _words_that_carry(records, "voice-mode"))
+    head = A._inventory_with(base, {THIEF: None})
+    live = A._inventory_with(base, {THIEF: thief})
+    assert A.inventory_key(head) != A.inventory_key(live)
+    shared: dict = {}
+    before = A.evaluate(cases, head, shared)
+    after = A.evaluate(cases, live, shared)
+    assert (after["skills"]["voice-mode"]["recall"]
+            < before["skills"]["voice-mode"]["recall"]), (
+        "before and after identical through a shared memo is the failure this clause "
+        "names, and on this offline bench that is a bug in the new code, not noise")
+    turns = {c["turn"] for cs in cases.values() for c in cs}
+    assert len(shared) == 2 * len(turns), (
+        f"the memo holds {len(shared)} rows for {len(turns)} turns across 2 inventories: "
+        "either the key collapsed or the corpus was swept twice instead of once")
+    again = A.evaluate(cases, head, shared)
+    assert again["skills"]["voice-mode"] == before["skills"]["voice-mode"], (
+        "the cached HEAD pass changed under a second read, so the key is not the memo's "
+        "only identity")
+    monkeypatch.setattr(A, "inventory_key", lambda skills: "one-key-fits-all")
+    blind = A.cross_inventory_findings([THIEF], {THIEF: thief}, {THIEF: None},
+                                       spec=spec, records=records, base=base)
+    assert blind == [], (
+        "with a constant inventory key the arm still reported theft, so what the first "
+        "node saw did not come from the two passes being scored apart")
+
+
+def test_two_runs_over_an_unchanged_tree_print_identical_numbers(corpus):
+    """Determinism, measured twice.
+
+    The bench is offline with spread 0.000, so a different number here is a bug in
+    the new code and not noise. The tie-break is the part that could drift between
+    machines: `injected()` breaks a tie by the order it was handed and
+    `_iter_skills()` hands it `Path.iterdir()` order, so `_inventory_with` sorts by
+    name — without that sort this node can pass twice in a row and still disagree
+    with the next process.
+    """
+    spec, records, base = corpus
+    thief = _planted(THIEF, _words_that_carry(records, "voice-mode"))
+
+    def run():
+        return A.cross_inventory_findings([THIEF], {THIEF: thief}, {THIEF: None},
+                                         spec=spec, records=records, base=base)
+
+    first, second = run(), run()
+    assert first, "an empty run compares equal to an empty run and proves nothing"
+    assert first == second, "the same inputs produced two different findings"
+    assert [f["victim"] for f in first] == [f["victim"] for f in second]
+    assert [f["reason"] for f in first] == [f["reason"] for f in second]
+    assert [s["name"] for s in A._inventory_with(base, {})] == sorted(
+        s["name"] for s in base), "the inventory reached the matcher in iterdir order"
+
+
+def test_a_cross_pass_that_cannot_run_is_a_row_and_not_an_absence(monkeypatch):
+    """An abstention is a fact the ledger has to be able to tell from silence.
+
+    `gate()` says `gate unavailable:` in a row for the same reason (#2148 clause 4:
+    an advisory check must not block on its own failure) and the cross arm has to
+    say something, or a library-wide read failure looks exactly like the outcome
+    this item also allows — a permanently-zero would-block rate. The failure is
+    injected into the corpus read rather than passed as a wrongly-typed `base`, so
+    the node breaks the real path and not a type checker's reading of it.
+    """
+    def unreadable(*_args, **_kwargs):
+        raise OSError("the labelled corpus is unreadable")
+
+    monkeypatch.setattr(A, "load_records", unreadable)
+    rows = A.cross_inventory_findings(["anything"], {"anything": None},
+                                      {"anything": None})
+    assert len(rows) == 1, "a pass that could not run still has to be on the row"
+    assert rows[0]["would_refuse"] is False, "an arm that cannot run must not block"
+    assert rows[0]["has_eval"] is False
+    assert rows[0]["reason"].startswith("cross-inventory pass unavailable:")
+    assert "OSError" in rows[0]["reason"], (
+        f"the row must name what broke, not just that something did: {rows[0]['reason']}")

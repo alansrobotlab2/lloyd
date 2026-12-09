@@ -12,7 +12,9 @@ here read the real tree rather than the tmp one: the activation witness node
 re-derives the ledger figures that flip was ruled on from the bytes the vault
 committed, tolerating an absent vault root the way #2046's witness node does,
 and the last one re-reads `vault_round.py` and `architecture/skills.md` to pin
-that no surface still defers the ceiling flip to a person.
+that no surface still defers the ceiling flip to a person. The final section is #5015's
+new arm: a landing that ADDS a skill, judged against the skills the diff did not
+touch, log-only at its shipped constant.
 """
 from __future__ import annotations
 
@@ -20,6 +22,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+import yaml
 
 from scripts import skill_activation as A
 from scripts.automod import state as S, vault_round as V
@@ -203,12 +206,23 @@ def test_a_skill_with_no_eval_is_never_blockable(vault):
 def test_a_gate_that_breaks_does_not_block(vault, monkeypatch):
     """#2148 clause 4: turning the rail on did not make it able to block on its own
     failure. No monkeypatch of the flag — this is the enforcing default meeting a
-    scoring call that raises, which is the case a person would otherwise fear."""
+    scoring call that raises, which is the case a person would otherwise fear.
+
+    Both rails read the inventory through `base_skills()`, so a dead disk takes the
+    cross-inventory arm (#5015) down with the per-skill gate, and the selection below
+    by `kind` is the point rather than a convenience: each rail has to abstain in a
+    row of its own. One row saying "unavailable" for a landing that asked two
+    questions would let a library-wide read failure pass for the cross arm's own
+    clean result, which is the ambiguity #5015's zero-yield outcome depends on.
+    """
     monkeypatch.setattr(A, "base_skills", lambda: (_ for _ in ()).throw(OSError("disk")))
     _rewrite(vault, NOISY)
     out = V.land([f"skills/{TEA}/SKILL.md"], "degrade tea")
-    [row] = out["skill_gate"]
+    [row] = [r for r in out["skill_gate"] if r.get("kind") != "cross_inventory"]
     assert row["would_refuse"] is False and row["reason"].startswith("gate unavailable")
+    [cross] = [r for r in out["skill_gate"] if r.get("kind") == "cross_inventory"]
+    assert cross["would_refuse"] is False
+    assert cross["reason"].startswith("cross-inventory pass unavailable"), cross
 
 
 # ── #2148: the ledger bytes the flip was ruled on, as committed evidence ──────
@@ -1050,3 +1064,291 @@ def test_the_created_arm_still_names_the_ceiling_it_has_to_meet(vault, tmp_path,
         "is read as a licence: " + row["reason"]
     assert "move reference sections into sibling .md files" in row["reason"], \
         "and its route stays the one #4191 published: " + row["reason"]
+
+
+# ── #5015: the cross-inventory row at the land door ───────────────────────────
+#
+# The rail above refuses a landing when the skill it REWRODE got worse. It cannot
+# see the landing that ADDS a skill: a new slug has no entry in
+# `eval/skill_activation_cases.yaml`, so `gate()` returns "no activation eval for
+# this skill" and the batch is not blockable however `SKILL_ACTIVATION_ENFORCE` is
+# set — while injection has two slots and a new competitor can push a covered skill
+# out of both. These nodes run that case through the door itself, on this module's
+# hermetic fixture corpus (one covered slug, `tea-brewing`, five labelled positives
+# and five negatives), where two planted skills do take the two slots and the real
+# matcher really does prefer them, so the row is observed rather than asserted into
+# existence. `scripts/skill_activation.py`'s own section re-measures the same logic
+# over the shipped corpus and the live library.
+#
+# The arm is log-only as #5015 ships it, so most of what these nodes have to pin is
+# the negative: a cross row must not refuse a landing while its constant is False,
+# must not be refused under the PER-SKILL rail's constant either (that would bind it
+# by the side door), and must leave every `skill_gate` row's keys and verdict exactly
+# as this file's older nodes assert them.
+
+THIEF_A = "tea-steeping-guide"
+THIEF_B = "oolong-temperature"
+INERT_SLUG = "zephyr-garden-tending"
+#: Topically unrelated to every turn in the fixture corpus: the control that keeps
+#: the planted-thief node from passing on a rule that fires on any new skill.
+INERT_DESC = "zephyr garden tending hydrangea compost trellis"
+
+
+def _steal_the_two_slots(vault, monkeypatch):
+    """Put the victim into the fixture inventory and land two skills that take both
+    injection slots away from it. Returns the two relative paths.
+
+    Two skills, not one: `injected()` answers with up to two names, so a single
+    competitor only outranks the victim for the first slot and the victim rides on
+    in second, still injected — which is a demotion from full body to excerpt, not
+    the lost coverage this arm reports. A landing that adds two skills is also the
+    shape a nightly consolidation batch actually has.
+    """
+    coffee = A.skill_from_text(
+        "coffee-making", _md("coffee french press espresso grinder beans", "coffee-making"))
+    tea_head = A.skill_from_text(TEA, _md(BASE))
+    monkeypatch.setattr(A, "base_skills", lambda: [coffee, tea_head])
+    texts = {THIEF_A: "steep oolong leaves again please pot brew",
+             THIEF_B: "green leaves temperature bitter what temperature"}
+    for slug, desc in texts.items():
+        (vault / "skills" / slug).mkdir(parents=True)
+        (vault / "skills" / slug / "SKILL.md").write_text(_md(desc, slug))
+    return [f"skills/{slug}/SKILL.md" for slug in sorted(texts)]
+
+
+def _cross_rows(rows: list[dict]) -> list[dict]:
+    return [r for r in rows if r.get("kind") == "cross_inventory"]
+
+
+def test_a_landing_that_takes_a_slot_emits_a_cross_inventory_row_beside_the_gate_rows(vault,
+                                                                                      monkeypatch):
+    """#5015 clause 4: the row, alongside the per-skill rows, naming everything a
+    person needs to act on it — victim, culprit, case ids, recall before → after.
+
+    The per-skill rows are asserted as well, and they are asserted to be the rows
+    that were there before this arm existed: a created slug is not blockable, and
+    the cross row has to be additive to that, not a reshaping of it.
+    """
+    rels = _steal_the_two_slots(vault, monkeypatch)
+    rows = V.skill_activation_findings(rels)
+    per_skill = [r for r in rows if r.get("kind") != "cross_inventory"]
+    assert sorted(r["skill"] for r in per_skill) == sorted([THIEF_A, THIEF_B]), (
+        f"the per-skill rows are the door's own and must stay one per touched slug: {rows}")
+    assert set(per_skill[0]) == {"skill", "has_eval", "would_refuse", "reason"}, \
+        f"the new kind changed the shape of the old rows: {sorted(per_skill[0])}"
+
+    [cross] = _cross_rows(rows)
+    assert cross["victim"] == TEA and cross["culprit"] == THIEF_A, cross
+    assert cross["cases"] == ["p4"], cross
+    assert cross["recall_before"] == 0.6 and cross["recall_after"] == 0.4, cross
+    assert cross["recall_before"] > cross["recall_after"]
+    assert cross["would_refuse"] is True
+    for token in (TEA, THIEF_A, "p4", "0.6", "0.4"):
+        assert token in cross["reason"], f"the reason omits {token}: {cross['reason']}"
+    assert "interactive injection only" in cross["reason"], (
+        "the row has to carry its own scope limit, or a clean cross verdict reads as "
+        f"nothing was wrong anywhere in the library: {cross['reason']}")
+
+
+def test_an_inert_new_skill_emits_no_cross_row(vault, monkeypatch):
+    """#5015 clause 4's control, at the door. A skill that competes with nothing in
+    the corpus lands with the per-skill rows and nothing else; an arm that fired here
+    too would be logging its own noise floor, and the logged window #5015 waits on
+    before binding would measure that instead of interference."""
+    (vault / "skills" / INERT_SLUG).mkdir(parents=True)
+    (vault / "skills" / INERT_SLUG / "SKILL.md").write_text(_md(INERT_DESC, INERT_SLUG))
+    rel = f"skills/{INERT_SLUG}/SKILL.md"
+    rows = V.skill_activation_findings([rel])
+    assert _cross_rows(rows) == [], rows
+    assert [r["skill"] for r in rows] == [INERT_SLUG]
+
+
+def test_the_cross_row_is_recorded_on_the_landing_it_describes(vault, monkeypatch):
+    """The row has to reach the ledger, which is where the 30-day yield is read from.
+
+    `land()` recomputes the activation rows before `revert_paths` and writes them on
+    both kinds of row (#2148); the cross rows come from the same call, so they ride
+    that path rather than needing one of their own — and this node is what proves
+    they do, by reading the committed ledger line instead of the returned dict.
+    """
+    rels = _steal_the_two_slots(vault, monkeypatch)
+    out = V.land(rels, "add two tea skills that outrank tea-brewing")
+    assert out["ok"] is True, out
+    assert _cross_rows(out["skill_gate"]), "the passing row carries no cross row"
+    [event] = [e for e in S.read_events(path=S.LEDGER_PATH)
+               if e.get("event") == "vault_land"]
+    assert event["skill_gate"] == out["skill_gate"], event
+    assert _cross_rows(event["skill_gate"]), "the ledger row dropped the cross row"
+
+
+def test_the_default_flags_land_the_thief_and_keep_the_gate_rows_untouched(vault, monkeypatch):
+    """#5015 clause 5, at the shipped values: the new arm adds nothing to `errors`.
+
+    No monkeypatch of any constant — the shipped state is the thing under test. The
+    per-skill rail is still enforcing, which is the point: a cross row must not be
+    able to refuse a landing through that rail's flag, because that would bind an
+    arm with no logged history by the side door and read as #2148's ruling covering
+    a question it was never asked.
+    """
+    assert V.SKILL_ACTIVATION_ENFORCE is True and V.SKILL_ACTIVATION_CROSS_ENFORCE is False
+    rels = _steal_the_two_slots(vault, monkeypatch)
+    errors, _buckets = V.validate(rels)
+    assert not [e for e in errors if "cross-inventory" in e], errors
+    out = V.land(rels, "add two tea skills that outrank tea-brewing")
+    assert out["ok"] is True, out
+    for row in [r for r in out["skill_gate"] if r.get("kind") != "cross_inventory"]:
+        assert row == {"skill": row["skill"], "has_eval": False, "would_refuse": False,
+                       "reason": "no activation eval for this skill"}, row
+    assert _cross_rows(out["skill_gate"]), "log-only must still mean logged"
+
+
+def test_the_cross_row_refuses_only_under_its_own_constant(vault, monkeypatch):
+    """The other half of a separate flag: the branch is real, so the log-only state
+    is a choice and not an unimplemented rail.
+
+    With the constant stood up by hand the same landing is refused, the refusal names
+    the CULPRIT's path rather than the victim's — #5015's own follow-on rule is that
+    the fix narrows the new skill's scope clause and does not touch the victim's file
+    — and the victim, the case id and the recall pair are in the message.
+    """
+    monkeypatch.setattr(V, "SKILL_ACTIVATION_CROSS_ENFORCE", True)
+    rels = _steal_the_two_slots(vault, monkeypatch)
+    with pytest.raises(V.VaultRoundError, match="cross-inventory") as raised:
+        V.land(rels, "add two tea skills that outrank tea-brewing")
+    msg = str(raised.value)
+    assert f"skills/{THIEF_A}/SKILL.md" in msg, (
+        f"the refusal must name the file to fix, not the victim's: {msg}")
+    for token in (TEA, "p4", "0.6", "0.4"):
+        assert token in msg, f"the refusal omits {token}: {msg}"
+
+
+def test_the_cross_pass_is_asked_for_once_per_landing(vault, monkeypatch):
+    """One call per landing, not one per rail.
+
+    `validate()` splits the rows by kind because each call sweeps the labelled
+    corpus twice over the inventory — once per side of the comparison — so calling
+    it once per rail would double the door's cost for a row nobody is refusing on.
+    """
+    rels = _steal_the_two_slots(vault, monkeypatch)
+    calls = []
+    real = V.skill_activation_findings
+
+    def counting(paths):
+        calls.append(list(paths))
+        return real(paths)
+
+    monkeypatch.setattr(V, "skill_activation_findings", counting)
+    V.validate(rels)
+    assert len(calls) == 1, (
+        f"the activation rail ran {len(calls)} times in one validate(): the two kinds "
+        "of row are meant to come from one read")
+
+
+def test_a_landing_with_no_skill_file_runs_no_cross_pass(vault):
+    """No skill in the batch, no question to ask: an empty list, not an abstention
+    row. An abstention row here would put "the pass could not run" on landings that
+    never touched a skill, which is the same ledger ambiguity the arm exists to
+    avoid."""
+    (vault / "knowledge").mkdir(parents=True, exist_ok=True)
+    (vault / "knowledge" / "note.md").write_text("---\ntype: note\n---\n# note\n")
+    assert V.skill_activation_findings(["knowledge/note.md"]) == []
+
+
+_NUMBER_WORDS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6,
+                 "seven": 7, "eight": 8, "nine": 9, "ten": 10, "eleven": 11, "twelve": 12}
+
+
+def test_the_activation_comment_names_the_live_slug_count():
+    """#5015's last acceptance clause: the enforcement comment says how far
+    enforcement reaches, and that number had drifted.
+
+    `vault_round.py` said "the five slugs carrying a `recall_floor`" after #2812
+    added youtube-digest, paper-digest and nightly-skills-management on 2026-10-16,
+    which is the sentence a person reads before deciding what enforcement can and
+    cannot refuse. So the number is not allowed to be prose: this node counts the
+    floors in the YAML and refuses any spelled-out count in the comment that is not
+    that number.
+    """
+    cases = yaml.safe_load(A.CASES.read_text(encoding="utf-8")) or {}
+    live = sum(1 for entry in (cases.get("skills") or {}).values()
+               if (entry or {}).get("recall_floor") is not None)
+    assert live == len(A.load_spec()["skills"]) == 8, (
+        f"{live} slugs carry a floor against {len(A.load_spec()['skills'])} covered; "
+        "the two readings of the corpus disagree, so the comment cannot be checked")
+    src = (ROOT / "scripts" / "automod" / "vault_round.py").read_text(encoding="utf-8")
+    stated = {n for word, n in _NUMBER_WORDS.items()
+              if f"the {word} slugs" in src}
+    assert stated == {live}, (
+        f"the enforcement comment states {sorted(stated) or 'nothing'} where the corpus "
+        f"has {live} slugs with a `recall_floor` — 'five' was the pre-#2812 count and "
+        "is the exact drift this node refuses")
+
+
+def test_the_cross_arm_ships_log_only_and_its_ruling_is_its_own():
+    """The flip is not this round's to make, so the file has to say who may.
+
+    Three things in `SKILL_ACTIVATION_CROSS_ENFORCE`'s comment, each pinned here
+    because each is a claim a later reader would otherwise re-derive or, worse,
+    inherit silently: the arm is log-only; the bar for binding it is a logged window
+    read WITH its denominator, and an empty window is reported as no verdict rather
+    than as a clean 0%; and a permanently-zero would-block rate is an acceptable
+    outcome. #2148 set that precedent by reading 137 rows before flipping, and
+    `test_both_skill_rails_ship_enforcing_and_are_ruled_separately` above is the
+    record of what a flip looks like once the evidence exists.
+    """
+    assert V.SKILL_ACTIVATION_CROSS_ENFORCE is False
+    src = (ROOT / "scripts" / "automod" / "vault_round.py").read_text(encoding="utf-8")
+    start = src.index("# #5015: the cross-inventory arm")
+    comment = src[start:src.index("SKILL_ACTIVATION_CROSS_ENFORCE =")]
+    assert "LOG-ONLY" in comment, "the comment must state the shipped state"
+    for claim in ("denominator", "no verdict (n=0)", "permanently-zero"):
+        assert claim in comment, f"the comment no longer carries {claim!r}: {comment}"
+    assert "#2148" in comment, (
+        "the bar this arm is bound on is #2148's precedent, and a comment without it "
+        "invites a flip on a hunch")
+
+
+#: What the door's cited lines hold, at `4dd96dd5`. A number, not a count: this
+#: file's line numbers are an interface, and the only way to know an edit kept
+#: them is to read the construct the pointer is supposed to name.
+_CITED_INTO_VAULT_ROUND = {1934: "raise VaultRoundError",
+                           2508: 'commit = _git("commit"',
+                           3019: "new_body > SKILL_BODY_CHAR_CAP"}
+
+
+def test_the_arm_sits_below_every_cited_line_and_above_the_cli_dispatch():
+    """The arm's placement has two edges, and this round paid for both in full.
+
+    Below the last cited line: `skill_lint.py` and `protected_paths.py` point at
+    `vault_round.py:1934`, `:2508` and `:3019` by NUMBER, so an insertion above any
+    of them leaves a pointer naming a different construct — that is the five-node
+    `tests` rung failure that refused the FIRST #5015 round, and the three asserts
+    here are what it would have given for a guard like this one.
+
+    Above the CLI dispatch: the foot is where the #4962 census block lives and the
+    convention reads as "add at the foot", but that block can sit there only
+    because nothing the dispatch calls reaches it. `validate()` is reached from
+    `python -m scripts.automod.vault_round validate`, the dispatch runs while the
+    module is still executing, and a helper defined under it does not exist yet —
+    `test_the_validate_subprocess_refuses_the_cite_as_a_real_process` was red on the
+    foot placement with `NameError: name '_skill_activation_errors' is not
+    defined`, which is the second gate this round lost. Both edges are pinned here
+    because either one, broken alone, looks like the other.
+    """
+    src = (ROOT / "scripts" / "automod" / "vault_round.py").read_text(encoding="utf-8")
+    lines = src.splitlines()
+    for n, construct in _CITED_INTO_VAULT_ROUND.items():
+        assert construct in lines[n - 1], (
+            f"vault_round.py:{n} now reads {lines[n - 1].strip()!r}, not {construct!r}: a "
+            "number someone cited is now pointing somewhere else")
+    offset_to_3019 = sum(len(line) + 1 for line in lines[:3019])
+    arm = src.index("SKILL_ACTIVATION_CROSS_ENFORCE = False")
+    helpers = min(src.index("def _cross_inventory_rows"),
+                  src.index("def _skill_activation_errors"))
+    dispatch = src.index('if __name__ == "__main__":')
+    assert arm > offset_to_3019, (
+        "the arm moved above line 3019, the last line any note cites by number")
+    assert helpers < dispatch, (
+        "the arm's helpers are below the `__main__` dispatch, so the CLI route that "
+        "imports this module runs validate() before they are bound — a NameError at "
+        "validate, which is the door refusing by crashing rather than by ruling")

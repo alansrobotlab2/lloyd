@@ -385,11 +385,11 @@ def uptake_citability_errors(paths: list[str]) -> list[str]:
 # is the ledger's own `skill_gate` block: 137 rows from 2026-09-25T01:22:44Z to
 # 2026-10-03T23:26:57Z, 0 of them would-refusals, committed as witness bytes at
 # vault bb3ed6f0. Nine days of landings, nothing it would have blocked.
-# Enforcement still reaches only what the corpus can measure — the five slugs
-# carrying a `recall_floor` in `eval/skill_activation_cases.yaml`. An uncovered
-# skill, an unchanged body, an improved body and a gate that cannot run each
-# still land. A refusal names every offending skill and reverts the whole batch:
-# #2148 rules that house behaviour, not a stall.
+# Enforcement still reaches only what the corpus can measure — the eight slugs
+# carrying a `recall_floor` in `eval/skill_activation_cases.yaml` (eight, as of
+# #2812 on 2026-10-16; `test_the_activation_comment_names_the_live_slug_count`
+# re-reads that YAML and refuses this sentence if the count drifts). An uncovered
+# skill, an unchanged body, an improved body and a gate that cannot run land too.
 SKILL_ACTIVATION_ENFORCE = True
 
 
@@ -402,10 +402,10 @@ def skill_activation_findings(paths: list[str]) -> list[dict]:
     HEAD through the production matcher over the labelled corpus, and a skill
     without an entry in `eval/skill_activation_cases.yaml` has nothing to
     compare, so it is never blockable however the flag is set — enforcement is
-    bounded by the corpus, not by a list here. `validate()` refuses on a
-    would-refuse row since #2148; `land()` records every row on the passing row
-    and on the refusal row alike, so the rail is legible from the ledger either
-    way. Never raises.
+    bounded by the corpus. Since #5015 the list also carries `kind:
+    cross_inventory` rows: a skill this diff did NOT touch whose injection slot
+    one of its slugs took, judged at `_cross_inventory_rows` at the foot. Only a
+    gate row refuses unless `SKILL_ACTIVATION_CROSS_ENFORCE` is on. Never raises.
     """
     slugs = sorted({p.split("/")[1] for p in paths
                     if p.startswith("skills/") and p.endswith("/SKILL.md")
@@ -417,15 +417,15 @@ def skill_activation_findings(paths: list[str]) -> list[dict]:
     except ImportError as exc:  # pragma: no cover - repo is always importable
         return [{"skill": s, "has_eval": False, "would_refuse": False,
                  "reason": f"skill_activation unavailable: {exc}"} for s in slugs]
-    rows = []
+    rows, cand, head = [], {}, {}
     for slug in slugs:
         rel = f"skills/{slug}/SKILL.md"
         f = VAULT / rel
-        candidate = f.read_text(encoding="utf-8", errors="replace") if f.exists() else None
-        head = _git("show", f"HEAD:{rel}")
-        current = head.stdout if head.returncode == 0 else None
-        rows.append(skill_activation.gate(slug, candidate, current))
-    return rows
+        cand[slug] = f.read_text(encoding="utf-8", errors="replace") if f.exists() else None
+        shown = _git("show", f"HEAD:{rel}")
+        head[slug] = shown.stdout if shown.returncode == 0 else None
+        rows.append(skill_activation.gate(slug, cand[slug], head[slug]))
+    return rows + _cross_inventory_rows(slugs, cand, head)
 
 
 # #1985 shipped this log-only; #2158 ruled it enforcing on 2026-10-04, on what
@@ -798,9 +798,9 @@ def validate(paths: list[str], session_id: "str | None" = None) -> tuple[list[st
                       + run_citation_errors(paths) + skill_line_cite_errors(paths))
     if not errors and buckets["validated"]:
         errors.extend(loader_errors(buckets["validated"]))
-    if not errors and SKILL_ACTIVATION_ENFORCE:
-        errors.extend(f"skills/{r['skill']}/SKILL.md: skill activation: {r['reason']}"
-                      for r in skill_activation_findings(paths) if r.get("would_refuse"))
+    if not errors and (SKILL_ACTIVATION_ENFORCE or SKILL_ACTIVATION_CROSS_ENFORCE):
+        # One sweep serves both rails; each refuses only on its own kind (#5015).
+        errors.extend(_skill_activation_errors(skill_activation_findings(paths)))
     if not errors and SKILL_BODY_ENFORCE:
         errors.extend(f"skills/{r['skill']}/SKILL.md: {r.get('gate', 'skill body-line ceiling')}: {r['reason']}"  # noqa: E501
                       for r in skill_body_findings(paths) + skill_contract_findings(paths))
@@ -3146,6 +3146,116 @@ def skill_line_cite_errors(paths: list[str]) -> list[str]:
                 "the skill outlives the edit (#4718). If the number is itself the evidence, as "
                 "a dated witness is, add that exact text to LINE_CITE_EXEMPT for this skill in "
                 "`scripts/skill_lint.py` with the reason it is carried.")
+    return errs
+
+
+# #5015: the cross-inventory arm — did a skill this landing added, retired or
+# re-worded take an injection slot from a skill the landing did NOT touch?
+#
+# The rail `SKILL_ACTIVATION_ENFORCE` gates one skill: `skill_activation.gate()`
+# builds the labelled cases for the slug the diff touched and compares that
+# slug's candidate text against its own HEAD text, so a newly created slug has no
+# entry in `eval/skill_activation_cases.yaml`, answers "no activation eval for
+# this skill", and the landing is not blockable however that flag is set. Nine
+# days of landings produced 137 `skill_gate` rows and 0 would-refusals (#2148's
+# witness, the ledger's own `skill_gate` block), which is equally consistent with
+# "nothing regressed" and with "the rail is reading the wrong quantity". It is
+# reading the wrong quantity when the harm is non-local: injection keeps two
+# slots (`prefetch._skill_injection_plan` puts the top skill's full body above
+# the first threshold and the second's excerpt above the next), so a landing that
+# ADDS a skill — rewriting no covered file at all — can push a covered skill out
+# of both, and the nightly fitness arm reads only the pooled `corpus.recall`, so
+# the theft arrives the next night as an unattributed dip.
+#
+# `scripts/skill_activation.cross_inventory_findings` re-scores every covered
+# slug's labelled cases over the HEAD inventory and over the post-change one,
+# through one memo keyed on (turn, inventory) so the corpus is swept once a side,
+# and names victim, culprit, the case ids whose labelled positive stopped being
+# injected, and recall before → after.
+#
+# LOG-ONLY, and deliberately so. A refusal reverts EVERY path in the batch — the
+# house behaviour #2148 ruled for the gate rail ("a refusal names every offending
+# skill and reverts the whole batch; that is a ruling, not a stall") — so binding
+# an arm that has never logged a row would let one neighbour's wording cost a
+# night of consolidation on the strength of a hypothesis. The #2148 precedent is
+# the bar for flipping this constant: a window of real landings read first, with
+# its denominator named — skill-adding/retiring landings, cross rows produced,
+# would-refusals — and an empty window reported as `no verdict (n=0)`, never as a
+# clean 0%. A permanently-zero would-block rate is an acceptable finding, not a
+# malfunction: the matcher is lexical and injection has two slots, so most new
+# skills displace nothing. Two limits travel with any number this produces, and
+# both belong in whatever is reported: it can see only the eight covered slugs of
+# 212 live skills (both measured 2026-12-08), so a clean cross verdict is never
+# "no interference in the library"; and it scores the interactive injection leg
+# only, because a worker job reads its SKILL.md by path and never asks the
+# matcher. Flipping this constant is that logged window's ruling to make, not an
+# edit to a constant.
+SKILL_ACTIVATION_CROSS_ENFORCE = False
+
+# Where this sits, and why not at the foot. Below the last line any note quotes
+# by number — `skill_lint.py` and `protected_paths.py` cite `vault_round.py:1934`,
+# `:2508` and `:3019`, and `tests/test_skill_lint_size.py` refuses a pointer an
+# insertion leaves behind — so no edit above that line is allowed and every change
+# inside the functions above is line-for-line neutral. That is the rule the #4962
+# census block below restates, and following it to the letter is what cost the
+# first #5015 round its `tests` rung: the census block sits under the
+# `if __name__ == "__main__"` dispatch at the foot, and it can because nothing
+# that route calls ever reaches it. `validate()` IS reached from there
+# (`python -m scripts.automod.vault_round validate`), the dispatch runs while the
+# module is still executing, and a helper defined under it is then a NameError on
+# the CLI path — `test_the_validate_subprocess_refuses_the_cite_as_a_real_process`
+# is the witness, red on the foot placement and green here. So: below every
+# citation, above the dispatch. `tests/test_vault_round_skill_gate.py::
+# test_the_arm_sits_below_every_cited_line_and_above_the_cli_dispatch` pins both
+# edges, because the file's line numbers are an interface and its definition
+# order is one too.
+
+
+def _cross_inventory_rows(slugs, cand: dict, head: dict) -> list[dict]:
+    """Rows for the skills `slugs` displaced, over the post-change inventory.
+
+    The two dictionaries are the same bytes `skill_activation_findings` already
+    read for `gate()` — on-disk text and `HEAD` text per touched slug — so the
+    arm costs no extra read of the vault. `cross_inventory_findings` never raises;
+    this wrapper only covers the import, and answers in a row rather than
+    returning nothing, because an absent row and an abstained one must not be the
+    same ledger fact.
+    """
+    try:
+        from scripts import skill_activation
+    except ImportError as exc:  # pragma: no cover - repo is always importable
+        return [{"kind": "cross_inventory", "skill": None, "has_eval": False,
+                 "victim": None, "culprit": None, "cases": [],
+                 "would_refuse": False,
+                 "reason": f"cross-inventory pass unavailable: {exc}"}]
+    return skill_activation.cross_inventory_findings(slugs, cand, head)
+
+
+def _skill_activation_errors(rows: list[dict]) -> list[str]:
+    """Turn one sweep of the activation rail into refusal strings, one guard a rail.
+
+    Two row kinds come out of `skill_activation_findings`, and they are refused by
+    two constants and no other: `skill_gate` rows (the touched skill regressed
+    against its own HEAD text) by `SKILL_ACTIVATION_ENFORCE` exactly as before
+    #5015, `cross_inventory` rows (a skill nobody touched lost its slot) only by
+    `SKILL_ACTIVATION_CROSS_ENFORCE`. Keeping them in separate branches is what
+    #3840 Rule 4 asks for — a log-only finding in one kind must not read as a
+    ruling on the other, and either rail has to be revocable alone. A cross row's
+    path is the CULPRIT's file, because the fix is to narrow the new skill's scope
+    clause and not to touch the victim's — the item's own follow-on rule for an
+    arm that fires.
+    """
+    errs: list[str] = []
+    if SKILL_ACTIVATION_ENFORCE:
+        errs.extend(f"skills/{r['skill']}/SKILL.md: skill activation: {r['reason']}"
+                    for r in rows
+                    if r.get("would_refuse") and r.get("kind") != "cross_inventory")
+    if SKILL_ACTIVATION_CROSS_ENFORCE:
+        errs.extend(f"skills/{r['culprit']}/SKILL.md: skill activation "
+                    f"(cross-inventory): {r['reason']}"
+                    for r in rows
+                    if r.get("would_refuse") and r.get("kind") == "cross_inventory"
+                    and r.get("culprit"))
     return errs
 
 

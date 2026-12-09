@@ -692,6 +692,28 @@ loaders are actually run against the change:
    still lands. This is not #2334's library-wide line ceiling, which stays ruled NO:
    it counts characters, the measure that orders embed cost, and refuses only growth.
 
+4. **Activation: the touched skill, and now its neighbours too.**
+   `skill_activation_findings` (`SKILL_ACTIVATION_ENFORCE`, enforcing since #2148)
+   scores the labelled cases of each skill the landing touched, candidate text against
+   `HEAD` text, and reaches only the eight slugs carrying a `recall_floor` in
+   `eval/skill_activation_cases.yaml` — eight of ~212 live skills. That is one skill at
+   a time, which is a hole (#5015) because the injector keeps exactly two slots, a full
+   body and an excerpt: a landing that **adds** a skill rewrites no covered file, so the
+   gate answers "no activation eval for this skill" and cannot refuse, while the new
+   competitor can still push a covered skill out of both slots. Since #5015 the same
+   landing also produces one `kind: cross_inventory` row: `cross_inventory_findings`
+   re-scores every covered slug's cases over the `HEAD` inventory and over the
+   post-change one, through one memo keyed on (turn, inventory) so the corpus is swept
+   once per side, and the row names the victim skill, the culprit slug, the case ids
+   whose labelled positive stopped being injected, and recall before → after.
+   `SKILL_ACTIVATION_CROSS_ENFORCE` is `False`, because a vault-round refusal reverts
+   the whole batch and this arm has no logged history: it stays logged until its yield
+   is measured over a window of real landings **with its denominator** —
+   skill-adding/retiring landings, cross rows, would-refusals — where an empty window is
+   reported as no verdict rather than as a clean 0%. Both activations answer only for the
+   interactive injection leg; a worker job reads its `SKILL.md` by path and never asks
+   the matcher, so a clean cross row is no evidence about a worker's prompt.
+
 Scoped to the diff on purpose: a pre-existing broken file elsewhere in the
 vault must not block every round — the same delta principle as pyflakes and tsc
 in the code gate. A loader failure reverts the round's paths; success commits
