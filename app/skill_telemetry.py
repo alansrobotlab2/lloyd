@@ -67,7 +67,7 @@ TOOL_CALL_EVENT = "brain1.tool_call_proposed"
 SKILLS_READ_TOOL = "skills_read"
 
 __all__ = ["SKILL_MATCH_EVENT", "DEFAULT_DAYS", "TOOL_CALL_EVENT",
-           "SKILLS_READ_TOOL", "skill_injection_counts"]
+           "SKILLS_READ_TOOL", "skill_injection_counts", "skill_last_activity"]
 
 _SUFFIX = ".events.jsonl"
 
@@ -336,3 +336,110 @@ def _row_time(value):
         # absorbs only a stamp whose writer has not marked one yet.
         parsed = parsed.replace(tzinfo=timezone.utc)
     return parsed
+
+
+#: `app.skill_embed.EVENT`, duplicated as a literal for the reason
+#: `SKILL_MATCH_EVENT` is: this module must import without the writers.
+SKILL_EMBED_EVENT = "skill.embedded"
+
+
+def skill_last_activity(root, days: int = DEFAULT_DAYS) -> dict:
+    """Per-skill newest offer / load / read inside the last `days` days (#5037).
+
+    The use-based staleness bucket in `scripts/skill_lint.py` asks *when* a skill
+    was last used, which `skill_injection_counts` cannot answer: it counts. Same
+    rows, same parsing helpers, same window rules; a separate pass rather than
+    three more keys in that function's buckets, whose exact shape callers pin.
+
+    A load is a `prefetch.skill_match` row with `landed: true` OR a
+    `skill.embedded` row (`app/skill_embed.py` books every route that splices a
+    body in, the autonomy task and worker prompts included, which never offer).
+    A read is a `skills_read` call. An offer alone is ranking, not use.
+
+    Returns::
+
+        {"window_days": days, "since": <iso>, "until": <iso>,
+         "first_event": <iso of the oldest counted row of either kind, or None>,
+         "events": <rows counted>, "no_telemetry": <bool>,
+         "skills": {<name>: {"last_offer": <iso|None>, "last_loaded": <iso|None>,
+                             "last_read": <iso|None>}}}
+
+    A skill absent from `skills` had no row in the window; that is a statement
+    about the window, which is why `first_event` travels with it — a caller may
+    call a skill unused only over a window the store actually reaches.
+    """
+    until = datetime.now(timezone.utc)
+    since = until - timedelta(days=max(0, int(days)))
+    since_ts = since.timestamp()
+    last: dict[str, dict[str, Optional[datetime]]] = {}
+    events = 0
+    first_counted: datetime | None = None
+
+    def _bump(name: str, key: str, when: datetime) -> None:
+        nonlocal events, first_counted
+        slot = last.setdefault(name, {"last_offer": None, "last_loaded": None,
+                                      "last_read": None})
+        if slot[key] is None or when > slot[key]:
+            slot[key] = when
+        events += 1
+        if first_counted is None or when < first_counted:
+            first_counted = when
+
+    for path in sorted(Path(root).glob(f"*{_SUFFIX}")):
+        try:
+            if path.stat().st_mtime < since_ts:
+                continue
+        except OSError:
+            continue
+        with path.open("r", encoding="utf-8") as fh:
+            for line in fh:
+                line = line.rstrip("\n").strip()
+                if not line:
+                    continue
+                if (line.endswith("}") and SKILL_MATCH_EVENT not in line
+                        and SKILLS_READ_TOOL not in line and SKILL_EMBED_EVENT not in line):
+                    continue
+                try:
+                    row = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(row, dict):
+                    continue
+                if row.get("event") == SKILL_EMBED_EVENT:
+                    data = row.get("data")
+                    name = data.get("skill") if isinstance(data, dict) else None
+                    when = _row_time(row.get("ts"))
+                    if (isinstance(name, str) and name and when is not None
+                            and since <= when <= until):
+                        _bump(name, "last_loaded", when)
+                    continue
+                if row.get("event") == TOOL_CALL_EVENT:
+                    name = _read_skill_name(row.get("data"))
+                    when = _row_time(row.get("ts"))
+                    if name is not None and when is not None and since <= when <= until:
+                        _bump(name, "last_read", when)
+                    continue
+                if row.get("event") != SKILL_MATCH_EVENT:
+                    continue
+                when = _row_time(row.get("ts"))
+                if _row_defect(row, when) is not None or when < since or when > until:
+                    continue
+                name = row["data"]["skill"]
+                _bump(name, "last_offer", when)
+                if row["data"].get("landed") is True:
+                    _bump(name, "last_loaded", when)
+                    events -= 1     # one row, counted once
+
+    def _iso(value):
+        return value.isoformat(timespec="seconds") if value is not None else None
+
+    return {
+        "window_days": days,
+        "since": _iso(since),
+        "until": _iso(until),
+        "first_event": _iso(first_counted),
+        "events": events,
+        "no_telemetry": events == 0,
+        "skills": {name: {k: _iso(v) for k, v in slot.items()}
+                   for name, slot in sorted(last.items())},
+    }

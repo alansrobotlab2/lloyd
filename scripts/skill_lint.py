@@ -2746,6 +2746,8 @@ def lint(skill_records: Optional[Sequence] = None,
         "scoped_skill_context": scoped_summary(scoped, total),
         # #5036. A measurement over the same walked records; see the tail block.
         "incident_ref": incident_ref_census(active),
+        # #5037. Staleness by use, report-only; see the tail block.
+        "use_stale": collect_use_staleness(active),
     }
 
 
@@ -3677,6 +3679,7 @@ def render_report(result: dict) -> str:
         lines.append("")
         lines.extend(usage_lines(usage, result.get("names", [])))
         lines.append("")
+        lines.extend(render_use_stale(result))
 
     # `n_phantom` belongs in this condition and was missing from it until
     # 2026-09-11. It is computed above, printed in the table, and rendered as
@@ -4074,6 +4077,11 @@ def main() -> int:
     if refs:
         print(f"Incident refs: issues={refs['issues']} dates={refs['dates']} "
               f"total={refs['total']} in {refs['with_refs']}/{refs['skills']} skills")
+    use = (result.get("use_stale") or {}).get("counts")
+    if use:
+        print(f"Use-stale: stale={use.get('stale', 0)} used={use.get('used', 0)} "
+              f"pinned={use.get('pinned', 0)} grace={use.get('grace', 0)} "
+              f"unmeasured={use.get('unmeasured', 0)}")
     return 0
 
 
@@ -4902,6 +4910,223 @@ def render_incident_refs(result: dict) -> list[str]:
     lines.append("|---|---|---|---|")
     for r in census["top_by_refs"]:
         lines.append(f"| `{r['name']}` | {r['total']} | {r['issues']} | {r['dates']} |")
+    lines.append("")
+    return lines
+
+
+
+# ── #5037: staleness by use, not by file age (report-only) ──────────────────
+#
+# `check_stale` reads mtime and returns early on `status: active`, so STALE has
+# reported 0 on every run. What the library can measure is use: the telemetry
+# store records every offer, every landed load (`prefetch.skill_match` with
+# `landed: true`, and `skill.embedded` for the routes that splice a body in) and
+# every `skills_read` pull. This bucket names the skills with no load and no read
+# inside `USE_STALE_DAYS`, minus two kinds of absence of evidence: a skill younger
+# than `USE_STALE_GRACE_DAYS` (dated by its first commit in the skills repo) has
+# not had the chance to be used, and a skill an autonomy task names is used when
+# that task fires, however rarely. Shape adapted from hermes-agent agent/curator.py
+# (MIT), which ages by last activity with a creation-date grace and pins
+# cron-referenced skills. Report-only: nothing here archives, moves or edits a
+# skill, and the bucket is a measurement beside the table, never a category row.
+
+#: No load or read for this many days makes a skill use-stale. The telemetry
+#: reader's own default window, so the report and the counts share one span.
+USE_STALE_DAYS = 30
+
+#: A skill first committed within this many days is in grace, not stale.
+USE_STALE_GRACE_DAYS = 30
+
+USE_STALE_CATEGORY = "USE_STALE"
+
+
+def autonomy_referenced_skills(names: Sequence[str],
+                               autonomy_dir: Optional[Path] = None) -> dict[str, list[str]]:
+    """Skill name -> the autonomy task files that name it.
+
+    A task names a skill through `skill_name:` or anywhere in its text as a whole
+    token (a skill name is a kebab-case slug, so `-` counts as part of the token).
+    Over-pinning is the safe error: a pinned skill is reported as pinned, never
+    as stale. Only task files (`<id>-<slug>.md`) are read: the directory also
+    holds reports, and this module's own report names every skill.
+    """
+    root = Path(autonomy_dir) if autonomy_dir is not None else vault_root() / "autonomy"
+    texts: list[tuple[str, str]] = []
+    try:
+        files = sorted(f for f in root.glob("*.md") if re.match(r"\d+[-_]", f.name))
+    except OSError:
+        files = []
+    for f in files:
+        try:
+            texts.append((f.name, f.read_text(encoding="utf-8", errors="replace")))
+        except OSError:
+            continue
+    out: dict[str, list[str]] = {}
+    for name in names:
+        pat = re.compile(r"(?<![\w-])" + re.escape(name) + r"(?![\w-])")
+        hits = [fname for fname, text in texts if pat.search(text)]
+        if hits:
+            out[name] = hits
+    return out
+
+
+def skill_first_commit_dates(skill_files: Sequence[Path]) -> dict[str, dt.datetime]:
+    """str(skill_file) -> the author date of the commit that first added it.
+
+    One `git log --diff-filter=A` per skills root, not one per skill. A file the
+    log does not show (no repo, untracked, renamed in) is absent from the map, and
+    the caller treats an unknown creation date as grace, not as old.
+    """
+    by_root: dict[Path, list[Path]] = {}
+    for f in skill_files:
+        f = Path(f)
+        by_root.setdefault(f.parent.parent, []).append(f)
+    out: dict[str, dt.datetime] = {}
+    for root, files in by_root.items():
+        try:
+            proc = subprocess.run(
+                ["git", "-C", str(root), "log", "--diff-filter=A", "--relative",
+                 "--format=@%aI", "--name-only", "--", "."],
+                capture_output=True, text=True, timeout=60)
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if proc.returncode != 0:
+            continue
+        added: dict[str, dt.datetime] = {}
+        stamp: dt.datetime | None = None
+        for line in proc.stdout.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            if line.startswith("@"):
+                try:
+                    stamp = dt.datetime.fromisoformat(line[1:])
+                except ValueError:
+                    stamp = None
+                continue
+            if stamp is not None:
+                # Newest first, so the last stamp seen for a path is its first add.
+                added[line] = stamp
+        for f in files:
+            rel = f"{f.parent.name}/{f.name}"
+            if rel in added:
+                out[str(f)] = added[rel]
+    return out
+
+
+def use_stale_bucket(names_files: Sequence[tuple[str, str]], activity: dict, *,
+                     created: dict, pinned: dict, now: dt.datetime,
+                     days: int = USE_STALE_DAYS,
+                     grace_days: int = USE_STALE_GRACE_DAYS) -> dict:
+    """Classify every skill as used / pinned / grace / stale, from measured inputs.
+
+    `names_files` is `[(name, skill_file)]`; `activity` is
+    `app.skill_telemetry.skill_last_activity`'s return; `created` maps skill_file to
+    its first-commit datetime; `pinned` maps name to the autonomy files naming it.
+    The order of the tests is the order of the evidence: used beats pinned beats
+    grace. When the telemetry window measured nothing, or reaches back less than
+    `days`, no skill can be called stale and every unused one is `unmeasured`.
+    """
+    skills = (activity or {}).get("skills") or {}
+    first = (activity or {}).get("first_event")
+    depth_days = None
+    if first:
+        try:
+            depth_days = (now - dt.datetime.fromisoformat(first)).total_seconds() / 86400
+        except ValueError:
+            depth_days = None
+    measurable = (not (activity or {}).get("no_telemetry", True)
+                  and depth_days is not None and depth_days >= days - 1)
+    rows: dict[str, list[dict]] = {"used": [], "pinned": [], "grace": [],
+                                   "stale": [], "unmeasured": []}
+    for name, skill_file in names_files:
+        seen = skills.get(name) or {}
+        uses = [v for v in (seen.get("last_loaded"), seen.get("last_read")) if v]
+        row = {"name": name, "path": str(skill_file),
+               "last_use": max(uses) if uses else None,
+               "last_offer": seen.get("last_offer")}
+        born = created.get(str(skill_file))
+        row["created"] = born.isoformat(timespec="seconds") if born else None
+        if uses:
+            rows["used"].append(row)
+        elif name in pinned:
+            row["pinned_by"] = pinned[name]
+            rows["pinned"].append(row)
+        elif born is None or (now - born).days < grace_days:
+            rows["grace"].append(row)
+        elif not measurable:
+            rows["unmeasured"].append(row)
+        else:
+            rows["stale"].append(row)
+    return {
+        "threshold_days": days,
+        "grace_days": grace_days,
+        "measurable": measurable,
+        "window_since": (activity or {}).get("since"),
+        "first_event": first,
+        "depth_days": round(depth_days, 1) if depth_days is not None else None,
+        "counts": {k: len(v) for k, v in rows.items()},
+        **{k: sorted(v, key=lambda r: r["name"]) for k, v in rows.items() if k != "used"},
+    }
+
+
+def collect_use_staleness(records: Sequence, *, events_root=None,
+                          autonomy_dir: Optional[Path] = None,
+                          now: Optional[dt.datetime] = None) -> dict:
+    """The USE_STALE bucket over `records` (`iter_active_skills`' shape).
+
+    Errors are returned in the dict, never raised: this is an advisory sweep and an
+    empty bucket must not be mistaken for a library in which every skill is used.
+    """
+    now = now or dt.datetime.now(dt.timezone.utc)
+    names_files = [(r.name, str(r.skill_file)) for r in records]
+    try:
+        if str(Path(__file__).resolve().parent.parent) not in sys.path:
+            sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+        from app.skill_telemetry import skill_last_activity
+        if events_root is None:
+            from app.paths import EVENT_LOGS_DIR as events_root
+        activity = skill_last_activity(events_root, USE_STALE_DAYS)
+    except Exception as exc:                       # noqa: BLE001 — see docstring
+        return {"error": f"telemetry read failed: {type(exc).__name__}: {exc}",
+                "measurable": False, "counts": {}}
+    created = skill_first_commit_dates([Path(f) for _, f in names_files])
+    pinned = autonomy_referenced_skills([n for n, _ in names_files], autonomy_dir)
+    return use_stale_bucket(names_files, activity, created=created, pinned=pinned, now=now)
+
+
+def render_use_stale(result: dict) -> list[str]:
+    """The USE_STALE section: counts, then the stale skills with what was measured."""
+    bucket = result.get("use_stale")
+    if not bucket:
+        return []
+    lines = [f"### {USE_STALE_CATEGORY} — no load or read in {USE_STALE_DAYS} days", ""]
+    if bucket.get("error"):
+        lines += [f"Not measured: {bucket['error']}.", ""]
+        return lines
+    c = bucket.get("counts") or {}
+    lines.append(f"Stale by use: **{c.get('stale', 0)}** · used: {c.get('used', 0)} · "
+                 f"pinned by an autonomy task: {c.get('pinned', 0)} · in grace "
+                 f"(first committed < {bucket['grace_days']} d ago, or undated): "
+                 f"{c.get('grace', 0)} · unmeasured: {c.get('unmeasured', 0)}.")
+    lines.append("")
+    lines.append(f"A use is a landed load (prefetch, autonomy task, worker prompt) or a "
+                 f"`skills_read` call; an offer alone is ranking, not use. Telemetry "
+                 f"reaches back {bucket.get('depth_days')} d (oldest row "
+                 f"{bucket.get('first_event')}). **Report-only**: nothing is archived "
+                 "or moved.")
+    if not bucket.get("measurable"):
+        lines.append("")
+        lines.append(f"The window reaches back less than {bucket['threshold_days']} days "
+                     "or measured nothing, so no skill is called stale.")
+    stale = bucket.get("stale") or []
+    if stale:
+        lines.append("")
+        lines.append("| skill | first committed | last offer |")
+        lines.append("|---|---|---|")
+        for r in stale:
+            lines.append(f"| `{r['name']}` | {(r.get('created') or '—')[:10]} | "
+                         f"{(r.get('last_offer') or 'none in window')[:10]} |")
     lines.append("")
     return lines
 

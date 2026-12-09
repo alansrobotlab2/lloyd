@@ -672,6 +672,20 @@ MIT), and this count is how that contract is measured. Baseline on 2026-12-09:
 2,048 references (773 issue numbers, 1,275 dates) in 140 of 212 served bodies;
 `nightly-skills-management` alone is 106 K chars with 163.
 
+The STALE section also carries **USE_STALE** (#5037), the staleness STALE's mtime
+arm cannot measure: a skill with no load and no read in `USE_STALE_DAYS` (30) of
+telemetry. A load is a `prefetch.skill_match` row with `landed: true` or a
+`skill.embedded` row (every splicing route, autonomy and worker prompts included);
+a read is a `skills_read` call; an offer alone is ranking, not use
+(`app.skill_telemetry.skill_last_activity`). Two absences of evidence are not
+staleness: a skill first committed to its skills repo under `USE_STALE_GRACE_DAYS`
+ago (or undated) is in **grace**, and a skill an autonomy task file
+(`autonomy/<id>-*.md`) names is **pinned**, because it is used when that task
+fires. When the telemetry window reaches back less than the threshold, nothing is
+called stale. Shape adapted from hermes-agent's skill curator (MIT); unlike
+Hermes's curator it is **report-only** — nothing is archived or moved. First
+reading, 2026-12-09: 105 stale, 97 used, 9 pinned, 1 in grace, of 212.
+
 Advisory only — no automatic deletion or rewrites, and it exits 0 always so the
 nightly pipeline does not fail on lint findings. Autonomy task #70 runs it
 weekly.
