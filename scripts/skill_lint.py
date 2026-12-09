@@ -2744,6 +2744,8 @@ def lint(skill_records: Optional[Sequence] = None,
         # bucket reports and retires nothing.
         "scoped_skill": scoped,
         "scoped_skill_context": scoped_summary(scoped, total),
+        # #5036. A measurement over the same walked records; see the tail block.
+        "incident_ref": incident_ref_census(active),
     }
 
 
@@ -3529,6 +3531,7 @@ def render_report(result: dict) -> str:
     # library declares no `ends_when` today and a section that appeared only on a finding
     # would make "nothing is due to retire" and "nothing was ever declared" one page.
     lines.extend(render_scoped(result))
+    lines.extend(render_incident_refs(result))
     lines.append("This report is **advisory**. No automatic changes.")
     lines.append("")
 
@@ -4067,6 +4070,10 @@ def main() -> int:
           f"unrecorded_author={len((result.get('authorship') or {}).get('unrecorded', []))}, "
           f"scoped_skill={scoped_ctx.get('due_to_retire', 0)}/"
           f"{scoped_ctx.get('unmet', 0)}/{scoped_ctx.get('unrunnable', 0)}")
+    refs = result.get("incident_ref") or {}
+    if refs:
+        print(f"Incident refs: issues={refs['issues']} dates={refs['dates']} "
+              f"total={refs['total']} in {refs['with_refs']}/{refs['skills']} skills")
     return 0
 
 
@@ -4792,6 +4799,109 @@ def render_scoped(result: dict) -> list[str]:
                      f"{_code_cell(row.get('command'), 80)} | "
                      f"{_code_cell(row.get('expect'), 60)} | "
                      f"{exit_cell} | {_output_cell(row)} |")
+    lines.append("")
+    return lines
+
+
+
+# ── #5036: incident references in a served skill body (advisory) ────────────
+#
+# A skill is a procedure the model executes; an issue number or an incident date
+# inside it is history the model pays prefill for on every load and cannot act on.
+# The writer contract the nightly skill writers now carry (procedure first, a
+# pitfall as a rule plus one clause of why, no issue numbers or dates, depth in
+# `references/<topic>.md`) is adapted from hermes-agent agent/background_review.py
+# (MIT); this count is how its effect is measured. Counted on the served SKILL.md
+# only — a sibling is reference text, which is where the contract sends history.
+# A measurement beside the table like SIZE: no category row, no finding, no
+# verdict, and nothing here edits a skill.
+
+INCIDENT_REF_CATEGORY = "INCIDENT_REF"
+
+#: `#1234`-shaped issue references, 3-5 digits. Not an HTML entity (`&#8212;`),
+#: not a URL fragment (`/#123`), not a longer run of digits or a hex colour.
+_ISSUE_REF_RE = re.compile(r"(?<![\w&/#])#\d{3,5}(?![\w])")
+
+#: ISO calendar dates (`2026-09-14`, also as the head of a timestamp). A date in a
+#: filename template is not one: those are spelled `YYYY-MM-DD` and do not match.
+_ISO_DATE_RE = re.compile(r"(?<![\w-])20\d\d-[01]\d-[0-3]\d(?!\d)")
+
+#: How many skills the census names, largest first.
+INCIDENT_REF_TOP = 10
+
+
+def incident_refs(text: str) -> dict:
+    """Issue references and ISO dates in one text, and their sum."""
+    issues = len(_ISSUE_REF_RE.findall(text))
+    dates = len(_ISO_DATE_RE.findall(text))
+    return {"issues": issues, "dates": dates, "total": issues + dates}
+
+
+def incident_ref_census(records: Sequence) -> dict:
+    """Per-skill INCIDENT_REF counts over the served SKILL.md bodies, plus totals.
+
+    `records` is `iter_active_skills`' shape (`.name`, `.skill_file`). An unreadable
+    file is skipped and counted in `unreadable`, never read as zero references.
+    """
+    rows: list[dict] = []
+    unreadable = 0
+    for rec in records:
+        try:
+            content = Path(rec.skill_file).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            unreadable += 1
+            continue
+        _fm, body, _err = parse_frontmatter(content)
+        # The body: front matter carries `updated:`/`written_by.date` stamps, which
+        # are metadata the loader reads, not prose the model is asked to follow.
+        refs = incident_refs(body or "")
+        rows.append({"name": rec.name, "path": str(rec.skill_file),
+                     "file_chars": len(content), "body_chars": len((body or "").strip("\n")),
+                     **refs})
+    by_refs = sorted(rows, key=lambda r: (-r["total"], r["name"]))
+    by_size = sorted(rows, key=lambda r: (-r["file_chars"], r["name"]))
+    return {
+        "skills": len(rows),
+        "unreadable": unreadable,
+        "with_refs": sum(1 for r in rows if r["total"]),
+        "issues": sum(r["issues"] for r in rows),
+        "dates": sum(r["dates"] for r in rows),
+        "total": sum(r["total"] for r in rows),
+        "file_chars": sum(r["file_chars"] for r in rows),
+        "top_by_refs": by_refs[:INCIDENT_REF_TOP],
+        "largest": by_size[:INCIDENT_REF_TOP],
+        "rows": rows,
+    }
+
+
+def render_incident_refs(result: dict) -> list[str]:
+    """The INCIDENT_REF section: totals, the most-referenced and the largest skills."""
+    census = result.get("incident_ref")
+    if not census:
+        return []
+    lines = [f"### {INCIDENT_REF_CATEGORY} — issue numbers and dates in served skill bodies",
+             "",
+             f"Issue references: **{census['issues']:,}** · ISO dates: "
+             f"**{census['dates']:,}** · total **{census['total']:,}** in "
+             f"{census['with_refs']} of {census['skills']} served `SKILL.md` files "
+             f"({census['file_chars']:,} chars in all).",
+             "",
+             "Advisory, never a finding: the writer contract says a skill states the "
+             "procedure and the rule, and history (issue numbers, incident dates) goes "
+             "in `references/<topic>.md` or nowhere. This count is how that contract is "
+             "measured; nothing here edits a skill.",
+             "",
+             "| skill | file chars | issue refs | dates |",
+             "|---|---|---|---|"]
+    for r in census["largest"]:
+        lines.append(f"| `{r['name']}` | {r['file_chars']:,} | {r['issues']} | {r['dates']} |")
+    lines.append("")
+    lines.append("Most-referenced:")
+    lines.append("")
+    lines.append("| skill | total | issue refs | dates |")
+    lines.append("|---|---|---|---|")
+    for r in census["top_by_refs"]:
+        lines.append(f"| `{r['name']}` | {r['total']} | {r['issues']} | {r['dates']} |")
     lines.append("")
     return lines
 

@@ -660,6 +660,18 @@ vault writer's per-skill validators (`vault_round.reflection_archive_errors`,
 `skill_timezone_errors`) and `tests/test_skill_tool_names.py` still read
 `SKILL.md` only.
 
+Beside the table, never a row in it, the report also counts **INCIDENT_REF**
+(#5036): `#NNN`-shaped issue references and ISO dates in each served `SKILL.md`
+body (front matter excluded — its `updated:` stamps are metadata), with library
+totals, the ten largest skills and the ten most-referenced. History in a procedure
+is prefill the model pays on every load and cannot act on; the writer skills now
+carry a shape contract (procedure first, a pitfall as a rule plus one clause of
+why, no issue numbers or dates, a wrong sentence fixed in place, depth in
+`references/<topic>.md`; adapted from hermes-agent's background-review prompt,
+MIT), and this count is how that contract is measured. Baseline on 2026-12-09:
+2,048 references (773 issue numbers, 1,275 dates) in 140 of 212 served bodies;
+`nightly-skills-management` alone is 106 K chars with 163.
+
 Advisory only — no automatic deletion or rewrites, and it exits 0 always so the
 nightly pipeline does not fail on lint findings. Autonomy task #70 runs it
 weekly.
