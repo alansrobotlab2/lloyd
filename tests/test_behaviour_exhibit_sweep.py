@@ -1752,19 +1752,54 @@ def test_the_rail_that_left_the_file_unarmed_still_refuses_an_arming_create():
 
 
 def test_the_sweep_is_ordered_after_the_retention_sweep_it_must_not_race():
-    """Clause 3's ordering, checked against the other task's own file.
+    """Clause 3's ordering, decided on the two declared WINDOWS, never on a fire hour.
 
     The item anchored the new task to "after the 05:00Z retention sweep". Measured on
-    2026-11-07 that anchor is false — #79's own front matter says `next_run:
+    2026-11-07 that anchor is false — #79's own front matter said `next_run:
     2026-11-08T06:00:00+00:00` — and a task at 05:00Z would have run BEFORE the sweep it
-    was ordered behind. The test therefore compares against the retention task's declared
-    hour rather than any hard-coded constant, so if #79 ever moves this test moves with it
-    instead of certifying a stale hour. The race is real, not ceremonial: #79 gzips
-    transcripts and the exhibit window is `st_mtime >= cutoff`, so reading the corpus
-    mid-sweep changes what the rates mean.
+    was ordered behind.
+
+    The durable ordering is between the two windows' OPENINGS, taken through the
+    scheduler's own occurrence rule (`app/autonomy.py::_window_hours`,
+    `_latest_window_open`) rather than re-derived here. An instant's hour cannot be
+    compared, because a windowed daily task's `next_run` is placed anywhere INSIDE its
+    window: #79's window `[22, 23, 0, 1, 2]` is a span whose fire hour rotates over
+    06:00Z–10:00Z (measured 2026-12-09 its `next_run` was `2026-12-10T09:12:09+00:00`, the
+    local 01:12 leg, so 09Z), while #109's single-hour window `[23]` fired at
+    `2026-12-10T07:54:17+00:00`. The body this replaces ended on `assert utc_hour(theirs)
+    == 6` and `== 7` — the hard-coded constants its own docstring disclaimed, certifying
+    the hour of a jittered stamp — and on 2026-12-09 the stamp legitimately landed at 09Z
+    and the node reddened `main` with no diff present (#5057). Openings survive both the
+    jitter and the DST shift, because both windows move together: 22:00 local against
+    23:00 local, whatever the offset.
+
+    What this does NOT prove: that the two runs never overlap. #79's occurrence closes at
+    03:00 local (11:00Z as measured 2026-12-09), so a retention run jittered to local 01:00
+    or 02:00 still fires after the exhibit sweep's 23:00 — the openings are ordered, the
+    spans overlap, and #109 sitting at local 23:00 inside #79's five-hour window is why.
+    Closing that (moving #109 past local 03:00, or `depends_on: 79`) is carried on the item
+    this round answers; this node grades openings only, so it cannot tell when the overlap
+    is closed. The race itself is real, not ceremonial: #79 gzips transcripts and the
+    exhibit window is `st_mtime >= cutoff`, so reading the corpus mid-sweep changes what the
+    rates mean.
     """
     mine = _task_fields(TASK_FILE)
     theirs = _task_fields(RETENTION_TASK_FILE)
+
+    from app import autonomy as AU  # the scheduler's own window definition, not a copy
+
+    def next_run(fm: dict) -> datetime:
+        return datetime.fromisoformat(str(fm["next_run"]))
+
+    def window_hours(fm: dict) -> list:
+        hours = AU._window_hours({"preferred_hours": fm.get("preferred_hours") or []})
+        assert hours, (f"{fm.get('name')}: `preferred_hours` = "
+                       f"{fm.get('preferred_hours')!r} is no window at all, so there is no "
+                       "opening to order the two tasks by")
+        return hours
+
+    def local_hour_of_next_run(fm: dict) -> int:
+        return next_run(fm).astimezone().hour
 
     # `preferred_hours` are MACHINE-LOCAL hours (app/autonomy.py) and `next_run` is UTC, so
     # the two only agree if the hour was converted. #79 is the worked example on the same
@@ -1772,15 +1807,6 @@ def test_the_sweep_is_ordered_after_the_retention_sweep_it_must_not_race():
     # box set to America/Los_Angeles. Checking the pair against each other is what catches
     # the trap #3886's text would have walked into: `preferred_hours: [7]` reads as 07:00Z
     # and fires at 15:00Z.
-    def utc_hour(fm: dict) -> int:
-        return datetime.fromisoformat(str(fm["next_run"])).astimezone(timezone.utc).hour
-
-    def window_hours(fm: dict) -> list:
-        return [int(h) for h in (fm.get("preferred_hours") or [])]
-
-    def local_hour_of_next_run(fm: dict) -> int:
-        return datetime.fromisoformat(str(fm["next_run"])).astimezone().hour
-
     assert local_hour_of_next_run(theirs) in window_hours(theirs), (
         "the convention check first proves itself on the precedent: #79's declared window "
         "must contain the local hour of its own next_run")
@@ -1790,12 +1816,35 @@ def test_the_sweep_is_ordered_after_the_retention_sweep_it_must_not_race():
         "`preferred_hours` is local and `next_run` is UTC, so an unconverted hour fires "
         "eight hours off")
 
-    assert utc_hour(theirs) == 6, (
-        f"#79 fires at {utc_hour(theirs)}Z, not the 05:00Z #3886's item text assumed")
-    assert utc_hour(mine) > utc_hour(theirs), (
-        f"the exhibit sweep's next_run {mine['next_run']} is not after the retention "
-        f"sweep's {theirs['next_run']}: it would read the store mid-gzip")
-    assert utc_hour(mine) == 7, utc_hour(mine)
+    # Both openings are anchored on the exhibit sweep's own fire instant, so the two
+    # occurrences always belong to the same night. Anchoring one side on #79's `next_run`
+    # instead would compare tonight's #109 against tomorrow's #79 the moment one of the two
+    # had already run — a red from the pairing, not from the schedule.
+    fire = next_run(mine)
+    mine_window = AU._latest_window_open(window_hours(mine), fire)
+    theirs_window = AU._latest_window_open(window_hours(theirs), fire)
+    # One guard for both lookups: a task places `next_run` inside its own declared window (the
+    # two checks above), and an occurrence at or before that instant exists whenever the window
+    # is non-empty, so a `None` here means the placement broke and there is no opening left to
+    # order. `_latest_window_open` is `Optional[tuple]`, so subscripting it unguarded is the
+    # `reportOptionalSubscript` this clears.
+    assert mine_window is not None and theirs_window is not None, (
+        f"no window occurrence opened at or before #109's fire instant {fire}: the declared "
+        f"windows are {window_hours(mine)} and {window_hours(theirs)} local and the lookups "
+        f"returned {mine_window} and {theirs_window}, so a task's `next_run` is no longer a "
+        "legal placement inside its own `preferred_hours`")
+    mine_open = mine_window[0]
+    theirs_open, theirs_close = theirs_window
+
+    assert mine_open > theirs_open, (
+        f"#109's window opens {mine_open}, at or before #79's {theirs_open} for the "
+        f"same night: the exhibit sweep would start before the retention sweep was allowed "
+        f"to. The two declared windows are {window_hours(mine)} and {window_hours(theirs)} "
+        "local")
+    assert fire > theirs_open, (
+        f"the exhibit sweep's next run {fire} is at or before the retention sweep's window "
+        f"opening {theirs_open} (which closes {theirs_close}): it would read the "
+        "store mid-gzip — the 05:00Z-behind-06:00Z shape #3886's item text assumed")
 
 
 def test_the_skill_that_runs_the_sweep_quotes_the_command_it_must_not_extend():

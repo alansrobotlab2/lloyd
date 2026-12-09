@@ -47,6 +47,7 @@ Run from a throwaway checkout — `tests/conftest.py` refuses the production tre
 """
 from __future__ import annotations
 
+import datetime
 import importlib.util
 import json
 import os
@@ -909,8 +910,18 @@ def test_the_matcher_is_quiet_when_no_staged_path_is_a_served_skill(tmp_path):
 #: knowledge note would redden `main` through a test about a door that was never involved.
 #: The live corpus has its own reporting copy, `tests/test_skill_lint_gates.py`; this node
 #: is a regression fixture over history that cannot move.
-REPLAY_SINCE = "2026-12-05"
-REPLAY_UNTIL = "2026-12-09"
+#:
+#: Both bounds name a full INSTANT, and that is not decoration. git parses a bare date with
+#: approxidate and fills the missing time-of-day from the clock, so `--until=2026-12-09`
+#: meant "up to THIS MOMENT on the 9th" and `--since=2026-12-05` meant "from this same
+#: time-of-day on the 5th": the window slid with the wall clock and gained every served
+#: commit of its last open day, and the newest-`REPLAY_WINDOW` slice then pushed the culprit
+#: out — measured 2026-12-09 14:05 local, the date-only bounds listed 27 serving commits and
+#: put `281f96324` 26th from the newest, so the node failed at #5057's base with no diff
+#: present. A frozen corpus needs frozen instants, which is what
+#: `test_the_replay_bounds_name_instants_so_the_corpus_cannot_grow` holds.
+REPLAY_SINCE = "2026-12-05T00:00:00"
+REPLAY_UNTIL = "2026-12-09T00:00:00"
 REPLAY_WINDOW = 25
 #: The one commit the replay must refuse: #4911's incident, repaired by vault `abbc58b06`.
 REPLAY_CULPRIT = "281f96324"
@@ -940,6 +951,11 @@ def test_the_replay_over_the_last_25_vault_commits_refuses_only_the_4911_one():
     is what makes a hard refusal free to land: the same replay at `#4806`'s base found the
     carry table empty of the #4832 cite and would have refused the nightly too, and the
     rulings in the item's Findings are measured against a corpus that has since been swept.
+
+    The graded 25 are the newest `REPLAY_WINDOW` serving commits of the frozen interval,
+    which is why its bounds name instants: over `2026-12-05T00:00:00` → `2026-12-09T00:00:00`
+    the vault lists 31 commits touching `skills/`, 27 of them changing a served `SKILL.md`,
+    and `281f96324` sits 22nd from the newest — permanently inside the slice.
 
     The counts below are asserted, not quoted: the window size, the number of refusals, and
     the culprit's path, line and cite text. A node that merely asserted "no crash" would
@@ -982,6 +998,52 @@ def test_the_replay_over_the_last_25_vault_commits_refuses_only_the_4911_one():
     assert rec["line"] == 465, rec
     assert rec["cite"] == "app/autonomy.py:5837", rec
     assert rec["status"] == "M", rec
+
+
+def test_the_replay_bounds_name_instants_so_the_corpus_cannot_grow():
+    """The frozen window is frozen: both bounds are instants, and git agrees.
+
+    `REPLAY_SINCE`/`REPLAY_UNTIL` used to read `"2026-12-05"` and `"2026-12-09"`. git fills a
+    bare date's time-of-day in from the clock, so those two strings meant "from this
+    time-of-day on the 5th up to this very moment on the 9th" — a window that slides, and
+    that gained every served commit of its last open day until the newest-25 slice pushed
+    `281f96324` out and the replay node above reddened `main` with no diff present (#5057).
+    Two things are pinned, the shape and the effect:
+
+      * each bound carries a `T` and a clock time, so neither can be shortened back to a day
+        without this node firing;
+      * every commit `git log` returns for those bounds carries a commit date INSIDE them.
+        That is the witness, not the string: a bound git reads wider than it reads fails
+        here however correct the constant looks, and it is the check that would have caught
+        the drift the day this fixture landed.
+    """
+    for bound in (REPLAY_SINCE, REPLAY_UNTIL):
+        assert re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}", bound), (
+            f"{bound!r} names a DAY, not an instant: git's approxidate supplies the missing "
+            "time-of-day from the clock, so the replay corpus would grow and shrink with the "
+            "wall clock instead of being the frozen history this file grades")
+
+    vault = Path(os.environ.get("LLOYD_VAULT") or (Path.home() / "obsidian"))
+    if not (vault / ".git").is_dir():
+        pytest.fail(f"no vault git history at {vault} to bound; this node is a regression "
+                    "fixture, not an optional check")
+
+    stamps = subprocess.run(
+        ["git", "-C", str(vault), "log", "--pretty=%ct",
+         f"--since={REPLAY_SINCE}", f"--until={REPLAY_UNTIL}", "--", "skills/"],
+        capture_output=True, text=True, check=True).stdout.split()
+    assert stamps, (f"nothing touched skills/ between {REPLAY_SINCE} and {REPLAY_UNTIL}: the "
+                    "replay above would be grading an empty corpus")
+    low = datetime.datetime.fromisoformat(REPLAY_SINCE).timestamp()
+    high = datetime.datetime.fromisoformat(REPLAY_UNTIL).timestamp()
+    outside = [int(s) for s in stamps if not low <= int(s) <= high]
+    assert not outside, (
+        f"{len(outside)} of the {len(stamps)} commits git listed for these bounds falls "
+        f"outside them — newest is "
+        f"{datetime.datetime.fromtimestamp(max(int(s) for s in stamps)).isoformat()} against "
+        f"an upper bound of {REPLAY_UNTIL}. git widened the window on its own, which means a "
+        "bound is not a fixed instant, and the culprit slides out of the slice as the corpus "
+        "grows")
 
 
 def test_the_replay_seam_judges_a_root_commit_as_writing_every_line(tmp_path):
