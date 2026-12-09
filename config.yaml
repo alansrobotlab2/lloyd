@@ -1024,6 +1024,16 @@ harness:
     - SetGoal
     max_results_default: 5
     max_results_cap: 20
+  # #5032 — steer a running chat turn: POST /api/sessions/{id}/steer buffers
+  # text that the next iteration head delivers as a user message after the
+  # tool batch in flight (appended; position 0 untouched). A steer the turn
+  # never placed becomes the next user turn; a Stop drops it. On by default:
+  # nothing happens unless a person presses Steer, and off restores today's
+  # chat exactly (the route answers 503). app/steer.py, architecture/harness.md.
+  steer:
+    enabled: true
+    max_chars: 8000
+    max_pending: 8
 subagents:
   general-purpose:
     system_prompt: ''

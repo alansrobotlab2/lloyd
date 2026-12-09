@@ -47,6 +47,26 @@ export interface QueueState {
   depth: number
 }
 
+/** #5032: `POST /api/sessions/{id}/steer` accepted the text (202). */
+export interface SteerAccepted {
+  accepted: true
+  steer_id: string
+  turn_id: string
+  /** Steers now waiting on the running turn, this one included. */
+  pending: number
+}
+
+/** #5032: a refused steer. 409 = no user turn is running (send it as a
+ *  message), 403 = a machine session, 413/429/400/503 = the other refusals. */
+export class SteerError extends Error {
+  readonly status: number
+  constructor(status: number, detail: string) {
+    super(detail)
+    this.name = 'SteerError'
+    this.status = status
+  }
+}
+
 /** A screenshot a tool returned, as the harness persisted it — a file under
  *  the session's `<sid>.tool-results/` directory, never base64. */
 export interface ToolImageRef {
@@ -1102,6 +1122,15 @@ export const api = {
        *  It may fire more than once per message (the resend can meet the
        *  restart's own drain); dedupe in the handler. */
       onLandingWait?: (detail: string) => void
+      /** #5032: a steer reached the model, after the tool batch in flight.
+       *  `messageId` is the persisted user row's id. */
+      onSteerDelivered?: (text: string, messageId: string, steerIds: string[]) => void
+      /** #5032: a steer arrived after the turn's last iteration head; the
+       *  backend queued it as the next user turn. */
+      onSteerFollowup?: (text: string, followupTurnId: string) => void
+      /** #5032: a steer the turn never placed was dropped (Stop, landing,
+       *  shutdown); its text comes back so the composer can restore it. */
+      onSteerReturned?: (text: string, reason: string) => void
     },
     model?: string,
     think?: string,
@@ -1189,6 +1218,9 @@ export const api = {
               case 'done': callbacks.onDone?.(payload.response, payload.session_id, payload.stats, payload.reasoning, payload.cancelled, payload.reasoning_ms); break
               case 'error': callbacks.onError?.(payload.detail); break
               case 'queue_state': callbacks.onQueueState?.(payload as QueueState); break
+              case 'steer_delivered': callbacks.onSteerDelivered?.(payload.text, payload.message_id, payload.steer_ids ?? []); break
+              case 'steer_followup': callbacks.onSteerFollowup?.(payload.text, payload.followup_turn_id); break
+              case 'steer_returned': callbacks.onSteerReturned?.(payload.text, payload.reason); break
             }
           } catch { /* skip malformed */ }
         }
@@ -1321,6 +1353,27 @@ export const api = {
     )
     if (!response.ok) {
       throw new Error(`revert failed: ${response.status} ${await response.text()}`)
+    }
+    return response.json()
+  },
+
+  /** #5032: steer the turn running on `sessionId`. The text is delivered as
+   *  a user message after the tool batch in flight; the turn's own stream
+   *  reports it (`onSteerDelivered`). Throws `SteerError` with the backend's
+   *  status and reason on a refusal — 409 when no turn is running. */
+  async steerSession(sessionId: string, text: string): Promise<SteerAccepted> {
+    const response = await fetch(
+      `${API_BASE}/sessions/${encodeURIComponent(sessionId)}/steer`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text }),
+      },
+    )
+    if (!response.ok) {
+      let detail = `HTTP ${response.status}`
+      try { detail = String((await response.json())?.detail ?? detail) } catch { /* body optional */ }
+      throw new SteerError(response.status, detail)
     }
     return response.json()
   },

@@ -2,16 +2,17 @@ import { trimTail } from '../lib/retryTrim'
 import { useState, useRef, useEffect, useCallback, useMemo, memo } from 'react'
 import {
   Send, User, Loader2, Brain, MessageCircle, ChevronRight,
-  Wrench, Square, Sparkles,
+  Wrench, Square, Sparkles, CornerDownRight, X,
 } from 'lucide-react'
 import { Streamdown } from 'streamdown'
-import { api, toolImageUrl, type ToolImageRef, type MessageEntry as ApiMessage, type ModelInfo, type TurnStats, type QueueState, type InnerVoiceObservation, type ChangedFile, type RevertResult } from '../api'
+import { api, SteerError, toolImageUrl, type ToolImageRef, type MessageEntry as ApiMessage, type ModelInfo, type TurnStats, type QueueState, type InnerVoiceObservation, type ChangedFile, type RevertResult } from '../api'
 import TodoList from './TodoList'
 import PlanHeader from './PlanHeader'
 import GoalHeader from './GoalHeader'
 import ObservationBubble from './ObservationBubble'
 import { actionStyle, parseObservationTime } from './innerVoiceStyles'
 import { cn } from '@/lib/utils'
+import { appendQueued, composerAction, isSteerShortcut } from '@/lib/composerAction'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Badge } from '@/components/ui/badge'
@@ -706,6 +707,11 @@ export default function ChatPanel({
     return localStorage.getItem('mc_think_enabled') === '1'
   })
   const [queueState, setQueueState] = useState<QueueState | null>(null)
+  // #5032: text held for the next turn (Enter while a turn runs) and the
+  // number of steers posted that the running turn has not delivered yet.
+  const [queuedNext, setQueuedNext] = useState<string | null>(null)
+  const [steersPending, setSteersPending] = useState(0)
+  const [steerNotice, setSteerNotice] = useState<string | null>(null)
   // Bumped on session change + every TodoWrite/EnterPlanMode/ExitPlanMode tool result.
   const [todoRefreshKey, setTodoRefreshKey] = useState(0)
 
@@ -1047,14 +1053,25 @@ export default function ChatPanel({
       .slice(0, 8)
   }, [input, models])
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault()
-    const text = input.trim()
-    if (!text || sending || thinking) return
+  const handleSubmit = async (e?: React.FormEvent, override?: string) => {
+    e?.preventDefault()
+    const text = (override ?? input).trim()
+    if (!text) return
+    // A held message sent on the turn's end must not wipe what is being typed.
+    const clearInput = () => { if (override === undefined) setInput('') }
+    if (sending || thinking) {
+      // #5032: Enter while a turn runs holds the text as the next message;
+      // steering is the explicit button / Ctrl+Enter (handleSteer).
+      if (composerAction({ running: true, text, steer: false, hasSession: !!sessionKey }) === 'queue') {
+        setQueuedNext(prev => appendQueued(prev, text))
+        clearInput()
+      }
+      return
+    }
 
     if (text === '/new' || text === '/reset') {
       setMessages([])
-      setInput('')
+      clearInput()
       setSending(false)
       setThinking(false)
       setSessionKey(null)
@@ -1071,7 +1088,7 @@ export default function ChatPanel({
           content: [{ type: 'text', text: '/clear-goal requires an active session.' }],
           timestamp: new Date().toISOString(),
         }])
-        setInput('')
+        clearInput()
         return
       }
       try {
@@ -1091,7 +1108,7 @@ export default function ChatPanel({
           timestamp: new Date().toISOString(),
         }])
       }
-      setInput('')
+      clearInput()
       return
     }
 
@@ -1104,7 +1121,7 @@ export default function ChatPanel({
           content: [{ type: 'text', text: 'Usage: `/goal <verifiable end condition>` — e.g. `/goal save a haiku about supervisord to /tmp/h.txt`. The inner voice will check after each turn and loop until the goal is met.' }],
           timestamp: new Date().toISOString(),
         }])
-        setInput('')
+        clearInput()
         return
       }
       // Need an active session to attach the goal to. If we don't have one,
@@ -1123,7 +1140,7 @@ export default function ChatPanel({
       }
       // Fall through: send the goal text as the first user message so the
       // loop kicks off immediately, matching Claude Code's /goal behavior.
-      setInput('')
+      clearInput()
       setSending(true)
       setMessages(prev => [...prev, {
         id: `msg_${Date.now()}`,
@@ -1304,7 +1321,7 @@ export default function ChatPanel({
           content: [{ type: 'text', text: `Invalid argument **"${arg}"**. Use: /think, /think on, /think off` }],
           timestamp: new Date().toISOString(),
         }])
-        setInput('')
+        clearInput()
         return
       }
       setThinkEnabled(next)
@@ -1315,11 +1332,11 @@ export default function ChatPanel({
         content: [{ type: 'text', text: next ? '🧠 Extended thinking **on**' : '🧠 Extended thinking **off**' }],
         timestamp: new Date().toISOString(),
       }])
-      setInput('')
+      clearInput()
       return
     }
 
-    setInput('')
+    clearInput()
     setSending(true)
 
     setMessages(prev => [...prev, {
@@ -1378,6 +1395,30 @@ export default function ChatPanel({
         }
       },
       onQueueState: (state) => setQueueState(state),
+      onSteerDelivered: (steerText, messageId, steerIds) => {
+        // Whatever the model said before the batch stays in its own bubble;
+        // what it says after the steer starts a new one.
+        if (pendingDelta) flushDelta()
+        assistantMsgId = null
+        setMessages(prev => [...prev, {
+          id: messageId || `msg_${Date.now()}_steer`,
+          role: 'user' as const,
+          content: [{ type: 'text' as const, text: steerText }],
+          timestamp: new Date().toISOString(),
+        }])
+        setSteersPending(n => Math.max(0, n - Math.max(1, steerIds.length)))
+      },
+      onSteerFollowup: () => {
+        setSteersPending(0)
+        setSteerNotice('Steer arrived as the turn finished — sent as the next message.')
+      },
+      onSteerReturned: (steerText, reason) => {
+        setSteersPending(0)
+        setInput(prev => prev || steerText)
+        setSteerNotice(reason === 'stopped'
+          ? 'Stopped before the steer was delivered — it is back in the box.'
+          : 'The steer could not be delivered — it is back in the box.')
+      },
       onToolStart: (callId, name, args, contextTokens, summary) => {
         setActiveToolName(name)
         assistantMsgId = null
@@ -1583,6 +1624,44 @@ export default function ChatPanel({
     abortControllerRef.current = controller
   }
 
+  // #5032: steer the running turn with the composer's text.
+  const handleSteer = async () => {
+    const text = input.trim()
+    const action = composerAction({ running: sending || thinking, text, steer: true, hasSession: !!sessionKey })
+    if (action === 'send') { handleSubmit(undefined, text); return }
+    if (action === 'queue') { setQueuedNext(prev => appendQueued(prev, text)); setInput(''); return }
+    if (action !== 'steer' || !sessionKey) return
+    setInput('')
+    setSteerNotice(null)
+    setSteersPending(n => n + 1)
+    try {
+      await api.steerSession(sessionKey, text)
+    } catch (err) {
+      setSteersPending(n => Math.max(0, n - 1))
+      if (err instanceof SteerError && err.status === 409) {
+        // The turn ended (or is stopping) between the click and the POST:
+        // nothing to steer, so it goes out as the next message instead.
+        setQueuedNext(prev => appendQueued(prev, text))
+      } else {
+        setInput(prev => prev || text)
+        setSteerNotice(`Steer refused: ${err instanceof Error ? err.message : String(err)}`)
+      }
+    }
+  }
+
+  // #5032: the held next message goes out the moment the turn ends.
+  // A turn adopted from the poll has no stream to report delivery, so the
+  // pending count is also cleared here, when the turn is over.
+  useEffect(() => {
+    if (sending || thinking) return
+    setSteersPending(0)
+    if (!queuedNext) return
+    const text = queuedNext
+    setQueuedNext(null)
+    handleSubmit(undefined, text)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sending, thinking, queuedNext])
+
   const handleStop = () => {
     if (abortControllerRef.current) {
       abortControllerRef.current.abort()
@@ -1760,6 +1839,30 @@ export default function ChatPanel({
 
       {/* Input */}
       <footer className="p-3 border-t border-border relative">
+        {(queuedNext || steersPending > 0 || steerNotice) && (
+          <div className="mb-2 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+            {steersPending > 0 && (
+              <Badge variant="secondary" className="font-mono">steer pending: {steersPending}</Badge>
+            )}
+            {queuedNext && (
+              <span className="flex items-center gap-1 min-w-0">
+                <Badge variant="outline">next message</Badge>
+                <span className="truncate max-w-[60ch]">{queuedNext}</span>
+                <button type="button" onClick={() => setQueuedNext(null)} title="Discard the held message" aria-label="Discard the held message">
+                  <X className="w-3 h-3" />
+                </button>
+              </span>
+            )}
+            {steerNotice && (
+              <span className="flex items-center gap-1">
+                {steerNotice}
+                <button type="button" onClick={() => setSteerNotice(null)} aria-label="Dismiss">
+                  <X className="w-3 h-3" />
+                </button>
+              </span>
+            )}
+          </div>
+        )}
         <form onSubmit={handleSubmit} className="flex gap-2 items-center">
           <Input
             ref={inputRef}
@@ -1767,6 +1870,11 @@ export default function ChatPanel({
             value={input}
             onChange={handleInputChange}
             onKeyDown={(e) => {
+              if ((sending || thinking) && isSteerShortcut(e)) {
+                e.preventDefault()
+                handleSteer()
+                return
+              }
               // Let cmdk handle navigation keys when the palette is open by
               // forwarding them to the hidden Command instance.
               if (showCommands && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
@@ -1779,9 +1887,10 @@ export default function ChatPanel({
                 setShowCommands(false)
               }
             }}
-            placeholder={thinkEnabled ? 'Talk to Lloyd... (thinking on)' : 'Talk to Lloyd... (use / for commands)'}
+            placeholder={(sending || thinking)
+              ? 'Enter: next message · Ctrl+Enter: steer this turn'
+              : thinkEnabled ? 'Talk to Lloyd... (thinking on)' : 'Talk to Lloyd... (use / for commands)'}
             className={cn('flex-1 h-[38px] bg-card text-foreground', isMobile && 'text-base')}
-            disabled={sending || thinking}
           />
           {/* Think on/off toggle */}
           <Button
@@ -1799,6 +1908,20 @@ export default function ChatPanel({
           >
             <Brain className="w-4 h-4" />
           </Button>
+          {/* Steer (#5032): only while a turn runs and there is text */}
+          {(sending || thinking) && sessionKey && input.trim() && !input.trim().startsWith('/') && (
+            <Button
+              type="button"
+              variant="secondary"
+              size="icon"
+              onClick={handleSteer}
+              title="Steer: deliver now, after the current tool step (Ctrl+Enter)"
+              aria-label="Steer the running turn"
+              className="h-[38px] w-[38px] shrink-0 border"
+            >
+              <CornerDownRight className="w-4 h-4" />
+            </Button>
+          )}
           {/* Submit / Stop */}
           {(sending || thinking) ? (
             <Button

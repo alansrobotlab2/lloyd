@@ -179,8 +179,10 @@ def test_the_stream_route_installs_it_through_the_helper():
     `tests/test_turn_options.py` (the recorded `on_event` hooks per kind)."""
     import inspect
     from app.routers import messages, turn_options
+    # #5032 moved the build into `build_user_turn`, which the route awaits.
+    assert "build_user_turn(" in inspect.getsource(messages.post_message_stream)
     assert 'build_turn_options(snapshot, data, "stream"' in \
-        inspect.getsource(messages.post_message_stream)
+        inspect.getsource(messages.build_user_turn)
     src = inspect.getsource(turn_options.build_turn_options)
     assert "_install_action_review(" in src
     assert src.count("_install_action_review(") == 1

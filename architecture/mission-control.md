@@ -319,6 +319,22 @@ only once the paused pool is empty (`architecture/automod.md` § "The drain is
 armed once the pool is empty"), so the hold is normally the quiet polls plus
 the reboot, not the pool wait.
 
+## The composer while a turn runs: next message or steer (#5032)
+
+The chat input stays live during a turn (it used to be disabled). **Enter holds
+the text as the next message** — a chip above the input, discardable, sent the
+moment the turn ends (a second Enter appends to it). **Ctrl/Cmd+Enter, or the
+Steer button beside Stop, steers the running turn**: `api.steerSession` posts to
+`POST /api/sessions/{id}/steer`, and the turn's own stream answers with
+`steer_delivered` (a user bubble at the point the model saw it),
+`steer_followup` (it arrived during the final answer and went out as the next
+turn) or `steer_returned` (Stop dropped it; the text goes back in the box). A 409
+— the turn ended between click and POST — falls back to the held next message.
+Slash commands never steer and are not held. The decision is
+`web/src/lib/composerAction.ts`; the backend half (buffer, delivery through the
+notification drain, the turn-end handoff) is `architecture/harness.md`
+"Steering a running turn".
+
 ## Sessions, titles, activity
 
 `app/sessions_io.py` is the only session writer (`create_session`) and the one

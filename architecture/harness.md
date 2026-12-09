@@ -63,7 +63,8 @@ below.
 - **Position 0 is frozen for the turn.** The system prompt is built once and
   inserted at index 0; the loop only appends. That keeps the prompt prefix
   KV-cached across every iteration. Anything that must change mid-turn is
-  *appended* (`state_anchor`, `notification_drain`), never re-rendered.
+  *appended* (`state_anchor`, `notification_drain` — which also carries a
+  user's mid-turn steer, #5032), never re-rendered.
 - **Preserved thinking rides under two keys.** vLLM reads `reasoning`,
   llama.cpp reads `reasoning_content`; each ignores the other silently.
   `_prune_reasoning` drops the pair together. Window:
@@ -220,7 +221,8 @@ recorder of a Bash child's destinations, not a gate. It is **ARMED for the #4293
 observation week** as of 2026-11-22 — #4044 shipped the arm and the week of real
 traffic it was waiting for never started while the flag stayed false — and `enforce`
 remains off by decision (#4294 owns that call), so the arm writes rows and refuses
-nothing).
+nothing). `steer` (#5032, on) gates steering a running chat turn — see
+"Steering a running turn" below.
 
 ## Tests that pin the above
 
@@ -2417,6 +2419,56 @@ the one rung with no in-band handle; its reasoning is persisted as
 `rung4`, `rung4_lossy`, `rung4_self_record`. Tests: `tests/test_compaction.py`
 (stubs, idempotence, the route), `tests/test_recall_observation.py`,
 `tests/test_compaction_recall_eval.py`.
+
+## Steering a running turn (#5032, 2026-12-09)
+
+A message typed while a chat turn runs had two outcomes: wait for the turn to
+end, or Stop it. A **steer** is the third, adapted from hermes-agent
+(its `interrupt_control.py` `steer()` and `turn_iteration_prep.py`, MIT):
+
+- `POST /api/sessions/{id}/steer` `{"text"}` buffers the text in a per-session
+  buffer (`app/steer.py`), bound to the running turn's id. **202** when
+  buffered; **409** when no user turn is running (or it is an ambient turn, a
+  `/compact`, or already stopping) — send it as a message instead; **403** for a
+  machine session (a worker's turn answers to its item contract); 400/413/429
+  for empty, over-long (`harness.steer.max_chars`, 8000) or too many waiting
+  (`max_pending`, 8); **503** when `harness.steer.enabled` is false.
+- **Delivery rides the notification drain.** `_run_turn` wraps
+  `_build_notification_drain` in `_with_steer_drain`; the loop calls the drain at
+  the head of every iteration (`loop.py::_prelude`), i.e. after the last batch's
+  tool results and before the next request, and nothing in `loop.py` changed. The
+  steer is appended as a plain `{"role": "user", "content": text}` — position 0
+  is never touched — after the background-task notifications of the same head.
+  Several steers waiting at one head go in as one message, joined by a blank line.
+- **Persisted before it is handed over**, as one `role="user"` row with
+  `source: "steer"`, `steer_ids` and `turn_id`. Tool pairs are persisted as each
+  result arrives, so the row lands after the batch it follows and before the
+  answer; its text is byte-identical to what the model saw, so the next turn's
+  rebuild re-prefills nothing. Its `source` keeps it out of
+  `_session_fields_of`'s `user_turns` count, but it is not in uptake's synthetic
+  list — it is a human's words and fact extraction reads it as one.
+- **A steer no head took** (it arrived during the final answer) is settled at
+  turn end in `_session_consumer` (`_settle_leftover_steers`): it becomes the next
+  user turn, built by `build_user_turn` — the body `post_message_stream` now
+  awaits, so it is built exactly like a typed message — and queued ahead of any
+  ambient work. A user's Stop, a landing drain, or a process shutdown drops it
+  instead (hermes' hard-cancel rule) and hands the text back on the stream.
+- Stream frames: `steer_delivered` (`text`, `message_id`, `steer_ids`),
+  `steer_followup` (`followup_turn_id`), `steer_returned` (`reason`:
+  `stopped|landing|shutdown`). Event-log rows: `brain1.steer_received`,
+  `brain1.steer_delivered`, `brain1.steer_followup`, `brain1.steer_returned`. None
+  is in the voice tap's `TAP_EVENTS`, and the voice path is unchanged: a new
+  spoken request still cancels the spoken turn.
+- The web composer (`web/src/components/ChatPanel.tsx`,
+  `web/src/lib/composerAction.ts`): the input stays live during a turn; **Enter
+  holds the text as the next message** (sent when the turn ends, shown as a chip
+  with a discard button); **Ctrl/Cmd+Enter or the Steer button steers**. A 409 on
+  the steer POST (the turn ended in between) falls back to the held next message.
+- Pins: `tests/test_steer_running_turn.py` (delivery order through the real loop
+  via `_replay`, persistence order through the real `_run_turn`, the route's
+  409/202/403, the turn-end handoff and the Stop drop),
+  `web/src/lib/composerAction.test.ts`, `web/src/api.test.ts` ("steerSession",
+  "streamMessage steer frames").
 
 ## Review log
 

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { api, sectionError, sectionOk } from "./api";
+import { api, sectionError, sectionOk, SteerError } from "./api";
 
 // The dashboard's independent-degradation rule rests on this pair. A section
 // can be absent from the payload outright, not merely failed — a tab left
@@ -339,5 +339,66 @@ describe("NetworkState per-via split", () => {
     for (const key of VIA_KEYS) {
       expect(STATE_BLOCK).toMatch(new RegExp(`\\b${key}:`));
     }
+  });
+});
+
+// #5032: the steer call and the three stream frames it produces.
+describe("steerSession", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("posts the text to the session's steer route and returns the acceptance", async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce({
+      ok: true, status: 202,
+      json: async () => ({ accepted: true, steer_id: "s1", turn_id: "t1", pending: 1 }),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const out = await api.steerSession("20261209_1_ab", "use the other file");
+    expect(out.steer_id).toBe("s1");
+    expect(String(fetchMock.mock.calls[0][0])).toContain("/sessions/20261209_1_ab/steer");
+    expect(fetchMock.mock.calls[0][1]?.method).toBe("POST");
+    expect(JSON.parse(fetchMock.mock.calls[0][1]?.body)).toEqual({ text: "use the other file" });
+  });
+
+  it("throws a SteerError carrying 409 when no turn is running", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce({
+      ok: false, status: 409,
+      json: async () => ({ detail: "no turn is running on this session; send it as a message" }),
+    }));
+    const err = await api.steerSession("s", "x").catch((e) => e);
+    expect(err).toBeInstanceOf(SteerError);
+    expect(err.status).toBe(409);
+    expect(err.message).toContain("no turn is running");
+  });
+});
+
+describe("streamMessage steer frames", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("hands steer_delivered, steer_followup and steer_returned to their callbacks", async () => {
+    const sse = [
+      `event: steer_delivered\ndata: ${JSON.stringify({ text: "go left", message_id: "m1", steer_ids: ["a"] })}\n\n`,
+      `event: steer_followup\ndata: ${JSON.stringify({ text: "late", followup_turn_id: "t2" })}\n\n`,
+      `event: steer_returned\ndata: ${JSON.stringify({ text: "dropped", reason: "stopped" })}\n\n`,
+    ].join("");
+    const bytes = new TextEncoder().encode(sse);
+    let sent = false;
+    const body = {
+      getReader: () => ({
+        read: async () => (sent ? { done: true, value: undefined } : ((sent = true), { done: false, value: bytes })),
+      }),
+    };
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce({ ok: true, status: 200, body, headers: { get: () => null } }));
+    const onSteerDelivered = vi.fn();
+    const onSteerFollowup = vi.fn();
+    const onSteerReturned = vi.fn();
+    api.streamMessage("hi", "c1", "s", { onSteerDelivered, onSteerFollowup, onSteerReturned });
+    for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0));
+    expect(onSteerDelivered).toHaveBeenCalledWith("go left", "m1", ["a"]);
+    expect(onSteerFollowup).toHaveBeenCalledWith("late", "t2");
+    expect(onSteerReturned).toHaveBeenCalledWith("dropped", "stopped");
   });
 });

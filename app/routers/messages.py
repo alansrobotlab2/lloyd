@@ -1234,7 +1234,7 @@ async def _run_turn(session_id: str, turn: SessionTurn, q: SessionQueue) -> None
     # a user-role message tagged ``source: "bg_task_notification"`` so
     # the UI can style them and so session reconstruction includes
     # them on later turns.
-    options.notification_drain = _build_notification_drain(session_id, turn.turn_id)
+    options.notification_drain = _with_steer_drain(_build_notification_drain(session_id, turn.turn_id), session_id, turn)  # noqa: E501 — #5032, one line so no citation below moves
 
     # Re-anchor session.todos inside the turn. The system prompt's
     # <active_todos> block is frozen at turn start and cannot be refreshed
@@ -1907,7 +1907,7 @@ async def _session_consumer(session_id: str) -> None:
                         }])
                     except Exception as ce:
                         logger.warning(f"Failed to write ambient-cancel marker: {ce}")
-                # Sentinel: tells the SSE subscriber to close cleanly.
+                await _settle_leftover_steers(session_id, turn, q)  # #5032, never raises; then the sentinel closes the SSE subscriber
                 try:
                     await turn.events.put(None)
                 except Exception:
@@ -2116,107 +2116,7 @@ async def post_message_stream(request: Request):
     if not session_id:
         session_id = f"{datetime.now():%Y%m%d_%H%M%S}_{uuid.uuid4().hex[:6]}"
 
-    t0 = time.perf_counter()
-
-    # P13.4: the session file is read once (`SessionSnapshot`), and the turn's
-    # options, system prompt and hooks come from the one builder every turn kind
-    # shares. Todos, plan and goal ride the system prompt and the turn tail;
-    # plan_mode gates the actuator-tool block (see
-    # app/mcp_discovery.py::PLAN_MODE_BLOCKED_TOOLS), refreshed per harness
-    # iteration so an ExitPlanMode commit unblocks writes within the same turn.
-    # The session's own platform decides the prompt surface: a worker turn does
-    # not carry USER.md, and a brand-new chat reads as `mission-control`.
-    snapshot = await SessionSnapshot.aload(session_id, SESSIONS_DIR)
-    build = build_turn_options(snapshot, data, "stream", text=text)
-    model, options, system_prompt = build.model, build.options, build.system_prompt
-    t_prompt = time.perf_counter()
-
-    # Off the event loop: the search phase blocks for up to
-    # PREFETCH_BUDGET_MS, which used to stall every other coroutine (SSE
-    # streams for other sessions, Inner Voice, ambient producers) for the
-    # full budget on every user message. plan_mode is passed through so
-    # prefetch doesn't re-read the session JSON we just loaded.
-    prefetched_text = await prefetch_context_async(
-        text, session_id=session_id, plan_mode=snapshot.plan_mode,
-    )
-    # A voice room is open on this session: the worker speaks this typed
-    # turn's reply as it streams (app/voice_tap.py), so the model is told so,
-    # in the prompt's tail like the spoken turn's own reminder.
-    from app.routers.voice import voice_room_prefix
-    prefetched_text = voice_room_prefix(session_id) + prefetched_text
-    prefetched_text = _prompt_layout.append_turn_tail(prefetched_text, build.turn_tail)
-    t_prefetch = time.perf_counter()
-    # One PROMPT_BUDGET line per turn: the system half is logged by
-    # build_system_prompt above, this adds the injected half and the total
-    # against the shared budget (#466).
-    log_turn_prompt_budget(
-        prefetched_text, session_id=session_id,
-        system_prompt_chars=len(system_prompt),
-    )
-    # #581: the injected half of the turn, as its own hashed component. It
-    # rides in on the user message, so a message digest already moves when this
-    # moves — what the separate hash buys is WHICH of the two moved, which is
-    # the difference between "the retrieval changed" and "the user said
-    # something different". Never raises, and off by config like the rest.
-    from app.component_manifest import note_prefetch
-    note_prefetch(session_id, _prompt_layout.without_clock(prefetched_text or ""))
-    # #624: the capped route's share of skill bytes, per turn, beside the two
-    # uncapped routes autonomy and the worker prompt record. Never raises.
-    from app.skill_embed import record_context_skills
-    record_context_skills(session_id, prefetched_text or "")
-
-    meta_path = SESSIONS_DIR / f"{session_id}.json"
-    session_turn_count = snapshot.user_turns
-
-    # Memory preservation nudge: every 20 turns, remind agent to capture durable context
-    if session_turn_count > 0 and session_turn_count % 20 == 0:
-        nudge = (
-            f"<system-reminder>This session has {session_turn_count} turns. "
-            "If any important decisions, preferences, system changes, or facts from "
-            "earlier in this conversation haven't been captured yet, consider calling "
-            "memory_add or fact_add now before context compaction loses them."
-            "</system-reminder>\n\n"
-        )
-        prefetched_text = nudge + prefetched_text
-
-    # #536 — dispatch-time skill delivery, default-off
-    # (`harness.skill_dispatch.enabled`), armed now that the prefetch has said
-    # which skill bodies this turn's <context> already carries.
-    arm_skill_dispatch(build, prefetched_text)
-
-    # SEAM(http), receiving side: the worker pool posts `"platform": "worker"` in
-    # this body (`workers/sources/_common.py:736`), the web UI posts nothing, and
-    # this line is the only route either has into the session's `platform` when no
-    # file exists yet — `_save_session_meta` is the lone writer that has to guess.
-    # Before #1064 it guessed `mission-control` for every shape, which is how a
-    # four-part worker turn whose create had raised landed in the user's chat
-    # history and in the corpus qmd embeds. Crossing verified by
-    # test_session_platform_checks.py::
-    # test_the_worker_s_loopback_post_arrives_with_its_platform.
-    await _save_session_meta(session_id, model, preview=text,
-                             platform=data.get("platform"))
-
-    logger.info(
-        f"[TIMING] pre-enqueue overhead: prompt={t_prompt - t0:.3f}s  "
-        f"prefetch={t_prefetch - t_prompt:.3f}s  "
-        f"total={time.perf_counter() - t0:.3f}s"
-    )
-
-    turn = SessionTurn(
-        turn_id=uuid.uuid4().hex[:12],
-        source="user",
-        payload={
-            "text": text,
-            "prefetched_text": prefetched_text,
-            "model": model,
-            "options": options,
-            "meta_path": meta_path,
-            # Only a caller that actually enforces a wall clock sends one; a
-            # chat turn has none and is never told it does.
-            "deadline_seconds": _turn_deadline(data),
-        },
-        enqueued_at=datetime.now(),
-    )
+    turn = await build_user_turn(session_id, data, text)
 
     await enqueue_turn(
         session_id,
@@ -2424,3 +2324,278 @@ async def enqueue_ambient(session_id: str, turn: SessionTurn) -> dict[str, Any]:
         turn,
         consumer_factory=lambda: _session_consumer(session_id),
     )
+
+
+async def build_user_turn(session_id: str, data: dict, text: str) -> SessionTurn:
+    """Everything `post_message_stream` does to turn a typed message into a
+    queued-ready user `SessionTurn`: options, prefetch, the turn tail, the
+    20-turn memory nudge, skill dispatch, the session-meta write.
+
+    Moved out of the handler (#5032) so the turn-end handoff of a steer the
+    turn never placed (`_settle_leftover_steers`) builds its follow-up turn
+    exactly the way a typed one is built, rather than through a second copy.
+    """
+    t0 = time.perf_counter()
+
+    # P13.4: the session file is read once (`SessionSnapshot`), and the turn's
+    # options, system prompt and hooks come from the one builder every turn kind
+    # shares. Todos, plan and goal ride the system prompt and the turn tail;
+    # plan_mode gates the actuator-tool block (see
+    # app/mcp_discovery.py::PLAN_MODE_BLOCKED_TOOLS), refreshed per harness
+    # iteration so an ExitPlanMode commit unblocks writes within the same turn.
+    # The session's own platform decides the prompt surface: a worker turn does
+    # not carry USER.md, and a brand-new chat reads as `mission-control`.
+    snapshot = await SessionSnapshot.aload(session_id, SESSIONS_DIR)
+    build = build_turn_options(snapshot, data, "stream", text=text)
+    model, options, system_prompt = build.model, build.options, build.system_prompt
+    t_prompt = time.perf_counter()
+
+    # Off the event loop: the search phase blocks for up to
+    # PREFETCH_BUDGET_MS, which used to stall every other coroutine (SSE
+    # streams for other sessions, Inner Voice, ambient producers) for the
+    # full budget on every user message. plan_mode is passed through so
+    # prefetch doesn't re-read the session JSON we just loaded.
+    prefetched_text = await prefetch_context_async(
+        text, session_id=session_id, plan_mode=snapshot.plan_mode,
+    )
+    # A voice room is open on this session: the worker speaks this typed
+    # turn's reply as it streams (app/voice_tap.py), so the model is told so,
+    # in the prompt's tail like the spoken turn's own reminder.
+    from app.routers.voice import voice_room_prefix
+    prefetched_text = voice_room_prefix(session_id) + prefetched_text
+    prefetched_text = _prompt_layout.append_turn_tail(prefetched_text, build.turn_tail)
+    t_prefetch = time.perf_counter()
+    # One PROMPT_BUDGET line per turn: the system half is logged by
+    # build_system_prompt above, this adds the injected half and the total
+    # against the shared budget (#466).
+    log_turn_prompt_budget(
+        prefetched_text, session_id=session_id,
+        system_prompt_chars=len(system_prompt),
+    )
+    # #581: the injected half of the turn, as its own hashed component. It
+    # rides in on the user message, so a message digest already moves when this
+    # moves — what the separate hash buys is WHICH of the two moved, which is
+    # the difference between "the retrieval changed" and "the user said
+    # something different". Never raises, and off by config like the rest.
+    from app.component_manifest import note_prefetch
+    note_prefetch(session_id, _prompt_layout.without_clock(prefetched_text or ""))
+    # #624: the capped route's share of skill bytes, per turn, beside the two
+    # uncapped routes autonomy and the worker prompt record. Never raises.
+    from app.skill_embed import record_context_skills
+    record_context_skills(session_id, prefetched_text or "")
+
+    meta_path = SESSIONS_DIR / f"{session_id}.json"
+    session_turn_count = snapshot.user_turns
+
+    # Memory preservation nudge: every 20 turns, remind agent to capture durable context
+    if session_turn_count > 0 and session_turn_count % 20 == 0:
+        nudge = (
+            f"<system-reminder>This session has {session_turn_count} turns. "
+            "If any important decisions, preferences, system changes, or facts from "
+            "earlier in this conversation haven't been captured yet, consider calling "
+            "memory_add or fact_add now before context compaction loses them."
+            "</system-reminder>\n\n"
+        )
+        prefetched_text = nudge + prefetched_text
+
+    # #536 — dispatch-time skill delivery, default-off
+    # (`harness.skill_dispatch.enabled`), armed now that the prefetch has said
+    # which skill bodies this turn's <context> already carries.
+    arm_skill_dispatch(build, prefetched_text)
+
+    # SEAM(http), receiving side: the worker pool posts `"platform": "worker"` in
+    # this body (`workers/sources/_common.py:736`), the web UI posts nothing, and
+    # this line is the only route either has into the session's `platform` when no
+    # file exists yet — `_save_session_meta` is the lone writer that has to guess.
+    # Before #1064 it guessed `mission-control` for every shape, which is how a
+    # four-part worker turn whose create had raised landed in the user's chat
+    # history and in the corpus qmd embeds. Crossing verified by
+    # test_session_platform_checks.py::
+    # test_the_worker_s_loopback_post_arrives_with_its_platform.
+    await _save_session_meta(session_id, model, preview=text,
+                             platform=data.get("platform"))
+
+    logger.info(
+        f"[TIMING] pre-enqueue overhead: prompt={t_prompt - t0:.3f}s  "
+        f"prefetch={t_prefetch - t_prompt:.3f}s  "
+        f"total={time.perf_counter() - t0:.3f}s"
+    )
+
+    turn = SessionTurn(
+        turn_id=uuid.uuid4().hex[:12],
+        source="user",
+        payload={
+            "text": text,
+            "prefetched_text": prefetched_text,
+            "model": model,
+            "options": options,
+            "meta_path": meta_path,
+            # Only a caller that actually enforces a wall clock sends one; a
+            # chat turn has none and is never told it does.
+            "deadline_seconds": _turn_deadline(data),
+        },
+        enqueued_at=datetime.now(),
+    )
+    return turn
+
+
+# ---------------------------------------------------------------------------
+# Steering a running turn (#5032). The buffer and its admission rules live in
+# `app/steer.py`; delivery, the turn-end handoff and the route live here,
+# beside the drain they ride and the consumer they settle in.
+# ---------------------------------------------------------------------------
+
+from app import steer as _steer  # noqa: E402 — appended, so no cited line moves
+
+def _with_steer_drain(inner, session_id: str, turn: SessionTurn):
+    """Wrap the background-task drain so each iteration's head also delivers
+    any steer buffered for this turn.
+
+    The loop calls the drain at the top of every iteration — after the last
+    batch's tool results are in `chat_messages`, before the next request — so
+    a steer lands exactly there: appended, never into the system prompt. It is
+    persisted (one `role="user"` row, `source: "steer"`) BEFORE it is handed
+    to the loop, and the tool pairs of the batch it follows were persisted as
+    each result arrived, so the transcript and the next turn's rebuilt history
+    hold it in the order the model saw it. The persisted text is the text the
+    model saw, byte for byte, so the rebuild re-prefills nothing.
+
+    The notification drain runs first and a failure in it costs its own
+    messages, never the steer.
+    """
+    async def drain() -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        if inner is not None:
+            try:
+                out = list(await inner() or [])
+            except Exception as exc:  # noqa: BLE001 — the steer still goes
+                logger.warning("steer drain: notification drain raised: %s", exc)
+                out = []
+        steers = _steer.take(session_id, turn.turn_id)
+        if not steers:
+            return out
+        text = _steer.combined_text(steers)
+        ids = [s.steer_id for s in steers]
+        row = {
+            "id": uuid.uuid4().hex[:8],
+            "role": "user",
+            "content": [{"type": "text", "text": text}],
+            "timestamp": datetime.now().isoformat(),
+            "source": "steer",
+            "steer_ids": ids,
+            "turn_id": turn.turn_id,
+        }
+        try:
+            await _append_messages(session_id, [row])
+        except Exception as exc:  # noqa: BLE001 — delivery outranks the record
+            logger.warning("steer drain: persistence failed for %s: %s", ids, exc)
+        _event_log.log_event(session_id, "brain1.steer_delivered", {
+            "steer_ids": ids, "chars": len(text), "count": len(steers),
+        }, turn_id=turn.turn_id)
+        try:
+            await _emit(turn, "steer_delivered", {
+                "steer_ids": ids, "message_id": row["id"], "text": text,
+            })
+        except Exception:  # noqa: BLE001 — a lost frame is cosmetic
+            pass
+        logger.info("steer: delivered %d steer(s) %s into turn %s on %s",
+                    len(steers), ids, turn.turn_id, session_id)
+        out.append({"role": "user", "content": text})
+        return out
+
+    return drain
+
+
+async def _settle_leftover_steers(session_id: str, turn: SessionTurn,
+                                  q: SessionQueue) -> None:
+    """Turn end: a steer the turn never placed — it arrived during the final
+    answer, so no later iteration head ran — becomes the next user turn, built
+    the way a typed message is (`build_user_turn`) and queued ahead of any
+    ambient work. A user's Stop drops it instead (hermes-agent's hard-cancel
+    rule: the post-stop turn would surprise them), and so does a process
+    shutdown or a landing drain; each drop is logged and handed back on the
+    turn's stream (`steer_returned`) so the composer can restore the text.
+    Never raises.
+    """
+    try:
+        steers = _steer.take(session_id, turn.turn_id)
+        if not steers:
+            return
+        text = _steer.combined_text(steers)
+        ids = [s.steer_id for s in steers]
+        task = asyncio.current_task()
+        reason = ""
+        if task is not None and task.cancelling():
+            reason = "shutdown"
+        elif q.cancel_event.is_set() and not turn.preempted:
+            reason = "stopped"
+        else:
+            from app.routers.automod import drain_active
+            if drain_active():
+                reason = "landing"
+        if reason:
+            logger.info("steer: dropped %s at the end of turn %s on %s (%s)",
+                        ids, turn.turn_id, session_id, reason)
+            _event_log.log_event(session_id, "brain1.steer_returned", {
+                "steer_ids": ids, "reason": reason, "chars": len(text),
+            }, turn_id=turn.turn_id)
+            await _emit(turn, "steer_returned",
+                        {"steer_ids": ids, "text": text, "reason": reason})
+            return
+        follow = await build_user_turn(
+            session_id, {"text": text, "session_id": session_id}, text)
+        await enqueue_turn(session_id, follow,
+                           consumer_factory=lambda: _session_consumer(session_id))
+        _event_log.log_event(session_id, "brain1.steer_followup", {
+            "steer_ids": ids, "followup_turn_id": follow.turn_id,
+            "chars": len(text),
+        }, turn_id=turn.turn_id)
+        await _emit(turn, "steer_followup", {
+            "steer_ids": ids, "text": text, "followup_turn_id": follow.turn_id,
+        })
+        logger.info("steer: %s arrived after turn %s's last iteration head; "
+                    "queued as turn %s", ids, turn.turn_id, follow.turn_id)
+    except Exception as exc:  # noqa: BLE001 — the consumer must keep draining
+        logger.warning("steer: settling turn %s on %s failed: %s",
+                       turn.turn_id, session_id, exc)
+
+
+@router.post("/api/sessions/{session_id}/steer")
+async def post_session_steer(session_id: str, request: Request):
+    """Steer the turn running on `session_id` (#5032).
+
+    Body `{"text": "..."}`. 202 with the steer id when buffered; 409 when no
+    user turn is running (send a message instead), 403 for a machine session
+    (a worker's turn answers to its item contract, not to a chat box), and the
+    other refusals `app/steer.py::submit` names. Delivery is asynchronous: the
+    turn's stream says `steer_delivered` when the model is handed it.
+    """
+    try:
+        data = await request.json()
+    except Exception:
+        data = {}
+    text = str((data or {}).get("text") or "")
+    fields = await asyncio.to_thread(
+        _safe_session_fields, SESSIONS_DIR / f"{session_id}.json")
+    if fields and not sessions_io.is_user_session(fields):
+        raise HTTPException(status_code=403,
+                            detail="steering is for chat sessions, not machine runs")
+    try:
+        steer = _steer.submit(session_id, text)
+    except _steer.SteerRefused as refused:
+        raise HTTPException(status_code=refused.status, detail=refused.detail)
+    _event_log.log_event(session_id, "brain1.steer_received", {
+        "steer_id": steer.steer_id, "chars": len(steer.text),
+    }, turn_id=steer.turn_id)
+    from fastapi.responses import JSONResponse
+    return JSONResponse({
+        "accepted": True, "steer_id": steer.steer_id, "turn_id": steer.turn_id,
+        "pending": _steer.pending(session_id),
+    }, status_code=202)
+
+
+def _safe_session_fields(path) -> dict | None:
+    try:
+        return read_session_fields(path)
+    except Exception:  # noqa: BLE001 — an unreadable file reads as a chat
+        return None

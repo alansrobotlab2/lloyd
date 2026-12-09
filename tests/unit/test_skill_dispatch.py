@@ -515,7 +515,9 @@ def test_stream_route_installs_the_deliverer():
     """
     from app.routers import messages, turn_options
 
-    src = inspect.getsource(messages.post_message_stream)
+    # #5032: the route's build moved into `build_user_turn`, which it awaits.
+    assert "build_user_turn(" in inspect.getsource(messages.post_message_stream)
+    src = inspect.getsource(messages.build_user_turn)
     assert "arm_skill_dispatch(build, prefetched_text)" in src
     arm = inspect.getsource(turn_options.arm_skill_dispatch)
     assert "install_skill_dispatch_hook(" in arm
