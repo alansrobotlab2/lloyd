@@ -1421,3 +1421,61 @@ def empty_turn_content(*, thinking: str) -> str:
     if (thinking or "").strip():
         return THINKING_ONLY_AFTER_TOOL_CONTENT
     return EMPTY_AFTER_TOOL_CONTENT
+
+
+# ---------------------------------------------------------------------------
+# Verify before finishing a code change (#5031)
+# ---------------------------------------------------------------------------
+#
+# A turn that edited code and then stopped with no test run after its last
+# edit is told once to run the tests that cover the change, or to say why it
+# cannot. Adapted from hermes-agent's `verification_stop` module (MIT): the
+# nudge never runs anything itself, prose-only edits are skipped, and it is
+# bounded. Lloyd's version reads its evidence off the turn's own tool events
+# (`turn_guards`) with `session_test_runs`' classifier, so a suite piped
+# through `tail` that reports `1 failed` is not a pass.
+
+#: Extensions whose edits are code to verify. A positive list: an unknown or
+#: absent extension (`Makefile`, a `.md` doc, `config.yaml`, a `.json` fixture)
+#: is not code here, so the guard errs toward silence.
+CODE_EXTENSIONS: frozenset[str] = frozenset({
+    ".py", ".pyi", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".sh", ".bash",
+    ".zsh", ".go", ".rs", ".c", ".h", ".cc", ".cpp", ".hpp", ".java", ".kt",
+    ".rb", ".php", ".lua", ".sql", ".swift", ".scala", ".cs", ".vue", ".svelte",
+})
+
+#: Scratch roots. A probe script written to /tmp and run there is itself the
+#: verification, not code that wants a suite: in the corpus measurement these
+#: were 473 of the 555 unverified worker turns.
+_SCRATCH_PREFIXES: tuple[str, ...] = ("/tmp/", "/var/tmp/", "/dev/shm/")
+
+_MAX_PATHS_SHOWN = 8
+
+
+def is_code_path(path: str) -> bool:
+    """Whether an Edit/Write to `path` is a code change the guard should verify."""
+    p = str(path or "")
+    if not p or p.startswith(_SCRATCH_PREFIXES):
+        return False
+    import os.path
+
+    return os.path.splitext(p)[1].lower() in CODE_EXTENSIONS
+
+
+def verify_before_finish_content(paths: list[str], *, last_run_failed: bool) -> str:
+    """The nudge, naming what changed and whether a later run went red."""
+    shown = ", ".join(f"`{p}`" for p in paths[:_MAX_PATHS_SHOWN])
+    if len(paths) > _MAX_PATHS_SHOWN:
+        shown += f" (and {len(paths) - _MAX_PATHS_SHOWN} more)"
+    status = (
+        "the last test run after your edit did not pass"
+        if last_run_failed else
+        "no test run has been recorded since your last edit"
+    )
+    return (
+        f"You changed code in this turn ({shown}) and {status}. Before you "
+        f"finish, run the tests that cover the change (for example `python -m "
+        f"pytest <the test file> -q`), read any failure, and report what passed. "
+        f"If it cannot be verified here, say so and why — do not present the "
+        f"change as verified."
+    )

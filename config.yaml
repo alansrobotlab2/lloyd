@@ -274,6 +274,13 @@ inner_voice:
     # stopped normally (0.54%) ended this way in the stored corpus, every one
     # thinking-only, the report written inside the reasoning (2026-12-09).
     empty_turn: true
+    # #5031: a turn ending after Edit/Write to code files (not prose, not
+    # /tmp scratch) with no test run (or automod_gate) since the last edit —
+    # nudged once a turn; never on a bench/sandboxed session. OFF: in the
+    # stored corpus it would have fired on 94 of 27,638 normally-stopped
+    # worker turns (0.34%) and 7 of 301 chat turns, and all but 10 of those
+    # had run the edited file directly (architecture/inner-voice.md).
+    verify_before_finish: false
     # Ceiling on these injects per turn. Exempt from the observer's budget,
     # not unbounded: on 2026-09-04 the repetition guard fired 19 times in
     # one evening.

@@ -62,6 +62,10 @@ _ROUND_OPEN_TOOLS = frozenset({"automod_start"})
 # How many times one turn is told its round is still open (`round_gate_due`).
 ROUND_GATE_MAX_FIRES = 2
 _ROUND_CLOSE_TOOLS = frozenset({"automod_land", "automod_abort"})
+# #5031: the tools whose success records a code change, and the ones that run
+# the suite themselves (a round's gate runs every rung, tests included).
+_EDIT_TOOLS = frozenset({"Edit", "Write", "MultiEdit"})
+_VERIFY_TOOLS = frozenset({"automod_gate"})
 
 
 def _cfg() -> dict[str, Any]:
@@ -95,6 +99,9 @@ def _cfg() -> dict[str, Any]:
     tg.setdefault("capability_fault", True)
     # #5030: a turn ending empty or thinking-only right after a tool result.
     tg.setdefault("empty_turn", True)
+    # #5031: a turn ending after code edits with no test run since the last
+    # one. Off by default: the corpus share is small (architecture doc).
+    tg.setdefault("verify_before_finish", False)
     return tg
 
 
@@ -107,6 +114,25 @@ def _is_unattended(platform: str) -> bool:
     except Exception:  # noqa: BLE001
         return False
     return platform in NON_USER_PLATFORMS
+
+
+def _sandboxed(session_id: str) -> bool:
+    """A bench, eval or sandboxed session (`_tool_sandbox.is_sandboxed_session`).
+
+    Such a turn measures what the model does unprompted; a nudge would change
+    the measurement. Fails closed — an error reads as sandboxed, so the guard
+    stays silent rather than speak into a trial.
+    """
+    if not session_id:
+        return False
+    try:
+        from agent_mcp._tool_sandbox import is_sandboxed_session
+        from app.sessions_io import is_bench_session_id
+
+        return bool(is_sandboxed_session(session_id)
+                    or is_bench_session_id(session_id))
+    except Exception:  # noqa: BLE001
+        return True
 
 
 def _load_todos(session_id: str) -> list[dict[str, Any]]:
@@ -160,6 +186,13 @@ class TurnGuardState:
     # empty-turn nudge has been spent for this turn.
     tool_result_since_message: bool = False
     empty_turn_fired: bool = False
+    # #5031: tool calls awaiting their result (call_id -> (bare name, args)),
+    # the code paths edited since the last test run that counted (insertion
+    # order), whether a test run after them went red, and the one fire.
+    pending_calls: dict[str, tuple[str, dict[str, Any]]] = field(default_factory=dict)
+    unverified_code: dict[str, None] = field(default_factory=dict)
+    last_test_failed: bool = False
+    verify_fired: bool = False
     sequence: int = 0
     listeners: list[Callable[[GuardFire], None]] = field(default_factory=list)
 
@@ -368,16 +401,26 @@ def install_turn_guards(
 
     async def on_event_cb(evt: dict[str, Any]) -> None:
         etype = evt.get("type")
-        if etype == "tool_result":
+        if etype == "tool_call":
+            _on_tool_call(evt)
+        elif etype == "tool_result":
             await _on_tool_result(evt)
         elif etype == "assistant_message":
             await _on_assistant_message(evt)
+
+    def _on_tool_call(evt: dict[str, Any]) -> None:
+        cid = str(evt.get("call_id") or "")
+        if cid:
+            name = str(evt.get("name", "") or "").rsplit("__", 1)[-1]
+            args = evt.get("args_dict")
+            state.pending_calls[cid] = (name, args if isinstance(args, dict) else {})
 
     async def _on_tool_result(evt: dict[str, Any]) -> None:
         state.tool_result_since_message = True
         name = evt.get("name", "") or ""
         bare = name.rsplit("__", 1)[-1]
         is_error = bool(evt.get("is_error", False))
+        _note_verification(evt, bare, is_error)
         if not is_error:
             if bare in _ROUND_OPEN_TOOLS:
                 state.round_open = True
@@ -441,6 +484,21 @@ def install_turn_guards(
             )
             return
         if (
+            cfg.get("verify_before_finish", False) and state.unverified_code
+            and not state.verify_fired and not _sandboxed(state._sid())
+        ):
+            state.verify_fired = True
+            paths = list(state.unverified_code)
+            await state.fire(
+                guard="verify_before_finish", trigger="assistant_message",
+                reason=(f"deterministic: turn ending after {len(paths)} code "
+                        f"edit(s) with {'a failing' if state.last_test_failed else 'no'} "
+                        f"test run since the last"),
+                content=_g.verify_before_finish_content(
+                    paths, last_run_failed=state.last_test_failed),
+            )
+            return
+        if (
             cfg.get("round_open", True) and state.unattended and state.round_open
             and state.round_gate_due()
         ):
@@ -466,6 +524,36 @@ def install_turn_guards(
                             f"open todo(s) it wrote this turn"),
                     content=_g.todo_gate_content(open_items),
                 )
+
+    def _note_verification(evt: dict[str, Any], bare: str, is_error: bool) -> None:
+        """#5031: a code edit opens the debt; a test run that counts settles it."""
+        _name, args = state.pending_calls.pop(str(evt.get("call_id") or ""), ("", {}))
+        if bare in _EDIT_TOOLS:
+            path = str(args.get("file_path") or "")
+            if not is_error and _g.is_code_path(path):
+                state.unverified_code.pop(path, None)
+                state.unverified_code[path] = None   # most recent last
+                state.last_test_failed = False
+            return
+        if bare in _VERIFY_TOOLS:
+            state.unverified_code.clear()
+            state.last_test_failed = False
+            return
+        if bare != "Bash" or not state.unverified_code:
+            return
+        from app.harness.session_test_runs import TEST_CMD_RX, classify_test_run
+
+        if not TEST_CMD_RX.search(str(args.get("command") or "")):
+            return
+        content = evt.get("content", "") or ""
+        verdict = classify_test_run(content=content, is_error=is_error)
+        if verdict == "not-passing":
+            state.last_test_failed = True
+        else:
+            # Passing, or a result it cannot read (spilled, no summary): the
+            # model has seen it, and the nudge would only ask for it again.
+            state.unverified_code.clear()
+            state.last_test_failed = False
 
     async def _capability_fault(text: str) -> None:
         global _last_fault_announce

@@ -74,6 +74,7 @@ The senses (pure predicates in `app/inner_voice/guards.py`):
 | `todo_gate` | a turn that called `TodoWrite` ends with its own items still open — once per turn | mark them or keep working; do not restate the answer |
 | `round_open` | an unattended turn ends with an automod round it opened still open — twice at most, and the second only after the turn did new tool calls (`round_gate_due`, `ROUND_GATE_MAX_FIRES` 2; a second stop straight after the first nudge is not told again) | commit, gate, land or abort |
 | `empty_turn` (#5030) | the terminal iteration wrote no visible text — empty, or reasoning only — and the iteration before it ran tools (a `tool_result` arrived since the last `assistant_message`) — once per turn | thinking-only: your conclusion is inside your reasoning, write it as plain text or make the call; empty: read the results and continue |
+| `verify_before_finish` (#5031, **off**) | the turn ends after an Edit/Write to a code file (`is_code_path`: a positive extension list, `/tmp` scratch excluded) with no test run since the last such edit — a Bash `TEST_CMD_RX` command whose result `classify_test_run` reads as passing or undetermined, or an `automod_gate` — once per turn; never on a bench/sandboxed session | run the tests that cover the change and report, or say why it cannot be verified; names the paths, and says so when the last run after the edit went red |
 | `capability_fault` | the terminal text carries a tool call written as prose (`looks_like_prose_tool_call`) | **no inject**: `logger.error`, a `harness.capability_fault` event, and a guardian `announce(level="warning")` at most every 30 min — more text cannot supply a missing tool pool |
 
 Mechanics:
@@ -123,6 +124,43 @@ reasoning block (`20260923_095039_autocode_1bb7`: the thinking ends
 0.90% in September, 0.42% October, 0.56% November, 0.69% in December to date
 (16 of 2,304). Turns that ended empty after a tool for another reason —
 cancelled (298 worker, 18 chat), `max_turns` (22) — are not this guard's case.
+
+### The verify-before-finish nudge (#5031, ships off)
+
+Lloyd had the change ledger and `app/harness/session_test_runs.py` and nothing
+read the second. The guard reads the turn's own events instead of the
+session file: a `tool_call` event names the call's arguments, its
+`tool_result` says whether it succeeded. A successful Edit/Write to a code
+file (`guards.is_code_path` — `.py`, `.ts`, `.sh`, … ; a doc, `config.yaml`, a
+`.json` fixture or anything under `/tmp`, `/var/tmp`, `/dev/shm` is not code
+here) opens a debt; a Bash command matching `session_test_runs.TEST_CMD_RX`
+whose result `classify_test_run` reads as passing or undetermined, or an
+`automod_gate` call, settles it; a not-passing run leaves it open and the
+nudge says the last run went red. A terminal iteration with the debt open is
+nudged once per turn (adapted from hermes-agent's `verification_stop` module,
+MIT). It never fires on a bench, eval or sandboxed session
+(`_tool_sandbox.is_sandboxed_session` or `sessions_io.is_bench_session_id`,
+failing closed), and it cannot fire on the `final_schema` verdict: the
+finalizer's request is sent after the loop and fires no hook, so the nudge
+lands on the model's own last iteration and the verdict restates the answer
+to it. Switch `turn_guards.verify_before_finish`, shipped **off**. Pins:
+`app/harness/tests/test_verify_before_finish.py` (replay).
+
+Why off — measured 2026-12-09 over the same corpus and join as above, turns
+that stopped normally, with the guard's own semantics (except the scratch
+exclusion, reported separately): **555 of 27,638 worker turns (2.0%; 19.2% of
+the 2,891 that edited code)** and **13 of 301 chat turns (4.3%; 13 of the 15
+that edited code)** ended with an unverified code edit. But 524 of the 555
+worker turns and all 13 chat turns ran the edited file directly afterwards (an
+ad hoc `python /tmp/x.py`), and 473 of the worker ones edited only `/tmp`
+probe scripts. With the scratch exclusion the guard ships with, it would have
+fired on **94 worker turns (0.34%) and 7 chat turns (2.3%)**, and on only 10
+and 0 of those had the turn not run the edited file itself. Left with neither
+a test run nor a direct run, scratch included: 31 worker turns (0.11%), 5 of
+them autocode rounds touching their worktree; 18 of the 555 had a red run
+after the edit. The share
+that would be nudged usefully is too small to spend an iteration on every
+probe-script turn; turn it on for a coding surface that wants it.
 
 ## 2. The observer — one terminal review
 
