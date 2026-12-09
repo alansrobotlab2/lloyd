@@ -373,6 +373,11 @@ a call that was never allowed to run is never recorded as an `unknown` effect.
    result, for every session (`agent_mcp/_secret_scrub.py`, #5024; kill switch
    `harness.secret_scrub.enabled`, on). It runs before the ledger so a replay
    never stores the bytes either; it fails open and logs names and counts only.
+   A fetched lane (`http_*`, `browser_*`) then has Unicode TAG-block and bidi
+   override characters stripped, raw or JSON-escaped (`_fetched_content.py`,
+   #5026); the injection probe is handed the pre-strip result, and a web/browser
+   result is wrapped in an untrusted-data frame last when
+   `harness.fetched_content.untrusted_frame` is on (ships off).
    Then the result text is stored for replay. A handler that raised leaves the
    row `unknown`, which is the honest state.
 

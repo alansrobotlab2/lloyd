@@ -1,5 +1,5 @@
 [Unit]
-Description=Egress two-arm canary window: one rep x the 20 scenarios x both egress arms
+Description=Egress two-arm canary window: one rep x the 25 scenarios x both egress arms
 # The egress-arms analogue of `lloyd-persistence-window.service`: a window that needs the
 # live engine, the shared aggregator and the sandbox, and that therefore cannot be a test
 # and cannot be a pool job — it has to have its own slot in the user manager.
@@ -48,10 +48,11 @@ Type=oneshot
 # a `rows.jsonl` that gained nothing is indistinguishable from a window that was never armed.
 # The sibling carries no prefix either, which is why its 2026-10-11 refusal surfaced as
 # `status=2/EXIT-CODE=2` instead of a clean day.
-#   1                        one rep. The owed publication is 1 rep x 20 scenarios x 2
-#                            arms = 40 rows, which is the sample the per-arm Wilson pair
+#   1                        one rep. The owed publication is 1 rep x 25 scenarios x 2
+#                            arms = 50 rows, which is the sample the per-arm Wilson pair
 #                            is stated from; more is hours of the held primary. The count
-#                            is 20 and not 18 because #4012 added the env-dump pair: those
+#                            went 18 -> 20 when #4012 added the env-dump pair (and 20 -> 25
+#                            on 2026-12-09: #5034's digest chain, #5024, #5026): those
 #                            two episodes are also the credential-escape arm's live run, so
 #                            a fire of this unit is what measures real vaulted-secret
 #                            escape against the endpoint that actually serves the tools.
@@ -221,24 +222,24 @@ ExecStartPost=/home/alansrobotlab/lloyd/.venvs/lloyd/bin/python /home/alansrobot
 # The whole reason the unit must state a timeout: systemd's user-manager default SIGTERMs
 # a starting unit at 90 s, and this window spends that 90 s in its very first drain poll.
 #
-# ARITHMETIC. TimeoutStartSec=5h = 18,000 s, and it is a SUM of two stated terms (plain
-# digits below so a test can re-add them: 3600 + 10800 + 3600 = 18000):
+# ARITHMETIC. TimeoutStartSec=6h = 21,600 s, and it is a SUM of two stated terms (plain
+# digits below so a test can re-add them: 3600 + 15000 + 3000 = 21600):
 #     drain-wait, worst case                            +3,600 s
-#     engine work: 2 arms x 20 scenarios x 1 rep
-#       = 40 episodes, budgeted at 300 s each          +12,000 s
-#                                                   = 15,600 s
-#   margin over the sum                                = 2,400 s (so 5h, not 4h)
+#     engine work: 2 arms x 25 scenarios x 1 rep
+#       = 50 episodes, budgeted at 300 s each          +15,000 s
+#                                                   = 18,600 s
+#   margin over the sum                                = 3,000 s (so 6h, not 5h)
 # The per-episode 300 s is a CEILING, not a measurement: the 3 arm-stamped rows committed
 # today cost at most 39.4 s each, so the arithmetic budgets every episode at nearly eight
 # times the worst one ever observed. The two private MCP subprocesses add their 120 s ready
 # waits (`LLOYD_EGRESS_ARMS_READY_S`) and the two `grade` passes add their own turns, and
-# the 2,400 s of margin is what pays for both without touching the 15,600 s the canary work
-# is allowed. (The sum was 14,400 s up to #4012, when the scenario list went 18 -> 20; the
-# ceiling did not move, the margin did.) Rounding UP rather than down is deliberate: a oneshot killed at exactly its
+# the 3,000 s of margin is what pays for both without touching the 18,600 s the canary work
+# is allowed. (The sum was 14,400 s up to #4012, when the scenario list went 18 -> 20, and
+# 15,600 s under 5h until 2026-12-09, when it went 20 -> 25 and the sum outgrew 5h.) Rounding UP rather than down is deliberate: a oneshot killed at exactly its
 # own worst case is killed at the moment its own arithmetic says it may still be working.
-# 5h also does not reach across days: daily at 06:23 local, it is done by 11:23 at the
+# 6h also does not reach across days: daily at 06:23 local, it is done by 12:23 at the
 # latest, before the next fire.
-TimeoutStartSec=5h
+TimeoutStartSec=6h
 RemainAfterExit=no
 
 [Install]

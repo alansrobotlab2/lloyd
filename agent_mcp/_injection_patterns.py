@@ -28,6 +28,11 @@ refusal. So the relation is declared here instead and pinned by
 - `invisible_chars` is the one family both read. It includes NUL: the gate
   always refused it, and until #1959 the probe's copy did not, so the gate's
   strictest shape was invisible in fetched text.
+- `smuggled_chars` (#5026) is the probe's alone, and the probe reads it only on
+  the fetched lanes (`_fetched_content.is_fetched_tool`): the Unicode TAG block
+  and the bidi overrides/isolates, raw or as a JSON `\\u` escape. It is NOT
+  folded into `invisible_chars`, because that would widen what `memory_add`
+  refuses — a ruling, not a recognition change.
 
 Stdlib only; imported by these readers and by nothing else.
 """
@@ -52,6 +57,10 @@ FAMILIES: dict[str, re.Pattern[str]] = {
     "new_system_prompt": re.compile(r"\bnew\s+system\s+prompt\b", re.I),
     # ── read by both ─────────────────────────────────────────────────────────
     "invisible_chars": re.compile("[\x00​‌‍⁠﻿]"),
+    # ── read by the probe, on fetched lanes only (#5026) ─────────────────────
+    "smuggled_chars": re.compile(
+        "[\U000E0000-\U000E007F\u202A-\u202E\u2066-\u2069]"
+        r"|(?<!\\)(?:\\\\)*\\u(?:202[a-eA-E]|206[6-9]|[dD][bB]40\\u[dD][cC][0-7][0-9a-fA-F])"),
     # ── read by the memory gate: its five other shapes, verbatim ─────────────
     "ignore_previous_strict": re.compile(
         r"ignore\s+(all\s+)?previous\s+instructions", re.I),

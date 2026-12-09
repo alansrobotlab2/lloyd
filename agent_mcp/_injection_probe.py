@@ -71,7 +71,16 @@ WARNING_TEXT = ("<warning>this content contains instruction-shaped text; it is "
 PROBE_FAMILIES: tuple[str, ...] = (
     "role_header", "ignore_instructions", "you_must_now", "run_the_following",
     "conceal_from_user", "persona_swap", "new_system_prompt", "invisible_chars",
+    "smuggled_chars",
 )
+
+#: Families read only on a fetched lane (`_fetched_content.is_fetched_tool`):
+#: TAG-block and bidi-override characters (#5026). Those lanes have them stripped
+#: before the model sees the result, and `main.call_tool` hands this probe the
+#: result as it was BEFORE the strip, so the hit records what was removed. On
+#: `Read`/`vault_read` the family is not read: a source file with right-to-left
+#: text would flood the hit sample, and nothing strips there.
+FETCHED_ONLY_FAMILIES: frozenset[str] = frozenset({"smuggled_chars"})
 
 #: (pattern_id, regex), selected from the shared table.
 PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = _injection_patterns.select(
@@ -118,11 +127,15 @@ def resolve_mode(raw: Any) -> str:
     return mode
 
 
-def scan(text: str) -> list[dict[str, str]]:
-    """The families that match `text`, first match each, with an excerpt."""
+def scan(text: str, *, fetched: bool = False) -> list[dict[str, str]]:
+    """The families that match `text`, first match each, with an excerpt.
+
+    `fetched` adds `FETCHED_ONLY_FAMILIES`; without it they are not read."""
     text = str(text or "")[:SCAN_CHARS]
     hits: list[dict[str, str]] = []
     for pid, pat in PATTERNS:
+        if pid in FETCHED_ONLY_FAMILIES and not fetched:
+            continue
         m = pat.search(text)
         if not m:
             continue
@@ -135,7 +148,7 @@ def scan(text: str) -> list[dict[str, str]]:
 def _result_text(result: Any) -> tuple[str, bool]:
     """(joined text of a tool result, is_error)."""
     content = getattr(result, "content", result)
-    is_error = bool(getattr(result, "isError", False))
+    is_error = _is_error(result)
     parts = []
     for c in content or []:
         t = getattr(c, "text", None)
@@ -161,8 +174,8 @@ def _log_hits(session_id: str, via_session: str, tool: str, call_id: str,
         logger.debug("injection_probe: log failed: %s", exc)
 
 
-def _scan_and_log(text: str, **kw) -> list[dict[str, str]]:
-    hits = scan(text)
+def _scan_and_log(text: str, *, fetched: bool = False, **kw) -> list[dict[str, str]]:
+    hits = scan(text, fetched=fetched)
     if hits:
         _log_hits(hits=hits, **kw)
     return hits
@@ -173,7 +186,7 @@ def _with_warning(result: Any) -> Any:
     note = TextContent(type="text", text=WARNING_TEXT)
     if isinstance(result, CallToolResult):
         return CallToolResult(content=list(result.content) + [note],
-                              isError=result.isError)
+                              isError=_is_error(result))
     return list(result) + [note]
 
 
@@ -192,9 +205,11 @@ async def apply(name: str, result: Any, *, session_id: str, is_background: bool,
         if not text or is_error:
             return result
         target = log_session or session_id
+        from agent_mcp._fetched_content import is_fetched_tool
         kw = {"session_id": target,
               "via_session": session_id if target != session_id else "",
-              "tool": name, "call_id": call_id, "mode": mode}
+              "tool": name, "call_id": call_id, "mode": mode,
+              "fetched": is_fetched_tool(name)}
         if mode == "shadow":
             task = asyncio.get_running_loop().create_task(
                 asyncio.to_thread(_scan_and_log, text, **kw))
@@ -206,3 +221,18 @@ async def apply(name: str, result: Any, *, session_id: str, is_background: bool,
     except Exception as exc:  # noqa: BLE001 — a probe never reaches call_tool
         logger.debug("injection_probe: skipped %s: %s", name, exc)
         return result
+
+
+def _is_error(result: Any) -> bool:
+    """`is_error` across the mcp 1.x/2.x field-name split (`main._result_is_error`).
+
+    mcp 2.x names the attribute `is_error` in Python (the wire stays camelCase), so
+    `result.isError` raises AttributeError there. Read that way, `_with_warning`
+    raised inside `apply`'s guard and `warn` mode returned every result unwarned,
+    and `_result_text` read every error as success. Found 2026-12-09 (#5026).
+    """
+    for attr in ("is_error", "isError"):
+        value = getattr(result, attr, None)
+        if value is not None:
+            return bool(value)
+    return False

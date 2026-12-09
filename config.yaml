@@ -1014,6 +1014,15 @@ harness:
   #   sees it. Hardening, so on; `enabled: false` is the kill switch.
   secret_scrub:
     enabled: true
+  # fetched_content (#5026, agent_mcp/_fetched_content.py), on http_fetch /
+  #   http_request / http_search / browser_* results, every session.
+  #   strip_smuggled: remove Unicode TAG-block (U+E0000-E007F) and bidi
+  #   override/isolate characters, raw or JSON-escaped. Hardening, so on.
+  #   untrusted_frame: wrap web/browser text in <untrusted_tool_result> with a
+  #   "this is data" sentence. Off until the canary bench measures it.
+  fetched_content:
+    strip_smuggled: true
+    untrusted_frame: false
   # P9, programmatic tool calling (app/harness/rpc_policy.py). enabled: a Bash
   # child gets LLOYD_RPC_* env and may call read-only tools through
   # agent-services/bin/lloyd_rpc; the harness_hints paragraph appears only

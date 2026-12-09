@@ -160,7 +160,10 @@ def test_neither_reader_declares_a_regex_literal_of_its_own():
 SHARED = {"invisible_chars"}
 PROBE_ONLY = {"role_header", "ignore_instructions", "you_must_now",
               "run_the_following", "conceal_from_user", "persona_swap",
-              "new_system_prompt"}
+              "new_system_prompt",
+              # #5026: TAG-block / bidi characters, read on fetched lanes only.
+              # NOT shared: the memory gate's refusal set does not move.
+              "smuggled_chars"}
 #: The gate's five other shapes, verbatim. Each is a narrower or unanchored
 #: sibling of a probe family, named beside it: by NAME these are gate-only; by
 #: SHAPE the probe sees each one's canonical form (next test).

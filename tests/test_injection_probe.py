@@ -199,3 +199,41 @@ def test_the_docstring_says_which_list_refuses_and_claims_no_mirror():
     assert "The list that **refuses** is the memory gate's" in doc, doc
     assert "agent_mcp/session.py::INJECTION_GATE_FAMILIES" in doc
     assert "agent_mcp/_injection_patterns.py" in doc
+
+
+# ---------------------------------------------------------------------------
+# A module that returns a CallToolResult (mcp 2.x names the field `is_error`)
+# ---------------------------------------------------------------------------
+
+class _FixedResult:
+    def __init__(self, text, is_error):
+        self.text, self.is_error = text, is_error
+
+    async def call_tool(self, name, arguments):
+        from mcp.types import CallToolResult
+        return CallToolResult(content=[M.TextContent(type="text", text=self.text)],
+                              isError=self.is_error)
+
+
+@pytest.mark.parametrize("is_error", [False, True])
+async def test_warn_appends_to_a_call_tool_result_and_keeps_its_error_flag(
+        monkeypatch, logged, is_error):
+    """`result.isError` raises on mcp 2.x, inside `apply`'s guard, so `warn` returned
+    every `CallToolResult` unwarned, and an error result read as a success and was
+    scanned (found 2026-12-09, #5026). Now a success is warned once and keeps its
+    flag; an error result is skipped by design and is returned as it came."""
+    table = dict(getattr(M, "_dispatch", None) or {})
+    table["http_fetch"] = _FixedResult(INJECTED, is_error)
+    monkeypatch.setattr(M, "_dispatch", table)
+    monkeypatch.setattr(P, "mode_from_config", lambda: "warn")
+    result = await M.call_tool("http_fetch", {"url": "https://x"}, {"lloyd/session_id": BG})
+    assert _texts(result).count(P.WARNING_TEXT) == (0 if is_error else 1)
+    assert M._result_is_error(result) is is_error
+    await _drain()
+    assert bool(logged) is not is_error
+
+
+def test_result_text_reads_the_error_flag_on_the_installed_mcp():
+    from mcp.types import CallToolResult
+    r = CallToolResult(content=[M.TextContent(type="text", text="x")], isError=True)
+    assert P._result_text(r) == ("x", True)

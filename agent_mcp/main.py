@@ -51,6 +51,7 @@ from starlette.routing import Route
 
 from agent_mcp import (
     _change_ledger,
+    _fetched_content,
     _injection_probe,
     _path_sandbox,
     _resource_ceiling,
@@ -702,6 +703,11 @@ async def call_tool(name: str, arguments: dict, meta: Any = None):
         # the effect ledger stores it for a replay — so neither the model, the
         # transcript nor the ledger holds the bytes. Never raises.
         result = await _secret_scrub.scrub_result_async(name, result, session_id=sid)
+        # #5026: TAG-block and bidi-override characters out of a fetched lane's
+        # text, for every session. The probe below is handed `unstripped`, so its
+        # `smuggled_chars` family records what was removed.
+        unstripped = result
+        result = _fetched_content.strip_result(name, result)
         if effect.key:
             await _tool_effects.finish(effect.key, *_effect_text(result))
         # P10 seam 2: instruction-shaped text in what a background session
@@ -717,11 +723,16 @@ async def call_tool(name: str, arguments: dict, meta: Any = None):
             except Exception:  # noqa: BLE001
                 background, parent = False, sid
             if background:
-                result = await _injection_probe.apply(
-                    name, result, session_id=sid, is_background=True,
+                probed = await _injection_probe.apply(
+                    name, unstripped, session_id=sid, is_background=True,
                     call_id=call_id if isinstance(call_id, str) else "",
                     log_session=parent)
-        return result
+                if probed is not unstripped:     # `warn` appended its warning
+                    result = _fetched_content.strip_result(name, probed)
+        # #5026: the untrusted-data frame on web/browser results, when
+        # `harness.fetched_content.untrusted_frame` is on (ships off). Last, so
+        # the ledger stores the bare result and a warning sits inside the frame.
+        return _fetched_content.frame_result(name, result)
     finally:
         _task_registry.current_session_id.reset(token)
         _task_registry.current_call_summary.reset(stok)

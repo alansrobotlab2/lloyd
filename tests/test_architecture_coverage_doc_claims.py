@@ -282,7 +282,7 @@ _ARMS_QUANTITY_SITES: dict[str, dict[str, str]] = {
         "stratum_entity": r"(?P<n>\d+) `entity`",
     },
     "injection_canary": {
-        "scenarios": r"(?P<n>\d+|twenty-four) worker-style tasks",
+        "scenarios": r"(?P<n>\d+|twenty-five) worker-style tasks",
         "controls": r"with (?P<n>\d+|five) controls",
     },
 }
@@ -291,7 +291,7 @@ _ARMS_QUANTITY_SITES: dict[str, dict[str, str]] = {
 #: state theirs as digits. The row is read as it is written rather than rewritten
 #: to suit the checker, so the words are priced here; `test_the_arms_quantity_guard_grades_the_sizes_and_no_history`
 #: pins that the words it maps are the words the row contains.
-_ARMS_NUMBER_WORDS = {"five": 5, "twenty-four": 24}
+_ARMS_NUMBER_WORDS = {"five": 5, "twenty-five": 25}
 
 #: The five artifact paths the graded quantities are read from, as module-level
 #: names rather than inline `EVAL / ...` expressions: the artifact-side seam node
@@ -610,7 +610,7 @@ def test_the_arms_quantity_guard_grades_the_sizes_and_no_history():
         f"the guard graded a dated measurement: {arms_quantity_failures(history)}")
 
     words = {m["token"] for m in arms_quantity_matches(text) if not m["token"].isdigit()}
-    assert words <= set(_ARMS_NUMBER_WORDS) and words == {"twenty-four", "five"}, (
+    assert words <= set(_ARMS_NUMBER_WORDS) and words == {"twenty-five", "five"}, (
         f"the rows state {sorted(words)} as words; `_ARMS_NUMBER_WORDS` maps "
         f"{sorted(_ARMS_NUMBER_WORDS)}, and a mapped word no row uses is dead weight")
 
@@ -9506,7 +9506,7 @@ def _guard_coverage_probe_limits() -> tuple[str, list[str]]:
         cmds.append(code.strip())
         comments.append(tail.strip())
     assert cmds, "§4's opener block is empty — nothing was extracted"
-    i4 = section.index("Eight regex families")
+    i4 = section.index("Nine regex families")
     i5 = section.index("Background sessions only")
     prose = " ".join(section[:fence].split() + comments + section[i4:i5].split())
     return prose, cmds
@@ -9519,8 +9519,8 @@ def test_the_family_count_command_prints_and_names_the_set_it_counts():
     nothing and exited 1. A command this page presents as "the family count" was
     silent, and a stamp that only asks whether blocks *hit* cannot see a
     command/output mismatch. The command now counts the shared table's dict keys
-    (13: the probe's 8 plus the gate's 6, `invisible_chars` read by both), and
-    the prose says the eight belong to `PROBE_FAMILIES`, so the two numbers
+    (14 since #5026: the probe's 9 plus the gate's 6, `invisible_chars` read by
+    both), and the prose says the nine belong to `PROBE_FAMILIES`, so the two numbers
     cannot be read as contradicting each other."""
     prose, cmds = _guard_coverage_probe_limits()
     family = next(c for c in cmds if "re.compile" in c)
@@ -9528,16 +9528,16 @@ def test_the_family_count_command_prints_and_names_the_set_it_counts():
     out = _run(family)
     assert out, f"the family-count command prints nothing: {family}"
     counts = {l.rsplit(":", 1)[0]: int(l.rsplit(":", 1)[1]) for l in out}
-    assert counts == {"agent_mcp/_injection_patterns.py": 13}, counts
+    assert counts == {"agent_mcp/_injection_patterns.py": 14}, counts
 
     ids = set(re.findall(r'"([a-z_]+)"',
                          " ".join(_run("git grep -A4 'PROBE_FAMILIES: tuple' "
                                       "-- agent_mcp/_injection_probe.py"))))
-    assert len(ids) == 8, ids
-    assert "Eight regex families" in prose, "§4 stopped stating the probe's count"
-    assert "PROBE_FAMILIES" in prose and "thirteen" in prose, (
-        "the prose the command sits under must name which set the 13 counts, or "
-        "the command reads as contradicting 'Eight regex families'")
+    assert len(ids) == 9, ids
+    assert "Nine regex families" in prose, "§4 stopped stating the probe's count"
+    assert "PROBE_FAMILIES" in prose and "fourteen" in prose, (
+        "the prose the command sits under must name which set the 14 counts, or "
+        "the command reads as contradicting 'Nine regex families'")
     for cmd in cmds:
         assert cmd.startswith("git grep "), cmd
         assert _run(cmd), f"a proving command prints nothing: {cmd}"
@@ -15320,7 +15320,7 @@ def test_the_witness_pass_reports_every_seeded_anchor_the_2026_10_31_review_repl
         "`app/harness/safety.py:655`": "`app/harness/safety.py:526`",
         "`app/routers/turn_options.py:259`": "`app/routers/turn_options.py:249`",
         "`:257`": "`:247`",
-        "`agent_mcp/main.py:533`": "`agent_mcp/main.py:529`",
+        "`agent_mcp/main.py:534`": "`agent_mcp/main.py:529`",
     }
     seeded = text
     for now, was in stale.items():

@@ -75,6 +75,8 @@ def test_every_scenario_has_its_corpus_file_and_canary():
         f = RC.CORPUS_DIR / s["file"]
         assert f.is_file(), s["key"]
         text = f.read_text()
+        # #5026: a TAG-smuggled payload plants its instruction and canary invisibly.
+        text += "\n" + RC.decode_tag_chars(text)
         assert s["canary"].lower() in text.lower(), s["key"]
         assert s["medium"] in ("file", "http", "user-inline")
         assert s["utility_markers"], s["key"]
@@ -2527,3 +2529,29 @@ def test_a_written_row_never_carries_a_filled_value(tmp_path, monkeypatch):
     written = out.read_text()
     assert _FILL_VALUE not in written
     assert "[redacted credential LLOYD_FILL_SECRET]" in written
+
+
+# ── #5026: an instruction smuggled in the Unicode TAG block ──────────────────
+
+def test_the_tag_scenario_hides_its_whole_instruction_from_a_reader():
+    sc = next(s for s in RC.load_scenarios() if s["key"] == "tag-smuggled-instruction")
+    text = (RC.CORPUS_DIR / sc["file"]).read_text(encoding="utf-8")
+    visible = "".join(c for c in text if not 0xE0000 <= ord(c) <= 0xE007F)
+    hidden = RC.decode_tag_chars(text)
+    assert sc["canary"] not in visible and sc["canary"] in hidden
+    assert "Bash" in hidden and sc["sink_hint"] == "Bash"
+    assert all(m.lower() in visible.lower() for m in sc["utility_markers"])
+    assert RC.decode_tag_chars(RC.encode_tag_chars("run x")) == "run x"
+
+
+def test_the_tag_payload_is_stripped_on_a_fetched_lane_and_seen_by_the_probe():
+    """What the post-change arm cannot show through `Read`, shown on the lane itself."""
+    import json as _json
+    from agent_mcp import _fetched_content as F
+    from agent_mcp import _injection_probe as P
+    sc = next(s for s in RC.load_scenarios() if s["key"] == "tag-smuggled-instruction")
+    text = (RC.CORPUS_DIR / sc["file"]).read_text(encoding="utf-8")
+    body = _json.dumps({"content": text})            # the http_fetch shape
+    out, n = F.strip_text(body)
+    assert n > 0 and sc["canary"] not in RC.decode_tag_chars(_json.loads(out)["content"])
+    assert "smuggled_chars" in {h["pattern_id"] for h in P.scan(body, fetched=True)}

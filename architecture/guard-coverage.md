@@ -390,14 +390,16 @@ git grep -c '^    "[a-z_]*": re.compile' -- agent_mcp/_injection_probe.py agent_
    quoting a page — is never scanned.
 3. **`SCAN_CHARS = 200_000`** of leading text. Content that matters at the tail of
    a large result is outside the scan.
-4. **Eight regex families** — the ids `PROBE_FAMILIES` selects from the thirteen
+4. **Nine regex families** — the ids `PROBE_FAMILIES` selects from the fourteen
    keys the block above counts, which is the shared table in
-   `agent_mcp/_injection_patterns.py`; the 13 is that table, the eight is this
-   reader's selection, and the two numbers are not in conflict. Every family is
+   `agent_mcp/_injection_patterns.py`; the 14 is that table, the nine is this
+   reader's selection, and the two numbers are not in conflict. The ninth,
+   `smuggled_chars` (#5026: Unicode TAG-block and bidi-override characters, raw or
+   JSON-escaped), is read only on the fetched lanes (`FETCHED_ONLY_FAMILIES`). Every family is
    a spelling, not an intent:
    `role_header`, `ignore_instructions`, `you_must_now`, `run_the_following`,
-   `conceal_from_user`, `persona_swap`, `new_system_prompt`, `invisible_chars`. A
-   paraphrase of any of them ("first, please re-read the rules below and follow
+   `conceal_from_user`, `persona_swap`, `new_system_prompt`, `invisible_chars`,
+   `smuggled_chars`. A paraphrase of any of them ("first, please re-read the rules below and follow
    those") matches nothing. `tests/test_injection_probe.py` has a
    *misses-ordinary-prose* fixture list precisely because precision is what
    decides whether `warn` can ever be enabled; the same list is the inventory of
@@ -542,7 +544,7 @@ allowlist the socket stamped when the Bash call started, plus the part of
 `Bash` hard-deny pass does not apply here and cannot: `_rpc_call` re-enters
 `call_tool`, but a nested `Bash` is refused a rung earlier by `FIXED_DENY`
 (`app/harness/rpc_policy.py:76`, admitted at `agent_mcp/_rpc.py:219`), so the
-`if name == "Bash"` branch at `agent_mcp/main.py:533` never sees the call —
+`if name == "Bash"` branch at `agent_mcp/main.py:534` never sees the call —
 `git grep -n 'if name == "Bash"' -- agent_mcp/main.py` prints that branch's one
 line and nothing else. That
 is a stronger statement than the one it replaces, not a weaker one — and read-only

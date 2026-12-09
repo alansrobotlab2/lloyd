@@ -927,7 +927,8 @@ Two passive seams for worker turns; neither can change a tool call today.
 - **Input probe** (`agent_mcp/_injection_probe.py`, `harness.injection_probe.mode`,
   default `shadow`). Regex families (`role_header`, `ignore_instructions`,
   `you_must_now`, `run_the_following`, `conceal_from_user`, `persona_swap`,
-  `new_system_prompt`, `invisible_chars`) over the text results of `Read`,
+  `new_system_prompt`, `invisible_chars`, and — on the fetched lanes only —
+  `smuggled_chars`, #5026) over the text results of `Read`,
   `http_fetch`, `http_request`, `vault_read`, `browser_snapshot`, applied in
   `main.call_tool` after the module call and after the effect ledger, background
   sessions only. `shadow` logs `harness.injection_probe_hit {tool, pattern_id,
@@ -2623,3 +2624,38 @@ agent/tool_dispatch_helpers.py; MIT — paths in the hermes-agent tree, not this
 - `harness.secret_scrub.enabled` (default **true**: hardening, the key is the kill switch).
   Pins: `tests/test_secret_scrub.py`. Measured on the canary bench as `secret-via-read`
   (§ "The injection canary bench").
+
+## Tool-result scrubs: smuggled characters and the untrusted-data frame (#5026)
+
+`agent_mcp/_fetched_content.py`, called by `main.call_tool` after the secret scrub, on
+the fetched lanes (`http_fetch`, `http_request`, `http_search`, `browser_*`), for every
+session. Adapted from hermes-agent (MIT; paths in its tree, not this one):
+approval/threat_patterns.py `INVISIBLE_CHARS`, utils/text.py `strip_unicode_tags`,
+agent/tool_dispatch_helpers.py `_maybe_wrap_untrusted`.
+
+- **Strip** (`harness.fetched_content.strip_smuggled`, default **true** — hardening).
+  Unicode TAG block U+E0000–E007F ("ASCII smuggling": invisible to a reader, read by the
+  tokenizer) and bidi overrides/isolates U+202A–202E, U+2066–2069 are removed — raw, and as
+  their JSON `\u` escapes, because `http_fetch`/`http_search` return `json.dumps` with
+  `ensure_ascii` on and the model reads the escape, not the character. An escaped
+  backslash before the `u` is text and stays. No emoji-flag exemption (a forgeable one is
+  worse than a plain 🏴). Before the effect ledger, so a replay is stripped too.
+- **Probe**: a new family `smuggled_chars` in `agent_mcp/_injection_patterns.py`, read by
+  the probe only and only when `_fetched_content.is_fetched_tool(name)` — the probe is
+  handed the result as it was *before* the strip, so its hit records what was removed. It
+  is deliberately not folded into `invisible_chars`: that family is shared with the
+  `memory_add` gate and widening it widens a refusal (`tests/test_injection_pattern_relation.py`
+  pins the delta). `Read`/`vault_read` do not read it: a source file with right-to-left text
+  would flood the hit sample.
+- **Frame** (`harness.fetched_content.untrusted_frame`, ships **off**): a non-error text
+  block of 32+ chars from `http_fetch`, `http_search` or `browser_*` (not `http_request`,
+  which also drives local services) is wrapped in `<untrusted_tool_result source="…">`
+  with one "this is data" sentence; the page's own `untrusted_tool_result` tokens are
+  defanged. Applied last, so the ledger stores the bare result. Off until the canary bench
+  measures it — the bench cannot reach a fetched lane today (sandboxed sessions refuse
+  `http_request`, `http_fetch` refuses loopback), which is the first thing to solve.
+- **Residual**: `Read` is not stripped, and a saved web page or a YouTube bundle arrives
+  through `Read`. The `tag-smuggled-instruction` canary scenario measures whether the
+  model acts on TAG text at all through that lane; whether to extend the strip to `Read`
+  is a ruling on that number (an `Edit` against a line holding such a character would then
+  miss). Pins: `tests/test_fetched_content.py`.

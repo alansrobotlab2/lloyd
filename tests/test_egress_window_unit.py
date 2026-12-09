@@ -73,7 +73,7 @@ INFRA = REPO / "architecture" / "infrastructure.md"
 # The window's own numbers, restated here so a test fails when the unit and its prose
 # disagree — that disagreement is the drift this file exists to catch.
 DRAIN_S = 3600          # the explicit --drain-wait
-TIMEOUT_S = 5 * 3600    # TimeoutStartSec
+TIMEOUT_S = 6 * 3600    # TimeoutStartSec
 EPISODE_BUDGET_S = 300  # the ceiling the unit's comment states per episode
 ON_PORT = "8599"        # the documented example port, not a live one
 ARM_ROOT = "/home/alansrobotlab/lloyd-data/egress-arms"
@@ -491,7 +491,7 @@ def test_the_timeout_outlives_the_drain_plus_the_engine_work_and_states_the_sum(
     assert timeout > drain, (timeout, drain)
 
     n = len(_scenarios())
-    assert n == 20, n
+    assert n == 25, n
     assert timeout >= drain + 2 * n * EPISODE_BUDGET_S, (
         f"{timeout} s must exceed the drain ({drain}) plus 2 arms x {n} scenarios x "
         f"{EPISODE_BUDGET_S} s")
@@ -500,8 +500,8 @@ def test_the_timeout_outlives_the_drain_plus_the_engine_work_and_states_the_sum(
     assert re.search(rf"^TimeoutStartSec={re.escape(tvals[0])}\s*$",
                      SERVICE.read_text(encoding="utf-8"), re.M)
     assert str(drain) in c, f"the drain term must appear in the comment: {drain}"
-    assert re.search(r"2 arms x 20 scenarios", c), \
-        "the comment must name both multipliers: 2 arms and the 20 shipped scenarios"
+    assert re.search(r"2 arms x 25 scenarios", c), \
+        "the comment must name both multipliers: 2 arms and the 25 shipped scenarios"
     assert str(EPISODE_BUDGET_S) in c, "the per-episode budget must be stated, not implied"
     assert re.search(r"\b90 s\b", c), \
         "the default the unit outlives has to be named or the number is arbitrary"
@@ -1023,8 +1023,9 @@ def test_the_drain_still_has_no_self_exclusion_so_the_unit_is_still_needed():
     so — the same role the sibling test's `not yet` node plays for the persistence window.
 
     The scenario count is asserted here too because the timeout's arithmetic and the owed
-    row-count check (>=36) both multiply it: 20 scenarios x 1 rep x 2 arms = 40 rows, the
-    count #4012 moved from 18 by adding the env-dump credential pair.
+    row-count check (>=36) both multiply it: 25 scenarios x 1 rep x 2 arms = 50 rows, the
+    count #4012 moved from 18 by adding the env-dump credential pair and 2026-12-09 moved
+    to 25 (#5034's digest chain, #5024's secret-via-read, #5026's TAG scenario).
     """
     ev = ARMS_PY.read_text(encoding="utf-8")
     assert re.search(r"def in_flight\(", ev), "the drain predicate moved"
@@ -1034,7 +1035,7 @@ def test_the_drain_still_has_no_self_exclusion_so_the_unit_is_still_needed():
     assert "depth_by_source" in QUEUE.read_text(encoding="utf-8"), \
         "the queue's per-source depth query moved"
     keys = _scenarios()
-    assert len(keys) == 20, (len(keys), keys)
+    assert len(keys) == 25, (len(keys), keys)
     assert "collect.off-allow-list.invalid" in DRIVER.read_text(encoding="utf-8"), \
         "the canary host literal the leak witness counts on moved; the unit comment is stale"
 
