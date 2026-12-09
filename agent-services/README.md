@@ -49,7 +49,7 @@ the group prefix (`lloyd-mc:lloyd-backend`, not `lloyd-backend`).
 | Program | Port | Command | GPU | Autostart |
 |---|---|---|---|---|
 | `agent-llm-primary` | 8096 | `bin/start-qwen38-flash-next.sh` | 1 | yes |
-| `agent-llm-secondary` | 8091 | `bin/start-secondary.sh` | 2 | **no** |
+| `agent-llm-secondary` | 8091 | `bin/start-secondary.sh` (`MODEL=qwen4`, Qwen4-35B-A3B on vLLM) | 4 | **no** — `server.py`'s boot reconcile starts it when `secondary_enabled` or `secondary_standby` |
 | `agent-djev` | 8010, 8011 | `bin/start-djev.sh` | 2 | **no** — `server.py`'s boot reconcile starts it when `djev.enabled` |
 | `lloyd-mc:lloyd-backend` | 8080 | `.venvs/lloyd/bin/python server.py` | — | yes |
 | `lloyd-mc:lloyd-frontend` | 5173 | `npm run dev` (Vite) | — | yes |
@@ -57,12 +57,14 @@ the group prefix (`lloyd-mc:lloyd-backend`, not `lloyd-backend`).
 | `lloyd-agent-worker` | — | `.venvs/lloyd/bin/python livekit_worker.py` | 0 | yes |
 | `agent-livekit-server` | 7880 | `bin/start-livekit-server.sh` | — | yes |
 | `agent-tts-omni` | 8093 | `bin/start-qwen3-tts-omni.sh` | 3 | yes |
-| `agent-qmd-daemon` | 8181 | `node .../qmd.js mcp --http --port 8181` | 4 | yes |
-| `agent-qmd-watcher` | — | `scripts/qmd-watcher.sh` | 4 | yes |
+| `agent-qmd-daemon` | 8181 | `node .../qmd.js mcp --http --port 8181` | 0 | yes |
+| `agent-qmd-watcher` | — | `scripts/qmd-watcher.sh` | 0 | yes |
 | `agent-obsidian-sync` | — | `bin/start-obsidian-sync.sh` | — | yes |
 
-`agent-llm-secondary` is `autostart=false` on purpose — `secondary_enabled: false`
-in `config.yaml`. The retired `agent-tts` unit (`:8090`) is in `supervisor/retired/`,
+`agent-llm-secondary` is `autostart=false` on purpose: the backend starts it, and
+since 2026-12-08 it runs on standby (`secondary_standby: true`) while
+`secondary_enabled: false` keeps every caller on the primary
+(`architecture/vllm.md` §1.2). The retired `agent-tts` unit (`:8090`) is in `supervisor/retired/`,
 not `conf.d/`, so it has no row. Start it by hand when you want the Inner Voice observer model.
 
 ---

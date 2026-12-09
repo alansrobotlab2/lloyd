@@ -410,6 +410,7 @@ engine at the end of the instructions (#3136):
 | `vllm-flash-next-main-1012` | main @ `a98247ab4db6` + PDL patch | served 2026-10-12 → 11-10; older revert target |
 | `vllm-flash-next-main` | main @ `dff1bde84dd6` + PDL patch | the 09-17 build, served 2026-09-17 → 10-12; older revert target, the launcher's fallback default |
 | `vllm-djev` | `0.29.1rc1.dev347+gdee37d891` + a 9-file overlay | **djev** since 2026-09-20: DiffusionGemma 26B-A4B NVFP4 structured reads on GPU 2 |
+| `vllm-qwen4-moe-1208` | main @ `f3f8f016d7b1`, no patches | **secondary** since 2026-12-08: Qwen4-35B-A3B W4A16 (`ultimaterex/Qwen4-35B-A3B-W4A16-AutoRound` @ `996e6ed2`, `hf download` into the HF cache) on GPU 4, n-gram table on NVMe; `setup-vllm-qwen4-moe.sh` builds it. On standby: `secondary_standby: true`, `secondary_enabled: false` |
 
 ### `vllm-djev` — DiffusionGemma structured decisions (GPU 2)
 
@@ -1401,7 +1402,7 @@ lsup reread && lsup update
 | Service | Port | Runs | Autostart |
 |---|---|---|---|
 | `agent-llm-primary` | 8096 | `bin/start-qwen3.8-27b-nvfp4.sh` → vLLM on GPU 1 | yes |
-| `agent-llm-secondary` | 8091 | `bin/start-gemma-4-e4b-nvfp4.sh` | **no** |
+| `agent-llm-secondary` | 8091 | `bin/start-secondary.sh` (`MODEL=qwen4`) → vLLM on GPU 4; started by the backend's boot reconcile on `secondary_enabled` or `secondary_standby` | **no** (autostart=false) |
 | `lloyd-mc:lloyd-backend` | 8080 | `.venvs/lloyd/bin/python server.py` | yes |
 | `lloyd-mc:lloyd-frontend` | 5173 | `npm run dev` (Vite) | yes |
 | `lloyd-mc:lloyd-mcp` | 8500 | `.venvs/lloyd/bin/python -m agent_mcp.main` | yes |
@@ -1569,7 +1570,7 @@ start. Then set `desktop.enabled: true` in config.yaml.
 ## Part 12 — Verify
 
 ```bash
-lsup status          # all RUNNING except agent-llm-secondary (STOPPED by design)
+lsup status          # all RUNNING (agent-llm-secondary too while secondary_standby is true)
 ```
 
 Then check each layer:

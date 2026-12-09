@@ -552,9 +552,10 @@ queue state because it is also the promoter's idle gate — no disk reads there.
   `agent-llm-primary.conf`'s `environment=`, asserted at boot; the chunk budget
   stays 4096. `LONG_PREFILL_TOKEN_THRESHOLD=2048` there keeps a spoken turn from
   waiting behind a running cold prefill (`architecture/vllm.md` §5.2).
-- The secondary (`:8091`, llama.cpp) is off since 2026-09-20 and its jobs run
-  on the primary. **GPU 2 runs djev**: not a chat slot, nothing routes a turn
-  to it; rank with it, never gate on it (`architecture/djev.md`).
+- The secondary (`:8091`, Qwen4-35B-A3B on vLLM, GPU 4) runs on standby:
+  `secondary_standby` boots it, `secondary_enabled: false` keeps every job on
+  the primary (`architecture/vllm.md` §1.2). **GPU 2 runs djev**: never gate on
+  it (`architecture/djev.md`).
 - Subagents inherit the calling turn's model (`subagents.<type>.model: ''`).
 - Long-lived worker sources wait on the pool's KV gate (one-minute median KV
   over 60%). Prefix misses are counted by `app/prefix_miss.py`.

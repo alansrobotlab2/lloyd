@@ -276,14 +276,14 @@ def test_the_retired_vendored_tts_is_not_a_tenant_anywhere():
 
 def test_gpu_0_row_names_both_qmd_programs_the_confs_pin_there():
     """qmd's daemon and watcher moved to GPU 4 on 2026-11-10 and back to GPU 0 on
-    2026-12-08, when GPU 4 was cleared for another use. GPU 0's row must name both,
-    both confs must pin 0, and GPU 4's row must say nothing is pinned there."""
+    2026-12-08, when GPU 4 went to the secondary. GPU 0's row must name both, both
+    confs must pin 0, and GPU 4's row must name the secondary."""
     row = " | ".join(_gpus_rows()[0])
     pins = _cuda_pins()
     for prog in ("agent-qmd-daemon", "agent-qmd-watcher"):
         assert pins.get(prog) == "0", (prog, pins.get(prog))
         assert prog in row, f"the GPU 0 row does not name {prog}: {row!r}"
-    assert re.search(r"\bnothing pinned\b", " | ".join(_gpus_rows()[4]), re.I)
+    assert "agent-llm-secondary" in " | ".join(_gpus_rows()[4])
     # Derived from the tree: which indices do the confs actually pin? A UUID pin
     # names a card, not an index, so it is attributed through the launcher that
     # carries it — and only agent-tts-omni pins by UUID on this box.
@@ -1176,7 +1176,7 @@ def _named_programs(serves: str, declared: set[str]) -> set[str]:
     return out
 
 
-def _index_map_problems(rows: dict[int, dict[str, str]]) -> list[str]:
+def _index_map_problems(rows: dict[int, dict[str, str]], cfg: dict | None = None) -> list[str]:
     """Every way §2.4's rows can disagree with the tree, as strings, index named.
 
     Takes rows and not a path so `test_the_index_map_checks_go_red_on_the_shipped_
@@ -1221,7 +1221,7 @@ def _index_map_problems(rows: dict[int, dict[str, str]]) -> list[str]:
                 "that column is a live reading nothing else in the tree holds, so a "
                 "duplicated minor is the only way it can be called out from here")
     out += _ownership_wording_problems(rows, owned)
-    out += _disarmed_tenant_hits(rows, _disarmed_slots())
+    out += _disarmed_tenant_hits(rows, _disarmed_slots(cfg))
     return out
 
 
@@ -1275,9 +1275,11 @@ def _model_alias(program: str, cfg: dict) -> list[str]:
     return names
 
 
-def _disarmed_slots() -> dict[str, list[str]]:
+def _disarmed_slots(cfg: dict | None = None) -> dict[str, list[str]]:
     """`{program: the names a row might use for it}` for every optional LLM slot the
-    tree has switched off.
+    tree has switched off — whose process should not be up, i.e. neither in use nor
+    on standby (`llm_slots.slots` answers "should it run" since 2026-12-08). `cfg`
+    lets a node ask about a config that is not the one on disk.
 
     Armedness comes from `app.llm_slots` — the module whose entire job is "is this
     program supposed to be running" — against config.yaml read off disk, and never
@@ -1288,7 +1290,8 @@ def _disarmed_slots() -> dict[str, list[str]]:
     row survived — a card's tenant can be pinned and switched off at the same time,
     and only `secondary_enabled` says so.
     """
-    cfg = yaml.safe_load((ROOT / "config.yaml").read_text(encoding="utf-8"))
+    if cfg is None:
+        cfg = yaml.safe_load((ROOT / "config.yaml").read_text(encoding="utf-8"))
     out: dict[str, list[str]] = {}
     for flag, program, enabled in llm_slots.slots(cfg):
         assert flag == llm_slots.slot_flag(program), (program, flag)
@@ -1384,7 +1387,12 @@ def test_the_index_map_checks_go_red_on_the_table_that_shipped_before_55f6eda1()
     mismatches = _bus_mismatches(rows)
     assert len(mismatches) == 1 and mismatches[0].startswith("index 2:"), mismatches
     assert "61:00.0" in mismatches[0] and "42:00.0" in mismatches[0], mismatches
-    hits = _disarmed_tenant_hits(rows, _disarmed_slots())
+    # Judged against the config of that era: the secondary switched off and not on
+    # standby. Since 2026-12-08 it runs on standby on GPU 4, so today's config
+    # would not call it disarmed; the pin check above is what catches the row now.
+    era = {**yaml.safe_load((ROOT / "config.yaml").read_text(encoding="utf-8")),
+           "secondary_enabled": False, "secondary_standby": False}
+    hits = _disarmed_tenant_hits(rows, _disarmed_slots(era))
     assert len(hits) == 1 and hits[0].startswith("index 2:"), hits
     assert "secondary_enabled" in hits[0] and "llama.cpp secondary" in hits[0], hits
     declared = set(_conf_programs())
@@ -1393,7 +1401,7 @@ def test_the_index_map_checks_go_red_on_the_table_that_shipped_before_55f6eda1()
         f"the pre-fix rows named a resolvable program ({named}), so the node that "
         "requires a pinned program in every tenanted row would have passed the "
         "document that was actually wrong")
-    problems = _index_map_problems(rows)
+    problems = _index_map_problems(rows, era)
     assert sum(1 for p in problems if p.startswith("index 2:")) >= 3, problems
     assert not _index_map_problems(_index_map_rows()), "the real doc is not clean"
 
@@ -1455,21 +1463,20 @@ def test_the_pin_derivation_reads_the_launcher_and_the_uuid_not_just_the_conf():
 def test_a_row_says_nothing_pins_its_card_exactly_when_no_conf_pins_that_index():
     """The Serves cells and conf.d agree about which cards have no tenant.
 
-    One direction only, on purpose: `agent-llm-secondary` pins card 2 and is not
-    named in its row — the row names the tenant that answers, not every process
-    that allocates. Demanding all of them would fail a correct doc, which is the
-    mistake the item's original wording made. The card's tenant set was three until
-    #4029 deleted `agent-decider.conf` on 2026-11-11; the equality below is the two
-    left.
+    One direction only, on purpose: a row names the tenant that answers, not every
+    process that allocates, and demanding all of them would fail a correct doc (the
+    mistake the item's original wording made, when `agent-llm-secondary` still pinned
+    card 2 unnamed). Card 2's tenant set was three until #4029 deleted
+    `agent-decider.conf` on 2026-11-11, and two until the secondary moved to card 4
+    on 2026-12-08; djev is the one left.
     """
     rows, owned = _index_map_rows(), _card_ownership()
     problems = _ownership_wording_problems(rows, owned)
     assert not problems, "; ".join(problems)
     named_on_two = _named_programs(rows[2]["serves"], set(_conf_programs()))
     assert named_on_two == {"agent-djev"}, named_on_two
-    assert owned["2"] == {"agent-djev", "agent-llm-secondary"}, owned["2"]
-    assert not _ownership_wording_problems(rows, owned), (
-        "card 2 names one of its two tenants and the check demanded both")
+    assert owned["2"] == {"agent-djev"}, owned["2"]
+    assert owned["4"] == {"agent-llm-secondary"}, owned.get("4")
 
 
 def test_the_unowned_card_check_follows_the_confs_and_not_a_hardcoded_four():
@@ -1503,10 +1510,16 @@ def test_no_index_map_row_names_a_tenant_whose_switch_is_off():
     that was wrong. Armedness is the discriminator, read through `app.llm_slots`
     against config.yaml on disk.
     """
-    disarmed = _disarmed_slots()
-    assert "agent-llm-secondary" in disarmed, sorted(disarmed)
-    problems = _disarmed_tenant_hits(_index_map_rows(), disarmed)
+    problems = _disarmed_tenant_hits(_index_map_rows(), _disarmed_slots())
     assert not problems, "; ".join(problems)
+    # Since 2026-12-08 the secondary runs on standby on GPU 4, so the live doc names
+    # it on card 4 correctly. The check must still bite the day standby goes off:
+    # the same rows against a config with neither flag set flag exactly card 4.
+    cfg = yaml.safe_load((ROOT / "config.yaml").read_text(encoding="utf-8"))
+    off = _disarmed_slots({**cfg, "secondary_enabled": False, "secondary_standby": False})
+    assert "agent-llm-secondary" in off, sorted(off)
+    flagged = _disarmed_tenant_hits(_index_map_rows(), off)
+    assert len(flagged) == 1 and flagged[0].startswith("index 4:"), flagged
 
 
 def test_armedness_comes_from_config_yaml_and_never_from_autostart():
@@ -1526,7 +1539,9 @@ def test_armedness_comes_from_config_yaml_and_never_from_autostart():
     assert "autostart=false" in _conf_text("agent-djev"), (
         "agent-djev.conf is no longer autostart=false, and it was the counterexample "
         "that made this node read config.yaml instead")
-    assert _card_pin("agent-llm-secondary") == "2", (
-        "the switched-off secondary no longer pins card 2, so pin existence would no "
-        "longer be the trap this item records — re-derive the check's basis")
-    assert "agent-llm-secondary" in _card_ownership()["2"]
+    # The secondary moved to card 4 on 2026-12-08 and runs on standby: pinned,
+    # running, and still not in use. Running is `should_run`; in use is the flag.
+    assert _card_pin("agent-llm-secondary") == "4"
+    assert "agent-llm-secondary" not in _card_ownership().get("2", set())
+    assert llm_slots.is_enabled("agent-llm-secondary", cfg) is False
+    assert llm_slots.should_run("agent-llm-secondary", cfg) is cfg.get("secondary_standby", False)

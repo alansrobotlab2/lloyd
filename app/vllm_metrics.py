@@ -610,7 +610,7 @@ _ALIAS_PROGRAM = {"secondary": "agent-llm-secondary"}
 
 
 def _slot_enabled(alias: str) -> bool:
-    """Is this `models:` slot switched on?
+    """Should this `models:` slot's engine be up (in use, or on standby)?
 
     Delegates to `app/llm_slots.py` rather than reading `secondary_enabled`
     here, so the dashboard's engine cards and its services panel cannot come to
@@ -618,7 +618,7 @@ def _slot_enabled(alias: str) -> bool:
     """
     from app import llm_slots
 
-    return llm_slots.is_enabled(_ALIAS_PROGRAM.get(alias, alias))
+    return llm_slots.should_run(_ALIAS_PROGRAM.get(alias, alias))
 
 
 # ── Stateless readers ─────────────────────────────────────────────────

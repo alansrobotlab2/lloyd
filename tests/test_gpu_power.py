@@ -178,15 +178,15 @@ def _unswitched(conf_dir: Path) -> list[str]:
     return [name for name in _conf_pins(conf_dir) if name not in gpu_power.GPU_PROGRAMS]
 
 
-def test_gpu_2_has_two_switchable_tenants_and_the_scan_still_bites(tmp_path):
+def test_gpu_2_has_one_switchable_tenant_and_the_scan_still_bites(tmp_path):
     """#4029 deleted `agent-decider.conf`; the switch list followed, and the cross-check
     that would catch the next one still has teeth.
 
     Three things, none of which the node above can say on its own:
 
-      * GPU 2's queue is exactly `agent-djev` (armed, `djev.enabled: true`) and
-        `agent-llm-secondary` (pinned, disarmed) — two confs on the card, down from three
-        when #4029 took `agent-decider.conf` out;
+      * GPU 2's queue is exactly `agent-djev` (armed, `djev.enabled: true`) — down from
+        three confs when #4029 took `agent-decider.conf` out, and from two when the
+        secondary moved to GPU 4 on 2026-12-08 (still in the switch list, there);
       * every conf-distributed card-pin is in the list on the live tree, which is the
         node above's assertion restated through `_unswitched`, the one spelling of it;
       * and a fixture conf.d holding one program the list has never heard of beside one it
@@ -197,7 +197,9 @@ def test_gpu_2_has_two_switchable_tenants_and_the_scan_still_bites(tmp_path):
     """
     pins = _conf_pins(CONF_D)
     gpu2 = sorted(p for p, env in pins.items() if 'GPU="2"' in env)
-    assert gpu2 == ["agent-djev", "agent-llm-secondary"], pins
+    assert gpu2 == ["agent-djev"], pins
+    assert 'GPU="4"' in pins["agent-llm-secondary"], pins["agent-llm-secondary"]
+    assert "agent-llm-secondary" in gpu_power.GPU_PROGRAMS
     assert _unswitched(CONF_D) == [], (
         f"confs pin cards that the switch list omits: {_unswitched(CONF_D)}")
 

@@ -516,30 +516,24 @@ async def _sync_llm_slots() -> None:
                  gpu_power.marker_path())
         return
 
-    wanted = llm_slots.enabled_slots(CONFIG)
-    if len(wanted) > 1:
-        # Both flags true is a config error, not a request. GPU 2 holds either
-        # 21.7 GiB of llama.cpp or 17.6 GiB of DiffusionGemma plus its KV, so
-        # starting the second one OOMs the card — and an OOM on this box has
-        # twice cost the whole supervisord unit. Start neither and say so:
-        # picking a winner here would look like the flag being ignored.
-        log.error(
-            "both %s are enabled and they share GPU 2; starting neither. "
-            "Set exactly one to true.",
-            " and ".join(flag for flag, _ in wanted),
-        )
-        for _flag, proc, _on in llm_slots.slots(CONFIG):
-            ok, msg = stop_process(proc)
-            log.error("conflict → stop %s: %s (ok=%s)", proc, msg, ok)
-        return
-
+    # No "only one may run" rule any more. Until 2026-12-08 both slots lived on
+    # GPU 2 and both flags true started neither; the secondary moved to GPU 4
+    # (Qwen4-35B-A3B on vLLM), so the two never contend for a card. What still
+    # guards a card is each launcher's own VRAM preflight (#1316,
+    # bin/gpu-mem.sh), which refuses a boot the card cannot hold whatever the
+    # flags say.
+    #
+    # `slots()` answers "should the process be up", which is in use OR on
+    # standby (`secondary_standby`): a standby secondary is started here and
+    # still receives no traffic, because `resolve_model_alias` reads
+    # `secondary_enabled` alone.
     for flag, proc, on in llm_slots.slots(CONFIG):
         if on:
             ok, msg = start_process(proc)
-            log.info("%s=true → start %s: %s (ok=%s)", flag, proc, msg, ok)
+            log.info("%s=true (or standby) → start %s: %s (ok=%s)", flag, proc, msg, ok)
         else:
             ok, msg = stop_process(proc)
-            log.info("%s=false → stop %s: %s (ok=%s)", flag, proc, msg, ok)
+            log.info("%s=false, no standby → stop %s: %s (ok=%s)", flag, proc, msg, ok)
 
 
 @app.on_event("startup")

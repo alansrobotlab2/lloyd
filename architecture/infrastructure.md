@@ -74,9 +74,9 @@ servers is answering for voice — and the header now says so;
 |---|---|---|---|
 | 0 | RTX 3090 | 24 GB | the desktop, the LiveKit voice worker (`lloyd-agent-worker`), and qmd: the daemon's embedding model and reranker (`agent-qmd-daemon`, `:8181`) and the watcher's re-embeds (`agent-qmd-watcher`). Until 2026-11-10 it also held the vendored TTS server (`:8090`, the fallback since 2026-10-09, now retired to `supervisor/retired/agent-tts.conf`); qmd spent 2026-11-10 to 12-08 on GPU 4 because the watcher's embed could not fit beside two TTS servers, and came back once GPU 4 was wanted for another use. This is the gen-4 slot (GPU 4's gen-3 slot cost the fallback rerank +16%) |
 | 1 | RTX PRO 6000 Blackwell | 96 GB | the primary LLM, vLLM (`agent-llm-primary`) |
-| 2 | RTX 3090 | 24 GB | djev, DiffusionGemma on vLLM (`agent-djev`) at `GPU_UTIL=0.97` since 2026-09-20 — or the secondary LLM, llama.cpp (`agent-llm-secondary`, ~21.7 GB) if that slot is re-armed; never both, see [[djev]]. A third conf pinned this card until #4029 removed it on 2026-11-11 |
+| 2 | RTX 3090 | 24 GB | djev, DiffusionGemma on vLLM (`agent-djev`) at `GPU_UTIL=0.97` since 2026-09-20, see [[djev]]. The secondary LLM (`agent-llm-secondary`, llama.cpp) shared this card as an either/or until it moved to GPU 4 on 2026-12-08, and a third conf pinned it until #4029 removed that on 2026-11-11 |
 | 3 | RTX 3090 | 24 GB | Qwen3-TTS 1.7B on vLLM-Omni (`agent-tts-omni`, `:8093`) — the TTS the voice path actually uses since 2026-10-09, UUID-pinned to this card by both its conf and its launcher; its two `VLLM::StageEngineCoreProc` stages are the ~9.6 GB resident here, see [[voice]] |
-| 4 | RTX 3090 | 24 GB | nothing pinned since 2026-12-08: cleared for another use. Added 2026-10-07 alongside GPU 3; qmd held it from 2026-11-10 to 2026-12-08 |
+| 4 | RTX 3090 | 24 GB | the secondary LLM since 2026-12-08: Qwen4-35B-A3B W4A16 on vLLM (`agent-llm-secondary`, `:8091`), its n-gram table on NVMe; on standby (`secondary_standby: true`, `secondary_enabled: false`), so nothing routes to it — see [[vllm]] "The secondary on GPU 4". Added 2026-10-07 alongside GPU 3; qmd held it from 2026-11-10 to 2026-12-08 |
 
 The two cards added on 2026-10-07 are index 3 and 4, and by model alone they are
 indistinguishable from 0 and 2: the PCI bus id that separates them is in

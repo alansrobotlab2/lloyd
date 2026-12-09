@@ -145,20 +145,107 @@ carries the slot table and the identity probe in full.)
   fallback default until #3136 — has been deleted, so the two-venv branch is
   currently reachable only by rebuilding it; the fallback now names the 09-17
   build above.
-- **The secondary (`:8091`, Qwen3.6-35B-A3B UD-Q3_K_XL, llama.cpp,
-  `--parallel 1` because llama.cpp divides `--ctx-size` across slots and the
-  full 256K window was the point) is off since 2026-09-20** —
-  `secondary_enabled: false`, and `app/secondary_models.py` routes its jobs
-  (titles, post-session and voice summaries) to the primary. GPU 2 runs djev
-  instead: not a chat slot, absent from `models:` and `resolve_model_alias`,
-  nothing routes a turn to it. Rank with it, never gate on a fixed cutoff —
-  [[djev]].
+- **The secondary (`:8091`) is Qwen4-35B-A3B W4A16 on vLLM on GPU 4 since
+  2026-12-08, on standby**: `secondary_standby: true` runs it,
+  `secondary_enabled: false` keeps every caller on the primary
+  (`resolve_model_alias`, `app/secondary_models.py`), so nothing Lloyd does
+  reaches it — §1.2. Before that it was Qwen3.6-35B-A3B on llama.cpp on GPU 2,
+  off since 2026-09-20. GPU 2 runs djev: not a chat slot, absent from `models:`
+  and `resolve_model_alias`, nothing routes a turn to it. Rank with it, never
+  gate on a fixed cutoff — [[djev]].
 - **Subagents inherit the calling turn's model.** `subagents.<type>.model: ''`
   means "whatever spawned me"; the harness ships it in the MCP request `_meta`
   (`lloyd/model`, `lloyd/base_url`), since `Task` runs in the aggregator process
   and has no other way to know. Pin an alias there to override. An empty
   `base_url` resolves from `models:` for the chosen model — *not* from
   `default_model_base_url()`, which always returns the primary's endpoint.
+
+### 1.2 The secondary on GPU 4: Qwen4-35B-A3B, on standby (2026-12-08)
+
+**What runs.** `agent-llm-secondary` (`:8091`) is `agent-services/bin/start-secondary.sh`
+`MODEL=qwen4` on GPU 4, a 3090 nothing else is pinned to. The checkpoint is
+`ultimaterex/Qwen4-35B-A3B-W4A16-AutoRound` @ `996e6ed2`, read straight from
+the HF cache snapshot. It runs on vLLM main `f3f8f016d7b1` in
+`.venvs/vllm-qwen4-moe-1208` (`agent-services/setup/setup-vllm-qwen4-moe.sh`, no patches).
+
+**Why that checkpoint, on one 24 GB card.** Upstream's recipe says no official
+checkpoint fits 24 GB (#71768; FP8 is 60 GB, BF16 114 GB). The int4 builds
+differ in what stays BF16:
+
+- most of them leave 23-25 GiB on the GPU once the n-gram table is subtracted;
+- this one quantizes attention and the DeltaNet projections to int4 (AutoRound,
+  group 128) and leaves 19.1 GiB loaded (`Model loading took 19.12 GiB`), with a
+  quoted perplexity of +1.4% over a 2-card W4A16.
+
+Marlin int4 is native on SM86, where NVFP4 is emulated. GGUF engines (llama.cpp,
+Colibri, Strata) fit too, but serve one user at a time; vLLM batches.
+
+**Why the vLLM pin.** `Qwen4MoeForConditionalGeneration` is #71659, merged
+2026-12-04. The v0.35.0 release diverged before it, so this is a main per-commit
+wheel (cu132). On the way it brings #71748 (no FP8 QSA indexer cache below SM89)
+and #72080 (split-K HC kernels for SM8x decode).
+
+**The n-gram table is on NVMe** (`--engram-config '{"disk_offload": true}'`;
+19.1 GiB of FP8 `ple-*` shards). Host RAM is the scarce resource: the primary
+pins a 95 GiB BF16 table, MemAvailable was ~47-58 GiB, and an overcommitted boot
+has cost the supervisord unit to oomd twice. A page-cache read is reclaimable
+where a pinned copy is not. Prefill still measured ~7.3k tok/s.
+
+**Launcher settings** (each has a comment in the script):
+
+| Setting | Value | Why |
+|---|---|---|
+| KV cache | `--kv-cache-dtype fp8 --kv-cache-memory 2400000000` | A byte budget rather than a utilization fraction, per the checkpoint's README. FP8 KV needs no patch on Ampere |
+| Context | `MAX_LEN=131072` | Matches `models.secondary.context_length` |
+| Concurrency | `--max-num-seqs 4`, `--max-num-batched-tokens 4096` | |
+| Vision | `--limit-mm-per-prompt` image 0 / video 0 | Keeps the vision tower's 0.8 GiB off the card |
+| `VLLM_SPARSE_INDEXER_MAX_LOGITS_MB=128` | | The QSA indexer's prefill scratch isn't counted at startup and OOMs the first long prompt |
+| `MAX_JOBS=4` | | Caps FlashInfer's JIT compiles |
+| `--trust-remote-code` | | Required: vLLM's Qwen4 renderer (`Qwen4Renderer`) calls the checkpoint's own `Qwen4Tokenizer.apply_chat_template`. Its five `.py` files and `tiktoken.model` are byte-identical to `Qwen/Qwen4-35B-A3B`'s (sha256, 2026-12-08); re-check on any revision move |
+| Speculative decode | none | The checkpoint's MTP needs a patched `mtp.py` to fit 24 GB, and this venv carries no patches. The README puts MTP=1 at ~180 tok/s against the ~120 measured here, so this is the obvious measured follow-up |
+
+**Thinking controls**, from the checkpoint's encoder (`encoding_qwen4.py`).
+All of these were probed live on 2026-12-08, 18/18 as expected:
+
+- `chat_template_kwargs.enable_thinking` (true/false).
+- `reasoning_effort` in `xhigh|high|low|off`. vLLM maps `none` to `off`, and
+  `--reasoning-effort-map` folds `minimal` to `low`, `medium` to `high` and
+  `max` to `xhigh`. Without the map the encoder raises on those three.
+- `preserve_thinking` (default on). History reasoning is read from
+  `reasoning_content` or `reasoning`, and `loop.py` sends both.
+- `thinking_token_budget`, which works off `--reasoning-parser qwen4` alone: a
+  budget of 32 stopped at 32 reasoning tokens.
+- Tool calls with thinking on (`--tool-call-parser qwen4`).
+- `tool_choice: "none"` beside a `tools` array.
+- `response_format` json_schema.
+- Streamed reasoning arrives under `delta.reasoning`.
+
+**Measured** on 2026-12-08, hand-run on `:8098`, thinking off, 512-token
+outputs:
+
+| Measurement | Result |
+|---|---|
+| Boot | ~3 min on a cold cache |
+| KV pool | 179,361 FP8 tokens (1.37x a full 131K request) |
+| GPU 4 | 22.9 of 24 GiB |
+| Single-stream decode | 120 tok/s, TTFT 0.12 s |
+| 4 concurrent | 314 tok/s aggregate (86 per stream) |
+| 20K-token prompt | TTFT 2.8 s (~7.3k tok/s prefill) |
+
+**Standby, not in use.** `secondary_standby: true` makes the backend's boot
+reconcile start it, and `app/llm_slots.py::should_run` answers "should the
+process be up". `secondary_enabled: false` is untouched: `resolve_model_alias`
+still sends every `secondary` caller to the primary,
+`app/secondary_models.py` keeps its jobs there, and the `requires_slot` arm
+guard and the task linter read `is_enabled`, which is the flag alone. So
+nothing Lloyd runs reaches this engine. It is watched like one: Services tab,
+engine card, health checks, and `models.secondary.expect_model:
+Qwen4-35B-A3B` in the identity sweep. Making it a slot Lloyd uses is the
+deliberate flip of `secondary_enabled` plus a backend restart.
+
+The two optional slots no longer share a card, so `_sync_llm_slots` lost its
+"both on GPU 2 → start neither" rule. Each launcher's VRAM preflight (#1316)
+still refuses a boot its card can't hold.
 
 ## 2. The card underneath it
 
@@ -292,7 +379,7 @@ Three numbering schemes on this box, and only two of them agree:
 | 1 | 41:00.0 | `/dev/nvidia2` | RTX PRO 6000 | **this engine** (`agent-llm-primary`, pinned in its launcher, not its conf) |
 | 2 | 42:00.0 | `/dev/nvidia4` | RTX 3090 | djev (`agent-djev.conf`, `GPU=2`) |
 | 3 | 61:00.0 | `/dev/nvidia0` | RTX 3090 | the omni TTS (`agent-tts-omni`, pinned by GPU UUID, not index) |
-| 4 | 62:00.0 | `/dev/nvidia1` | RTX 3090 | nothing pinned since 2026-12-08; qmd held it from 2026-11-10 |
+| 4 | 62:00.0 | `/dev/nvidia1` | RTX 3090 | the secondary, Qwen4-35B-A3B (`agent-llm-secondary`, `GPU=4`), since 2026-12-08 |
 
 The node column is `/proc/driver/nvidia/gpus/<pci>/information`'s `Device
 Minor:`, read on the box 2026-10-21. Rows 2–4 are new here and were overdue:

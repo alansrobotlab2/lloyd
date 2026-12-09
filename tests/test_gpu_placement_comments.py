@@ -214,8 +214,9 @@ def test_the_map_covers_the_cards_this_box_has_tenants_on():
     """#1447's second half, still unverified when #2698 was filed: the map read
     `GPU 0 / GPU 1 / GPU 2` and nothing else. The map's set is the cards with a pinned
     tenant, and it moves only when a conf does — card 4 joined on 2026-11-10, when qmd
-    moved there, and left on 2026-12-08, when qmd moved back to card 0."""
-    assert sorted(_map_rows()) == ["0", "1", "2", "3"], sorted(_map_rows())
+    moved there, and has held the secondary since 2026-12-08, when qmd moved back to
+    card 0."""
+    assert sorted(_map_rows()) == ["0", "1", "2", "3", "4"], sorted(_map_rows())
 
 
 def test_the_gpu_3_row_names_the_voice_tts_and_when_it_arrived():
@@ -238,9 +239,10 @@ def test_the_gpu_2_row_names_every_conf_that_pins_gpu_two():
     unnamed = [c for c in pinned if c not in row]
     assert not unnamed, (
         f"GPU 2 is pinned by {pinned} and the map's line omits {unnamed}: {row!r}")
-    assert pinned == ["agent-djev", "agent-llm-secondary"], (
-        f"GPU 2 is pinned by {pinned} since #4029 took agent-decider.conf out of "
-        "conf.d on 2026-11-11; this set is the card's whole queue")
+    assert pinned == ["agent-djev"], (
+        f"GPU 2 is pinned by {pinned}: #4029 took agent-decider.conf out of conf.d on "
+        "2026-11-11 and the secondary moved to GPU 4 on 2026-12-08, so djev is the "
+        "card's whole queue")
 
 
 def test_the_uuid_pinned_conf_resolves_to_the_card_the_map_names():

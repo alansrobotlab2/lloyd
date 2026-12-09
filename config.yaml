@@ -14,13 +14,18 @@ agent:
   # 200 -> 300 (2026-09-17) with autocode's max_turns 150 -> 250: see there.
   max_turns_ceiling_worker: 300
   permission_mode: bypassPermissions
-# Authoritative switch for the secondary LLM slot (:8091, Qwen3.6-35B-A3B
-# UD-Q3_K_XL on GPU 2's RTX 3090). server.py reconciles the supervisord process
-# against this on every boot, so it overrides supervisord's own autostart —
-# leaving it false silently stopped the secondary 3 seconds after each backend
-# restart.
+# Authoritative switch for USING the secondary LLM slot (:8091). Since
+# 2026-12-08 the slot is Qwen4-35B-A3B W4A16 on vLLM on GPU 4 (its own RTX 3090,
+# n-gram table on NVMe; architecture/vllm.md "The secondary on GPU 4"). While
+# this is false, `resolve_model_alias` sends every `secondary` request to the
+# primary, whether or not the engine is running.
 #
-# This slot is llama.cpp, not vLLM (2026-09-06): a GGUF Q3 is the only build of
+# Whether the engine RUNS is this OR `secondary_standby` below
+# (`app/llm_slots.py::should_run`). server.py reconciles the supervisord process
+# against that on every boot, so it overrides supervisord's own autostart.
+#
+# The history below is the previous occupant's.
+# This slot was llama.cpp, not vLLM (2026-09-06): a GGUF Q3 is the only build of
 # Qwen3.6-35B-A3B that fits 24 GB at the full 262144 window. It serves the same
 # OpenAI API, so nothing downstream changed — but it reports `llamacpp:` metrics
 # rather than `vllm:` ones (app/vllm_metrics.py translates them) and it renders
@@ -30,12 +35,17 @@ agent:
 # OFF since 2026-09-20. Nothing needed the 35B: Inner Voice was pinned to
 # primary from the start, and `app/secondary_models.py` routes the post-session
 # jobs back to primary the moment this is false, which is the designed
-# behaviour and not a degradation. GPU 2 is reassigned to the `djev:` slot
-# below — a 24 GiB card is single-tenant for either of them, so this is an
-# either/or, not a pair of flags. Flipping this back to true while
-# `djev.enabled` is also true will OOM GPU 2; `start-djev.sh` refuses on the
-# VRAM check rather than fighting for it.
+# behaviour and not a degradation. GPU 2 went to the `djev:` slot below; the
+# secondary has its own card (GPU 4) since 2026-12-08, so the two flags are no
+# longer an either/or.
 secondary_enabled: false
+
+# Run the secondary engine with NOTHING routed to it (2026-12-08): boot it on
+# GPU 4 so it can be measured by hand, while `secondary_enabled: false` keeps
+# every `secondary` caller on the primary and keeps a `requires_slot` task from
+# arming against it. Turning the slot into one Lloyd uses is a separate,
+# deliberate flip of `secondary_enabled`. Backend restart to apply either.
+secondary_standby: true
 
 # The djev slot (:8010 vLLM, :8011 structured) — DiffusionGemma 26B-A4B NVFP4
 # on GPU 2's RTX 3090, from github.com/mmastrac/djev-spark. It answers
@@ -1070,13 +1080,15 @@ models:
   secondary:
     alias: secondary
     base_url: http://127.0.0.1:8091
-    context_length: 262144
+    # The launcher's MAX_LEN for MODEL=qwen4 (an FP8 pool of ~155K tokens).
+    context_length: 131072
     display_name: Secondary (Local)
-    # llama.cpp serves this slot (see agent-services/bin/start-secondary.sh,
-    # MODEL=qwen36). The `qwen35` branch of that same script serves a 4B
-    # under this identical alias and port, so a reverted launcher is
-    # invisible without this check.
-    expect_model: Qwen3.6-35B-A3B
+    # vLLM serves this slot since 2026-12-08 (agent-services/bin/start-secondary.sh,
+    # MODEL=qwen4, `--served-model-name Qwen4-35B-A3B-W4A16 secondary`). The
+    # other branches of that script serve other models under this identical
+    # alias and port, so a reverted launcher is invisible without this check.
+    # Was Qwen3.6-35B-A3B (llama.cpp, MODEL=qwen36).
+    expect_model: Qwen4-35B-A3B
     env:
       ANTHROPIC_API_KEY: no-key-required
       ANTHROPIC_BASE_URL: http://127.0.0.1:8091

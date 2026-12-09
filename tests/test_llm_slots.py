@@ -23,8 +23,9 @@ REPO = pathlib.Path(__file__).resolve().parent.parent
 @pytest.fixture
 def slots(monkeypatch):
     """Drive both switches without touching the live config."""
-    def _set(secondary: bool, djev: bool):
+    def _set(secondary: bool, djev: bool, standby: bool = False):
         monkeypatch.setitem(CONFIG, "secondary_enabled", secondary)
+        monkeypatch.setitem(CONFIG, "secondary_standby", standby)
         monkeypatch.setitem(CONFIG, "djev", {**(CONFIG.get("djev") or {}),
                                              "enabled": djev,
                                              "base_url": "http://127.0.0.1:8010"})
@@ -55,6 +56,54 @@ def test_the_reader_takes_a_config_so_it_can_be_asked_about_one_that_is_not_live
     assert llm_slots.is_enabled("agent-llm-secondary", off) is False
     assert llm_slots.is_enabled("agent-djev", off) is True
     assert llm_slots.enabled_slots(off) == [("djev.enabled", "agent-djev")]
+
+
+# ── standby: running, never in use (2026-12-08) ───────────────────────
+
+def test_standby_runs_the_secondary_without_making_it_usable():
+    """`secondary_standby` boots the engine; only `secondary_enabled` lets a job use
+    it. The two answers must not collapse into one, or a standby engine reads as a
+    slot a `requires_slot` task may arm against."""
+    standby = {"secondary_enabled": False, "secondary_standby": True,
+               "djev": {"enabled": True}}
+    assert llm_slots.is_enabled("agent-llm-secondary", standby) is False
+    assert llm_slots.is_standby("agent-llm-secondary", standby) is True
+    assert llm_slots.should_run("agent-llm-secondary", standby) is True
+    assert ("secondary_enabled", "agent-llm-secondary") in llm_slots.enabled_slots(standby)
+    assert llm_slots.describe("agent-llm-secondary", standby)["enabled"] is False
+    # djev has no standby reader: its flag alone decides.
+    assert llm_slots.is_standby("agent-djev", standby) is False
+    off = {"secondary_enabled": False, "secondary_standby": False}
+    assert llm_slots.should_run("agent-llm-secondary", off) is False
+
+
+def test_standby_does_not_reroute_the_secondary_alias(monkeypatch):
+    """The routing half of the contract: on standby, `secondary` still resolves to
+    the primary. This is what "Lloyd does not use it" means in code."""
+    from app.config import resolve_model_alias
+    monkeypatch.setitem(CONFIG, "secondary_enabled", False)
+    monkeypatch.setitem(CONFIG, "secondary_standby", True)
+    assert resolve_model_alias("secondary") == "primary"
+
+
+def test_standby_does_not_let_a_slot_bound_task_arm(monkeypatch):
+    """The arm guard asks "in use", so a standby engine still blocks arming a task
+    that declares `requires_slot: agent-llm-secondary`."""
+    from app.autonomy import slot_arm_block
+    monkeypatch.setitem(CONFIG, "secondary_enabled", False)
+    monkeypatch.setitem(CONFIG, "secondary_standby", True)
+    block = slot_arm_block({"id": 1, "requires_slot": "agent-llm-secondary"}, "up_next")
+    assert block and "secondary_enabled" in block, block
+
+
+def test_a_standby_slot_is_on_every_running_surface(slots):
+    """Watched like any engine: the Services tab, the audit list and the engine
+    card all show a standby secondary."""
+    slots(secondary=False, djev=False, standby=True)
+    seen = _surfaces()
+    assert "agent-llm-secondary" in seen["services_tab"]
+    assert "agent-llm-secondary" in seen["audited"]
+    assert "secondary" in seen["engine_cards"]
 
 
 # ── every surface follows it ───────────────────────────────────────────

@@ -98,9 +98,9 @@ each index is lives in [[vllm]] §2. This table is the glance map.
 |---|---|---|
 | 0 | RTX 3090 24 GB | desktop compositor, the LiveKit voice worker, qmd: the daemon (`agent-qmd-daemon`, :8181) and the watcher's embeds, since 2026-12-08 |
 | 1 | RTX PRO 6000 96 GB | primary LLM (vLLM) |
-| 2 | RTX 3090 24 GB | `agent-djev` (DiffusionGemma on vLLM) — or the secondary LLM, llama.cpp (`agent-llm-secondary`, un-armed); one tenant at a time |
+| 2 | RTX 3090 24 GB | `agent-djev` (DiffusionGemma on vLLM) |
 | 3 | RTX 3090 24 GB | the TTS the voice path actually uses (`agent-tts-omni`, :8093) since 2026-10-09 |
-| 4 | RTX 3090 24 GB | nothing pinned since 2026-12-08 (qmd's from 2026-11-10); cleared for another use |
+| 4 | RTX 3090 24 GB | the secondary LLM, Qwen4-35B-A3B on vLLM (`agent-llm-secondary`, :8091), on standby since 2026-12-08 |
 
 ## Retired (in git history alone)
 

@@ -10,6 +10,9 @@
 #
 # Two runtimes live here, because the model decides the runtime:
 #
+#   * qwen4          -> vLLM. Qwen4-35B-A3B W4A16 on GPU 4, the slot's occupant
+#                       since 2026-12-08 (agent-llm-secondary.conf sets MODEL,
+#                       GPU and VLLM_VENV). Its own branch below.
 #   * qwen35 / lfm2  -> vLLM. Small dense models with NVFP4/BF16 weights.
 #   * qwen36         -> llama.cpp. Qwen3.6-35B-A3B only exists at a size that
 #                       fits a 24 GB card as a GGUF Q3, and vLLM cannot serve
@@ -18,6 +21,7 @@
 #                       linear-attention MoE. So the 35B is llama-server.
 #
 # Usage:
+#   MODEL=qwen4 GPU=4 VLLM_VENV=~/lloyd/.venvs/vllm-qwen4-moe-1208 ./start-secondary.sh
 #   ./start-secondary.sh                 # default model, GPU 2, port 8091
 #   MODEL=qwen36 ./start-secondary.sh    # Qwen3.6-35B-A3B UD-Q3_K_XL (default)
 #   MODEL=qwen35 ./start-secondary.sh    # Qwen3.5-4B  (vLLM)
@@ -75,6 +79,21 @@ export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
 if [[ "$MODEL" == "qwen36" ]]; then
   MODEL_FILE="${MODEL_FILE:-$PROJECT_DIR/llm/models/unsloth-Qwen3.6-35B-A3B-GGUF/Qwen3.6-35B-A3B-UD-Q3_K_XL.gguf}"
   MAX_LEN="${MAX_LEN:-262144}"
+elif [[ "$MODEL" == "qwen4" ]]; then
+  # ultimaterex/Qwen4-35B-A3B-W4A16-AutoRound, pinned to the revision this branch
+  # was measured on. The HF cache snapshot, not a copy: the n-gram shards are read
+  # from here at serving time (disk offload), so the files must stay where they are.
+  QWEN4_REV="${QWEN4_REV:-996e6ed28691114272ff0939a3dd09e59d9e2841}"
+  MODEL_DIR="${MODEL_DIR:-$HOME/.cache/huggingface/hub/models--ultimaterex--Qwen4-35B-A3B-W4A16-AutoRound/snapshots/$QWEN4_REV}"
+  MAX_LEN="${MAX_LEN:-131072}"
+  # KV budget in bytes (--kv-cache-memory). The checkpoint's README measured 2.67e9
+  # as the most a headless 3090 holds (~120 MiB left free, a 172K-token FP8 pool);
+  # 2.4e9 keeps ~380 MiB of that as margin and still pools ~155K FP8 tokens, more
+  # than MAX_LEN. GPU 4 drives no display.
+  KV_BYTES="${KV_BYTES:-2400000000}"
+  # 19.7 GiB of weights on the card text-only (the README's figure; the vision tower
+  # stays off with --limit-mm-per-prompt below).
+  QWEN4_WEIGHTS_MIB="${QWEN4_WEIGHTS_MIB:-20173}"
 else
   MAX_LEN="${MAX_LEN:-65536}"
 fi
@@ -120,7 +139,14 @@ else
   #     --gpu-memory-utilization. Budgeting less than the flag hands the engine is
   #     #1355 on this very card, where start-djev.sh's preflight cost 2.6 GiB
   #     under its own GPU_UTIL and approved nine OOM boots.
-  if [[ "$MODEL" == "qwen36" ]]; then
+  if [[ "$MODEL" == "qwen4" ]]; then
+    # --kv-cache-memory, not a utilization fraction, sizes this boot: the card's
+    # demand is the weights + exactly that KV + OVERHEAD_MIB for activations,
+    # CUDA graphs and the context. The n-gram table is on disk, not the card.
+    KV_MIB=$(( (KV_BYTES + 1048575) / 1048576 ))
+    NEED_MIB=$(( QWEN4_WEIGHTS_MIB + KV_MIB + OVERHEAD_MIB ))
+    NEED_WHY="weights ${QWEN4_WEIGHTS_MIB} + KV ${KV_MIB} + overhead ${OVERHEAD_MIB}"
+  elif [[ "$MODEL" == "qwen36" ]]; then
     WEIGHTS_MIB=0
     if MODEL_BYTES=$(stat -c '%s' "$MODEL_FILE" 2>/dev/null); then
       WEIGHTS_MIB=$(( (MODEL_BYTES + 1048575) / 1048576 ))
@@ -156,6 +182,12 @@ else
     # Named even when the listing above came back empty: the operator needs the
     # fix, not the symptom, and a card this full has a tenant whether nvidia-smi
     # can name it or not.
+    if [[ "$GPU" != "2" ]]; then
+      echo "GPU $GPU is this slot's own card (agent-llm-secondary.conf pins it); whatever" >&2
+      echo "holds it above is not supervised onto it. Free the card, or point GPU= at" >&2
+      echo "one with room in agent-services/supervisor/conf.d/agent-llm-secondary.conf." >&2
+      exit 2
+    fi
     echo "GPU $GPU is an either/or: this slot (agent-llm-secondary) and agent-djev" >&2
     echo "share one 24 GiB card and only one of them fits. The only vLLM program" >&2
     echo "supervised onto this card is djev, so a holder reading VLLM::EngineCore is" >&2
@@ -253,6 +285,75 @@ fi
 # MAX_LEN already resolved above, with the preflight's copy of the default.
 MAX_SEQS="${MAX_SEQS:-4}"
 
+# ------------------------------------------------------ vLLM: Qwen4-35B-A3B --
+if [[ "$MODEL" == "qwen4" ]]; then
+  # Qwen4-35B-A3B, W4A16 AutoRound (compressed-tensors, Marlin int4 on SM86), one
+  # RTX 3090. architecture/vllm.md "The secondary on GPU 4" is the long version.
+  #
+  #   * The n-gram (Engram/PLE) table, 19.1 GiB of FP8, stays on NVMe:
+  #     --engram-config disk_offload. Host RAM is the scarce thing on this box
+  #     (the primary pins a 95 GiB BF16 table), and a page-cache read is
+  #     reclaimable where a pinned copy is not.
+  #   * No speculative decode: the checkpoint's MTP needs a patched mtp.py to fit
+  #     24 GB (its README), and this venv carries no patches.
+  #   * --trust-remote-code is required: vLLM's Qwen4 renderer (#71659,
+  #     vllm/renderers/qwen4.py) renders through the checkpoint's own
+  #     Qwen4Tokenizer.apply_chat_template, loaded via auto_map. The five .py
+  #     files and tiktoken.model in the snapshot are byte-identical to
+  #     Qwen/Qwen4-35B-A3B's (sha256 compared 2026-12-08); re-compare on any
+  #     QWEN4_REV move.
+  #   * Thinking controls are the encoder's: `chat_template_kwargs.enable_thinking`,
+  #     `reasoning_effort` in xhigh|high|low|off ("none" -> off in vLLM), and
+  #     `preserve_thinking` (default on; history reasoning is read from
+  #     `reasoning_content` or `reasoning`). Any other OpenAI effort makes the
+  #     encoder raise, so --reasoning-effort-map folds minimal/medium/max onto the
+  #     nearest level the model has.
+  #   * VLLM_SPARSE_INDEXER_MAX_LOGITS_MB=128: the QSA indexer's prefill scratch
+  #     (512 MiB by default) is not counted at startup and OOMs the first long
+  #     prompt on a full 24 GB card (the checkpoint README).
+  if [[ ! -x "$VLLM_VENV/bin/python" ]]; then
+    echo "vLLM venv not found at $VLLM_VENV" >&2
+    echo "Build it: bash $PROJECT_DIR/setup/setup-vllm-qwen4-moe.sh" >&2
+    exit 1
+  fi
+  if [[ ! -f "$MODEL_DIR/config.json" ]]; then
+    echo "Model not found at $MODEL_DIR" >&2
+    echo "Download it first:" >&2
+    echo "  hf download ultimaterex/Qwen4-35B-A3B-W4A16-AutoRound --revision $QWEN4_REV" >&2
+    exit 1
+  fi
+  export VLLM_SPARSE_INDEXER_MAX_LOGITS_MB="${VLLM_SPARSE_INDEXER_MAX_LOGITS_MB:-128}"
+  # FlashInfer JIT: one kernel cache per venv and a cap on parallel compiles —
+  # uncapped, ninja ran 32 `cicc` at once and took 83 GiB of host RAM on
+  # 2026-09-18 (start-qwen38-flash-next.sh), next to the primary's pinned table.
+  export FLASHINFER_WORKSPACE_BASE="${FLASHINFER_WORKSPACE_BASE:-$VLLM_VENV}"
+  export MAX_JOBS="${MAX_JOBS:-4}"
+
+  echo "==> secondary: Qwen4-35B-A3B W4A16 on GPU $GPU, port $PORT, ctx $MAX_LEN, kv ${KV_BYTES} B fp8, n-gram table on disk"
+  exec "$VLLM_VENV/bin/vllm" serve "$MODEL_DIR" \
+    --served-model-name Qwen4-35B-A3B-W4A16 secondary \
+    --port "$PORT" \
+    --host 127.0.0.1 \
+    --trust-remote-code \
+    --tensor-parallel-size 1 \
+    --max-model-len "$MAX_LEN" \
+    --max-num-seqs "$MAX_SEQS" \
+    --max-num-batched-tokens 4096 \
+    --kv-cache-dtype fp8 \
+    --kv-cache-memory "$KV_BYTES" \
+    --engram-config '{"disk_offload": true}' \
+    --limit-mm-per-prompt '{"image": 0, "video": 0}' \
+    --enable-prefix-caching \
+    --enable-prompt-tokens-details \
+    --no-enable-log-requests \
+    --scheduling-policy priority \
+    --enable-auto-tool-choice \
+    --tool-call-parser qwen4 \
+    --reasoning-parser qwen4 \
+    --reasoning-effort-map '{"minimal": "low", "medium": "high", "max": "xhigh"}' \
+    ${EXTRA_ARGS:-}
+fi
+
 case "$MODEL" in
   lfm2)
     MODEL_DIR="${MODEL_DIR:-$PROJECT_DIR/llm/models/LiquidAI-LFM2.5-2.6B}"
@@ -270,7 +371,7 @@ case "$MODEL" in
     PARSER_ARGS=(--tool-call-parser qwen3_xml --reasoning-parser qwen3)
     ;;
   *)
-    echo "Unknown MODEL='$MODEL' (expected: qwen36 | qwen35 | lfm2)" >&2
+    echo "Unknown MODEL='$MODEL' (expected: qwen4 | qwen36 | qwen35 | lfm2)" >&2
     exit 2
     ;;
 esac
