@@ -34,7 +34,7 @@ behaviours:
   # carry one (measured on session 20260907_184351_ivec8d: 5/5 first calls captioned, 0/31
   # repeats).
   - id: tool-call-caption-present
-    source: app/harness/loop.py:2342
+    source: app/harness/loop.py:2360
     trigger: >-
       One situation per persisted tool call in the transcript, in call order: a call is a
       call whether or not it carries a caption, so the denominator cannot be inflated by

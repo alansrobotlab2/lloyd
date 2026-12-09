@@ -117,6 +117,14 @@ class RunOptions:
     stream_retry_max: int = 1
     stream_retry_backoff_s: float = 2.0
 
+    # #5027: watch each streamed channel (text, reasoning) for a runaway
+    # repetition loop; a hit discards the iteration, retries it once, and a
+    # second hit ends the turn with `stop_reason="runaway_repetition"` and a
+    # marker. None reads `harness.runaway_repetition.enabled` at turn open, so
+    # a Task child or a direct worker turn — which do not splat
+    # `_get_harness_kwargs` — get the same answer as a chat turn.
+    runaway_repetition: bool | None = None
+
     # Hooks
     hooks: "HookRegistry | None" = None
 

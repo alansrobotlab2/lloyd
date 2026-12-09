@@ -50,6 +50,9 @@ class Step:
     an exception raised when the request is made, before any chunk — the shape
     of a rejected prompt (`ContextOverflowError`) — and the step is consumed.
     `reasoning_key` picks the spelling the engine streams reasoning under.
+    `delta_chars` > 0 streams reasoning and text as frames of that many
+    characters instead of two and one — the shape a long generation has, and
+    what a per-delta watch (#5027's runaway repetition) is fed.
     """
 
     text: str = ""
@@ -59,6 +62,7 @@ class Step:
     finish_reason: str | None = None
     raise_: BaseException | None = None
     reasoning_key: str = "reasoning"
+    delta_chars: int = 0
 
 
 def tool_call(call_id: str, name: str, summary: str | None = None,
@@ -87,6 +91,9 @@ class ReplayEngine:
     def __init__(self, steps: list[Step]):
         self.steps = list(steps) or [Step(text="done")]
         self.requests: list[Request] = []
+        # Request indexes whose stream the loop closed before its last chunk
+        # (the generator saw `aclose`), and how many chunks each had yielded.
+        self.abandoned: dict[int, int] = {}
 
     def __call__(self, **kwargs: Any):
         idx = min(len(self.requests), len(self.steps) - 1)
@@ -95,20 +102,37 @@ class ReplayEngine:
             tools=kwargs.get("tools"),
             kwargs={k: v for k, v in kwargs.items() if k != "messages"},
         ))
-        return self._gen(self.steps[idx])
+        return self._tracked(len(self.requests) - 1, self._gen(self.steps[idx]))
+
+    async def _tracked(self, req_idx: int, gen):
+        n = 0
+        try:
+            async for chunk in gen:
+                yield chunk
+                n += 1
+        except GeneratorExit:
+            self.abandoned[req_idx] = n
+            raise
+
+    @staticmethod
+    def _pieces(text: str, size: int) -> list[str]:
+        if size > 0:
+            return [text[i:i + size] for i in range(0, len(text), size)]
+        # Two frames, so the loop's accumulation is exercised, not a single
+        # assignment.
+        half = max(1, len(text) // 2)
+        return [p for p in (text[:half], text[half:]) if p]
 
     async def _gen(self, step: Step):
         if step.raise_ is not None:
             raise step.raise_
         if step.reasoning:
-            # Two frames, so the loop's accumulation is exercised, not a
-            # single assignment.
-            half = max(1, len(step.reasoning) // 2)
-            for part in (step.reasoning[:half], step.reasoning[half:]):
-                if part:
-                    yield {"choices": [{"delta": {step.reasoning_key: part}}]}
+            for part in self._pieces(step.reasoning, step.delta_chars):
+                yield {"choices": [{"delta": {step.reasoning_key: part}}]}
         if step.text:
-            yield {"choices": [{"delta": {"content": step.text}}]}
+            for part in (self._pieces(step.text, step.delta_chars)
+                         if step.delta_chars > 0 else [step.text]):
+                yield {"choices": [{"delta": {"content": part}}]}
         for i, tc in enumerate(step.tool_calls):
             raw = json.dumps(tc.get("arguments") or {})
             yield {"choices": [{"delta": {"tool_calls": [{

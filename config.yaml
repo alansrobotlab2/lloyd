@@ -634,6 +634,15 @@ harness:
   stream_retry:
     max_attempts: 1
     backoff_seconds: 2
+  # #5027: watch each streamed channel (text, reasoning) for a runaway
+  # repetition loop (app/harness/runaway_repetition.py; nothing checked under
+  # 16k chars, then only a 64k tail). A hit discards the iteration and retries
+  # it once; a second hit ends the turn on a marker, stop_reason
+  # runaway_repetition. ON: over the whole stored corpus (2026-12-09, 683k
+  # text/reasoning rows) it fires on exactly one row, a true loop, and on no
+  # legitimate output even at a 4k threshold (architecture/harness.md).
+  runaway_repetition:
+    enabled: true
   # Re-anchor session.todos this often (in agent-loop iterations) when
   # items are still open and the list has gone untouched. The system
   # prompt's <active_todos> block is frozen at turn start, so a turn that

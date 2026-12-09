@@ -88,6 +88,12 @@ class TurnState:
     prelude_done_for: int = 0
     # #4386: one wall-clock span per tool batch, in ms (`loop._timed_batch`).
     tool_batch_ms: list[int] = field(default_factory=list)
+    # #5027: iterations discarded this turn because a channel turned into a
+    # runaway repetition loop (`loop._on_runaway`); the first is retried, the
+    # second ends the turn. `runaway_watch` is resolved on the first request
+    # (`RunOptions.runaway_repetition`, else `harness.runaway_repetition`).
+    runaway_hits: int = 0
+    runaway_watch: bool | None = None
 
 
 @dataclass(eq=False)
@@ -118,6 +124,9 @@ class Iteration:
     # observer inject lands after it, and it is where the batch begins (D8).
     batch_base: int = 0
     observer_injected: bool = False
+    # #5027: "text" or "reasoning" when that channel's watch tripped and the
+    # stream was abandoned mid-flight; "" otherwise.
+    runaway_channel: str = ""
     # How the phase that ran last wants the loop to go on: "" (fall through
     # to the next phase), "continue" (next pass) or "break" (end the turn).
     flow: str = ""

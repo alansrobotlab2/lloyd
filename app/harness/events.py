@@ -95,11 +95,12 @@ class NormalizedEvent(TypedDict, total=False):
     # Every value `run_query` can put here. `length` and `tool_calls` arrive
     # as the engine's own finish_reason on a terminal iteration;
     # `context_exhausted` is the terminal-inject guard; `stream_error` is a
-    # broken stream (D7). Pinned against the loop's source by
+    # broken stream (D7); `runaway_repetition` is a second runaway loop in one
+    # turn (#5027). Pinned against the loop's source by
     # test_harness_unit.py::test_result_stop_reason_literal_matches_what_the_loop_emits.
     stop_reason: Literal["stop", "tool_calls", "length", "max_turns",
                          "cancelled", "error", "context_exhausted",
-                         "stream_error"]
+                         "stream_error", "runaway_repetition"]
     usage: dict[str, int]
     num_turns: int
     response_text: str
@@ -367,6 +368,11 @@ def iteration_retry(
     earlier ones — so a consumer trims exactly that many off the end of its
     buffer and the retried attempt streams into the gap. `reason` names the
     trigger (`stream_stalled`, `echo_guard`, ...) and `attempt` counts from 1.
+
+    One reason is not always followed by a new attempt: `runaway_repetition`
+    (#5027) discards a looping iteration the same way, but its second hit in
+    a turn ends the turn instead — the next event is the marker's
+    `text_delta`, then `result` with `stop_reason="runaway_repetition"`.
     """
     return {
         "type": "iteration_retry",

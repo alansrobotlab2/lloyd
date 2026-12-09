@@ -200,8 +200,7 @@ async def stream_chat(
     async with httpx.AsyncClient(timeout=timeout) as cli:
         async with cli.stream("POST", url, headers=headers, json=payload) as resp:
             if resp.status_code >= 400:
-                body = await resp.aread()
-                body_text = body.decode("utf-8", errors="replace")
+                body_text = await _read_error_body(resp)
                 # Specifically detect context-overflow so the loop can
                 # recover by truncating tool results and retrying. vLLM's
                 # error string contains "maximum context length" + the
@@ -303,3 +302,58 @@ async def stream_chat(
                     first_line_watch.cancel()
                 if cancel_wait is not None and not cancel_wait.done():
                     cancel_wait.cancel()
+
+
+#: The most of a 4xx/5xx body `stream_chat` reads (#5027). vLLM's error bodies
+#: are a few hundred bytes — the context-overflow and multimodal checks above
+#: read the first lines — and `resp.aread()` used to read the whole body with
+#: `read=None`, i.e. with no size bound and no clock: an engine or a proxy that
+#: streamed an endless error body held the turn for as long as it kept going.
+ERROR_BODY_MAX_BYTES = 64 * 1024
+#: The clock on that read; what arrived by then is the body.
+ERROR_BODY_TIMEOUT_S = 30.0
+
+
+async def _read_error_body(resp: httpx.Response, *,
+                           max_bytes: int | None = None,
+                           timeout_s: float | None = None) -> str:
+    """An error response's body, bounded in size and in time, decoded.
+
+    Reads decoded chunks until `max_bytes` (the rest is never read; the caller
+    raises and leaving `cli.stream` closes the connection) or until
+    `timeout_s` passes, and keeps what arrived. Never raises on a short or
+    broken body: the status code is the error, the body is its explanation.
+    """
+    max_bytes = ERROR_BODY_MAX_BYTES if max_bytes is None else max_bytes
+    timeout_s = ERROR_BODY_TIMEOUT_S if timeout_s is None else timeout_s
+    parts: list[bytes] = []
+    got = 0
+    truncated = False
+
+    async def _drain() -> None:
+        nonlocal got, truncated
+        async for chunk in resp.aiter_bytes():
+            if not chunk:
+                continue
+            room = max_bytes - got
+            if len(chunk) >= room:
+                parts.append(chunk[:room])
+                got = max_bytes
+                truncated = True
+                return
+            parts.append(chunk)
+            got += len(chunk)
+
+    try:
+        await asyncio.wait_for(_drain(), timeout=timeout_s)
+    except (asyncio.TimeoutError, TimeoutError):
+        truncated = True
+        logger.warning("stream_chat: error body read stopped after %.0fs (%d bytes)",
+                       timeout_s, got)
+    except httpx.HTTPError as exc:
+        logger.warning("stream_chat: error body read failed after %d bytes: %s",
+                       got, exc)
+    text = b"".join(parts).decode("utf-8", errors="replace")
+    if truncated:
+        text += f" …[error body truncated at {got} bytes]"
+    return text

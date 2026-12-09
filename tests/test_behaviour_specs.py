@@ -156,7 +156,7 @@ def test_the_loader_refuses_to_run_a_djev_detector_it_does_not_implement():
 def test_every_shipped_source_pointer_resolves_to_a_real_line():
     """The rot guard, run over what ships.
 
-    Both surfaces are live here: `app/harness/loop.py:2342` is repo code the gate checks
+    Both surfaces are live here: `app/harness/loop.py:2360` is repo code the gate checks
     out, and `lloyd/SOUL.md:71` is the prompt surface a nightly job rewrites. A pointer into
     either that stops resolving is this node failing, on the day the line moves, rather than
     a rate quietly measured against a rule that no longer exists.
@@ -167,14 +167,14 @@ def test_every_shipped_source_pointer_resolves_to_a_real_line():
 
 
 def test_a_repo_file_line_pointer_resolves_inside_the_checkout():
-    # 2342, not the 2341 this node shipped with: #4698 added one import line to
-    # loop.py and the anchor slid. The number is a pointer and this is the node
+    # 2360: shipped at 2341, 2342 after #4698 added one import line to loop.py, 2360
+    # after #5027 (runaway repetition) added 18 lines above it — the anchor slid. The number is a pointer and this is the node
     # that says so — it is the only thing standing between a moved line and a
     # caption rate measured against a rule nobody can find, so it fails on the
     # day of the move and gets re-pointed by the diff that moved it.
-    p = BE.resolve_source("app/harness/loop.py:2342")
+    p = BE.resolve_source("app/harness/loop.py:2360")
     assert p == ROOT / "app" / "harness" / "loop.py"
-    assert "_CAPTION_NUDGE" in p.read_text(encoding="utf-8").splitlines()[2341], (
+    assert "_CAPTION_NUDGE" in p.read_text(encoding="utf-8").splitlines()[2359], (
         "the pointer resolved but not to the anchor the spec is about: the code moved and "
         "the line number came with it")
 

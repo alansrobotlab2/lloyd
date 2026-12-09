@@ -179,7 +179,7 @@ change ledger, which is where to look for it.
 ## Config
 
 `harness:` in `config.yaml` — `stream_chunk_timeout_seconds`,
-`todo_anchor_interval_iterations`, `preserve_thinking_iterations`,
+`runaway_repetition` (#5027), `todo_anchor_interval_iterations`, `preserve_thinking_iterations`,
 `tool_search`, `parallel_tool_calls`, `finalizer`, `thinking_trace`,
 `background_recording`, `prefix_miss`, `tool_call_summaries`, `edit_gates`,
 `edit_diagnostics`, `change_ledger`, `effect_ledger`. The *state* anchor is a
@@ -238,7 +238,8 @@ The harness also carries its own unit suite *inside the package*, at
 since then `test_loop_tool_surface.py` (the P9 surface split),
 `test_tool_choice_levers.py`, `test_shrink_arguments.py`,
 `test_context_meter.py`, `test_overflow_recovery.py`, `test_stream_retry.py`,
-`test_loop_invariants.py` (P1) and `test_telemetry.py` (P11).
+`test_loop_invariants.py` (P1), `test_telemetry.py` (P11) and
+`test_runaway_repetition.py` (#5027).
 Both directories run under `pytest`; a change to `loop.py` usually breaks
 something in the second one first.
 
@@ -368,6 +369,66 @@ the start and was read by nothing until 2026-09-06. A broken stream is retried
 once while no tool-call delta arrived, else ends `stream_error` (§D7,
 `harness.stream_retry`). A turn that raises or is cancelled still books its
 tokens, once, from the running totals (§D12).
+
+### Runaway repetition (#5027)
+
+`client.stream_chat` sends no `max_tokens`, and the chunk timeout above resets
+on every chunk, so a model stuck in a degenerate loop — a Qwen thinking block
+re-emitting one line — used to stream until the context window filled or
+someone pressed Stop. `_stream_iteration` now feeds every text delta and every
+reasoning delta to its own `RunawayStreamWatch`
+(`app/harness/runaway_repetition.py`, adapted from hermes-agent's
+`repetition_guard` module, MIT). The channels are never mixed, so a long
+healthy reasoning block cannot dilute a looping answer or the reverse. A watch
+checks nothing below `MIN_CHECK_CHARS` (16,000 characters), then checks at a
+stride that doubles up to one tail window (`TAIL_CHARS`, 64,000) and reads only
+that tail — linear total work, bounded memory. A hit needs a contiguous run of
+at least five exact repeats covering half the tail, and, when the tail has
+lines, at most half of its non-empty lines distinct (distinct batch rows that
+share a prefix pass).
+
+On a hit the loop stops reading, closes the generator (which closes the
+connection, so vLLM aborts the request) and discards the iteration:
+`iteration_retry(reason="runaway_repetition")` takes the deltas back off every
+consumer, no `thinking_done` or `assistant_message` is yielded for it, and
+nothing of it is appended to history — the looped reasoning is stored under
+neither `reasoning` nor `reasoning_content`, and never replayed to re-seed the
+loop. The first hit in a turn re-sends the identical request without spending
+an iteration (`num_turns -= 1`). A second hit ends the turn: the marker
+`RUNAWAY_MARKER` streams as a `text_delta`, is the turn's `response_text` and
+the assistant message history ends on, and `result.stop_reason` is
+`runaway_repetition` (the finalizer skips it). Every hit logs
+`harness.runaway_repetition` (`channel`, `chars`, `action: retry|abort`,
+the discarded counts, `request_ms`). Config `harness.runaway_repetition.enabled`
+(shipped **on**); `RunOptions.runaway_repetition` overrides it per run, and its
+`None` default reads the key at the first request, so Task children and the
+direct worker path — which do not splat `_get_harness_kwargs` — get the same
+answer as a chat turn. Pins: `app/harness/tests/test_runaway_repetition.py`.
+
+**Measured before shipping on (2026-12-09)**, over the whole stored corpus —
+31,053 session documents in `~/lloyd-data/sessions` (plain and `.json.gz`,
+`*.microcompact-reduced*` skipped), 77,015 assistant text rows (161.8 M chars)
+and 606,537 stored reasoning rows (1.38 G chars; `role="thinking"` rows carry
+the full reasoning, `thinking.chars == len(reasoning)` on every row checked).
+Each row was replayed through the watch in 64-character deltas. Rows long
+enough to be judged: 6,951 reasoning and 50 text rows at or over 16k
+characters (101,267 and 17,761 at or over 4k). **Hits: one**, and it is a true
+loop — `20261017_032629_autocode_bc9c`, iteration 157, a 63,669-character
+reasoning block of `×1000…0` that took 279.6 s and ended the turn on the
+router's empty-terminal placeholder. **False positives: zero**, and the margin
+is wide: with the floor lowered to 8k and to 4k the same single row is the
+only hit. Wall time that one cut saves: the watch fires at 16,000 characters,
+so about (63,669 − 16,000) / 63,669 × 279.6 s ≈ 209 s of decode on that
+iteration, less the retry. A loop in a turn that was cancelled or errored
+before its thinking was persisted is not in the corpus, so this is a floor on
+the true rate, not the rate.
+
+The 4xx body is bounded too: `stream_chat` used to `await resp.aread()` an
+error body with `read=None` — no size bound and no clock. `_read_error_body`
+reads at most `ERROR_BODY_MAX_BYTES` (64 KiB) within `ERROR_BODY_TIMEOUT_S`
+(30 s), keeps what arrived and marks a cut body `…[error body truncated at N
+bytes]`; the context-overflow and multimodal checks read the head of the body,
+which is all vLLM's few-hundred-byte errors have.
 
 ### Concurrent tool dispatch (read-only batches only)
 

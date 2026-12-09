@@ -644,8 +644,11 @@ async def _stream_iteration(st: TurnState, it: Iteration):
     it.request_tool_choice = (
         "none" if st.wrapup_state == "requested"
         else (st.forced_tool_choice or "auto"))
+    # #5027: one watch per channel, never mixed (`_runaway_watches`).
+    text_watch, thinking_watch = _runaway_watches(st)
+    stream = None
     try:
-        async for chunk in stream_chat(
+        async for chunk in (stream := stream_chat(
             base_url=options.base_url,
             model=options.model,
             messages=chat_messages,
@@ -666,7 +669,7 @@ async def _stream_iteration(st: TurnState, it: Iteration):
             session_id=options.session_id,
             iteration=st.num_turns,
             tool_choice=it.request_tool_choice,
-        ):
+        )):
             # Usage chunk arrives as the last event when
             # stream_options.include_usage=True. vLLM emits it
             # with choices=[]. Fold into per-iteration only;
@@ -687,6 +690,9 @@ async def _stream_iteration(st: TurnState, it: Iteration):
                 if txt:
                     it.assistant_text += txt
                     yield events.text_delta(txt)
+                    if text_watch is not None and text_watch.feed(txt):
+                        it.runaway_channel = "text"
+                        break
 
             # vLLM's qwen3 reasoning parser emitted reasoning under
             # `reasoning_content` through ~0.22; 0.23+ renamed the
@@ -702,6 +708,9 @@ async def _stream_iteration(st: TurnState, it: Iteration):
                 it.thinking_last_at = now
                 it.thinking_text += rc
                 yield events.thinking_delta(rc)
+                if thinking_watch is not None and thinking_watch.feed(rc):
+                    it.runaway_channel = "reasoning"
+                    break
 
             for tc_delta in delta.get("tool_calls") or []:
                 _accumulate_tool_call(it.tool_calls_acc, tc_delta)
@@ -859,6 +868,15 @@ async def _stream_iteration(st: TurnState, it: Iteration):
         yield events.stream_raw("", error=f"multimodal_rejected: {exc}")
         st.num_turns -= 1
         it.flow = "continue"
+        return
+
+    if it.runaway_channel:
+        # Closing the generator leaves `cli.stream`, which closes the
+        # connection — what makes vLLM abort the request.
+        await _close_stream(stream)
+        async with aclosing(_on_runaway(st, it)) as phase:
+            async for evt in phase:
+                yield evt
         return
 
     if options.cancel_event is not None and options.cancel_event.is_set():
@@ -3605,3 +3623,106 @@ async def _timed_batch(st: TurnState, it: Iteration):
         st.tool_batch_ms.append(_ms_since(started_at))
     except Exception:  # noqa: BLE001 - telemetry must not end a turn
         logger.debug("loop: tool batch span not recorded", exc_info=True)
+
+
+# ---------------------------------------------------------------------------
+# Runaway repetition (#5027)
+# ---------------------------------------------------------------------------
+#
+# `stream_chat` sends no `max_tokens` and the chunk timeout resets on every
+# chunk, so a model stuck in a degenerate loop streams until the window fills.
+# `app/harness/runaway_repetition.py` is the detector; this is the action. The
+# first hit in a turn discards the iteration and sends the identical request
+# again — sampling usually leaves the loop, and the prefix is cached. A second
+# hit ends the turn on `RUNAWAY_MARKER`. Neither keeps a byte of the looping
+# attempt: the deltas are taken back off every consumer by `iteration_retry`,
+# no `thinking_done` or `assistant_message` is yielded for it, and nothing of
+# it is appended to history — so its reasoning is never stored under
+# `reasoning` or `reasoning_content`, and never replayed to re-seed the loop.
+
+_MAX_RUNAWAY_RETRIES = 1
+
+
+def _runaway_enabled(options: RunOptions) -> bool:
+    """`RunOptions.runaway_repetition`, else `harness.runaway_repetition.enabled`."""
+    explicit = getattr(options, "runaway_repetition", None)
+    if explicit is not None:
+        return bool(explicit)
+    try:
+        from app.config import CONFIG
+
+        cfg = (CONFIG.get("harness") or {}).get("runaway_repetition") or {}
+        return bool(cfg.get("enabled", False))
+    except Exception:  # noqa: BLE001 — no config is off
+        return False
+
+
+def _runaway_watches(st: TurnState) -> tuple[Any, Any]:
+    """(text watch, reasoning watch) for one request, or (None, None) when off."""
+    if st.runaway_watch is None:
+        st.runaway_watch = _runaway_enabled(st.options)
+    if not st.runaway_watch:
+        return None, None
+    from app.harness.runaway_repetition import RunawayStreamWatch
+
+    return RunawayStreamWatch(), RunawayStreamWatch()
+
+
+async def _close_stream(stream: Any) -> None:
+    """Close an abandoned `stream_chat` generator now, not at GC."""
+    aclose = getattr(stream, "aclose", None)
+    if aclose is None:
+        return
+    try:
+        await aclose()
+    except Exception as exc:  # noqa: BLE001 — closing is best-effort
+        logger.debug("loop: closing an abandoned stream raised: %s", exc)
+
+
+async def _on_runaway(st: TurnState, it: Iteration):
+    """Discard the looping iteration; retry it once, else end the turn."""
+    from app.harness.runaway_repetition import RUNAWAY_MARKER
+
+    options = st.options
+    st.runaway_hits += 1
+    cancelled = (options.cancel_event is not None
+                 and options.cancel_event.is_set())
+    retry = st.runaway_hits <= _MAX_RUNAWAY_RETRIES and not cancelled
+    channel = it.runaway_channel
+    chars = len(it.thinking_text if channel == "reasoning" else it.assistant_text)
+    action = "retry" if retry else ("cancelled" if cancelled else "abort")
+    logger.warning(
+        "loop: runaway repetition in %s after %d chars at iter=%d session=%s "
+        "— %s (hit %d)", channel, chars, st.num_turns, st.session_id, action,
+        st.runaway_hits,
+    )
+    _log_harness_event(st.session_id, "harness.runaway_repetition", {
+        "channel": channel, "chars": chars, "iteration": st.num_turns,
+        "hit": st.runaway_hits, "action": action,
+        "discarded_text_chars": len(it.assistant_text),
+        "discarded_thinking_chars": len(it.thinking_text),
+        "request_ms": int((time.perf_counter() - it.request_started_at) * 1000),
+    }, turn_id=getattr(options, "turn_id", "") or None)
+    yield events.iteration_retry(
+        reason="runaway_repetition", attempt=st.runaway_hits,
+        discarded_text_chars=len(it.assistant_text),
+        discarded_thinking_chars=len(it.thinking_text),
+    )
+    if retry:
+        st.num_turns -= 1   # the same iteration, requested again
+        it.flow = "continue"
+        return
+    if cancelled:
+        st.stop_reason = "cancelled"
+        it.flow = "break"
+        return
+    # The visible end: the marker streams as the turn's text, is its
+    # `response_text`, and is the assistant message history ends on.
+    yield events.text_delta(RUNAWAY_MARKER)
+    st.accumulated_text += RUNAWAY_MARKER
+    st.chat_messages.append(_assistant_message_for_history(
+        text=RUNAWAY_MARKER, tool_calls=[], reasoning="",
+        session_id=options.session_id, iteration=st.num_turns,
+    ))
+    st.stop_reason = "runaway_repetition"
+    it.flow = "break"

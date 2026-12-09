@@ -1,3 +1,4 @@
+import { trimTail } from '../lib/retryTrim'
 import { useState, useRef, useEffect, useCallback, useMemo, memo } from 'react'
 import {
   Send, User, Loader2, Brain, MessageCircle, ChevronRight,
@@ -1229,6 +1230,19 @@ export default function ChatPanel({
             }
           }
         },
+        onRetry: (frame) => {
+          // The discarded attempt's text may still sit in the rAF buffer: flush it
+          // into the bubble first, then trim the bubble (lib/retryTrim.ts).
+          if (pendingDeltaG) flushDeltaG()
+          accumulatedThinkingG = trimTail(accumulatedThinkingG, frame.discarded_thinking_chars)
+          const n = frame.discarded_text_chars
+          const aid = assistantMsgIdG
+          if (aid && n) {
+            setMessages(prev => prev.map(m => m.id === aid
+              ? { ...m, content: [{ type: 'text' as const, text: trimTail(m.content[0]?.text ?? '', n) }] }
+              : m))
+          }
+        },
         onTextDelta: (delta) => {
           streamingStartedG = true
           if (assistantMsgIdG === null) {
@@ -1433,6 +1447,18 @@ export default function ChatPanel({
               ? { ...m, reasoning: text, ...(ms ? { reasoning_ms: ms } : {}) }
               : m))
           }
+        }
+      },
+      onRetry: (frame) => {
+        // See the goal path above: flush the rAF buffer, then trim the bubble.
+        if (pendingDelta) flushDelta()
+        accumulatedThinking = trimTail(accumulatedThinking, frame.discarded_thinking_chars)
+        const n = frame.discarded_text_chars
+        const aid = assistantMsgId
+        if (aid && n) {
+          setMessages(prev => prev.map(m => m.id === aid
+            ? { ...m, content: [{ type: 'text' as const, text: trimTail(m.content[0]?.text ?? '', n) }] }
+            : m))
         }
       },
       onTextDelta: (delta) => {

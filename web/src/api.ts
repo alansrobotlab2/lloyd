@@ -1084,6 +1084,9 @@ export const api = {
       onToolProgress?: (name: string, preview: string) => void
       onTextDelta?: (text: string) => void
       onThinkingDelta?: (text: string) => void
+      /** The loop discarded the iteration whose deltas were just streamed
+       *  (`iteration_retry`); take `discarded_*_chars` back off the live bubble. */
+      onRetry?: (frame: RetryFrame) => void
       /** One reasoning phase ended. `seq` orders phases within the turn and
        *  `iteration` names the agent-loop iteration, matching the
        *  `role: 'thinking'` row the backend persists for the same phase. */
@@ -1181,6 +1184,7 @@ export const api = {
               case 'tool_progress': callbacks.onToolProgress?.(payload.name, payload.preview); break
               case 'text_delta': callbacks.onTextDelta?.(payload.text); break
               case 'thinking_delta': callbacks.onThinkingDelta?.(payload.text); break
+              case 'retry': callbacks.onRetry?.(payload as RetryFrame); break
               case 'thinking_done': callbacks.onThinkingDone?.(payload.text, payload.duration_ms, payload.seq, payload.iteration); break
               case 'done': callbacks.onDone?.(payload.response, payload.session_id, payload.stats, payload.reasoning, payload.cancelled, payload.reasoning_ms); break
               case 'error': callbacks.onError?.(payload.detail); break
@@ -2845,4 +2849,15 @@ export const dashboardApi = {
       if (!r.ok) throw new Error(`dashboard ${r.status}`)
       return r.json()
     }),
+}
+
+/** The `retry` stream frame — `iteration_retry` in app/harness/events.py. The loop
+ *  threw away the iteration whose deltas were just streamed and requests it again
+ *  (or, for `runaway_repetition`, ends the turn); the counts are what that attempt
+ *  streamed, to be trimmed off the live bubble (web/src/lib/retryTrim.ts). */
+export interface RetryFrame {
+  reason?: string
+  attempt?: number
+  discarded_text_chars?: number
+  discarded_thinking_chars?: number
 }
