@@ -5601,7 +5601,8 @@ def test_the_gitignore_judge_judges_the_committed_file_by_its_real_lines():
     to BE those lines before anything is judged, so a shuffle in the file fails
     here naming the line rather than reading as a judge that broke.
     """
-    assert len(_GI_LINES) == 192, f".gitignore is {len(_GI_LINES)} lines"
+    # 196 since #5039 appended its measurement negation AFTER the archive rule, so :192 holds.
+    assert len(_GI_LINES) == 196, f".gitignore is {len(_GI_LINES)} lines"
     assert _GI_LINES[75] == "!eval/measurements/prefetch-cost-*-merged.json\n"
     assert _GI_LINES[191] == "/architecture/.archive/\n"
     rules = spec.gitignore_rule_lines(_GI)

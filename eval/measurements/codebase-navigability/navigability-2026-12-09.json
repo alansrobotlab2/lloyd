@@ -1,0 +1,4227 @@
+{
+ "bench": "codebase_navigability",
+ "date": "2026-12-09",
+ "tree": "git archive of branch hermes/I-evals at the #5039 commit (parent 96fe4b9ce, on main 423341df)",
+ "commit": "96fe4b9ce+#5039",
+ "summary": {
+  "tokenizer": "Inferact-Qwen3.8-Flash-Next-NVFP4/tokenizer.json",
+  "lookups": 11421,
+  "unresolved": 439,
+  "module_imports": 4144,
+  "distinct_symbols": 5997,
+  "distinct_defining_files": 396,
+  "file_tokens_p50": 25937,
+  "file_tokens_p90": 97972,
+  "file_tokens_p99": 199291,
+  "file_tokens_mean": 40673,
+  "file_tokens_max": 199291,
+  "symbol_tokens_p50": 265,
+  "symbol_tokens_p90": 2447,
+  "overhead_tokens_p50": 23635,
+  "overhead_tokens_p90": 92373,
+  "overhead_tokens_mean": 39108,
+  "overhead_ratio_p50": 103.34482758620689,
+  "windows_2k_mean": 1.55,
+  "windows_2k_p90": 3,
+  "lookups_file_over_2000_lines": 3541,
+  "lookups_file_over_32k_tokens": 4724,
+  "lookups_file_over_128k_tokens": 910,
+  "reexport_hops": 184,
+  "grep_read_calls_mean": 2.07,
+  "grep_read_tokens_p50": 3636,
+  "grep_read_tokens_p90": 4648,
+  "grep_read_tokens_mean": 4891,
+  "grep_read_multi_window_lookups": 763,
+  "ambiguous_grep_lookups": 1683,
+  "elapsed_s": 34.2
+ },
+ "policy": {
+  "read_window": 2000,
+  "first_read": 200,
+  "margin": 5,
+  "line_prefix": "%6d\t%s",
+  "skip_top": [
+   ".claude",
+   ".git",
+   ".venv",
+   ".venvs",
+   "__pycache__",
+   "agent-services",
+   "architecture",
+   "build",
+   "chrome-extension",
+   "dist",
+   "node_modules",
+   "qmd",
+   "tests",
+   "venv",
+   "web"
+  ]
+ },
+ "worst_files_by_tokens": [
+  {
+   "file": "scripts/automod/backlog.py",
+   "lines": 9543,
+   "tokens": 199291,
+   "windows_2k": 5,
+   "lookups": 551,
+   "distinct_symbols": 221,
+   "symbol_tokens_p50": 455,
+   "overhead_tokens_total": 109225254
+  },
+  {
+   "file": "app/autonomy.py",
+   "lines": 7255,
+   "tokens": 146439,
+   "windows_2k": 4,
+   "lookups": 218,
+   "distinct_symbols": 86,
+   "symbol_tokens_p50": 438,
+   "overhead_tokens_total": 31412468
+  },
+  {
+   "file": "scripts/automod/gate.py",
+   "lines": 7009,
+   "tokens": 145962,
+   "windows_2k": 4,
+   "lookups": 141,
+   "distinct_symbols": 66,
+   "symbol_tokens_p50": 154,
+   "overhead_tokens_total": 17878762
+  },
+  {
+   "file": "scripts/maintenance/qmd_index_maintenance.py",
+   "lines": 5077,
+   "tokens": 108104,
+   "windows_2k": 3,
+   "lookups": 3,
+   "distinct_symbols": 2,
+   "symbol_tokens_p50": 3563,
+   "overhead_tokens_total": 317160
+  },
+  {
+   "file": "scripts/automod/review.py",
+   "lines": 5037,
+   "tokens": 104412,
+   "windows_2k": 3,
+   "lookups": 174,
+   "distinct_symbols": 104,
+   "symbol_tokens_p50": 287,
+   "overhead_tokens_total": 17938193
+  },
+  {
+   "file": "scripts/skill_lint.py",
+   "lines": 4801,
+   "tokens": 99012,
+   "windows_2k": 3,
+   "lookups": 11,
+   "distinct_symbols": 8,
+   "symbol_tokens_p50": 248,
+   "overhead_tokens_total": 1085937
+  },
+  {
+   "file": "scripts/skill_verdicts.py",
+   "lines": 4518,
+   "tokens": 97972,
+   "windows_2k": 3,
+   "lookups": 81,
+   "distinct_symbols": 81,
+   "symbol_tokens_p50": 165,
+   "overhead_tokens_total": 7893642
+  },
+  {
+   "file": "eval/run_eval.py",
+   "lines": 4332,
+   "tokens": 92389,
+   "windows_2k": 3,
+   "lookups": 113,
+   "distinct_symbols": 69,
+   "symbol_tokens_p50": 540,
+   "overhead_tokens_total": 10264955
+  },
+  {
+   "file": "agent_mcp/vault.py",
+   "lines": 3895,
+   "tokens": 79647,
+   "windows_2k": 2,
+   "lookups": 179,
+   "distinct_symbols": 81,
+   "symbol_tokens_p50": 177,
+   "overhead_tokens_total": 14112081
+  },
+  {
+   "file": "agent_mcp/fact_improvement.py",
+   "lines": 3710,
+   "tokens": 77309,
+   "windows_2k": 2,
+   "lookups": 54,
+   "distinct_symbols": 35,
+   "symbol_tokens_p50": 920,
+   "overhead_tokens_total": 4061697
+  }
+ ],
+ "worst_files_by_overhead_paid": [
+  {
+   "file": "scripts/automod/backlog.py",
+   "lines": 9543,
+   "tokens": 199291,
+   "windows_2k": 5,
+   "lookups": 551,
+   "distinct_symbols": 221,
+   "symbol_tokens_p50": 455,
+   "overhead_tokens_total": 109225254
+  },
+  {
+   "file": "app/autonomy.py",
+   "lines": 7255,
+   "tokens": 146439,
+   "windows_2k": 4,
+   "lookups": 218,
+   "distinct_symbols": 86,
+   "symbol_tokens_p50": 438,
+   "overhead_tokens_total": 31412468
+  },
+  {
+   "file": "scripts/automod/review.py",
+   "lines": 5037,
+   "tokens": 104412,
+   "windows_2k": 3,
+   "lookups": 174,
+   "distinct_symbols": 104,
+   "symbol_tokens_p50": 287,
+   "overhead_tokens_total": 17938193
+  },
+  {
+   "file": "scripts/automod/gate.py",
+   "lines": 7009,
+   "tokens": 145962,
+   "windows_2k": 4,
+   "lookups": 141,
+   "distinct_symbols": 66,
+   "symbol_tokens_p50": 154,
+   "overhead_tokens_total": 17878762
+  },
+  {
+   "file": "agent_mcp/vault.py",
+   "lines": 3895,
+   "tokens": 79647,
+   "windows_2k": 2,
+   "lookups": 179,
+   "distinct_symbols": 81,
+   "symbol_tokens_p50": 177,
+   "overhead_tokens_total": 14112081
+  },
+  {
+   "file": "scripts/automod/state.py",
+   "lines": 1922,
+   "tokens": 33611,
+   "windows_2k": 1,
+   "lookups": 389,
+   "distinct_symbols": 109,
+   "symbol_tokens_p50": 175,
+   "overhead_tokens_total": 12995713
+  },
+  {
+   "file": "eval/run_eval.py",
+   "lines": 4332,
+   "tokens": 92389,
+   "windows_2k": 3,
+   "lookups": 113,
+   "distinct_symbols": 69,
+   "symbol_tokens_p50": 540,
+   "overhead_tokens_total": 10264955
+  },
+  {
+   "file": "scripts/skill_verdicts.py",
+   "lines": 4518,
+   "tokens": 97972,
+   "windows_2k": 3,
+   "lookups": 81,
+   "distinct_symbols": 81,
+   "symbol_tokens_p50": 165,
+   "overhead_tokens_total": 7893642
+  },
+  {
+   "file": "workers/pool.py",
+   "lines": 2960,
+   "tokens": 56263,
+   "windows_2k": 2,
+   "lookups": 155,
+   "distinct_symbols": 34,
+   "symbol_tokens_p50": 20,
+   "overhead_tokens_total": 7482703
+  },
+  {
+   "file": "scripts/automod/vault_round.py",
+   "lines": 3529,
+   "tokens": 75018,
+   "windows_2k": 2,
+   "lookups": 100,
+   "distinct_symbols": 47,
+   "symbol_tokens_p50": 307,
+   "overhead_tokens_total": 7424858
+  }
+ ],
+ "files": [
+  {
+   "file": "scripts/automod/backlog.py",
+   "lines": 9543,
+   "tokens": 199291,
+   "windows_2k": 5,
+   "lookups": 551,
+   "distinct_symbols": 221,
+   "symbol_tokens_p50": 455,
+   "overhead_tokens_total": 109225254
+  },
+  {
+   "file": "app/autonomy.py",
+   "lines": 7255,
+   "tokens": 146439,
+   "windows_2k": 4,
+   "lookups": 218,
+   "distinct_symbols": 86,
+   "symbol_tokens_p50": 438,
+   "overhead_tokens_total": 31412468
+  },
+  {
+   "file": "scripts/automod/gate.py",
+   "lines": 7009,
+   "tokens": 145962,
+   "windows_2k": 4,
+   "lookups": 141,
+   "distinct_symbols": 66,
+   "symbol_tokens_p50": 154,
+   "overhead_tokens_total": 17878762
+  },
+  {
+   "file": "scripts/maintenance/qmd_index_maintenance.py",
+   "lines": 5077,
+   "tokens": 108104,
+   "windows_2k": 3,
+   "lookups": 3,
+   "distinct_symbols": 2,
+   "symbol_tokens_p50": 3563,
+   "overhead_tokens_total": 317160
+  },
+  {
+   "file": "scripts/automod/review.py",
+   "lines": 5037,
+   "tokens": 104412,
+   "windows_2k": 3,
+   "lookups": 174,
+   "distinct_symbols": 104,
+   "symbol_tokens_p50": 287,
+   "overhead_tokens_total": 17938193
+  },
+  {
+   "file": "scripts/skill_lint.py",
+   "lines": 4801,
+   "tokens": 99012,
+   "windows_2k": 3,
+   "lookups": 11,
+   "distinct_symbols": 8,
+   "symbol_tokens_p50": 248,
+   "overhead_tokens_total": 1085937
+  },
+  {
+   "file": "scripts/skill_verdicts.py",
+   "lines": 4518,
+   "tokens": 97972,
+   "windows_2k": 3,
+   "lookups": 81,
+   "distinct_symbols": 81,
+   "symbol_tokens_p50": 165,
+   "overhead_tokens_total": 7893642
+  },
+  {
+   "file": "eval/run_eval.py",
+   "lines": 4332,
+   "tokens": 92389,
+   "windows_2k": 3,
+   "lookups": 113,
+   "distinct_symbols": 69,
+   "symbol_tokens_p50": 540,
+   "overhead_tokens_total": 10264955
+  },
+  {
+   "file": "agent_mcp/vault.py",
+   "lines": 3895,
+   "tokens": 79647,
+   "windows_2k": 2,
+   "lookups": 179,
+   "distinct_symbols": 81,
+   "symbol_tokens_p50": 177,
+   "overhead_tokens_total": 14112081
+  },
+  {
+   "file": "agent_mcp/fact_improvement.py",
+   "lines": 3710,
+   "tokens": 77309,
+   "windows_2k": 2,
+   "lookups": 54,
+   "distinct_symbols": 35,
+   "symbol_tokens_p50": 920,
+   "overhead_tokens_total": 4061697
+  },
+  {
+   "file": "scripts/automod/vault_round.py",
+   "lines": 3529,
+   "tokens": 75018,
+   "windows_2k": 2,
+   "lookups": 100,
+   "distinct_symbols": 47,
+   "symbol_tokens_p50": 307,
+   "overhead_tokens_total": 7424858
+  },
+  {
+   "file": "workers/fleet_watchdog.py",
+   "lines": 3176,
+   "tokens": 68835,
+   "windows_2k": 2,
+   "lookups": 99,
+   "distinct_symbols": 51,
+   "symbol_tokens_p50": 670,
+   "overhead_tokens_total": 6690554
+  },
+  {
+   "file": "scripts/autoresearch/run_round.py",
+   "lines": 3286,
+   "tokens": 67644,
+   "windows_2k": 2,
+   "lookups": 87,
+   "distinct_symbols": 54,
+   "symbol_tokens_p50": 588,
+   "overhead_tokens_total": 5625935
+  },
+  {
+   "file": "scripts/automod/promote.py",
+   "lines": 3310,
+   "tokens": 64119,
+   "windows_2k": 2,
+   "lookups": 102,
+   "distinct_symbols": 69,
+   "symbol_tokens_p50": 232,
+   "overhead_tokens_total": 6426810
+  },
+  {
+   "file": "app/harness/supply_chain.py",
+   "lines": 3361,
+   "tokens": 63068,
+   "windows_2k": 2,
+   "lookups": 92,
+   "distinct_symbols": 62,
+   "symbol_tokens_p50": 315,
+   "overhead_tokens_total": 5744587
+  },
+  {
+   "file": "workers/sources/autocode.py",
+   "lines": 3032,
+   "tokens": 61281,
+   "windows_2k": 2,
+   "lookups": 109,
+   "distinct_symbols": 53,
+   "symbol_tokens_p50": 355,
+   "overhead_tokens_total": 6573867
+  },
+  {
+   "file": "app/harness/loop.py",
+   "lines": 3608,
+   "tokens": 61270,
+   "windows_2k": 2,
+   "lookups": 73,
+   "distinct_symbols": 29,
+   "symbol_tokens_p50": 1770,
+   "overhead_tokens_total": 4346475
+  },
+  {
+   "file": "workers/pool.py",
+   "lines": 2960,
+   "tokens": 56263,
+   "windows_2k": 2,
+   "lookups": 155,
+   "distinct_symbols": 34,
+   "symbol_tokens_p50": 20,
+   "overhead_tokens_total": 7482703
+  },
+  {
+   "file": "eval/run_injection_canary.py",
+   "lines": 2684,
+   "tokens": 53523,
+   "windows_2k": 2,
+   "lookups": 3,
+   "distinct_symbols": 3,
+   "symbol_tokens_p50": 358,
+   "overhead_tokens_total": 159124
+  },
+  {
+   "file": "workers/queue.py",
+   "lines": 2720,
+   "tokens": 52590,
+   "windows_2k": 2,
+   "lookups": 225,
+   "distinct_symbols": 21,
+   "symbol_tokens_p50": 35817,
+   "overhead_tokens_total": 6891147
+  },
+  {
+   "file": "app/behaviour_exhibit.py",
+   "lines": 2506,
+   "tokens": 49780,
+   "windows_2k": 2,
+   "lookups": 47,
+   "distinct_symbols": 37,
+   "symbol_tokens_p50": 446,
+   "overhead_tokens_total": 2308239
+  },
+  {
+   "file": "workers/sources/automod_regression.py",
+   "lines": 2455,
+   "tokens": 49505,
+   "windows_2k": 2,
+   "lookups": 78,
+   "distinct_symbols": 55,
+   "symbol_tokens_p50": 55,
+   "overhead_tokens_total": 3831057
+  },
+  {
+   "file": "scripts/automod/vault_guards.py",
+   "lines": 2284,
+   "tokens": 49094,
+   "windows_2k": 2,
+   "lookups": 33,
+   "distinct_symbols": 30,
+   "symbol_tokens_p50": 243,
+   "overhead_tokens_total": 1585894
+  },
+  {
+   "file": "app/uptake.py",
+   "lines": 2562,
+   "tokens": 48984,
+   "windows_2k": 2,
+   "lookups": 96,
+   "distinct_symbols": 70,
+   "symbol_tokens_p50": 241,
+   "overhead_tokens_total": 4640533
+  },
+  {
+   "file": "scripts/automod/owed.py",
+   "lines": 2295,
+   "tokens": 47665,
+   "windows_2k": 2,
+   "lookups": 71,
+   "distinct_symbols": 49,
+   "symbol_tokens_p50": 304,
+   "overhead_tokens_total": 3326481
+  },
+  {
+   "file": "scripts/step_conformance.py",
+   "lines": 2417,
+   "tokens": 45879,
+   "windows_2k": 2,
+   "lookups": 1,
+   "distinct_symbols": 1,
+   "symbol_tokens_p50": 1027,
+   "overhead_tokens_total": 44852
+  },
+  {
+   "file": "workers/sources/board_steward.py",
+   "lines": 2079,
+   "tokens": 44746,
+   "windows_2k": 2,
+   "lookups": 48,
+   "distinct_symbols": 46,
+   "symbol_tokens_p50": 175,
+   "overhead_tokens_total": 2113539
+  },
+  {
+   "file": "workers/sources/arch_review.py",
+   "lines": 2386,
+   "tokens": 44687,
+   "windows_2k": 2,
+   "lookups": 59,
+   "distinct_symbols": 51,
+   "symbol_tokens_p50": 285,
+   "overhead_tokens_total": 2617076
+  },
+  {
+   "file": "app/inner_voice/observer.py",
+   "lines": 2686,
+   "tokens": 44613,
+   "windows_2k": 2,
+   "lookups": 87,
+   "distinct_symbols": 31,
+   "symbol_tokens_p50": 860,
+   "overhead_tokens_total": 3684652
+  },
+  {
+   "file": "agent_mcp/browser.py",
+   "lines": 2611,
+   "tokens": 44410,
+   "windows_2k": 2,
+   "lookups": 66,
+   "distinct_symbols": 52,
+   "symbol_tokens_p50": 358,
+   "overhead_tokens_total": 2883433
+  },
+  {
+   "file": "eval/diagnosis_fanout_replay.py",
+   "lines": 2160,
+   "tokens": 43931,
+   "windows_2k": 2,
+   "lookups": 49,
+   "distinct_symbols": 36,
+   "symbol_tokens_p50": 211,
+   "overhead_tokens_total": 2107097
+  },
+  {
+   "file": "app/harness/policy.py",
+   "lines": 2274,
+   "tokens": 42556,
+   "windows_2k": 2,
+   "lookups": 126,
+   "distinct_symbols": 37,
+   "symbol_tokens_p50": 716,
+   "overhead_tokens_total": 5186744
+  },
+  {
+   "file": "app/routers/messages.py",
+   "lines": 2427,
+   "tokens": 41032,
+   "windows_2k": 2,
+   "lookups": 39,
+   "distinct_symbols": 22,
+   "symbol_tokens_p50": 829,
+   "overhead_tokens_total": 1497782
+  },
+  {
+   "file": "app/prefetch.py",
+   "lines": 2239,
+   "tokens": 40829,
+   "windows_2k": 2,
+   "lookups": 113,
+   "distinct_symbols": 65,
+   "symbol_tokens_p50": 297,
+   "overhead_tokens_total": 4531868
+  },
+  {
+   "file": "scripts/automod/landed_outcomes.py",
+   "lines": 1899,
+   "tokens": 38097,
+   "windows_2k": 1,
+   "lookups": 43,
+   "distinct_symbols": 37,
+   "symbol_tokens_p50": 187,
+   "overhead_tokens_total": 1618965
+  },
+  {
+   "file": "scripts/autoresearch/bench_runner_sdk.py",
+   "lines": 1942,
+   "tokens": 37701,
+   "windows_2k": 1,
+   "lookups": 73,
+   "distinct_symbols": 25,
+   "symbol_tokens_p50": 575,
+   "overhead_tokens_total": 2631147
+  },
+  {
+   "file": "app/harness/outbound_content.py",
+   "lines": 2062,
+   "tokens": 37617,
+   "windows_2k": 2,
+   "lookups": 58,
+   "distinct_symbols": 51,
+   "symbol_tokens_p50": 154,
+   "overhead_tokens_total": 2161465
+  },
+  {
+   "file": "workers/sources/autotriage.py",
+   "lines": 1820,
+   "tokens": 37500,
+   "windows_2k": 1,
+   "lookups": 65,
+   "distinct_symbols": 25,
+   "symbol_tokens_p50": 952,
+   "overhead_tokens_total": 2297908
+  },
+  {
+   "file": "eval/label_agreement_ceiling.py",
+   "lines": 1890,
+   "tokens": 37017,
+   "windows_2k": 1,
+   "lookups": 58,
+   "distinct_symbols": 43,
+   "symbol_tokens_p50": 145,
+   "overhead_tokens_total": 2115385
+  },
+  {
+   "file": "agent_mcp/builtin_fs.py",
+   "lines": 1996,
+   "tokens": 36459,
+   "windows_2k": 1,
+   "lookups": 47,
+   "distinct_symbols": 15,
+   "symbol_tokens_p50": 603,
+   "overhead_tokens_total": 1672121
+  },
+  {
+   "file": "scripts/automod/scorecard.py",
+   "lines": 1700,
+   "tokens": 34955,
+   "windows_2k": 1,
+   "lookups": 49,
+   "distinct_symbols": 36,
+   "symbol_tokens_p50": 351,
+   "overhead_tokens_total": 1655234
+  },
+  {
+   "file": "scripts/automod/round.py",
+   "lines": 1743,
+   "tokens": 33947,
+   "windows_2k": 1,
+   "lookups": 50,
+   "distinct_symbols": 22,
+   "symbol_tokens_p50": 1052,
+   "overhead_tokens_total": 1614135
+  },
+  {
+   "file": "scripts/automod/state.py",
+   "lines": 1922,
+   "tokens": 33611,
+   "windows_2k": 1,
+   "lookups": 389,
+   "distinct_symbols": 109,
+   "symbol_tokens_p50": 175,
+   "overhead_tokens_total": 12995713
+  },
+  {
+   "file": "scripts/autoresearch/bench_durable_write_proof.py",
+   "lines": 1586,
+   "tokens": 33233,
+   "windows_2k": 1,
+   "lookups": 32,
+   "distinct_symbols": 31,
+   "symbol_tokens_p50": 333,
+   "overhead_tokens_total": 1044166
+  },
+  {
+   "file": "scripts/autoresearch/promote.py",
+   "lines": 1681,
+   "tokens": 32983,
+   "windows_2k": 1,
+   "lookups": 49,
+   "distinct_symbols": 33,
+   "symbol_tokens_p50": 374,
+   "overhead_tokens_total": 1574636
+  },
+  {
+   "file": "workers/sources/youtube_digest.py",
+   "lines": 1703,
+   "tokens": 32981,
+   "windows_2k": 1,
+   "lookups": 69,
+   "distinct_symbols": 48,
+   "symbol_tokens_p50": 175,
+   "overhead_tokens_total": 2238513
+  },
+  {
+   "file": "app/kg_store.py",
+   "lines": 1855,
+   "tokens": 32920,
+   "windows_2k": 1,
+   "lookups": 197,
+   "distinct_symbols": 13,
+   "symbol_tokens_p50": 347,
+   "overhead_tokens_total": 6264669
+  },
+  {
+   "file": "workers/board_disagreement.py",
+   "lines": 1555,
+   "tokens": 32777,
+   "windows_2k": 1,
+   "lookups": 37,
+   "distinct_symbols": 21,
+   "symbol_tokens_p50": 1448,
+   "overhead_tokens_total": 1154156
+  },
+  {
+   "file": "scripts/eval_trend_stats.py",
+   "lines": 1586,
+   "tokens": 32723,
+   "windows_2k": 1,
+   "lookups": 25,
+   "distinct_symbols": 22,
+   "symbol_tokens_p50": 434,
+   "overhead_tokens_total": 794367
+  },
+  {
+   "file": "app/usage_store.py",
+   "lines": 1713,
+   "tokens": 31716,
+   "windows_2k": 1,
+   "lookups": 67,
+   "distinct_symbols": 31,
+   "symbol_tokens_p50": 625,
+   "overhead_tokens_total": 2079261
+  },
+  {
+   "file": "scripts/autoresearch/behavioural.py",
+   "lines": 1669,
+   "tokens": 31281,
+   "windows_2k": 1,
+   "lookups": 74,
+   "distinct_symbols": 36,
+   "symbol_tokens_p50": 241,
+   "overhead_tokens_total": 2277935
+  },
+  {
+   "file": "eval/secondary_routing_eval.py",
+   "lines": 1732,
+   "tokens": 31211,
+   "windows_2k": 1,
+   "lookups": 37,
+   "distinct_symbols": 37,
+   "symbol_tokens_p50": 170,
+   "overhead_tokens_total": 1139496
+  },
+  {
+   "file": "app/component_manifest.py",
+   "lines": 1706,
+   "tokens": 30754,
+   "windows_2k": 1,
+   "lookups": 106,
+   "distinct_symbols": 43,
+   "symbol_tokens_p50": 96,
+   "overhead_tokens_total": 3225952
+  },
+  {
+   "file": "scripts/autoresearch/constraint_conflict.py",
+   "lines": 1551,
+   "tokens": 30735,
+   "windows_2k": 1,
+   "lookups": 30,
+   "distinct_symbols": 30,
+   "symbol_tokens_p50": 248,
+   "overhead_tokens_total": 902588
+  },
+  {
+   "file": "app/harness/protected_paths.py",
+   "lines": 1583,
+   "tokens": 30175,
+   "windows_2k": 1,
+   "lookups": 31,
+   "distinct_symbols": 17,
+   "symbol_tokens_p50": 379,
+   "overhead_tokens_total": 919355
+  },
+  {
+   "file": "app/prompt_builder.py",
+   "lines": 1623,
+   "tokens": 29644,
+   "windows_2k": 1,
+   "lookups": 96,
+   "distinct_symbols": 41,
+   "symbol_tokens_p50": 396,
+   "overhead_tokens_total": 2721743
+  },
+  {
+   "file": "app/routers/sessions.py",
+   "lines": 1720,
+   "tokens": 29640,
+   "windows_2k": 1,
+   "lookups": 27,
+   "distinct_symbols": 13,
+   "symbol_tokens_p50": 995,
+   "overhead_tokens_total": 761601
+  },
+  {
+   "file": "agent_mcp/egress.py",
+   "lines": 1621,
+   "tokens": 29598,
+   "windows_2k": 1,
+   "lookups": 74,
+   "distinct_symbols": 39,
+   "symbol_tokens_p50": 281,
+   "overhead_tokens_total": 2144583
+  },
+  {
+   "file": "agent_mcp/_shared.py",
+   "lines": 1576,
+   "tokens": 29360,
+   "windows_2k": 1,
+   "lookups": 75,
+   "distinct_symbols": 28,
+   "symbol_tokens_p50": 240,
+   "overhead_tokens_total": 2170557
+  },
+  {
+   "file": "agent_mcp/_resource_ceiling.py",
+   "lines": 1461,
+   "tokens": 28805,
+   "windows_2k": 1,
+   "lookups": 36,
+   "distinct_symbols": 32,
+   "symbol_tokens_p50": 222,
+   "overhead_tokens_total": 1024293
+  },
+  {
+   "file": "app/sessions_io.py",
+   "lines": 1647,
+   "tokens": 28707,
+   "windows_2k": 1,
+   "lookups": 165,
+   "distinct_symbols": 50,
+   "symbol_tokens_p50": 286,
+   "overhead_tokens_total": 4661508
+  },
+  {
+   "file": "app/memory_ceiling.py",
+   "lines": 1317,
+   "tokens": 27995,
+   "windows_2k": 1,
+   "lookups": 71,
+   "distinct_symbols": 35,
+   "symbol_tokens_p50": 184,
+   "overhead_tokens_total": 1957936
+  },
+  {
+   "file": "eval/substrate_fuzz/runner.py",
+   "lines": 1515,
+   "tokens": 27826,
+   "windows_2k": 1,
+   "lookups": 7,
+   "distinct_symbols": 6,
+   "symbol_tokens_p50": 663,
+   "overhead_tokens_total": 186327
+  },
+  {
+   "file": "scripts/automod/predating.py",
+   "lines": 1414,
+   "tokens": 27047,
+   "windows_2k": 1,
+   "lookups": 35,
+   "distinct_symbols": 25,
+   "symbol_tokens_p50": 354,
+   "overhead_tokens_total": 920828
+  },
+  {
+   "file": "scripts/autoresearch/judge.py",
+   "lines": 1393,
+   "tokens": 25937,
+   "windows_2k": 1,
+   "lookups": 61,
+   "distinct_symbols": 22,
+   "symbol_tokens_p50": 437,
+   "overhead_tokens_total": 1522977
+  },
+  {
+   "file": "workers/sources/_common.py",
+   "lines": 1407,
+   "tokens": 25863,
+   "windows_2k": 1,
+   "lookups": 95,
+   "distinct_symbols": 25,
+   "symbol_tokens_p50": 749,
+   "overhead_tokens_total": 2274957
+  },
+  {
+   "file": "app/inner_voice/guards.py",
+   "lines": 1384,
+   "tokens": 24766,
+   "windows_2k": 1,
+   "lookups": 47,
+   "distinct_symbols": 27,
+   "symbol_tokens_p50": 482,
+   "overhead_tokens_total": 1133368
+  },
+  {
+   "file": "app/research_store.py",
+   "lines": 1373,
+   "tokens": 24576,
+   "windows_2k": 1,
+   "lookups": 43,
+   "distinct_symbols": 21,
+   "symbol_tokens_p50": 90,
+   "overhead_tokens_total": 992773
+  },
+  {
+   "file": "agent_mcp/facts.py",
+   "lines": 1270,
+   "tokens": 24330,
+   "windows_2k": 1,
+   "lookups": 49,
+   "distinct_symbols": 19,
+   "symbol_tokens_p50": 1128,
+   "overhead_tokens_total": 1110798
+  },
+  {
+   "file": "app/cost_outlier.py",
+   "lines": 1293,
+   "tokens": 24015,
+   "windows_2k": 1,
+   "lookups": 21,
+   "distinct_symbols": 20,
+   "symbol_tokens_p50": 227,
+   "overhead_tokens_total": 494498
+  },
+  {
+   "file": "app/harness/mcp_pool.py",
+   "lines": 1431,
+   "tokens": 23652,
+   "windows_2k": 1,
+   "lookups": 57,
+   "distinct_symbols": 33,
+   "symbol_tokens_p50": 62,
+   "overhead_tokens_total": 1188840
+  },
+  {
+   "file": "agent_mcp/automod.py",
+   "lines": 1260,
+   "tokens": 23592,
+   "windows_2k": 1,
+   "lookups": 22,
+   "distinct_symbols": 12,
+   "symbol_tokens_p50": 1128,
+   "overhead_tokens_total": 481937
+  },
+  {
+   "file": "app/failure_ledger.py",
+   "lines": 1265,
+   "tokens": 23532,
+   "windows_2k": 1,
+   "lookups": 54,
+   "distinct_symbols": 36,
+   "symbol_tokens_p50": 150,
+   "overhead_tokens_total": 1249304
+  },
+  {
+   "file": "workers/sources/bench_mine.py",
+   "lines": 1262,
+   "tokens": 23265,
+   "windows_2k": 1,
+   "lookups": 30,
+   "distinct_symbols": 25,
+   "symbol_tokens_p50": 189,
+   "overhead_tokens_total": 688145
+  },
+  {
+   "file": "app/routers/dashboard.py",
+   "lines": 1289,
+   "tokens": 22975,
+   "windows_2k": 1,
+   "lookups": 55,
+   "distinct_symbols": 33,
+   "symbol_tokens_p50": 287,
+   "overhead_tokens_total": 1234541
+  },
+  {
+   "file": "app/inner_voice/observer_prompt.py",
+   "lines": 1371,
+   "tokens": 22896,
+   "windows_2k": 1,
+   "lookups": 24,
+   "distinct_symbols": 18,
+   "symbol_tokens_p50": 638,
+   "overhead_tokens_total": 534291
+  },
+  {
+   "file": "scripts/automod/spec.py",
+   "lines": 1099,
+   "tokens": 22877,
+   "windows_2k": 1,
+   "lookups": 61,
+   "distinct_symbols": 24,
+   "symbol_tokens_p50": 184,
+   "overhead_tokens_total": 1346154
+  },
+  {
+   "file": "scripts/autoresearch/coverage_leg.py",
+   "lines": 1186,
+   "tokens": 22871,
+   "windows_2k": 1,
+   "lookups": 50,
+   "distinct_symbols": 35,
+   "symbol_tokens_p50": 292,
+   "overhead_tokens_total": 1119449
+  },
+  {
+   "file": "scripts/automod/layout_fixture.py",
+   "lines": 1465,
+   "tokens": 22653,
+   "windows_2k": 1,
+   "lookups": 2,
+   "distinct_symbols": 2,
+   "symbol_tokens_p50": 10976,
+   "overhead_tokens_total": 23353
+  },
+  {
+   "file": "agent_mcp/session.py",
+   "lines": 1210,
+   "tokens": 22555,
+   "windows_2k": 1,
+   "lookups": 49,
+   "distinct_symbols": 21,
+   "symbol_tokens_p50": 884,
+   "overhead_tokens_total": 1069724
+  },
+  {
+   "file": "agent_mcp/code_graph.py",
+   "lines": 1460,
+   "tokens": 22415,
+   "windows_2k": 1,
+   "lookups": 22,
+   "distinct_symbols": 20,
+   "symbol_tokens_p50": 187,
+   "overhead_tokens_total": 483138
+  },
+  {
+   "file": "app/routers/workers.py",
+   "lines": 1210,
+   "tokens": 21766,
+   "windows_2k": 1,
+   "lookups": 12,
+   "distinct_symbols": 9,
+   "symbol_tokens_p50": 43,
+   "overhead_tokens_total": 258623
+  },
+  {
+   "file": "agent_mcp/_bash_tree_strays.py",
+   "lines": 1110,
+   "tokens": 21615,
+   "windows_2k": 1,
+   "lookups": 17,
+   "distinct_symbols": 17,
+   "symbol_tokens_p50": 433,
+   "overhead_tokens_total": 358461
+  },
+  {
+   "file": "agent_mcp/main.py",
+   "lines": 1263,
+   "tokens": 21428,
+   "windows_2k": 1,
+   "lookups": 115,
+   "distinct_symbols": 33,
+   "symbol_tokens_p50": 487,
+   "overhead_tokens_total": 2333214
+  },
+  {
+   "file": "eval/dup_detect.py",
+   "lines": 1161,
+   "tokens": 20771,
+   "windows_2k": 1,
+   "lookups": 21,
+   "distinct_symbols": 21,
+   "symbol_tokens_p50": 260,
+   "overhead_tokens_total": 428234
+  },
+  {
+   "file": "app/claim_trace_audit.py",
+   "lines": 1087,
+   "tokens": 20748,
+   "windows_2k": 1,
+   "lookups": 20,
+   "distinct_symbols": 13,
+   "symbol_tokens_p50": 102,
+   "overhead_tokens_total": 405095
+  },
+  {
+   "file": "scripts/reflection_archive.py",
+   "lines": 1064,
+   "tokens": 19859,
+   "windows_2k": 1,
+   "lookups": 18,
+   "distinct_symbols": 13,
+   "symbol_tokens_p50": 155,
+   "overhead_tokens_total": 353018
+  },
+  {
+   "file": "scripts/autonomy/validate_tasks.py",
+   "lines": 999,
+   "tokens": 19856,
+   "windows_2k": 1,
+   "lookups": 2,
+   "distinct_symbols": 2,
+   "symbol_tokens_p50": 1148,
+   "overhead_tokens_total": 37416
+  },
+  {
+   "file": "agent_mcp/autonomy.py",
+   "lines": 1023,
+   "tokens": 19114,
+   "windows_2k": 1,
+   "lookups": 31,
+   "distinct_symbols": 16,
+   "symbol_tokens_p50": 1551,
+   "overhead_tokens_total": 555902
+  },
+  {
+   "file": "eval/counterfactual.py",
+   "lines": 948,
+   "tokens": 18794,
+   "windows_2k": 1,
+   "lookups": 23,
+   "distinct_symbols": 23,
+   "symbol_tokens_p50": 222,
+   "overhead_tokens_total": 416422
+  },
+  {
+   "file": "scripts/autoresearch/bench_lint.py",
+   "lines": 1066,
+   "tokens": 18743,
+   "windows_2k": 1,
+   "lookups": 25,
+   "distinct_symbols": 21,
+   "symbol_tokens_p50": 428,
+   "overhead_tokens_total": 458372
+  },
+  {
+   "file": "app/harness/microcompact.py",
+   "lines": 1135,
+   "tokens": 18584,
+   "windows_2k": 1,
+   "lookups": 55,
+   "distinct_symbols": 18,
+   "symbol_tokens_p50": 294,
+   "overhead_tokens_total": 939212
+  },
+  {
+   "file": "app/routers/backlog.py",
+   "lines": 980,
+   "tokens": 18557,
+   "windows_2k": 1,
+   "lookups": 67,
+   "distinct_symbols": 22,
+   "symbol_tokens_p50": 565,
+   "overhead_tokens_total": 1182458
+  },
+  {
+   "file": "agent_mcp/backlog.py",
+   "lines": 1006,
+   "tokens": 18470,
+   "windows_2k": 1,
+   "lookups": 48,
+   "distinct_symbols": 19,
+   "symbol_tokens_p50": 1004,
+   "overhead_tokens_total": 787183
+  },
+  {
+   "file": "app/entity_naming.py",
+   "lines": 1032,
+   "tokens": 17979,
+   "windows_2k": 1,
+   "lookups": 26,
+   "distinct_symbols": 16,
+   "symbol_tokens_p50": 256,
+   "overhead_tokens_total": 453985
+  },
+  {
+   "file": "app/tool_quality.py",
+   "lines": 982,
+   "tokens": 17961,
+   "windows_2k": 1,
+   "lookups": 22,
+   "distinct_symbols": 16,
+   "symbol_tokens_p50": 569,
+   "overhead_tokens_total": 376206
+  },
+  {
+   "file": "scripts/automod/fitness.py",
+   "lines": 1010,
+   "tokens": 17936,
+   "windows_2k": 1,
+   "lookups": 35,
+   "distinct_symbols": 30,
+   "symbol_tokens_p50": 223,
+   "overhead_tokens_total": 612947
+  },
+  {
+   "file": "eval/step_replay_fidelity.py",
+   "lines": 1008,
+   "tokens": 17723,
+   "windows_2k": 1,
+   "lookups": 19,
+   "distinct_symbols": 19,
+   "symbol_tokens_p50": 327,
+   "overhead_tokens_total": 327710
+  },
+  {
+   "file": "app/harness/live_git_writes.py",
+   "lines": 884,
+   "tokens": 17423,
+   "windows_2k": 1,
+   "lookups": 7,
+   "distinct_symbols": 3,
+   "symbol_tokens_p50": 451,
+   "overhead_tokens_total": 118072
+  },
+  {
+   "file": "app/routers/voice.py",
+   "lines": 1037,
+   "tokens": 17231,
+   "windows_2k": 1,
+   "lookups": 14,
+   "distinct_symbols": 11,
+   "symbol_tokens_p50": 214,
+   "overhead_tokens_total": 237687
+  },
+  {
+   "file": "agent_mcp/retrieval.py",
+   "lines": 987,
+   "tokens": 17145,
+   "windows_2k": 1,
+   "lookups": 68,
+   "distinct_symbols": 23,
+   "symbol_tokens_p50": 18,
+   "overhead_tokens_total": 1147042
+  },
+  {
+   "file": "scripts/automod/reasoning_bank.py",
+   "lines": 917,
+   "tokens": 16988,
+   "windows_2k": 1,
+   "lookups": 24,
+   "distinct_symbols": 24,
+   "symbol_tokens_p50": 233,
+   "overhead_tokens_total": 398804
+  },
+  {
+   "file": "app/post_capture.py",
+   "lines": 988,
+   "tokens": 16859,
+   "windows_2k": 1,
+   "lookups": 39,
+   "distinct_symbols": 15,
+   "symbol_tokens_p50": 456,
+   "overhead_tokens_total": 633197
+  },
+  {
+   "file": "app/harness/supply_chain_inventory.py",
+   "lines": 947,
+   "tokens": 16660,
+   "windows_2k": 1,
+   "lookups": 18,
+   "distinct_symbols": 18,
+   "symbol_tokens_p50": 298,
+   "overhead_tokens_total": 291076
+  },
+  {
+   "file": "agent_mcp/builtin_bash.py",
+   "lines": 930,
+   "tokens": 16656,
+   "windows_2k": 1,
+   "lookups": 22,
+   "distinct_symbols": 9,
+   "symbol_tokens_p50": 1155,
+   "overhead_tokens_total": 297663
+  },
+  {
+   "file": "scripts/automod/recovery.py",
+   "lines": 965,
+   "tokens": 16618,
+   "windows_2k": 1,
+   "lookups": 36,
+   "distinct_symbols": 21,
+   "symbol_tokens_p50": 90,
+   "overhead_tokens_total": 585587
+  },
+  {
+   "file": "scripts/automod/review_tools.py",
+   "lines": 853,
+   "tokens": 16373,
+   "windows_2k": 1,
+   "lookups": 26,
+   "distinct_symbols": 20,
+   "symbol_tokens_p50": 430,
+   "overhead_tokens_total": 401790
+  },
+  {
+   "file": "app/engine_share.py",
+   "lines": 857,
+   "tokens": 16259,
+   "windows_2k": 1,
+   "lookups": 9,
+   "distinct_symbols": 9,
+   "symbol_tokens_p50": 442,
+   "overhead_tokens_total": 138522
+  },
+  {
+   "file": "app/compaction.py",
+   "lines": 1002,
+   "tokens": 16076,
+   "windows_2k": 1,
+   "lookups": 36,
+   "distinct_symbols": 16,
+   "symbol_tokens_p50": 153,
+   "overhead_tokens_total": 520971
+  },
+  {
+   "file": "scripts/automod/evalpin.py",
+   "lines": 907,
+   "tokens": 15998,
+   "windows_2k": 1,
+   "lookups": 38,
+   "distinct_symbols": 22,
+   "symbol_tokens_p50": 184,
+   "overhead_tokens_total": 581475
+  },
+  {
+   "file": "scripts/automod/review_cause.py",
+   "lines": 870,
+   "tokens": 15967,
+   "windows_2k": 1,
+   "lookups": 24,
+   "distinct_symbols": 21,
+   "symbol_tokens_p50": 50,
+   "overhead_tokens_total": 378609
+  },
+  {
+   "file": "scripts/automod/frontend_probe_canary.py",
+   "lines": 847,
+   "tokens": 15689,
+   "windows_2k": 1,
+   "lookups": 23,
+   "distinct_symbols": 22,
+   "symbol_tokens_p50": 161,
+   "overhead_tokens_total": 350169
+  },
+  {
+   "file": "scripts/find_all_arms_run.py",
+   "lines": 784,
+   "tokens": 15181,
+   "windows_2k": 1,
+   "lookups": 8,
+   "distinct_symbols": 8,
+   "symbol_tokens_p50": 497,
+   "overhead_tokens_total": 117219
+  },
+  {
+   "file": "scripts/automod/judgment_replay.py",
+   "lines": 839,
+   "tokens": 15110,
+   "windows_2k": 1,
+   "lookups": 28,
+   "distinct_symbols": 28,
+   "symbol_tokens_p50": 189,
+   "overhead_tokens_total": 415799
+  },
+  {
+   "file": "eval/tool_call_equivalence_probe.py",
+   "lines": 801,
+   "tokens": 15031,
+   "windows_2k": 1,
+   "lookups": 22,
+   "distinct_symbols": 21,
+   "symbol_tokens_p50": 142,
+   "overhead_tokens_total": 323600
+  },
+  {
+   "file": "app/djev.py",
+   "lines": 874,
+   "tokens": 14820,
+   "windows_2k": 1,
+   "lookups": 57,
+   "distinct_symbols": 28,
+   "symbol_tokens_p50": 62,
+   "overhead_tokens_total": 822960
+  },
+  {
+   "file": "eval/engine_output_probe.py",
+   "lines": 823,
+   "tokens": 14793,
+   "windows_2k": 1,
+   "lookups": 18,
+   "distinct_symbols": 13,
+   "symbol_tokens_p50": 531,
+   "overhead_tokens_total": 251674
+  },
+  {
+   "file": "workers/sources/scheduled_task.py",
+   "lines": 761,
+   "tokens": 14547,
+   "windows_2k": 1,
+   "lookups": 38,
+   "distinct_symbols": 15,
+   "symbol_tokens_p50": 346,
+   "overhead_tokens_total": 513276
+  },
+  {
+   "file": "eval/cross_engine_disagreement_arm1/sample_gold.py",
+   "lines": 808,
+   "tokens": 14322,
+   "windows_2k": 1,
+   "lookups": 9,
+   "distinct_symbols": 9,
+   "symbol_tokens_p50": 219,
+   "overhead_tokens_total": 123267
+  },
+  {
+   "file": "eval/action_equivalence.py",
+   "lines": 719,
+   "tokens": 14188,
+   "windows_2k": 1,
+   "lookups": 21,
+   "distinct_symbols": 21,
+   "symbol_tokens_p50": 137,
+   "overhead_tokens_total": 289472
+  },
+  {
+   "file": "eval/kv_dtype_arm.py",
+   "lines": 791,
+   "tokens": 14176,
+   "windows_2k": 1,
+   "lookups": 1,
+   "distinct_symbols": 1,
+   "symbol_tokens_p50": 206,
+   "overhead_tokens_total": 13970
+  },
+  {
+   "file": "agent_mcp/builtin_task.py",
+   "lines": 817,
+   "tokens": 13887,
+   "windows_2k": 1,
+   "lookups": 26,
+   "distinct_symbols": 15,
+   "symbol_tokens_p50": 351,
+   "overhead_tokens_total": 289254
+  },
+  {
+   "file": "eval/run_framing_acceptance_eval.py",
+   "lines": 771,
+   "tokens": 13630,
+   "windows_2k": 1,
+   "lookups": 36,
+   "distinct_symbols": 36,
+   "symbol_tokens_p50": 57,
+   "overhead_tokens_total": 482925
+  },
+  {
+   "file": "workers/maintenance.py",
+   "lines": 822,
+   "tokens": 13626,
+   "windows_2k": 1,
+   "lookups": 17,
+   "distinct_symbols": 15,
+   "symbol_tokens_p50": 220,
+   "overhead_tokens_total": 222060
+  },
+  {
+   "file": "agent_mcp/skills.py",
+   "lines": 858,
+   "tokens": 13603,
+   "windows_2k": 1,
+   "lookups": 94,
+   "distinct_symbols": 29,
+   "symbol_tokens_p50": 443,
+   "overhead_tokens_total": 1237420
+  },
+  {
+   "file": "agent_mcp/desktop/__init__.py",
+   "lines": 781,
+   "tokens": 13542,
+   "windows_2k": 1,
+   "lookups": 8,
+   "distinct_symbols": 8,
+   "symbol_tokens_p50": 398,
+   "overhead_tokens_total": 101168
+  },
+  {
+   "file": "scripts/automod/code_rules.py",
+   "lines": 793,
+   "tokens": 13353,
+   "windows_2k": 1,
+   "lookups": 14,
+   "distinct_symbols": 12,
+   "symbol_tokens_p50": 40,
+   "overhead_tokens_total": 180759
+  },
+  {
+   "file": "app/prompt_surface.py",
+   "lines": 707,
+   "tokens": 13328,
+   "windows_2k": 1,
+   "lookups": 65,
+   "distinct_symbols": 27,
+   "symbol_tokens_p50": 61,
+   "overhead_tokens_total": 850720
+  },
+  {
+   "file": "scripts/automod/merge_risk.py",
+   "lines": 744,
+   "tokens": 13169,
+   "windows_2k": 1,
+   "lookups": 18,
+   "distinct_symbols": 13,
+   "symbol_tokens_p50": 216,
+   "overhead_tokens_total": 231445
+  },
+  {
+   "file": "app/paths.py",
+   "lines": 567,
+   "tokens": 13162,
+   "windows_2k": 1,
+   "lookups": 204,
+   "distinct_symbols": 45,
+   "symbol_tokens_p50": 20,
+   "overhead_tokens_total": 2678412
+  },
+  {
+   "file": "workers/dispatch_watch.py",
+   "lines": 670,
+   "tokens": 13109,
+   "windows_2k": 1,
+   "lookups": 20,
+   "distinct_symbols": 16,
+   "symbol_tokens_p50": 14,
+   "overhead_tokens_total": 255238
+  },
+  {
+   "file": "scripts/uptake_probe.py",
+   "lines": 715,
+   "tokens": 13049,
+   "windows_2k": 1,
+   "lookups": 12,
+   "distinct_symbols": 11,
+   "symbol_tokens_p50": 501,
+   "overhead_tokens_total": 146452
+  },
+  {
+   "file": "agent_mcp/fact_write_gate.py",
+   "lines": 663,
+   "tokens": 13024,
+   "windows_2k": 1,
+   "lookups": 30,
+   "distinct_symbols": 24,
+   "symbol_tokens_p50": 19,
+   "overhead_tokens_total": 385313
+  },
+  {
+   "file": "scripts/reasoning_by_job_class.py",
+   "lines": 694,
+   "tokens": 12909,
+   "windows_2k": 1,
+   "lookups": 8,
+   "distinct_symbols": 7,
+   "symbol_tokens_p50": 403,
+   "overhead_tokens_total": 98251
+  },
+  {
+   "file": "eval/episodic_arm.py",
+   "lines": 698,
+   "tokens": 12883,
+   "windows_2k": 1,
+   "lookups": 15,
+   "distinct_symbols": 15,
+   "symbol_tokens_p50": 166,
+   "overhead_tokens_total": 186682
+  },
+  {
+   "file": "scripts/autoresearch/hypothesis_generator.py",
+   "lines": 765,
+   "tokens": 12837,
+   "windows_2k": 1,
+   "lookups": 21,
+   "distinct_symbols": 18,
+   "symbol_tokens_p50": 458,
+   "overhead_tokens_total": 255787
+  },
+  {
+   "file": "eval/substrate_fuzz/corpus.py",
+   "lines": 725,
+   "tokens": 12724,
+   "windows_2k": 1,
+   "lookups": 16,
+   "distinct_symbols": 12,
+   "symbol_tokens_p50": 125,
+   "overhead_tokens_total": 198192
+  },
+  {
+   "file": "scripts/autoresearch/promotion_fp_rate.py",
+   "lines": 729,
+   "tokens": 12589,
+   "windows_2k": 1,
+   "lookups": 28,
+   "distinct_symbols": 21,
+   "symbol_tokens_p50": 153,
+   "overhead_tokens_total": 342611
+  },
+  {
+   "file": "scripts/autoresearch/behavioural_capture.py",
+   "lines": 649,
+   "tokens": 12443,
+   "windows_2k": 1,
+   "lookups": 15,
+   "distinct_symbols": 15,
+   "symbol_tokens_p50": 116,
+   "overhead_tokens_total": 178029
+  },
+  {
+   "file": "app/harness/capabilities.py",
+   "lines": 589,
+   "tokens": 12226,
+   "windows_2k": 1,
+   "lookups": 23,
+   "distinct_symbols": 8,
+   "symbol_tokens_p50": 417,
+   "overhead_tokens_total": 254516
+  },
+  {
+   "file": "scripts/maintenance/referential_integrity.py",
+   "lines": 639,
+   "tokens": 12194,
+   "windows_2k": 1,
+   "lookups": 1,
+   "distinct_symbols": 1,
+   "symbol_tokens_p50": 545,
+   "overhead_tokens_total": 11649
+  },
+  {
+   "file": "app/vllm_metrics.py",
+   "lines": 736,
+   "tokens": 12174,
+   "windows_2k": 1,
+   "lookups": 20,
+   "distinct_symbols": 16,
+   "symbol_tokens_p50": 354,
+   "overhead_tokens_total": 235512
+  },
+  {
+   "file": "eval/djev_name_prior_probe.py",
+   "lines": 703,
+   "tokens": 12167,
+   "windows_2k": 1,
+   "lookups": 20,
+   "distinct_symbols": 20,
+   "symbol_tokens_p50": 137,
+   "overhead_tokens_total": 237807
+  },
+  {
+   "file": "workers/sources/deep_research.py",
+   "lines": 701,
+   "tokens": 12166,
+   "windows_2k": 1,
+   "lookups": 19,
+   "distinct_symbols": 14,
+   "symbol_tokens_p50": 236,
+   "overhead_tokens_total": 213660
+  },
+  {
+   "file": "app/harness/safety.py",
+   "lines": 656,
+   "tokens": 12111,
+   "windows_2k": 1,
+   "lookups": 54,
+   "distinct_symbols": 11,
+   "symbol_tokens_p50": 990,
+   "overhead_tokens_total": 561633
+  },
+  {
+   "file": "scripts/automod/calibration_cases.py",
+   "lines": 637,
+   "tokens": 12109,
+   "windows_2k": 1,
+   "lookups": 26,
+   "distinct_symbols": 26,
+   "symbol_tokens_p50": 226,
+   "overhead_tokens_total": 306840
+  },
+  {
+   "file": "app/harness/run_state.py",
+   "lines": 760,
+   "tokens": 11988,
+   "windows_2k": 1,
+   "lookups": 13,
+   "distinct_symbols": 7,
+   "symbol_tokens_p50": 677,
+   "overhead_tokens_total": 142413
+  },
+  {
+   "file": "eval/durable_write_judge/score.py",
+   "lines": 616,
+   "tokens": 11975,
+   "windows_2k": 1,
+   "lookups": 12,
+   "distinct_symbols": 12,
+   "symbol_tokens_p50": 73,
+   "overhead_tokens_total": 134059
+  },
+  {
+   "file": "eval/djev/replay.py",
+   "lines": 698,
+   "tokens": 11927,
+   "windows_2k": 1,
+   "lookups": 1,
+   "distinct_symbols": 1,
+   "symbol_tokens_p50": 1155,
+   "overhead_tokens_total": 10772
+  },
+  {
+   "file": "scripts/autoresearch/placebo.py",
+   "lines": 689,
+   "tokens": 11803,
+   "windows_2k": 1,
+   "lookups": 33,
+   "distinct_symbols": 23,
+   "symbol_tokens_p50": 64,
+   "overhead_tokens_total": 381093
+  },
+  {
+   "file": "agent_mcp/_edit_diagnostics.py",
+   "lines": 740,
+   "tokens": 11757,
+   "windows_2k": 1,
+   "lookups": 8,
+   "distinct_symbols": 8,
+   "symbol_tokens_p50": 22,
+   "overhead_tokens_total": 93405
+  },
+  {
+   "file": "app/harness/credential_store.py",
+   "lines": 680,
+   "tokens": 11745,
+   "windows_2k": 1,
+   "lookups": 33,
+   "distinct_symbols": 21,
+   "symbol_tokens_p50": 187,
+   "overhead_tokens_total": 380235
+  },
+  {
+   "file": "scripts/automod/prose_consumers.py",
+   "lines": 659,
+   "tokens": 11634,
+   "windows_2k": 1,
+   "lookups": 19,
+   "distinct_symbols": 16,
+   "symbol_tokens_p50": 25,
+   "overhead_tokens_total": 215941
+  },
+  {
+   "file": "agent_mcp/http_tools.py",
+   "lines": 650,
+   "tokens": 11577,
+   "windows_2k": 1,
+   "lookups": 21,
+   "distinct_symbols": 15,
+   "symbol_tokens_p50": 402,
+   "overhead_tokens_total": 228646
+  },
+  {
+   "file": "scripts/automod/verdict_outcomes.py",
+   "lines": 603,
+   "tokens": 11568,
+   "windows_2k": 1,
+   "lookups": 12,
+   "distinct_symbols": 12,
+   "symbol_tokens_p50": 302,
+   "overhead_tokens_total": 133492
+  },
+  {
+   "file": "app/compaction_state.py",
+   "lines": 741,
+   "tokens": 11494,
+   "windows_2k": 1,
+   "lookups": 31,
+   "distinct_symbols": 17,
+   "symbol_tokens_p50": 62,
+   "overhead_tokens_total": 350276
+  },
+  {
+   "file": "app/harness/bench_authoring.py",
+   "lines": 572,
+   "tokens": 11363,
+   "windows_2k": 1,
+   "lookups": 13,
+   "distinct_symbols": 9,
+   "symbol_tokens_p50": 485,
+   "overhead_tokens_total": 141649
+  },
+  {
+   "file": "app/djev_shadow.py",
+   "lines": 705,
+   "tokens": 11362,
+   "windows_2k": 1,
+   "lookups": 41,
+   "distinct_symbols": 23,
+   "symbol_tokens_p50": 113,
+   "overhead_tokens_total": 457040
+  },
+  {
+   "file": "workers/evidence.py",
+   "lines": 637,
+   "tokens": 11356,
+   "windows_2k": 1,
+   "lookups": 15,
+   "distinct_symbols": 15,
+   "symbol_tokens_p50": 23,
+   "overhead_tokens_total": 166642
+  },
+  {
+   "file": "scripts/side_effect_traffic_census.py",
+   "lines": 651,
+   "tokens": 11194,
+   "windows_2k": 1,
+   "lookups": 1,
+   "distinct_symbols": 1,
+   "symbol_tokens_p50": 19,
+   "overhead_tokens_total": 11175
+  },
+  {
+   "file": "workers/sources/owed_check.py",
+   "lines": 553,
+   "tokens": 11179,
+   "windows_2k": 1,
+   "lookups": 16,
+   "distinct_symbols": 12,
+   "symbol_tokens_p50": 555,
+   "overhead_tokens_total": 163802
+  },
+  {
+   "file": "app/routers/mc_ui.py",
+   "lines": 697,
+   "tokens": 11006,
+   "windows_2k": 1,
+   "lookups": 17,
+   "distinct_symbols": 10,
+   "symbol_tokens_p50": 800,
+   "overhead_tokens_total": 175862
+  },
+  {
+   "file": "app/routers/autonomy.py",
+   "lines": 627,
+   "tokens": 10994,
+   "windows_2k": 1,
+   "lookups": 19,
+   "distinct_symbols": 8,
+   "symbol_tokens_p50": 16,
+   "overhead_tokens_total": 197496
+  },
+  {
+   "file": "scripts/memory_revision_candidates.py",
+   "lines": 572,
+   "tokens": 10780,
+   "windows_2k": 1,
+   "lookups": 1,
+   "distinct_symbols": 1,
+   "symbol_tokens_p50": 206,
+   "overhead_tokens_total": 10574
+  },
+  {
+   "file": "scripts/automod/frontend_layout.py",
+   "lines": 607,
+   "tokens": 10728,
+   "windows_2k": 1,
+   "lookups": 22,
+   "distinct_symbols": 16,
+   "symbol_tokens_p50": 358,
+   "overhead_tokens_total": 227481
+  },
+  {
+   "file": "agent_mcp/discord_bot.py",
+   "lines": 783,
+   "tokens": 10723,
+   "windows_2k": 1,
+   "lookups": 2,
+   "distinct_symbols": 1,
+   "symbol_tokens_p50": 595,
+   "overhead_tokens_total": 20256
+  },
+  {
+   "file": "app/harness/skill_dispatch.py",
+   "lines": 655,
+   "tokens": 10701,
+   "windows_2k": 1,
+   "lookups": 28,
+   "distinct_symbols": 20,
+   "symbol_tokens_p50": 223,
+   "overhead_tokens_total": 291784
+  },
+  {
+   "file": "scripts/vault/okf_migrate.py",
+   "lines": 614,
+   "tokens": 10642,
+   "windows_2k": 1,
+   "lookups": 1,
+   "distinct_symbols": 1,
+   "symbol_tokens_p50": 867,
+   "overhead_tokens_total": 9775
+  },
+  {
+   "file": "agent_mcp/djev.py",
+   "lines": 609,
+   "tokens": 10599,
+   "windows_2k": 1,
+   "lookups": 7,
+   "distinct_symbols": 5,
+   "symbol_tokens_p50": 189,
+   "overhead_tokens_total": 70487
+  },
+  {
+   "file": "scripts/autoresearch/bench_fixture.py",
+   "lines": 580,
+   "tokens": 10557,
+   "windows_2k": 1,
+   "lookups": 22,
+   "distinct_symbols": 9,
+   "symbol_tokens_p50": 538,
+   "overhead_tokens_total": 205290
+  },
+  {
+   "file": "app/compaction_llm.py",
+   "lines": 685,
+   "tokens": 10371,
+   "windows_2k": 1,
+   "lookups": 16,
+   "distinct_symbols": 9,
+   "symbol_tokens_p50": 963,
+   "overhead_tokens_total": 151336
+  },
+  {
+   "file": "scripts/maintenance/dashboard_mobile_probe.py",
+   "lines": 582,
+   "tokens": 10292,
+   "windows_2k": 1,
+   "lookups": 1,
+   "distinct_symbols": 1,
+   "symbol_tokens_p50": 11,
+   "overhead_tokens_total": 10281
+  },
+  {
+   "file": "app/harness/service_control.py",
+   "lines": 514,
+   "tokens": 10252,
+   "windows_2k": 1,
+   "lookups": 28,
+   "distinct_symbols": 11,
+   "symbol_tokens_p50": 130,
+   "overhead_tokens_total": 279275
+  },
+  {
+   "file": "scripts/automod/measured_close.py",
+   "lines": 558,
+   "tokens": 10199,
+   "windows_2k": 1,
+   "lookups": 13,
+   "distinct_symbols": 13,
+   "symbol_tokens_p50": 203,
+   "overhead_tokens_total": 127566
+  },
+  {
+   "file": "scripts/automod/frontend_probe.py",
+   "lines": 563,
+   "tokens": 10168,
+   "windows_2k": 1,
+   "lookups": 12,
+   "distinct_symbols": 9,
+   "symbol_tokens_p50": 352,
+   "overhead_tokens_total": 118109
+  },
+  {
+   "file": "app/worker_prewarm.py",
+   "lines": 570,
+   "tokens": 10148,
+   "windows_2k": 1,
+   "lookups": 3,
+   "distinct_symbols": 3,
+   "symbol_tokens_p50": 116,
+   "overhead_tokens_total": 28739
+  },
+  {
+   "file": "app/harness/secret_read_deny.py",
+   "lines": 520,
+   "tokens": 10136,
+   "windows_2k": 1,
+   "lookups": 10,
+   "distinct_symbols": 9,
+   "symbol_tokens_p50": 276,
+   "overhead_tokens_total": 97803
+  },
+  {
+   "file": "scripts/automod/cluster.py",
+   "lines": 582,
+   "tokens": 9920,
+   "windows_2k": 1,
+   "lookups": 24,
+   "distinct_symbols": 16,
+   "symbol_tokens_p50": 122,
+   "overhead_tokens_total": 231595
+  },
+  {
+   "file": "agent_mcp/_bash_egress_proxy.py",
+   "lines": 606,
+   "tokens": 9916,
+   "windows_2k": 1,
+   "lookups": 3,
+   "distinct_symbols": 3,
+   "symbol_tokens_p50": 287,
+   "overhead_tokens_total": 28405
+  },
+  {
+   "file": "agent_mcp/_subagent_registry.py",
+   "lines": 639,
+   "tokens": 9837,
+   "windows_2k": 1,
+   "lookups": 48,
+   "distinct_symbols": 21,
+   "symbol_tokens_p50": 82,
+   "overhead_tokens_total": 462356
+  },
+  {
+   "file": "scripts/djev_determinism_probe.py",
+   "lines": 536,
+   "tokens": 9825,
+   "windows_2k": 1,
+   "lookups": 10,
+   "distinct_symbols": 10,
+   "symbol_tokens_p50": 285,
+   "overhead_tokens_total": 94347
+  },
+  {
+   "file": "scripts/vault/okf_taxonomy.py",
+   "lines": 520,
+   "tokens": 9758,
+   "windows_2k": 1,
+   "lookups": 2,
+   "distinct_symbols": 1,
+   "symbol_tokens_p50": 30,
+   "overhead_tokens_total": 19456
+  },
+  {
+   "file": "eval/durable_write_judge/induce_rubric.py",
+   "lines": 535,
+   "tokens": 9746,
+   "windows_2k": 1,
+   "lookups": 15,
+   "distinct_symbols": 15,
+   "symbol_tokens_p50": 101,
+   "overhead_tokens_total": 142161
+  },
+  {
+   "file": "app/doc_corpus.py",
+   "lines": 546,
+   "tokens": 9698,
+   "windows_2k": 1,
+   "lookups": 17,
+   "distinct_symbols": 12,
+   "symbol_tokens_p50": 18,
+   "overhead_tokens_total": 160907
+  },
+  {
+   "file": "scripts/autoresearch/post_promotion.py",
+   "lines": 556,
+   "tokens": 9637,
+   "windows_2k": 1,
+   "lookups": 22,
+   "distinct_symbols": 14,
+   "symbol_tokens_p50": 349,
+   "overhead_tokens_total": 202619
+  },
+  {
+   "file": "scripts/iv_ab_report.py",
+   "lines": 541,
+   "tokens": 9611,
+   "windows_2k": 1,
+   "lookups": 5,
+   "distinct_symbols": 2,
+   "symbol_tokens_p50": 299,
+   "overhead_tokens_total": 45360
+  },
+  {
+   "file": "app/harness/tool_images.py",
+   "lines": 632,
+   "tokens": 9596,
+   "windows_2k": 1,
+   "lookups": 15,
+   "distinct_symbols": 12,
+   "symbol_tokens_p50": 322,
+   "overhead_tokens_total": 139113
+  },
+  {
+   "file": "app/discord_notify.py",
+   "lines": 526,
+   "tokens": 9479,
+   "windows_2k": 1,
+   "lookups": 11,
+   "distinct_symbols": 7,
+   "symbol_tokens_p50": 161,
+   "overhead_tokens_total": 101656
+  },
+  {
+   "file": "scripts/autoresearch/cost.py",
+   "lines": 496,
+   "tokens": 9454,
+   "windows_2k": 1,
+   "lookups": 18,
+   "distinct_symbols": 12,
+   "symbol_tokens_p50": 25,
+   "overhead_tokens_total": 163277
+  },
+  {
+   "file": "app/secondary_models.py",
+   "lines": 569,
+   "tokens": 9425,
+   "windows_2k": 1,
+   "lookups": 21,
+   "distinct_symbols": 15,
+   "symbol_tokens_p50": 518,
+   "overhead_tokens_total": 189428
+  },
+  {
+   "file": "eval/djev/action_review_calibration.py",
+   "lines": 520,
+   "tokens": 9418,
+   "windows_2k": 1,
+   "lookups": 8,
+   "distinct_symbols": 8,
+   "symbol_tokens_p50": 340,
+   "overhead_tokens_total": 69863
+  },
+  {
+   "file": "scripts/autoresearch/bench_spawner.py",
+   "lines": 497,
+   "tokens": 9405,
+   "windows_2k": 1,
+   "lookups": 8,
+   "distinct_symbols": 5,
+   "symbol_tokens_p50": 1004,
+   "overhead_tokens_total": 66157
+  },
+  {
+   "file": "agent_mcp/thunderbird.py",
+   "lines": 585,
+   "tokens": 9237,
+   "windows_2k": 1,
+   "lookups": 17,
+   "distinct_symbols": 14,
+   "symbol_tokens_p50": 203,
+   "overhead_tokens_total": 148180
+  },
+  {
+   "file": "app/run_provenance.py",
+   "lines": 541,
+   "tokens": 9233,
+   "windows_2k": 1,
+   "lookups": 19,
+   "distinct_symbols": 14,
+   "symbol_tokens_p50": 23,
+   "overhead_tokens_total": 172758
+  },
+  {
+   "file": "eval/run_memory_index_ab.py",
+   "lines": 522,
+   "tokens": 9082,
+   "windows_2k": 1,
+   "lookups": 8,
+   "distinct_symbols": 6,
+   "symbol_tokens_p50": 469,
+   "overhead_tokens_total": 69073
+  },
+  {
+   "file": "app/routers/memory.py",
+   "lines": 507,
+   "tokens": 9063,
+   "windows_2k": 1,
+   "lookups": 15,
+   "distinct_symbols": 11,
+   "symbol_tokens_p50": 360,
+   "overhead_tokens_total": 130873
+  },
+  {
+   "file": "eval/djev/schemas.py",
+   "lines": 458,
+   "tokens": 9024,
+   "windows_2k": 1,
+   "lookups": 23,
+   "distinct_symbols": 13,
+   "symbol_tokens_p50": 899,
+   "overhead_tokens_total": 193371
+  },
+  {
+   "file": "scripts/automod/worktree.py",
+   "lines": 485,
+   "tokens": 8889,
+   "windows_2k": 1,
+   "lookups": 35,
+   "distinct_symbols": 21,
+   "symbol_tokens_p50": 81,
+   "overhead_tokens_total": 301770
+  },
+  {
+   "file": "app/config.py",
+   "lines": 540,
+   "tokens": 8854,
+   "windows_2k": 1,
+   "lookups": 146,
+   "distinct_symbols": 12,
+   "symbol_tokens_p50": 12,
+   "overhead_tokens_total": 1275020
+  },
+  {
+   "file": "scripts/automod/guardrails.py",
+   "lines": 481,
+   "tokens": 8672,
+   "windows_2k": 1,
+   "lookups": 22,
+   "distinct_symbols": 17,
+   "symbol_tokens_p50": 22,
+   "overhead_tokens_total": 187603
+  },
+  {
+   "file": "app/backlog_evidence.py",
+   "lines": 450,
+   "tokens": 8667,
+   "windows_2k": 1,
+   "lookups": 2,
+   "distinct_symbols": 2,
+   "symbol_tokens_p50": 494,
+   "overhead_tokens_total": 16345
+  },
+  {
+   "file": "scripts/automod/board_decisions.py",
+   "lines": 456,
+   "tokens": 8643,
+   "windows_2k": 1,
+   "lookups": 5,
+   "distinct_symbols": 5,
+   "symbol_tokens_p50": 580,
+   "overhead_tokens_total": 36318
+  },
+  {
+   "file": "agent_mcp/_tool_effects.py",
+   "lines": 555,
+   "tokens": 8626,
+   "windows_2k": 1,
+   "lookups": 17,
+   "distinct_symbols": 16,
+   "symbol_tokens_p50": 141,
+   "overhead_tokens_total": 143225
+  },
+  {
+   "file": "scripts/autoresearch/replay_frontier_selection.py",
+   "lines": 467,
+   "tokens": 8512,
+   "windows_2k": 1,
+   "lookups": 2,
+   "distinct_symbols": 2,
+   "symbol_tokens_p50": 1543,
+   "overhead_tokens_total": 13937
+  },
+  {
+   "file": "app/mitigation_state.py",
+   "lines": 461,
+   "tokens": 8473,
+   "windows_2k": 1,
+   "lookups": 12,
+   "distinct_symbols": 7,
+   "symbol_tokens_p50": 427,
+   "overhead_tokens_total": 96101
+  },
+  {
+   "file": "scripts/automod/typecheck.py",
+   "lines": 503,
+   "tokens": 8451,
+   "windows_2k": 1,
+   "lookups": 1,
+   "distinct_symbols": 1,
+   "symbol_tokens_p50": 766,
+   "overhead_tokens_total": 7685
+  },
+  {
+   "file": "app/run_acceptance.py",
+   "lines": 475,
+   "tokens": 8399,
+   "windows_2k": 1,
+   "lookups": 13,
+   "distinct_symbols": 7,
+   "symbol_tokens_p50": 563,
+   "overhead_tokens_total": 99957
+  },
+  {
+   "file": "app/harness/options.py",
+   "lines": 404,
+   "tokens": 8181,
+   "windows_2k": 1,
+   "lookups": 59,
+   "distinct_symbols": 1,
+   "symbol_tokens_p50": 7884,
+   "overhead_tokens_total": 17523
+  },
+  {
+   "file": "app/thinking_fidelity.py",
+   "lines": 468,
+   "tokens": 8126,
+   "windows_2k": 1,
+   "lookups": 14,
+   "distinct_symbols": 10,
+   "symbol_tokens_p50": 332,
+   "overhead_tokens_total": 107999
+  },
+  {
+   "file": "workers/sources/session_distill.py",
+   "lines": 474,
+   "tokens": 8084,
+   "windows_2k": 1,
+   "lookups": 19,
+   "distinct_symbols": 14,
+   "symbol_tokens_p50": 194,
+   "overhead_tokens_total": 148066
+  },
+  {
+   "file": "scripts/automod/fitness_intake.py",
+   "lines": 434,
+   "tokens": 7905,
+   "windows_2k": 1,
+   "lookups": 16,
+   "distinct_symbols": 12,
+   "symbol_tokens_p50": 49,
+   "overhead_tokens_total": 123867
+  },
+  {
+   "file": "app/harness/action_outcomes.py",
+   "lines": 486,
+   "tokens": 7827,
+   "windows_2k": 1,
+   "lookups": 19,
+   "distinct_symbols": 16,
+   "symbol_tokens_p50": 175,
+   "overhead_tokens_total": 144825
+  },
+  {
+   "file": "app/run_recorder.py",
+   "lines": 497,
+   "tokens": 7808,
+   "windows_2k": 1,
+   "lookups": 12,
+   "distinct_symbols": 1,
+   "symbol_tokens_p50": 726,
+   "overhead_tokens_total": 84984
+  },
+  {
+   "file": "eval/codebase_navigability/bench.py",
+   "lines": 437,
+   "tokens": 7793,
+   "windows_2k": 1,
+   "lookups": 8,
+   "distinct_symbols": 8,
+   "symbol_tokens_p50": 410,
+   "overhead_tokens_total": 57459
+  },
+  {
+   "file": "eval/qmd_contention.py",
+   "lines": 424,
+   "tokens": 7749,
+   "windows_2k": 1,
+   "lookups": 7,
+   "distinct_symbols": 7,
+   "symbol_tokens_p50": 344,
+   "overhead_tokens_total": 51378
+  },
+  {
+   "file": "app/run_rediscovery.py",
+   "lines": 456,
+   "tokens": 7666,
+   "windows_2k": 1,
+   "lookups": 13,
+   "distinct_symbols": 13,
+   "symbol_tokens_p50": 196,
+   "overhead_tokens_total": 95913
+  },
+  {
+   "file": "scripts/qmd_fork_landing.py",
+   "lines": 421,
+   "tokens": 7627,
+   "windows_2k": 1,
+   "lookups": 2,
+   "distinct_symbols": 2,
+   "symbol_tokens_p50": 39,
+   "overhead_tokens_total": 15176
+  },
+  {
+   "file": "app/harness/turn_guards.py",
+   "lines": 490,
+   "tokens": 7605,
+   "windows_2k": 1,
+   "lookups": 6,
+   "distinct_symbols": 2,
+   "symbol_tokens_p50": 3237,
+   "overhead_tokens_total": 29432
+  },
+  {
+   "file": "eval/tool_choice_none_probe.py",
+   "lines": 432,
+   "tokens": 7496,
+   "windows_2k": 1,
+   "lookups": 5,
+   "distinct_symbols": 5,
+   "symbol_tokens_p50": 529,
+   "overhead_tokens_total": 34424
+  },
+  {
+   "file": "app/research_untracked_probe.py",
+   "lines": 409,
+   "tokens": 7384,
+   "windows_2k": 1,
+   "lookups": 10,
+   "distinct_symbols": 10,
+   "symbol_tokens_p50": 17,
+   "overhead_tokens_total": 71479
+  },
+  {
+   "file": "workers/service_probe.py",
+   "lines": 401,
+   "tokens": 7358,
+   "windows_2k": 1,
+   "lookups": 22,
+   "distinct_symbols": 13,
+   "symbol_tokens_p50": 24,
+   "overhead_tokens_total": 151717
+  },
+  {
+   "file": "scripts/automod/item_class.py",
+   "lines": 430,
+   "tokens": 7317,
+   "windows_2k": 1,
+   "lookups": 22,
+   "distinct_symbols": 22,
+   "symbol_tokens_p50": 222,
+   "overhead_tokens_total": 155854
+  },
+  {
+   "file": "app/harness/denial_journal.py",
+   "lines": 396,
+   "tokens": 7313,
+   "windows_2k": 1,
+   "lookups": 19,
+   "distinct_symbols": 12,
+   "symbol_tokens_p50": 117,
+   "overhead_tokens_total": 135064
+  },
+  {
+   "file": "app/mcp_discovery.py",
+   "lines": 452,
+   "tokens": 7290,
+   "windows_2k": 1,
+   "lookups": 19,
+   "distinct_symbols": 12,
+   "symbol_tokens_p50": 366,
+   "overhead_tokens_total": 128363
+  },
+  {
+   "file": "agent_mcp/_tool_sandbox.py",
+   "lines": 425,
+   "tokens": 7274,
+   "windows_2k": 1,
+   "lookups": 30,
+   "distinct_symbols": 16,
+   "symbol_tokens_p50": 456,
+   "overhead_tokens_total": 206294
+  },
+  {
+   "file": "eval/tool_failure_baseline.py",
+   "lines": 409,
+   "tokens": 7260,
+   "windows_2k": 1,
+   "lookups": 12,
+   "distinct_symbols": 12,
+   "symbol_tokens_p50": 85,
+   "overhead_tokens_total": 83706
+  },
+  {
+   "file": "app/routers/_messages_inner_voice.py",
+   "lines": 488,
+   "tokens": 7258,
+   "windows_2k": 1,
+   "lookups": 10,
+   "distinct_symbols": 6,
+   "symbol_tokens_p50": 537,
+   "overhead_tokens_total": 66360
+  },
+  {
+   "file": "scripts/automod/vet.py",
+   "lines": 435,
+   "tokens": 7236,
+   "windows_2k": 1,
+   "lookups": 11,
+   "distinct_symbols": 11,
+   "symbol_tokens_p50": 82,
+   "overhead_tokens_total": 75780
+  },
+  {
+   "file": "eval/ci_backtest.py",
+   "lines": 416,
+   "tokens": 7170,
+   "windows_2k": 1,
+   "lookups": 7,
+   "distinct_symbols": 6,
+   "symbol_tokens_p50": 162,
+   "overhead_tokens_total": 48409
+  },
+  {
+   "file": "app/routers/entities.py",
+   "lines": 468,
+   "tokens": 7071,
+   "windows_2k": 1,
+   "lookups": 6,
+   "distinct_symbols": 6,
+   "symbol_tokens_p50": 13,
+   "overhead_tokens_total": 41418
+  },
+  {
+   "file": "agent_mcp/annotations.py",
+   "lines": 408,
+   "tokens": 7042,
+   "windows_2k": 1,
+   "lookups": 62,
+   "distinct_symbols": 16,
+   "symbol_tokens_p50": 380,
+   "overhead_tokens_total": 403364
+  },
+  {
+   "file": "app/prefix_miss.py",
+   "lines": 442,
+   "tokens": 6986,
+   "windows_2k": 1,
+   "lookups": 8,
+   "distinct_symbols": 6,
+   "symbol_tokens_p50": 617,
+   "overhead_tokens_total": 50824
+  },
+  {
+   "file": "app/supervisor_client.py",
+   "lines": 443,
+   "tokens": 6954,
+   "windows_2k": 1,
+   "lookups": 17,
+   "distinct_symbols": 13,
+   "symbol_tokens_p50": 114,
+   "overhead_tokens_total": 115034
+  },
+  {
+   "file": "workers/sources/failure_ledger.py",
+   "lines": 371,
+   "tokens": 6953,
+   "windows_2k": 1,
+   "lookups": 11,
+   "distinct_symbols": 11,
+   "symbol_tokens_p50": 19,
+   "overhead_tokens_total": 72303
+  },
+  {
+   "file": "app/harness/tool_result_spill.py",
+   "lines": 414,
+   "tokens": 6934,
+   "windows_2k": 1,
+   "lookups": 20,
+   "distinct_symbols": 9,
+   "symbol_tokens_p50": 16,
+   "overhead_tokens_total": 133500
+  },
+  {
+   "file": "eval/cross_engine_disagreement_arm1/rubric.py",
+   "lines": 370,
+   "tokens": 6870,
+   "windows_2k": 1,
+   "lookups": 10,
+   "distinct_symbols": 8,
+   "symbol_tokens_p50": 182,
+   "overhead_tokens_total": 65385
+  },
+  {
+   "file": "agent_mcp/_task_registry.py",
+   "lines": 449,
+   "tokens": 6853,
+   "windows_2k": 1,
+   "lookups": 45,
+   "distinct_symbols": 16,
+   "symbol_tokens_p50": 40,
+   "overhead_tokens_total": 304632
+  },
+  {
+   "file": "app/transcript_entries.py",
+   "lines": 432,
+   "tokens": 6759,
+   "windows_2k": 1,
+   "lookups": 43,
+   "distinct_symbols": 13,
+   "symbol_tokens_p50": 295,
+   "overhead_tokens_total": 273004
+  },
+  {
+   "file": "eval/run_episodic_recall_eval.py",
+   "lines": 363,
+   "tokens": 6736,
+   "windows_2k": 1,
+   "lookups": 1,
+   "distinct_symbols": 1,
+   "symbol_tokens_p50": 959,
+   "overhead_tokens_total": 5777
+  },
+  {
+   "file": "agent_mcp/backlog_similar.py",
+   "lines": 383,
+   "tokens": 6689,
+   "windows_2k": 1,
+   "lookups": 14,
+   "distinct_symbols": 7,
+   "symbol_tokens_p50": 339,
+   "overhead_tokens_total": 88146
+  },
+  {
+   "file": "scripts/thinking_effort_probe.py",
+   "lines": 354,
+   "tokens": 6637,
+   "windows_2k": 1,
+   "lookups": 10,
+   "distinct_symbols": 8,
+   "symbol_tokens_p50": 406,
+   "overhead_tokens_total": 61973
+  },
+  {
+   "file": "scripts/vault/validate_okf.py",
+   "lines": 330,
+   "tokens": 6612,
+   "windows_2k": 1,
+   "lookups": 8,
+   "distinct_symbols": 2,
+   "symbol_tokens_p50": 30,
+   "overhead_tokens_total": 52483
+  },
+  {
+   "file": "scripts/vault/okf_stranded.py",
+   "lines": 412,
+   "tokens": 6564,
+   "windows_2k": 1,
+   "lookups": 1,
+   "distinct_symbols": 1,
+   "symbol_tokens_p50": 570,
+   "overhead_tokens_total": 5994
+  },
+  {
+   "file": "scripts/autoresearch/common.py",
+   "lines": 419,
+   "tokens": 6527,
+   "windows_2k": 1,
+   "lookups": 72,
+   "distinct_symbols": 14,
+   "symbol_tokens_p50": 402,
+   "overhead_tokens_total": 443950
+  },
+  {
+   "file": "agent_mcp/_tsc_runner.py",
+   "lines": 448,
+   "tokens": 6519,
+   "windows_2k": 1,
+   "lookups": 10,
+   "distinct_symbols": 10,
+   "symbol_tokens_p50": 132,
+   "overhead_tokens_total": 62811
+  },
+  {
+   "file": "app/harness/tests/test_loop_tool_search.py",
+   "lines": 446,
+   "tokens": 6505,
+   "windows_2k": 1,
+   "lookups": 4,
+   "distinct_symbols": 4,
+   "symbol_tokens_p50": 72,
+   "overhead_tokens_total": 25530
+  },
+  {
+   "file": "agent_mcp/desktop/hypr.py",
+   "lines": 394,
+   "tokens": 6485,
+   "windows_2k": 1,
+   "lookups": 6,
+   "distinct_symbols": 6,
+   "symbol_tokens_p50": 101,
+   "overhead_tokens_total": 37647
+  },
+  {
+   "file": "scripts/automod/constant_quotes.py",
+   "lines": 365,
+   "tokens": 6425,
+   "windows_2k": 1,
+   "lookups": 8,
+   "distinct_symbols": 6,
+   "symbol_tokens_p50": 618,
+   "overhead_tokens_total": 47372
+  },
+  {
+   "file": "scripts/autoresearch/strategy_arms.py",
+   "lines": 395,
+   "tokens": 6341,
+   "windows_2k": 1,
+   "lookups": 7,
+   "distinct_symbols": 6,
+   "symbol_tokens_p50": 566,
+   "overhead_tokens_total": 40654
+  },
+  {
+   "file": "app/harness/finalizer.py",
+   "lines": 374,
+   "tokens": 6282,
+   "windows_2k": 1,
+   "lookups": 19,
+   "distinct_symbols": 5,
+   "symbol_tokens_p50": 298,
+   "overhead_tokens_total": 103035
+  },
+  {
+   "file": "agent_mcp/_change_ledger.py",
+   "lines": 447,
+   "tokens": 6277,
+   "windows_2k": 1,
+   "lookups": 33,
+   "distinct_symbols": 14,
+   "symbol_tokens_p50": 126,
+   "overhead_tokens_total": 201190
+  },
+  {
+   "file": "eval/gold_blind_menu_probe.py",
+   "lines": 360,
+   "tokens": 6159,
+   "windows_2k": 1,
+   "lookups": 14,
+   "distinct_symbols": 14,
+   "symbol_tokens_p50": 199,
+   "overhead_tokens_total": 81783
+  },
+  {
+   "file": "scripts/maintenance/grader_identity_drift.py",
+   "lines": 354,
+   "tokens": 6083,
+   "windows_2k": 1,
+   "lookups": 15,
+   "distinct_symbols": 15,
+   "symbol_tokens_p50": 163,
+   "overhead_tokens_total": 88357
+  },
+  {
+   "file": "app/harness/bench_corpus.py",
+   "lines": 360,
+   "tokens": 6019,
+   "windows_2k": 1,
+   "lookups": 13,
+   "distinct_symbols": 8,
+   "symbol_tokens_p50": 347,
+   "overhead_tokens_total": 74572
+  },
+  {
+   "file": "app/harness/tool_search.py",
+   "lines": 406,
+   "tokens": 6000,
+   "windows_2k": 1,
+   "lookups": 15,
+   "distinct_symbols": 5,
+   "symbol_tokens_p50": 1222,
+   "overhead_tokens_total": 77310
+  },
+  {
+   "file": "app/skill_telemetry.py",
+   "lines": 339,
+   "tokens": 5995,
+   "windows_2k": 1,
+   "lookups": 4,
+   "distinct_symbols": 4,
+   "symbol_tokens_p50": 17,
+   "overhead_tokens_total": 20455
+  },
+  {
+   "file": "app/harness/events.py",
+   "lines": 397,
+   "tokens": 5994,
+   "windows_2k": 1,
+   "lookups": 18,
+   "distinct_symbols": 7,
+   "symbol_tokens_p50": 605,
+   "overhead_tokens_total": 97468
+  },
+  {
+   "file": "app/harness/env_expansion.py",
+   "lines": 276,
+   "tokens": 5987,
+   "windows_2k": 1,
+   "lookups": 4,
+   "distinct_symbols": 2,
+   "symbol_tokens_p50": 1538,
+   "overhead_tokens_total": 18994
+  },
+  {
+   "file": "app/harness/session_test_runs.py",
+   "lines": 348,
+   "tokens": 5918,
+   "windows_2k": 1,
+   "lookups": 4,
+   "distinct_symbols": 3,
+   "symbol_tokens_p50": 545,
+   "overhead_tokens_total": 21603
+  },
+  {
+   "file": "scripts/automod/rehearse.py",
+   "lines": 339,
+   "tokens": 5899,
+   "windows_2k": 1,
+   "lookups": 3,
+   "distinct_symbols": 3,
+   "symbol_tokens_p50": 367,
+   "overhead_tokens_total": 16248
+  },
+  {
+   "file": "app/routers/turn_options.py",
+   "lines": 360,
+   "tokens": 5857,
+   "windows_2k": 1,
+   "lookups": 19,
+   "distinct_symbols": 4,
+   "symbol_tokens_p50": 1224,
+   "overhead_tokens_total": 78129
+  },
+  {
+   "file": "app/model_identity.py",
+   "lines": 353,
+   "tokens": 5856,
+   "windows_2k": 1,
+   "lookups": 10,
+   "distinct_symbols": 4,
+   "symbol_tokens_p50": 973,
+   "overhead_tokens_total": 51649
+  },
+  {
+   "file": "app/data_root.py",
+   "lines": 322,
+   "tokens": 5794,
+   "windows_2k": 1,
+   "lookups": 139,
+   "distinct_symbols": 20,
+   "symbol_tokens_p50": 136,
+   "overhead_tokens_total": 781059
+  },
+  {
+   "file": "app/session_cwd.py",
+   "lines": 325,
+   "tokens": 5751,
+   "windows_2k": 1,
+   "lookups": 16,
+   "distinct_symbols": 11,
+   "symbol_tokens_p50": 209,
+   "overhead_tokens_total": 86288
+  },
+  {
+   "file": "app/routers/inner_voice.py",
+   "lines": 375,
+   "tokens": 5739,
+   "windows_2k": 1,
+   "lookups": 6,
+   "distinct_symbols": 5,
+   "symbol_tokens_p50": 584,
+   "overhead_tokens_total": 31009
+  },
+  {
+   "file": "scripts/autoresearch/bench_runner.py",
+   "lines": 352,
+   "tokens": 5680,
+   "windows_2k": 1,
+   "lookups": 12,
+   "distinct_symbols": 11,
+   "symbol_tokens_p50": 258,
+   "overhead_tokens_total": 63640
+  },
+  {
+   "file": "app/backlog_write.py",
+   "lines": 313,
+   "tokens": 5673,
+   "windows_2k": 1,
+   "lookups": 2,
+   "distinct_symbols": 2,
+   "symbol_tokens_p50": 238,
+   "overhead_tokens_total": 10870
+  },
+  {
+   "file": "agent_mcp/ambient.py",
+   "lines": 359,
+   "tokens": 5663,
+   "windows_2k": 1,
+   "lookups": 3,
+   "distinct_symbols": 2,
+   "symbol_tokens_p50": 2274,
+   "overhead_tokens_total": 10748
+  },
+  {
+   "file": "eval/durable_write_judge/judge.py",
+   "lines": 320,
+   "tokens": 5624,
+   "windows_2k": 1,
+   "lookups": 13,
+   "distinct_symbols": 13,
+   "symbol_tokens_p50": 85,
+   "overhead_tokens_total": 71045
+  },
+  {
+   "file": "scripts/util/skill_path_findings.py",
+   "lines": 302,
+   "tokens": 5563,
+   "windows_2k": 1,
+   "lookups": 1,
+   "distinct_symbols": 1,
+   "symbol_tokens_p50": 176,
+   "overhead_tokens_total": 5387
+  },
+  {
+   "file": "agent_mcp/aggregator_auth.py",
+   "lines": 345,
+   "tokens": 5471,
+   "windows_2k": 1,
+   "lookups": 46,
+   "distinct_symbols": 12,
+   "symbol_tokens_p50": 18,
+   "overhead_tokens_total": 248655
+  },
+  {
+   "file": "app/harness/action_review.py",
+   "lines": 311,
+   "tokens": 5463,
+   "windows_2k": 1,
+   "lookups": 20,
+   "distinct_symbols": 14,
+   "symbol_tokens_p50": 17,
+   "overhead_tokens_total": 106118
+  },
+  {
+   "file": "eval/durable_write_judge/build_corpus.py",
+   "lines": 329,
+   "tokens": 5416,
+   "windows_2k": 1,
+   "lookups": 6,
+   "distinct_symbols": 6,
+   "symbol_tokens_p50": 306,
+   "overhead_tokens_total": 30727
+  },
+  {
+   "file": "app/scratchpad.py",
+   "lines": 313,
+   "tokens": 5400,
+   "windows_2k": 1,
+   "lookups": 16,
+   "distinct_symbols": 13,
+   "symbol_tokens_p50": 95,
+   "overhead_tokens_total": 83068
+  },
+  {
+   "file": "scripts/autoresearch/auto_restore.py",
+   "lines": 310,
+   "tokens": 5394,
+   "windows_2k": 1,
+   "lookups": 2,
+   "distinct_symbols": 2,
+   "symbol_tokens_p50": 1047,
+   "overhead_tokens_total": 8694
+  },
+  {
+   "file": "app/entity_linker.py",
+   "lines": 322,
+   "tokens": 5328,
+   "windows_2k": 1,
+   "lookups": 10,
+   "distinct_symbols": 7,
+   "symbol_tokens_p50": 138,
+   "overhead_tokens_total": 50846
+  },
+  {
+   "file": "app/harness/tool_schema.py",
+   "lines": 315,
+   "tokens": 5208,
+   "windows_2k": 1,
+   "lookups": 14,
+   "distinct_symbols": 7,
+   "symbol_tokens_p50": 938,
+   "overhead_tokens_total": 61817
+  },
+  {
+   "file": "app/frontmatter.py",
+   "lines": 261,
+   "tokens": 5110,
+   "windows_2k": 1,
+   "lookups": 9,
+   "distinct_symbols": 4,
+   "symbol_tokens_p50": 499,
+   "overhead_tokens_total": 43176
+  },
+  {
+   "file": "app/atomic_io.py",
+   "lines": 316,
+   "tokens": 5031,
+   "windows_2k": 1,
+   "lookups": 25,
+   "distinct_symbols": 12,
+   "symbol_tokens_p50": 435,
+   "overhead_tokens_total": 116224
+  },
+  {
+   "file": "app/harness/tests/test_state_anchor.py",
+   "lines": 331,
+   "tokens": 5024,
+   "windows_2k": 1,
+   "lookups": 3,
+   "distinct_symbols": 3,
+   "symbol_tokens_p50": 156,
+   "overhead_tokens_total": 14510
+  },
+  {
+   "file": "scripts/automod/affected_tests.py",
+   "lines": 314,
+   "tokens": 5011,
+   "windows_2k": 1,
+   "lookups": 8,
+   "distinct_symbols": 8,
+   "symbol_tokens_p50": 196,
+   "overhead_tokens_total": 38038
+  },
+  {
+   "file": "app/live_strays.py",
+   "lines": 268,
+   "tokens": 4945,
+   "windows_2k": 1,
+   "lookups": 9,
+   "distinct_symbols": 8,
+   "symbol_tokens_p50": 397,
+   "overhead_tokens_total": 40852
+  },
+  {
+   "file": "app/harness/hooks.py",
+   "lines": 336,
+   "tokens": 4939,
+   "windows_2k": 1,
+   "lookups": 40,
+   "distinct_symbols": 1,
+   "symbol_tokens_p50": 3801,
+   "overhead_tokens_total": 45520
+  },
+  {
+   "file": "app/compaction_record.py",
+   "lines": 298,
+   "tokens": 4922,
+   "windows_2k": 1,
+   "lookups": 10,
+   "distinct_symbols": 5,
+   "symbol_tokens_p50": 1108,
+   "overhead_tokens_total": 40487
+  },
+  {
+   "file": "scripts/automod/canary_smoke.py",
+   "lines": 289,
+   "tokens": 4844,
+   "windows_2k": 1,
+   "lookups": 6,
+   "distinct_symbols": 5,
+   "symbol_tokens_p50": 561,
+   "overhead_tokens_total": 24943
+  },
+  {
+   "file": "app/harness/guard_arm_matrix.py",
+   "lines": 287,
+   "tokens": 4835,
+   "windows_2k": 1,
+   "lookups": 19,
+   "distinct_symbols": 10,
+   "symbol_tokens_p50": 182,
+   "overhead_tokens_total": 87233
+  },
+  {
+   "file": "agent_mcp/_path_sandbox.py",
+   "lines": 274,
+   "tokens": 4801,
+   "windows_2k": 1,
+   "lookups": 13,
+   "distinct_symbols": 9,
+   "symbol_tokens_p50": 304,
+   "overhead_tokens_total": 58608
+  },
+  {
+   "file": "app/harness/sync_registration.py",
+   "lines": 270,
+   "tokens": 4756,
+   "windows_2k": 1,
+   "lookups": 1,
+   "distinct_symbols": 1,
+   "symbol_tokens_p50": 180,
+   "overhead_tokens_total": 4576
+  },
+  {
+   "file": "agent_mcp/builtin_grants.py",
+   "lines": 305,
+   "tokens": 4742,
+   "windows_2k": 1,
+   "lookups": 3,
+   "distinct_symbols": 2,
+   "symbol_tokens_p50": 162,
+   "overhead_tokens_total": 12577
+  },
+  {
+   "file": "app/routers/system.py",
+   "lines": 309,
+   "tokens": 4723,
+   "windows_2k": 1,
+   "lookups": 3,
+   "distinct_symbols": 3,
+   "symbol_tokens_p50": 16,
+   "overhead_tokens_total": 13846
+  },
+  {
+   "file": "agent_mcp/_rpc.py",
+   "lines": 306,
+   "tokens": 4705,
+   "windows_2k": 1,
+   "lookups": 8,
+   "distinct_symbols": 8,
+   "symbol_tokens_p50": 85,
+   "overhead_tokens_total": 35411
+  },
+  {
+   "file": "app/harness/bash_pipeline.py",
+   "lines": 280,
+   "tokens": 4691,
+   "windows_2k": 1,
+   "lookups": 8,
+   "distinct_symbols": 7,
+   "symbol_tokens_p50": 208,
+   "overhead_tokens_total": 36163
+  },
+  {
+   "file": "app/memory_flush.py",
+   "lines": 298,
+   "tokens": 4671,
+   "windows_2k": 1,
+   "lookups": 10,
+   "distinct_symbols": 10,
+   "symbol_tokens_p50": 78,
+   "overhead_tokens_total": 44793
+  },
+  {
+   "file": "app/session_titles.py",
+   "lines": 319,
+   "tokens": 4655,
+   "windows_2k": 1,
+   "lookups": 13,
+   "distinct_symbols": 12,
+   "symbol_tokens_p50": 63,
+   "overhead_tokens_total": 57586
+  },
+  {
+   "file": "app/harness/client.py",
+   "lines": 306,
+   "tokens": 4642,
+   "windows_2k": 1,
+   "lookups": 4,
+   "distinct_symbols": 1,
+   "symbol_tokens_p50": 2903,
+   "overhead_tokens_total": 6956
+  },
+  {
+   "file": "scripts/autoresearch/replay_promotion_gate.py",
+   "lines": 263,
+   "tokens": 4632,
+   "windows_2k": 1,
+   "lookups": 6,
+   "distinct_symbols": 6,
+   "symbol_tokens_p50": 531,
+   "overhead_tokens_total": 24295
+  },
+  {
+   "file": "app/gpu_power.py",
+   "lines": 315,
+   "tokens": 4594,
+   "windows_2k": 1,
+   "lookups": 8,
+   "distinct_symbols": 8,
+   "symbol_tokens_p50": 165,
+   "overhead_tokens_total": 34618
+  },
+  {
+   "file": "eval/stats.py",
+   "lines": 248,
+   "tokens": 4577,
+   "windows_2k": 1,
+   "lookups": 8,
+   "distinct_symbols": 1,
+   "symbol_tokens_p50": 585,
+   "overhead_tokens_total": 31936
+  },
+  {
+   "file": "agent_mcp/research.py",
+   "lines": 315,
+   "tokens": 4521,
+   "windows_2k": 1,
+   "lookups": 3,
+   "distinct_symbols": 3,
+   "symbol_tokens_p50": 248,
+   "overhead_tokens_total": 10894
+  },
+  {
+   "file": "app/turn_usage.py",
+   "lines": 266,
+   "tokens": 4509,
+   "windows_2k": 1,
+   "lookups": 6,
+   "distinct_symbols": 2,
+   "symbol_tokens_p50": 2829,
+   "overhead_tokens_total": 14726
+  },
+  {
+   "file": "scripts/skill_timezone.py",
+   "lines": 222,
+   "tokens": 4448,
+   "windows_2k": 1,
+   "lookups": 1,
+   "distinct_symbols": 1,
+   "symbol_tokens_p50": 925,
+   "overhead_tokens_total": 3523
+  },
+  {
+   "file": "agent_mcp/_bash_schema_hint.py",
+   "lines": 261,
+   "tokens": 4441,
+   "windows_2k": 1,
+   "lookups": 2,
+   "distinct_symbols": 2,
+   "symbol_tokens_p50": 514,
+   "overhead_tokens_total": 7853
+  },
+  {
+   "file": "app/mc_state.py",
+   "lines": 305,
+   "tokens": 4386,
+   "windows_2k": 1,
+   "lookups": 5,
+   "distinct_symbols": 5,
+   "symbol_tokens_p50": 331,
+   "overhead_tokens_total": 20144
+  },
+  {
+   "file": "app/routers/desktop.py",
+   "lines": 279,
+   "tokens": 4361,
+   "windows_2k": 1,
+   "lookups": 6,
+   "distinct_symbols": 6,
+   "symbol_tokens_p50": 17,
+   "overhead_tokens_total": 25636
+  },
+  {
+   "file": "app/event_log.py",
+   "lines": 302,
+   "tokens": 4360,
+   "windows_2k": 1,
+   "lookups": 7,
+   "distinct_symbols": 5,
+   "symbol_tokens_p50": 629,
+   "overhead_tokens_total": 26606
+  },
+  {
+   "file": "app/next_session_notes.py",
+   "lines": 270,
+   "tokens": 4261,
+   "windows_2k": 1,
+   "lookups": 21,
+   "distinct_symbols": 10,
+   "symbol_tokens_p50": 308,
+   "overhead_tokens_total": 82501
+  },
+  {
+   "file": "scripts/automod/canary_config.py",
+   "lines": 270,
+   "tokens": 4234,
+   "windows_2k": 1,
+   "lookups": 5,
+   "distinct_symbols": 4,
+   "symbol_tokens_p50": 461,
+   "overhead_tokens_total": 18580
+  },
+  {
+   "file": "scripts/maintenance/sync_tool_overrides.py",
+   "lines": 262,
+   "tokens": 4207,
+   "windows_2k": 1,
+   "lookups": 6,
+   "distinct_symbols": 4,
+   "symbol_tokens_p50": 555,
+   "overhead_tokens_total": 21905
+  },
+  {
+   "file": "app/qmd_health.py",
+   "lines": 235,
+   "tokens": 4124,
+   "windows_2k": 1,
+   "lookups": 15,
+   "distinct_symbols": 8,
+   "symbol_tokens_p50": 145,
+   "overhead_tokens_total": 57830
+  },
+  {
+   "file": "app/engine_pressure.py",
+   "lines": 276,
+   "tokens": 4055,
+   "windows_2k": 1,
+   "lookups": 19,
+   "distinct_symbols": 12,
+   "symbol_tokens_p50": 111,
+   "overhead_tokens_total": 74531
+  },
+  {
+   "file": "app/scheduled_ceiling.py",
+   "lines": 245,
+   "tokens": 3968,
+   "windows_2k": 1,
+   "lookups": 9,
+   "distinct_symbols": 6,
+   "symbol_tokens_p50": 77,
+   "overhead_tokens_total": 33804
+  },
+  {
+   "file": "workers/sources/fitness.py",
+   "lines": 238,
+   "tokens": 3954,
+   "windows_2k": 1,
+   "lookups": 3,
+   "distinct_symbols": 3,
+   "symbol_tokens_p50": 223,
+   "overhead_tokens_total": 10861
+  },
+  {
+   "file": "app/skill_embed_rank.py",
+   "lines": 252,
+   "tokens": 3936,
+   "windows_2k": 1,
+   "lookups": 10,
+   "distinct_symbols": 10,
+   "symbol_tokens_p50": 190,
+   "overhead_tokens_total": 37077
+  },
+  {
+   "file": "scripts/bash_tool_prepass_probe.py",
+   "lines": 226,
+   "tokens": 3934,
+   "windows_2k": 1,
+   "lookups": 10,
+   "distinct_symbols": 10,
+   "symbol_tokens_p50": 24,
+   "overhead_tokens_total": 38299
+  },
+  {
+   "file": "app/lint_findings.py",
+   "lines": 242,
+   "tokens": 3841,
+   "windows_2k": 1,
+   "lookups": 10,
+   "distinct_symbols": 6,
+   "symbol_tokens_p50": 180,
+   "overhead_tokens_total": 36311
+  },
+  {
+   "file": "scripts/vault/knowledge_log.py",
+   "lines": 229,
+   "tokens": 3814,
+   "windows_2k": 1,
+   "lookups": 5,
+   "distinct_symbols": 5,
+   "symbol_tokens_p50": 283,
+   "overhead_tokens_total": 17535
+  },
+  {
+   "file": "scripts/iv_corpus.py",
+   "lines": 227,
+   "tokens": 3785,
+   "windows_2k": 1,
+   "lookups": 3,
+   "distinct_symbols": 3,
+   "symbol_tokens_p50": 436,
+   "overhead_tokens_total": 9950
+  },
+  {
+   "file": "agent_mcp/_browser_proxy.py",
+   "lines": 255,
+   "tokens": 3779,
+   "windows_2k": 1,
+   "lookups": 2,
+   "distinct_symbols": 2,
+   "symbol_tokens_p50": 1173,
+   "overhead_tokens_total": 5212
+  },
+  {
+   "file": "app/routers/automod.py",
+   "lines": 238,
+   "tokens": 3765,
+   "windows_2k": 1,
+   "lookups": 6,
+   "distinct_symbols": 5,
+   "symbol_tokens_p50": 315,
+   "overhead_tokens_total": 20478
+  },
+  {
+   "file": "scripts/autoresearch/bench_split.py",
+   "lines": 211,
+   "tokens": 3665,
+   "windows_2k": 1,
+   "lookups": 12,
+   "distinct_symbols": 10,
+   "symbol_tokens_p50": 170,
+   "overhead_tokens_total": 41847
+  },
+  {
+   "file": "app/description_guard_ledger.py",
+   "lines": 214,
+   "tokens": 3657,
+   "windows_2k": 1,
+   "lookups": 8,
+   "distinct_symbols": 8,
+   "symbol_tokens_p50": 90,
+   "overhead_tokens_total": 27848
+  },
+  {
+   "file": "app/harness/tests/_replay.py",
+   "lines": 237,
+   "tokens": 3628,
+   "windows_2k": 1,
+   "lookups": 52,
+   "distinct_symbols": 7,
+   "symbol_tokens_p50": 241,
+   "overhead_tokens_total": 168522
+  },
+  {
+   "file": "app/voice_turns.py",
+   "lines": 201,
+   "tokens": 3598,
+   "windows_2k": 1,
+   "lookups": 10,
+   "distinct_symbols": 6,
+   "symbol_tokens_p50": 347,
+   "overhead_tokens_total": 33342
+  },
+  {
+   "file": "app/backlog_status.py",
+   "lines": 189,
+   "tokens": 3534,
+   "windows_2k": 1,
+   "lookups": 12,
+   "distinct_symbols": 7,
+   "symbol_tokens_p50": 30,
+   "overhead_tokens_total": 41456
+  },
+  {
+   "file": "app/backlog_move.py",
+   "lines": 188,
+   "tokens": 3522,
+   "windows_2k": 1,
+   "lookups": 8,
+   "distinct_symbols": 3,
+   "symbol_tokens_p50": 561,
+   "overhead_tokens_total": 23888
+  },
+  {
+   "file": "eval/artifact_named_in_final_message.py",
+   "lines": 225,
+   "tokens": 3513,
+   "windows_2k": 1,
+   "lookups": 3,
+   "distinct_symbols": 3,
+   "symbol_tokens_p50": 439,
+   "overhead_tokens_total": 9196
+  },
+  {
+   "file": "app/routers/health.py",
+   "lines": 235,
+   "tokens": 3450,
+   "windows_2k": 1,
+   "lookups": 1,
+   "distinct_symbols": 1,
+   "symbol_tokens_p50": 583,
+   "overhead_tokens_total": 2867
+  },
+  {
+   "file": "app/harness/context_meter.py",
+   "lines": 232,
+   "tokens": 3410,
+   "windows_2k": 1,
+   "lookups": 12,
+   "distinct_symbols": 2,
+   "symbol_tokens_p50": 2302,
+   "overhead_tokens_total": 17662
+  },
+  {
+   "file": "app/date_fidelity.py",
+   "lines": 192,
+   "tokens": 3352,
+   "windows_2k": 1,
+   "lookups": 2,
+   "distinct_symbols": 2,
+   "symbol_tokens_p50": 449,
+   "overhead_tokens_total": 5805
+  },
+  {
+   "file": "app/harness/rpc_policy.py",
+   "lines": 201,
+   "tokens": 3339,
+   "windows_2k": 1,
+   "lookups": 16,
+   "distinct_symbols": 15,
+   "symbol_tokens_p50": 16,
+   "overhead_tokens_total": 52708
+  },
+  {
+   "file": "app/deadline_anchor.py",
+   "lines": 202,
+   "tokens": 3331,
+   "windows_2k": 1,
+   "lookups": 2,
+   "distinct_symbols": 1,
+   "symbol_tokens_p50": 789,
+   "overhead_tokens_total": 5084
+  },
+  {
+   "file": "agent_mcp/_injection_probe.py",
+   "lines": 209,
+   "tokens": 3324,
+   "windows_2k": 1,
+   "lookups": 12,
+   "distinct_symbols": 10,
+   "symbol_tokens_p50": 27,
+   "overhead_tokens_total": 38930
+  },
+  {
+   "file": "scripts/automod/recovery_census.py",
+   "lines": 189,
+   "tokens": 3316,
+   "windows_2k": 1,
+   "lookups": 4,
+   "distinct_symbols": 4,
+   "symbol_tokens_p50": 449,
+   "overhead_tokens_total": 11038
+  },
+  {
+   "file": "agent_mcp/mission_control_ui.py",
+   "lines": 228,
+   "tokens": 3274,
+   "windows_2k": 1,
+   "lookups": 3,
+   "distinct_symbols": 3,
+   "symbol_tokens_p50": 254,
+   "overhead_tokens_total": 8168
+  },
+  {
+   "file": "scripts/automod/action_outcomes_backtest.py",
+   "lines": 195,
+   "tokens": 3268,
+   "windows_2k": 1,
+   "lookups": 2,
+   "distinct_symbols": 2,
+   "symbol_tokens_p50": 602,
+   "overhead_tokens_total": 5332
+  },
+  {
+   "file": "agent_mcp/fact_supersede.py",
+   "lines": 200,
+   "tokens": 3266,
+   "windows_2k": 1,
+   "lookups": 4,
+   "distinct_symbols": 4,
+   "symbol_tokens_p50": 421,
+   "overhead_tokens_total": 11189
+  },
+  {
+   "file": "workers/sources/frontend_probe_canary.py",
+   "lines": 192,
+   "tokens": 3251,
+   "windows_2k": 1,
+   "lookups": 2,
+   "distinct_symbols": 2,
+   "symbol_tokens_p50": 18,
+   "overhead_tokens_total": 6466
+  },
+  {
+   "file": "app/routers/browser.py",
+   "lines": 214,
+   "tokens": 3164,
+   "windows_2k": 1,
+   "lookups": 15,
+   "distinct_symbols": 12,
+   "symbol_tokens_p50": 61,
+   "overhead_tokens_total": 45218
+  },
+  {
+   "file": "app/routers/_messages_subliminal.py",
+   "lines": 186,
+   "tokens": 3088,
+   "windows_2k": 1,
+   "lookups": 12,
+   "distinct_symbols": 6,
+   "symbol_tokens_p50": 397,
+   "overhead_tokens_total": 32639
+  },
+  {
+   "file": "agent_mcp/transcript_self_hit.py",
+   "lines": 192,
+   "tokens": 3033,
+   "windows_2k": 1,
+   "lookups": 4,
+   "distinct_symbols": 4,
+   "symbol_tokens_p50": 194,
+   "overhead_tokens_total": 11340
+  },
+  {
+   "file": "scripts/iv_observer_model_eval.py",
+   "lines": 181,
+   "tokens": 3031,
+   "windows_2k": 1,
+   "lookups": 2,
+   "distinct_symbols": 2,
+   "symbol_tokens_p50": 232,
+   "overhead_tokens_total": 5597
+  },
+  {
+   "file": "app/voice_tap.py",
+   "lines": 199,
+   "tokens": 3026,
+   "windows_2k": 1,
+   "lookups": 11,
+   "distinct_symbols": 9,
+   "symbol_tokens_p50": 67,
+   "overhead_tokens_total": 31711
+  },
+  {
+   "file": "app/prompt_layout.py",
+   "lines": 191,
+   "tokens": 2916,
+   "windows_2k": 1,
+   "lookups": 10,
+   "distinct_symbols": 8,
+   "symbol_tokens_p50": 93,
+   "overhead_tokens_total": 27426
+  },
+  {
+   "file": "eval/djev/calibration_ladder.py",
+   "lines": 172,
+   "tokens": 2899,
+   "windows_2k": 1,
+   "lookups": 5,
+   "distinct_symbols": 5,
+   "symbol_tokens_p50": 60,
+   "overhead_tokens_total": 13189
+  },
+  {
+   "file": "app/backlog_tags.py",
+   "lines": 161,
+   "tokens": 2844,
+   "windows_2k": 1,
+   "lookups": 19,
+   "distinct_symbols": 6,
+   "symbol_tokens_p50": 16,
+   "overhead_tokens_total": 52364
+  },
+  {
+   "file": "scripts/autoresearch/variant_sandbox.py",
+   "lines": 173,
+   "tokens": 2635,
+   "windows_2k": 1,
+   "lookups": 6,
+   "distinct_symbols": 5,
+   "symbol_tokens_p50": 266,
+   "overhead_tokens_total": 13373
+  },
+  {
+   "file": "app/skill_embed.py",
+   "lines": 138,
+   "tokens": 2600,
+   "windows_2k": 1,
+   "lookups": 6,
+   "distinct_symbols": 4,
+   "symbol_tokens_p50": 128,
+   "overhead_tokens_total": 13793
+  },
+  {
+   "file": "app/llm_slots.py",
+   "lines": 167,
+   "tokens": 2593,
+   "windows_2k": 1,
+   "lookups": 16,
+   "distinct_symbols": 8,
+   "symbol_tokens_p50": 124,
+   "overhead_tokens_total": 39690
+  },
+  {
+   "file": "app/inner_voice/lever_tools.py",
+   "lines": 202,
+   "tokens": 2584,
+   "windows_2k": 1,
+   "lookups": 3,
+   "distinct_symbols": 2,
+   "symbol_tokens_p50": 33,
+   "overhead_tokens_total": 6714
+  },
+  {
+   "file": "app/entity_kind.py",
+   "lines": 158,
+   "tokens": 2568,
+   "windows_2k": 1,
+   "lookups": 5,
+   "distinct_symbols": 3,
+   "symbol_tokens_p50": 817,
+   "overhead_tokens_total": 10289
+  },
+  {
+   "file": "app/routers/services.py",
+   "lines": 182,
+   "tokens": 2568,
+   "windows_2k": 1,
+   "lookups": 2,
+   "distinct_symbols": 2,
+   "symbol_tokens_p50": 420,
+   "overhead_tokens_total": 4295
+  },
+  {
+   "file": "agent_mcp/desktop/guards.py",
+   "lines": 151,
+   "tokens": 2534,
+   "windows_2k": 1,
+   "lookups": 4,
+   "distinct_symbols": 3,
+   "symbol_tokens_p50": 236,
+   "overhead_tokens_total": 9207
+  },
+  {
+   "file": "scripts/automod/source_yield.py",
+   "lines": 151,
+   "tokens": 2531,
+   "windows_2k": 1,
+   "lookups": 4,
+   "distinct_symbols": 4,
+   "symbol_tokens_p50": 232,
+   "overhead_tokens_total": 9048
+  },
+  {
+   "file": "app/qwen3_embed.py",
+   "lines": 142,
+   "tokens": 2359,
+   "windows_2k": 1,
+   "lookups": 3,
+   "distinct_symbols": 2,
+   "symbol_tokens_p50": 265,
+   "overhead_tokens_total": 6498
+  },
+  {
+   "file": "eval/measure_parallel_dispatch.py",
+   "lines": 159,
+   "tokens": 2318,
+   "windows_2k": 1,
+   "lookups": 3,
+   "distinct_symbols": 3,
+   "symbol_tokens_p50": 395,
+   "overhead_tokens_total": 5941
+  },
+  {
+   "file": "workers/sources/backlog_cluster.py",
+   "lines": 134,
+   "tokens": 2285,
+   "windows_2k": 1,
+   "lookups": 7,
+   "distinct_symbols": 5,
+   "symbol_tokens_p50": 23,
+   "overhead_tokens_total": 14492
+  },
+  {
+   "file": "app/harness/tool_roster.py",
+   "lines": 186,
+   "tokens": 2179,
+   "windows_2k": 1,
+   "lookups": 2,
+   "distinct_symbols": 1,
+   "symbol_tokens_p50": 1801,
+   "overhead_tokens_total": 756
+  },
+  {
+   "file": "agent_mcp/recall_observation.py",
+   "lines": 154,
+   "tokens": 2175,
+   "windows_2k": 1,
+   "lookups": 2,
+   "distinct_symbols": 2,
+   "symbol_tokens_p50": 114,
+   "overhead_tokens_total": 4121
+  },
+  {
+   "file": "app/desktop_lease.py",
+   "lines": 158,
+   "tokens": 2167,
+   "windows_2k": 1,
+   "lookups": 4,
+   "distinct_symbols": 4,
+   "symbol_tokens_p50": 227,
+   "overhead_tokens_total": 7896
+  },
+  {
+   "file": "scripts/automod/testpaths.py",
+   "lines": 129,
+   "tokens": 2078,
+   "windows_2k": 1,
+   "lookups": 3,
+   "distinct_symbols": 3,
+   "symbol_tokens_p50": 63,
+   "overhead_tokens_total": 5995
+  },
+  {
+   "file": "agent_mcp/builtin_todo.py",
+   "lines": 146,
+   "tokens": 2060,
+   "windows_2k": 1,
+   "lookups": 1,
+   "distinct_symbols": 1,
+   "symbol_tokens_p50": 660,
+   "overhead_tokens_total": 1400
+  },
+  {
+   "file": "app/fact_ids.py",
+   "lines": 132,
+   "tokens": 1941,
+   "windows_2k": 1,
+   "lookups": 7,
+   "distinct_symbols": 4,
+   "symbol_tokens_p50": 221,
+   "overhead_tokens_total": 11575
+  },
+  {
+   "file": "eval/durable_write_judge/retrieve.py",
+   "lines": 116,
+   "tokens": 1883,
+   "windows_2k": 1,
+   "lookups": 4,
+   "distinct_symbols": 4,
+   "symbol_tokens_p50": 120,
+   "overhead_tokens_total": 6952
+  },
+  {
+   "file": "app/memory_snapshot.py",
+   "lines": 126,
+   "tokens": 1855,
+   "windows_2k": 1,
+   "lookups": 4,
+   "distinct_symbols": 3,
+   "symbol_tokens_p50": 306,
+   "overhead_tokens_total": 6343
+  },
+  {
+   "file": "app/inner_voice/session_input.py",
+   "lines": 115,
+   "tokens": 1774,
+   "windows_2k": 1,
+   "lookups": 3,
+   "distinct_symbols": 3,
+   "symbol_tokens_p50": 196,
+   "overhead_tokens_total": 4847
+  },
+  {
+   "file": "app/tool_surface.py",
+   "lines": 99,
+   "tokens": 1772,
+   "windows_2k": 1,
+   "lookups": 2,
+   "distinct_symbols": 2,
+   "symbol_tokens_p50": 299,
+   "overhead_tokens_total": 2946
+  },
+  {
+   "file": "app/harness/errors.py",
+   "lines": 123,
+   "tokens": 1736,
+   "windows_2k": 1,
+   "lookups": 16,
+   "distinct_symbols": 5,
+   "symbol_tokens_p50": 136,
+   "overhead_tokens_total": 23987
+  },
+  {
+   "file": "app/routers/_messages_harness_adapter.py",
+   "lines": 126,
+   "tokens": 1735,
+   "windows_2k": 1,
+   "lookups": 3,
+   "distinct_symbols": 2,
+   "symbol_tokens_p50": 823,
+   "overhead_tokens_total": 3330
+  },
+  {
+   "file": "workers/sources/__init__.py",
+   "lines": 106,
+   "tokens": 1720,
+   "windows_2k": 1,
+   "lookups": 30,
+   "distinct_symbols": 3,
+   "symbol_tokens_p50": 15,
+   "overhead_tokens_total": 50591
+  },
+  {
+   "file": "scripts/automod/ram_gate.py",
+   "lines": 101,
+   "tokens": 1692,
+   "windows_2k": 1,
+   "lookups": 6,
+   "distinct_symbols": 6,
+   "symbol_tokens_p50": 23,
+   "overhead_tokens_total": 9657
+  },
+  {
+   "file": "scripts/maintenance/egress_bash_inventory.py",
+   "lines": 99,
+   "tokens": 1683,
+   "windows_2k": 1,
+   "lookups": 1,
+   "distinct_symbols": 1,
+   "symbol_tokens_p50": 749,
+   "overhead_tokens_total": 934
+  },
+  {
+   "file": "agent_mcp/_document_links.py",
+   "lines": 110,
+   "tokens": 1665,
+   "windows_2k": 1,
+   "lookups": 2,
+   "distinct_symbols": 2,
+   "symbol_tokens_p50": 11,
+   "overhead_tokens_total": 3308
+  },
+  {
+   "file": "workers/sources/autoresearch.py",
+   "lines": 110,
+   "tokens": 1661,
+   "windows_2k": 1,
+   "lookups": 5,
+   "distinct_symbols": 4,
+   "symbol_tokens_p50": 192,
+   "overhead_tokens_total": 6629
+  },
+  {
+   "file": "agent_mcp/autoresearch.py",
+   "lines": 124,
+   "tokens": 1659,
+   "windows_2k": 1,
+   "lookups": 5,
+   "distinct_symbols": 3,
+   "symbol_tokens_p50": 111,
+   "overhead_tokens_total": 7388
+  },
+  {
+   "file": "app/ww_diag.py",
+   "lines": 99,
+   "tokens": 1649,
+   "windows_2k": 1,
+   "lookups": 7,
+   "distinct_symbols": 7,
+   "symbol_tokens_p50": 61,
+   "overhead_tokens_total": 11154
+  },
+  {
+   "file": "app/ledger_anchor.py",
+   "lines": 99,
+   "tokens": 1617,
+   "windows_2k": 1,
+   "lookups": 8,
+   "distinct_symbols": 5,
+   "symbol_tokens_p50": 126,
+   "overhead_tokens_total": 12003
+  },
+  {
+   "file": "app/inner_voice/ab.py",
+   "lines": 94,
+   "tokens": 1373,
+   "windows_2k": 1,
+   "lookups": 3,
+   "distinct_symbols": 3,
+   "symbol_tokens_p50": 149,
+   "overhead_tokens_total": 3583
+  },
+  {
+   "file": "agent_mcp/builtin_scratchpad.py",
+   "lines": 101,
+   "tokens": 1350,
+   "windows_2k": 1,
+   "lookups": 3,
+   "distinct_symbols": 2,
+   "symbol_tokens_p50": 139,
+   "overhead_tokens_total": 3160
+  },
+  {
+   "file": "app/backlog_boards.py",
+   "lines": 79,
+   "tokens": 1315,
+   "windows_2k": 1,
+   "lookups": 4,
+   "distinct_symbols": 4,
+   "symbol_tokens_p50": 27,
+   "overhead_tokens_total": 5020
+  },
+  {
+   "file": "agent_mcp/_injection_patterns.py",
+   "lines": 66,
+   "tokens": 1294,
+   "windows_2k": 1,
+   "lookups": 1,
+   "distinct_symbols": 1,
+   "symbol_tokens_p50": 621,
+   "overhead_tokens_total": 673
+  },
+  {
+   "file": "app/aggregator_config.py",
+   "lines": 78,
+   "tokens": 1278,
+   "windows_2k": 1,
+   "lookups": 5,
+   "distinct_symbols": 2,
+   "symbol_tokens_p50": 55,
+   "overhead_tokens_total": 6065
+  },
+  {
+   "file": "app/routers/subagents.py",
+   "lines": 80,
+   "tokens": 1194,
+   "windows_2k": 1,
+   "lookups": 2,
+   "distinct_symbols": 2,
+   "symbol_tokens_p50": 74,
+   "overhead_tokens_total": 2240
+  },
+  {
+   "file": "scripts/djev_canvas_shape.py",
+   "lines": 73,
+   "tokens": 1192,
+   "windows_2k": 1,
+   "lookups": 3,
+   "distinct_symbols": 3,
+   "symbol_tokens_p50": 161,
+   "overhead_tokens_total": 3135
+  },
+  {
+   "file": "agent_mcp/mission_control.py",
+   "lines": 86,
+   "tokens": 1171,
+   "windows_2k": 1,
+   "lookups": 2,
+   "distinct_symbols": 2,
+   "symbol_tokens_p50": 259,
+   "overhead_tokens_total": 1823
+  },
+  {
+   "file": "app/harness/tool_search_cache.py",
+   "lines": 92,
+   "tokens": 1092,
+   "windows_2k": 1,
+   "lookups": 10,
+   "distinct_symbols": 2,
+   "symbol_tokens_p50": 45,
+   "overhead_tokens_total": 10499
+  },
+  {
+   "file": "workers/sources/cost_investigate.py",
+   "lines": 70,
+   "tokens": 1092,
+   "windows_2k": 1,
+   "lookups": 4,
+   "distinct_symbols": 4,
+   "symbol_tokens_p50": 64,
+   "overhead_tokens_total": 4036
+  },
+  {
+   "file": "app/routers/_messages_thinking.py",
+   "lines": 72,
+   "tokens": 1080,
+   "windows_2k": 1,
+   "lookups": 2,
+   "distinct_symbols": 1,
+   "symbol_tokens_p50": 203,
+   "overhead_tokens_total": 1754
+  },
+  {
+   "file": "app/routers/skills.py",
+   "lines": 70,
+   "tokens": 1071,
+   "windows_2k": 1,
+   "lookups": 4,
+   "distinct_symbols": 2,
+   "symbol_tokens_p50": 171,
+   "overhead_tokens_total": 3598
+  },
+  {
+   "file": "app/harness/telemetry.py",
+   "lines": 68,
+   "tokens": 1039,
+   "windows_2k": 1,
+   "lookups": 1,
+   "distinct_symbols": 1,
+   "symbol_tokens_p50": 375,
+   "overhead_tokens_total": 664
+  },
+  {
+   "file": "app/loaded_paths.py",
+   "lines": 69,
+   "tokens": 979,
+   "windows_2k": 1,
+   "lookups": 2,
+   "distinct_symbols": 2,
+   "symbol_tokens_p50": 183,
+   "overhead_tokens_total": 1592
+  },
+  {
+   "file": "app/routers/models.py",
+   "lines": 73,
+   "tokens": 957,
+   "windows_2k": 1,
+   "lookups": 1,
+   "distinct_symbols": 1,
+   "symbol_tokens_p50": 9,
+   "overhead_tokens_total": 948
+  },
+  {
+   "file": "app/board_health_offload.py",
+   "lines": 59,
+   "tokens": 820,
+   "windows_2k": 1,
+   "lookups": 1,
+   "distinct_symbols": 1,
+   "symbol_tokens_p50": 251,
+   "overhead_tokens_total": 569
+  },
+  {
+   "file": "app/daily_note.py",
+   "lines": 45,
+   "tokens": 784,
+   "windows_2k": 1,
+   "lookups": 2,
+   "distinct_symbols": 2,
+   "symbol_tokens_p50": 15,
+   "overhead_tokens_total": 1538
+  },
+  {
+   "file": "app/routers/worker_prewarm.py",
+   "lines": 50,
+   "tokens": 753,
+   "windows_2k": 1,
+   "lookups": 1,
+   "distinct_symbols": 1,
+   "symbol_tokens_p50": 9,
+   "overhead_tokens_total": 744
+  },
+  {
+   "file": "app/tool_bans.py",
+   "lines": 36,
+   "tokens": 673,
+   "windows_2k": 1,
+   "lookups": 17,
+   "distinct_symbols": 2,
+   "symbol_tokens_p50": 99,
+   "overhead_tokens_total": 9980
+  },
+  {
+   "file": "app/silent_sentinel.py",
+   "lines": 43,
+   "tokens": 629,
+   "windows_2k": 1,
+   "lookups": 2,
+   "distinct_symbols": 2,
+   "symbol_tokens_p50": 148,
+   "overhead_tokens_total": 962
+  }
+ ]
+}

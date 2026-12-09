@@ -551,6 +551,7 @@ live corpus, which drifts).
 | `canary_rows_guard.py` | nothing: who may append to the tracked canary corpus | helper | no | n/a | n/a | yes | none |
 | `check_doc_matches_json.py` | whether a context-rot doc's figures equal its JSON | no | no | n/a | unknown | yes | stdout |
 | `ci_backtest.py` | past retrieval verdicts re-decided against 95 % intervals | no | no | n/a | unknown | yes | optional `--out` |
+| `eval/codebase_navigability/bench.py` | tokens an agent pays to read the file defining each symbol `tests/` imports, overhead beyond the symbol, 2,000-line `Read` windows, and a grep-then-read simulation (#5039) | no (primary tokenizer, offline) | no | n/a | 34–95 s (2026-12-09, by load) | yes | tree, dated (`eval/measurements/codebase-navigability/`) |
 | `compare_tool_choice.py` | two tool-choice runs against the per-metric noise floor | no | no | n/a | unknown | yes | stdout |
 | `contextual_full_corpus.py` | LLM situating context on the full recall corpus | yes, qmd | no | n/a | unknown | unknown | data root, undated |
 | `contextual_titles.py` | the same on the #1493 sub-corpus | yes, qmd | no | n/a | unknown | temp 0 | data root, undated |
@@ -643,6 +644,43 @@ What the read turned up that a nightly has to know:
   caller that is not one of the two window units and did not set it.
 - **Almost nothing records its own runtime.** Three numbers exist, all quoted
   in the table.
+
+### Codebase navigability (#5039)
+
+`eval/codebase_navigability/bench.py`, adapted from hermes-agent's
+codebase-navigability eval (MIT), prices Lloyd's own source the way autocode
+meets it: a local model whose context is finite, editing through `Read` at its
+default 2,000-line window. The workload is not picked — it is every first-party
+symbol `tests/` reaches, either `from app.x import Name` or `x.Name` read off a
+module import (Lloyd's tests mostly do the second; hermes counted only the
+first), resolved through re-exports to the module that defines it. Per lookup
+it counts, in the primary's own `tokenizer.json` (chars/4 when that file is not
+on disk, and the JSON says which): the tokens of the defining file as `Read`
+renders it (`cat -n` prefix included), the tokens of the definition, the
+overhead between them, and the windows the file spans; and it simulates the
+careful policy — one `Grep`, one 200-line `Read` from 5 lines above the hit,
+2,000-line windows while the definition continues. Each file is tokenized once
+and every window is a bisect over that encoding's offsets (re-encoding each
+window took ~5 min; the bisect is exact on `app/autonomy.py`). No model call, no
+network; 34–95 s over this tree depending on load.
+
+    .venvs/lloyd/bin/python -m eval.codebase_navigability.bench   # → eval/measurements/codebase-navigability/navigability-<date>.json
+
+First result, 2026-12-09 (`navigability-2026-12-09.json`, this item's tree on
+main `423341df`): 11,421 lookups over 5,997 distinct symbols in 396 files.
+Reading the defining file whole costs a median **25.9k tokens (p90 98.0k)**, of
+which a median 23.6k (p90 92.4k) is overhead beyond a definition whose own
+median is 265 tokens; 3,541 lookups (31%) land in a file over 2,000 lines and
+910 in one over 128k tokens. The grep-then-read policy costs a median **3.6k
+tokens (p90 4.6k)** in 2.07 calls, 763 lookups needing a second window. Worst
+by size: `scripts/automod/backlog.py` (199k tokens, 9,543 lines, 551 lookups),
+`app/autonomy.py` (146k, 218), `scripts/automod/gate.py` (146k, 141). Worst by
+total overhead paid (lookups x overhead): `backlog.py` 109M, `autonomy.py`
+31M, `review.py` 18M, `gate.py` 18M, `agent_mcp/vault.py` 14M, and
+`scripts/automod/state.py` 13M — a 34k-token file that 389 lookups land in.
+Read the two costs together, as
+hermes's README warns: a file split moves the naive number a lot and the
+skilled one little.
 
 ### The seven that run nightly, and the ones that do not
 

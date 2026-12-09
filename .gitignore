@@ -190,3 +190,7 @@ graphify-out/
 # Recover a retired doc with `git show <sha>^:architecture/<slug>.md`. The rule
 # below only keeps a stray local copy of that name out of a commit - not a route.
 /architecture/.archive/
+# The codebase navigability bench's dated results (#5039): the item records the
+# first one and a later run is compared against it. Appended here, not beside the
+# other eval/ negations, so no cited line number above moves.
+!eval/measurements/codebase-navigability/*.json
