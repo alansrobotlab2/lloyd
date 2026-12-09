@@ -507,9 +507,18 @@ def test_the_lane_documents_the_loopback_asymmetry_it_actually_has(monkeypatch):
         "the owner has to name what it covers and the connect-time gap it leaves"
     assert "httpx" in owner, "and what does the second lookup"
 
+    # #5025 (2026-12-09) closed the half that was a gap: the browser's exemption no
+    # longer asks DNS, so a name answering only loopback — `localhost.localdomain`, or
+    # a rebinding name an attacker controls — is NOT the machine on either lane. What
+    # still differs is the numeric spellings, which the browser decodes locally and
+    # the http text match does not; no resolver is asked for either, so neither can be
+    # rebound.
     monkeypatch.setattr(egress, "_resolve_addrs", lambda h: ("127.0.0.1", "::1"))
-    assert browser_module._is_loopback_host("localhost.localdomain") is True
+    assert browser_module._is_loopback_host("localhost.localdomain") is False
+    assert browser_module._is_loopback_host("rebind.attacker.test") is False
     assert http_tools._is_loopback_host("localhost.localdomain") is False
+    assert browser_module._is_loopback_host("2130706433") is True
+    assert http_tools._is_loopback_host("2130706433") is False
 
 
 def test_the_guard_is_actually_wired_into_every_url_entry_point():

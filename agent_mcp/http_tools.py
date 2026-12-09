@@ -45,7 +45,7 @@ def _is_loopback_host(hostname: str) -> bool:
     resolves (#2584). It is an exemption, so widening it is a decision rather than
     a bug fix: a name resolving to loopback by some other spelling —
     `localhost.localdomain`, this box's own hostname — is refused as private here,
-    where `browser.py`'s resolving `_is_loopback_host` would allow it. Whether the
+    and since #5025 on the browser lane too (no DNS in its exemption). Whether the
     allowance should reach "any name resolving to loopback" is a ruling on
     #2584's list, not a change to smuggle in beside the fix; the narrowness is
     pinned by `test_the_loopback_allowance_is_still_a_text_match`.
@@ -440,7 +440,7 @@ def _http_fetch(url: str, extract_mode: str = "markdown", max_chars: int = 50000
         return json.dumps({"error": f'Blocked — private/internal hostname "{hostname}"'})
     headers = {"User-Agent": WEB_USER_AGENT, "Accept": "text/html,application/xhtml+xml,*/*;q=0.8"}
     try:
-        with make_sync_http_client(timeout=WEB_TIMEOUT_S, follow_redirects=True, verify=True) as client:
+        with make_sync_http_client(timeout=WEB_TIMEOUT_S, follow_redirects=True, transport=egress.pinned_transport(verify=True)) as client:
             response = client.get(url, headers=headers)
         refused = _landed_hop_refusal(response, loopback_ok=False)
         if refused:
@@ -572,7 +572,7 @@ def _http_request(method: str, url: str, headers: dict | None = None, body: str 
     # to be off for every request, which meant no certificate was ever checked
     # on any outbound call (added by an auto-generated commit, 2026-04-11).
     try:
-        with make_sync_http_client(timeout=timeout_, verify=not loopback, follow_redirects=True) as client:
+        with make_sync_http_client(timeout=timeout_, follow_redirects=True, transport=egress.pinned_transport(verify=not loopback, loopback_ok=loopback)) as client:
             resp = client.request(method_, url, headers=send_headers, content=body.encode() if body else b"")
             refused = _landed_hop_refusal(resp, loopback_ok=loopback)
             if refused:

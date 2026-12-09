@@ -1107,8 +1107,8 @@ these two connect.
 | Tool | Use |
 |------|-----|
 | `http_search` | DuckDuckGo: ranked titles, URLs, snippets |
-| `http_fetch` | A public URL as markdown or text through trafilatura, and PDFs page by page through pymupdf. GET only. Private hosts blocked. `max_chars` 1 000–200 000, default 50 000 |
-| `http_request` | Any verb, headers and body; returns status, headers and the raw body. Private hosts blocked **except loopback**, mirroring the browser |
+| `http_fetch` | A public URL as markdown or text through trafilatura, and PDFs page by page through pymupdf. GET only. Private hosts blocked, at the check and at the socket (#5025, Review log 2026-12-09). `max_chars` 1 000–200 000, default 50 000 |
+| `http_request` | Any verb, headers and body; returns status, headers and the raw body. Private hosts blocked **except loopback**, mirroring the browser; the socket dials the judged address (#5025) |
 
 `Bash` + `curl` stays right for localhost, which `http_fetch` blocks, and for
 the structured-API pipelines individual skills document. For the public web,
@@ -1120,7 +1120,7 @@ The browser's SSRF guard checks **resolved addresses**, not the hostname
 string, so `2130706433`, `0x7f000001` and `router.local` are all classified
 correctly. Route interception does not see redirects, so `_enforce_landing`
 checks where the page actually ended up. It blocks the network the machine is
-on and allows the machine itself. CLAUDE.md's Browser section has the rest.
+on and allows the machine itself; its proxy dials the judged tuple (#5025). CLAUDE.md's Browser section has the rest.
 
 ### djev
 
@@ -1556,3 +1556,50 @@ stops being executable is caught in the suite rather than at a reader's keyboard
   `harness safety: blocked …` reason and both surface it as `Tool call denied:`,
   which `tests/test_tool_failure_baseline.py` pins from both sides. What the
   double screen changes is coverage, not wording.
+- **2026-12-09 — #5025, the checked address is the dialled address.** `http_fetch`
+  and `http_request` judge the URL's host with `egress._is_private_host` before a
+  client exists, and every redirect hop again after (`_landed_hop_refusal`). Until
+  this entry httpx then ran its own `getaddrinfo` when the socket opened, so a name
+  answering public at the check and 127.0.0.1 a moment later (DNS rebinding)
+  reached the backend, the aggregator or vLLM. Both lanes now open their socket
+  through `egress.pinned_transport()`: a network backend installed on httpcore's
+  connection pool that resolves the host at connect time, refuses the connection
+  when ANY answer is private (`egress.connect_addrs`, the same per-address rule),
+  and dials a judged address by address, while httpx still writes `Host:` from the
+  URL and httpcore still sends the name as TLS SNI and verifies the certificate
+  against it. `tests/test_egress_pinned_connect.py` reproduces the old gap against a
+  real loopback listener on an unpinned client and shows the pinned one never
+  reaches it, a redirect hop included. The connect-time lookup is fresh, not the
+  process-life `_resolve_addrs` cache, so a CDN that moves is followed rather than
+  pinned to a stale address. `http_request`'s loopback allowance (`localhost`,
+  `127.*`, `::1` by text) applies at connect too, with a loopback-only dial set. A
+  pinned client never uses a proxy: passing `transport=` is what turns httpx's
+  env-proxy lookup off, and `pinned_transport(proxy=...)` raises, because through a
+  proxy the proxy resolves and the pin protects nothing. It fails closed if an
+  httpx/httpcore upgrade moves the pool's `_network_backend` seam (built against
+  httpx 0.28.1, httpcore 1.0.9). `http_search` takes no URL (its one destination is
+  named). The browser's connection gate (`_browser_proxy.GuardProxy`) already
+  dialled the addresses `browser._guard_connect` returned, never the name; what it
+  lacked was that the decision came from `_is_private_host`'s cache and the dial set
+  from `_resolve_addrs`'s, two LRUs that need not evict together, so
+  `egress.dial_refusal` now judges the exact tuple dialled. One thing stays as
+  ruled: the proxy fails OPEN on a raise inside the decision (dialling the name).
+  The other gap this entry first left open is closed below: a name every one of whose
+  addresses was loopback used to be "the machine itself" to the browser lane, which a
+  rebinding name answering only 127.0.0.1 also satisfied.
+- 2026-12-09 — **the browser's loopback exemption never asks DNS (#5025).**
+  `browser._is_loopback_host` exempts `localhost`, a loopback IP literal (`::ffff:127.*`
+  included) and a legacy numeric IPv4 spelling the platform parser decodes without a
+  resolver (`2130706433`, `0x7f000001`, `127.1`); every other name — `localhost.localdomain`
+  and any name an attacker's DNS points at 127.0.0.1 — is judged by
+  `egress._is_private_host` and refused at decision and dial. The lanes now agree on every
+  NAME; they still differ on the numeric spellings, which `http_tools`' text match does
+  not decode, and neither of which can be rebound.
+- 2026-12-09 — **the tailnet range is private (#5025).** `ipaddress` calls RFC 6598's
+  `100.64.0.0/10` neither private nor global, and `_PRIVATE_ADDR_FLAGS` had no other
+  word for it, so every lane — `http_fetch`, `http_request`, the browser, autonomy's
+  `monitor_url` and the pinned dial — judged a tailnet peer, and this machine by its
+  own tailnet address (100.105.113.88, which reaches every service bound to all
+  interfaces), public. The comment above the flags said the opposite. `egress._floored_addr`
+  adds the range, and judges an IPv4-mapped IPv6 spelling by its IPv4 address. A chat
+  fetch of a tailnet name is refused like a LAN one; nothing in the tree fetched one.

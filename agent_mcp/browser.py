@@ -143,37 +143,37 @@ from agent_mcp import egress  # noqa: E402
 
 
 def _is_loopback_host(hostname: str) -> bool:
-    """The machine itself, by any of its names.
+    """The machine itself — decided from the hostname TEXT, never from DNS.
 
-    NOT the same rule as `http_tools._is_loopback_host`, and #2584 is why this
-    sentence says so out loud: that one matches the TEXT of the hostname and
-    recognises exactly `localhost`, `127.*` and `::1`, while this one asks the
-    resolver and exempts a name only when EVERY address it answers with is
-    loopback. `localhost.localdomain` is therefore the machine here and is refused
-    as private there. Both are exemptions, and the split is deliberate: this lane
-    decides whether Chromium may open the box's own UI, whereas that one is
-    `http_request`'s local-service *allowance*, and widening it to every name that
-    resolves to loopback is a ruling owed on #2584 rather than something decided on
-    the way through a browser-lane fix. `127.0.0.1` and `localhost` stay the same
-    host under either reading — that half was never in dispute.
+    Exempt: `localhost`, a loopback IP literal (`::ffff:127.*` too), and a legacy
+    numeric IPv4 spelling of one (`2130706433`, `0x7f000001`), which the platform
+    parser decodes without any resolver. Every other NAME is judged by
+    `egress._is_private_host` like any host. Until 2026-12-09 this asked the
+    resolver and exempted a name whose EVERY answer was loopback — so a rebinding
+    name answering only 127.0.0.1 opened the box to a fetched page (#5025).
+    `localhost.localdomain` is refused now, as by `http_tools._is_loopback_host`,
+    whose text match is narrower still (no numeric spellings; neither rebinds).
+    Pinned by `tests/test_egress_pinned_connect.py`.
     """
     if not hostname:
         return False
-    if hostname.lower() == "localhost":
+    h = hostname.strip().lower()
+    if h.startswith("[") and h.endswith("]"):
+        h = h[1:-1]
+    if h == "localhost":
         return True
-    addrs = egress._resolve_addrs(hostname)
-    if not addrs:
+    literal = egress._address(h)
+    if literal is not None:
+        mapped = getattr(literal, "ipv4_mapped", None)
+        return bool(literal.is_loopback or (mapped is not None and mapped.is_loopback))
+    # A legacy numeric IPv4 spelling: digits, hex and dots only, parsed locally.
+    import socket
+    if not h or any(c not in "0123456789abcdefx." for c in h):
         return False
-    resolved = []
-    for addr in addrs:
-        try:
-            resolved.append(ipaddress.ip_address(addr))
-        except ValueError:
-            return False
-    # Every address must be loopback. A name that resolves to both loopback
-    # and something else is not "the machine itself" in any useful sense, and
-    # treating it as such is how a rebinding trick would buy the exemption.
-    return bool(resolved) and all(ip.is_loopback for ip in resolved)
+    try:
+        return ipaddress.IPv4Address(socket.inet_aton(h)).is_loopback
+    except (OSError, ValueError):
+        return False
 
 
 def _host_block_reason(url: str) -> str | None:
@@ -263,13 +263,12 @@ async def _host_block_reason_async(url: str) -> str | None:
 def _guard_connect(host: str, port: int, url: str = "") -> tuple:
     """The connection gate. `_browser_proxy.GuardProxy` asks it before dialling.
 
-    Returns `(reason, ())` to refuse, or `(None, addresses)` to allow — and the
-    proxy then dials one of THOSE addresses, so the address judged is the one
-    reached. Covers every connection Chromium makes: a navigation, a clicked
-    link, a subresource, a websocket, and a redirect's next hop, which the
-    route interceptor this replaced never re-entered for. `_enforce_landing`
-    below still asks where the page ended up; it is now the second answer to
-    that question instead of the only one.
+    Returns `(reason, ())` to refuse, or `(None, addresses)` to allow; the proxy
+    dials one of THOSE addresses, and `egress.dial_refusal` judges that very tuple
+    (#5025), so the address judged is the one reached. Covers every connection: a
+    navigation, a clicked link, a subresource, a websocket, a redirect's next hop
+    (the interceptor this replaced never re-entered for one). `_enforce_landing`
+    still asks where the page ended up, as the second answer, not the only one.
 
     It was an interceptor (`context.route`) until 2026-11-17. Any interceptor
     makes Chromium ship every request BODY over the automation pipe before the
@@ -285,13 +284,14 @@ def _guard_connect(host: str, port: int, url: str = "") -> tuple:
     bare = f"[{host}]" if ":" in host else host
     target = url or f"http://{bare}:{port}/"
     reason = _host_block_reason(f"http://{bare}:{port}/")
+    addrs = ("127.0.0.1", "::1") if host.lower() == "localhost" else egress._resolve_addrs(host)
+    if not reason and _resolve_block_private() and not _is_loopback_host(host):
+        reason = egress.dial_refusal(host, addrs) or None  # #5025: judge the dial set
     if reason:
         logger.warning("browser: %s (%s)", reason, target[:120])
         _record_block(target, reason)
         return reason, ()
-    if host.lower() == "localhost":
-        return None, ("127.0.0.1", "::1")
-    return None, egress._resolve_addrs(host)
+    return None, addrs
 
 
 # The word both fail-closed checks put at the front of their refusal. A caller

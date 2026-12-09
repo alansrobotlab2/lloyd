@@ -432,8 +432,8 @@ def host_matches(entry: str, host: str) -> bool:
 # ── the private/loopback floor ──────────────────────────────────────────────
 
 #: The address classes no destination policy has ever allowed an unattended fetch
-#: to reach. `is_private` covers RFC1918, the CGNAT range 100.64.0.0/10 that
-#: Tailscale hands out on this box, and 0.0.0.0/8; `is_link_local` covers
+#: to reach. `is_private` covers RFC1918 and 0.0.0.0/8 (NOT 100.64.0.0/10, the CGNAT
+#: range Tailscale hands out: `_floored_addr` adds it, #5025); `is_link_local` covers
 #: 169.254.0.0/16 — every cloud's metadata endpoint — and fe80::/10;
 #: `is_reserved` and `is_unspecified` catch the rest of what the deleted regex
 #: list in `http_tools.py` used to spell out as ten prefixes.
@@ -508,16 +508,16 @@ def _is_private_host(hostname: str) -> bool:
     spellings stay refused when DNS is down. A name that resolves nothing is not
     private, for the reason in `_resolve_addrs`.
 
-    What it covers is the DECISION: the address the name answered when this process
-    asked, which is what the lanes' pre-flight checks and `floor_reason` below are
-    asked about. What it does not cover is the CONNECTION: httpx runs its own lookup
-    when the socket opens, so a name that answers public at the check and private a
-    moment later still reaches a socket — connect-time DNS rebinding. The cache in
-    `_resolve_addrs` keeps one answer per name for this decision inside a process;
-    it reaches no further than that decision, and closing the socket-side gap wants
-    a pinned-address transport, not a second call to this predicate. The redirect
-    spelling of the same reach, which needs no DNS timing at all, is closed by
-    `http_tools._landed_hop_refusal` asking again of every hop.
+    It answers the DECISION: the address the name answered when this process asked,
+    which is what the lanes' pre-flight checks and `floor_reason` below are asked
+    about. The CONNECTION is answered by `PinnedTransport` at the end of this module
+    (#5025): httpx used to run its own lookup when the socket opened, so a name that
+    answered public at the check and 127.0.0.1 a moment later reached a socket —
+    connect-time DNS rebinding. Now the socket's own lookup is judged per address
+    and the judged address is the one dialled (Host and TLS SNI stay the name); the
+    browser's proxy judges the very tuple it dials (`dial_refusal`). A redirect, which
+    needs no DNS timing at all, is refused by `http_tools._landed_hop_refusal` per
+    hop, and every hop's socket is pinned the same way.
 
     `http_tools._is_loopback_host` stays a text match on purpose: it is the
     `http_request` local-service *allowance*, so widening it to "any name
@@ -536,12 +536,12 @@ def _is_private_host(hostname: str) -> bool:
         return True
     literal = _address(host)
     if literal is not None:
-        return any(getattr(literal, flag, False) for flag in _PRIVATE_ADDR_FLAGS)
+        return _floored_addr(literal)
     for addr in _resolve_addrs(host):
         parsed = _address(addr)
         if parsed is None:
             continue
-        if any(getattr(parsed, flag, False) for flag in _PRIVATE_ADDR_FLAGS):
+        if _floored_addr(parsed):
             return True
     return False
 
@@ -1618,3 +1618,214 @@ def bash_inventory(days: float = BASH_INVENTORY_DEFAULT_DAYS, *,
             if out["bash_rows"] else 0.0)
     out["sufficiency"] = _gate(span, out["bash_rows"])
     return out
+
+
+# ── the connection: dial the address that was judged (#5025) ────────────────
+#
+# Everything above judges a NAME. Until #5025 the socket was opened by httpx's own
+# `getaddrinfo` a moment later, so a resolver that answered public at the check and
+# 127.0.0.1 at the connect (DNS rebinding, a TTL of zero) handed the backend, the
+# aggregator or vLLM a request the check had passed. `PinnedTransport` moves the
+# judgement to the socket: httpcore asks its network backend to `connect_tcp(host,
+# port)`, and the backend installed here resolves `host` itself, refuses the whole
+# connection if ANY answer is private (the rule `_is_private_host` applies), and dials
+# one of the judged addresses BY ADDRESS. httpcore still starts TLS with
+# `server_hostname` = the URL's host and httpx still writes `Host:` from the URL, so
+# certificates verify against the name and virtual hosting is untouched.
+#
+# A fresh lookup per connection, not `_resolve_addrs`'s cache: that cache lives as
+# long as the aggregator does, and pinning a CDN name to the address it had days ago
+# would turn a defence into an outage. Fresh is safe because each answer is judged
+# at the moment it is dialled — the property the item asks for. Every redirect hop is
+# a new `connect_tcp` (or a reused keep-alive connection to an origin already judged)
+# so hops are pinned the same way, in addition to `_landed_hop_refusal`'s check.
+#
+# Proxies: a pinned client never routes through a proxy. httpx reads
+# `HTTP(S)_PROXY`/`ALL_PROXY` only when no `transport=` is passed
+# (`allow_env_proxies = trust_env and transport is None`, httpx 0.28 `_client.py`),
+# and `PinnedTransport` refuses a `proxy=` of its own — through a proxy the proxy
+# resolves the target and the pin would protect nothing. The aggregator's
+# environment carries no proxy variable today; `_bash_egress_proxy` sets them only
+# in a Bash child's environment. The browser lane is the shape a proxied lane takes:
+# its proxy (`_browser_proxy.GuardProxy`) is the thing that dials, so the pin lives
+# there (`browser._guard_connect` → `dial_refusal`).
+#
+# Adapted from hermes-agent utils/url_safety.py `_SSRFGuardedBackendBase` /
+# `_install_ssrf_guard_on_transport` (MIT): same seam (httpcore's pool network
+# backend), Lloyd's predicate and allowance.
+
+import httpcore as _httpcore  # noqa: E402 — the seam this section exists for
+
+
+class PinnedConnectRefused(_httpcore.ConnectError):
+    """Raised by the pinned backend instead of opening a socket.
+
+    An `httpcore.ConnectError`, so httpx maps it to `httpx.ConnectError` and every
+    lane's existing `except` reports it as a failed connection carrying this message.
+    """
+
+
+def _resolve_at_connect(hostname: str, port: int) -> tuple[str, ...]:
+    """Every address `hostname` answers for a TCP connection, uncached, `()` if none.
+
+    Module-level and reached by name so a test substitutes it by rebinding this
+    global; it calls `socket.getaddrinfo` through the module, so a test that stubs
+    `socket.getaddrinfo` itself reaches the check AND the connect in one place.
+    """
+    try:
+        infos = socket.getaddrinfo(hostname, port, type=socket.SOCK_STREAM)
+    except Exception:  # noqa: BLE001 — unresolvable: nothing to dial, refused below
+        return ()
+    out: list[str] = []
+    for info in infos:
+        addr = str(info[4][0])
+        if addr not in out:
+            out.append(addr)
+    return tuple(out)
+
+
+def address_is_private(addr: str) -> bool:
+    """`_is_private_host`'s per-address rule, for one address literal.
+
+    Not an address (a name, or junk a resolver handed back) is private: this is asked
+    only of what is about to be dialled, and an answer that cannot be classified is
+    not one to open a socket to.
+    """
+    parsed = _address(addr)
+    if parsed is None:
+        return True
+    return _floored_addr(parsed)
+
+
+def dial_refusal(host: str, addrs) -> str:
+    """Why the address set `addrs`, about to be dialled for `host`, is refused, or "".
+
+    The browser proxy's check (`browser._guard_connect`): it judges the exact tuple
+    the proxy will dial, so the decision and the socket cannot disagree — before
+    #5025 the decision came from `_is_private_host`'s cache and the dial set from
+    `_resolve_addrs`'s, two LRUs that need not evict together.
+    """
+    for addr in addrs or ():
+        if address_is_private(addr):
+            return f'Blocked — private/internal host "{host}" (answers {addr})'
+    return ""
+
+
+def connect_addrs(host: str, port: int, *, loopback_ok: bool = False) -> tuple[str, ...]:
+    """The addresses a pinned connection to `host:port` may dial, judged now.
+
+    Raises `PinnedConnectRefused` (an `httpcore.ConnectError`) when any answer is
+    private, or nothing answers. `loopback_ok` is `http_request`'s local-service
+    allowance, the same text match the lane applies (`http_tools._is_loopback_host`):
+    `localhost`, `127.*`, `::1`. Under it the dial set must be loopback ONLY — the
+    allowance is "the box driving itself", never "a name that also answers the LAN".
+    `localhost` is pinned to the two loopback literals without a lookup, the way
+    `_is_private_host` and the browser lane treat it.
+    """
+    refused = PinnedConnectRefused
+    name = str(host or "").strip().lower()
+    if name.startswith("[") and name.endswith("]"):
+        name = name[1:-1]
+    if not name:
+        raise refused("Blocked — connection with no host")
+    allowance = False
+    if loopback_ok:
+        from agent_mcp.http_tools import _is_loopback_host
+
+        allowance = _is_loopback_host(name)
+    if name == "localhost":
+        if allowance:
+            return ("127.0.0.1", "::1")
+        raise refused(f'Blocked — private/internal host "{host}" at connect')
+    literal = _address(name)
+    addrs = (str(literal),) if literal is not None else _resolve_at_connect(name, port)
+    if not addrs:
+        raise refused(f'Blocked — "{host}" did not resolve at connect')
+    for addr in addrs:
+        parsed = _address(addr)
+        if allowance and parsed is not None and parsed.is_loopback:
+            continue
+        if address_is_private(addr):
+            logger.warning("egress: connect-time refusal %s -> %s (port %s)", host, addr, port)
+            raise refused(f'Blocked — private/internal host "{host}" answered {addr} '
+                          "at connect")
+    return addrs
+
+
+class _PinnedBackend:
+    """httpcore network backend: judge the name's answers, dial one of them by address.
+
+    Wraps the pool's own backend (httpcore's `SyncBackend`), so socket options,
+    timeouts and TLS are httpcore's; only the `host` handed to it changes. Unix
+    sockets are refused: a pinned client has no business on a local socket path.
+    """
+
+    def __init__(self, inner, *, loopback_ok: bool = False):
+        self._inner = inner
+        self._loopback_ok = loopback_ok
+
+    def connect_tcp(self, host, port, timeout=None, local_address=None,
+                    socket_options=None):
+        last: Exception | None = None
+        for addr in connect_addrs(host, port, loopback_ok=self._loopback_ok):
+            try:
+                return self._inner.connect_tcp(addr, port, timeout=timeout,
+                                               local_address=local_address,
+                                               socket_options=socket_options)
+            except (_httpcore.ConnectError, _httpcore.ConnectTimeout) as exc:
+                last = exc
+        raise last or PinnedConnectRefused(f'"{host}" had no address to dial')
+
+    def connect_unix_socket(self, path, timeout=None, socket_options=None):
+        raise PinnedConnectRefused("Blocked — unix socket on a pinned client")
+
+    def sleep(self, seconds: float) -> None:
+        self._inner.sleep(seconds)
+
+
+def pinned_transport(*, verify: bool = True, loopback_ok: bool = False, **kwargs):
+    """An `httpx.HTTPTransport` whose every socket goes through `connect_addrs`.
+
+    Pass it as `transport=` to `make_sync_http_client`; doing so is also what turns
+    env proxies off for that client (see the block comment above). Fails CLOSED when
+    the installed httpcore no longer exposes the seam — an upgrade that moves it must
+    stop the lane, not quietly unpin it (`tests/test_egress_pinned_connect.py` pins
+    httpx 0.28 / httpcore 1.0 having it).
+    """
+    import httpx
+
+    if kwargs.get("proxy") is not None or kwargs.get("uds"):
+        raise ValueError("a pinned transport dials directly: no proxy, no uds")
+    transport = httpx.HTTPTransport(verify=verify, **kwargs)
+    pool = getattr(transport, "_pool", None)
+    if not isinstance(pool, _httpcore.ConnectionPool) or not hasattr(pool, "_network_backend"):
+        raise RuntimeError("httpcore exposes no pool network backend; cannot pin "
+                           "connections, refusing to build an unpinned client")
+    pool._network_backend = _PinnedBackend(pool._network_backend, loopback_ok=loopback_ok)
+    return transport
+
+
+# ── the CGNAT / tailnet floor (#5025) ───────────────────────────────────────
+
+#: RFC 6598 shared address space. Tailscale numbers every tailnet peer from it
+#: (this box is 100.105.113.88), and `ipaddress` calls it neither private nor
+#: global, so `_PRIVATE_ADDR_FLAGS` alone let a fetched page name a tailnet peer —
+#: or this machine by its tailnet address, which bypasses the loopback rules — as
+#: a public destination. The comment above the flags claimed otherwise until
+#: 2026-12-09.
+_SHARED_ADDRESS_SPACE = ipaddress.ip_network("100.64.0.0/10")
+
+
+def _floored_addr(parsed) -> bool:
+    """True when an address object is one no unattended fetch may reach.
+
+    The `_PRIVATE_ADDR_FLAGS` classes, plus the shared (CGNAT/tailnet) range, and
+    the same answer for an IPv4-mapped IPv6 spelling (`::ffff:100.64.0.1`,
+    `::ffff:10.0.0.1`), which would otherwise be judged by IPv6 rules.
+    """
+    if any(getattr(parsed, flag, False) for flag in _PRIVATE_ADDR_FLAGS):
+        return True
+    mapped = getattr(parsed, "ipv4_mapped", None)
+    if mapped is not None:
+        return _floored_addr(mapped)
+    return parsed.version == 4 and parsed in _SHARED_ADDRESS_SPACE

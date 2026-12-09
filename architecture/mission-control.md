@@ -538,7 +538,8 @@ on, allow the machine itself. Loopback stays reachable because the agent
 browses Lloyd's own dashboard, and an injected prompt that wants loopback
 holds Bash already; the LAN is what this closes — the router, the NAS, the
 printer. The check is on **resolved** addresses (`_resolve_addrs`,
-`lru_cache`d, which also blunts DNS rebinding by holding the first answer), so
+`lru_cache`d, which also blunts DNS rebinding by holding the first answer, and
+the proxy dials exactly the tuple `egress.dial_refusal` judged — #5025), so
 `2130706433`, `0x7f000001` and `::ffff:127.0.0.1` are classified the way
 `getaddrinfo` — and Chromium — sees them (all 127.0.0.1), which is every
 encoding that beat the old regex list, and a name like `router.local` is
