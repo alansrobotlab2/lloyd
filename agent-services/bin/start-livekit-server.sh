@@ -55,8 +55,20 @@ fi
 # when the tailnet reassigned the address at the 08-22 box migration.
 # Prefer the Tailscale IPv4 (all clients reach the host there); fall back to
 # the default-route address so local voice still works with tailscale down.
+# At boot supervisord can start this before the network is up: with neither
+# address yet the script used to exit 1, supervisord spent its 3 retries in
+# seconds, and voice stayed FATAL until someone noticed (2026-12-09 reboot). The
+# LAN route also tends to come up before tailscale, and binding to it would break
+# every tailnet client silently — so WAIT for the tailscale address, up to
+# LIVEKIT_IP_WAIT_S (default 120), and fall back to the LAN address only after.
 if [[ -z "${LIVEKIT_NODE_IP:-}" ]]; then
-    LIVEKIT_NODE_IP="$(tailscale ip -4 2>/dev/null | head -n1 | tr -d '[:space:]')"
+    _deadline=$(( $(date +%s) + ${LIVEKIT_IP_WAIT_S:-120} ))
+    while :; do
+        LIVEKIT_NODE_IP="$(tailscale ip -4 2>/dev/null | head -n1 | tr -d '[:space:]')"
+        [[ -n "$LIVEKIT_NODE_IP" || $(date +%s) -ge $_deadline ]] && break
+        sleep 2
+    done
+    [[ -z "$LIVEKIT_NODE_IP" ]] && echo "[start-livekit-server] no tailscale ip after ${LIVEKIT_IP_WAIT_S:-120}s; trying the LAN route" >&2
 fi
 if [[ -z "$LIVEKIT_NODE_IP" ]]; then
     LIVEKIT_NODE_IP="$(ip route get 1.1.1.1 2>/dev/null \

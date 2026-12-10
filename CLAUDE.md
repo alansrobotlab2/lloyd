@@ -654,8 +654,8 @@ One SQLite queue drained by `workers.slots` asyncio workers inside the backend
 
 What Lloyd does *for Alan* (`architecture/assistant.md`, one section each):
 - **Reaching Alan unprompted goes through `app.delivery.deliver()` only** —
-  desk (guardian `announce`), phone (ntfy, absent until `guardian.push.ntfy` is
-  set), next-session note; chosen by urgency and coarse presence, journaled.
+  phone/Watch first once his app registers (APNs, `app/phone_push.py`; ntfy only
+  as fallback), desk (guardian `announce`), next-session note; journaled.
   Blocks: call it off the event loop. `LLOYD_DELIVERY=0` in every test.
 - Reminders and calendar/mail triggers fire from a backend loop
   (`app/assistant_loop.py`), **not** the worker pool, which pauses for landings.

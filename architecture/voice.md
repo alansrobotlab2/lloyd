@@ -153,7 +153,9 @@ on advertising an address the machine no longer owned.
 
 So `agent-services/conf/livekit.yaml` carries `node_ip: ${LIVEKIT_NODE_IP}` and
 `start-livekit-server.sh` resolves it at every boot — `tailscale ip -4` first,
-the default-route source address as a fallback — then renders the template
+waited for up to `LIVEKIT_IP_WAIT_S` (120 s) because supervisord can start it before
+the network is up (the 2026-12-09 reboot left it FATAL), and only then the
+default-route source address as a fallback — then renders the template
 through `envsubst` into `livekit.yaml.runtime` (chmod 600, gitignored) and
 execs the binary against that. It downloads the binary itself on first run
 (`LIVEKIT_VERSION`, currently 1.11.0, to `~/.local/bin/livekit-server`).

@@ -1,0 +1,269 @@
+<title>Flash-Next vs Qwen4 on the RTX 6000</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: one reading column, a bench report. Verdict first, then coding, then engine speed, then the full table. */
+:root {
+  --bg: #f6f7f9; --surface: #ffffff; --fg: #171a1f; --muted: #5d6470; --rule: #e1e4ea; --grid: #eceef2;
+  --s1: #257de0; --s2: #f47230; --s1-soft: #cfe2f8; --s2-soft: #fbd9c6;
+  --sans: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #14161a; --surface: #1c1f24; --fg: #eceef1; --muted: #9aa1ad; --rule: #2e333b; --grid: #272b32;
+  --s1: #338ced; --s2: #e76624; --s1-soft: #1f3a5c; --s2-soft: #5a2f18; color-scheme: dark } }
+:root[data-theme="dark"] {
+  --bg: #14161a; --surface: #1c1f24; --fg: #eceef1; --muted: #9aa1ad; --rule: #2e333b; --grid: #272b32;
+  --s1: #338ced; --s2: #e76624; --s1-soft: #1f3a5c; --s2-soft: #5a2f18; color-scheme: dark }
+body { background: var(--bg); color: var(--fg); font-family: var(--sans); font-size: 15px; line-height: 1.55;
+  padding-block: 40px 64px; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+main { max-width: 860px; margin: 0 auto; display: flex; flex-direction: column; gap: 36px; }
+h1 { font-size: 28px; font-weight: 600; line-height: 1.2; margin: 0; text-wrap: balance; letter-spacing: -0.01em; }
+h2 { font-size: 19px; font-weight: 600; margin: 0; text-wrap: balance; }
+h3 { font-size: 14px; font-weight: 600; margin: 0; }
+p { margin: 0; max-width: 68ch; }
+.kicker { font-family: var(--mono); font-size: 12px; color: var(--muted); letter-spacing: 0.04em; text-transform: uppercase; }
+.sub { color: var(--muted); font-size: 13.5px; }
+header, section { display: flex; flex-direction: column; gap: 14px; }
+.verdict { display: flex; flex-direction: column; gap: 8px; margin: 0; padding: 0 0 0 18px; max-width: 70ch; }
+.verdict li { padding-left: 2px; }
+.panel { background: var(--surface); border: 1px solid var(--rule); border-radius: 6px; padding: 18px; display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.legend { display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 13px; color: var(--muted); }
+.legend span { display: inline-flex; align-items: center; gap: 7px; }
+.sw { width: 12px; height: 12px; border-radius: 3px; display: inline-block; }
+.grid3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+.grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+@media (max-width: 720px) { .grid3, .grid2 { grid-template-columns: 1fr; } }
+svg { display: block; width: 100%; height: auto; overflow: visible; }
+svg text { font-family: var(--sans); fill: var(--fg); font-size: 12.5px; }
+svg text.m { fill: var(--muted); }
+svg text.v { font-family: var(--mono); font-size: 12px; font-variant-numeric: tabular-nums; }
+.hit { fill: transparent; cursor: default; }
+.tablewrap { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-size: 13px; font-variant-numeric: tabular-nums; }
+th, td { text-align: right; padding: 7px 10px; border-bottom: 1px solid var(--rule); white-space: nowrap; }
+th { font-weight: 500; color: var(--muted); font-size: 12px; }
+th:first-child, td:first-child, th:nth-child(2), td:nth-child(2) { text-align: left; }
+td.num { font-family: var(--mono); font-size: 12.5px; }
+tbody tr.gap td { border-top: 2px solid var(--rule); }
+#tip { position: fixed; pointer-events: none; background: var(--fg); color: var(--bg); font-size: 12.5px; line-height: 1.45;
+  padding: 7px 10px; border-radius: 5px; max-width: 260px; z-index: 20; }
+.notes { display: flex; flex-direction: column; gap: 8px; margin: 0; padding-left: 18px; color: var(--muted); font-size: 13.5px; max-width: 72ch; }
+.facts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0; border-top: 1px solid var(--rule); }
+.facts div { padding: 12px 12px 12px 0; border-bottom: 1px solid var(--rule); display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.facts b { font-family: var(--mono); font-weight: 500; font-size: 17px; }
+.facts span { font-size: 12.5px; color: var(--muted); }
+@media (max-width: 720px) { .facts { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+</style>
+
+<main>
+<header>
+  <div class="kicker">Overnight bench · RTX PRO 6000 · 8–9 Dec 2026</div>
+  <h1>Flash-Next codes better. Qwen4 FP8 runs faster.</h1>
+  <p class="sub">Qwen3.8-Flash-Next (NVFP4, production settings) against Qwen4-35B-A3B (official FP8), each served alone on the same card with vLLM, at every reasoning level each model offers.</p>
+  <ul class="verdict" id="verdict"></ul>
+</header>
+
+<section>
+  <h2>Coding: LiveCodeBench v6, 175 problems</h2>
+  <p class="sub">Problems solved on the first attempt, hidden tests. Where an arm ran twice the bar is the mean and both runs are in the table. Flash-Next's published score on this benchmark is 91.9%.</p>
+  <div class="panel">
+    <div class="legend"><span><i class="sw" style="background:var(--s1)"></i>Flash-Next</span><span><i class="sw" style="background:var(--s2)"></i>Qwen4 FP8</span></div>
+    <div id="c-total"></div>
+  </div>
+  <h3>By difficulty</h3>
+  <div class="grid3">
+    <div class="panel"><h3>Easy <span class="sub">of 43</span></h3><div id="c-easy"></div></div>
+    <div class="panel"><h3>Medium <span class="sub">of 52</span></h3><div id="c-medium"></div></div>
+    <div class="panel"><h3>Hard <span class="sub">of 80</span></h3><div id="c-hard"></div></div>
+  </div>
+</section>
+
+<section>
+  <h2>What the reasoning costs</h2>
+  <p class="sub">Output tokens per problem, reasoning included. The mean is what the card actually spends; the median shows the typical problem.</p>
+  <div class="grid2">
+    <div class="panel"><h3>Mean tokens per problem</h3><div id="c-mean"></div></div>
+    <div class="panel"><h3>Minutes for all 175 problems <span class="sub">8 at a time</span></h3><div id="c-wall"></div></div>
+  </div>
+</section>
+
+<section>
+  <h2>Engine speed on the same card</h2>
+  <p class="sub">Short prose generations with nothing else on the card. Both engines run 8 requests at once and queue the rest; both draft 3 tokens ahead.</p>
+  <div class="panel">
+    <h3>Total tokens per second by simultaneous requests</h3>
+    <div class="legend"><span><i class="sw" style="background:var(--s1)"></i>Flash-Next</span><span><i class="sw" style="background:var(--s2)"></i>Qwen4 FP8</span></div>
+    <div id="c-sweep"></div>
+  </div>
+  <div class="grid3">
+    <div class="panel"><h3>Single stream <span class="sub">tok/s</span></h3><div id="c-single"></div></div>
+    <div class="panel"><h3>Reading a cold prompt <span class="sub">tok/s</span></h3><div id="c-prefill"></div></div>
+    <div class="panel"><h3>First token, 254K-token prompt <span class="sub">seconds</span></h3><div id="c-ttft"></div></div>
+  </div>
+  <div class="facts" id="facts"></div>
+</section>
+
+<section>
+  <h2>Every arm</h2>
+  <div class="panel"><div class="tablewrap"><table id="tbl"></table></div></div>
+</section>
+
+<section>
+  <h2>How to read this</h2>
+  <ul class="notes" id="notes"></ul>
+</section>
+</main>
+<div id="tip" hidden></div>
+
+<script>
+const D = /*DATA*/null;
+const COL = { "Flash-Next": "var(--s1)", "Qwen4 FP8": "var(--s2)" };
+const NS = "http://www.w3.org/2000/svg";
+const tip = document.getElementById("tip");
+const fmt = n => n == null ? "–" : Math.round(n).toLocaleString("en-US");
+function el(tag, attrs, parent, text) {
+  const e = document.createElementNS(NS, tag);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  if (text != null) e.textContent = text;
+  if (parent) parent.appendChild(e);
+  return e;
+}
+function hover(node, html) {
+  node.addEventListener("pointermove", ev => {
+    tip.innerHTML = html; tip.hidden = false;
+    const w = tip.offsetWidth, x = Math.min(window.innerWidth - w - 8, ev.clientX + 14);
+    tip.style.left = Math.max(8, x) + "px"; tip.style.top = (ev.clientY + 16) + "px";
+  });
+  node.addEventListener("pointerleave", () => { tip.hidden = true; });
+}
+const mean = (a, k) => a.runs.reduce((s, r) => s + r[k], 0) / a.runs.length;
+const pair = (a, k) => a.runs.map(r => fmt(r[k])).join(" and ");
+
+// Horizontal bars: rows = [{label, model, value, text, tipHtml}], grouped by a gap when the model changes.
+function hbars(id, rows, max, opts = {}) {
+  const W = opts.w || 800, lab = opts.lab ?? 150, right = opts.right ?? 70, bh = 16, step = 28, gapG = 12;
+  let y = 6; const ys = [];
+  rows.forEach((r, i) => { if (i && rows[i - 1].model !== r.model) y += gapG; ys.push(y); y += step; });
+  const Hh = y + (opts.axis ? 22 : 2);
+  const svg = el("svg", { viewBox: `0 0 ${W} ${Hh}`, role: "img", "aria-label": opts.aria || "" }, document.getElementById(id));
+  const x0 = lab, x1 = W - right, sx = v => x0 + (x1 - x0) * v / max;
+  (opts.ticks || []).forEach(t => {
+    el("line", { x1: sx(t), x2: sx(t), y1: 0, y2: y - 4, stroke: "var(--grid)", "stroke-width": 1 }, svg);
+    if (opts.axis) el("text", { x: sx(t), y: y + 12, "text-anchor": "middle", class: "m" }, svg, opts.tickFmt ? opts.tickFmt(t) : fmt(t));
+  });
+  if (opts.ref) {
+    el("line", { x1: sx(opts.ref.v), x2: sx(opts.ref.v), y1: ys[0] - 4, y2: ys[0] + bh + 4, stroke: "var(--fg)", "stroke-width": 1.5 }, svg);
+  }
+  rows.forEach((r, i) => {
+    const yy = ys[i], w = Math.max(2, sx(r.value) - x0);
+    el("text", { x: x0 - 10, y: yy + bh / 2 + 4, "text-anchor": "end" }, svg, r.label);
+    el("path", { d: `M${x0},${yy} h${w - 4} a4,4 0 0 1 4,4 v${bh - 8} a4,4 0 0 1 -4,4 h${-(w - 4)} z`, fill: COL[r.model] }, svg);
+    el("text", { x: x0 + w + 8, y: yy + bh / 2 + 4, class: "v" }, svg, r.text);
+    hover(el("rect", { x: 0, y: yy - 6, width: W, height: step, class: "hit" }, svg), r.tip);
+  });
+  el("line", { x1: x0, x2: x0, y1: 0, y2: y - 4, stroke: "var(--rule)", "stroke-width": 1 }, svg);
+}
+
+const A = D.arms;
+const name = a => `${a.model} · ${a.level}`;
+const runNote = a => a.runs.length > 1 ? ` (two runs: ${pair(a, "pass")})` : "";
+function codeRows(key, total, short) {
+  return A.map(a => {
+    const v = mean(a, key), n = a.runs[0].n, part = n < 175 && key === "pass";
+    return { label: short ? a.level : name(a), model: a.model, value: v,
+      text: short ? fmt(v) : `${Number.isInteger(v) ? v : v.toFixed(1)}${part ? " of " + n + " so far" : ""}  ${(100 * v / (key === "pass" ? n : total)).toFixed(0)}%`,
+      tip: `<b>${name(a)}</b><br>${pair(a, key)} of ${key === "pass" ? n : total} solved${a.runs.length > 1 ? " (two runs)" : ""}` };
+  });
+}
+hbars("c-total", codeRows("pass", 175), 175, { ticks: [0, 35, 70, 105, 140, 175], axis: true, right: 90, lab: 150,
+  ref: null, aria: "Problems solved of 175 by model and reasoning level" });
+["easy", "medium", "hard"].forEach((k, i) => hbars("c-" + k, codeRows(k, [43, 52, 80][i], true), [43, 52, 80][i],
+  { w: 260, lab: 58, right: 30, aria: k + " problems solved" }));
+
+hbars("c-mean", A.map(a => ({ label: name(a), model: a.model, value: mean(a, "mean"), text: fmt(mean(a, "mean")),
+  tip: `<b>${name(a)}</b><br>mean ${pair(a, "mean")} tokens<br>median ${pair(a, "p50")}<br>longest ${pair(a, "max")}` })),
+  40000, { w: 400, lab: 132, right: 50, ticks: [0, 10000, 20000, 30000, 40000], axis: true, tickFmt: t => t / 1000 + "K" });
+const wallArms = A.filter(a => a.runs.some(r => r.wall));
+hbars("c-wall", wallArms.map(a => { const w = a.runs.filter(r => r.wall).map(r => r.wall / 60), v = w.reduce((s, x) => s + x, 0) / w.length;
+  return { label: name(a), model: a.model, value: v, text: fmt(v), tip: `<b>${name(a)}</b><br>${w.map(x => fmt(x)).join(" and ")} minutes for 175 problems, 8 at a time` }; }),
+  180, { w: 400, lab: 132, right: 50, ticks: [0, 60, 120, 180], axis: true });
+
+// Throughput vs concurrency: two lines on ordinal x.
+(function () {
+  const W = 800, Hh = 280, x0 = 56, x1 = W - 120, y0 = 236, y1 = 16, max = 1200;
+  const svg = el("svg", { viewBox: `0 0 ${W} ${Hh}`, role: "img", "aria-label": "Aggregate tokens per second by concurrency" }, document.getElementById("c-sweep"));
+  const cs = D.speed["Flash-Next"].sweep.map(r => r.conc);
+  const sx = i => x0 + (x1 - x0) * i / (cs.length - 1), sy = v => y0 - (y0 - y1) * v / max;
+  [0, 300, 600, 900, 1200].forEach(t => {
+    el("line", { x1: x0, x2: x1, y1: sy(t), y2: sy(t), stroke: "var(--grid)", "stroke-width": 1 }, svg);
+    el("text", { x: x0 - 8, y: sy(t) + 4, "text-anchor": "end", class: "m" }, svg, fmt(t));
+  });
+  cs.forEach((c, i) => el("text", { x: sx(i), y: y0 + 18, "text-anchor": "middle", class: "m" }, svg, c));
+  el("text", { x: (x0 + x1) / 2, y: y0 + 38, "text-anchor": "middle", class: "m" }, svg, "simultaneous requests (8 run, the rest wait)");
+  for (const m of Object.keys(D.speed)) {
+    const s = D.speed[m].sweep;
+    el("path", { d: s.map((r, i) => (i ? "L" : "M") + sx(i) + "," + sy(r.agg_tps)).join(" "), fill: "none", stroke: COL[m], "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" }, svg);
+    s.forEach((r, i) => {
+      el("circle", { cx: sx(i), cy: sy(r.agg_tps), r: 4.5, fill: COL[m], stroke: "var(--surface)", "stroke-width": 2 }, svg);
+    });
+    const last = s[s.length - 1];
+    el("text", { x: x1 + 12, y: sy(last.agg_tps) + 4 }, svg, m);
+    el("text", { x: x1 + 12, y: sy(last.agg_tps) + 19, class: "v m" }, svg, fmt(last.agg_tps) + " tok/s");
+  }
+  cs.forEach((c, i) => {
+    const rows = Object.keys(D.speed).map(m => { const r = D.speed[m].sweep[i];
+      return `${m}: <b>${fmt(r.agg_tps)}</b> tok/s total, ${fmt(r.stream_tps)} per stream, first token ${r.ttft_mean_s.toFixed(2)} s`; }).join("<br>");
+    const bw = (x1 - x0) / (cs.length - 1);
+    hover(el("rect", { x: sx(i) - bw / 2, y: y1, width: bw, height: y0 - y1, class: "hit" }, svg), `<b>${c} at once</b><br>${rows}`);
+  });
+})();
+const two = (id, f, max, unit) => hbars(id, Object.keys(D.speed).map(m => ({ label: m, model: m, value: f(D.speed[m]),
+  text: typeof f(D.speed[m]) === "number" && f(D.speed[m]) < 100 ? f(D.speed[m]).toFixed(1) : fmt(f(D.speed[m])), tip: `<b>${m}</b><br>${fmt(f(D.speed[m]) * 10) / 10} ${unit}` })),
+  max, { w: 260, lab: 84, right: 52 });
+const single = s => Math.max(...s.sweep.filter(r => r.conc === 1).map(r => r.stream_tps));
+two("c-single", single, 300, "tok/s, one request");
+two("c-prefill", s => s.prefill_tps, 27000, "prompt tok/s, cold");
+two("c-ttft", s => s.ttft_254k, 20, "seconds to first token");
+
+const F = D.speed["Flash-Next"], Q = D.speed["Qwen4 FP8"];
+document.getElementById("facts").innerHTML = [
+  ["262,144", "context limit, both engines"],
+  ["8", "requests run at once, both"],
+  [fmt(F.kv_tokens / 1000) + "K", "Flash-Next cache pool, tokens"],
+  [(Q.kv_tokens / 1e6).toFixed(2) + "M", "Qwen4 FP8 cache pool, tokens"],
+].map(([b, s]) => `<div><b>${b}</b><span>${s}</span></div>`).join("");
+
+// Table
+const head = ["Model", "Reasoning", "Solved", "Easy /43", "Medium /52", "Hard /80", "Median tok", "Mean tok", "Hit 200K cap", "Minutes"];
+let h = "<thead><tr>" + head.map(x => `<th>${x}</th>`).join("") + "</tr></thead><tbody>", prev = "";
+A.forEach(a => a.runs.forEach((r, i) => {
+  h += `<tr class="${prev && prev !== a.model ? "gap" : ""}"><td>${a.model}</td><td>${a.level}${a.runs.length > 1 ? ", run " + (i + 1) : ""}</td>` +
+    `<td class="num">${r.pass}/${r.n}</td><td class="num">${r.easy}</td><td class="num">${r.medium}</td><td class="num">${r.hard}</td>` +
+    `<td class="num">${fmt(r.p50)}</td><td class="num">${fmt(r.mean)}</td><td class="num">${r.cut}</td><td class="num">${r.wall ? fmt(r.wall / 60) : "–"}</td></tr>`;
+  prev = a.model;
+}));
+document.getElementById("tbl").innerHTML = h + "</tbody>";
+
+// Verdict, computed from the data
+const get = (m, l) => A.find(a => a.model === m && a.level === l);
+const fx = get("Flash-Next", "xhigh"), qb = A.filter(a => a.model === "Qwen4 FP8").sort((a, b) => mean(b, "pass") - mean(a, "pass"))[0];
+const qoff = get("Qwen4 FP8", "off"), foff = get("Flash-Next", "off"), fmed = get("Flash-Next", "medium"), flow = get("Flash-Next", "low");
+const pct = a => (100 * mean(a, "pass") / a.runs[0].n).toFixed(0) + "%";
+const v = [
+  `<b>Coding:</b> Flash-Next at xhigh solves ${pct(fx)} of the problems (${pair(fx, "pass")} of 175 across two runs). Qwen4's best level, ${qb.level}, solves ${pct(qb)} (${pair(qb, "pass")}). The gap is on hard problems: ${pair(fx, "hard")} of 80 against ${pair(qb, "hard")}.`,
+  `<b>Reasoning level on Flash-Next is a real dial:</b> ${pct(foff)} off, ${pct(flow)} low${fmed ? ", " + pct(fmed) + " medium" : ""}, ${pct(fx)} xhigh.`,
+  `<b>On Qwen4 it is closer to a switch:</b> low, high and xhigh all land between 118 and 128, and with reasoning off it drops to ${pair(qoff, "pass")}.`,
+  `<b>Speed:</b> Qwen4 FP8 is the faster engine on this card: ${fmt(single(Q))} tok/s single stream against ${fmt(single(F))}, and it reads a cold prompt at ${fmt(Q.prefill_tps / 1000)}K tok/s against ${fmt(F.prefill_tps / 1000)}K.`,
+];
+document.getElementById("verdict").innerHTML = v.map(x => `<li>${x}</li>`).join("");
+document.getElementById("notes").innerHTML = [
+  "Run-to-run noise is about 2 to 5 problems, measured by running Flash-Next xhigh and off twice. Differences smaller than that mean nothing.",
+  "Qwen4 varies much more from run to run than Flash-Next. Across its three reasoning-on runs it solved 152 different problems at least once but only 91 in all three; Flash-Next's two xhigh runs agreed on 169 of 175.",
+  "Qwen4 sometimes reasons without stopping: 11 answers at high and at xhigh, and 6 at low, reached the 200,000-token cap with no code. Flash-Next reached it once in 1,050 answers, at medium.",
+  "Sampling follows the model cards: temperature 1.0, top-p 0.95, top-k 20 with reasoning on, and 0.7, 0.8, 20 with presence penalty 1.5 with it off. No thinking budget, as the cards advise.",
+  "The two models name their levels differently. Flash-Next offers low, medium and xhigh; Qwen4 offers low, high and xhigh.",
+  "The problems date from January to April 2025, so either model may have seen some of them in training. Qwen4 has no published score on this benchmark to compare against.",
+  "The Qwen4 run on the 24 GB card was dropped from this report.",
+].map(x => `<li>${x}</li>`).join("");
+</script>
