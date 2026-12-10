@@ -954,9 +954,30 @@ _LLOYD_PATH = re.compile(r"(?<![\w/.~-])(?:~|/home/[A-Za-z0-9_.-]+)/lloyd/([A-Za
 _OBSIDIAN_PATH = re.compile(r"(?<![\w/.~-])(?:~|/home/[A-Za-z0-9_.-]+)/obsidian/([A-Za-z0-9_.\-/*]+)")
 _FENCE_BLOCK = re.compile(r"```[^\n]*\n(.*?)```", re.S)
 BACKTICKED = re.compile(r"`([^`\n]+)`")
-# A .py path inside a fenced command block: prose is conservative, but a
-# command block that names a script means "run this script".
-_PY_IN_COMMAND = re.compile(r"(?:^|[\s/])((?:eval|app|tests|scripts)/[A-Za-z0-9_./-]+\.py)")
+# A .py path inside a command block: prose is conservative, but a command block
+# that names a script means "run this script". Two arms, because the two kinds of
+# operand claim a different root and so need different proof of it.
+#
+#: An `app/`, `tests/` or `eval/` script: a root the checkout alone has, so the
+#: BLOCK still has to say `~/lloyd` (`_command_block_roots`) — a block teaching a
+#: generic `pytest tests/test_auth.py` is not a claim about this tree. A `/` may
+#: precede the operand, because `~/lloyd/app/x.py` is one path the whole way down
+#: and its tail names a real checkout file.
+_REPO_SOURCE_IN_COMMAND = re.compile(r"(?:^|[\s/])((?:eval|app|tests)/[A-Za-z0-9_./-]+\.py)")
+#: A skill-local script: `python scripts/thumbnail.py` resolves inside the skill's
+#: own folder (`SKILL_LOCAL_PREFIXES`), the same way `powerpoint/scripts/office/
+#: soffice.py` does, so the operand itself carries the root and the block needs no
+#: `~/lloyd`. Token-start anchoring is what keeps that from reading a path
+#: COMPONENT as an operand: the match may begin a line or follow whitespace, a
+#: quote or a backtick, never another segment. `/home/u/lloyd/skills/x/scripts/
+#: gone.py` is one path rooted in `skills/x/`, and a row for `scripts/gone.py`
+#: would accuse the skill folder of a script it never named. Measured on the live
+#: corpus (2026-12-10, 414 docs): 13 marker-free fences carry such a component and
+#: name NO token-start operand, so without the anchor all 13 are admitted and one
+#: row that resolves nowhere is filed — `scripts/jupyter_live_kernel.py`, cut out of
+#: `skills/jupyter-live-kernel/SKILL.md`'s `$HOME/…/scripts/jupyter_live_kernel.py`,
+#: which would redden the unmarked corpus node for a path no doc cited.
+_SKILL_LOCAL_IN_COMMAND = re.compile(r"(?:^|[\s'\"`])(scripts/[A-Za-z0-9_./-]+\.py)")
 
 #: Where a document says it WRITES a path: a shell redirection, an output flag, or
 #: an explicit `mkdir`. Read by `_declared_outputs`, which is what tells a path a
@@ -1309,8 +1330,11 @@ def _named_paths(body: str, skill_dir: Path | None) -> set[tuple[str, str]]:
 
     Three syntactic shapes only, all of them unambiguous about their root: a
     `~/lloyd/…` or `~/obsidian/…` reference anywhere; a backticked
-    repo-source-shaped token; and a `.py` path inside a fenced command block.
-    A bare relative word (`app/config.py`) is not scanned — it is prose too
+    repo-source-shaped token; and a `.py` operand inside a command block. The
+    third comes in two arms (`_REPO_SOURCE_IN_COMMAND`,
+    `_SKILL_LOCAL_IN_COMMAND`): a checkout-rooted operand still needs the block to
+    say `~/lloyd`, a skill-local `scripts/…` one states its own root and does not.
+    A bare relative word (`app/config.py`) in prose is not scanned — it is prose too
     often to be a check, and the whole reason this test is worth writing is
     that the check has no false positives to trade away.
     """
@@ -1331,31 +1355,69 @@ def _named_paths(body: str, skill_dir: Path | None) -> set[tuple[str, str]]:
             continue
         if core.startswith(CHECKOUT_PREFIXES) or core.startswith(SKILL_LOCAL_PREFIXES):
             out.add(("repo", core))
-    for block in _command_blocks(body):
-        for m in _PY_IN_COMMAND.finditer(block):
+    for block, repo_scoped in _command_block_roots(body):
+        for m in _SKILL_LOCAL_IN_COMMAND.finditer(block):
             out.add(("repo", m.group(1)))
+        if repo_scoped:
+            for m in _REPO_SOURCE_IN_COMMAND.finditer(block):
+                out.add(("repo", m.group(1)))
     return out
 
 
 def _command_blocks(body: str) -> list[str]:
-    """Command blocks a run is meant to copy: fenced, or markdown-indented, and
-    only when the block says `~/lloyd` — which is what makes a root claim
-    unambiguous instead of a teaching example. The shape task #85 actually used
-    was the indented one, so a scanner that read only fences would have passed
-    the four phantom nights.
+    """Command blocks a run is meant to copy: fenced, or markdown-indented.
+
+    Just the blocks; `_command_block_roots` is the same scan with each block's
+    root claim attached, and is what `_named_paths` reads.
     """
-    blocks = [b for b in _FENCE_BLOCK.findall(body) if "~/lloyd" in b]
+    return [block for block, _scoped in _command_block_roots(body)]
+
+
+def _command_block_roots(body: str) -> list[tuple[str, bool]]:
+    """(block, may_name_checkout_operands) for each command block a run copies.
+
+    A block has to say what tree it lives in, or name an operand whose root it
+    carries. For a fence that used to mean one literal: `~/lloyd` in the block,
+    which is what makes a root claim unambiguous instead of a teaching example.
+    It still means that for a checkout-rooted operand — `app/`, `tests/`,
+    `eval/` exist only in the checkout, so a fence without the marker is a
+    generic `pytest tests/test_auth.py` and stays unread. It no longer means
+    that for a `scripts/…` operand, because that root is the SKILL's own folder
+    (`SKILL_LOCAL_PREFIXES`), which no marker could have claimed: a skill telling
+    a run to `python scripts/thumbnail.py deck.pptx` is describing its own
+    directory, and the fence that says it is exactly the instruction #85's run
+    followed. Requiring the marker there hid two dead cites in one skill body and
+    left 16 fenced blocks across the corpus unread (#4991).
+
+    The second element is the marker, not a property of the operand: an
+    indented block has never needed it (`True` unconditionally, as before — the
+    shape task #85 actually used was the indented one, and a scanner reading only
+    fences passed the four phantom nights), and a fence that carries it is read
+    for both arms exactly as it was. A marker-free fence is read for the
+    skill-local arm only, so widening the door does not smuggle in the operands
+    the marker exists to proof.
+
+    Admission and extraction share `_SKILL_LOCAL_IN_COMMAND`, so a fence earns
+    its way in by naming an operand that arm would actually return: no block is
+    admitted that yields nothing, and a `scripts/…` that is only a path COMPONENT
+    neither admits a block nor becomes a row.
+    """
+    out: list[tuple[str, bool]] = []
+    for block in _FENCE_BLOCK.findall(body):
+        marked = "~/lloyd" in block
+        if marked or _SKILL_LOCAL_IN_COMMAND.search(block):
+            out.append((block, marked))
     cur: list[str] = []
     for line in _FENCE_BLOCK.sub("", body).splitlines():
         if re.match(r"^[ \t]{4,}\S", line) or (cur and not line.strip()):
             cur.append(line)
             continue
         if cur:
-            blocks.append("\n".join(cur))
+            out.append(("\n".join(cur), True))
             cur = []
     if cur:
-        blocks.append("\n".join(cur))
-    return blocks
+        out.append(("\n".join(cur), True))
+    return out
 
 
 #: One batched `git check-ignore` per scan. Like `_DIRTY_CACHE` this is reached
@@ -3945,3 +4007,264 @@ def test_the_published_maxima_cadence_def_and_skill_say_what_the_recorder_does()
         "no fenced step verifies the journal with `wc -l` plus `tail -1` on "
         f"{_PROBE_JOURNAL}, which is clause 4's whole point: the exit code cannot tell a "
         "landed red row from a run that died before the append")
+
+
+# ── #5071 — a fence may claim the SKILL's own root without saying ~/lloyd ──────
+#
+# `_command_block_roots` admitted a fenced block only when the literal `~/lloyd`
+# appeared inside it. A skill telling a run `python scripts/thumbnail.py
+# presentation.pptx` never writes that, because the tree it names is its own
+# folder — so every such fence was invisible to the path fence, including two dead
+# cites in one skill body (#4991) and 16 fenced blocks across the corpus. These
+# nodes are the widening's boundary and its teeth: the door (clause 1), the recall
+# it buys (clause 2), the two exclusions that keep it a rule instead of a sweep
+# (clauses 3 and 4), and the corpus verdict it must not move (clause 5).
+
+#: One ```bash``` fence holding `cmd`, optionally with the marker on its own line.
+#: The marker is bare — `cd ~/lloyd`, no trailing slash — so `_LLOYD_PATH` claims
+#: nothing and any row the body yields came from the command-block arm alone.
+def _fenced(cmd: str, *, marker: bool = False) -> str:
+    head = "cd ~/lloyd\n" if marker else ""
+    return f"## Step\n\n```bash\n{head}{cmd}\n```\n"
+
+
+#: The fence at `skills/powerpoint/SKILL.md:43-52` in the revision BEFORE
+#: `ad2e55cfd` (`git -C ~/obsidian show ad2e55cfd^:skills/powerpoint/SKILL.md`),
+#: transcribed rather than shelled out for. #4991's own vault round deleted both
+#: cites from the live file, so history holds the only copy of this shape — and a
+#: test that asks git for a pre-image goes quietly red the day that pre-image is
+#: rewritten or pruned, taking the recall with it for a reason nothing reports.
+_PP_READING_FENCE = """## Reading Content
+
+```bash
+# Text extraction
+python -m markitdown presentation.pptx
+
+# Visual overview
+python scripts/thumbnail.py presentation.pptx
+
+# Raw XML
+python scripts/office/unpack.py presentation.pptx unpacked/
+```
+"""
+
+#: `skills/powerpoint/qa.md:64-67` of that same pre-image, transcribed. This is the
+#: fence under the one cite the old scanner DID see: `scripts/office/soffice.py`
+#: reached a row only because prose backticked it at `SKILL.md:110`, which is why
+#: #4991 read as half-caught rather than wholly unseen.
+_QA_CONVERT_FENCE = """## Converting to Images
+
+Convert presentations to individual slide images for visual inspection:
+
+```bash
+python scripts/office/soffice.py --headless --convert-to pdf output.pptx
+pdftoppm -jpeg -r 150 output.pdf slide
+```
+"""
+
+
+@pytest.mark.parametrize("cmd, operand, admitted", [
+    pytest.param("python scripts/thumbnail.py deck.pptx", "scripts/thumbnail.py", True,
+                 id="skill_local_at_token_start"),
+    pytest.param("`.venvs/lloyd/bin/python scripts/x.py`", "scripts/x.py", True,
+                 id="skill_local_after_a_backtick"),
+    pytest.param('python "scripts/x.py" --once', "scripts/x.py", True,
+                 id="skill_local_after_a_quote"),
+    pytest.param("pytest tests/test_auth.py -q", "tests/test_auth.py", False,
+                 id="tests_operand_only"),
+    pytest.param("python app/memory.py --rebuild", "app/memory.py", False,
+                 id="app_operand_only"),
+    pytest.param("python eval/grade.py --all", "eval/grade.py", False,
+                 id="eval_operand_only"),
+])
+def test_a_fence_is_admitted_by_a_skill_local_operand_and_by_no_other(cmd, operand, admitted):
+    """Clause 1: the marker's job was to make a block's root unambiguous, and a
+    `scripts/…` operand already does that (the skill's own folder, per
+    `SKILL_LOCAL_PREFIXES`) while an `app/`, `tests/` or `eval/` operand never can.
+
+    Every shape is read twice — without the marker and with it. A node that checked
+    only the unmarked half would also go green if the arm stopped reading fences at
+    all, so the marked half is the denominator: with the marker every operand
+    yields its row, which is the marker doing precisely what it always did.
+    """
+    body = _fenced(cmd)
+    blocks = _command_blocks(body)
+    assert (len(blocks) == 1) is admitted, (
+        f"a marker-free fence {'must' if admitted else 'must not'} be admitted for "
+        f"{cmd!r}; got {blocks!r}")
+    expect = {operand} if admitted else set()
+    rows = {rel for _tree, rel in _named_paths(body, None)}
+    assert rows == expect, (
+        f"a marker-free fence over {cmd!r} named {sorted(rows)}, expected "
+        f"{sorted(expect) or 'nothing'}")
+    marked = {rel for _tree, rel in _named_paths(_fenced(cmd, marker=True), None)}
+    assert operand in marked, (
+        f"the same command carrying the ~/lloyd marker no longer yields its own "
+        f"operand {operand}: {sorted(marked)}")
+
+
+def test_the_two_powerpoint_fences_that_were_invisible_are_read_now():
+    """Clause 2: the recall #4991 could not get, measured on the body that cost it.
+
+    `_command_blocks` returned ZERO blocks for that `SKILL.md` pre-image — it holds
+    one fence and not one `~/lloyd` anywhere — so `scripts/thumbnail.py` and
+    `scripts/office/unpack.py` were never extracted and no sweep could see that
+    both were dead. The harvest is asserted as an equality, not a membership:
+    `python -m markitdown` names no path, so two rows is the whole of it, and a node
+    that only asserted `in` would pass on a scanner reading the fence badly.
+    """
+    blocks = _command_blocks(_PP_READING_FENCE)
+    assert len(blocks) == 1, (
+        f"the reading fence is one marker-free fence, so it should be exactly one "
+        f"admitted block; got {len(blocks)}")
+    named = {rel for _tree, rel in _named_paths(_PP_READING_FENCE, None)}
+    assert named == {"scripts/thumbnail.py", "scripts/office/unpack.py"}, (
+        f"the fence that hid both dead cites yields {sorted(named)}")
+
+    qa = {rel for _tree, rel in _named_paths(_QA_CONVERT_FENCE, None)}
+    assert qa == {"scripts/office/soffice.py"}, (
+        f"the qa.md fence (:64-67) should name exactly the soffice wrapper — "
+        f"`pdftoppm` names no .py operand — got {sorted(qa)}")
+
+
+def test_an_operand_that_is_only_a_path_component_neither_admits_a_block_nor_is_a_row():
+    """Clause 3: the widening's edge, pinned from both directions.
+
+    (a) `$HOME/skills/x/scripts/gone.py` in a marker-free fence names no operand at
+    token start, so it admits nothing and rows nothing — an empty-set equality,
+    because on this half there is no row that ought to survive.
+    (b) the same shape inside a fence that DOES say `~/lloyd`. The anchored
+    `_LLOYD_PATH` arm still has a true thing to report there (`skills/x/scripts/gone.py`
+    is the path the doc cited), and it is asserted present so this node cannot pass
+    by the scanner seeing nothing. What must NOT appear is `scripts/gone.py`: the
+    old extractor's prefix class allowed a preceding `/`, so it cut that operand out
+    of the middle of a longer path and filed a row accusing the skill folder of a
+    script it never named. 13 marker-free fences in 11 live docs sit in that shape
+    today and not one of them names a token-start operand, so the anchor is what
+    keeps all 13 out: one of them (`skills/jupyter-live-kernel/SKILL.md`, whose
+    script lives in `~/.local/share`, in neither tree) would otherwise file a row
+    that resolves nowhere.
+    (c) the teaching block clause 3 names: `pytest tests/test_auth.py -q` with no
+    marker is a generic instruction, not a claim about this checkout.
+    """
+    home = _fenced("python $HOME/skills/x/scripts/gone.py")
+    assert _command_blocks(home) == [], (
+        "an operand reached only through a `/` admitted its fence")
+    assert _named_paths(home, None) == set(), (
+        f"a $HOME-rooted path component became a row: {sorted(_named_paths(home, None))}")
+
+    inside = _fenced("cp skills/x/scripts/gone.py /home/u/lloyd/skills/x/scripts/gone.py",
+                     marker=True)
+    rows = _named_paths(inside, None)
+    assert ("repo", "scripts/gone.py") not in rows, (
+        f"the skill-local arm cut an operand out of the middle of a path: {sorted(rows)}")
+    assert rows == {("repo", "skills/x/scripts/gone.py")}, (
+        f"the anchored arm lost its own row for that path, so the exclusion above is "
+        f"passing on a scan that reads nothing: {sorted(rows)}")
+
+    teaching = _fenced("pytest tests/test_auth.py -q")
+    assert _command_blocks(teaching) == [], (
+        "a fenced teaching block with no root marker was read as a claim")
+    assert _named_paths(teaching, None) == set(), (
+        f"a fenced `pytest tests/test_auth.py` produced rows: {sorted(_named_paths(teaching, None))}")
+
+
+def test_the_indented_arm_still_needs_no_marker_and_every_row_keeps_its_block():
+    """Clause 4: the indented arm does not move, and the two arms do not blur.
+
+    Three bodies rather than one, so provenance is measured and not assumed from a
+    union: the indented block ALONE, whose checkout-rooted operand it must still
+    yield with no marker anywhere in the body (that arm has never needed one — the
+    four phantom nights of #85 were indented, which is why a fence-only scanner
+    passed them); the marked fence ALONE; and the two TOGETHER, whose rows are the
+    union of the other two and each of which still sits inside a block this scan
+    returned. A row migrating between blocks, or an indented block quietly losing
+    its `tests/` operand to the new marker rule, breaks one of these four.
+    """
+    indented = ("Prose.\n\n"
+                "    cd /tmp/work\n"
+                "    python scripts/indented_only.py\n"
+                "    pytest tests/indented_repo.py\n"
+                "\n"
+                "More prose.\n")
+    fence = _fenced("python scripts/fenced_here.py", marker=True)
+
+    rows_indented = {rel for _tree, rel in _named_paths(indented, None)}
+    assert rows_indented == {"scripts/indented_only.py", "tests/indented_repo.py"}, (
+        f"the indented arm needs no marker and never did; it now yields "
+        f"{sorted(rows_indented)}")
+    rows_fence = {rel for _tree, rel in _named_paths(fence, None)}
+    assert rows_fence == {"scripts/fenced_here.py"}, (
+        f"a marked fence is read for both arms as it always was; it now yields "
+        f"{sorted(rows_fence)}")
+
+    blocks = _command_blocks(indented + "\n" + fence)
+    assert len(blocks) == 2, (
+        f"an indented block and a marked fence are two command blocks, not "
+        f"{len(blocks)}: {[b[:40] for b in blocks]}")
+    rows_both = {rel for _tree, rel in _named_paths(indented + "\n" + fence, None)}
+    assert rows_both == rows_indented | rows_fence, (
+        f"read together the two blocks yield {sorted(rows_both)}, not the rows each "
+        f"yields alone ({sorted(rows_indented | rows_fence)})")
+    for rel in rows_both:
+        assert any(rel in block for block in blocks), (
+            f"{rel} was read, but no block this scan returned contains it — the row "
+            f"did not come from the block that names it")
+
+
+def test_the_widened_fence_reads_no_phantom_in_the_live_corpus():
+    """Clause 5: the widening is verdict-neutral on the corpus it just learned to
+    read, and it bought that without a new ledger row.
+
+    The population is every `scripts/…` operand sitting in a marker-free fence
+    across `_doc_files()` — exactly the rows this widening made possible, none of
+    which existed for the scanner before it. Measured at this round's base
+    (`04b285713`, 2026-12-10): 414 docs; the marker-free arm reaches 15 distinct
+    operands across 34 (doc, fence) places, and 14 of those 15 already reached the
+    verdict by another route, so exactly 7 `doc::operand` rows are net-new — all 7
+    resolve on disk, and `_unresolved()` is 23 rows before the change and 23 after
+    with nothing added and nothing dropped. Those are one day's numbers and the corpus
+    moves, so what is pinned here is the rule and not the count: an operand only
+    this arm makes visible must not be an unresolved row.
+
+    The question goes through `_unresolved()`, not a private existence probe, so the
+    widening inherits every exemption the real verdict carries — declared outputs,
+    dotted module references, the tree's ignore rules, a file that landed after this
+    worktree's base. The same path is then red in the deliberately-unmarked
+    `test_no_active_skill_or_task_names_a_path_absent_from_the_checkout`: that is the
+    guard working, not two nodes disagreeing. And this node keeps no mark either.
+    `pytest.ini` declares `live_vault`, which the gate deselects, so marking either
+    node would have moved it out of every round's run; the only marker this diff adds
+    is `parametrize`, on clause 1's node, which multiplies cases and excuses none.
+    The second assertion is the other edge: a row this widening caused was available
+    to park in `PATH_KNOWN_UNFIXED` instead of fixing, and #2422 is what such a ledger
+    becomes once nobody can re-derive why a row is excused.
+    """
+    candidates: set[str] = set()
+    docs = 0
+    for label, path in _doc_files():
+        docs += 1
+        body = path.read_text(encoding="utf-8", errors="replace")
+        for block in _FENCE_BLOCK.findall(body):
+            if "~/lloyd" in block:
+                continue
+            for rel in _SKILL_LOCAL_IN_COMMAND.findall(block):
+                candidates.add(f"{label}::{rel}")
+    assert candidates, (
+        f"no marker-free fence in {docs} docs names a skill-local script, so this node "
+        f"is vacuous: either the arm stopped matching — run `_command_block_roots` over "
+        f"`skills/arxiv/SKILL.md`, whose search script sits in exactly such a fence — "
+        f"or the corpus has stopped writing them, and this node retires with it")
+
+    def as_candidate(row: str) -> str:
+        return f"{row.split('::', 1)[0]}::{_row_parts(row)[1]}"
+
+    hits = sorted(r for r in _unresolved() if as_candidate(r) in candidates)
+    assert not hits, (
+        f"the widened fence reads a script that is not on disk: {hits}. Either the "
+        f"cite is dead and belongs in the skill that wrote it, or the arm is naming a "
+        f"path the doc did not mean — and neither is answered by the ledger below")
+    parked = sorted(r for r in PATH_KNOWN_UNFIXED if as_candidate(r) in candidates)
+    assert not parked, (
+        f"an operand this widening newly reads is being carried as known-unfixed "
+        f"instead of fixed: {parked}")
