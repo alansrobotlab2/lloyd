@@ -26,8 +26,8 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 from app.frontmatter import split_frontmatter
-from app.paths import (PIPELINE_DIR, VAULT_FACTS_ROOT as FACTS_DIR, VAULT_KG_DB,
-                       VAULT_ROOT)
+from app.paths import (DATA_ROOT, PIPELINE_DIR, VAULT_FACTS_ROOT as FACTS_DIR,
+                       VAULT_KG_DB, VAULT_ROOT)
 from app.kg_store import (EDGE_TYPES, StoreUnavailable, canonical_edge_type,
                           store as _kg_store)
 # The mint gate's own truncated-name decision, imported rather than re-spelled as a
@@ -45,6 +45,13 @@ from scripts.reflection_archive import (EXPECTED_MTIME_WITNESSES,
                                         reports_in as _reports_in)
 
 DEFAULT_OUTPUT_DIR = PIPELINE_DIR / "reflection"
+
+#: What a reader-facing line prints where a packet path would otherwise go (#5067).
+#: A sentinel and never a path, so no surface can open it and no node can mistake it
+#: for a file: `publishable_packet_path` returns it when the packet it just wrote lies
+#: outside `DATA_ROOT`, and `suffix_queue_note` reads the same value to decide whether
+#: the apply command may be handed over with it.
+PACKET_NOT_DURABLE = "not durable"
 
 # Rows rendered per long section. The report's readers are the two jobs that open the file
 # it writes — research-queue-generator (#65), which surveys these numbers before proposing
@@ -1116,6 +1123,44 @@ def _trace_coverage_cell(tc: tuple[int, int] | None) -> str:
     return f"{traced:,} of {total:,} fact records"
 
 
+def publishable_packet_path(packet) -> str:
+    """The packet path a reader-facing line may name, or `PACKET_NOT_DURABLE`.
+
+    Two surfaces interpolate this value and both address a human: the daily-note line
+    (#4228) and the Hygiene row. So what goes into it has to be an object that still
+    exists when the reader acts on it, and the packet's directory is an INVOCATION
+    FLAG — `--suffix-packet-dir`, defaulting to `--output-dir` — not a constant. Measured
+    2026-12-09: `memory/2026-12-09.md:14` (12:14 PST) named the packet under
+    `_pipeline/reflection/`, and `:20` (12:40 PST) published the identical prose with
+    `packet: /tmp/khr-triage/suffix-review-2026-12-09.md`; the host booted at 17:28 that
+    same day with `/tmp` on tmpfs, so by the time anyone looked the packet the apply
+    instruction pointed at was gone (the durable copy beside the 12:14 line was 5,470 B).
+    The loaded rule about an owed ask whose evidence object lives in deletable scratch,
+    firing for the first time on a line that tells a person to run a merge.
+
+    The file itself is neither moved nor suppressed — it still lands wherever the flag
+    said, which is what the flag is for. Only what the LINE publishes changes, and it
+    changes once, here, so the note and the row cannot disagree about it and a guard
+    cannot be bolted to one surface and missed on the other.
+
+    Durability is containment in `app.paths.DATA_ROOT` — the tree with a retention
+    policy and no reboot — judged on RESOLVED paths, so a `..`-laden or symlinked
+    spelling cannot claim a home outside the data root. The returned string is the path
+    as given, not its resolved form: an ordinary nightly run publishes exactly the
+    bytes it always published, and the nodes that follow the printed path and read it
+    as a file stay true.
+    """
+    try:
+        target = Path(packet).resolve()
+        root = Path(DATA_ROOT).resolve()
+    except OSError:
+        # An unresolvable path is not a promise a human can act on.
+        return PACKET_NOT_DURABLE
+    if target == root or target.is_relative_to(root):
+        return str(packet)
+    return PACKET_NOT_DURABLE
+
+
 def compute_hygiene(entities: dict, now: datetime, regrowth_days: int = 7,
                     baseline_path=None, merge_queue_dir=None,
                     suffix_packet_dir=None) -> dict:
@@ -1144,7 +1189,11 @@ def compute_hygiene(entities: dict, now: datetime, regrowth_days: int = 7,
     packet opens the plan JSONL and writes one markdown file: no store, no fact
     directory, no merge. It is written into `suffix_packet_dir`, which defaults
     to `merge_queue_dir`; the queue directory itself is still read-only, so
-    pointing the packet elsewhere keeps that promise wherever it matters.
+    pointing the packet elsewhere keeps that promise wherever it matters. What the
+    reader-facing surfaces are TOLD about is not the same fact: `suffix_packet` holds
+    the packet's path when it lies inside `DATA_ROOT` and `PACKET_NOT_DURABLE` when it
+    does not, so a run aimed at a scratch directory cannot publish that directory to a
+    person (#5067).
     """
     import importlib.util
     here = Path(__file__).resolve().parent
@@ -1216,10 +1265,14 @@ def compute_hygiene(entities: dict, now: datetime, regrowth_days: int = 7,
     # directory, no merge.
     merge_queue["suffix_review"] = kg_hygiene.suffix_review_summary(
         queue_dir, today=queue_today)
-    merge_queue["suffix_packet"] = str(kg_hygiene.write_suffix_review_packet(
-        queue_dir, today=queue_today,
-        out_dir=(Path(suffix_packet_dir) if suffix_packet_dir is not None
-                 else queue_dir)))
+    # The write goes where the flag says; what is PUBLISHED is filtered by
+    # `publishable_packet_path`, because this key is interpolated verbatim into the
+    # daily-note line and the Hygiene row (#5067).
+    merge_queue["suffix_packet"] = publishable_packet_path(
+        kg_hygiene.write_suffix_review_packet(
+            queue_dir, today=queue_today,
+            out_dir=(Path(suffix_packet_dir) if suffix_packet_dir is not None
+                     else queue_dir)))
     hygiene["merge_queue"] = merge_queue
     return hygiene
 
@@ -1249,16 +1302,29 @@ def suffix_queue_note(hygiene: dict) -> str | None:
     review = queue.get("suffix_review") or {}
     if not review.get("over_threshold"):
         return None
+    packet = queue.get("suffix_packet") or ""
+    # The apply instruction and the path are ONE instruction, not two facts on the
+    # same line (#5067). The packet is the only surface anywhere that lists WHICH
+    # clusters are waiting, with their gate verdicts and ages; telling a person to run
+    # `--apply --tiers SUFFIX_SAFE` while the listing named beside it has been deleted
+    # by a reboot is an instruction to merge from memory. So the command rides the
+    # durable path or it stays home — and the line says which of the two it got, in
+    # words a reader cannot mistake for a published location.
+    if packet == PACKET_NOT_DURABLE:
+        where = (f"Suffix review packet: {PACKET_NOT_DURABLE} — this run wrote the "
+                 f"packet outside the data root, so no location is published here and "
+                 f"the apply command is withheld with it. The run that names a packet "
+                 f"path is the one to act on.")
+    else:
+        where = (f"The suffix review packet — oldest first, "
+                 f"each cluster with its gate verdict and apply command: "
+                 f"{packet}. A person applies with `{review['apply_form']}`")
     return (f"{review['waiting']} gate-approved suffix merge clusters are waiting "
             f"for a person: {review['over_threshold']} of them over "
             f"{review['threshold_days']} days, the oldest "
             f"{review['oldest_age_days']} days (first approved "
-            f"{review['oldest_first_approved']}). The suffix review packet — "
-            f"oldest first, "
-            f"each cluster with its gate verdict and apply command: "
-            f"{queue.get('suffix_packet')}. A person applies with "
-            f"`{review['apply_form']}` — a report, not an alarm: no job can drain "
-            f"this queue, and its age changes nothing about this run.")
+            f"{review['oldest_first_approved']}). {where} — a report, not an alarm: "
+            f"no job can drain this queue, and its age changes nothing about this run.")
 
 
 def write_suffix_queue_note(hygiene: dict) -> bool:

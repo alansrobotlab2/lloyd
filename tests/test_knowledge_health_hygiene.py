@@ -2082,6 +2082,211 @@ def test_an_overdue_suffix_queue_reaches_the_daily_note_without_an_alarm(tmp_pat
         "the note line must say what it is not, or a reader files it as an alarm")
 
 
+# -- #5067: a reader-facing line may publish only a durable packet path --
+
+#: The apply instruction the daily-note line pairs with a durable packet, spelled
+#: once here so a node cannot pass by asserting a looser fragment of it.
+_APPLY_FORM = "--apply --tiers SUFFIX_SAFE"
+
+
+def _scratch_dir(tmp_path) -> Path:
+    """A directory OUTSIDE the run's data root, to aim `--suffix-packet-dir` at.
+
+    Every node here runs the script as a subprocess with `LLOYD_DATA=<tmp_path>`, so
+    anything under `tmp_path` — the facts tree, the queue, the default `<tmp_path>/out`
+    — is already INSIDE the data root and pinning it would prove nothing. The sibling
+    of `tmp_path` under pytest's own per-run directory is outside it, so no `/tmp`
+    literal is needed: what the guard measures is containment in
+    `app.paths.DATA_ROOT`, not a name, and the measured instance
+    (`/tmp/khr-triage/suffix-review-2026-12-09.md`, deleted by the 2026-12-09 17:28
+    boot with `/tmp` on tmpfs) is only one spelling of that containment failure.
+    """
+    scratch = tmp_path.parent / f"{tmp_path.name}-outside-data-root"
+    scratch.mkdir(parents=True, exist_ok=True)
+    return scratch
+
+
+def _note_line(vault: Path) -> str:
+    """The one queue line the run appended to the fixture daily note.
+
+    Keyed on the sentence rather than on `SUFFIX_SAFE` (which the neighbouring node
+    uses) because the not-durable line deliberately no longer carries that flag: a
+    helper that filtered on the apply form could not see the line #5067 is about.
+    """
+    notes = sorted((vault / "memory").glob("*.md"))
+    assert len(notes) == 1, notes
+    hits = [ln for ln in notes[0].read_text(encoding="utf-8").splitlines()
+            if "gate-approved suffix merge clusters are waiting" in ln]
+    assert len(hits) == 1, f"expected exactly one queue line in the note: {hits}"
+    return hits[0]
+
+
+def _paths_outside(text: str, data_root) -> list:
+    """Every absolute path `text` names that does not sit under `data_root`.
+
+    Resolved on both sides, so a `..`-laden or symlinked path cannot claim a home
+    outside the data root by spelling.
+    """
+    root = Path(data_root).resolve()
+    outside = []
+    for token in re.findall(r"(?<![\w/])/[^\s`'\"]+", text):
+        target = Path(token.rstrip(".,;:")).resolve()
+        if target != root and not target.is_relative_to(root):
+            outside.append(token)
+    return outside
+
+
+def _packet_named_by_note(line: str):
+    """The packet path the daily-note line names, or None when it publishes none."""
+    hit = re.search(r"apply command: (\S+?)\.\s", line)
+    return Path(hit.group(1)) if hit else None
+
+
+def test_a_packet_written_outside_the_data_root_is_never_published_as_a_path(tmp_path):
+    """Clause 1: the note line names no path a reboot can delete before it is read.
+
+    The published value was whatever `--suffix-packet-dir` said, so a diagnostic run
+    aimed at scratch wrote its scratch path straight onto the human's surface.
+    Measured 2026-12-09: `memory/2026-12-09.md:14` (12:14 PST) named the packet under
+    `_pipeline/reflection/` (5,470 B, still there), and `:20` (12:40 PST) published
+    the identical prose with `packet: /tmp/khr-triage/suffix-review-2026-12-09.md`;
+    the host booted at 17:28 that day with `/tmp` on tmpfs and the packet was gone by
+    the time anyone looked. The line is an apply instruction, so the loaded rule
+    about an owed ask whose evidence object lives in deletable scratch fired on a
+    person for the first time.
+
+    The run below is that invocation reproduced: the packet flag aimed outside the
+    data root the child sees. The line must still be written — an overdue queue is
+    still news — but it publishes no path it cannot stand behind.
+    """
+    graph = _aged_graph(tmp_path, ages=(60, 12, 0))
+    vault = tmp_path / "vault"
+    (vault / "memory").mkdir(parents=True)
+    scratch = _scratch_dir(tmp_path)
+
+    proc, _text, _run_date = _run_nightly(tmp_path, graph, vault,
+                                         "--suffix-packet-dir", str(scratch))
+    assert proc.returncode == 0, proc.stderr
+
+    line = _note_line(vault)
+    stray = _paths_outside(line, tmp_path)
+    assert stray == [], f"the note published a path outside the data root: {stray}"
+    assert str(scratch) not in line, line
+    assert "packet: not durable" in line, (
+        f"the line must say plainly that it publishes no packet: {line}")
+
+
+def test_the_hygiene_row_publishes_no_path_outside_the_data_root_either(tmp_path):
+    """Clause 2: the report's Hygiene row is a reader-facing line too.
+
+    The row and the note interpolate the SAME value out of `merge_queue`, which is
+    why the durability decision is made once where that value is composed: a guard
+    on only one of the two surfaces is not a guard. This node reads the row the
+    scratch-aimed run wrote, not the note, so a fix that only wrapped up the note
+    sentence cannot pass it.
+    """
+    graph = _aged_graph(tmp_path, ages=(60, 12, 0))
+    vault = tmp_path / "vault"
+    (vault / "memory").mkdir(parents=True)
+    scratch = _scratch_dir(tmp_path)
+
+    proc, text, _run_date = _run_nightly(tmp_path, graph, vault,
+                                        "--suffix-packet-dir", str(scratch))
+    assert proc.returncode == 0, proc.stderr
+
+    row = _report_line(text, "Merge proposals left for a human")
+    stray = _paths_outside(row, tmp_path)
+    assert stray == [], f"the Hygiene row published a path outside the data root: {stray}"
+    assert str(scratch) not in row, row
+    assert "suffix review packet: not durable" in row, row
+
+
+def test_the_apply_command_and_the_packet_path_are_never_separated(tmp_path):
+    """Clause 3: the command and the listing it points at travel together or not at all.
+
+    Two edges, one node, because the defect is the pair. A scratch-aimed run must
+    withhold `--apply --tiers SUFFIX_SAFE` along with the path: the packet is the only
+    surface that lists which clusters are waiting with their gate verdicts, so a
+    command to apply the tier while that listing has been deleted is an instruction to
+    merge from memory. The default run must keep BOTH — the guard is not allowed to
+    turn the nightly line into a shrug.
+    """
+    graph = _aged_graph(tmp_path, ages=(60, 12, 0))
+    scratch = _scratch_dir(tmp_path)
+
+    vault_aimed = tmp_path / "vault-aimed"
+    (vault_aimed / "memory").mkdir(parents=True)
+    proc_aimed, _t, _d = _run_nightly(tmp_path, graph, vault_aimed,
+                                      "--suffix-packet-dir", str(scratch))
+    assert proc_aimed.returncode == 0, proc_aimed.stderr
+    aimed = _note_line(vault_aimed)
+    assert "packet: not durable" in aimed, aimed
+    assert _APPLY_FORM not in aimed, (
+        f"the line hands over a command for a listing it refused to name: {aimed}")
+
+    vault_default = tmp_path / "vault-default"
+    (vault_default / "memory").mkdir(parents=True)
+    proc_default, _t2, _d2 = _run_nightly(tmp_path, graph, vault_default)
+    assert proc_default.returncode == 0, proc_default.stderr
+    default = _note_line(vault_default)
+    assert _APPLY_FORM in default, (
+        f"the default nightly line lost the apply command: {default}")
+    assert _paths_outside(default, tmp_path) == [], default
+
+
+def test_a_scratch_aimed_run_still_writes_the_packet_where_the_flag_said(tmp_path):
+    """Clause 4: the packet is not suppressed — only the published path changes.
+
+    `--suffix-packet-dir` exists so an operator can point the packet somewhere, and
+    the guard has no business overriding that: the file must still land in the
+    directory the flag named, with the same queue in it. What changes is what the
+    human-facing line is willing to vouch for.
+    """
+    graph = _aged_graph(tmp_path, ages=(60, 12, 0))
+    vault = tmp_path / "vault"
+    (vault / "memory").mkdir(parents=True)
+    scratch = _scratch_dir(tmp_path)
+
+    proc, _text, _run_date = _run_nightly(tmp_path, graph, vault,
+                                         "--suffix-packet-dir", str(scratch))
+    assert proc.returncode == 0, proc.stderr
+
+    written = sorted(scratch.glob("suffix-review-*.md"))
+    assert len(written) == 1, (
+        f"the flag-named directory holds {written}, expected the one packet")
+    body = written[0].read_text(encoding="utf-8")
+    assert "3 gate-approved SUFFIX cluster(s)" in body, body
+
+
+def test_the_default_run_publishes_a_packet_path_that_exists(tmp_path):
+    """Clause 5: the guard must not become the default's answer.
+
+    `not durable` printing on an ordinary nightly run would be the worse bug: the
+    nodes that FOLLOW the printed path and read it as a file would go red, and the
+    human-only queue would lose its listing on the one surface that has always
+    carried it. So this node follows what the untouched run publishes, in both the
+    note and the row, and asserts the file is there.
+    """
+    graph = _aged_graph(tmp_path, ages=(60, 12, 0))
+    vault = tmp_path / "vault"
+    (vault / "memory").mkdir(parents=True)
+
+    proc, text, run_date = _run_nightly(tmp_path, graph, vault)
+    assert proc.returncode == 0, proc.stderr
+
+    line = _note_line(vault)
+    named = _packet_named_by_note(line)
+    assert named is not None, f"the note named no packet at all: {line}"
+    assert named.is_file(), f"the note names a packet that is not there: {named}"
+    assert _paths_outside(line, tmp_path) == [], line
+
+    row_packet = Path(_queue_packet(_report_line(text, "Merge proposals left for a human"),
+                                    run_date))
+    assert row_packet.is_file(), f"the row names a packet that is not there: {row_packet}"
+    assert row_packet.resolve() == named.resolve(), (
+        f"the row and the note name different packets: {row_packet} vs {named}")
+
+
 def test_the_aged_fixture_is_dated_on_the_day_a_plan_is_named_and_ages_as_it_claims(tmp_path):
     """The fixture's ages are the ages the product reports, on the product's OWN clock.
 
