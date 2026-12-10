@@ -1430,6 +1430,102 @@ def downgrade_outgrown_merges(rows: list[dict],
     return downgraded, reasons
 
 
+#: Reason for the label #5054 puts on a merge row whose canonical is gone. Shaped
+#: like every other guard reason so a reader greps one field for all of them.
+UNREACHABLE_CANONICAL_REASON = "canonical_unreachable"
+
+
+def label_unreachable_canonicals(rows, root=None, store=None) -> int:
+    """Label the durable merge rows whose canonical exists nowhere. **Count only.**
+
+    The third write-time pass over the merged record, beside
+    `downgrade_outgrown_merges`, and deliberately NOT an arm of `merge_allowed`:
+    for this class the existing guard is structurally blind, because a canonical
+    with no directory counts 0 facts (`count_facts`) and the cap compares
+    `variant_facts = min(facts_a, facts_b)` — the GHOST's 0 wins the `min()`, so
+    the real variant's 5 or 6 files never meet `MERGE_VARIANT_MAX_FACTS` and
+    `merge_allowed` answers `(True, 'ok')`. Measured on the live 2026-12-09
+    record: `(True, 'ok')` for all six of these pairs. A predicate that re-ran
+    the existing guard could therefore never fire on exactly the rows it is for;
+    existence is asked separately, of the store.
+
+    Asks two things of the canonical half ONLY, because that is the direction of
+    the harm — approving one of these aliases a live, retrieval-serving `variant`
+    name onto a name nothing serves: no directory under `root` (`count_facts`'
+    own join) and no live row in `facts_idx` (`active_only=True`, which also
+    drops `invalid_at`; measured today it agrees with the item's
+    `expired_at IS NULL` reading at exactly 6 rows, so the stricter reading costs
+    nothing). The variant half is not judged: the two clipped-**variant** rows in
+    that record (`Vlad Luz...`, `Dmitry P...`) have a live canonical and are inert
+    — a second, separate decision, not this one (#5054 triage).
+
+    **Labelling only.** #4567/#1894: no `action` changes, no pair is re-judged, no
+    row is removed — `STALE_GUARD_FIELD` is written on rows that do not already
+    carry a reason, which is the only field this pass touches. The point is
+    #48's review count, not the verdict.
+
+    Never asks whether the name is CLIPPED. Ellipsis is how these six arrived
+    (#4782 fixed the emit side), not what makes one harmful: an unclipped
+    canonical that a later apply deleted carries the identical defect, and adding
+    an `endswith('...')` test here would re-add the predicate #4782 removed.
+
+    Returns the number labelled. Opens the store through `_kg_store()` — the
+    sanctioned opener — and if the store cannot be opened it labels NOTHING and
+    returns 0: a probe that failed proves no absence, and 0 on a silent report
+    means unmeasured (see `downgrade_outgrown_merges`). A name whose count cannot
+    be read is held at `-1`, never at 0, for the same reason.
+    """
+    rows = [r for r in (rows or []) if isinstance(r, dict)]
+    named = [r for r in rows
+             if str(r.get("action") or "merge") == "merge"
+             and str(r.get("canonical") or "").strip()
+             and not str(r.get(STALE_GUARD_FIELD) or "").strip()]
+    if not named:
+        return 0
+    # Read at CALL time, never as a default argument: a default binds the value
+    # `FACTS_ROOT` had when this module was first imported, which is the live vault for
+    # every test that redirects it (#1369's shape, where 40 files landed in the real tree
+    # from exactly this mistake). Same reason `store` is resolved below rather than here.
+    root = Path(str(FACTS_ROOT if root is None else root)).expanduser()
+    try:
+        store = store or _kg_store()
+    except Exception as exc:
+        # No store means no measurement, and an unmeasured name is not a ghost — the
+        # same rule `downgrade_outgrown_merges` reaches for a count it cannot take
+        # (#3758: 2,092 rows were downgraded off a `Path.exists()` that read False for
+        # every name because the data root was not deployed). Label nothing.
+        print(f"  [unreachable-canonical] fact store unreachable ({exc}); nothing "
+              "measured", file=sys.stderr)
+        return 0
+    if store.facts_idx.count() == 0:
+        # An EMPTY index says nothing about any name, because `facts_idx` is derived
+        # from the markdown and can always be rebuilt (`kg_store.reindex`). A brand-new
+        # or not-yet-indexed store would otherwise answer 0 for every canonical in the
+        # record and label the whole thing unreachable — which is #3758's failure
+        # inverted: there, an unreadable root made every name look dead to the guard;
+        # here an empty index would make every name look dead to this pass. Absence of
+        # the index is not evidence of absence of the entity, so: measure nothing.
+        print("  [unreachable-canonical] the fact index holds no rows at all; nothing "
+              "measured", file=sys.stderr)
+        return 0
+    counts: dict[str, int] = {}
+    labelled = 0
+    for row in named:
+        canonical = str(row["canonical"]).strip()
+        if (root / canonical).is_dir():
+            continue                       # a directory is existence: never a ghost
+        if canonical not in counts:
+            try:
+                counts[canonical] = int(store.facts_idx.count(entity=canonical,
+                                                              active_only=True))
+            except Exception:
+                counts[canonical] = -1     # unreadable, so unproven — do not label
+        if counts[canonical] == 0:
+            row[STALE_GUARD_FIELD] = UNREACHABLE_CANONICAL_REASON
+            labelled += 1
+    return labelled
+
+
 def _back_up_durable_record(path: Path) -> Path | None:
     """Copy the OUTGOING durable record to `<name>.<UTC stamp>.bak` beside it, then
     prune the rotation — the two steps `compact_verdict_cache` takes before its own
@@ -1536,6 +1632,20 @@ def emit_proposals(proposals: list[dict], *, run_log: Path, cumulative: Path,
     outgrown_reasons: Counter[str] = Counter()
     if neighbors is not None:
         outgrown, outgrown_reasons = downgrade_outgrown_merges(merged, neighbors)
+    # The second label over the same set, for the class the guard above is blind to
+    # (#5054): a row whose `canonical` is a ghost PASSES `merge_allowed`, so no
+    # re-asking of that guard can ever catch it — see
+    # `label_unreachable_canonicals` for the measurement and for why labelling is all
+    # it does. Deliberately NOT inside the `neighbors` branch: the predicate reads the
+    # fact store, never the graph, so gating it on a graph would leave ghosts in the
+    # record for every graph-free caller of this function, and a failed store open
+    # already costs those callers nothing (the pass labels nothing and returns 0).
+    unreachable = 0
+    try:
+        unreachable = label_unreachable_canonicals(merged)
+    except Exception as exc:
+        print(f"WARN: the unreachable-canonical label pass could not run: {exc}",
+              file=sys.stderr)
     # The dated file is this run's rows, which `merged` may have dropped as duplicates
     # of rows already in the record; labelling them from the same map is what makes
     # "every row in the dated file carries the marker" true rather than accidental.
@@ -1580,6 +1690,17 @@ def emit_proposals(proposals: list[dict], *, run_log: Path, cumulative: Path,
             # different follow-ups.
             "outgrown_merge_rows": outgrown,
             "outgrown_guard_reasons": outgrown_reasons,
+            # Merge rows whose `canonical` exists in no store at all (#5054). Its OWN
+            # figure, never folded into `outgrown_merge_rows` above: those rows had
+            # their `action` MOVED by a guard that could see them, these were labelled
+            # by a predicate that guard structurally cannot be (`merge_allowed` answers
+            # ok precisely because the ghost wins `min(facts_a, facts_b)`) and their
+            # action did not move. The two numbers answer different questions — how
+            # many verdicts changed, versus how many rows the reviewer is being shown
+            # that no apply can carry out. Like the outgrown count, this is the number
+            # the pass CHANGED: once a row carries the label a later run reports 0 for
+            # it and stays silent, which is the same shape #3758's figure has.
+            "unreachable_canonical_rows": unreachable,
             "reset": lost_proof is not None, "reset_from": len(existing)}
 
 
@@ -1899,6 +2020,17 @@ def main() -> int:
         print(f"    {'total':<30} {outgrown}")
         for k, n in counts["outgrown_guard_reasons"].most_common():
             print(f"    {k:<30} {n}")
+    unreachable = counts.get("unreachable_canonical_rows", 0)
+    if unreachable:
+        # The same label-and-padded-entry shape as the block above, silent at 0 for the
+        # same reason (a line printed on every run is decor). Its OWN line, not a second
+        # entry under the outgrown total: that block's rows had their `action` downgraded
+        # and these did not, so one number covering both would tell a reader verdicts
+        # moved when none did (#4567/#1894 — labelling only). Keyed by the reason, as the
+        # block above keys its entries by guard reason.
+        print("  merge rows whose canonical exists in no store (row kept, action "
+              "unchanged, not counted as awaiting review):")
+        print(f"    {UNREACHABLE_CANONICAL_REASON:<30} {unreachable}")
     print(f"[info] {counts['run']} proposals → {PROPOSAL_LOG}")
     print(f"[info] {counts['cumulative']} total in the accumulated record; "
           f"{PROPOSAL_LATEST.name} → {PROPOSAL_CUMULATIVE.name}, so a proposal the "

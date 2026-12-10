@@ -3057,3 +3057,299 @@ def test_the_sweep_s_cluster_path_never_receives_a_clipped_name():
             if ser.is_ellipsis_truncated_name(n)] == []
     assert [m for m in (plan["safe_merges"] or [])
             if ser.is_ellipsis_truncated_name(str(m))] == []
+
+
+# ---------------------------------------------------------------------------
+# #5054 — a durable merge row whose canonical exists in NO store at all.
+#
+# The six rows are the live 2026-12-09 record's, names verbatim: their `canonical`
+# has neither a directory under VAULT_FACTS_ROOT nor one live `facts_idx` row (the
+# clipped directories were removed by #4966's apply), while five of the six
+# `variant` halves are live and retrieval-serving. The pair `Kathryn Grayson Na...
+# <- Kathryn Grayson N...` has both halves dead and is kept in every fixture here,
+# because a row whose BOTH halves are gone is still a row the reviewer is being
+# asked to approve.
+# ---------------------------------------------------------------------------
+
+GHOST_PAIRS = [
+    ("Eyal Bl...", "Eyal Bl"),
+    ("Kay Malco...", "Kay Malco"),
+    ("Krishna Prasad S...", "Krishna Prasad S"),
+    ("Matt Dai...", "Matt Dai"),
+    ("Safia Abda...", "Safia Abda"),
+    ("Kathryn Grayson Na...", "Kathryn Grayson N..."),
+]
+
+# The two clipped-VARIANT rows the live record also carries. Their canonical is
+# live, so #5054's triage rules them OUT of scope: the harm this item fixes runs
+# from a live name onto a dead one, and labelling these would be a second
+# decision on rows nobody is being asked to approve.
+CLIPPED_VARIANT_PAIRS = [("Vlad Luz", "Vlad Luz..."), ("Dmitry P", "Dmitry P...")]
+
+
+def _fact_doc(entity: str, n: int) -> str:
+    """One fact file in the shape `facts_idx` parses (the shape the junk-merge
+    suite's fixture copies from a real fact file, read 2026-12-02): a `type: facts`
+    document whose `facts:` list and body both name the entity.
+
+    Carried in shape rather than approximated because a file the parser rejects
+    indexes as ZERO rows, and a zero-row fixture would make every canonical look
+    like a ghost — the exact failure this pass refuses to infer from.
+    """
+    return (f"---\ntype: facts\nentity: {entity}\ncategory: state\nfacts:\n"
+            f"- entity: {entity}\n  fact: Fact {n} about {entity}.\n"
+            f"  confidence: 0.9\n  category: state\n  provenance: EXTRACTED\n"
+            f"  source_doc: projects/lloyd/test-{n}.md\n  id: fact-{n:03d}\n---\n\n"
+            f"# {entity} - State\n\n**Entity:** {entity}\n**Category:** state\n\n"
+            f"## Facts\n\n### fact-{n:03d}\n\n"
+            f"**Fact:** Fact {n} about {entity}.\n")
+
+
+def _ghost_ground(tmp_path, *, live_names, index=True):
+    """A facts root holding `live_names` (one fact file each) and NO clipped name.
+
+    Returns `(root, store)`. The store is a throwaway `KGStore` reindexed over that
+    root, which is what makes the fixture honest rather than a mock: the predicate
+    asks the same `facts_idx.count(entity=..., active_only=True)` question the
+    item's proving command asks, over bytes this test wrote. `index=False` leaves
+    the store EMPTY — the not-yet-indexed state that must refuse the whole pass.
+    """
+    from app.kg_store import KGStore
+    root = tmp_path / "facts"
+    for name in live_names:
+        d = root / name
+        d.mkdir(parents=True, exist_ok=True)
+        (d / f"{name}-state.md").write_text(_fact_doc(name, 1), encoding="utf-8")
+    store = KGStore(tmp_path / "kg.sqlite")
+    if index:
+        store.facts_idx.reindex(list(root.rglob("*.md")), root=root)
+    return root, store
+
+
+def _ghost_rows(pairs, first_seen="2026-12-02T00:00:00+00:00"):
+    return [_stored_row(c, v, first_seen) for c, v in pairs]
+
+
+def test_a_durable_row_whose_canonical_exists_in_no_store_is_labelled_though_the_guard_says_ok(
+        tmp_path):
+    """Clause 1: the label fires on the rows `merge_allowed` passes, not on its verdict.
+
+    The predicate is INDEPENDENT of the existing guard, and the reason is arithmetic,
+    not opinion: `merge_allowed` takes `variant_facts = min(facts_a, facts_b)`, so the
+    ghost's 0 wins the `min()` and the `variant_too_many_facts` cap of 3 is compared
+    against 0. Asserted HERE, on the same six pairs, before the label is asked for —
+    a fix that only re-ran the guard could never fire on exactly the rows it is for.
+
+    The scope is the canonical half only. `Vlad Luz <- Vlad Luz...` and `Dmitry P <-
+    Dmitry P...` have a live canonical and a dead clipped variant, and stay unlabelled:
+    widening to both halves would relabel 2 rows no reviewer is being asked about.
+    """
+    live_variants = [v for _, v in GHOST_PAIRS if v != "Kathryn Grayson N..."]
+    live_variants += [c for c, _ in CLIPPED_VARIANT_PAIRS]
+    root, store = _ghost_ground(tmp_path, live_names=live_variants)
+
+    # The guard is blind, on every one of the six. Measured, not assumed.
+    for canonical, variant in GHOST_PAIRS:
+        assert ser.merge_allowed(canonical, variant, {}) == (True, "ok"), (
+            f"{canonical} <- {variant} no longer passes the guard, so this node is "
+            "no longer pinning the blindness the label exists to cover")
+
+    rows = _ghost_rows(GHOST_PAIRS) + _ghost_rows(CLIPPED_VARIANT_PAIRS)
+    control = _stored_row("Nightly Reflection", "Nightly Reflections", "2026-12-02T00:00:00+00:00")
+    (root / control["canonical"]).mkdir(parents=True, exist_ok=True)
+    ((root / control["canonical"]) / "Nightly Reflection-state.md").write_text(
+        _fact_doc(control["canonical"], 1), encoding="utf-8")
+    store.facts_idx.reindex(list(root.rglob("*.md")), root=root)
+    rows.append(control)
+
+    labelled = ser.label_unreachable_canonicals(rows, root=root, store=store)
+
+    by_pair = {(r["canonical"], r["variant"]): r for r in rows}
+    assert labelled == 6, f"expected the 6 dangling rows, got {labelled}"
+    for canonical, variant in GHOST_PAIRS:
+        assert by_pair[(canonical, variant)]["stale_guard_reason"] == (
+            "canonical_unreachable"), by_pair[(canonical, variant)]
+    for canonical, variant in CLIPPED_VARIANT_PAIRS:
+        assert not by_pair[(canonical, variant)].get("stale_guard_reason"), (
+            f"{canonical} <- {variant} is the clipped-VARIANT class, ruled out of "
+            "scope: its canonical is live, so nothing is dangling")
+    assert not control.get("stale_guard_reason"), (
+        "a row whose canonical has a directory and live index rows was labelled")
+
+    # An EMPTY index is not evidence of absence: `facts_idx` is derived and always
+    # rebuildable, so measuring against one would answer 0 for every name and label
+    # the whole record. This is #3758's failure inverted, and the pass refuses it.
+    _, empty = _ghost_ground(tmp_path / "fresh", live_names=live_variants, index=False)
+    assert empty.facts_idx.count() == 0, "the fixture must be the un-indexed state"
+    fresh_rows = _ghost_rows(GHOST_PAIRS)
+    assert ser.label_unreachable_canonicals(fresh_rows, root=root, store=empty) == 0, (
+        "an un-indexed store let the pass label rows off an absence it never measured")
+    assert not any(r.get("stale_guard_reason") for r in fresh_rows), fresh_rows
+
+
+def test_the_unreachable_label_moves_no_field_and_keeps_every_row(tmp_path, monkeypatch):
+    """Clause 2: labelling only — the row survives and exactly one field moves.
+
+    Driven through `emit_proposals`, the write that replaces the durable record, and
+    read back through the sweep's real loader so the assertion is on the file a human
+    approves merges from. Every field #4567/#1894 protects is compared against the
+    value the row was seeded with, which is the only way to show the label did not
+    "helpfully" downgrade an action or refresh a date.
+    """
+    live_variants = [v for _, v in GHOST_PAIRS if v != "Kathryn Grayson N..."]
+    root, store = _ghost_ground(tmp_path, live_names=live_variants)
+    dated, cumulative, latest = _paths(tmp_path)
+    seeded = _ghost_rows(GHOST_PAIRS)
+    _seed_record(cumulative, seeded)
+
+    monkeypatch.setattr(ser, "FACTS_ROOT", root)
+    monkeypatch.setattr(ser, "_kg_store", lambda: store)
+    marks = ser.emit_proposals(
+        [_proposal("Qwen3-TTS", "qwen 3 tts", 0.9, action="alias_only")],
+        run_log=dated, cumulative=cumulative, latest=latest,
+        now_iso="2099-01-01T00:00:00+00:00")
+
+    rows = sweep.load_semantic_proposals(tmp_path)
+    assert len(rows) == len(seeded) + 1, (
+        f"the durable record must keep all {len(seeded)} seeded rows plus this run's; "
+        f"the loader returned {len(rows)} — labelling is not deleting")
+    by_pair = {(r["canonical"], r["variant"]): r for r in rows}
+    for pre in seeded:
+        post = by_pair[(pre["canonical"], pre["variant"])]
+        assert post["stale_guard_reason"] == "canonical_unreachable", post
+        for field in ("action", "verdict", "confidence", "guard_reason",
+                      "first_seen_at", "last_seen_at", "reason", "canonical", "variant"):
+            assert post[field] == pre[field], (
+                f"{field} moved from {pre[field]!r} to {post[field]!r} on "
+                f"{post['canonical']} <- {post['variant']}: the label writes a reason, "
+                "it does not re-judge the pair")
+    assert marks["unreachable_canonical_rows"] == 6, marks
+
+
+def test_the_run_report_counts_unreachable_rows_apart_and_is_quiet_at_zero(
+        tmp_path, monkeypatch, capsys):
+    """Clause 3: its own figure, never folded into `outgrown_merge_rows`, silent at 0.
+
+    The two numbers answer different questions — how many verdicts the store's growth
+    moved, versus how many rows the reviewer is being shown that no apply can carry
+    out — so this asserts the real pass's field values first (`unreachable_canonical_rows`
+    6 while `outgrown_merge_rows` stays 0, because not one row's action moved) and then
+    the text an operator reads. The printed section is driven on a run whose pass is
+    stubbed to 2 rather than on the real 6, because the report block lives in `main` and
+    `main` generates candidates before it prints: driving the whole run for a print
+    format would need a candidate pool and a store to scan. What the stub stands in for
+    is a number, and what the node reads is the header's wording, the padded count line,
+    and the section's ABSENCE on the next run — the same silence contract
+    `test_the_run_report_counts_the_outgrown_rows_and_is_quiet_at_zero` holds for the
+    figure beside it.
+    """
+    live_variants = [v for _, v in GHOST_PAIRS if v != "Kathryn Grayson N..."]
+    root, store = _ghost_ground(tmp_path, live_names=live_variants)
+    dated, cumulative, latest = _paths(tmp_path)
+    _seed_record(cumulative, _ghost_rows(GHOST_PAIRS))
+    monkeypatch.setattr(ser, "FACTS_ROOT", root)
+    monkeypatch.setattr(ser, "_kg_store", lambda: store)
+    marks = ser.emit_proposals(
+        [_proposal("Qwen3-TTS", "qwen 3 tts", 0.9, action="alias_only")],
+        run_log=dated, cumulative=cumulative, latest=latest,
+        now_iso="2099-01-01T00:00:00+00:00")
+    assert marks["unreachable_canonical_rows"] == 6, marks
+    assert marks["outgrown_merge_rows"] == 0, (
+        "the two figures were merged: not one row's action moved here, which is the "
+        "difference the report exists to keep visible")
+
+    monkeypatch.setattr(ser, "label_unreachable_canonicals",
+                        lambda rows, *a, **k: 2)
+    _seed_record(cumulative, _ghost_rows(GHOST_PAIRS))
+    _drive_main(tmp_path, monkeypatch, ["--limit", "1"])
+    out = capsys.readouterr().out
+    assert "canonical_unreachable" in out, (
+        "the run report never named the class an operator has to act on\n" + out)
+    assert "2" in out.split("canonical_unreachable")[1][:12], (
+        "the section printed without the count beside its reason\n" + out)
+
+    monkeypatch.setattr(ser, "label_unreachable_canonicals",
+                        lambda rows, *a, **k: 0)
+    _seed_record(cumulative, _ghost_rows(GHOST_PAIRS))
+    _drive_main(tmp_path, monkeypatch, ["--limit", "1"])
+    assert "canonical_unreachable" not in capsys.readouterr().out, (
+        "a line printed on every run is decor; the pass reports on the day it acts")
+
+
+def test_the_sweep_plan_line_omits_a_labelled_row_the_loader_still_returns(tmp_path, capsys):
+    """Clause 4: #48's review count stops counting the row, and the reason stays readable.
+
+    The omission is on the CONSUMER, not in `load_semantic_proposals`: a loader that
+    dropped the rows would make a 231-row record read as 225 and hide why. Three
+    fixtures pin the boundary, because each one fails for a different wrong fix:
+
+    - the labelled row is omitted from the returned proposals AND from the count;
+    - a row labelled with a DIFFERENT value (`variant_too_many_facts`, which #3758
+      writes into the same field without marking a row unreviewable) is still shown —
+      filtering on the FIELD would silently hide every guard-downgraded row;
+    - the omission is said on the line, because a count that drops from 3 to 2 with no
+      reason printed is indistinguishable from a record that lost a row;
+    - and the omitted pair is never written to the seen-ledger, which is the only
+      record of what the plan has shown — booking a row as surfaced that it then
+      refuses to show would make a later un-labeling unrecoverable.
+    """
+    out_dir = tmp_path
+    rows = [
+        {"canonical": "Eyal Bl...", "variant": "Eyal Bl", "action": "merge",
+         "verdict": "same", "confidence": 0.95, "reason": "seed",
+         "guard_reason": None, "review_flag": None,
+         "stale_guard_reason": "canonical_unreachable",
+         "first_seen_at": "2026-12-02T00:00:00+00:00",
+         "last_seen_at": "2026-12-02T00:00:00+00:00"},
+        {"canonical": "Qwen3-TTS", "variant": "qwen 3 tts", "action": "alias_only",
+         "verdict": "same", "confidence": 0.90, "reason": "seed",
+         "guard_reason": None, "review_flag": None, "stale_guard_reason": None,
+         "first_seen_at": "2026-11-01T00:00:00+00:00",
+         "last_seen_at": "2026-11-01T00:00:00+00:00"},
+        {"canonical": "Best-of", "variant": "Best-of-N", "action": "alias_only",
+         "verdict": "same", "confidence": 0.80, "reason": "seed",
+         "guard_reason": "variant_too_many_facts", "review_flag": None,
+         "stale_guard_reason": "variant_too_many_facts",
+         "first_seen_at": "2026-10-21T00:00:00+00:00",
+         "last_seen_at": "2026-10-21T00:00:00+00:00"},
+    ]
+    (out_dir / "semantic-proposals-latest.jsonl").write_text(
+        "".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+
+    loaded = sweep.load_semantic_proposals(out_dir)
+    assert len(loaded) == 3, (
+        "the loader must still return every row in the record; the omission belongs "
+        "on the review count, not on the file read")
+
+    seen = out_dir / sweep.SEEN_PROPOSALS_NAME
+    proposals, never = sweep.surface_semantic_proposals(out_dir, seen)
+
+    assert ("Eyal Bl...", "Eyal Bl") not in [(r["canonical"], r["variant"])
+                                             for r in proposals], proposals
+    assert ("Best-of", "Best-of-N") in [(r["canonical"], r["variant"])
+                                        for r in proposals], (
+        "a row labelled by #3758's own guard reason is reviewable work; filtering on "
+        "the field rather than on its VALUE would hide it")
+
+    printed = capsys.readouterr().out
+    assert "2 pairs awaiting review, 2 never evaluated, 1 row(s) not shown" in printed, (
+        "the plan line dropped a row without saying so, which reads as a record that "
+        "lost one\n" + printed)
+    assert "canonical_unreachable" in printed, printed
+    assert sweep.load_seen_proposals(seen) == {("Qwen3-TTS", "qwen 3 tts"),
+                                               ("Best-of", "Best-of-N")}, (
+        "the omitted pair was booked as surfaced, so un-labelling it later could never "
+        "bring it back")
+
+    # A record that is ENTIRELY labelled rows must still print the prefix at 0: an
+    # empty plan line would read as an empty record, the one claim this line has to
+    # be able to distinguish.
+    (out_dir / "semantic-proposals-latest.jsonl").write_text(
+        json.dumps(rows[0]) + "\n", encoding="utf-8")
+    seen.unlink()
+    proposals, never = sweep.surface_semantic_proposals(out_dir, seen)
+    printed = capsys.readouterr().out
+    assert proposals == [] and never == 0
+    assert "0 pairs awaiting review, 0 never evaluated, 1 row(s) not shown" in printed, (
+        "a fully-labelled record printed the silent line, hiding that 1 row exists\n"
+        + printed)

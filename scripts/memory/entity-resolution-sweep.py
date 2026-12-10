@@ -913,6 +913,30 @@ def load_semantic_proposals(out_dir: Path) -> list[dict]:
 
 SEEN_PROPOSALS_NAME = "semantic-proposals-seen.jsonl"
 
+#: Restated, not imported: #67's resolver and this sweep are standalone scripts run by
+#: path, so neither can import the other (`skill_lint`'s cross-script rule is why the
+#: shared strings are the seam). Both halves of the label #5054 writes — the field
+#: `downgrade_outgrown_merges` already used (#3758) and the reason value the existence
+#: pass writes into it — and `label_unreachable_canonicals` in
+#: `semantic-entity-resolution.py` is the only writer of the pair.
+UNREACHABLE_CANONICAL_FIELD = "stale_guard_reason"
+UNREACHABLE_CANONICAL_REASON = "canonical_unreachable"
+
+
+def is_unreachable_canonical(rec: dict) -> bool:
+    """True for a durable merge row #67 labelled `canonical_unreachable` (#5054).
+
+    A row carrying that label names a `canonical` that exists in no store at all: no
+    directory under `VAULT_FACTS_ROOT` and no live `facts_idx` row. Approving it would
+    alias a live, retrieval-serving name onto a name nothing serves, so the row is not
+    reviewable work — but it is NOT deleted from the record, which is why this check is
+    on the consumer side: `load_semantic_proposals` still returns the row (dropping it
+    there would make a 231-row record read as 225 and hide the reason), and only the
+    review count and the detail lines omit it.
+    """
+    return (str(rec.get(UNREACHABLE_CANONICAL_FIELD) or "")
+            == UNREACHABLE_CANONICAL_REASON)
+
 
 def load_seen_proposals(path: Path) -> set[tuple[str, str]]:
     """The (canonical, variant) keys this sweep has already surfaced in a plan.
@@ -973,7 +997,21 @@ def surface_semantic_proposals(out_dir: Path, seen_path: Path | None = None,
     this one's. Returns `(proposals, never_evaluated)` and prints the plan line.
     """
     proposals = load_semantic_proposals(out_dir)
+    # Rows #67 labelled `canonical_unreachable` (#5054) come out before anything is
+    # counted AND before the seen-ledger is read, so a pair this plan will never show is
+    # never booked as surfaced — an entry there is what makes a row permanently "already
+    # seen", and a later un-labeling could then never bring it back.
+    unreachable = [p for p in proposals if is_unreachable_canonical(p)]
+    proposals = [p for p in proposals if not is_unreachable_canonical(p)]
     if not proposals:
+        if unreachable:
+            # The record is entirely labelled rows. Silence here would be the lie this
+            # whole block exists to avoid: an empty plan line reads as an empty record,
+            # and a 6-row record can only be told apart from a 0-row one if the line
+            # says which happened. The prefix is the one the two existing plan-line
+            # nodes already match, so a fully-labelled record still prints it, at 0.
+            print(f"  #67 proposals:   0 pairs awaiting review, 0 never evaluated, "
+                  f"{len(unreachable)} row(s) not shown ({UNREACHABLE_CANONICAL_REASON})")
         return [], 0
     seen_path = Path(seen_path) if seen_path else Path(out_dir) / SEEN_PROPOSALS_NAME
     seen = load_seen_proposals(seen_path)
@@ -984,8 +1022,13 @@ def surface_semantic_proposals(out_dir: Path, seen_path: Path | None = None,
     trackable = [(r, k) for r, k in keyed if all(k)]
     never = [r for r, k in trackable if k not in seen]
     _append_seen_proposals(seen_path, never, now)
+    # The omission is said out loud, and silently at zero: a count that drops six rows
+    # without naming them is indistinguishable from a record that lost six rows, which
+    # is the exact claim #5054's reviewer has to be able to disprove from the line.
+    # Suffix, not a new line — the two nodes that pin this line match it by prefix.
+    tail = f", {len(unreachable)} row(s) not shown (canonical_unreachable)" if unreachable else ""
     print(f"  #67 proposals:   {len(proposals)} pairs awaiting review, "
-          f"{len(never)} never evaluated")
+          f"{len(never)} never evaluated{tail}")
     return proposals, len(never)
 
 
