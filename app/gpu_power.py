@@ -265,6 +265,14 @@ async def power_on() -> None:
     try:
         marker = read_marker() or {}
         wanted = [p for p in GPU_PROGRAMS if p in (marker.get("stopped") or [])]
+        # A program somebody already started by hand since the switch went off is
+        # not started again — and the primary's RAM wait would otherwise wait for
+        # the ~95 GiB the RUNNING primary itself holds, time out, and abort with the
+        # marker still in place (2026-12-09: a stale marker from an overnight bench
+        # kept djev down, speech withheld and regression.lock held after a reboot).
+        procs = await asyncio.to_thread(_supervisor_all_lenient)
+        wanted = [p for p in wanted
+                  if (procs.get(p) or {}).get("statename") not in ("RUNNING", "STARTING")]
         if PRIMARY in wanted:
             from scripts.automod import ram_gate
             floor, abort = ram_gate.PRIMARY_RAM_FLOOR_GIB, ram_gate.PRIMARY_RAM_ABORT_GIB

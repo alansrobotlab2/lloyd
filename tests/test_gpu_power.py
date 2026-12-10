@@ -223,3 +223,17 @@ def test_gpu_2_has_one_switchable_tenant_and_the_scan_still_bites(tmp_path):
     assert "agent-decider" not in gpu_power.GPU_PROGRAMS, (
         "the removed unit's name is back in the switch list, which is the half of #4029 that "
         "no conf-side check can see once its conf is gone")
+
+
+def test_on_skips_what_was_restarted_by_hand_and_clears_the_marker(box, monkeypatch):
+    """A marker left behind after the programs were started by hand: `on` must not
+    wait on host RAM the running primary holds, must start only what is still down,
+    and must remove the marker."""
+    gpu_power.begin_off(); _run(gpu_power.power_off())
+    box["states"]["agent-llm-primary"] = "RUNNING"          # restarted by hand
+    monkeypatch.setattr(gpu_power, "_mem_available_gib", lambda: 10)   # the primary holds it
+    box["log"].clear()
+    gpu_power.begin_on(); _run(gpu_power.power_on())
+    assert [p for verb, p in box["log"] if verb == "start"] == ["agent-tts"]
+    assert gpu_power.status()["phase"] == "on" and gpu_power.status()["error"] is None
+    assert speak.gpu_off_programs(box["dir"]) == frozenset()
