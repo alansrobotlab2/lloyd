@@ -2687,3 +2687,53 @@ def test_a_re_point_has_to_name_a_construct_and_a_bare_cite_an_owner():
     assert not region, (
         f"a range cite `{tgt}:{def_at}-{def_at + 3}` naming `def {def_name}` at its own start was "
         f"refused: {region} — a region that begins at the definition is an honest extent")
+
+
+def test_the_roster_advisory_entered_the_row_literals_without_moving_a_cite():
+    """#5070 clause 4: the new advisory reached `_land` line-count-neutrally, below every cite.
+
+    The convention #4962 set and #5013 broke: a helper that has to reach a dict literal inside a
+    function is appended at the foot of the door file and entered as a `**` splat ON an existing
+    line, because this file's line numbers are an interface — some sixty notes and two modules
+    point into it by number. Two single-line replacements and one pure append are therefore the
+    only admissible diff shape, and the assertions below are the three ways that shows up in the
+    bytes: the numbers still name their constructs, the splats share a line with the splat they
+    joined, and no pointer was added or re-pointed.
+
+    Where the splat had to go is fixed rather than chosen: the row literal carrying the outcome is
+    scripts/automod/vault_round.py:2664 (`_table_membership_row` is one of its splats), and the
+    ledger row above it was entered on the same lines the #4962 splat already occupied.
+
+    The dead numbers are named because #5013 re-pointed them: `:1934`, `:2508` and `:3019` are
+    history (`VAULT_ROUND_CITES_MOVED`), and a diff that reintroduced one as a live pointer would
+    hand a reader a line number that names a different construct — the failure this table exists
+    to make loud.
+    """
+    body = (ROOT / _DOOR_FILE).read_text(encoding="utf-8").splitlines()
+
+    splats = [n for n, ln in enumerate(body, 1) if "_table_membership_row(norm)" in ln]
+    assert len(splats) == 2, (
+        f"the roster advisory must enter BOTH `vault_land` row literals (the ledger row and the "
+        f"returned outcome) and no other place; found {splats}")
+    for n in splats:
+        assert "_census_row(norm)" in body[n - 1], (
+            f":{n} carries the new splat but not the #4962 one, so it is a NEW line rather than "
+            f"an edit of an existing one: {body[n - 1]!r}")
+
+    for n, construct in VAULT_ROUND_CITES.items():
+        assert construct in body[n - 1], (
+            f":{n} no longer names {construct!r} — it reads {body[n - 1]!r}, so an insertion "
+            "moved the construct the citing comment points at")
+
+    numbers = {n for _, n in _all_vault_round_cites()}
+    assert numbers == set(VAULT_ROUND_CITES), (
+        f"the pointers made by the citing files ({sorted(numbers)}) are no longer the pointers "
+        f"registered here ({sorted(VAULT_ROUND_CITES)}) — a cite was added or re-pointed")
+    assert not numbers & {1934, 2508, 3019}, (
+        f"a #5013-moved number is live again: {sorted(numbers & {1934, 2508, 3019})}")
+
+    helpers = [n for n, ln in enumerate(body, 1)
+               if ln.startswith("def _table_membership")]
+    assert helpers and min(helpers) > max(VAULT_ROUND_CITES), (
+        f"the roster helpers start at {helpers}, at or above the highest inbound cite "
+        f"{max(VAULT_ROUND_CITES)} — appending at the foot is what keeps that cite alive")

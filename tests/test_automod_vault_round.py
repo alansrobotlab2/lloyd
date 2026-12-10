@@ -13233,3 +13233,213 @@ def test_an_unread_strand_check_still_says_so_on_stderr(unread_strand_land):
     assert "ledger strand check unavailable" in err, err
     assert "landing without it" in err, \
         "an unread check must never be laundered into a clean zero"
+
+
+# ── The membership-ROSTER advisory on the landing door (#5070) ───────────────
+#
+# The census block above counts the board; the doc also hand-types two ROSTERS of which jobs
+# exist — §The functions' table and the write-authority tier table — and a live task file a
+# roster omits runs unseen. That is the class that reddened #117's land and each of #1102,
+# #2630+#2631, #2813 and #2881, and until this round the land route checked nothing about it:
+# measured at this round's base, `scripts/automod/vault_round.py` held zero references to
+# `validate_tasks`, `doc_membership_warnings`, `DOC_MEMBERSHIP`, `table_drift` or `jm.TABLES`.
+# These nodes pin that the route which actually puts a file on the board now reads both
+# rosters through the SAME call the nightly makes (`jobs_membership.table_drift`), and that it
+# reports rather than refuses.
+#
+# Report-only by ruling (#4962's owed-check, 2026-12-10): the doc lives in THIS repo while the
+# commit goes to the vault, so the lander cannot fix a roster in the same change even to be rid
+# of a refusal. Most of what follows is therefore assertions that nothing happened — the commit
+# stands, no path is refused, nothing is reverted, and `validate()`'s error list is the list it
+# returns when the rosters agree.
+
+ROSTER_ROW = "| job-{i} | #{i} | a job |\n"
+
+
+def _roster_doc(tmp_path, monkeypatch, *, functions, tiers, extra_rows=(),
+                headers=True) -> Path:
+    """Point `jobs_membership.JOBS_DOC` at a doc whose two rosters name exactly these ids.
+
+    Both header lines are written because `jobs_membership.table_rows` locates a table by its
+    header and raises `UnreadableDoc` for a text holding neither — which is the shape the
+    unreadable case below needs, so `headers=False` uppercases both. `extra_rows` ride inside
+    the functions table, immediately after its rows, so a node can put a row of any shape (a
+    `Retired` one) where the roster reader will see it.
+
+    Pointed rather than read for real because the doc under test is in this checkout while the
+    board is a scratch vault: a live pair of rosters here would be two lists a doc edit would
+    silently invalidate, which is the mistake this whole class is about.
+    """
+    from scripts.autonomy import jobs_membership as jm
+    doc = tmp_path / "autonomy-jobs.md"
+    fh = jm.FUNCTIONS_HEADER if headers else jm.FUNCTIONS_HEADER.upper()
+    th = jm.TIERS_HEADER if headers else jm.TIERS_HEADER.upper()
+    doc.write_text(
+        "## The functions\n\n" + fh + "\n|---|---|---|\n"
+        + "".join(ROSTER_ROW.format(i=i) for i in functions)
+        + "".join(extra_rows)
+        + "\n## Tiers\n\n" + th + "\n|---|---|---|\n"
+        + "".join(ROSTER_ROW.format(i=i) for i in tiers)
+        + "\n## Measure\n\nProse about the fleet.\n", encoding="utf-8")
+    monkeypatch.setattr(jm, "JOBS_DOC", doc)
+    return doc
+
+
+def _seed_task(vault, name, *, id_):
+    """Commit a task file onto the board, so it is part of the base and not this land."""
+    (vault / "autonomy" / name).write_text(
+        f"---\nid: {id_}\nstatus: draft\n---\n\n{CONTRACT}\n\n# old job\n", encoding="utf-8")
+    git(vault, "add", "-A")
+    git(vault, "commit", "-q", "-m", f"seed {name}")
+
+
+def _new_task(vault, name, *, id_):
+    """Put a NEW task file in the working tree, uncommitted, for a land to take."""
+    (vault / "autonomy" / name).write_text(
+        f"---\nid: {id_}\nstatus: draft\n---\n\n{CONTRACT}\n\n# new job\n", encoding="utf-8")
+
+
+def test_a_land_whose_roster_omits_the_new_id_names_that_table_and_still_lands(
+        vault, tmp_path, monkeypatch):
+    """Clauses 1 and 2: one line naming the doc, the ONE table that omits the id, and the id.
+
+    The board holds `1-task.md` at the base; this land creates `2-new.md`. The doc names #1 in
+    both rosters and #2 in the functions table only, so the tier table is the sole drift — and
+    naming exactly one table is the point. An advisory that said only "the tables are stale"
+    would send the reader off to re-derive which one, which is the thing the line exists to
+    spare them.
+    """
+    _roster_doc(tmp_path, monkeypatch, functions=(1, 2), tiers=(1,))
+    _new_task(vault, "2-new.md", id_=2)
+
+    out = V.land(["autonomy/2-new.md"], "task(#0): roster a new job")
+
+    assert out["ok"] is True, f"a roster advisory refused the land: {out}"
+    assert out["commit"], out
+    assert "rejected" not in out, out
+    assert (vault / "autonomy" / "2-new.md").exists(), "the land reverted the file"
+    advisory = out.get("table_membership_advisory")
+    assert advisory, f"no advisory though the tier table omits #2: {out}"
+    lines = advisory.strip().splitlines()
+    assert len(lines) == 1, f"one drifting roster should produce one line:\n{advisory}"
+    assert "DOC_TABLE_MEMBERSHIP" in advisory, advisory
+    assert "autonomy-jobs.md" in advisory, advisory
+    assert "the write-authority tier table" in advisory, advisory
+    assert "functions table" not in advisory, advisory
+    assert "#2" in advisory and "add #2's row" in advisory, advisory
+    row = _events("vault_land")[-1]
+    assert row["ok"] is True, row
+    assert row.get("table_membership_advisory") == advisory, (
+        f"the row and the outcome disagree:\n{row}\n{out}")
+
+
+def test_a_row_that_retires_the_id_is_never_reported_as_an_omission(vault, tmp_path,
+                                                                   monkeypatch):
+    """Clause 2's second half, and its control: one word in the doc decides the report.
+
+    `9-old.md` is on the board while the doc's own functions-table row says `Retired`, which is
+    how `jobs_membership.retired_named_ids` reads a discharged id (`#36`'s row is the live
+    example) — a board that has not finished moving the file to `_archived/` is the ordinary
+    state, not drift. The doc discharges #36's shape by the ROW, not by an allowlist, so the
+    mutation below changes only the word `Retired` and the same board must then name #9 in both
+    rosters. That is what keeps the first assertion from being satisfied by an advisory that
+    never ran. The rosters also name #3 with no file behind it, and the report must not call
+    that a missing id: a ghost is the doc's stale row, not this land's omission.
+    """
+    _seed_task(vault, "9-old.md", id_=9)
+    doc = _roster_doc(tmp_path, monkeypatch, functions=(1, 2, 3), tiers=(1, 2, 3),
+                      extra_rows=["| #9 | — | Retired 2026-11-01, file in _archived/ |\n"])
+    _new_task(vault, "2-new.md", id_=2)
+
+    out = V.land(["autonomy/2-new.md"], "task(#0): roster a new job")
+
+    assert out["ok"] is True, out
+    assert "table_membership_advisory" not in out, (
+        f"a row that retires #9 did not discharge it:\n{out}")
+
+    text = doc.read_text(encoding="utf-8")
+    mutated = text.replace("Retired 2026-11-01", "moved 2026-11-01")
+    assert mutated != text, "the mutation landed on nothing, so the silence above proves nothing"
+    doc.write_text(mutated, encoding="utf-8")
+    _new_task(vault, "3-new.md", id_=3)
+
+    out2 = V.land(["autonomy/3-new.md"], "task(#0): roster a second job")
+
+    assert out2["ok"] is True, out2
+    advisory = out2.get("table_membership_advisory", "")
+    report = [ln for ln in advisory.splitlines() if "#9" in ln]
+    assert len(report) == 2, (
+        f"without the word Retired both rosters omit #9, so each should be named once:\n"
+        f"{advisory}")
+    assert any("functions table" in ln for ln in report), advisory
+    assert any("write-authority tier table" in ln for ln in report), advisory
+    assert "#3" not in advisory, (
+        f"#3 is a ghost (named, no file) and this land created it and listed it — it is not an "
+        f"omission:\n{advisory}")
+
+
+def test_nothing_table_shaped_when_nothing_was_created_or_the_doc_cannot_be_read(
+        vault, tmp_path, monkeypatch):
+    """Clause 3: five silences and one control, and `validate()`'s errors are doc-independent.
+
+    The rosters start empty — every live id unlisted, the maximally drifting doc — so each
+    silence below is a consequence of the rule rather than of a quiet fixture, and the CREATE
+    in the middle that DOES speak is the control that the door is alive on this tree.
+    """
+    doc = _roster_doc(tmp_path, monkeypatch, functions=(), tiers=())
+
+    # A skill edit creates no board member.
+    (vault / "skills" / "foo" / "SKILL.md").write_text(
+        "---\nname: foo\n---\n# foo\n\nchanged\n", encoding="utf-8")
+    out = V.land(["skills/foo/SKILL.md"], "skills: touch a runbook")
+    assert out["ok"] is True and "table_membership_advisory" not in out, out
+
+    # An EDIT to a file whose name is `autonomy/<digits>-*.md`, under a doc that does not name
+    # that id at all: a rule keyed on the pathname would report #1 here, and be wrong.
+    (vault / "autonomy" / "1-task.md").write_text(
+        SEED_TASK_TEXT + "\nA step the round added.\n", encoding="utf-8")
+    out2 = V.land(["autonomy/1-task.md"], "task(#1): edit an existing job")
+    assert out2["ok"] is True and "table_membership_advisory" not in out2, (
+        f"an edit named #1 as unlisted — the rule keyed on the name, not on a new file: {out2}")
+
+    # The control: a CREATE under the same empty rosters must speak.
+    _new_task(vault, "2-new.md", id_=2)
+    out3 = V.land(["autonomy/2-new.md"], "task(#0): roster a new job")
+    assert out3["ok"] is True, out3
+    assert "table_membership_advisory" in out3, (
+        f"a create under a doc naming no id stayed silent, so the silences above are a dead "
+        f"door and not a rule: {out3}")
+
+    # A doc whose headings were reworded holds no roster to read: silence, never agreement.
+    _roster_doc(tmp_path, monkeypatch, functions=(), tiers=(), headers=False)
+    _new_task(vault, "3-new.md", id_=3)
+    out4 = V.land(["autonomy/3-new.md"], "task(#0): roster a third job")
+    assert out4["ok"] is True and "table_membership_advisory" not in out4, out4
+    # Silence, not a substitute claim: an unread doc must not buy its way into the outcome with
+    # an "in sync" key. The guard block's own prose is not this door's report.
+    assert not [k for k in out4 if "membership" in k or "roster" in k], out4
+    assert "DOC_TABLE_MEMBERSHIP" not in json.dumps(out4), (
+        f"an unread doc emitted a roster line: {out4}")
+
+    # A doc that is not on disk at all is the same answer.
+    from scripts.autonomy import jobs_membership as jm
+    monkeypatch.setattr(jm, "JOBS_DOC", tmp_path / "nope" / "autonomy-jobs.md")
+    _new_task(vault, "4-new.md", id_=4)
+    out5 = V.land(["autonomy/4-new.md"], "task(#0): roster a fourth job")
+    assert out5["ok"] is True and "table_membership_advisory" not in out5, out5
+
+    # Agreement: both rosters name every live id. The board holds #1 (seeded) and #2, #3 and #4
+    # (created by the three lands above — an unreadable doc silences the report, it does not
+    # stop the commit), and this land adds #5, so a doc naming 1..5 is in sync both ways.
+    _roster_doc(tmp_path, monkeypatch, functions=(1, 2, 3, 4, 5), tiers=(1, 2, 3, 4, 5))
+    _new_task(vault, "5-new.md", id_=5)
+    out6 = V.land(["autonomy/5-new.md"], "task(#0): roster a fifth job")
+    assert out6["ok"] is True and "table_membership_advisory" not in out6, out6
+
+    # And the report-only bound: `validate()` answers the same whatever the doc says, because
+    # nothing table-shaped ever reaches the refusal chain.
+    agreeing = V.validate(["autonomy/1-task.md"])[0]
+    doc.write_text("prose with no tables at all\n", encoding="utf-8")
+    drifting = V.validate(["autonomy/1-task.md"])[0]
+    assert agreeing == drifting, (
+        f"the rosters reached validate(): {agreeing!r} vs {drifting!r}")

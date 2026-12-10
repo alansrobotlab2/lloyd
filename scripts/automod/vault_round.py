@@ -2649,7 +2649,7 @@ def _land(paths: list[str], message: str, *, item_id: int | None = None,
                     # nothing and the stderr line goes wherever the caller's stdout
                     # goes — which for an autonomy task is its run record, once.
                     **({"sidecar_refusals": refused} if refused else {}),
-                    "message": message.strip()[:200], **_census_row(norm), **_strand_unread_row(strand_unread)})  # #4962 #5046
+                    "message": message.strip()[:200], **_census_row(norm), **_strand_unread_row(strand_unread), **_table_membership_row(norm)})  # #4962 #5046
     return {"ok": True, "commit": sha, "paths": norm, "validated": buckets["validated"],
             "guards": _guards_row(guards),
             "review": review, "review_reason": review_reason,
@@ -2661,7 +2661,7 @@ def _land(paths: list[str], message: str, *, item_id: int | None = None,
             **({"review_findings": review_findings} if review_findings else {}),
             **({"sidecar_refusals": refused} if refused else {}),
             **({"skill_gate": skill_gate} if skill_gate else {}),
-            **({"skill_body": skill_body} if skill_body else {}), **_census_row(norm), **_strand_unread_row(strand_unread)}  # #4962 #5046
+            **({"skill_body": skill_body} if skill_body else {}), **_census_row(norm), **_strand_unread_row(strand_unread), **_table_membership_row(norm)}  # #4962 #5046
 
 
 def revert_many(shas: list[str], reason: str = "rollback") -> dict:
@@ -3647,3 +3647,111 @@ def _strand_unread_row(why_unread: str) -> dict:
     rung and the human reading the ledger a week later see the same sentence.
     """
     return {"strand_check_unavailable": why_unread} if why_unread else {}
+
+
+# ── #5070: the membership TABLES, at the instant the board actually gains a file ──
+#
+# WHY: the census sentence above counts the board, and the count is only half of what the doc
+# claims about it. `architecture/autonomy-jobs.md` also hand-types TWO ROSTERS — §The
+# functions' `| Function | Jobs | What it is for |` and the write-authority tier table
+# `| Tier | Jobs | |` — and a job those tables omit runs unseen, which is the class that
+# reddened #117's land and each of #1102, #2630+#2631, #2813 and #2881. Measured at this
+# round's base, the land route held zero references to `validate_tasks`,
+# `doc_membership_warnings`, `DOC_MEMBERSHIP`, `table_drift` or `jm.TABLES`: the only
+# `jobs_membership` use was the census sentence, so a land creating `autonomy/<digits>-*.md`
+# said nothing about the rosters. The rule itself was not missing —
+# `jobs_membership.table_drift` has owned it since #2881 and `validate_tasks` prints it as
+# `DOC_MEMBERSHIP` — but the only nodes that re-derive it from both sides carry
+# `@live_vault`, which `scripts/automod/gate.py`'s `TESTS_MARK_EXPR` deselects at every gate.
+# So the first thing in a day that read both sides was a nightly, hours after the file landed.
+#
+# ONE COUNTING RULE, deliberately not a second one: the ids come from `jm.task_file_ids` read
+# off the board and the tables from `jm.named_ids`, reconciled by `jm.table_drift` iterated
+# over `jm.TABLES`, which is the same call `validate_tasks.doc_membership_warnings` makes. A
+# second parse of these tables is the drift this module was extracted to end.
+#
+# Report-only by ruling (#4962's owed-check, 2026-12-10), and the asymmetry is why the ruling
+# is right rather than timid: the doc is read from the REPO checkout (`jm.JOBS_DOC`) while the
+# board is the vault, and a vault land commits vault paths only. A land that creates a task
+# file therefore CANNOT add its own row in the same commit — refusing it would withhold a job
+# to protect a paragraph the lander has no route to. The advisory says so, and the half-land
+# hazard #4974 documents beside it is what the line is telling the reader to go and close.
+#
+# Two selections are made over `table_drift`'s answer and neither is a counting rule: the
+# ghost and duplicate legs are not reported, and ids the doc discharges by its own `Retired`
+# row are dropped. Both because this door is asked one question — "did THIS land put a job on
+# the board that the rosters do not name?" — and a row the doc already retired is not an
+# omission. Ghosts are the doc's own stale rows, which the nightly owns and a task-file land
+# did not cause; emitting them here would make the key fire on lands that changed nothing
+# about the roster, which trains a reader to ignore it.
+#
+# Like the census block, everything here is below the last line any note quotes by number, and
+# it reaches `_land`'s two row literals as a `**` splat ON an existing line, so no pointer
+# into this file moves.
+
+def _table_membership_lines(text: str, board: Path, *, doc: Path) -> list[str]:
+    """One line per (roster, id) pair where `doc`'s table omits a job the board `board` holds.
+
+    Pure over (doc text, board directory): no git, no ledger, no journal, no writes — which is
+    what lets a fixture, the landing door and the nightly ask the identical question. Raises
+    `jobs_membership.UnreadableDoc` for a text holding neither table header, rather than
+    returning `[]`: an empty parse and a doc in perfect agreement would otherwise look the
+    same from the caller, and every caller below reads silence as "nothing to say".
+    """
+    from scripts.autonomy import jobs_membership as jm
+    live = jm.task_file_ids(board)
+    retired = jm.retired_named_ids(text)
+    display = jm._doc_display(doc)
+    lines: list[str] = []
+    for name, header in jm.TABLES:
+        _ghosts, unlisted, _duplicated = jm.table_drift(
+            jm.named_ids(text, header), live, retired)
+        lines += [
+            f"{i}: DOC_TABLE_MEMBERSHIP: {display} omits {i} from {name}, but "
+            f"{i}'s task file is on the board. This land committed the file and cannot "
+            f"edit that doc — it lives in the repo, not the vault — so add {i}'s row to "
+            f"that table in the round's code half"
+            for i in unlisted if i not in retired]
+    return lines
+
+
+def _table_membership_advisory(paths: list[str]) -> str:
+    """The advisory for a land that put a NEW task file on the board, or "" to say nothing.
+
+    Silent in four states, and only the first three are "nothing is wrong": no `autonomy/`
+    file created by this commit (an edit rots no roster), the tables naming every live id,
+    `jobs_membership` not importable at all, and the doc being unreadable — for the last two,
+    silence is the honest answer because nothing was established, and agreement is never the
+    answer to a question that could not be asked. Same shape, same reasons, as
+    `_census_advisory` above; a land must never fail because an advisory did.
+    """
+    if not _created_task_files(paths):
+        return ""
+    try:
+        from scripts.autonomy import jobs_membership as jm
+    except Exception:      # noqa: BLE001 — an unimportable advisory module is not a reason to refuse a land
+        return ""
+    try:
+        text = Path(jm.JOBS_DOC).read_text(encoding="utf-8")
+    except OSError:
+        return ""
+    try:
+        lines = _table_membership_lines(text, VAULT / "autonomy", doc=jm.JOBS_DOC)
+    except (jm.UnreadableDoc, OSError):
+        return ""
+    return "\n".join(lines)
+
+
+def _table_membership_row(paths: list[str]) -> dict:
+    """`{"table_membership_advisory": <the lines>}` when there are any, else `{}`.
+
+    Shaped for a `**` splat on the `_census_row` convention, so a land whose rosters agree
+    writes a row of exactly the shape it wrote before this key existed and the key's PRESENCE
+    is the whole answer to "did that land leave a job off the tables?" — a lookup, not a prose
+    parse, which is what the owed pass over the next real task-file land has to be able to do
+    to `promotions.jsonl`. Spelled apart from `census_advisory` on purpose: one land can move
+    the doc's counts without touching its rosters or the reverse, and a reader needs to know
+    which of the two drifted. One copy goes to the row and one to the returned outcome.
+    """
+    advisory = _table_membership_advisory(paths)
+    return {"table_membership_advisory": advisory} if advisory else {}

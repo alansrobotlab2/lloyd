@@ -3090,3 +3090,68 @@ def test_doc_skill_census_agreement_is_silent_and_absence_is_unchecked(tmp_path,
             if w.startswith("DOC_SKILL_CENSUS")] == [], (
         "a sentence that wraps after 'across the' — which is how the live doc writes it — was "
         "not matched, so the real census would be reported as no claim at all")
+
+
+def test_the_landing_roster_advisory_appends_no_journal_row(tmp_path):
+    """#5070 clause 5: the new landing-door rule is a reader, never a writer of this store.
+
+    #4962's first refused round leaked eight fixture `kind: skill_census` rows into the real
+    arch-review journal, and the guard written after it (`test_the_drift_nodes_carry_no_live_vault_mark_and_read_a_redirected_journal`)
+    catches a node that reads an unredirected store by requiring every graded node to patch
+    `journal_path`. This node deliberately does NOT patch it, and that is the whole test: if a
+    landing-door advisory ever grew an append site, the bytes below would move and this node
+    would go red. Widening that guard to let this node redirect would have removed the only
+    instrument that can see a leak from the landing route, which is how the first leak passed.
+
+    The pair is the pure rule (`_table_membership_lines`) over a fixture doc whose tier table
+    omits #41 and whose board holds both files: one line naming that table. A doc the door can
+    read but the linter never opens — that is the shape #5070 arms, and it is the one that must
+    still write nothing.
+    """
+    import subprocess
+    from scripts.autonomy import jobs_membership as jm
+    from scripts.automod import vault_round as VR
+
+    store = jm.journal_path()
+    before = store.read_bytes() if store.exists() else None
+
+    board = tmp_path / "board"
+    board.mkdir()
+    for i in (40, 41):
+        (board / f"{i}-job.md").write_text(
+            f"---\nid: {i}\nstatus: draft\n---\n\nbody\n", encoding="utf-8")
+    doc = tmp_path / "autonomy-jobs.md"
+    doc.write_text(
+        "## The functions\n\n" + jm.FUNCTIONS_HEADER + "\n|---|---|---|\n"
+        "| job-40 | #40 | one |\n| job-41 | #41 | two |\n\n"
+        "## Tiers\n\n" + jm.TIERS_HEADER + "\n|---|---|---|\n| A | #40 | |\n"
+        "\n## Measure\n\nprose\n", encoding="utf-8")
+
+    lines = VR._table_membership_lines(doc.read_text(encoding="utf-8"), board, doc=doc)
+    assert len(lines) == 1, f"exactly the tier table omits #41:\n{lines}"
+    assert "#41" in lines[0] and "write-authority tier table" in lines[0], lines[0]
+
+    after = store.read_bytes() if store.exists() else None
+    assert after == before, (
+        f"the landing-door advisory wrote to the drift journal at {store}: "
+        f"{0 if before is None else len(before)} bytes became "
+        f"{0 if after is None else len(after)}")
+
+    # The same bound one level up, where a future round could put one: nothing under
+    # `scripts/automod/` may resolve the store at all, so no promotion or rollback path can come
+    # to depend on documentation (#2895's containment). Positive-controlled, because a grep
+    # against a tree with no reader anywhere also returns nothing.
+    def _grep(*args: str) -> list[str]:
+        proc = subprocess.run(["git", "grep", "-l", *args], cwd=str(ROOT),
+                              capture_output=True, text=True, timeout=120)
+        assert proc.returncode in (0, 1) and not proc.stderr.strip(), (
+            f"git grep {' '.join(args)} did not run: rc={proc.returncode} "
+            f"{proc.stderr.strip()}")
+        return proc.stdout.split()
+
+    strays = _grep("-e", "journal_path", "--", "scripts/automod/")
+    assert strays == [], (
+        f"the landing route now resolves the drift journal, so a promotion path depends on "
+        f"documentation and the store needs a redirect guard here: {strays}")
+    assert _grep("-e", "journal_path", "--", "scripts/"), (
+        "no script resolves the journal at all, so the emptiness above is a dead instrument")
