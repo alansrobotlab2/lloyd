@@ -2649,7 +2649,7 @@ def _land(paths: list[str], message: str, *, item_id: int | None = None,
                     # nothing and the stderr line goes wherever the caller's stdout
                     # goes — which for an autonomy task is its run record, once.
                     **({"sidecar_refusals": refused} if refused else {}),
-                    "message": message.strip()[:200], **_census_row(norm), **_strand_unread_row(strand_unread), **_table_membership_row(norm)})  # #4962 #5046
+                    "message": message.strip()[:200], **_census_row(norm), **_strand_unread_row(strand_unread), **_sibling_unread_row(census_unread, orphan_unread, clock_unread), **_table_membership_row(norm)})  # #4962 #5046 #5082
     return {"ok": True, "commit": sha, "paths": norm, "validated": buckets["validated"],
             "guards": _guards_row(guards),
             "review": review, "review_reason": review_reason,
@@ -2661,7 +2661,7 @@ def _land(paths: list[str], message: str, *, item_id: int | None = None,
             **({"review_findings": review_findings} if review_findings else {}),
             **({"sidecar_refusals": refused} if refused else {}),
             **({"skill_gate": skill_gate} if skill_gate else {}),
-            **({"skill_body": skill_body} if skill_body else {}), **_census_row(norm), **_strand_unread_row(strand_unread), **_table_membership_row(norm)}  # #4962 #5046
+            **({"skill_body": skill_body} if skill_body else {}), **_census_row(norm), **_strand_unread_row(strand_unread), **_sibling_unread_row(census_unread, orphan_unread, clock_unread), **_table_membership_row(norm)}  # #4962 #5046 #5082
 
 
 def revert_many(shas: list[str], reason: str = "rollback") -> dict:
@@ -3627,10 +3627,10 @@ def _first_arm_errors(path: str, old_fm: dict, new_fm: dict,
 # row is added BESIDE the witness, never in place of it, so a land that said it was blind
 # out loud still says it out loud.
 #
-# SCOPE, as ruled: only the strand rung is graded by #5046. The sibling unread branches
-# (`census_unread`, `orphan_unread`, `clock_unread`) print only today, and whether one
-# key covers all four is an open human ruling on that item — so this stays a one-key
-# splat that a later round can widen without touching either call site below.
+# SCOPE, as ruled by #5046 and extended by #5082: this helper stays the strand rung's
+# ALONE. The three sibling unread branches (`census_unread`, `orphan_unread`,
+# `clock_unread`) had the same print-only asymmetry and are booked by `_sibling_unread_row`
+# at the foot of the file, each under its own key; no call site merged the two.
 
 
 def _strand_unread_row(why_unread: str) -> dict:
@@ -3755,3 +3755,48 @@ def _table_membership_row(paths: list[str]) -> dict:
     """
     advisory = _table_membership_advisory(paths)
     return {"table_membership_advisory": advisory} if advisory else {}
+
+
+# ── #5082: the three SIBLING unread rungs, booked the way #5046 booked the strand ──
+#
+# WHY. `census_unread`, `orphan_unread` and `clock_unread` each took the unread slot of
+# their own matcher and printed it to stderr, and nothing else recorded it: the same
+# asymmetry #5046 closed for the strand rung. `logs/mcp.err` is rotated at 10 MB and
+# indexed by no store, and `agent-services/guardian/logtail.py` surfaces only
+# ERROR/CRITICAL lines and tracebacks, so "the orphan check could not look" was a
+# sentence that survived exactly one rotation. The row is the durable copy.
+#
+# THREE KEYS, NOT ONE, as ruled on #5046's scope entry: generalising to the siblings was
+# allowed and folding all four rungs into `strand_check_unavailable` was not, because a
+# single key would answer "was some check blind?" when the question a ledger pass has to
+# ask is WHICH one. Nor is `census_check_unavailable` the census `_census_row` writes:
+# `census_advisory` is `_census_row`'s doc-membership count over `paths`, while the rung
+# here is `LSF.census_report`'s unrowed-add LEDGER census — two different checks that
+# share the word, which is why the keys stay apart and why the matchers are named here.
+#
+# EACH RUNG STAYS FAIL-OPEN and its stderr witness stays byte-unchanged, for the reason
+# each of the three comments above the prints already gives: a landing that cannot land
+# because its own instrument is missing is the worse failure. The key is added BESIDE the
+# print.
+
+
+def _sibling_unread_row(census_unread: str, orphan_unread: str,
+                        clock_unread: str) -> dict:
+    """One key per sibling rung that could not look; `{}` when all three read clean.
+
+    Shaped for a `**` splat at both `_land` call sites on the `_census_row`/`_strand_unread_row`
+    convention, so an ordinary land writes a row of exactly the shape it wrote before these
+    keys existed and a key's PRESENCE is the whole answer to "did that land commit on a blind
+    rung?". Each value is that rung's OWN matcher text, un-prefixed and un-reworded —
+    `LSF.census_report`'s second slot, `OTF.findings`' third and `STF.findings`' third — so a
+    `promotions.jsonl` grep goes true on the matcher's wording rather than on a sentence
+    invented here. One copy goes to the ledger row and one to the returned outcome, as both
+    precedent helpers do: the agent in the turn that hit the blind rung and the human reading
+    the ledger a week later see the same string.
+    """
+    return {k: v for k, v in (
+        ("census_check_unavailable", census_unread),
+        ("orphan_check_unavailable", orphan_unread),
+        ("clock_check_unavailable", clock_unread),
+    ) if v}
+

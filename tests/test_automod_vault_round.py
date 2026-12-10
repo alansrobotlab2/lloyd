@@ -11072,9 +11072,25 @@ def test_land_still_refuses_a_clock_line_a_skill_body_holds_outside_its_diff(vau
         "the diff-relative rung must not be what answers a whole-body violation"
 
 
+# ── #5082: the three SIBLING unread rungs, booked the way #5046 booked the strand ──
+#
+# Each WHY below is that matcher's OWN wording, copied from the string it builds on its
+# unread arm — `unrowed-add census unavailable:` at ledger_strand_findings.py:618,
+# `orphan topic-file check unavailable:` at orphan_topic_findings.py:388, and the clock
+# line this file has pinned since #4069 — because the value these tests demand is the
+# matcher's sentence verbatim, not one invented here for the assertion to match.
+CENSUS_UNREAD_WHY = ("unrowed-add census unavailable: sqlite3.OperationalError: no such "
+                     "column: disposed_at")
+ORPHAN_UNREAD_WHY = ("orphan topic-file check unavailable: ImportError: cannot import "
+                     "name 'index_bounds_apply' from 'app.memory_ceiling'")
+CLOCK_UNREAD_WHY = ("skill clock-literal check unavailable: no rule module at "
+                    "/nonexistent/scripts/skill_timezone.py")
+
+
 def test_land_commits_and_says_so_when_the_clock_check_cannot_look(vault, capsys,
                                                                    monkeypatch):
-    """#4069 clause 5: an unread check is neither a pass nor a wedge.
+    """#4069 clause 5, widened by #5082 clause 4: an unread check is neither a pass nor a
+    wedge, and since #5082 it is also no longer only a terminal fact.
 
     `skill_timezone_findings.findings` answers the triple `(records, lines, why_unread)`,
     and a non-empty `why_unread` means it did not run at all — the matcher's own exit-code
@@ -11084,11 +11100,16 @@ def test_land_commits_and_says_so_when_the_clock_check_cannot_look(vault, capsys
     its instrument is missing is the failure mode `SCF`/`LSF`/`OTF` each document for
     themselves) and it says so out loud on stderr, so the next reader cannot file the
     silence as a clean scan.
+
+    #5082 adds the durable half to this same run rather than paralleling it, because this
+    node is where the stderr witness was already pinned: the line must survive verbatim
+    BESIDE the new key. The other three matchers are patched to a clean read here so the
+    key that appears is this rung's and the two sibling keys are provably absent.
     """
-    monkeypatch.setattr(
-        V.STF, "findings",
-        lambda _v: ([], [], "skill clock-literal check unavailable: no rule module at "
-                            "/nonexistent/scripts/skill_timezone.py"))
+    monkeypatch.setattr(V.STF, "findings", lambda _v: ([], [], CLOCK_UNREAD_WHY))
+    monkeypatch.setattr(V.LSF, "findings", lambda _v: ([], ""))
+    monkeypatch.setattr(V.LSF, "census_report", lambda _v: ("", ""))
+    monkeypatch.setattr(V.OTF, "findings", lambda _v: ([], [], ""))
     detail = _stage_text(vault, "skills/foo/step-1-and-commit-detail.md",
                          _detail_body(CLOCK_GOOD))
     out = V.land([detail], "add a clean skill detail file with an unread clock check")
@@ -11096,10 +11117,16 @@ def test_land_commits_and_says_so_when_the_clock_check_cannot_look(vault, capsys
     assert out["ok"] is True, out["errors"]
     assert detail in _head_paths(vault), _head_paths(vault)
     err = capsys.readouterr().err
+    assert f"vault_round.py: {CLOCK_UNREAD_WHY} — landing without it" in err, err
     assert "clock-literal check unavailable" in err, err
     assert "landing without it" in err, \
         "an unread check must never be laundered into a clean zero"
-    assert _events("vault_land")[-1]["ok"] is True, _events("vault_land")[-1]
+    row = _events("vault_land")[-1]
+    assert row["ok"] is True, row
+    assert row["clock_check_unavailable"] == CLOCK_UNREAD_WHY, row
+    assert out["clock_check_unavailable"] == CLOCK_UNREAD_WHY, out
+    assert "census_check_unavailable" not in row and "orphan_check_unavailable" not in row, (
+        "one blind rung must not book its siblings as blind too: " + json.dumps(row))
 
 
 # ── #4155: a round may not ADD or WIDEN a task's `grants:` block ─────────────
@@ -13443,3 +13470,147 @@ def test_nothing_table_shaped_when_nothing_was_created_or_the_doc_cannot_be_read
     drifting = V.validate(["autonomy/1-task.md"])[0]
     assert agreeing == drifting, (
         f"the rosters reached validate(): {agreeing!r} vs {drifting!r}")
+
+
+# ── #5082: the census and orphan rungs book their unread the way #5046 booked strand ──
+#
+# The two rungs with no unread test at all before this. `LSF.census_report` answers the
+# pair `(text, why_unread)` and is the unrowed-add LEDGER census, not the doc-membership
+# count `_census_row` writes as `census_advisory`; `OTF.findings` answers the triple
+# `(records, lines, why_unread)`. Each node patches the other three matchers to a clean
+# read, so the key that appears is this rung's alone and a key that merges the rungs
+# cannot pass the node that follows.
+#
+# No WHY below asserts a reason that is live today: like #5046's block, this is an
+# observability change, and the value pinned is only the shape a real matcher returns.
+
+
+def test_an_unread_census_check_lands_anyway_and_books_its_reason(vault, capsys,
+                                                                  monkeypatch):
+    """#5082 clauses 1 and 4, census rung: blind, committed, and recorded twice over.
+
+    The rung stays fail-open by ruling — no census list has ever refused a land, and the
+    REQUIRE-a-row question stays the open #3543/#3539 ruling the census exists to
+    illuminate. What changes is persistence: the sentence used to reach only `logs/mcp.err`,
+    which is rotated at 10 MB and which `logtail.py` does not surface, because this line
+    parses to neither ERROR nor CRITICAL. The key's value is `LSF.census_report`'s own
+    second slot, and the stderr line is asserted in full because the row is added BESIDE
+    the witness, never in place of it.
+    """
+    monkeypatch.setattr(V.LSF, "census_report", lambda _v: ("", CENSUS_UNREAD_WHY))
+    monkeypatch.setattr(V.LSF, "findings", lambda _v: ([], ""))
+    monkeypatch.setattr(V.OTF, "findings", lambda _v: ([], [], ""))
+    monkeypatch.setattr(V.STF, "findings", lambda _v: ([], [], ""))
+    note = _stage(vault, "knowledge/note.md", b"# note\n")
+    out = V.land([note], "land a note while the census check cannot run")
+
+    assert out["ok"] is True, out["errors"]
+    assert note in _head_paths(vault), _head_paths(vault)
+    err = capsys.readouterr().err
+    assert f"vault_round.py: {CENSUS_UNREAD_WHY}" in err, err
+    assert "unrowed-add census unavailable" in err, err
+    row = _events("vault_land")[-1]
+    assert row["ok"] is True, row
+    assert row["census_check_unavailable"] == CENSUS_UNREAD_WHY, row
+    assert out["census_check_unavailable"] == CENSUS_UNREAD_WHY, out
+    assert "census_advisory" not in row, (
+        "the ledger census and the doc-membership census are different checks and must "
+        "not share a key: " + json.dumps(row))
+
+
+def test_an_unread_orphan_check_lands_anyway_and_books_its_reason(vault, capsys,
+                                                                  monkeypatch):
+    """#5082 clauses 1 and 4, orphan rung: `OTF.findings`' unread slot reaches the row.
+
+    This rung refuses when it CAN look (an unhooked topic file is un-staged and the land
+    raises), so the unread arm is the only state in which it commits while saying it did
+    not check — and until now that state left no trace a later pass could read. The full
+    line is asserted with its ` — landing without it` tail, which is what tells a reader
+    of the terminal that the commit is not a clean scan.
+    """
+    monkeypatch.setattr(V.OTF, "findings", lambda _v: ([], [], ORPHAN_UNREAD_WHY))
+    monkeypatch.setattr(V.LSF, "findings", lambda _v: ([], ""))
+    monkeypatch.setattr(V.LSF, "census_report", lambda _v: ("", ""))
+    monkeypatch.setattr(V.STF, "findings", lambda _v: ([], [], ""))
+    note = _stage(vault, "knowledge/note.md", b"# note\n")
+    out = V.land([note], "land a note while the orphan check cannot run")
+
+    assert out["ok"] is True, out["errors"]
+    assert note in _head_paths(vault), _head_paths(vault)
+    err = capsys.readouterr().err
+    assert f"vault_round.py: {ORPHAN_UNREAD_WHY} — landing without it" in err, err
+    assert "orphan topic-file check unavailable" in err, err
+    row = _events("vault_land")[-1]
+    assert row["ok"] is True, row
+    assert row["orphan_check_unavailable"] == ORPHAN_UNREAD_WHY, row
+    assert out["orphan_check_unavailable"] == ORPHAN_UNREAD_WHY, out
+
+
+def test_three_blind_sibling_rungs_book_three_different_keys(vault, capsys, monkeypatch):
+    """#5082 clause 2: one land, three blind rungs, three keys, three different values.
+
+    Three keys and not one, by the scope ruling #5046 left open and #5082 settles: a
+    shared key would answer "was SOME check blind?" when the question a ledger pass has to
+    ask is WHICH one, and reusing `strand_check_unavailable` would make the day-old
+    strand count unreadable. The strand matcher is patched unread here too, on purpose:
+    "not equal to `strand_check_unavailable`'s value" has to be a comparison the row can
+    actually make, not a key that happens to be absent. `census_advisory` is checked the
+    same way, and no `*_refusals` key may appear, because an unread check is not a refusal
+    — booking it under a refusal key would make both counts unreadable at once.
+    """
+    monkeypatch.setattr(V.LSF, "census_report", lambda _v: ("", CENSUS_UNREAD_WHY))
+    monkeypatch.setattr(V.LSF, "findings", lambda _v: ([], STRAND_UNREAD_WHY))
+    monkeypatch.setattr(V.OTF, "findings", lambda _v: ([], [], ORPHAN_UNREAD_WHY))
+    monkeypatch.setattr(V.STF, "findings", lambda _v: ([], [], CLOCK_UNREAD_WHY))
+    note = _stage(vault, "knowledge/note.md", b"# note\n")
+    out = V.land([note], "land a note with every sibling check blind")
+
+    assert out["ok"] is True, out["errors"]
+    assert note in _head_paths(vault), _head_paths(vault)
+    row = _events("vault_land")[-1]
+    values = {"census_check_unavailable": CENSUS_UNREAD_WHY,
+              "orphan_check_unavailable": ORPHAN_UNREAD_WHY,
+              "clock_check_unavailable": CLOCK_UNREAD_WHY}
+    for key, why in values.items():
+        assert row[key] == why, (key, row)
+        assert out[key] == why, (key, out)
+    assert len(set(values.values())) == 3, values
+    assert row["strand_check_unavailable"] == STRAND_UNREAD_WHY, row
+    assert set(values.values()).isdisjoint({STRAND_UNREAD_WHY}), row
+    assert row.get("census_advisory") not in set(values.values()), row
+    assert not [k for k in row if k.endswith("_refusals")], (
+        "an unread rung is not a refusal: " + json.dumps(row))
+    # Three sentences, three prints: the keys do not replace any of them.
+    err = capsys.readouterr().err
+    for witness in (f"vault_round.py: {CENSUS_UNREAD_WHY}",
+                    f"vault_round.py: {ORPHAN_UNREAD_WHY} — landing without it",
+                    f"vault_round.py: {CLOCK_UNREAD_WHY} — landing without it",
+                    f"vault_round.py: {STRAND_UNREAD_WHY} — landing without it"):
+        assert witness in err, (witness, err)
+
+
+def test_three_clean_sibling_reads_book_none_of_the_three_keys(vault, monkeypatch):
+    """#5082 clause 3: an ordinary land keeps the row shape it had before these keys.
+
+    All four matchers answer their clean arm — empty `why_unread`, no refusals — and none
+    of the three keys may appear on the row or on the returned outcome. Without this the
+    key's presence stops being the whole answer to "did that land commit on a blind rung?"
+    and every row in `promotions.jsonl` becomes suspect, which is the same rule
+    `_census_row`, `_strand_unread_row` and `_table_membership_row` keep.
+    """
+    monkeypatch.setattr(V.LSF, "census_report", lambda _v: ("", ""))
+    monkeypatch.setattr(V.LSF, "findings", lambda _v: ([], ""))
+    monkeypatch.setattr(V.OTF, "findings", lambda _v: ([], [], ""))
+    monkeypatch.setattr(V.STF, "findings", lambda _v: ([], [], ""))
+    note = _stage(vault, "knowledge/note.md", b"# note\n")
+    out = V.land([note], "land a note with every check looking")
+
+    assert out["ok"] is True, out
+    row = _events("vault_land")[-1]
+    keys = ("census_check_unavailable", "orphan_check_unavailable",
+            "clock_check_unavailable", "strand_check_unavailable")
+    for key in keys:
+        assert key not in row, (key, row)
+        assert key not in out, (key, out)
+    assert not [k for k in row if k.endswith("_refusals")], row
+
