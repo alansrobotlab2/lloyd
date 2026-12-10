@@ -22,7 +22,7 @@ live file, and 82 of 82 are in the pool** — so a node satisfied by the live fi
 not merely weaker, it is reading a file that no longer contains its subject at all.
 Streaming the whole pool costs 0.35 s (measured), which is why this guard reads all of it.
 
-The other **8** extracts are not store bytes at all and are exempted by name, in
+The other **9** extracts are not store bytes at all and are exempted by name, in
 `NON_VERBATIM_CUTS`, for what they are (a rollup, a compact re-serialisation, a projected
 cut, a derived join). Their exemptions are not free: `_corpus_findings` asserts of an
 exempted extract that it is genuinely SHORT in the pool, so the allow-list cannot be used
@@ -47,7 +47,7 @@ enough. `_promotion_extract_findings` (`tests/test_failure_ledger_witness.py:810
 `*.????-*promotions.jsonl`, and in `fnmatch` the tail of that pattern is LITERAL: it ends at
 `promotions.jsonl`, so it reaches the `-lloyd-automod-promotions.jsonl` family and cannot
 reach the `-promotions-witness.jsonl` family at all — including
-`2026-10-08.2383-promotions-witness.jsonl`, which is one of the 8 cuts and has to be
+`2026-10-08.2383-promotions-witness.jsonl`, which is one of the 9 cuts and has to be
 reachable for its exemption to be checkable. This file's corpus pattern widens that one
 `-` and covers both families; `test_the_corpus_glob_reaches_every_dated_promotions_extract`
 pins the superset relation, and its family rail means a THIRD suffix family landing is a
@@ -153,9 +153,10 @@ _NOT_STORE_BYTES = "not store bytes"
 #: describing a cut.
 _CUT_KINDS = ("rollup", "re-serialis", "projection", "derived join")
 
-#: The eight extracts that are not store bytes, by item id, each with what it is instead.
+#: The nine extracts that are not store bytes, by item id, each with what it is instead.
 #: Each was measured short in the pool the day its entry was written (#3924's set on
-#: 2026-11-08, `4610` on 2026-12-03) — and the corpus check re-asserts that shortness on
+#: 2026-11-08, `4610` on 2026-12-03, `5009` on 2026-12-10) — and the corpus check
+#: re-asserts that shortness on
 #: every run, so an entry cannot outlive its justification. The count in the first line is
 #: pinned against this dict by the allow-list node, because a figure nobody recomputes is
 #: what let this sentence keep saying seven after the eighth cut landed.
@@ -185,6 +186,14 @@ NON_VERBATIM_CUTS: dict[str, str] = {
             "(`ts, item_id, phase, round_id, surface`, no `event` key), a shape the ledger "
             "never emits: 0 of its 1,328 lines are store bytes — a projection of store "
             "rows, not store bytes.",
+    "5009": "A four-key projection of the `vault_land` rows that carry a dict `guards` "
+            "(`ts, item_id, sha` plus `guards{state, proposed_runs, budget, "
+            "budget_source, seconds}`, no `event` key, `sha` taken from the store row's "
+            "`commit`) — the key set `{guards, item_id, sha, ts}` that no row of the "
+            "ledger has, so the pool can never return one of its lines: 0 of its 1,149 "
+            "lines (the count its own note publishes at `measured_at: "
+            "2026-12-10T15:42:37Z`) are store bytes — a projection of store rows, not "
+            "store bytes.",
 }
 
 #: Wording no exemption may rest on. The 14-day fold only removes rows from the live file,
@@ -580,11 +589,11 @@ def test_the_non_verbatim_allow_list_is_exactly_the_cuts_and_each_names_a_live_f
         f"NON_VERBATIM_CUTS exempts {missing}, which the corpus glob no longer finds: an "
         "exemption for a file that has gone is a lie that keeps the node green")
     assert set(NON_VERBATIM_CUTS) == {"2383", "2759", "2992", "3205", "3753", "3756",
-                                      "3684", "4610"}, (
-        f"the allow-list is {sorted(NON_VERBATIM_CUTS)}, not the eight cuts measured as "
-        "not-store-bytes (#3924's set on 2026-11-08, plus `4610` on 2026-12-03) — an "
-        "exemption added here has to be argued with a sentence about the file, not with a run "
-        "that came out short")
+                                      "3684", "4610", "5009"}, (
+        f"the allow-list is {sorted(NON_VERBATIM_CUTS)}, not the nine cuts measured as "
+        "not-store-bytes (#3924's set on 2026-11-08, `4610` on 2026-12-03, `5009` on "
+        "2026-12-10) — an exemption added here has to be argued with a sentence about the "
+        "file, not with a run that came out short")
 
     for item_id, reason in sorted(NON_VERBATIM_CUTS.items()):
         assert _NOT_STORE_BYTES in reason, (
