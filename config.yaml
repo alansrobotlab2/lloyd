@@ -3251,6 +3251,10 @@ assistant:
       enabled: false           # off until Alan supplies `vip`
       vip: []                  # exact sender addresses; never a domain, never his own
       stale_hours: 12
+  # Alan's iPhone app as the phone channel (app/phone_push.py), ahead of ntfy.
+  # Empty until the APNs key exists; the app registers itself at /api/devices/register.
+  phone:
+    apns: {team_id: "", key_id: "", bundle_id: "", key_path: ""}
 # Alan's commitments/people/routines (app/personal_store.py; architecture/assistant.md).
 personal:
   capture: {enabled: true}      # post-chat commitments + people pass, grounded quotes only

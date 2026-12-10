@@ -234,8 +234,8 @@ def test_the_arm_check_sees_an_arm_that_went_unlisted(tmp_path):
 # --------------------------------------------------------------------------- #
 
 #: Which corpus size each §The arms row states, the phrase that states it, and
-#: (by `_ARMS_QUANTITY_ARTIFACTS`) the file that decides it. Four of the twenty
-#: rows state one; the other sixteen carry item numbers, published rates and dated
+#: (by `_ARMS_QUANTITY_ARTIFACTS`) the file that decides it. Four of the twenty-one
+#: rows state one; the other seventeen carry item numbers, published rates and dated
 #: run-state sentences, and are absent because there is no artifact to read a size
 #: out of — not because they were overlooked. What those other rows publish about
 #: HAVING run is priced next door by `_ARMS_UNRUN_PHRASES`; no row is in both sets.
@@ -246,8 +246,8 @@ def test_the_arm_check_sees_an_arm_that_went_unlisted(tmp_path):
 #: size, and zero occurrences of that phrase, `c6036084` having rewritten the two
 #: rows that carried it while the comment went on describing the old shape. A
 #: comment that names a graded set is itself a published claim about the tree, and
-#: it is now stated as a measurement (twenty rows since #5039 added
-#: `codebase_navigability`) with its count re-derivable by
+#: it is now stated as a measurement (twenty-one rows since 2026-12-09 added
+#: `errand_bench`, after #5039's `codebase_navigability`) with its count re-derivable by
 #: `test_the_arms_run_state_guard_prices_run_state_and_nothing_else`.
 #:
 #: A row's HISTORY is outside this set on purpose, which is why every phrase below
@@ -1068,12 +1068,12 @@ def test_the_arms_run_state_guard_prices_run_state_and_nothing_else():
                                   "no artifact exists", "is owed")
 
     rows = arms_run_state_rows(text)
-    assert len(rows) == 20, (
+    assert len(rows) == 21, (
         f"§The arms has {len(rows)} rows; the comment beside `_ARMS_QUANTITY_SITES` "
-        "and this node both state twenty — an arm added or dropped moves both")
+        "and this node both state twenty-one — an arm added or dropped moves both")
     sized = {m["arm"] for m in arms_quantity_matches(text)}
-    assert len(sized) == 4 and len(rows) - len(sized) == 16, (
-        f"{sorted(sized)} carry a graded size; the comment states four of twenty")
+    assert len(sized) == 4 and len(rows) - len(sized) == 17, (
+        f"{sorted(sized)} carry a graded size; the comment states four of twenty-one")
     assert not [a for a, r in rows.items() if r["unrun"]], (
         "a row states an unmeasured run state; the guard above should already be red")
 

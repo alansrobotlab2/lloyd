@@ -24,10 +24,12 @@ chooses among channels that already existed:
 | Channel | Mechanism | When |
 |---|---|---|
 | desk | guardian `Notifier.announce` — journal, desktop toast, spoken line (speech keeps `guardian.voice` quiet hours and its own repeat window) | `normal`/`high`, presence `desk` or `unknown` |
-| phone | ntfy via `agent-services/guardian/push.py`'s `push.json` + `LLOYD_NTFY_TOKEN`, priority 3 (`high` → 4; the guardian's own pages stay 5) | presence `away`, or `high` at the desk; absent while `guardian.push.ntfy` is unset |
+| phone | Alan's iPhone/Watch app through APNs (`app/phone_push.py`, § "Phone and Watch"); ntfy (`agent-services/guardian/push.py`, priority 3, `high` → 4) only as the fallback | **first**, wherever he is, for `normal` and `high`, once a device is registered |
 | note | `app.next_session_notes` (3-day TTL) | always, for every urgency — the copy that cannot be missed |
 
-`low` is note-only, so digests never make a sound. Presence is coarse on
+`low` is note-only, so digests never make a sound. With a phone set up, `normal`
+goes to the phone/Watch only and `high` also speaks at the desk unless he is `away`;
+without one, the rules below apply. Presence is coarse on
 purpose: `hyprlock` running → `away`; a chat session file written in the last
 20 min → `desk`; otherwise `unknown`, treated as the desk. Every decision is one
 row in the delivery journal, `deliveries.jsonl` in a `delivery` directory under the data root (`app.delivery.journal_path()`; presence, planned and answering
@@ -468,3 +470,34 @@ jobs and errand #1 sat `queued` for over 30 minutes with nothing in flight while
 round held the pool. Each source is bounded on its own (`max_inflight: 1`; watches
 also by `daily_max_runs`); watches still wait on the KV gate like every
 long-lived source, while an errand (Alan is waiting on it) does not.
+
+## Phone and Watch
+
+Alan always has his phone on him, and a notification is best felt on the Watch
+(2026-12-09). So the phone channel is his own iPhone app, not ntfy, and when it is
+set up it is `deliver()`'s first channel. iOS wakes an app only through APNs, so:
+
+1. The app (iPhone, and optionally a standalone watchOS app under its own bundle
+   id) asks for notification permission, gets its APNs device token, and calls
+   `POST /api/devices/register {token, name, env: sandbox|production, bundle_id}`
+   over the tailnet on every launch (tokens rotate). `GET /api/devices` lists them
+   (tokens truncated); `POST /api/devices/unregister`; `POST /api/devices/test`
+   sends one test push.
+2. The backend signs an ES256 provider JWT with the APNs key named in
+   `assistant.phone.apns` (`team_id`, `key_id`, `bundle_id`, `key_path` to the
+   `.p8`, kept outside the tree, mode 0600) and POSTs through the system
+   `curl --http2` (the venv has no `h2`). A 410 / `Unregistered` /
+   `BadDeviceToken` drops the device; any other error is recorded on it.
+3. An iPhone notification is mirrored to the paired Watch while the phone is
+   locked; a standalone Watch app's own token gets pushes directly. `high` is
+   sent `time-sensitive` (breaks Focus), everything else `active`.
+4. Each push carries `aps.category` — `LLOYD_REMINDER` (actions `snooze_10m`,
+   `snooze_1h`, `ack`), `LLOYD_ERRAND` and `LLOYD_TOPIC_WATCH` (`open`, `ack`),
+   `LLOYD_GENERIC` (`ack`) — and `lloyd.{source, urgency, key, actions}`. The app
+   registers those categories; a tapped action is
+   `POST /api/devices/action {action, key}` (`phone_push.handle_action`): a
+   reminder snooze moves that reminder; every answer is journaled in
+   `phone-actions.jsonl` beside the delivery journal.
+
+Until the key is configured and a device registered, `phone_push.ready()` is false
+and delivery behaves exactly as before (desk/note, ntfy if configured).

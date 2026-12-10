@@ -46,3 +46,51 @@ def assistant_status():
     except Exception as exc:  # the store being unreadable is itself the status
         out["reminder_counts"] = {"error": f"{type(exc).__name__}: {exc}"}
     return out
+
+
+# ── Alan's iPhone app: APNs device registration (app/phone_push.py) ──────
+# The app POSTs its APNs device token here on launch (and whenever iOS rotates
+# it). Reachable like every other route: loopback or the tailnet (ApiPeerGate).
+
+@router.post("/api/devices/register")
+def register_device(body: dict):
+    from app import phone_push
+    try:
+        row = phone_push.register(body.get("token", ""), name=body.get("name", ""),
+                                  env=body.get("env", "production"),
+                                  bundle_id=body.get("bundle_id", ""))
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    return {"device": {**row, "token": row["token"][:8] + "…"},
+            "apns_configured": phone_push.configured()}
+
+
+@router.get("/api/devices")
+def list_devices():
+    from app import phone_push
+    return {"devices": [{**d, "token": d["token"][:8] + "…"} for d in phone_push.devices()],
+            "apns_configured": phone_push.configured()}
+
+
+@router.post("/api/devices/unregister")
+def unregister_device(body: dict):
+    from app import phone_push
+    return {"removed": phone_push.unregister(body.get("token", ""))}
+
+
+@router.post("/api/devices/test")
+def test_push(body: dict | None = None):
+    """Send one push to every registered device (Alan's 'did it work?' button)."""
+    from app import phone_push
+    ok = phone_push.send("Lloyd", (body or {}).get("text") or "Test push from Lloyd.",
+                         urgency="normal", source="test")
+    return {"sent": ok, "devices": len(phone_push.devices()),
+            "apns_configured": phone_push.configured()}
+
+
+@router.post("/api/devices/action")
+def device_action(body: dict):
+    """A notification action tapped on the phone or Watch (`phone_push.CATEGORIES`)."""
+    from app import phone_push
+    res = phone_push.handle_action(str(body.get("action") or ""), str(body.get("key") or ""))
+    return JSONResponse(res, status_code=200 if res.get("ok") else 400)

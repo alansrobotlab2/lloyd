@@ -24,10 +24,11 @@ The channels already exist; this module only chooses among them:
 Policy (`plan()`), read top to bottom:
 
 1. `low` → note only. Digests and FYIs never make a sound.
-2. Presence `away` (screen locked) → phone if configured, else nothing but the
-   note. Speaking to an empty room is not a delivery.
-3. Otherwise (at the desk, or unknown) → desk channels; `high` also pushes when
-   the phone is configured, so it reaches him if he just stepped out.
+2. Phone set up (Alan's iPhone/Watch app via APNs, else ntfy) → phone first,
+   wherever he is; `high` also speaks at the desk unless he is `away`.
+3. No phone, presence `away` (screen locked) → note only. Speaking to an empty
+   room is not a delivery.
+4. No phone, at the desk or unknown → desk channels.
 
 Presence is deliberately coarse and cheap: `hyprlock` running means away; a
 chat session written within `DESK_WINDOW_S` means at the desk; anything else is
@@ -144,6 +145,12 @@ def _import_guardian():
 
 def phone_configured() -> bool:
     try:
+        from app import phone_push
+        if phone_push.ready():
+            return True
+    except Exception:
+        pass
+    try:
         g = _import_guardian()
         if not g:
             return False
@@ -170,7 +177,14 @@ def _send_desk(title: str, body: str, urgency: str, speak: bool) -> bool:
     return any(bool(v) for v in res.values())
 
 
-def _send_phone(title: str, body: str, urgency: str) -> bool:
+def _send_phone(title: str, body: str, urgency: str, source: str = "lloyd", key: str = "") -> bool:
+    # Alan's own iPhone app first (APNs, `app/phone_push.py`); ntfy only as the fallback.
+    try:
+        from app import phone_push
+        if phone_push.ready():
+            return phone_push.send(title, body, urgency=urgency, source=source, key=key)
+    except Exception:
+        pass
     g = _import_guardian()
     if not g:
         return False
@@ -229,12 +243,14 @@ def plan(urgency: str, where: str, phone: bool) -> list[str]:
     """Which channels to try, in order. Pure; pinned by tests."""
     if urgency == "low":
         return ["note"]
+    if phone:
+        # Alan's phone/watch is the primary channel when it is set up (2026-12-09:
+        # "I always have my phone on me"; the watch is where a notification lands).
+        # The room hears only `high`, and only when he may be in it.
+        return ["phone"] + (["desk"] if urgency == "high" and where != "away" else []) + ["note"]
     if where == "away":
-        return (["phone"] if phone else []) + ["note"]
-    chans = ["desk"]
-    if urgency == "high" and phone:
-        chans.append("phone")
-    return chans + ["note"]
+        return ["note"]
+    return ["desk", "note"]
 
 
 def _recently_sent(key: str, window: float, now: float) -> bool:
@@ -306,7 +322,7 @@ def deliver(title: str, body: str = "", *, source: str, urgency: str = "normal",
             if ch == "desk":
                 d.sent[ch] = _send_desk(title, body, urgency, speak=urgency != "low")
             elif ch == "phone":
-                d.sent[ch] = _send_phone(title, body, urgency)
+                d.sent[ch] = _send_phone(title, body, urgency, source, key)
             elif ch == "note":
                 d.sent[ch] = _send_note(source, title, body, key)
         except Exception as exc:
