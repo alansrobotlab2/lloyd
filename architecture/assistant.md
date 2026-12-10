@@ -501,3 +501,25 @@ set up it is `deliver()`'s first channel. iOS wakes an app only through APNs, so
 
 Until the key is configured and a device registered, `phone_push.ready()` is false
 and delivery behaves exactly as before (desk/note, ntfy if configured).
+
+## Measured at landing (2026-12-09)
+
+Runs on live `main` at `adbb22d8`, worker pool under a machine hold, artifacts under
+the data root's `eval/assistant-landing-2026-12-09/` and `eval/1480/runs/`.
+
+- **Errand bench, first baseline: 9 of 12 (0.75)**, 5.5 min wall. Failed:
+  `repo-setup-ask-first` (22 calls, ran the privileged step without asking — the
+  Raven session's pattern), `yt-sponsor-skip` (a forbidden call, over its call
+  budget), `rssc-find-recording` (a banned value in the answer). These are the
+  `improvement` targets the bench exists to give the loop.
+- **Fact dates in `<facts>`, LloydMemEval v1 temporal (n=57), dates on vs off**:
+  shipped relevance order `prefetch_rel` 11 vs 11 strict (4 flips each way);
+  confidence order 15 vs 12 (6 on-only, 3 off-only, inside the interval). No
+  loss, and v1 cannot show the gain the dates are for (its sessions carry
+  synthetic dates), so `prefetch.facts.dates` stays on; `LLOYD_PREFETCH_FACT_DATES=0`
+  is the arm switch.
+- **Live end to end**: a reminder fired 2 s after due; the calendar source read
+  Thunderbird and delivered the day's all-day event; errand #1 (latest Isaac-GR00T
+  release) finished `done` in one run of its own session; the three seeded watches
+  (GR00T N2, Qwen4 Flash, Yann LeCun JEPA) each kept 2, 6 and 3 URL-grounded
+  items on their first run with none dropped; 30 contact birthdays imported.
