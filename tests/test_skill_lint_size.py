@@ -2400,28 +2400,18 @@ def _pointer_problems(where: str, tgt: str, start: int, end: int, span: str,
     return bad
 
 
-def test_every_line_pointer_a_diff_authors_resolves_and_names_its_construct():
-    """#5013 clause 5's runnable form: the cites THIS diff writes are graded, not just copied.
+def _authored_pointer_report(
+        base: str) -> "tuple[list[str], int, dict[tuple[str, str], set[int]]]":
+    """(problems, door-pointer count, deleted pointers) for every pointer the diff against `base` adds.
 
-    The two nodes above read single `:N` cites out of two named modules, which is what let
-    SM_20261208_191612 answer a +72 shift with arithmetic (`1934 + 72 == 2006`) and stay green
-    while the numbers it typed into other files' comments landed on blank lines, on a closed
-    docstring, and on an unrelated dict key. This reads every `file.py:N` and `file.py:N-M`
-    pointer — bare `:N`
-    included, which is the form the stale growth-arm cite uses — on every line the pending diff
-    adds, anywhere in the tree, and grades all of them: the file exists, the number is inside it
-    and the range is ascending, the span is not blank, the construct the claim names is in the
-    span, and a pointer into the door file is registered. Every problem is reported at once,
-    because a round that moved cites needs the whole list, not the first one.
+    Split out of the grading node so a fixture can move `ROOT` to a throwaway repo and run the
+    whole read — the `git diff`, the pointer parser and the six rules — rather than a hand-written
+    stand-in for them, which would grade my reading of the diff instead of the diff. `door_cites`
+    counts the pointers whose TARGET is the door file on a line the diff adds; the third element
+    is `_diff_moved_cites`'s `{(citing file, cited file): the numbers it deleted}`, which is what
+    separates an untouched number from a re-typed one and, in `_door_repoint_required`, whether
+    this diff moved the door's cites at all.
     """
-    base = _diff_base()
-    if base is None:
-        # Merged, or nothing pending against `main`: the vacuous case the byte-shift node above
-        # documents. Prove the reader still reads before saying so.
-        assert _diff_added_lines("HEAD~1"), "the diff reader itself is broken"
-        return
-    added = _diff_added_lines(base)
-    assert added, f"{base[:9]}..HEAD is an empty diff to read: re-ground this node"
     # Pointers this diff DELETED, per (citing file, cited file): the base for the re-point rule.
     # A number the diff changed is a claim the author re-made and has to carry its construct; a
     # number merely carried along by a re-wrapped comment is not, which is why the comparison is
@@ -2429,7 +2419,7 @@ def test_every_line_pointer_a_diff_authors_resolves_and_names_its_construct():
     moved = _diff_moved_cites(base)
     cache: dict[str, list[str]] = {}
     problems, door_cites = [], 0
-    for rel, lineno, _text in added:
+    for rel, lineno, _text in _diff_added_lines(base):
         src = cache.setdefault(rel, (ROOT / rel).read_text(encoding="utf-8").splitlines())
         where = f"{rel}:{lineno}"
         for tgt, start, end, constructs in _pointers_with_claims(src, lineno - 1):
@@ -2459,10 +2449,269 @@ def test_every_line_pointer_a_diff_authors_resolves_and_names_its_construct():
                 door=(tgt == _DOOR_FILE and rel in _CITING_FILES),
                 repoint=(start not in moved.get((rel, tgt), set())
                          and bool(moved.get((rel, tgt))))))
+    return problems, door_cites, moved
+
+
+def _door_repoint_required(moved: "dict[tuple[str, str], set[int]]") -> bool:
+    """Did this diff move a pointer INTO the door file, so that one has to be left behind?
+
+    The re-point rule is about the door's numbers: a diff that deleted a pointer into
+    `scripts/automod/vault_round.py` has to say where what it named now lives, or the construct
+    the reader was sent to becomes unreachable. Keyed on the CITED file, so a diff that moved
+    cites into some other module is not mistaken for one that moved the door's — the pair is
+    `(citing, cited)` and `moved` is empty for a diff that deleted no pointer at all.
+    """
+    return any(cited == _DOOR_FILE for (_citing, cited) in moved)
+
+
+def _grade_authored_pointers(base: str) -> None:
+    """Refuse the pending diff's pointers: every mechanical problem, then the door's re-point rule.
+
+    The order is the node's own, because it is the order an author reads it in: the list of
+    problems first (that is what a round has to repair), the door demand second. The demand is
+    conditional on `_door_repoint_required`, which is the whole of #5073 — a diff that moved a
+    door pointer owes one back, and a diff that never touched the door's cites is not asked to
+    invent one.
+    """
+    problems, door_cites, moved = _authored_pointer_report(base)
     assert not problems, "\n".join(["", *problems])
-    assert door_cites, (
-        "no pointer into vault_round.py on an added line, so this node had nothing to grade — a "
-        "diff that moves the door's cites has to leave at least one re-pointed cite behind")
+    if _door_repoint_required(moved):
+        assert door_cites, (
+            "no pointer into vault_round.py on an added line, so this node had nothing to grade — a "
+            "diff that moves the door's cites has to leave at least one re-pointed cite behind")
+
+
+def test_every_line_pointer_a_diff_authors_resolves_and_names_its_construct():
+    """#5013 clause 5's runnable form: the cites THIS diff writes are graded, not just copied.
+
+    The two nodes above read single `:N` cites out of two named modules, which is what let
+    SM_20261208_191612 answer a +72 shift with arithmetic (`1934 + 72 == 2006`) and stay green
+    while the numbers it typed into other files' comments landed on blank lines, on a closed
+    docstring, and on an unrelated dict key. This reads every `file.py:N` and `file.py:N-M`
+    pointer — bare `:N`
+    included, which is the form the stale growth-arm cite uses — on every line the pending diff
+    adds, anywhere in the tree, and grades all of them: the file exists, the number is inside it
+    and the range is ascending, the span is not blank, the construct the claim names is in the
+    span, and a pointer into the door file is registered. Every problem is reported at once,
+    because a round that moved cites needs the whole list, not the first one.
+
+    One demand in here is conditional and was not until #5073: leaving a pointer into the door
+    file behind is owed only by a diff that MOVED one of the door's cites
+    (`_door_repoint_required`). Asked unconditionally — as `assert door_cites` stood, and as its
+    own message described the rule conditionally while the assert dropped the condition — it
+    refused every round whose subject was not the vault door: a diff that names the door nowhere
+    grades zero door cites and is then required to have one, so the only way an author can satisfy
+    it is to write a pointer whose stated motive is to satisfy the node. That is the fabricated
+    cite the rest of this node exists to catch, and the rounds that hit it paid a review attempt
+    and a full gate each. A diff that never touched the door's cites now takes the same vacuous
+    exit the merged tree takes at the top of this node; a diff that dropped a door pointer is
+    refused exactly as before, by `_grade_authored_pointers`.
+    """
+    base = _diff_base()
+    if base is None:
+        # Merged, or nothing pending against `main`: the vacuous case the byte-shift node above
+        # documents. Prove the reader still reads before saying so.
+        assert _diff_added_lines("HEAD~1"), "the diff reader itself is broken"
+        return
+    added = _diff_added_lines(base)
+    assert added, f"{base[:9]}..HEAD is an empty diff to read: re-ground this node"
+    _grade_authored_pointers(base)
+
+
+#: The fixture below needs a door file, numbers inside it (one on text, one on a blank line), a
+#: number past its end, a sibling module to point at, and a citing module the citation rails own.
+#: All of it is DATA assembled at runtime, never spelled: the sweep reads pointers out of the text
+#: of THIS file, so a fixture that wrote its cites as literals would be authoring a pointer into
+#: the door file in the very diff whose argument is that no such pointer is owed — the fabricated
+#: cite #5073 is about, produced by the test that refuses it.
+_FIXTURE_DOOR = "scripts/automod/vault_round.py"
+#: One of the two modules the citation rails own (`_CITING_FILES`), so a door pointer added from
+#: here is asked the bookkeeping rule and the door arm of `_pointer_problems` runs for real.
+_FIXTURE_RAIL_CITER = "scripts/skill_lint.py"
+_FIXTURE_GUARD = "G11 = 11"
+_FIXTURE_SIBLING = "tests/other.py"
+_FIXTURE_SIBLING_LINE = 14
+#: The fixture's door file: 33 lines, the last but one blank. `_FIXTURE_BLANK` is that blank line,
+#: so a cite onto it is the dead-pointer shape the blank rule exists for while the window below it
+#: still has text in it — the exact shape the rule was written against.
+_FIXTURE_DOOR_LINES = (["#: The fixture's door file."]
+                       + [f"G{i} = {i}" for i in range(1, 31)] + ["", "TAIL = 1"])
+_FIXTURE_GUARD_LINE = _FIXTURE_DOOR_LINES.index(_FIXTURE_GUARD) + 1
+_FIXTURE_BLANK = _FIXTURE_DOOR_LINES.index("") + 1
+_FIXTURE_DEAD = 9999
+
+
+def _pointer_fixture(tmp_path: Path, monkeypatch) -> "tuple[Path, str]":
+    """A throwaway repo with `main`, a pending branch checked out, and `ROOT` moved onto it.
+
+    Returns the repo and the sha of `main`. A real repository rather than a stubbed diff: the
+    node's claim is a fact about what `git diff -U0 base` says — which lines were added, which
+    pointers were deleted — so a fixture that handed the rules a hand-written `moved` map would
+    grade my reading of that diff instead of the reader. `main` exists as a branch because
+    `_diff_base` computes the merge-base against it, and the pending branch is what keeps that
+    merge-base below HEAD: on a merged tree the node exits early and the fixture would prove
+    nothing. The fixtures below call the grading NODE itself, not its helpers, so what they pin is
+    that the node still derives its own base and hands it to the rules.
+
+    The base tree points at the door file from `notes/helper.py` and at a sibling module from
+    `notes/reader.py`, so the two things the re-point rule keys on are there either to be moved or
+    to be left alone. The door file is 33 lines: the guard the pointer names is on
+    `_FIXTURE_GUARD_LINE` (12) and line `_FIXTURE_BLANK` (32) is blank. `scripts/skill_lint.py`
+    exists only so that a cite added from it counts as coming from a rail-owned module.
+    """
+    repo = tmp_path / "repo"
+    (repo / "scripts" / "automod").mkdir(parents=True)
+    (repo / "notes").mkdir()
+    (repo / "tests").mkdir()
+    (repo / _FIXTURE_DOOR).write_text(
+        "\n".join(_FIXTURE_DOOR_LINES) + "\n", encoding="utf-8")
+    (repo / _FIXTURE_RAIL_CITER).write_text("CAP = 1\n", encoding="utf-8")
+    (repo / _FIXTURE_SIBLING).write_text(
+        "\n".join(f"X{i} = {i}" for i in range(1, 21)) + "\n", encoding="utf-8")
+    (repo / "notes" / "helper.py").write_text(
+        f"#: the guard lives in {_FIXTURE_DOOR}:{_FIXTURE_GUARD_LINE}\nVALUE = 1\n",
+        encoding="utf-8")
+    (repo / "notes" / "reader.py").write_text(
+        f"#: the sibling is {_FIXTURE_SIBLING}:{_FIXTURE_SIBLING_LINE}\nREADS = 1\n",
+        encoding="utf-8")
+    _git(repo, "init", "-q", "-b", "main")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "base")
+    base = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"],
+                          capture_output=True, text=True).stdout.strip()
+    _git(repo, "checkout", "-qb", "pending")
+    monkeypatch.setitem(globals(), "ROOT", repo)
+    return repo, base
+
+
+def _pointer_fixture_commit(repo: Path, message: str) -> None:
+    """Commit the fixture's working tree onto the pending branch, making it the diff that is read."""
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", message)
+
+
+def _fixture_diff_is_read(base: str) -> None:
+    """Pin that the grading node is reading THIS fixture, and reading it as a pending diff.
+
+    Every fixture-driven node below calls the grading node itself rather than its helpers, so
+    these two lines are what keep the call honest. `_diff_base() == base` says the node derived
+    the fixture's own merge-base — the alternative is that the fixture's `ROOT` swap leaked and the
+    node graded the real tree. And `_diff_base()` returning a sha at all, rather than `None`, says
+    the node took the grading path: on a merged tree it exits at its first branch, and a fixture
+    that landed there would "pass" clause 1 by proving nothing.
+    """
+    assert _diff_base() == base, (
+        f"the node's own base is {_diff_base()!r}, not the fixture's {base!r}: it is not reading "
+        "this diff")
+
+
+def test_a_diff_that_moved_a_sibling_cite_owes_no_door_pointer(tmp_path, monkeypatch):
+    """#5073 clause 1: a pending diff that never touched the door's cites takes the vacuous exit.
+
+    The pending diff appends a plain line to `notes/helper.py` and deletes the pointer in
+    `notes/reader.py`, so `moved` is NOT empty — it carries the sibling module, which is what makes
+    this a test of the CONDITION rather than of an empty map — while no door pointer is added,
+    none is deleted, and none is graded. That is exactly the shape that refused every round whose
+    subject was not the vault door: the node counted zero door cites, demanded one, and left the
+    author two ways out, both bad — invent a pointer whose stated motive is to satisfy the node, or
+    spend the round's gate and review attempt on the refusal. The exit here is a silent return from
+    the door demand, the same shape a merged tree takes at the top of the node.
+    """
+    repo, base = _pointer_fixture(tmp_path, monkeypatch)
+    helper = repo / "notes" / "helper.py"
+    helper.write_text(helper.read_text(encoding="utf-8") + "EXTRA = 2\n", encoding="utf-8")
+    (repo / "notes" / "reader.py").write_text("READS = 1\n", encoding="utf-8")
+    _pointer_fixture_commit(repo, "an unrelated change that also drops a sibling pointer")
+    _fixture_diff_is_read(base)
+    moved = _diff_moved_cites(base)
+    assert moved, "the deleted sibling pointer is not in the fixture's diff: re-ground this node"
+    assert not _door_repoint_required(moved), (
+        f"the sibling cite was read as a door cite, so the demand would fire: {moved}")
+    test_every_line_pointer_a_diff_authors_resolves_and_names_its_construct()
+
+
+def test_a_diff_that_drops_a_door_pointer_without_re_pointing_is_refused(tmp_path, monkeypatch):
+    """#5073 clause 2: conditioning the demand did not disarm it.
+
+    One line differs from the fixture above: the pointer into the door file is deleted and what
+    replaces it names nothing, so `moved` now carries the door entry and the construct that number
+    named is reachable from nothing the diff wrote. The refusal has to be the node's own door-cites
+    message rather than some earlier problem, which is why the assertion quotes it: a rule that
+    fires for the wrong reason is a rule the next author cannot repair.
+    """
+    repo, base = _pointer_fixture(tmp_path, monkeypatch)
+    (repo / "notes" / "helper.py").write_text(
+        "#: reworded for an unrelated reason\nVALUE = 1\n", encoding="utf-8")
+    _pointer_fixture_commit(repo, "drops the door pointer and leaves nothing in its place")
+    _fixture_diff_is_read(base)
+    moved = _diff_moved_cites(base)
+    assert _door_repoint_required(moved), (
+        f"the deleted door pointer is not in the fixture's diff: {moved}")
+    with pytest.raises(AssertionError) as got:
+        test_every_line_pointer_a_diff_authors_resolves_and_names_its_construct()
+    assert "no pointer into vault_round.py on an added line" in str(got.value), (
+        f"refused for the wrong reason: {got.value}")
+
+
+def test_the_door_pointers_a_diff_adds_are_still_graded_by_the_rules(tmp_path, monkeypatch):
+    """#5073 clause 3: conditioning the DEMAND must not condition the grading with it.
+
+    The pending diff adds three pointers into the fixture's door file, each one a different
+    mechanical problem: a number past the file's 33 lines (the arithmetic re-point this file exists
+    to refuse), a number onto the fixture's blank line, and a number in range that claims a
+    construct the cited span does not hold. All three have to come back in the one report — a fix
+    that stopped calling the rules for door cites, or stopped collecting problems after the first,
+    comes back short here. The door demand is not what refuses this diff (it adds door pointers, so
+    it would satisfy the demand), which is why the second assertion is as important as the first.
+    """
+    repo, base = _pointer_fixture(tmp_path, monkeypatch)
+    helper = repo / "notes" / "helper.py"
+    helper.write_text(
+        helper.read_text(encoding="utf-8")
+        + f"#: the dead one is {_FIXTURE_DOOR}:{_FIXTURE_DEAD}\n"
+        + f"#: the blank one is {_FIXTURE_DOOR}:{_FIXTURE_BLANK}\n"
+        + f"#: the missing construct is {_FIXTURE_DOOR}:{_FIXTURE_GUARD_LINE} for `_ABSENT_THING`\n",
+        encoding="utf-8")
+    _pointer_fixture_commit(repo, "adds three broken door pointers")
+    _fixture_diff_is_read(base)
+    with pytest.raises(AssertionError) as got:
+        test_every_line_pointer_a_diff_authors_resolves_and_names_its_construct()
+    report = str(got.value)
+    assert "a number past the end" in report, f"refused for the wrong reason: {report}"
+    assert f"{_FIXTURE_DOOR}:{_FIXTURE_BLANK}, which is blank" in report, (
+        f"the blank door cite was not graded: {report}")
+    assert f"{_FIXTURE_DOOR}:{_FIXTURE_GUARD_LINE} as naming" in report, (
+        f"the door cite that names an absent construct was not graded: {report}")
+    assert "_ABSENT_THING" in report, f"the claim itself is missing from the report: {report}"
+    assert "no pointer into vault_round.py on an added line" not in report, (
+        f"the demand fired where a problem should have: {report}")
+
+
+def test_an_unregistered_door_pointer_from_a_citing_module_is_still_refused(tmp_path, monkeypatch):
+    """#5073 clause 3, the bookkeeping half: the door's own arm still runs through the real reader.
+
+    `test_the_widened_sweep_refuses_the_cites_it_was_written_for` calls `_pointer_problems` with
+    `door=True` written by hand, and every other fixture node here cites the door from a file the
+    citation rails do not own — so until this node, nothing proved the reader still ASKS the
+    bookkeeping rule. The pending diff adds an in-range, non-blank pointer into the door file from
+    `_FIXTURE_RAIL_CITER`, one of `_CITING_FILES`; the number is chosen from the fixture's own
+    layout, so it cannot be in `VAULT_ROUND_CITES`, and the only thing wrong with the cite is that
+    the table says nothing about it.
+    """
+    repo, base = _pointer_fixture(tmp_path, monkeypatch)
+    assert _FIXTURE_GUARD_LINE not in VAULT_ROUND_CITES, (
+        "the fixture's number is registered in the real table: pick another")
+    citer = repo / _FIXTURE_RAIL_CITER
+    citer.write_text(
+        citer.read_text(encoding="utf-8")
+        + f"#: the arm lives in {_FIXTURE_DOOR}:{_FIXTURE_GUARD_LINE}\n", encoding="utf-8")
+    _pointer_fixture_commit(repo, "adds an unregistered door pointer from a rail-owned module")
+    _fixture_diff_is_read(base)
+    with pytest.raises(AssertionError) as got:
+        test_every_line_pointer_a_diff_authors_resolves_and_names_its_construct()
+    assert "unrecorded — add the number and" in str(got.value), (
+        f"the door's bookkeeping rule did not run: {got.value}")
+    assert "no pointer into vault_round.py on an added line" not in str(got.value)
 
 
 def test_the_widened_sweep_refuses_the_cites_it_was_written_for():
