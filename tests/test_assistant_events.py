@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 
@@ -20,6 +21,10 @@ from app import reminders as R
 
 # Wed 2026-12-09 10:00 PST
 NOW = datetime(2026, 12, 9, 18, 0, tzinfo=timezone.utc)
+
+#: The tree whose tests are running: the canary overlay is derived from the
+#: registry in this tree's `app/assistant_events.py`, not from the live checkout.
+_REPO = Path(__file__).resolve().parents[1]
 
 
 def _cfg(calendar=None, mail=None):
@@ -342,7 +347,10 @@ def test_the_loop_starts_both_tasks_and_a_tick_fires_a_due_reminder(monkeypatch,
     async def no_poll(*a, **k):
         return {"delivered": []}
 
-    monkeypatch.setattr(E, "poll_calendar", no_poll)
+    # Dispatch is the registry lookup `run_source` makes, so the swap is the
+    # registry entry: patching `E.poll_calendar` would leave the real poller —
+    # and a real Thunderbird bridge — reachable from the loop task.
+    monkeypatch.setitem(E.SOURCES, "calendar_upcoming", no_poll)
 
     async def go():
         await L.start()
@@ -359,13 +367,62 @@ def test_the_loop_starts_both_tasks_and_a_tick_fires_a_due_reminder(monkeypatch,
     assert L.status()["running"] is False
 
 
-def test_the_canary_overlay_switches_the_loop_off():
+# ── the registry is the only list of sources (#5058) ────────────────────
+
+def test_every_registered_source_has_a_poll_function():
+    """`assistant_loop.run_source` dispatches out of `ev.SOURCES`, so a source
+    added to `DEFAULTS` with nothing registered beside it is one the loop can
+    never run. Until #5058 that missing entry was a `KeyError` raised outside any
+    `try`, and it killed the one asyncio task that carries every source."""
+    assert set(E.DEFAULTS) <= set(E.SOURCES), \
+        f"no poll fn for {sorted(set(E.DEFAULTS) - set(E.SOURCES))}"
+    assert set(E.SOURCES) <= set(E.DEFAULTS), \
+        f"poll fn for an unregistered source: {sorted(set(E.SOURCES) - set(E.DEFAULTS))}"
+    # the registry holds the pollers themselves, not wrappers, so a test that
+    # swaps one entry swaps what the loop calls
+    assert E.SOURCES["calendar_upcoming"] is E.poll_calendar
+    assert E.SOURCES["mail_from_people"] is E.poll_mail
+
+
+def test_the_canary_overlay_switches_the_loop_off(tmp_path):
+    """A source the canary does not switch off reads the LIVE calendar and mail
+    through Thunderbird from a candidate build — the reason `canary_config`'s
+    `event_source_names` exists. Clause 5's check runs across the real process
+    boundary: the overlay is written to disk and read back as the YAML the
+    candidate's backend is handed as `LLOYD_CONFIG_OVERLAY`, so what is asserted is
+    what that process will parse, not a dict this test made.
+
+    `live_root=_REPO` matters: the default is the live checkout, and the registry
+    that matters is the one in the tree whose tests these are."""
+    import yaml
+
     from scripts.automod import canary_config as cc
 
-    a = cc.build_overlay({})["assistant"]
+    a = yaml.safe_load(cc.write_overlay(tmp_path, live_root=_REPO).read_text())["assistant"]
     assert a["reminders"]["enabled"] is False
-    assert a["events"]["calendar_upcoming"]["enabled"] is False
-    assert a["events"]["mail_from_people"]["enabled"] is False
+    events = a["events"]
+    assert set(E.DEFAULTS) <= set(events), \
+        f"the canary does not switch off {sorted(set(E.DEFAULTS) - set(events))}"
+    for name in E.DEFAULTS:
+        assert events[name] == {"enabled": False}, name
+
+
+def test_the_canary_overlay_event_block_is_derived_not_retyped():
+    """The two halves of "derived from the registry, not a literal": `build_overlay`
+    takes the names as an argument and carries no list of its own, and
+    `event_source_names` returns this tree's registry in registry order.
+
+    `canary_config` must not import the application it prepares an environment for
+    (the reason it reads the source as text; `gate.py::engine_reachable` is the same
+    rule), so this node is also what keeps that text reader honest with the module —
+    a `DEFAULTS` it can no longer read raises in `event_source_names` instead of
+    quietly returning no names, which would switch a live-reading source ON."""
+    from scripts.automod import canary_config as cc
+
+    assert cc.event_source_names(_REPO) == tuple(E.DEFAULTS)
+    a = cc.build_overlay({}, event_names=("alpha", "beta"))["assistant"]
+    assert a["reminders"]["enabled"] is False
+    assert a["events"] == {"alpha": {"enabled": False}, "beta": {"enabled": False}}
 
 
 def test_config_yaml_ships_the_assistant_block_with_its_defaults():

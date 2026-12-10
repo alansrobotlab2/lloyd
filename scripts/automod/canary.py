@@ -87,8 +87,12 @@ class Canary:
                 raise CanaryError(f"port {port} is already in use — stale canary?")
 
         cc.materialize_home(self.round_dir, self.worktree, live_root=LIVE_ROOT)
+        # `code_root` is this round's worktree: the event sources the overlay must
+        # switch off are the ones the code being booted registers, not the ones the
+        # live checkout does (`event_source_names` reads that tree's registry).
         overlay = cc.write_overlay(self.round_dir, backend_port=self.backend_port,
-                                   mcp_port=self.mcp_port, live_root=LIVE_ROOT)
+                                   mcp_port=self.mcp_port, live_root=LIVE_ROOT,
+                                   code_root=self.worktree)
         self.env = cc.canary_env(self.round_dir, self.worktree, overlay=overlay,
                                  python=self.python, mcp_port=self.mcp_port)
         self.conf, self.sock = cc.write_supervisord_conf(

@@ -9,7 +9,9 @@ imports it — here, the backend), decides in plain code, and reaches Alan throu
 landing and by the operator, and a ten-minute calendar heads-up that waits out a
 landing is no heads-up at all.
 
-Two sources, each behind its own switch under `assistant.events` in config.yaml:
+Every source is a name in `DEFAULTS` with a poll fn in `SOURCES` at the foot of this
+file — those two, and nothing else, is what it takes to add one. Each is behind its
+own switch under `assistant.events` in config.yaml:
 
 * **calendar_upcoming** (on) — a timed event starting within `lead_minutes`
   is announced once per *instance* (calendar id + event id + the occurrence's
@@ -707,3 +709,19 @@ async def poll_mail(*, now: datetime | None = None, call: TbCall | None = None,
 
     report["delivered"] += await asyncio.to_thread(_send)
     return report
+
+
+# ── the registry ────────────────────────────────────────────────────────
+
+#: source name -> the coroutine that runs one pass of it. The other half of the
+#: single list this module owns: `DEFAULTS` says which sources exist and what they
+#: default to, `SOURCES` says what running one means, and `assistant_loop` builds
+#: its status rows, its dispatch and the canary's off-overlay off these names alone.
+#: A name in `DEFAULTS` with nothing beside it here is a source the loop cannot run:
+#: until #5058 that was a `KeyError` raised outside every `try`, in the one task that
+#: carries every source, so the new name killed the old ones. The guard is
+#: `test_every_registered_source_has_a_poll_function`.
+SOURCES: dict[str, Callable[..., Awaitable[dict]]] = {
+    "calendar_upcoming": poll_calendar,
+    "mail_from_people": poll_mail,
+}

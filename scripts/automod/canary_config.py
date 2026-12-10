@@ -26,7 +26,9 @@ bake LiveKit and API secrets into a plaintext file on disk.
 from __future__ import annotations
 
 import os
+import re
 import shutil
+from collections.abc import Sequence
 from pathlib import Path
 
 import yaml
@@ -37,7 +39,8 @@ BACKEND_PORT = 18080
 MCP_PORT = 18500
 
 
-def build_overlay(live_raw: dict, *, backend_port: int = BACKEND_PORT,
+def build_overlay(live_raw: dict, *, event_names: Sequence[str],
+                  backend_port: int = BACKEND_PORT,
                   mcp_port: int = MCP_PORT) -> dict:
     """Return the config overlay for a canary. Pure — no I/O.
 
@@ -65,16 +68,27 @@ def build_overlay(live_raw: dict, *, backend_port: int = BACKEND_PORT,
         "workers": {"enabled": False},
         "autonomy": {"enabled": False, "ticker_enabled": False},
         "discord": {"token": ""},
-        "knowledge_graph": {"write_enabled": False}, "assistant": _ASSISTANT_OFF,
+        "knowledge_graph": {"write_enabled": False},
+        # Every event source the candidate registers is switched off, from the
+        # caller's registry-derived list — this module carries no copy of it.
+        # (#5058: the two names were a literal here, so a third source would have
+        # read the LIVE Thunderbird from a candidate build.)
+        "assistant": {"reminders": {"enabled": False},
+                      "events": {n: {"enabled": False} for n in event_names}},
     }
     return overlay
 
 
 def write_overlay(round_dir: Path, *, backend_port: int = BACKEND_PORT,
-                  mcp_port: int = MCP_PORT, live_root: Path | None = None) -> Path:
+                  mcp_port: int = MCP_PORT, live_root: Path | None = None,
+                  code_root: Path | None = None) -> Path:
     root = live_root or LIVE_ROOT
     raw = yaml.safe_load((root / "config.yaml").read_text(encoding="utf-8")) or {}
-    overlay = build_overlay(raw, backend_port=backend_port, mcp_port=mcp_port)
+    # The names come from the tree the canary will BOOT, not the tree this runs in:
+    # `code_root` is the round's worktree, and it is that code's registry the overlay
+    # has to cover.
+    overlay = build_overlay(raw, event_names=event_source_names(code_root or root),
+                            backend_port=backend_port, mcp_port=mcp_port)
     round_dir.mkdir(parents=True, exist_ok=True)
     path = round_dir / "canary-config.yaml"
     path.write_text(yaml.safe_dump(overlay, sort_keys=False), encoding="utf-8")
@@ -272,10 +286,37 @@ def write_supervisord_conf(round_dir: Path, worktree: Path, env: dict,
 # The assistant loop (`app/assistant_loop.py`) would otherwise read the LIVE
 # calendar and mail through Thunderbird and toast Alan from a candidate build. Its
 # reminder store is the canary's own (data root), so that switch is belt and braces;
-# the two event sources are the reason. Defined down here, and spliced into the
-# overlay on the `knowledge_graph` line, because `:211` and `:225` above are cited.
-_ASSISTANT_OFF = {
-    "reminders": {"enabled": False},
-    "events": {"calendar_upcoming": {"enabled": False},
-               "mail_from_people": {"enabled": False}},
-}
+# the event sources are the reason.
+
+ASSISTANT_EVENTS_MODULE = "app/assistant_events.py"
+
+
+def event_source_names(root: Path | None = None) -> tuple[str, ...]:
+    """Every event-source name the tree at `root` (default: the live checkout)
+    registers, in registry order — read out of `app/assistant_events.py`.
+
+    Read as text, not imported, for two reasons: the registry that matters is the one
+    in the tree the candidate will BOOT, which is not the tree this process imported,
+    and the gate must not import the application it is judging —
+    `gate.py::engine_reachable` reads `config.yaml` rather than importing `app.config`
+    for the same reason. The names are the keys of the `DEFAULTS` literal, so this
+    cannot lag a source that was added properly; a name added to `SOURCES` but not to
+    `DEFAULTS` is never polled, so it needs no suppression either.
+
+    Raises rather than returning nothing: an empty list here means an event source
+    that reads the LIVE calendar is switched on in a canary, and a canary that boots
+    green is how that goes unnoticed. A rewrite of `DEFAULTS` into a shape this no
+    longer reads therefore fails the boot, loudly.
+    """
+    path = (root or LIVE_ROOT) / ASSISTANT_EVENTS_MODULE
+    src = path.read_text(encoding="utf-8")
+    marker = "\nDEFAULTS = {"
+    if marker not in src:
+        raise RuntimeError(f"{path}: no `DEFAULTS = {{` registry to read the "
+                           "assistant event sources from")
+    start = src.index(marker) + len(marker)
+    body = src[start:src.index("\n}", start)]
+    names = tuple(re.findall(r'^    "([a-z_]+)":', body, re.M))
+    if not names:
+        raise RuntimeError(f"{path}: the DEFAULTS registry holds no event sources")
+    return names

@@ -527,7 +527,7 @@ def test_the_canary_smoke_turn_starts_outside_the_live_checkout_without_a_stamp(
     `canary_data_root(round_dir) / "sessions"` — the canary's own data root — and this
     node renders that stack's real supervisord config to show where its processes run:
     both `[program:lloyd-mcp]` and `[program:lloyd-backend]` carry
-    `directory={worktree}` (`scripts/automod/canary_config.py:211` and `:225`), so
+    `directory={worktree}` (`scripts/automod/canary_config.py:225` and `:239`), so
     supervisor chdirs into the round's worktree before exec'ing the MCP server. An
     unstamped Bash call inherits its server's cwd, so the canary's relative write already
     lands in the round's scratch checkout, which is the property clause 3 asks for.

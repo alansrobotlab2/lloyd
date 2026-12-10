@@ -85,7 +85,14 @@ with no model turn. They reach Thunderbird through `agent_mcp.thunderbird.call_t
 process imports it (here a second bridge, in the backend), so the bridge's rules
 (the bulk-id cap) apply. Same-loop rather than worker source for the reason above;
 mail could tolerate a pool pause, but one loop with one client is simpler than a
-second mechanism, and a calendar heads-up cannot.
+second mechanism, and a calendar heads-up cannot. Own interval and own switch, but
+one shared task: every source and the once-a-day digest run on the loop's second
+task, so a fault that escapes it stops all of them together while
+`/api/assistant/status` goes on answering `running: true` on the strength of the
+reminders task — which is why the source list exists only once, as
+`assistant_events.SOURCES` beside `DEFAULTS`: the loop's status rows, its dispatch
+and the canary's off-overlay are built from that mapping, and a source with no poll
+fn registered, or one that raises on every pass, costs only its own polls (#5058).
 
 - `calendar_upcoming` (default on): a timed event starting within `lead_minutes`
   (10) is delivered `normal` once per *instance* — key

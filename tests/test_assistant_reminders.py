@@ -310,3 +310,111 @@ def test_the_digest_runs_once_a_day_after_seven_thirty(monkeypatch):
     assert asyncio.run(L._maybe_digest(early)) is None and calls == []
     assert asyncio.run(L._maybe_digest(late)) == {"status": "sent"} and len(calls) == 1
     assert asyncio.run(L._maybe_digest(late)) is None and len(calls) == 1
+
+
+# ── the events loop's one shared task (#5058) ───────────────────────────
+#
+# Every event source runs on ONE asyncio task, so a fault that escapes it stops
+# all the sources and the daily digest at once, while `/api/assistant/status`
+# goes on answering `running: true` on the strength of the reminders task. These
+# three nodes are why the source list lives in `app/assistant_events.py` alone.
+
+def test_every_registered_source_has_a_status_row_before_any_loop_runs(monkeypatch):
+    """`_status` used to list the sources by hand, so the third one had no row and
+    died with `KeyError` on its first tick while the health route — the loop's only
+    view, and the reason `status()` seeds from the registry — still said running."""
+    from app import assistant_events as ev
+    from app import assistant_loop as L
+
+    monkeypatch.setattr(L, "_status", {})
+    st = L.status()
+    assert st["running"] is False and st["env_off"] is True
+    for name in ev.DEFAULTS:
+        row = st[name]
+        assert row["enabled"] is False, name
+        assert row["last_run"] is None and row["last_report"] is None, name
+        assert row["errors"] == 0, name
+
+    # and the row exists for a source no literal names yet
+    monkeypatch.setitem(ev.DEFAULTS, "message_count",
+                        {"enabled": True, "poll_seconds": 300})
+    assert "message_count" in L.status()
+
+
+def test_run_source_with_an_unregistered_name_returns_none_and_records_it(monkeypatch):
+    """`run_source` promises "Never raises" and used to raise `KeyError` out of a
+    dispatch map lookup sitting outside the `try`, so any future caller — a worker
+    job, an API poke — inherited the crash with it."""
+    import asyncio
+
+    from app import assistant_loop as L
+
+    monkeypatch.setattr(L, "_status", {})
+    assert asyncio.run(L.run_source("message_count")) is None
+    row = L.status()["message_count"]
+    assert row["errors"] == 1
+    assert row["last_error"].startswith("KeyError:") and "message_count" in row["last_error"]
+
+
+def test_a_source_that_fails_every_poll_leaves_the_other_sources_polling(monkeypatch):
+    """One third source that raises on every poll, and the two that were already
+    polling must not notice: the task stays alive across several ticks, the healthy
+    source's `last_run` keeps advancing, the digest still runs, and every fault
+    lands in the failing source's own status row."""
+    import asyncio
+
+    from app import assistant_events as ev
+    from app import assistant_loop as L
+
+    polls = {"calendar_upcoming": 0, "message_count": 0}
+    digests = {"n": 0}
+
+    async def good(**kw):
+        polls["calendar_upcoming"] += 1
+        return {"source": "calendar_upcoming", "delivered": []}
+
+    async def broken(**kw):
+        polls["message_count"] += 1
+        raise RuntimeError("bridge down")
+
+    async def fake_digest():
+        digests["n"] += 1
+        return None
+
+    def cfg(name):
+        # Only the two sources this node controls are on, so nothing here can
+        # reach a real Thunderbird through the third of them.
+        return {"enabled": name in polls, "poll_seconds": 0.001}
+
+    monkeypatch.setitem(ev.DEFAULTS, "message_count",
+                        {"enabled": True, "poll_seconds": 300})
+    monkeypatch.setitem(ev.SOURCES, "message_count", broken)
+    monkeypatch.setitem(ev.SOURCES, "calendar_upcoming", good)
+    monkeypatch.setattr(ev, "source_cfg", cfg)
+    monkeypatch.setattr(L, "_maybe_digest", fake_digest)
+    monkeypatch.setattr(L, "_status", {})
+    monkeypatch.setattr(L, "POLL_FLOOR_S", 0.0)     # a tick per wake, not per 15 s
+    monkeypatch.setattr(L, "EVENTS_WAKE_S", 0.01)
+
+    async def go():
+        task = asyncio.create_task(L._run_events())
+        await asyncio.sleep(0.25)
+        alive = not task.done()
+        exc = None if alive else task.exception()
+        st = L.status()
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        return alive, exc, st
+
+    alive, exc, st = asyncio.run(go())
+    assert alive is True, f"the shared events task died: {exc!r}"
+    assert polls["message_count"] >= 2 and polls["calendar_upcoming"] >= 2, polls
+    assert st["message_count"]["errors"] >= 2, st["message_count"]
+    assert st["message_count"]["last_error"].startswith("RuntimeError:")
+    assert st["message_count"]["last_report"] is None
+    # `last_run` is written before the pass is attempted, so a source that never
+    # got as far as the poll fn has one too: the healthy source is proved by the
+    # report it returned.
+    assert st["calendar_upcoming"]["last_report"] is not None
+    assert st["calendar_upcoming"]["errors"] == 0, st["calendar_upcoming"]
+    assert digests["n"] >= 2, "the digest rides the same task and must survive it"

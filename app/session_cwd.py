@@ -33,7 +33,7 @@ session record is the session, and a mint that can reach the tool stamps it thro
 The one mint deliberately NOT on that list is the automod canary's synthetic smoke turn,
 `scripts/automod/canary_smoke.py::run` — because it does not need a stamp and stamping it
 would cost something. It does not need one because the stack that serves that turn is not
-this one: `scripts/automod/canary_config.py:211` and `:225` give both of the canary's
+this one: `scripts/automod/canary_config.py:225` and `:239` give both of the canary's
 programs `directory={worktree}`, so supervisor starts the canary's own MCP server with the
 round's worktree as its cwd, and an unstamped call inherits a directory that is already
 outside the live checkout. Stamping it would cost the isolation the canary data root

@@ -13,7 +13,20 @@ that waits out a landing has missed its ten minutes.
 * **events** — one task wakes every few seconds and runs each enabled source
   (`app/assistant_events.py`) when its own `poll_seconds` has elapsed. Kept
   apart from the reminders task so a Thunderbird call that takes its full
-  timeout never delays a reminder.
+  timeout never delays a reminder. The once-a-day personal digest
+  (`_maybe_digest`) rides this same task.
+
+ONE task carries every source and the digest, so a fault that escapes it stops
+them all together while `status()` goes on answering `running: true` on the
+strength of the reminders task — each source's own `last_run` is the only figure
+that shows the truth. That is why the source list lives in
+`app/assistant_events.py` alone: `SOURCES` there maps every `DEFAULTS` name to
+the coroutine `run_source` awaits, and the per-source status row, the dispatch
+and the canary's off-overlay are all built from that one mapping (#5058: the
+hand-written lists here meant the third source ever added would have taken the
+first two down on its first tick). A source with no poll fn registered, or one
+that raises on every pass, costs only its own polls, and the fault is recorded in
+its own status row.
 
 Switches: `assistant.reminders.enabled`, `assistant.events.<source>.enabled`
 (read on every pass, so a config reload needs no restart of the loop), and
@@ -40,13 +53,30 @@ logger = logging.getLogger("lloyd-assistant-loop")
 ENV = "LLOYD_ASSISTANT_LOOP"
 DEFAULT_TICK_S = 20.0
 EVENTS_WAKE_S = 5.0
+#: The shortest interval between two passes of one source, however small its
+#: `poll_seconds`. A config typo (`poll_seconds: 0`) must not make a source that
+#: reaches Thunderbird spin. Lowered only by a test that needs several ticks.
+POLL_FLOOR_S = 15.0
 
 _tasks: list[asyncio.Task] = []
 _status: dict[str, Any] = {
     "reminders": {"enabled": False, "last_tick": None, "last_fired": [], "errors": 0},
-    "calendar_upcoming": {"enabled": False, "last_run": None, "last_report": None, "errors": 0},
-    "mail_from_people": {"enabled": False, "last_run": None, "last_report": None, "errors": 0},
 }
+
+
+def _status_for(name: str) -> dict:
+    """The status row of one event source, created on first sight. The `DEFAULTS`
+    registry in `app/assistant_events.py` is what decides which names the loop
+    polls, so every one of them has a row before its first pass — and a name the
+    registry has never heard of gets one too, because the row is where that mistake
+    is written down.
+    A row is never dropped: `/api/assistant/status` serves this dict as the loop's
+    only health view, and `running` cannot tell a dead source from a quiet one."""
+    row = _status.get(name)
+    if not isinstance(row, dict):
+        _status[name] = row = {"enabled": False, "last_run": None,
+                               "last_report": None, "errors": 0}
+    return row
 
 
 def env_off() -> bool:
@@ -104,13 +134,19 @@ async def _run_reminders() -> None:
 
 
 async def run_source(name: str) -> dict | None:
-    """Run one event source once. Never raises."""
+    """Run one event source once. Never raises.
+
+    The poll fn is the registry lookup `app/assistant_events.py` owns, and it is
+    inside the `try` with everything else it can fail on. Before #5058 this
+    function looked the name up in a hand-written map one line ABOVE the `try`, and
+    read `_status[name]` the same way, so an unknown name raised `KeyError` out of a
+    function whose entire contract is not to raise — and the caller was the single
+    asyncio task carrying every other source and the daily digest."""
     from app import assistant_events as ev
-    st = _status[name]
+    st = _status_for(name)
     st["last_run"] = _iso_now()
-    fn = {"calendar_upcoming": ev.poll_calendar, "mail_from_people": ev.poll_mail}[name]
     try:
-        report = await fn()
+        report = await ev.SOURCES[name]()
     except Exception as exc:
         st["errors"] += 1
         st["last_error"] = f"{type(exc).__name__}: {exc}"
@@ -130,12 +166,13 @@ async def _run_events() -> None:
         now = time.monotonic()
         for name in ev.DEFAULTS:
             on = _source_on(name)
-            _status[name]["enabled"] = on
-            if not on or now < due_at[name]:
+            _status_for(name)["enabled"] = on
+            if not on or now < due_at.setdefault(name, 0.0):
                 continue
             await run_source(name)
             try:
-                every = max(15.0, float(ev.source_cfg(name).get("poll_seconds") or 60))
+                every = max(POLL_FLOOR_S,
+                            float(ev.source_cfg(name).get("poll_seconds") or 60))
             except (TypeError, ValueError):
                 every = 60.0
             due_at[name] = time.monotonic() + every
@@ -208,7 +245,16 @@ async def stop() -> None:
 
 
 def status() -> dict:
-    """What the loop is doing, for Mission Control. In-memory only."""
+    """What the loop is doing, for Mission Control. In-memory only.
+
+    Seeded from the registry, so every source the loop can poll has a row here
+    before its first pass: this is the route that has to answer for a source that
+    stopped polling, and `running` is true whenever ANY task lives — the reminders
+    task says nothing about the events task."""
+    from app import assistant_events as ev
+
+    for name in ev.DEFAULTS:
+        _status_for(name)
     return {
         "running": any(not t.done() for t in _tasks),
         "env_off": env_off(),
