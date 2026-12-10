@@ -567,7 +567,7 @@ def test_the_same_fixture_reads_two_different_values_at_two_windows(tmp_path, lm
 # ── clause 4: the alarm fires, names the shortfall, and touches nothing ────────
 
 
-def _alarm_fixture(tmp_path: Path) -> Path:
+def _alarm_fixture(tmp_path: Path, base: "datetime | None" = None) -> Path:
     """USER.md pushed to 16,300 B of its 16,384 B ceiling by one +12,300 B commit.
 
     The file is created 40 days back — deliberately outside the 30-day window, so the
@@ -578,11 +578,22 @@ def _alarm_fixture(tmp_path: Path) -> Path:
     live), not a scaled toy. MEMORY.md and SOUL.md are created in the same early
     commit and never touched again, so their dose is 0, their `headroom_days` is
     null, and the alarm line below names exactly one file.
+
+    `base` is `make_vault`'s anchor and reaches straight through to the alarm, so it
+    is the caller's clock and not this helper's: the fixture is only alarming while
+    the +12,300 B commit at day 5 lies inside the reading's window. A node that
+    computes the rows in-process passes `NOW` by default; a node that runs the SCRIPT
+    must pass the real clock, exactly as
+    `test_every_recorded_row_names_the_vault_it_measured_and_the_print_is_unchanged`
+    does, because argv carries no instant and the child windows from its own
+    `datetime.now`. Planted against the frozen `NOW` instead, that commit ages out of
+    the child's window permanently, the dose reads 0.0 B/day, and the node stops
+    grading an alarming run at all.
     """
     return make_vault(tmp_path, [
         (40, {"USER.md": body(4000), "MEMORY.md": body(2000), "SOUL.md": body(1000)}),
         (5, {"USER.md": body(16300)}),
-    ])
+    ], base=base)
 
 
 def test_the_alarm_line_names_the_file_the_shortfall_and_the_days(tmp_path, lmrd):
@@ -618,8 +629,20 @@ def test_an_alarming_run_exits_1_and_leaves_every_loaded_file_byte_identical(tmp
     unchanged afterwards, with no new path in `lloyd/`. An instrument that "helpfully"
     retired lines to fix the number it was reporting would fail this node on the
     hash, which is the only assertion here that cannot be satisfied by a print.
+
+    The fixture is anchored to the child's own clock, not to the frozen `NOW` the
+    in-process nodes above read against. This node runs the SCRIPT, whose window is
+    `datetime.now` minus 30 days with no instant on argv, so a fixture planted at
+    2026-11-15 had its +12,300 B commit fall outside that window for good on
+    2026-12-10: the child printed `bytes_in=0.0` for all three files, exited 0 and
+    printed no ALARM line, and the node was red on a tree with no defect in it. The
+    fixture's SHAPE is what the node needs — the growth commit inside the window and
+    the baseline commit outside it — and anchoring to the real clock keeps both
+    margins wide (25 days inside, 10 days outside) instead of leaving one of them to
+    rot a day at a time.
     """
-    vault = _alarm_fixture(tmp_path)
+    base = datetime.now(timezone.utc).replace(microsecond=0)
+    vault = _alarm_fixture(tmp_path, base=base)
     before = {f: hashlib.sha256((vault / "lloyd" / f).read_bytes()).hexdigest()
               for f in LOADED}
     listing = sorted(p.name for p in (vault / "lloyd").iterdir())
@@ -637,6 +660,15 @@ def test_an_alarming_run_exits_1_and_leaves_every_loaded_file_byte_identical(tmp
     assert out.count("ALARM ") == 1, out
     assert "ALARM USER.md:" in out, out
     assert "ALARM MEMORY.md" not in out and "ALARM SOUL.md" not in out, out
+    # The same five numbers `test_the_alarm_line_names_the_file_the_shortfall_and_the_days`
+    # pins through `dose_rows`, now pinned across the process boundary. `ALARM` alone
+    # would survive a fixture that had drifted half-way out of the window — any dose
+    # above 84 B/day alarms — so the rate is what proves the +12,300 B commit was
+    # still inside the child's window when it read it: one in-window delta divided by
+    # the declared 30 days, and nothing else in the fixture.
+    assert "bytes_in=410.0" in out, out
+    assert "headroom_days=0.205" in out and "window_days=30" in out, out
+    assert "clearance_b=84" in out and "shortfall_b=326.0" in out, out
     for filename, digest in before.items():
         assert hashlib.sha256((vault / "lloyd" / filename).read_bytes()).hexdigest() \
             == digest, f"{filename} was modified by an alarming run"
