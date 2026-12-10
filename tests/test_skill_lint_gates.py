@@ -2080,6 +2080,12 @@ EQUALITY_FIGURES = (
 #: failure to both halves of one sentence.
 _NOISE_TERMS = ("127.0.0.1:<digits>", ".tsv:<digits>")
 
+#: The two keys `_live_non_py_figures` counts those arms into, in `_NOISE_TERMS` order. Anything
+#: that weighs a stated pair against a WALK reads the walk through this tuple: spelling `"ip"` and
+#: `"tsv"` again at each call site is how one arm ends up weighed against the other arm's count,
+#: which is the one failure mode a per-arm roster of problems cannot survive.
+_NOISE_WALK_KEYS = ("ip", "tsv")
+
 #: When the floor was last re-measured. The shipped block carries the same date inside its own
 #: sentence and this node's docstring carries it too, and
 #: `test_the_live_node_docstring_and_the_shipped_block_state_one_figure_set` requires all three to
@@ -2126,6 +2132,19 @@ def _non_py_expected(live: dict) -> dict:
     }
 
 
+def _noise_arm_overstated(stated_arm: int, walked_arm: int) -> bool:
+    """The ONE direction a noise figure is refuted: the block claims MORE cites than the walk found.
+
+    Understating cannot talk anybody out of a working gate, which is why `noise` is a floor at all
+    (#4996): the corpus behind it is a directory other jobs write into. One predicate holds the
+    direction because two expressions of "which way refutes" drift apart silently and stay green
+    doing it — the live comparison and the precondition that guards the overstatement mutants each
+    pass their own tests while disagreeing about exactly the tree whose corpus grew past the figure,
+    which is the state #5052 arrived in.
+    """
+    return stated_arm > walked_arm
+
+
 def _non_py_mismatches(stated: dict, expected: dict) -> dict:
     """Every figure the block states that this comparison refutes; empty when it refutes none.
 
@@ -2146,7 +2165,7 @@ def _non_py_mismatches(stated: dict, expected: dict) -> dict:
     }
     for name in _FLOOR_FIGURES:
         for i, term in enumerate(_NOISE_TERMS):
-            if expected[name][i] < stated[name][i]:
+            if _noise_arm_overstated(stated[name][i], expected[name][i]):
                 mismatched[f"{name}[{term}]"] = (stated[name], expected[name])
     return mismatched
 
@@ -2159,6 +2178,28 @@ def _noise_at(pair: tuple[int, int], i: int, delta: int) -> tuple[int, int]:
     against the wrong term.
     """
     return pair[:i] + (pair[i] + delta,) + pair[i + 1:]
+
+
+def _noise_overstatements(stated_pair: tuple[int, int], walked: dict) -> dict:
+    """Where a block claiming `stated_pair` asserts MORE than THIS walk counted, keyed by the liar.
+
+    The precondition the overstatement mutants hang on. It asks the live comparison's own question —
+    `_noise_arm_overstated`, not a second copy of the inequality — so the guard and the bound it
+    guards cannot end up weighing opposite directions, which is what #5052's nightly red was: the
+    comparison had been made a floor and this line stayed an equality, so the node reddened on
+    ordinary corpus growth while its own docstring argued that under-stating is not the direction
+    that lies.
+
+    A roster rather than a bool, for the reason `_non_py_mismatches` names its keys by term: "noise
+    is off" sends whoever opens the failure to both halves of one sentence. The keys carry the
+    figure's name too, in the SAME shape `_non_py_mismatches` uses, so the guard node below can
+    compare the two rosters element for element rather than through a translation that could itself
+    be the drift. Empty is the only state in which a planted overstatement can be credited to the
+    plant and not to a disagreement this tree arrived with.
+    """
+    return {f"noise[{term}]": (stated_pair[i], walked[_NOISE_WALK_KEYS[i]])
+            for i, term in enumerate(_NOISE_TERMS)
+            if _noise_arm_overstated(stated_pair[i], walked[_NOISE_WALK_KEYS[i]])}
 
 
 def _nudge(value, delta: int = 1):
@@ -2285,20 +2326,33 @@ def test_the_floor_reaches_only_the_noise_figure():
 
 @pytest.mark.live_vault
 def test_a_stated_noise_count_one_above_the_walk_redds_the_live_node(monkeypatch):
-    """#4996 clause 3: the bound bites the LIVE node, and this node reddens ITSELF to prove it.
+    """#4996 clause 3, as #5052 re-cut it: the bound bites the LIVE node, by reddening THIS one.
 
     Every other loosening risk in this file is caught by a mutant on the shared core. This one has to
     be caught by the live node, because the clause is about the live node: the shipped block is
-    rewritten to state a noise count one ABOVE what the corpus holds — once on the ip arm, once on
-    the tsv arm, the other arm held exact each time — and
+    rewritten to state a noise count ABOVE what the corpus holds — once on the ip arm, once on the
+    tsv arm, the other arm left exactly as the block states it each time — and
     `test_the_non_py_comment_figures_are_the_ones_the_live_corpus_gives` is called and must raise.
     Mutating the shipped TEXT rather than the walk is the whole difference: a reader whose comment
     overstates is what a floor exists to catch, and #4994's stale-figure red arrived from exactly
     that direction.
 
-    The two numbers to inflate are read off the block, not typed here, so a legitimate re-measure of
-    the floor cannot strand this node into a second pin on the number it exists to test. Nothing is
-    marked, skipped or xfailed, and
+    Both figures that matter now come from the WALK, and that is what #5052 changed. The plant is one
+    above the WALKED count, not one above the stated one: this item was filed with 46 stated against
+    50 walked, and a stated-derived plant (47) overstates nothing at all in a corpus of 50, so the
+    mutant stopped biting while the node still read green — the vacuous case a precondition cannot
+    catch by itself. The needle that locates the sentence is still filled from the BLOCK, so a
+    legitimate re-measure of the figure cannot strand this node into a second pin on the number it
+    exists to test.
+
+    The guard at the top is a floor as well, weighing the pair arm by arm through the same predicate
+    the comparison below uses: `_noise_overstatements`, pinned corpus-free at plus and minus one and
+    four per arm by `test_the_mutation_precondition_floors_the_noise_pair_as_the_comparison_does`. It
+    refuses to run only when the block already states MORE than the walk, the one state in which the
+    live node would fail before any plant was applied, so the corpus growth that reddened this node
+    as an equality now mutates through it instead. Each arm then carries its own control at and below
+    the walk, which is what catches a bound tightened back into an equality here rather than on the
+    nightly rung. Nothing is marked, skipped or xfailed, and
     `test_the_noise_floor_nodes_keep_the_marks_they_started_with` walks each node in this section for
     the marks that would fake a red instead of taking one.
     """
@@ -2306,29 +2360,111 @@ def test_a_stated_noise_count_one_above_the_walk_redds_the_live_node(monkeypatch
     ext, rec = _non_py_comment()
     said_ip, said_tsv = _block_stated()["noise"]
     live = _live_non_py_figures()
-    assert (live["ip"], live["tsv"]) == (said_ip, said_tsv), (
-        "the live walk already disagrees with the block on noise, so a mutant below could be reported "
-        "as biting when it was only restoring the disagreement this tree arrived with")
+    walked = (live["ip"], live["tsv"])
+    already = _noise_overstatements((said_ip, said_tsv), live)
+    assert already == {}, (
+        f"the shipped block already states MORE noise than this walk counted: {already}. The live "
+        "node below would fail for that reason alone, so a plant could be reported as biting when it "
+        "was only restoring the disagreement this tree arrived with. Stating LESS is not that "
+        "direction: it is the ordinary state of a corpus other jobs write into, and the mutants "
+        "below have to run against it rather than be spared by it")
 
-    ip_needle = f"`127.0.0.1:<digits>` {said_ip} times"
-    tsv_needle = f"`.tsv:<digits>`\n# {said_tsv} time"
-    mutations = (
-        (ip_needle, f"`127.0.0.1:<digits>` {said_ip + 1} times", "127.0.0.1:<digits>"),
-        (tsv_needle, f"`.tsv:<digits>`\n# {said_tsv + 1} time", ".tsv:<digits>"),
-    )
-    for needle, replacement, term in mutations:
+    # One shape per arm, in `_NOISE_TERMS` order. The needle takes the BLOCK's number, because that
+    # is the text standing in the file; every PLANTED number is computed from the walk. A plant equal
+    # to the block's own sentence changes nothing, so it could only ever pass vacuously — hence the
+    # below-the-walk control is taken from the smaller of the two counts, which is always strictly
+    # under the walk and always a real edit.
+    shapes = ("`127.0.0.1:<digits>` {} times", "`.tsv:<digits>`\n# {} time")
+    for arm, (term, shape) in enumerate(zip(_NOISE_TERMS, shapes)):
+        said = (said_ip, said_tsv)[arm]
+        needle = shape.format(said)
         assert ext.count(needle) == 1, (
             f"needle {needle!r} appears {ext.count(needle)}x in the shipped block, so this mutant "
             "would edit the wrong sentence or several")
+
+        planted = shape.format(walked[arm] + 1)
+        assert planted != needle, (
+            f"the {term} plant one above the walk came out as the block's own sentence, so this "
+            "mutant would change nothing and could not be credited with the raise below")
         monkeypatch.setattr(mod, "_non_py_comment",
-                            lambda mutated=ext.replace(needle, replacement, 1): (mutated, rec))
+                            lambda mutated=ext.replace(needle, planted, 1): (mutated, rec))
         with pytest.raises(AssertionError) as raised:
             test_the_non_py_comment_figures_are_the_ones_the_live_corpus_gives()
         assert term in str(raised.value), (
             f"the {term} arm was overstated and the failure did not name it: {raised.value}")
+        other = _NOISE_TERMS[1 - arm]
+        assert f"noise[{other}]" not in str(raised.value), (
+            f"only the {term} arm was overstated, yet the failure named {other} as well — the arms "
+            f"no longer bite separately: {raised.value}")
+
+        # And the two positions that must NOT raise, which is where the edge of a floor lives. The
+        # at-the-walk plant is the edge from underneath: a block corrected to exactly the corpus count
+        # is the agreeing case and must pass. The below-the-walk plant is the one that catches the
+        # regression this item exists to stop — tighten the bound back into an equality and a block
+        # stating LESS than the walk is refuted again, so this control reddens here instead of the
+        # nightly `live_vault` rung reddening on somebody else's run-log.
+        controls = [("one below the walk", shape.format(min(said, walked[arm]) - 1))]
+        at_walk = shape.format(walked[arm])
+        if at_walk != needle:
+            controls.append(("exactly at the walk", at_walk))
+        for label, control in controls:
+            assert control != needle, (
+                f"the {label} control {control!r} is the block's own text, so it would prove nothing")
+            monkeypatch.setattr(mod, "_non_py_comment",
+                                lambda mutated=ext.replace(needle, control, 1): (mutated, rec))
+            try:
+                test_the_non_py_comment_figures_are_the_ones_the_live_corpus_gives()
+            except AssertionError as bit:
+                raise AssertionError(
+                    f"planting the {term} count {label} reddened the live node, so the noise bound is "
+                    f"an equality again and a corpus that grew past the figure re-arms the red #5052 "
+                    f"filed: {bit}") from None
 
     monkeypatch.undo()
     test_the_non_py_comment_figures_are_the_ones_the_live_corpus_gives()
+
+
+def test_the_mutation_precondition_floors_the_noise_pair_as_the_comparison_does():
+    """#5052 clause 2: the guard above is a floor, in the SAME direction as the bound it guards.
+
+    #5052 is that guard failing as an equality. #4996 made the comparison a floor and left this line
+    alone, so when the ip walk reached 50 against a block stating 46 the guard reddened a node whose
+    mutants were sound and the nightly `live_vault` rung filed it as a defect in the bound. An
+    equality there is the same bug the floor was introduced to remove, standing one line further up
+    in the same file, and it re-arms on whichever night a run-log next lands.
+
+    The walk is synthetic — the block's own pair grown by four on the arm under test, which is the
+    gap of the tree that filed this item (46 stated against 50 walked) — so this node reads no vault
+    and the gate's own selection runs it. Five positions are weighed per arm: the block stating MORE
+    than the walk (+1, and +4 so a guard that catches an overshoot of exactly one and forgives a
+    bigger one is caught too), each of which must refute on that arm alone; the block stating EXACTLY
+    the walk, which must not; and the block stating LESS by one and by four, which must not. Those
+    last two are the positions #5052's equality guard refuted, and they are what an equality here
+    would re-refute: the walk four above the block is today's real gap, and the guard reddened the
+    node for it.
+
+    The final assert is the one that keeps this from being a second copy of the rule: every position
+    also goes through `_non_py_mismatches`, the comparison the live node actually runs, and the two
+    rosters must agree key for key. Precondition and bound can then no longer be wired in opposite
+    directions and both read green — which is exactly how this file arrived at #5052.
+    """
+    stated = _block_stated()
+    for i, term in enumerate(_NOISE_TERMS):
+        walked = _noise_at(stated["noise"], i, +4)
+        walked_by_key = dict(zip(_NOISE_WALK_KEYS, walked))
+        for offset, refutes in ((+1, True), (+4, True), (0, False), (-1, False), (-4, False)):
+            block = _noise_at(walked, i, offset)
+            problems = _noise_overstatements(block, walked_by_key)
+            assert bool(problems) is refutes, (
+                f"the {term} arm: a block stating {block[i]} against a walk of {walked[i]} "
+                f"(offset {offset} on the block) gave {problems}")
+            assert list(problems) == ([f"noise[{term}]"] if refutes else []), (
+                f"the {term} arm at offset {offset} refuted the wrong arm: {sorted(problems)}")
+            mismatched = _non_py_mismatches(dict(stated, noise=block),
+                                            dict(stated, noise=walked))
+            assert list(mismatched) == list(problems), (
+                f"the {term} arm at offset {offset}: the precondition says {sorted(problems)} and the "
+                f"bound the live node runs says {sorted(mismatched)} — one of the two is an equality")
 
 
 def test_the_noise_floor_nodes_keep_the_marks_they_started_with():
@@ -2343,16 +2479,19 @@ def test_the_noise_floor_nodes_keep_the_marks_they_started_with():
     node must still carry exactly `{"live_vault"}` — it always has, because it walks
     `/home/alansrobotlab/obsidian/skills`, which no round under test controls — and losing that mark
     would be as real a change as gaining one: the node would start running inside a gate round and
-    blame the round for a corpus it did not touch. The three new nodes that read only the test file
-    and the shipped block must carry NO mark, so the gate's own selection runs them; the one new node
-    that reads the corpus carries `live_vault` for the same reason the node it reddens does. None of
-    the five may carry a suppressor.
+    blame the round for a corpus it did not touch. The mutation node carries that mark for the same
+    reason, because it walks the same corpus. The four nodes that read only this test file and the
+    shipped block carry NO mark, so the gate's own selection runs them — the three #4996 added plus
+    #5052's guard node, which belongs in the plain selection on purpose: the state its guard has to
+    tolerate is the one the corpus is in on most nights, and a mark would hide it from every round.
+    None of the six may carry a suppressor.
     """
     nodes = {
         test_the_non_py_comment_figures_are_the_ones_the_live_corpus_gives: {"live_vault"},
         test_a_corpus_grown_past_the_stated_noise_leaves_the_comparison_green: set(),
         test_the_floor_reaches_only_the_noise_figure: set(),
         test_a_stated_noise_count_one_above_the_walk_redds_the_live_node: {"live_vault"},
+        test_the_mutation_precondition_floors_the_noise_pair_as_the_comparison_does: set(),
         test_the_live_node_docstring_and_the_shipped_block_state_one_figure_set: set(),
     }
     for node, expected_marks in nodes.items():
