@@ -996,6 +996,94 @@ And {_MENTION} grows no caps either, which is a sentence about the tooling.
         f"{[f'{d.parent.name}/{d.name}:{n}: {ln}' for d, n, ln in seen]}")
 
 
+#: The sentences #4883's narrowing was witnessed against, keyed by the skill FOLDER that
+#: holds them — not by file. Keying by file is what reddened this witness on 2026-12-09:
+#: vault commit `2bf4b841d` rotated the first sentence verbatim out of
+#: `nightly-reflection-signals/SKILL.md` into its spill sibling `incident-history.md`, which
+#: is the rotation that skill's index documents and its `NRS_NONPROBE_BODY_BUDGET` ratchet
+#: compels. Both sentences sit in that sibling today (line 98 and line 15) and the sibling
+#: only ever grows, so neither is coming back to `SKILL.md`.
+_CITED_PROSE = {
+    "nightly-reflection-signals": (
+        "the door that +1,468 came through, reads",
+        "the door the 2026-12-03 knowledge write came through",
+    ),
+}
+
+#: One line satisfying every leg of the witness check, copied verbatim from the live sibling
+#: it sits on now (`incident-history.md`:98), so a synthetic case below differs from the real
+#: witness only in the single leg that case deliberately breaks.
+_WITNESS_LINE = f"> `{_MENTION}`, the door that +1,468 came through, reads no cap at all."
+
+
+def _witness_line_in_folder(skill: Path, needle: str) -> tuple[str, str]:
+    """The one unedited copy of `needle` in `skill`, as `(which file, the line)`.
+
+    Resolved over every `.md` the skill folder holds — `SKILL.md` and each named spill
+    sibling — because the folder is the unit the scanner reads and the unit a nightly
+    rotation moves text between. Three things still have to hold, and each is asserted
+    rather than assumed, so widening WHERE the sentence may sit did not widen WHAT it has to
+    say:
+
+    * exactly one line in the folder carries it. Zero is a reword or a deletion; two is the
+      same sentence left in both the body and its sibling by a rotation that appended
+      without deleting, and then the check cannot say which copy the scanner was narrowed
+      against. Either way the message names the files it searched and, when there are
+      copies, the files holding them;
+    * the line still names the wrapper as an inline-code span — the backtick signal;
+    * the line is still unlabelled: no ` -- ` pathspec, and none of the word the wrapper
+      itself prints for somebody else's dirty state. A labelled call site is what clause 4
+      keys on, and unlabelled prose is what this witnesses. The two are separate assertions,
+      so the failure names which label turned up rather than either-or.
+
+    Returns the file and line so a test can assert WHICH of the folder's files resolved,
+    rather than only that something did.
+    """
+    docs = sorted(skill.glob("*.md"))
+    assert docs, (
+        f"{skill}: a skill folder holding no `.md` at all cannot witness a scan — that is "
+        "the 0-hit shape, not a pass")
+    hits = [(f"{skill.name}/{d.name}", ln)
+            for d in docs
+            for ln in d.read_text(encoding="utf-8").splitlines()
+            if needle in ln]
+    assert len(hits) == 1, (
+        f"{skill.name}: the prose #4883 was filed against is not sitting there unedited any "
+        f"more ({len(hits)} lines across the {len(docs)} files of this skill's folder — "
+        f"{[d.name for d in docs]} — carry {needle!r}"
+        + (f", and they are in {sorted({r for r, _ in hits})}" if hits else "")
+        + "). A vault reword does not satisfy this contract — the scanner is the side that "
+        "was wrong.")
+    rel, line = hits[0]
+    assert f"`{_MENTION}`" in line, (
+        f"{rel}: the cited line no longer names the wrapper as an inline-code span, so the "
+        f"backtick signal is not what is being tested: {line}")
+    assert " -- " not in line, (
+        f"{rel}: the cited line gained a ` -- ` pathspec, so it is a labelled call site now "
+        f"and this module's green no longer describes a narrowed scan: {line}")
+    assert "unattributed" not in line.lower(), (
+        f"{rel}: the cited line gained the word 'unattributed' — what the wrapper prints for "
+        "state its committer did not write — so it is a labelled line now, not the unlabelled "
+        f"mention the scan was narrowed against: {line}")
+    return rel, line
+
+
+def _synthetic_skill_folder(tmp_path: Path, name: str, files: dict[str, str]) -> Path:
+    """Lay one skill folder of several `.md` files and return the folder to resolve in.
+
+    `_synthetic_wrapper_tree` above lays a single `SKILL.md`, which is exactly the shape that
+    let a witness check hard-code a filename; this one takes the folder as a mapping of
+    filenames, so a test can put a sentence in the body, in the spill sibling, or in both.
+    `_run_witness_node_on` below lays one of these and then runs the live witness node's own
+    body over it, so what gets graded is that node and not a private copy of its matcher.
+    """
+    folder = tmp_path / name
+    folder.mkdir(parents=True)
+    for rel, body in files.items():
+        (folder / rel).write_text(body, encoding="utf-8")
+    return folder
+
+
 @pytest.mark.live_vault
 def test_the_prose_lines_that_red_the_nightly_rung_are_still_in_the_vault():
     """#4883 clause 1's witness: the narrowing is over text nobody was allowed to edit.
@@ -1004,26 +1092,143 @@ def test_the_prose_lines_that_red_the_nightly_rung_are_still_in_the_vault():
     disk, still unlabelled, still outside any fence and still inline-backticked — otherwise
     this module is green because someone reworded the skill, which the contract rules out,
     and the scanner would have been narrowed against nothing.
+
+    Each sentence is looked for anywhere in its skill's FOLDER, not at one pinned path
+    (`_CITED_PROSE`), and that is the whole of this node's change. #5053 is why it was
+    needed: the body-size ratchet rotates dated incident prose verbatim out of a `SKILL.md`
+    into the sibling its own index line names — vault commit `2bf4b841d` (`nightly:
+    knowledge write 2026-12-09`) moved the first sentence to `incident-history.md`:98 that
+    way — so a path-pinned witness reads a moved witness as a deleted one and reddens the
+    nightly `live_vault` rung on every rotation. That is the same treadmill
+    `_invocations`' docstring already refuses for the scan side, and the scan has always
+    covered "every `.md` in each skill folder, not `SKILL.md` alone"; the witness was the
+    one part of this module that still assumed a skill is a file. The bytes, the inline-code
+    span and the unlabelled state are all still required — only WHERE they may sit moved.
+
+    What this node must therefore still refuse: a folder holding no copy (a reword or a
+    deletion), a folder holding two, a copy that lost its backticks, or one that grew a label.
+    Those are driven on synthetic folders by the four nodes below it, because the live vault
+    cannot show them — it has exactly one unedited copy of each sentence, and a witness is
+    worth nothing unless the damaged case still fails. Each of those four calls THIS node's
+    body (`_run_witness_node_on`), over a folder it built and with the node's two globals
+    rebound to it, and carries no `live_vault` mark — so the gate's `tests` rung, which
+    deselects that marker, runs the damaged cases even though the against-the-vault half
+    cannot run there.
     """
-    cited = {
-        "nightly-reflection-signals/SKILL.md": "the door that +1,468 came through, reads",
-        "nightly-reflection-signals/incident-history.md":
-            "the door the 2026-12-03 knowledge write came through",
-    }
-    for rel, needle in cited.items():
-        doc = VAULT_SKILLS / rel
-        lines = doc.read_text(encoding="utf-8").splitlines()
-        hits = [ln for ln in lines if needle in ln]
-        assert len(hits) == 1, (
-            f"{rel}: the prose #4883 was filed against is not sitting there unedited any more "
-            f"({len(hits)} lines carry {needle!r}). A vault reword does not satisfy this "
-            "contract — the scanner is the side that was wrong.")
-        assert f"`{_MENTION}`" in hits[0], (
-            f"{rel}: the cited line no longer names the wrapper as an inline-code span, so the "
-            f"backtick signal is not what is being tested: {hits[0]}")
-        assert " -- " not in hits[0] and "unattributed" not in hits[0].lower(), (
-            f"{rel}: the cited line gained a pathspec or the word 'unattributed', so it is a "
-            "labelled call site now and this module's green no longer describes a narrowed scan")
+    for slug, needles in _CITED_PROSE.items():
+        for needle in needles:
+            _witness_line_in_folder(VAULT_SKILLS / slug, needle)
+
+
+#: This module as an object. The witness node reads `VAULT_SKILLS` and `_CITED_PROSE` out of
+#: module globals at CALL time, so rebinding those two names and calling the node runs its real
+#: body against a folder the test laid. That is what makes the damaged cases below bite on the
+#: node itself; a private copy of the matcher inside a test would leave the node unwitnessed.
+_MODULE = sys.modules[__name__]
+
+
+def _run_witness_node_on(tmp_path: Path, monkeypatch, name: str,
+                         files: dict[str, str], needle: str) -> Path:
+    """Run the live witness node's own body over one synthetic skill folder.
+
+    `files` is the folder's contents and `needle` the sentence the node is made to look for,
+    under the skill slug `name`. Returns the folder, for a caller that also wants to ask the
+    helper WHICH file resolved. The node keeps its `live_vault` mark: the gate deselects that
+    marker, so these callers, which build their own vault, do not carry it either.
+    """
+    folder = _synthetic_skill_folder(tmp_path, name, files)
+    monkeypatch.setattr(_MODULE, "VAULT_SKILLS", tmp_path)
+    monkeypatch.setattr(_MODULE, "_CITED_PROSE", {name: (needle,)})
+    test_the_prose_lines_that_red_the_nightly_rung_are_still_in_the_vault()
+    return folder
+
+
+def test_a_witness_verbatim_in_the_spill_sibling_alone_satisfies_the_node(tmp_path, monkeypatch):
+    """The 2026-12-09 vault shape, built rather than read: body empty, sibling holding it.
+
+    This is what the live vault looks like now — vault commit `2bf4b841d` folded the sentence
+    out of `SKILL.md` into `incident-history.md` word for word — and it is the positive control
+    for the widening: driven over this folder the node does not raise, and the copy it resolves
+    is the sibling's, byte for byte.
+    """
+    folder = _run_witness_node_on(
+        tmp_path, monkeypatch, "synthetic-rotated-skill",
+        {"SKILL.md": "# Synthetic skill\n\nThe body has an index line and no incident.\n",
+         "incident-history.md": f"# Incidents\n\n{_WITNESS_LINE}\n"},
+        "the door that +1,468 came through, reads")
+    rel, line = _witness_line_in_folder(folder, "the door that +1,468 came through, reads")
+    assert rel == "synthetic-rotated-skill/incident-history.md", rel
+    assert line == _WITNESS_LINE, line
+
+
+def test_a_skill_folder_holding_no_copy_of_a_witness_needle_still_fails(tmp_path, monkeypatch):
+    """The widening kept the 0-hit bite: the node fails on a folder it cannot find it in.
+
+    Without this the widening would be indistinguishable from dropping the assertion — an empty
+    `hits` is both the reword and the deletion, and #4883's contract is that either one stays
+    red. The folder here is a real reword rather than an empty tree: a sentence with the
+    wrapper backticked and the needle's own clause re-cast as "the door the cap came through,
+    states", plus a sibling that carries nothing.
+    """
+    with pytest.raises(AssertionError, match=r"0 lines across the 2 files"):
+        _run_witness_node_on(
+            tmp_path, monkeypatch, "synthetic-reworded-skill",
+            {"SKILL.md": "# Synthetic skill\n\n"
+                         f"> `{_MENTION}`, the door the cap came through, states\n",
+             "incident-history.md": "# Incidents\n\nNothing here carries the sentence.\n"},
+            "the door that +1,468 came through, reads")
+
+
+def test_two_copies_of_one_witness_needle_fail_naming_the_files_holding_them(tmp_path,
+                                                                            monkeypatch):
+    """The hit count is taken over the FOLDER, so a duplicated witness is still caught.
+
+    One copy in the body and one in the sibling is the state a rotation leaves if it appends
+    without deleting, and a folder-wide search could quietly pass on whichever copy it read
+    first. So two is as much a failure as zero — and the message has to name the paths holding
+    the copies, or the next reader cannot tell which half to delete.
+    """
+    with pytest.raises(AssertionError, match=r"2 lines across the 2 files") as exc:
+        _run_witness_node_on(
+            tmp_path, monkeypatch, "synthetic-duplicated-skill",
+            {"SKILL.md": f"# Synthetic skill\n\n{_WITNESS_LINE}\n",
+             "incident-history.md": f"# Incidents\n\n{_WITNESS_LINE}\n"},
+            "the door that +1,468 came through, reads")
+    msg = str(exc.value)
+    for holding in ("synthetic-duplicated-skill/SKILL.md",
+                    "synthetic-duplicated-skill/incident-history.md"):
+        assert holding in msg, f"{holding} is not named in the duplicate message: {msg}"
+
+
+def test_a_witness_that_lost_its_backticks_or_gained_a_label_still_fails(tmp_path, monkeypatch):
+    """The other legs survive the widening, and every damaged copy sits in the SIBLING.
+
+    `incident-history.md` is the file the witness is newly allowed to resolve in, which is the
+    point of driving the damaged cases into it: widening WHERE a witness may live must not
+    widen WHAT it has to say. Case one spells the path bare, so the inline-code signal is gone;
+    case two grew a ` -- ` pathspec and case three the wrapper's own word "unattributed", each
+    of which makes the line a labelled call site instead of prose. The last two are separate
+    assertions in the helper, so each case reddens on its own leg and dropping either one from
+    the helper leaves the other case red.
+    """
+    for name, line, why in (
+        ("synthetic-nobacktick-skill",
+         f"> {_MENTION}, the door that +1,468 came through, reads no cap at all.",
+         "inline-code span"),
+        ("synthetic-pathspec-skill",
+         f"> `{_MENTION}`, the door that +1,468 came through, reads no cap at all "
+         "-- skills/synthetic-pathspec-skill/",
+         "pathspec"),
+        ("synthetic-unattributed-skill",
+         f"> `{_MENTION}`, the door that +1,468 came through, reads no cap at all "
+         f"(unattributed dirty state: backlog/synthetic.md)",
+         "'unattributed'"),
+    ):
+        with pytest.raises(AssertionError, match=why):
+            _run_witness_node_on(
+                tmp_path, monkeypatch, name,
+                {"incident-history.md": f"# Incidents\n\n{line}\n"},
+                "the door that +1,468 came through, reads")
 
 
 @pytest.mark.live_vault
