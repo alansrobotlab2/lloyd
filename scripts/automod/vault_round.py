@@ -2577,7 +2577,7 @@ def _land(paths: list[str], message: str, *, item_id: int | None = None,
                     # nothing and the stderr line goes wherever the caller's stdout
                     # goes — which for an autonomy task is its run record, once.
                     **({"sidecar_refusals": refused} if refused else {}),
-                    "message": message.strip()[:200], **_census_row(norm)})  # #4962
+                    "message": message.strip()[:200], **_census_row(norm), **_strand_unread_row(strand_unread)})  # #4962 #5046
     return {"ok": True, "commit": sha, "paths": norm, "validated": buckets["validated"],
             "guards": _guards_row(guards),
             "review": review, "review_reason": review_reason,
@@ -2589,7 +2589,7 @@ def _land(paths: list[str], message: str, *, item_id: int | None = None,
             **({"review_findings": review_findings} if review_findings else {}),
             **({"sidecar_refusals": refused} if refused else {}),
             **({"skill_gate": skill_gate} if skill_gate else {}),
-            **({"skill_body": skill_body} if skill_body else {}), **_census_row(norm)}  # #4962
+            **({"skill_body": skill_body} if skill_body else {}), **_census_row(norm), **_strand_unread_row(strand_unread)}  # #4962 #5046
 
 
 def revert_many(shas: list[str], reason: str = "rollback") -> dict:
@@ -3526,3 +3526,46 @@ def _first_arm_errors(path: str, old_fm: dict, new_fm: dict,
             f"settled and the `command:` it names is on disk. A vault-only round — no "
             f"repo file in its diff — arms here unchanged; so does an attended "
             f"`vault_write` or `builtin_fs` write on any round (#3464 is not narrowed)"]
+
+
+# ── #5046: a strand check that could not run becomes a fact about the run ────────
+#
+# WHY: `land()` takes two answers from `LSF.findings` and only one of them survived the
+# process. A REFUSAL books a `vault_land` row under `strand_refusals` (the `ok: False`
+# row in the strand rung above). An UNREAD check printed one line to stderr and
+# committed. That stream is `logs/mcp.err`, which rotates at 10 MB, is indexed by no
+# store, and is read by exactly one watch that cannot classify this sentence
+# (`agent-services/guardian/logtail.py` counts only parsed ERROR/CRITICAL levels and
+# tracebacks, and this line parses to neither). Measured at triage, over
+# `~/.local/state/lloyd-automod/promotions.jsonl`: rows matching `strand_refusals` 1,
+# rows matching `strand check unavailable` 0 — the refusal side durable, the unread side
+# recoverable only until the log turns over. This key is what makes "that land committed
+# on a blind strand rung" answerable by a pass that was not in the terminal.
+#
+# WHY IT DOES NOT BLOCK, by ruling: the comment above the print states the reason — the
+# alternative is a landing that cannot land because its own instrument is missing — and
+# the shipped guard's choice is executed here, not relitigated. `ok` stays true,
+# `strand_refusals` stays a refusal-only key, and the stderr line is kept verbatim: the
+# row is added BESIDE the witness, never in place of it, so a land that said it was blind
+# out loud still says it out loud.
+#
+# SCOPE, as ruled: only the strand rung is graded by #5046. The sibling unread branches
+# (`census_unread`, `orphan_unread`, `clock_unread`) print only today, and whether one
+# key covers all four is an open human ruling on that item — so this stays a one-key
+# splat that a later round can widen without touching either call site below.
+
+
+def _strand_unread_row(why_unread: str) -> dict:
+    """`{"strand_check_unavailable": <the matcher's reason>}` when there is one, else `{}`.
+
+    Shaped for a `**` splat, on the `_census_row` convention, so an ordinary land writes
+    a row of exactly the shape it wrote before this key existed — the key's PRESENCE is
+    then the whole answer to "did that land commit on a blind strand rung?", which is the
+    question a later pass has to ask of `promotions.jsonl` without parsing a log. The
+    value is `LSF.findings`' own `why_unread` string, un-prefixed and un-reworded, so the
+    ledger grep the item's reproduce-after names goes true on the matcher's wording
+    rather than on a copy invented here. One copy goes to the ledger row and one to the
+    returned outcome, as `_census_row` does: the agent in the turn that hit the blind
+    rung and the human reading the ledger a week later see the same sentence.
+    """
+    return {"strand_check_unavailable": why_unread} if why_unread else {}

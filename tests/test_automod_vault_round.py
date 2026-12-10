@@ -12866,3 +12866,140 @@ def test_a_land_over_failures_it_saw_names_them_on_the_row_loudly(
     assert g["heavy_rung_verdict"] == mark[:400], g
     assert json.loads(json.dumps({"guards": g}))["guards"]["heavy_rung_verdict"] == \
         mark[:400], "the tool result is a JSON dump of this dict"
+
+
+# ── #5046: a strand check that could not run is a fact about the run, not a terminal ──
+#
+# `land()` gets two answers out of `LSF.findings` and only one of them used to survive
+# the process. A refusal books a `vault_land` row carrying `strand_refusals`; an UNREAD
+# check printed one line to stderr and committed anyway. That stderr is `logs/mcp.err`:
+# rotated at 10 MB, indexed by no store, and invisible to the one watch that reads the
+# file — `agent-services/guardian/logtail.py` counts only lines whose parsed level is
+# ERROR/CRITICAL plus tracebacks, and this sentence parses to neither. Measured at
+# triage: `grep -c 'strand_refusals'` over `promotions.jsonl` → 1,
+# `grep -c 'strand check unavailable'` over the same file → 0. The refusal side was
+# durable and the unread side was a line nobody reads.
+#
+# The row is added BESIDE the print, not instead of it, and the last node below asserts
+# the print — a durable record that launders "I could not look" out of the terminal is a
+# worse instrument than the terminal.
+#
+# The fixture takes the same seam the #4069 clock-rung analogue takes: `LSF.findings`
+# answers the pair `(refusal_lines, why_unread)`, and a non-empty `why_unread` means the
+# matcher did not run at all. Nothing here asserts WHY: the one real occurrence in the
+# retained log named an ImportError for a symbol that resolves at HEAD today, so this is
+# an observability change, not a fix for a live failure.
+
+STRAND_UNREAD_WHY = ("ledger strand check unavailable: memory_ledger.py: ImportError: "
+                     "cannot import name 'index_bounds_apply' from 'app.memory_ceiling'")
+
+
+@pytest.fixture
+def unread_strand_land(vault, capsys, monkeypatch):
+    """One land whose ledger-strand matcher could not run, plus its three witnesses.
+
+    Three witnesses returned together because every clause below is about the SAME run:
+    a land that books the reason but never commits, and a commit that books nothing, are
+    the two halves of the asymmetry this item exists to close.
+    """
+    monkeypatch.setattr(V.LSF, "findings", lambda _v: ([], STRAND_UNREAD_WHY))
+    note = _stage(vault, "knowledge/note.md", b"# note\n")
+    out = V.land([note], "land a note while the strand check cannot run")
+    return {"note": note, "out": out, "err": capsys.readouterr().err,
+            "row": _events("vault_land")[-1]}
+
+
+def test_an_unread_strand_check_lands_anyway_and_books_no_refusal(vault,
+                                                                  unread_strand_land):
+    """#5046 clause 1: recording blindness must not turn it into a block.
+
+    The shipped guard commits on an unread check because the alternative is a landing
+    that cannot land because its own instrument is missing — the reason the comment above
+    the print states, and the choice this round executes rather than relitigates. So the
+    unread branch still commits (`ok: True`, the staged path in HEAD) and still writes no
+    `strand_refusals` key: that key means "the matcher refused this land", and reusing it
+    for a matcher that never ran would make both counts unreadable at once.
+    """
+    run = unread_strand_land
+    assert run["out"]["ok"] is True, run["out"]
+    assert run["note"] in _head_paths(vault), _head_paths(vault)
+    row = run["row"]
+    assert row["ok"] is True, row
+    assert "strand_refusals" not in row, (
+        "an unread check is not a refusal: booking it under the refusal key would make "
+        "the guard fail-closed and leave no way to tell the two states apart")
+
+
+def test_an_unread_strand_check_names_its_reason_on_the_row(unread_strand_land):
+    """#5046 clause 2: the matcher's own reason text is on the durable row, in a key.
+
+    The key's value is `LSF.findings`' `why_unread` verbatim, because the reproduce-after
+    this item carries is a grep of `promotions.jsonl` for the matcher's own wording
+    (`strand check unavailable`) — a key whose value was reworded here would answer a
+    different question than the one the ledger is asked. Serialisation is asserted too:
+    the ledger is JSON lines, so a value that survives only in a Python dict is still a
+    terminal fact.
+    """
+    row = unread_strand_land["row"]
+    assert row["strand_check_unavailable"] == STRAND_UNREAD_WHY, row
+    assert "strand check unavailable" in json.dumps(row), row
+
+
+def test_the_unread_row_and_the_refusal_row_key_the_paths_alike(vault, monkeypatch,
+                                                                unread_strand_land):
+    """#5046 clause 3: a later pass finds the unread run by its own path, under `paths`.
+
+    "The same key the refusal rows use" is checked, not asserted: this node reads both
+    rows out of one ledger — the unread run from the fixture, and a refusal produced here
+    by re-patching the matcher to answer a stranded anchor — and compares the key. The
+    two rows carry different values under it (this land's paths, not the stranded
+    anchors), which is exactly the point: the reader's entry to either run is the path it
+    was asked to commit.
+    """
+    run = unread_strand_land
+    assert run["row"]["paths"] == [run["note"]], run["row"]
+
+    monkeypatch.setattr(V.LSF, "findings",
+                        lambda _v: (["ledger strand: lloyd/MEMORY.md:3 anchors a row "
+                                     "this land leaves live (#3589)"], ""))
+    other = _stage(vault, "knowledge/two.md", b"# two\n")
+    with pytest.raises(V.VaultRoundError, match="ledger strand"):
+        V.land([other], "a land the strand check does refuse")
+    refusal = _events("vault_land")[-1]
+    assert refusal["strand_refusals"], refusal
+    assert refusal["paths"] == [other], refusal
+    assert "paths" in run["row"], run["row"]
+
+
+def test_a_strand_check_that_ran_books_no_unavailable_key(vault, monkeypatch):
+    """The key is conditional, or every land becomes suspect: a clean read writes nothing.
+
+    An ordinary `vault_land` row must keep the shape it had before this key existed, so
+    the key's PRESENCE is the whole answer to "did that land commit on a blind rung?" —
+    which is the same rule `_census_row` and `witness_findings` follow. The matcher is
+    patched to the other arm of its own contract, an empty `why_unread` with no
+    refusals, which `findings`' docstring calls a real clean read.
+    """
+    monkeypatch.setattr(V.LSF, "findings", lambda _v: ([], ""))
+    note = _stage(vault, "knowledge/note.md", b"# note\n")
+    out = V.land([note], "land a note with the strand check looking")
+    assert out["ok"] is True, out
+    row = _events("vault_land")[-1]
+    assert "strand_check_unavailable" not in row, row
+    assert "strand_check_unavailable" not in out, out
+
+
+def test_an_unread_strand_check_still_says_so_on_stderr(unread_strand_land):
+    """#5046 clause 4: the stderr witness is kept verbatim beside the new row.
+
+    The line is asserted in full, prefix and tail included, because the behaviour it
+    pins is "said out loud, not laundered into a clean zero" — the row is what makes the
+    blindness findable a week later, and the print is what makes it impossible for the
+    operator in the room to miss. A change that swapped one for the other would satisfy
+    every other node here and still lose the witness.
+    """
+    err = unread_strand_land["err"]
+    assert f"vault_round.py: {STRAND_UNREAD_WHY} — landing without it" in err, err
+    assert "ledger strand check unavailable" in err, err
+    assert "landing without it" in err, \
+        "an unread check must never be laundered into a clean zero"
