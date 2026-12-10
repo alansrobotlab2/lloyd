@@ -2,7 +2,8 @@
 supervisord program that holds a GPU, then bring exactly those back.
 
 Two halves, one record. `power_off` pauses the pool, writes the marker, and stops
-each GPU program that was up; `power_on` starts the ones the marker names, waits
+each GPU program that was up; `power_on` starts the ones the marker names (and any LLM slot config.yaml
+wants up, which the boot reconcile skipped while off), waits
 for the primary's /health, removes the marker and lifts the pause — but only a
 pause it took itself, so an operator's earlier hold survives the round trip.
 
@@ -260,11 +261,29 @@ def begin_on() -> str | None:
     return None
 
 
+def _slots_owed() -> list[str]:
+    """The LLM slot programs `server._sync_llm_slots` would start; [] if it would not run."""
+    try:
+        from app import llm_slots
+        from app.config import CONFIG
+        if not (CONFIG.get("services") or {}).get("sync_secondary_llm", True):
+            return []
+        return [proc for _flag, proc, on in llm_slots.slots(CONFIG) if on]
+    except Exception:
+        log.warning("gpu-on: could not read the LLM slots", exc_info=True)
+        return []
+
+
 async def power_on() -> None:
     global _busy, _detail, _error
     try:
         marker = read_marker() or {}
-        wanted = [p for p in GPU_PROGRAMS if p in (marker.get("stopped") or [])]
+        # The marker's own list, plus every LLM slot config.yaml says should be up:
+        # the boot slot reconcile skips while the switch is off, so a slot put on
+        # standby since (or a backend restarted while off) is started by nobody else
+        # (2026-12-09: the Qwen4 secondary stayed down after the stale marker cleared).
+        owed = set(marker.get("stopped") or []) | set(_slots_owed())
+        wanted = [p for p in GPU_PROGRAMS if p in owed]
         # A program somebody already started by hand since the switch went off is
         # not started again — and the primary's RAM wait would otherwise wait for
         # the ~95 GiB the RUNNING primary itself holds, time out, and abort with the

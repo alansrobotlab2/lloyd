@@ -74,6 +74,7 @@ def box(tmp_path, monkeypatch):
     monkeypatch.setattr(gpu_power, "_drop_regression_lock", lambda: None)
     monkeypatch.setattr(gpu_power, "_mem_available_gib", lambda: 400)
     monkeypatch.setattr(gpu_power, "_health_ok", lambda url: True)
+    monkeypatch.setattr(gpu_power, "_slots_owed", lambda: [])   # config.yaml's slots stay out
     pool = _Pool()
     import workers.pool as wp
     monkeypatch.setattr(wp, "get_pool", lambda: pool)
@@ -237,3 +238,26 @@ def test_on_skips_what_was_restarted_by_hand_and_clears_the_marker(box, monkeypa
     assert [p for verb, p in box["log"] if verb == "start"] == ["agent-tts"]
     assert gpu_power.status()["phase"] == "on" and gpu_power.status()["error"] is None
     assert speak.gpu_off_programs(box["dir"]) == frozenset()
+
+
+def test_on_starts_a_standby_slot_the_marker_never_listed(box, monkeypatch):
+    """The boot slot reconcile skips while the switch is off, so `on` owes the LLM
+    slots config.yaml wants up even when the marker predates them (2026-12-09: the
+    standby Qwen4 secondary stayed down after a stale marker was cleared)."""
+    gpu_power.begin_off(); _run(gpu_power.power_off())
+    box["states"]["agent-llm-secondary"] = "STOPPED"
+    monkeypatch.setattr(gpu_power, "_slots_owed", lambda: ["agent-llm-secondary"])
+    box["log"].clear()
+    gpu_power.begin_on(); _run(gpu_power.power_on())
+    started = [p for verb, p in box["log"] if verb == "start"]
+    assert "agent-llm-secondary" in started
+    assert started == [p for p in gpu_power.GPU_PROGRAMS if p in started]   # start order kept
+    assert gpu_power.status()["error"] is None
+
+
+def test_slots_owed_honours_the_canary_switch(monkeypatch):
+    """`services.sync_secondary_llm: false` (a canary backend) drives no slot, here
+    as at boot."""
+    import app.config as cfg
+    monkeypatch.setitem(cfg.CONFIG, "services", {"sync_secondary_llm": False})
+    assert gpu_power._slots_owed() == []
