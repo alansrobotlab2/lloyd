@@ -75,6 +75,19 @@ def build_overlay(live_raw: dict, *, event_names: Sequence[str],
         # read the LIVE Thunderbird from a candidate build.)
         "assistant": {"reminders": {"enabled": False},
                       "events": {n: {"enabled": False} for n in event_names}},
+        # The personal digest, whose switch lives outside the `assistant` block, so
+        # neither line above covers it and neither can: the two are derived from
+        # `app/assistant_events.py`, and the digest is not a source —
+        # `assistant_loop._run_events` awaits `_maybe_digest` on every pass whatever the
+        # source names are, gated only by `personal.digest.enabled`, which CONFIG
+        # defaults to ON. A candidate booted past 07:30 local therefore ran the digest
+        # body on every pass: `personal_store` resolves under the canary's redirected
+        # DATA_ROOT and answers None before any delivery, but the body is reached, and
+        # the overlay switches off every assistant behaviour, so this closes the gap
+        # rather than a live read. The key is one this file creates: `config.yaml`'s
+        # `personal:` block lists only `capture` and `open_loops` today, and the digest
+        # runs on the default.
+        "personal": {"digest": {"enabled": False}},
     }
     return overlay
 

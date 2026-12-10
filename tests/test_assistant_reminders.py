@@ -418,3 +418,136 @@ def test_a_source_that_fails_every_poll_leaves_the_other_sources_polling(monkeyp
     assert st["calendar_upcoming"]["last_report"] is not None
     assert st["calendar_upcoming"]["errors"] == 0, st["calendar_upcoming"]
     assert digests["n"] >= 2, "the digest rides the same task and must survive it"
+
+
+# ── the digest's own status row (#5084) ─────────────────────────────────
+#
+# `_maybe_digest` runs on the events task and never raises, so the only trace a bad
+# morning leaves is its status row — and until #5084 that row did not exist until the
+# digest had SUCCEEDED once (`_status.setdefault("digest", {})["last"] = ...` inside
+# the `try`), while its `except` only logged. Every other failure path in the loop —
+# `reminders_tick` and `run_source` — writes `errors += 1` and a `last_error` naming
+# the type, so a digest that threw every morning read as a digest with nothing to say
+# on `/api/assistant/status`, the loop's only health view.
+
+def test_the_digest_has_a_status_row_before_any_loop_runs(monkeypatch):
+    """Seeded like a registry source, not created by the first success: the health
+    route has to be able to show a row that is quiet-but-never-yet-run, and a reader
+    cannot tell "no row because nothing has happened" from "no row because the only
+    writer of it never got past its first line"."""
+    from app import assistant_loop as L
+
+    monkeypatch.setattr(L, "_status", {})
+    row = L.status()["digest"]
+    assert row == {"last": None, "errors": 0}, row
+
+
+def test_a_raising_digest_records_the_error_and_names_the_exception(monkeypatch):
+    """The digest body raises (here: the personal store is unreadable), the pass still
+    returns None because `_maybe_digest`'s contract is never to raise, and the fault
+    lands in the digest's own row in the shape `run_source` writes: an `errors` count
+    and a `last_error` naming the exception type. `last` stays None — a failed pass
+    produced no result. The day latch is set before the attempt, so the fault is not
+    retried until the next day's pass, which counts its own error."""
+    from app import assistant_loop as L
+    from app import personal_surface as PS
+
+    monkeypatch.setattr(L, "_status", {})
+    monkeypatch.setattr(L, "_digest_day", [""])
+
+    def boom(now):
+        raise RuntimeError("personal store gone")
+
+    monkeypatch.setattr(PS, "deliver_digest", boom)
+    late = datetime(2026, 12, 10, 16, 0, tzinfo=timezone.utc)      # 08:00 PST
+    next_day = datetime(2026, 12, 11, 16, 0, tzinfo=timezone.utc)  # 08:00 PST next day
+
+    assert asyncio.run(L._maybe_digest(late)) is None
+    row = L.status()["digest"]
+    assert row["errors"] == 1, row
+    assert row["last_error"].startswith("RuntimeError:"), row
+    assert "personal store gone" in row["last_error"], row
+    assert row["last"] is None, "a failed pass records no result"
+
+    assert asyncio.run(L._maybe_digest(next_day)) is None
+    assert L.status()["digest"]["errors"] == 2, "a faulted day must not latch the digest off"
+
+
+def test_a_raising_digest_leaves_the_events_task_alive_and_attempting(monkeypatch):
+    """The shared task carries every source and the digest, so a digest fault that
+    escaped `_maybe_digest` would take the calendar and mail polls down with it while
+    `running` stayed true on the strength of the reminders task. With the sources off
+    and the store raising on every attempt: the task survives the pass, `_run_events`
+    calls `_maybe_digest` again on later wakes, and the row carries the named fault."""
+    from app import assistant_events as ev
+    from app import assistant_loop as L
+    from app import personal_surface as PS
+
+    monkeypatch.setattr(L, "_status", {})
+    monkeypatch.setattr(L, "_digest_day", [""])
+    monkeypatch.setattr(ev, "source_cfg",
+                        lambda name: {"enabled": False, "poll_seconds": 0.001})
+    monkeypatch.setattr(L, "POLL_FLOOR_S", 0.0)     # a tick per wake, not per 15 s
+    monkeypatch.setattr(L, "EVENTS_WAKE_S", 0.01)
+
+    def boom(now):
+        raise RuntimeError("personal store gone")
+
+    monkeypatch.setattr(PS, "deliver_digest", boom)
+
+    entries = {"n": 0}
+    real = L._maybe_digest
+
+    async def counting(now=None):
+        entries["n"] += 1
+        return await real(now)
+
+    monkeypatch.setattr(L, "_maybe_digest", counting)
+
+    async def go():
+        task = asyncio.create_task(L._run_events())
+        await asyncio.sleep(0.25)
+        alive = not task.done()
+        exc = None if alive else task.exception()
+        st = L.status()
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        return alive, exc, st
+
+    alive, exc, st = asyncio.run(go())
+    assert alive is True, f"the shared events task died on a digest fault: {exc!r}"
+    assert entries["n"] >= 2, "the loop must keep attempting the digest after a raising pass"
+    assert st["digest"]["errors"] >= 1, st["digest"]
+    assert st["digest"]["last_error"].startswith("RuntimeError:"), st["digest"]
+
+
+def test_start_spawns_exactly_the_reminders_and_events_tasks(monkeypatch):
+    """Two tasks and only two: the digest rides `_run_events`, which is what makes a
+    fault in it cost the digest its own pass and nothing else. A third task of its own
+    is the shape #5058 moved it out of, so this node names the two that exist rather
+    than leaving the absence to be inferred from a count."""
+    from app import assistant_events as ev
+    from app import assistant_loop as L
+
+    monkeypatch.setenv("LLOYD_ASSISTANT_LOOP", "1")
+    monkeypatch.setattr(L, "_tasks", [])
+    monkeypatch.setattr(R, "fire_due", lambda **kw: [])
+    monkeypatch.setattr(ev, "source_cfg",
+                        lambda name: {"enabled": False, "poll_seconds": 0.001})
+
+    async def no_digest(now=None):
+        return None
+
+    monkeypatch.setattr(L, "_maybe_digest", no_digest)
+
+    async def go():
+        await L.start()
+        n = len(L._tasks)
+        names = sorted(t.get_name() for t in L._tasks)
+        await asyncio.sleep(0.05)
+        alive = sum(1 for t in L._tasks if not t.done())
+        await L.stop()
+        return n, names, alive
+
+    assert asyncio.run(go()) == (2, ["lloyd-assistant-events",
+                                     "lloyd-assistant-reminders"], 2)

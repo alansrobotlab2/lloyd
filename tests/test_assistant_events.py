@@ -392,19 +392,29 @@ def test_the_canary_overlay_switches_the_loop_off(tmp_path):
     candidate's backend is handed as `LLOYD_CONFIG_OVERLAY`, so what is asserted is
     what that process will parse, not a dict this test made.
 
+    The digest belongs to this node because no part of the `assistant` block reaches
+    it: `_run_events` awaits `_maybe_digest` on every pass whatever the source names
+    are, and its only switch is `personal.digest.enabled`, which `CONFIG` defaults to
+    ON. So the registry-derived events block and the reminders line above still left
+    one assistant behaviour switched on in a candidate, and the assertion is on the
+    YAML that file holds — the same reason the sources' row is.
+
     `live_root=_REPO` matters: the default is the live checkout, and the registry
     that matters is the one in the tree whose tests these are."""
     import yaml
 
     from scripts.automod import canary_config as cc
 
-    a = yaml.safe_load(cc.write_overlay(tmp_path, live_root=_REPO).read_text())["assistant"]
+    ov = yaml.safe_load(cc.write_overlay(tmp_path, live_root=_REPO).read_text())
+    a = ov["assistant"]
     assert a["reminders"]["enabled"] is False
     events = a["events"]
     assert set(E.DEFAULTS) <= set(events), \
         f"the canary does not switch off {sorted(set(E.DEFAULTS) - set(events))}"
     for name in E.DEFAULTS:
         assert events[name] == {"enabled": False}, name
+    assert ov["personal"]["digest"]["enabled"] is False, \
+        "a candidate may deliver the once-a-day personal digest"
 
 
 def test_the_canary_overlay_event_block_is_derived_not_retyped():
@@ -423,6 +433,24 @@ def test_the_canary_overlay_event_block_is_derived_not_retyped():
     a = cc.build_overlay({}, event_names=("alpha", "beta"))["assistant"]
     assert a["reminders"]["enabled"] is False
     assert a["events"] == {"alpha": {"enabled": False}, "beta": {"enabled": False}}
+
+
+def test_the_canary_overlay_adds_personal_as_its_only_new_top_level_key():
+    """What the digest's suppression had to cost the overlay: one key. The eight
+    blocks the canary already wrote (`server`, `services`, `mcp_servers`, `workers`,
+    `autonomy`, `discord`, `knowledge_graph`, `assistant`) are all of it plus
+    `personal`, and `assistant` still carries only its two blocks — the digest is not
+    an event source, so a `personal` block smuggled in beside `events` would switch
+    nothing off: `_maybe_digest` is gated by `CONFIG.personal.digest.enabled` alone.
+    Anything else added here is a new side effect in a candidate, and this list is
+    where it stops being silent."""
+    from scripts.automod import canary_config as cc
+
+    ov = cc.build_overlay({}, event_names=("alpha", "beta"))
+    assert set(ov) == {"server", "services", "mcp_servers", "workers", "autonomy",
+                       "discord", "knowledge_graph", "assistant", "personal"}
+    assert set(ov["assistant"]) == {"reminders", "events"}
+    assert ov["personal"] == {"digest": {"enabled": False}}
 
 
 def test_config_yaml_ships_the_assistant_block_with_its_defaults():
