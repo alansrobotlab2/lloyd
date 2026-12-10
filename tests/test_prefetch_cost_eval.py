@@ -10,6 +10,8 @@ import importlib.util
 import logging
 import re
 import sys
+import types
+import warnings
 from pathlib import Path
 
 import pytest
@@ -252,10 +254,13 @@ def test_merge_joins_arms_by_query_and_drops_the_heavy_fields():
 def test_the_pruned_arm_is_selectable_and_advertises_a_strict_subset() -> None:
     """Clause 1: the arm exists, is accepted by --arms, and its index is a strict subset.
 
-    The set figures are the live library as the #4952 round re-measured it on 2026-12-07
-    and do not move with the event log: 212 skills and 11,982 characters of index for
-    production, 140 skills at PRUNE_ADVERTISE_TOP_N, so exactly 72 names stop being
-    advertised and every one of those 72 is still a production name. (#4765 is what moved
+    The set figures are the live library as this round (#5043) re-measured it on
+    2026-12-09 and do not move with the event log: 216 skills and 12,000 characters of
+    index for production, 140 skills at PRUNE_ADVERTISE_TOP_N, so exactly 76 names stop
+    being advertised and every one of those 76 is still a production name. Every figure
+    below is reproducible on any checkout because a round worktree's data root holds no
+    30-day event log, so `_skill_rank_counts()` is empty and the cut is the alphabetical
+    one: `pruned == sorted(prod)[:140]`, which is what this tree measures. (#4765 is what moved
     the 208 this node was written against: its weekly funnel-census writer landed
     `skills/funnel-census-weekly`, the 209th active skill. #4832 re-measured it at 210:
     vault commit `7703f2587` landed `skills/tool-quality-weekly` on 2026-12-03 (#4828),
@@ -272,14 +277,19 @@ def test_the_pruned_arm_is_selectable_and_advertises_a_strict_subset() -> None:
     `skills/calibrate-record` is that task's `skill_name` target, landed in vault commit
     `c4c034f5c`, and unlike #114's and #115's task files it DOES declare
     `max_retries: 1`, which is why the autonomy page's key-less count stayed at ten rather
-    than moving again. The pinned count is a tripwire and not a fact about 212:
+    than moving again. The 213rd to 216th arrived in one commit, not one at a time: vault
+    commit `d33c8a4cf` on 2026-12-09 imported four hermes-agent skills for #5041 —
+    `skills/blocked-page-recovery`, `skills/grounded-citations`, `skills/watchers` and
+    `skills/weekly-review-planning` — so one landing moved the pinned count by four, and
+    two of the four (`watchers`, `weekly-review-planning`) fall past the cut into the tail.
+    The pinned count is a tripwire and not a fact about 216:
     the day a skill lands is exactly the day the character figures below stop being
     measurements, so a library change re-measures every figure here in the same commit
     rather than deriving the count away and letting the prose go stale green.)
 
     The CHARACTER figure is deliberately NOT asserted to fall, and that is the round's
     most useful finding rather than a hedge: `skills.index.budget_chars: 12000` is
-    already saturated by the full library, so removing 72 lines frees budget that the
+    already saturated by the full library, so removing 76 lines frees budget that the
     renderer immediately spends on descriptions for the survivors. Measured 2026-11-09
     over the live 30-day event log, the advertised index went 11,998 -> 11,999
     characters — the arm cut a third of the names and bought one character back — while
@@ -291,27 +301,55 @@ def test_the_pruned_arm_is_selectable_and_advertises_a_strict_subset() -> None:
     same result wearing the opposite sign. Re-measured 2026-12-07 over the 212-skill
     library the two blocks are 11,982 (production — just UNDER the ceiling now, where #4879
     had it exactly on it at 12,000) and 11,959 (pruned), so the gap is 23 characters,
-    0.19% of the index for 72 names. What that says about pruning as
-    a prefill optimisation is the arm's first result, and the assertion below is what
-    stops a future reader from claiming the cut bought space it did not buy.
+    0.19% of the index for 72 names. Re-measured 2026-12-09 over the 216-skill library the
+    two blocks are 12,000 (production — exactly the ceiling again) and 11,985 (pruned), so
+    the gap is 15 characters, 0.125% of the index for 76 names, and the refill is visible
+    directly: the pruned arm renders a description for 89 of its 140 skills where
+    production renders one for 71 of its 216, so the 76 cut names bought 18 more described
+    survivors and gave back 15 characters. What that says about pruning as
+    a prefill optimisation is the arm's first result, and the assertions below are what
+    stops a future reader from claiming the cut bought space it did not buy: the two block
+    sizes, the 15-character gap, and both described-population counts are pinned here, not
+    just narrated, so a vault landing that moves one of them reddens this node instead of
+    leaving the prose above as an unfalsifiable claim.
     """
     assert ev.ARM_INJECTED_PRUNED in ev.ARMS, ev.ARMS
     prod, pruned = ev.advertised_skill_names(ev.ARM_INJECTED), \
         ev.advertised_skill_names(ev.ARM_INJECTED_PRUNED)
-    assert len(prod) == 212, f"the live library moved off the 212 #4952 re-measured: {len(prod)}"
+    assert len(prod) == 216, f"the live library moved off the 216 #5043 re-measured: {len(prod)}"
     assert len(pruned) == ev.PRUNE_ADVERTISE_TOP_N == 140, len(pruned)
     assert pruned < prod, f"the arm invented skills: {sorted(pruned - prod)}"
-    assert len(prod - pruned) == 72, sorted(prod - pruned)[:5]
+    assert len(prod - pruned) == 76, sorted(prod - pruned)[:5]
 
     prod_block, pruned_block = (ev.advertised_index_block(ev.ARM_INJECTED),
                                 ev.advertised_index_block(ev.ARM_INJECTED_PRUNED))
     assert prod_block and pruned_block, "the <available_skills> fence moved; the reader is blind"
-    assert len(prod_block.splitlines()) - len(pruned_block.splitlines()) == 72, \
+    assert len(prod_block.splitlines()) - len(pruned_block.splitlines()) == 76, \
         (len(prod_block.splitlines()), len(pruned_block.splitlines()))
     assert abs(len(pruned_block) - len(prod_block)) <= 0.02 * len(prod_block), (
         f"the char gap widened past the budget-refill effect "
         f"(prod {len(prod_block)} vs pruned {len(pruned_block)}): either the renderer "
         f"changed or the claim written here is now false")
+    # The refill itself, not just the ceiling it sits under. The docstring's whole claim is
+    # that the cut bought descriptions and gave back 15 characters, and the tolerance above
+    # cannot see that (it accepts a ~240-character gap, so a 10x widening would pass it).
+    # These three are the figures the prose publishes; pinned here, a vault landing that
+    # moves one reddens this node rather than leaving the paragraph as an unfalsifiable
+    # reading. The gap is the load-bearing number, so it is pinned exactly and signed:
+    # production is the LONGER block, and the refill is what accounts for only 15 of it.
+    assert (len(prod_block), len(pruned_block)) == (12000, 11985), (
+        f"the published block sizes moved: prod {len(prod_block)} (published 12000, which "
+        f"is the shipped ceiling exactly) vs pruned {len(pruned_block)} (published 11985)")
+    assert len(prod_block) - len(pruned_block) == 15, (
+        f"the refill gap is published as 15 characters and is now "
+        f"{len(prod_block) - len(pruned_block)}; the paragraph above and the note's "
+        f"'bought 18 more described survivors and gave back 15 characters' are stale")
+    prod_described, pruned_described = (len(ev.described_skill_names(prod_block)),
+                                        len(ev.described_skill_names(pruned_block)))
+    assert (prod_described, pruned_described) == (71, 89), (
+        f"the described populations are published as 71-of-216 in production and 89-of-140 "
+        f"pruned, now {prod_described}-of-{len(prod)} and {pruned_described}-of-"
+        f"{len(pruned)}: the refill is no longer 18 more survivors")
 
 
 def test_the_pruned_arm_changes_only_the_advertised_set() -> None:
@@ -340,9 +378,9 @@ def test_the_pruned_arm_changes_only_the_advertised_set() -> None:
         ev.system_prompt_for(ev.ARM_INJECTED_PRUNED)
     assert prod != pruned
     # Each prompt is cut at its OWN fence: the two blocks are not the same length (the
-    # pruned one is 11,999 chars against production's 11,988), so slicing both at one
-    # offset would compare a suffix against itself shifted by a character and read as a
-    # difference the arms do not have.
+    # pruned one is 11,985 chars against production's 12,000, measured here on
+    # 2026-12-09), so slicing both at one offset would compare a suffix against itself
+    # shifted by a character and read as a difference the arms do not have.
     open_tag, close_tag = "<available_skills>", "</available_skills>"
     for name, text in (("production", prod), ("pruned", pruned)):
         assert text.count(open_tag) == 1 and text.count(close_tag) == 1, name
@@ -383,12 +421,16 @@ def test_the_summary_reports_advertised_and_tail_populations_separately() -> Non
     dict are absent there, which would make every arm report `tail_n: 0` forever and leave
     the deferred-task control reporting "no tail" while the risk it guards stays open.
     Production's arm must show an EMPTY tail population (n 0, rate None — not a 0.0, which
-    would read as "the tail was reached perfectly"), and the pruned arm must show the tail
-    re-measured 2026-12-07: 29 of the 54 labelled queries, `smq078` among them (25 when
-    #4832 measured it). Which skill sits in the tail is derived from the live advertised
-    sets below, so #4879's 211th skill and #4952's 212th — new ones with no telemetry,
-    hence tail members — move the tail's membership and the count of labelled queries that
-    expect a tail member, without any query expecting either new skill.
+    would read as "the tail was reached perfectly"), and the pruned arm must show a NON-empty
+    one. Re-measured in this round's worktree on 2026-12-09 over the 216-skill library, 25
+    of the 54 labelled queries in `eval/skill_match_queries.yaml` expect a skill the pruned
+    arm does not advertise, `smq078` among them (#4952 published 29 over the 212-skill
+    library on 2026-12-07; #4832 published 25). Which skill sits in the tail is derived from
+    the live advertised sets below, so a skill with no telemetry is a tail member the day it
+    lands — but the labelled population only moves when a query expects the name that moved:
+    re-cutting the same 140 over the library minus #5041's four arrivals leaves the
+    identical 25 query ids, so that landing moved the tail's MEMBERSHIP (two of the four,
+    `watchers` and `weekly-review-planning`, fall past the cut) and not its count.
     """
 
     def rec(qid: str, skills: list[str], *, reached: bool) -> dict:
@@ -419,8 +461,8 @@ def test_the_summary_reports_advertised_and_tail_populations_separately() -> Non
     assert prod["right_skill_reached_tail_n"] == 0
     assert prod["right_skill_reached_tail_rate"] is None, "an empty tail is not a rate of 0.0"
     assert prod["right_skill_reached_advertised_n"] == 2
-    assert prod["advertised_skill_count"] == 212, \
-        "the count the summary publishes is the live library, re-measured 2026-12-07 at 212"
+    assert prod["advertised_skill_count"] == 216, \
+        "the count the summary publishes is the live library, re-measured 2026-12-09 at 216"
 
     assert arm["right_skill_reached_tail_n"] == 1
     assert arm["tail_query_ids"] == [tail_q]
@@ -472,9 +514,10 @@ def test_the_arms_help_lists_the_pruned_arm() -> None:
 # item's own triage records that both of its quoted figures had aged: the labelled set
 # is 78 records / 24 expected-empty, not the 51 the two published notes ran, and the
 # names-only population is ~140 of 209 index lines, not 137. Neither is asserted here;
-# only the arm's invariants are. What IS measured live: production's index is 209 lines
-# and 11,989 characters with 73 skills carrying a description, and the rewrite fires on
-# 21 of the 208 descriptions the render sees.
+# only the arm's invariants are. What IS measured live: production's index is 217 lines
+# and 12,000 characters with 71 skills carrying a description, re-measured 2026-12-09 on
+# the 216-skill library; the rewrite-fires figure below (21 of 208) predates that landing
+# and was NOT re-measured here, so it is a lead, not a current reading.
 class _FixtureSkill:
     """Just enough of an `iter_active_skills` record for `_skills_index_lines`."""
 
@@ -1237,3 +1280,149 @@ def test_no_marker_takes_a_node_of_this_file_off_the_gate_selection() -> None:
     assert _HIDE_MARKERS.search(planted), (
         "the pattern did not fire on a planted decorator, and the source above already "
         "proved it fires on nothing — it has been edited into a check that cannot fail")
+
+
+#: The five mark names that take a node out of the gate's measurement. Four are the two
+#: halves of `scripts/automod/gate.py::TESTS_MARK_EXPR` (`not live_vault and not
+#: fault_injection`) plus the two ways a node reports nothing while the file exits 0.
+#: `parametrize` is NOT in here: it multiplies nodes rather than removing them, and one
+#: node of this file legitimately carries it.
+_OFF_SELECTION_MARKS = frozenset({"live_vault", "fault_injection", "skip", "skipif", "xfail"})
+
+
+def _off_selection_names(obj) -> list[str]:
+    """Names from `_OFF_SELECTION_MARKS` carried by a module or a test function.
+
+    Reads the live objects, not the source text, because the live objects are exactly what
+    pytest's own selection reads: a mark reaches a node through `pytestmark`, and that
+    attribute is where a file-level list, a decorator and a helper's own marks all land.
+    `ast.unparse` on decorator syntax would miss the file-level form entirely, which is the
+    one that quietly de-selects all 36 of this file's nodes at once.
+    """
+    marks = getattr(obj, "pytestmark", None) or []
+    return sorted({m.name for m in marks if getattr(m, "name", None) in _OFF_SELECTION_MARKS})
+
+
+def test_nothing_was_taken_off_the_gate_selection_to_get_the_named_nodes_green() -> None:
+    """#5043 clause 2, pinned: the two nodes were made to pass, not de-selected.
+
+    The clause forbids four ways of reaching green that all look identical from the
+    outside — a file exiting 0 with the named nodes absent from the run — so this pins each
+    one against the live objects of this module:
+
+    * **deleted or renamed**: both nodes must resolve here and be callable, so a rename
+      that leaves the id only in a backlog item reddens this;
+    * **marked `live_vault`, or skipped or xfailed**: `_off_selection_names` must come back
+      empty for every test node in the file AND for the module itself, which is the
+      file-wide form the source-text scan above would catch and an AST-on-decorators-only
+      check would not;
+    * **passing only by not running**: the two nodes are finally CALLED here, so the clause
+      is closed by their own assertions firing, not by the runner's report.
+
+    This is a measurement, not a marker: it adds no mark, and the source-text node above
+    still bounds the whole file. It runs on the default marker, under the gate's own
+    selection, like every other node here.
+    """
+    named = ("test_the_pruned_arm_is_selectable_and_advertises_a_strict_subset",
+             "test_the_summary_reports_advertised_and_tail_populations_separately")
+    self_module = sys.modules[__name__]
+    assert isinstance(self_module, types.ModuleType), sys.modules[__name__]
+
+    assert _off_selection_names(self_module) == [], (
+        "the MODULE carries an off-selection mark, which de-selects every node in this file "
+        "at once — the named nodes would be reported as passing while never running")
+
+    test_fns = {name: obj for name, obj in vars(self_module).items()
+                if name.startswith("test_") and callable(obj)}
+    # A floor, not an exact count. An exact one looks like clause 2's deletion guard and is
+    # not: a delete plus an add holds the number, and it reddens the next unrelated round
+    # that adds a node to this file. The guard that does hold is below — each named node is
+    # resolved here, asserted unmarked, and CALLED.
+    assert len(test_fns) >= 38, (
+        f"this file published 38 module-level test functions as of #5043 and is collecting "
+        f"{len(test_fns)}: nodes were removed wholesale, which is the fourth way clause 2 "
+        f"can be evaded")
+    hidden = {name: names for name, obj in test_fns.items()
+              if (names := _off_selection_names(obj))}
+    assert hidden == {}, f"these nodes were taken off the selection instead of fixed: {hidden}"
+
+    for name in named:
+        obj = getattr(self_module, name, None)
+        assert callable(obj), f"the node this item names no longer exists here: {name}"
+        assert _off_selection_names(obj) == [], (
+            f"{name} carries an off-selection mark; clause 2 requires it to pass by "
+            f"measurement")
+        if asyncio.iscoroutinefunction(obj):
+            # Both nodes are plain `def` today. Calling one that had become `async def`
+            # would hand back an un-awaited coroutine and assert nothing — a false green
+            # exactly as good as the marker this node exists to catch, so it is closed.
+            asyncio.run(obj())
+        else:
+            obj()
+
+
+def test_the_off_selection_helper_catches_a_real_mark_and_only_that() -> None:
+    """#5043 clause 2, non-vacuity: the reader above is a check that can fail.
+
+    The clause's whole force is in a predicate that fires on a mark, so the predicate is
+    exercised against pytest's own objects rather than against prose. Every name in
+    `_OFF_SELECTION_MARKS` must be caught on a function and on a module, and `parametrize`
+    — the one mark this file legitimately carries, because it multiplies nodes instead of
+    removing them — must NOT be, since a predicate that flags everything is as useless as
+    one that flags nothing.
+
+    The marks reach the probe through `getattr(pytest.mark, name)`, which is pytest's real
+    decorator sugar reached through the same name set the helper is pinned to, and never as
+    a literal `@pytest.mark.skip` written into this file: clause 2 is a rule about this
+    file, and the node that enforces it must not be the one that puts a skip marker inside
+    the file it polices. The sugar leg is proved rather than assumed — the `parametrize`
+    assert below requires a real decorator to have landed a `Mark` carrying its name in
+    `obj.pytestmark`, which is the exact attribute pytest's selection reads, so what the loop
+    stamps and what a real marker produces are shown to be the same object shape.
+    """
+    def stamp(*names: str):
+        def target():
+            pass
+        for name in names:
+            getattr(pytest.mark, name)(target)
+        return target
+
+    # `fault_injection` is one half of the gate's own marker expression but is NOT in
+    # pytest.ini's `markers` list — only `live_desktop` and `live_vault` are registered —
+    # and pytest.ini is a path this round is refused, so stamping that name emits
+    # PytestUnknownMarkWarning. The warning is about registration and says nothing about
+    # this probe, and dropping the name from the loop would leave half the pinned set
+    # unexercised, so the stamping happens with that one warning suppressed and every
+    # assertion is made outside the block.
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", pytest.PytestUnknownMarkWarning)
+        stamped = {name: stamp(name) for name in sorted(_OFF_SELECTION_MARKS)}
+        both = stamp("skip", "xfail")
+        pinned = types.ModuleType("_off_selection_probe")
+        pinned.pytestmark = [getattr(pytest.mark, name)
+                             for name in sorted(_OFF_SELECTION_MARKS)]
+
+    for name in sorted(_OFF_SELECTION_MARKS):
+        assert _off_selection_names(stamped[name]) == [name], (
+            f"the helper did not catch a live `{name}` mark, so the node above would report "
+            f"a green run as clean while a marker held the named node off the run")
+
+    assert _off_selection_names(both) == ["skip", "xfail"], (
+        "the helper collapses two marks into one, so a node skipped AND xfailed would read "
+        "as a single violation and the pair would be under-reported")
+
+    def untouched():
+        pass
+    pytest.mark.parametrize("x", [1])(untouched)
+    assert _off_selection_names(untouched) == [], (
+        "the helper flagged a parametrise, so the node above would report every green "
+        "run as a violation and the real signal would be indistinguishable from the noise")
+    assert [m.name for m in untouched.pytestmark] == ["parametrize"], (
+        "a real decorator no longer lands in `pytestmark`, so what the loop above stamped "
+        "is not what pytest's selection reads and nothing here proves anything")
+
+    assert _off_selection_names(pinned) == sorted(_OFF_SELECTION_MARKS), (
+        "the helper cannot see a file-level pytestmark, so the node above would pass on a "
+        "file that de-selects itself wholesale")
+    clean = types.ModuleType("_off_selection_probe_clean")
+    assert _off_selection_names(clean) == []
