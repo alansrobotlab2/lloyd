@@ -51,7 +51,8 @@ from intel_pipeline import profile as profile_mod  # noqa: E402
 from intel_pipeline import scoring as scoring_mod  # noqa: E402
 from intel_pipeline import state as state_mod  # noqa: E402
 from intel_pipeline import vault_writer as vw_mod  # noqa: E402
-from intel_pipeline.models import FeedItem, ScoredItem  # noqa: E402
+from intel_pipeline.models import (FeedItem, ScoredItem,  # noqa: E402
+                                  stores_no_body)
 from intel_pipeline.scanners import github_scanner as gh_mod  # noqa: E402
 from intel_pipeline.scanners import youtube_scanner as yt_mod  # noqa: E402
 from tests._live_data import require_live_data  # noqa: E402
@@ -6024,3 +6025,332 @@ def test_the_github_count_is_the_day_files_github_rows_only(tmp_path, monkeypatc
     assert row["github_repos_attempted"] == 4, row
     assert row["github_degraded"] is False, (
         "31 rows delivered is not a degraded GitHub day")
+
+
+# ── a survivor with no body text is never graded and never published (#5042) ──
+#
+# The autonomy run of 2026-12-09 (task #30, coverage 63/63, 83 raw, stage 1 kept 33) put
+# the day's HIGHEST relevance — 9/10 — on the YouTube Short `Testing if humanoid robots
+# can actually clean #tech #innovation` and published it into
+# `knowledge/robotics/youtube-digest.md` with this as its entire body:
+#
+#     None — the feed carried no description of this item
+#
+# Eight of that day's 43 YouTube rows had an empty stored `summary`, and 4 body-less rows
+# cleared `RELEVANCE_FLOOR` across the 14 scored days before it, every one of them
+# `grade_source: model` (9, 8, 8 and 6). Two feed shapes produce the empty `summary`: a
+# Shorts upload whose feed carries no `media:description` at all, and a description that
+# was nothing but a subscribe-link block, which `youtube_scanner.py:437`
+# (`clip_body(strip_link_footer(raw_description))`) empties by design — 5 of the 8 were
+# that second shape, so neither the source nor a tag can see it. What both have in common
+# is the field `_score_prompt` shows the model, so the model was asked to grade a title and
+# answered 9. Stage 1 keeping the row on a title token is correct and untouched here; the
+# defect is asking a grader to rate nothing.
+#
+# The three routes a fix has to close are all in this file: stage 2 must not call the model
+# for such a row, the grade store must not be able to answer for it, and the writer must
+# not publish one that arrived in a day file written before this existed.
+
+NOBODY_ID = "youtube:UCzWnSedVeqUyze_R6M5BqwA:TWYM8mRB4pE"
+NOBODY_TITLE = "Testing if humanoid robots can actually clean #tech #innovation"
+NOBODY_WHY = ("Directly addresses humanoid robotics, a core interest, and the "
+              "cleaning task is a concrete benchmark")
+BODY_TEXT = ("A humanoid platform tidies a kitchen floor on a scripted routine; the "
+             "clip is the vendor's own footage of the run.")
+
+
+def _body_less(**kw):
+    """The 2026-12-09 row: title carries the topic keyword, stored `summary` is empty.
+
+    `gate_description` is the pre-strip text the scanner keeps for the stage-1 gate
+    (#2241), which for this row was a `Subscribe to watch more Core Memory videos` link
+    block — so the fixture reproduces both the emptiness and the fact that the feed DID
+    serve a description. The item's own claim that "the feed carried no description" is
+    false for it, which is why the condition is the stored summary and nothing else.
+    """
+    kw.setdefault("item_id", NOBODY_ID)
+    kw.setdefault("source", "youtube")
+    kw.setdefault("title", NOBODY_TITLE)
+    kw.setdefault("summary", "")
+    kw.setdefault("gate_description", NOBODY_TITLE)
+    return _item(**kw)
+
+
+def _body_full(**kw):
+    """A twin of that row which carries a summary, so the drop cannot be a blanket stop."""
+    kw.setdefault("item_id", "youtube:UCzWnSedVeqUyze_R6M5BqwA:twin0000000")
+    kw.setdefault("source", "youtube")
+    kw.setdefault("title", "A humanoid robot sorts parts off a conveyor")
+    kw.setdefault("summary", BODY_TEXT)
+    kw.setdefault("gate_description", kw["title"])
+    return _item(**kw)
+
+
+def _knowledge_prose(home: Path) -> str:
+    """Every byte of prose the knowledge tree holds, joined for a substring assertion."""
+    tree = home / "obsidian" / "knowledge"
+    return "".join(p.read_text() for p in tree.rglob("*.md")) if tree.is_dir() else ""
+
+
+def test_a_body_less_survivor_is_never_put_to_the_model_while_its_twin_is(redirect_paths):
+    """Clause 1: the callable is never shown a row with nothing in its body.
+
+    `RecordingLLM` records every prompt it was handed, so this proves the absence from
+    the CALL rather than from the returned list: the body-less row's title must appear in
+    no prompt, and its twin's must appear in exactly one. Both rows match `robotics`
+    (weight 0.7, keyword `humanoid`) so both are eligible — eligibility is not what
+    separates them, having a body is.
+    """
+    profile = _profile(redirect_paths)
+    llm = RecordingLLM(relevance=9)
+
+    scored = scoring_mod.stage2_score([_body_less(), _body_full()], profile,
+                                      llm_call=llm)
+
+    assert [s.id for s in scored] == [_body_full().id], (
+        "the body-less row came back, so it is still a candidate for the vault")
+    assert len(llm.asked) == 1, (
+        f"one call was owed and {len(llm.asked)} were made: the drop must not spend a "
+        f"call, since on 2026-11-13 the budget left 89 of 129 survivors ungraded")
+    assert NOBODY_TITLE not in llm.asked[0], (
+        "the model was handed the body-less row's title, which is the prompt that "
+        "answered 9/10 on 2026-12-09")
+    assert _body_full().title in llm.asked[0]
+    assert BODY_TEXT[:40] in llm.asked[0], "the twin must still be graded on its body"
+    assert scoring_mod.stage2_score.last_no_body == 1
+    assert scored[0].relevance == 9, "the twin's grade is unaffected by the drop"
+
+
+def test_a_body_less_item_takes_no_entry_into_the_knowledge_tree(redirect_paths, capsys):
+    """Clause 2: no `### <title>` block, so the `None —` body has no route left.
+
+    The whole scoring route is crossed, in the order `__main__.py` runs it — stage 1,
+    stage 2 with an injectable model, the day file written from what stage 2 returned, then
+    `write_all_to_vault` reading that file — because the day file is the ONLY artifact the
+    writer reads: a row absent from it cannot be published, by this run or by a later
+    `--write`. That is why the writer itself is not touched. The item rules on its first
+    paragraph that the writer's `None —` line is correct behaviour for an empty section, and
+    two contracts this file is pinned by depend on that line still being reachable: #1155's
+    promise that an empty summary with a real scorer `why` publishes the `why`
+    (`test_an_empty_summary_falls_back_to_the_scorers_own_reason`) and
+    `test_the_placeholder_survives_only_when_summary_and_why_are_both_empty`, which asks
+    for the placeholder to be written. Refusing it in the writer would break both, and
+    `test_replaying_the_two_stored_rows_writes_neither_ad_to_the_digest` in
+    `tests/test_intel_pipeline_body.py` asserts the placeholder IS written for one of its
+    two stored rows. The defect is upstream, in asking a grader to rate nothing.
+
+    The assertion is on the published TEXT, not a return code: 29 entries in the live tree
+    carry that `None —` body today, so absence of the ENTRY is what has to be proven.
+    """
+    profile = _profile(redirect_paths)
+    llm = RecordingLLM(relevance=9)
+
+    # The scoring pass over both rows, then the day file written from its output exactly
+    # as `__main__.py:163-170` does it. No fixture hand-writes a row into the day file.
+    scored = scoring_mod.run_scoring_pipeline([_body_less(), _body_full()], profile,
+                                              llm_call=llm)
+    day = "2026-09-11"
+    feeds = (redirect_paths / "lloyd" / "_pipeline" / "vault-derived" / "memory"
+             / "feeds")
+    feeds.mkdir(parents=True, exist_ok=True)
+    with open(feeds / f"intel-{day}.jsonl", "w") as fh:
+        for si in scored:
+            fh.write(si.to_json() + "\n")
+    capsys.readouterr()
+
+    written = vw_mod.write_all_to_vault(day)
+    out = capsys.readouterr().out
+
+    assert written == 1, (
+        "exactly the twin with a body may be published; the batch wrote "
+        f"{written}")
+    assert _knowledge_entries(redirect_paths) == 1, (
+        "an entry block appeared for the body-less row")
+    text = _knowledge_prose(redirect_paths)
+    assert _body_full().title in text, "the twin stopped publishing"
+    assert NOBODY_TITLE not in text, "the body-less row's title reached the tree"
+    assert f"### {NOBODY_TITLE}" not in text, (
+        "an `### <title>` entry block exists for the body-less row")
+    assert vw_mod.NO_ITEM_DESCRIPTION not in text, (
+        "the `None — the feed carried no description of this item` body was published "
+        "from the scoring route")
+    assert _body_less().url not in text, "the body-less row's URL reached the tree"
+    assert NOBODY_TITLE not in out, (
+        "the writer was handed the body-less row at all, which means the day file still "
+        "carries it: " + out)
+
+
+def test_a_cached_grade_cannot_resurrect_a_body_less_item(redirect_paths, capsys):
+    """Clause 3 (and the store half of clause 2): the stored 9 never answers, and the
+    row takes no entry into the day file even with that grade on disk.
+
+    `grades.jsonl` on this box holds a relevance-9 row for `NOBODY_ID` since 2026-12-09,
+    and `load_grade_store` answers an id from the store without asking the model — while
+    `stage2_allocation_order` still spends the slot either way (#2139). A guard placed
+    below that lookup therefore replays the 9 out of the store and the writer publishes it
+    again, which is why `last_grade_cache_hits` must stay 0 here: it is the number that
+    says the store was never consulted for this row.
+
+    The route is then driven to its end — day file from what came back, then the writer
+    reading that file — because a stored grade that stopped calling the model could still
+    put a row in the day file, and the day file is the only thing the writer reads. A twin
+    with a body rides along so the writer is demonstrably working in this fixture rather
+    than having written nothing at all.
+    """
+    profile = _profile(redirect_paths)
+    store = redirect_paths / "lloyd" / "_pipeline" / "vault-derived" / "memory" / "feeds" / "grades.jsonl"
+    store.write_text(json.dumps({"id": NOBODY_ID, "relevance": 9,
+                                 "why": NOBODY_WHY, "projects": [],
+                                 "category": "robotics"}) + "\n")
+    assert scoring_mod.load_grade_store()[NOBODY_ID]["relevance"] == 9, (
+        "the fixture store must hold the grade, or this node proves nothing")
+    llm = RecordingLLM(relevance=9)
+
+    scored = scoring_mod.stage2_score([_body_less(), _body_full()], profile,
+                                      llm_call=llm)
+
+    assert [s.id for s in scored] == [_body_full().id], (
+        "the stored grade put the body-less row back into the result")
+    assert all(NOBODY_TITLE not in p for p in llm.asked), (
+        "the model was asked about a row with no body")
+    assert scoring_mod.stage2_score.last_grade_cache_hits == 0, (
+        "the store answered for it, which is the resurrection this clause forbids")
+    assert scoring_mod.stage2_score.last_no_body == 1
+
+    day = "2026-09-11"
+    feeds = (redirect_paths / "lloyd" / "_pipeline" / "vault-derived" / "memory"
+             / "feeds")
+    feeds.mkdir(parents=True, exist_ok=True)
+    with open(feeds / f"intel-{day}.jsonl", "w") as fh:
+        for si in scored:
+            fh.write(si.to_json() + "\n")
+    day_rows = (feeds / f"intel-{day}.jsonl").read_text()
+    assert NOBODY_ID not in day_rows, (
+        "the cached grade still wrote a row into the day file the writer reads")
+    capsys.readouterr()
+
+    written = vw_mod.write_all_to_vault(day)
+    assert written == 1, f"the batch wrote {written}; only the twin may be published"
+    text = _knowledge_prose(redirect_paths)
+    assert f"### {NOBODY_TITLE}" not in text, (
+        "an entry block was published for the body-less row out of a cached grade")
+    assert vw_mod.NO_ITEM_DESCRIPTION not in text, (
+        "the `None — the feed carried no description of this item` body was published "
+        "out of a cached grade")
+
+
+def test_the_drop_is_emptiness_alone_and_leaves_stage_1_and_both_sources_alone(
+        redirect_paths):
+    """Clause 4: the condition is the stored summary, nothing else.
+
+    Four things that must NOT change, each asserted rather than assumed:
+      * a YouTube row with a summary is graded (the drop is not a YouTube stop);
+      * a GitHub row whose feed body was EMPTY arrives carrying the literal
+        `"No description"` the scanner substitutes (`github_scanner.py:465` and `:536`), so
+        no GitHub row in production has an empty summary: it is graded exactly as it is
+        today, and the GitHub half of a day keeps writing what it writes today;
+      * a GitHub row that genuinely has no summary is dropped on the SAME predicate, not
+        on a source test: emptiness is the rule and the source is not;
+      * stage 1 still keeps the body-less row on its title token. Replaying the live
+        profile against the real row matched `robotics` on `humanoid`, NOT on `#tech` or
+        `#innovation` as this item first read it, so no keyword-tightening could fix this
+        and the gate text stays the gate's own.
+    """
+    profile = _profile(redirect_paths)
+
+    llm = RecordingLLM(relevance=7)
+    yt = scoring_mod.stage2_score([_body_full()], profile, llm_call=llm)
+    assert len(yt) == 1 and len(llm.asked) == 1, "a YouTube row with a body was dropped"
+
+    # The shape the GitHub scanner actually produces for an itemless release: the
+    # scanner writes the literal "No description" into `summary` (`github_scanner.py:465`
+    # and `:536`), so no GitHub row ever reaches stage 2 with an empty one and none of
+    # them is dropped by this guard. The title carries a fixture keyword so the row is
+    # stage-2 ELIGIBLE — otherwise it is graded by the keyword fallback and the call
+    # count proves nothing about its path being unchanged.
+    gh = _item(item_id="github:owner/repo:1", source="github",
+               title="A gripper release for the humanoid arm", summary="No description")
+    llm2 = RecordingLLM(relevance=7)
+    gh_out = scoring_mod.stage2_score([gh], profile, llm_call=llm2)
+    assert len(gh_out) == 1 and len(llm2.asked) == 1, (
+        "the GitHub shape the scanner actually produces was dropped or stopped being "
+        "graded: " + repr(gh_out))
+
+    gh_empty = _item(item_id="github:owner/repo:2", source="github",
+                     title="humanoid gripper release", summary="")
+    assert scoring_mod.stage2_score([gh_empty], profile,
+                                    llm_call=RecordingLLM(relevance=7)) == [], (
+        "an empty GitHub summary is judged by a different rule than an empty YouTube one")
+
+    assert models_mod.stores_no_body(_body_less()) is True
+    assert models_mod.stores_no_body(_body_full()) is False
+    assert models_mod.stores_no_body(_item(summary="   \n ")) is True, (
+        "whitespace renders nothing a reader could read")
+    src = (INTEL_DIR / "intel_pipeline" / "scoring.py").read_text()
+    assert 'source == "youtube"' not in src and "source == 'youtube'" not in src, (
+        "the drop grew a source test, which is the scoping this clause forbids")
+
+    kept = scoring_mod.stage1_filter([_body_less()], profile)
+    assert [i.id for i in kept] == [NOBODY_ID], (
+        "stage 1 stopped keeping a row it can still match; the gate's job is interest, "
+        "stage 2's is having something to say")
+    assert "humanoid" in scoring_mod.gate_match_text(_body_less())
+
+
+def test_the_run_names_the_body_less_drop_in_its_summary(redirect_paths, capsys):
+    """Clause 5: the count is reported, in the shape the other holds are reported in.
+
+    A drop that only prints inside `stage2_score` would be invisible afterwards: the
+    stage-1 line says what the gate KEPT and the day file holds no trace of a row that
+    never entered it, so the only surviving record is the run summary. The named counts
+    beside it — `Held N item(s) below relevance floor`, printed by
+    `vault_writer.write_all_to_vault`, and `NEVER
+    ASKED:` here — are the shape copied, and both numbers are asserted: the count and the
+    pre-drop denominator, so `1 of 2` cannot silently become `1 of 1`.
+    """
+    profile = _profile(redirect_paths)
+    llm = RecordingLLM(relevance=9)
+
+    items = [_body_less(), _body_full()]
+    scored = scoring_mod.run_scoring_pipeline(items, profile, llm_call=llm)
+    out = capsys.readouterr().out
+
+    assert "NO BODY: 1 of 2 survivors" in out, out
+    assert "stores_no_body" in out, "the named count must name the predicate it used"
+    # The two numbers have to agree, or the line is decoration: the denominator is the
+    # survivor count BEFORE the drop and the list the caller holds is the one AFTER it.
+    assert scoring_mod.stage2_score.last_no_body == 1
+    assert len(scored) == len(items) - scoring_mod.stage2_score.last_no_body, (
+        f"the summary reported a drop but the returned list is {len(scored)} of "
+        f"{len(items)}; the count and the shrink must be the same event")
+
+
+def test_the_emptiness_alone_is_not_the_condition_a_tag_probing_keep_keeps_its_grade(
+        redirect_paths):
+    """Emptiness is necessary, not sufficient: #2092's tag-probing class must survive.
+
+    The 2026-12-09 row and this one share the property "stored summary is empty", and they
+    part company on whether the pipeline already rated the item worth asking on its own
+    title and body. This row — a title carrying no topic keyword and a description whose
+    only keywords sit inside addresses — is a survivor stage 1 let through by its tags, and
+    #2092 puts exactly those to the model to find out whether a tag is noise: the grade is
+    the instrumentation for switching the tag off, not a body of knowledge. A guard that
+    dropped on emptiness alone would silence that probe, so the drop is asserted NOT to
+    fire here: the callable is handed the row, and `last_no_body` says nothing was dropped.
+    """
+    profile = _profile(redirect_paths)
+    item = _item("tag-probe", title=LINK_FARM_TITLE, summary="",
+                 gate_description=URL_ONLY_DESCRIPTION)
+    llm = RecordingLLM(relevance=2)
+
+    scored = scoring_mod.stage2_score([item], profile, llm_call=llm)
+
+    assert stores_no_body(item) is True, (
+        "the fixture is no longer empty-bodied, so this node proves nothing about the "
+        "second term of the drop")
+    assert len(llm.asked) == 1, (
+        "a body-less item the pipeline rates worth asking on its own text was dropped; "
+        "that is the same mistake that would silence #2092's tag probe")
+    assert scoring_mod.stage2_score.last_no_body == 0
+    assert len(scored) == 1 and scored[0].grade_source == "model", (
+        "the probing grade is the point of the class, so it must still be model-graded")

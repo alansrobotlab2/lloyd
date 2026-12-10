@@ -23,6 +23,52 @@ GRADE_CALL_CAP = "call_cap"                 # eligible, but LLM_MAX_CALLS came f
 GRADE_KEYWORD = "keyword"                   # never eligible: engine off, or no match
 
 
+# ── an item with no body text at all (#5042) ─────────────────────────────────
+#
+# One definition, because two surfaces have to agree about it and they are separate
+# processes joined by `intel-<date>.jsonl`: stage 2 drops such a row before it reads the
+# grade store and before it calls the model, so the row never enters that file — and the
+# file is the ONLY artifact the writer reads, which is what makes a dropped row
+# unpublishable by a later `--write`. The writer's own `None — {NO_ITEM_DESCRIPTION}` line
+# is left as it is: this item rules it correct behaviour for an empty section, and #1155's
+# promise that an empty summary with a real scorer `why` publishes the `why`, together with
+# the two contracts that assert the placeholder is still written, need it reachable. The
+# defect is upstream, in asking a grader to rate nothing.
+# Emptiness is necessary but not the whole drop condition — see `stage2_score` for the
+# second term, which is what leaves #2092's tag-probing class on its existing path.
+# If the two surfaces disagreed,
+# which is the shape of every bug in this file's history — an artifact and a run saying
+# different things about one item.
+#
+# The reason is a grade that cannot be a grade. `scoring._score_prompt` shows the model
+# the STRIPPED `item.summary` (#3144 owed 1), so an empty summary means the prompt holds
+# a title and nothing else; on 2026-12-09 that prompt was answered 9/10 — the day's
+# highest relevance — and `vault_writer._entry_body` fell through to
+# `f"None — {NO_ITEM_DESCRIPTION}"`, publishing a clickbait title as a knowledge-tree
+# entry (`knowledge/robotics/youtube-digest.md`, `Testing if humanoid robots can
+# actually clean #tech #innovation`). 8 of that day's 43 YouTube rows were this shape and
+# 4 body-less rows cleared the floor in the 14 scored days before it, all model-graded.
+#
+# Emptiness of the STORED summary is the whole condition, on purpose:
+#  * not the source — the shape arrives two ways (a Shorts upload whose feed carries no
+#    `media:description`, and a description that was only a subscribe link block, which
+#    `youtube_scanner` empties by design at `clip_body(strip_link_footer(...))`), and
+#    neither is visible from `source` or a tag;
+#  * not `gate_description` — the pre-strip text exists so stage 1 can still MATCH such a
+#    row (#2241), and it stays stage 1's alone (#2463). Stage 1's gate is untouched here:
+#    a body-less row is kept by the gate on any title token, and dropped by stage 2 for
+#    having nothing to grade;
+#  * whitespace counts as empty, because `.strip()` is what `_entry_body`'s callers read
+#    and a body of spaces renders nothing a reader could read.
+def stores_no_body(item) -> bool:
+    """True when `item` holds no body text for a grader to grade or a writer to publish.
+
+    Judged on `summary` alone and never on `source`, `source_tags`, or `gate_description`
+    — see the block above for why those three are the wrong three.
+    """
+    return not (getattr(item, "summary", "") or "").strip()
+
+
 @dataclass
 class FeedItem:
     """Base item from any feed source."""

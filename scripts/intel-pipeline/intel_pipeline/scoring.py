@@ -21,7 +21,7 @@ from datetime import datetime
 from typing import Callable, List, Optional, Dict, Any
 
 from .models import (FeedItem, ScoredItem, GRADE_CALL_CAP, GRADE_KEYWORD,
-                     GRADE_MODEL, GRADE_NO_USABLE_GRADE)
+                     GRADE_MODEL, GRADE_NO_USABLE_GRADE, stores_no_body)
 from ._paths import GRADE_STORE
 from .profile import load_profile, keyword_match, keyword_score, get_all_projects
 # The floor the second half of the #2092 warning is measured against. vault_writer
@@ -597,7 +597,18 @@ def stage2_score(
     the budget never reached, and ``stage2_score.last_grade_cache_hits`` to how many
     grades came from the store, so the run summary can tell "the model judged
     nothing" from "the model was not asked" from "the model ran out of calls" from
-    "the model was asked about these on an earlier pass".
+    "the model was asked about these on an earlier pass". It sets
+    ``stage2_score.last_no_body`` to how many survivors were dropped whole for holding no
+    body text (`models.stores_no_body`) while the pipeline already rated them worth asking
+    on their own title and body, and that count is why the returned list can be
+    SHORTER than ``items``: ``len(returned) == len(items) - last_no_body``. Such an item
+    is neither graded nor returned, and the drop happens before the store is read, so a
+    grade cached for its id on an earlier pass cannot put it back. The prompt is built
+    from that stripped summary, so the alternative is a model asked to rate a title: on
+    2026-12-09 it answered 9/10, the day's highest relevance, and the entry the writer
+    published was a clickbait title over ``None — the feed carried no description of
+    this item`` (#5042). A survivor stage 1 kept only by its `source_tags` is NOT dropped
+    here — see the guard inside the loop for why #2092's probing class stays.
 
     Returns:
         List of ScoredItem objects
@@ -615,6 +626,7 @@ def stage2_score(
     graded_calls = 0  # of those calls, how many produced a usable grade
     cap_refused = 0   # eligible survivors the budget never reached
     cache_hits = 0    # eligible survivors answered by the store instead of the model
+    no_body = 0       # survivors with no body text at all, dropped whole (#5042)
     # Allocation slots spent — cache hits included, calls included. The cap is
     # compared against THIS and not against `llm_calls`, so a cached id cannot free
     # a call for an item the first pass never reached: which ids go ungraded stays a
@@ -693,6 +705,45 @@ def stage2_score(
         grade_source = GRADE_KEYWORD
 
         eligible = use_model and kw_score > LLM_KEYWORD_THRESHOLD
+        # ── no body, no grade, no entry (#5042) ────────────────────────────────────
+        # Placed AFTER eligibility and BEFORE `stored = grades.get(...)` below, and that
+        # position is the point: the store is keyed by item id and already holds the 9/10
+        # this guard exists to stop (`youtube:UCzWnSedVeqUyze_R6M5BqwA:TWYM8mRB4pE`, graded
+        # 2026-12-09), so a guard under the lookup replays that 9 out of the store and the
+        # entry gets published again. Sitting above the call also saves the call and its
+        # allocation slot — on 2026-11-13 the budget left 89 of 129 survivors ungraded as
+        # `call_cap`, so a slot is the scarce thing, which is why this is a drop and not the
+        # "cap it below the floor" alternative the item weighed. The row is not returned
+        # either, so it never enters `intel-<date>.jsonl` — the ONLY artifact the writer
+        # reads, which is what makes a dropped row unpublishable by a later `--write`
+        # instead of merely ungraded. (The writer itself is deliberately untouched: this
+        # item rules its `None — {NO_ITEM_DESCRIPTION}` line correct behaviour for an empty
+        # section, and #1155's fallback-to-`why` contract needs it reachable.)
+        #
+        # The condition is emptiness (`models.stores_no_body`: whitespace renders nothing a
+        # reader could read) plus the eligibility this function ALREADY computes. No source
+        # test, no tag test, and `gate_match_text`/stage 1 are untouched — the gate still
+        # KEEPS such a row on any title token (`humanoid` in the 2026-12-09 title is what
+        # carried it); the gate's job is interest, this one's is having something to grade.
+        # `text` is the unabridged copy, so this adds no ablation and no new gate.
+        #
+        # `eligible` alone is NOT the condition, and that is load-bearing rather than
+        # incidental: since #2463 eligibility is read off `gate_match_text`, so a survivor
+        # stage 1 kept by its `source_tags` — its own title and body matching no topic — IS
+        # eligible, and that class is here on purpose. #2092 sends those rows to the model
+        # precisely to find out whether a tag is noise, and their grade is the
+        # instrumentation for switching it off, not a candidate body of knowledge
+        # (`test_a_gate_only_keep_is_put_to_the_model_rather_than_keeping_the_stand_in`).
+        # So the second term asks the other question — did this pipeline already rate the
+        # row worth asking on WHAT IT SAYS ABOUT ITSELF — by scoring the unabridged
+        # title-plus-summary copy (`text`, computed above) against the same threshold. The
+        # 2026-12-09 row scores 1.0 on `humanoid` and is dropped; a tag-only keep scores
+        # 0.0 on its own text and keeps its probing grade. Retiring that class from a
+        # body-quality fix would be a second decision taken from this one.
+        own_text_score = keyword_score(text, profile)
+        if stores_no_body(item) and eligible and own_text_score > LLM_KEYWORD_THRESHOLD:
+            no_body += 1
+            continue
         # The store is consulted exactly where a call would otherwise be made, so an
         # ineligible item (engine off, or rated at/below the threshold) keeps its
         # keyword score and its `grade_source=keyword` whether or not it was ever
@@ -778,9 +829,13 @@ def stage2_score(
     stage2_score.last_graded = graded_calls
     stage2_score.last_cap_refused = cap_refused
     stage2_score.last_grade_cache_hits = cache_hits
+    stage2_score.last_no_body = no_body
     # Back to the caller's order: the allocation above decides who is asked, and the
-    # day file the writer reads must not change shape because the budget moved.
-    return [scored_by_position[i] for i in range(len(items))]
+    # day file the writer reads must not change shape because the budget moved. A
+    # body-less survivor is absent from this list, not scored-and-marked: the day file
+    # written from it is then the record that the item was never a candidate for the
+    # vault, rather than an entry the next `--write` could still publish (#5042).
+    return [scored_by_position[i] for i in range(len(items)) if i in scored_by_position]
 
 
 def determine_urgency(relevance: int) -> str:
@@ -902,6 +957,21 @@ def run_scoring_pipeline(
               f"ungraded because the stage-2 call budget of {cap} was already "
               f"spent. Their relevance is an ungraded keyword score, and the vault "
               f"writer refuses them (grade_source={GRADE_CALL_CAP}).")
+    # Said in the same shape as the two lines above, because it is the third way a
+    # survivor goes ungraded and the only one where the item is gone rather than kept
+    # ungraded: a row with no body text cannot be graded at all — the prompt is built
+    # from its stripped summary — so it was dropped before the grade store was read and
+    # before any call, and it is absent from `scored` rather than sitting in it at a
+    # keyword score. The denominator is therefore the survivor count BEFORE the drop
+    # (`len(scored)` is already after it). Without this line the count is invisible
+    # afterwards: the stage-1 line above says how many the gate kept, and the day file
+    # holds no trace of a row that never entered it (#5042).
+    no_body = getattr(stage2_score, "last_no_body", 0)
+    if no_body:
+        print(f"  NO BODY: {no_body} of {len(scored) + no_body} survivors carried no "
+              f"body text at all (models.stores_no_body) and were dropped before "
+              f"grading — no model call was spent on them and none of them reaches "
+              f"the vault.")
     if calls and not graded:
         print(f"  WARNING: the model at {LLM_URL} answered {calls} request(s) "
               "without a usable grade — every relevance below is keyword-only. "
