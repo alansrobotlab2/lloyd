@@ -781,7 +781,20 @@ class FactExtractor:
             if source_doc:
                 frontmatter["source_doc"] = source_doc
 
-            yaml_content = yaml.dump(frontmatter, default_flow_style=False, sort_keys=False)
+            # `allow_unicode=True` so a non-ASCII entity name reaches the file as
+            # its own UTF-8 bytes. Without it PyYAML emits an ASCII-only document
+            # — `entity: "Martin B\xFCchner"`, `"\u0126al Far"` — which
+            # `yaml.safe_load` happily decodes but every raw-text reader
+            # mis-files: `scripts/memory/retag_untagged_facts.py` finds the
+            # `entity:` key by `startswith` on the raw line, and anything
+            # comparing the front matter to the plain directory name needs a
+            # decode first. The other two front-matter writers
+            # (`scripts/memory/entity-resolution-sweep.py`,
+            # `scripts/automod/backlog.py`) already pass the flag; this writer
+            # lost it in f36c522d1, which replaced the file's own `dump()` shim
+            # (whose signature defaulted `allow_unicode=True`) with `yaml.dump`.
+            yaml_content = yaml.dump(frontmatter, default_flow_style=False,
+                                     sort_keys=False, allow_unicode=True)
             markdown_body = self._generate_markdown_body(entity, category, merged_facts)
             atomic_write_text(fact_file, f"---\n{yaml_content}---\n\n{markdown_body}")
 
