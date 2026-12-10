@@ -457,3 +457,14 @@ on the backend's queue; `watch_report(id, last_n?)`.
 .venvs/lloyd/bin/python -m app.watches list
 .venvs/lloyd/bin/python -m app.watches run-now gr00t-n2
 ```
+
+## Running beside the automod loop
+
+Errands and watches are Alan's own work, so they are on
+`workers.round_hold.exempt` beside `scheduled-task` (2026-12-09). Without it they
+were held while any automod round was in flight — which config.yaml's own comment
+on that list measures as "nearly 100% of the time": on the landing day three watch
+jobs and errand #1 sat `queued` for over 30 minutes with nothing in flight while a
+round held the pool. Each source is bounded on its own (`max_inflight: 1`; watches
+also by `daily_max_runs`); watches still wait on the KV gate like every
+long-lived source, while an errand (Alan is waiting on it) does not.

@@ -2078,7 +2078,7 @@ workers:
     # automod-regression is exempt (2026-09-18) for the same reason and an
     # easier one: its job is now a few milliseconds — it only starts the
     # detached runner — and the comparison it starts has no LLM in it.
-    exempt: [scheduled-task, autotriage, autoresearch, automod-regression]
+    exempt: [scheduled-task, autotriage, autoresearch, automod-regression, errand, watch]  # errand/watch (2026-12-09): Alan's own work, each 1 in flight; held behind rounds they never ran
   # Data-trip hold (workers/pool.py `_data_trip_hold_held`). While the guardian's
   # `data-tripped.json` marker stands, the task ids below are not CLAIMED; every
   # other job still dispatches, and the trip's own `pause_journal` row is still
