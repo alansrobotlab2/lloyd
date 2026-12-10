@@ -1374,6 +1374,32 @@ _TWENTY_FIRST_NEXT_BOOT = (
     "(EngineCore pid=912161) INFO 12-09 09:34:23 [kv_cache_utils.py:1218] GPU KV cache size: "
     "840,330 tokens, Maximum concurrency for 262,144 tokens per request: 3.21x")
 
+#: #5086: the same two lines as committed bytes, because the tape they were read off deletes
+#: itself. `agent-llm-primary.log*` is supervisord's 10-deep byte rotation, and the mean of the
+#: nine gaps between its ten mtimes AT CAPTURE was 36.56 h, which put the slot holding the first
+#: line on the 9th shift after the capture (≈ 2026-12-24 01:26) and the slot holding the second on
+#: the 10th (≈ 2026-12-25 14:00); after that these two quoted strings exist in no file on the box.
+#: `test_the_twenty_first_rotation_extract_is_committed_as_the_two_quoted_boot_lines` grades the
+#: extract unconditionally — no skip path, because an absent witness IS the loss — and the live
+#: tape survives only as the corroboration arm of the pin node, which skips.
+_TWENTY_FIRST_WITNESS = "2026-12-10.5055-services-agent-llm-primary.log"
+#: `wc -l -c < backlog/data/2026-12-10.5055-services-agent-llm-primary.log`, read at capture
+#: (2026-12-10T19:58:41Z, sha256 eaa5f9d8f65ae560799008b831fd5877580ebed6ca81dcf04aa78016088b0b8c)
+#: and re-run against the bytes by `_wc_l_c`, which is why a re-cut extract goes red rather than
+#: quietly becoming a different file wearing the name.
+_TWENTY_FIRST_WITNESS_LINES = 2
+_TWENTY_FIRST_WITNESS_BYTES = 382
+#: The capture instant, which the `.witness.md` header states in its front matter and in its
+#: capture census. Pinned as a constant because a slice of bytes with no date on it is a slice of
+#: bytes from anywhere: the runway arithmetic below is only true of bytes read at this moment.
+_TWENTY_FIRST_WITNESS_CAPTURED = "2026-12-10T19:58:41"
+#: The slot and line number each boot sat on AT CAPTURE, which the header of that file tabulates.
+#: A pointer into a slot that rotates away is not evidence, so nothing here re-opens it; it is
+#: pinned so the extract cannot be silently re-cut against some other position, and the node
+#: compares the bytes themselves.
+_TWENTY_FIRST_WITNESS_SRC = (("agent-llm-primary.log.2", 51986),
+                             ("agent-llm-primary.log.1", 35813))
+
 
 def _with_pool(ex: dict) -> dict:
     """A copy of an extract whose `pool_tokens` the free-pool arithmetic can divide by.
@@ -12456,14 +12482,21 @@ def test_the_twenty_first_pinned_pool_is_the_quoted_boot_line_the_walk_can_use(t
     boot the day ran on rather than merely a size, and the pid is the discriminator: the live file's
     first pool line today is a later restart (`pid=6488`, 12-09 17:33:09), and quoting only
     "840,330" would let either of them satisfy this node.
+
+    The bytes it is graded against are the committed extract's, not the rotation's (#5086). They
+    used to be the rotation's, which made this node a calendar: the mean of the nine gaps between
+    the ten rotation mtimes at the 2026-12-10 capture was 36.56 h, so the line it asserted was due
+    to be unlinked around 2026-12-24 01:26 and the node would have gone red on a day nothing was
+    wrong — the integer still pinned, the provenance still true, and no byte left to check it
+    against. `test_the_twenty_first_rotation_extract_is_committed_as_the_two_quoted_boot_lines`
+    now holds those bytes, and the live tape is what is left as a corroboration: it is read LAST,
+    and a tape that has dropped a quoted line takes the node's remaining arms with it as a SKIP
+    rather than a failure, because a missing line in a self-deleting store reports the store, not
+    the pin. `test_the_twenty_first_pinned_pool_skips_rather_than_fails_when_the_tape_forgets`
+    pins exactly that, and pins that the committed assert and the `_POOL_RE` re-derivation above
+    run before it.
     """
-    rotation = _rotation_text()
-    assert _TWENTY_FIRST_BOOT in rotation, (
-        f"the rotations under {TWENTY_FIRST_LOG_DIR} no longer contain the quoted boot line "
-        f"{_TWENTY_FIRST_BOOT!r}, so the comment's provenance names a log that is gone")
-    m = W._POOL_RE.search(_TWENTY_FIRST_BOOT)
-    assert m is not None, "`_POOL_RE` did not match the quoted boot line"
-    assert int(m.group(1).replace(",", "")) == NO_BOOT_POOL[TWENTY_FIRST_DAY], (
+    assert _twenty_first_committed_pool() == NO_BOOT_POOL[TWENTY_FIRST_DAY], (
         "the boot line quoted in the comment and the NO_BOOT_POOL entry disagree; they are one "
         "claim and one of them was edited alone")
     assert NO_BOOT_POOL[TWENTY_FIRST_DAY] != 844_969, (
@@ -12506,9 +12539,189 @@ def test_the_twenty_first_pinned_pool_is_the_quoted_boot_line_the_walk_can_use(t
         "and a pinned value would overwrite the engine's own reading")
     assert TWENTY_FIRST_NEXT_LOCAL > TWENTY_FIRST_WIN_END, (
         "the boot quoted as the one after the window is not after it")
-    assert _TWENTY_FIRST_NEXT_BOOT in rotation and "pid=912161" in _TWENTY_FIRST_NEXT_BOOT, (
-        f"the next-boot constant is not the line in the rotation it claims to quote "
-        f"({_TWENTY_FIRST_NEXT_BOOT!r})")
+    assert "pid=912161" in _TWENTY_FIRST_NEXT_BOOT, (
+        "the next-boot constant does not name the pid it claims to quote, so it discriminates "
+        "nothing and either restart would satisfy it")
+    _skip_if_twenty_first_boots_left_the_tape(_rotation_text())
+
+
+def _twenty_first_committed_pool() -> int:
+    """Both quoted 2026-12-08 boot lines, pinned into the committed extract, with the pool the
+    script's own `_POOL_RE` reads out of them — and a FAILURE, never a skip, if any of that breaks.
+
+    Three claims in one helper because they are one claim: the extract holds the bytes the comment
+    quotes, `wc -l -c` over it still prints the figure that comment names, and the size those bytes
+    carry is the size `NO_BOOT_POOL` pins. Split them and a re-cut extract can keep one half honest,
+    which is the shape #3191's provenance ban already caught once.
+
+    No skip path on purpose (`_vault_witness` fails on an absent file for the same reason): after
+    the rotation's ≈ 2026-12-24 shift there is no second copy of these lines anywhere, so an absent
+    or truncated witness IS the loss and must read red (#5086).
+    """
+    path = _vault_witness(_TWENTY_FIRST_WITNESS)
+    extract = path.read_text(encoding="utf-8")
+    for quoted in (_TWENTY_FIRST_BOOT, _TWENTY_FIRST_NEXT_BOOT):
+        assert quoted in extract, (
+            f"{_TWENTY_FIRST_WITNESS} does not carry the quoted boot line {quoted!r}, so the "
+            "committed witness and the comment beside the pin are no longer the same bytes")
+    lines, nbytes = _wc_l_c(path)
+    assert (lines, nbytes) == (_TWENTY_FIRST_WITNESS_LINES, _TWENTY_FIRST_WITNESS_BYTES), (
+        f"the committed witness measures {lines} lines / {nbytes} bytes, not "
+        f"{_TWENTY_FIRST_WITNESS_LINES} / {_TWENTY_FIRST_WITNESS_BYTES}: it was re-cut without the "
+        "constant above being re-read, and the figure is the check")
+    m = W._POOL_RE.search(_TWENTY_FIRST_BOOT)
+    assert m is not None, "`_POOL_RE` did not match the quoted boot line"
+    return int(m.group(1).replace(",", ""))
+
+
+def _skip_if_twenty_first_boots_left_the_tape(rotation: str) -> None:
+    """The live-tape arm of the 12-08 pin: corroborate the quoted lines, or report that the tape
+    let go.
+
+    What the arm is for is the one thing a committed copy cannot prove — that these are lines this
+    machine actually wrote into its own log. What it is NOT for is holding the pin open forever:
+    `agent-llm-primary.log*` is a 10-deep byte rotation whose measured mean interval at the
+    2026-12-10 capture was 36.56 h, which puts the slot carrying `_TWENTY_FIRST_BOOT` off the store
+    on ≈ 2026-12-24 01:26 and the one carrying `_TWENTY_FIRST_NEXT_BOOT` on ≈ 2026-12-25 14:00
+    (#5086's header tabulates the ten mtimes). A red there is a calendar: the bytes are committed
+    and graded unconditionally by `_twenty_first_committed_pool`, so the honest report is SKIPPED
+    naming the inventory that was read. The skip is conditional on the store's contents, never an
+    exit this arm always takes — while both lines are on the tape this returns normally and the
+    corroboration stands. And every other arm of the node runs first, because this is called last.
+    """
+    gone = [q for q in (_TWENTY_FIRST_BOOT, _TWENTY_FIRST_NEXT_BOOT) if q not in rotation]
+    if gone:
+        held = sorted(p.name for p in TWENTY_FIRST_LOG_DIR.glob("agent-llm-primary.log*"))
+        pytest.skip(
+            f"the rotation under {TWENTY_FIRST_LOG_DIR} holds {len(held)} file(s) "
+            f"({', '.join(held) if held else 'none'}) and no longer carries {len(gone)} of the two "
+            f"quoted 2026-12-08 boot lines. The bytes are committed at "
+            f"backlog/data/{_TWENTY_FIRST_WITNESS} and asserted unconditionally by "
+            "`_twenty_first_committed_pool`; the eviction is the 36.56 h rotation mean measured at "
+            "capture, not a regression, so this is a skip rather than a failure of a pin that is "
+            "still true")
+
+
+def test_the_twenty_first_rotation_extract_is_committed_as_the_two_quoted_boot_lines():
+    """#5086 clause 1 and clause 2: the two 2026-12-08 boot lines live in the vault now, tracked,
+    the extract is nothing but those two lines, and none of it has a skip path — so a witness that
+    goes missing fails.
+
+    Tracked, not merely present, for #3191's reason restated with this store's deadline: the
+    witness is in the vault because the store it was cut from (`~/lloyd-data/logs/services`) is not
+    a git tree, and an untracked copy there is one box's copy of the only proof of the denominator
+    §10's newest day runs on. The `.witness.md` sibling is checked in the same breath because it is
+    half of the artifact: the extract says what the bytes are, the header says when they were read,
+    what `wc -l -c` printed for them, and how long the store had left.
+
+    The `<file>:<line>` prefixes are pinned as capture metadata. Nothing here re-opens those slots:
+    a line number is a pointer into a rotation that moves, and the byte comparison in
+    `_twenty_first_committed_pool` is the part that survives.
+    """
+    pool = _twenty_first_committed_pool()
+    assert pool == NO_BOOT_POOL[TWENTY_FIRST_DAY], (
+        f"the extract's boot line yields pool {pool} and `NO_BOOT_POOL` pins "
+        f"{NO_BOOT_POOL[TWENTY_FIRST_DAY]} for {TWENTY_FIRST_DAY}: one claim, two answers")
+    for name in (_TWENTY_FIRST_WITNESS, _TWENTY_FIRST_WITNESS + ".witness.md"):
+        tracked = subprocess.run(
+            ["git", "-C", str(_vault()), "ls-files", "--error-unmatch", f"backlog/data/{name}"],
+            capture_output=True, text=True)
+        assert tracked.returncode == 0, (
+            f"backlog/data/{name} is on disk but not in the vault's index "
+            f"({tracked.stderr.strip()}): once the rotation drops the 12-07 and 12-09 boots an "
+            "untracked witness is the day lost, not a tidy tree")
+    rows = [m for m in (_EXTRACT_LINE.match(ln) for ln in
+                        _vault_witness(_TWENTY_FIRST_WITNESS).read_text(
+                            encoding="utf-8").splitlines())]
+    assert all(rows), (
+        f"{_TWENTY_FIRST_WITNESS} carries a line that is not a `<file>:<line>`-prefixed "
+        "`GPU KV cache size:` line, so it is no longer only the extract")
+    assert [(m.group(1), int(m.group(2))) for m in rows] == list(_TWENTY_FIRST_WITNESS_SRC), (
+        f"the extract's prefixes are {[(m.group(1), m.group(2)) for m in rows]}, not the "
+        f"{_TWENTY_FIRST_WITNESS_SRC} captured on 2026-12-10, so the file was re-cut against "
+        "other bytes while the byte asserts above still passed")
+    header = _vault_witness(_TWENTY_FIRST_WITNESS + ".witness.md").read_text(encoding="utf-8")
+    assert _TWENTY_FIRST_WITNESS_CAPTURED in header, (
+        f"the header does not state the capture instant {_TWENTY_FIRST_WITNESS_CAPTURED}, so the "
+        "two dates it argues from — when the bytes were read, and when the slot holding them "
+        "empties — have no anchor, and the runway below the census is unattributable")
+    stated = re.search(r"(\d+)\s+lines?\s*/\s*(\d+)\s+bytes", header)
+    assert stated and "wc -l -c" in header, (
+        "the header no longer states its `wc -l -c` reading in the `N lines / M bytes` form, so the "
+        "figure a reader without this repo would go and re-run is not in the artifact that names it")
+    assert (int(stated.group(1)), int(stated.group(2))) == (
+        _TWENTY_FIRST_WITNESS_LINES, _TWENTY_FIRST_WITNESS_BYTES), (
+        f"the header states {stated.group(1)} lines / {stated.group(2)} bytes while the extract "
+        f"measures {_TWENTY_FIRST_WITNESS_LINES} / {_TWENTY_FIRST_WITNESS_BYTES}: the two surfaces "
+        "of one figure were edited apart, and the prose is the half a human reads")
+
+
+def test_the_twenty_first_pinned_pool_skips_rather_than_fails_when_the_tape_forgets(monkeypatch):
+    """#5086 clause 3: with the live reader stubbed to a tape that has already dropped both quoted
+    lines, the pin node SKIPS — and the committed-extract assert and the `_POOL_RE` re-derivation
+    of `NO_BOOT_POOL["2026-12-08"] == 840330` have already run and passed by that point.
+
+    Stubbed rather than waited for, because the real thing cannot be produced on schedule: the
+    store still holds the lines (the shift that drops `.2`'s is ≈ 2026-12-24), and a clause only
+    observable in two weeks is not gradable at the gate. The stub is the shape of that tape — a
+    rotation of the same nominal size whose pool line is a DIFFERENT boot, which is what a
+    post-rotation store actually looks like, not an empty string, which would let the node satisfy
+    the clause for the wrong reason.
+
+    Both halves matter. `pytest.raises(pytest.skip.Exception)` catches a Skipped and lets an
+    `AssertionError` through, so the failure this clause forbids stays a red rather than a swallowed
+    result. And the wrapper records that the committed check ran DURING the node: without that,
+    moving the skip to the top of the node would keep this green while the pin's real work silently
+    stopped running on exactly the day it matters.
+    """
+    raw = json.loads(TWENTY_FIRST_EXTRACT.read_text(encoding="utf-8"))
+    # The vLLM-side stamps are written without their source line numbers on purpose: a `name.py:N`
+    # inside this fixture is a pointer into vLLM's tree, which this repo does not have, and the
+    # diff's line-pointer census is right to refuse it. The pool line is `pid=6488` at 12-09
+    # 17:33:09, the real later restart the pin node's own comment names, because the stub has to
+    # still carry a pool line reading the pinned size: what the rotation takes away is the QUOTED
+    # boots, not the number, and a tape whose number had also gone would let the node skip for the
+    # wrong reason. The assert below runs `_POOL_RE` over this tape to hold it to that.
+    tape = "\n".join([
+        "(APIServer pid=411) INFO 12-10 03:14:07 [loggers.py] Engine 000: Avg prompt "
+        "throughput: 0.0 tokens/s, Running: 0 reqs",
+        "(EngineCore pid=6488) INFO 12-09 17:33:09 [kv_cache_utils.py] GPU KV cache size: "
+        "840,330 tokens, Maximum concurrency for 262,144 tokens per request: 3.21x",
+    ])
+    assert _TWENTY_FIRST_BOOT not in tape and _TWENTY_FIRST_NEXT_BOOT not in tape, (
+        "the stub tape contains a quoted boot line, so this is not the post-rotation shape")
+    tape_pool = W._POOL_RE.search(tape)
+    assert tape_pool is not None and int(tape_pool.group(1).replace(",", "")) == \
+        NO_BOOT_POOL[TWENTY_FIRST_DAY], (
+        "the stub tape no longer carries a pool line reading the pinned 840,330, so a skip from the "
+        "node under test would only prove the size left the tape, not the quoted boot")
+    # `sys.modules[__name__]`, not the dotted path: with no `tests/__init__.py` pytest runs this
+    # file as the top-level module `test_vllm_doc_claims`, while `from tests.board_presence ...`
+    # pulls the same bytes in a second time as `tests.test_vllm_doc_claims`. Patching the dotted
+    # name patches the copy that is not executing, and the node below then reads the live tape,
+    # finds its lines, and sails past the skip — which is the failure mode that reads as
+    # "the rotation still holds it" on a box whose stub was never installed.
+    mod = sys.modules[__name__]
+    monkeypatch.setattr(mod, "_rotation_text", lambda: tape)
+    ran = []
+    real = _twenty_first_committed_pool
+
+    def spy():
+        ran.append(True)
+        return real()
+
+    monkeypatch.setattr(mod, "_twenty_first_committed_pool", spy)
+    with pytest.raises(pytest.skip.Exception) as caught:
+        test_the_twenty_first_pinned_pool_is_the_quoted_boot_line_the_walk_can_use(raw)
+    assert ran, (
+        "the node skipped without running the committed-extract check first, so the pin's real "
+        "work is now behind the skip and goes ungraded on exactly the day it matters")
+    assert "2026-12-10.5055-services-agent-llm-primary.log" in str(caught.value), (
+        "the skip does not name the committed witness a reader should go and read, so it reads as "
+        "a check that stopped existing rather than a tape that let go")
+    monkeypatch.undo()
+    assert _twenty_first_committed_pool() == 840_330 == NO_BOOT_POOL[TWENTY_FIRST_DAY], (
+        "the re-derivation this clause demands unconditionally does not give the pinned 840,330")
 
 
 def test_the_twenty_first_day_clears_all_four_and_the_page_headlines_it(twenty_first, cfg):
