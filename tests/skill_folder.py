@@ -2,7 +2,7 @@
 sections to — for the four modules that grade `skills/retrieval-eval/SKILL.md` (#4192).
 
 #4190 needs that skill's body under 6,500 chars (`SKILL_BODY_CHAR_CAP = 12_000` at
-`scripts/automod/vault_round.py:2874` is the growth refuse; #4151's drafted 5,412-char
+`scripts/automod/vault_round.py:2980` is the growth refuse; #4151's drafted 5,412-char
 booking needs a post-spill body <= 6,588), and the only way to get 62,365 chars there is
 to move whole sections into siblings under the same directory. Four modules assert that
 skill's prose, and until today each read `SKILL.md` alone — which is why #4192 was a

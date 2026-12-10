@@ -1291,9 +1291,35 @@ def _draw_seconds(row: dict) -> tuple[float | None, float | None]:
     return par, serial
 
 
-def probe_budget(explicit: float | None = None,
-                 ledger: Path | None = None) -> tuple[float, str]:
-    """The probe's WORKING budget, and the named input it was derived from.
+def probe_budget_detail(explicit: float | None = None,
+                        ledger: Path | None = None) -> dict:
+    """The probe's WORKING budget, the named input it came from, and the two facts
+    about HOW it came (#5013).
+
+    Returns `{"budget", "source", "origin", "clamped"}`:
+
+    * `origin` is the machine-readable name of the branch that answered —
+      `"caller"` (an explicit `timeout=`), `"fallback"` (the standing
+      `PROBE_TIMEOUT_SECONDS` because nothing was measured) or `"derived"` (a figure
+      measured off the ledger). One word, so the promotions ledger can carry the
+      answer; `source` stays the full prose and stays off the row.
+    * `clamped` is true only when a DERIVED figure was cut down by
+      `PROBE_BUDGET_CEILING_S` — that is, when the box measured a need larger than
+      the ceiling is allowed to grant. A grant that merely EQUALS the ceiling from a
+      derivation that landed exactly on it is not a clamp, and the fallback constant
+      is never one either: the ceiling did not bind it.
+
+    #5013 is why the clamp has to be a field and not a clause of `source`'s prose: on
+    the live ledger every one of the 24 guards-bearing `vault_land` rows read
+    `budget: 900.0` while the derivation asked for more (1165.6 s measured against
+    900.0 s granted as at 2026-12-10), and nothing on the row said so. A reader of
+    `promotions.jsonl` could not tell "this box needs exactly the ceiling" from "this
+    box needs 30% more than the ceiling and we are quietly taking the loss" — the
+    difference is the whole input to re-fitting the ceiling, which is #5009's owed
+    entry and is deliberately NOT done here.
+
+    `probe_budget` is the 2-tuple face of this function and the older API; nothing
+    about the derivation moved.
 
     The **named measured-cost input** is the promotions ledger's own `guards` rows:
     `guards.candidate.seconds` is what one full parallel draw of the vault-reading
@@ -1340,7 +1366,8 @@ def probe_budget(explicit: float | None = None,
     production caller (`vault_round.py`) passes none.
     """
     if explicit is not None:
-        return float(explicit), "caller-supplied `timeout=`"
+        return {"budget": float(explicit), "source": "caller-supplied `timeout=`",
+                "origin": "caller", "clamped": False}
     path = Path(ledger) if ledger is not None else Path(S.LEDGER_PATH)
     parallel = serial = None
     for row in _tail_rows(path):
@@ -1360,10 +1387,12 @@ def probe_budget(explicit: float | None = None,
         missing: list[str] = ["parallel"]
         if serial is None:
             missing.append("serial re-ask")
-        return (float(PROBE_TIMEOUT_SECONDS),
-                f"fallback `PROBE_TIMEOUT_SECONDS` ({PROBE_TIMEOUT_SECONDS:.0f}s): no "
-                f"measured {' + '.join(missing)} draw cost on the trailing "
-                f"{LEDGER_TAIL_BYTES / 1_048_576:g} MB of {path}")
+        return {"budget": float(PROBE_TIMEOUT_SECONDS),
+                "source": (f"fallback `PROBE_TIMEOUT_SECONDS` "
+                           f"({PROBE_TIMEOUT_SECONDS:.0f}s): no "
+                           f"measured {' + '.join(missing)} draw cost on the trailing "
+                           f"{LEDGER_TAIL_BYTES / 1_048_576:g} MB of {path}"),
+                "origin": "fallback", "clamped": False}
     if serial is None:
         # #3718. The parallel side is measured and the serial side is not — the shape
         # this box has been in permanently since 2026-10-31, because the only event that
@@ -1375,21 +1404,45 @@ def probe_budget(explicit: float | None = None,
         # figure an estimate of the thing the budget is for.
         derived = float(parallel) * (1 + PROPOSED_DRAWS + BASELINE_DRAWS)
         budget = min(max(derived, PARALLEL_ONLY_FLOOR_S), PROBE_BUDGET_CEILING_S)
-        return budget, (f"measured from {path}: parallel draw {parallel:.1f}s x "
-                        f"{1 + PROPOSED_DRAWS + BASELINE_DRAWS} draws (the "
-                        f"{PROPOSED_DRAWS + BASELINE_DRAWS} serial draws the A/B owes are "
-                        f"charged at the parallel figure: no serial re-ask cost is "
-                        f"measured on the trailing "
-                        f"{LEDGER_TAIL_BYTES / 1_048_576:g} MB, and a re-ask draws one "
-                        f"failing file, never the whole selection) = {derived:.1f}s, "
-                        f"floored at {PARALLEL_ONLY_FLOOR_S:.0f}s and capped at "
-                        f"{PROBE_BUDGET_CEILING_S:.0f}s")
+        return {"budget": budget,
+                "source": (f"measured from {path}: parallel draw {parallel:.1f}s x "
+                           f"{1 + PROPOSED_DRAWS + BASELINE_DRAWS} draws (the "
+                           f"{PROPOSED_DRAWS + BASELINE_DRAWS} serial draws the A/B owes are "
+                           f"charged at the parallel figure: no serial re-ask cost is "
+                           f"measured on the trailing "
+                           f"{LEDGER_TAIL_BYTES / 1_048_576:g} MB, and a re-ask draws one "
+                           f"failing file, never the whole selection) = {derived:.1f}s, "
+                           f"floored at {PARALLEL_ONLY_FLOOR_S:.0f}s and capped at "
+                           f"{PROBE_BUDGET_CEILING_S:.0f}s"),
+                "origin": "derived",
+                # Strictly greater: a derivation that lands exactly on the ceiling was
+                # not cut down by it, and a marker that fires either way would make the
+                # figure it exists to distinguish unreadable again.
+                "clamped": derived > PROBE_BUDGET_CEILING_S}
     derived = float(parallel) + (PROPOSED_DRAWS + BASELINE_DRAWS) * float(serial)
     budget = min(max(derived, float(PROBE_TIMEOUT_SECONDS)), PROBE_BUDGET_CEILING_S)
-    return budget, (f"measured from {path}: parallel draw {parallel:.1f}s + "
-                    f"{PROPOSED_DRAWS + BASELINE_DRAWS} serial draws x {serial:.1f}s "
-                    f"= {derived:.1f}s, floored at {PROBE_TIMEOUT_SECONDS:.0f}s and "
-                    f"capped at {PROBE_BUDGET_CEILING_S:.0f}s")
+    return {"budget": budget,
+            "source": (f"measured from {path}: parallel draw {parallel:.1f}s + "
+                       f"{PROPOSED_DRAWS + BASELINE_DRAWS} serial draws x {serial:.1f}s "
+                       f"= {derived:.1f}s, floored at {PROBE_TIMEOUT_SECONDS:.0f}s and "
+                       f"capped at {PROBE_BUDGET_CEILING_S:.0f}s"),
+            "origin": "derived",
+            # Strictly greater, as on the parallel-only branch above: the marker means
+            # "the ceiling cost us seconds", not "the figure is 900.0".
+            "clamped": derived > PROBE_BUDGET_CEILING_S}
+
+
+def probe_budget(explicit: float | None = None,
+                 ledger: Path | None = None) -> tuple[float, str]:
+    """The probe's WORKING budget and the prose naming its input — the two figures
+    `probe_budget_detail` also returns, without the origin and clamp fields.
+
+    Kept as the face every existing caller and test reads, because the derivation and
+    its wording are pinned through this name; #5013 added the machine-readable half
+    beside it rather than re-shaping it. Read `probe_budget_detail` for the branches.
+    """
+    detail = probe_budget_detail(explicit, ledger)
+    return detail["budget"], detail["source"]
 
 
 def _failed_union(draws: list[dict]) -> list[str]:
@@ -1544,7 +1597,8 @@ def agreement(*, paths: list[str], ack: list[str] | None = None,
     # unanswerable for exactly the skips that never ran — and those are the rows the
     # figure is read for. A failed ledger read is a fallback, never an outage: the
     # probe still runs with `PROBE_TIMEOUT_SECONDS`.
-    budget, budget_source = probe_budget(timeout, ledger=budget_ledger)
+    budget_detail = probe_budget_detail(timeout, ledger=budget_ledger)
+    budget, budget_source = budget_detail["budget"], budget_detail["source"]
     started = time.time()
     # The WORKING budget — the seconds the runs get. The queue for the gate's tests lock
     # is charged ON TOP of this, inside `probe_wall_bound`'s total, and not out of it
@@ -1572,7 +1626,21 @@ def agreement(*, paths: list[str], ack: list[str] | None = None,
     report: dict = {"state": "skipped", "refuse": False, "reason": "", "nodes": [],
                     "tree": {}, "files": [],
                     "excerpt": "", "seconds": 0.0, "lock_wait_s": 0.0,
-                    "budget": round(float(budget), 1), "budget_source": budget_source}
+                    "budget": round(float(budget), 1), "budget_source": budget_source,
+                    # #5013 clauses 1 and 2. One word naming WHICH branch granted the
+                    # figure above — `caller`, `fallback` or `derived` — written on every
+                    # branch and not only the fallback one, because the row has to say
+                    # "this 900.0 is a cap" as data. It is seeded here, beside the budget
+                    # itself, rather than at each of the ~30 `return done(...)` sites: the
+                    # budget is settled once, before the nesting guard, so every report
+                    # that carries a `budget` carries its origin — including a skip that
+                    # never launched a draw, which is exactly the row the figure gets read
+                    # for. `budget_clamped` is written ONLY when the ceiling bit, so on a
+                    # row written by this code its absence is the statement "the grant was
+                    # not cut down" and never a placeholder.
+                    "budget_origin": budget_detail["origin"]}
+    if budget_detail["clamped"]:
+        report["budget_clamped"] = True
 
     # The ack is split BEFORE anything runs, and both halves ride on the report: an entry
     # naming a path this land does not declare is a caller reaching for an excuse it has no
@@ -1814,7 +1882,7 @@ def agreement(*, paths: list[str], ack: list[str] | None = None,
         report["excerpt"] = cand["excerpt"]
         if not cand["ran"]:
             # #3718. This is the shape that committed 85 lands over no verdict at all:
-            # `refuse` stays False by the standing ruling at `vault_round.py:1969-1973`
+            # `refuse` stays False by the standing ruling at `scripts/automod/vault_guards.py:468`
             # ("a probe that cannot judge does NOT refuse … Silence is what is not
             # allowed"), and `candidate.ran: 0` did say it — but only to a reader who
             # already knew to ask, and `land()` still handed back `ok: true` with a
@@ -1985,10 +2053,24 @@ def agreement(*, paths: list[str], ack: list[str] | None = None,
             # index (`parallel_retry` is the cheap node draw, `parallel_retry_2` the
             # file-scope witness), and the block's exact key set is pinned elsewhere in
             # this file's own tests as the shape of the ledger row.
-            report["parallel_retry" if i == 0 else f"parallel_retry_{i + 1}"] = {
-                "ran": draw["ran"], "failed": draw["failed"], "note": draw["note"],
-                "seconds": draw["seconds"], "files": draw["files"],
-                "workers": draw["workers"]}
+            #
+            # Since #5013 the two denominators say the scope again in numbers, and they
+            # were already computed and thrown away here: `targets` is how many arguments
+            # the draw put on the command line and `files` how many distinct test files
+            # those arguments span (84 over 22 on the node-scoped draw that collapsed the
+            # store-37 failure set, equal on a file-scoped one). `targets != files` IS the
+            # node scope, so the block now reads as a cost question — how much it re-ran,
+            # how long it took — not only as a verdict.
+            blk = {"ran": draw["ran"], "failed": draw["failed"], "note": draw["note"],
+                   "seconds": draw["seconds"], "files": draw["files"],
+                   "workers": draw["workers"]}
+            # `_run_selection` reports `targets` on every path it returns, so a draw that
+            # reports none is a stand-in rather than a measurement, and `targets: None`
+            # would be exactly the placeholder this module's own convention forbids
+            # ("no key means no run was started", above at the report seed).
+            if draw.get("targets") is not None:
+                blk["targets"] = draw["targets"]
+            report["parallel_retry" if i == 0 else f"parallel_retry_{i + 1}"] = blk
         completed = [d for d in draws if d["ran"]]
         report["proposed_runs"] = len(completed)
         if not draws:

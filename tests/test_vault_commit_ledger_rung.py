@@ -460,8 +460,11 @@ def land_vault(vault, tmp_path, monkeypatch):
     `tests/test_automod_vault_round.py` fixture aims it at a scratch repo. The
     prompt-surface loaders and the code-agreement probe are stubbed: they are real rails
     on the landing path and neither is this item's claim, and both spawn
-    subprocesses — see `tests/test_automod_vault_round.py:55` and `:1983` for the same
-    two stubs on the neighbouring nodes.
+    subprocesses — see the `probed` fixture and the `real = VG.agreement` bind inside
+    `test_a_landed_vault_row_carries_the_ack` in
+    `tests/test_automod_vault_round.py` for the same two stubs on the neighbouring
+    nodes, named by symbol because both line numbers this sentence used had drifted
+    (they read `:55` and `:1983`, and neither held a stub at the commit that cited it).
     """
     import scripts.automod.vault_round as V
     import scripts.automod.state as S

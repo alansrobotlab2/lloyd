@@ -663,7 +663,7 @@ def test_a_land_bound_to_no_item_is_not_recorded_as_a_grader_outage(vault):
 #
 # `land()` grades the contract BEFORE the `git diff --cached --quiet` guard, so on that
 # branch the verdict already exists as a function-local (`review` set at
-# `scripts/automod/vault_round.py:2022`, `clauses` at `:2019`) — and the refusal row
+# `scripts/automod/vault_round.py:2094`, `clauses` at `:2091`) — and the refusal row
 # threw it away for a hard-coded `"review": "skipped"`. Live witness, item #4270 — its
 # triage reads the pair as one call, same `session_id=20261120_015016_autocode_f2c1` and
 # the same two paths: `2026-11-20T10:00:25Z vault_review kind=pass blocking=false` with
@@ -1461,17 +1461,25 @@ def probed(tmp_path, monkeypatch):
     subprocess — so a test of the probe has to clear it as well as point the
     roots. Production never sets it, so every real landing is probed.
     """
-    def arm(tree, vault, *, python=None, timeout=None):
+    def arm(tree, vault, *, python=None, timeout=None, budget_ledger=None):
         """Point the real probe at a fixture tree and vault.
 
         `python` and `timeout` are passed through to `agreement` itself, so the
         #2042 nodes can watch when the probe's child is spawned and hand it a
         budget it cannot spend, instead of standing in for the probe they are
         meant to be measuring.
+
+        `budget_ledger` is passed through too, for #5013 clause 5: a land whose row has
+        to show a DERIVED and CAPPED grant can only get one from a ledger of drawn costs,
+        since the fallback branch has no ceiling to hit and a caller-supplied `timeout`
+        is a third branch again. The ledger is the derivation's real input, so the figure
+        the row carries is really derived, not asserted.
         """
         monkeypatch.delenv(VG.NESTING_ENV, raising=False)
         real = VG.agreement
         extra = {} if timeout is None else {"timeout": timeout}
+        if budget_ledger is not None:
+            extra["budget_ledger"] = budget_ledger
         monkeypatch.setattr(
             V.VG, "agreement",
             lambda *, paths, **ignored: real(paths=list(paths), live_root=tree,
@@ -1558,11 +1566,36 @@ def test_a_refusal_leaves_the_vault_at_its_previous_head_and_is_ledged(
     # on the row — `grep -c '"baseline_vault"' ~/.local/state/lloyd-automod/promotions.jsonl`
     # was 0 across the store and its archive, so #3029's absolution could not be
     # audited from the ledger at all.
-    assert set(g) == {"state", "refuse", "seconds", "candidate", "baseline",
-                      "nodes", "excerpt", "workers", "parallel_retry", "reason",
-                      "parallel_retry_2", "baseline_2", "proposed_runs",
-                      "baseline_runs", "mirror_gap_s", "baseline_vault",
-                      "budget", "budget_source"}, g
+    # #5013 adds two keys to this pin, and this row shows both halves of the new shape:
+    # `budget_origin` names the branch that granted the budget — this probe had no ledger
+    # of drawn costs to measure from, so it is `fallback` and the sentence-long
+    # `budget_source` that has always been here stays off — and `retry_scope` names
+    # the scope of the re-ask whose two draws are the `parallel_retry` blocks below.
+    # `budget_clamped` is the one new key absent, because a fallback grant has no ceiling
+    # to be cut down at: this set is the proof that the marker is a fact and not a field.
+    #
+    # `lock_wait_s` is the ONLY key this set cannot name, and it earns that by being the only
+    # one the emitter makes conditional: `vault_round.py` writes it `if guards.get("lock_wait_s")`,
+    # so it rides the row exactly when this node's probe waited on the vault lock — a function of
+    # what else is probing at the same moment, which is why this assertion passed alone and failed
+    # in a batch run. A real wait is signal, not a projection failure, so it is named as
+    # conditional and pinned on its own sign below. Every other key is unconditional: the only
+    # `proposed_reproduced` in this checkout is the line you are reading (`git grep` over `*.py`
+    # outside `tests/` is empty), so the key an earlier round carved out here under that name
+    # excused a field no emitter ever writes, and a set difference that tolerates an invented key
+    # tolerates the next one.
+    _conditional = {"lock_wait_s"}
+    assert set(g) - _conditional == {
+        "state", "refuse", "seconds", "candidate", "baseline",
+        "nodes", "excerpt", "workers", "parallel_retry", "reason",
+        "parallel_retry_2", "baseline_2", "proposed_runs",
+        "baseline_runs", "mirror_gap_s", "baseline_vault",
+        "budget", "budget_source", "budget_origin", "retry_scope"}, g
+    if "lock_wait_s" in g:
+        assert float(g["lock_wait_s"]) > 0, (
+            f"lock_wait_s reached the row at {g['lock_wait_s']!r}, which is not a measured "
+            "wait: `vault_round.py` guards it with `if guards.get(...)`, so a falsy value "
+            "cannot be emitted and its presence at one means the guard changed")
     assert "tests/test_guard.py::" in g["reason"], g["reason"]
     assert g["workers"] == 2, g
     # #2383 clause 4 grew each re-ask block by one key — the seconds that draw ran — so
@@ -3965,8 +3998,10 @@ def test_a_parallel_probe_states_its_workers_and_its_re_ask_on_the_row_it_lands_
         refuse=True, nodes=[COUNT_NODE],
         candidate={"ran": 7070, "failed": [FLAKER_NODE, COUNT_NODE],
                    "seconds": 155.2, "files": 196, "workers": 8},
+        # `targets` 2 as well as `files` 2: the re-ask named 2 node ids that live in 2
+        # files, so the two denominators agree and the row says so (#5013 clause 4).
         parallel_retry={"ran": 2, "failed": [COUNT_NODE], "seconds": 4.4, "files": 2,
-                        "workers": 1, "note": "1 failed in 4.4s"},
+                        "targets": 2, "workers": 1, "note": "1 failed in 4.4s"},
         parallel_only_failures=[FLAKER_NODE],
         reason=("7070 vault-reading nodes, 2 failed under parallelism; 1 of them "
                 "passed serially, 1 is real"),
@@ -3991,8 +4026,11 @@ def test_a_parallel_probe_states_its_workers_and_its_re_ask_on_the_row_it_lands_
     # `seconds` is #2383 clause 5: a re-ask's cost was the one number on the report that
     # never reached the row, so the 2026-10-07T17:15:16Z row's `parallel_retry` of
     # `ran: 0` could not be told from a re-ask that had timed out at 53% of collection.
+    # `files` and `targets` since #5013 clause 4: the row now names the draw's two
+    # denominators beside its cost, so a draw over 2 files and a draw naming 2 nodes in
+    # 1 file no longer read the same. `note` is still the one key held off deliberately.
     assert g["parallel_retry"] == {"ran": 2, "failed": 1, "workers": 1,
-                                   "seconds": 4.4}, g
+                                   "seconds": 4.4, "files": 2, "targets": 2}, g
     # Clause 3: the node parallelism alone caused, named rather than implied.
     assert g["parallel_only_failures"] == [FLAKER_NODE], g
     assert "parallel_only_failures_count" not in g, "one node is under the 10 cap"
@@ -4072,12 +4110,23 @@ def test_a_report_that_reported_nothing_adds_no_key_to_the_row():
     `parallel_retry: {}` or `parallel_only_failures: []` would turn "nothing
     reported" into "reported as nothing", the #1691 shape this function's own
     docstring names.
+
+    #5013's three keys join the set, and one of them is absent for a different reason
+    than the others. `retry_scope` is absent because the probe never re-asked, exactly as
+    `parallel_retry` is. `budget_clamped` is absent because the ceiling did not bind — the
+    budget itself is NOT absent here, so this fixture is the one row shape where the two
+    readings have to be told apart by the code and not by the key list. And
+    `budget_origin` is absent only because this report is a bare hand-built dict that
+    names no branch at all: `agreement` seeds an origin beside every budget it writes, so
+    no report produced by the probe can lack one, which is why the pin below it is an
+    absence-over-a-hand-built-dict and not a claim about real rows.
     """
     row = V._guards_row({"state": "skipped", "refuse": False, "seconds": 0.4,
                          "reason": "no test file under tests/ names a vault root"})
     assert set(row) == {"state", "refuse", "seconds", "reason"}, row
     for key in ("workers", "parallel_retry", "parallel_only_failures",
-                "parallel_only_failures_count"):
+                "parallel_only_failures_count", "budget_origin", "budget_clamped",
+                "retry_scope"):
         assert key not in row, f"{key} was written for a probe that never reported it"
     assert V._guards_row(_flaky_report(workers=1))["workers"] == 1, (
         "a serial probe states 1; it does not drop the key")
@@ -4085,11 +4134,14 @@ def test_a_report_that_reported_nothing_adds_no_key_to_the_row():
     assert "parallel_retry" not in empty_retry, empty_retry
     no_flakers = V._guards_row(_flaky_report(
         parallel_retry={"ran": 0, "failed": [], "seconds": 1.0, "files": 1,
-                        "workers": 1, "note": "timed out after 1.0s"}))
+                        "targets": 1, "workers": 1, "note": "timed out after 1.0s"}))
     assert no_flakers["parallel_retry"] == {"ran": 0, "failed": 0, "workers": 1,
-                                            "seconds": 1.0}, (
+                                            "seconds": 1.0, "files": 1, "targets": 1}, (
         "the re-ask that answered nothing is still a re-ask, and it explains itself "
-        "in `reason` — `parallel_only_failures` is absent beside it by design")
+        "in `reason` — `parallel_only_failures` is absent beside it by design. Its two "
+        "denominators stay, because a draw that timed out still knows what it was handed: "
+        "`targets: 1, files: 1` is a measurement of a draw over one file, and their "
+        "absence would be the different claim that no draw ran at all")
     assert "parallel_only_failures" not in no_flakers, no_flakers
 
 
@@ -4277,8 +4329,11 @@ def _pin_runs(monkeypatch, *, breaks_sibling: bool = False):
 
     # `tests/conftest.py` sets the probe's nesting flag for the whole suite, which is the
     # rule that keeps a suite-run `land()` from launching a second ~70 s probe. These nodes
-    # ARE the probe, so the flag has to come off here — #2042's node does the same at
-    # `tests/test_automod_vault_round.py:2343` for the same reason.
+    # ARE the probe, so the flag has to come off here —
+    # `test_a_probe_that_cannot_judge_proceeds_and_says_why_on_the_row` (#2042's node, its
+    # `def` at `tests/test_automod_vault_round.py:2186`) does the same for the same reason. The
+    # number is the `def` line and not a line inside the node, because a pointer that lands in
+    # somebody else's test body still reads the right window and passes on a neighbour's text.
     monkeypatch.delenv(VG.NESTING_ENV, raising=False)
     monkeypatch.setattr(VG, "_run_selection", fake)
     return calls
@@ -5247,6 +5302,130 @@ def _disagreement_vault(vault) -> None:
     """Vault at HEAD says four, working tree (the land) says five."""
     _prose(vault, SKILL_AT_FOUR, commit=True)
     _prose(vault, SKILL_AT_FIVE)
+
+
+def test_a_node_scoped_re_ask_ledges_its_scope_and_both_denominators(
+        tmp_path, vault, guard_tree, monkeypatch):
+    """#5013 clauses 3 and 4: at what scope a re-ask drew, and over how much.
+
+    Two nodes failing in ONE file. That is the discriminating shape: the node-scoped draw
+    names 2 command-line arguments spanning 1 file, and the file-scope witness beside it
+    names 1 argument spanning the same 1 file. Before #5013 the row carried neither
+    number — the report had `files` and `_run_selection` had computed `targets` for both
+    draws (`vault_guards.py:840`) and the projection dropped `files` and never had
+    `targets` — so the row's two draw blocks were byte-identical apart from their seconds,
+    and an 84-argument draw over 22 files read exactly like a 22-file draw.
+
+    `agreement` runs for real over the fixture tree with only the pytest children stood
+    in, and `_budget_runs`' fake splits the arguments it is handed through the producer's
+    own `_failing_files`, so `files` and `targets` are computed by the code that computes
+    them in production rather than by a copy of the rule here.
+    """
+    _disagreement_vault(vault)
+    two_in_one = ["tests/test_guard.py::test_the_first_count",
+                  "tests/test_guard.py::test_the_second_count"]
+    re_asked = _budget_runs(monkeypatch,
+                            parallel={"seconds": 40.0, "failed": two_in_one},
+                            re_ask=[{"seconds": 3.0}, {"seconds": 2.0}],
+                            queue_wait_s=0.0)
+    rep = _probe_here(tmp_path, guard_tree, vault,
+                      budget_ledger=tmp_path / "no-such-ledger.jsonl")
+    assert rep["refuse"] is False, rep["reason"]
+    assert rep["parallel_only_failures"] == two_in_one, rep
+    assert rep["retry_scope"] == "node", rep
+    assert re_asked[0] == two_in_one, re_asked
+    assert re_asked[1] == ["tests/test_guard.py"], re_asked
+    assert rep["parallel_retry"]["targets"] == 2, rep
+    assert rep["parallel_retry"]["files"] == 1, rep
+
+    row = V._guards_row(rep)
+    assert row["retry_scope"] == "node", row
+    assert row["parallel_retry"] == {"ran": 1, "failed": 0, "workers": 1,
+                                     "seconds": 3.0, "files": 1, "targets": 2}, row
+    assert row["parallel_retry_2"] == {"ran": 1, "failed": 0, "workers": 1,
+                                       "seconds": 2.0, "files": 1, "targets": 1}, row
+    assert row["parallel_retry"]["targets"] != row["parallel_retry"]["files"], (
+        "`targets` over `files` IS the node scope, stated a second time in the numbers a "
+        "cost question is asked in: a reader holding this row and no source sees 2 "
+        "arguments re-run over 1 file, not 2 whole files re-run twice")
+
+
+def test_a_probe_that_never_re_asked_leads_no_scope_marker():
+    """#5013 clause 3's absence half: a probe that did not re-ask says so by saying less.
+
+    `retry_scope` is set by the report only on the re-ask path (`agreement`'s
+    `report["retry_scope"]`) — the nodes above pin that on the report, and this one pins
+    the projection that must not invent it —
+    so a green parallel run — the overwhelmingly common row — must not grow the key. A
+    marker that were present everywhere would stop being the thing that distinguishes a
+    node-scoped re-ask from a file-scoped one from no re-ask at all, which is the only
+    reason to put it on the row.
+    """
+    green = V._guards_row({"state": "checked", "refuse": False, "seconds": 12.0,
+                           "budget": 300.0, "budget_origin": "fallback",
+                           "reason": "green against the vault as proposed",
+                           "candidate": {"ran": 5, "failed": [], "seconds": 11.0,
+                                         "files": 3, "workers": 4}})
+    assert "retry_scope" not in green, green
+    assert "parallel_retry" not in green and "parallel_retry_2" not in green, green
+    assert green["budget_origin"] == "fallback", green
+    assert "budget_clamped" not in green, green
+
+
+def test_a_real_landing_ledges_the_capped_grant_and_the_re_ask_scope(
+        tmp_path, vault, guard_tree, monkeypatch, probed):
+    """#5013 clause 5: the row APPENDED to the ledger, not the dict `land()` hands back.
+
+    `land()` projects the report once and then forgets it, so a key that reaches the
+    returned dict and not the file is precisely the failure this item is about: the re-ask
+    scope was set on every report that re-asked and reached no row, which is why the two
+    landings of 2026-12-08 after #5009 carry a re-ask that cannot say its scope. So this
+    node goes through a real `land()` with a real probe and then reads the promotions
+    ledger back off disk.
+
+    The budget the probe derives is CAPPED, which needs a ledger of drawn costs as the
+    derivation's input: a 724.7 s parallel draw and 111.1 s re-ask draws derive 1169.1 s
+    of need against the 900.0 s `PROBE_BUDGET_CEILING_S` grants, so the row has to carry
+    the 269.1 s the ceiling refused. Those are the figures #5013's triage read off the live
+    ledger on 2026-12-08; re-read hours later the same day the serial mean had drifted to
+    113.0 s and the derivation to 1176.7 s, which is the point — the grant stays pinned at
+    the ceiling while the need moves, and only the marker says which of the two a reader
+    is looking at. What this node pins is the fixture's arithmetic. The probe's OWN
+    children are stood in for at 200 s + 10 s + 10 s of charged clock, so the land spends
+    real seconds on git and the mirrors without waiting on a 900 s budget it does not need.
+    """
+    _disagreement_vault(vault)
+    _budget_runs(monkeypatch, parallel={"seconds": 200.0, "failed": [SEEN_A]},
+                 re_ask=[{"seconds": 10.0}, {"seconds": 10.0}],
+                 queue_wait_s=0.0, real_clock=True)
+    probed(guard_tree, vault,
+           budget_ledger=_budget_ledger(tmp_path, [_drawn_row(724.7, 111.1)],
+                                        name="capped.jsonl"))
+    before = len(_events("vault_land"))
+    out = V.land(["skills/foo/SKILL.md"], "#5013 the capped grant is on the row",
+                 item_id=None)
+    assert out["ok"], out
+    returned = out["guards"]
+    assert returned["budget_clamped"] is True, returned
+    assert returned["retry_scope"] == "node", returned
+
+    rows = _events("vault_land")
+    assert len(rows) == before + 1, "exactly one row, appended to the ledger"
+    row = rows[-1]["guards"]
+    assert rows[-1]["paths"] == ["skills/foo/SKILL.md"], rows[-1]
+    assert row["budget"] == VG.PROBE_BUDGET_CEILING_S == 900.0, row
+    assert row["budget_clamped"] is True, (
+        "the ceiling refused 269.1 s of the need this ledger measured, and the row has to say so")
+    assert row["budget_origin"] == "derived", row
+    assert "budget_source" not in row, row
+    assert row["retry_scope"] == "node", row
+    assert row["parallel_retry"]["targets"] == 1, row
+    assert row["parallel_retry"]["files"] == 1, row
+    assert row == returned, (
+        "the appended row and the dict `land()` hands back are one projection of one "
+        "report — which is the whole point of the clause: a key that reached the dict and "
+        "not the file is the defect this item is about, and `retry_scope` was exactly that "
+        "for every report that re-asked until #5013")
 
 
 def test_a_node_that_loses_one_serial_draw_and_wins_the_next_is_a_flake_not_a_refusal(
@@ -6244,10 +6423,21 @@ def _budget_runs(monkeypatch, *, parallel: dict, re_ask: list[dict] | None = Non
             base_calls["n"] += 1
         seconds = float(spec.get("seconds", 5.0))
         clock.advance(seconds)
+        # The two denominators `_run_selection` really reports, computed the way it
+        # computes them (#5013 clause 4). `targets` is the argument count it was handed
+        # and `files` the distinct files those arguments name, split through the
+        # producer's own `_failing_files` rather than a copy of the rule: a fake that
+        # said `files = len(files)` would report 2 files for the 2-node-over-1-file
+        # re-ask this helper stands in for, and every node reading `targets` off it would
+        # be reading the fake, not the code. An empty argument list keeps the old
+        # default, so a node standing in a whole-selection draw is unchanged.
+        args = list(files or [])
+        named = len(VG._failing_files(args)) if args else int(spec.get("files", 196))
+        targets = len(args) if args else int(spec.get("files", 196))
         return {"ran": int(spec.get("ran", 1)), "failed": list(spec.get("failed") or []),
                 "note": spec.get("note", ""), "excerpt": spec.get("excerpt", ""),
                 "seconds": seconds,
-                "files": len(files) if files else int(spec.get("files", 196)),
+                "files": named, "targets": targets,
                 "workers": int(spec.get("workers", workers))}
 
     def _slot(*args, **kw):
@@ -6920,12 +7110,19 @@ def test_the_row_of_every_2383_key_is_what_the_ledger_keeps():
             "reason": "the serial re-ask could not start inside the budget",
             "candidate": {"ran": 1, "failed": ids, "seconds": 296.4, "files": 196,
                           "workers": 8},
-            "unadjudicated": ids[:10], "unadjudicated_count": 12}
+            "unadjudicated": ids[:10], "unadjudicated_count": 12,
+            # Named on every report `agreement` writes, this branch included (#5013
+            # clause 2), so the fixture is shaped as a real one.
+            "budget_origin": "fallback"}
     row = V._guards_row(skip)
     assert row["unadjudicated"] == ids[:10], row
     assert row["unadjudicated_count"] == 12, row
     assert row["budget"] == 300.0 and row["seconds"] == 296.4, row
     assert row["budget_source"].startswith("fallback"), row
+    assert row["budget_origin"] == "fallback", row
+    assert "budget_clamped" not in row, (
+        "the standing default was never cut down by the ceiling; the marker means the "
+        "derivation asked for more than the ceiling would grant")
     assert row["candidate"]["failed"] == 12, "the count the row already carried stays"
 
     # A `checked` row whose draws attributed everything: no ids to claim, and every
@@ -6933,6 +7130,7 @@ def test_the_row_of_every_2383_key_is_what_the_ledger_keeps():
     # `parallel_retry: {ran: 0}` could not be told from a draw that timed out mid-run.
     checked = {"state": "checked", "refuse": False, "seconds": 264.0, "budget": 370.0,
                "budget_source": "measured from /ledger: parallel draw 290.0s",
+               "budget_origin": "derived",
                "reason": "green against the vault as proposed",
                "candidate": {"ran": 7070, "failed": [ids[0]], "seconds": 245.0,
                              "files": 196, "workers": 8},
@@ -6945,10 +7143,23 @@ def test_the_row_of_every_2383_key_is_what_the_ledger_keeps():
     row = V._guards_row(checked)
     assert "unadjudicated" not in row and "unadjudicated_count" not in row, row
     assert row["budget"] == 370.0, row
+    # #5013 clause 2 rewrote this node. It used to assert `budget_source` ABSENT on a
+    # derived budget and argue that the absence was the signal ("its absence is what says
+    # this budget was measured"). The distinction was right and the mechanism was not: a
+    # missing key is read as a gap for every other reason a key goes missing, so the row
+    # could not actually say what it meant. The origin now names the branch in one word on
+    # EVERY branch, which is the same statement and is machine readable; what stays absent
+    # is the derivation prose — ledger path, per-draw figures, arithmetic — which is
+    # detail the row does not need.
+    assert row["budget_origin"] == "derived", (
+        "a `budget` of exactly 300.0 has to be able to say it is the standing default "
+        "rather than a measurement that happened to land on 300.0 — and that works only "
+        "if the derived branch is named too, which is the half the fallback-only copy "
+        "left out")
     assert "budget_source" not in row, (
-        "only the fallback is carried: a `budget` of exactly 300.0 needs to say it is the "
-        "standing default rather than a measurement that happened to land on 300.0, and a "
-        "derived source is prose about rows the ledger already holds")
+        "the origin is on the row; the derivation prose is not")
+    assert "budget_clamped" not in row, (
+        "370.0 s derived against a 900.0 s ceiling: nothing was capped")
     for key, secs in (("parallel_retry", 7.5), ("parallel_retry_2", 6.25),
                       ("baseline", 3.5), ("baseline_2", 2.25)):
         assert row[key]["seconds"] == secs, (key, row[key])
@@ -7162,7 +7373,7 @@ def test_a_zero_test_proposed_draw_marks_the_heavy_rung_as_having_given_no_verdi
         tmp_path, monkeypatch, vault, guard_tree):
     """#3718 clause 3: `ran: 0` still never refuses, and now says so in its own key.
 
-    `vault_round.py:1969-1973` is a standing ruling — "A probe that cannot judge does NOT
+    `scripts/automod/vault_guards.py:468` is a standing ruling — "A probe that cannot judge does NOT
     refuse: it records why and proceeds … Silence is what is not allowed" — so this is a
     marker and not a block. It is also what that ruling was never honoured WITH: 85
     `vault_land` rows had committed with `state: skipped`, `candidate.ran: 0` and
@@ -7224,8 +7435,8 @@ def test_the_no_heavy_verdict_marker_reaches_the_land_row_and_the_land_result(
     One projection (`_guards_row`) feeds both, and this is a whole `land()`: the real
     guard path, the real vault commit, the real row on a real ledger, with only the pytest
     child stood in. The row is the shape the owed-check job scans with
-    `grep vault_land ~/.local/state/lloyd-automod/promotions.jsonl`; the dict is what
-    `agent_mcp/automod.py:954-950` serialises into the tool answer, and the JSON
+    `grep vault_land ~/.local/state/lloyd-automod/promotions.jsonl`; the dict is serialised into
+    the tool answer by `_vault_land_ok` (`agent_mcp/automod.py:257-261`), and the JSON
     round-trip below is only that dict's own shape — the hop through the real handler is
     crossed by
     `tests/test_automod_hardening.py::test_a_vault_land_answer_shows_the_agent_the_heavy_rung_ran_nothing`,
@@ -7494,11 +7705,11 @@ def test_a_land_over_a_probe_that_launched_no_draw_still_commits_and_marks_the_r
     hop this node still does not cross is the serialised tool answer, crossed by
     `tests/test_automod_hardening.py::test_a_vault_land_answer_shows_the_agent_the_heavy_rung_ran_nothing`.
 
-    What must NOT change is the other half of the clause: `ok: true` with a commit sha.
-    #3718's ruling forbids a refusal (`vault_round.py:1969-1973` — a probe that cannot
-    judge records why and proceeds), so the marker is a signal and never a block, and a
-    node that only proved the marker would hide the fact that this change could have
-    quietly turned 15 lands a day into errors.
+    #3718's standing rule (`scripts/automod/vault_guards.py:468` — a probe which cannot judge
+    does not `refuse` a land) forbids a refusal, so the marker is a signal and never a block:
+    the half that must NOT change is the other one, `ok: true` with a commit sha. A node that
+    only proved the marker would hide the fact that this change could have quietly turned 15
+    lands a day into errors.
     """
     from scripts.automod import state as ST
 
@@ -7608,9 +7819,28 @@ def test_a_row_that_ran_both_sides_carries_the_derived_budget_and_every_draw_cos
 
     assert rep["state"] == "checked" and rep["refuse"] is True, rep["reason"]
     assert row["budget"] == 370.0, row
+    # #5013 clause 2 rewrote this assertion at the end-to-end node that runs the real
+    # probe. It read `assert "budget_source" not in row` and argued the absence was the
+    # signal — "its absence is what says this budget was measured". That is the reading a
+    # missing key cannot carry: the same absence says the code did not write the field,
+    # which is what it had been saying on every row for the whole life of the ledger. The
+    # origin now names the branch that granted the figure on every branch, and it is
+    # pinned here off a report the probe really built, not a fixture.
+    assert rep["budget_origin"] == "derived", rep["budget_source"]
+    assert row["budget_origin"] == "derived", row
     assert "budget_source" not in row, (
-        "only the fallback is carried: a derived source is prose about rows the ledger "
-        "already holds, and its absence is what says this budget was measured")
+        "the origin is on the row; the derivation prose — ledger path, per-draw "
+        "figures, arithmetic — is the detail that stays off it")
+    assert "budget_clamped" not in row, (
+        "370.0 s derived against the 900.0 s ceiling: the ceiling did not bind, and a "
+        "marker written on every row would say otherwise")
+    # Clause 3 and 4 on the same real report: one node re-asked, so the first draw names
+    # that node id over the one file it lives in and the second names the file itself —
+    # `targets` 1 over `files` 1 both times, which is what a one-node re-ask looks like.
+    assert rep["retry_scope"] == "node", rep
+    assert row["retry_scope"] == "node", row
+    assert (row["parallel_retry"]["targets"], row["parallel_retry"]["files"]) == (1, 1)
+    assert (row["parallel_retry_2"]["targets"], row["parallel_retry_2"]["files"]) == (1, 1)
     # What `row["seconds"]` is on this clock: `_OffsetClock` adds each stood-in draw's
     # cost to the REAL clock rather than freezing time, so the figure is 318 s of charged
     # draw cost PLUS whatever the box actually spent preparing — two vault mirrors and a

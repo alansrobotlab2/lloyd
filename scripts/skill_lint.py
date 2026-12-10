@@ -4099,7 +4099,7 @@ def main() -> int:
 # `nightly-reflection-signals` went 156,329 -> 167,502 body chars in 48 hours across vault
 # commits 78357539e..f775c602b, authored `lloyd-nightly-reflection-config` and
 # `lloyd-nightly-reflection-knowledge-write`, and 0 of the promotions ledger's 85,295 rows
-# recorded it: the growth arm at `scripts/automod/vault_round.py:3019` binds only
+# recorded it: the growth arm at `scripts/automod/vault_round.py:3091` binds only
 # `vault_land`, and the other commit door, `scripts/util/vault-commit.sh`, never reads the
 # cap at all. So the spill question was argued instead of measured. Attribution comes from
 # the vault's own history, and a crossing is appended to a FILE, because stdout dies with
@@ -4107,7 +4107,7 @@ def main() -> int:
 # 2026-11-16 — the same reason `live_char_cap_census` refuses to quote that report.
 #
 # Two claims this block deliberately does NOT make. An AUTHOR does not name the route:
-# `_land` — not the `land()` wrapper — commits with the ambient identity (`vault_round.py:2508`),
+# `_land` — not the `land()` wrapper — commits with the ambient identity (`vault_round.py:2580`),
 # authored `alansrobotlab` like 3,040 other vault commits, which is why the row carries the
 # commit SUBJECT as well and a reader classifies from both. And this writes no ceiling:
 # `SKILL_BODY_CHAR_CAP` and `SKILL_CONTRACT_ENFORCE` are untouched, the growth arm is

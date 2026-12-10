@@ -1181,8 +1181,8 @@ def test_the_banned_skill_body_itself_carries_no_line_cite():
     assert "vault_round.py:237" not in text, (
         "the off-by-one cite is back: the CONTRACT_PATHS def is at 238 and 237 is a "
         "comment line")
-    assert "vault_round.py:2908" not in text, (
-        "the SKILL_BODY_CHAR_CAP cite went back to a line number, which is correct "
+    assert "vault_round.py:2980" not in text, (
+        "the `SKILL_BODY_CHAR_CAP` cite went back to a line number, which is correct "
         "today and wrong after any insertion above it")
     for symbol in REPOINTED_SYMBOLS:
         holders, reachable = _symbol_holders(skill.parent, body, symbol)

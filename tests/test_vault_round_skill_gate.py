@@ -954,7 +954,7 @@ def test_attribution_arrived_without_moving_the_cap_the_flag_or_the_growth_arm(
 
 # ── #4936: the refusal has to state the rule that makes a spill OPTIONAL ───────────
 #
-# The arm at `vault_round.py:3019` refuses a landing that GROWS an over-cap body, so a
+# The arm at `vault_round.py:3091` refuses a landing that GROWS an over-cap body, so a
 # skill already past 12,000 chars can still take a landing — the one that leaves the body
 # exactly as long as it is. Nothing in the text a fixer reads said so: the reason named
 # only the spill route, and `_char_cap_note` appended "the body has to shrink too" to that
@@ -962,10 +962,10 @@ def test_attribution_arrived_without_moving_the_cap_the_flag_or_the_growth_arm(
 # never asked to reach — which is the 29,513-char split of
 # `skills/retention-sweep/SKILL.md` that #4850's owed-check ruling REJECTED on
 # 2026-12-06 ("Keep skills/retention-sweep/SKILL.md frozen and byte-neutral-landable").
-# The arm's BEHAVIOUR is pinned by `test_contract_judges_growth_only` (:723) above and is
+# The arm's BEHAVIOUR is pinned by `test_contract_judges_growth_only` (:737) above and is
 # not this round's to move; what these nodes pin is that the WORDS match the behaviour.
 # Appended at the tail: nodes above are cited by line number, and
-# `tests/test_skill_lint_stale_prose.py:199` cites `vault_round.py:3019` by number too.
+# `tests/test_skill_lint_stale_prose.py:199` cites `vault_round.py:3091` by number too.
 
 
 def _grown_row(vault, tmp_path, monkeypatch, slug="grown-over-cap"):
@@ -1308,19 +1308,27 @@ def test_the_cross_arm_ships_log_only_and_its_ruling_is_its_own():
         "invites a flip on a hunch")
 
 
-#: What the door's cited lines hold, at `4dd96dd5`. A number, not a count: this
-#: file's line numbers are an interface, and the only way to know an edit kept
-#: them is to read the construct the pointer is supposed to name.
-_CITED_INTO_VAULT_ROUND = {1934: "raise VaultRoundError",
-                           2508: 'commit = _git("commit"',
-                           3019: "new_body > SKILL_BODY_CHAR_CAP"}
+#: What the door's cited lines hold. A number, not a count: this file's line
+#: numbers are an interface, and the only way to know an edit kept them is to read
+#: the construct the pointer is supposed to name. At `4dd96dd5` these were 1934 /
+#: 2508 / 3019; #5013's `guards` projection widening (four hunks inside `_guards_row`,
+#: +94 and -16 lines, so a net +72 entering below line 1489) moved
+#: them to :2006 / :2580 / :3091, and each number below was re-read from the text
+#: at the line, never computed. The same three numbers in `scripts/skill_lint.py`
+#: and `app/harness/protected_paths.py` mover comments moved with them, and the
+#: move is recorded in `tests/test_skill_lint_size.py::VAULT_ROUND_CITES_MOVED`.
+#: A diff that shifts one of these lines changes it HERE and in both mover comments,
+#: or the node below fails naming the line it found.
+_CITED_INTO_VAULT_ROUND = {2006: "raise VaultRoundError",
+                           2580: 'commit = _git("commit"',
+                           3091: "new_body > SKILL_BODY_CHAR_CAP"}
 
 
 def test_the_arm_sits_below_every_cited_line_and_above_the_cli_dispatch():
     """The arm's placement has two edges, and this round paid for both in full.
 
-    Below the last cited line: `skill_lint.py` and `protected_paths.py` point at
-    `vault_round.py:1934`, `:2508` and `:3019` by NUMBER, so an insertion above any
+    Below the last cited line: `skill_lint.py` and `protected_paths.py` point at lines 1934,
+    2508 and 3019 of `vault_round.py` by NUMBER, so an insertion above any
     of them leaves a pointer naming a different construct — that is the five-node
     `tests` rung failure that refused the FIRST #5015 round, and the three asserts
     here are what it would have given for a guard like this one.
@@ -1341,13 +1349,13 @@ def test_the_arm_sits_below_every_cited_line_and_above_the_cli_dispatch():
         assert construct in lines[n - 1], (
             f"vault_round.py:{n} now reads {lines[n - 1].strip()!r}, not {construct!r}: a "
             "number someone cited is now pointing somewhere else")
-    offset_to_3019 = sum(len(line) + 1 for line in lines[:3019])
+    offset_to_last_cited = sum(len(line) + 1 for line in lines[:3091])
     arm = src.index("SKILL_ACTIVATION_CROSS_ENFORCE = False")
     helpers = min(src.index("def _cross_inventory_rows"),
                   src.index("def _skill_activation_errors"))
     dispatch = src.index('if __name__ == "__main__":')
-    assert arm > offset_to_3019, (
-        "the arm moved above line 3019, the last line any note cites by number")
+    assert arm > offset_to_last_cited, (
+        "the arm moved above line 3091, the last line any note cites by number")
     assert helpers < dispatch, (
         "the arm's helpers are below the `__main__` dispatch, so the CLI route that "
         "imports this module runs validate() before they are bound — a NameError at "

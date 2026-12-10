@@ -1221,8 +1221,8 @@ def test_system_health_check_is_frozen_with_siblings_already_on_disk():
 # it could not say who put it there. `nightly-reflection-signals` grew 156,329 ->
 # 167,502 body chars in 48 hours across vault commits 78357539e..f775c602b, authored
 # `lloyd-nightly-reflection-config` and `lloyd-nightly-reflection-knowledge-write`, and
-# zero of the promotions ledger's 85,295 rows recorded it — the growth arm at
-# `scripts/automod/vault_round.py:2985` binds only `vault_land`, and the other commit
+# zero of the promotions ledger's 85,295 rows recorded it — the `SKILL_BODY_CHAR_CAP` growth
+# arm at `scripts/automod/vault_round.py:3091` binds only `vault_land`, and the other commit
 # door, `scripts/util/vault-commit.sh`, never reads the cap at all. So the spill
 # question was argued instead of measured, and the census — which runs nightly and at
 # every refusal — had no writer, no author and no delta.
@@ -1673,7 +1673,7 @@ def test_attribution_survives_a_vault_reached_through_a_symlink(tmp_path):
 # Two sentences in `### SIZE` — the section `scripts/automod/vault_round.py` points every
 # refused round at — described the growth arm as a shrinking order ("so that many bodies
 # accept only shrinkings", "a spilled skill stays frozen until its body shrinks too").
-# The arm binds GROWTH: `vault_round.py:3019` refuses a landing that lengthens an over-cap
+# The arm binds GROWTH: `vault_round.py:3091` refuses a landing that lengthens an over-cap
 # body, so the landing a frozen skill can still make is one that leaves its body exactly as
 # long as it is. A round that reads only this section restructures a 41,513-char file for a
 # figure nobody asked it to reach. Same section, and the same block's two drifted line
@@ -1758,11 +1758,13 @@ def test_the_growth_arm_cite_in_skill_lint_resolves_to_the_arm():
 def test_the_commit_identity_cite_names_the_function_that_actually_commits():
     """Clause 5: the ambient-identity cite names `_land` and lands on its commit call.
 
-    As filed the comment read "`land()` commits with the ambient identity
-    (`vault_round.py:2474`)" — two errors in one clause: `land()` is the wrapper at
-    `:3033`, the commit is inside `_land`, and `:2474` was a stderr print. Both halves are
-    pinned: the comment credits the function that owns the call, and the line it names
-    contains that call.
+    As filed the comment read "`land()` commits with the ambient identity", naming line 2546 —
+    two errors in one clause: `land()` is the wrapper (`vault_round.py` line 3123 today), the
+    commit is inside `_land`,
+    and the line it named was a stderr print. Both halves are pinned: the comment credits the
+    function that owns the call, and the line it names contains that call. The history wears no
+    cite syntax, per the convention above: those numbers describe lines this file itself moved,
+    and a pointer somebody would follow has to be one that still resolves.
     """
     hits = _lint_cite_lines("ambient identity")
     assert hits, "nothing in skill_lint.py cites the ambient identity any more: re-ground this node"
@@ -1792,18 +1794,32 @@ def test_the_commit_identity_cite_names_the_function_that_actually_commits():
 #: stderr print", in the node above — are history, not pointers, and are deliberately absent:
 #: a sweep that graded those would fail the first time a note honestly describes a line it
 #: moved, which teaches nobody to trust the suite.
+#: EVERY KEY IS A LINE OF `_DOOR_FILE`, AND THE MARGIN SAYS SO. These numbers are line numbers in
+#: `scripts/automod/vault_round.py` and nowhere else; the file named after each one is the door
+#: file, not a file the number belongs to. An earlier margin read "# skill_lint.py: the growth
+#: arm", which invited a reader to open `scripts/skill_lint.py` and look at its line 3091 — where
+#: they find `USAGE_WINDOW_DAYS = 30`, conclude the pointer is dead, and file the finding this
+#: table exists to prevent. `test_a_re_point_has_to_name_a_construct_and_a_bare_cite_an_owner`
+#: pins that the two files' 3091s really are different constructs, which is the whole reason the
+#: margin has to name the file the number is a line of.
 VAULT_ROUND_CITES = {
-    1934: "not a safe vault-relative path",   # protected_paths.py: the refusal of a non-relative path
-    2508: '_git("commit"',                    # skill_lint.py: where the commit actually happens
-    3019: "new_body > SKILL_BODY_CHAR_CAP",   # skill_lint.py: the growth arm
+    2006: "not a safe vault-relative path",   # door file: the raise of that refusal, in `_land`
+    2580: '_git("commit"',                    # door file: the commit itself, inside `_land`
+    3091: "new_body > SKILL_BODY_CHAR_CAP",   # door file: the growth-only body-size arm
 }
 
+#: The file whose line numbers are an interface — the one the two tables above are about, and
+#: the one a pointer into is registered against. Named because the sweep and the rules function
+#: both have to agree on it: the rules grade a door pointer by the REGISTERED construct (see
+#: `_pointer_problems`), which only makes sense if both sides mean the same file.
+_DOOR_FILE = "scripts/automod/vault_round.py"
+
 #: Mentions that are NOT pointers, matched by a fragment of the citing line, with why.
-#: `skill_lint.py:1085` names `vault_round.py:237` to illustrate that the cite was wrong the
+#: `skill_lint.py`'s comment names number 237 to illustrate that the cite was wrong the
 #: day it was written — 237 is `CONTRACT_PATHS`'s `#:` comment line and the def is at 238 — and
-#: grading it would pin a comment whose subject is that a number is dead. `#4962` clause 5 named
-#: `:237` alongside the two live cites as if it were a pointer to re-point; it is not one, and
-#: the census diff moved line 237 either way, so nothing was left behind. Recorded on the item.
+#: grading it would pin a comment whose subject is that a number is dead. #4962 clause 5 named
+#: that same number alongside the two live cites as if it were a pointer to re-point; it is not
+#: one, and the census diff moved line 237 either way, so nothing was left behind. Recorded there.
 VAULT_ROUND_CITES_NARRATIVE = {
     "was already wrong the day it was written":
         "an example of a dead cite, not a cite: it says in its own sentence that :237 is a "
@@ -1811,15 +1827,30 @@ VAULT_ROUND_CITES_NARRATIVE = {
 }
 
 #: Cites whose target a diff legitimately MOVED, as `{number: "why, and what it names now"}`.
-#: Empty today, and that is the whole pin: an insertion into this file leaves every pointer
-#: behind unless someone writes down that it did not.
+#: Not empty any more, and the reading of an entry is narrow: this table is consulted ONLY by
+#: `test_an_insertion_leaves_no_citation_into_vault_round_behind`, so an entry excuses the
+#: byte-shift comparison and nothing else — `test_every_live_citation_into_vault_round_resolves`
+#: still demands the named CONSTRUCT at that number on every run, which is the half that makes
+#: a pointer true. Keyed by the number a citing comment names NOW.
 #:
 #: The convention this enforces is the one #4962 followed — add at the foot of the file, and
 #: reach a dict literal inside a function with a `**` splat on an existing line — which is why
 #: the census advisory is the last block in `vault_round.py` and enters `_land` as two splats
 #: rather than as new key lines. A file that ~60 notes cite by number is a file whose line
-#: numbers are an interface.
-VAULT_ROUND_CITES_MOVED: dict[int, str] = {}
+#: numbers are an interface. #5013 is the first diff to break that convention rather than keep
+#: it: its projections live inside `_guards_row`, whose `def` sits at line 1443 and which runs to
+#: the next top-level `def` at line 1739, so the change could not be appended at the foot. Four
+#: hunks added 94 lines and removed 16 inside that function — a net 72 — so every cited line
+#: below it moved down by exactly 72. The alternative was to put the row's new keys somewhere
+#: they are not read, so the three pointers were re-pointed to the constructs they name and
+#: recorded here.
+VAULT_ROUND_CITES_MOVED: dict[int, str] = {
+    2006: "was :1934 until #5013 inserted 72 lines into `_guards_row`; names the raise of "
+          "`not a safe vault-relative path`",
+    2580: "was :2508 for the same reason; names the `_git(\"commit\", …)` inside `_land`",
+    3091: "was :3019 for the same reason; names the growth arm "
+          "`new_body > SKILL_BODY_CHAR_CAP`",
+}
 
 _CITING_FILES = ("scripts/skill_lint.py", "app/harness/protected_paths.py")
 
@@ -1881,11 +1912,31 @@ def test_every_live_citation_into_vault_round_resolves():
             "say the target of is a pointer nobody can keep.")
         construct = VAULT_ROUND_CITES[n]
         target = _vault_round_line(n)
-        assert construct in target, (
+        assert _span_holds(target, construct), (
             f"{rel} cites {construct!r} at vault_round.py:{n}, which reads "
             f"{target.strip()!r}. Re-point the cite to the line that holds the construct — "
             "in this checkout that is `git grep -nF` for the construct, not arithmetic on "
             "the old number.")
+
+
+def test_every_registered_vault_round_construct_still_names_its_line():
+    """The sweep trusts the table for a registered cite, so the table is graded on its own.
+
+    `test_every_live_citation_into_vault_round_resolves` proves the construct only for the numbers
+    it FINDS inside `_CITING_FILES`. A row registered for a cite made anywhere else — a test
+    module's comment, a worker script — would be the thing `_pointer_problems` demands of a
+    pointer while nothing checked the row itself. This walks every entry and demands its claim at
+    its number, with no question asked about who cites it: a stale row would otherwise turn a dead
+    cite green, which is exactly the failure this whole file exists to prevent.
+    """
+    assert VAULT_ROUND_CITES, "the rails table is empty: re-ground it"
+    for n, construct in sorted(VAULT_ROUND_CITES.items()):
+        target = _vault_round_line(n)
+        assert _span_holds(target, construct), (
+            f"VAULT_ROUND_CITES[{n}] claims {construct!r}, but line {n} reads "
+            f"{target.strip()!r}. The sweep grades a registered cite by this row, so a stale row "
+            "makes a dead cite read as verified — re-point the row with `git grep -nF` for the "
+            "construct, never by arithmetic on the old number.")
 
 
 def test_an_insertion_leaves_no_citation_into_vault_round_behind():
@@ -1893,7 +1944,9 @@ def test_an_insertion_leaves_no_citation_into_vault_round_behind():
 
     Compares each cited line with the same line number in `HEAD`'s copy. Equal means the diff
     added nothing above it; unequal means a pointer now names a different construct and someone
-    has to say so in `VAULT_ROUND_CITES_MOVED`, which is empty until they do. The comparison is
+    has to say so in `VAULT_ROUND_CITES_MOVED`, which #5013 is the first diff to fill and which
+    excuses this byte-shift comparison only — the node above still checks the construct on every
+    number in the table, moved or not. The comparison is
     against `HEAD`, so on a clean checkout with no pending change to either file the node is a
     tautology — which is fine and intended: it is the diff that is being watched, and an
     unchanged tree is exactly the case where nothing needs watching.
@@ -1913,3 +1966,724 @@ def test_an_insertion_leaves_no_citation_into_vault_round_behind():
             f"holds {_vault_round_line(n).strip()!r}. Either move the addition below the cited "
             "lines (the convention: append at the foot, and enter an existing dict literal "
             "with a `**` splat), or record the move in VAULT_ROUND_CITES_MOVED with why.")
+
+
+# ── #5013: the sweep, widened to every pointer a DIFF AUTHORS ────────────────
+#
+# `test_an_insertion_leaves_no_citation_into_vault_round_behind` compares ONE line per cite,
+# single-number form only, and only for the two modules in `_CITING_FILES`. SM_20261208_191612
+# answered its +72 shift with an arithmetic re-point (`1934 + 72 == 2006`) and passed that
+# check on all three pointers, while the numbers it wrote into other files' comments landed on
+# blank lines and on a `"""`. The re-point was green because the graded surface was narrower
+# than the claim it was grading, so the round discovered its own dead cites by hand, one
+# reviewer pass at a time. What the sweep now reads is every `file.py:N` and `file.py:N-M`
+# pointer on every line the pending diff adds — which includes ranges, prose comments, and the
+# citing file the pointer was written in — and each one has to resolve, be non-blank, and hold
+# the construct its own claim names.
+
+#: Identifier-ish tokens inside backticks in a claim, with which ones are NOT a construct.
+import re
+
+#: An identifier-ish token inside backticks, e.g. `agreement()`, `SKILL_BODY_CHAR_CAP`, `land`.
+_CODE_WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_]{3,}(?:\(\))?")
+#: Tokens that name a file or an extension rather than a construct in one.
+_NOT_A_CONSTRUCT = re.compile(r"^(?:py|md|json|yaml|yml|sql|sh|ts|tsx|txt)$")
+_DIFF_POINTER = re.compile(
+    r"(?P<file>[A-Za-z0-9_./-]+\.py):(?P<start>\d{2,5})(?:\s*[-\u2013]\s*(?P<end>\d{2,5}))?(?!\d)")
+_BARE_POINTER = re.compile(r"(?<!@[\w/:-]):(?P<start>\d{2,5})(?:\s*[-\u2013]\s*(?P<end>\d{2,5}))?(?!\d)")
+#: A file named WITH its construct on the tail — `scripts/automod/vault_round.py::_land` — is a
+#: file mention like any other, and a bare `:N` after it is that file's pointer. `_DIFF_POINTER`
+#: cannot see it (it needs digits right after the colon, and here comes a second colon), which is
+#: how a bare `:2608` inheriting its file from exactly this form reached the sweep ungraded and
+#: stayed green while it named an unrelated dict key (SM_20261210_100055 review, clause 5).
+_QUALIFIED_OWNER = re.compile(r"(?P<file>[A-Za-z0-9_./-]+\.py)::[\w.\[\]()]+")
+
+#: How close a backticked construct has to sit to a pointer to count as WHAT IT NAMES. A comment
+#: listing dict keys two clauses away from a `def` cite is not claiming the def line holds one.
+_CONSTRUCT_PROXIMITY = 90
+
+#: How many lines a bare `file.py:N` claims. The review of SM_20261210_072020 measured the hole:
+#: the caller set `hi` to the target's line count, so a single-number cite spanned to end-of-file
+#: and 13 of the 31 construct-bearing pointers in that diff passed the construct rule on text
+#: hundreds of lines below the number — including two that were dead (a `SKILL_BODY_CHAR_CAP`
+#: cite landing on an unrelated statement). The blank-line rule was equally inert: line 3,000
+#: "is blank" only if nothing below it has text, which is never. Both rules were written for the
+#: claim a bare number actually makes — THIS line, plus the wrap of the statement on it — so
+#: that is what is graded: the cited line and `_SINGLE_CITE_WINDOW - 1` below. Six covers the
+#: continuation of a `def (` signature, a dict literal's opening entries, and a line-continued
+#: `if`, which is every legitimate shape; a pointer that means a region has to say so with an
+#: explicit `N-M`, which is also the form that tells the next reader how much to read.
+_SINGLE_CITE_WINDOW = 6
+
+
+def _span_for(tgt_lines: list[str], start: int, end: "int | None") -> str:
+    """The text a pointer claims: `start` through `end`, or `start` plus the window for a bare `:N`.
+
+    The single-number arm is the whole point of this function and is what the sweep's caller
+    calls, so the refusal test goes through the same default rather than through a hand-set `hi`
+    that lets the caller drift back to end-of-file unnoticed.
+    """
+    hi = (min(len(tgt_lines), start + _SINGLE_CITE_WINDOW - 1)
+          if end is None else end)
+    return "\n".join(tgt_lines[start - 1:max(start, hi)])
+
+
+def _diff_base() -> "str | None":
+    """The commit the pending change is against, or None when there is no pending change.
+
+    `main` is the base a round is graded against; once the round is merged the merge-base IS the
+    head and there is no authored diff to read, exactly the vacuous case the byte-shift node
+    documents above.
+    """
+    import subprocess
+    head = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"],
+                          capture_output=True, text=True).stdout.strip()
+    mb = subprocess.run(["git", "-C", str(ROOT), "merge-base", "HEAD", "main"],
+                        capture_output=True, text=True)
+    base = mb.stdout.strip() if mb.returncode == 0 else ""
+    return base if base and base != head else None
+
+
+def _diff_added_lines(base: str) -> list[tuple[str, int, str]]:
+    """(repo-relative file, new line number, text) for every line the diff against `base` adds.
+
+    Numbers come from the hunk header and advance only on lines that exist in the NEW file —
+    an addition or a context line — because a deleted line has no number in the file being read.
+    Everything outside a hunk body (`diff --git`, `index`, mode lines) is metadata and is
+    ignored, which is what makes the numbers land on the right source lines: an off-by-one here
+    silently grades the line next to the cite and calls it a pass.
+    """
+    import subprocess
+    diff = subprocess.run(["git", "-C", str(ROOT), "-c", "diff.noprefix=true", "diff", "-U0", base],
+                          capture_output=True, text=True).stdout
+    rel, newno, in_hunk, out = None, 0, False, []
+    for line in diff.split("\n"):
+        if line.startswith("diff --git"):
+            rel, in_hunk = None, False
+            continue
+        if line.startswith("+++ ") and rel is None:
+            rel = line[4:].strip().removeprefix("w/")
+            continue
+        if line.startswith("@@"):
+            m = re.search(r"\+(\d+)(?:,\d+)?", line)
+            newno, in_hunk = (int(m.group(1)) - 1 if m else 0), True
+            continue
+        if not in_hunk or rel is None:
+            continue
+        if line.startswith("+") and not line.startswith("+++"):
+            newno += 1
+            if rel.endswith(".py"):
+                out.append((rel, newno, line[1:]))
+        elif line.startswith(" ") or line.startswith("\\"):
+            newno += 1
+    return out
+
+
+_TARGET_INDEX: "dict[str, str] | None" = None
+
+
+def _resolve_target(tgt: str) -> "str | None":
+    """Repo-relative path for a cited file, whether the cite spells it whole or by basename.
+
+    "`scripts/automod/vault_round.py:2006`" and "`vault_round.py:2006`" are the same pointer, and
+    a comment picks whichever fits the line; an ambiguous basename resolves to nothing rather
+    than to a guess, and a name that is not in the tree at all is the dead-file case the caller
+    reports.
+    """
+    global _TARGET_INDEX
+    if "/" in tgt:
+        return tgt if (ROOT / tgt).is_file() else None
+    if _TARGET_INDEX is None:
+        import subprocess
+        listing = subprocess.run(["git", "-C", str(ROOT), "ls-files", "*.py"],
+                                 capture_output=True, text=True).stdout.split()
+        index: dict[str, str] = {}
+        for rel in listing:
+            index.setdefault(rel.rsplit("/", 1)[-1], rel)
+            index[rel.rsplit("/", 1)[-1]] = rel if index.get(
+                rel.rsplit("/", 1)[-1]) == rel else None  # ambiguous -> unresolvable
+        _TARGET_INDEX = index
+    return _TARGET_INDEX.get(tgt) or ((str(ROOT / tgt).split(str(ROOT) + "/")[-1])
+                                      if (ROOT / tgt).is_file() else None)
+
+
+#: The convention the sweep enforces is that HISTORY does not wear cite syntax: a number written
+#: as `file.py:N` is a pointer somebody will follow, so a comment describing a number a diff moved
+#: writes it as "1934, 2508, 3019" and never as cites. There is deliberately NO phrase list here
+#: excluding prose that merely mentions arithmetic: an exclusion keyed on wording is a hole as wide
+#: as the wording an author can invent, so the prose was rewritten instead — and an earlier
+#: revision of this line documented a two-phrase exclusion list that no code ever read, which is
+#: the same class of defect this file exists to refuse.
+
+
+def _pointers_with_claims(lines: list[str], i: int) -> list[tuple[str, int, "int | None", set[str]]]:
+    """(target file, start, end, constructs) for every line pointer made at line `i`.
+
+    Two forms are read: `file.py:N` / `file.py:N-M`, and a bare `:N` / `:N-M`, which inherits the
+    nearest preceding file named in the window — the form these comments actually use, where the
+    file is named once and the second pointer wraps onto the next line ("the cap at
+    `scripts/automod/vault_round.py:<N>` … a growth-only refusal (`:<M>`)"). A bare pointer with
+    no file before it in the window is skipped rather than guessed at: a `(:723)` meaning a line
+    of the VERY SAME file has to stay ungraded, because inventing a target for it would refuse
+    comments that name no foreign file at all. The construct set is what the claim says the
+    pointer names: a backticked identifier within `_CONSTRUCT_PROXIMITY` characters of the number,
+    read across a three-line window because the qualification of a cite is usually the next line of
+    the same comment — the same window `VAULT_ROUND_CITES_NARRATIVE` uses.
+    """
+    # Pointers are read on the citing line alone — a pointer written two lines down is that
+    # line's claim, not this one's. The CONSTRUCT window is three lines CENTRED on it, because the
+    # named construct sits before the number on the line above ("the cap `SKILL_BODY_CHAR_CAP`"
+    # then "is at the file, number 2980") as often as it sits after it on the line below;
+    # `_nearby_constructs` then trims to the characters around the pointer, so centring widens
+    # what is reachable without demanding anything further away than that radius.
+    lo, hi = max(0, i - 1), min(len(lines), i + 2)
+    window = "\n".join(lines[lo:hi])
+    lead = sum(len(x) + 1 for x in lines[lo:i])
+    here = lines[i]
+    out = []
+    for m in _DIFF_POINTER.finditer(here):
+        out.append((m.group("file"), int(m.group("start")),
+                    int(m.group("end")) if m.group("end") else None,
+                    _nearby_constructs(window, lead + m.start(), lead + m.end())))
+    # Explicit cites in WINDOW coordinates: the inheritance source, and the set of spans a bare
+    # match must not be double-counted against. Whole spans, not just starts — a number already
+    # carried by an explicit pointer is that pointer's own, and the colon inside it is exactly what
+    # `_BARE_POINTER` matches as well. A file named as `path.py::construct` joins the same list:
+    # it names the same file, and the bare pointer after it has the same owner it would have had
+    # the author written the path without the construct tail. Sorted by position, because
+    # `prior[-1]` promises the NEAREST preceding file and the two forms interleave.
+    named = [(m.start(), m.end(), m.group("file"))
+             for m in _DIFF_POINTER.finditer(window)]
+    named += [(m.start(), m.end(), m.group("file"))
+              for m in _QUALIFIED_OWNER.finditer(window)]
+    named.sort(key=lambda t: t[0])
+    for m in _BARE_POINTER.finditer(here):
+        at = lead + m.start()
+        if any(s <= at < e for s, e, _ in named):
+            continue
+        before = here[max(0, m.start() - 3):m.start()]
+        if before.endswith("@"):
+            continue
+        prior = [f for s, _e, f in named if s < at]
+        if not prior:
+            continue
+        out.append((prior[-1], int(m.group("start")),
+                    int(m.group("end")) if m.group("end") else None,
+                    _nearby_constructs(window, at, lead + m.end())))
+    return out
+
+
+def _nearby_constructs(window: str, lo: int, hi: int) -> set[str]:
+    """Backticked identifiers close enough to the pointer to be what the claim says it names.
+
+    Spans are harvested from the WHOLE window and then filtered by distance; the window is not
+    sliced first. `re.findall` pairs backticks from wherever its text starts, so a 90-character
+    slice that begins INSIDE one span pairs that span's closing tick with the next opener and
+    harvests whatever ordinary prose lies between them — which is how `RAISED`, `nothing`,
+    `staged` and `those` came to be demanded of a `VaultRoundError` raise site while
+    `VaultRoundError` itself, the actual claim two characters away, was swallowed by the
+    mispairing (SM_20261210_072020, `scripts/automod/witness.py:945`). Aligned harvesting keeps
+    the radius the same and makes it measure the SPAN's distance from the number, so the set is
+    what the comment backticked, not what happened to sit between two ticks.
+    """
+    out = set()
+    for m in re.finditer(r"`([^`\n]{1,80})`", window):
+        # A code span never runs across a newline, so `[^`\n]` is both what a span is and the
+        # guard against pairing an opener on one comment line with a closer three lines down.
+        if m.end() < lo - _CONSTRUCT_PROXIMITY or m.start() > hi + _CONSTRUCT_PROXIMITY:
+            continue
+        raw = m.group(1)
+        # A span of the form `pkg/mod.py::construct` is the exception to the path rule below and
+        # has to be read BEFORE it: the segment after the `::` is an identifier somebody can hold,
+        # and it is precisely what the claim says lives at the number. Dropping the span whole for
+        # its leading path is the second half of how a dead bare cite passed — the file was
+        # inherited (see `_QUALIFIED_OWNER`) but no construct was demanded of the span, so a
+        # pointer naming `_bench_card_assertion_errors` was vouched for by any non-blank line
+        # (SM_20261210_100055 review, clause 5). The path segments stay dropped.
+        qualified = re.fullmatch(r"[\w/.-]+\.py::([\w.\[\]()]+)", raw)
+        if qualified:
+            for word in _CODE_WORD.findall(qualified.group(1)):
+                word = word.rstrip("()")
+                if not _NOT_A_CONSTRUCT.match(word):
+                    out.add(word)
+            continue
+        # A span with a slash in it is a PATH or a command, not a construct: the segments of a
+        # path are not identifiers anything can hold. Without this the sweep demanded `automod`,
+        # `state`, `local`, `lloyd`, `promotions` and `jsonl` of a cited line — harvested from a
+        # span that quoted `grep vault_land ~/.local/state/lloyd-automod/promotions.jsonl` — and
+        # then `automod` matched any line mentioning the package, which is how a dead cite into
+        # `agent_mcp/automod.py` passed the rule the round it was edited (SM_20261210_084056
+        # review, clause 5). Dropping the span, rather than stripping the file suffix, is the
+        # point: a command's words are prose about some other file, and prose about another file
+        # cannot be a claim about the line this number names.
+        if "/" in raw or raw.startswith("~"):
+            continue
+        # A code span naming a FILE is the pointer itself, not what it names: without this the
+        # path segments of the cite would be demanded of the cited line. The extension list is
+        # the store formats a vault repo carries too, not just source: `promotions.jsonl` is a
+        # path, and until it was recognised as one its stem was a demanded construct.
+        span = re.sub(r"[\w./-]+\.(?:py|md|json|jsonl|ya?ml|sh|ts|tsx|txt|log|db|sqlite3?|csv|"
+                      r"html?|ini|toml|lock)\b", " ", raw)
+        for word in _CODE_WORD.findall(span):
+            word = word.rstrip("()")
+            if _NOT_A_CONSTRUCT.match(word):
+                continue
+            out.add(word)
+    return out
+
+
+def _diff_moved_cites(base: str) -> "dict[tuple[str, str], set[int]]":
+    """{(citing file, cited file): the line numbers IT CITED before this diff}.
+
+    The deleted side of the same hunks, so a pointer can be recognised as MOVED rather than merely
+    present: a number that survives unchanged in a re-wrapped comment is not a re-point, and a
+    number that appears only in the new file is one. Read with `-U0` like the additions, so a
+    pointer's number and nothing else is what distinguishes the two cases.
+    """
+    import subprocess
+    diff = subprocess.run(["git", "-C", str(ROOT), "-c", "diff.noprefix=true", "diff", "-U0", base],
+                          capture_output=True, text=True).stdout
+    rel: "str | None" = None
+    out: "dict[tuple[str, str], set[int]]" = {}
+    for line in diff.split("\n"):
+        if line.startswith("diff --git"):
+            rel = None
+            continue
+        if line.startswith("--- "):
+            rel = line[4:].strip().removeprefix("a/")
+            continue
+        if rel is None or not rel.endswith(".py"):
+            continue
+        if line.startswith("-") and not line.startswith("---"):
+            for tgt, start, _end, _c in _pointers_with_claims([line[1:]], 0):
+                out.setdefault((rel, _resolve_target(tgt) or tgt), set()).add(start)
+    return out
+
+
+def _span_holds(span: str, construct: str) -> bool:
+    """Does the span contain the construct AS A TOKEN. Substring containment is not containment.
+
+    `c in span` let `automod` vouch for any line mentioning `agent_mcp/automod.py`, and let
+    `land` vouch for `landing_clauses` — so a cite could be rescued by a word that was merely a
+    prefix of something else on the line. The SM_20261210_084056 review measured that hole: it is
+    what kept a dead cite green — the cite named lines 950 to 954 of `agent_mcp/automod.py`, which
+    at this HEAD is the `automod_gate_wait` Tool description, while the answer it was written to
+    point at is a `json.dumps` return elsewhere in that file. A number describing where a cite USED
+    TO point is written as prose, never as a pointer — the convention this file enforces, applied
+    to its own history, because a superseded location in cite syntax is a pointer somebody follows
+    and the sweep cannot refuse it: the target file exists and the lines are in range.
+    Identifiers are the units a line holds, so the match is bounded on identifier characters —
+    which still admits a multi-word claim like `not a safe vault-relative path` and a claim
+    carrying punctuation like `_git("commit"`, neither of which is a token.
+    """
+    return re.search(r"(?<![\w])" + re.escape(construct) + r"(?![\w])", span) is not None
+
+
+def _defines(span_line: str, construct: str) -> bool:
+    """Is this line the DEFINITION of `construct` — not a line that merely mentions it.
+
+    A `def`/`class` line is the only line that says where a construct BEGINS, which is what makes
+    it the difference between "this number names that construct" and "this number sits above that
+    construct". Test nodes are `def`s, so a cite naming a node has to land on its `def` line or
+    inside its body — nowhere else.
+    """
+    return re.match(r"^\s*(?:async\s+)?(?:def|class)\s+" + re.escape(construct) + r"\b",
+                    span_line) is not None
+
+
+def _pointer_problems(where: str, tgt: str, start: int, end: int, span: str,
+                      constructs: set[str], door: bool,
+                      repoint: bool = False) -> list[str]:
+    """Why one pointer is not a pointer: six mechanical rules and one bookkeeping rule.
+
+    Kept apart from reading the tree so each rule is testable against a synthetic cite — the
+    rules are the point of this node, and a node that only ever sees good cites proves nothing.
+
+    `repoint` says this diff MOVED the number (the same file cited a different number on a line
+    it deleted). Such a pointer has to carry a claim the new line holds, even one the plain
+    construct rule would skip for want of a backtick: an untouched "see foo.py line 12" comment can
+    afford to be vague about what is there because nobody just changed it, while a number that
+    was just re-typed is the exact artefact this file was written to refuse — SM_20261210_084056
+    review clause 2, a pointer edited by the round with nothing left to vouch for it, passed
+    because harvest dropped path-shaped spans and no claim was therefore demanded. A RE-POINT with
+    no claim is refused not because vagueness is rude but because the claim is the only evidence
+    that the new number was CHOSEN rather than incremented, and the sweep cannot read intent.
+
+    `span` is the text the pointer claims, from `_span_for` — the window for a bare `:N`, the
+    named region for `:N-M` — and `end` is the pointer's own declared end (`== start` for the
+    bare form), which is what the backwards and blank messages echo. Both have to come from the
+    caller's real computation: a `hi` wider than the claim (the end-of-file default this node
+    used until SM_20261210_072020's review) makes the blank rule and the construct rule speak
+    about lines the pointer never named.
+
+    `door` asks for the bookkeeping rule — the number has to be in `VAULT_ROUND_CITES` or
+    `VAULT_ROUND_CITES_MOVED` — and it is asked only of the two modules the citation rails
+    already own (`_CITING_FILES`), where a moved number is a rail contract. A test file's
+    comment pointing into the door file is graded by the mechanical rules like any other cite:
+    it has to resolve and hold what it says, but it is not required to be registered, because
+    demanding a table entry per comment would push authors to delete the number rather than
+    check it, and a checked comment with no number is exactly as useful to the reader.
+    """
+    bad = []
+    span_lines = span.splitlines() or [""]
+    if tgt == _DOOR_FILE and start in VAULT_ROUND_CITES:
+        # A REGISTERED door pointer is graded against what the table says it names, not against
+        # whatever the proximity heuristic collected. The heuristic reads the three comment lines
+        # around a cite, and a cite's neighbourhood routinely backticks the subject of the
+        # SENTENCE rather than of the number — `automod_vault_land` names the tool whose route is
+        # being described in `protected_paths.py:1539-1540`, while the number names the raise that
+        # rejects a non-relative path. Demanding the tool name on the raise's line is a false
+        # positive, and a false positive on a cite is worse than no rule: it teaches the author to
+        # delete the number. The table is the authored claim, it is shorter than the heuristic's
+        # guess, and `test_every_registered_vault_round_construct_still_names_its_line` proves
+        # every entry in it against the file on every run — so trusting it trusts something that
+        # is itself checked, which the prose in a comment is not.
+        constructs = {VAULT_ROUND_CITES[start]}
+    if start > end:
+        bad.append(f"{where} cites {tgt}:{start}-{end}, a range that runs backwards")
+    # The number has to land on text. For a range the claim is the region, so text anywhere in it
+    # is enough; for a bare `:N` the claim is the LINE, so a blank cited line is a dead pointer
+    # even when the window below it is full of code — which is exactly why the blank rule cannot
+    # be "the span is empty" once the span is a window: the arithmetic re-point that motivated
+    # this file landed on a blank line with the intended code two lines under it, and a
+    # window-shaped blank rule would have passed it.
+    if not span.strip() or (end == start and not span_lines[0].strip()):
+        bad.append(f"{where} cites {tgt}:{start}{'-' + str(end) if end > start else ''}, "
+                   "which is blank")
+    if door and not (start in VAULT_ROUND_CITES or start in VAULT_ROUND_CITES_MOVED):
+        bad.append(
+            f"{where} points into the door file at {tgt}:{start} unrecorded — add the number and "
+            "its construct to VAULT_ROUND_CITES, or the move to VAULT_ROUND_CITES_MOVED with why")
+    if repoint and not constructs:
+        bad.append(
+            f"{where} re-points a pointer into {tgt} to :{start} while naming NO construct at "
+            "all — a number that just moved has to say what lives there, or the move is "
+            "arithmetic (the shape this file exists to refuse)")
+    if constructs:
+        if not any(_span_holds(span, c) for c in constructs):
+            bad.append(
+                f"{where} cites {tgt}:{start} as naming one of {sorted(constructs)}, and that span "
+                f"reads {span.strip()[:160]!r} — re-point to the line holding the construct, "
+                "`git grep -nF`, not arithmetic on the old number")
+        # The two rules above are both asked only of a number the CITED LINE itself claims nothing
+        # for. A comment that carries two cites and names two constructs — `SKILL_BODY_CHAR_CAP` at
+        # `scripts/automod/vault_round.py:2980` and `_skill_desc_and_body` two clauses later — puts
+        # both constructs into the proximity set of BOTH numbers and no reader can say which number
+        # owns which, so the honest question is whether the cited line is orphaned at all: where it
+        # holds one of the named constructs the number is doing its job, and another construct's
+        # definition falling inside the window is the heuristic's ambiguity, not a dead pointer.
+        # Refusing that teaches the author to delete the cite, which this file has already learned
+        # is the wrong lesson.
+        if not any(_span_holds(span_lines[0], c) for c in constructs):
+            for c in sorted(constructs):
+                # A claim whose ONLY mentions inside the span are definition lines BELOW the number
+                # is a pointer that reads true by accident. `_span_for` gives a single-number cite a
+                # `_SINGLE_CITE_WINDOW`-line reach — deliberately wide enough for a wrapped
+                # signature, a dict literal's opening entries and a line-continued `if` — and a
+                # `def` a few lines under a stray number sits inside exactly that reach, so the rule
+                # above is satisfied by a NEIGHBOUR's def line while the cited line belongs to
+                # whatever construct precedes it. That is the shape SM_20261210_100055's review
+                # counted twice: a node cite whose number sat four lines into the previous test's
+                # body, and a range cite onto a superseded location. A cite INTO a body stays
+                # legitimate — the construct is then on the cited line itself — so this asks the
+                # narrow question of whether EVERY mention in the span is a definition under the
+                # number.
+                hits = [i for i, ln in enumerate(span_lines) if _span_holds(ln, c)]
+                below = [i for i in hits if i and _defines(span_lines[i], c)]
+                if hits and len(below) == len(hits):
+                    bad.append(
+                        f"{where} cites {tgt}:{start} as naming {c}, but the only mentions of {c} "
+                        f"in that span are its own definition lines, starting at "
+                        f"{tgt}:{start + below[0]} — the window reaches the definition, the cited "
+                        "line does not belong to it. Point at the definition "
+                        f"({tgt}:{start + below[0]}) or at a line inside the body, not above it")
+    return bad
+
+
+def test_every_line_pointer_a_diff_authors_resolves_and_names_its_construct():
+    """#5013 clause 5's runnable form: the cites THIS diff writes are graded, not just copied.
+
+    The two nodes above read single `:N` cites out of two named modules, which is what let
+    SM_20261208_191612 answer a +72 shift with arithmetic (`1934 + 72 == 2006`) and stay green
+    while the numbers it typed into other files' comments landed on blank lines, on a closed
+    docstring, and on an unrelated dict key. This reads every `file.py:N` and `file.py:N-M`
+    pointer — bare `:N`
+    included, which is the form the stale growth-arm cite uses — on every line the pending diff
+    adds, anywhere in the tree, and grades all of them: the file exists, the number is inside it
+    and the range is ascending, the span is not blank, the construct the claim names is in the
+    span, and a pointer into the door file is registered. Every problem is reported at once,
+    because a round that moved cites needs the whole list, not the first one.
+    """
+    base = _diff_base()
+    if base is None:
+        # Merged, or nothing pending against `main`: the vacuous case the byte-shift node above
+        # documents. Prove the reader still reads before saying so.
+        assert _diff_added_lines("HEAD~1"), "the diff reader itself is broken"
+        return
+    added = _diff_added_lines(base)
+    assert added, f"{base[:9]}..HEAD is an empty diff to read: re-ground this node"
+    # Pointers this diff DELETED, per (citing file, cited file): the base for the re-point rule.
+    # A number the diff changed is a claim the author re-made and has to carry its construct; a
+    # number merely carried along by a re-wrapped comment is not, which is why the comparison is
+    # per citing/cited pair rather than global.
+    moved = _diff_moved_cites(base)
+    cache: dict[str, list[str]] = {}
+    problems, door_cites = [], 0
+    for rel, lineno, _text in added:
+        src = cache.setdefault(rel, (ROOT / rel).read_text(encoding="utf-8").splitlines())
+        where = f"{rel}:{lineno}"
+        for tgt, start, end, constructs in _pointers_with_claims(src, lineno - 1):
+            resolved = _resolve_target(tgt)
+            if resolved is None:
+                problems.append(f"{where} cites {tgt}:{start}, which names no file in the tree")
+                continue
+            tgt = resolved
+            tgt_lines = cache.setdefault(tgt, (ROOT / tgt).read_text(
+                encoding="utf-8").splitlines())
+            n = len(tgt_lines)
+            if start > n:
+                problems.append(
+                    f"{where} cites {tgt}:{start} but the file is {n} lines — a number past the "
+                    "end is arithmetic, not a re-point")
+                continue
+            # The span a bare `:N` claims is the window, NOT the rest of the file. Grading to
+            # end-of-file made both the blank rule and the construct rule inert — the SM_20261210
+            # review counted 13 pointers that passed only because the construct sat somewhere
+            # below the number, two of them dead cites — so the caller has to compute the span the
+            # same way the refusal test does. `_span_for` is the only place that arithmetic lives.
+            span = _span_for(tgt_lines, start, end)
+            if tgt == _DOOR_FILE:
+                door_cites += 1
+            problems.extend(_pointer_problems(
+                where, tgt, start, end if end is not None else start, span, constructs,
+                door=(tgt == _DOOR_FILE and rel in _CITING_FILES),
+                repoint=(start not in moved.get((rel, tgt), set())
+                         and bool(moved.get((rel, tgt))))))
+    assert not problems, "\n".join(["", *problems])
+    assert door_cites, (
+        "no pointer into vault_round.py on an added line, so this node had nothing to grade — a "
+        "diff that moves the door's cites has to leave at least one re-pointed cite behind")
+
+
+def test_the_widened_sweep_refuses_the_cites_it_was_written_for():
+    """The rules are graded by the mistakes, not by their own green — and the SPAN is a rule.
+
+    Four mistakes, three of them the shapes the refused round actually authored: a number re-typed
+    by arithmetic onto a blank line, a range whose ends are swapped, and a bare `:N` in range but
+    naming a construct that lives far from it. The fourth is the mistake the review of
+    SM_20261210_072020 found in THIS node: it asserted the rules by feeding them spans it wrote by
+    hand, while the sweep's caller computed `hi` as the file's line count, so 13 of that diff's
+    31 construct-bearing pointers passed on text below the number and two were dead. A rules
+    function proven against hand-written spans grades the prose of the test, not the tree, so
+    every case here computes its span through `_span_for` — the same call the sweep makes — against
+    a real file, and the window is asserted to be `_SINGLE_CITE_WINDOW` lines and no more. Each
+    case has to come back as a problem; a rules function that returns [] for all four is a node
+    that grades nothing.
+    """
+    # The sweep reads SOURCE TEXT, so a fixture that spelled a cite in cite syntax would grade
+    # itself; the file name is composed here to keep this node's strings data about cites.
+    f = "".join(["x", "/", "y", ".", "py"])
+    blank_line, hi, lo = 30, 90, 20
+    lines = [f"# the refusal is raised at `{f}:{blank_line}`, and the cap at "
+             f"`{f}:{hi}-{lo}`", "l2", "l3"]
+    read = _pointers_with_claims(lines, 0)
+    assert [(q[0], q[1], q[2]) for q in read] == [(f, blank_line, None), (f, hi, lo)], read
+
+    # Every span below is measured by `_span_for` against the REAL target file, the way the
+    # sweep's caller measures it. Until SM_20261210_072020's review this node hand-wrote its
+    # spans — `"whatever\nhere"`, `"    import skill_lint"` — which graded the rules against a
+    # fixture the caller never produces while the caller's own default (end-of-file) went
+    # unexercised: the blank and construct rules could be inert in the sweep and this node still
+    # green. `graded` is the only way to reach the rules from here.
+    tgt = "scripts/automod/vault_round.py"
+    tgt_lines = (ROOT / tgt).read_text(encoding="utf-8").splitlines()
+    state = "scripts/automod/state.py"
+    state_lines = (ROOT / state).read_text(encoding="utf-8").splitlines()
+
+    def graded(lines: list[str], where: str, target: str, start: int, end: int,
+               constructs: set[str], door: bool) -> list[str]:
+        """One pointer, its span measured exactly as the sweep measures it."""
+        return _pointer_problems(where, target, start, end,
+                                 _span_for(lines, start, None if end == start else end),
+                                 constructs, door=door)
+
+    # 1. the arithmetic re-point: an in-range number on a blank line. The line is FOUND, not
+    #    assumed, so the case cannot rot into pointing at code that moved.
+    blank_at = next(i for i, t in enumerate(tgt_lines, 1) if not t.strip())
+    blank = graded(tgt_lines, "c.py:1", tgt, blank_at, blank_at, set(), False)
+    assert any("blank" in p for p in blank), f"line {blank_at} is not blank: {blank}"
+
+    # 2. the backwards range
+    backwards = graded(tgt_lines, "c.py:1", tgt, 2041, 1973, set(), False)
+    assert any("backwards" in p for p in backwards), backwards
+
+    # 3. in range, non-blank, wrong construct — the growth-arm cite that landed elsewhere. The
+    #    number is fixed a distance ABOVE the cap-check def so the construct sits below the
+    #    window by construction, and the line is asserted unregistered: a REGISTERED door line
+    #    would be graded by its table claim instead (see `_pointer_problems`), which is the
+    #    override this case must not be graded by.
+    cap_def = next(i for i, t in enumerate(tgt_lines, 1)
+                   if "new_body > SKILL_BODY_CHAR_CAP" in t)
+    far_above = cap_def - 3 * _SINGLE_CITE_WINDOW
+    assert tgt_lines[far_above - 1].strip(), f"fixture line {far_above} is blank, not a reach case"
+    assert far_above not in VAULT_ROUND_CITES and far_above not in VAULT_ROUND_CITES_MOVED, \
+        f"line {far_above} is registered, so the table claim would rescue this fixture"
+    distant = graded(tgt_lines, "c.py:1", tgt, far_above, far_above,
+                     {"SKILL_BODY_CHAR_CAP"}, False)
+    assert any("SKILL_BODY_CHAR_CAP" in p for p in distant), (
+        f"a construct {cap_def - far_above} lines below the number rescued the cite; the window "
+        f"reads {_span_for(tgt_lines, far_above, None)!r}")
+
+    # The same reach through a file that is NOT the door, so the registered-claim override is
+    # visibly not what refuses it: the cited line is found a fixed distance ABOVE the
+    # `vault_land_in_progress` def, so the construct sits below the window by construction and
+    # this cannot rot into an accidental pass if the def moves.
+    def_at = next(i for i, t in enumerate(state_lines, 1)
+                  if t.startswith("def vault_land_in_progress"))
+    above = def_at - 3 * _SINGLE_CITE_WINDOW
+    assert state_lines[above - 1].strip(), f"fixture line {above} is blank, not a reach case"
+    reached = graded(state_lines, "c.py:1", state, above, above, {"vault_land_in_progress"},
+                     False)
+    assert any("vault_land_in_progress" in p for p in reached), (
+        f"the window reached {def_at - above} lines past its own: "
+        f"{_span_for(state_lines, above, None)!r}")
+
+    # and an unregistered number into the door file is still asked for its registration
+    unrecorded = _pointer_problems("c.py:1", tgt, 2010, 2010, _span_for(tgt_lines, 2010, None),
+                                   set(), door=True)
+    assert any("unrecorded" in p for p in unrecorded), unrecorded
+
+    # 4. the rules are not just noise: a real bare cite of the construct it names, measured
+    #    through the same window, is accepted — and the window is the window, not the file.
+    wrong = {"SKILL_BODY_CHAR_CAP"}
+    good = graded(tgt_lines, "c.py:1", tgt, 3091, 3091, wrong, True)
+    assert not good, good
+    assert len(_span_for(tgt_lines, 3091, None).splitlines()) == _SINGLE_CITE_WINDOW, \
+        "the span a bare cite claims is not `_SINGLE_CITE_WINDOW` lines"
+    assert "SKILL_BODY_CHAR_CAP" not in _span_for(tgt_lines, 2006, None)
+    assert "SKILL_BODY_CHAR_CAP" in _span_for(tgt_lines, 3091, None)
+
+    assert _resolve_target("vault_round.py") == "scripts/automod/vault_round.py", (
+        "the short form of a cite has to resolve to the file it names")
+    assert _resolve_target("definitely/not/here.py") is None
+    assert _pointers_with_claims([f"# see `{f}:{blank_line}` for the vault-relative path rule",
+                                  "", ""], 0)[0][3] == set(), (
+        "a prose-only claim must not invent a construct to demand")
+
+
+def test_a_re_point_has_to_name_a_construct_and_a_bare_cite_an_owner():
+    """The two rules the review of SM_20261210_084056 found unexercised, each pinned to bite.
+
+    `repoint=True` is what the sweep passes for a number this diff CHANGED, and no node in the tree
+    ever set it — the rule refusing a re-typed number with no claim was asserted by its own name
+    and by nothing else. The owner rule for a bare pointer is the other half: that review counted
+    two dead pointers still standing in `tests/test_skill_tool_names.py`, left behind because a
+    bare pointer whose file sat on the line ABOVE was skipped outright, and the sweep reported a
+    clean 46 pointers over a diff that had half-repointed the sentence. Both halves here are
+    two-sided — the input that must refuse, and the same input with the flag or the owner restored,
+    which must not — because a rule that refuses everything passes the "it bites" test as loudly as
+    a rule that refuses the right thing.
+    """
+    tgt = _DOOR_FILE
+    tgt_lines = (ROOT / tgt).read_text(encoding="utf-8").splitlines()
+
+    # 1. the re-point rule. The line is found UNREGISTERED on purpose: a registered door line is
+    #    graded by its table claim (see `_pointer_problems`), which would hand back the very
+    #    construct this case exists to withhold.
+    unreg = next(n for n in range(1400, 1500)
+                 if tgt_lines[n - 1].strip() and n not in VAULT_ROUND_CITES
+                 and n not in VAULT_ROUND_CITES_MOVED)
+    span = _span_for(tgt_lines, unreg, None)
+    naked = _pointer_problems("c.py:1", tgt, unreg, unreg, span, set(), False, repoint=True)
+    assert any("NO construct" in p for p in naked), f"a re-point with no claim passed: {naked}"
+    assert not _pointer_problems("c.py:1", tgt, unreg, unreg, span, set(), False), (
+        "the same pointer with no re-point was refused as well: the rule is for refusing moved "
+        "numbers, not for refusing every cite — an author whose vague comment is refused deletes "
+        "the number, which is the outcome this file documents at length")
+    named = _pointer_problems("c.py:1", tgt, 3091, 3091, _span_for(tgt_lines, 3091, None),
+                              {"SKILL_BODY_CHAR_CAP"}, False, repoint=True)
+    assert not named, f"a re-point that names the construct on its own line was refused: {named}"
+
+    # 2. ownership. A bare pointer inherits the nearest preceding file in the window — that is how
+    #    the wrapped comment that hid the dead cites reads — while a bare pointer with no file
+    #    before it stays ungraded rather than being pinned to a foreign file. The target name is
+    #    composed because this node's own source is an added line: a real file name here would be
+    #    a pointer the sweep would grade, and a fixture that cites a live file tests the fixture.
+    door = "".join(["door", ".", "py"])
+    wrapped = [f"the cap at `{door}:20` refuses it, and the arm",
+               "at `:26` is the growth-only test", ""]
+    assert [(t, s, e) for t, s, e, _ in _pointers_with_claims(wrapped, 1)] == [(door, 26, None)], \
+        "a bare cite one line below its file was still orphaned, which is the exact hole"
+    same_line = [f"the cap at `{door}:20` and the arm at `:26` are one refuse", "", ""]
+    assert [(t, s, e) for t, s, e, _ in _pointers_with_claims(same_line, 0)] == \
+        [(door, 20, None), (door, 26, None)], "the same-line form of the claim regressed"
+    assert _pointers_with_claims(["pinned by `some_node` (:723) above", "and nothing else", ""],
+                                 0) == [], (
+        "a bare number meaning a line of its OWN file was adopted by a foreign one: it has to "
+        "stay ungraded, because inventing an owner refuses honest self-cites, and the fix an "
+        "author reaches for after a refusal is to delete the number")
+
+    # 3. the ambiguity the review of this round fell into, pinned so the next reader cannot. The
+    #    table margin used to read "# skill_lint.py: the growth arm" beside the door file's number
+    #    for it, and a reader who followed that into scripts/skill_lint.py found its line of the
+    #    same number to be a window-length constant and concluded the pointer was dead. The two
+    #    files' same-numbered lines are DIFFERENT constructs, which is exactly why a margin comment
+    #    on this table has to name the file the number is a line of: the number alone identifies
+    #    nothing, and the file that identifies it is `_DOOR_FILE`.
+    sibling = "scripts/skill_lint.py"
+    sib_lines = (ROOT / sibling).read_text(encoding="utf-8").splitlines()
+    assert "SKILL_BODY_CHAR_CAP" not in _span_for(sib_lines, 3091, None), (
+        "the sibling file now carries the growth construct at the same line number as the door "
+        "file, so the number alone no longer identifies which file a cite means and every comment "
+        "and table row has to say")
+    assert "SKILL_BODY_CHAR_CAP" in _span_for(tgt_lines, 3091, None), (
+        "the door file's line 3091 no longer holds the growth arm, so the table key that names it "
+        "is the dead pointer this file exists to catch")
+
+    # 4. a QUALIFIED owner — the same file spelled `path.py::construct` — both OWNS a following
+    #    bare pointer and states what that pointer claims. The review of SM_20261210_100055 found
+    #    a dead pointer that survived every earlier widening for exactly this reason: its file was
+    #    named with a construct tail, so `_DIFF_POINTER` (which needs digits after the colon) never
+    #    saw the owner and the bare `:2608` was skipped ungraded; and the span that named the
+    #    construct was dropped as path-shaped, so even with an owner nothing was demanded of the
+    #    line. Both halves are two-sided: a bare path span with no `::` still demands nothing, or
+    #    every mention of a module in prose would become a claim about some number's line.
+    qualified = [f"`{door}::_pick_frame` runs the same test (`:20`), and for the same", "", ""]
+    got = _pointers_with_claims(qualified, 0)
+    assert [(t, s, e) for t, s, e, _ in got] == [(door, 20, None)], (
+        f"a bare cite whose file is spelled `{door}::construct` was still orphaned: {got}")
+    assert got[0][3] == {"_pick_frame"}, (
+        f"the construct half of a `{door}::construct` span was dropped with its path, so the "
+        f"pointer had no claim to check: {got[0][3]}")
+    path_span = [f"the cap at `{door}:20` refuses it, and the arm at `:26` lives in `pkg/mod.py`",
+                 "", ""]
+    path_got = _pointers_with_claims(path_span, 0)
+    assert [(t, s, e) for t, s, e, _ in path_got] == [(door, 20, None), (door, 26, None)], path_got
+    assert path_got[1][3] == set(), (
+        "a path-shaped span with no `::` became a construct claim: the words of a path are prose "
+        f"about some other file and cannot vouch for this number's line: {path_got[1][3]}")
+
+    # 5. the DEFINITION rule: a pointer whose claim names a construct, where the only mentions of
+    #    it inside the span are that construct's own definition lines BELOW the number, is the
+    #    pointer that reads true on a neighbour's text. Found dynamically against the door file —
+    #    an UNREGISTERED `def` with text above it — so the fixture cannot rot if the file shifts.
+    def_name, def_at = next(
+        (re.match(r"def (\w+)", t).group(1), n)
+        for n, t in enumerate(tgt_lines, 1)
+        if re.match(r"def (\w+)", t) and n >= 3 and tgt_lines[n - 3].strip()
+        and n - 2 not in VAULT_ROUND_CITES and n - 2 not in VAULT_ROUND_CITES_MOVED)
+    above_def = _pointer_problems("c.py:1", tgt, def_at - 2, def_at - 2,
+                                  _span_for(tgt_lines, def_at - 2, None), {def_name}, False)
+    assert any("definition" in p for p in above_def), (
+        f"a cite two lines above the `def {def_name}` at {def_at} was accepted: {above_def}")
+    on_def = _pointer_problems("c.py:1", tgt, def_at, def_at, _span_for(tgt_lines, def_at, None),
+                              {def_name}, False)
+    assert not on_def, (
+        f"a cite on the `def {def_name}` line itself was refused: {on_def} — the rule is about "
+        "numbers ABOVE a definition, not about pointing at one")
+    region = _pointer_problems(
+        "c.py:1", tgt, def_at, def_at + 3, _span_for(tgt_lines, def_at, def_at + 3),
+        {def_name}, False)
+    assert not region, (
+        f"a range cite `{tgt}:{def_at}-{def_at + 3}` naming `def {def_name}` at its own start was "
+        f"refused: {region} — a region that begins at the definition is an honest extent")

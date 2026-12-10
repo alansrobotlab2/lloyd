@@ -1490,6 +1490,23 @@ def _guards_row(guards: dict) -> dict:
     that is the branch that changes how every other number reads — a `budget` of 300.0
     that was measured to be 300.0 and a 300.0 that is the standing default because the
     ledger held no draw that reported are different statements about the box.
+
+    What #5013 added is that same distinction as data rather than as prose, on every
+    branch. `budget_origin` names the branch that granted the budget — `caller`,
+    `fallback` or `derived` — and `budget_clamped` appears only when a derived grant was
+    cut down at `PROBE_BUDGET_CEILING_S`. The need is measured, not argued: all 24
+    guards-bearing `vault_land` rows in the trailing 4 MB of the live promotions ledger
+    read `budget: 900.0` and 0 carried a `budget_source`, a clamp marker or a `retry_scope`
+    (re-read 2026-12-10, across 42 draw blocks every one keyed `{ran, failed, seconds,
+    workers}`), while the derivation the same day asked for 1165.6 s — 703.2 s parallel + 4
+    x 115.6 s serial — against the 900.0 s granted: 265.6 s of measured need thrown away
+    on every land with nothing on the row to say so, and `state.py`'s docstring the only
+    place the clamp was written. The figure drifts with the rows the ledger holds (1176.7 s
+    on 2026-12-08); what does not is that every row reads the ceiling. `retry_scope`
+    (#5009's node-vs-file choice) and each re-ask block's `files` and `targets` join them
+    for the same reason: the probe had already computed all three and the projection
+    threw them away, so the row could not say how many arguments a draw named, and an
+    84-node re-ask over 22 files read exactly like a 22-file one.
     `unadjudicated` names the node ids the probe watched fail and could not attribute,
     capped at the same 10 as `nodes` with the true total on `unadjudicated_count` beside
     it, and it appears only on a skip that DID reach a completed run: on a skip that
@@ -1515,12 +1532,39 @@ def _guards_row(guards: dict) -> dict:
         # prose, so "did this probe run out of room, or did it finish and shrug" had to
         # be read out of a sentence. Beside `seconds` it is one subtraction.
         out["budget"] = guards["budget"]
+    if guards.get("budget_origin"):
+        # #5013 clause 2, and the half the fallback-only branch below never carried: on
+        # every branch, in one word, WHICH branch granted the figure above. Written by
+        # `vault_guards.agreement` beside the budget itself, so a row with a `budget`
+        # always has an origin to go with it — including a skip that launched nothing.
+        # A short value and not `budget_source`'s sentence on purpose: the derived source
+        # is ~300 characters of prose naming the ledger path and the arithmetic, and
+        # copying it onto every row is the bloat that made the drop below the chosen
+        # design. One word is the same information at a tenth the cost, and machine
+        # readable, which the prose never was. Length-capped because it goes into a
+        # JSONL row: the value is one of three words, and a cap is what keeps a caller
+        # that passed something else from writing a paragraph into the ledger.
+        out["budget_origin"] = str(guards["budget_origin"])[:16]
+    if guards.get("budget_clamped"):
+        # #5013 clause 1. The ceiling binding a derived grant used to exist only inside
+        # `budget_source`'s prose — which this function then declined to copy — so all 24
+        # guards-bearing `vault_land` rows of the trailing 4 MB (re-read 2026-12-10) could
+        # read `budget: 900.0` while the derivation measured the same day had asked for
+        # 1165.6 s, and the 265.6 s loss was recorded
+        # nowhere. Written only when true, so on a row written from here its absence says
+        # the grant was not cut down; a row written before 2026-12-08 carries no marker
+        # and no origin at all, which is why `budget_origin` is the discriminator to read
+        # on the ledger's history and this key only on its future.
+        out["budget_clamped"] = True
     if str(guards.get("budget_source") or "").startswith("fallback"):
         # Only the fallback is named, because it is the case that changes how every
         # other number on the row reads: a `budget` of 300.0 that was DERIVED to be
         # 300.0 and a 300.0 that is the standing default because the ledger held no
         # measured draw cost are different statements about the box. The derived
-        # source is prose about the ledger's own rows, which the ledger already holds.
+        # source is prose about the ledger's own rows, which the ledger already holds —
+        # and since #5013 the row does carry what of that distinction matters, as
+        # `budget_origin`, so this prose is now the extra detail it always claimed to be
+        # rather than the only trace of the branch.
         out["budget_source"] = guards["budget_source"]
     if guards.get("lock_wait_s"):
         out["lock_wait_s"] = guards["lock_wait_s"]
@@ -1575,12 +1619,36 @@ def _guards_row(guards: dict) -> dict:
         # never silent, so a later reader of the ledger can see exactly which code-side
         # guard was told to move with the bytes, and go re-measure it.
         out["excused"] = list(guards["excused"])
+    if guards.get("retry_scope"):
+        # #5013 clause 3. Since #5009 the first serial re-ask may be drawn over the
+        # failing NODE ids or over the FILES that contain them, and which of the two a
+        # row's re-ask was decides how its `ran` reads: 77 nodes re-run one by one is a
+        # cheap question, 22 WHOLE files re-run twice is the one that could not fit the
+        # budget and let 185 of 185 landed rows commit anyway. `vault_guards` set the key
+        # on every report that re-asked (`agreement`'s `report["retry_scope"]`) and no
+        # projection ever copied it, so the two rows landed AFTER #5009 —
+        # 2026-12-08T18:31:57Z item 5011 and 18:46:57Z item 5012 — both carried a
+        # `parallel_retry` block and neither said at what scope it drew. Absent here means
+        # the probe never re-asked, the same convention as the blocks below; a row that
+        # re-asked always says which scope.
+        out["retry_scope"] = str(guards["retry_scope"])[:16]
     # `parallel_retry` and `parallel_retry_2` are the two serial draws against the
     # proposed vault (`vault_guards.PROPOSED_DRAWS`). Written only when a draw ran,
     # so an absent key means the probe never re-asked and never "re-asked and
-    # reported nothing" — the same convention as the two run blocks above. `note` and
-    # `files` stay off the row on purpose: the note's content is already in `reason`,
-    # and the row is the shape a clause put there, not a dump of the report.
+    # reported nothing" — the same convention as the two run blocks above. `note` stays
+    # off the row on purpose: its content is already in `reason`, and the row is the
+    # shape a clause put there, not a dump of the report.
+    #
+    # `files` no longer stays off, and that reversal is #5013 clause 4. It was dropped as
+    # report detail, but the sentence the probe now puts in `reason` is a claim about
+    # arguments — "84 failing node(s) name 22 file(s)" — and a reader holding the row
+    # could not check it, because the row had neither denominator: the report carried
+    # `files` and `_run_selection` had computed `targets` all along (`vault_guards.py:840`)
+    # and both were discarded between the run and the ledger. The two pre-land blocks
+    # beside these already carry `files`, so the re-ask blocks were the inconsistent half
+    # of one measurement. With both, `targets != files` identifies a node-scoped draw from
+    # the row alone — which is clause 3's `retry_scope` stated a second time, in the
+    # numbers a cost question is actually asked in.
     #
     # `seconds` does not stay off, since #2383 clause 5. It is the only number that
     # separates the two shapes `ran: 0` otherwise shares — a draw that timed out with
@@ -1596,8 +1664,12 @@ def _guards_row(guards: dict) -> dict:
         out[key] = {"ran": retry.get("ran", 0),
                     "failed": len(retry.get("failed") or []),
                     "workers": retry.get("workers") or 1}
-        if retry.get("seconds") is not None:
-            out[key]["seconds"] = retry["seconds"]
+        for k in ("seconds", "files", "targets"):
+            # `None`-checked, not truthy: a draw that named zero files or timed out at
+            # `ran: 0` still reports its denominators, and `files: 0` is a measurement
+            # while an absent key is the claim "this draw never ran".
+            if retry.get(k) is not None:
+                out[key][k] = retry[k]
     if guards.get("heavy_rung_verdict"):
         # #3718 clause 4. The row this key lands on is a SUCCESS row: `ok: true`, a
         # commit sha, and a heavy rung that ran zero tests — the shape that committed 85
@@ -2760,10 +2832,10 @@ def run_citation_errors(paths: list[str]) -> list[str]:
 # incident used. It does NOT close `scripts/util/vault-commit.sh`, the second door onto the
 # vault's main, which is report-only by design and stays owed-check's scope ruling.
 #
-# Defined here rather than beside `validate` so that not one of the line numbers notes
-# cite (`vault_round.py:881`, `:1735`, `:1879`, `:1943`, `:1969`, `:2260`, `:2276`, `:2367`,
-# `:2412`) moves: `test_prompt_surface_budget.py` fails the round whose diff moves a cited
-# line, and this module has been bitten by that before.
+# Defined here rather than beside `validate` so the lines notes cite by number do not move.
+# No number is copied here: the pointers into this file, and what each names, are one table
+# — `VAULT_ROUND_CITES` in `tests/test_skill_lint_size.py`, graded by that file's sweep. A
+# round moves a cited line re-points the CITE to the text there, never by arithmetic.
 
 
 def _round_assertion_table(session_id: "str | None") -> "Path | None":
@@ -3193,10 +3265,16 @@ def skill_line_cite_errors(paths: list[str]) -> list[str]:
 SKILL_ACTIVATION_CROSS_ENFORCE = False
 
 # Where this sits, and why not at the foot. Below the last line any note quotes
-# by number — `skill_lint.py` and `protected_paths.py` cite `vault_round.py:1934`,
-# `:2508` and `:3019`, and `tests/test_skill_lint_size.py` refuses a pointer an
-# insertion leaves behind — so no edit above that line is allowed and every change
-# inside the functions above is line-for-line neutral. That is the rule the #4962
+# by number — `skill_lint.py` and `protected_paths.py` cite `vault_round.py:2006`,
+# `:2580` and `:3091`, and `tests/test_skill_lint_size.py` refuses a pointer an
+# insertion leaves behind. Until #5013 that refusal was absolute, which is the
+# same thing as saying no edit above :3091 was allowed and every change inside the
+# functions above was line-for-line neutral; #5013's `guards` projection widening
+# is the first diff to break it, by +93 lines, and the rail let it on one
+# condition — the move is recorded in `VAULT_ROUND_CITES_MOVED` and every prose
+# cite is re-pointed to the text at the new line. That is the cheaper half of the
+# bargain: the number and the sentence naming it change together, in the commit
+# that moved them. The rule the #4962
 # census block below restates, and following it to the letter is what cost the
 # first #5015 round its `tests` rung: the census block sits under the
 # `if __name__ == "__main__"` dispatch at the foot, and it can because nothing
@@ -3265,8 +3343,8 @@ if __name__ == "__main__":
 
 # ── the #4962 census advisory: report-only, on the route that actually lands ──
 #
-# Everything about this rule lives below the last line any note quotes by number
-# (`vault_round.py:3019`, `:2908`, `:2874`, `:2508`, `:1934`, `:237`), because this file's
+# Everything about this rule lives below the last line any note quotes by number (the
+# live pointers are the table `VAULT_ROUND_CITES` in `tests/test_skill_lint_size.py`), because
 # convention is that a cited line is a pointer a human may be holding — the `noqa` beside
 # `VAULT` above keeps a whole clause on one line for exactly that reason. Moving the pointer
 # is the failure mode #4962's refused round spent three of its five gate reds on; the two

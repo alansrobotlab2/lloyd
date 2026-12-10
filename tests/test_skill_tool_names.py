@@ -1186,9 +1186,10 @@ def _doc_files() -> list[tuple[str, Path]]:
 
     The siblings joined the corpus for item #4977, and the reason is a cap, not a
     style preference. `SKILL_BODY_CHAR_CAP = 12_000`
-    (`scripts/automod/vault_round.py:2908`) refuses a landing that *grows* an
-    over-cap body (the arm at `:3019` is growth-only, its own comment at
-    `:3021-3030` records #4936), so a nightly writer with more to say about an
+    (`scripts/automod/vault_round.py:2980`) refuses a landing that *grows* an
+    over-cap body (the arm at `:3091` is the growth-only `new_body >
+    SKILL_BODY_CHAR_CAP` test, its comment at `:3092-3100` records #4936), so a
+    nightly writer with more to say about an
     over-cap skill spills the addition into a sibling file —
     `skills/documentation-digester/fetch-method.md` and
     `skills/poisoned-worker-troubleshoot/` are that shape, at 23,289 B and
@@ -1980,7 +1981,7 @@ def test_no_active_skill_or_task_names_a_path_absent_from_the_checkout():
 # ── #4977 — the corpus is the skill FOLDER, not just its SKILL.md ───────────
 #
 # A body over `SKILL_BODY_CHAR_CAP` spills its next paragraph into a sibling
-# (`vault_round.py:2908` refuses a *growth* of an over-cap body, arm at `:3019`),
+# (`scripts/automod/vault_round.py:2980` refuses a *growth* of an over-cap body, arm at `:3091`),
 # so grading only `SKILL.md` means a fold silently moves path claims out of the
 # graded surface. These nodes are the boundary of the widening and its teeth.
 

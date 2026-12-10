@@ -2840,7 +2840,7 @@ def test_the_last_two_undeclared_producers_now_name_a_file_the_engine_can_weigh(
     body = proc.split("---\n", 2)[2]
     assert len(body) <= 12_000, (
         f"the procedure body is {len(body)} chars, past the 12,000 the lander refuses at "
-        "`scripts/automod/vault_round.py:2908` (`SKILL_BODY_CHAR_CAP`). Step 5 was affordable "
+        "`scripts/automod/vault_round.py:2980` (`SKILL_BODY_CHAR_CAP`). Step 5 was affordable "
         "only because step 0's result-line narrative and the ledger tail's two mirror paths "
         "moved to their siblings; the ceiling is where that trade is visible")
     assert SKILL_RUN_SUMMARY.is_file() and SKILL_RUN_SUMMARY.stat().st_size >= 512, (

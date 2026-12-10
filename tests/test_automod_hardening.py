@@ -2362,7 +2362,7 @@ async def test_a_vault_land_answer_shows_the_agent_the_heavy_rung_ran_nothing(
     `heavy_rung_verdict` on the probe report, `_guards_row` copies it, and `land()` hands
     the same projection back in its return. What no node crossed is the last hop — the
     answer an agent reads is `text_result(json.dumps(out, indent=2))`
-    (`agent_mcp/automod.py:954-950`), so a key that survives a Python dict but not the
+    (`agent_mcp/automod.py:257-261`), so a key that survives a Python dict but not the
     serialised text, or one the handler rebuilds without, never reaches the caller clause
     4 names. Hence the aggregator dispatch with a real session `_meta`, and assertions on
     the JSON that comes back out, not on the dict on its way in.
@@ -2403,6 +2403,64 @@ async def test_a_vault_land_answer_shows_the_agent_the_heavy_rung_ran_nothing(
     assert g["candidate"]["ran"] == 0, g
     assert g["heavy_rung_verdict"].startswith("no heavy-rung verdict"), g
     assert "ran 0 tests" in g["heavy_rung_verdict"], g["heavy_rung_verdict"]
+
+
+async def test_a_vault_land_answer_shows_the_agent_the_grant_and_the_re_ask_scope(
+        monkeypatch, tmp_path):
+    """#5013 clauses 1-4 on the last hop: the four new keys inside the text an agent reads.
+
+    The vault-round and hardening nodes above prove the producer writes `budget_origin`,
+    `budget_clamped`, `retry_scope` and each draw's `targets`/`files`, and that `_guards_row`
+    copies them onto the row. A row and an answer are two surfaces: the answer is
+    `text_result(json.dumps(out, indent=2))` (`agent_mcp/automod.py:257-261`), so a key that
+    rides the dict but not the serialised text — or one the handler rebuilds without — is
+    on the ledger and invisible to the caller who is asking "what was this land's budget,
+    and was it cut down?". Hence the same aggregator dispatch as the node above, with a
+    session `_meta`, and assertions on `json.loads` of the returned text.
+
+    The figures are the live ones this item measured, not invented — the day is not quoted
+    because two rounds read slightly different rows: the derivation asked for
+    1176.7 s (parallel 724.7 s + 4 serial draws x 113.0 s) against the
+    900.0 s `PROBE_BUDGET_CEILING_S` grants, so 276.7 s of measured need is discarded on
+    every land; and an 84-node re-ask over 22 files is the pair clause 4 exists to
+    distinguish from a 22-argument one. Clause 2's other half is here too: the ~300-char
+    derivation prose, ledger path included, must NOT be in the answer.
+    """
+    from scripts.automod import vault_round as VR
+
+    def fake_land(paths, message, **kw):
+        return {"ok": True, "commit": "9f4c1b7ad", "paths": list(paths),
+                "guards": VR._guards_row({
+                    "state": "skipped", "refuse": False, "seconds": 899.8,
+                    "budget": 900.0, "budget_origin": "derived",
+                    "budget_clamped": True,
+                    "budget_source": "derived from ~/.local/state/lloyd-automod/"
+                                     "promotions.jsonl: parallel draw 724.7s + 4 serial "
+                                     "draws x 113.0s = 1176.7s, capped at 900s",
+                    "retry_scope": "node",
+                    "parallel_retry": {"ran": 84, "failed": ["t::a", "t::b", "t::c"],
+                                       "workers": 1, "seconds": 113.0, "files": 22,
+                                       "targets": 84,
+                                       "note": "timed out after 113.0s"}})}
+
+    monkeypatch.setattr(VR, "land", fake_land)
+    call = _dispatch_automod(monkeypatch, tmp_path, "s-grant-scope")
+    args = {"paths": ["knowledge/x.md"], "message": "m"}
+
+    refused, is_error = await call("automod_vault_land", args, "turn-1")
+    assert is_error, "the unobserved turn landed a vault commit"
+
+    out, is_error = await call("automod_vault_land", args, "turn-2")
+    assert not is_error, out
+    g = out["guards"]
+    assert g["budget"] == 900.0 and g["budget_clamped"] is True, g
+    assert g["budget_origin"] == "derived", g
+    assert "budget_source" not in g, (
+        f"the derivation prose reached the answer, which is the bloat the one-word "
+        f"origin replaced: {g.get('budget_source')!r}")
+    assert g["retry_scope"] == "node", g
+    assert (g["parallel_retry"]["targets"], g["parallel_retry"]["files"]) == (84, 22), g
+    assert "note" not in g["parallel_retry"], g["parallel_retry"]
 
 
 async def test_a_second_vault_land_while_one_is_still_running_is_refused_across_the_seam(
@@ -2674,7 +2732,7 @@ async def test_a_vault_land_with_no_ack_in_its_arguments_fabricates_nothing(
 
     Asserted at the handler rather than at the probe, and the reason is that the
     probe-side pin cannot see this bug: `land()` expands the ack as
-    `**({"ack": …} if ack else {})` (`scripts/automod/vault_round.py:881`), so a
+    `**({"ack": …} if ack else {})` (`scripts/automod/vault_round.py:2281`), so a
     handler that fabricated `ack=[]` still produces the pinned exactly-`{"paths"}`
     probe call and reads as correct while putting an empty acknowledgement on the
     route's ledger row. The keyword's ABSENCE is the property; the node named in the
@@ -2861,6 +2919,114 @@ def test_the_worker_automod_ban_tuple_itself_is_untouched_by_the_exception():
     assert C.WORKER_AUTOMOD_BAN is TB.WORKER_AUTOMOD_BAN
     for tool in LOOP_CONTROL_TOOLS + ("automod_vault_land",):
         assert tool in TB.WORKER_AUTOMOD_BAN
+
+
+def test_a_capped_probe_budget_names_the_grant_and_the_clamp_on_the_row(tmp_path):
+    """#5013 clause 1, across the seam where the ceiling is applied and where it is read.
+
+    Two functions are involved and neither alone can answer the clause:
+    `vault_guards.probe_budget_detail` is the only place that knows a derivation was cut
+    down at `PROBE_BUDGET_CEILING_S`, and `vault_round._guards_row` is the only writer of
+    the ledger row. So the fixture here is a LEDGER — the same rows the derivation reads
+    in production — and both halves run for real: the figure is derived off the ledger,
+    then the report that derivation feeds `agreement` is projected, and the row is what
+    gets read.
+
+    The three cases are the ledger's own live numbers as at 2026-12-08 and the two shapes
+    that must not be confused with it. A parallel draw of 724.7 s plus 4 serial draws of
+    111.1 s derives 1169.1 s and is granted 900.0 s: 269.1 s of measured need discarded on
+    every land. That is the shape the live ledger is in — all 24 guards-bearing
+    `vault_land` rows in its trailing 4 MB read `budget: 900.0` and none carries a
+    `budget_source` (re-read 2026-12-08), where the derivation measured 1176.7 s and the
+    ceiling refused 276.7 s of it. A 300 s parallel draw with 20 s
+    re-asks derives 380 s and is simply granted that, with no marker. And a derivation that
+    lands EXACTLY on 900.0 — 820 s + 4 x 20 s — is granted 900.0 with no marker either,
+    because the ceiling did not bind it; without that case the marker degenerates into
+    "the number is 900.0", the very reading this item exists to make impossible.
+    """
+    import json
+
+    from scripts.automod import vault_guards as VG
+    from scripts.automod import vault_round as VR
+
+    def drawn(parallel_s: float, serial_s: float) -> dict:
+        """A `vault_land` row of the shape this code writes, to derive a budget FROM."""
+        return {"event": "vault_land", "created_at": "2026-12-08T00:00:00Z", "ok": True,
+                "guards": {"state": "checked", "refuse": False, "seconds": parallel_s,
+                           "candidate": {"ran": 1, "failed": 0, "seconds": parallel_s},
+                           "parallel_retry": {"ran": 1, "failed": 0,
+                                              "seconds": serial_s}}}
+
+    def ledger(rows: list[dict], name: str):
+        path = tmp_path / name
+        path.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+        return path
+
+    def row_for(detail: dict) -> dict:
+        """The row a report built from THIS derivation projects to, keys and all."""
+        return VR._guards_row({"state": "skipped", "refuse": False, "seconds": 903.4,
+                               "budget": round(detail["budget"], 1),
+                               "budget_source": detail["source"],
+                               "budget_origin": detail["origin"],
+                               "budget_clamped": detail["clamped"],
+                               "reason": "the serial re-ask could not start"})
+
+    over = VG.probe_budget_detail(ledger=ledger([drawn(724.7, 111.1)], "over.jsonl"))
+    assert over["origin"] == "derived" and over["clamped"] is True, over
+    assert over["budget"] == VG.PROBE_BUDGET_CEILING_S == 900.0, over
+    over_row = row_for(over)
+    assert over_row["budget"] == 900.0, over_row
+    assert over_row["budget_clamped"] is True, (
+        "the seconds the ceiling refused have to be named on the row beside the grant")
+    assert over_row["budget_origin"] == "derived", over_row
+    assert "budget_source" not in over_row, (
+        "the grant and the clamp are the row's; the derivation sentence — the ledger "
+        "path, the per-draw figures, the arithmetic — stays prose and stays off")
+
+    under = VG.probe_budget_detail(ledger=ledger([drawn(300.0, 20.0)], "under.jsonl"))
+    assert under["budget"] == 380.0 and under["clamped"] is False, under
+    under_row = row_for(under)
+    assert under_row["budget"] == 380.0 and under_row["budget_origin"] == "derived"
+    assert "budget_clamped" not in under_row, (
+        "a grant under the ceiling must not read as a cap that happened to miss")
+
+    exact = VG.probe_budget_detail(ledger=ledger([drawn(820.0, 20.0)], "exact.jsonl"))
+    assert exact["budget"] == 900.0 and exact["clamped"] is False, (
+        "a derivation that lands exactly on the ceiling was not cut down by it")
+    exact_row = row_for(exact)
+    assert exact_row["budget"] == 900.0 and "budget_clamped" not in exact_row, exact_row
+
+    # The fallback keeps the one prose the row has always carried, and now says in a word
+    # what that prose used to be the only trace of.
+    cold = VG.probe_budget_detail(ledger=ledger(
+        [{"event": "vault_land", "created_at": "2026-12-08T00:00:00Z", "ok": True,
+          "guards": {"state": "skipped", "refuse": False}}], "cold.jsonl"))
+    assert cold["origin"] == "fallback" and cold["budget"] == VG.PROBE_TIMEOUT_SECONDS
+    assert cold["clamped"] is False
+    # The third branch, named for the same reason as the other two: `agreement` can be
+    # handed a budget, and that is neither a measurement nor a default.
+    caller = VG.probe_budget_detail(123.0)
+    assert caller["origin"] == "caller" and caller["budget"] == 123.0
+    assert caller["clamped"] is False
+    caller_row = row_for(caller)
+    cold_row = row_for(cold)
+    assert cold_row["budget_origin"] == "fallback"
+    assert caller_row["budget_origin"] == "caller", (
+        "the third branch is named too: a caller-supplied budget is neither a measurement "
+        "nor a default, and on the row those three readings used to be one absence")
+    assert "budget_clamped" not in caller_row, caller_row
+    assert cold_row["budget_source"].startswith("fallback"), (
+        "#2383's key is untouched: the origin is added beside it, not instead of it")
+    assert "budget_clamped" not in cold_row, (
+        "the standing constant is never a clamp — the ceiling did not bind it")
+    # Why a NEW key rather than widening `budget_source` to carry the branch: both
+    # derivations are sentences that name a ledger path, so their length moves with the
+    # path and is bounded below here rather than pinned exactly. The row's origin is one
+    # word whatever the sentence costs, which is the difference between a field a reader
+    # (or a tally) can key on and a paragraph they have to read.
+    assert len(cold["source"]) > 100 and len(over["source"]) > 100, (
+        f"fallback {len(cold['source'])} chars, derived {len(over['source'])} chars")
+    assert len(over_row["budget_origin"]) <= 16, over_row
 
 
 def test_a_row_that_committed_over_seen_failures_carries_both_keys_together():

@@ -436,8 +436,9 @@ def test_a_first_ever_section_is_legitimate_once_the_land_commits_its_own_messag
 
     #3367's defect is that `_heading_write` demands the vault commit which introduced the
     heading while the code-agreement probe runs BEFORE the route makes any commit
-    (`agreement()` at `scripts/automod/vault_round.py:1874`, the commit at :1980), so a
-    first-ever section has no such commit to find and the assert at :157 fires — every
+    (`agreement()` called at `scripts/automod/vault_round.py:2280`, the commit at `:2580`),
+    so a first-ever section has no such commit to find and the assert at
+    `tests/test_measured_in_lloyd_pointer.py:158` fires — every
     proposed draw red, every pre-land draw green. The three steps below are that sequence,
     in order, and each one is the reason the next is worth asserting.
 

@@ -16584,12 +16584,15 @@ def test_editing_safeguards_reports_the_retired_pyflakes_figure_only_in_the_past
 # Every anchor rail in this file parses the ARCHITECTURE DOCS — `py_anchor_citations`
 # walks `ARCH`, the span rule walks `slug`s, the gap rail at `_line_citation_gaps` walks
 # doc text. None of them has ever read a citation inside a code COMMENT, and that is why
-# four of them had silently drifted by the time #4158 measured them: the guard cited
-# `scripts/automod/backlog.py:1397` for `WITNESS_ARTIFACT_DIR`, which sits at :1426;
-# `scripts/automod/vault_round.py:1735` for the vault-relative path rule, where the
-# refusal is raised at :1934; its own `:264` for the cite-by-line-number header, which is
-# at :300; and `backlog/3686-…md:139` for the `vault_write`-content criticism, which is at
-# :169. A comment citation is load-bearing in exactly the way a doc citation is — the
+# four of them had silently drifted by the time #4158 measured them. The guard named 1397
+# for `WITNESS_ARTIFACT_DIR`, and that constant is at `scripts/automod/backlog.py:1426`; it
+# named 1735 for the vault-relative path rule, whose refusal is raised at
+# `scripts/automod/vault_round.py:2006`. It named 264 of this file for the header stating the
+# convention, which is at 300 here, and a backlog line 139 for a criticism of the vault_write
+# content that is at 169 of that note. The dead numbers are written bare on purpose, per the
+# convention `test_every_line_pointer_a_diff_authors_.._construct` enforces: a number in cite
+# syntax is a pointer somebody will follow, and history is not one.
+# A comment citation is load-bearing in exactly the way a doc citation is — the
 # mover sentences carry the carrier for a RULED policy, and a reader who follows a dead
 # line number checks nothing — so the smallest rail that says so is this one. Scoped to
 # the mover region of the two files that hold the ruling, because the rest of those files'
@@ -16613,7 +16616,7 @@ _MOVER_RULING_CITATIONS: tuple[tuple[str, int, str, re.Pattern[str]], ...] = (
      re.compile(r"cite this file by line number")),
     ("scripts/automod/backlog.py", 1426, "the witness-artifact directory constant",
      re.compile(r"^WITNESS_ARTIFACT_DIR\s*=")),
-    ("scripts/automod/vault_round.py", 1934, "the refusal of a path that is not "
+    ("scripts/automod/vault_round.py", 2006, "the refusal of a path that is not "
      "vault-relative", re.compile(r"not a safe vault-relative path")),
     ("backlog/3686-commit-the-gate-to-land-lag-witness-bytes-for-3541.md", 169,
      "the criticism of bytes that travelled through vault_write's content argument",
@@ -16712,7 +16715,8 @@ def test_the_citations_in_the_mover_ruling_comments_land_on_the_claims_they_name
     """#4158 clause 5: the four citations the mover blocks make resolve where they say.
 
     The measured drift this replaces: `protected_paths.py` cited `backlog.py:1397` for a
-    constant at :1426, `vault_round.py:1735` for a refusal at :1934, its own `:264` for a
+    constant at 1426, `vault_round.py` 1735 for a refusal then at 1934 (now 2006), its own
+    264 for a
     header at :300, and `backlog/3686-…md:139` for a criticism at :169 — four dead
     pointers, all of them inside the sentences that carry a settled ruling, and none of
     them graded, because every anchor rail above reads `architecture/*.md`. Read here:
@@ -16736,7 +16740,7 @@ def test_the_citations_in_the_mover_ruling_comments_land_on_the_claims_they_name
 _DRIFTED_MOVER_CITATIONS: tuple[tuple[str, int, str], ...] = (
     ("app/harness/protected_paths.py", 264, "the cite-by-line-number header, at :300"),
     ("scripts/automod/backlog.py", 1397, "WITNESS_ARTIFACT_DIR, at :1426"),
-    ("scripts/automod/vault_round.py", 1735, "the vault-relative refusal, at :1934"),
+    ("scripts/automod/vault_round.py", 1735, "the vault-relative refusal, at :2006"),
     ("backlog/3686-commit-the-gate-to-land-lag-witness-bytes-for-3541.md", 139,
      "the vault_write-content criticism, at :169"),
 )

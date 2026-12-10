@@ -60,9 +60,10 @@ SECTION_HEADING = ("### Read the skill-lint report before creating or updating a
 #: The body size of this skill measured immediately before #4617's edit
 #: (`_skill_desc_and_body(SKILL_FILE.read_text())[1]`, the vault route's own definition,
 #: on the tree at vault commit `43b1c030b`). The route refuses to GROW an over-cap skill
-#: (`SKILL_BODY_CHAR_CAP`, `scripts/automod/vault_round.py:2908` and the size row at
-#: `:3019`), so this is not a new rule: it is the bound that gate enforces at land time,
-#: re-checked from the repo, so a landing route nobody ran cannot quietly undo it.
+#: (`SKILL_BODY_CHAR_CAP` at `scripts/automod/vault_round.py:2980`, refused by the growth arm at
+#: `scripts/automod/vault_round.py:3091`), so this is not a new rule: it is the bound that gate
+#: enforces at land time, re-checked from the repo, so a landing route nobody ran cannot quietly
+#: undo it.
 PRE_4617_BODY_CHARS = 104_803
 
 #: The six keys `stale_context` publishes, and the phrase the bullet must keep saying:
@@ -196,7 +197,7 @@ def test_the_landed_vault_edit_did_not_grow_the_over_cap_skill():
     """#4617 clause 5, measured through the route's own definition and its own gate.
 
     `nightly-skills-management` is at `over_char_cap: True` in the live lint report, so
-    the size row at `vault_round.py:3019` refuses any landing that GROWS it: the fix had
+    the size row at `vault_round.py:3091` refuses any landing that GROWS it: the fix had
     to be net-shrinking or it could not land at all. Asserted three ways — the cap, the
     route's body measurement against the pre-edit figure, and the gate itself returning
     no `skill body size` row for this skill — because a `would_refuse` row is only
@@ -236,7 +237,7 @@ def test_the_landed_vault_edit_did_not_grow_the_over_cap_skill():
     assert post_body <= pre_body, (
         f"{SKILL_REL} went {pre_body:,} to {post_body:,} counted body chars across "
         f"{LANDING_4617}: #4617 GREW an over-cap skill, which the growth-only arm at "
-        "`vault_round.py:3019` refuses — the age arm's fix could not have landed as it "
+        "`vault_round.py:3091` refuses — the age arm's fix could not have landed as it "
         "is recorded as landing")
 
     # Positive control for the pair above: the same comparison across the landing that
@@ -283,7 +284,7 @@ def _vault_skill_body_at(rev: str, parent: bool = False) -> int:
 
     The measurement the growth-only arm itself makes — `_skill_desc_and_body` over the
     file's text, its `old_body` read from `git show HEAD:<rel>` at
-    `scripts/automod/vault_round.py:3001-3003` — pointed at a named revision instead of
+    `scripts/automod/vault_round.py:3073-3075` — pointed at a named revision instead of
     at the landing in progress, so a claim about a past landing is graded on the same two
     numbers the guard would have seen. `VR._git` is read-only and the vault is the one
     shared tree this module already reads at `HEAD`, so no round's base can make it

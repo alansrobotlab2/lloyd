@@ -328,7 +328,10 @@ def _exists_at_head(vault: Path, rel: str) -> bool:
     """Whether HEAD already holds this path — the rail's one-way arm, read from the vault.
 
     `git cat-file -e HEAD:<path>` is the same test
-    `scripts/automod/vault_round.py::_bench_card_assertion_errors` runs (`:2536`), and for
+    `scripts/automod/vault_round.py::_bench_card_assertion_errors` runs — its
+    `_git("cat-file", "-e", ...)` call, named rather than numbered: a line number here was
+    once re-typed by arithmetic and landed inside `_land`, four hundred lines above the only
+    place in that file that runs this test, where it vouched for nothing. And for
     the same reason: HEAD is readable here too, so the ADD/EDIT decision is made the same
     way at both doors. An unborn HEAD, and any git error, answers False, which is the
     direction that asks the rail rather than waving the card through.

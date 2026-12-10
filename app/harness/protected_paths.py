@@ -1537,7 +1537,7 @@ def bash_vault_write_denial(target: str, shape: str) -> str | None:
 # was never answered: the artifact did not exist when this was written. For that traffic
 # the two lanes the #3701 sentence names are both dead ends — `vault_write` can carry the
 # bytes only as text the model regenerates, and `automod_vault_land` takes vault-relative
-# PATHS (`scripts/automod/vault_round.py:1934` raises on any other spelling) and commits
+# PATHS (`scripts/automod/vault_round.py:2006` raises on any other spelling) and commits
 # bytes already in the tree, so
 # it never says how they got there.
 

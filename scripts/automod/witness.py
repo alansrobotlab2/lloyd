@@ -942,8 +942,9 @@ def commit_anchor_witness(source, artifact: str, *,
     except Exception as exc:
         # `land` refuses two ways: a validation/scope/guard failure comes back as
         # `{"ok": false, ...}`, and "nothing staged on those paths" is RAISED as
-        # `VaultRoundError` (`vault_round.py:1879`). Both are refusals, and neither may
-        # escape as a traceback — this function is called from triage, on every item
+        # `VaultRoundError` (`scripts/automod/vault_round.py:2405-2412` builds the text and
+        # raises it). Both are refusals, and neither may escape as a traceback — this
+        # function is called from triage, on every item
         # text a nightly job reads, and an exception there loses the whole triage pass.
         (vdir / name).unlink(missing_ok=True)
         return refuse("commit",
@@ -963,8 +964,9 @@ def commit_anchor_witness(source, artifact: str, *,
                       f"#3218 archived nothing: the vault's landing route refused "
                       f"`{artifact}` ({code}: `{str(detail)[:240]}`), so no sha exists "
                       f"to quote and the witness still has no history.")
-    # The route names its commit `commit`, not `sha` (`vault_round.py:1943`); reading the
-    # wrong key would report a landed archive as a commit-less one.
+    # The route names its commit `commit`, not `sha` (the `ok: True` return at
+    # `scripts/automod/vault_round.py:2653`); reading the wrong key would report a landed
+    # archive as a commit-less one.
     after = str(landed.get("commit") or "")
     if not after:
         (vdir / name).unlink(missing_ok=True)

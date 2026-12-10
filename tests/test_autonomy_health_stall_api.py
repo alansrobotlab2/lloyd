@@ -1212,7 +1212,7 @@ def test_a_shared_id_also_drops_the_second_file_out_of_idle_tasks():
 # (`~/obsidian/skills/queue-health-check/fleet_health.py:165`) the literal survives in
 # that file only as a sentence. So the only thing between this box and a silently
 # missing alarm is a character budget: `SKILL_BODY_CHAR_CAP = 12_000`
-# (`scripts/automod/vault_round.py:2908`) with a growth-only refusal (`:3019`), against a
+# (`scripts/automod/vault_round.py:2980`) with a growth-only refusal (`:3091`), against a
 # body the gate's own measure (`_skill_desc_and_body`) puts at 11,942 chars today — 58
 # characters of headroom — while a naive post-frontmatter `wc -c` reads the same file as
 # 12,022, already over. Either instrument says the same thing operationally: a skill at
