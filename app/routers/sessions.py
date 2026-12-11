@@ -1508,11 +1508,22 @@ async def api_next_session_note(request: Request):
     system prompt — position 0 is frozen for the turn (`architecture/harness.md`).
 
     The date guard carries over, because target-less delivery does not lower the bar
-    for what arrives: `app.date_fidelity.refusal_detail`, the same #1149 matcher
-    `/inject-prefetch` applies to its own summary and content. A nightly brief
+    for what arrives — but since #5097 it is not this door's check to make. It is
+    `write_next_session_note`'s: the same #1149 matcher `refusal_detail` applies at
+    `/inject` and `/inject-prefetch`, now run by the store every time anything is
+    written to it, because a door check leaves the in-process writers unjudged and
+    `app.delivery.deliver` is the busiest writer this channel has. A nightly brief
     inventing its own day is #1197 wearing this item's hat — the producer that
     delivers to no one still has a clock problem, and the note it writes is read by
-    a human the next morning.
+    a human the next morning. So the 400 here is the store's `refused` text, verbatim
+    and unchanged in shape: the same words a producer hears from the store when it
+    writes it directly, so one defect has one description whoever asked.
+
+    The two 400s this door can now give are ordered by what they are. An unparseable
+    `ttl_seconds` is refused before the store is asked, because that payload is a
+    malformed request rather than a note, and a door that stored the note first and
+    then complained would have half-delivered the thing it just rejected. A date
+    contradiction is the store's answer to a well-formed request.
     """
     data = await request.json()
     source = (data.get("source") or "").strip()
@@ -1522,11 +1533,6 @@ async def api_next_session_note(request: Request):
     if not summary:
         raise HTTPException(status_code=400, detail="summary is required")
 
-    content = (data.get("content") or "").strip()
-    refusal = refusal_detail([summary, content])
-    if refusal:
-        raise HTTPException(status_code=400, detail=refusal)
-
     try:
         ttl_raw = data.get("ttl_seconds")
         ttl = None if ttl_raw in (None, "") else int(ttl_raw)
@@ -1535,6 +1541,7 @@ async def api_next_session_note(request: Request):
         raise HTTPException(status_code=400,
                             detail=f"ttl_seconds must be an integer, got {data.get('ttl_seconds')!r}")
 
+    content = (data.get("content") or "").strip()
     result = write_next_session_note(
         source=source,
         summary=summary,
@@ -1542,6 +1549,9 @@ async def api_next_session_note(request: Request):
         dedup_key=(data.get("dedup_key") or "").strip(),
         ttl_seconds=ttl,
     )
+    refusal = result.get("refused")
+    if refusal:
+        raise HTTPException(status_code=400, detail=refusal)
     # No event log here: `app.event_log.log_event` is per-session, and the whole
     # point of this door is that there is no session to write against. The store
     # itself logs what it dropped at delivery time, which is the moment a human

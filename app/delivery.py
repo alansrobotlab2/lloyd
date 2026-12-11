@@ -19,7 +19,10 @@ The channels already exist; this module only chooses among them:
 * **note** — `app.next_session_notes`, so the next chat turn sees it. Always
   written for `normal` and `high`, whatever else fired: a toast nobody saw and a
   push to a phone in a drawer are both deliveries that can be missed, and the
-  note is the copy that cannot.
+  note is the copy that cannot. It carries no deadline of its own: the store's
+  declared `NEXT_SESSION_NOTE_TTL_SECONDS` bounds it, and the store's #1149 date
+  guard applies to it, because this writer reaches that store in-process and is
+  therefore the store's problem, not the HTTP doors' (#5097).
 
 Policy (`plan()`), read top to bottom:
 
@@ -59,6 +62,7 @@ import threading
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
+from typing import Any
 
 from app.paths import DATA_ROOT, SESSIONS_DIR
 
@@ -211,11 +215,29 @@ def _send_phone(title: str, body: str, urgency: str, source: str = "lloyd", key:
     return bool(ok)
 
 
-def _send_note(source: str, title: str, body: str, key: str) -> bool:
+def _send_note(source: str, title: str, body: str, key: str) -> dict:
+    """Write the note channel and hand the store's own verdict back to `deliver`.
+
+    No `ttl_seconds`: the store's declared `NEXT_SESSION_NOTE_TTL_SECONDS` is the
+    channel's deadline and this producer used to override it with a private 72 h
+    (#5097). That is not a longer reach, it is a longer reservation — five notes is
+    the whole store, so a digest written at a quiet hour held one fifth of it for
+    three days, and every note written behind it spent that time evicting the oldest
+    unread note instead of the one whose day had come. If a reminder really has to
+    survive a weekend the number to change is the declared one, where a reader of
+    the store will find it.
+
+    The return is `{queued, queue_depth, dropped, deduped, refused, path}` from
+    `app.next_session_notes._insert`, not a bool. `dropped` names the source of
+    every note this write evicted or superseded, and `queued` is 0 when this note
+    was refused by the #1149 date guard the store now applies to every writer, or
+    when the cap popped it inside the same write. A bare `True` here used to mean
+    "the function returned", which is true of a delivery that stored nothing at all
+    and of one that silently displaced tonight's brief.
+    """
     from app.next_session_notes import write_next_session_note
-    write_next_session_note(source=f"delivery:{source}", summary=title, content=body,
-                            dedup_key=f"delivery:{key}", ttl_seconds=3 * 24 * 3600)
-    return True
+    return write_next_session_note(source=f"delivery:{source}", summary=title,
+                                   content=body, dedup_key=f"delivery:{key}")
 
 
 # ── policy ──────────────────────────────────────────────────────────────
@@ -230,6 +252,13 @@ class Delivery:
     presence: str
     planned: list[str] = field(default_factory=list)
     sent: dict[str, bool] = field(default_factory=dict)
+    #: The note store's own verdict on this delivery's note write, journaled whole
+    #: (`asdict`), because `sent["note"]` alone cannot say *how* a note failed:
+    #: `dropped` names what this write evicted or superseded, `refused` holds the
+    #: #1149 detail when the store would not hold the text, and `queued` is 0 when
+    #: this note itself never survived the write (#5097). Empty for a delivery whose
+    #: plan had no note, and for a test stub that returns a plain bool.
+    note_result: dict[str, Any] = field(default_factory=dict)
     suppressed: bool = False
     muted: bool = False
     ts: float = 0.0
@@ -324,7 +353,12 @@ def deliver(title: str, body: str = "", *, source: str, urgency: str = "normal",
             elif ch == "phone":
                 d.sent[ch] = _send_phone(title, body, urgency, source, key)
             elif ch == "note":
-                d.sent[ch] = _send_note(source, title, body, key)
+                res = _send_note(source, title, body, key)
+                # A stub (or a future producer) that answers a bare bool is taken
+                # at its word; a store result is taken at the store's, and `queued`
+                # is the only key that means "a turn can still read this".
+                d.note_result = res if isinstance(res, dict) else {"queued": res}
+                d.sent[ch] = bool(d.note_result.get("queued"))
         except Exception as exc:
             print(f"delivery: {ch} failed ({type(exc).__name__}: {exc})", file=sys.stderr)
             d.sent[ch] = False

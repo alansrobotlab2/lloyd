@@ -185,11 +185,12 @@ instant — no measurement, no stamp, rather than a 1969 date offered as evidenc
   channel caps its own fields at 720 / 2000 before a note is ever stored
   (`NEXT_SESSION_SUMMARY_MAX` / `NEXT_SESSION_CONTENT_MAX`,
   `app/next_session_notes.py`).
-- **A summary carrying a date that contradicts itself is refused, not rendered.**
-  `app/date_fidelity.refusal_detail` runs before the target check on all three
-  doors — `/inject`, `/inject-prefetch` and `/api/next-session-note` — and
-  answers 400 so a producer fixes its payload rather than blaming a missing
-  session (#1149).
+- **A summary carrying a date that contradicts itself is refused, not stored.**
+  `app/date_fidelity.refusal_detail` is run by the note store itself on every
+  write since #5097, and by the two queue doors before they enqueue; all three
+  HTTP doors answer 400 with the same detail, so a producer fixes its payload
+  rather than blaming a missing session (#1149). The in-process writers are
+  judged too, which is the only reason the guard is a rule rather than a door.
 - **No model call** — nothing fires until the user engages naturally.
 - **A short message still drains.**
   `tests/test_prefetch.py::test_short_message_skips_search_but_keeps_ambient`
@@ -329,7 +330,7 @@ the branch is reachable, through `"all"`. Fixed by #909.
 | `SessionQueue.pending_ambient` | `deque[SessionTurn]` | Mechanism 2's tier, popped only when `pending_user` is empty |
 | `AMBIENT_PREFETCH_CAP` / `AMBIENT_PREFETCH_DRAIN_MAX` | `5` / `3` | Hold cap and per-turn cap |
 | `AMBIENT_QUEUE_CAP` | `3` | Queued ambient *turns* per session; oldest evicted, and every eviction — this cap's or a `dedup_key` collapse's — logged with the casualty's turn id, the policy and its `producer_source`, plus a top-level `dropped_turns` on the `session_inject_context` answer (#4054) |
-| *not here:* `app/next_session_notes.py` | file-backed, cap 5, TTL 24 h | The third store this subsystem writes to, and the only one that survives a restart: `~/lloyd-data/next-session-notes.json` (#1516). Its own caps (`NEXT_SESSION_NOTE_CAP`, `..._SUMMARY_MAX`, `..._CONTENT_MAX`) and its own no-deadline sentinel rule are declared and tested there — a second copy of either, here or in the queue module, is the defect |
+| *not here:* `app/next_session_notes.py` | file-backed, cap 5, TTL 24 h for every writer | The third store this subsystem writes to, and the only one that survives a restart: `~/lloyd-data/next-session-notes.json` (#1516). Its own caps (`NEXT_SESSION_NOTE_CAP`, `..._SUMMARY_MAX`, `..._CONTENT_MAX`) and its own no-deadline sentinel rule are declared and tested there — a second copy of either, here or in the queue module, is the defect |
 
 ### Endpoints (`app/routers/sessions.py`)
 
@@ -337,35 +338,54 @@ the branch is reachable, through `"all"`. Fixed by #909.
 |---|---|
 | `POST /api/sessions/{id}/inject-prefetch` | Mechanism 1. 404 on an unknown session; 409 on a non-user one (#910); 400 without `source` and `summary`, or on a date the summary contradicts (#1149) |
 | `POST /api/sessions/{id}/inject` | Mechanism 2. 409 on a non-user session, 404 on an unknown one, and the same date guard first |
-| `POST /api/next-session-note` | The third door (#1516): the same payload minus the session id, so it is the only one a 03:00 producer **that talks to the backend over HTTP** can use — an in-process producer can reach the store without any door at all, and since 2026-12-09 several do (see the note below this table). 400 on the date guard, then 400 without `source`/`summary`; writes through `write_next_session_note`. No 409 is possible — nothing names a session |
+| `POST /api/next-session-note` | The third door (#1516): the same payload minus the session id, so it is the only one a 03:00 producer **that talks to the backend over HTTP** can use — an in-process producer can reach the store without any door at all, and since 2026-12-09 several do (see the note below this table). 400 without `source`/`summary`, then 400 on an unparseable `ttl_seconds`, then the store's own `refused` text as a 400 when the #1149 matcher trips (#5097 moved that check into the store, not out of it); writes through `write_next_session_note`. No 409 is possible — nothing names a session |
 | `GET /api/next-session-notes` | The read door for that same store (#2601): a debug peek that does not drain (`peek_next_session_notes`), in the entry shape of the prefetch peek below so the two queues read side by side. Expired notes are listed with `expires_at` in the past rather than hidden — expiry is logged only inside a drain, so a note no turn ever reached has no other record, and hiding it would collapse "expired" into "never written" |
 | `POST /api/sessions/{id}/ambient-decide` | 400 unless the session's *current* turn has `source == "ambient"` |
 | `GET /api/sessions/active` | The resolver a producer gets when it passes `session_id=""` |
 | `GET /api/sessions/{id}/prefetch-queue` | Debug peek that does not drain (`peek_ambient_prefetch`) |
 | `POST /api/sessions/{id}/cancel?drain_pending=true` | Drops queued ambients, never queued user turns |
 
-**A fourth writer, and it is not a door.** The table above is the HTTP
-surface, not the write surface. `app/delivery.py` — the personal-assistant
-delivery layer that shipped 2026-12-09 — calls `write_next_session_note`
-**in-process**, and it is now the busiest writer this store has: every
-reminder, calendar lead, topic-watch digest and errand status at `low` or
-`normal` urgency reaches the note channel through it, because `deliver()`'s
-policy writes a note for `normal` and `high` on top of whatever else fired.
-It is neither a door nor a tier, and it turns out two of this page's rules
-are door rules rather than store rules. The `refusal_detail` date guard is
-one: it is called from the three routes, not from the store, so a delivery
-summary (usually model-composed, and frequently naming a day) is stored with
-no contradiction check at all — the #1197 failure mode arriving from a
-direction the 2026-11-11 pass could not have seen. The cap arithmetic is the
-other: the store's declared default TTL is 24 h, while `delivery` asks for
-three days per note, so its notes can hold three of the five slots for three
-days and an arrival behind them can still be the one `pop(0)` takes — the
-eviction shape #4053 was filed for, back through a door #4053 never touched.
-`write_next_session_note` names the casualty in `dropped`, and `_send_note`
-discards that return value and reports `True`, so afterwards neither the note
-that was evicted nor the one that did the evicting can tell what happened.
-Filed with the fix shape: move the guard into the store, bound delivery's TTL
-by the declared one, and journal what the store returned.
+**Four writers, and only three of them are doors.** The table above is
+the HTTP surface, not the write surface. `app/delivery.py` — the
+personal-assistant delivery layer that shipped 2026-12-09 — calls
+`write_next_session_note` **in-process**, and it is the busiest writer this
+store has: every reminder, calendar lead, topic-watch digest and errand status
+reaches the note channel through it, because `deliver()`'s policy writes a note
+for `normal` and `high` on top of whatever else fired. A fifth path puts notes
+*back*: `app/prefetch.py`'s rescue of a turn whose budgeted half raised has
+consumed the channel by then, and delivery consumes, so the restore is the only
+thing between a stalled turn and a lost overnight brief.
+
+Both of those paths are why #5097 moved the date guard out of the routes and
+into the store. `refusal_detail` is now called by `write_next_session_note`
+itself, so the #1149 check judges every note this file holds and a producer
+with a clock problem cannot reach the store by taking a different route to it;
+the three doors answer 400 with the store's refusal string verbatim, so one
+defect has one description whoever asked about it.
+`_recover_from_run_failure` is the deliberate exception, and the only one: it
+goes through `restore_next_session_note`, which re-admits a note the store
+already took and re-judges nothing, because a rescue path that can refuse what
+it is rescuing — behind an `except` that is only a log line — turns a lost
+context block into a lost signal.
+
+The store's numbers are now nobody's private numbers either. `delivery` passes
+no `ttl_seconds`, so a delivery note dies on `NEXT_SESSION_NOTE_TTL_SECONDS`
+like every other note; the private 72 h it used to send is gone, and a note
+that has to survive a weekend is a reason to raise the declared number where it
+is declared, not to keep a second one in a producer. That matters because of
+how the cap works: `_insert` sorts ascending on `enqueued_at` and `pop(0)`s over
+the cap, so the casualty of any write is always the **oldest** note in the
+store, and a three-day TTL simply keeps a full store full for three days —
+tonight's brief is then the oldest thing available to be taken. It is slot
+occupancy that costs, not arrival order.
+
+And the journal tells the truth now. `_send_note` returns the store's verdict
+instead of a bare `True`, `deliver()` journals it as `note_result` on the
+`deliveries.jsonl` row, and `sent.note` is `queued` — so a delivery whose note
+was refused by the guard, or evicted by the cap inside its own write, is no
+longer recorded as a clean `note: true`. `dropped` in the same object names the
+source of every note that write displaced or superseded, which is the only
+record this channel ever had of an eviction.
 
 ### A worker session is nobody (2026-09-07)
 
@@ -469,7 +489,14 @@ covered the note store's busiest writer, though: the
 `app/delivery.py` traffic named under Endpoints answers its own
 `assistant.*` keys (`assistant.reminders.enabled`,
 `assistant.events.calendar_upcoming.enabled`) and not the tool layer, so
-disabling `session_inject_context` does not quiet that channel and never did. `ambient_decide` sits
+disabling `session_inject_context` does not quiet that channel and never did.
+Neither does the delivery layer's own mute: `LLOYD_DELIVERY=0` stops the toast,
+the phone and the chat message, and deliberately exempts the note channel
+(`deliver()` skips every planned channel except `note` while muted, pinned by
+`tests/unit/test_delivery.py::test_muted_sends_only_the_note_and_journals`), so
+the one copy of a delivery that a mute does not stop is the copy this page is
+about. Whether the mute should also stop the note is a standing ruling, not a
+code fact, and as of #5097 it does not. `ambient_decide` sits
 in `harness.tool_search.baseline_tools` and `session_inject_context` does not,
 which costs nothing today because `tool_search.enabled` is `false` in both
 config.yaml and the live override — `TOOL_OVERRIDES_PATH`, which is
@@ -759,3 +786,24 @@ mode has no reason to block it.
   under Endpoints, narrowed the note door's "only one a 03:00 producer can use" to the HTTP
   producers it is true of, and scoped the Configuration paragraph to what the tool-layer
   switch actually covers. Filed as one item with the fix shape.
+
+- **2026-12-11 — #5097 landed: the two door-level claims became store-level.** The
+  entry above filed them; this one closes them. `refusal_detail` now runs inside
+  `write_next_session_note`, so the #1149 guard judges the in-process writers and
+  the three doors answer 400 with the store's own refusal string
+  (`tests/test_next_session_notes.py`, `tests/test_ambient_inject.py`);
+  `app/delivery.py` sends no `ttl_seconds` at all, so every note in the store dies
+  on the declared 24 h; and `_send_note` hands the store's verdict to `deliver()`,
+  which journals it as `note_result` on the `deliveries.jsonl` row instead of a bare
+  `note: true` (`tests/unit/test_delivery.py`). Two readings in the entry above are
+  corrected as part of this, not by it: eviction takes the **oldest** note
+  (`_insert` sorts ascending then `pop(0)`s over the cap), so a long TTL costs slot
+  occupancy rather than rearriving arrivals; and as of this round today's delivery
+  traffic is templated, not model-composed, so the guard gap was structural exposure
+  and no live row tripped the matcher. One deliberate exception to the moved guard is
+  documented under Endpoints: `prefetch._recover_from_run_failure` restores through
+  `restore_next_session_note`, because a rescue path that can refuse what it rescues
+  loses the note behind an `except` that is only a log line. The `LLOYD_DELIVERY=0`
+  mute's exemption of the note channel is unchanged and now written down under
+  Configuration; removing it is Alan's ruling, and raising the declared TTL for
+  weekend-surviving reminders is Alan's number.

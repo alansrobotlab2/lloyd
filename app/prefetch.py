@@ -2185,6 +2185,14 @@ def _recover_from_run_failure(text: str, prep: tuple, session_id: str | None) ->
     next-session notes, and delivery consumes. The drained entries are put back
     so the next turn delivers them, and the turn goes ahead with the bare
     message.
+
+    The notes go back through `restore_next_session_note`, which re-runs none of
+    the store's admission checks: the store took this text the first time, and a
+    rescue path that can refuse what it is rescuing turns a lost context block
+    into a lost signal — quietly, because the `except` below is a log line. Each
+    note keeps the `expires_at` it already had, so the failed turn neither extends
+    a deadline nor shortens one; only a note whose deadline passed *while* the
+    turn was running is left out, and that is the deadline doing its job.
     """
     logger.exception("prefetch: budgeted half raised; turn runs without context")
     ambient_entries, notes = prep[0], prep[1]
@@ -2198,14 +2206,12 @@ def _recover_from_run_failure(text: str, prep: tuple, session_id: str | None) ->
                            len(ambient_entries), session_id, exc_info=True)
     if notes:
         try:
-            from app.next_session_notes import write_next_session_note
+            from app.next_session_notes import restore_next_session_note
             now = time.time()
             for n in notes:
-                ttl = int(n.expires_at - now) if n.expires_at else 0
-                if n.expires_at and ttl <= 0:
-                    continue
-                write_next_session_note(n.source, n.summary, n.content,
-                                        dedup_key=n.dedup_key, ttl_seconds=ttl)
+                if n.expires_at and n.expires_at <= now:
+                    continue     # its deadline passed while the turn was running
+                restore_next_session_note(n)
         except Exception:  # noqa: BLE001
             logger.warning("prefetch: could not restore %d next-session notes",
                            len(notes), exc_info=True)

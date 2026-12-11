@@ -411,7 +411,7 @@ what separates them is everything around the unlink: `DELETE
 /api/sessions/{session_id}` (`app/routers/sessions.py:1158`) cancels the current
 turn, drains the queued turns in **both** tiers, discards the session's ambient
 prefetch and `rmtree`s the `<id>.tool-results` spill dir beside the transcript,
-while `POST /api/sessions/clear` (`app/routers/sessions.py:1711`) is a
+while `POST /api/sessions/clear` (`app/routers/sessions.py:1721`) is a
 bare `meta_path.unlink()` of the one id its body names — no cancel, no drain, no
 spill dir, no `logger` call at all. Neither handler logs what it removed, yet
 neither route goes unrecorded either: uvicorn runs the app at `log_level="info"` in

@@ -373,3 +373,62 @@ def test_an_unreadable_store_is_treated_as_one_may_hold_a_note(sessions_dir, rea
     assert [n.summary for n in list(prepared[1])] == [
         "GPU 2 is the only box still running djev."], (
         "a note waiting behind an unreadable store never reached the turn")
+
+
+# ── #5097: the rescue path puts back what the store already took ────────────────
+#
+# `_recover_from_run_failure` runs when the budgeted half of a turn raised *after*
+# `_prefetch_prepare` had consumed the note channel, and delivery consumes, so the
+# restore is the only thing standing between a stalled turn and a lost overnight
+# brief. Since #5097 the #1149 date guard lives inside `write_next_session_note`,
+# which is exactly the function this path used to call: a rescue that re-runs an
+# admission check on what it is rescuing can destroy the note it came to save, and
+# the `except Exception: logger.warning` wrapped around the loop turns that into one
+# log line and a morning with no brief. So the path goes through
+# `restore_next_session_note`, which admits the note it is handed and re-judges
+# nothing.
+
+
+#: A summary the store's guard refuses on fresh writes (`Fri Sept 19` is a Saturday
+#: in 2026). It is on disk, which is the only proof the guard ever needed: a note in
+#: the store was admitted there, and the rescue path's job is delivery, not review.
+RESCUED_SUMMARY = "Autotriage brief — kindness awards closes Fri Sept 19"
+
+
+def test_a_drained_note_comes_back_whole_past_the_moved_guard(sessions_dir):
+    """Clause 5: restore survives the guard that now guards the store's front door.
+
+    Driven through the real drain and the real recovery, not by calling the store
+    helper directly: the thing under test is that *this path* cannot lose the note.
+    Three claims — it is back, it is back unchanged including its own deadline, and
+    the next human turn still drains it. A restore that re-ran the matcher would
+    leave the file empty here and log a warning nobody reads at 03:00.
+    """
+    _session(sessions_dir, "morning-chat", platform="mission-control")
+    deadline = time.time() + 3600.0
+    _raw_store(RESCUED_SUMMARY, expires_in=3600.0)
+
+    prepared = prefetch._prefetch_prepare("what happened overnight", "morning-chat",
+                                          False)
+    drained = prepared[1]
+    assert [n.summary for n in drained] == [RESCUED_SUMMARY], (
+        "the turn did not drain the note, so there is nothing here to rescue")
+    assert nsn.peek_next_session_notes() == [], "the channel was not consumed"
+
+    bare = prefetch._recover_from_run_failure("what happened overnight", prepared,
+                                              "morning-chat")
+    assert bare == "what happened overnight", (
+        "the failed turn did not fall back to the bare message, so this is not the "
+        "recovery the route actually takes")
+
+    back = nsn.peek_next_session_notes()
+    assert [n.summary for n in back] == [RESCUED_SUMMARY], (
+        "the rescue path lost the note it was handing back — the guard it must not "
+        "re-run is #5097's")
+    assert back[0].content == "overnight detail"
+    assert back[0].expires_at == pytest.approx(deadline, abs=1.0), (
+        "the restore re-derived the deadline, so a failed turn moved the note's TTL")
+
+    # And it is still a note a turn can be served, not merely a row in a file.
+    again = prefetch._prefetch_prepare("what happened overnight", "morning-chat", False)
+    assert [n.summary for n in again[1]] == [RESCUED_SUMMARY]

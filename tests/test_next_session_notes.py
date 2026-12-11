@@ -933,3 +933,97 @@ def test_the_gate_is_the_one_predicate_the_two_doors_already_use(
             assert quoted not in drain_src, (
                 f"the drain matches the platform name {name!r} by literal instead "
                 "of asking sessions_io")
+
+
+# ── #5097: the #1149 date guard is a property of this store, not of a door ─────
+#
+# `app.date_fidelity.refusal_detail` used to run at three call sites, all of them
+# HTTP routes, which made it a door check. `app/delivery.py` reached this store
+# in-process from the reminder loop, the watch digest and the calendar lead, and
+# every one of those notes was stored with no contradiction check at all — #1197's
+# invented `2026-09-17` was a failure mode only because that producer happened to
+# arrive over HTTP. The check now runs where the write happens, so a producer with
+# a clock problem cannot reach the file by taking a different route to it, and the
+# store answers in the same words the door used to answer, so whoever called —
+# a route or a function — hears one description of one defect.
+
+
+#: `19 September 2026` is a Saturday, and the clock below is mid-September 2026, so
+#: this trips the weekday↔ordinal arm. A bare ordinal with no weekday does not: the
+#: guard catches a payload that disagrees with itself, and nothing else.
+BAD_DATE_SUMMARY = "Nominations close Friday, September 19"
+
+
+@pytest.fixture
+def mid_september(monkeypatch):
+    """The matcher's default year comes from the server's clock; pin it."""
+    import datetime
+    monkeypatch.setattr("app.date_fidelity._today",
+                        lambda: datetime.date(2026, 9, 16))
+
+
+def test_the_store_refuses_a_self_contradictory_payload_written_in_process(mid_september):
+    """Clause 2: the guard holds for a caller that never touched an HTTP door.
+
+    The refusal is asserted four ways because the point is that there is no way
+    past it: nothing is queued, nothing is on disk, nothing waits to be drained,
+    and the caller is handed the matcher's own words naming the fragment rather
+    than a `queued: 1` it will believe.
+    """
+    result = nsn.write_next_session_note(source="delivery:watch",
+                                         summary=BAD_DATE_SUMMARY,
+                                         content="awards close Friday, September 19")
+    assert result["queued"] == 0, result
+    assert "Friday, September 19" in result["refused"], result
+    assert not Path(nsn.store_path()).exists(), "a refused payload was written anyway"
+    assert nsn.peek_next_session_notes() == []
+
+    # The control: the same writer with a payload that agrees with itself.
+    ok = nsn.write_next_session_note(source="delivery:watch",
+                                     summary="Nominations close Friday the 19th",
+                                     content="awards close at noon")
+    assert ok["queued"] == 1 and not ok["refused"], ok
+
+
+def test_the_guard_lives_in_the_store_and_the_route_defers_to_it():
+    """Where the check runs is the fix, so the placement is pinned, not assumed.
+
+    The grep the item was filed with is `git grep -n refusal_detail -- '*.py'`:
+    before, the only call sites were `app/date_fidelity.py` and the three routes.
+    A route that kept its own copy while the store also checked would pass every
+    behavioural test above and still leave the door as the thing that reads like
+    the guard, so this asserts both halves of the move.
+    """
+    store_src = inspect.getsource(nsn.write_next_session_note)
+    assert "refusal_detail(" in store_src, (
+        "the guard is not in the writer, so any in-process producer can skip it")
+
+    door_src = inspect.getsource(R.api_next_session_note)
+    assert "refusal_detail(" not in door_src, (
+        "the door checks again, so a reader of `app/routers/sessions.py` still "
+        "believes the guard is a door property")
+
+
+def test_a_note_the_store_took_is_restored_whole_past_the_guard():
+    """The restore path re-admits text the guard would refuse, and keeps its deadline.
+
+    `app/prefetch.py`'s rescue path writes back notes a turn drained when its
+    context half raised. Those notes were the store's already; a re-check there
+    could refuse one and the caller's `except` is a log line, which turns a lost
+    context block into a lost signal. `expires_at` is the rescued note's own, so a
+    failed turn neither lengthens a deadline nor shortens one.
+    """
+    from app.next_session_notes import NextSessionNote, restore_next_session_note
+
+    deadline = time.time() + 600.0
+    res = restore_next_session_note(
+        NextSessionNote(source="watch:x", summary=BAD_DATE_SUMMARY, content="",
+                        enqueued_at=time.time() - 30.0, expires_at=deadline,
+                        dedup_key="delivery:x"))
+    assert res["queued"] == 1, res
+
+    held = nsn.peek_next_session_notes()
+    assert [n.summary for n in held] == [BAD_DATE_SUMMARY]
+    assert held[0].expires_at == pytest.approx(deadline, abs=1.0), (
+        "the restore re-derived the deadline instead of keeping the rescued note's")
+    assert [n.summary for n in nsn.drain_next_session_notes()] == [BAD_DATE_SUMMARY]

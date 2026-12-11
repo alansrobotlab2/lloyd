@@ -715,3 +715,50 @@ def test_a_year_on_the_next_line_is_not_pulled_up_into_the_fragment():
     bad = find_contradictory_dates("deadline closes Fri Sept 19\n2025 reopened it")
     assert [b.fragment for b in bad] == ["Fri Sept 19"]
     assert bad[0].iso == "2026-09-19"
+
+
+# ── #5097: the guard moved into the store; these three answers did not move ─────
+#
+# `app.date_fidelity.refusal_detail` is called by the store now, so two of these
+# doors reach it by writing and reading back the store's `refused` verdict rather
+# than by checking the payload themselves. What a producer hears must not change
+# with the plumbing: the same 400, the same words naming the same fragment, and the
+# same willingness to take a coherent payload a minute later.
+
+
+def test_every_door_still_answers_400_naming_the_same_fragment(client, tmp_path,
+                                                               monkeypatch):
+    """Clause 3: the guard moved, it was not weakened at the doors.
+
+    Byte-identical detail is the assertion on purpose. A door that answered 400
+    with its own sentence would keep these tests' substring assertions green and
+    still leave a producer reading two descriptions of one defect — and the note
+    door is the one a producer cannot debug by hand, because it is also reachable
+    in-process where no HTTP answer exists at all.
+    """
+    from app import next_session_notes as nsn
+    monkeypatch.setenv(nsn.STORE_PATH_ENV, str(tmp_path / "notes.json"))
+    fields = {"source": "autonomy:x", "summary": "Brief + Triage", "content": BAD}
+
+    note_door = client.post("/api/next-session-note", json=fields)
+    inject = client.post("/api/sessions/human/inject", json={"text": BAD})
+    prefetch_door = client.post("/api/sessions/human/inject-prefetch", json=fields)
+
+    assert note_door.status_code == inject.status_code == 400
+    assert prefetch_door.status_code == 400
+    for r in (note_door, inject, prefetch_door):
+        assert "Fri Sept 19" in r.json()["detail"], r.json()
+    assert note_door.json()["detail"] == inject.json()["detail"] == prefetch_door.json()["detail"], (
+        "three doors, one matcher, two different sentences")
+
+    assert nsn.peek_next_session_notes() == [], "the refused note reached the store"
+    assert sio.peek_ambient_prefetch("human") == [], "the refused payload was queued"
+
+    # The same door still takes a payload the matcher is indifferent about, so the
+    # 400 above is the guard and not the door being broken.
+    ok = client.post("/api/next-session-note",
+                     json={"source": "autonomy:x", "summary": "Brief + Triage",
+                           "content": DATE_FREE})
+    assert ok.status_code == 200, ok.text
+    assert ok.json()["queued"] == 1
+    assert [n.content for n in nsn.peek_next_session_notes()] == [DATE_FREE]

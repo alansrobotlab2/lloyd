@@ -42,6 +42,7 @@ from pathlib import Path
 from typing import Any
 
 from app.atomic_io import locked_file, write_text_durable
+from app.date_fidelity import refusal_detail
 from app.paths import DATA_ROOT
 
 logger = logging.getLogger("lloyd-server")
@@ -158,10 +159,11 @@ def _save(path: Path, notes: list[NextSessionNote]) -> None:
         ensure_ascii=False, indent=1))
 
 
-def write_next_session_note(source: str, summary: str, content: str = "",
-                            dedup_key: str = "", ttl_seconds: int | None = None,
-                            now: float | None = None) -> dict[str, Any]:
-    """Add one note for the next chat turn. No target session, and none needed.
+def _insert(note: NextSessionNote, now: float) -> dict[str, Any]:
+    """Put one fully-formed note into the store, and report what it cost.
+
+    Both public writers come through here and only here, so the two numbers above
+    and the `dropped` accounting have exactly one implementation.
 
     Behaviour, all of it inside the lock so the read cannot go stale under a
     second writer:
@@ -176,20 +178,16 @@ def write_next_session_note(source: str, summary: str, content: str = "",
       * Above `NEXT_SESSION_NOTE_CAP` the oldest note goes, and its source is
         named in `dropped`.
 
-    A `ttl_seconds` of 0 or less sets no deadline, which is the ambient queue's
-    sentinel and means what it means there: the note waits until drained or
-    evicted, never until a clock says so.
+    `queued` is decided last and by identity, not by "we got this far": a note
+    that the cap loop popped inside this same write never reached the file, so
+    reporting it as queued would tell the producer its signal is waiting when the
+    store has already forgotten it. That is the case #5097 was filed for — a
+    producer that cannot see its own eviction keeps believing it delivered.
 
-    Returns `{queued, queue_depth, dropped, deduped, path}` for the producer echo.
+    Returns `{queued, queue_depth, dropped, deduped, refused, path}` for the
+    producer echo. `refused` is None on every write that got this far; the
+    date-guard refusal in `write_next_session_note` carries the text there.
     """
-    now = time.time() if now is None else float(now)
-    ttl = NEXT_SESSION_NOTE_TTL_SECONDS if ttl_seconds is None else int(ttl_seconds)
-    note = NextSessionNote(
-        source=source, summary=summary, content=content,
-        dedup_key=dedup_key or source,
-        enqueued_at=now,
-        expires_at=now + ttl if ttl > 0 else 0.0,
-    )
     path = store_path()
     dropped: list[str] = []
     with locked_file(path):
@@ -219,10 +217,84 @@ def write_next_session_note(source: str, summary: str, content: str = "",
         notes.sort(key=lambda n: n.enqueued_at)
         while len(notes) > NEXT_SESSION_NOTE_CAP:
             dropped.append(notes.pop(0).source)
+        survived = any(n is note for n in notes)
         _save(path, notes)
 
-    return {"queued": 1, "queue_depth": len(notes), "dropped": dropped,
-            "deduped": deduped, "path": str(path)}
+    return {"queued": 1 if survived else 0, "queue_depth": len(notes),
+            "dropped": dropped, "deduped": deduped, "refused": None,
+            "path": str(path)}
+
+
+def write_next_session_note(source: str, summary: str, content: str = "",
+                            dedup_key: str = "", ttl_seconds: int | None = None,
+                            now: float | None = None) -> dict[str, Any]:
+    """Add one note for the next chat turn. No target session, and none needed.
+
+    The #1149 date guard lives here, not at the doors (#5097). A weekday word and
+    an ordinal that cannot both be true (`Fri Sept 19` in 2026) is refused on the
+    `summary` and `content` together — the same pair the store holds and the same
+    matcher `app.date_fidelity.refusal_detail` applied at the three HTTP doors
+    before it moved. It moved because the doors were never the whole surface:
+    `app.delivery._send_note`, `eval/run_memory_eval.py` and anything a human or a
+    nightly task runs directly reach this function in-process and were stored with
+    no contradiction check at all. A guard that lives on one of several write
+    surfaces is not a guard; it is a guard for whoever happens to use that surface.
+
+    A `ttl_seconds` of 0 or less sets no deadline, which is the ambient queue's
+    sentinel and means what it means there: the note waits until drained or
+    evicted, never until a clock says so. Omitting it takes
+    `NEXT_SESSION_NOTE_TTL_SECONDS`, the channel's declared deadline — a producer
+    that wants a longer note should raise that number where it is declared, not
+    ship a private one, because every hour of TTL is an hour one of five slots is
+    held.
+
+    Returns `{queued, queue_depth, dropped, deduped, refused, path}`; see
+    `_insert` for what each one attests. A refusal is `{queued: 0, refused: <the
+    detail>}` and touches nothing: no lock is taken and no byte is written, so the
+    store is exactly as this call found it. A door that answers HTTP turns the
+    `refused` text into its own 400.
+    """
+    now = time.time() if now is None else float(now)
+    refusal = refusal_detail([summary, content])
+    if refusal:
+        return {"queued": 0, "queue_depth": 0, "dropped": [], "deduped": False,
+                "refused": refusal, "path": str(store_path())}
+    ttl = NEXT_SESSION_NOTE_TTL_SECONDS if ttl_seconds is None else int(ttl_seconds)
+    note = NextSessionNote(
+        source=source, summary=summary, content=content,
+        dedup_key=dedup_key or source,
+        enqueued_at=now,
+        expires_at=now + ttl if ttl > 0 else 0.0,
+    )
+    return _insert(note, now)
+
+
+def restore_next_session_note(note: NextSessionNote) -> dict[str, Any]:
+    """Put back one note this store already accepted, unchanged and unguarded.
+
+    `prefetch._recover_from_run_failure` does this when the budgeted half of a turn
+    raised *after* `drain_next_session_notes` had consumed the channel: delivery
+    consumes, so putting the notes back is the only way the next turn sees them.
+
+    It skips the date guard on purpose, and the reason is that the guard already
+    judged this text. A note in `notes` came out of `drain_next_session_notes`,
+    which only returns what the store was already holding — accepted through the
+    guard when it was written, or restored by this same call. Re-judging it at
+    restore time would mean a note whose dates the store had already delivered once
+    can be destroyed by the very path that exists to rescue it, and the caller's
+    `except Exception: logger.warning` would swallow the loss: a re-validated
+    restore is a slow-delete bug, not a safety check. Restoring it whole is also the
+    only behaviour that keeps the promise the drain made — the turn runs without
+    its context, and nothing else is lost.
+
+    The note keeps its own `enqueued_at` and `expires_at`. Its age is a fact about
+    it, and eviction takes the oldest note first; restamping a rescued note as the
+    newest would make every other note in the store its casualty instead.
+
+    Returns what `_insert` reports. Not a producer API: a caller that has *text*,
+    rather than a note it drained, wants `write_next_session_note` and its guard.
+    """
+    return _insert(note, time.time())
 
 
 def drain_next_session_notes(now: float | None = None) -> list[NextSessionNote]:
