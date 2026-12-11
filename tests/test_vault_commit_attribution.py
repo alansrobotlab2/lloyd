@@ -1635,6 +1635,51 @@ def test_the_wrapper_emits_one_copyable_loaded_memory_check_beside_the_unattribu
     assert run.stdout.strip() == "0", run.stdout
 
 
+# ────────────────────────── the #5098 pre-commit token vs the tail ──────────────────
+#
+# `vault-commit.sh` now prints `PRE_COMMIT_SHA=<40 hex>` on stderr — the sha the commit
+# lands on top of, so the signals skill's loaded-memory shrink loop has something to
+# bind that is not the moving ref. This file owns one claim about it: WHERE it sits.
+# #1070 makes the `unattributed dirty state:` list stderr's tail precisely because jobs
+# copy it verbatim into their run records, and the nodes above pin that tail's contents
+# and its position as the last thing there; a token printed after it would be the new
+# tail, and every one of those nodes would still pass while the copy step started
+# carrying a sha line. The token also carries no `vault-commit.sh:` prefix, so it is not
+# one of the report lines those nodes collect — see the comment above the emission.
+
+
+def test_the_pre_commit_token_precedes_the_unattributed_tail(vault_repo):
+    """Clause 4 of #5098: the token is emitted before the list, and the list is still
+    the tail — same header, same paths, nothing appended.
+
+    Both halves are needed. Ordering alone would still pass if the token had been
+    printed *inside* the list region, where `_paths_in` and a job's copy step both
+    reach; and an unchanged tail alone would pass for a token printed after it, which is
+    the case that actually steals the tail from the job copying it.
+    """
+    _write(vault_repo, "memory/mine.md")
+    proc = _run_wrapper(vault_repo, "pipeline: the unattributed token")
+    assert proc.returncode == 0, proc.stderr
+    stderr = proc.stderr
+
+    tokens = [ln for ln in stderr.splitlines() if ln.startswith("PRE_COMMIT_SHA=")]
+    assert len(tokens) == 1, f"want one token line, got {tokens}: {stderr}"
+    named = tokens[0][len("PRE_COMMIT_SHA="):]
+    assert len(named) == 40 and set(named) <= SHA_HEX, tokens[0]
+    assert UNATTRIBUTED in stderr, stderr
+    assert stderr.index(tokens[0]) < stderr.index(UNATTRIBUTED), (
+        "the token is printed after the list, so the token — not the list — is what a "
+        "job copying stderr's tail now copies")
+    # The token is not part of the list region at all, so it cannot reach a copy step
+    # or this file's path extractor.
+    tail = stderr[stderr.index(UNATTRIBUTED):]
+    assert "PRE_COMMIT_SHA=" not in tail, tail
+    assert _paths_in(tail) == ["memory/mine.md"], tail
+    # And the tail is still the last report line stderr has.
+    reported = [ln for ln in stderr.splitlines() if ln.startswith("vault-commit.sh:")]
+    assert UNATTRIBUTED in reported[-1], reported[-1]
+
+
 def test_the_emitted_check_reads_only_the_commit_file_list_the_grepped_form_cannot(
         vault_repo):
     """Clause 2, on the item's own fixture: a commit whose MESSAGE BODY names

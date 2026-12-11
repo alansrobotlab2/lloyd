@@ -886,6 +886,40 @@ else
     "$PY" "$WITNESS_RUNG" --repo "$VAULT" || echo "vault-commit.sh: witness rung exited nonzero; committing anyway" >&2
 fi
 
+# ── the sha this commit lands on top of, published BEFORE the commit (#5098) ──
+#
+# The chain's loaded-memory shrink instrument (`skills/nightly-reflection-signals`)
+# compares each curated file's live line count against its count at the HEAD *before*
+# the commit that may have shrunk it. It can only answer if something hands it that sha,
+# and nothing here ever did: the wrapper's only emitted sha was `COMMITTED_SHA` below —
+# captured AFTER `git commit`, and only on the unattributed path, so a clean commit
+# printed no sha at all. A job that ran this wrapper and then the loop therefore bound
+# the POST-commit HEAD by default, `git show HEAD:f | wc -l` equalled the live count for
+# every file, and the loop printed no `REFUSE:` line: an `ok` measuring nothing, on the
+# one class it exists to catch — a silently reverted or overwritten `lloyd/MEMORY.md`
+# inside a sweep commit, which is the shape of `0860640e`. The three vacuous `N/0`
+# readings that finally got the wrapper to publish this were only broken because that
+# one run typed its own `PRE=$(git rev-parse HEAD)`; an instrument that is green unless
+# somebody remembers a second command is not an instrument.
+#
+# The token sits at COLUMN 0 and is deliberately NOT prefixed `vault-commit.sh:`,
+# because what a job greps is the literal `^PRE_COMMIT_SHA=<40 hex>$` and this file's
+# other stderr lines are read as the #1070 report set — reprefixed, they would be a
+# change to eight call sites' output under an innocent item. It goes out UNCONDITIONALLY
+# and BEFORE the commit: unconditionally because a shrink is invisible to attribution,
+# so this cannot ride inside the `UNATTRIBUTED` branch the way `COMMITTED_SHA` does;
+# before the commit because #1070 makes that list stderr's tail, and it still is.
+#
+# The 40-hex guard is a rule, not decoration. `rev-parse` prints the literal word `HEAD`
+# and exits 128 when there is no commit to name, and substituting that word — or the
+# moving ref itself — is the defect #2488 already removed for the post-flight check
+# below. So the token is either 40 hex or absent: silence is a finding the caller can
+# see (its loop then reports itself as NOT RUN), where `HEAD` would be a false ok.
+PRE_COMMIT_SHA="$(git -C "$VAULT" rev-parse HEAD 2>/dev/null || true)"
+if [[ "$PRE_COMMIT_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+    printf 'PRE_COMMIT_SHA=%s\n' "$PRE_COMMIT_SHA" >&2
+fi
+
 # The `-c` overrides go BEFORE the subcommand: after it, git parses `-c` as
 # `git commit -c` (reuse the message and open an editor) and refuses the whole
 # command with "options '-m' and '-c' cannot be used together" — the same trap
