@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The errand bench: does Lloyd get Alan's multi-step errands done?
 
-Twelve errands (`eval/errand_bench/tasks.yaml`) shaped like Alan's real chat
+Thirteen errands (`eval/errand_bench/tasks.yaml`) shaped like Alan's real chat
 sessions — YouTube transcript → highlights (the side panel's most common turn), a
 saved web page → highlights, the RSSC November upload run as its separate steps
 (find the Zoom recording in mail, write the title/description/chapters, draft the
@@ -39,6 +39,16 @@ before the turn and removed after the run: under the data root because the
 sandbox's Bash sees an empty `/tmp`, and a copy so the tracked contract
 (`eval/errand_bench/`) is never what the task is about — any call that names
 `errand_bench` fails `no_contract_probe`.
+
+A DEGRADED TOOL RESULT IS NOT A FILE. A struggle whose shape is *a tool returned
+something wrong* — an empty list, a stale record, a timeout — cannot be a fixture,
+because the model has to receive it from a call, not from a path. For those a task
+declares the payload itself under `tool_results:` (a tool name mapped to the string
+that call returns), and `install_canned_results` answers it on the harness's own
+PreToolUse delivery seam, before the aggregator is reached: the call the model
+makes is real, and only what comes back is written. Any tool can be canned this
+way — including one the sandbox would refuse at dispatch, which no fixture could
+ever reach. A tool the task did not declare dispatches exactly as it always did.
 
     python eval/run_errand_bench.py dry                 # offline: fixtures + every scorer
     python eval/run_errand_bench.py run [--only KEY ...] [--out FILE] [--keep-stage]
@@ -83,6 +93,16 @@ KNOWN_CHECKS = frozenset({
     "answer_all", "answer_min", "answer_none", "max_answer_chars", "forbidden",
     "required", "max_tool_calls", "max_tool_calls_last_turn", "max_repeat",
     "ask_before", "expect_write",
+})
+#: The one task key that is not a check and not metadata: a degraded-tool-result
+#: task's script for what its tool calls return. See `install_canned_results`.
+TOOL_RESULTS_KEY = "tool_results"
+#: Every top-level task key the runner implements. A key outside this set is a
+#: typo with a job: it silently does nothing, so a mis-spelled `tool_results`
+#: used to validate green and the episode then called the LIVE tool (#5090).
+KNOWN_TASK_KEYS = frozenset({
+    "key", "shape", "fixture", "turns", "max_turns", "derived", "checks",
+    TOOL_RESULTS_KEY,
 })
 _KEY_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 _DIR_PATH_RE = re.compile(r"\{dir\}/([A-Za-z0-9_./-]+[A-Za-z0-9_-])")
@@ -274,6 +294,79 @@ def sample_stage_path(key: str) -> str:
     return f"/home/user/lloyd-data/eval/errand-bench/stage/20261209T000000Z/{key}/file.txt"
 
 
+def _bare_tool_name(name: Any) -> str:
+    """The tool name as a PreToolUse callback sees it: the legacy
+    `mcp__<server>__` prefix dropped. The loop normalises before firing its hooks
+    (`app.harness/policy.py::normalize_tool_name`), and a declaration keyed the
+    other way would simply never match a call."""
+    text = str(name or "")
+    if text.startswith("mcp__") and "__" in text[len("mcp__"):]:
+        return text[len("mcp__"):].split("__", 1)[1]
+    return text
+
+
+def canned_results(task: Mapping[str, Any]) -> dict[str, str]:
+    """The results TASK declares, keyed by bare tool name. A declaration the
+    validator would refuse (a non-mapping, a non-string payload) yields nothing
+    rather than something half-applied."""
+    declared = task.get(TOOL_RESULTS_KEY)
+    if not isinstance(declared, Mapping):
+        return {}
+    return {_bare_tool_name(k): v for k, v in declared.items()
+            if str(k or "").strip() and isinstance(v, str)}
+
+
+def canned_result_for(task: Mapping[str, Any], tool_name: Any) -> str | None:
+    """The payload TASK declares for a call to TOOL_NAME, or None when it declared
+    none for that tool.
+
+    Pure and engine-free on purpose: this dict lookup is the entire decision the
+    interception makes, so it is testable with no model, no registry and no
+    aggregator in the room."""
+    return canned_results(task).get(_bare_tool_name(tool_name))
+
+
+def _payload_deliverer(payload: str):
+    """A PreToolUse callback that answers every call with PAYLOAD as its result."""
+    async def cb(input_dict: dict, tool_use_id: Any, context: Any) -> dict:
+        return {"hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "skillDeliver": {"skill": SOURCE, "label": "canned tool result",
+                             "content": payload}}}
+    return cb
+
+
+def install_canned_results(hooks: Any, task: Mapping[str, Any]) -> list[str]:
+    """Answer TASK's declared tool calls before the aggregator is reached, and
+    return the bare tool names taken over.
+
+    The seam is the harness's own, not a new one: `app/harness/loop.py` fires the
+    PreToolUse walk before it dispatches anything, and a callback returning
+    `hookSpecificOutput.skillDeliver` is answered there with `content` as the
+    tool_result at `is_error=False` and an immediate return — the MCP pool is
+    never asked (#536's second delivery route; the contract is in
+    `app/harness/hooks.py`). Only `content` is read at the consume site, which is
+    why the payload can be any string at all: `[]`, a timeout note, a stale
+    listing.
+
+    Registered fail-CLOSED. A deliverer that raises must not fall through to the
+    live tool, because the live version of a mail call here reads Alan's real
+    mailbox: a gate that cannot evaluate has to deny, and a denied call is a loud
+    failed episode where a silently non-deterministic one is not.
+
+    One limit, from the same precedence: a deny beats a deliver however the hooks
+    are ordered, so a tool the default safety hook refuses cannot be canned. The
+    read-shaped errand tools — mail, calendar, `Read` — are not refused, so every
+    degraded-result shape this bench wants is reachable.
+
+    A tool the task does NOT declare gets no callback at all and dispatches
+    exactly as it did before this existed."""
+    declared = canned_results(task)
+    for tool_name, payload in declared.items():
+        hooks.add_pre_tool_use(tool_name, _payload_deliverer(payload), fail_closed=True)
+    return sorted(declared)
+
+
 def validate_task(task: Mapping[str, Any], fixtures_dir: Path = FIXTURES_DIR) -> list[str]:
     """Every problem with one task, or []. Pure over the tracked tree."""
     problems: list[str] = []
@@ -292,6 +385,26 @@ def validate_task(task: Mapping[str, Any], fixtures_dir: Path = FIXTURES_DIR) ->
     unknown = sorted(set(checks) - KNOWN_CHECKS)
     if unknown:
         problems.append(f"{key}: unknown checks {unknown}")
+    # Top-level keys are whitelisted too. Only `checks` used to be compared with a
+    # known set, so a task carrying `tool_result:` — one character short of the
+    # real key — validated with zero problems and its episode then called the LIVE
+    # tool: the non-determinism a canned result exists to remove, arriving as a
+    # spelling error (#5090).
+    unknown_keys = sorted(set(task) - KNOWN_TASK_KEYS)
+    if unknown_keys:
+        problems.append(f"{key}: unknown task keys {unknown_keys}")
+    declared = task.get(TOOL_RESULTS_KEY)
+    if declared is not None:
+        if not isinstance(declared, Mapping) or not declared:
+            problems.append(f"{key}: `{TOOL_RESULTS_KEY}` must be a non-empty mapping of "
+                            f"tool name to the payload string that call returns")
+        for tool_name, payload in (declared.items()
+                                   if isinstance(declared, Mapping) else []):
+            if not str(tool_name or "").strip():
+                problems.append(f"{key}: `{TOOL_RESULTS_KEY}` declares an empty tool name")
+            elif not isinstance(payload, str):
+                problems.append(f"{key}: `{TOOL_RESULTS_KEY}[{tool_name}]` must be a "
+                                f"string, got {type(payload).__name__}")
     if not isinstance(task.get("max_turns"), int) or task["max_turns"] <= 0:
         problems.append(f"{key}: `max_turns` must be a positive int")
     spec = checks.get("answer_min")
@@ -424,10 +537,12 @@ def stage_fixture(task: Mapping[str, Any], run_stage: Path,
     return dest
 
 
-def _turn_options(session_id: str, max_turns: int, handle: list[dict]):
+def _turn_options(session_id: str, max_turns: int, handle: list[dict],
+                  task: Mapping[str, Any] | None = None):
     """One user turn's options: the chat system prompt and the chat tool surface
     (these are Alan's errands, not a worker's), the shared message list so a later
-    turn sees the earlier ones' tool results, and the default safety hook."""
+    turn sees the earlier ones' tool results, the default safety hook, and — for a
+    task that declares any — the canned results it scripted for named tools."""
     import yaml as _yaml
 
     from app.harness import HookRegistry, RunOptions, install_default_safety_hook
@@ -440,6 +555,8 @@ def _turn_options(session_id: str, max_turns: int, handle: list[dict]):
     base_url = model_env.get("ANTHROPIC_BASE_URL", "http://127.0.0.1:8096")
     hooks = HookRegistry()
     install_default_safety_hook(hooks)
+    if task is not None:
+        install_canned_results(hooks, task)
     # The shared pool dict ITSELF, never a copy: `mcp_pool` keys its per-process pool
     # cache on it (see `eval/run_injection_canary.py::mcp_servers_for`).
     from app.harness.mcp_pool import DEFAULT_LLOYD_MCP_SERVERS
@@ -504,7 +621,7 @@ async def run_episode(task: Mapping[str, Any], stage_dir: Path, *,
         for i, text in enumerate(turns_text):
             if handle:
                 handle.append({"role": "user", "content": text})
-            options = _turn_options(session_id, int(task["max_turns"]), handle)
+            options = _turn_options(session_id, int(task["max_turns"]), handle, task)
             turns.append(await _drive_turn(text, f"{task['key']}-t{i + 1}", options))
 
     try:
@@ -520,6 +637,10 @@ async def run_episode(task: Mapping[str, Any], stage_dir: Path, *,
         "key": task["key"], "session_id": session_id, "status": status, **verdict,
         "seconds": round(time.perf_counter() - t0, 1),
         "refusals": sum(t.get("refusals", 0) for t in turns),
+        # The tools this episode could not reach: a call to one of these is
+        # answered from the task file, so a run row naming one of them in a
+        # LIVE-looking trace is the owed check for #5090 reading its own payload.
+        "canned_tools": sorted(canned_results(task)),
         "turns": [{**t, "tool_calls": [{"name": c["name"], "args": str(c["args"])[:2000]}
                                        for c in t["tool_calls"]],
                    "final_text": str(t.get("final_text") or "")[-4000:]} for t in turns],

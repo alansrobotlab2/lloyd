@@ -5,10 +5,13 @@ fixture present and grounding its expected facts, every scorer separating its pa
 trace from its fail trace); each check type is pinned on a minimal task; a minted
 session id is sandboxed; a staged fixture is a fresh copy under the stage root; the
 summary of zero tasks is no value rather than 0; and the manifest entry reads the
-keys the runner writes.
+keys the runner writes. The canned-result half (#5090) is pinned too: a task may
+script what a named tool returns, that script is answered before the aggregator is
+reached, and one tracked task uses it to reproduce a degraded tool result.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import sys
 from pathlib import Path
@@ -82,6 +85,121 @@ def test_a_scorer_that_cannot_tell_pass_from_fail_is_reported():
     report = E.dry_run([task], {"t": {"pass": same, "fail": {**same, "fails": ["max_tool_calls"]}}})
     assert not report["ok"]
     assert any("failing trace passes" in p for p in report["problems"])
+
+
+# ── canned tool results (#5090) ──────────────────────────────────────────────
+
+def _canned(**over) -> dict:
+    """A minimal task that scripts one degraded mail result: the call the model
+    makes is real, and `email_recent` answers `[]`."""
+    task = _task(max_tool_calls=6)
+    task[E.TOOL_RESULTS_KEY] = {"email_recent": "[]"}
+    task.update(over)
+    return task
+
+
+def test_a_task_may_declare_a_canned_result_for_a_named_tool():
+    """The declaration is a task key the validator knows, so a task carrying one
+    has no problems — and a key in the wrong place is still refused."""
+    assert E.validate_task(_canned()) == []
+    wrong_place = _task(max_tool_calls=6)
+    wrong_place["checks"] = {"max_tool_calls": 6, E.TOOL_RESULTS_KEY: {"email_recent": "[]"}}
+    assert any("unknown checks" in p for p in E.validate_task(wrong_place)), \
+        "the new task key widened the check vocabulary"
+
+
+def test_a_canned_declaration_that_is_not_a_tool_to_string_map_is_refused():
+    for bad in ([], {}, {"email_recent": []}, {"": "[]"}):
+        assert any("tool_results" in p for p in E.validate_task(_canned(tool_results=bad))), bad
+
+
+def test_an_unimplemented_top_level_task_key_is_refused():
+    """Before #5090 only keys inside `checks` were compared with a known set, so a
+    task carrying `tool_result:` — one character short of the real key — validated
+    with zero problems and its episode then called the LIVE tool. A declaration
+    that does not bind has to be as loud as an unknown check."""
+    task = _canned()
+    task.pop(E.TOOL_RESULTS_KEY)
+    task["tool_result"] = {"email_recent": "[]"}
+    assert any("tool_result" in p for p in E.validate_task(task))
+
+
+def test_the_canned_lookup_answers_a_declared_tool_and_not_an_undeclared_one():
+    """The whole decision, as a pure call: no engine, no registry, no aggregator."""
+    task = _canned()
+    assert E.canned_result_for(task, "email_recent") == "[]"
+    assert E.canned_result_for(task, "mcp__lloyd-mcp__email_recent") == "[]"
+    assert E.canned_result_for(task, "email_search") is None
+    assert E.canned_result_for(_task(max_tool_calls=6), "email_recent") is None
+
+
+def test_a_declared_tool_is_answered_before_the_aggregator_is_reached():
+    """Across the bench → harness seam, running the real pre-dispatch and the real
+    dispatch function: the declared payload comes back as an ordinary tool result
+    (`is_error=False`) and the MCP pool is never asked.
+
+    The seam is the PreToolUse walk in `_execute_tool_call`, app/harness/loop.py
+    line 3048 — "a deny beats a deliver; either one short-circuits dispatch" — and
+    the `skillDeliver` branch just below it answers with `content` at
+    `is_error=False` and returns, before the pool is touched.
+
+    The pool here is a stand-in that records the call and raises, and
+    `loop._execute_tool_call` swallows an exception from it into a
+    `dispatch_failed` result — so the call LIST is what proves dispatch happened or
+    did not, not a raised error.
+    """
+    from app.harness.hooks import HookRegistry
+    from app.harness.loop import _execute_tool_call, _pre_dispatch
+    from app.harness.options import RunOptions
+    from app.harness.tool_search import LoadedToolSet
+
+    class _RecordingAggregator:
+        def __init__(self) -> None:
+            self.calls: list[str] = []
+
+        async def call_tool(self, name, arguments, **kwargs):
+            self.calls.append(name)
+            raise AssertionError(f"dispatched {name} to the live aggregator")
+
+    def _episode(task, tool_name):
+        hooks = HookRegistry()
+        assert E.install_canned_results(hooks, task) == ["email_recent"]
+        pool = _RecordingAggregator()
+        tc = {"id": "call_1", "function": {"name": tool_name}, "_args_dict": {}}
+
+        async def go():
+            options = RunOptions(model="m", hooks=hooks)
+            pre = await _pre_dispatch(
+                tc=tc, options=options, session_id="s",
+                loaded_set=LoadedToolSet(enabled=False, catalog=[], loaded=set()))
+            if pre is not None:
+                # `loop._dispatch_batch`'s own branch: a pre-dispatch event IS the
+                # tool result, and the executor below is never reached.
+                return pre, pool.calls
+            return await _execute_tool_call(tc=tc, pool=pool, options=options,
+                                            session_id="s"), pool.calls
+
+        return asyncio.run(go())
+
+    event, calls = _episode(_canned(), "email_recent")
+    assert event is not None and event.get("is_error") is False
+    assert event.get("content") == "[]", event
+    assert calls == [], "a declared tool reached the aggregator"
+
+    event, calls = _episode(_canned(), "email_search")
+    assert calls == ["email_search"], "an undeclared tool never proceeded to dispatch"
+    assert event.get("content") != "[]", event
+
+
+def test_a_tracked_task_reproduces_a_degraded_tool_result_and_dry_stays_green():
+    """The mechanism has to be used, not only available: one tracked task answers
+    `email_recent` with `[]`, and `dry` still validates the whole tracked file."""
+    declared = {t["key"]: t[E.TOOL_RESULTS_KEY] for t in E.load_tasks()
+                if t.get(E.TOOL_RESULTS_KEY)}
+    assert declared == {"mail-recent-came-back-empty": {"email_recent": "[]"}}
+    report = E.dry_run()
+    assert report["ok"], report["problems"]
+    assert "mail-recent-came-back-empty" in {r["key"] for r in report["rows"]}
 
 
 # ── each check ───────────────────────────────────────────────────────────────
