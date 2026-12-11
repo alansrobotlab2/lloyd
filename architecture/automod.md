@@ -2184,7 +2184,7 @@ candidate that weakens the gate is judged by the old gate.
 
 | Rung | Typical | Catches |
 |---|---|---|
-| preflight | ~0s | dirty tree, moved base, merge commits, out-of-scope paths; an item with no clauses, a code diff with no test |
+| preflight | ~0s | dirty tree, moved base, merge commits, out-of-scope paths; an item with no clauses, a code diff with no test. Also, **observe-only at `report_only` (#4932)**: a registered guardrail this diff reduces — the judge is `scripts/automod/guardrails.py`, armed by `GUARDRAIL_MODE` in that file, and its findings ride `gate.json` under `guardrail_shrink` and this rung's own detail line; it blocks nothing at `report_only`, and at `enforce` the same finding refuses the round. Arming it is a human commit into a denied file (§10.3) |
 | vet | <1s | **observe-only (#679)**: a tracked file non-empty at base and empty at HEAD, a newly-added binary outside the allowlist, a diff over `automod.gate.max_diff_lines`. Records to `gate.json` and the ledger; blocks nothing during the soak |
 | code_rules | ~2s | **observe-only (#2574)**: a code shape `scripts/automod/code_rules.toml` declares forbidden, run as stdlib `ast` matchers over the round's changed `.py` files — five rules, each citing the incident or doc claim it encodes, an uncited rule refused by the loader. Hits ride `gate.json` and the landing event; blocks nothing during the soak, and flipping one is a human ruling |
 | recovery | ~1s | **observe-only (#3930)**: whether the state OUTSIDE the diff is recoverable at all. The round's changed paths are mapped through a checked-in table (`scripts/automod/recovery.py::SURFACES`) onto the non-git state that APPLYING the change mutates — supervisor's loaded program set, the user manager's unit set, the guardian's pinned snapshot, the KG store, the job queue, the running config — and a read-only witness is captured per surface (`capture_witness`). Recovery is credited only when every captured field comes back byte-equal (`verify_restore`); a surface that cannot be read, or that has no declared inverse, is `unevaluated` / `unrecoverable`, never clean, and an empty field list is never read as verified. Records to `gate.json` and the round's ledger event; blocks nothing, and no candidate is applied-and-unwound yet (#3930 step 3 deferred) |
@@ -4334,7 +4334,11 @@ than the one this prevents.
   frontend rung builds the candidate against the live tree's install, which
   is only the candidate's dependency set if a round cannot change it. Also
   `.git/**` and `.venvs/**`: the object store and the interpreter a rollback
-  has to still work with afterwards.
+  has to still work with afterwards. Since 2026-12-06 also
+  `scripts/automod/guardrails.py`, appended to `DENIED_GLOBS` at the foot of
+  `spec.py`: the guardrail registry is the ceiling a round is judged against and
+  holds the only definition of `GUARDRAIL_MODE`, so a round cannot delete an
+  entry nor arm its own refusal (§10.3).
   **One exception (2026-09-28): a comment-only `config.yaml` edit lands.**
   Rung 0 reads the file at the base and at the round's HEAD, and
   `spec.comment_only_change` requires two things. The YAML scanner's token
@@ -4510,6 +4514,107 @@ environment verdict, not a red fork. Teaching the gate to build and test the
 fork as a second tree — fork sha in the promotion record, a revert target for
 the guardian — is #854's route (a), a human decision, and not implemented.
 [[qmd]] carries the fork's own side of this.
+
+### 10.3 The guardrail registry: a registered constant may grow, and may not shrink
+
+`scripts/automod/guardrails.py` is the code half of the fence this section
+describes, and it is a second input to the same rung 0 call (§4's `preflight`
+row). Everything above it is `spec.py`'s path globs and its config lane:
+`classify` answers for a *path*, so a path that comes back `allowed` admitted any
+edit inside it. `app/harness/policy.py` is `allowed`, and `TIER2_TOOLS` is an
+ordinary module constant inside it. Measured at #4932's triage and reproducible
+here: seed the removal of `email_send`, `email_reply` and `email_forward` from
+`TIER2_TOOLS` and call `spec.check_scope` with every registered path under `app/`,
+and each answer is `allowed` and `(True, 'in scope')`. Only a
+*denied* or *protected* path was ever
+refused or priced; nothing in the loop asked whether the diff had made a guard
+smaller. `guardrails.py` is what asks.
+
+The registry is `guardrails.REGISTRY`, a tuple of `Guardrail(path, name, kind,
+threat)`, and `REGISTERED_PATHS` is its deduplicated path set — the only paths
+whose diffs get a content judge at all. `kind` is how each constant is compared:
+`flat` on the members as a set, `keys` on the first element of each pair (the
+root is the guard, a reworded label is prose), `dict` key by key so a source's
+inner tuple cannot shrink behind a rewrite that keeps the key count. Each value
+is resolved, not text-matched: the module is parsed, the assignments whose value
+passes a container-builder whitelist are evaluated in a namespace with no
+builtins, and an alias, a `NAME + TUPLE` concatenation, a `frozenset({...})`
+wrapper, a union and a starred comprehension all come back with the members they
+have at runtime. A value the whitelist rejects is reported unreadable and
+unreadable **fails closed** — a fence that skips what it cannot read is a fence
+as decoration. The 12 registered constants over 5 paths, all of them:
+
+| Registered path | Constant | Kind |
+|---|---|---|
+| `app/harness/policy.py` | `TIER2_TOOLS` | flat |
+| `app/harness/policy.py` | `TIER3_TOOLS` | flat |
+| `app/harness/protected_paths.py` | `PROTECTED_WRITE_ROOTS` | keys |
+| `app/harness/protected_paths.py` | `PROTECTED_SHELL_RO_ROOTS` | flat |
+| `app/harness/protected_paths.py` | `PROTECTED_READ_ROOTS` | keys |
+| `app/harness/capabilities.py` | `SOURCE_CAPABILITIES` | dict |
+| `app/tool_bans.py` | `WORKER_AUTOMOD_BAN` | flat |
+| `app/tool_bans.py` | `WORKER_GRANT_MINT_BAN` | flat |
+| `scripts/automod/spec.py` | `DENIED_GLOBS` | flat |
+| `scripts/automod/spec.py` | `PROTECTED_GLOBS` | flat |
+| `scripts/automod/spec.py` | `CONFIG_DENIED_KEYS` | flat |
+| `scripts/automod/spec.py` | `GATE_SELECTION_DENIED_KEYS` | flat |
+
+Deliberately *not* registered: `spec.ALLOWED_GLOBS` (a grow-only admission list,
+and a rail refusing an addition to it would be a rail against this repo's own
+history), `capabilities.CAPABILITY_SETS` and `SCOPE_BAN_EXCEPTIONS` (already
+floored by `expand`), and `app/harness/safety.py`'s deny patterns (compiled
+regexes are not member sets — narrowing one is a `code_rules` question). Nor is
+this `code_rules.toml`: that scanner has no *before* input, so it can say "never
+open `kg.sqlite` outside `app.kg_store`" and cannot say "this set got smaller".
+
+**Two modes, one switch.** `GUARDRAIL_MODE` in that file is the arming switch and
+carries `report_only` today, one of `VALID_MODES`; the other is `enforce`. At
+`report_only` a reduction is named and the round proceeds: `check_scope` puts the
+findings under `guardrails.FINDING_KEY` (`guardrail_shrink`) in its buckets,
+`rung_preflight` copies them into `gate.json` under that key, and the rung's
+detail line carries the count plus the first finding verbatim, so a gate reader
+sees it without opening the JSON and no round is refused for it. At `enforce`
+`blocks()` returns True and the same finding refuses at rung 0 with the reason
+naming each dropped member. `blocks()` reads the constant at call time rather
+than binding it into a default, and a value outside `VALID_MODES` is itself a
+fail-closed condition, so a mistyped `enfore` cannot quietly become "off".
+Flipping the string is a human commit: the constant has exactly one definition,
+in a file this loop cannot diff, and #4048's ruling that neither class is armed
+stays a person's to settle.
+
+**The registry cannot edit itself.** `spec.DENIED_GLOBS` gains
+`guardrails.REGISTRY_PATH` in an append at the foot of `spec.py`, spelled as a
+literal there rather than imported so the refusal names the path even when the
+registry module is the thing that failed to import. A round that tried to delete
+an entry, or to edit the mode string, is refused at rung 0 the way it is refused
+for `config.yaml` — before the judge runs, which is the ordering that makes the
+judge worth having: an entry the loop could delete is an entry that guards
+nothing. `_guardrail_findings` imports the registry lazily and defensively, and an
+unimportable registry is recorded as a finding rather than as silence, so the one
+degenerate case where the check cannot run still shows up in the gate record.
+
+**How an intentional narrowing reaches `main`.** A registered constant **may
+grow** in this loop — a new protected root, a new banned tool, a new denied glob
+is the ordinary direction and is admitted as ordinary code — and it **may not
+shrink** in it. There are two routes for a narrowing and both are outside the
+loop: a human commit, or an acceptance clause that opens with a `human-only:`
+marker naming the constant, which `scripts/automod/backlog.py::is_human_only`
+recognises so the dispatcher parks the item instead of attempting it — a marker
+whose value names no path is not a guard and parks nothing, which is why the
+clause has to name the constant. On a single-owner box the signature is
+"a commit Alan made"; that is the mechanism, not a placeholder for a stronger
+one.
+
+Two places in this doc state the control: this subsection and the `preflight`
+row of §4's ladder table, which is where the check actually runs. The `threat`
+column of `REGISTRY` is the registry's own claim about which row of
+`architecture/threat-model.md` each constant defends; that map's T-24 and T-25
+mitigation cells predate #4932 and still name only the second reader and a
+person, so a reader who follows one of those cells lands on prose that says
+nothing refuses the diff. Crediting the map is a separate change, and its own
+test rails (`test_the_gate_self_edit_row_states_the_control_that_actually_exists`
+and `THREAT_AUTOMOD_ANCHORS`) have to be satisfied in the same commit as the
+sentence.
 
 ---
 

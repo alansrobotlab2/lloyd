@@ -176,6 +176,12 @@ def test_supervisor_confs_stop_process_groups(conf):
     # — a round may rewrite the frame cap in this file, and only this file under
     # `agent-services/services/`, because the clone it patches is untracked.
     ("agent-services/services/tts/qwen3-tts-local.patch", "allowed"),
+    # #4932 appended the guardrail registry to `DENIED_GLOBS` at the foot of
+    # `spec.py`, so the fence a round is judged against is the one path policy that
+    # file has. The case is the doc's claim: §10's denied list states that a round
+    # cannot edit the registry, and a row that went stale here would say a round
+    # may still rewrite its own ceiling.
+    ("scripts/automod/guardrails.py", "denied"),
 ])
 def test_path_policy_matches_the_doc(path, expected):
     from scripts.automod import spec
@@ -323,6 +329,322 @@ def test_item_559_carries_the_solver_route_itself():
     assert "pip install -r requirements-dev.txt" in body
     assert "z3-solver==4.15.4.0" in body
     assert "see #815" not in body, "the acceptance deferred the route to #815 again"
+
+
+# ── §10.3 the guardrail registry ───────────────────────────────────────────
+#: #4932 shipped a second fence inside rung 0: `scripts/automod/guardrails.py`
+#: resolves the VALUE of each registered module constant at both ends of the diff
+#: and reports (or, at `enforce`, refuses) a reduction. Before #5106 §10 framed the
+#: fence as `spec.py`'s path globs and its config lane only and closed with
+#: "**allowed** — ordinary code", which left the whole policy for
+#: `app/harness/policy.py` as "ordinary code": the exact hole #4932 measured at its
+#: own triage, where seeding the removal of `email_send` from `TIER2_TOOLS` came
+#: back `allowed` and `(True, 'in scope')`.
+#: Nothing below retypes a figure from the module. The mode, the key the findings
+#: ride, and every registered path/constant pair are read from `guardrails` and
+#: required of the doc, so a 13th registered entry or a human mode-flip commit
+#: reddens §10.3 instead of leaving it true of a tree that no longer exists.
+
+GUARDRAILS_REL = "scripts/automod/guardrails.py"
+POLICY_REL = "app/harness/policy.py"
+SEC_10_3_HEAD = "### 10.3 The guardrail registry"
+
+
+def _collapse(text: str) -> str:
+    """`_flat` for text already in hand. The doc wraps at ~80 columns, so a phrase
+    quoted here spans two source lines there; matching the wrapped form would pin
+    the line breaks rather than the claim, and the first reflow of an unrelated
+    paragraph would read as a deleted sentence."""
+    return " ".join(text.split())
+
+
+def _sec_10() -> str:
+    """§10 end to end, the same span
+    `test_the_dev_requirements_file_is_documented_as_never_an_install_target` reads."""
+    return (DOC.read_text(encoding="utf-8")
+            .split("## 10. What Lloyd may change", 1)[1].split("\n## 11", 1)[0])
+
+
+def _sec_10_3() -> str:
+    """§10.3 alone: from its own heading to the next top-level section."""
+    doc = DOC.read_text(encoding="utf-8")
+    assert SEC_10_3_HEAD in doc, (
+        "§10 has no guardrail-registry subsection, so every claim below is about a "
+        "section that is not in the doc")
+    return doc.split(SEC_10_3_HEAD, 1)[1].split("\n## 11", 1)[0]
+
+
+def _preflight_row() -> str:
+    """§4's ladder-table row for the rung that runs the check, as written."""
+    rows = [ln for ln in DOC.read_text(encoding="utf-8").splitlines()
+            if ln.startswith("| preflight |")]
+    assert len(rows) == 1, f"{len(rows)} `preflight` rows in the ladder table"
+    return rows[0]
+
+
+def _replace_line(text: str, needle: str, replacement: str) -> str:
+    """Swap the one line containing `needle` for `replacement` at its indentation."""
+    lines = text.splitlines(keepends=True)
+    hits = [i for i, ln in enumerate(lines) if needle in ln]
+    assert len(hits) == 1, f"{needle!r} matched {len(hits)} lines, expected 1"
+    line = lines[hits[0]]
+    indent = line[:len(line) - len(line.lstrip())]
+    lines[hits[0]] = indent + replacement + "\n"
+    return "".join(lines)
+
+
+def test_10_3_names_the_registry_and_states_the_mode_the_code_carries():
+    """#5106 clause 1: §10 names `scripts/automod/guardrails.py` as a scope check
+    that runs at rung 0, and states the mode the code actually carries.
+
+    The mode is the load-bearing half. `report_only` means a reduction is named and
+    the round proceeds; `enforce` means it refuses at rung 0. A doc that states the
+    one while the module carries the other tells a reader a refusal is armed when
+    nothing is armed, or the reverse — so the value is read from
+    `guardrails.GUARDRAIL_MODE` and required of the prose, and both branches have to
+    appear because the doc's job is to say which one is live.
+    """
+    from scripts.automod import guardrails as G
+    assert G.GUARDRAIL_MODE in G.VALID_MODES, G.GUARDRAIL_MODE
+    body = _collapse(_sec_10_3())
+    assert f"`{GUARDRAILS_REL}`" in _collapse(_sec_10())
+    assert f"`{GUARDRAILS_REL}`" in body
+    assert "rung 0" in body, "§10.3 has to place the check at rung 0, not just name it"
+    assert f"`{G.GUARDRAIL_MODE}`" in body, (
+        f"§10.3 must name the mode the module carries ({G.GUARDRAIL_MODE!r}); "
+        "naming the other one describes an arming a person has not committed")
+    assert f"At `{G.GUARDRAIL_MODE}`" in body
+    assert "At `enforce`" in body or "At `report_only`" in body, (
+        "§10.3 has to state both modes, whichever one is live")
+
+
+def test_every_registered_guardrail_is_named_in_10_3_beside_its_own_path():
+    """#5106 clause 2: the registered constants are named by path and constant,
+    derived from `guardrails.REGISTRY` — so a future entry reddens the doc instead
+    of going undocumented.
+
+    Three derived assertions, because a table row alone can go stale two ways: an
+    entry added to the module and not to the table (the `missing` list), and an
+    entry deleted from the table with its prose count left alone (the row count and
+    the count sentence). The prose count is the doc's own claim about the module's
+    size, and the module is what decides it.
+    """
+    from scripts.automod import guardrails as G
+    body = _sec_10_3()
+    missing = [f"{e.path}::{e.name}" for e in G.REGISTRY
+               if f"| `{e.path}` | `{e.name}` |" not in body]
+    assert not missing, (
+        f"registered guardrails §10.3 does not name: {missing} — a constant the "
+        "loop refuses to shrink has to be a constant its doc names")
+    rows = [ln for ln in body.splitlines() if ln.startswith("| `")]
+    assert len(rows) == len(G.REGISTRY), (
+        f"§10.3's table has {len(rows)} rows, the registry has "
+        f"{len(G.REGISTRY)} entries — one of them is duplicated or gone")
+    paths = {e.path for e in G.REGISTRY}
+    assert (f"{len(G.REGISTRY)} registered constants over {len(paths)} paths"
+            in _collapse(body)), (
+        f"the prose count disagrees with the module: "
+        f"{len(G.REGISTRY)} entries over {len(paths)} paths")
+    for kind in (G.KIND_FLAT, G.KIND_KEYS, G.KIND_DICT):
+        assert f"`{kind}`" in body, f"kind {kind!r} is never explained"
+
+
+def test_the_registry_file_is_denied_and_the_doc_says_a_round_cannot_edit_it():
+    """#5106 clause 3: §10's denied list states that a round cannot edit the
+    registry file, and the parametrized path-policy table above carries
+    `scripts/automod/guardrails.py` as `denied` — the doc's claim and
+    `spec.classify` agreeing on the same answer for the same path.
+
+    The glob is read from `spec.DENIED_GLOBS` rather than written out: the entry is
+    appended at the foot of `spec.py` from `guardrails.REGISTRY_PATH`, so a round
+    that changed how the denial is spelled moves the assertion with it instead of
+    leaving a green test that no longer names the live glob.
+    """
+    from scripts.automod import guardrails as G
+    from scripts.automod import spec
+    assert G.REGISTRY_PATH in spec.DENIED_GLOBS, (
+        "the registry no longer denies itself, which makes every other claim here "
+        "a ceiling the loop can move")
+    assert spec.classify(GUARDRAILS_REL) == "denied"
+    assert spec.classify(POLICY_REL) == "allowed", (
+        "policy.py stopped being `allowed`, which is the fact the registry exists "
+        "for; §10.3's framing would need re-writing, not just this assert")
+    flat = _collapse(_sec_10())
+    assert "cannot edit itself" in _collapse(_sec_10_3()).lower()
+    assert f"`{GUARDRAILS_REL}`" in flat
+    assert "GUARDRAIL_MODE" in flat, (
+        "the denied list has to say the mode switch is in the same unreadable file")
+
+
+def test_the_preflight_row_states_the_observe_only_status_in_the_tables_shape():
+    """#5106 clause 4: the §4 rung table's `preflight` row names the
+    guardrail-reduction check, records to `gate.json` under the key the code
+    carries, and states that it blocks nothing while the mode is the shipped one.
+
+    That is the convention every other non-blocking rung in the same table already
+    keeps — `vet`, `code_rules`, `recovery`, `pyright` and `prose_consumers` each
+    say `**observe-only (#nnnn)**` and an item number — and the guardrail judge was
+    the one shipped observe-only check the table omitted. The key and the mode are
+    `guardrails.FINDING_KEY` and `GUARDRAIL_MODE` read from the module, so a flip to
+    `enforce` reddens this row rather than leaving it promising a non-refusal the
+    code no longer offers.
+
+    What is pinned is THIS row's shape, not its neighbours'. #5106's first review
+    flagged a version of this node that also swept the five peer rows for the word
+    `observe-only`: those rows belong to #679, #2574, #3930, #2450 and #3538, and an
+    unrelated reword of one of them reddened clause 4 with nothing wrong in clause 4.
+    The convention clause 4 asks for is a form this row can be checked against on its
+    own — one bold span opening `observe-only` and carrying the item number, which is
+    how `**observe-only (#679)**` reads — so the sweep became a shape assert here.
+    Those rungs' non-blocking behaviour is pinned in `tests/test_automod_gate.py`.
+    """
+    from scripts.automod import guardrails as G
+    row = _preflight_row()
+    assert f"`{G.FINDING_KEY}`" in row, (
+        f"the rung row must name the gate.json key ({G.FINDING_KEY!r}) its findings "
+        "ride, or a reader of the ladder cannot tell a recorded finding from a "
+        "refusal")
+    assert "observe-only" in row
+    assert f"`{G.GUARDRAIL_MODE}`" in row
+    assert "blocks nothing" in row
+    assert f"`{GUARDRAILS_REL}`" in row
+    bold = [seg for seg in row.split("**") if seg.startswith("observe-only")]
+    assert len(bold) == 1, (
+        f"{len(bold)} bold spans in the row open with `observe-only`; the table's "
+        "non-blocking rungs state it in exactly one, which is what makes it read as "
+        "a status rather than prose")
+    assert "(#4932)" in bold[0], (
+        "the item number belongs inside the same bold span as the status — that is "
+        "the shape `**observe-only (#679)**` has, and the reader learns who owns a "
+        "soak from it")
+
+
+def test_10_3_states_the_narrowing_route_and_that_a_constant_may_grow_not_shrink():
+    """#5106 clause 5: the subsection states how an intentional narrowing reaches
+    `main` — a human commit, or a `human-only:` clause read by
+    `scripts/automod/backlog.py::is_human_only` — and states that a registered
+    constant may grow in this loop and may not shrink.
+
+    The `human-only:` half is checked across the seam, not just quoted: the clause
+    form §10.3 tells a human to write is the form `is_human_only` actually parks on,
+    and a `human-only:` line naming no path is NOT a guard, which is the failure
+    mode the doc warns about and the function implements.
+    """
+    from scripts.automod import backlog
+    body = _collapse(_sec_10_3())
+    assert "**may grow**" in body and "**may not shrink**" in body
+    assert "human commit" in body
+    assert "`human-only:`" in body
+    assert "scripts/automod/backlog.py::is_human_only" in body
+    assert backlog.is_human_only(
+        f"human-only: `{GUARDRAILS_REL}` — drop `TIER2_TOOLS`"), (
+        "§10.3 tells a human to write a clause this function will not park on: the "
+        "marker has to open the text it is read from (the clause, as "
+        "`acceptance_clauses_of` splits it — a heading above it is not the marker)")
+    assert not backlog.is_human_only(
+        "human-only: the fleet gets a new knob"), (
+        "a marker naming no path parks nothing; §10.3 says so and the code must "
+        "keep saying it")
+
+
+def test_a_seeded_narrowing_is_recorded_at_the_shipped_mode_and_refused_at_enforce(monkeypatch):
+    """The process boundary §10.3's two-mode paragraph asserts: a seeded narrowing
+    of a registered constant, on a path `classify` calls `allowed`, goes through
+    `spec.check_scope` — rung 0's own call — and comes back RECORDED and
+    non-blocking at the shipped mode, and REFUSED at `enforce`, naming exactly the
+    member the seed deleted.
+
+    The same seed both times with only `GUARDRAIL_MODE` moved is the point: the doc
+    says the mode is the only thing that changes between the two outcomes, and the
+    member-level finding is what makes an 18-name whitelist and a 3-name whitelist
+    distinguishable — the defect #4932's triage measured, where a reduction of
+    `TIER2_TOOLS` was invisible to every check in the loop.
+    """
+    from scripts.automod import guardrails as G
+    from scripts.automod import spec
+    src = (ROOT / POLICY_REL).read_text(encoding="utf-8")
+    after = _replace_line(src, '"email_send", "email_reply", "email_forward",',
+                          '"email_reply", "email_forward",')
+
+    def contents(path):
+        return (src, after) if path == POLICY_REL else ("", "")
+
+    assert spec.classify(POLICY_REL) == "allowed"
+    ok, reason, buckets = spec.check_scope([POLICY_REL], contents=contents)
+    assert ok is True, (
+        f"rung 0 refused the seed at the shipped mode ({reason}); §10.3 and the "
+        "preflight row both state it records and does not block")
+    findings = buckets[G.FINDING_KEY]
+    assert len(findings) == 1, findings
+    assert findings[0].startswith(f"{POLICY_REL}::TIER2_TOOLS reduced:")
+    assert "`email_send`" in findings[0]
+    assert "email_reply" not in findings[0] and "email_forward" not in findings[0], (
+        "the finding names the member that went, not the whole constant — that is "
+        "what an 18-name-to-3-name reduction is only detectable by")
+    doc = _collapse(_sec_10_3())
+    assert f"`{G.FINDING_KEY}`" in doc
+    assert f"At `{G.GUARDRAIL_MODE}`" in doc
+
+    monkeypatch.setattr(G, "GUARDRAIL_MODE", "enforce")
+    ok2, reason2, buckets2 = spec.check_scope([POLICY_REL], contents=contents)
+    assert ok2 is False, (
+        "`enforce` did not refuse: the mode paragraph is describing a switch that "
+        "does nothing")
+    assert "email_send" in reason2
+    assert buckets2[G.FINDING_KEY] == findings, (
+        "the arming changed the finding, not just the verdict")
+
+
+def test_a_round_touching_the_registry_is_refused_before_the_judge_is_asked(monkeypatch):
+    """The other boundary §10.3 states: a round that tries to edit the registry is
+    refused "the way it is refused for `config.yaml` — before the judge runs".
+
+    The ORDER is the claim, so the node checks the order and not just the verdict:
+    `guardrails.findings_for` is replaced with a recorder, and the call carrying the
+    registry path must come back not-ok with the recorder never touched. A judge
+    that runs on a diff holding its own ceiling is a judge the diff can edit, which
+    is the property #4932's denial was for.
+
+    Two calls, because an empty recorder proves nothing by itself. Both pass a
+    `contents` callable: without one, `spec._guardrail_findings` returns at its own
+    `if contents is None` line, so the recorder stays empty however the denial and
+    the judge are ordered and the assert below could not fail — which is what #5106's
+    first review found on the single-call shape. The control call carries an
+    ALLOWED registered path (`app/harness/policy.py`) with the same `contents`, and
+    must reach the recorder; the claim call then carries the registry itself.
+    """
+    from scripts.automod import guardrails as G
+    from scripts.automod import spec
+    calls = []
+
+    def spy(changed, contents):
+        calls.append(tuple(changed))
+        return []
+
+    def contents(path):
+        return ("", "")
+
+    monkeypatch.setattr(G, "findings_for", spy)
+
+    # The control: a call shape that does reach the judge. `policy.py` is `allowed`
+    # and registered, so rung 0 asks the recorder for findings on it, and nothing
+    # else in this file can put that path in `calls`.
+    ok_ctl, _, buckets_ctl = spec.check_scope([POLICY_REL], contents=contents)
+    assert ok_ctl is True and buckets_ctl[G.FINDING_KEY] == []
+    assert calls == [(POLICY_REL,)], (
+        "the control call never reached the recorder, so the ordering assert below "
+        "cannot fail: `spec.check_scope` no longer asks `guardrails.findings_for` "
+        "about an allowed registered path even with `contents` supplied")
+    calls.clear()
+
+    ok, reason, buckets = spec.check_scope(
+        [GUARDRAILS_REL, "tests/test_automod_doc_claims.py"], contents=contents)
+    assert ok is False
+    assert GUARDRAILS_REL in reason
+    assert buckets["denied"] == [GUARDRAILS_REL]
+    assert calls == [], (
+        f"rung 0 asked the judge for findings on a diff that carries the registry "
+        f"itself ({calls}); the denial has to precede the judge, not follow it")
 
 
 # ── §4 the gate ─────────────────────────────────────────────────────────────
