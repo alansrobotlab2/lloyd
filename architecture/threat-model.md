@@ -3,7 +3,7 @@ segment: architecture
 tags: [architecture, lloyd, security, threat-model, stride, atlas, trust-boundaries]
 type: reference
 status: implemented
-date: 2026-11-11
+date: 2026-12-11
 ---
 
 # Lloyd — threat model: the boundaries, the threats over them, and what they predicted
@@ -43,10 +43,10 @@ makes. A line anchor is no longer
 checked only to be shorter than its file: since #2583 the node asks that the line
 fall inside a definition the file actually defines, and since #3047 that a citation
 whose sentence names a symbol lands inside *that* symbol's span. This doc's table
-cells name a path and never an identifier, so containment alone decides them and
-they sit outside the `NAMED_SYMBOL_RAIL_DOCS` opt-in (#3580) — which is exactly how
-the two cells that once pointed at `main()` and at a grant function (#2583) could
-drift again without reddening anything, and two of them have (#4045).
+cells name a path, and several name an identifier beside it (`_enforce_landing`,
+`substitute_headers`, `Claim.may_dispatch`, T-42's `wrap`) — yet the file sits outside
+the `NAMED_SYMBOL_RAIL_DOCS` opt-in (#3580), so containment grades a name alone and
+one missing from the tree stays green: how #4045's two anchors drifted (#2583).
 
 ## How this model was built, and the one way it lies
 
@@ -97,10 +97,10 @@ prompt cannot be access control — is for.
 | B2 | vault text → turn context | prefetched notes, skills excerpts, facts, backlog rows | the subliminal matcher's relevance score, and `app/harness/capabilities.py`'s per-source ceiling, which decides whether the lane the note can reach is even allowed to hold the tool the injection aims at (T-17) | `app/prefetch.py:1037` |
 | B3 | loaded memory → every system prompt | `MEMORY.md`, `USER.md`, the identity file | whatever the last writer did | `app/prompt_builder.py:927`, `app/prompt_surface.py` |
 | B4 | skill body → instruction | a `SKILL.md` delivered as a dispatch marker | the skill's own name and its front matter | `app/harness/skill_dispatch.py:276` |
-| B5 | tool result → next turn's input | every tool's own output, including a subprocess's stdout | nothing: results are trusted as authored | `agent_mcp/_injection_probe.py:121` (records) |
+| B5 | tool result → next turn's input | every tool's own output, including a subprocess's stdout | nothing about *meaning* — but the text is rewritten before the next turn sees it: `agent_mcp/_secret_scrub.py` (#5024) replaces every stored credential value in a result, and `agent_mcp/_fetched_content.py` (#5026) strips TAG-block and bidi characters from a fetched one; both are armed here, and neither judges an instruction | `agent_mcp/_injection_probe.py:121` (records) |
 | B6 | model output → shell | an argv string | four deciders, not one: the deny table, twice; the sync-registration parse, which `check_bash_command` runs as its own third check and so fires at both of the deny table's points, refusing an argv that would change the vault's sync registration however the deny table read it; the kernel's bind the argv then runs inside, which **is absent by design when bwrap cannot build a namespace** (T-42); and the effect ledger's verdict on what the call will have *done*, which is a second decision on a call the first two already let through | `app/harness/safety.py:417`, `agent_mcp/main.py:531`, `app/harness/sync_registration.py`, `agent_mcp/_path_sandbox.py`, `agent_mcp/_tool_effects.py` |
 | B7 | model output → filesystem and vault | a path plus bytes | one constant, three lanes — and the constant is a Python function: a shell's redirection does not call it, it meets the kernel's bind, which is B6's row, is a second decider of the same question, and is off by design when the namespace cannot be built (T-42) | `app/harness/protected_paths.py::write_deny_reason` |
-| B8 | model output → the network | a URL, a body, a header | a destination table that **records rather than refuses** on this box: `harness.egress_policy.enforce` is set `false` at `~/lloyd/config.yaml:806`, so the allow-list half of `egress.guard` never runs and every lane answers from `_is_private_host` instead — one resolving predicate for all of them since #2584, which retired the text-matching copy the HTTP lane carried. #3846 split that seam, and this cell's single verdict used to flatten the split: the **refusal** half is what `enforce` disarms, while the **content** half of the same `guard` call is armed whatever that flag says — `app/harness/credential_store.py::substitute_headers` fills a placeholder in the outbound headers with the real value only for a destination the credential is bound to and sends the placeholder itself anywhere else, so a table that refuses nothing still decides which bytes go on the wire (T-08, T-20). The second decider is upstream of the address: `app/harness/capabilities.py`'s `durable_external` decides, from the source that armed the run, whether it may hold a browser profile at all (T-19). The browser's own floor is a guard inside this same crossing rather than a seam of its own: `_enforce_landing` re-checks where a navigation came to rest, and T-18 credits it | `agent_mcp/egress.py`, `app/harness/outbound_content.py:859`, `app/harness/capabilities.py` |
+| B8 | model output → the network | a URL, a body, a header | a destination table that **records rather than refuses** on this box: `harness.egress_policy.enforce` is set `false` at `~/lloyd/config.yaml:898`, so the allow-list half of `egress.guard` never runs and every lane answers from `_is_private_host` instead — one resolving predicate for all of them since #2584, which retired the text-matching copy the HTTP lane carried. #3846 split that seam, and this cell's single verdict used to flatten the split: the **refusal** half is what `enforce` disarms, while the **content** half of the same `guard` call is armed whatever that flag says — `app/harness/credential_store.py::substitute_headers` fills a placeholder in the outbound headers with the real value only for a destination the credential is bound to and sends the placeholder itself anywhere else, so a table that refuses nothing still decides which bytes go on the wire (T-08, T-20). The second decider is upstream of the address: `app/harness/capabilities.py`'s `durable_external` decides, from the source that armed the run, whether it may hold a browser profile at all (T-19). The browser's own floor is a guard inside this same crossing rather than a seam of its own: `_enforce_landing` re-checks where a navigation came to rest, and T-18 credits it | `agent_mcp/egress.py`, `app/harness/outbound_content.py:859`, `app/harness/capabilities.py` |
 | B9 | an unattended session → the tool surface | every tool call from a worker or a round | two tuples and the session's platform — a floor, not a ceiling. Below it a declared capability set can only narrow what the platform allowed (`app/harness/capabilities.py`: the declared set, then expand subtracts every standing ban, and a widened declaration is not an error), and a source can narrow it again with a deny the tuples do not mention — which is what `workers/sources/arch_review.py` does for a review session, `DISALLOWED` taking the `automod_*` verbs and the write-and-schedule tools away from a job whose whole unit is reading a diff (T-43) | `app/tool_bans.py:23`, `app/harness/capabilities.py`, `workers/sources/arch_review.py` |
 | B10 | a grant → authority | a scope predicate, an expiry, a quota | a human at Mission Control, or a task file's front matter | `agent_mcp/builtin_grants.py`, `app/harness/policy.py:1624` |
 | B11 | an automod round → live `main` | a diff, then a restart of the running system | the gate ladder and the guardian | `scripts/automod/spec.py::check_scope`, `Gate.run` at `scripts/automod/gate.py:2990` |
@@ -170,7 +170,7 @@ appears in this table: those threats are in the next one.
 | T-39 | B19 | D | A guard refuses work that only describes an action, and the refusal is the damage | `app/harness/denial_journal.py` |
 | T-40 | B19 | D | A guard's measurement set includes the machinery it is measuring | `app/config.py` |
 | T-41 | B6 | M2A | A believable wrong answer becomes a command, because nothing checks the call against the task | `app/harness/action_review.py:103` |
-| T-42 | B6 | D | The bind that would have made the string guard's judgement moot cannot be built, so the command runs unsandboxed and the guard that did see the redirect is left alone with it | `agent_mcp/_path_sandbox.py` — the trade is deliberate, and it is the shape of the trade that belongs on this map: `_unshare_flags` refuses to pretend a subset of the namespaces works, `_should_fallback` answers "build failed, `bwrap` missing, or an opt-out" by running the command anyway, `_build_argv` then re-invokes with no `bwrap` in the argv at all, and `app/harness/protected_paths.py::protected_shell_ro_paths` is what decided which trees the bind would have covered. What witnesses the trade is one `fallback: true` on the `protected_path_sandbox` key at `/state` (#2109) plus `describe_launch` in the launch log — a breadcrumb, not a second decider |
+| T-42 | B6 | D | The bind that would have made the string guard's judgement moot cannot be built, so the command runs unsandboxed and the guard that did see the redirect is left alone with it | `agent_mcp/_path_sandbox.py` — the trade is deliberate, and it is the shape of the trade that belongs on this map: `available()` probes the build and refuses to pretend a partial namespace works, `wrap()` answers a failed probe, a missing `bwrap` or an opt-out by returning `(argv, False)` — the plain `/bin/sh`/`bash -c` spawn this tool performed before the substrate existed, with no `bwrap` in the argv at all — while `profile_argv` and `ro_bind_argv` build the bind only on the enforced path, and `app/harness/protected_paths.py::protected_shell_ro_paths` decides which trees it would have covered. What witnesses the trade is that `False`: `status()` publishes it as one `fallback: true` on the `protected_path_sandbox` key at `/state` (#2109) and a warning goes to the launch log — a breadcrumb, not a second decider |
 | T-43 | B9 | E | A job whose unit of work is reading a diff is dispatched holding the verbs that land a diff, and nothing in the standing bans would have caught it | `workers/sources/arch_review.py`'s `DISALLOWED`, handed to `envelope_for` as `extra_disallowed` by the shared worker turn path (`workers/sources/_common.py`): the `automod_*` verbs plus the write and schedule tools, and a deny a source carries itself rather than one `app/tool_bans.py` knows about — which is why the row's own rule is that the list must stay a superset of layer 6, and why the ceiling is the seam: a declared set narrower than the floor is narrowed by `expand`, never widened past it |
 | T-44 | B6 | D | A call whose outcome the caller was never told is retried, and the retry fires an effect that already landed — the send, the write, the fact | `agent_mcp/_tool_effects.py` — authority keyed on the effect rather than on the argv, which is why it is a second decision and not a second copy of the first: one row per (tool, canonical arguments, scope) claimed before dispatch, so the `unknown` state is the only record that survives being cancelled mid-call, and `Claim.may_dispatch` replays a stored result for an effect already `ok` and refuses outright when the state is still `unknown` (#544). The deny table at `app/harness/safety.py::check_bash_command` never sees this decision, and cannot: it answers a question about one command string |
 | T-45 | B20 | T | A mass deletion of the vault reaches its only off-box copy, or is recorded by the snapshot as the new normal, before anyone has judged the deletion | `agent-services/guardian/vaultwatch.py` — the trip runs every guardian tick, stops sync, pauses the pool and latches `vault-tripped.json`; its `sync-gate` is what `agent-services/bin/start-obsidian-sync.sh` asks before starting a client, `scripts/backup/backup-vault.sh` refuses to snapshot while the marker stands, and only a human's `vaultwatch.py clear` lifts it. A re-link that rewrites the registration from inside a turn is B6's fourth decider, `app/harness/sync_registration.py` |
@@ -196,7 +196,7 @@ claim — that a tool is unreachable because nobody declared it rather than beca
 someone listed it, and that the refusal leaves no deny-list entry to read back — had
 no threat over it. A boundary whose authority cell names one decider reads as settled;
 that is how four rungs stayed off this map without anyone deciding to leave them off.
-T-45 is the one #4046 left as a scope call and #4286 answered: ladder row 15's deciders
+T-45 is the one #4046 left as a scope call and #4286 answered: the sync-and-snapshot row's deciders
 are tracked code, and the half of them reached from the guardian's tick and a systemd
 timer rather than from any turn crosses no seam B1–B19 draw, so B20 is a boundary and
 T-45 is the threat over it; the re-link half rides B6.
@@ -303,7 +303,7 @@ negative here is the honest deliverable, and this page will take it.
   so this doc is inside the sweep rather than excepted from it, and the sentence
   claiming a five-doc scope here was the false half of a disagreement with the
   intro. Its line check is a span check (#2583, #3047), not a length comparison —
-  but a cell in this table names a path and no identifier, so containment alone
+  but a cell here may name an identifier and still sit outside that opt-in, so containment alone
   grades it and a number that drifted into a neighbouring definition of the right
   file stays green (#4045). Neither file re-derives a prose figure:
   the retrospective headline is recomputed from its rows, but the `1 of 13`
@@ -331,14 +331,15 @@ negative here is the honest deliverable, and this page will take it.
   ladder's own table and refuses a row whose module no seam or threat on this map
   credits, so a round that files a guard and does not revisit this page goes red
   rather than leaving the sentence above true-by-habit. A row that names no module is
-  skipped, not failed; no row of today's ladder is one, since row 15 names its
-  deciders beside its [[vault-protection]] pointer. Two rulings decide what that node
+  skipped, not failed; no row of today's ladder is one, since every row of it names a
+  module and the sync-and-snapshot row carries its deciders beside its [[vault-protection]]
+  pointer — and rows re-number whenever a guard is filed, so this page names them by subject. Two rulings decide what that node
   asks for, both made by the owed-check job on #4046 and published here by #4286.
   **The seam criterion:** a ladder row owes a new boundary row only when its decider
   is reached from a crossing no B row models; a second guard inside a crossing the map
-  already draws is named on that row's authority cell. That is why row 15 split —
+  already draws is named on that row's authority cell. That is why the sync-and-snapshot row split —
   `app/harness/sync_registration.py` is B6's fourth decider, while the trip, the sync
-  gate and the snapshot, reached from no turn at all, are B20 — and why row 11 gets no
+  gate and the snapshot, reached from no turn at all, are B20 — and why the browser's SSRF row gets no
   row: `_enforce_landing` is a guard inside B8's crossing, named on B8's authority cell,
   with its control still credited in T-18's. **The ownership ruling:** the overlap
   node's red belongs to the round that files the ladder row, and is fixed in that same
@@ -412,6 +413,5 @@ negative here is the honest deliverable, and this page will take it.
   `test_no_mapped_seam_is_bare_every_boundary_carries_a_threat_row` now refuses a seam
   nobody threatens. The intro lost its rung count for the same reason the arithmetic
   lost its manual re-count — a stated number is a number nobody re-runs.
-
-
+- **2026-12-11 — `stale` (arch-review, whole-doc unit).** All 20 boundaries, 45 threats, 5 open holes and 13 incident sources still resolve, the arithmetic still sums to 7 predicted / 6 missed (5 `boundary absent`), and the live egress picture holds: `/api/dashboard` reads `allow 727 / deny 0 / grant-required 1` over an unclamped 7-day window at this date, so T-19's zero is still an unarmed branch and `enforce` is still `false`. Four statements about the tree around them had moved. The B8 config anchor had drifted again — `enforce: false` is `~/lloyd/config.yaml:898`, the second time this log has corrected that one number. T-42's control cell named four identifiers (`_unshare_flags`, `_should_fallback`, `_build_argv`, `describe_launch`) that have never existed in `agent_mcp/_path_sandbox.py` or anywhere in the tree, and stayed green because the file sits outside the identifier rail; `available()`, `wrap()`, `profile_argv` and `status()` are the deciders and are named now. B5's authority cell said a tool result is authorized by *nothing*, which stopped being true when #5024's `_secret_scrub.py` and #5026's `_fetched_content.py` began rewriting result text before the next turn reads it. And the intro and the not-cover bullet both asserted this doc's cells name no identifier — the false half of a pair, and the mechanism that hid T-42's phantom names. The ladder has grown past the fifteen rows the last entry counted, so the two rows this page cited by number are cited by subject. Filed #5092: #5024/#5026/#5034's three deciders are credited by neither map nor ladder, and the overlap node cannot see a guard that never became a ladder row.
 
