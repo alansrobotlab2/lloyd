@@ -124,40 +124,100 @@ def note_store(tmp_path, monkeypatch):
     return path
 
 
-def test_a_delivered_note_expires_on_the_stores_ttl_and_ships_no_private_one(note_store):
-    """Clause 1: `expires_at - enqueued_at`, read off the row the store wrote.
+#: Every `(urgency, where, phone)` shape `plan()` is pinned to answer above, and
+#: the clause-1 matrix: clause 1 says *any* urgency whose plan includes `note`, and
+#: `note` is in all eleven of those plans — so eleven deliveries are run, not the
+#: three urgencies at one setting. A producer that omits a deadline omits it the
+#: same whether the desk spoke alongside it or the phone did, and this is where
+#: that "same" is checked rather than assumed.
+PLAN_SHAPES = [
+    ("low", "desk", True), ("low", "away", True),
+    ("normal", "desk", False), ("normal", "unknown", False),
+    ("normal", "desk", True), ("normal", "unknown", True),
+    ("high", "desk", True), ("high", "away", True),
+    ("high", "desk", False), ("normal", "away", True), ("normal", "away", False),
+]
 
-    The argument is not the evidence — a producer could pass the declared number
-    and the store could still store something else — so the assertion is against
-    the stored pair, for each urgency whose plan holds `note`: `low` is the
-    note-only tier and `high` the one that also speaks, and `where="away"` with no
-    phone is the plan that reaches a note for all three.
 
-    The second half is the absence, in the same currency the acceptance check is
-    written in: no TTL reaches the call, and the 72 h literal is gone from the
-    module that carried it.
+@pytest.mark.parametrize("urgency,where,phone", PLAN_SHAPES)
+def test_every_plan_that_holds_a_note_stores_it_on_the_declared_ttl(note_store,
+                                                                    monkeypatch,
+                                                                    urgency, where, phone):
+    """Clause 1, first half: the deadline read off the row, for all eleven plans.
+
+    The argument is not the evidence — a producer can pass the declared number and
+    the store can still write something else, and a producer can pass nothing and
+    have the store apply a different default — so the assertion is the stored pair
+    `expires_at - enqueued_at`, against `NEXT_SESSION_NOTE_TTL_SECONDS` (the one
+    place the channel's deadline is declared, 24 h), for each plan that holds
+    `note`.
+
+    `desk` and `phone` are stubbed because this node is about the note; `plan()`
+    and `deliver()`'s channel loop are not, so those run for real. One note is
+    stored per case, which the store's five slots always allow.
     """
     from app import next_session_notes as nsn
-    for urgency in ("low", "normal", "high"):
-        d = delivery.deliver(f"{urgency} digest", "detail", source="watch",
-                             urgency=urgency, key=f"digest-{urgency}", where="away")
-        assert d.sent.get("note") is True, urgency
+    monkeypatch.setattr(delivery, "phone_configured", lambda: phone)
+    monkeypatch.setattr(delivery, "_send_desk", lambda *a, **k: True)
+    monkeypatch.setattr(delivery, "_send_phone", lambda *a, **k: True)
+
+    d = delivery.deliver(f"{urgency} digest", "detail", source="watch",
+                         urgency=urgency, key=f"digest-{urgency}", where=where)
+    assert "note" in d.planned, (d.planned, urgency, where, phone)
+    assert d.sent.get("note") is True, d.note_result
 
     stored = json.loads(note_store.read_text())["notes"]
-    assert len(stored) == 3, stored
-    for n in stored:
-        age = n["expires_at"] - n["enqueued_at"]
-        assert age == nsn.NEXT_SESSION_NOTE_TTL_SECONDS, (
-            f"{n['source']} was stored with a {age} s deadline, not the declared "
-            f"{nsn.NEXT_SESSION_NOTE_TTL_SECONDS} s")
+    assert [n["source"] for n in stored] == ["delivery:watch"], stored
+    age = stored[0]["expires_at"] - stored[0]["enqueued_at"]
+    assert age == nsn.NEXT_SESSION_NOTE_TTL_SECONDS, (
+        f"{d.planned} stored a {age} s deadline, not the declared "
+        f"{nsn.NEXT_SESSION_NOTE_TTL_SECONDS} s — the producer is naming its own "
+        "again, or the store's default moved")
 
-    # `ttl_seconds=`, the call form and not the word: prose in the function may
-    # explain the absence, only the call can reintroduce it.
-    assert "ttl_seconds=" not in inspect.getsource(delivery._send_note), (
-        "the producer names a deadline again, so the declared number is a default "
-        "it does not have to obey")
-    assert "3 * 24 * 3600" not in inspect.getsource(delivery), (
-        "the 72 h literal is still in app/delivery.py")
+
+def test_delivery_names_no_deadline_of_its_own_in_its_call_to_the_store():
+    """Clause 1, second half: the absence, read off the syntax tree.
+
+    A keyword-spelling check (`"ttl_seconds=" not in the function's source`) was
+    reviewed once and found weak on both sides: it fires on prose that merely names
+    the parameter, and a positional `259200` walks straight past it. So this reads
+    the module's AST instead. The three things that would put a deadline back in
+    this producer's hands are each named: a keyword argument called `ttl_seconds`,
+    a fifth positional (the store's signature is
+    `source, summary, content, dedup_key, ttl_seconds, now`, so position five *is*
+    the deadline), and a second call site into the store — a private writer is how
+    this item started, and no per-function check would have seen it.
+
+    The last two assertions are the acceptance check's own currency, kept verbatim
+    so the grep that closes the item and the test that closes it cannot disagree:
+    the 72 h literal, and its decimal spelling. AST assertions and a text scan
+    together is belt-and-braces on purpose — the tree says what is *passed*, the
+    text says what is *written*, and only the text can name a number that is
+    computed elsewhere and handed in.
+    """
+    import ast
+    import pathlib
+
+    src = pathlib.Path(inspect.getsourcefile(delivery)).read_text(encoding="utf-8")
+
+    def _name(fn) -> str:
+        return fn.id if isinstance(fn, ast.Name) else getattr(fn, "attr", "")
+
+    calls = [n for n in ast.walk(ast.parse(src))
+             if isinstance(n, ast.Call)
+             and _name(n.func) == "write_next_session_note"]
+    assert len(calls) == 1, (
+        f"app/delivery.py reaches the note store at {len(calls)} call sites; one "
+        "producer with one inherited deadline is the whole point of #5097")
+    call = calls[0]
+    assert "ttl_seconds" not in [k.arg for k in call.keywords], (
+        f"line {call.lineno}: the producer passes a deadline again, so the "
+        "declared number is a default it does not have to obey")
+    assert len(call.args) <= 4, (
+        f"line {call.lineno}: positional {len(call.args)} in the store's signature "
+        "is `ttl_seconds` — a deadline shipped by position is still a private one")
+    assert "3 * 24 * 3600" not in src, "the 72 h literal is still in app/delivery.py"
+    assert "259200" not in src, "72 h spelled in seconds is still a private TTL"
 
 
 def test_a_note_that_evicted_an_unread_one_journals_the_evicted_source(note_store):
