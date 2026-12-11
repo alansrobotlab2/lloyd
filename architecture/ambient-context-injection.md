@@ -2,7 +2,7 @@
 segment: architecture
 type: architecture
 status: implemented
-date: 2026-11-11
+date: 2026-12-11
 tags: [ambient,architecture,autonomy,context-injection,lloyd,mcp]
 
 ---
@@ -337,12 +337,35 @@ the branch is reachable, through `"all"`. Fixed by #909.
 |---|---|
 | `POST /api/sessions/{id}/inject-prefetch` | Mechanism 1. 404 on an unknown session; 409 on a non-user one (#910); 400 without `source` and `summary`, or on a date the summary contradicts (#1149) |
 | `POST /api/sessions/{id}/inject` | Mechanism 2. 409 on a non-user session, 404 on an unknown one, and the same date guard first |
-| `POST /api/next-session-note` | The third door (#1516): the same payload minus the session id, so it is the only one a 03:00 producer can use. 400 on the date guard, then 400 without `source`/`summary`; writes through `write_next_session_note`. No 409 is possible — nothing names a session |
+| `POST /api/next-session-note` | The third door (#1516): the same payload minus the session id, so it is the only one a 03:00 producer **that talks to the backend over HTTP** can use — an in-process producer can reach the store without any door at all, and since 2026-12-09 several do (see the note below this table). 400 on the date guard, then 400 without `source`/`summary`; writes through `write_next_session_note`. No 409 is possible — nothing names a session |
 | `GET /api/next-session-notes` | The read door for that same store (#2601): a debug peek that does not drain (`peek_next_session_notes`), in the entry shape of the prefetch peek below so the two queues read side by side. Expired notes are listed with `expires_at` in the past rather than hidden — expiry is logged only inside a drain, so a note no turn ever reached has no other record, and hiding it would collapse "expired" into "never written" |
 | `POST /api/sessions/{id}/ambient-decide` | 400 unless the session's *current* turn has `source == "ambient"` |
 | `GET /api/sessions/active` | The resolver a producer gets when it passes `session_id=""` |
 | `GET /api/sessions/{id}/prefetch-queue` | Debug peek that does not drain (`peek_ambient_prefetch`) |
 | `POST /api/sessions/{id}/cancel?drain_pending=true` | Drops queued ambients, never queued user turns |
+
+**A fourth writer, and it is not a door.** The table above is the HTTP
+surface, not the write surface. `app/delivery.py` — the personal-assistant
+delivery layer that shipped 2026-12-09 — calls `write_next_session_note`
+**in-process**, and it is now the busiest writer this store has: every
+reminder, calendar lead, topic-watch digest and errand status at `low` or
+`normal` urgency reaches the note channel through it, because `deliver()`'s
+policy writes a note for `normal` and `high` on top of whatever else fired.
+It is neither a door nor a tier, and it turns out two of this page's rules
+are door rules rather than store rules. The `refusal_detail` date guard is
+one: it is called from the three routes, not from the store, so a delivery
+summary (usually model-composed, and frequently naming a day) is stored with
+no contradiction check at all — the #1197 failure mode arriving from a
+direction the 2026-11-11 pass could not have seen. The cap arithmetic is the
+other: the store's declared default TTL is 24 h, while `delivery` asks for
+three days per note, so its notes can hold three of the five slots for three
+days and an arrival behind them can still be the one `pop(0)` takes — the
+eviction shape #4053 was filed for, back through a door #4053 never touched.
+`write_next_session_note` names the casualty in `dropped`, and `_send_note`
+discards that return value and reports `True`, so afterwards neither the note
+that was evicted nor the one that did the evicting can tell what happened.
+Filed with the fix shape: move the guard into the store, bound delivery's TTL
+by the declared one, and journal what the store returned.
 
 ### A worker session is nobody (2026-09-07)
 
@@ -441,7 +464,12 @@ Voice as `memory_flush` so the observer skips it.
 
 There is no `ambient:` block in config.yaml, and no kill switch for the
 mechanism as a whole — the switches are all at the tool layer.
-`mcp_servers.lloyd-mcp.disabled_tools` is the real one. `ambient_decide` sits
+`mcp_servers.lloyd-mcp.disabled_tools` is the real one. That switch has never
+covered the note store's busiest writer, though: the
+`app/delivery.py` traffic named under Endpoints answers its own
+`assistant.*` keys (`assistant.reminders.enabled`,
+`assistant.events.calendar_upcoming.enabled`) and not the tool layer, so
+disabling `session_inject_context` does not quiet that channel and never did. `ambient_decide` sits
 in `harness.tool_search.baseline_tools` and `session_inject_context` does not,
 which costs nothing today because `tool_search.enabled` is `false` in both
 config.yaml and the live override — `TOOL_OVERRIDES_PATH`, which is
@@ -717,3 +745,17 @@ mode has no reason to block it.
   inserts anywhere above one of them owes that re-point, and the two graded nodes
   (`test_iv_measurement.py`, `test_background_runs_doc_claims.py`) go red on the diff
   that forgets it.
+
+- **2026-12-11 — stale, corrected in place.** Re-checked the constants, endpoints and
+  collected counts against the tree: the two ambient caps, the note store's five-and-24 h
+  pair, the 720/2000 and 200/400 renders, the `%a %Y-%m-%d %H:%Z` clock stamp, the 409 and
+  400 order at each door, and all nine pinned files re-collected with `--collect-only -q`
+  (20 / 5 / 16 / 15 for the 56, and 119 for the prefetch file, so the 2026-11-12 figures
+  still hold). What moved is one thing the page had no way to know: `app/delivery.py`
+  landed 2026-12-09 and writes this store in-process, so the three doors are the HTTP
+  surface and no longer the write surface — which turns two of the page's store-level
+  claims into door-level ones (the #1149 guard is not in the store, and delivery's
+  three-day note TTL outruns the declared 24 h inside a five-note cap). Named that writer
+  under Endpoints, narrowed the note door's "only one a 03:00 producer can use" to the HTTP
+  producers it is true of, and scoped the Configuration paragraph to what the tool-layer
+  switch actually covers. Filed as one item with the fix shape.
