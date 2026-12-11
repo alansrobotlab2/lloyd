@@ -514,3 +514,53 @@ def test_thin_entities_table_still_lists_the_clipped_cell_names(tmp_path):
     assert "**16** in total" in _section(report, "## Thin Entities")
     # The table kept them; only the questions lost them.
     assert [q for q in _questions(report) if ELLIPSIS_RE.search(q)] == []
+
+
+# ── #5101 clause 3: a clipped FILENAME name is artifact-shaped too ────────────
+
+#: The live entity dir #5101 names, plus its ASCII-spelling twin. Written
+#: independently of the module, as the shapes at the top of this file are: the
+#: ellipsis sits MID-name and the extension's dot is gone, so not one of
+#: `EXTRACTION_ARTIFACT_NAME_RES`' six patterns fires on it — including `\.md$`,
+#: which needs a literal dot before the `md`. `is_lowercase_prose_fragment` misses it
+#: too (one token, no space), so the ONLY thing that can refuse it here is the shared
+#: `is_ellipsis_truncated_name` call #4361 put in this filter — which is exactly why
+#: that call is one predicate and not a second regex beside it. `knowledge-health-2026-12-11.md:390-391`
+#: is what the missing arm printed: two of that section's 40 questions asked about a
+#: filename, and `research-queue-generator` reads this section as its input.
+CLIPPED_EXTENSION_NAMES = [
+    "5098-vault-commit-sh-prints-no-pre-command-head-so-the-loa…md",
+    "foo...md",
+]
+
+
+def test_a_clipped_filename_name_is_an_artifact_shaped_name():
+    """Clause 3's predicate half, called directly."""
+    for name in CLIPPED_EXTENSION_NAMES:
+        assert khr.is_extraction_artifact_name(name) is True, name
+
+
+def test_a_clipped_filename_name_gets_neither_research_question(tmp_path):
+    """Clause 3's section half: neither `- What does **X** relate to?` nor its
+    `- Is **X** still relevant?` twin is emitted for a clipped filename.
+
+    12 usable names plus the 2 clipped ones, the shape of `_ellipsis_fixture`: with
+    12 survivors the section renders a ranking rather than the unevaluable verdict,
+    so the drop happened while the section works. The count is asserted as well, so
+    this fails if the filter starts refusing everything rather than these two.
+    """
+    root = tmp_path / "facts"
+    usable = {f"Gap-Cell-{i:02d}": [i + 10] for i in range(12)}
+    entities = _load(root, {**usable, **{n: [0] for n in CLIPPED_EXTENSION_NAMES}})
+    report = _report(entities)
+    section = _section(report, "## Suggested Research Questions")
+
+    for name in CLIPPED_EXTENSION_NAMES:
+        assert f"**{name}**" not in section, name
+        assert f"- Is **{name}** still relevant?" not in section, name
+    assert [q for q in _questions(report) if q in CLIPPED_EXTENSION_NAMES] == []
+    assert len(_questions(report)) == 12, _questions(report)
+    assert "RESEARCH_QUESTIONS_UNEVALUABLE" not in section
+    # #879's ruling stands: the filter belongs to the questions, not to the hygiene
+    # population, so the table still lists both names as the regrowth signal.
+    assert set(CLIPPED_EXTENSION_NAMES) <= set(_table_names(report))

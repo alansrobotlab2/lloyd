@@ -183,11 +183,46 @@ _ANY_EXT_RE = re.compile(r"\.(?:json|jsonl|bak|txt|log|ya?ml|csv|tsv|out)$", re.
 # citation rules above and unlike `_EXHAUST_RE`, this one ignores `source_doc`: an
 # ellipsis marks where a name was CUT, whoever wrote the note it was cut from.
 _TRUNCATED_ELLIPSIS_RE = re.compile(r"(?:\.{3,}|…)$")
+# The same cut with its extension left standing behind it. A run that elides the
+# middle of a path re-joins the extension, so the ellipsis lands MID-name and the
+# `$` anchor above misses it: the live name `5098-…-so-the-loa…md` ends in the
+# codepoints `0x2026 0x6d 0x64` — U+2026 then a bare `md`, because the clip took
+# the extension's dot along with the stem. Every dotted arm in this module needs
+# that dot (`_MD_RE`, `_CODE_FILE_RE`, `_ENDS_EXT_RE`, `_CODE_FRAG_RE`,
+# `_ANY_EXT_RE`), which is why the whole mint gate accepted the name and not the
+# ellipsis arm alone (#5101).
+#
+# The tail is ONE extension-shaped token — a letter then up to four letters or
+# digits, optionally behind the dot the clip may have spared — and no space is
+# allowed in it, so prose quoting a clipped cell still fails the arm (`Gus
+# Iwanaga, comm… on stage`, `comm... is a synthetic eval set`). Measured over the
+# live facts root on 2026-12-11, this arm newly refuses exactly 1 of its 19,412
+# entity dirs: that `…loa…md` dir. The 7 dirs ending in an ellipsis, the clean
+# single-token `.md` note slugs and the dotted tech names keep their old verdict.
+_TRUNCATED_ELLIPSIS_EXT_RE = re.compile(r"(?:\.{3,}|…)\.?[A-Za-z][A-Za-z0-9]{0,4}$")
+
+
+def is_ellipsis_clipped_filename(name: str) -> bool:
+    """True when `name`'s last ellipsis is followed ONLY by an extension —
+    `…loa…md`, `foo...md`, `lloyd….jsonl`: a FILENAME whose middle was elided,
+    rather than a table cell cut off at its end.
+
+    Exposed as its own arm because the live-root junk-merge route needs it apart
+    from the predicate below: its `survivor_for` pairs a clipped name with the dir it
+    was cut from, and a clipped FILENAME has no such dir — its stem is a path
+    fragment (`5098-vault-commit-sh-prints-no-pre-command-head-so-the-loa`), which
+    the stem and unique-completion arms would go looking to merge a backlog filename
+    into. That name's defect is #879's class instead: a filename minted as a
+    directory. Widening :func:`is_ellipsis_truncated_name` without naming this arm
+    separately is exactly what would have opened that pairing.
+    """
+    return bool(_TRUNCATED_ELLIPSIS_EXT_RE.search((name or "").strip()))
 
 
 def is_ellipsis_truncated_name(name: str) -> bool:
-    """True when the LAST characters of `name` are an ellipsis — three or more
-    ASCII dots, or one U+2026 — with or without a space before them.
+    """True when `name` ends in an ellipsis — three or more ASCII dots, or one
+    U+2026, with or without a space before them — or when its last ellipsis is
+    followed only by a file extension (:func:`is_ellipsis_clipped_filename`).
 
     The shape behind the entry in :func:`looks_like_junk_entity`, exposed because
     the knowledge-health report's own artifact-name filter (#954/#1542/#2000)
@@ -197,11 +232,14 @@ def is_ellipsis_truncated_name(name: str) -> bool:
     disagree about what a truncated cell looks like, and a second regex written
     beside the first is how that disagreement starts.
 
-    Anchored at the end and nowhere else: `comm...` is the clipped cell, while
-    `Gus Iwanaga, comm… on stage` is prose QUOTING a clipped cell and dots
-    mid-string belong to the sentence, not to the name.
+    Anchored at the end, or at the extension the end: `comm...` is the clipped
+    cell and `…loa…md` is the clipped filename, while `Gus Iwanaga, comm… on
+    stage` is prose QUOTING a clipped cell and dots mid-string belong to the
+    sentence, not to the name.
     """
-    return bool(_TRUNCATED_ELLIPSIS_RE.search((name or "").strip()))
+    s = (name or "").strip()
+    return bool(_TRUNCATED_ELLIPSIS_RE.search(s)
+                or _TRUNCATED_ELLIPSIS_EXT_RE.search(s))
 
 
 def looks_like_junk_entity(name: str, source_doc: str | None = None) -> bool:

@@ -340,6 +340,69 @@ def test_a_name_that_is_only_an_ellipsis_has_no_stem_to_complete(tmpdir):
     assert survivor is None and "nothing but an ellipsis" in rule, rule
 
 
+# ── #5101 clause 4: a clipped FILENAME is an artifact, never a pairing ────────
+
+#: The live dir #5101 found: a backlog filename whose middle an earlier run's prose
+#: elided, with the extension re-joined behind the ellipsis WITHOUT its dot. So
+#: `name.endswith(".md")` is False for it and the artifact arm that catches
+#: `2026...-ai-rising-in-the-global-south.md` walks straight past.
+CLIPPED_FILENAME = "5098-vault-commit-sh-prints-no-pre-command-head-so-the-loa…md"
+#: `clipped_stem(CLIPPED_FILENAME)` — exactly what the STEM arm below searches for
+#: once `is_ellipsis_truncated_name` starts refusing the name.
+CLIPPED_STEM = "5098-vault-commit-sh-prints-no-pre-command-head-so-the-loa"
+
+
+def test_a_clipped_filename_is_a_filename_artifact_and_is_never_paired(tmpdir):
+    """#5101 clause 4, with the trap planted in the fixture on purpose.
+
+    Widening `is_ellipsis_truncated_name` to the `…<extension>` shape makes this
+    name a truncation as far as this route is concerned, so a filename arm in front
+    of the pairing arms is not optional: handed the stem dir, the STEM arm returns it
+    and `--apply` merges one fact file of a backlog filename into whatever directory
+    happens to carry the first 51 characters of its name — the same class of wrong
+    answer the fan-out test above refused for `Ne...` -> a 44-character paper title.
+    The verdict must be #879's artifact, and no pairing may come back from either
+    arm.
+    """
+    # The STEM arm: a dir named exactly the stem is present.
+    survivor, rule = ejm.survivor_for(CLIPPED_FILENAME, [CLIPPED_STEM, CLEAN])
+    assert survivor is None, (
+        f"a clipped filename was paired into {survivor!r} by the {rule!r} arm")
+    assert "filename minted as a directory" in rule, rule
+
+    # The COMPLETION arm: one accepted dir merely starting with the stem.
+    survivor2, rule2 = ejm.survivor_for(
+        CLIPPED_FILENAME, [CLIPPED_STEM + "d-more-notes", CLEAN])
+    assert survivor2 is None, (
+        f"a clipped filename was paired into {survivor2!r} by the {rule2!r} arm")
+    assert "unique completion" not in rule2, rule2
+
+    # Positive control that the artifact arm did not swallow ordinary clips: the
+    # stem pairing for `Eyal Bl...` still fires.
+    assert ejm.survivor_for("Eyal Bl...", [CLIPPED_STEM, "Eyal Bl"]) == (
+        "Eyal Bl", "stem dir")
+
+
+def test_a_clipped_filename_dir_is_refused_by_the_plan_not_left_accepted(tmpdir):
+    """The consequence #5101's triage measured: `plan()` buckets a tree by
+    `looks_like_junk_entity`, so the live `…loa…md` dir sat in ACCEPTED and was
+    invisible to the attended `--apply` dry run #5050 is waiting on. After the
+    widening it reaches the plan as a refused dir and reports itself as the
+    unpaired filename artifact — the operator is told what it is, and nothing moves
+    (disposing of its fact and its entity row stays #5050's attended call).
+    """
+    root = tree(tmpdir / "facts", junk=[CLIPPED_FILENAME],
+                accepted=[CLIPPED_STEM, CLEAN])
+    pairs, unpaired, accepted = ejm.plan(root)
+
+    assert pairs == [], f"a clipped filename was paired into a survivor: {pairs}"
+    assert [u["junk"] for u in unpaired] == [CLIPPED_FILENAME], unpaired
+    assert "filename minted as a directory" in unpaired[0]["reason"], unpaired
+    assert CLIPPED_FILENAME not in accepted, (
+        "the dir is still bucketed as a real entity, so no dry run will ever name it")
+    assert facts_of(root, CLIPPED_FILENAME) == 4, "a dry run moved facts"
+
+
 # ── Clause 4: what --apply may and may not do ────────────────────────────────
 
 def test_apply_lands_every_fact_in_the_survivor_and_removes_the_refused_dir(tmpdir, store):

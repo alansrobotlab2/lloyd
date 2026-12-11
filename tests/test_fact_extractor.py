@@ -2174,6 +2174,66 @@ def test_a_single_trailing_dot_or_dots_held_mid_string_stay_writable():
     assert en.looks_like_junk_entity("comm...") is True
 
 
+# ── #5101: the same clip with its extension left behind the ellipsis ──────────
+
+#: Names whose ellipsis sits MID-name, because the clip happened inside the stem and
+#: whatever wrote them re-joined the extension behind the ellipsis. The first is the
+#: live dir #5101 names, verbatim: its last three codepoints are `0x2026 0x6d 0x64`
+#: — U+2026 then a bare `md`, the extension's dot taken by the clip along with the
+#: stem — so no dotted arm anywhere in the module can see it. The third proves the
+#: arm is placed ahead of `looks_like_junk_entity`'s `.md` keep (it is a single token
+#: ending in a literal `.md`) and the fourth that the arm is not `.md`-specific.
+CLIPPED_EXTENSION_NAMES = (
+    "5098-vault-commit-sh-prints-no-pre-command-head-so-the-loa…md",
+    "foo...md",
+    "nightly-extraction….md",
+    "entity-naming…py",
+)
+
+
+# ── #5101 clause 1: an ellipsis followed only by an extension is a truncation ──
+
+def test_an_ellipsis_followed_only_by_an_extension_is_a_truncation_too():
+    """#5101 clause 1. The #4361 arm is anchored at `$`, so a name clipped in the
+    MIDDLE walked past both of its alternatives: `…loa…md` ends in `md`, not in a
+    dot. Measured over the live facts root on 2026-12-11, this arm newly refuses
+    exactly 1 of its 19,412 entity dirs — that one dir — while the 7 dirs ending in
+    a bare ellipsis stay with the arm that already existed.
+
+    The five controls are the node above's, re-asserted here because a widening of
+    this arm is precisely a loosening of THAT boundary: an ellipsis mid-string
+    followed by words, a single trailing dot and a dotted tech name must stay
+    writable, and a clean single-token `.md` note slug — the class #879 rules stays
+    mintable — must survive an arm that reads an extension."""
+    for name in CLIPPED_EXTENSION_NAMES:
+        assert en.is_ellipsis_truncated_name(name) is True, name
+    for name in ("Gus Iwanaga, comm… on stage", "comm... is a synthetic eval set",
+                 "Node.js", "PyTorch 2.7", "Insight.PA."):
+        assert en.is_ellipsis_truncated_name(name) is False, name
+    assert en.is_valid_entity_name(
+        "20261023-the-boring-version-of-continual-learning.md") is True
+
+
+# ── #5101 clause 2: the mint gate refuses it, whatever `source_doc` says ──────
+
+def test_a_clipped_extension_name_is_refused_by_the_whole_mint_gate():
+    """#5101 clause 2. Triage measured the shipped gate answering
+    `looks_like_junk_entity(...) is False` and `is_valid_entity_name(...) is True`
+    for the live name with `source_doc` either `None` or the `projects/` note, so
+    deleting the directory would not have stopped the next run minting it again.
+    Both placements inside `looks_like_junk_entity` are load-bearing here: the
+    ellipsis arm sits ABOVE the `.md` short-circuit, which is the only reason
+    `nightly-extraction….md` is refused rather than kept as a note slug, and ABOVE
+    the `projects/` exemption, which is the only reason a name minted from a
+    `projects/` note is refused at all."""
+    for source_doc in (None, CHANNEL_EVAL_NOTE):
+        for name in CLIPPED_EXTENSION_NAMES:
+            assert en.looks_like_junk_entity(name, source_doc) is True, (
+                name, source_doc)
+            assert en.is_valid_entity_name(name, source_doc) is False, (
+                name, source_doc)
+
+
 # ── clause 3: the mint drops the candidate, so no directory is created ────────
 
 def test_extraction_mints_no_directory_for_an_ellipsis_suffixed_name(extractor,

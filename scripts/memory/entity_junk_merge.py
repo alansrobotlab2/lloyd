@@ -48,7 +48,11 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from app.entity_naming import is_ellipsis_truncated_name, looks_like_junk_entity  # noqa: E402
+from app.entity_naming import (  # noqa: E402
+    is_ellipsis_clipped_filename,
+    is_ellipsis_truncated_name,
+    looks_like_junk_entity,
+)
 from app.paths import VAULT_FACTS_ROOT  # noqa: E402
 
 # `NightlyExtractionCleaner.PROTECTED_NAMES` / `.PROTECTED_DIRS`, verbatim, so a name
@@ -144,11 +148,17 @@ def survivor_for(name: str, existing: list[str]) -> "tuple[str | None, str]":
     ends `.md` — that is #879's artifact class, a filename that got minted as a
     directory, never a survivor's name.
     """
-    if name.endswith(".md"):
-        # The live tree has one: `2026...-ai-rising-in-the-global-south.md`. Its dots
-        # are mid-name, so there is nothing to complete at the end, and its real
-        # defect is #879's — a FILENAME minted as a directory, which is not a name
-        # another directory can be a survivor for.
+    if name.endswith(".md") or is_ellipsis_clipped_filename(name):
+        # The live tree has one of each shape. `2026...-ai-rising-in-the-global-south.md`
+        # carries its extension whole; `5098-…-so-the-loa…md` (#5101) lost the
+        # extension's dot to the clip, so no literal `.md` appears anywhere in it. Both
+        # are #879's artifact — a FILENAME minted as a directory, which is not a name
+        # another directory can be a survivor for. The second arm had to land in the
+        # same commit as the ellipsis widening in `app.entity_naming`: that name's
+        # `clipped_stem` is the 51-character fragment
+        # `5098-vault-commit-sh-prints-no-pre-command-head-so-the-loa`, and once
+        # `is_ellipsis_truncated_name` refuses the name the stem and unique-completion
+        # arms below start looking for a dir to merge a backlog filename into.
         return None, "an #879 artifact: a filename minted as a directory"
     if not is_ellipsis_truncated_name(name):
         return None, "refused, but not an ellipsis truncation — nothing to complete"
