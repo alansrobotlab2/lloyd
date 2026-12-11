@@ -47,7 +47,12 @@ Repeat suppression: a `key` delivered within `repeat_s` is skipped and
 journaled as `suppressed`, so a producer that fires on every tick cannot nag.
 
 Tests: `LLOYD_DELIVERY=0` (set by `tests/conftest.py`) runs the policy and
-writes the journal but sends nothing on any channel.
+writes the journal, and skips every planned channel except `note`: under the
+mute the note is still sent and journaled. The exemption is deliberate — the
+note is the copy that cannot be missed, and this is the one writer that reaches
+the next-session store in-process, so a muted run still exercises it under that
+store's cap and TTL. Removing the exemption is Alan's ruling, recorded in
+`architecture/ambient-context-injection.md`.
 """
 
 from __future__ import annotations

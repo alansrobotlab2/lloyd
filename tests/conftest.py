@@ -378,7 +378,11 @@ def _no_voice_alerts_in_tests(monkeypatch):
     # points a Notifier at the live guardian state dir must not page a phone either.
     monkeypatch.setenv("LLOYD_PUSH_ALERTS", "0")
     # `app.delivery` (reminders, watches, errands → Alan) runs its policy and
-    # journal under test but sends on no channel.
+    # journal under test and skips every planned channel except `note`: the note
+    # is still written, because it is the copy a mute must not stop and the store
+    # it lands in is reached in-process, cap and TTL and all. Deleting the mute
+    # here (`delenv`) would not be neutral either: an unset `LLOYD_DELIVERY`
+    # reads as channels ON, so the toast and the page are real.
     monkeypatch.setenv("LLOYD_DELIVERY", "0")
     # `app.personal_capture` asks an engine for commitments after a chat window;
     # under test it calls none unless the test hands it a model.

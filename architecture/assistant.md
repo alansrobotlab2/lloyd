@@ -36,7 +36,10 @@ row in the delivery journal, `deliveries.jsonl` in a `delivery` directory under 
 channels, `suppressed` on a repeat `key` inside `repeat_s`, default 1 h).
 `deliver` blocks (a subprocess and a short HTTP POST): call it off the event
 loop, or use `deliver_async`. Under test `LLOYD_DELIVERY=0` (conftest) runs the
-policy and the journal but sends on no channel.
+policy and the journal and skips every planned channel except `note` — under the
+mute the note still gets its copy. The exemption is deliberate and removing it is
+Alan's ruling; `architecture/ambient-context-injection.md` records the ruling and
+`tests/test_delivery_doc_claims.py` holds all four statements to one wording.
 
 ## Reminders and event triggers
 
