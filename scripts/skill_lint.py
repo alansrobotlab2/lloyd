@@ -2841,9 +2841,13 @@ CATEGORY_TRUST: dict[str, tuple[str, str]] = {
                     "which also carries the marked count and `max_age_days`. "
                     "Usage over the window IS measured — per-skill "
                     "offers/loaded/ignored from the `prefetch.skill_match` rows "
-                    "#435 ships — and a skill with no row is listed as unmeasured, "
-                    "not zero-offer, because only the top "
-                    "`SKILL_REPORT_TOP_K = 8` skills emit one."),
+                    "#435 ships — and USE_STALE splits an unused skill by whether the "
+                    "window holds a row for it at all: `stale_offered` (surfaced to a "
+                    "turn, body never rendered) against `stale_no_row`, because only "
+                    "the top `SKILL_REPORT_TOP_K = 8` skills emit an offer row, so the "
+                    "no-row population bounds 'surfaced in a turn' rather than proving "
+                    "it never was. `unmeasured` is a different absence again: the "
+                    "window itself reaching back less than the threshold."),
     "PHANTOM_TOOL": ("yes", "positive controls fire and the count suppresses the "
                             "Clean verdict; the PHANTOM_EXEMPT skills are never scanned"),
     "MISSING_SCRIPT": ("yes", "the test suite asserts the corpus-wide count, so an "
@@ -4079,9 +4083,10 @@ def main() -> int:
               f"total={refs['total']} in {refs['with_refs']}/{refs['skills']} skills")
     use = (result.get("use_stale") or {}).get("counts")
     if use:
-        print(f"Use-stale: stale={use.get('stale', 0)} used={use.get('used', 0)} "
-              f"pinned={use.get('pinned', 0)} grace={use.get('grace', 0)} "
-              f"unmeasured={use.get('unmeasured', 0)}")
+        _off, _nor = use.get("stale_offered", 0), use.get("stale_no_row", 0)
+        print(f"Use-stale: stale={_off + _nor} (offered={_off} no_row={_nor}) "
+              f"used={use.get('used', 0)} pinned={use.get('pinned', 0)} "
+              f"grace={use.get('grace', 0)} unmeasured={use.get('unmeasured', 0)}")
     return 0
 
 
@@ -4937,6 +4942,17 @@ USE_STALE_DAYS = 30
 #: A skill first committed within this many days is in grace, not stale.
 USE_STALE_GRACE_DAYS = 30
 
+#: How far the second pass reads to measure what the store actually reaches. Not a
+#: tuning knob and not a window: `skill_last_activity` counts a row's time only when
+#: `since` holds it (app/skill_telemetry.py:413), and skips a file whose mtime
+#: predates the window outright, so the measuring pass can never report a depth past
+#: `USE_STALE_DAYS` however deep the store is (#5091 published 29.9 against 79.3
+#: measured). Any horizon at or past the store's age gives the same number; 400 days
+#: covers the retained corpus (4.6 GB / 31,920 files at filing, oldest skill row
+#: 2026-09-22) for ~8.5 s of a nightly sweep. A result landing ON the horizon is a
+#: floor, and the section names which number is which.
+USE_STALE_HISTORY_PROBE_DAYS = 400
+
 USE_STALE_CATEGORY = "USE_STALE"
 
 
@@ -5014,31 +5030,63 @@ def skill_first_commit_dates(skill_files: Sequence[Path]) -> dict[str, dt.dateti
     return out
 
 
+def _days_before_now(iso: Optional[str], now: dt.datetime) -> float | None:
+    """Days from an ISO stamp to `now`, or None when there is no stamp to measure.
+
+    None and not 0.0: a missing stamp means the pass saw no row at all, and 0.0 would
+    read as "the store reaches back to today", which is the opposite claim.
+    """
+    if not iso:
+        return None
+    try:
+        return (now - dt.datetime.fromisoformat(iso)).total_seconds() / 86400
+    except ValueError:
+        return None
+
+
 def use_stale_bucket(names_files: Sequence[tuple[str, str]], activity: dict, *,
                      created: dict, pinned: dict, now: dt.datetime,
                      days: int = USE_STALE_DAYS,
-                     grace_days: int = USE_STALE_GRACE_DAYS) -> dict:
+                     grace_days: int = USE_STALE_GRACE_DAYS,
+                     history: Optional[dict] = None) -> dict:
     """Classify every skill as used / pinned / grace / stale, from measured inputs.
 
     `names_files` is `[(name, skill_file)]`; `activity` is
-    `app.skill_telemetry.skill_last_activity`'s return; `created` maps skill_file to
-    its first-commit datetime; `pinned` maps name to the autonomy files naming it.
-    The order of the tests is the order of the evidence: used beats pinned beats
-    grace. When the telemetry window measured nothing, or reaches back less than
-    `days`, no skill can be called stale and every unused one is `unmeasured`.
+    `app.skill_telemetry.skill_last_activity`'s return over the measurement window;
+    `history` is the same call over `USE_STALE_HISTORY_PROBE_DAYS` and travels only as
+    a published second number; `created` maps skill_file to its first-commit datetime;
+    `pinned` maps name to the autonomy files naming it. The order of the tests is the
+    order of the evidence: used beats pinned beats grace. When the telemetry window
+    measured nothing, or reaches back less than `days`, no skill can be called stale
+    and every unused one is `unmeasured`.
+
+    An unused skill that CAN be called stale splits by whether the window holds a row
+    for it at all, because the two rest on different evidence (#5091: the first
+    published bucket printed one number, 106, over both). `stale_offered` means the
+    skill was ranked into a turn and its body never rendered; `stale_no_row` means the
+    store holds nothing that could read as an offer. For a skill with no use the only
+    window row it can have is an offer, so a non-empty `seen` is the test. The second
+    population is a BOUND, not a proof: `app/prefetch.py` emits an offer row only for
+    the top `SKILL_REPORT_TOP_K = 8` skills, so no row cannot be told apart from
+    ranked-9th-every-turn, and 46 of the 2026-12-11 run's 106 were no-row.
+
+    `measurable` is decided on the WINDOW and stays there. `a5fd6e437` (2026-10-05)
+    added it so a shallow store could not certify a stale verdict over a span it does
+    not reach; deciding it from `history` instead would weaken that gate — one row 79
+    days ago and a 20-day hole in the middle gives the deeper number and would let the
+    store certify itself. So `history` is published beside `measurable`, never used by
+    it, and the clamped field keeps a name that says so.
     """
     skills = (activity or {}).get("skills") or {}
     first = (activity or {}).get("first_event")
-    depth_days = None
-    if first:
-        try:
-            depth_days = (now - dt.datetime.fromisoformat(first)).total_seconds() / 86400
-        except ValueError:
-            depth_days = None
+    oldest_counted = _days_before_now(first, now)
     measurable = (not (activity or {}).get("no_telemetry", True)
-                  and depth_days is not None and depth_days >= days - 1)
+                  and oldest_counted is not None and oldest_counted >= days - 1)
+    hist_first = (history or {}).get("first_event")
+    history_days = _days_before_now(hist_first, now)
     rows: dict[str, list[dict]] = {"used": [], "pinned": [], "grace": [],
-                                   "stale": [], "unmeasured": []}
+                                   "stale_offered": [], "stale_no_row": [],
+                                   "unmeasured": []}
     for name, skill_file in names_files:
         seen = skills.get(name) or {}
         uses = [v for v in (seen.get("last_loaded"), seen.get("last_read")) if v]
@@ -5056,15 +5104,28 @@ def use_stale_bucket(names_files: Sequence[tuple[str, str]], activity: dict, *,
             rows["grace"].append(row)
         elif not measurable:
             rows["unmeasured"].append(row)
+        elif seen:
+            rows["stale_offered"].append(row)
         else:
-            rows["stale"].append(row)
+            rows["stale_no_row"].append(row)
     return {
         "threshold_days": days,
         "grace_days": grace_days,
         "measurable": measurable,
         "window_since": (activity or {}).get("since"),
         "first_event": first,
-        "depth_days": round(depth_days, 1) if depth_days is not None else None,
+        # The window's own reach, which is what `measurable` needs and is bounded by
+        # `days` by construction. Renamed from `depth_days`, which read as the store's
+        # depth and was the window's clamp instead (#5091).
+        "oldest_counted_in_window_days": (round(oldest_counted, 1)
+                                          if oldest_counted is not None else None),
+        # A separately-labelled second number, from the probe pass: how far back the
+        # rows of either kind really go. None when no probe was taken, never 0.
+        "history_days": round(history_days, 1) if history_days is not None else None,
+        "history_first_event": hist_first,
+        "history_probe_days": (history or {}).get("window_days"),
+        "history_rows": (history or {}).get("events"),
+        "window_rows": (activity or {}).get("events"),
         "counts": {k: len(v) for k, v in rows.items()},
         **{k: sorted(v, key=lambda r: r["name"]) for k, v in rows.items() if k != "used"},
     }
@@ -5087,12 +5148,22 @@ def collect_use_staleness(records: Sequence, *, events_root=None,
         if events_root is None:
             from app.paths import EVENT_LOGS_DIR as events_root
         activity = skill_last_activity(events_root, USE_STALE_DAYS)
+        # A second pass over the same files for the one number the windowed pass
+        # cannot produce, because it skips files whose mtime predates its own window.
+        # Its failure is not the window's: an unreadable probe publishes no reach
+        # rather than erroring the bucket, which would silently drop the section.
+        try:
+            history: Optional[dict] = skill_last_activity(
+                events_root, USE_STALE_HISTORY_PROBE_DAYS)
+        except Exception:                          # noqa: BLE001 — advisory only
+            history = None
     except Exception as exc:                       # noqa: BLE001 — see docstring
         return {"error": f"telemetry read failed: {type(exc).__name__}: {exc}",
                 "measurable": False, "counts": {}}
     created = skill_first_commit_dates([Path(f) for _, f in names_files])
     pinned = autonomy_referenced_skills([n for n, _ in names_files], autonomy_dir)
-    return use_stale_bucket(names_files, activity, created=created, pinned=pinned, now=now)
+    return use_stale_bucket(names_files, activity, created=created, pinned=pinned,
+                            now=now, history=history)
 
 
 def render_use_stale(result: dict) -> list[str]:
@@ -5105,28 +5176,52 @@ def render_use_stale(result: dict) -> list[str]:
         lines += [f"Not measured: {bucket['error']}.", ""]
         return lines
     c = bucket.get("counts") or {}
-    lines.append(f"Stale by use: **{c.get('stale', 0)}** · used: {c.get('used', 0)} · "
-                 f"pinned by an autonomy task: {c.get('pinned', 0)} · in grace "
+    offered, no_row = c.get("stale_offered", 0), c.get("stale_no_row", 0)
+    lines.append(f"Stale by use: **{offered + no_row}** · offered-in-window: {offered} · "
+                 f"no row in window: {no_row} · used: {c.get('used', 0)} · pinned by an "
+                 f"autonomy task: {c.get('pinned', 0)} · in grace "
                  f"(first committed < {bucket['grace_days']} d ago, or undated): "
                  f"{c.get('grace', 0)} · unmeasured: {c.get('unmeasured', 0)}.")
     lines.append("")
+    if bucket.get("history_days") is None:
+        reach = "the store's real reach was not probed this run"
+    else:
+        rows_note = ""
+        if (bucket.get("history_rows") is not None
+                and bucket.get("window_rows") is not None):
+            rows_note = (f", {bucket['history_rows']} rows against the window's "
+                         f"{bucket['window_rows']}")
+        reach = (f"a {bucket['history_probe_days']}-day probe over the same files "
+                 f"reaches {bucket['history_days']} d (oldest row "
+                 f"{bucket['history_first_event']}{rows_note})")
     lines.append(f"A use is a landed load (prefetch, autonomy task, worker prompt) or a "
-                 f"`skills_read` call; an offer alone is ranking, not use. Telemetry "
-                 f"reaches back {bucket.get('depth_days')} d (oldest row "
-                 f"{bucket.get('first_event')}). **Report-only**: nothing is archived "
+                 f"`skills_read` call; an offer alone is ranking, not use. The "
+                 f"measurement window holds its oldest counted row "
+                 f"{bucket.get('oldest_counted_in_window_days')} d back (row "
+                 f"{bucket.get('first_event')}); {reach}. Only the window decides a "
+                 f"stale verdict, and it needs `days - 1` of reach to do so, so a use "
+                 f"inside the window's first day is not counted: an unobserved strip up "
+                 f"to 1 day wide at its left edge. `no row in window` is a BOUND, not a "
+                 f"proof of absence — an offer row is written only for the top "
+                 f"`SKILL_REPORT_TOP_K = 8` skills the scorer ranked, so it cannot "
+                 f"separate a skill nobody offered from one ranked 9th every turn. "
+                 f"**Report-only**: nothing is archived "
                  "or moved.")
     if not bucket.get("measurable"):
         lines.append("")
         lines.append(f"The window reaches back less than {bucket['threshold_days']} days "
                      "or measured nothing, so no skill is called stale.")
-    stale = bucket.get("stale") or []
+    stale = sorted((bucket.get("stale_offered") or []) + (bucket.get("stale_no_row") or []),
+                   key=lambda r: r["name"])
     if stale:
         lines.append("")
-        lines.append("| skill | first committed | last offer |")
+        lines.append("| skill | first committed | last offer "
+                     "(`none in window` = no row at all) |")
         lines.append("|---|---|---|")
         for r in stale:
+            offer = r.get("last_offer")
             lines.append(f"| `{r['name']}` | {(r.get('created') or '—')[:10]} | "
-                         f"{(r.get('last_offer') or 'none in window')[:10]} |")
+                         f"{offer[:10] if offer else 'none in window'} |")
     lines.append("")
     return lines
 
