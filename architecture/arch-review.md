@@ -3,25 +3,31 @@ segment: architecture
 tags: [architecture, lloyd, workers, automod]
 type: reference
 status: implemented
-date: 2026-11-11
+date: 2026-12-11
 ---
 
 # arch-review — the pass that keeps these docs honest
 
-`architecture/` was hand-curated on 2026-09-11: 22 top-level docs then, **36
-now** (measured 2026-10-12; the glob is the authority, and
+`architecture/` was hand-curated on 2026-09-11: 22 top-level docs then, **37
+now** (measured 2026-12-11; the glob is the authority, and
 `tests/test_architecture_coverage_doc_claims.py` pins it as
 `ARCH_DOC_SURFACE`) — this doc joined the picklist the day it landed, so the
-pass reviews itself — and 17 docs retired, **none of them readable in this
+pass reviews itself — and 18 docs retired, **none of them readable in this
 checkout**: architecture/.archive/ does not exist here. Five retired copies were
-tracked in git at all, and `f80c9d00` is the commit that untracked all five; the
-rest were deleted from `architecture/` with no tracked copy made at any point.
-So what survives of each is the commit's parent — for those five,
-`git show f80c9d00^:architecture/.archive/<slug>.md`; for the others,
-`git show b94be171^:architecture/<slug>.md`. An [[index]] lists what is left,
+tracked under an archive path, and `f80c9d00` is the commit that untracked all
+five; the rest were deleted from `architecture/` and kept no tracked copy
+afterwards. So what survives of each is a commit's parent — for those five,
+`git show f80c9d00^:architecture/.archive/<slug>.md`; for the twelve retired on
+2026-09-11, whose text still sits at that commit's parent,
+`git show b94be171^:architecture/<slug>.md`; and for the one retirement that
+post-dates it — `recall-research-2026-09-24`, added 2026-09-24 and deleted by
+`4a6cdd54` on 2026-09-27, so it is **not** at `b94be171^` —
+`git show 4a6cdd54^:architecture/recall-research-2026-09-24.md`, the route
+[[index]] already gives for it. An [[index]] lists what is left,
 and its Retired section names every one of them. Nothing
 kept it honest from there. Three `tests/test_*_doc_claims.py` pinned numbers in
-three of them (27 such files as of 2026-11-11, over more than twice as many docs);
+three of them (30 such files as of 2026-12-11, and only 15 of the 37 docs carry
+one);
 `agent_mcp/memory_ops.py:12` (module retired in `ed78a3a9`) cited a doc that no
 longer existed; the measured tables in [[autonomy-jobs]] and [[workers-jobs]] are
 snapshots of one afternoon. A doc that has drifted is worse than no doc,
@@ -126,7 +132,8 @@ paragraph — a worker session "is handed exactly the toolbox a chat gets",
 that endpoint read `platform`"), and the anchor had moved twice. It names `Write` (the doc exists — a new file is either
 a finding to file or a stray write), `Task` (a subagent's writes land on the
 parent's turn, after the diff was measured), `vault_write`, the automod tools,
-the autonomy writers, `http_request`, `graph_refresh` and the mutating half of
+the autonomy writers, `http_request`, `graph_refresh`, the research writers
+(`research_propose`/`research_next`/`research_complete`) and the mutating half of
 the browser. The job needs `Edit`, `Bash`, `Read`/`Grep`/`Glob`, the `graph_*`
 readers and `backlog_write_task`. Since #709 landed the memory and fact writers
 are named too — `memory_add`/`memory_remove`/`memory_replace`, and
@@ -300,7 +307,7 @@ open item already covers the finding. An id with no file at all is
 | reader | keys on | so a review finding is |
 |---|---|---|
 | write-time merge (`agent_mcp/backlog.py`) | the `spawned-by-` **prefix** | merged into an item that already covers it |
-| quarantine (`backlog.is_self_spawned`) | `quarantine_tags()`: `SPAWN_TAGS`, the fixed four, plus `youtube-eval` | **not** held out of the triage pool |
+| quarantine (`backlog.is_self_spawned`) | `quarantine_tags()`: `SPAWN_TAGS`, the fixed four, plus `youtube-eval` *while* `workers.sources.youtube-digest.loop_spawned` is on (default on) | **not** held out of the triage pool |
 | expiry and the scorecard gauge | `loop_spawn_tags()` **and** the `spawned-by-` prefix | closed at 30 d if nothing picked it up |
 
 The prefix half of the last row is #1160: `backlog_write_task` stamps
@@ -319,7 +326,8 @@ this? — and the answer is no for both, so the bound applies to both.
 
 Inflow is bounded at three points, but only two of them bind. `max_open_items`
 (25) open `arch-review` drafts across both kinds stops the whole tick, and
-expiry (`spawn_expiry_days()` — `expire_spawns_after_days: 30`, raised from 7 on
+expiry (`spawn_expiry_days()` — the bound this pass shares with the implement
+loop, `workers.sources.autocode.expire_spawns_after_days: 30`, raised from 7 on
 2026-09-15, because expiry was then the only exit a quarantined draft had and it
 was closing items nothing had read) closes anything untouched; `spawn_cap` (1 since 2026-11-22, was 5) per run is refused at the write by
 `agent_mcp/backlog.py::_spawn_cap_refusal`, which reads this source's
@@ -445,3 +453,29 @@ Kill switch: `workers.sources.arch-review.enabled`.
   still agrees, 27 `tests/test_*_doc_claims.py` files, and the state file holds
   one row — `doc:recall-research-2026-09-24` — that the picklist no longer
   offers. Filed #4056, #4057, #4058, #4059.
+- 2026-12-11 — **stale**. The mechanism and all four rails still run — the 12
+  configured groups all resolve through `find_section` over both jobs docs, every
+  config key, `DISALLOWED`, `check_live_git_writes` (still lane 7 of
+  `check_bash_command`) and scorecard row 12 check out, and
+  `/api/workers/health?days=7` (its `oldest_input` null, so a true 7-day window)
+  shows the source enabled with 51 completed runs and no failure; what rotted is
+  three counts in the opening paragraph and two loose sentences elsewhere. The
+  corpus is **37** top-level docs — `ARCH_DOC_SURFACE = 37` since `assistant.md`
+  landed 2026-12-09 — and 30 `tests/test_*_doc_claims.py` files, spread over only
+  15 of those docs. The retired set [[index]] names is **18**, not 17, and the
+  eighteenth, `recall-research-2026-09-24`, was added on 2026-09-24 — after
+  `b94be171` — so the paragraph's blanket "for the others,
+  `git show b94be171^:architecture/<slug>.md`" was a dead pointer for exactly the
+  one doc a reader following [[index]]'s Retired section would want; it now
+  carries its own route (`git show 4a6cdd54^:…`, which [[index]] already gave),
+  and "five retired copies were tracked *in git at all*" became "tracked under an
+  archive path", which is what `f80c9d00`'s five `D` lines actually bound. §2's
+  deny-list enumeration left out the research writers (`research_propose` /
+  `research_next` / `research_complete`), §4 stated `youtube-eval` as part of
+  quarantine unconditionally when `quarantine_tags()` adds it only while
+  `workers.sources.youtube-digest.loop_spawned` is on, and
+  `spawn_expiry_days()` reads `expire_spawns_after_days` out of **autocode's**
+  config block, not this source's — the key is now named with its owner. Filed
+  #5102: the recovery-command node's `<slug>` roster is the 5 files at
+  `f80c9d00^` plus the 11 `b94be171` deleted, so a retirement outside those two
+  commits can be offered a route that fails and the gate cannot see it.
