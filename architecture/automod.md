@@ -3,7 +3,7 @@ segment: architecture
 tags: [architecture, lloyd, automod]
 type: reference
 status: implemented
-date: 2026-11-11
+date: 2026-12-11
 ---
 
 # Automod: self-modification with automatic rollback
@@ -1098,7 +1098,9 @@ sight of work.
 within days, and the loop then working the best items first while the long
 tail waits in the open. Four moves, each with a switch:
 
-- *Sweep mode* (`workers.sources.autotriage.sweep`, ships off). While
+- *Sweep mode* (`workers.sources.autotriage.sweep`: an absent key means off,
+  and `config.yaml` has carried `sweep: true` since 2026-09-27 — the pool is
+  being swept, as the counts in §3.2e and §12.3 show). While
   `backlog.sweep_pool` is non-empty, `autotriage.execute` takes
   `sweep_batch` (8) items in one turn before it considers a cluster or a
   single item. The pool is every open `draft` or `up_next` item not yet
@@ -2190,11 +2192,11 @@ candidate that weakens the gate is judged by the old gate.
 | pyright | ~1-30s | **observe-only (#2450)**: a new pyright finding in the round's changed `.py` files *or in an unchanged file that calls what they changed* — the caller a signature break breaks that the diff never touched. Same run at HEAD and at the round's base, reported as the multiset difference (rule+symbol+file, never line), vendored fork excluded. Records to `gate.json` and the ledger; blocks nothing during the soak |
 | prose_consumers | ~2-20s | **observe-only (#3538)**: a durable file outside the code tree still naming a name this round RETIRES — the module-level symbols its diff deletes, plus the paths and roots its removed string literals name. `grep -F` over the vault, then matched with the retired token INCLUDING its root, so a retired path is never found in the tail of a live one; `skills/**/SKILL.md` and `autonomy/<id>-<slug>.md` are the instruction corpus and listed as hits, `backlog`/`knowledge`/`memory`/`lloyd` are the record corpus and counted only, because a note citing a dead path is a documentation defect and not a failed build. The candidate list is recorded verbatim before anything is matched. Records to `gate.json` and the ledger; blocks nothing — the corpus's precision for this class measured ~11% (#882), and the label pass over 20 landed rounds comes before anyone may act on a hit |
 | frontend | ~5s | new tsc errors, a broken vite build (only when `web/` changed) |
-| tests | ~70s on 8 workers (~10m serial) | the full suite, plus floors on collected AND passed — §4.2f |
+| tests | ~1,000s wall on 8 workers (median 1,129s with the lock wait, measured 2026-11-22, §12.1 row 20; the ~70s of 2026-09 is long gone) | the full suite, plus floors on collected AND passed — §4.2f |
 | prompt_surface | conditional | a scored regression in what the model is told (only when the prompt surface moved) |
 | review | 3.5-6.5m | a diff that does not do what the item asked — §4.5 |
 | venv | 3s–5m | only when `requirements.txt` or `requirements.lock` changed — not `requirements-dev.txt`, §10 |
-| judgment_replay | conditional, up to ~60m | a round's rewrite of a judge that made the judging worse: the triage prompt that stops confirming work that landed, the grader that passes a known-bad change. Only when a judging prompt's **text** changed, and only when `automod.gate.judgment_replay` is not `off` (it ships off) — §4.6 |
+| judgment_replay | conditional, up to ~60m | a round's rewrite of a judge that made the judging worse: the triage prompt that stops confirming work that landed, the grader that passes a known-bad change. Only when a judging prompt's **text** changed, and only when `automod.gate.judgment_replay` is not `off` (the key's absent-default is `off`; this box has carried `advisory` since 2026-11-23, §12.5) — §4.6 |
 | canary_boot | ~2-30s | a build that will not start |
 | canary_smoke | ~5-15s | a build that starts but cannot dispatch a tool — and only that. The structural trace it records beside the verdict (event sequence, event count, turns, response length, plus the diff against the previous passing smoke) is **informational and must never fail this rung** (#3055, on #828's ruling): the four deterministic assertions in `canary_smoke.run` are the only thing it can report, and no agreement floor is armed on any trace feature |
 | drill | ~35s | only when the diff touches the rollback path |
@@ -2917,8 +2919,9 @@ driver. The cost of that: a promotion that lands meanwhile has its regression
 check deferred to the next runner start, because the runner takes that lock
 without waiting.
 
-**Mode** is `automod.gate.judgment_replay`: `off` (ships; the rung is a quiet
-skip), `advisory` (runs, records the result in `gate.json` and a
+**Mode** is `automod.gate.judgment_replay`: `off` (what an absent key means;
+the rung is a quiet skip — `config.yaml` has carried `advisory` here since
+2026-11-23), `advisory` (runs, records the result in `gate.json` and a
 `judgment_replay_gate` ledger row, refuses nothing), `enforce`. YAML reads a
 bare `off` as false, which is read as off; an unrecognised value is `advisory`,
 so a typo neither removes the guard nor starts refusing rounds. A round cannot
@@ -4342,8 +4345,14 @@ than the one this prevents.
   and the refusal says which. The lock-out the denial exists for needs a value
   to change. Refusing comments too left every stale comment to a hand edit:
   #1614, #1617, #1628, #1630 and #1746 were all confirmed and unlandable on the
-  same day. `COMMENT_ONLY_GLOBS` names only `config.yaml`, the one denied file
-  the YAML check can judge.
+  same day. `COMMENT_ONLY_GLOBS` named only `config.yaml`, the one denied file
+  the YAML check can judge; since #4721 (landed 2026-11-30) it names
+  `.gitignore` too, judged by `gitignore_comment_only_change`, which compares the
+  file's rule lines. `COMMENT_ONLY_CHECKS` maps each name to its judge, and a
+  name with no entry raises at rung 0 rather than being read by another file's
+  grammar. The value lane has no `.gitignore` entry — `CONFIG_VALUE_GLOBS` is
+  derived from the names that do have one — because a gitignore rule line *is*
+  its value, so only the comment half of that lane exists.
   **A second lane (2026-10-05): a value change to `config.yaml` lands inside
   a fence.** Over the three weeks before it, thirteen items stalled as
   `human-only: config.yaml` and Alan approved every one as written; most
@@ -4363,7 +4372,10 @@ than the one this prevents.
   `automod.gate.judgment_replay` / `automod.selection` / `workers.sources.fitness` (2026-11-22: the loop may not arm the source that files work from its own measurement, may
   not switch off the rung that measures its own judges, nor flip the preference
   its own selection runs on; appended at the foot of `spec.py` as
-  `JUDGE_CONFIG_DENIED_KEYS`) — the
+  `JUDGE_CONFIG_DENIED_KEYS`), and `automod.gate.test_selection`
+  (`GATE_SELECTION_DENIED_KEYS`, also foot of `spec.py`: how the `tests` rung is
+  measured is a safety change, and its shadow is the evidence a selecting mode
+  would be decided on) — the
   config half of what `PROTECTED_GLOBS` is for code: the lock-out, the
   rollback path, the engine's identity, the loop editing its own budget. The
   undotted entries of that tuple are additionally derived into
@@ -4606,8 +4618,9 @@ for `KV_CACHE_MEMORY_BYTES` 14.0 GiB, and everything else on the box
 bounced once.
 
 `scorecard` (`scripts/automod/scorecard.py`) is the loop's report card, read
-off the ledger, the backlog's front matter and a week of `git log` — fourteen
-rows (row 12, `arch review`, landed 2026-09-11; row 13, board net flow,
+off the ledger, the backlog's front matter and a week of `git log` — twenty-five
+rows as of 2026-12-11 (15–17 and 22–25 arrived after this sentence was written:
+`scorecard.render` emits them and §12.1/§12.4 say what each is; row 12, `arch review`, landed 2026-09-11; row 13, board net flow,
 09-13; row 14, `autocode duty cycle`, 09-15: how much of the window had an
 implement turn in flight and what each idle gap was waiting on —
 `promotion_gap` (a gap that contains a promotion; the landing's own waits
@@ -5142,11 +5155,42 @@ cannot measure.
   from October and 347 from its first eleven days — so the exemption's stated
   basis is 3× stale).
 
+- **2026-12-11 — `current`.** Whole-document pass at `929a578e`. The mechanism
+  described is still what runs: every backticked `module.function` in the file
+  (243 distinct) resolves at HEAD except two retired config keys named as such
+  and one historical name already corrected on 2026-10-12; the `Gate.run` ladder
+  is still the sixteen rungs of §4 in the same order; `Gate.QUIET_SKIP_RUNGS`,
+  `STATE_ROUNDS_REOPEN_DIRS`/`_MB` (10,000 / 500), the guardian probe budgets
+  (`PROBE_FAIL_STREAK` 3, `PROBE_TIMEOUT_BUDGET_SECONDS` 300,
+  `PROBE_HTTP_ERROR_STREAK` 36, `MCP_FATAL_STREAK` 3), `WORK_ROOT`,
+  `autonomy.task_dir` (still read by nothing) and §12.5's whole switch table all
+  match the tree and `config.yaml`; both health routes answered
+  `days=7` with `window_clamped_to_hours` and `oldest_input` null. Corrected in
+  place: §12 still said the scorecard has fourteen rows while §12.1 says rows
+  1–17 plus four more — `scorecard.render` emits twenty-five (15–17 overrides /
+  denials / provenance, 25 measured closes); §4's `tests` row still quoted the
+  2026-09 `~70s` wall against §12.1 row 20's 1,129 s median; §10 said
+  `COMMENT_ONLY_GLOBS` "names only `config.yaml`" when #4721 (landed
+  2026-11-30) added `.gitignore` with its own content judge and derived
+  `CONFIG_VALUE_GLOBS` without it; §10's denied-prefix enumeration omitted
+  `automod.gate.test_selection` (`GATE_SELECTION_DENIED_KEYS`); and two
+  armed/disarmed pairs were reconciled to one statement each —
+  `automod.gate.judgment_replay` and `workers.sources.autotriage.sweep`, both
+  written as "ships off" (the absent-key default, true) with no mention that
+  this box has carried `advisory` since 2026-11-23 and `sweep: true` since
+  2026-09-27. §14's merge-risk row cited §4.6, which is the judgment_replay
+  rung; the scorer is `scripts/automod/merge_risk.py`, recorded on the
+  `preflight` event and described nowhere else in this doc. Filed: #5106
+  (`guardrails.py` / `GUARDRAIL_MODE`, landed 2026-12-06 under #4932, appear
+  nowhere in this file, so §10's "allowed — ordinary code" is one-sided).
+
 ## 14. What was measured and not kept
 
 | Tried | What the measurement said, and what is kept instead |
 |---|---|
-| Firing a merge-risk **green lane** — skipping the `tests` rung when the preflight scorer called the diff small — on the axes the scorer already records (§4.6). #4834 step 4 was gated on a ≥90-day replay; step 3 published nothing and the round was re-offered on 2026-12-05 with the gate still unfired. | **Not taken, on #4834's own falsification test, at full population.** All 1,701 retained `refs/automod/rounds/*` tips replayed through the shipped `scripts/automod/merge_risk.score(root, base, head=...)` against each round's own recorded base, labelled from the gate ledger merged over the live file plus all three `promotions-archive-*.jsonl.gz` rotations: `(blast_radius high OR complexity high)` predicts a behaviour-rung refusal (`tests`, `review`, `canary_boot`, `canary_smoke` — **517 of 1,701 rounds, a 30.4 % base rate**) at **TPR 0.894 / FPR 0.797**, separation **+0.096** — below step 3's own bar ("TPR noticeably above FPR"), and the all-`unknown` baseline is 0.00, so the signal that exists is +0.096 wide. `complexity` is the **saturated axis**: `high` in **1,406 of 1,701 rounds (82.7 %)**, so the OR is that axis alone — dropping `blast_radius` changes the numbers by nothing (0.894 / 0.797 / +0.096) while it is `high` in only 105 rounds (TPR 0.09 / FPR 0.05 on its own). Blast radius is the *near-degenerate* axis, the opposite of the fear that wrote the step. Nor does a different axis pay: `damage high` alone is the least-saturated option that still catches real refusals, and it spends 24.5 % of clean rounds (290 of 1,184) to cover 188 of 517. What is kept: the scorer stays **a record, not a predictor**, and the ladder stays whole. Artifact `~/obsidian/backlog/data/2026-12-06.4933-merge-risk-replay.md` + its `.jsonl` (1,701 rows), harness `scripts/maintenance/merge_risk_replay.py`, re-derived by `tests/test_merge_risk_replay_witness.py`; the population reaches 2026-09-29 (67.8 d) on tips, not 90 — bound and re-derivation are in the artifact. (#4933, closed by measurement.) |
+| Firing a merge-risk **green lane** — skipping the `tests` rung when the preflight scorer called the diff small — on the axes `scripts/automod/merge_risk.py` already records onto the `preflight`
+event (`merge_risk`, three orthogonal axes; the scorer has no section of its own
+in this doc — §14 is the only prose that names it). #4834 step 4 was gated on a ≥90-day replay; step 3 published nothing and the round was re-offered on 2026-12-05 with the gate still unfired. | **Not taken, on #4834's own falsification test, at full population.** All 1,701 retained `refs/automod/rounds/*` tips replayed through the shipped `scripts/automod/merge_risk.score(root, base, head=...)` against each round's own recorded base, labelled from the gate ledger merged over the live file plus all three `promotions-archive-*.jsonl.gz` rotations: `(blast_radius high OR complexity high)` predicts a behaviour-rung refusal (`tests`, `review`, `canary_boot`, `canary_smoke` — **517 of 1,701 rounds, a 30.4 % base rate**) at **TPR 0.894 / FPR 0.797**, separation **+0.096** — below step 3's own bar ("TPR noticeably above FPR"), and the all-`unknown` baseline is 0.00, so the signal that exists is +0.096 wide. `complexity` is the **saturated axis**: `high` in **1,406 of 1,701 rounds (82.7 %)**, so the OR is that axis alone — dropping `blast_radius` changes the numbers by nothing (0.894 / 0.797 / +0.096) while it is `high` in only 105 rounds (TPR 0.09 / FPR 0.05 on its own). Blast radius is the *near-degenerate* axis, the opposite of the fear that wrote the step. Nor does a different axis pay: `damage high` alone is the least-saturated option that still catches real refusals, and it spends 24.5 % of clean rounds (290 of 1,184) to cover 188 of 517. What is kept: the scorer stays **a record, not a predictor**, and the ladder stays whole. Artifact `~/obsidian/backlog/data/2026-12-06.4933-merge-risk-replay.md` + its `.jsonl` (1,701 rows), harness `scripts/maintenance/merge_risk_replay.py`, re-derived by `tests/test_merge_risk_replay_witness.py`; the population reaches 2026-09-29 (67.8 d) on tips, not 90 — bound and re-derivation are in the artifact. (#4933, closed by measurement.) |
 
 ## Appendix: a second reader on a different model (2026-12-09)
 
