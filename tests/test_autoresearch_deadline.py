@@ -1769,3 +1769,81 @@ def test_the_unscorable_writes_record_is_invisible_to_the_arm_priors(tmp_path):
     assert run_round.derive_trial_priors(zeros).sdk.n == 25, (
         "a fabricated 0-second trial must not enter the priors even by accident — the "
         "guard is the duration, not only the intent")
+
+
+# ── the prediction rides to the ledger (#5107 clause 2) ──────────────────────
+#
+# A pre-registered number that dies in the variant dict is worth nothing: the join
+# `prediction_ledger.py` scores reads the DECISION row, because that row is the one that
+# also carries the round and variant ids the measured deltas are keyed by. These nodes pin
+# the two hops — variant record -> row — and that the row states what it predicted.
+
+_PRED = {"metric": "bench_002_write", "direction": "up", "threshold": 0.05}
+
+
+def _gate_decision(winner: str, should_promote: bool) -> dict:
+    """The shape `decision_ledger_row` reads: `promote.evaluate_promotion`'s result.
+
+    It is the gate's own verdict dict — `variant_id`, `should_promote`, `reason` — not a
+    summary assembled for the test, so the row under test is the row the runner writes.
+    """
+    return {"variant_id": winner, "should_promote": should_promote,
+            "reason": "net_improvement" if should_promote else "no_net_improvement"}
+
+
+def test_decision_row_states_what_the_variant_pre_registered():
+    """The row carries `prediction` beside `hypothesis` and `target_surface`, verbatim."""
+    row = run_round.decision_ledger_row(
+        "R_20261211_120000", _gate_decision("V_p", False), "V_p",
+        variant={"description": "d", "hypothesis": "h", "target_surface": "prompts",
+                 "prediction": dict(_PRED)})
+    assert row["prediction"] == _PRED
+    keys = list(row)
+    assert keys.index("hypothesis") < keys.index("prediction"), "beside the idea"
+    assert keys.index("target_surface") < keys.index("prediction"), "and the surface"
+
+
+def test_decision_row_omits_the_field_rather_than_publishing_an_empty_prediction():
+    """A variant with no prediction gets no field, not `null`.
+
+    `{"prediction": null}` would read downstream as a prediction of nothing, and coverage
+    here IS the shortfall the instrument reports — an invented null would be counted as a
+    registration and the coverage figure would be a lie.
+    """
+    for variant in ({"hypothesis": "h", "target_surface": "prompts"},
+                    {"hypothesis": "h", "prediction": {"metric": "", "direction": "up",
+                                                       "threshold": 0.05}},
+                    {"hypothesis": "h", "prediction": {"metric": "x", "direction": "up",
+                                                       "threshold": 0}}):
+        row = run_round.decision_ledger_row(
+            "R_20261211_120000", _gate_decision("V_p", False), "V_p", variant=variant)
+        assert "prediction" not in row, variant
+
+
+def test_the_row_shape_a_prediction_adds_is_exactly_one_key():
+    """Same row with and without a prediction differ by ONE key and nothing else.
+
+    The published-decision key floor in `tests/test_autoresearch_frontier_selection.py`
+    keeps unknown fields on purpose, so a new key cannot break the replay reader; what
+    could break it is a writer that renames or drops something while adding a field.
+    """
+    def row_with(prediction):
+        variant = {"hypothesis": "h", "target_surface": "prompts"}
+        if prediction is not None:
+            variant["prediction"] = dict(prediction)
+        return run_round.decision_ledger_row(
+            "R_20261211_120000", _gate_decision("V_p", True), "V_p", variant=variant)
+
+    bare, loaded = row_with(None), row_with(_PRED)
+    assert set(loaded) - set(bare) == {"prediction"}
+    assert set(bare) - set(loaded) == set()
+    assert {k: v for k, v in loaded.items() if k != "prediction"} == bare
+
+
+def test_loser_evidence_still_carries_no_prediction():
+    """The proposer's loser memory is deliberately unchanged: the prediction is a record
+    of what was bet, not a lesson about why the edit lost, and adding it there would
+    change what the next round's prompt shows (#447's contract)."""
+    from scripts.autoresearch.run_round import LOSER_EVIDENCE_KEYS
+    assert "prediction" not in LOSER_EVIDENCE_KEYS
+    assert "hypothesis" in LOSER_EVIDENCE_KEYS

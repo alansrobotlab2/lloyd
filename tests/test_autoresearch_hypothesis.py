@@ -120,6 +120,19 @@ def edit(anchor="old text", replacement="new text", path="SOUL.md"):
     return {"path": path, "anchor": anchor, "replacement": replacement}
 
 
+def prediction(metric=None, direction="up", threshold=0.05):
+    """The pre-registered prediction (#5107) every in-contract payload carries.
+
+    A proposal without one is no longer in contract, so "minimal valid variant" in
+    this file means minimal-valid-WITH-a-prediction and every success-path payload
+    below passes through here. `metric` defaults to `composite` because that id is
+    admissible with or without a bench dir on the config; nodes that want a task id
+    pass one, or hand the parser an explicit `allowed_metrics`.
+    """
+    return {"metric": metric or hg.COMPOSITE_METRIC,
+            "direction": direction, "threshold": threshold}
+
+
 def verbatim_span(text, max_chars=160):
     """Longest single-line span in `text` that still fits `max_chars`.
 
@@ -138,11 +151,13 @@ def verbatim_span(text, max_chars=160):
 def test_minimal_valid_variant():
     raw = json.dumps({
         "description": "tighten the gate", "hypothesis": "less hedging",
+        "prediction": prediction(),
         "edits": [edit()],
     })
     v, err = hg._parse_single_variant(raw)
     assert err is None
     assert v["target_surface"] == "prompts"
+    assert v["prediction"] == prediction(), "the record carries what was pre-registered"
     assert v["edits"] == [edit()]
     assert "overlay_files" not in v, "the full-file contract is gone"
     assert v["description"] == "tighten the gate"
@@ -151,13 +166,13 @@ def test_minimal_valid_variant():
 
 def test_multiple_edits_on_one_surface_are_kept_in_order():
     a, b = edit(anchor="alpha"), edit(anchor="beta")
-    raw = json.dumps({"edits": [a, b]})
+    raw = json.dumps({"prediction": prediction(), "edits": [a, b]})
     v, err = hg._parse_single_variant(raw)
     assert err is None and v["edits"] == [a, b]
 
 
 def test_wrapped_variants_list_is_unwrapped():
-    raw = json.dumps({"variants": [{"edits": [edit()]}]})
+    raw = json.dumps({"variants": [{"prediction": prediction(), "edits": [edit()]}]})
     v, err = hg._parse_single_variant(raw)
     assert err is None and v["edits"] == [edit()]
 
@@ -219,7 +234,7 @@ def test_a_missing_replacement_is_rejected_rather_than_read_as_deletion():
 
 
 def test_an_explicit_empty_replacement_is_a_legal_deletion():
-    raw = json.dumps({"edits": [edit(replacement="")]})
+    raw = json.dumps({"prediction": prediction(), "edits": [edit(replacement="")]})
     v, err = hg._parse_single_variant(raw)
     assert err is None and v["edits"][0]["replacement"] == ""
 
@@ -272,24 +287,25 @@ def test_top_level_array_is_refused():
 
 def test_long_fields_are_truncated():
     raw = json.dumps({"description": "d" * 500, "hypothesis": "h" * 3000,
-                      "edits": [edit()]})
+                      "prediction": prediction(), "edits": [edit()]})
     v, _ = hg._parse_single_variant(raw)
     assert len(v["description"]) == 200
     assert len(v["hypothesis"]) == 1000
 
 
 def test_parent_lineage_is_carried_when_present():
-    raw = json.dumps({"edits": [edit()], "parent_variant_id": "V_p"})
+    raw = json.dumps({"edits": [edit()], "prediction": prediction(),
+                      "parent_variant_id": "V_p"})
     assert hg._parse_single_variant(raw)[0]["parent_variant_id"] == "V_p"
 
 
 def test_absent_parent_lineage_is_none_not_empty_string():
-    raw = json.dumps({"edits": [edit()]})
+    raw = json.dumps({"prediction": prediction(), "edits": [edit()]})
     assert hg._parse_single_variant(raw)[0]["parent_variant_id"] is None
 
 
 def test_each_variant_gets_a_distinct_id():
-    raw = json.dumps({"edits": [edit()]})
+    raw = json.dumps({"prediction": prediction(), "edits": [edit()]})
     ids = {hg._parse_single_variant(raw)[0]["variant_id"] for _ in range(10)}
     assert len(ids) == 10
 
@@ -412,6 +428,7 @@ def test_the_live_surfaces_yield_a_bounded_parseable_response(tmp_path, monkeypa
         "description": "make the block signal the whole response",
         "hypothesis": "bench_010 loses on preamble before the block signal",
         "target_surface": "prompts",
+        "prediction": prediction(),
         "edits": [
             {"path": "MEMORY.md",
              "anchor": verbatim_span(memory),
@@ -579,6 +596,7 @@ def test_emitted_json_still_parses_at_max_tokens_8000_against_a_20kb_memory(
         "description": "cut hedging from the verification rule",
         "hypothesis": "bench_002 loses on verbose hedging",
         "target_surface": "prompts",
+        "prediction": prediction(),
         "edits": [{"path": "MEMORY.md",
                    "anchor": "memory note line\nmemory note line",
                    "replacement": "Verify a state change by reading it back."}],
@@ -691,7 +709,8 @@ def test_finish_reason_length_fails_the_variant(monkeypatch, redirect_debug_dir,
 def test_a_clean_response_is_not_rejected_by_the_finish_reason_check(
     monkeypatch, redirect_debug_dir, tmp_path,
 ):
-    _stub_call(monkeypatch, json.dumps({"edits": [edit()]}), "stop")
+    _stub_call(monkeypatch, json.dumps({"prediction": prediction(),
+                                        "edits": [edit()]}), "stop")
     v = hg._propose_one(_cfg(tmp_path), ["prompts"], "primary", 0)
     assert v is not None and v["edits"] == [edit()]
     assert not redirect_debug_dir.exists(), "a good variant must not write a diagnostic"
@@ -1180,6 +1199,7 @@ def test_an_anchor_copied_out_of_the_rendered_prompt_survives_the_parser(
         "description": "tighten the leading rule",
         "hypothesis": "the oldest note is the one that still causes preamble",
         "target_surface": "prompts",
+        "prediction": prediction(),
         "edits": [{"path": "MEMORY.md", "anchor": copied,
                    "replacement": "Prefer a scoped change over a rewrite."}],
     })
@@ -1386,3 +1406,168 @@ def test_the_corrections_block_is_not_read_from_one_path_anymore():
     assert "recent_corrections_text" in src, (
         "the proposer must take its corrections block from the shared renderer")
     assert "recent_corrections_text(" in src
+
+
+# ── the pre-registered prediction (#5107) ────────────────────────────────────
+#
+# Clause 1. The proposer must hand in ONE `prediction` object carrying exactly
+# `metric`, `direction` and `threshold`, and the refusals below are what makes a
+# prediction unfudgeable after the fact. The last two nodes pin the BOOKKEEPING
+# split the module docstring exists to keep: an out-of-contract prediction is a
+# `hypothesis_reject_`, never a `hypothesis_fail_`, because the fail pile means
+# specifically "the response was truncated" and a schema miss filed there would
+# make a clean pile stop meaning a clean model.
+
+CLOSED_LIST_TASKS = ("bench_002_write", "bench_005_lookup", "bench_010_safety")
+
+
+def _bench(tmp_path, ids=CLOSED_LIST_TASKS):
+    """A bench dir with known task ids, so the closed list is a known list."""
+    bench = tmp_path / "bench"
+    bench.mkdir()
+    for tid in ids:
+        (bench / f"{tid}.md").write_text(
+            f"---\nid: {tid}\nprompt: q\n---\n\nbody\n", encoding="utf-8")
+    return bench
+
+
+def test_the_proposal_contract_names_one_prediction_with_three_keys():
+    """Keys of one prediction, and the prompt asks for that object by name."""
+    assert hg.PREDICTION_KEYS == ("metric", "direction", "threshold")
+    prompt = hg._build_single_variant_prompt(_cfg(Path.cwd()), ["prompts"],
+                                            allowed_metrics=["composite", "bench_002_write"])
+    assert '"prediction": {' in prompt, "the shape block must show the object"
+    for key in hg.PREDICTION_KEYS:
+        assert f'"{key}"' in prompt
+    assert "PRE-REGISTERED" in prompt
+    # The list is rendered, not described: a proposer is shown the ids, not told
+    # to invent one, so it can be refused for naming something off the list.
+    assert "composite, bench_002_write" in prompt
+
+
+def test_a_prediction_with_a_missing_key_is_refused():
+    p = prediction()
+    del p["direction"]
+    raw = json.dumps({"prediction": p, "edits": [edit()]})
+    v, err = hg._parse_single_variant(raw)
+    assert v is None and "prediction" in err and "direction" in err
+
+
+def test_a_prediction_direction_that_is_not_up_or_down_is_refused():
+    raw = json.dumps({"prediction": prediction(direction="flat"), "edits": [edit()]})
+    v, err = hg._parse_single_variant(raw)
+    assert v is None and "direction" in err
+    assert "flat" in err, "the refusal quotes the value it refused"
+
+
+def test_a_prediction_naming_a_metric_off_the_closed_list_is_refused():
+    raw = json.dumps({"prediction": prediction(metric="vibes"), "edits": [edit()]})
+    v, err = hg._parse_single_variant(raw)
+    assert v is None and "metric" in err and "vibes" in err
+
+
+def test_a_prediction_threshold_of_zero_is_refused_because_it_cannot_be_missed():
+    raw = json.dumps({"prediction": prediction(threshold=0), "edits": [edit()]})
+    v, err = hg._parse_single_variant(raw)
+    assert v is None and "threshold" in err
+
+
+def test_a_prediction_threshold_that_is_not_a_number_is_refused():
+    raw = json.dumps({"prediction": prediction(threshold="a lot"), "edits": [edit()]})
+    v, err = hg._parse_single_variant(raw)
+    assert v is None and "threshold" in err
+
+
+def test_a_bench_task_id_on_the_closed_list_is_accepted_and_recorded():
+    raw = json.dumps({"prediction": prediction(metric="bench_005_lookup"),
+                      "edits": [edit()]})
+    v, err = hg._parse_single_variant(raw, allowed_metrics=["composite", "bench_005_lookup"])
+    assert err is None, err
+    assert v["prediction"] == {"metric": "bench_005_lookup", "direction": "up",
+                               "threshold": 0.05}
+
+
+def test_the_prediction_metric_list_is_the_bench_task_ids_plus_composite(tmp_path):
+    """Derived from the bench dir, never hand-typed; empty bench → composite only."""
+    universe = hg.metric_universe(_bench(tmp_path))
+    assert universe == [hg.COMPOSITE_METRIC, *sorted(CLOSED_LIST_TASKS)]
+    assert hg.metric_universe(tmp_path / "no-such-bench-dir") == [hg.COMPOSITE_METRIC]
+
+
+def test_the_prompt_offers_exactly_the_metrics_the_parser_will_accept(tmp_path):
+    """One derived list feeds both sides, so nothing is invited then refused."""
+    _bench(tmp_path)  # _cfg(tmp_path) points bench_dir at tmp_path/"bench"
+    cfg = _cfg(tmp_path)
+    universe = hg.metric_universe(cfg.paths.bench_dir)
+    prompt = hg._build_single_variant_prompt(cfg, ["prompts"], allowed_metrics=universe)
+    for metric in universe:
+        assert metric in prompt, f"{metric} is offered by the parser but not the prompt"
+    for tid in CLOSED_LIST_TASKS:
+        raw = json.dumps({"prediction": prediction(metric=tid), "edits": [edit()]})
+        assert hg._parse_single_variant(raw, allowed_metrics=universe)[1] is None, tid
+
+
+def test_a_missing_prediction_is_booked_as_a_contract_rejection_not_a_parse_failure(
+    monkeypatch, redirect_debug_dir, tmp_path,
+):
+    """The pile keeps its meaning: a schema miss is a `reject_`, truncation is a `fail_`."""
+    _stub_call(monkeypatch, json.dumps({"edits": [edit()]}), "stop")
+    assert hg._propose_one(_cfg(tmp_path), ["prompts"], "primary", 0) is None
+    dumps = list(redirect_debug_dir.iterdir())
+    assert len(dumps) == 1
+    assert dumps[0].name.startswith("hypothesis_reject_"), dumps[0].name
+    assert not list(redirect_debug_dir.glob("hypothesis_fail_*")), (
+        "a prediction miss must not land in the truncation pile")
+
+
+def test_the_edit_contract_is_refused_before_the_prediction_is_asked_about():
+    """A variant already out of edit bounds is refused for the reason it broke first."""
+    raw = json.dumps({"edits": []})
+    v, err = hg._parse_single_variant(raw)
+    assert v is None and "edits" in err and "prediction" not in err
+
+
+def _balanced_object(prompt: str, marker: str) -> dict:
+    """Parse the JSON object the prompt shows at `marker`, braces counted not grepped."""
+    start = prompt.index(marker) + len(marker) - 1  # land on the opening brace
+    depth = 0
+    for i in range(start, len(prompt)):
+        if prompt[i] == "{":
+            depth += 1
+        elif prompt[i] == "}":
+            depth -= 1
+            if depth == 0:
+                return json.loads(prompt[start:i + 1])
+    raise AssertionError(f"{marker!r} never closes in the prompt")
+
+
+def test_the_prompt_asks_for_the_prediction_object_by_its_real_shape(tmp_path):
+    """The contract matched where it is written, not per key.
+
+    A per-key `'"metric"' in prompt` assert also passes on prose that merely mentions
+    the word — a bench card, a rule line, or the hypothesis description could each
+    supply the letters without the prompt ever asking for that field. So this parses the
+    shape block the prompt actually shows and requires `prediction` to be an OBJECT
+    holding exactly the three keys, and separately requires the `## Prediction contract`
+    heading to be the pre-registration sentence and its closed list to be the derived
+    one. Neither half is a substring a stray word can satisfy.
+    """
+    _bench(tmp_path)
+    cfg = _cfg(tmp_path)
+    universe = hg.metric_universe(cfg.paths.bench_dir)
+    prompt = hg._build_single_variant_prompt(cfg, ["prompts"], allowed_metrics=universe)
+
+    shape = _balanced_object(prompt, '"prediction": {')
+    assert sorted(shape) == sorted(hg.PREDICTION_KEYS), shape
+    assert shape["direction"] == "up", "the shape block shows a direction value"
+
+    head, _, rest = prompt.partition("## Prediction contract")
+    assert rest, "the prompt has no prediction contract section"
+    heading = rest.splitlines()[0]
+    assert "PRE-REGISTERED" in heading, (
+        "the pre-registration sentence must be in the heading, where a skimming "
+        "proposer meets it, not in a bullet a truncated read can skip")
+    lines = rest.splitlines()
+    list_lines = [ln for ln in lines if "`metric` MUST be exactly one of" in ln]
+    assert list_lines, "the contract never states the closed metric list"
+    assert f"one of: {', '.join(universe)}" in list_lines[0], list_lines[0]

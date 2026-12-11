@@ -21,6 +21,7 @@ so nothing here can write to `~/obsidian/lloyd/`. The two tests that need to
 """
 from __future__ import annotations
 
+import ast
 import asyncio
 import json
 import re
@@ -3961,3 +3962,142 @@ def test_a_round_with_the_arm_asks_the_gate_about_the_same_variants_and_ledges_n
         assert "PLACEBO_" not in text, (
             "an arm row reached the ledger, and the ledger is what next round's "
             "history window and every recent-history window are read from")
+
+
+# ── nothing gates on the prediction (#5107 clause 5) ─────────────────────────
+#
+# The prediction is an INSTRUMENT, and the item says it is report-only for four weeks:
+# a hit rate measured over a handful of rounds is not evidence a promotion predicate can
+# act on, and a predicate that demotes variants for being badly predicted would teach the
+# proposer to predict small deltas in whatever task is cheapest to move — the gaming
+# failure the artifact reports the median magnitude for. So the gate must be structurally
+# unable to see a prediction, not merely choosing not to.
+
+def test_evaluate_promotion_takes_no_prediction_or_hit_rate_argument(isolated_prompts,
+                                                                     tmp_path):
+    """Signature-level rail: the predicate cannot read a prediction it cannot be given."""
+    import inspect
+    params = list(inspect.signature(promote.evaluate_promotion).parameters)
+    assert params == ["cfg", "baseline_summary", "variant_summary", "split",
+                      "require_full_slice", "round_record"], params
+    for name in params:
+        assert not any(word in name.lower() for word in
+                       ("prediction", "predict", "hit_rate", "coverage")), name
+    cfg = make_cfg(tmp_path)
+    with pytest.raises(TypeError):
+        promote.evaluate_promotion(cfg, summary(0.5), summary(0.9),
+                                   prediction={"metric": "composite"})
+    with pytest.raises(TypeError):
+        promote.evaluate_promotion(cfg, summary(0.5), summary(0.9), hit_rate=0.9)
+
+
+def test_a_predicted_miss_reaches_the_verdict_it_would_have_with_no_prediction_at_all(
+        isolated_prompts, tmp_path):
+    """Same scores, same verdict, whether or not a bet is filed and whether or not it came
+    true: the decision is computed from the split, never from the prediction."""
+    cfg = make_cfg(tmp_path)
+    base, var = summary(0.50), summary(0.62)
+    plain = promote.evaluate_promotion(cfg, base, var)
+    # The round record is the only channel a prediction could sneak in through, so it is
+    # fed a MISS and a HIT and the verdict moves not at all.
+    miss = {"prediction": {"metric": "composite", "direction": "up", "threshold": 0.30},
+            "prediction_verdict": "predicted-miss"}
+    hit = {"prediction": {"metric": "composite", "direction": "up", "threshold": 0.01},
+           "prediction_verdict": "predicted-hit"}
+    for record in (None, {}, miss, hit):
+        assert promote.evaluate_promotion(cfg, base, var, round_record=record) == plain, \
+            record
+
+
+def _prediction_ledger_imports(tree: "ast.AST") -> list[int]:
+    """Lines of `tree` that import the prediction reporter — by syntax, not by text.
+
+    ONE matcher for both halves of the rail below: the worktree walk and the positive
+    control call this same function, so the control measures the walker's real reach
+    instead of a copy of it that could be wider.
+
+    An `ImportFrom` names the reporter in one of two places, and both are checked:
+    `node.module` for `from .prediction_ledger import measure` (dotted path
+    `.prediction_ledger`, `node.names` holding only `measure`), or `node.names` for
+    `from . import prediction_ledger` (`node.module` empty). Matching only `names` is
+    how the first version of this rail let the first spelling through, and it is the
+    spelling a refactor would most plausibly write.
+    """
+    lines: list[int] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            dotted = ("." * (node.level or 0)) + (node.module or "")
+            if dotted.endswith("prediction_ledger") or any(
+                    a.name == "prediction_ledger" for a in node.names):
+                lines.append(node.lineno)
+        elif isinstance(node, ast.Import):
+            if any(a.name == "prediction_ledger"
+                   or a.name.endswith(".prediction_ledger") for a in node.names):
+                lines.append(node.lineno)
+    return lines
+
+
+def test_the_reporter_is_never_imported_by_the_promotion_path(isolated_prompts):
+    """One-way dependency: the reporter may import the gate's vocabulary, and the gate,
+    the runner and the proposer must never import the reporter — or report-only becomes
+    gating by import side effect. Two checks, because the text check alone is not one.
+
+    (a) `git grep` over HEAD, matching an import STATEMENT rather than prose (these files
+    name `prediction_ledger` in comments explaining the split). The pattern this node
+    shipped with had a dead branch: `^from \\.prediction_ledger` under `git grep -E`
+    demands a literal backslash character sitting between `from ` and
+    `.prediction_ledger`, which no Python file contains, so the relative-import case rode
+    entirely on the first alternation — and a rail with a branch that cannot fire reads
+    wider than it is. The relative form is now spelled as it appears on disk, plus the
+    `from . import x as y` and absolute-module forms.
+
+    (b) HEAD is not necessarily the tree this node runs in: `git grep` with no revision
+    reads the checked-out COMMIT, so an unstaged `from . import prediction_ledger` added
+    to `promote.py` after the commit would pass it. The gate lands a committed head,
+    which is why (a) reads HEAD at all, but a rail should describe the tree it is testing
+    — so the claim is made a second time by parsing the WORKTREE files with `ast`, which
+    an unstaged edit cannot dodge.
+    """
+    repo = Path(__file__).resolve().parents[1]
+    # One pattern string, used twice: by `git grep` over HEAD, and by `re` right here to
+    # prove every branch of it can fire. A dead alternation is what this node shipped
+    # with, and the only way to notice one is to try to match it.
+    pattern = (r"^(from|import) .*prediction_ledger"
+               r"|^from +\.+prediction_ledger"
+               r"|^from +\.+ *import .*prediction_ledger")
+    out = subprocess.run(
+        ["git", "-C", str(repo), "grep", "-E", "-l", pattern,
+         "--", "scripts/autoresearch/", "app/"],
+        capture_output=True, text=True).stdout.split()
+    assert out == [], out
+    for spelling in ("from .prediction_ledger import measure",
+                     "from . import prediction_ledger",
+                     "from . import prediction_ledger as pl",
+                     "import scripts.autoresearch.prediction_ledger"):
+        assert re.match(pattern, spelling), f"dead branch: {spelling!r} matches nothing"
+
+    offenders: list[str] = []
+    for src in sorted((repo / "scripts" / "autoresearch").rglob("*.py")) \
+            + sorted((repo / "app").rglob("*.py")):
+        offenders += [f"{src}: line {ln}"
+                      for ln in _prediction_ledger_imports(
+                          ast.parse(src.read_text(encoding="utf-8")))]
+    assert offenders == [], offenders
+    # Positive control: a matcher that cannot SEE the shape is a rail that passes always,
+    # so the empty list above is only evidence that nothing matched, not that anything
+    # could have. Each real import spelling goes through the SAME function the walk used,
+    # not a copy of it — otherwise the control proves its own arithmetic and the walker
+    # stays unproven. The second spelling is the one the first version of this node
+    # missed: there the module name sits in `node.module`, not in `node.names`.
+    for spelling in ("from . import prediction_ledger",
+                     "from .prediction_ledger import measure",
+                     "from . import prediction_ledger as pl",
+                     "from scripts.autoresearch import prediction_ledger",
+                     "from scripts.autoresearch.prediction_ledger import measure",
+                     "import scripts.autoresearch.prediction_ledger"):
+        assert _prediction_ledger_imports(ast.parse(spelling)), (
+            f"the worktree rail cannot see: {spelling}")
+    # And the prose it must NOT match: these files name the reporter in a comment
+    # explaining the one-way split, and a rail that fires on prose fails on sight.
+    assert not _prediction_ledger_imports(
+        ast.parse("# the gate never imports prediction_ledger\nx = 1\n")), "prose matched"

@@ -416,3 +416,54 @@ def split_tasks_by_harness(
     if harness == "direct":
         return direct, [], runtime
     return direct, runtime, []
+
+
+# ── the pre-registered prediction (#5107) ────────────────────────────────────
+#
+# SearchEvo (arXiv 2612.15230) makes its evolver write down the expected score gain
+# BEFORE the edit runs, and names the purpose in one line: to eliminate "the post-hoc
+# rationalization of random score noise". Lloyd's variant record carried a free-prose
+# `hypothesis` and nothing numeric, so a variant whose winner moved an unplanned task
+# read identically to one that caused the gain it set out to cause. These are the
+# shared vocabulary for that record; the refusal side lives in
+# `hypothesis_generator._validate_prediction`, the reader side in
+# `normalize_prediction` below, and the after-the-fact join in
+# `scripts/autoresearch/prediction_ledger.py`. Report-only: no promotion predicate
+# reads any of it.
+#: The three keys one prediction object carries, and nothing else.
+PREDICTION_KEYS = ("metric", "direction", "threshold")
+#: The only two directions. The delta is signed against the direction, so a
+#: prediction of `down` on a task that fell by the threshold is a HIT.
+PREDICTION_DIRECTIONS = ("up", "down")
+#: The aggregate metric, always admissible; a bench task id is the other kind.
+COMPOSITE_METRIC = "composite"
+#: A composite score lives in [0, 1], so a predicted delta above 1.0 is not a
+#: prediction of anything this bench can measure, and one of 0 predicts nothing.
+PREDICTION_THRESHOLD_MAX = 1.0
+#: The field a `decision` ledger row carries the prediction under.
+PREDICTION_FIELD = "prediction"
+
+
+def normalize_prediction(raw: Any) -> dict[str, Any] | None:
+    """Lenient read of a prediction on the way to a stored row: None if unreadable.
+
+    Not the proposal contract. `_validate_prediction` REFUSES an out-of-contract
+    prediction at proposal time, where a slot is at stake; this is the writer's reader,
+    run over a variant dict that may come from any other author, and it never raises
+    and never invents. Unreadable comes back None so the caller OMITS the field: a row
+    carrying `{"metric": null}` would read as a prediction of nothing rather than as no
+    prediction, and the coverage figure this feeds would count it as covered.
+    """
+    if not isinstance(raw, dict):
+        return None
+    metric = str(raw.get("metric") or "").strip()
+    direction = str(raw.get("direction") or "").strip().lower()
+    if not metric or direction not in PREDICTION_DIRECTIONS:
+        return None
+    try:
+        value = float(raw.get("threshold"))  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+    if not 0 < value <= PREDICTION_THRESHOLD_MAX:
+        return None
+    return {"metric": metric, "direction": direction, "threshold": round(value, 4)}

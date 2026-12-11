@@ -977,5 +977,40 @@ def main(argv: "list[str] | None" = None) -> int:
     return 0
 
 
+# ── the interval a published rate is quoted with ─────────────────────────────
+#
+# `app/behaviour_exhibit.py::wilson_interval`'s own docstring has pointed here since
+# it landed, naming `app/tool_quality.py::wilson_interval` as "the same function for
+# the same reason" — and no such function existed in this file, so the cross-reference
+# was a claim no reader could follow while the arithmetic lived in two places
+# (`behaviour_exhibit`'s copy, and `eval/stats.py::wilson_ci`, which the eval side,
+# `app/run_rediscovery.py` and four scripts already share). This is the third
+# appearance collapsed back onto the one that is pinned against hand-computed
+# endpoints: it DELEGATES, so there is no second implementation here to drift.
+#
+# It lives here rather than only in `eval.stats` because this module is where a count
+# becomes a published row, and the #5107 acceptance names this path: a rate that
+# reaches a reader must arrive with its denominator and its interval, never as a bare
+# fraction. `rate` above formats the count side; this is the bound side.
+
+
+def wilson_interval(k: int, n: int, z: float = 1.96) -> tuple[float, float]:
+    """Wilson score interval for the binomial rate ``k/n`` (1.96 = 95 %).
+
+    Delegates to :func:`eval.stats.wilson_ci`. Not the normal approximation: these
+    denominators are small and the rates sit at the edges, where Wald collapses to
+    zero width at ``k = 0`` or ``k = n`` and reports an unmeasured population as a
+    certainty.
+
+    ``n <= 0`` returns ``(nan, nan)`` from the delegate rather than ``(0, 0)``: an
+    interval over nothing is undefined, and ``(0, 0)`` would be an invented bound that
+    reads like a measurement of zero. A caller that serialises maps nan to null first —
+    ``NaN`` is not valid JSON, and a published artifact has to stay parseable.
+    """
+    from eval.stats import wilson_ci
+
+    return wilson_ci(k, n, z)
+
+
 if __name__ == "__main__":
     raise SystemExit(main())

@@ -45,7 +45,18 @@ import requests
 from app.paths import PIPELINE_DIR
 
 from . import bench_split
-from .common import AUTORESEARCH_PRIORITY, LLOYD_HOME, AutoresearchConfig, now_iso, variant_id
+from .common import (
+    AUTORESEARCH_PRIORITY,
+    COMPOSITE_METRIC,
+    LLOYD_HOME,
+    PREDICTION_DIRECTIONS,
+    PREDICTION_KEYS,
+    PREDICTION_THRESHOLD_MAX,
+    AutoresearchConfig,
+    load_bench_tasks,
+    now_iso,
+    variant_id,
+)
 
 logger = logging.getLogger("autoresearch.hypothesis")
 
@@ -88,12 +99,56 @@ CEILING_CHARS = 32_000
 # allowlist (`_canonical_prompt_paths()`, which also covers USER.md).
 GENERATOR_SURFACES = ("SOUL.md", "MEMORY.md")
 
+# ── the pre-registered prediction (#5107) ────────────────────────────────────
+#
+# SearchEvo (arXiv 2612.15230) makes its evolver write down the expected score
+# gain BEFORE the edit runs, and says why in one line: to eliminate "the post-hoc
+# rationalization of random score noise". Without that artifact a variant whose
+# winner moved an unplanned task reads identical to one that caused the gain it
+# set out to cause — which is the standing noise problem this loop already
+# reports (`eval/lloyd_profile.md` problem 5), and `hypothesis` prose cannot fix
+# it because prose names no number and so cannot be scored after the fact.
+#
+# This is the OTHER proposer-quality instrument, not a second one: `placebo.py`
+# (#4890) asks "did the choice of WHAT and WHERE beat a matched random edit";
+# this asks "did the proposer know which number it was going to move". Neither
+# reads the other and neither gates anything.
+#
+# `PREDICTION_KEYS`, `PREDICTION_DIRECTIONS`, `COMPOSITE_METRIC` and
+# `PREDICTION_THRESHOLD_MAX` are defined once in `.common` and imported below, so the
+# proposer's contract, the ledger writer and `prediction_ledger.py` cannot drift apart
+# on what a prediction is; only this file REFUSES one.
+
+
+def metric_universe(bench_dir: Path) -> list[str]:
+    """The closed list a prediction's `metric` may name: every bench task id + `composite`.
+
+    Derived from `load_bench_tasks(bench_dir)` rather than hand-typed, because the
+    ids a proposal can name and the ids a round scores are the same thing: a list
+    typed here could name a task the bench dropped and refuse every honest
+    prediction about a real one, or keep admitting ids no round will ever score,
+    which is where an instrument silently reports 0 % coverage forever. `composite`
+    leads so the prompt shows the aggregate option first.
+
+    A missing or unreadable bench dir yields `[COMPOSITE_METRIC]` only: fail-closed
+    to the one metric that is always computable, never an open list.
+    """
+    ids: list[str] = []
+    for task in load_bench_tasks(Path(bench_dir)):
+        tid = str(task.get("id") or "").strip()
+        if tid and tid != COMPOSITE_METRIC and tid not in ids:
+            ids.append(tid)
+    return [COMPOSITE_METRIC, *ids]
+
+
 # Diagnostics filenames. A JSON parse failure is the historical truncation
 # signal and keeps the `hypothesis_fail_` name; a deliberate rejection (output
 # hit max_tokens, or an out-of-contract proposal) is written as
 # `hypothesis_reject_`. Keeping them apart is what lets a clean-rounds check on
 # `hypothesis_fail_*` keep meaning "nothing was truncated" rather than "nothing
-# happened".
+# happened". A missing or malformed PREDICTION is deliberately a rejection, not a
+# parse failure: the response parsed fine, and dropping it into the truncation pile
+# would stop `hypothesis_fail_*` from meaning what #446 counts it for.
 FAIL_DUMP_PREFIX = "hypothesis_fail_"
 REJECT_DUMP_PREFIX = "hypothesis_reject_"
 
@@ -403,8 +458,19 @@ def _build_single_variant_prompt(
     targets: list[str],
     target_file_hint: str | None = None,
     parent_variant: dict[str, Any] | None = None,
+    allowed_metrics: list[str] | None = None,
 ) -> str:
-    """Prompt for ONE variant, targeting ONE file. Small JSON output → reliable parse."""
+    """Prompt for ONE variant, targeting ONE file. Small JSON output → reliable parse.
+
+    `allowed_metrics` is the closed list the variant's `prediction.metric` may name
+    (#5107), and it is the SAME list `_parse_single_variant` enforces — `_propose_one`
+    derives it once from `cfg.paths.bench_dir` and hands the one value to both. What
+    the prompt invites and what the parser accepts cannot diverge, so a proposer is
+    never refused for picking a metric this file itself offered. With no list passed
+    it derives from the config's own bench dir — the list is never left open.
+    """
+    universe = allowed_metrics or metric_universe(cfg.paths.bench_dir)
+    metric_line = ", ".join(universe)
     soul = _read(SOUL_PATH)
     # #680: shown in full, like SOUL.md. An anchor has to be copied verbatim from
     # the text this prompt shows (`variant_sandbox._apply_anchored_edits` refuses
@@ -541,14 +607,36 @@ Output a JSON object with this EXACT shape:
   "description": "<one-line summary, <=120 chars>",
   "hypothesis": "<why this will help; name a specific failure mode or bench category>",
   "target_surface": "prompts",
+  "prediction": {{
+    "metric": "<exactly one metric from the list under Prediction contract>",
+    "direction": "up",
+    "threshold": 0.05
+  }},
   "edits": [
     {{
       "path": "SOUL.md",
       "anchor": "<a span copied VERBATIM from the file text shown above>",
-      "replacement": "<the text that takes the place of that span>"
+      "replacement": "<the text that takes that span's place>"
     }}
   ]
 }}
+
+## Prediction contract — this is PRE-REGISTERED, written before the edit runs
+`prediction` says which number you expect your edit to move, in which direction, and
+by how little at minimum. It is scored against what the round actually measured, so
+an honest wrong prediction is worth more than a vague right one: a variant whose winner
+moved a task you never named is booked as an `unpredicted-move`, which is the shape of
+evidence a prose `hypothesis` cannot tell you.
+
+- `metric` MUST be exactly one of: {metric_line}
+  (the aggregate `{COMPOSITE_METRIC}`, plus one id per bench task in the cards above).
+- `direction` is `up` or `down` — the sign you expect the score delta to take.
+- `threshold` is the SMALLEST absolute delta on that metric you believe this edit
+  produces: a number in (0, 1], where 0.05 is five score points. It cannot be 0 — a
+  prediction that cannot be missed predicts nothing.
+- Name the ONE metric your failure mode actually governs. A variant aimed at one bench
+  task that predicts `{COMPOSITE_METRIC}` is booked a miss even if that task wins,
+  because the aggregate moving is not what you claimed.
 
 Rules:
 - Return ONLY the JSON object, no prose before or after, no markdown fences.
@@ -640,12 +728,94 @@ def _validate_edits(edits_raw: Any) -> tuple[list[dict[str, Any]] | None, str | 
     return edits, None
 
 
-def _parse_single_variant(raw: str) -> tuple[dict[str, Any] | None, str | None]:
+def _validate_prediction(
+    pred_raw: Any,
+    allowed_metrics: list[str] | set[str] | None,
+) -> "tuple[dict[str, Any] | None, str | None]":
+    """Check the pre-registered prediction against the contract (#5107).
+
+    Returns the normalized `{metric, direction, threshold}` or a refusal message.
+    Every message is `CONTRACT_ERR`-prefixed so `_propose_one` books the dump under
+    `hypothesis_reject_`: the response parsed, so putting it in the truncation pile
+    would cost #446 its meaning.
+
+    `allowed_metrics` is the closed list; with none passed it is `[composite]` alone —
+    fail-CLOSED, because an open list here is what makes the field unfalsifiable. Every
+    production call passes one: `_propose_one` derives it from `cfg.paths.bench_dir`
+    once per round and hands the SAME list to the prompt, so the model can only choose
+    from what the parser enforces — a metric offered in the prompt and refused by the
+    parser is a variant thrown away for a bug in this file, which is the failure #446
+    is about.
+
+    A `threshold` of 0 is refused rather than read as "any movement counts": a
+    prediction that cannot be missed is not a prediction, and the hit rate over such
+    rows would be a measure of the bench's noise, not of the proposer.
+    """
+    if pred_raw is None:
+        return None, (
+            f"{CONTRACT_ERR}prediction missing — a variant must pre-register "
+            f"{list(PREDICTION_KEYS)} before it proposes an edit"
+        )
+    if not isinstance(pred_raw, dict):
+        return None, (
+            f"{CONTRACT_ERR}prediction must be an object with {list(PREDICTION_KEYS)}, "
+            f"got {type(pred_raw).__name__}"
+        )
+    missing = [k for k in PREDICTION_KEYS if pred_raw.get(k) in (None, "")]
+    if missing:
+        return None, f"{CONTRACT_ERR}prediction missing {missing}"
+
+    metric = str(pred_raw.get("metric")).strip()
+    if not metric:
+        return None, f"{CONTRACT_ERR}prediction.metric is empty"
+    allowed = list(allowed_metrics) if allowed_metrics else [COMPOSITE_METRIC]
+    if metric not in allowed:
+        return None, (
+            f"{CONTRACT_ERR}prediction.metric {metric!r} is not one of the "
+            f"{len(allowed)} metrics this bench scores — name a bench task id or "
+            f"{COMPOSITE_METRIC!r}"
+        )
+
+    direction = str(pred_raw.get("direction")).strip().lower()
+    if direction not in PREDICTION_DIRECTIONS:
+        return None, (
+            f"{CONTRACT_ERR}prediction.direction {pred_raw.get('direction')!r} is not "
+            f"one of {list(PREDICTION_DIRECTIONS)}"
+        )
+
+    threshold = pred_raw.get("threshold")
+    if not _is_number(threshold):
+        return None, (
+            f"{CONTRACT_ERR}prediction.threshold must be a number, got "
+            f"{type(threshold).__name__}"
+        )
+    if not 0 < float(threshold) <= PREDICTION_THRESHOLD_MAX:
+        return None, (
+            f"{CONTRACT_ERR}prediction.threshold {threshold} is outside "
+            f"(0, {PREDICTION_THRESHOLD_MAX}] — a composite score lives in [0, 1], "
+            f"and a threshold of 0 predicts nothing that could be missed"
+        )
+
+    return {"metric": metric, "direction": direction,
+            "threshold": round(float(threshold), 4)}, None
+
+
+def _parse_single_variant(
+    raw: str,
+    allowed_metrics: list[str] | set[str] | None = None,
+) -> tuple[dict[str, Any] | None, str | None]:
     """Parse one variant JSON object. Returns (variant_or_none, error_message).
 
     The variant IS its edit list — there is no `overlay_files` any more. A
     response carrying one is refused by `_validate_edits`, which is the point:
     the full-file shape is what could not fit max_tokens.
+
+    The edit list is checked BEFORE the prediction so a variant already out of
+    contract bounds is refused for the reason it broke first: most of the refusal
+    nodes in `tests/test_autoresearch_hypothesis.py` that reach this parser assert
+    their own edit-contract message, and checking the prediction first would rewrite
+    every one of them to `prediction missing` and stop them testing what they test.
+    A well-formed edit list with no prediction is still refused (#5107).
     """
     data, err = _try_parse_json(raw)
     if data is None:
@@ -663,11 +833,19 @@ def _parse_single_variant(raw: str) -> tuple[dict[str, Any] | None, str | None]:
     edits, err = _validate_edits(data.get("edits"))
     if edits is None:
         return None, err
+    prediction, err = _validate_prediction(data.get("prediction"), allowed_metrics)
+    if prediction is None:
+        return None, err
     return {
         "variant_id": variant_id(),
         "description": str(data.get("description", ""))[:200],
         "hypothesis": str(data.get("hypothesis", ""))[:1000],
         "target_surface": "prompts",
+        # The pre-registered prediction (#5107): one metric, one direction, one
+        # threshold, named before the edit runs so `prediction_ledger.py` can ask
+        # afterwards whether it came true. Carried on the variant so
+        # `run_round.decision_ledger_row` can put it on the scored row.
+        "prediction": prediction,
         "edits": edits,
         "parent_variant_id": str(data.get("parent_variant_id", "")) if data.get("parent_variant_id") else None,
         "created_at": now_iso(),
@@ -680,11 +858,20 @@ def _propose_one(
     model: str,
     seed_idx: int,
     parent_variant: dict[str, Any] | None = None,
+    allowed_metrics: list[str] | None = None,
 ) -> dict[str, Any] | None:
-    """Run one hypothesis call. Returns a variant or None."""
+    """Run one hypothesis call. Returns a variant or None.
+
+    `allowed_metrics` is the closed prediction metric list, derived ONCE per round by
+    `propose_variants` and passed down so every variant in a round is refused or
+    accepted against the same list; with none passed this derives it from the config,
+    which is why the parser below is never handed an open list.
+    """
     # Alternate hinted target file by index to diversify.
     hint = "SOUL.md" if seed_idx % 2 == 0 else "MEMORY.md"
-    prompt = _build_single_variant_prompt(cfg, targets, target_file_hint=hint, parent_variant=parent_variant)
+    metrics = allowed_metrics if allowed_metrics is not None else metric_universe(cfg.paths.bench_dir)
+    prompt = _build_single_variant_prompt(cfg, targets, target_file_hint=hint, parent_variant=parent_variant,
+                                          allowed_metrics=metrics)
     raw, payload, finish = _call_local_llm(prompt, model=model)
     if raw is None:
         return None
@@ -705,7 +892,7 @@ def _propose_one(
             prefix=REJECT_DUMP_PREFIX,
         )
         return None
-    variant, err = _parse_single_variant(raw)
+    variant, err = _parse_single_variant(raw, allowed_metrics=metrics)
     if variant is None:
         logger.warning("variant #%d rejected: %s", seed_idx, err)
         prefix = REJECT_DUMP_PREFIX if (err or "").startswith(CONTRACT_ERR) else FAIL_DUMP_PREFIX
@@ -713,8 +900,10 @@ def _propose_one(
         return None
     # Make sure the model actually honored the hint (soft — if it picked the other surface, accept it).
     logger.info(
-        "variant #%d OK: surface=%s edits=%d desc=%r",
-        seed_idx, variant["edits"][0]["path"], len(variant["edits"]), variant["description"][:60],
+        "variant #%d OK: surface=%s edits=%d predicts=%s %s %s desc=%r",
+        seed_idx, variant["edits"][0]["path"], len(variant["edits"]),
+        variant["prediction"]["direction"], variant["prediction"]["metric"],
+        variant["prediction"]["threshold"], variant["description"][:60],
     )
     return variant
 
@@ -746,10 +935,13 @@ def propose_variants(
         max_variants, model, targets,
     )
     max_workers = min(max_variants, 3)
+    # #5107: ONE reading of the bench for the whole round, handed to every call, so the
+    # prompt and the parser of every variant in this round name the same metric list.
+    allowed_metrics = metric_universe(cfg.paths.bench_dir)
     variants: list[dict[str, Any]] = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
         futures = [
-            pool.submit(_propose_one, cfg, targets, model, idx, parent_variant)
+            pool.submit(_propose_one, cfg, targets, model, idx, parent_variant, allowed_metrics)
             for idx in range(max_variants)
         ]
         for fut in concurrent.futures.as_completed(futures):

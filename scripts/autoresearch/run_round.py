@@ -35,11 +35,13 @@ from .bench_runner_sdk import STATE_URL_ENV
 from .bench_runner_sdk import run_bench_sdk
 from .common import (
     HARNESSES,
+    PREDICTION_FIELD,
     AutoresearchConfig,
     find_last_promoted_variant,
     ledger_append,
     load_bench_tasks,
     load_config,
+    normalize_prediction,
     now_iso,
     round_id,
     split_tasks_by_harness,
@@ -2219,6 +2221,18 @@ def decision_ledger_row(round_id: str, decision: dict[str, Any],
         row["hypothesis"] = str(variant.get("hypothesis") or variant.get("description")
                                 or "")[:HYPOTHESIS_MAX_CHARS]
         row["target_surface"] = variant.get("target_surface") or None
+        # #5107: what this variant PRE-REGISTERED, written beside the idea and the
+        # surface it bet on, so the row that carries a score also states what was
+        # predicted before the run — the join `prediction_ledger.py` scores needs both
+        # halves on one row, and a variant dict is the only place the prediction
+        # exists. Written only when the variant carries a readable one, never as null:
+        # `{"metric": null}` would read as a prediction of nothing rather than as no
+        # prediction, and coverage here is exactly the shortfall this instrument
+        # reports. No verdict reads it, and it is not in `LOSER_EVIDENCE_KEYS`, so the
+        # proposer's loser memory is unchanged by it.
+        prediction = normalize_prediction(variant.get(PREDICTION_FIELD))
+        if prediction is not None:
+            row[PREDICTION_FIELD] = prediction
     return row
 
 
