@@ -1127,8 +1127,9 @@ LINE_CITE_RE = re.compile(r"[A-Za-z0-9_/]+\.py:\s*\n?\s*\d+")
 # unwrapped because the citation this block carried for two days was one wrapped in half, naming a
 # node that never existed:
 # `test_the_non_py_comment_figures_are_the_ones_the_live_corpus_gives` re-derives every number
-# below with a matcher written in the test module and reddens this file if the block contradicts
-# the corpus, which is the only reason a comment is allowed to hold a count, and
+# below with a matcher written in the test module and reddens this file when the block claims MORE
+# cites than the corpus holds, which is the only way a comment earns the right to hold a count; a
+# contradiction in the other direction is a corpus that moved, which the paragraph below spells out.
 # `test_the_non_py_comment_records_a_taken_decision_and_ties_to_its_own_counts` ties those numbers
 # to each other and to the classes this matcher ships. Its instrument is the served set named
 # above, measured 2026-12-06: 50 non-.py line cites in 19 served SKILL.md (14 records exempt),
@@ -1137,15 +1138,24 @@ LINE_CITE_RE = re.compile(r"[A-Za-z0-9_/]+\.py:\s*\n?\s*\d+")
 # `.tsv:<digits>`
 # 1 time (noise re-measured 2026-12-08).
 #
-# THE NOISE PAIR IS A FLOOR, NOT AN EQUALITY, and it is written down so no later reader takes the
-# floor for a waiver. That corpus grows by itself: a dated run-log filed under a served skill root
-# carries host:port cites of its own, and 5 of the 8 hits they carry arrived in the two days before
-# this line — so an equality there re-arms a red main on somebody else's landing, which is how 44
-# stated on 2026-12-06 sat against 46 counted on 2026-12-08. The live node therefore weighs
-# `noise` as measured >= stated and weighs every figure above, including the ones that describe
-# the ban itself, for equality. The direction that lies is the other one: state MORE noise than the
-# corpus holds and that node reddens, on the ip term or on the tsv term, which the overstatement
-# mutants pin.
+# EVERY COUNTED FIGURE ABOVE IS A FLOOR, NOT AN EQUALITY, and it is written down so no later reader
+# takes the floor for a waiver. The corpus behind them moves on its own and on other jobs' ordinary
+# work: a dated run-log filed under a served skill root carries host:port cites of its own, and 5 of
+# the 8 hits they carry arrived in the two days before this line, which is how 44 stated on
+# 2026-12-06 sat against 46 counted on 2026-12-08. A cite count moves the same way, because a
+# `path.<ext>:<line>` cite is documentation prose and skills are edited every day — #5052 and #5100
+# are that red arriving twice more, #5100's caused by one new `.conf` cite and nothing else, and the
+# alternative was a third re-measure in five days that re-armed within a day. So the live node weighs
+# every counted figure as measured >= stated, slot by slot through its tuples and its per-class
+# counts, and weighs ONE figure for equality: the extension class list above, which describes
+# `_NON_PY_LINE_CITE_EXT` rather than a corpus and no skill edit can move. The direction that lies is
+# the other one — claim MORE than the corpus holds and that node reddens — pinned by
+# `test_a_stated_figure_one_above_the_walk_redds_the_live_node_naming_that_figure_alone`, which plants
+# each counted figure one cite over the walk in turn and requires the red to name that figure alone,
+# and by the noise mutant above it for the two noise terms separately. A floor is not the number to
+# quote either: the authoritative count is the one `lint()` computes at render time and prints at the
+# LINE_CITE row, against whatever corpus it is standing in. This block stays because the SPLIT inside
+# those numbers is a decision and its price, not a measurement, and a floor hides neither.
 #
 # The extension set is an ALLOWLIST and its exclusions are as deliberate as its inclusions. An
 # open `.ext:` matcher is unusable here: it reads `127.0.0.1:8080` as a cite on the `.1` extension
