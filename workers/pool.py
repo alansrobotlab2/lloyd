@@ -262,6 +262,44 @@ _PRIMARY_PROBE_SECONDS = 10.0
 # attempt.
 _PRIMARY_PROBE_TIMEOUT_S = 2.0
 DEFAULT_PRIMARY_HOLD_SOURCES: tuple[str, ...] = (ROUND_SOURCE,)
+# The infra refund ceiling (#5096) — the queue-side twin of `app.autonomy._INFRA_CEILING`.
+#
+# `claim_next` raises `attempts` as part of CLAIMING, so on 2026-12-10 three rows spent
+# all three of their attempts on `ConnectError: All connection attempts failed` between
+# 01:29:06Z and 01:33:42Z, inside the `primary_hold` window the pool itself had
+# journalled (`hold_journal` id 1809 engage at 01:29:06Z, "no answer (connection refused
+# or timed out)", id 1812 release at 01:34:00Z, "HTTP 200"). All three poisoned; their
+# eventual `success` runs at 03:04:39Z / 03:04:54Z / 03:51:47Z came off the dead-letter
+# pile through `Queue.revive`, not from a surviving attempt. Work that never reached the
+# engine was never given a chance to fail, so it should not have spent an attempt — the
+# ruling `app.autonomy._failure_kind_of` records for the autonomy lane ("an infra failure
+# must not spend the retry budget so an outage can't disable the whole fleet"), applied
+# to the queue.
+#
+# WHY TWO, AND WHY A CEILING AT ALL: the same ruling without a bound re-admits a broken
+# dependency forever, which is the failure mode that made `_INFRA_CEILING` (5) necessary
+# on the autonomy side. Two is the largest bound that leaves the row's cap of 3 charges
+# untouched — the third eligible death charges, and the row then poisons at the cap
+# exactly as it does today, so the ceiling keeps binding the population #5038 pinned it
+# on. Refunds + charges = 2 + 3 = 5 lives for one row. The count comes from
+# `runs.meta_json`, not from a counter in this process, so an outage that outlives a
+# backend restart cannot hand a row a fresh allowance.
+#
+# WHY THE HOLD IS NOT WIDENED INSTEAD: `_primary_hold_held` covers
+# `set(long_lived_sources(registry)) & set(cfg["sources"] or DEFAULT_PRIMARY_HOLD_SOURCES)`,
+# which production answers `("autocode",)` because `config.yaml` has no
+# `workers.primary_hold` block. `session-distill` — the source that died on 2026-12-10 —
+# is in NEITHER half of that coverage: it self-enqueues (`enqueue_if_due` in
+# `workers/sources/session_distill.py`) outside `scheduled_task.py`'s `_vllm_healthy`
+# enqueue gate, and it is not LONG_LIVED, so no claim gate looks at it. Widening the
+# default is deliberately not this change: the intersection would also drop sources under
+# the KV gate, `workers/sources/board_steward.py` documents itself as deliberately NOT
+# LONG_LIVED so the reporter keeps running during an outage, and `tests/test_round_hold.py`
+# pins the default list with `_primary_hold_held(REGISTRY) == ["autocode"]`. The refund is
+# keyed on the outage
+# standing and on the death's own classification, never on the dead row's source, which
+# is how it reaches the source nothing else covers without widening anything.
+_INFRA_REFUND_CEILING = 2
 
 
 def primary_hold_config() -> dict[str, Any]:
@@ -2052,6 +2090,53 @@ class WorkerPool:
                                detail=str(st["last_detail"]))
             st.update(engaged=False, engaged_since=None, held_sources=[])
         return held
+    def _primary_hold_engaged(self) -> bool:
+        """Is the primary reachability hold standing right now — measured without probing.
+
+        Reads the pool's own hold state, which `_claim_holds` refreshed through
+        `_primary_hold_held` moments before this worker claimed anything, so the answer
+        is the same answer that gated the claim rather than a second measurement that
+        could disagree with it. Two properties matter for the refund below:
+
+        * It never probes. The death arm runs on the event loop between a failure and
+          its own record; another `to_thread` probe there would put network latency in
+          front of the run row, and a probe that timed out would be indistinguishable
+          from the outage it is meant to confirm.
+        * The state starts `engaged: False`, so a pool that has never probed charges
+          every attempt exactly as it did before #5096. A refund that defaulted to true
+          would spend a budget nothing had measured.
+
+        Deliberately not a call to `_primary_hold_held`: that one is rate-limited by
+        `_PRIMARY_PROBE_SECONDS`, returns the sources it would hold, and JOURNALS an
+        engage or release, so calling it from a death arm would write hold history for
+        what only means to read it.
+        """
+        return bool(self._primary_hold.get("engaged"))
+
+    async def _infra_refund_decided(self, item: QueueItem, death: dict) -> bool:
+        """Should this death requeue the row WITHOUT spending its attempt? (#5096)
+
+        Both conditions, in this order:
+
+        1. the death's own `failure_kind` is `infra` — the classification `_death_meta`
+           took from the source's metadata or from `app.autonomy._failure_kind_of`. A
+           `task` death charges even during an outage: an outage is not an excuse for the
+           work's own bug, and if it were, every broken round would loop to the ceiling.
+        2. the primary hold is standing right now (`_primary_hold_engaged`). An
+           infra-shaped exception while the engine answers is an ordinary failure of a
+           dependency the pool cannot see being down, and it must still reach its cap.
+
+        Then the bound: the row has had fewer than `_INFRA_REFUND_CEILING` refunds,
+        counted from its own run rows (`WorkQueue.uncharged_requeues`) rather than from
+        memory, so a restart inside a long outage does not reset the count. The third
+        eligible death charges, and the row poisons at the cap as it does today.
+        """
+        if str((death or {}).get("failure_kind") or "") != "infra":
+            return False
+        if not self._primary_hold_engaged():
+            return False
+        refunds = await asyncio.to_thread(self.queue.uncharged_requeues, item.id)
+        return refunds < _INFRA_REFUND_CEILING
 
     def data_trip_hold_status(self) -> dict[str, Any]:
         """What the data-trip hold reports: the class, and the last decision.
@@ -2788,6 +2873,11 @@ class WorkerPool:
                 # task #74 in 27 minutes, `failure_count: 0` throughout.
                 death = await _death_meta(item, source, e, run_id=run_id,
                                           started_at=started_at_iso)
+                # The infra refund (#5096), decided BEFORE the run row is written so the
+                # flag can ride on it: `failure_kind` is in `death`, and the hold state
+                # is the one that gated this very claim. Both must hold — see
+                # `_infra_refund_decided`.
+                refunded = await self._infra_refund_decided(item, death)
                 await asyncio.to_thread(
                     partial(
                         self.queue.record_run,
@@ -2821,6 +2911,13 @@ class WorkerPool:
                         # behind, so the collected count is the only record of
                         # how far the run got.
                         meta_json=json.dumps(_bind_step_count({
+                            # `attempt_charged` rides on EVERY death from this arm, both
+                            # ways (#5096 clause 4): the refund count is a read over this
+                            # key (`WorkQueue.uncharged_requeues`), and a key written only
+                            # on the refund could not be counted on to be ABSENT for the
+                            # charge. It is a bool, so the `if v is not None` filter on
+                            # this dict passes it — a False here is the record, not a gap.
+                            "attempt_charged": (not refunded),
                             "exception": type(e).__name__,
                             "session_ids": list(current_run_sessions.get() or []),
                             "scratchpad": _scratchpad_meta(),
@@ -2841,10 +2938,17 @@ class WorkerPool:
                             **death})),
                     )
                 )
+                # The refund, when it was granted, is the whole point of the call:
+                # `charge_attempt=False` puts the count back where the claim found it
+                # (#5096). `partial` because `mark_failed`'s positional order is
+                # (item, error, max_attempts) and only the keyword is new.
                 new_state = await asyncio.to_thread(
-                    self.queue.mark_failed, item.id, error_msg, self.max_attempts)
-                logger.error("[%s] failed %s/%s: %s → %s",
-                             worker_id, item.source, item.kind, error_msg, new_state)
+                    partial(self.queue.mark_failed, charge_attempt=not refunded),
+                    item.id, error_msg, self.max_attempts)
+                logger.error("[%s] failed %s/%s: %s → %s%s",
+                             worker_id, item.source, item.kind, error_msg, new_state,
+                             "" if not refunded else
+                             " (attempt refunded: infra death during a primary hold)")
             finally:
                 current_scope.reset(scope_token)
                 current_effect_scope.reset(effect_token)

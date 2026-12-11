@@ -1298,6 +1298,7 @@ class WorkQueue:
         item_id: int,
         error: str,
         max_attempts: Optional[int] = None,
+        charge_attempt: bool = True,
     ) -> str:
         """Mark failed. If attempts >= the cap, state=poisoned; else requeue.
 
@@ -1307,6 +1308,22 @@ class WorkQueue:
         something else says so at the call site: the pool passes its configured
         value, and the unknown-source path passes 0 to make a row terminal
         without ever running it.
+
+        `charge_attempt=False` requeues the row WITHOUT the attempt its claim took
+        (#5096). `claim_next` raises `attempts` as part of claiming, so a run that died
+        before its work reached the engine had still spent an attempt it never used: on
+        2026-12-10 three rows reached the cap and poisoned on `ConnectError` inside a
+        `primary_hold` the pool had already journalled, and came back only through
+        `revive` off the dead-letter pile. This is the queue's half of the ruling
+        `app.autonomy._failure_kind_of` records for the autonomy lane — "an infra
+        failure must not spend the retry budget so an outage can't disable the whole
+        fleet" — and the CALLER grants it under a ceiling of its own
+        (`_INFRA_REFUND_CEILING` in `workers/pool.py`), never off the error text. Two
+        edges stay where they were: the cap is still tested on the POST-CLAIM count, so
+        a row that has spent its attempts poisons whether or not the death looks like
+        infrastructure; and the backoff is the rung the SURVIVING count is on, so a
+        refund can never shorten the wait that keeps a row from re-claiming back into
+        the outage it just died in.
 
         Returns the new state.
         """
@@ -1328,18 +1345,48 @@ class WorkQueue:
                 # Exponential backoff before the item is claimable again, so a
                 # failing item (esp. during a vLLM wedge) doesn't get re-claimed
                 # instantly in a tight failure loop. 30s, 60s, 120s, ... capped 10m.
-                backoff = min(600, 30 * (2 ** max(0, attempts - 1)))
+                # A refund requeues on the rung of the count it LEAVES BEHIND (a
+                # surviving 0 sits on rung 0, the 30 s a charged count of 1 sits on),
+                # so the refund never shortens the wait — and it writes `attempts`
+                # because the claim had already raised it.
+                surviving = attempts if charge_attempt else max(attempts - 1, 0)
+                backoff = min(600, 30 * (2 ** max(0, surviving - 1)))
                 not_before = (
                     datetime.now(timezone.utc) + timedelta(seconds=backoff)
                 ).isoformat()
                 conn.execute(
-                    "UPDATE queue SET state='queued', claimed_at=NULL, claimed_by=NULL, "
+                    "UPDATE queue SET state='queued', attempts=?, claimed_at=NULL, claimed_by=NULL, "
                     "error=?, not_before=? WHERE id=?",
-                    (error[:2000], not_before, item_id),
+                    (surviving, error[:2000], not_before, item_id),
                 )
                 new_state = "queued"
             conn.commit()
             return new_state
+
+    def uncharged_requeues(self, queue_id: int) -> int:
+        """How many of this row's runs were requeued WITHOUT spending an attempt (#5096).
+
+        The count is read off `runs.meta_json` rather than a counter the pool keeps in
+        memory, for the reason the ceiling exists at all: an outage outlives a process,
+        and a bound that resets when the backend restarts is not a bound. It is also why
+        the refund writes its own key — the figure has to be readable AFTER the outage
+        window closes, when the log line that announced it has rolled away.
+
+        Rows whose `meta_json` is absent or unparseable are not counted: this answers
+        "how many refunds did this row get", not "how many runs did it have".
+        """
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT meta_json FROM runs WHERE queue_id=?", (queue_id,)).fetchall()
+        refunds = 0
+        for row in rows:
+            try:
+                meta = json.loads(row["meta_json"] or "{}")
+            except (TypeError, ValueError):
+                continue
+            if isinstance(meta, dict) and meta.get("attempt_charged") is False:
+                refunds += 1
+        return refunds
 
     def recover_claimed(self, worker_ids: list[str] | None = None) -> int:
         """Reset claimed|running items back to queued (called on startup).

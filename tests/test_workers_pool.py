@@ -4123,3 +4123,495 @@ async def test_an_over_long_board_steward_reply_is_cut_and_the_run_still_succeed
         "the prose is the field that pays for the bound, not the answer")
     assert _json_valid(q.db_path, "board-steward") == 1, (
         "a cut that breaks the JSON is a row the fleet's liveness measure stops seeing")
+
+
+# ---------------------------------------------------------------------------
+# The infra refund (#5096)
+#
+# 2026-12-10: `hold_journal` id 1809 engaged `primary_hold` at 01:29:06Z with
+# held_sources `["autocode"]` and detail "no answer (connection refused or timed
+# out)"; id 1812 released it at 01:34:00Z with "HTTP 200". INSIDE that window three
+# queue rows — 31925, 31943, 31952, every one of them `session-distill` — died three
+# times each on `ConnectError: All connection attempts failed`, reached the cap of 3,
+# and poisoned; their eventual success runs at 03:04:39Z / 03:04:54Z / 03:51:47Z came
+# off the dead-letter pile through `Queue.revive`, not from a surviving attempt. The
+# gate was not missing: `_primary_hold_held` runs before every claim and had already
+# answered "the engine is not answering". A row whose source the hold does not name
+# (`session-distill` self-enqueues and is not LONG_LIVED, so it is in neither half of
+# the coverage) still dies, and `claim_next` in `workers/queue.py` raises `attempts` at
+# the CLAIM itself — so an outage spent three attempts on work that never got
+# to run. `_failure_kind_of` in `app/autonomy.py` rules for the autonomy lane that "an infra failure
+# must not spend the retry budget so an outage can't disable the whole fleet", bounded
+# by `_INFRA_CEILING = 5` because the same ruling without a ceiling loops forever. These
+# nodes pin the queue-side half: the refund, its condition, and its ceiling of 2.
+# ---------------------------------------------------------------------------
+
+#: The stub is the journal's own answer, not a fiction: `primary_engine_answering` is
+#: the seam `_primary_hold_held` reads, and the 2026-12-10 window read "no answer
+#: (connection refused or timed out)".
+def _primary_down(monkeypatch):
+    import workers.pool as pool_mod
+    monkeypatch.setattr(
+        pool_mod, "primary_engine_answering",
+        lambda timeout=2.0: (False, "no answer (stub: connection refused)"))
+
+
+def _primary_up(monkeypatch):
+    import workers.pool as pool_mod
+    monkeypatch.setattr(
+        pool_mod, "primary_engine_answering",
+        lambda timeout=2.0: (True, "HTTP 200"))
+
+
+def _hold_stands(monkeypatch, *, answering: bool) -> None:
+    """Make the primary hold LIVE for this node, and answering the way the incident did.
+
+    `tests/conftest.py::_primary_engine_probe_is_not_consulted` is autouse and sets
+    `primary_hold_config` to `{"enabled": False}` for every test, because an unreachable
+    engine is the hold's ON state and leaving it live would engage the gate in all 127
+    nodes of this file. A #5096 node has to undo that or it measures the wrong thing: the
+    refund's second condition is `self._primary_hold.get("engaged")`, and with the gate
+    disabled `_primary_hold_held` returns before it ever probes, so the state stays False,
+    the refund never fires, and a red node reads as "the fix does not work" when what it
+    found was a fixture that switched the mechanism off. `tests/test_round_hold.py` is the
+    file that already re-enables it the same way, and its docstring says so.
+
+    Only `enabled` is re-decided here. `sources` is left at the shipped default —
+    `DEFAULT_PRIMARY_HOLD_SOURCES`, which is `(autocode,)`, the same answer production
+    gives because `config.yaml` has no `workers.primary_hold` block — so the hold these
+    nodes stand up holds the source production holds and nothing else. That is the
+    incident's exact coverage: the dead rows' source was outside it, which is why it was
+    claimed at all inside an engaged hold. The probe is rate-limited to the moment of the
+    claim by `probe_seconds`, and the node that checks the journal reads an engage, not a
+    re-probe.
+    """
+    import workers.pool as pool_mod
+    (
+        _primary_up(monkeypatch) if answering else _primary_down(monkeypatch)
+    )
+    monkeypatch.setattr(
+        pool_mod, "primary_hold_config",
+        lambda: {"enabled": True, "probe_seconds": 0.0,
+                 "min_claims_between_probes": 0, "max_hold_seconds": 900},
+        raising=False)
+
+
+class ConnectError(Exception):
+    """The exception the 2026-12-10 rows actually died on, by NAME.
+
+    `app.autonomy._failure_kind_of` decides on `type(exc).__name__` against
+    `_INFRA_EXC_NAMES`, and the store's rows for queue_id 31925 / 31943 / 31952 carry
+    `ConnectError` there with `$.failure_kind` = `infra`. The built-in `ConnectionError`
+    is NOT in that set — raising it here would classify the death as `task`, take the
+    refund path out of the test, and the node would pass by refusing the refund for the
+    wrong reason. So the class is named for the store, not for the builtin.
+    """
+
+
+def _dies(exc_factory, name: str = "session-distill"):
+    """A source whose only move is to die the way the incident's died.
+
+    Deliberately NOT `LONG_LIVED`: that is production `session-distill`'s shape too, and
+    it is why the 2026-12-10 rows were claimable at all inside an engaged hold. The hold
+    in this harness is stood up by `_hold_holder()`, a separate silent source.
+    """
+    async def execute(item):
+        raise exc_factory()
+    return SimpleNamespace(NAME=name, execute=execute)
+
+
+def _hold_holder():
+    """The source that lets `primary_hold` engage: long-lived AND configured, like
+    production `autocode`, and never given any work here.
+
+    `_primary_hold_held` intersects `long_lived_sources(registry)` with the source config
+    and returns before engaging when that intersection is empty, so a harness holding
+    only a non-long-lived stub cannot reproduce the incident's precondition — it would
+    measure "no hold, no refund" and read it as the fix not working.
+    """
+    async def execute(item):
+        return {"summary": "the holder is never claimed in these nodes"}
+    return SimpleNamespace(NAME="autocode", LONG_LIVED=True, execute=execute)
+
+
+class _DeathRig:
+    """A pool, one queue row that dies every time it is claimed, and the hold shaped like production's.
+
+    Two things `_drain_one` cannot do, both of them the incident's shape. It patches the registry
+    to a SINGLE entry, and with one non-long-lived source the hold's intersection is empty so it
+    never engages; and it leaves `primary_hold_config` as the autouse fixture set it, which is
+    disabled. So this re-enables the hold on the shipped source default (the silent
+    long-lived `autocode` entry is what the hold then names) and adds a second source that is
+    the one being claimed and dying — which is the uncovered case: the death's source is on
+    the queue and the hold is standing, and neither half of the gate covers that pair.
+
+    Each death brings its own pool and stops it again once the outcome is on disk, so a death
+    is a whole process generation: that is clause 4's restart leg on every cycle, which is
+    where the bound has to be measured because the bound is read off the row's run rows and not
+    out of anything a pool remembers. Two hazards sit either side of it and both are why the
+    stop is timed the way it is. Stop BEFORE the outcome is recorded and `claim()`'s `running`
+    row is left for the next pool's startup recovery to finalise as `interrupted` — a walk
+    counting refunds then reads `attempt_charged: None` where its second death should be. Leave
+    a pool running across cycles and its worker takes the next claim as soon as the refunded row
+    is claimable, so the walk reads the queue row in the middle of the following death.
+    """
+
+    def __init__(self, q, monkeypatch, dies, item_id: int, *, max_duration: int = 30):
+        self.q = q
+        self.monkeypatch = monkeypatch
+        self.dies = dies
+        self.item_id = item_id
+        self.max_duration = max_duration
+        self.pool = None
+        self._seen = 0
+
+    async def start(self) -> None:
+        import workers.sources as sources
+        from workers.pool import WorkerPool
+        self.monkeypatch.setattr(
+            sources, "SOURCE_REGISTRY",
+            {"autocode": _hold_holder(), self.dies.NAME: self.dies}, raising=False)
+        self.monkeypatch.setattr(
+            sources, "get_sources_config",
+            lambda: {"autocode": {"max_duration_seconds": 30},
+                     self.dies.NAME: {"max_duration_seconds": self.max_duration}},
+            raising=False)
+        self.pool = WorkerPool(self.q, slots=1, poll_idle_seconds=0.01)
+        await self.pool.start()
+
+    async def stop(self) -> None:
+        # The handle survives: `test_the_hold_that_engaged_in_the_harness_...` reads the hold
+        # state off the pool that died, and `stop()` returning a fresh None would make that node
+        # assert about an object it never had.
+        if self.pool is not None:
+            await self.pool.stop()
+
+    async def death(self, *, answering: bool) -> dict:
+        """One claim, one death, one pool: the run row that death wrote.
+
+        The pool is started here and stopped before this returns, so a death is a whole
+        process generation and nothing else is claiming the row while the walk reads the
+        queue row afterwards. A long-lived pool makes the walk unwatchable: its worker takes
+        the next claim as soon as the refunded row is claimable, and the reading lands inside
+        the next death. Stopping only AFTER the outcome is recorded is what keeps the
+        interrupted-run recovery out of the walk — it fires on a row still `running` at pool
+        start, and there is never one by then.
+        """
+        _hold_stands(self.monkeypatch, answering=answering)
+        _claimable_now(self.q, self.item_id)
+        await self.start()
+        try:
+            return await self._wait_finished()
+        finally:
+            await self.stop()
+
+    async def _wait_finished(self) -> dict:
+        # Waited for the DEATH, not for a row. `claim()` already inserts the run row as
+        # `running` with a `completed_at` stamped at claim time, so neither the row's existence
+        # nor a non-null completion marks an outcome — the STATUS leaves `running`, and it is
+        # `mark_failed` that writes it in the same UPDATE as the refund or the charge.
+        # `rowid > self._seen` then makes it exactly one cycle of this item.
+        #
+        # The QUEUE row is waited on as well, and that second wait is not decoration:
+        # `mark_failed` writes the run row and the queue row in two statements, so a node that
+        # reads the moment the run row settles can catch the row still `running`, which is the
+        # intermittently-failing shape this harness had — a walk asserting
+        # `('queued', 0)` reading `('running', 1)`. `state != 'running'` is the whole cycle:
+        # refund and charge both write `queued`/`poisoned`/`done` and nothing writes `running`
+        # after the outcome.
+        import sqlite3
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + 60.0
+        while loop.time() < deadline:
+            with sqlite3.connect(str(self.q.db_path)) as conn:
+                conn.row_factory = sqlite3.Row
+                row = conn.execute(
+                    "SELECT *, rowid AS _rid FROM runs WHERE rowid > ? AND queue_id = ? "
+                    "AND status <> 'running' ORDER BY rowid LIMIT 1",
+                    (self._seen, self.item_id)).fetchone()
+                settled = conn.execute(
+                    "SELECT state FROM queue WHERE id = ?", (self.item_id,)).fetchone()
+            if row is not None and settled is not None and settled["state"] != "running":
+                self._seen = row["_rid"]
+                return dict(row)
+            await asyncio.sleep(0.02)
+        raise AssertionError(
+            f"no run row for queue row {self.item_id} reached an outcome within 60 s: the claim "
+            "refused the row, or the death never reached mark_failed, so nothing was refunded "
+            f"or charged (rows so far: {_arms_of(self.q, self.item_id)})")
+async def _one_death(q, monkeypatch, dies, item_id: int, *, answering: bool,
+                     max_duration: int = 30) -> dict:
+    """A single claim-and-death through `_DeathRig`, for the nodes that need only one.
+
+    `max_duration` is the source's own cap, and a node that wants the cap to fire needs a small
+    one — the same reason the fallback-cap node shrinks `_DEFAULT_MAX_DURATION_SECONDS` rather
+    than waiting 900 s: the state under test is the cap firing, not its size.
+    """
+    return await _DeathRig(q, monkeypatch, dies, item_id,
+                           max_duration=max_duration).death(answering=answering)
+
+
+
+def _charged_of(q, item_id: int) -> list:
+    """`attempt_charged` from every run row of this queue row, oldest first.
+
+    A direct read of `runs.meta_json`, which is the shape the owed check has to take after
+    an outage window has closed — the pool's log line is rolled away by then. It also says
+    why `queue_id` is stored rather than derived: without it, nothing in the store answers
+    "what did this row's death do to its budget" once the row itself has moved on, and
+    #5096's filing had to reconstruct that by matching timestamps by hand.
+    """
+    import sqlite3
+    con = sqlite3.connect(str(q.db_path))
+    con.row_factory = sqlite3.Row
+    try:
+        rows = con.execute(
+            "SELECT meta_json FROM runs WHERE queue_id=? ORDER BY rowid",
+            (item_id,)).fetchall()
+    finally:
+        con.close()
+    return [json.loads(r["meta_json"] or "{}").get("attempt_charged") for r in rows]
+
+
+def _arms_of(q, item_id: int) -> list:
+    """Every run row of this queue row, oldest first, with the arm that wrote it.
+
+    `attempt_charged` is absent from a row a death wrote through some other arm, so a bare
+    `None` in `_charged_of` says only that the run did not come from the one this item is
+    about; the status and summary name which one it did come from.
+    """
+    import sqlite3
+    con = sqlite3.connect(str(q.db_path))
+    con.row_factory = sqlite3.Row
+    try:
+        return [dict(r) for r in con.execute(
+            "SELECT status, summary FROM runs WHERE queue_id=? ORDER BY rowid",
+            (item_id,)).fetchall()]
+    finally:
+        con.close()
+
+
+def _claimable_now(q, item_id: int) -> None:
+    """Drop the backoff a refunded or charged row is sitting on, between cycles.
+
+    The wait is itself pinned in `tests/test_workers_queue.py`; a node that walks several
+    attempts has to lift it deliberately rather than arrange for it never to exist. This is
+    the raw statement of that: `not_before` is the only thing standing between a refunded
+    row and the next claim, so clearing it is what makes "the third death charged" a real
+    observation and not a row that simply was not claimable yet. Whether the row really was
+    claimable is not taken on trust either — each cycle asserts a run row appeared, which
+    only happens if `claim()` took it.
+    """
+    import sqlite3
+    con = sqlite3.connect(str(q.db_path))
+    con.execute("UPDATE queue SET not_before=NULL WHERE id=?", (item_id,))
+    con.commit()
+    con.close()
+
+
+async def test_an_infra_death_while_the_primary_hold_stands_refunds_the_claim(
+        q, monkeypatch):
+    """Clause 3, the refund arm: failure kind `infra` AND the hold standing ⇒ the row goes
+    back to `queued` with the count the CLAIM raised put back.
+
+    The refund is decided by those two conditions and by nothing else — not by the
+    exception's name and not by the source's name. `session-distill` is deliberately the
+    dead row's source, the one neither gate covers, because the claim that the fix reaches
+    the uncovered source has to be observed here rather than argued.
+    """
+    item_id = q.enqueue("session-distill", "distill")
+    dies = _dies(lambda: ConnectError("All connection attempts failed"))
+    run = await _one_death(q, monkeypatch, dies, item_id, answering=False)
+    item = q.get(item_id)
+    assert run["status"] == "failed", "the death is still recorded as a failed run"
+    meta = json.loads(run["meta_json"])
+    assert meta["failure_kind"] == "infra", meta
+    assert meta["attempt_charged"] is False, (
+        f"the run row says {meta.get('attempt_charged')!r}; an uncharged requeue that "
+        "does not say so on the row is uncountable once the outage window closes")
+    assert run["queue_id"] == item_id, (
+        f"the run row belongs to queue_id {run['queue_id']}, so the count below is not "
+        "this row's")
+    assert item.attempts == 0, (
+        f"attempts={item.attempts}. The 2026-12-10 rows reached attempts=3 and poisoned on "
+        "exactly this: a claim that died inside an engaged primary hold still cost an attempt")
+    assert item.state == "queued", item.state
+
+
+async def test_an_infra_death_with_the_engine_answering_still_costs_the_attempt(
+        q, monkeypatch):
+    """Clause 3's other arm: the refund is keyed on the HOLD, not on the exception name. An
+    infra-shaped death while the engine answers is an ordinary failure and the budget still
+    moves, or a genuinely broken dependency never poisons.
+
+    The hold is ENABLED in this node exactly as it is in the refund node — only the probe's
+    answer differs — so a refund keyed on `failure_kind` alone cannot pass by sitting in a
+    fixture where the gate was never on.
+    """
+    item_id = q.enqueue("session-distill", "distill")
+    run = await _one_death(q, monkeypatch,
+                           _dies(lambda: ConnectError("All connection attempts failed")),
+                           item_id, answering=True)
+    meta = json.loads(run["meta_json"])
+    assert meta["failure_kind"] == "infra", meta
+    assert meta["attempt_charged"] is True, meta
+    assert q.get(item_id).attempts == 1, (
+        "with no hold standing there is nothing to refund; this is today's behaviour")
+
+
+async def test_a_task_kind_death_costs_the_attempt_even_while_the_hold_stands(
+        q, monkeypatch):
+    """Clause 3 from the task side: an outage is not an excuse for the work's own bug.
+    `RuntimeError` is what the pre-existing death nodes use for a task failure, and the hold
+    is standing here just as it is in the refund node — only the classification differs.
+
+    This is the pair that makes the two conditions an AND: the refund node changes the hold
+    and keeps the exception, this one keeps the hold and changes the exception.
+    """
+    item_id = q.enqueue("session-distill", "distill")
+    run = await _one_death(q, monkeypatch,
+                           _dies(lambda: RuntimeError("the round's own bug")),
+                           item_id, answering=False)
+    meta = json.loads(run["meta_json"])
+    assert meta["failure_kind"] == "task", meta
+    assert meta.get("attempt_charged") is True, (
+        "a charged death must say so on the row too, or the refund count below reads "
+        "every infra-looking death as already refunded")
+    assert q.get(item_id).attempts == 1, q.get(item_id).attempts
+
+
+async def test_two_refunds_are_each_recorded_on_their_own_run_row(q, monkeypatch):
+    """Clause 5's first half on its own: TWO refunds, and both run rows carry
+    `attempt_charged: false`.
+
+    One refund per node would pass with the flag written only on the first death, which is
+    exactly how a bounded mechanism looks healthy while it stops recording. The pool is also
+    restarted between the two deaths, so the second refund is shown finding the first one in
+    the store rather than in something the first pool kept in memory.
+    """
+    item_id = q.enqueue("session-distill", "distill")
+    dies = _dies(lambda: ConnectError("All connection attempts failed"))
+    rig = _DeathRig(q, monkeypatch, dies, item_id)
+    await rig.death(answering=False)
+    await rig.death(answering=False)
+    assert _charged_of(q, item_id) == [False, False], _charged_of(q, item_id)
+    row = q.get(item_id)
+    assert (row.state, row.attempts) == ("queued", 0), row
+
+
+async def test_the_refunds_stop_at_two_and_the_row_then_poisons_at_its_cap(q, monkeypatch):
+    """Clause 4, the ceiling: at most two infra requeues are uncharged for one row.
+
+    Five deaths inside one standing hold, the 2026-12-10 incident replayed with the bound in
+    place — those three rows died three times each inside an engaged hold and reached
+    `attempts=3` and the poison: two refunds, then charges, and the row poisons at the cap
+    of 3 (`DEFAULT_MAX_ATTEMPTS`) exactly as it does today. So the refund changes when the
+    attempts are spent, never whether the cap holds — an unbound refund would re-admit a
+    broken row forever, which is why `app/autonomy.py` gave its own half `_INFRA_CEILING = 5`.
+
+    The bound counts refunds off the row's own run rows, and `_DeathRig` gives every death its
+    own pool, so all five charges and refunds below are made by five different processes and the
+    bound is shown surviving exactly what a restart is. The alternative — a counter in the pool —
+    would hand every row a fresh allowance each time the backend came back, which during a boot
+    loop is every few minutes.
+    """
+    item_id = q.enqueue("session-distill", "distill")
+    dies = _dies(lambda: ConnectError("All connection attempts failed"))
+    rig = _DeathRig(q, monkeypatch, dies, item_id)
+    for step in range(4):
+        await rig.death(answering=False)
+        assert _charged_of(q, item_id)[:step + 1] == [False, False, True, True][:step + 1], (
+            f"death {step + 1} charged differently than the bound of 2 refunds promises: "
+            f"{_charged_of(q, item_id)} written by "
+            f"{[(r['status'], (r['summary'] or '')[:38]) for r in _arms_of(q, item_id)]}")
+    assert q.get(item_id).attempts == 2, (
+        f"attempts={q.get(item_id).attempts} after two refunds and two charges; the refund "
+        "must put back exactly the one the claim raised, no more")
+    # The fifth death is the one the cap stops, and it stops it as a poison — the dead-letter
+    # population #5038 pinned, un-softened by the refund.
+    await rig.death(answering=False)
+    row = q.get(item_id)
+    assert row.state == "poisoned", (
+        f"state={row.state} attempts={row.attempts} after the refunds ran out: an unbound "
+        f"refund would re-admit a row forever. rows="
+        f"{[(r['status'], (r['summary'] or '')[:30]) for r in _arms_of(q, item_id)]}")
+    assert row.attempts == 3, row.attempts
+    # The death is still recorded as the death: the refund path changes the attempt count and
+    # nothing else, so the poisoned row reads like any other at-cap failure to the dead-letter
+    # sweep and to whoever has to explain it. (`queue.error` carries the exception line, not
+    # the `max_attempts=` claim refusal, because this row was refused by its own failure and
+    # not by a later claim — the claim-side message is pinned in tests/test_workers_queue.py.)
+    assert row.error and row.error.startswith("ConnectError"), row.error
+
+
+async def test_a_timeout_during_a_standing_hold_is_still_charged(q, monkeypatch):
+    """Clause 5's second half: the pool's own timeout arm is not a refund candidate.
+
+    A run that hangs for its whole `max_duration_seconds` during an outage still costs an
+    attempt, because that death is not evidence about the primary being unreachable — it is
+    evidence about the RUN, and a refund on it would let a task that never finishes sit on
+    the queue forever while the engine looked healthy. The arm's own contract is that the
+    attempt was consumed and the budget is the only backstop.
+
+    The source's cap is shrunk to 1 s for the same reason the fallback-cap node shrinks
+    `_DEFAULT_MAX_DURATION_SECONDS`: the state under test is the cap firing, not its size.
+    """
+    class _Hangs:
+        NAME = "session-distill"
+
+        async def execute(self, item):
+            await asyncio.sleep(30)
+
+    item_id = q.enqueue("session-distill", "distill")
+    run = await _one_death(q, monkeypatch, _Hangs(), item_id,
+                           answering=False, max_duration=1)
+    meta = json.loads(run["meta_json"])
+    assert meta.get("pool_timeout") is True, (
+        f"this is not the timeout arm: {meta}. The node proves nothing about refunds if the "
+        "death arrived by the exception path instead")
+    assert meta.get("attempt_charged") is not False, (
+        f"a run the pool timed out refunded its attempt: {meta}. The timeout arm is not a "
+        "refund candidate even with a hold standing")
+    assert q.get(item_id).attempts == 1, q.get(item_id).attempts
+
+
+async def test_the_hold_that_engaged_in_the_harness_is_the_one_the_refund_read(
+        q, monkeypatch):
+    """Co-occurrence, not assertion: the hold must have ENGAGED in this run.
+
+    The 2026-12-10 finding was that the pool's `hold_journal` row 1809 engaged
+    `primary_hold` at 01:29:06Z while the three rows died inside it. A node that only patched
+    the probe and never saw an engage would pass with the refund keyed on the exception name
+    alone — which is the version that charges nothing ever and the version that poisons
+    nothing either.
+
+    The read is the real table, not a stand-in: `_journal_gate` writes through
+    `self.queue.hold_journal_append`, so with the fixture's queue the engage lands in this
+    node's own store, in the same table and columns the incident was read out of. (The
+    suite-wide guard `conftest::_isolate_worker_journal_writes` exists to stop a pool writing
+    into the PRODUCTION store, and it does that for `pause_journal_writes` and `event_writes`,
+    which are module attributes; `_journal_gate` is a method on the pool reached through the
+    queue, so its patch is a no-op and this node has nothing to restore.)
+    """
+    item_id = q.enqueue("session-distill", "distill")
+    await _one_death(q, monkeypatch,
+                     _dies(lambda: ConnectError("All connection attempts failed")),
+                     item_id, answering=False)
+    import sqlite3
+    con = sqlite3.connect(str(q.db_path))
+    try:
+        rows = con.execute(
+            "SELECT value, held_sources FROM hold_journal WHERE gate='primary_hold' "
+            "ORDER BY rowid").fetchall()
+    finally:
+        con.close()
+    actions = [r[0] for r in rows]
+    assert "engage" in actions, (
+        f"hold_journal values {actions}: no engage was journalled, so this node proved "
+        "nothing about a death co-occurring with a hold — the exact shape of the incident")
+    held = json.loads(rows[0][1])
+    assert held == ["autocode"], (
+        f"the hold that engaged holds {held}. Production's held set is DEFAULT_PRIMARY_HOLD_"
+        "SOURCES, and an engaged hold over some other list is not the one the incident "
+        "journalled")
+    assert q.get(item_id).attempts == 0, q.get(item_id).attempts

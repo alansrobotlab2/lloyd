@@ -3320,3 +3320,150 @@ def test_the_task_filter_takes_a_string_or_an_int_task_id(q):
     assert q.claim_next("w", {}, [], ["79"]).id == other
     assert q.claim_next("w", {}, [], ["79"]) is None
     assert q.get(as_int).state == "queued" and q.get(as_str).state == "queued"
+
+
+# ---------------------------------------------------------------------------
+# The refunded failure (#5096)
+#
+# `claim_next` raises `attempts` as part of the CLAIM, so a row that dies without the
+# work ever reaching the engine has still spent an attempt. On 2026-12-10 three rows
+# (queue_id 31925, 31943, 31952) spent all three of theirs on
+# `ConnectError: All connection attempts failed` between 01:29:06Z and 01:33:42Z,
+# inside the `primary_hold` window the pool's own `hold_journal` engaged at 01:29:06Z
+# ("no answer (connection refused or timed out)") and released at 01:34:00Z ("HTTP 200").
+# All three poisoned; their eventual `success` runs at 03:04:39Z / 03:04:54Z /
+# 03:51:47Z came from `Queue.revive` off the dead-letter pile. `charge_attempt=False`
+# is the queue's half of the ruling `_failure_kind_of` in `app/autonomy.py` made for the
+# autonomy lane — "an infra failure must not spend the retry budget so an outage can't
+# disable the whole fleet" — and it is bounded the same way `_INFRA_CEILING = 5` bounds
+# that one: by a count that lives where the refund is granted.
+# ---------------------------------------------------------------------------
+
+
+def test_a_refunded_failure_returns_the_row_to_queued_at_its_pre_claim_attempt_count(q):
+    """Clause 1: the refund is worth nothing if the count the claim raised survives it."""
+    item_id = q.enqueue("session-distill", "distill")
+    before = q.get(item_id)
+    assert (before.state, before.attempts) == ("queued", 0), before
+
+    claimed = q.claim_next("worker-0")
+    assert claimed is not None and claimed.id == item_id
+    assert claimed.attempts == 1, "the claim itself raised the count this test refunds"
+
+    assert q.mark_failed(item_id, "ConnectError: All connection attempts failed",
+                         charge_attempt=False) == "queued"
+    row = q.get(item_id)
+    assert row.state == "queued", row.state
+    assert row.attempts == before.attempts, (
+        f"attempts={row.attempts} after a refund that promised {before.attempts}; the row "
+        "would reach the cap and poison on an outage it never had a chance to run through")
+    assert row.claimed_by is None and row.claimed_at is None
+    assert row.error == "ConnectError: All connection attempts failed", (
+        "refunding the attempt must not lose why the run died")
+
+
+def test_a_refunded_failure_waits_at_least_as_long_as_a_charged_one_at_that_count(q):
+    """Clause 1's second half: the refund gives the count back, never the clock back.
+
+    Measured as a pair per rung, because the clause is a comparison and a single wait
+    proves nothing about it. For a count N the charged arm is a row the claim left at N
+    failing with `charge_attempt=True` — it stays at N — and the refund arm is a row the
+    claim left at N+1 failing with `charge_attempt=False`, which lands on the same N. The
+    refund's `not_before` must sit at least as far out as the charged row's at that same
+    surviving count, so the ladder rung is a function of the count and the refund cannot
+    become a queue-jump past a row that is waiting its turn. Rung maths as shipped: a
+    surviving 1 waits 30 s, a surviving 2 waits 60 s, a surviving 3 waits 120 s —
+    `test_the_backoff_grows_and_is_capped` pins the ladder itself, this node pins that a
+    refund does not move a row off it.
+
+    `max_attempts=6` is passed on both arms so a row at count 3 is not terminal here; the
+    cap's own edge is the next node's, not this one's.
+    """
+    for surviving in (1, 2, 3):
+        charged = q.enqueue("session-distill", "distill")
+        refunded = q.enqueue("session-distill", "distill")
+        with q._connect() as conn:
+            conn.execute("UPDATE queue SET state='claimed', attempts=? WHERE id=?",
+                         (surviving, charged))
+            conn.execute("UPDATE queue SET state='claimed', attempts=? WHERE id=?",
+                         (surviving + 1, refunded))
+            conn.commit()
+        before = datetime.now(timezone.utc)
+        assert q.mark_failed(charged, "ConnectError: refused",
+                             max_attempts=6) == "queued"
+        charged_wait = (datetime.fromisoformat(q.get(charged).not_before)
+                        - before).total_seconds()
+        before = datetime.now(timezone.utc)
+        assert q.mark_failed(refunded, "ConnectError: refused",
+                             max_attempts=6, charge_attempt=False) == "queued"
+        refunded_wait = (datetime.fromisoformat(q.get(refunded).not_before)
+                         - before).total_seconds()
+        row = q.get(refunded)
+        assert row.state == "queued" and row.attempts == surviving, (
+            f"surviving {surviving}: refund left {row.state}/attempts={row.attempts}")
+        assert refunded_wait >= charged_wait - 0.5, (
+            f"at surviving count {surviving} the refund waits {refunded_wait:.1f}s against "
+            f"the charged {charged_wait:.1f}s: the refund would re-claim the row back into "
+            "the outage ahead of a row that spent the same attempt")
+        assert refunded_wait >= 30.0, (
+            "the 30 s floor is what stops a refund becoming an instant re-claim")
+        assert q.claim_next("worker-0") is None, (
+            f"a row waiting its rung at surviving count {surviving} was claimable, so the "
+            "refund put the count back and the clock forward past the ladder")
+
+
+def test_a_refunded_failure_at_the_cap_is_poisoned_exactly_like_a_charged_one(q):
+    """The ceiling's other edge: the refund is never an escape from the cap.
+
+    `max_attempts` is the row's own limit on CLAIMS, and the claim is what raises the
+    count, so a row that has spent its attempts is terminal whether or not the death
+    that arrived looks like infrastructure. This is the shape the pool's bound leans on.
+    """
+    item_id = q.enqueue("session-distill", "distill")
+    with q._connect() as conn:
+        conn.execute("UPDATE queue SET state='claimed', attempts=3 WHERE id=?", (item_id,))
+        conn.commit()
+    assert q.mark_failed(item_id, "ConnectError: refused", charge_attempt=False) == "poisoned"
+    row = q.get(item_id)
+    assert row.state == "poisoned" and row.attempts == 3, (
+        f"state={row.state} attempts={row.attempts}: a refund that rescued a row already at "
+        "its cap would re-admit work the ceiling had stopped")
+    # The claim side is un-softened too. `claim_next` drops an at-cap candidate on its
+    # `it.attempts < cap` filter and the recovery sweep terminates an
+    # at-cap row it finds still claimed, naming the cap — both routes are outside the
+    # refund arm, and a refund that let a row past either would re-admit stopped work.
+    stuck = q.enqueue("session-distill", "distill")
+    with q._connect() as conn:
+        conn.execute(
+            "UPDATE queue SET state='claimed', attempts=3, claimed_by='worker-dead' "
+            "WHERE id=?", (stuck,))
+        conn.commit()
+    assert q.claim_next("worker-0") is None, "an at-cap row must not be claimable"
+    assert q.get(stuck).state == "claimed", "a bare claim attempt must not change the row"
+    q.recover_claimed(["worker-dead"])
+    row = q.get(stuck)
+    assert row.state == "poisoned" and row.attempts == 3, row
+    assert "max_attempts=3 reached" in (row.error or ""), (
+        f"error reads {row.error!r}; the row is the only record of why the work stopped")
+
+
+def test_a_row_that_spends_its_attempts_on_task_failures_still_poisons_and_refuses_claims(q):
+    """Clause 5: the refund did not move the ceiling off its population.
+
+    Three charged deaths at the default cap terminate the row, and a later claim of a
+    row sitting at the cap is refused naming `max_attempts=<cap>` — the behaviour #5038
+    pinned and #5096 must not soften while softening nothing else.
+    """
+    item_id = q.enqueue("autocode", "implement a round")
+    for expected in (1, 2, 3):
+        _clear_backoff(q, item_id)
+        assert q.claim_next("worker-0") is not None, f"claim {expected} was refused"
+        assert q.mark_failed(item_id, "RuntimeError: the round's own bug") == (
+            "queued" if expected < 3 else "poisoned")
+        assert q.get(item_id).attempts == expected, (
+            "a charged death must still be counted — that is what the cap is made of")
+    assert q.get(item_id).state == "poisoned"
+    with q._connect() as conn:
+        conn.execute("UPDATE queue SET state='queued', not_before=NULL WHERE id=?",
+                     (item_id,))
+    assert q.claim_next("worker-0") is None, "a row at the cap must not be claimable"

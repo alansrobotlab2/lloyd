@@ -3495,8 +3495,9 @@ def test_section6_says_which_watermark_is_a_sweep_and_which_is_the_pool_ask():
     source's `last_sweep` unconditionally after `sweep_and_dispatch` returns, so it
     is the sweep's clock and says nothing about dispatch — 0 `failure_dispatches` rows
     sat against it at 2026-10-30T00:28Z. The pool's `last_enqueue_check`
-    (`workers/pool.py:1852`) is stamped on every ask and `last_enqueue_ok`
-    (`workers/pool.py:1863`) on a clean return only; `enqueue_if_due` returns early
+    (`workers/pool.py:2375`) is stamped on every ask, and `last_enqueue_ok` — the
+    `OK_WM_KEY` watermark (`workers/pool.py:2386`) — on a clean return only;
+    `enqueue_if_due` returns early
     inside `min_interval_seconds` (`workers/sources/failure_ledger.py:250`) and that
     early return is clean, so the pair advances once per hourly ask whether or not the
     source swept. The retired paragraph quoted `last_enqueue_ok` as 'a pass completes
@@ -3582,11 +3583,12 @@ def test_section6_says_which_watermark_is_a_sweep_and_which_is_the_pool_ask():
     # claims about the tree, and a doc-claims file that only greps the doc grades
     # prose against prose.
     pool = (ROOT / "workers" / "pool.py").read_text(encoding="utf-8").splitlines()
-    assert "last_enqueue_check" in pool[2289], (
-        f"workers/pool.py:2290 no longer stamps the pool's attempt key ({pool[2289]!r}) "
-        "while §6 cites that line for it")
-    assert "OK_WM_KEY" in pool[2300], (
-        f"workers/pool.py:2301 no longer stamps the clean-return key ({pool[2300]!r})")
+    assert "last_enqueue_check" in pool[2374], (
+        f"workers/pool.py:2375 no longer stamps the `last_enqueue_check` attempt key "
+        f"({pool[2374]!r}) while §6 cites that line for it")
+    assert "OK_WM_KEY" in pool[2385], (
+        f"workers/pool.py:2386 no longer stamps the `OK_WM_KEY` clean-return key "
+        f"({pool[2385]!r})")
     src = (ROOT / "workers" / "sources" / "failure_ledger.py").read_text(
         encoding="utf-8").splitlines()
     assert "WATERMARK_LAST_SWEEP" in src[292], (
