@@ -429,6 +429,39 @@ def test_a_source_that_fails_every_poll_leaves_the_other_sources_polling(monkeyp
 # `reminders_tick` and `run_source` — writes `errors += 1` and a `last_error` naming
 # the type, so a digest that threw every morning read as a digest with nothing to say
 # on `/api/assistant/status`, the loop's only health view.
+#
+# A node below that drives `_run_events` also has to supply the MORNING, because
+# `_run_events` calls `_maybe_digest()` with no clock argument and `_maybe_digest`
+# returns before attempting when `(local.hour, local.minute) < DIGEST_AT`. The two
+# helpers here are how a node does that without learning the hour from the machine.
+
+def _local_time(hour: int, minute: int = 0) -> datetime:
+    """One wall-clock instant on 2026-12-10, built in the digest's own zone.
+
+    `_maybe_digest` converts whatever it is handed with `.astimezone(zone())`, so an
+    instant constructed in `zone()` is that hour in the zone the config names and this
+    file depends on neither the machine's timezone nor `personal.timezone`."""
+    from app.personal_store import zone
+
+    return datetime(2026, 12, 10, hour, minute, tzinfo=zone())
+
+
+class _FixedClock:
+    """A stand-in for `app.assistant_loop`'s module `datetime`, pinned to one instant.
+
+    `_run_events` calls `_maybe_digest()` with no argument — that is what production
+    does — so a node that drives the loop and then reads the digest's row has to put
+    the morning where the code can read it. `assistant_loop` reads the clock at
+    exactly two sites, `_iso_now` and `_maybe_digest`, both through
+    `datetime.now(timezone.utc)`, so replacing the module's `datetime` with this one
+    covers the whole surface."""
+
+    def __init__(self, instant: datetime):
+        self._instant = instant
+
+    def now(self, tz=None):
+        return self._instant if tz is None else self._instant.astimezone(tz)
+
 
 def test_the_digest_has_a_status_row_before_any_loop_runs(monkeypatch):
     """Seeded like a registry source, not created by the first success: the health
@@ -478,7 +511,9 @@ def test_a_raising_digest_leaves_the_events_task_alive_and_attempting(monkeypatc
     escaped `_maybe_digest` would take the calendar and mail polls down with it while
     `running` stayed true on the strength of the reminders task. With the sources off
     and the store raising on every attempt: the task survives the pass, `_run_events`
-    calls `_maybe_digest` again on later wakes, and the row carries the named fault."""
+    calls `_maybe_digest` again on later wakes, and the row carries the named fault.
+    The loop's clock is pinned to one morning, so the attempt that produces that row
+    happens whatever hour the suite runs at."""
     from app import assistant_events as ev
     from app import assistant_loop as L
     from app import personal_surface as PS
@@ -489,6 +524,17 @@ def test_a_raising_digest_leaves_the_events_task_alive_and_attempting(monkeypatc
                         lambda name: {"enabled": False, "poll_seconds": 0.001})
     monkeypatch.setattr(L, "POLL_FLOOR_S", 0.0)     # a tick per wake, not per 15 s
     monkeypatch.setattr(L, "EVENTS_WAKE_S", 0.01)
+
+    # The scenario's own morning. `_run_events` hands `_maybe_digest` no clock, so
+    # before #5095 this node took its morning from the machine: run before
+    # `DIGEST_AT` (07:30) local — the gate's base probe ran at 00:51 — the hour gate
+    # returned before the attempt, the row stayed `{'errors': 0, 'last': None}`, and
+    # the node below this line went red on a tree no diff had touched.
+    morning = _local_time(9)
+    assert (morning.hour, morning.minute) >= L.DIGEST_AT, (
+        f"the pinned morning must be at or after DIGEST_AT {L.DIGEST_AT}, "
+        f"got {morning.strftime('%H:%M')}")
+    monkeypatch.setattr(L, "datetime", _FixedClock(morning))
 
     def boom(now):
         raise RuntimeError("personal store gone")
@@ -519,6 +565,91 @@ def test_a_raising_digest_leaves_the_events_task_alive_and_attempting(monkeypatc
     assert entries["n"] >= 2, "the loop must keep attempting the digest after a raising pass"
     assert st["digest"]["errors"] >= 1, st["digest"]
     assert st["digest"]["last_error"].startswith("RuntimeError:"), st["digest"]
+
+
+@pytest.mark.parametrize("hour,attempted", [(3, False), (9, True)])
+def test_the_loop_drives_the_digest_gate_off_the_clock_it_reads(monkeypatch, hour, attempted):
+    """Both sides of `DIGEST_AT`, driven through `_run_events` rather than by calling
+    `_maybe_digest` directly (the direct call is `test_the_digest_runs_once_a_day_after_seven_thirty`).
+    The loop hands `_maybe_digest` no clock, so the pinned instant IS the morning: at
+    03:00 the pass is never attempted and the row keeps its seeded zeros, at 09:00 it
+    is attempted once and the fault lands there — and the loop calls the digest on
+    every wake either way, which is what makes the attempt, not the calling, the part
+    the clock decides."""
+    from app import assistant_events as ev
+    from app import assistant_loop as L
+    from app import personal_surface as PS
+
+    monkeypatch.setattr(L, "_status", {})
+    monkeypatch.setattr(L, "_digest_day", [""])
+    monkeypatch.setattr(ev, "source_cfg",
+                        lambda name: {"enabled": False, "poll_seconds": 0.001})
+    monkeypatch.setattr(L, "POLL_FLOOR_S", 0.0)
+    monkeypatch.setattr(L, "EVENTS_WAKE_S", 0.01)
+    monkeypatch.setattr(L, "datetime", _FixedClock(_local_time(hour)))
+
+    def boom(now):
+        raise RuntimeError("personal store gone")
+
+    monkeypatch.setattr(PS, "deliver_digest", boom)
+
+    attempts = {"n": 0}
+    real = L._maybe_digest
+
+    async def counting(now=None):
+        attempts["n"] += 1
+        return await real(now)
+
+    monkeypatch.setattr(L, "_maybe_digest", counting)
+
+    async def go():
+        task = asyncio.create_task(L._run_events())
+        await asyncio.sleep(0.25)
+        st = L.status()
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        return st
+
+    st = asyncio.run(go())
+    assert attempts["n"] >= 2, "the loop calls the digest on every wake, gate or no gate"
+    assert st["digest"]["errors"] == (1 if attempted else 0), (
+        f"a pinned local hour of {hour:02d} must "
+        f"{'attempt' if attempted else 'not attempt'} the digest", st["digest"])
+
+
+def test_a_loop_driven_digest_assertion_pins_the_clock():
+    """This file's header claims nothing in it depends on the wall clock, and the gate
+    runs the suite at whatever hour the round lands — #5095's base probe ran at 00:51,
+    where the node reading the digest row went red on a tree no diff had touched and
+    read green again hours later with nothing changed in between. A node that drives
+    `_run_events` and then asserts on `st["digest"]` can only be trusted if it owns the
+    clock that decides the attempt: either it replaces `_maybe_digest` with its own
+    stub, so the real hour gate is never reached, or it pins the module clock the loop
+    reads (`_FixedClock`). The file's own rule, written where the next node is held to
+    it."""
+    import ast
+    from pathlib import Path
+
+    guard = test_a_loop_driven_digest_assertion_pins_the_clock.__name__
+    src = Path(__file__).read_text()
+    offenders = []
+    for node in ast.parse(src).body:
+        if not isinstance(node, ast.FunctionDef) or not node.name.startswith("test_"):
+            continue
+        if node.name == guard:
+            continue                      # this node names the markers; it is no subject
+        body = ast.get_source_segment(src, node) or ""
+        if ("_run_events" not in body or '"digest"]' not in body
+                or "= L._maybe_digest" not in body):
+            continue
+        if 'L, "datetime"' not in body:
+            offenders.append(node.name)
+    assert offenders == [], (
+        "these nodes assert on the digest row of a loop-driven pass that runs the real "
+        "`_maybe_digest`, which decides whether to attempt anything from the clock it "
+        "reads: pin `assistant_loop.datetime` (see `_FixedClock`) or stub "
+        f"`_maybe_digest` outright, or the node is green at 09:00 and red at 03:00 for "
+        f"a reason no diff caused: {offenders}")
 
 
 def test_start_spawns_exactly_the_reminders_and_events_tasks(monkeypatch):
