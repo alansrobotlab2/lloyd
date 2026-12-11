@@ -9544,12 +9544,23 @@ def test_the_family_count_command_prints_and_names_the_set_it_counts():
         assert _run(cmd), f"a proving command prints nothing: {cmd}"
 
 
-#: The docs #2329 reworded, and the recovery-command shape they now name. A
-#: fixed historical set, typed here rather than harvested from the docs: a node that
-#: read the commands out of the prose it is grading would pass on docs that named
-#: none, which is exactly the state the round started in.
+#: The docs #2329 reworded. They are read for the recovery *shapes* they offer — the
+#: `<rev>^:architecture/…` commands a reader would actually type — and never for the
+#: list of docs those shapes are for. A node that graded the commands against a roster
+#: it typed itself proved the route only for the docs it thought of; the roster is
+#: harvested from the corpus's own retired set instead (#5102), and the commands are
+#: floored at three so a doc that stopped naming a way back is a red test rather than
+#: an empty green loop.
 RECOVERY_DOCS = ("autonomy-jobs.md", "arch-review.md", "index.md")
 RECOVERY_CMD = re.compile(r"`git show ([0-9a-f]{7,40})\^:(architecture/[^`]*)`")
+
+#: The retired set the roster comes from: the doc names
+#: `architecture/index.md`'s Retired section puts in backticks. The heading is matched
+#: whole so a `Retired` string appearing as some other heading on the page cannot feed
+#: the probe a doc nobody retired.
+RETIRED_SECTION = re.compile(r"^## Retired \(in git history alone\)\n(.*?)^## ",
+                             re.MULTILINE | re.DOTALL)
+RETIRED_DOC = re.compile(r"`([a-z0-9][a-z0-9-]*)`")
 
 
 def _git_lines(*args: str) -> list[str]:
@@ -9559,53 +9570,257 @@ def _git_lines(*args: str) -> list[str]:
     return [ln.strip() for ln in out.stdout.splitlines() if ln.strip()]
 
 
-def test_every_archive_recovery_command_the_docs_name_resolves():
-    """#2329 clause 5. Each of the #2329 docs now tells a reader how to get a
-    retired doc back, and a recovery command that does not resolve is a second dead
-    pointer wearing the clothes of a fix — the failure this whole item exists to
-    close, since the sentence it replaced pointed at a directory that is not in the
-    tree.
+def _is_commit_name(token: str) -> bool:
+    """True for a backticked token that names a commit rather than a doc.
 
-    So every backticked `git show <rev>^:architecture/…` those docs carry is
-    run, not admired. A `<slug>` template is expanded over the roster git itself
-    records for that retirement — the copies tracked at that commit's parent for
-    the `.archive/` one, the files that commit deleted from `architecture/` for the
-    other — so the check proves the command works for every doc it is offered for,
-    not just for the one name someone happened to try.
+    The Retired section cites the deletions by sha in the same backticks it uses for
+    doc names, so an 8-hex token is dropped only when git itself calls it a commit: a
+    doc whose slug happens to be all hex is a doc, and quietly dropping it is the same
+    silent exclusion the hand-derived rosters committed.
     """
-    found: dict[tuple[str, str], None] = {}
-    for slug in RECOVERY_DOCS:
-        found.update({m: None for m in RECOVERY_CMD.findall(_text(slug))})
-    assert len(found) >= 3, (
-        f"only {len(found)} recovery command(s) named across {RECOVERY_DOCS}; the "
+    if not re.fullmatch(r"[0-9a-f]{7,40}", token):
+        return False
+    probe = subprocess.run(["git", "-C", str(ROOT), "cat-file", "-t", token],
+                           capture_output=True, text=True)
+    return probe.returncode == 0 and probe.stdout.strip() == "commit"
+
+
+def _retired_section(text: str) -> str:
+    """The body of the `## Retired (in git history alone)` section of `text`.
+
+    An absent section is a hard stop rather than an empty string: the retired set is
+    the denominator of the recovery probe, and a check whose input went missing reads
+    exactly like a corpus with nothing left to recover.
+    """
+    m = RETIRED_SECTION.search(text)
+    assert m, ("architecture/index.md has no `## Retired (in git history alone)` "
+               "section, so the retired set the recovery probe runs over is missing "
+               "rather than merely small")
+    return m.group(1)
+
+
+def _retired_docs(text: str) -> list[str]:
+    """The corpus's own retired set: every doc name `text` backticks inside
+    `## Retired (in git history alone)`, in the order the page lists them, minus the
+    shas it cites for the deletions.
+
+    This is the denominator the recovery probe runs over. Deriving it from git instead
+    — the copies one commit still tracked, the files another commit deleted — can only
+    ever name the retirements those two commits made, so a doc retired afterwards was
+    skipped by a green test rather than caught by a red one (#5102).
+    """
+    body = _retired_section(text)
+    docs = [t for t in RETIRED_DOC.findall(body) if not _is_commit_name(t)]
+    assert docs, f"the Retired section backticks no doc name at all: {body[:160]!r}"
+    dupes = sorted({d for d in docs if docs.count(d) > 1})
+    assert not dupes, (f"the Retired section lists {dupes} more than once, so counting "
+                       "it stops telling the probe how many docs are retired")
+    return docs
+
+
+def _recovery_corpus() -> set[tuple[str, str]]:
+    """Every backticked `git show <sha>^:architecture/…` the #2329 docs carry."""
+    return {cmd for slug in RECOVERY_DOCS
+            for cmd in RECOVERY_CMD.findall(_text(slug))}
+
+
+def _recovery_probe(slug: str,
+                    corpus: set[tuple[str, str]]) -> tuple[list[str], list[str]]:
+    """Run every command in `corpus` that is addressed to `slug`; return what worked
+    and what was tried, both as runnable command strings.
+
+    A command is addressed to `slug` when it carries the `<slug>` template, or when it
+    is a literal naming this one doc — `recall-research-2026-09-24` comes back only
+    from its own `4a6cdd54^` clause, which no template reaches. Nothing here invents a
+    shape the docs do not offer: the roster, not the command list, decides who gets
+    probed, which is what makes a newly retired doc arrive here unprompted.
+    """
+    resolved: list[str] = []
+    tried: list[str] = []
+    for sha, path in sorted(corpus):
+        if "<slug>" in path:
+            target = path.replace("<slug>", slug)
+        elif Path(path).stem == slug:
+            target = path
+        else:
+            continue
+        cmd = f"git show {sha}^:{target}"
+        tried.append(cmd)
+        probe = subprocess.run(["git", "cat-file", "-e", f"{sha}^:{target}"],
+                               cwd=ROOT, capture_output=True)
+        if probe.returncode == 0:
+            resolved.append(cmd)
+    return resolved, tried
+
+
+def _unrecoverable_retired(docs: list[str],
+                           corpus: set[tuple[str, str]]) -> dict[str, list[str]]:
+    """The retired docs no offered command can recover, each mapped to what was tried.
+
+    This is the resolver node's whole predicate, factored out so the fail-demo can
+    drive the same code the node asserts empty instead of a paraphrase of it.
+    """
+    out: dict[str, list[str]] = {}
+    for slug in docs:
+        resolved, tried = _recovery_probe(slug, corpus)
+        if not resolved:
+            out[slug] = tried
+    return out
+
+
+def test_every_archive_recovery_command_the_docs_name_resolves():
+    """#2329 clause 5, with the roster fixed for #5102. The #2329 docs tell a reader
+    how to get a retired doc back, and a recovery command that does not resolve is a
+    dead pointer wearing the clothes of a fix — the failure that item exists to close,
+    since the sentence it replaced pointed at a directory that is not in the tree.
+
+    Every route the corpus offers is run, not admired, and the set it is run for is
+    the corpus's own retired set: the doc names `architecture/index.md`'s Retired
+    section backticks. It used to be two rosters derived from the two commits the
+    sentences name — the five copies tracked at `f80c9d00^` and the eleven files
+    `b94be171` deleted — so the graded property was "resolves for the sixteen docs the
+    test thought of" while the same page lists eighteen as retired. The two outside
+    those rosters are the shapes of hole: `gpu-power-limit-persist` is in neither one
+    yet answers to the blanket `b94be171` route the corpus offers for the fold, and
+    `recall-research-2026-09-24`, retired on 2026-09-27, is not in the tree at
+    `b94be171^` at all and comes back only from the `4a6cdd54^` clause written for it.
+
+    A doc counts as recoverable when at least ONE offered shape resolves, not at every
+    shape: `engines` survives only as the `.archive/` copy at `f80c9d00^` and is absent
+    from `b94be171^`, so "every offered rev" would fail on a doc one typed command
+    away from readable.
+    """
+    corpus = _recovery_corpus()
+    assert len(corpus) >= 3, (
+        f"only {len(corpus)} recovery command(s) named across {RECOVERY_DOCS}; the "
         "docs are supposed to name a way back for each retirement, so a thin "
         "harvest means the pointers went away rather than getting fixed")
-    archive_roster = [Path(p).stem for p in
-                      _git_lines("ls-tree", "--name-only", "f80c9d00^",
-                                 "architecture/.archive/")]
-    # Stems, not paths: a doc offers the command as
-    # `git show b94be171^:architecture/<slug>.md`, so the thing being substituted
-    # into `<slug>` is the doc name with its directory and extension already taken
-    # off — which is also how the Retired section lists the same eleven.
-    deleted_roster = [Path(ln.split("\t")[1]).stem for ln in
-                      _git_lines("show", "--name-status", "--format=", "b94be171")
-                      if ln.startswith("D\tarchitecture/")]
-    assert len(archive_roster) == 5, archive_roster
-    assert len(deleted_roster) == 11, deleted_roster
-    for sha, path in found:
+    # A literal command names one doc and promises that doc, so unlike a template it
+    # has no case where it merely does not apply: it resolves or the pointer is dead.
+    for sha, path in sorted(corpus):
+        if "<slug>" in path:
+            continue
+        probe = subprocess.run(["git", "cat-file", "-e", f"{sha}^:{path}"],
+                               cwd=ROOT, capture_output=True)
+        assert probe.returncode == 0, (
+            f"a doc names `git show {sha}^:{path}` and it does not resolve: "
+            f"{probe.stderr.decode().strip() or 'no such path at that rev'}")
+    docs = _retired_docs(_text("index.md"))
+    # The per-doc rule is >=1 shape, so a template that resolves for NOTHING needs its
+    # own floor: without it a whole offer going dead is caught only for the docs that
+    # have no other route, and arch-review.md's clause sending "the twelve retired on
+    # 2026-09-11" to `b94be171^` would be graded by a command nobody ran. Measured at
+    # this filing the plain shape answers for twelve docs and the `.archive/` one for
+    # five, which is the arithmetic that page states.
+    for sha, path in sorted(corpus):
         if "<slug>" not in path:
-            targets = [path]
-        elif ".archive/" in path:
-            targets = [path.replace("<slug>", s) for s in archive_roster]
-        else:
-            targets = [path.replace("<slug>", s) for s in deleted_roster]
-        for target in targets:
-            probe = subprocess.run(
-                ["git", "cat-file", "-e", f"{sha}^:{target}"],
-                cwd=ROOT, capture_output=True)
-            assert probe.returncode == 0, (
-                f"a doc names `git show {sha}^:{target}` and it does not resolve: "
-                f"{probe.stderr.strip() or 'no such path at that rev'}")
+            continue
+        hits = [d for d in docs if _recovery_probe(d, {(sha, path)})[0]]
+        assert hits, (
+            f"no retired doc resolves at the shape `git show {sha}^:{path}` that a doc "
+            "offers, so that whole template is a dead route, not a route that stops "
+            "applying to some docs")
+    unrecoverable = _unrecoverable_retired(docs, corpus)
+    detail = []
+    for doc, tried in sorted(unrecoverable.items()):
+        attempted = (" and ".join(tried) if tried
+                     else "nothing: no command in the corpus addresses it at all")
+        detail.append(f"{doc} — tried {attempted}")
+    assert not unrecoverable, (
+        "the Retired section lists docs no offered command recovers: "
+        + "; ".join(detail))
+
+
+def test_the_recovery_roster_is_the_retired_section_and_not_a_typed_list():
+    """#5102 clauses 1, 3 and 4: the probed set is what the page says, not what a
+    Python constant happens to hold.
+
+    Three things have to hold or a future retirement is skipped in green. The roster is
+    harvested from the Retired section (clause 1) — never typed — so the two docs no
+    roster derived from a commit's file list could produce are in it, and this is where
+    they are named (clause 3). And the fixed-length pins that used to sit in front of
+    the probe — a five and an eleven — are gone from this file, because they made
+    "add a retired doc" mean "edit a Python constant", which is the anti-growth half of
+    clause 4. They are searched for from split literals so this check cannot hold the
+    strings it forbids.
+    """
+    docs = _retired_docs(_text("index.md"))
+    # A floor, not an equality: a retirement added tomorrow has to reach the probe
+    # without touching a number here, so the direction that must stay red is shrinkage
+    # — a retired doc dropping out of the set the probe is run for.
+    assert len(docs) >= 18, (
+        f"the Retired section yields {len(docs)} docs against the eighteen it lists at "
+        f"#5102's filing; the probe's coverage shrinks with it: {docs}")
+    unrosterable = {"gpu-power-limit-persist", "recall-research-2026-09-24"}
+    missing = sorted(unrosterable - set(docs))
+    assert not missing, (
+        f"{missing} is named as retired in `architecture/index.md` but is not in the "
+        "harvested roster, so the recovery probe never runs for it — the exact "
+        "exclusion #5102 files, since neither commit-derived roster can produce it")
+    # The section cites its deletions by sha, backticked exactly as plainly as the doc
+    # names are, so the raw harvest holds them and the roster must not. The first
+    # assert is what keeps the second from grading an empty exclusion.
+    raw = set(RETIRED_DOC.findall(_retired_section(_text("index.md"))))
+    cited_shas = {"b94be171", "4a6cdd54"}
+    assert cited_shas <= raw, (
+        f"the Retired section no longer backticks the deletion commits it names "
+        f"({sorted(raw)}), so the sha filter below would be excluding nothing and the "
+        "roster's shape would be an accident of the page rather than a decision")
+    assert not (cited_shas & set(docs)), (
+        f"a cited commit sha reached the retired-doc roster: {sorted(cited_shas & set(docs))}, "
+        "so the probe is handed a sha where it expects a doc name")
+    src = Path(__file__).resolve().read_text(encoding="utf-8")
+    for gone in ("archive_" + "roster", "deleted_" + "roster"):
+        assert gone not in src, (
+            f"the derived roster {gone} is back in this file, and with it the "
+            "fixed-length pins #5102 clause 4 refuses: a new retirement would have to "
+            "edit a Python constant here to stay green")
+
+
+def test_the_recovery_probe_reports_a_doc_or_rev_that_resolves_nowhere():
+    """#5102 clause 5: the resolver node can still fail, and this shows it on text and
+    on revisions this file writes rather than on a promise.
+
+    A canary doc is appended to the real retired set and driven through the same
+    function the resolver node asserts empty, so the report names it and nothing else;
+    then two bogus slug/rev pairs, one of them the live case #5102 measured — the
+    blanket route offered for a doc that post-dates the rev — are shown reported
+    unrecoverable. The last two probes are the reason the rule is "at least one shape"
+    and not "every shape": `engines` answers only to the `.archive/` copy.
+    """
+    corpus = _recovery_corpus()
+    docs = _retired_docs(_text("index.md"))
+    canary = "recovery-probe-canary-doc"
+    assert canary not in docs, (
+        f"the canary {canary} appeared in the retired set, so the demo below would be "
+        "grading a real retirement rather than a planted one")
+    reported = _unrecoverable_retired([*docs, canary], corpus)
+    assert list(reported) == [canary], (
+        f"the probe reported {reported} for the real retired set plus one planted doc: "
+        "either a real retirement is now unrecoverable, or the planted doc resolved "
+        "somewhere and the node cannot fail")
+    assert reported[canary], (
+        f"{canary} was reported unrecoverable without naming a command it tried, so a "
+        "failure would tell a reader nothing to fix")
+    # The live case: the blanket route offered for a doc that post-dates the rev.
+    late = {("b94be171", "architecture/<slug>.md")}
+    resolved, tried = _recovery_probe("recall-research-2026-09-24", late)
+    assert not resolved, (
+        f"`recall-research-2026-09-24` resolved at {resolved}, which the retirement "
+        "history contradicts: it was added on 2026-09-24, after b94be171")
+    assert tried == ["git show b94be171^:architecture/recall-research-2026-09-24.md"], tried
+    assert _recovery_probe("recall-research-2026-09-24",
+                           {("4a6cdd54", "architecture/recall-research-2026-09-24.md")})[0], (
+        "its own clause does not reach it either, so the resolver node passing for it "
+        "is a bug in the probe rather than a recovered doc")
+    # >=1 shape, not all of them: the folded doc that only ever lived in `.archive/`.
+    assert not _recovery_probe("engines", late)[0], (
+        "`engines` resolves at the plain b94be171^ shape after all, so the >=1 rule "
+        "below is guarding a case that no longer exists and should be re-measured")
+    assert _recovery_probe("engines",
+                           {("f80c9d00", "architecture/.archive/<slug>.md")})[0], (
+        "`engines` no longer comes back from the .archive/ copy either, so it is a "
+        "doc with no route at all and the resolver node should be red, not this demo")
 
 
 def test_the_reworded_docs_gain_no_unresolvable_path_citation():
