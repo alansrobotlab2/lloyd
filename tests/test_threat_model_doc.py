@@ -25,6 +25,24 @@ resolvable. So the ladder's own table is now an input:
 row set from `architecture/authority-surfaces.md` instead of a hand-kept list,
 because a second definition of a set is wrong within a week.
 
+Since #5092 the derivation reaches a third source, because the ladder cannot see
+every guard. Three armed content deciders (`agent_mcp/_secret_scrub.py`,
+`agent_mcp/_fetched_content.py`, `agent_mcp/_vault_write_scan.py`) crossed seams
+this map models, were credited by no row of it, and named nothing in the ladder
+either — they documented themselves into `harness.md`, `tools.md` and
+`guard-coverage.md` instead. A node that reads the ladder can only catch a map
+that ignores the ladder. So
+`test_every_armed_content_guard_the_config_knows_is_credited_by_the_map` derives
+its candidate set from the file a guard must be written down in to run at all,
+`config.yaml`'s `harness:` gates, and asks the map the same question of each. The
+general form: **a guard's own inventory is not the source of truth about which
+guards exist — its activation site is**, because the guard runs where its gate is
+armed and nowhere else. And since a derived check inherits the vacuity failure it
+was written to end, both of its floors are shown refusing an empty input in
+`test_the_ladder_overlap_extractor_is_shown_able_to_fail`, and the one config
+reader the file cannot vouch for alone is checked against the three guards' own
+call-time readers in `test_the_config_derivation_and_each_guard_s_own_reader_agree`.
+
 What is deliberately NOT pinned here, and why:
 
   * **Whether a cited control resolves on disk.** `architecture/threat-model.md`
@@ -35,7 +53,11 @@ What is deliberately NOT pinned here, and why:
     week — the failure `architecture/authority-surfaces.md` §"Where one rule is
     spelled more than once" exists to record. This file asks only whether a
     control CELL has the shape of a citation; the sibling file asks whether that
-    citation is true.
+    citation is true. One asymmetry is worth the duplication though, and #4045's
+    lesson is why: the credit test in #5092's node compares a *derived* path, so
+    the string it looks for is one it has already proved exists — a Control cell
+    naming `agent_mcp/_secret_scrub_zzz.py` is not a credit, and that edge is
+    exercised rather than asserted elsewhere.
   * **Whether a `#NNNN` control's backlog item is still open.** Liveness is
     vault state a person changes by closing things. A suite node that goes red
     because a human closed an item is not pinning the doc, it is holding the
@@ -765,6 +787,23 @@ def test_the_ladder_overlap_extractor_is_shown_able_to_fail():
         "section's own prose, where any module named in a paragraph would count "
         "as a seam being named")
 
+    # #5092's lesson, one level down: a DERIVED instrument can go as empty as the
+    # id set did, and a credit surface wide enough to contain every name credits
+    # every name. Both halves of `test_every_armed_content_guard_the_config_knows_is_credited_by_the_map`
+    # are handed their own nothing here and must refuse it.
+    with pytest.raises(AssertionError):
+        _require_candidates([])
+    assert guard_candidates()[0], (
+        "the real config yields no armed candidate, so the floor above is the only "
+        "thing standing between this file and a green over an unread map")
+    wide = real + "\n".join(
+        f"| B9{i} | x | y | `app/harness/{key}.py` `agent_mcp/_{key}.py` | z |"
+        for i, (key, _mod, _gate) in enumerate(guard_candidates()[0]))
+    assert uncited_armed_guards(guard_candidates()[0], map_text=wide) == [], (
+        "the credit test is not containment over the two tables, so a probe naming "
+        "every candidate cannot make it pass and the real assert reads something "
+        "else")
+
 
 # --------------------------------------------------------------------------- #
 # 4. the credential-escape rows name the control that acts on the bytes (#4047)
@@ -887,3 +926,458 @@ def test_the_credential_edits_stayed_inside_their_cells():
         assert cells[_CAPABILITY].startswith("A ") and cells[_CONTROL], (
             f"{rid} no longer parses as a four-column row, so the edit spilled out "
             "of its cell")
+
+
+# --------------------------------------------------------------------------- #
+# 5. the armed content guards the config knows about, and the map must credit (#5092)
+# --------------------------------------------------------------------------- #
+
+#: The three guards #5092 found armed on a seam this map already models and
+#: credited by neither the threat row over it nor the boundary row owning the
+#: crossing. `(threat row, boundary row, module, what that cell already credited)`.
+#: The fourth field is the anti-replacement pin: adding a decider to a Control cell
+#: is the fix, deleting the one that was already there is not, and a row whose
+#: control had become the new module alone would read as an improvement.
+ARMED_GUARD_ROWS = (
+    ("T-06", "B7", "agent_mcp/_vault_write_scan.py", "agent_mcp/vault.py:1967"),
+    ("T-15", "B1", "agent_mcp/_fetched_content.py", "agent_mcp/_injection_probe.py"),
+    ("T-16", "B5", "agent_mcp/_secret_scrub.py", "agent_mcp/_injection_probe.py"),
+)
+
+#: The Boundaries rows owing the same names in their authority column, with the
+#: phrase each cell carried before this item. The claim being added is that a
+#: second decider exists on the crossing, not that the first never did, so the old
+#: phrase has to survive the edit. B5 already named both guards when the item was
+#: filed (its half of the fix landed in the arch-review commit that filed it), so
+#: it has no prior to preserve and is here because an authority cell that drifts
+#: back to prose is the same blindness from the other end.
+ARMED_GUARD_BOUNDARIES = (
+    ("B1", ("agent_mcp/_fetched_content.py",), "destination table"),
+    ("B5", ("agent_mcp/_secret_scrub.py",
+            "agent_mcp/_fetched_content.py"), None),
+    ("B7", ("agent_mcp/_vault_write_scan.py",), "one constant, three lanes"),
+)
+
+#: Boundaries columns in the order the table header declares them (id, Seam, What
+#: crosses, Who authorizes, Chokepoint). Naming a module in the Chokepoint column
+#: says the crossing runs through it; naming it in `_AUTHORIZES` says it decides.
+#: The node below reads `_AUTHORIZES`, and its probe row proves the two columns are
+#: still different cells.
+_SEAM, _CROSSES, _AUTHORIZES = 0, 1, 2
+
+#: The live source of a guard's mode. `app/config.py` boot-validates exactly ONE of
+#: the three gates this item is about (`harness.vault_write_scan.mode`); the other
+#: two are read at call time inside their own modules with code defaults. So the
+#: candidate set is derived from the file all three are actually armed in —
+#: `config.yaml`'s own `harness:` block — and not from the boot validator, which
+#: would silently exclude two of the three guards on the day it was written.
+CONFIG = ROOT / "config.yaml"
+
+#: The leaves that switch a guard on. `enabled: true` and `mode: <not off>` are the
+#: two spellings the clause names. `strip_smuggled` is the third because it is
+#: `agent_mcp/_fetched_content.py`'s kill switch — its `strip_enabled` reads that
+#: leaf and no other — so a candidate rule confined to `enabled`/`mode` would stay
+#: blind to the very guard this item is about, which is the blindness in miniature
+#: the node exists to end. Two `harness:` keys whose modules exist are excluded by
+#: this vocabulary and fail the semantic test on their own merits too:
+#: `agent_mcp/_edit_diagnostics.py` carries only language toggles (`python`,
+#: `typescript`, `blast_radius`) and reports pyflakes findings on the bytes the turn
+#: just wrote, and `app/harness/mcp_pool.py` carries `per_tool_timeouts` and decides
+#: a timeout, reading no text at all.
+GUARD_GATE_LEAVES = ("enabled", "mode", "strip_smuggled")
+
+#: Armed candidates that judge no inbound text, so a Control cell of this map is
+#: not the place a reader would look for them. An exemption is a claim, not an
+#: escape hatch: it has to carry a reason, it has to name a key the derivation
+#: really produced (a stale exemption is how a node stops reading a guard), and it
+#: may never name one of `ARMED_GUARD_ROWS`' three guards —
+#: `exemption_overrides_a_credited_guard` is the predicate that says so.
+GUARD_CREDIT_EXEMPTIONS: dict[str, str] = {
+    "runaway_repetition": (
+        "app/harness/runaway_repetition.py reads the turn's OWN streamed reply to "
+        "catch a degenerate loop; it judges the model's output, not inbound text, "
+        "so no seam of this map crosses it"),
+    "change_ledger": (
+        "agent_mcp/_change_ledger.py records which files a turn wrote beside their "
+        "pre-images; that is write accounting on the B7 crossing, not a verdict on "
+        "any text crossing it"),
+}
+
+_KEY_LINE = re.compile(r"^  (?P<key>[a-z0-9_]+):\s*(?P<rest>.*)$")
+_LEAF_LINE = re.compile(r"^    (?P<leaf>[a-z0-9_]+):\s*(?P<val>.*?)\s*$")
+
+
+def harness_gates(text: str | None = None) -> dict[str, dict[str, str]]:
+    """`harness:` key -> its immediate leaves, read from `config.yaml`.
+
+    Comments and blank lines are dropped; a key with no sub-keys maps to `{}`. Only
+    two-space keys and four-space leaves are read, which is the block's style — and
+    the floor assert in `test_every_armed_content_guard_the_config_knows_is_credited_by_the_map`
+    names this item's three guards, so a rewrite that re-spelled them (an inline
+    flow mapping, a deeper indent) reddens the node instead of quietly dropping the
+    guards from the candidate set.
+    """
+    lines = ((CONFIG.read_text(encoding="utf-8") if text is None else text)
+             .splitlines())
+    starts = [i for i, l in enumerate(lines) if l.startswith("harness:")]
+    assert starts, "config.yaml carries no `harness:` block, so no gate has a source"
+    out: dict[str, dict[str, str]] = {}
+    cur: str | None = None
+    for line in lines[starts[0] + 1:]:
+        if line.strip() and not line.startswith((" ", "\t")):
+            break
+        if line.lstrip().startswith("#"):
+            continue
+        m = _KEY_LINE.match(line)
+        if m:
+            cur = m["key"]
+            out.setdefault(cur, {})
+            continue
+        m = _LEAF_LINE.match(line)
+        if m and cur is not None:
+            out[cur].setdefault(m["leaf"], m["val"])
+    assert len(out) >= 30, (
+        f"the `harness:` block parsed to {len(out)} keys; the live block has more, "
+        "so the parser stopped early and an unread key is an uncheckable guard")
+    return out
+
+
+def _gate_is_armed(leaves: dict[str, str]) -> list[str]:
+    """Which of `GUARD_GATE_LEAVES` this block has switched on, as `leaf=value`.
+
+    Both edges are exercised in
+    `test_the_armed_guard_instrument_is_shown_able_to_fail`: `mode: off` and
+    `enabled: false` are unarmed, and so is a block whose only leaves are tuning
+    values — which is the same answer, reached because no gate leaf is present.
+    """
+    on = []
+    for leaf in GUARD_GATE_LEAVES:
+        raw = leaves.get(leaf)
+        if raw is None:
+            continue
+        value = raw.strip().strip("'\"").lower()
+        if leaf == "mode":
+            if value and value != "off":
+                on.append(f"{leaf}={value}")
+        elif value == "true":
+            on.append(f"{leaf}={value}")
+    return on
+
+
+def guard_candidates(gates: dict[str, dict[str, str]] | None = None,
+                     root: Path = ROOT):
+    """`(armed, unarmed, gateless)` from the config's own gate keys.
+
+    A key is a candidate only where a module exists for it at `agent_mcp/_<key>.py`
+    or `app/harness/<key>.py`, checked against the tree the test is running in. That
+    existence check is the #4045 half of the instrument: a key naming no module
+    lands in `gateless` and can never become a candidate, so an invented config key
+    neither manufactures a finding nor hides one.
+    """
+    gates = harness_gates() if gates is None else gates
+    armed, unarmed, gateless = [], [], []
+    for key, leaves in gates.items():
+        mods = [p for p in (f"agent_mcp/_{key}.py", f"app/harness/{key}.py")
+                if (root / p).exists()]
+        assert len(mods) < 2, (
+            f"harness.{key} has a module at BOTH {' and '.join(mods)}; the "
+            "derivation picks the first and would credit the wrong file")
+        gate = _gate_is_armed(leaves)
+        if not mods:
+            if gate:
+                gateless.append(key)
+            continue
+        (armed if gate else unarmed).append((key, mods[0], gate))
+    return armed, unarmed, gateless
+
+
+def exemption_overrides_a_credited_guard(exemptions: dict[str, str]) -> list[str]:
+    """Exemption keys naming a guard clause 1 requires the map to credit.
+
+    Non-empty here means someone exempted a guard this item is about, which is the
+    credit dodging back into a comment. Kept as a function, not an inline assert, so
+    the vacuity node can hand it a leaky table and watch it object.
+    """
+    guards = {mod.rsplit("/", 1)[-1][:-len(".py")].lstrip("_")
+              for _tid, _bid, mod, _prior in ARMED_GUARD_ROWS}
+    return sorted(k for k in exemptions if k in guards)
+
+
+def uncited_armed_guards(armed, exemptions: dict[str, str] | None = None,
+                         map_text: str | None = None) -> list[tuple[str, str, str]]:
+    """Armed candidates the map credits nowhere, as `(key, module, gate)`.
+
+    Credited means the candidate's own module path appears in the Boundaries or
+    Threats rows — the same containment standard the ladder-overlap node applies,
+    and the reason a near-miss name in a Control cell is not a credit: the string
+    that has to appear is the one the derivation checked exists on disk.
+    """
+    armed = guard_candidates()[0] if armed is None else armed
+    exemptions = GUARD_CREDIT_EXEMPTIONS if exemptions is None else exemptions
+    cited = map_citation_text() if map_text is None else map_text
+    return [(key, mod, ", ".join(gate)) for key, mod, gate in armed
+            if key not in exemptions and mod not in cited]
+
+
+def test_the_three_armed_content_guards_are_credited_by_their_own_rows():
+    """Clauses 1 and 2: the row that owns the crossing names the guard that decides.
+
+    #5024, #5026 and #5034 each shipped an armed decider on a seam this map already
+    models, and documented themselves into `guard-coverage.md`, `harness.md` and
+    `tools.md` instead of the map — so T-06, T-15 and T-16 still answered their
+    threat with the recorder that predates the guard (`vault.py:1967`,
+    `_injection_probe.py:121`, `_injection_probe.py:52`), and B1's and B7's authority
+    cells still said the crossing is authorized by the path check and the sender. A
+    reader ranking threats over B1, B5 or B7 saw only the recorders, which is the
+    error #4046 exists to refuse, one guard per seam.
+
+    Rows are addressed by id, never by line, because the line numbers in this doc
+    move under it — the reason `_DOC_LINES` and `scripts/automod/chrome_dist.py`'s
+    three citations exist at all.
+    """
+    by_id = dict(threat_rows())
+    for tid, bid, mod, prior in ARMED_GUARD_ROWS:
+        assert tid in by_id, (
+            f"{tid} is gone from the Threats table; this item filed it as the row "
+            f"that answers {mod}, and a retired row retires that obligation")
+        cells = by_id[tid]
+        assert cells[0] == bid, (
+            f"{tid} now sits on {cells[0]!r}, not {bid} — the guard below answers "
+            "the crossing that row names, so the pairing is the claim")
+        control = cells[_CONTROL]
+        assert mod in control, (
+            f"{tid} answers a threat over {bid} while its Control cell credits "
+            f"{prior!r} only: {mod} is armed on that crossing and the row still "
+            "names the recorder that was there before it. Name the decider, as "
+            "#4046 did for the bind and the effect ledger")
+        assert prior in control, (
+            f"{tid} gained {mod} by deleting {prior!r}, which is a swap, not a "
+            "credit — both deciders run on that crossing")
+
+    probe = ("| T-97 | B7 | T | a capability comfortably over the length this "
+             "file's shape rule demands for a threat | "
+             "`agent_mcp/vault.py:1967` |\n")
+    probe_control = _rows(probe, "T-")[0][1][_CONTROL]
+    assert "agent_mcp/vault.py:1967" in probe_control and \
+        "agent_mcp/_vault_write_scan.py" not in probe_control, (
+        "the probe row no longer separates the two spans, so the assert above "
+        "cannot be shown to refuse a cell that omits the guard")
+
+
+def test_each_boundary_row_names_the_content_guard_that_owns_its_crossing():
+    """Clause 2's other table: the authority column, read by row id.
+
+    The Boundaries preamble makes a seam a boundary because something crosses it
+    WITH authority, and asks who grants it. Where an armed decider rewrites or
+    refuses the crossing's text, "the model's judgement" is a wrong answer however
+    well-meant, and B1 and B7 both gave it. Line numbers are not used because a
+    rewriter moves them the day it lands; the row id is the address this table
+    gives itself.
+    """
+    by_id = dict(_rows(_section(_text(), BOUNDARIES), "B"))
+    assert by_id, "the Boundaries table parsed to zero rows"
+    for bid, mods, prior in ARMED_GUARD_BOUNDARIES:
+        assert bid in by_id, (
+            f"{bid} is gone from the Boundaries table, and with it the crossing "
+            f"{', '.join(mods)} decides")
+        authority = by_id[bid][_AUTHORIZES]
+        for mod in mods:
+            assert mod in authority, (
+                f"{bid}'s authority column credits neither of the guards that "
+                f"decide on it: {mod} is absent from {authority!r}. Say who "
+                "authorizes the crossing, and mean the code that refuses it")
+        if prior:
+            assert prior in authority, (
+                f"{bid} lost the phrase {prior!r} while gaining a decider; the "
+                "guard was added to the answer, not substituted for it")
+
+    probe = ("| B98 | a seam nobody has | what crosses it | prose crediting nobody "
+             "| `agent_mcp/_fetched_content.py` |\n")
+    cells = _rows(probe, "B")[0][1]
+    assert len(cells) > _AUTHORIZES and "agent_mcp/_fetched_content.py" not in cells[_AUTHORIZES], (
+        "the probe row's Chokepoint span now reads as an authority claim, so the "
+        "loop above is grading the wrong column and every one of these asserts "
+        "would pass on a map that named the guard only as plumbing")
+
+
+def _require_candidates(armed) -> None:
+    """Refuse an empty candidate set, so a derived check cannot read nothing.
+
+    Kept a function rather than an inline assert so
+    `test_the_threat_model_nodes_are_not_vacuous` can hand it an empty list and
+    watch it object: a derived check whose input went empty reports the doc clean,
+    which is the fourth lesson above one level down — the derivation itself can go
+    as empty as the id set did.
+    """
+    assert armed, (
+        "no `harness:` gate armed a module, so the instrument below is reading an "
+        "empty set — which is exactly how a derived check goes green over a doc "
+        "that credits nothing")
+
+
+def test_every_armed_content_guard_the_config_knows_is_credited_by_the_map():
+    """Clause 3: the second instrument, derived from the gates rather than from a list.
+
+    The ladder-overlap node cannot see this failure at all: its candidate set comes
+    from `architecture/authority-surfaces.md`, and
+    `git grep -n 'secret_scrub|fetched_content|vault_write_scan|TAG|bidi' --
+    architecture/authority-surfaces.md` returns nothing, because #5024, #5026 and
+    #5034 documented themselves into the other architecture pages and never reached
+    the ladder. A node that reads the ladder can only catch a map that ignores the
+    ladder. So this node reads the place a guard HAS to be written down to run — the
+    `harness:` gate that arms it — and asks the map the same question.
+
+    Measured at the head this item was triaged on: 36 keys in the `harness:` block,
+    12 of them naming a module at `agent_mcp/_<key>.py` or `app/harness/<key>.py`,
+    7 of those 12 armed under `GUARD_GATE_LEAVES`. Of the 7, the map credits 5 and
+    the 2 left over are `GUARD_CREDIT_EXEMPTIONS`, each with its reason. None of
+    those five numbers is a constant here; every one is derived on this run.
+    """
+    armed, unarmed, gateless = guard_candidates()
+    _require_candidates(armed)
+    keys = {k for k, _m, _g in armed}
+    for _tid, _bid, mod, _prior in ARMED_GUARD_ROWS:
+        slug = mod.rsplit("/", 1)[-1][:-len(".py")].lstrip("_")
+        assert slug in keys, (
+            f"{mod} is armed in config.yaml but the derivation did not produce it, "
+            "so this node is blind to a guard it was written for — read "
+            "`harness_gates` and `GUARD_GATE_LEAVES` before trusting a green")
+    for key, mod, gate in armed:
+        assert (ROOT / mod).exists(), (
+            f"{mod} came out of the derivation and is not on disk")
+
+    assert exemption_overrides_a_credited_guard(GUARD_CREDIT_EXEMPTIONS) == [], (
+        f"{exemption_overrides_a_credited_guard(GUARD_CREDIT_EXEMPTIONS)} is "
+        "exempted from the map and is also one of this item's three guards, so the "
+        "credit has moved into a comment")
+    for key, why in GUARD_CREDIT_EXEMPTIONS.items():
+        assert key in keys, (
+            f"{key} is exempted but is no longer an armed candidate: a stale "
+            "exemption is how a node stops reading a guard nobody re-listed")
+        assert len(why) > 60, (
+            f"{key}'s exemption reason is {why!r}: an exemption is a claim about "
+            "what the guard judges, not a skip")
+    assert len(GUARD_CREDIT_EXEMPTIONS) < len(armed), (
+        "every armed candidate is exempt, so the assert below grades an empty set")
+    assert gateless, (
+        "no armed `harness:` key failed the module-existence check, so the "
+        "derivation's #4045 edge is no longer exercised by the real config — the "
+        "vacuity node still proves it, but the tree has changed shape")
+
+    uncited = uncited_armed_guards(armed)
+    assert not uncited, (
+        f"{uncited} are armed on a seam and credited by no row of this map's "
+        "Boundaries or Threats tables. Either name the decider on the boundary row "
+        "that owns the crossing and the Control cell of the threat that answers it "
+        "(what #4046 and #5092 did), or add it to GUARD_CREDIT_EXEMPTIONS with a "
+        "reason saying what it judges instead of inbound text — an unarmed guard "
+        "and a guard nobody derived look identical from a green node")
+
+
+def test_the_armed_guard_instrument_is_shown_able_to_fail():
+    """Clause 4: the instrument objects, on text this file writes.
+
+    Five ways the node above could go quietly green, one assert each: a credit
+    removed from the map, a credit replaced by a name that resolves nowhere, a
+    config key that names no module, an exemption aimed at a real guard, and an
+    armed-predicate edge.
+    """
+    armed, _unarmed, _gateless = guard_candidates()
+    real = map_citation_text()
+
+    # (i) delete one guard's two credits and exactly that guard comes back.
+    stripped = real.replace("`agent_mcp/_secret_scrub.py`", "`app/harness/safety.py`")
+    assert stripped != real, (
+        "`agent_mcp/_secret_scrub.py` is no longer a span in the map's tables, so "
+        "this node's premise and the node above's credit are both gone")
+    gone = [k for k, _m, _g in uncited_armed_guards(armed, map_text=stripped)]
+    assert gone == ["secret_scrub"], (
+        f"deleting every `_secret_scrub.py` credit left {gone} uncited; the check "
+        "either reads a string that is not the guard's path or credits the guard "
+        "from somewhere outside the two tables")
+
+    # (ii) a credit that resolves to no file is not a credit (#4045).
+    phantom_span = "`agent_mcp/_secret_scrub_zzz.py`"
+    assert not (ROOT / "agent_mcp/_secret_scrub_zzz.py").exists(), (
+        "the phantom module name this probe needs now exists in the tree")
+    phantom = real.replace("`agent_mcp/_secret_scrub.py`", phantom_span)
+    assert "agent_mcp/_secret_scrub_zzz.py" in phantom
+    assert "secret_scrub" in [k for k, _m, _g in
+                              uncited_armed_guards(armed, map_text=phantom)], (
+        "a Control cell naming a module that exists nowhere passed the credit "
+        "check on containment — the exact failure #4045 records, and the reason "
+        "the string compared here is the derived path and not any path")
+
+    # (iii) an invented config key cannot become a candidate, nor excuse one.
+    gates = harness_gates()
+    gates["no_such_guard_zzz"] = {"enabled": "true"}
+    armed2, _u2, gateless2 = guard_candidates(gates)
+    assert "no_such_guard_zzz" in gateless2, (
+        "a key with an armed gate and no module slipped past the existence check")
+    before = [k for k, _m, _g in armed
+              if k not in GUARD_CREDIT_EXEMPTIONS]
+    after = [k for k, _m, _g in armed2
+             if k not in GUARD_CREDIT_EXEMPTIONS]
+    assert before == after, (
+        f"the phantom key changed the graded set ({before} -> {after}); the "
+        "existence check is filtering real guards, not phantom ones")
+
+    # (iv) an exemption aimed at one of the three guards is refused by name.
+    leaky = dict(GUARD_CREDIT_EXEMPTIONS, secret_scrub="exempted by a comment")
+    assert exemption_overrides_a_credited_guard(leaky) == ["secret_scrub"], (
+        "the exemption predicate no longer catches a guard being exempted, so a "
+        "next round can retire this item's credit by editing one dict")
+    assert uncited_armed_guards(armed, exemptions={}) != uncited_armed_guards(armed), (
+        "clearing the exemptions changed nothing, so the exemptions were never "
+        "doing any work and the two unarmed-by-trade guards are credited already")
+
+    # (v) both edges of the armed predicate.
+    assert _gate_is_armed({"mode": "off"}) == [], (
+        "`mode: off` now reads as armed, so the candidate set would demand the map "
+        "credit a disarmed guard")
+    assert _gate_is_armed({"enabled": "false"}) == []
+    assert _gate_is_armed({"mode": "refuse"}) == ["mode=refuse"]
+    assert _gate_is_armed({"strip_smuggled": "true"}) == ["strip_smuggled=true"]
+    assert _gate_is_armed({"python": "true", "max_lines": "30"}) == [], (
+        "a tuning-only block now reads as an armed gate, which is how the "
+        "candidate set fills up with machinery that decides nothing about text")
+
+
+#: Each guard's own call-time gate reader, as `(harness key, module, function,
+#: mode-style reader)`. #5024 and #5026 read their flag inside their own module at
+#: call time with a code default, so nothing validates the spelling against
+#: `config.yaml` at boot — only `harness.vault_write_scan.mode` is boot-validated
+#: (`app/config.py::validate_guard_modes`). Two processes therefore read one gate:
+#: the MCP process asks its module, pytest parses the file. That is a seam, and this
+#: is the node that crosses it.
+_GUARD_SELF_READERS = (
+    ("vault_write_scan", "agent_mcp._vault_write_scan", "mode", True),
+    ("secret_scrub", "agent_mcp._secret_scrub", "enabled", False),
+    ("fetched_content", "agent_mcp._fetched_content", "strip_enabled", False),
+)
+
+
+def test_the_config_derivation_and_each_guard_s_own_reader_agree():
+    """The seam the derived node rests on: one gate, read by two readers.
+
+    `uncited_armed_guards` decides what the map OWES by parsing `config.yaml`, while
+    the guard itself decides whether to act by calling its own reader in the MCP
+    process. A renamed leaf splits them silently: the guard would run (or stop
+    running) and the map's obligation would move the other way, with nothing
+    reporting the difference. So each of this item's three guards is asked, live, and
+    its answer compared to the derivation's — and each call is a pure read of
+    `harness.<key>` with no side effect, which is why it is safe to run here.
+    """
+    import importlib
+
+    gates = harness_gates()
+    for key, module_name, fn, mode_style in _GUARD_SELF_READERS:
+        answer = getattr(importlib.import_module(module_name), fn)()
+        derived = bool(_gate_is_armed(gates.get(key, {})))
+        self_armed = ((str(answer).strip().lower() != "off") if mode_style
+                      else bool(answer))
+        assert derived == self_armed, (
+            f"harness.{key}: {module_name}.{fn}() answers {answer!r} in the "
+            f"process that enforces the gate, but parsing config.yaml says "
+            f"armed={derived}. The map is being graded against a gate the running "
+            "code does not honour — fix the leaf spelling, not this assert")
