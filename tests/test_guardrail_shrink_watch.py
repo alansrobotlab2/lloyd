@@ -124,6 +124,29 @@ def _gate_row(round_id: str, *, detail: str = "3 file(s) in scope",
             "skipped": False, "seconds": 4.2}
 
 
+#: The two prose rows the live corpus actually carries for `SM_20261208_020123`
+#: (#4978's own round): the reviewer's advisory and the implementer's tail, each
+#: quoting the phrase `gate._shrink_note` composes. Field names and value shapes are
+#: the live row's, read off `promotions.jsonl` on 2026-12-12.
+def _review_row(round_id: str, *, findings: str, ts: float = 1796700001.0) -> dict:
+    return {"ts": ts, "created_at": "2026-12-08T02:30:00Z", "event": "review",
+            "round_id": round_id, "item_id": 4978, "kind": "refused",
+            "blocking": True, "attempt": 1, "clauses": [], "findings": findings}
+
+
+def _implement_row(round_id: str, *, tail: str, ts: float = 1796700002.0) -> dict:
+    return {"ts": ts, "created_at": "2026-12-08T02:40:00Z",
+            "event": "backlog_implement", "round_id": round_id, "item_id": 4978,
+            "status": "done", "chain": 1, "continuable": False,
+            "findings_appended": 0, "response_tail": tail}
+
+
+#: The reviewer's sentence about THIS file, verbatim from the live row. It is prose
+#: about the marker, and it is what inflated the published figure.
+PROSE_QUOTE = ("the reader re-types gate.py's `; guardrail_shrink: ` phrase instead of "
+               "importing `gate._shrink_note`")
+
+
 def _ledger(state_dir: Path, rows, name: str = "promotions.jsonl"):
     """Write a ledger — or, for a `.gz` name, one month's gzip archive of it."""
     state_dir.mkdir(parents=True, exist_ok=True)
@@ -357,6 +380,215 @@ def test_a_marker_in_a_json_value_position_is_not_a_finding(gsw, tmp_path):
     row = gsw.measure(state_dir=state)
     assert row["count"] == 0
     assert row["ledger_marker_rows"] == 0
+
+
+# ── #5128 clause 1: prose quoting the phrase is not a finding ──────────────
+
+def test_prose_rows_that_quote_the_phrase_do_not_raise_the_count(gsw, tmp_path):
+    """#5128 clause 1, and the live false positive this item exists for.
+
+    Two rows carry the marker and neither is a finding: an `event: review` row's
+    `findings` field and an `event: backlog_implement` row's `response_tail`, each
+    naming a round, each quoting the reviewer's advisory about this reader's own
+    re-typed marker. Before #5128 the reader published `count: 1` here, naming
+    `SM_20261208_020123` at `finding_count: 0` with an EMPTY `first_finding`, while that
+    round's own `gate.json` recorded `buckets.guardrail_shrink: []` — it named as dirty
+    the round its own record proves clean, off text describing the marker.
+    """
+    state = tmp_path / "state"
+    _round(state, "SM_QUIET", shrink="empty")
+    _ledger(state, [
+        _gate_row("SM_QUIET"),
+        _review_row("SM_20261208_020123", findings=PROSE_QUOTE),
+        _implement_row("SM_20261208_020123", tail=PROSE_QUOTE),
+    ])
+    row = gsw.measure(state_dir=state)
+    assert row["corpus_read"] is True, row["unknown_reason"]
+    assert row["count"] == 0, row["named"]
+    assert row["verdict"] == "clean"
+    assert row["rounds_known_only_from_the_ledger"] == 0
+    assert row["round_ids_named"] == []
+    # Declining is not hiding: both prose rows are still published as seen.
+    assert row["ledger_marker_rows"] == 2
+    assert row["ledger_marker_rows_outside_the_note_rung"] == 2
+    rendered = gsw.render(row)
+    assert "2 marker row(s), 2 of them outside the preflight gate rung" in rendered
+
+
+def test_a_prose_row_naming_no_round_does_not_make_the_corpus_unknown(gsw, tmp_path):
+    """A prose row is declined BEFORE the round-id test, so triage prose about this debt
+    that names no round cannot flip the verdict to `unknown`. Measured 2026-12-12: the
+    third live marker row was an `event: backlog_triage` row's `acceptance_clauses`
+    field with no `round_id`, and the reader answered `unknown` over 3,305 clean
+    `gate.json` — an instrument that reports `unknown` whenever anyone discusses it
+    cannot answer the arming question #4978 reserves it for."""
+    state = tmp_path / "state"
+    _round(state, "SM_QUIET", shrink="empty")
+    _ledger(state, [
+        _gate_row("SM_QUIET"),
+        {"ts": 1796700003.0, "created_at": "2026-12-12T09:00:00Z",
+         "event": "backlog_triage", "item_id": 5128, "verdict": "confirmed",
+         "acceptance_clauses": ["the marker inside a GATE row's rung detail carries "
+                                "'; guardrail_shrink: <finding>'"]},
+    ])
+    row = gsw.measure(state_dir=state)
+    assert row["ledger_rows_without_round_id"] == 0
+    assert row["corpus_read"] is True, row["unknown_reason"]
+    assert row["count"] == 0
+    assert row["verdict"] == "clean"
+
+
+# ── #5128 clause 2: `event: gate` is not one class of text ─────────────────
+
+def test_gate_rows_from_rungs_that_write_no_note_do_not_raise_the_count(gsw, tmp_path):
+    """#5128 clause 2, seeded over the clause-1 corpus.
+
+    `event: "gate"` covers nine rungs' worth of different text: over the live ledger the
+    rung distribution is preflight 666, vet/code_rules/recovery/static 655 each,
+    tests/pyright/prose_consumers 642 each, plus review — and a `rung: review` gate
+    row's `detail` is the reviewer's prose verbatim. Only rung 0 appends `_shrink_note`,
+    so an event-only filter would still let reviewer prose and pyright output count.
+    """
+    state = tmp_path / "state"
+    _round(state, "SM_QUIET", shrink="empty")
+    _ledger(state, [
+        _gate_row("SM_QUIET"),
+        _review_row("SM_20261208_020123", findings=PROSE_QUOTE),
+        _implement_row("SM_20261208_020123", tail=PROSE_QUOTE),
+        _gate_row("SM_REVIEW_PROSE", rung="review", ts=1796700004.0,
+                  detail="review sent it back (2/2; abort and report) — the reader "
+                         "re-types `; guardrail_shrink: ` instead of importing "
+                         "`gate._shrink_note`"),
+        _gate_row("SM_PYRIGHT_QUOTE", rung="pyright", ts=1796700005.0,
+                  detail=f"reportArgumentType: the note reads like "
+                         f"guardrail_shrink: {FINDING_A} but no bucket was filled"),
+    ])
+    row = gsw.measure(state_dir=state)
+    assert row["count"] == 0, row["named"]
+    assert row["verdict"] == "clean"
+    assert row["rounds_known_only_from_the_ledger"] == 0
+    assert row["ledger_marker_rows"] == 4
+    assert row["ledger_marker_rows_outside_the_note_rung"] == 4
+
+
+# ── #5128 clause 3: the note the gate writes still counts, worktree or not ─
+
+def test_the_preflight_note_still_counts_with_no_gate_json_behind_it(gsw, tmp_path):
+    """#5128 clause 3, and the hole the filter must not open.
+
+    One `event: gate`, `rung: preflight` row whose detail carries the note, and NO
+    `gate.json` for that round — the record went with the deleted worktree, which is the
+    only reason the ledger leg exists. Narrowing to the rung must keep this counting,
+    with the finding verbatim. Note what this node does NOT do: it does not consult
+    `gate.json` to decide. Reconciling the ledger leg against a file that is deleted with
+    the worktree would make one round's status depend on whether cleanup had run yet."""
+    state = tmp_path / "state"
+    _round(state, "SM_QUIET", shrink="empty")
+    _ledger(state, [
+        _gate_row("SM_QUIET"),
+        _gate_row("SM_WORKTREE_GONE", ts=1796700006.0,
+                  detail=f"3 file(s) in scope; guardrail_shrink: {FINDING_A}"),
+    ])
+    row = gsw.measure(state_dir=state)
+    assert row["count"] == 1, row
+    assert row["verdict"] == "findings"
+    assert row["round_ids_named"] == ["SM_WORKTREE_GONE"]
+    assert row["named"][0]["first_finding"] == FINDING_A
+    assert row["named"][0]["source"] == "ledger"
+    assert row["rounds_known_only_from_the_ledger"] == 1
+    assert row["ledger_marker_rows"] == 1
+    assert row["ledger_marker_rows_outside_the_note_rung"] == 0
+
+
+def test_an_unreadable_marker_row_still_fails_the_corpus_closed(gsw, tmp_path):
+    """The rung filter may not become a way to drop what it cannot parse. A line the raw
+    marker matched whose JSON will not decode (a truncated final write) stays a hole in
+    the corpus → `unknown`, exactly as #4978 left it, and is never declined as prose."""
+    state = tmp_path / "state"
+    _round(state, "SM_QUIET", shrink="empty")
+    _ledger(state, [_gate_row("SM_QUIET")])
+    with (state / "promotions.jsonl").open("a", encoding="utf-8") as fh:
+        fh.write('{"ts": 1796700007.0, "event": "gate", "rung": "preflight", '
+                 f'"round_id": "SM_TRUNC", "detail": "3 file(s) in scope; '
+                 f'guardrail_shrink: {FINDING_A}\n')     # no closing brace: truncated
+    row = gsw.measure(state_dir=state)
+    assert row["ledger_marker_rows"] == 1
+    assert row["ledger_rows_without_round_id"] == 1
+    assert row["corpus_read"] is False
+    assert row["count"] is None
+    assert row["verdict"] == "unknown"
+
+
+# ── #5128 clause 4: the key and the marker come from their writers ────────
+
+def test_the_bucket_key_is_the_registrys_constant(gsw, tmp_path):
+    """#5128 clause 4, first arm. The reader's key is `guardrails.FINDING_KEY`, read not
+    re-typed, so a reader cannot outlive the key it reads. Importing is a read:
+    `scripts/automod/guardrails.py` is in `spec.DENIED_GLOBS` and stays untouched
+    (#4048 keeps the arming flip human). Proven end to end, not by source text: a
+    `gate.json` written under the imported constant is the round this reader names."""
+    from scripts.automod import guardrails as GR
+
+    assert gsw.BUCKET_KEY == GR.FINDING_KEY
+    state = tmp_path / "state"
+    _round(state, "SM_WRITER_KEY", shrink=FINDING_A,
+           rung_name="preflight", detail="3 file(s) in scope")
+    _ledger(state, [_gate_row("SM_WRITER_KEY")])
+    row = gsw.measure(state_dir=state)
+    assert row["count"] == 1, row
+    assert row["named"][0]["first_finding"] == FINDING_A
+
+
+def test_the_ledger_marker_matches_what_the_gate_actually_writes(gsw):
+    """#5128 clause 4, second arm. The marker is built from the phrase
+    `gate._shrink_note` composes for a real finding — probed here independently with the
+    test's own sentinel — so the reader's regex and the writer's note cannot drift apart.
+    A re-typed literal is what made this reader describe a corpus it could no longer
+    see; here the pattern's own source is the imported phrase."""
+    import re as _re
+
+    from scripts.automod import gate as G
+    from scripts.automod import guardrails as GR
+
+    sentinel = "\u0000probe-of-our-own\u0000"
+    note = G._shrink_note({GR.FINDING_KEY: [sentinel]})
+    assert note.startswith("; "), note
+    phrase = note.split(sentinel)[0].removeprefix("; ").rstrip()
+    assert gsw.SHRINK_NOTE_PHRASE == phrase, (gsw.SHRINK_NOTE_PHRASE, phrase)
+    assert gsw.LEDGER_MARKER.pattern.startswith(_re.escape(phrase))
+
+    # And it matches the writer's real output for the verbatim finding, capturing it.
+    written = G._shrink_note({GR.FINDING_KEY: [FINDING_A]})
+    match = gsw.LEDGER_MARKER.search(written)
+    assert match is not None, written
+    assert match.group("finding").strip() == FINDING_A
+
+
+def test_the_counted_rung_is_the_one_that_writes_the_note(gsw):
+    """#5128 clause 2's premise, pinned at the source: `_shrink_note` is appended inside
+    `rung_preflight` and nowhere else in the ladder, so counting exactly that rung loses
+    no finding. If the note ever moves rung, this node goes red before the reader
+    silently starts reporting 0."""
+    source = (ROOT / "scripts" / "automod" / "gate.py").read_text(encoding="utf-8")
+    lines = source.splitlines()
+    writers = [n for n, line in enumerate(lines)
+               if "_shrink_note(" in line and not line.strip().startswith("def ")
+               and not line.strip().startswith("#")]
+
+    def _enclosing_rung(n: int) -> str:
+        for earlier in range(n, -1, -1):
+            text = lines[earlier].strip()
+            if text.startswith("def rung_"):
+                return text.split("(")[0][len("def "):]
+        return "<module level>"
+
+    assert writers, "gate.py no longer appends the note anywhere — the ledger leg's " \
+                    "phrase has no writer, so this reader is counting nothing"
+    assert {(_enclosing_rung(n)) for n in writers} == {"rung_preflight"}, \
+        [(_enclosing_rung(n), lines[n].strip()[:80]) for n in writers]
+    # The rung NAME in the ledger row is the ladder's label for that method.
+    assert f'("{gsw.NOTE_RUNG}", self.rung_preflight)' in source
+    assert gsw.GATE_EVENT == "gate"
 
 
 def test_the_ledger_publishes_its_own_clip_hole(gsw, tmp_path):

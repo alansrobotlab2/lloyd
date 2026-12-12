@@ -21,7 +21,7 @@ of a finding:
     `data.buckets.guardrail_shrink`, non-empty only. Verbatim and authoritative,
     but `gate.json` lives in the round dir and goes with the worktree.
   * `promotions.jsonl` **and** every `promotions-archive-YYYYMM.jsonl.gz` beside it
-    — the `; guardrail_shrink: ` phrase in a gate row's `detail`. Measured
+    — the `; guardrail_shrink: ` phrase in a **preflight** gate row's `detail`. Measured
     2026-12-08 on this corpus: 108,787 lines over 4 files, of which 88,627 are
     archived (26,417 in 202609, 38,936 in 202610, 23,274 in 202611); a reader that
     took the live file alone described 20,160 rows — under a fifth of the
@@ -31,6 +31,25 @@ of a finding:
     marker on purpose: the 12 ledger rows that merely contain the string
     `guardrail_shrink` at HEAD are pyright noise naming
     `tests/test_automod_guardrail_shrink.py`, not findings.
+
+The ledger leg counts the RUNG, not just the phrase (#5128). `event: "gate"` is not one
+class of text: over the live ledger its 6,772 gate rows spread over fifteen rungs —
+preflight 667, vet/code_rules/recovery/static 656 each, pyright/prose_consumers 643 each,
+tests 642, review 503, the canary rungs 346 each, and three more — and a `rung: "review"`
+gate row's `detail` is reviewer prose verbatim. The note is appended at exactly one call
+site, `gate.py`'s `_shrink_note` inside `rung_preflight`, so a marker row counts only when
+`event == "gate"` AND `rung == "preflight"`. Before that filter the reader counted prose
+about itself: measured 2026-12-12 it published `count: 1` naming `SM_20261208_020123` at
+`finding_count: 0` with `first_finding: ""`, off two rows that were an `event: "review"`
+`findings` field and an `event: "backlog_implement"` `response_tail` field quoting the
+reviewer's advisory about this very file, while that round's own `gate.json` held
+`buckets.guardrail_shrink: []`. A third prose row — a triage note about this reader that
+names no round — had already pushed that same output to `verdict: unknown`. The same
+instrument is what a future arming ruling re-runs, and #4978's hand count over the corpus
+said 0 — a phantom 1 is arm-triggering material. The declined rows are still published
+(`ledger_marker_rows`, `ledger_marker_rows_outside_the_note_rung`), and the leg does NOT
+reconcile against `gate.json`: that file is deleted with the worktree, which is the only
+reason this leg exists, so a round's status must never depend on whether cleanup had run.
 
 An empty count is printed with its denominator, never as a clean bill on its own.
 `_shrink()` returns `{}` when there is nothing to record, so "key absent", "key
@@ -80,13 +99,52 @@ RECORD_NAME = "guardrail_shrink_watch.jsonl"
 NAMED_ROUNDS = 5
 
 #: The key `spec.check_scope` fills and `gate.py::_shrink` copies, and the phrase
-#: `gate.py::_shrink_note` appends to the rung detail. The colon is part of the
-#: ledger marker: without it the noise rows naming
-#: `tests/test_automod_guardrail_shrink.py` would be counted as reductions. A value
-#: position (a JSON array/object/quote right after the colon) is also excluded,
-#: because that is a `gate.json`-style dump inside a detail, not the note.
-BUCKET_KEY = "guardrail_shrink"
-LEDGER_MARKER = re.compile(r"guardrail_shrink:\s+(?![\[{\"'])(?P<finding>.*)")
+#: `gate.py::_shrink_note` appends to the rung detail — both READ FROM THE WRITERS, never
+#: re-typed here (#5128). A reader that re-spells the thing it reads drifts the day the
+#: writer changes and then reports 0 over a corpus it can no longer see, which is a
+#: quieter failure than the one it was built for. The colon stays part of the ledger
+#: marker: without it the noise rows naming `tests/test_automod_guardrail_shrink.py`
+#: would be counted as reductions. A value position (a JSON array/object/quote right
+#: after the colon) is also excluded, because that is a `gate.json`-style dump inside a
+#: detail, not the note.
+def _phrase_from_the_writers() -> tuple[str, str, re.Pattern[str]]:
+    """`(bucket key, ledger phrase, ledger marker)` taken off the code that writes them.
+
+    `guardrails.FINDING_KEY` is the registry's constant (`scripts/automod/guardrails.py`
+    is in `spec.DENIED_GLOBS`, so reading it is the only move available — and reading is
+    all this does). The marker is composed from what `gate._shrink_note` actually emits
+    for a one-finding round: the note is probed with a sentinel no finding can contain,
+    and its `"; "` is dropped because that separator belongs to the rung detail the note
+    is hung onto, not to the phrase itself.
+    """
+    from scripts.automod import gate as G
+    from scripts.automod import guardrails as GR
+
+    key = GR.FINDING_KEY
+    probe = "\u0000guardrail-shrink-probe\u0000"
+    note = G._shrink_note({key: [probe]})
+    phrase = note.removeprefix("; ").split(probe)[0].rstrip()
+    if not phrase:
+        # `_shrink_note` answers "" when the key it reads is not the key it was probed
+        # with — the one shape that makes an empty pattern match every line, so a
+        # drifted writer must stop the reader, never silently widen it.
+        raise ImportError(
+            f"gate._shrink_note recorded nothing under {key!r}, so the ledger marker "
+            f"cannot be derived from the writer; refusing to run rather than matching "
+            f"every line in the corpus")
+    return key, phrase, re.compile(re.escape(phrase)
+                                  + r"\s+(?![\[{\"'])(?P<finding>.*)")
+
+
+BUCKET_KEY, SHRINK_NOTE_PHRASE, LEDGER_MARKER = _phrase_from_the_writers()
+
+#: The only ledger row that can legitimately carry the note. `_shrink_note` is appended
+#: at one call site — inside `rung_preflight` — and `gate.py` writes each rung as
+#: `{"event": "gate", "rung": <name>, "detail": …}`. `event: "gate"` alone is not a
+#: class: a `rung: "review"` gate row's detail is reviewer prose verbatim and the 642
+#: `pyright` rows are type-checker output (#5128).
+GATE_EVENT = "gate"
+NOTE_RUNG = "preflight"
 
 #: `gate.py` stores a rung detail in the ledger as `res.detail[:500]` with NO clip
 #: note (the in-report `_clip_detail` note is 2,000 chars and does not reach the
@@ -240,6 +298,7 @@ def measure(state_dir=None) -> dict:
     files = ledger_files(directory)
     ledger_readable = False
     ledger_lines = archive_lines = marker_rows = rows_without_round_id = 0
+    rows_outside_note_rung = 0
     rows_at_clip = 0
     for line, archive, opened_ok in _iter_lines(files):
         if not opened_ok:
@@ -253,30 +312,41 @@ def measure(state_dir=None) -> dict:
         if not LEDGER_MARKER.search(line):
             continue
         marker_rows += 1
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError:
+            row = None
+        if not isinstance(row, dict):
+            # A line the raw marker matched but no parser can read cannot be
+            # classified, so it stays a hole in the corpus exactly as #4978 left it:
+            # counted loudly, never turned into a round.
+            rows_without_round_id += 1
+            continue
+        if row.get("event") != GATE_EVENT or row.get("rung") != NOTE_RUNG:
+            # Reviewer prose, implementer prose, pyright output and every other rung's
+            # `detail` quote the phrase without recording a reduction. Declined, and
+            # published as a count so a reader can see the sweep passed over them.
+            rows_outside_note_rung += 1
+            continue
         # The finding text is re-extracted from the DECODED detail. A raw-line
         # capture would run past the JSON string's end and publish `"…", "skipped":
         # false, "seconds": 3.2}` as part of the finding, which is the kind of
         # garbled quote that makes a published figure untrustworthy.
         finding = ""
+        detail = row.get("detail")
+        if isinstance(detail, str):
+            inner = LEDGER_MARKER.search(detail)
+            if inner:
+                finding = inner.group("finding").strip()
+                if len(detail) >= LEDGER_DETAIL_CLIP:
+                    # No clip note reaches the row, so a detail stored at this
+                    # length may carry a PREFIX of the finding. Published as a
+                    # count; never silently trusted as the whole sentence.
+                    rows_at_clip += 1
         round_id = ""
-        try:
-            row = json.loads(line)
-        except json.JSONDecodeError:
-            row = None
-        if isinstance(row, dict):
-            detail = row.get("detail")
-            if isinstance(detail, str):
-                inner = LEDGER_MARKER.search(detail)
-                if inner:
-                    finding = inner.group("finding").strip()
-                    if len(detail) >= LEDGER_DETAIL_CLIP:
-                        # No clip note reaches the row, so a detail stored at this
-                        # length may carry a PREFIX of the finding. Published as a
-                        # count; never silently trusted as the whole sentence.
-                        rows_at_clip += 1
-            candidate = row.get("round_id")
-            if isinstance(candidate, str) and candidate:
-                round_id = candidate
+        candidate = row.get("round_id")
+        if isinstance(candidate, str) and candidate:
+            round_id = candidate
         if not round_id:
             # A marker in a row that names no round is a finding nobody can chase.
             # Counted loudly, and NOT turned into a round, so it cannot inflate the
@@ -351,6 +421,10 @@ def measure(state_dir=None) -> dict:
         "ledger_lines": ledger_lines,
         "ledger_lines_from_archive": archive_lines,
         "ledger_marker_rows": marker_rows,
+        # The rows that carry the phrase but not the note: every declined row is
+        # published, never dropped, so a `0` can be read as "the sweep declined this
+        # prose" rather than "there was no prose to decline" (#5128).
+        "ledger_marker_rows_outside_the_note_rung": rows_outside_note_rung,
         "ledger_rows_without_round_id": rows_without_round_id,
         "ledger_rows_at_the_500_char_detail_clip": rows_at_clip,
         "rounds_known_only_from_the_ledger": sum(
@@ -401,12 +475,18 @@ def render(row: dict) -> str:
                f"{len(row['ledger_files'])} file(s), "
                f"{row['ledger_lines_from_archive']} of them archived; "
                f"{row['ledger_marker_rows']} marker row(s), "
+               f"{row['ledger_marker_rows_outside_the_note_rung']} of them outside the "
+               f"{NOTE_RUNG} gate rung and declined as prose, "
                f"{row['rounds_known_only_from_the_ledger']} round(s) surviving only "
                f"in the ledger, {row['ledger_rows_without_round_id']} marker row(s) "
                f"with no round_id")
     out.append("  rows that contain `guardrail_shrink` WITHOUT the "
                "`guardrail_shrink: ` phrase are pyright/refusal noise naming a test "
-               "file, not findings, and are excluded by that colon")
+               "file, not findings, and are excluded by that colon; rows WITH the "
+               "phrase but not written by the preflight gate rung are reviewer or "
+               "implementer prose quoting it, and are excluded by the rung (#5128) — "
+               "declining them is what makes the count agree with a hand count of the "
+               "buckets")
     out.append(f"  known hole: the ledger stores detail[:{LEDGER_DETAIL_CLIP}] with "
                f"no clip note, so a long preflight detail loses the note there even "
                f"though gate.json keeps it — marker rows at that length: "
