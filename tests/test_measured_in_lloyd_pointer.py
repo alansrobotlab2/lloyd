@@ -195,6 +195,78 @@ def _retro_fit(rel_path: str, text: str) -> str | None:
             "item's number in the section and name that same number in the vault commit.")
 
 
+def _schema_rel() -> str:
+    """`SCHEMA`'s vault-relative path, read off the constant instead of recomputed.
+
+    `_rel` walks a path back to `VAULT`, and the temp-vault nodes patch `VAULT` while
+    `SCHEMA` stays the import-time constant it is, so subtracting the defining file has to
+    work with `SCHEMA` outside the patched tree. In that tree no such path is ever named, so
+    the subtraction is a no-op there and the live vault is the only one it acts on.
+    """
+    return "/".join(SCHEMA.parts[-2:])
+
+
+def _expected_carriers() -> set[str]:
+    """Every note under `knowledge/` whose vault history has moved the heading count.
+
+    One pickaxe call is the whole expected set, and it is the set because it is the only one
+    that maintains itself: a count goes red at the next qualifying closure, and a hand-kept
+    roster is what made the original snapshot red at base `8525c8ab`. History gains a member
+    on its own the moment a fifth closure writes a section, so no edit here is ever owed.
+
+    `-S` counts the SUBSTRING, which is why the rule's own file is subtracted:
+    `knowledge/KNOWLEDGE_SCHEMA.md` defines the heading as `### `## Measured in Lloyd``, so
+    its history moves the count without that note ever carrying an instance of the section —
+    the same trap `INSTANCE` exists to dodge. It goes by the module's `SCHEMA` object, not by
+    a spelled-out path, so nothing here is a carrier roster in disguise.
+    """
+    # `core.quotePath=false`, because git otherwise escapes every non-ASCII name it lists and
+    # an escaped `"knowledge/…\303\251.md"` would read as a path that is not on disk.
+    out = _vault_git("-c", "core.quotePath=false", "log", "--format=", "--name-only",
+                     "-S", HEADING, "--", "knowledge/")
+    named = {line.strip() for line in out.splitlines() if line.strip()}
+    assert named, (
+        f"`git -C ~/obsidian log -S {HEADING!r} -- knowledge/` named no path at all, so "
+        "there is no expected carrier set to check and this pin would pass on nothing")
+    return named - {_schema_rel()}
+
+
+def _lost_carriers(expected: set[str], live: set[str]) -> list[str]:
+    """One message per note history credits and `_carriers()` no longer finds, in the words
+    that fit the way it left.
+
+    Two exits exist and a reader has to tell them apart before touching anything, so each
+    gets its own message and its own lookup, and neither borrows the other's vocabulary —
+    the same split #5142 made inside `_residue_drift`, for the same reason.
+    """
+    out = []
+    for rel in sorted(expected - live):
+        sha, _ts, message = _heading_write(rel)
+        origin = f"{sha} ({message.splitlines()[0][:72]!r})"
+        if (VAULT / rel).is_file():
+            out.append(
+                f"`{HEADING}` is no longer in `{rel}`, a note vault history credits with "
+                f"carrying it — the last commit to move its count is {origin}. The heading "
+                "was deleted from that carrier: the note is still on disk and now records no "
+                "measurement. Do not restore it from here — the schema says an absent section "
+                "is the correct state for an unmeasured idea, so first say who removed it. A "
+                "`runs` row whose `meta_json` names `measured_section_lost` would mean the "
+                "digest rewrite dropped the section, and since that flag has exactly one "
+                "writer, no such row means the removal came from elsewhere — take the "
+                f"removing commit from vault history: `git -C ~/obsidian log -S{HEADING!r} "
+                f"-- {rel}`.")
+        else:
+            out.append(
+                f"vault history credits `{rel}` with carrying `{HEADING}` — the last commit "
+                f"to move its count is {origin} — but that path is not on disk. The note "
+                "itself was deleted or renamed, so no note still here lost anything: the "
+                "measurement went with the file. Tell the two apart with "
+                f"`git -C ~/obsidian log --follow --name-status -- {rel}` — a later name "
+                "there is the note living under a new path, and no later name means the note "
+                "is gone.")
+    return out
+
+
 def test_the_closing_skill_names_the_convention_and_where_it_lives():
     """Clause 1: a closing round reading `automod-change-own-code` meets the rule's
     name, its trigger, and the path that holds the rule.
@@ -721,3 +793,191 @@ def test_a_first_ever_section_lands_refused_when_the_message_names_no_item(tmp_p
         "a commit message naming no backlog item was treated as naming whatever the section "
         "cited, which would let any sweep through by passing no message at all")
     assert "no backlog item" in refused, refused
+
+
+# ── #5154: a carrier that STOPS carrying the heading, whichever way it left ──
+#
+# Everything above this line judges a heading that is still there. A heading that was
+# deleted is invisible to all of it, for three structural reasons measured at the round's
+# base: `_carriers()` yields a path only while the note's text still matches `INSTANCE`, so
+# deleting a heading removes the note from the set rather than marking it bad;
+# `test_the_measured_section_is_never_retro_fitted` iterates that set, so a gone carrier is
+# simply never judged; and `test_the_residue_carriers_are_the_two_pre_convention_writes`
+# filters to pre-convention writes, so it does catch a deletion — but only for the two names
+# in `RESIDUE_CARRIERS`. Hiding a post-convention carrier out of `_carriers()` left the file
+# at its baseline pass count, zero red, while hiding the Tolan carrier failed three nodes.
+
+def test_every_carrier_vault_history_names_still_carries_the_heading():
+    """Every note history credits with the section still carries it — including the notes
+    written after the convention, which no node here could see losing it.
+
+    This is the alarm #5142's owed entry recorded and #5124 left open: a heading deleted
+    from a post-convention carrier shrank `_carriers()` silently, and the one node that
+    reads deletions was scoped by construction to the pre-convention pair.
+
+    The expected set is one `git log -S` pickaxe read over `knowledge/` (`_expected_carriers`),
+    not a count and not a roster, because both of those made the earlier version of this pin
+    red at an ordinary closure. A note history names that is still a carrier costs nothing
+    here, and a carrier history has never named is #3367's first-ever section mid-land —
+    those notes judge it, so the comparison runs one way only.
+
+    The digest worker's own guard is not a substitute: `_measured_section_lost` compares
+    HEAD's copy only while rewriting a digest note, and that branch records a
+    `measured_section_lost` run row rather than restoring anything or reddening a test, so a
+    heading deleted and committed by any other writer — or in a note that is not a digest
+    note at all — reaches no test but this one.
+
+    Two ways to leave, two messages, because the reader's next move differs: a note still on
+    disk that no longer carries the heading lost it to a deletion and needs the removing
+    commit, while a path history names that is gone from disk is a deleted or renamed note,
+    where the heading went with the file and the question is which of those happened. The
+    drivers below each check that its own message names the right lookup and steals none of
+    the other's words.
+    """
+    offenders = _lost_carriers(_expected_carriers(), {_rel(p) for p in _carriers()})
+    assert offenders == [], "\n".join(offenders)
+
+
+def test_a_post_convention_carrier_hidden_from_the_set_is_reported_as_a_deletion(monkeypatch):
+    """Clause 1 and 4 of #5154, driven on the live vault: take a POST-convention carrier out
+    of `_carriers()` and read what the pin above actually raises.
+
+    Hiding is the only stand-in a deleted heading has here, because `_carriers()` rglobs the
+    live vault and removing a heading for real would be editing somebody's note. The victim
+    is derived, not named — the first carrier whose heading commit postdates the convention
+    — and the fixture insists it is a live carrier before patching, so a note that had
+    already lost its heading or been renamed makes this node fail as a broken fixture rather
+    than pass as a green no-op.
+    """
+    mine = sys.modules[__name__]
+    live = {_rel(p) for p in mine._carriers()}
+    post_convention = sorted(rel for rel in _expected_carriers()
+                             if _heading_write(rel)[1] >= _convention_ts())
+    assert post_convention, (
+        "fixture: vault history names no carrier whose heading postdates the convention, so "
+        "no note could be hidden and the pin below would have no driver")
+    victim = post_convention[0]
+    assert victim in live, (
+        f"fixture: {victim} is named by vault history but is not a live carrier today, so "
+        "hiding it takes nothing out of `_carriers()` and this node proves nothing")
+    real_carriers = mine._carriers
+    monkeypatch.setattr(mine, "_carriers",
+                        lambda: [p for p in real_carriers() if _rel(p) != victim])
+
+    with pytest.raises(AssertionError) as raised:
+        test_every_carrier_vault_history_names_still_carries_the_heading()
+    msg = str(raised.value)
+    assert victim in msg, f"the message did not name {victim} as the carrier at fault: {msg}"
+    said = msg.lower()
+    # Paths come out before the word scan, as in the residue drivers: a note named e.g.
+    # `…-renamed-…` must not be able to trip the vocabulary check by being quoted.
+    for path in [victim, *live]:
+        said = said.replace(path.lower(), " ")
+    assert "deleted" in said and "carrier" in said, (
+        f"the message did not say the heading was deleted from a carrier: {msg}")
+    assert "measured_section_lost" in said, (
+        "the message handed over no way to tell which writer removed the heading: "
+        f"{msg}")
+    assert "renamed" not in said and "not on disk" not in said, (
+        "a note that is still on disk was sent to the deleted-or-renamed lookup, which is "
+        f"how a reader ends up hunting for a file that is in front of them: {msg}")
+
+
+def _note_that_had_a_section(tmp_path, monkeypatch):
+    """A git vault holding one note whose history DOES carry the section, committed for real.
+
+    Built on `_first_ever_note`, so `VAULT` and `_convention_ts` are already pointed at the
+    temp tree, and nothing here is monkeypatched at the reader: the heading really is
+    committed and it really stops being a carrier afterwards, which is what makes the two
+    nodes below evidence rather than a picture of evidence.
+    """
+    root, rel = _first_ever_note(tmp_path, monkeypatch)
+    (root / rel).write_text(CITED_SECTION)
+    _commit(root, LAND_MESSAGE, [rel])
+    assert rel in _expected_carriers(), (
+        f"fixture: {rel} carries the section but vault history does not name it, so the pin "
+        "would be judging nothing")
+    return root, rel
+
+
+def test_a_heading_dropped_from_a_note_that_stays_is_reported_as_a_deletion(tmp_path,
+                                                                           monkeypatch):
+    """The real thing, not a stand-in: commit a section, then commit its removal, and the pin
+    reddens on the live reader with no patch anywhere.
+
+    The node above hides a carrier out of a function; this one deletes a heading from a file
+    that stays on disk, which is exactly the incident #5154 is about. `_carriers()` finding
+    nothing is asserted rather than assumed, so the red below cannot come from the fixture
+    having failed to write the section in the first place.
+    """
+    root, rel = _note_that_had_a_section(tmp_path, monkeypatch)
+    (root / rel).write_text("# A note the digest worker wrote\n\nNo section yet.\n")
+    _commit(root, "nightly: tidy the note", [rel])
+    assert _carriers() == [], (
+        f"fixture: {rel} still carries the heading, so nothing was deleted to report")
+
+    with pytest.raises(AssertionError) as raised:
+        test_every_carrier_vault_history_names_still_carries_the_heading()
+    msg = str(raised.value)
+    assert rel in msg, f"the message did not name {rel} as the carrier at fault: {msg}"
+    said = msg.lower().replace(rel.lower(), " ")
+    assert "deleted" in said and "carrier" in said, (
+        f"a heading removed from a note still on disk was not reported as a deletion: {msg}")
+    assert "renamed" not in said and "not on disk" not in said, (
+        f"a note that is still on disk was reported as a missing file: {msg}")
+
+
+def test_a_new_closure_adding_a_carrier_needs_no_edit_here(tmp_path, monkeypatch):
+    """The pin grows by itself when a closure adds a carrier, which is the only way a set
+    derived from history can answer clause 2.
+
+    This is also the seam that broke once: the vault-land code-agreement probe runs these
+    nodes against a mirror of the vault with the proposal committed into it
+    (`commit_proposal`, `scripts/automod/vault_guards.py`), and #3366 was refused because a
+    guard read history that did not yet contain the section it was judging. A pin holding the
+    current carrier set — as a name list or a count — would refuse that land again, so the
+    step is replayed here with the route's own call: the note gains the section, the land's
+    message commits it, and the expected set has to gain the member and then find nothing
+    wrong. The assertion that the pickaxe read really did gain it is the one that matters:
+    without it a set that simply never contains new notes would pass this node forever.
+    """
+    root, rel = _first_ever_note(tmp_path, monkeypatch)
+    (root / rel).write_text(CITED_SECTION)
+
+    from scripts.automod import vault_guards as VG
+    assert VG.commit_proposal(root, [rel], LAND_MESSAGE)["ok"] is True
+    assert rel in _expected_carriers(), (
+        "the pickaxe read did not gain the note the land has just committed, so the expected "
+        "set is not history-derived and a fifth carrier would need an edit here")
+    test_every_carrier_vault_history_names_still_carries_the_heading()
+
+
+def test_a_history_named_note_that_is_gone_is_reported_as_deleted_or_renamed(tmp_path,
+                                                                            monkeypatch):
+    """Clause 5: the other exit, driven for real — delete the note, commit the deletion, and
+    the message says the file is gone instead of blaming a heading dropped from a live carrier.
+
+    A reader told "the heading was deleted from a carrier" about a note that no longer exists
+    goes looking for a writer that never touched a live note, so this message has to name the
+    path, say the file is not on disk and offer the rename lookup — and must not use the word
+    the other message turns on.
+    """
+    root, rel = _note_that_had_a_section(tmp_path, monkeypatch)
+    (root / rel).unlink()
+    _commit(root, "retire the note and its measurement", [rel])
+    assert not (root / rel).exists(), "fixture: the deletion must be real"
+    assert _expected_carriers() == {rel}, (
+        "fixture: vault history must still name the deleted path, or there is no "
+        "history-named-but-absent case to drive")
+
+    with pytest.raises(AssertionError) as raised:
+        test_every_carrier_vault_history_names_still_carries_the_heading()
+    msg = str(raised.value)
+    assert rel in msg, f"the message did not name {rel} as the missing note: {msg}"
+    said = msg.lower().replace(rel.lower(), " ")
+    assert "not on disk" in said and "renamed" in said, (
+        "a note that is gone from disk was not reported as a deleted or renamed note: "
+        f"{msg}")
+    assert "carrier" not in said, (
+        "the missing-file message used the deleted-heading message's word, so a reader "
+        f"cannot tell the two cases apart: {msg}")
