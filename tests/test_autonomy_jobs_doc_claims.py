@@ -161,7 +161,7 @@ _WORDS = {
     "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7,
     "eight": 8, "nine": 9, "ten": 10, "eleven": 11, "twelve": 12, "thirteen": 13,
     "fourteen": 14, "fifteen": 15, "sixteen": 16, "seventeen": 17, "eighteen": 18,
-    "nineteen": 19, "twenty": 20, "twenty-one": 21, "twenty-two": 22,
+    "nineteen": 19, "twenty": 20, "twenty-one": 21, "twenty-two": 22, "twenty-three": 23,
     "thirty": 30, "thirty-one": 31,
     "thirty-two": 32, "thirty-three": 33, "forty": 40,
 }
@@ -373,6 +373,17 @@ WATCH_JOBS = {
     # containment here is case-sensitive, so the probe cites :100 and not the description).
     117: ("none", "~/.local/state/lloyd-automod/*.running", "review_calibration.jsonl",
           "never reported from the launching turn"),
+    # #5150, on #4960's shape: this job carries the `tool_not_called` block on `Write` and `Edit`
+    # that #112, #114 and #115 have (`118-guardrail-shrink-watch-daily-record.md:10-13`), so its
+    # read-only bound is checked by the runner and not only by the row's prose, and its probes are
+    # the task file's own words, so they are graded as #112's and #115's are. Cadence is that
+    # file's own `frequency: daily` (:62); the reads probe is its step 1, the script plus the one
+    # flag that makes it journal at all; the writes probe is the journal its own `name:` line
+    # parenthesises (:67); the prohibition is the same file's "Never edit, truncate, re-sort,
+    # compact or dedupe that jsonl", minus the clause after the colon — the journal-integrity
+    # bound, the one a later hand is most likely to trade away for a tidier series.
+    118: ("daily", "guardrail_shrink_watch.py --record", "guardrail_shrink_watch.jsonl",
+          "Never edit, truncate, re-sort, compact or dedupe that jsonl"),
 }
 
 #: Every `depends_on` edge the fleet declares, as the wiring diagram's parent ─► child
@@ -9076,7 +9087,7 @@ _WATCH_SECTION = re.compile(r"^## Watch the machinery: (.+)$", re.M)
 # members and spelled it `twenty-one`, the engine fell through to the `one` tail of
 # the hyphenated word and this node read a group of 1 against a heading of 21
 # (#4905). `_WORDS` cannot be the source here — it is defined further down this file.
-_WATCH_COUNT = re.compile(r"\b(twenty-one|twenty-two|thirty-one|thirty-two|thirty-three|"
+_WATCH_COUNT = re.compile(r"\b(twenty-one|twenty-two|twenty-three|thirty-one|thirty-two|thirty-three|"
                           r"one|two|three|four|five|six|seven|eight|nine|ten|"
                           r"eleven|twelve|thirteen|fourteen|fifteen|sixteen|"
                           r"seventeen|eighteen|nineteen|twenty|thirty) ask a different question\b")
@@ -10440,6 +10451,163 @@ def test_the_two_nodes_item_4833_names_pass_under_the_gate_s_selection():
         f"pytest reported something other than two passing nodes. Tail:\n{out[-1200:]}")
 
 
+def test_task_118_is_rostered_once_in_every_membership_surface():
+    """#5150 clause 1: #118 named once in each of the two tables and in its group's heading.
+
+    The red this node pins is the one the gate's `tests` rung reproduced at base `77f0dd2f4` and
+    again at `b08127ad4`, two rounds later than #117's: the vault round for #5144 landed
+    `~/obsidian/skills/guardrail-shrink-watch-daily-record/SKILL.md` at vault `8894e3420`
+    (18:48:26Z) and armed `118-guardrail-shrink-watch-daily-record.md` to `status: up_next` at
+    `3c20ec17d` (19:28:27Z) on 2026-12-12, and neither route calls
+    `jobs_membership.report_at_filing` — the only two callers in the tree are
+    `app/routers/autonomy.py:323` and `agent_mcp/autonomy.py:410`, each reached only when THAT
+    surface creates the file — so over that base `validate_tasks.py` printed one
+    `DOC_MEMBERSHIP` line per table that lacked the id, and
+    `test_validate_tasks_emits_no_doc_membership_warning_for_any_id` was red for every round
+    standing on it. The same shape §Watch's own arrival paragraphs record for #117 and #114: the
+    vault route stays silent, and the repair lands later, in the round the red tests open.
+
+    Once, not merely present, and in all three surfaces rather than two: a group's membership is
+    spelled twice — its section heading, whose id list is also its GitHub anchor slug, and the
+    functions row's ids cell — so a row added to a table without the heading is a member the
+    section itself does not know. The slug half is graded by
+    `test_the_live_anchors_into_the_group_carry_the_newest_member`, not here, and it needed no
+    edit when this round appended #118 to the heading and so changed its slug, because that node
+    derives the slug from the heading it reads rather than spelling it.
+    """
+    lists = _membership_id_lists()
+    missing = [k for k, v in lists.items() if v.count("#118") != 1]
+    assert not missing, (
+        "#118's rostering is not exactly-once in: "
+        + "; ".join(f"{k} names it {lists[k].count('#118')}x" for k in missing)
+        + " — clause 1 wants once in the functions ids cell, once in one write-authority "
+        "tier row, and once in the §Watch the machinery heading")
+
+
+def test_118s_watch_row_puts_each_probe_in_the_column_its_constant_names():
+    """#5150 clause 1's column half: each of #118's four probes sits in ITS OWN cell.
+
+    `test_each_watch_entry_states_its_schedule_its_reads_its_writes_and_a_prohibition` grades a
+    watch row as ONE string — `cells[1] == freq` for the cadence and `want in row` for the other
+    three phrases — so it catches a probe missing from the row and cannot catch a probe present
+    in the WRONG column. That matters more for this row than for most: its reads cell and its
+    writes cell both speak of the same script and the same journal, so a swap of the two cells
+    would leave every row-wide assertion green while the table stopped reading cell by cell — the
+    exact failure #117's column node was written for, on the row that arrived next.
+
+    Six cells, in the order the table's own header spells them: id, Freq, what it does, reads,
+    writes, prohibition. Containment, not equality — the reads cell legitimately names the gate's
+    own rounds directory, the ledger's three monthly archives and the printing command together,
+    and the prohibition cell quotes the journal-integrity bound inside a longer sentence about
+    what the exit code means.
+    """
+    cadence, reads, writes, prohibition = WATCH_JOBS[118]
+    cells = [c.strip() for c in _watch_row("#118").strip().strip("|").split("|")]
+    assert len(cells) == 6, (
+        f"#118's §Watch row has {len(cells)} cells, not the six the table's header has, so no "
+        "column is left to grade a probe against: " + " | ".join(c[:40] for c in cells))
+    for label, want, idx in (("Freq", cadence, 1), ("reads", reads, 3),
+                             ("writes", writes, 4), ("prohibition", prohibition, 5)):
+        assert want in cells[idx], (
+            f"#118's {label} probe {want!r} is not in the row's {label} cell — cell {idx} reads "
+            f"{cells[idx][:110]!r}, and the phrase lives in cell "
+            f"{[i for i, c in enumerate(cells) if want in c]}, so the row no longer reads cell by "
+            "cell even though the row-wide node stays green")
+
+
+#: The two nodes item #5150 names on its acceptance, as `(file, node)`. Its first is the same
+#: `DOC_MEMBERSHIP` node #4833 named, one task file later and reached the same way — the
+#: `skill_name:` target of `~/obsidian/autonomy/118-guardrail-shrink-watch-daily-record.md`
+#: arrived through `automod_vault_land`, which never calls `jobs_membership.report_at_filing` —
+#: so naming it again is not a duplicate of #4833's clause but the same rail one round on. Its
+#: second is the §Watch strict-run node, the only gate-visible place where `DOC_MEMBERSHIP` and
+#: `DOC_SKILL_CENSUS` are both compared against `TOLERATED_LIVE_CODES` and only the first is
+#: forgiven, which is why a hand-typed `skill_name` census figure can go red under the gate while
+#: a missing roster cannot. Neither file named a node of its own before this pair.
+_ITEM_5150_NODES = (
+    ("tests/test_autonomy_jobs_doc_claims.py",
+     "test_validate_tasks_emits_no_doc_membership_warning_for_any_id"),
+    ("tests/test_autonomy_task_membership_at_filing.py",
+     "test_the_strict_run_over_the_live_tree_is_quiet_apart_from_membership"),
+)
+
+
+def test_the_two_nodes_item_5150_names_pass_under_the_gate_s_selection():
+    """#5150 clause 4: the green is a pass, not a mark, an xfail or a deletion.
+
+    Clause 4 forbids the same four ways #4833's clause 3 did — `skip`, `xfail`, a fresh
+    `live_vault` or `fault_injection` mark, and deleting the node — and all four survive a reading
+    of the doc and of the diff, because a deselected node prints nothing. So this node asks the
+    two questions pytest answers, in a child process, over the ids the item itself names:
+    selection crosses a real process boundary, the gate's own `TESTS_MARK_EXPR`
+    (`scripts/automod/gate.py`) read here rather than retyped, so the claim cannot drift from the
+    shipped expression.
+
+    Half one is collection: each named node is still in its file — existence is asked unfiltered,
+    because a node can only be deselected if it exists — and still inside `-m TESTS_MARK_EXPR`.
+    The control beside it proves the expression was asked a question. Measured 2026-12-12 that
+    expression drops 23 ids from `tests/test_autonomy_jobs_doc_claims.py` and none from
+    `tests/test_autonomy_task_membership_at_filing.py` — every `live_vault` read of the live task
+    directory in these two files sits in the first — so the control is the sum over the two files
+    rather than a per-file claim, and it says so instead of asserting a per-file drop that the
+    second file does not have.
+
+    Half two is the verdict, and it is pytest's and not this run's reading of a substring: one
+    child run of exactly those two node ids, exiting 0 with `2 passed` and no `skipped` or
+    `xfail` anywhere in its output, which is what catches a `skip`/`xfail` that collection would
+    happily keep. The child is given the two ids and no file glob, so it cannot recurse — this
+    node is not one of the ids it runs.
+
+    Its falsifier is the one clause 4 is about, and it was run at this round's commit with only
+    `architecture/autonomy-jobs.md` reverted to the base copy: the child's first node exits 1 on
+    `DOC_MEMBERSHIP still fires for ['#118']`, and its second on the extra `DOC_SKILL_CENSUS`
+    code §Watch's strict run prints for the same page — the message naming the 59/59 the page
+    hand-typed against the 60/60 the board re-derives.
+    """
+    import sys
+
+    from scripts.automod import gate as G
+
+    def _collect(rel: str, *extra: str) -> set[str]:
+        proc = subprocess.run(
+            [sys.executable, "-m", "pytest", "--collect-only", "-q", "--no-header",
+             "-p", "no:cacheprovider", *extra, rel],
+            cwd=ROOT, capture_output=True, text=True, timeout=600)
+        assert proc.returncode == 0, (proc.stdout + proc.stderr)[-800:]
+        return {ln.strip() for ln in proc.stdout.splitlines() if "::" in ln}
+
+    total_unfiltered = total_gated = 0
+    for rel, name in _ITEM_5150_NODES:
+        unfiltered = _collect(rel)
+        assert any(name in n for n in unfiltered), (
+            f"{rel}::{name} is not collected at all, so the node item #5150 named has "
+            "been deleted rather than fixed — clause 4's fourth way")
+        gated = _collect(rel, "-m", G.TESTS_MARK_EXPR)
+        assert f"{rel}::{name}" in gated, (
+            f"{rel}::{name} is dropped by the gate's own {G.TESTS_MARK_EXPR!r}, so it "
+            "sits in the file and out of the run — clause 4's `live_vault` way")
+        total_unfiltered += len(unfiltered)
+        total_gated += len(gated)
+    assert total_unfiltered > total_gated, (
+        f"`-m {G.TESTS_MARK_EXPR!r}` deselected nothing across the two files ("
+        f"{total_gated} of {total_unfiltered} ids kept), so the selection assertion above was "
+        "never asked a question and would prove nothing")
+
+    ran = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "--no-header", "-p", "no:cacheprovider",
+         "-m", G.TESTS_MARK_EXPR, *[f"{rel}::{name}" for rel, name in _ITEM_5150_NODES]],
+        cwd=ROOT, capture_output=True, text=True, timeout=900)
+    out = ran.stdout + ran.stderr
+    assert ran.returncode == 0, (
+        f"the two nodes item #5150 names do not pass under the gate's selection — "
+        f"clause 4 wants a pass, not an exemption. Tail:\n{out[-1200:]}")
+    low = out.lower()
+    assert "skipped" not in low and "xfail" not in low, (
+        f"a named node was quieted rather than fixed. Tail:\n{out[-1200:]}")
+    assert "2 passed" in out, (
+        f"pytest reported something other than two passing nodes. Tail:\n{out[-1200:]}")
+
+
 def test_the_live_anchors_into_the_group_carry_the_newest_member():
     """Clause 1's anchor half: every live link to the group ends on its newest id.
 
@@ -10893,7 +11061,8 @@ def test_the_watch_tier_paragraph_spells_the_split_the_two_tables_count():
 #: 2026-12-07: the set reduced to {112, 117} still passed, and each of the six above added
 #: alone failed on its own probe. So the sixteen below are the half a run checks and the six
 #: names are the half a reader checks, which is the price of a set that is not a comprehension.
-PROVENANCE_GRADED_WATCH_IDS = frozenset({91, 92, 94, 95, 96, 100, 101, 102, 103, 105, 106, 112, 114, 115, 116, 117})
+PROVENANCE_GRADED_WATCH_IDS = frozenset({91, 92, 94, 95, 96, 100, 101, 102, 103, 105, 106, 112,
+                                         114, 115, 116, 117, 118})
 
 
 @live_vault

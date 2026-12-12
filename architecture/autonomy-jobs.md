@@ -39,12 +39,19 @@ job is for, what it reads and writes, what it must not do, and what has already
 gone wrong with it.
 
 Jobs are numbered by their task id and that numbering is historical, not
-ordered: ids run 24 through 117 or beyond, with gaps where tasks were retired
-(2026-11-09). #117 calibrate record run is the newest in these tables,
-rostered 2026-12-07 into
-[Watch the machinery](#watch-the-machinery-91-92-93-94-95-96-97-99-100-101-102-103-105-106-107-109-112-113-114-115-116-117)
+ordered: ids run 24 through 118 or beyond, with gaps where tasks were retired
+(2026-11-09). #118 guardrail-shrink-watch daily record is the newest in these tables,
+rostered 2026-12-12 into
+[Watch the machinery](#watch-the-machinery-91-92-93-94-95-96-97-99-100-101-102-103-105-106-107-109-112-113-114-115-116-117-118)
+by the round behind backlog item #5150, which repaired the six tests that landing its
+task file had put red on `main` — the two `DOC_MEMBERSHIP` warnings this row now pays, the
+one `DOC_SKILL_CENSUS` warning the hand-typed `skill_name` count further down this page had
+aged into, and the three `tests/test_prefetch_cost_eval.py` nodes whose pinned library size
+its `skill_name` target's arrival moved from 216 to 217; #117 calibrate record run was the
+newest before it,
+rostered 2026-12-07 into the same group
 by the round behind backlog item #4952, which repaired the four tests that landing its
-task file had put red on `main` — the two `DOC_MEMBERSHIP` warnings this row now pays, and
+task file had put red on `main` — the two `DOC_MEMBERSHIP` warnings that row paid, and
 the two `eval/run_prefetch_cost_eval.py` figures its `skill_name` target moved; #116
 constraint-conflict visibility arms was the newest before it, rostered
 2026-12-06 into the same group
@@ -132,7 +139,7 @@ promised.** The seven task files #91 nightly
 thinking-fidelity prevalence series, #92 vLLM prefix-miss daily, #93
 step-conformance replay, #94 referential-integrity ledger, #95 mitigation drill,
 #96 djev name-prior probe and #97 landed-outcomes daily record have their
-entries, in [Watch the machinery](#watch-the-machinery-91-92-93-94-95-96-97-99-100-101-102-103-105-106-107-109-112-113-114-115-116-117).
+entries, in [Watch the machinery](#watch-the-machinery-91-92-93-94-95-96-97-99-100-101-102-103-105-106-107-109-112-113-114-115-116-117-118).
 #99 supply-chain inventory regen has one in that same group — a watcher whose
 subject is the evidence the self-modification loop is judged on, and one that can
 file a backlog item, which is why it sits beside #92–#94 rather than with the six
@@ -175,7 +182,7 @@ other direction, for three.
 | [Queue the work](#queue-the-work-65-35-77) | #65 #35 #77 | decide what gets attention next |
 | [Bound entropy](#bound-entropy-79-81-78-80-90-104-108-110-111) | #79 #81 #78 #80 · #90 · #104 · #108 · #110 · #111 | stop the stores rotting or growing without limit |
 | [Measure](#measure-60-82-70-36-76-86) | #60 #82 #70 #36 #76 #86 | say whether any of it is working |
-| [Watch the machinery](#watch-the-machinery-91-92-93-94-95-96-97-99-100-101-102-103-105-106-107-109-112-113-114-115-116-117) | #91 #92 #93 #94 #95 #96 #97 #99 #100 #101 #102 #103 #105 #106 #107 #109 #112 #113 #114 #115 #116 #117 | read the machinery the rest of the fleet runs on — session traces, the engine's log window, run records, loaded memory, the mitigations, the decision engine, the loop's own landings, the instrument index, the retrieval arms run, the shipped code rules, the published paired-check maxima, the flip gate's own ceiling reading, the loaded-memory dose and clearance rate, the exhibit rate and the tool-call quality rate swept from the session corpus, the weekly count of dated artifacts that still declare no capture instant, the weekly firing of the two constraint-conflict visibility arms that have never run, and the one detached firing of the review grader's own calibration run over the 16 labelled cases, which has never been recorded — and report what it looks like |
+| [Watch the machinery](#watch-the-machinery-91-92-93-94-95-96-97-99-100-101-102-103-105-106-107-109-112-113-114-115-116-117-118) | #91 #92 #93 #94 #95 #96 #97 #99 #100 #101 #102 #103 #105 #106 #107 #109 #112 #113 #114 #115 #116 #117 #118 | read the machinery the rest of the fleet runs on — session traces, the engine's log window, run records, loaded memory, the mitigations, the decision engine, the loop's own landings, the instrument index, the retrieval arms run, the shipped code rules, the published paired-check maxima, the flip gate's own ceiling reading, the loaded-memory dose and clearance rate, the exhibit rate and the tool-call quality rate swept from the session corpus, the weekly count of dated artifacts that still declare no capture instant, the weekly firing of the two constraint-conflict visibility arms that have never run, the one detached firing of the review grader's own calibration run over the 16 labelled cases, which has never been recorded, and the daily count of the rounds whose gate recorded a `guardrail_shrink` finding — and report what it looks like |
 
 ### Write authority is the fault line
 
@@ -237,7 +244,7 @@ run reads what it wrote. The five rows, each with the count beside it:
 | Writes durable state unattended | #30 #53 · #38 #42 #39 #40 #47 #56 #57 #58 #83 #54 · #24 #51 #74 · #65 #35 #77 · #79 #81 #110 · #48 #98 #111 · #92 #93 #94 #99 #103 | 29 |
 | Injects expiring context unattended | #68 | 1 |
 | Proposes; an operator applies | #67 #84 | 2 |
-| Reports only | #60 #82 #70 #78 #80 #36 #86 #90 · #91 #95 #96 #97 · #100 #101 #102 · #104 #105 #106 #107 · #108 · #109 · #112 #113 · #114 · #115 · #116 · #117 | 27 |
+| Reports only | #60 #82 #70 #78 #80 #36 #86 #90 · #91 #95 #96 #97 · #100 #101 #102 · #104 #105 #106 #107 · #108 · #109 · #112 #113 · #114 · #115 · #116 · #117 · #118 | 28 |
 | Acts on the fleet itself | #76 | 1 |
 
 The rows answer "may it write while nobody is watching", not "how much may it
@@ -1240,11 +1247,11 @@ report on and never fix (#4588).
 
 **That half of #24's run has no task-level owner, only a skill.** The skill written for
 the function alone is `skills/nightly-vault-maintenance/SKILL.md`, `status: active`, and no
-live autonomy task declares it: measured 2026-12-07,
-`grep -h '^skill_name:' ~/obsidian/autonomy/*.md | sort -u` returns 59 values across the
-59 id-prefixed task files in `~/obsidian/autonomy/` (53 on 2026-11-26, 55 on 2026-12-02,
-58 on 2026-12-06; #112, #113, #114, #115, #116 and #117 arrived since) and none of them is
-that skill's name,
+live autonomy task declares it: measured 2026-12-12,
+`grep -h '^skill_name:' ~/obsidian/autonomy/*.md | sort -u` returns 60 values across the
+60 id-prefixed task files in `~/obsidian/autonomy/` (53 on 2026-11-26, 55 on 2026-12-02,
+58 on 2026-12-06, 59 on 2026-12-07, 60 on 2026-12-12; #112, #113, #114, #115, #116, #117
+and #118 arrived since) and none of them is that skill's name,
 so the work happens only because it is bolted onto the graph job. Whether Step 4 moves to
 a task whose `skill_name` is that skill — the only route by which the orphan gets an owner
 — is a ruling on the vault surface and is owed on #4588, not decided here.
@@ -1729,9 +1736,9 @@ name, and being one generation retired is not the same as being gone.
 
 ---
 
-## Watch the machinery: #91 #92 #93 #94 #95 #96 #97 #99 #100 #101 #102 #103 #105 #106 #107 #109 #112 #113 #114 #115 #116 #117
+## Watch the machinery: #91 #92 #93 #94 #95 #96 #97 #99 #100 #101 #102 #103 #105 #106 #107 #109 #112 #113 #114 #115 #116 #117 #118
 
-Measure asks whether the fleet is working. These twenty-two ask a different question —
+Measure asks whether the fleet is working. These twenty-three ask a different question —
 whether the *machinery the fleet runs on* still looks like what its own
 documentation says — and they read it from outside: the engine's reasoning traces,
 the serving process's cache and KV window, other jobs' run records, the memory
@@ -1810,6 +1817,7 @@ tier. #3012 is where that reading was taken and where both rows were written.
 | #115 | weekly | Witness naming weekly record (`witness-naming-weekly-record`, #4874 scheduling #4262's 2026-12-01 second ruling): pipe the report once into the appender, and report the four figures and the row count | the one command its `command:` field names — `cd ~/lloyd && .venvs/lloyd/bin/python -m scripts.maintenance.witness_naming_report --json \| .venvs/lloyd/bin/python -m scripts.maintenance.witness_naming_journal` — which counts the dated artifacts under the vault's `backlog/data` that still declare no capture instant (229 dated, 22 unstamped stores, 145 unstamped text artifacts, 12 sidecars measured on the live vault on 2026-12-04) | exactly one dated JSON row per run appended to `witness-naming.jsonl` inside `~/.local/state/lloyd-automod/`, and nothing else — the row is a UTC `ts` plus four COUNTS and no paths, and the append is the second program's, not a flag on the first: the report is pinned write-free by `tests/test_witness_naming_report.py`'s `test_the_report_writes_nothing_and_no_commit_door_imports_it`, which snapshots the vault tree around both of its `main()` calls, so the pipe is how a report gets a schedule without the report ever owning a write. The appender exits 2 and appends NOTHING when stdin is not one JSON object carrying all four figures — empty stdin, truncated output or the human rendering — so a missed tick is loud instead of a silent gap in a series that fires once a week | never add `--record`, which the report does not have and must not gain, `--state-dir` (or `LLOYD_AUTOMOD_STATE`), which moves the destination off the live series, or `--vault`, which moves what is measured while the destination stays live so a reading from a copy takes the instant's slot; never hand-append, re-sort, compact or dedupe the journal, never run the pipeline twice in one task run, never `Edit` or `Write` a file, and never open a round from this job — whether the sibling arm's three prefix-only clears should tighten to an `artifact:` key is a ruling owed to owed-check on #4874, not a fix this run may attempt |
 | #116 | weekly | Constraint-conflict visibility arms (`constraint-conflict-visibility-arms`, #3997's two unfired arms `name_only` and `absent`, filed 2026-12-06, `status: draft`): gate on what has already been fired, run at most one unfired arm, read the artifact back, publish the three-arm doc, then stand down | `eval/constraint_conflict/baselines/` and the shipped `constraint-conflict-visibility-*.md` doc — the STEP 0 re-fire gate its description names, plus `/v1/models` at the fire instant | at most one dated bundle under `eval/constraint_conflict/baselines/` and at most one dated `constraint-conflict-visibility-*.md` doc under `eval/measurements/` — each verified by reading it back, never by the command's exit code | never touch pool state, the queue's dispatch hold, a supervisor or an engine restart, never re-fire the ruled `described` arm, never run from an automod worktree or scratch checkout |
 | #117 | none | Calibrate record run (`calibrate-record`, filed 2026-12-06 as #4948's implement step, `frequency: none` so the scheduler resolves no interval and it is never due, `status: draft` with `parked:` set so it is on neither pool — the single fire is hand-invoked): gate on the window being idle, START the one live `calibrate --record` loop detached, report the launch and nothing else | the row count of `~/.local/state/lloyd-automod/review_calibration.jsonl` and `calibration_cases.scorecard_reading()` at the launch instant, plus a live `~/.local/state/lloyd-automod/*.running` pid and the queue's dispatch state at the fire instant | at most one detached `calibrate --record` process logging to `~/lloyd-data/_pipeline/calibrate-record.log`, and at most one row appended to `review_calibration.jsonl` — a row read back on a LATER pass, never reported from the launching turn | never host the 75-92 min loop inside the turn, which is the whole reason the start is detached; the recorded row is `never reported from the launching turn` — the file's own bound, and the phrase §Watch's prohibition pin quotes; never read grader disagreement's exit 1 as a failed run or re-run to chase exit 0; never launch while a `~/.local/state/lloyd-automod/*.running` pid lives or a `scheduled-task` row is claimed, since the 16 grader sessions share the primary engine with a round in flight; never touch the `eval/review_calibration/` fixtures, their labels, or `labels.lock` |
+| #118 | daily | Guardrail-shrink-watch daily record (`guardrail-shrink-watch-daily-record`, #5144's orphaned reader scheduled by #4978's own owed line, armed 2026-12-12): run the one `--record` call once and read the appended row back | the `count` of rounds whose gate recorded a `guardrail_shrink` advisory over `~/.local/state/lloyd-automod/rounds/` plus the promotion ledger's three monthly archive files, and the two marker counters `ledger_marker_rows` and `ledger_marker_rows_outside_the_note_rung` that say whether the signal is still an artefact of the grader's own note rung — the figures its step 1 prints, `cd ~/lloyd && .venvs/lloyd/bin/python scripts/maintenance/guardrail_shrink_watch.py --record`, and nothing else in this repo reads back | exactly one JSON row appended to `guardrail_shrink_watch.jsonl` inside `~/.local/state/lloyd-automod/`, and nothing else — the append is `--record`'s and the file's only writer is that flag, which shipped with no caller at all until this row's task was armed, so a missing day is a missed tick and never a deleted row | Never edit, truncate, re-sort, compact or dedupe that jsonl — it is append-only history and a same-day rerun APPENDING a second row is correct, not a duplicate to clean up; never read the exit code as the verdict (0 prints both `clean` and `WATCH`, and a non-zero `count` does NOT fail the run — `GUARDRAIL_MODE` is `report_only`, the script arms nothing and refuses nothing, so whether a count above zero should re-arm a refusal is a human ruling and this run must not attempt it); never hand-write a row and never call `Edit` or `Write` |
 
 #105 check-health census weekly record joined on 2026-10-31, and unlike every row above it
 it arrived because the two tables were *read* rather than because a job was filed: its
@@ -1845,6 +1853,20 @@ unnoticed since 2026-10-31: nothing dispatched to find them. Unlike #102 this fi
 no `parked:` field, so its `draft` is the un-ruled kind rather than a held one, and the
 arm-or-park decision is owed-check's to take (#4106).
 
+#118 guardrail-shrink-watch daily record joined on 2026-12-12, and it arrived the way #114 and
+#117 did rather than the way #105 and #112 did: `~/obsidian/skills/guardrail-shrink-watch-daily-record/SKILL.md`
+reached the vault at `8894e3420` (18:48:26Z) as the `skill_name:` target #5144 had named, the
+task file `118-guardrail-shrink-watch-daily-record.md` reached `status: up_next` at `3c20ec17d`
+(19:28:27Z) the same evening, and neither route touches
+`jobs_membership.report_at_filing`, so the two membership tables named it zero times until this
+round. Its arrival also moved a number no repo-side check can see moving: the new skill took the
+advertised library from 216 to 217, which re-cut the alphabetical 140-name prefetch arm and
+reddened three `tests/test_prefetch_cost_eval.py` nodes on `main` one commit after the vault
+landing that sprang them — the tripwire's own test is not in the vault round's route, which is
+the ruling #5150 left owed. Its function is #112's and #115's recorder shape: one `--record`
+call to `scripts/maintenance/guardrail_shrink_watch.py`, one dated row into the automod state
+dir, and no second reader of that row.
+
 #112 loaded-memory dose-rate daily record joined on 2026-12-02, and it arrived the way #105
 did rather than the way #100 and #101 did: its task file entered the board on 2026-11-29 (its
 own `created:` is `'2026-11-29T18:09:00+00:00'`), reached git 25 minutes later inside the
@@ -1860,7 +1882,7 @@ selection could have caught it, because the node that reads the live task direct
 state dir, and a verdict that *is* the exit code, because the script prints no `verdict:`
 line at all — so the day's reading is read off `main()`'s return and not off prose.
 
-Sixteen of the twenty-two carry an `acceptance.objective_checks` block naming `Write`
+Seventeen of the twenty-three carry an `acceptance.objective_checks` block naming `Write`
 and `Edit` in its `tool_not_called` list, so their read-only bound is checked by the
 runner and not by the prose. #91, #92, #102, #105, #116 and #117 carry no such block — #116's
 acceptance checks a `tool_called` and a `regex` instead, and #117's file declares no
@@ -1869,7 +1891,7 @@ prohibition lives only in the `description` field a run is handed, which is why
 `preserve_thinking_iterations`, the staging rule, the launch-then-return rule and the
 pool-state rule are spelled out there in full.
 
-**Five of the twenty-two are not report-only, whatever the report looks like.** The
+**Five of the twenty-three are not report-only, whatever the report looks like.** The
 write-authority table asks one question — may it write while nobody is watching —
 and #92 files a backlog item, #93 files a backlog draft and #94 overwrites a
 latest-path ledger in the vault plus a dated copy beside it, and #99 files a
@@ -1877,8 +1899,8 @@ backlog item when the missed-advisory count moves, and #103's census script file
 backlog item whenever the census has hits. Those are files another
 job or a person will act on, so the five sit in the unattended-writer
 tier beside #30 and #53. #91, #95, #96, #97, #100, #101, #102, #105, #106, #107, #109, #112, #113, #114, #115
-, #116 and #117 are the report-only seventeen — seventeen, up from the sixteen this
-paragraph counted when #116 joined on 2026-12-06, and 5 + 17 is the twenty-two the heading
+, #116, #117 and #118 are the report-only eighteen — eighteen, up from the seventeen this
+paragraph counted when #117 joined on 2026-12-07, and 5 + 18 is the twenty-three the heading
 counts — each leaving one dated artefact under the data root, the automod state dir or
 `eval/measurements/` —
 #95 leaves not even that, since it reads a state file another process owns, and
@@ -1907,6 +1929,13 @@ the vault nor the queue — its own `objective_checks` names `Write` and `Edit` 
 `eval/constraint_conflict/baselines/` and at most one dated `constraint-conflict-visibility-*.md` doc under
 `eval/measurements/`, files no backlog item, opens no round and touches neither
 the vault nor the queue, so nothing it writes is a file another job or a person will act on.
+#118 lands in that row on the same test and the same recorder precedent as #112 and #115: its
+run appends one dated row to the `guardrail_shrink_watch.jsonl` journal under the automod state
+dir, files no backlog item, opens no round and touches neither the vault nor the queue, so
+nothing it writes is a file another job or a person will act on — and its own `objective_checks`
+names `Write` and `Edit` in its `tool_not_called` list, as #114's does. The watch is a *reader*
+of the gate's own ledger and arms nothing: `GUARDRAIL_MODE` is `report_only`, so whether a
+non-zero count should ever re-arm a refusal stays a human ruling (#4978, #5144).
 Having an artefact #100's index scores is not what earns a tier, and not having one is
 not what denies one — the index reads back seven job rows' artefacts, the seven its own
 `scheduled_by` fields name, and all seven sit where they sit for the filing question

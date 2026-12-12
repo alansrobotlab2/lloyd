@@ -254,10 +254,10 @@ def test_merge_joins_arms_by_query_and_drops_the_heavy_fields():
 def test_the_pruned_arm_is_selectable_and_advertises_a_strict_subset() -> None:
     """Clause 1: the arm exists, is accepted by --arms, and its index is a strict subset.
 
-    The set figures are the live library as this round (#5043) re-measured it on
-    2026-12-09 and do not move with the event log: 216 skills and 12,000 characters of
-    index for production, 140 skills at PRUNE_ADVERTISE_TOP_N, so exactly 76 names stop
-    being advertised and every one of those 76 is still a production name. Every figure
+    The set figures are the live library as this round (#5150) re-measured it on
+    2026-12-12 and do not move with the event log: 217 skills and 11,997 characters of
+    index for production, 140 skills at PRUNE_ADVERTISE_TOP_N, so exactly 77 names stop
+    being advertised and every one of those 77 is still a production name. Every figure
     below is reproducible on any checkout because a round worktree's data root holds no
     30-day event log, so `_skill_rank_counts()` is empty and the cut is the alphabetical
     one: `pruned == sorted(prod)[:140]`, which is what this tree measures. (#4765 is what moved
@@ -282,6 +282,17 @@ def test_the_pruned_arm_is_selectable_and_advertises_a_strict_subset() -> None:
     `skills/blocked-page-recovery`, `skills/grounded-citations`, `skills/watchers` and
     `skills/weekly-review-planning` — so one landing moved the pinned count by four, and
     two of the four (`watchers`, `weekly-review-planning`) fall past the cut into the tail.
+    The 217th arrived with autonomy task #118 on 2026-12-12:
+    `skills/guardrail-shrink-watch-daily-record` is that task's `skill_name` target, landed
+    in vault commit `8894e3420` at 18:48:26Z, and the task file names the script it runs in
+    step 1 rather than a `command:` key, which is why #118's §Watch reads cell quotes its
+    own command rather than a `command:` field. Its position is the reason this node went red on `main` rather than in a gate:
+    alphabetically it falls INSIDE the first 140, so the arrival kept its own name in the
+    pruned arm and pushed `probe-interpreter-mismatch` out of it — the cut stayed 140 long,
+    and only the `prod - pruned` population and the character totals below could see the
+    landing at all. No repo-side check runs this file on a vault landing, which is the
+    ruling #5150 left owed. #5043's four-in-one-commit case above is the other shape of the
+    same lesson; #4879's is the third.
     The pinned count is a tripwire and not a fact about 216:
     the day a skill lands is exactly the day the character figures below stop being
     measurements, so a library change re-measures every figure here in the same commit
@@ -306,48 +317,53 @@ def test_the_pruned_arm_is_selectable_and_advertises_a_strict_subset() -> None:
     the gap is 15 characters, 0.125% of the index for 76 names, and the refill is visible
     directly: the pruned arm renders a description for 89 of its 140 skills where
     production renders one for 71 of its 216, so the 76 cut names bought 18 more described
-    survivors and gave back 15 characters. What that says about pruning as
+    survivors and gave back 15 characters. Re-measured 2026-12-12 over the 217-skill library
+    the two blocks are 11,997 (production — one landing under the ceiling again, the way
+    #4879 had it at 212) and 11,994 (pruned), so the gap is 3 characters, 0.025% of the
+    index for 77 names, and the refill has not moved: 89 of the pruned arm's 140 skills
+    carry a description against 71 of production's 217, the same 18 more survivors for a
+    gap five times narrower than the one #5043 published. What that says about pruning as
     a prefill optimisation is the arm's first result, and the assertions below are what
     stops a future reader from claiming the cut bought space it did not buy: the two block
-    sizes, the 15-character gap, and both described-population counts are pinned here, not
+    sizes, the 3-character gap, and both described-population counts are pinned here, not
     just narrated, so a vault landing that moves one of them reddens this node instead of
     leaving the prose above as an unfalsifiable claim.
     """
     assert ev.ARM_INJECTED_PRUNED in ev.ARMS, ev.ARMS
     prod, pruned = ev.advertised_skill_names(ev.ARM_INJECTED), \
         ev.advertised_skill_names(ev.ARM_INJECTED_PRUNED)
-    assert len(prod) == 216, f"the live library moved off the 216 #5043 re-measured: {len(prod)}"
+    assert len(prod) == 217, f"the live library moved off the 217 #5150 re-measured: {len(prod)}"
     assert len(pruned) == ev.PRUNE_ADVERTISE_TOP_N == 140, len(pruned)
     assert pruned < prod, f"the arm invented skills: {sorted(pruned - prod)}"
-    assert len(prod - pruned) == 76, sorted(prod - pruned)[:5]
+    assert len(prod - pruned) == 77, sorted(prod - pruned)[:5]
 
     prod_block, pruned_block = (ev.advertised_index_block(ev.ARM_INJECTED),
                                 ev.advertised_index_block(ev.ARM_INJECTED_PRUNED))
     assert prod_block and pruned_block, "the <available_skills> fence moved; the reader is blind"
-    assert len(prod_block.splitlines()) - len(pruned_block.splitlines()) == 76, \
+    assert len(prod_block.splitlines()) - len(pruned_block.splitlines()) == 77, \
         (len(prod_block.splitlines()), len(pruned_block.splitlines()))
     assert abs(len(pruned_block) - len(prod_block)) <= 0.02 * len(prod_block), (
         f"the char gap widened past the budget-refill effect "
         f"(prod {len(prod_block)} vs pruned {len(pruned_block)}): either the renderer "
         f"changed or the claim written here is now false")
     # The refill itself, not just the ceiling it sits under. The docstring's whole claim is
-    # that the cut bought descriptions and gave back 15 characters, and the tolerance above
+    # that the cut bought descriptions and gave back 3 characters, and the tolerance above
     # cannot see that (it accepts a ~240-character gap, so a 10x widening would pass it).
     # These three are the figures the prose publishes; pinned here, a vault landing that
     # moves one reddens this node rather than leaving the paragraph as an unfalsifiable
     # reading. The gap is the load-bearing number, so it is pinned exactly and signed:
-    # production is the LONGER block, and the refill is what accounts for only 15 of it.
-    assert (len(prod_block), len(pruned_block)) == (12000, 11985), (
-        f"the published block sizes moved: prod {len(prod_block)} (published 12000, which "
-        f"is the shipped ceiling exactly) vs pruned {len(pruned_block)} (published 11985)")
-    assert len(prod_block) - len(pruned_block) == 15, (
-        f"the refill gap is published as 15 characters and is now "
+    # production is the LONGER block, and the refill is what accounts for only 3 of it.
+    assert (len(prod_block), len(pruned_block)) == (11997, 11994), (
+        f"the published block sizes moved: prod {len(prod_block)} (published 11997, which "
+        f"is the shipped ceiling less 3) vs pruned {len(pruned_block)} (published 11994)")
+    assert len(prod_block) - len(pruned_block) == 3, (
+        f"the refill gap is published as 3 characters and is now "
         f"{len(prod_block) - len(pruned_block)}; the paragraph above and the note's "
-        f"'bought 18 more described survivors and gave back 15 characters' are stale")
+        f"'the same 18 more survivors for a gap five times narrower' are stale")
     prod_described, pruned_described = (len(ev.described_skill_names(prod_block)),
                                         len(ev.described_skill_names(pruned_block)))
     assert (prod_described, pruned_described) == (71, 89), (
-        f"the described populations are published as 71-of-216 in production and 89-of-140 "
+        f"the described populations are published as 71-of-217 in production and 89-of-140 "
         f"pruned, now {prod_described}-of-{len(prod)} and {pruned_described}-of-"
         f"{len(pruned)}: the refill is no longer 18 more survivors")
 
@@ -422,7 +438,7 @@ def test_the_summary_reports_advertised_and_tail_populations_separately() -> Non
     the deferred-task control reporting "no tail" while the risk it guards stays open.
     Production's arm must show an EMPTY tail population (n 0, rate None — not a 0.0, which
     would read as "the tail was reached perfectly"), and the pruned arm must show a NON-empty
-    one. Re-measured in this round's worktree on 2026-12-09 over the 216-skill library, 25
+    one. Re-measured in this round's worktree on 2026-12-12 over the 217-skill library, 25
     of the 54 labelled queries in `eval/skill_match_queries.yaml` expect a skill the pruned
     arm does not advertise, `smq078` among them (#4952 published 29 over the 212-skill
     library on 2026-12-07; #4832 published 25). Which skill sits in the tail is derived from
@@ -461,8 +477,8 @@ def test_the_summary_reports_advertised_and_tail_populations_separately() -> Non
     assert prod["right_skill_reached_tail_n"] == 0
     assert prod["right_skill_reached_tail_rate"] is None, "an empty tail is not a rate of 0.0"
     assert prod["right_skill_reached_advertised_n"] == 2
-    assert prod["advertised_skill_count"] == 216, \
-        "the count the summary publishes is the live library, re-measured 2026-12-09 at 216"
+    assert prod["advertised_skill_count"] == 217, \
+        "the count the summary publishes is the live library, re-measured 2026-12-12 at 217"
 
     assert arm["right_skill_reached_tail_n"] == 1
     assert arm["tail_query_ids"] == [tail_q]
