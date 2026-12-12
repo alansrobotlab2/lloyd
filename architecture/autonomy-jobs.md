@@ -3,7 +3,7 @@ segment: architecture
 tags: [architecture, lloyd, autonomy]
 type: reference
 status: implemented
-date: 2026-11-12
+date: 2026-12-12
 ---
 
 # The autonomy jobs
@@ -1905,7 +1905,7 @@ counts — each leaving one dated artefact under the data root, the automod stat
 `eval/measurements/` —
 #95 leaves not even that, since it reads a state file another process owns, and
 #102 is the one in this set whose artefact sits inside the checkout rather than
-under a data root — and none of the seventeen files anything in the vault or the queue.
+under a data root — and none of the eighteen files anything in the vault or the queue.
 #117 lands in that row on the same test as #102, whose detached-launch shape it copies: its
 run starts one measurement process and appends its row to `review_calibration.jsonl` under
 the automod state dir, files no backlog item, opens no round and touches neither the vault
@@ -2047,7 +2047,7 @@ edit. And the count above is dated on purpose: #97 fires daily — at ~08:0xZ th
 next morning, a number keyed to the clock hour rots faster still, and only the
 re-derivable one stays true.
 
-Two of these twenty are the reason the other eighteen are trusted at all: #93 is the
+Two of these twenty-three are the reason the other twenty-one are trusted at all: #93 is the
 only thing that notices when a run stopped doing a step every other run of its task
 did, and #94 is the only thing that notices when loaded memory starts pointing at
 files that are not there. Both are deliberately silent about what they find —
@@ -2546,6 +2546,21 @@ decide what gets worked on next.
   exemption (`_PROMO_EXEMPT_LINE_RE` in that file): the two `welcome to` hits the shipped
   digest gained on 2026-12-05 are the channels' own keynote schedules, and the digest
   itself was not touched.
+
+- **2026-12-12 — `stale`.** Whole-document review at `c38969e1fdfe`. Re-derived from
+  `~/obsidian/autonomy/`, the code and the live routes, and agreeing: the eight group rosters against their own ID
+  tables and the fleet `validate_tasks.py` parses (60 files, all structural checks clean, and the eight group names in
+  this page's review-unit configuration each resolving to a heading); the twelve dependency arrows and the five that
+  cross a function boundary; the seventeen-of-23 refusal-block census with its six exceptions (#91, #92, #102, #105,
+  #116, #117); every per-task ceiling this page quotes, and #78's fraction-of-budget arithmetic with it; #51's
+  freshness-bypass bound; the reflection chain's nightly windows; the pool ceiling and the thirty seconds the scheduler
+  holds back from it; and that `spec.py` fences that ceiling's key only under the loop's own three sources. What had
+  rotted is two counts in §Watch the machinery, both left over from the roster before #112/#113/#115/#116/#117/#118
+  arrived: the report-only sentence closed with "none of the seventeen files anything" three lines after establishing
+  that the set is eighteen (5 + 18 being the heading's twenty-three), and "#93 … #94 … the reason the other eighteen
+  are trusted" called the group twenty. Both now read the heading's own membership, and nothing else moved. The absent
+  guard is filed as #5158: §Measure has a node pinning every "N of the six" in that section to its own group heading,
+  and §Watch the machinery — the largest group, and the one that rotted twice — has no equivalent.
 
 ## One dispatch pass, one link of a chain (#4135, 2026-11-15)
 
