@@ -229,14 +229,40 @@ PS_9_WRITTEN_PAIRS = frozenset({
 #: it out — the same instant the marker declares, so the two cannot drift apart unnoticed.
 PS_9_BACKUP = f"kg-stranded-{PS_9_APPLY_INSTANT.replace('-', '').replace(':', '')}.sqlite"
 
-#: Every ruled key except `PS-1` (excused: its status rides on `PS-2`'s receipt sentence) and
-#: the apply instant its marker must declare. A key missing from this map fails the node that
-#: reads it and names itself, rather than being skipped or borrowing a date. A NEW `RULED` key
-#: in the skill therefore reds that node until its own apply's artefact is named here.
+#: Every ruled key that CLAIMS AN APPLY, except `PS-1` (excused: its status rides on `PS-2`'s
+#: receipt sentence), and the apply instant its marker must declare. A key missing from this map
+#: fails the node that reads it and names itself, rather than being skipped or borrowing a date.
+#: A NEW `RULED` key that declares `EXECUTED` therefore reds that node until its own apply's
+#: artefact is named here — and a key whose marker declares `REFUSED` deliberately has NO entry,
+#: because there is no apply to name. `PS-13` is that key and the reason the map is not simply
+#: "every key but PS-1": before #5153 a ruled-and-deliberately-unwritten set had nowhere to be
+#: written down at all, so a standing refusal could only live on an item file, where the next
+#: run cannot read it.
 APPLY_INSTANTS = {"PS-2": APPLY_INSTANT, "PS-3": APPLY_INSTANT,
                   "PS-4": PS_4_APPLY_INSTANT, "PS-9": PS_9_APPLY_INSTANT,
                   "PS-10": PS_10_APPLY_INSTANT,
                   "PS-11": PS_12_APPLY_INSTANT, "PS-12": PS_12_APPLY_INSTANT}
+
+#: The date owed-check ruled carrier #5149's two pairs refused, and the date `PS-13`'s marker
+#: must carry: the second element `_declared_execution` returns for a refused key is this, where
+#: for an executed key it is the apply instant. A refusal with no date cannot be aged, and an
+#: attended session that later reverses it cannot tell which ruling it is reversing. Taken from
+#: the ruling row on #5149 itself, never off the marker this file weighs.
+PS_13_RULING_DATE = "2026-12-12"
+
+#: Carrier #5149's set, ruled `REFUSED, not applied` by owed-check on 2026-12-12 — the two pairs
+#: whose only evidence is a name substring at confidence 0.5. `PS-13` is the first `RULED` key
+#: that records a decision NOT to write, so these are the only enumerated ruled pairs the live
+#: store does not hold: the carrier's `hand_run.receipt` re-runs to
+#: `ACTIVE_NAME_EMBEDDING=28 PAIRS_LIVE=0/2` and exits 1, and that exit 1 is the refusal's
+#: evidence rather than a debt. The key exists because Step 2.5's no-filing branch reads exactly
+#: two things — `covered_by` out of `RULED`, and an OPEN item's pending `hand_run:` — so with no
+#: key for a refused set, waiving carriers #5149 and #4898 returns `covered_by=none` and the
+#: filing branch opens a third carrier over the same two pairs. Spelled as a constant here for
+#: the reason on `PS_10_RULING_PAIR`: a closed historical fact about one ruling, not a store
+#: count that moves with the next write.
+PS_13_REFUSED_PAIRS = frozenset({("Per-Stage Token Budgets", "Budgets"),
+                                 ("git verify-pack", "Verify")})
 
 
 def _missing(path: Path) -> str:
@@ -432,8 +458,32 @@ def _ruled_comment(section: str, key: str) -> str:
     return cut[1]
 
 
+#: A `REFUSED` marker's head: its date, and the rest of the line it sits on. Like `EXECUTED`'s
+#: instant, the date is required *beside* the word, and the reason beside the date — a refusal
+#: whose reason lives three lines down cannot be told from a ruling date, which is exactly the
+#: collision the `EXECUTED` rule above exists to stop (PS-2's comment carries its ruling instant
+#: `2026-10-18T23:41:30Z` three lines below its marker).
+REFUSED_HEAD_RE = re.compile(r"REFUSED\s+(20\d\d-\d\d-\d\d)\b([^\n]*)")
+
+#: Letters a refused marker's stated reason must carry after its colon. Below this the "reason"
+#: is a formality — `by owed-check: no` — and a reason a later run cannot weigh against a fresh
+#: proposal set is a shrug, which files a carrier just as reliably as no record at all.
+REFUSED_REASON_LETTERS_MIN = 20
+
+
 def _declared_execution(mark: str, key: str) -> tuple[str, str]:
-    """What a marker claims: `("executed", instant)` or `("pending", "")` — or it refuses.
+    """What a marker claims: `("executed", instant)`, `("pending", "")`, `("refused", date)`
+    — or it refuses.
+
+    Three states, because `RULED` has always recorded what has been RULED and a set can be
+    ruled and deliberately NOT written. `PS-13` is that key (carrier #5149's two pairs, ruled
+    `REFUSED, not applied` by owed-check on 2026-12-12), and before this reading existed the
+    only ways to record it were the false `pending` — which tells the next attended session an
+    apply is owed that a ruling forbids — or to leave the key out of `RULED` altogether, which
+    is what kept re-filing the same set: the no-filing branch reads `covered_by=`, and a set
+    with no key is a novel set. A refused key is weighed against the store exactly as a pending
+    one is (all its pairs live falsifies it, in `_execution_claim`) and takes no entry in
+    `APPLY_INSTANTS`, because there is no apply to name.
 
     `NOT EXECUTED` contains `EXECUTED`, so the pending reading is taken first and a comment
     carrying both is refused rather than resolved by precedence: that ambiguity is the thing
@@ -441,7 +491,13 @@ def _declared_execution(mark: str, key: str) -> tuple[str, str]:
     instant is required *beside* the word, on the same line, because PS-2's comment also
     carries its ruling instant `2026-10-18T23:41:30Z` three lines lower — accepting any
     instant in the comment would let a pending set read as applied on a date that only names
-    the ruling."""
+    the ruling.
+
+    The refused arm is taken ONLY when the marker carries neither `EXECUTED` nor `NOT EXECUTED`,
+    which is what makes PS-13's own wording load-bearing: word that comment `REFUSED … never
+    EXECUTED` and it stops declaring a refusal, and a marker that also carries `EXECUTED` is
+    read as an apply claim — which `_execution_claim` then refuses for a set the store cannot
+    produce, so the collision cannot read green."""
     up = mark.upper()
     pending = "NOT EXECUTED" in up
     executed = "EXECUTED" in up.replace("NOT EXECUTED", "")
@@ -451,6 +507,22 @@ def _declared_execution(mark: str, key: str) -> tuple[str, str]:
             f"second `EXECUTED`: {mark[:160]!r}")
     if pending:
         return "pending", ""
+    if not executed and "REFUSED" in up:
+        head = REFUSED_HEAD_RE.search(up)
+        if not head:
+            raise AssertionError(
+                f"{key}'s RULED marker says REFUSED without a date beside it: "
+                f"{mark[:160]!r} — an undated refusal cannot be aged, and the attended "
+                "session that later reverses it cannot tell which ruling it is reversing.")
+        reason = head.group(2).split(":", 1)
+        if len(reason) < 2 or (
+                len(re.sub(r"[^A-Z]", "", reason[1])) < REFUSED_REASON_LETTERS_MIN):
+            raise AssertionError(
+                f"{key}'s RULED marker says REFUSED {head.group(1)} without a stated reason: "
+                f"{mark[:160]!r} — the reason is the only thing a later session can weigh when "
+                "it decides whether to reverse the ruling, and a bare refusal tells the next "
+                "run nothing to weigh.")
+        return "refused", head.group(1)
     if not executed:
         raise AssertionError(
             f"{key}'s RULED marker declares no execution state: {mark[:160]!r}. A key whose "
@@ -469,13 +541,17 @@ def _execution_claim(section: str, key: str,
                      live: set[tuple[str, str]]) -> tuple[str, str]:
     """The state `key`'s marker declares, after the live store has been asked about it.
 
-    Refuses three ways: a marker declaring neither state or both (inside
-    ``_declared_execution``), an `EXECUTED` with no instant beside it, and any marker the
-    store contradicts in either direction — `executed` while one of that set's own pairs is
-    not live at exact `source`+`target` under `expired_at IS NULL`, or `pending` while every
-    pair of it is. Both directions are load-bearing here: `PS-3` ⊇ `PS-2` ⊇ `PS-1`, so one
-    apply makes three sets live and a marker left stale on either of the other two is a
-    reader being told to re-apply edges the store already holds.
+    Refuses four ways: a marker declaring neither state, both, or a `REFUSED` with no date or
+    no reason (inside ``_declared_execution``), an `EXECUTED` with no instant beside it, and any
+    marker the store contradicts — `executed` while one of that set's own pairs is not live at
+    exact `source`+`target` under `expired_at IS NULL`, or `pending` OR `refused` while every
+    pair of it is. Both directions are load-bearing here: `PS-3` ⊇ `PS-2` ⊇ `PS-1`, so one apply
+    makes three sets live and a marker left stale on either of the other two is a reader being
+    told to re-apply edges the store already holds. The refused direction carries the same shape
+    for a different reason: `PS-13`'s pairs are absent because the ruling says to leave them
+    absent, so a store that holds all of them is a write that happened AFTER the refusal — and a
+    key still reading `REFUSED` over live edges is the record of a decision that no longer
+    stands, which is the one thing this registry must not publish.
     """
     mark = _ruled_comment(section, key)
     state, instant = _declared_execution(mark, key)
@@ -491,6 +567,13 @@ def _execution_claim(section: str, key: str,
             f"{key} declares its apply still owed, but all {len(pairs)} of its pairs are "
             "live in the store: the marker is behind the write, and a run that believes it "
             "is being told to apply edges that already exist.")
+    if state == "refused" and not missing:
+        raise AssertionError(
+            f"{key} declares itself REFUSED at {instant}, but the live store holds all "
+            f"{len(pairs)} of its pairs at exact `source`+`target` under `expired_at IS NULL`: "
+            "the write came after the ruling, so this key is a record of a decision that no "
+            "longer stands. The attended session that reversed it owns rewriting the marker to "
+            "an apply claim and naming that write's instant here.")
     return state, instant
 
 
@@ -1260,6 +1343,41 @@ def test_the_marker_checker_refuses_a_state_the_store_contradicts():
                 f"the {what} refusal did not name the key it refused: {exc}")
 
 
+def _agreement_judgement(section: str, ruled: dict, key: str,
+                         live: set[tuple[str, str]]) -> tuple[str, str]:
+    """One `RULED` key's marker weighed against the store AND against this file's own records.
+
+    The per-key body of `test_every_ruled_key_besides_ps_1_...`, pulled out so the refused
+    direction can be graded on a store reading a node can construct and on an `APPLY_INSTANTS`
+    a node can mutate — the loop inside a node can be neither, which is the only reason this
+    helper exists. Exactly two shapes pass. A key declaring `EXECUTED` must name its own apply
+    in `APPLY_INSTANTS` and the instant has to match: #3065's rule, applied to `PS-2`, `PS-3`,
+    `PS-4`, `PS-9`, `PS-10`, `PS-11` and `PS-12` today exactly as it was before #5153. A key
+    declaring `REFUSED` must name NO apply — "ruled and deliberately unwritten" and "written at
+    this instant" are a record nobody can read — and its pairs then stay the store's business,
+    where `_execution_claim` is the one that refuses a refusal the store has falsified.
+    """
+    state, instant = _execution_claim(section, key, live)
+    if state == "refused":
+        assert key not in APPLY_INSTANTS, (
+            f"{key} declares itself REFUSED and also holds an APPLY_INSTANTS entry "
+            f"({APPLY_INSTANTS[key]!r}): a set cannot be deliberately unwritten and written at "
+            "an instant in the same record. Whichever of the two is true, the other has to go")
+        return state, instant
+    assert key in APPLY_INSTANTS, (
+        f"{key} is in `RULED` with {len(ruled[key])} pair(s) but has no entry in "
+        f"APPLY_INSTANTS: {sorted(APPLY_INSTANTS)}. Add the instant of the apply that "
+        "wrote ITS edges — every settled set's edges are live, so without its own date "
+        "this node could only skip it or accuse it")
+    assert state == "executed" and instant == APPLY_INSTANTS[key], (
+        f"{key} ({len(ruled[key])} pairs) declares {state}"
+        + (f" at {instant}" if instant else "")
+        + f", and the live store holds all {len(ruled[key])} of its pairs — every ruled "
+        f"set whose edges are live has to name its own apply, {APPLY_INSTANTS[key]}, "
+        f"the run whose `store-backups/kg-stranded-*.sqlite` holds it")
+    return state, instant
+
+
 def test_every_ruled_key_besides_ps_1_declares_a_state_the_store_agrees_with():
     """The agreement check runs over `RULED`'s keys, not over names written into a node.
 
@@ -1276,6 +1394,17 @@ def test_every_ruled_key_besides_ps_1_declares_a_state_the_store_agrees_with():
     right-hand side would read `PS-4`'s true marker as a lie — and the only edit that would
     silence it is the false one, stamping a set with the instant of a backup that does not
     hold it. A key with no entry fails here and names itself.
+
+    What #5153 widened: the per-key body is `_agreement_judgement`, and it passes a key whose
+    marker declares `REFUSED` with NO `APPLY_INSTANTS` entry — `PS-13`, carrier #5149's two
+    refused pairs, is that key. Before that arm existed the map was the registry's only second
+    state, so a standing refusal had two readings available and both were lies: `NOT EXECUTED`
+    (an apply is owed, which the ruling forbids) or absence from `RULED` (the set is novel, so
+    the filing branch opens a carrier for a decision already made). The store guard is NOT
+    widened in the lenient direction: a `REFUSED` key whose pairs are ALL live at exact
+    `source`+`target` under `expired_at IS NULL` still fails, inside `_execution_claim`,
+    because that store reading is a write made after the refusal. The judgement's other
+    directions, and every EXECUTED key's, are unchanged.
     """
     section = _step_2_5_section(_skill_text())
     ruled = _ruled_dict(_setcheck_script(section))
@@ -1286,21 +1415,182 @@ def test_every_ruled_key_besides_ps_1_declares_a_state_the_store_agrees_with():
     for key in sorted(ruled):
         if key == "PS-1":
             continue
-        assert key in APPLY_INSTANTS, (
-            f"{key} is in `RULED` with {len(ruled[key])} pair(s) but has no entry in "
-            f"APPLY_INSTANTS: {sorted(APPLY_INSTANTS)}. Add the instant of the apply that "
-            "wrote ITS edges — every settled set's edges are live, so without its own date "
-            "this node could only skip it or accuse it")
-        state, instant = _execution_claim(section, key, live)
-        assert state == "executed" and instant == APPLY_INSTANTS[key], (
-            f"{key} ({len(ruled[key])} pairs) declares {state}"
-            + (f" at {instant}" if instant else "")
-            + f", and the live store holds all {len(ruled[key])} of its pairs — every ruled "
-            f"set whose edges are live has to name its own apply, {APPLY_INSTANTS[key]}, "
-            f"the run whose `store-backups/kg-stranded-*.sqlite` holds it")
+        _agreement_judgement(section, ruled, key, live)
     assert count >= 19, (
         f"{count} active `name-embedding:` edges: the pilot wrote 12 on 2026-10-05T14:22:23Z "
         f"and the PS-3 apply added 7, so a count under 19 is the store losing written work")
+
+
+def _ps13_pair_payload() -> str:
+    """PS-13's two REFUSED pairs as proposal rows, in the shape `link_stranded_entities.py` writes.
+
+    Synthesised off the committed PS-2 witness's row shape for the reason spelled out on
+    `_ps4_pair_payload`: `_pipeline/` has no history, so a node that read only the runtime file
+    would silently check nothing wherever the gate runs it.
+    """
+    rows = [json.loads(l) for l in
+            _committed_ps2_bytes().decode().splitlines() if l.strip()]
+    out = []
+    for source, target in sorted(PS_13_REFUSED_PAIRS):
+        r = dict(rows[0])
+        r.update({"source": source, "target": target,
+                  "evidence": f"name-embedding: '{target.lower()}' is a registered entity name "
+                              f"inside '{source}'"})
+        out.append(r)
+    return "".join(json.dumps(r) + "\n" for r in out)
+
+
+def test_a_refused_marker_needs_a_dated_reason_and_loses_to_a_second_state():
+    """#5153 clause 1: `REFUSED <date> … : <reason>` is a third state, and only a third state.
+
+    The reading is taken ONLY when the marker carries neither `EXECUTED` nor `NOT EXECUTED`, and
+    the reason is required after a colon because it is the whole content of a refusal: a key
+    that says only `REFUSED` cannot be weighed by the attended session that later wonders
+    whether to reverse it, which is the session this grammar exists to serve. The falsifiers are
+    the shapes the comment can actually take — an undated refusal, a refusal whose "reason" is
+    two words, and the same collision #3029 removed on the execution side: a marker carrying
+    both `REFUSED` and `EXECUTED` is read as an apply CLAIM, because an apply that happened
+    after a refusal is a reversal, and a reversal belongs in the record as the write it is.
+    """
+    good = ("# PS-13 — REFUSED 2026-12-12 by owed-check: each edge's only evidence is a name "
+            "substring at confidence 0.5 and every admissibility guard is target-side")
+    assert _declared_execution(good, "PS-13") == ("refused", "2026-12-12"), (
+        "a dated refusal with a stated reason did not read as `refused`: the third state is "
+        "what a ruled-and-unwritten set needs, and without it the only two readings are the "
+        "false ones")
+
+    for mark, what in (
+        ("# PS-13 — REFUSED by owed-check: each edge's only evidence is a name substring",
+         "without a date"),
+        ("# PS-13 — REFUSED 2026-12-12 by owed-check: no", "with no stated reason"),
+    ):
+        try:
+            _declared_execution(mark, "PS-13")
+            raise AssertionError(f"a REFUSED marker {what} was accepted")
+        except AssertionError as exc:
+            assert "PS-13" in str(exc), (
+                f"the {what} refusal did not name the key it refused: {exc}")
+
+    both = ("# PS-13 — REFUSED 2026-12-12 by owed-check: name substring only, but the set was "
+            "EXECUTED 2026-12-13T00:00:00Z by a later attended apply")
+    assert _declared_execution(both, "PS-13") == ("executed", "2026-12-13T00:00:00Z"), (
+        "a marker carrying REFUSED and EXECUTED did not read as the apply claim: the refused "
+        "arm must be taken only when neither execution word is present, or a reversal stays "
+        "filed as a refusal while its edges are live")
+
+
+def test_a_refused_ruled_key_needs_no_instant_and_a_stale_refusal_still_fails(tmp_path,
+                                                                               monkeypatch):
+    """#5153 clauses 2 and 3: a refused key passes the agreement node; nothing else moves.
+
+    `PS-13` is the case the widened map exists for: owed-check ruled carrier #5149's two pairs
+    `REFUSED, not applied` on 2026-12-12, and the registry had nowhere to put that. The two
+    readings it left were both false — `NOT EXECUTED` tells the next attended session an apply
+    is owed that the ruling forbids, and no key at all tells Step 2.5 the set is novel, which is
+    what re-opens a carrier over a decision already made. The refusal is a standing decision, so
+    it must be weighable: an `APPLY_INSTANTS` entry is refused as a contradiction (a set cannot
+    be unwritten and written at an instant in one record), and a store holding every pair of a
+    refused set falsifies the marker exactly as it falsifies a stale `pending` — the direction
+    that keeps the node from becoming a place where a refusal is simply ungradeable.
+
+    The rest of the clause is that NOTHING MOVED: every key in `APPLY_INSTANTS` is still judged
+    against its OWN instant, a key missing from the map still fails naming itself, and a key
+    stamped with another apply's instant still fails. Those are #3065's judgements, and the
+    widening that admits a third state must not have quietly relaxed them — so each is re-run
+    here with its entry removed or re-pointed through `monkeypatch`, which puts the map back.
+    """
+    section = _step_2_5_section(_skill_text())
+    script = _setcheck_script(section)
+    ruled = _ruled_dict(script)
+    count, live = _live_name_embedding_pairs()
+
+    assert ruled.get("PS-13") == PS_13_REFUSED_PAIRS, (
+        f"RULED reads {sorted(ruled.get('PS-13', ()))} for PS-13, expected exactly "
+        f"{sorted(PS_13_REFUSED_PAIRS)} — the two pairs owed-check ruled refused on "
+        f"{PS_13_RULING_DATE}, and a third pair under a refused key would authorise edges "
+        "nobody ruled on")
+    assert "PS-13" not in APPLY_INSTANTS, (
+        "PS-13 holds an APPLY_INSTANTS entry while its marker declares the set REFUSED: the "
+        "second is a decision not to write and the first names the write")
+    assert _agreement_judgement(section, ruled, "PS-13", live) == (
+        "refused", PS_13_RULING_DATE), (
+        "PS-13's refused marker did not pass the agreement node with no apply instant: the "
+        "widening is what lets a standing refusal into RULED at all")
+
+    # The refusal is still weighed against the store. Seed the reading the ruling forbids —
+    # every pair of a REFUSED set live at exact `source`+`target` — and the key must fail.
+    falsified = live | set(PS_13_REFUSED_PAIRS)
+    assert set(PS_13_REFUSED_PAIRS) - live, (
+        "the live store already holds both of PS-13's pairs, so this falsifier proves nothing: "
+        "the ruling it guards is no longer the store's state")
+    for call, what in ((lambda: _execution_claim(section, "PS-13", falsified),
+                        "the store guard"),
+                       (lambda: _agreement_judgement(section, ruled, "PS-13", falsified),
+                        "the agreement node")):
+        try:
+            call()
+            raise AssertionError(f"{what} passed a REFUSED key whose every pair is live")
+        except AssertionError as exc:
+            assert "PS-13" in str(exc), (
+                f"{what} refused something, but not this key: {exc}")
+
+    # A refused key that also claims an apply is the contradiction the widened map must refuse.
+    # Seeded and deleted rather than monkeypatched: every leg below reads this table, and an
+    # entry left here would be the exact mistake this node is about — `monkeypatch` only
+    # reverses at the node's end, after the loop that iterates the table has already run.
+    APPLY_INSTANTS["PS-13"] = PS_12_APPLY_INSTANT
+    try:
+        _agreement_judgement(section, ruled, "PS-13", live)
+        raise AssertionError("a REFUSED key with an APPLY_INSTANTS entry was accepted")
+    except AssertionError as exc:
+        assert "PS-13" in str(exc), f"the both-markers refusal did not name the key: {exc}"
+    finally:
+        del APPLY_INSTANTS["PS-13"]
+
+    for key in sorted(APPLY_INSTANTS):
+        state, instant = _agreement_judgement(section, ruled, key, live)
+        assert (state, instant) == ("executed", APPLY_INSTANTS[key]), (
+            f"{key} no longer reads as executed at its own instant: clause 3 is that the seven "
+            "keys with an apply are judged exactly as they were before the third state existed")
+    for key in ("PS-2", "PS-4", "PS-12"):
+        monkeypatch.delitem(APPLY_INSTANTS, key)
+        try:
+            _agreement_judgement(section, ruled, key, live)
+            raise AssertionError(f"{key} passed with no APPLY_INSTANTS entry")
+        except AssertionError as exc:
+            assert key in str(exc), f"the missing-entry failure did not name {key}: {exc}"
+    monkeypatch.setitem(APPLY_INSTANTS, "PS-4", PS_9_APPLY_INSTANT)
+    try:
+        _agreement_judgement(section, ruled, "PS-4", live)
+        raise AssertionError("PS-4 passed on another key's apply instant")
+    except AssertionError as exc:
+        assert "PS-4" in str(exc), f"the wrong-instant failure did not name PS-4: {exc}"
+
+    # The record's own arithmetic, moved by exactly PS-13's two pairs.
+    total = _ruled_pair_total(_skill_text())
+    assert total == len(set().union(*[v for k, v in ruled.items() if k != "PS-13"])
+                       ) + len(PS_13_REFUSED_PAIRS), (
+        f"RULED enumerates {total} pairs but its keys sum to something else: the figure the "
+        "prose spells is derived from this literal, so the two must be the same arithmetic")
+    assert _wrong_ruled_pair_figures(_skill_text(), total) == [], (
+        f"the skill spells a ruled-pair figure that is not {_number_word(total)}: PS-13's two "
+        "refused pairs are enumerated pairs, so both sites have to move with the key")
+
+    out = _run_setcheck(script, "ps13-refused", _ps13_pair_payload(), tmp_path)
+    assert out.endswith("pairs=2 novel=none covered_by=['PS-13']"), (
+        f"the snippet reads a reprint of the refused set as {out!r}; `covered_by=none` for "
+        "these two pairs is what files a carrier over a ruling already on the record")
+
+    no_13 = _without_key(script, "PS-13")
+    assert sorted(_ruled_dict(no_13)) == sorted(set(ruled) - {"PS-13"}), (
+        "the mutation removed no PS-13 entry, so the run below proves nothing")
+    out = _run_setcheck(no_13, "ps13-no-key", _ps13_pair_payload(), tmp_path)
+    assert "novel=" in out and "PS-13" not in out, (
+        f"without the key the snippet still read {out!r}: the reprint must come back novel, "
+        "which is the filing branch this record now closes")
+    assert count >= 19, (
+        f"{count} active `name-embedding:` edges: the store reading under the refused key's "
+        "falsifier is meaningless if the store has lost written work")
 
 
 # ── #3065: the record left standing after the SECOND apply ──────────────────
@@ -1451,11 +1741,12 @@ def test_ps_10_is_a_ruled_key_whose_pair_the_set_check_covers_by_name(tmp_path):
 
     # Clause 2: the figure, derived, attributed per apply, and unchanged where it counts the store.
     n_pairs = _ruled_pair_total(text)
-    assert n_pairs == 16 == len(set().union(*ruled.values())), (
+    assert n_pairs == 18 == len(set().union(*ruled.values())), (
         f"the distinct pairs `RULED` enumerates is {len(set().union(*ruled.values()))} while the "
         f"figure checkers derive {n_pairs}: PS-1..PS-3 are nested and PS-11 sits inside PS-12, so "
-        "they contribute nothing new and the sum is the size of the union — 14 through PS-10, "
-        "plus PS-12's two")
+        "they contribute nothing new and the sum is the size of the union — 14 through PS-10, plus "
+        "PS-12's two, plus PS-13's two, which are enumerated but NOT live because that key records "
+        "a refusal")
     assert _wrong_ruled_pair_figures(text, n_pairs) == [], (
         f"a site still states a ruled-pair figure other than {n_pairs}")
     assert len(re.findall(RULED_PAIR_FIGURE_RE, " ".join(text.split()))) == 2, (
@@ -1529,9 +1820,9 @@ def test_ps_11_and_ps_12_are_ruled_keys_the_one_apply_of_2026_11_26_wrote(tmp_pa
         "proposals no carrier held")
     assert ruled["PS-11"] < ruled["PS-12"], "PS-11 is not inside PS-12"
     keys = list(ruled)
-    assert keys[-3:] == ["PS-10", "PS-11", "PS-12"], (
+    assert keys[-4:] == ["PS-10", "PS-11", "PS-12", "PS-13"], (
         f"`RULED` is in dict order, and the smallest covering set is named first only if the "
-        f"subset precedes its superset: {keys}")
+        f"subset precedes its superset, with the newest ruling last: {keys}")
 
     _count, live = _live_name_embedding_pairs()
     for key in ("PS-11", "PS-12"):
@@ -1684,13 +1975,19 @@ def test_a_ruled_marker_is_weighed_against_its_own_key_instant_not_one_constant(
         "the two applies have collapsed onto one instant: a per-key table with one value is "
         "the module constant again, and the node it feeds cannot tell PS-4's marker from PS-3's")
 
-    src = inspect.getsource(
-        test_every_ruled_key_besides_ps_1_declares_a_state_the_store_agrees_with)
+    # The judgement and the node that loops it are read together: #5153 lifted the per-key
+    # comparison into `_agreement_judgement` so a seeded marker and the real record travel the
+    # same path, and a structural pin that read only the node would go red on a refactor that
+    # moved the comparison rather than on one that removed it. Both pins therefore cover both
+    # sources, so the bare-constant comparison still has nowhere to hide.
+    src = (inspect.getsource(
+               test_every_ruled_key_besides_ps_1_declares_a_state_the_store_agrees_with)
+           + inspect.getsource(_agreement_judgement))
     assert "APPLY_INSTANTS[key]" in src, (
-        "the agreement node is back to comparing every ruled key against one constant, which "
-        "is the comparison that cannot hold across two applies")
+        "the agreement judgement is back to comparing every ruled key against one constant, "
+        "which is the comparison that cannot hold across two applies")
     assert "instant == APPLY_INSTANT," not in src, (
-        "the bare-constant comparison survived inside the node that reads the table")
+        "the bare-constant comparison survived inside the judgement that reads the table")
 
 
 # ── the two figures the record states about itself (#4480) ───────────────────
@@ -1810,9 +2107,12 @@ def test_no_present_tense_reading_claims_nineteen_active_edges_and_the_pasts_sta
     written down. A present-tense count in prose and a present-tense count pinned here are one
     claim with two owners.
 
-    The arithmetic is attributed per set, and the enumerated ruled pairs are SIXTEEN — `PS-3`'s
-    seven, `PS-4`'s two, `PS-9`'s four, `PS-10`'s one and `PS-12`'s two — because `PS-1` ⊂ `PS-2`
-    ⊂ `PS-3` and `PS-11` ⊂ `PS-12` contribute no pair of their own. `PS-10`'s one is in that sum only because the key is in
+    The arithmetic is attributed per set, and the enumerated ruled pairs are EIGHTEEN — `PS-3`'s
+    seven, `PS-4`'s two, `PS-9`'s four, `PS-10`'s one, `PS-12`'s two and `PS-13`'s two — because
+    `PS-1` ⊂ `PS-2` ⊂ `PS-3` and `PS-11` ⊂ `PS-12` contribute no pair of their own. `PS-13`'s two
+    are enumerated and NOT live: that key records a set ruled and deliberately not written, so
+    the figure is a count of decisions on the record, not of edges in the store, which is why it
+    and the measured 28 move independently. `PS-10`'s one is in that sum only because the key is in
     `RULED`: #4519 added it, and until then the record enumerated thirteen while its own prose
     named a fourteenth pair that had been ruled and applied — the figure and the dict moved
     together in one landing, which is why neither could be corrected on its own. That figure is derived from the
