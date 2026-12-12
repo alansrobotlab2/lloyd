@@ -1121,22 +1121,32 @@ def _truncated(cand: str, tail: str = "") -> bool:
 #: `test_the_absent_script_ledger_holds_exactly_the_cited_debts`
 #: asserts the exact `KNOWN_ABSENT_SCRIPTS` mapping, so the retired entry cannot
 #: come back without a red node somewhere.
+#:
+#: Seven rows left on 2026-12-11 (#5115), and none of them is a repaired path:
+#: every one of those files is still absent from the tree. What changed is the
+#: prose. Four bodies had stopped naming their path at all (documentation-digester's
+#: two `agent-services/llm/llama.cpp` rows, `entity-resolution-sweep`'s
+#: `agent_mcp/memory.py`, `file-path-resolution`'s `inner-voice/system_prompt.md`),
+#: the two `app/middleware/session_auth.py` rows had re-spelled theirs to
+#: `src/middleware/session_auth.py` — `src/` is not a repo directory, so no `repo:`
+#: row exists to carry — and `powerpoint` no longer names `scripts/office/soffice.py`
+#: (it surfaced in #5071 only because prose backticked it). The fence therefore
+#: yields 23 rows and the set holds those 23 and nothing else. Nothing on the
+#: enforced side ever counted it that way: every consumer subtracts
+#: `_unresolved() - PATH_KNOWN_UNFIXED`, never the reverse, which is how seven rows
+#: outlived their citations in silence. These seven are pinned by
+#: `test_a_retired_path_row_does_not_excuse_a_citation_that_is_gone`
+#: below; a node over the whole ledger is the same subtraction turned around and a
+#: decision about who pays for a stale row nobody wrote, which #5115 leaves open.
 PATH_KNOWN_UNFIXED: set[str] = {
     "skills/ai-engineer-monitor/SKILL.md::vault:autonomy/75-ai-engineer-youtube-monitor.md",
-    "skills/documentation-digester/SKILL.md::repo:agent-services/llm/llama.cpp",
-    "skills/documentation-digester/SKILL.md::repo:agent-services/llm/llama.cpp/build/bin/llama-server",
-    "skills/entity-resolution-sweep/SKILL.md::repo:agent_mcp/memory.py",
-    "skills/file-path-resolution/SKILL.md::repo:inner-voice/system_prompt.md",
     "skills/file-path-resolution/SKILL.md::repo:lloyd/inner-voice/system-prompt.md",
     "skills/file-path-resolution/SKILL.md::vault:lloyd/inner-voice/system-prompt.md",
     "skills/file-read-resilience/SKILL.md::vault:agents/idler/gateway.py",
     "skills/historical-knowledge-refresh/SKILL.md::repo:scripts/memory/extract-session-log.py",
-    "skills/iv-plan-review/SKILL.md::repo:app/middleware/session_auth.py",
     "skills/memory-path-scoping/SKILL.md::repo:scripts/memory/next-gen-memory/context_bundle.py",
-    "skills/plan-mode-authoring/SKILL.md::repo:app/middleware/session_auth.py",
     "skills/plan-mode-authoring/SKILL.md::repo:web/src/components/TagChip.tsx",
     "skills/poisoned-worker-troubleshoot/SKILL.md::vault:logs/autonomy_runs/run_",
-    "skills/powerpoint/SKILL.md::repo:scripts/office/soffice.py",
     "skills/voice-clone-sample/SKILL.md::repo:references/ed/ed_001.wav",
     "skills/voice-clone-sample/SKILL.md::repo:references/ed/ed_002.wav",
     "skills/voice-clone-sample/SKILL.md::repo:references/ronan/ronan_001.wav",
@@ -1149,9 +1159,11 @@ PATH_KNOWN_UNFIXED: set[str] = {
     # is prose that points a worker at a file no checkout contains, and the fix is
     # to correct the sibling (or name where the file really lives) and then delete
     # the row. `test_no_dead_path_in_a_skill_sibling_goes_ungraded` is the sweep
-    # that keeps any eleventh row from arriving unlabelled, and the four rows above
-    # this comment that no longer name a path in their own body show what a row
-    # looks like when it outlives its citation — do not let these become that.
+    # that keeps any eleventh row from arriving unlabelled. The four body-labelled
+    # rows that no longer named a path in their own body left on 2026-12-11 (#5115,
+    # in the set header above), so no row above this comment is one any more — which
+    # is the state that made them worth deleting: a row whose cite is gone excuses
+    # nothing, and ages with no node to say so. Do not let these become that.
     "skills/autonomy-data-pipeline/watermark-write-history.md::vault:backlog/data/autonomy-watermarks.json",
     "skills/entity-resolution-sweep/outputs-and-followups.md::repo:agent_mcp/memory.py",
     "skills/nightly-reflection-config/guardrails.md::repo:tests/test_skill_probe_rotation_bound.py",
@@ -1289,8 +1301,11 @@ def _dotted_module_ref(rel: str, candidates: list[Path]) -> bool:
     for that file, so a reference that is correct Python was reported as drift:
     `autonomy/76-queue-health-check.md` reddened three nodes at base on
     2026-09-30 (item #1899), and three `PATH_KNOWN_UNFIXED` entries for
-    `scripts/vault/okf_taxonomy.CANONICAL_TYPES` are the same shape, grandfathered
-    on 2026-09-18 rather than fixed.
+    `scripts/vault/okf_taxonomy.CANONICAL_TYPES` were the same shape — carried from
+    2026-09-18 and out of the ledger the same day this rule started proving the
+    module binds the member (the set header records them leaving on 2026-09-30,
+    and `test_the_dotted_corpus_references_resolve_by_the_rule_and_not_by_a_ledger_entry`
+    keeps them out).
 
     This is a resolution, not an exemption, and that is the difference from the
     arrow form #1454 refused: nothing here matches a *syntactic* shape and lets
@@ -2199,28 +2214,90 @@ def test_the_same_dead_path_in_the_skill_body_goes_red_too(tmp_path, monkeypatch
 
 
 def test_the_gold_ledger_keys_still_spill_from_a_skill_body():
-    """Clause 2: the 20 keys that were here on 2026-12-07 keep their spelling.
+    """Clause 2: the 13 pre-#4977 keys still in the ledger keep their spelling.
 
     The tempting shortcut for a round that widens this corpus is to re-key the old
     rows onto the sibling that now also names the path — one string per row, every
     node green, and the body's own claim unexcused and ungraded. This node makes
     that move red without freezing the ledger's contents: the pre-#4977 rows are
     exactly the ones labelled `<skill>/SKILL.md::`, and #4977 added exactly ten,
-    so a relabel shows up as 19 + 11 rather than 20 + 10. A row that retires for
+    so a relabel shows up as 12 + 11 rather than 13 + 10. A row that retires for
     real still retires normally — delete it, and the count floors move down here.
+    #5115 took seven of the twenty body-labelled rows out on 2026-12-11 because
+    their cites had left the bodies, which is why this floor reads 13 and not 20;
+    the ten sibling rows are untouched, as none of the seven was a sibling row.
     """
     from_body = {k for k in PATH_KNOWN_UNFIXED if k.split("::", 1)[0].endswith("/SKILL.md")}
     from_sibling = set(PATH_KNOWN_UNFIXED) - from_body
-    assert len(from_body) == 20, (
+    assert len(from_body) == 13, (
         f"{len(from_body)} ledger rows are spelled `<skill>/SKILL.md::` (20 on "
-        "2026-12-07); a gold key re-pointed at a sibling stops excusing the claim in "
-        "the body that is still graded")
+        "2026-12-07, 13 since #5115 retired seven whose cites left the bodies); a "
+        "gold key re-pointed at a sibling stops excusing the claim in the body that "
+        "is still graded")
     assert len(from_sibling) == 10, (
         f"{len(from_sibling)} sibling-labelled rows, and #4977 added exactly 10: a "
         "sibling row that quietly became a body row is how a relabel hides")
     assert all(k.split("::", 1)[0].startswith("skills/") for k in PATH_KNOWN_UNFIXED), (
         "every ledger key is keyed by a skill doc; an autonomy row belongs in "
         "KNOWN_UNFIXED's shape, not here")
+
+
+#: The seven rows #5115 retired from `PATH_KNOWN_UNFIXED` on 2026-12-11, kept here so
+#: their absence is a checked fact and not a diff nobody re-reads. Every one of those
+#: paths is STILL absent from the tree; what left each doc was the citation.
+_RETIRED_5115 = frozenset({
+    "skills/documentation-digester/SKILL.md::repo:agent-services/llm/llama.cpp",
+    "skills/documentation-digester/SKILL.md::repo:agent-services/llm/llama.cpp/build/bin/llama-server",
+    "skills/entity-resolution-sweep/SKILL.md::repo:agent_mcp/memory.py",
+    "skills/file-path-resolution/SKILL.md::repo:inner-voice/system_prompt.md",
+    "skills/iv-plan-review/SKILL.md::repo:app/middleware/session_auth.py",
+    "skills/plan-mode-authoring/SKILL.md::repo:app/middleware/session_auth.py",
+    "skills/powerpoint/SKILL.md::repo:scripts/office/soffice.py",
+})
+
+
+def test_a_retired_path_row_does_not_excuse_a_citation_that_is_gone():
+    """#5115: the seven rows the live fence stopped producing are out of the ledger.
+
+    Every reader of this set subtracts one direction only — `_unresolved() -
+    PATH_KNOWN_UNFIXED`, at every `drift =` in this file and in the writer-side
+    report `scripts/util/skill_path_findings.py` — so a row whose citation has left
+    the document excused nothing and no node could say so. These seven were that
+    state. The paths are all still absent; the cites are what went. Four bodies
+    stopped naming their path at all, and the other three re-spelled or dropped it:
+    `iv-plan-review` and `plan-mode-authoring` now name `src/middleware/session_auth.py`
+    (`src/` is not a repo directory, so no `repo:` row exists to carry) and
+    `powerpoint` no longer names `scripts/office/soffice.py`.
+
+    Two halves, because the deletion has two ways to be wrong. A row may not sit in
+    the ledger while the fence yields no such row — that is the silent rot, and it is
+    the half that fails on the pre-deletion tree. And the fence must really yield none
+    of the seven, which is what makes retiring them correct rather than premature. If
+    a doc re-cites one of these paths the row arrives in `_unresolved()` again and
+    `test_no_active_skill_or_task_names_a_path_absent_from_the_checkout` is already
+    red at it, so the second half adds no blocking surface the drift node did not
+    already carry, and one repair settles both: correct the prose, or carry the row
+    again — which the first half then permits, because a row the fence yields is a row
+    with a citation to excuse.
+
+    Deliberately unmarked, exactly like that drift node — a `live_vault` mark here
+    would pin nothing the gate can see (its docstring gives the reason). What is NOT
+    pinned is the same subtraction turned around over the whole ledger: #5115's open
+    scope call, which first needs a ruling on who pays for a stale row nobody wrote.
+    So the two nodes fix between them only this: the drift node pins `live ⊆ ledger`,
+    this file pins the ledger at 13 + 10 = 23 rows, and the fence measured 23 at this
+    commit — the third figure measured, not pinned, and the exact one the deferred
+    node would turn into an assertion.
+    """
+    live = set(_unresolved())
+    carried = _RETIRED_5115 & set(PATH_KNOWN_UNFIXED)
+    assert not (carried - live), (
+        "carried as known-unfixed while the fence produces no such row, so these "
+        f"excuse nothing and age with nothing to count them: {sorted(carried - live)}")
+    assert not (_RETIRED_5115 & live), (
+        "the fence produces these rows again — the cite is back in the doc, so carry "
+        f"the row (the assertion above permits it) or correct the prose: "
+        f"{sorted(_RETIRED_5115 & live)}")
 
 
 def test_no_dead_path_in_a_skill_sibling_goes_ungraded():
