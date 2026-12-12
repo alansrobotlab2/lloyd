@@ -1,0 +1,8 @@
+need	main.cfg	MAIN_A_CURRENT
+need	main.cfg	MAIN_B_CURRENT
+need	helper.cfg	HOOK_CURRENT
+gone	main.cfg	MAIN_A_LEGACY
+gone	main.cfg	MAIN_B_LEGACY
+gone	helper.cfg	HOOK_LEGACY
+need	main.cfg	KEEP_ME
+need	helper.cfg	KEEP_ME

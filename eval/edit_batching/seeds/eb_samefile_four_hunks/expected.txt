@@ -1,0 +1,9 @@
+need	log.cfg	LEVEL_HTTP_V2
+need	log.cfg	LEVEL_DB_V2
+need	log.cfg	LEVEL_AUTH_V2
+need	log.cfg	LEVEL_GPU_V2
+gone	log.cfg	LEVEL_HTTP_LEGACY
+gone	log.cfg	LEVEL_DB_LEGACY
+gone	log.cfg	LEVEL_AUTH_LEGACY
+gone	log.cfg	LEVEL_GPU_LEGACY
+need	log.cfg	KEEP_ME

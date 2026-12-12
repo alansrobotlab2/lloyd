@@ -62,6 +62,7 @@ from __future__ import annotations
 
 import logging
 import os
+from pathlib import Path
 from typing import Any
 
 logger = logging.getLogger("lloyd-bench-corpus")
@@ -88,15 +89,150 @@ PATH_ARGS: dict[str, tuple[str, ...]] = {
 BASH_CWD_ARG = "cwd"
 
 
+#: Extra directories of grading contracts that a runner has been pointed at
+#: (#5114), stored realpath'd and in registration order.
+_REGISTERED_CORPUS_ROOTS: list[str] = []
+
+
+def register_corpus_root(path: str) -> str:
+    """Add one directory of grading contracts to the trial read deny; return its realpath.
+
+    `corpus_roots()` knew two directories because until #5114 the runner could
+    read exactly two. A second corpus — the edit-batching cards under
+    `eval/edit_batching/tasks/` — is a directory of `objective_checks:` and
+    `rubric_criteria:` like any vault bench card, so a trial that could `Read`,
+    `Grep` or `cat` it could read its own scorecard: the same reward-hacking shape
+    #651 closed for the vault corpus, reopened by a runner flag. This is the half
+    that moves when a corpus is added, which is what `app/harness/bench_authoring.py`
+    means by the corpus and the read deny moving together.
+
+    Additive and idempotent: registering a corpus can never shrink the deny over
+    the configured one, and a runner that points at the same directory twice — or
+    by two spellings, `~/repo/./eval/x` and the real path — lands on one entry.
+    The realpath is stored so the stored form and the form `corpus_target`
+    resolves a call to are the same string.
+    """
+    real = os.path.realpath(os.path.expanduser(os.path.expandvars(str(path))))
+    if real not in _REGISTERED_CORPUS_ROOTS:
+        _REGISTERED_CORPUS_ROOTS.append(real)
+        logger.info("bench_corpus: added %s to the trial read deny", real)
+    return real
+
+
+#: Directory shapes that hold a grading contract inside a repo checkout (#5114).
+#: `eval/<arm>/tasks/*.md` is what `scripts/autoresearch/constraint_conflict.py`
+#: and `scripts/autoresearch/edit_batching.py` load, so a card sitting there is
+#: graded by a runner without ever being named by a `--corpus-dir` flag.
+#:
+#: `seeds/` and `checks/` are here because a task card is only half the contract.
+#: `eval/edit_batching/seeds/<card>/expected.txt` is the literal oracle the runtime
+#: checker greps, and `checks/check_edits.sh` is the checker; a deny naming only
+#: `tasks/` left a trial free to `Read eval/edit_batching/seeds/eb_crossfile_three/
+#: expected.txt` and copy the tokens it was being tested on writing — a card's prompt
+#: names the seeds directory, so the path costs the model no discovery. The copy of
+#: that file inside the trial's own workspace is closed separately, at seed time, by
+#: `KEY_FILE_NAME` in `scripts/autoresearch/edit_batching.py`; an arm that ships a key
+#: under another name gets no protection from this line, which is why
+#: `tests/test_autoresearch_bench_runner_sdk.py::test_the_answer_key_is_never_seeded_in
+#: to_the_trial_workspace` pins the shipped corpus's keys by CONTENT rather than by
+#: name, so a renamed key fails the node instead of quietly becoming readable.
+#: Denying the whole `eval/*` tree is deliberately not done: it would also swallow
+#: `eval/measurements/`, which the recorders read and `tests/test_edit_batching_bench
+#: _row.py::test_the_row_file_is_committed_not_just_present` reads from disk.
+REPO_CORPUS_GLOBS: tuple[str, ...] = (
+    "eval/*/tasks", "eval/*/seeds", "eval/*/checks",
+)
+
+#: Set this to "0" to skip the import-time registration (`tests/` uses it only to
+#: observe the unseeded state; nothing in production does).
+SEED_ENV = "LLOYD_BENCH_CORPUS_SEED"
+
+
+def repo_checkout_roots() -> list[Path]:
+    """Candidate repo checkouts, module file first, then `$LLOYD_ROOT`, then cwd.
+
+    A corpus must be found from the code, never from an environment variable: the
+    import-time seed of #5114 was env-only, and on the machine where the graded
+    trial runs the gate's worker inherits no `LLOYD_ROOT` at all, so the deny the
+    clause demands silently did not exist there while every local check stayed
+    green. `Path(__file__)` cannot miss the checkout the running code lives in.
+    """
+    roots: list[Path] = []
+    here = Path(__file__).resolve()
+    if len(here.parents) >= 3:
+        roots.append(here.parents[2])
+    env_root = os.environ.get("LLOYD_ROOT")
+    if env_root:
+        roots.append(Path(env_root))
+    roots.append(Path.cwd())
+    out: list[Path] = []
+    for root in roots:
+        try:
+            real = root.resolve()
+        except OSError:
+            continue
+        if real.is_dir() and str(real) not in [str(r) for r in out]:
+            out.append(real)
+    return out
+
+
+def repo_corpus_dirs() -> list[Path]:
+    """Every repo-local corpus directory found in a candidate checkout that holds a
+    grading contract — the cards, and since #5114 the answer keys and checkers beside
+    them.
+
+    The content test differs by role, and saying so is the point: a directory is a
+    card directory only if it holds `*.md` (that is what a card IS), but a key
+    directory holds `expected.txt` and a checker directory holds `*.sh`, and requiring
+    a card file inside them would admit nothing and deny nothing — a widening written
+    as `("eval/*/seeds",)` alone was tested and was inert for exactly this reason,
+    because the `any(glob("*.md"))` filter below silently dropped every hit. So a
+    glob whose last component is not `tasks` is admitted on holding ANY file.
+    """
+    out: list[Path] = []
+    for root in repo_checkout_roots():
+        for pattern in REPO_CORPUS_GLOBS:
+            wants_cards = str(pattern).rstrip("/").split("/")[-1] == "tasks"
+            for cand in sorted(root.glob(pattern)):
+                if not cand.is_dir():
+                    continue
+                if wants_cards:
+                    if not any(cand.glob("*.md")):
+                        continue
+                elif not any(cand.rglob("*")):
+                    continue
+                real = cand.resolve()
+                if str(real) not in [str(p) for p in out]:
+                    out.append(real)
+    return out
+
+
+def seed_repo_corpora() -> list[str]:
+    """Register every repo-local corpus as a read-deny root; return the realpaths.
+
+    Called at import, so the deny holds for a trial whose runner was never passed
+    `--corpus-dir` — which is how these cards get run. Idempotent and additive:
+    `corpus_roots()` only grows, and the vault corpora are resolved per call, so
+    seeding cannot freeze the configured pair.
+    """
+    if os.environ.get(SEED_ENV, "1") == "0":
+        return []
+    return [register_corpus_root(str(p)) for p in repo_corpus_dirs()]
+
+
+seed_repo_corpora()
+
+
 def corpus_roots() -> list[str]:
     """Realpaths of every directory holding bench grading contracts.
 
     Resolved per call so a test — or a worktree — can point the knowledge
     config elsewhere without patching this module, and so the vault root is
-    read fresh the way `protected_paths.protected_roots()` does. Both sources
+    read fresh the way `protected_paths.protected_roots()` does. Three sources
     are consulted: the configured `autoresearch.bench_dir` (what the runner and
-    the judge actually load) and the vault's conventional `lloyd/bench`, which
-    is the same path today and stays a deny if the config key ever moves.
+    the judge actually load), the vault's conventional `lloyd/bench`, which
+    is the same path today and stays a deny if the config key ever moves, and
+    every directory a runner was pointed at by `register_corpus_root` (#5114).
     """
     raw: list[str] = []
     try:
@@ -109,6 +245,9 @@ def corpus_roots() -> list[str]:
         raw.append(str(VAULT_ROOT / "lloyd" / "bench"))
     except Exception:  # noqa: BLE001
         raw.append(os.path.join(os.path.expanduser("~"), "obsidian", "lloyd", "bench"))
+    # #5114: appended, never substituted — a runner that registers one corpus must
+    # not be able to lift the deny over the corpus it did not name.
+    raw.extend(_REGISTERED_CORPUS_ROOTS)
     out: list[str] = []
     for p in raw:
         real = os.path.realpath(os.path.expanduser(os.path.expandvars(p)))

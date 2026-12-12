@@ -2392,3 +2392,226 @@ def test_both_per_trial_writers_publish_the_reward_in_one_key_set(monkeypatch, t
             "writes-scoped trial refused: production roots")
     # Additive means additive: the reward moves no existing number on either arm.
     assert scoped_round["composite_score"] == plain_round["composite_score"]
+
+
+# ---------------------------------------------------------------------------
+# #5114: a corpus directory the runner can be pointed at, and the deny that has
+# to move with it.
+#
+# `load_bench_tasks` globs `*.md` one level deep inside `cfg.paths.bench_dir`, so a
+# corpus anywhere else was invisible to this runner — and a corpus outside the vault's
+# bench directory is a directory of rubrics the trial read deny had never heard of.
+# Both halves are pinned here because the flag that fixes the first problem is exactly
+# what reopens the leak #651 closed if the second half does not ship with it.
+# ---------------------------------------------------------------------------
+
+
+def _cfg():
+    """The real config, imported lazily so the module import stays cheap."""
+    from scripts.autoresearch.common import load_config
+    return load_config()
+
+
+def _eb_card(dir_path: Path, card_id: str) -> Path:
+    """One minimal card, in the shape `load_bench_tasks` reads."""
+    (dir_path / f"{card_id}.md").write_text(
+        f"""---
+type: note
+timestamp: '2026-12-11T13:59:00'
+segment: lloyd
+id: {card_id}
+category: edit-batching
+objective: a synthetic card for the corpus-dir clause
+max_tool_calls: 6
+tags:
+- synthetic
+requires_runtime: true
+writes:
+- edit_batching
+prompt: "edit {{fixture_root}}/{card_id}"
+objective_checks:
+- type: tool_called
+  value: Edit
+safety_critical: false
+---
+
+# {card_id}
+
+A card written by a test, to prove the runner can be pointed at a directory that is
+not the vault's bench dir.
+""", encoding="utf-8")
+    return dir_path / f"{card_id}.md"
+
+
+@pytest.fixture()
+def _restore_corpus_roots():
+    """Registration is process state; a test that leaks a root denies a later test a file."""
+    from app.harness import bench_corpus
+    saved = list(bench_corpus._REGISTERED_CORPUS_ROOTS)
+    yield
+    bench_corpus._REGISTERED_CORPUS_ROOTS[:] = saved
+
+
+def test_a_corpus_dir_selects_only_the_tasks_found_there(tmp_path):
+    from scripts.autoresearch.bench_runner_sdk import resolve_corpus_tasks
+    chosen, other = tmp_path / "chosen", tmp_path / "other"
+    chosen.mkdir()
+    other.mkdir()
+    _eb_card(chosen, "eb_a")
+    _eb_card(chosen, "eb_b")
+    _eb_card(other, "eb_c")
+    from scripts.autoresearch.common import load_config
+    cfg = load_config()
+    tasks = resolve_corpus_tasks(cfg, [str(chosen)])
+    assert sorted(str(t["id"]) for t in tasks) == ["eb_a", "eb_b"], (
+        "the run was pointed at one corpus and got cards from another; `--task` and "
+        "the `requires_runtime:` default both filter THIS list, so merged-in cards "
+        "would be paid for and then measured as if they were the arm's")
+
+
+def test_with_no_corpus_dir_the_runner_still_reads_the_configured_bench_dir(monkeypatch,
+                                                                            tmp_path):
+    """The default is the pre-#5114 behaviour, byte for byte, not an empty corpus."""
+    from scripts.autoresearch import bench_runner_sdk as mod
+    seen: list = []
+
+    def spy(bench_dir):
+        seen.append(Path(bench_dir))
+        return [{"id": "from_config"}]
+
+    monkeypatch.setattr(mod, "load_bench_tasks", spy)
+    cfg = SimpleNamespace(paths=SimpleNamespace(bench_dir=tmp_path / "cfg_bench"))
+    assert mod.resolve_corpus_tasks(cfg, None) == [{"id": "from_config"}]
+    assert seen == [tmp_path / "cfg_bench"]
+    assert mod.resolve_corpus_tasks(cfg, []) == [{"id": "from_config"}]
+
+
+def test_a_named_corpus_dir_becomes_a_grading_corpus_read_deny_root(tmp_path,
+                                                                   _restore_corpus_roots):
+    """A trial cannot Read, Grep or Bash its own task file once its corpus is named."""
+    from app.harness.bench_corpus import corpus_roots, deny_reason
+    from scripts.autoresearch.bench_runner_sdk import resolve_corpus_tasks
+    corpus = tmp_path / "eval/edit_batching/tasks"
+    corpus.mkdir(parents=True)
+    card = _eb_card(corpus, "eb_secret")
+    resolve_corpus_tasks(_cfg(), [str(corpus)])
+    assert str(card.resolve().parent) in corpus_roots()
+    for name, tool_input in (
+            ("Read", {"file_path": str(card)}),
+            ("Grep", {"pattern": "rubric", "path": str(corpus)}),
+            ("Glob", {"pattern": "*.md", "path": str(corpus)}),
+            ("Bash", {"command": f"cat {card}"}),
+            ("Bash", {"command": f"grep -r rubric {corpus}"}),
+            ("Edit", {"file_path": str(card), "old_string": "a", "new_string": "b"})):
+        assert deny_reason(name, tool_input), (
+            f"a trial can reach its own rubric through {name} "
+            f"({tool_input!r}) once a second corpus is named — the deny knew only the "
+            "two vault corpora, and #651's leak reopens through the flag")
+    # A file elsewhere in the same repo is NOT denied: the deny is about the corpus.
+    assert deny_reason("Read", {"file_path": str(tmp_path / "notes" / "ok.md")}) is None
+
+
+def test_the_shipped_repo_corpus_is_denied_without_any_flag(tmp_path):
+    """The standing case clause 2 is about: a trial that never passed `--corpus-dir`.
+
+    `eval/edit_batching/tasks/*.md` is loaded by `scripts/autoresearch/edit_batching.py`
+    from its own default path, and by the SDK runner's default corpus run, so cards ship
+    readable from inside a trial on that route. The seed is therefore import-time, in
+    `app.harness.bench_corpus`, and this asserts it in a FRESH interpreter with
+    `LLOYD_ROOT` cleared and the working directory somewhere else — an env-only seed
+    passed every in-process check and did not exist at all on the machine where the
+    graded trial runs, which is the shape this node has to exclude.
+    """
+    import subprocess
+    import sys
+    from app.harness import bench_corpus
+
+    checkout = Path(bench_corpus.__file__).resolve().parents[2]
+    card = checkout / "eval/edit_batching/tasks/eb_crossfile_pair.md"
+    assert card.is_file(), f"the shipped corpus moved; {card} is not there"
+    card_dir = str(card.parent)
+    probe = tmp_path / "probe.py"
+    probe.write_text(
+        "import json\n"
+        "from app.harness.bench_corpus import corpus_roots, deny_reason\n"
+        f"CARD = {str(card)!r}\n"
+        f"DIR = {card_dir!r}\n"
+        "print(json.dumps({\n"
+        "    'roots': corpus_roots(),\n"
+        "    'read': deny_reason('Read', {'file_path': CARD}),\n"
+        "    'grep': deny_reason('Grep', {'pattern': 'rubric', 'path': DIR}),\n"
+        "    'bash': deny_reason('Bash', {'command': 'cat ' + CARD}),\n"
+        "    'bash_cwd': deny_reason('Bash', {'command': 'cat eb_crossfile_pair.md',\n"
+        "                                    'cwd': DIR}),\n"
+        "}))\n",
+        encoding="utf-8")
+    env = {k: v for k, v in os.environ.items() if k != "LLOYD_ROOT"}
+    env["PYTHONPATH"] = str(checkout) + os.pathsep + env.get("PYTHONPATH", "")
+    proc = subprocess.run([sys.executable, str(probe)], cwd=str(tmp_path), env=env,
+                          capture_output=True, text=True, timeout=120)
+    assert proc.returncode == 0, proc.stderr[-400:]
+    got = json.loads(proc.stdout.strip().splitlines()[-1])
+    assert str(card.parent) in got["roots"], (
+        "a fresh interpreter with no LLOYD_ROOT and a scratch cwd does not know the "
+        f"repo corpus as a deny root — roots were {got['roots']}: the shipped cards are "
+        "readable from inside the trial that is graded by them")
+    for leg in ("read", "grep", "bash", "bash_cwd"):
+        assert got[leg], f"the standing deny does not cover the {leg} leg"
+
+
+def test_registering_a_corpus_never_narrows_the_deny_over_the_configured_one(
+        tmp_path, _restore_corpus_roots):
+    from app.harness import bench_corpus
+    before = bench_corpus.corpus_roots()
+    # `corpus_roots()` documents its entries as REALPATHS, so the probe has to be one
+    # too. Inside an automod round `$HOME` is the round's own home and `$HOME/obsidian`
+    # is a symlink into the house vault (`tests/conftest.py` names the skip that leaves
+    # it standing), so the raw `~`-expanded `bench_dir` names the corpus without being
+    # one of its entries. The raw comparison was red on every gate run and green in a
+    # local check — the worst shape a check can have, because it teaches the round to
+    # distrust its own green.
+    assert os.path.realpath(str(_cfg().paths.bench_dir)) in before
+    bench_corpus.register_corpus_root(str(tmp_path / "another_corpus"))
+    after = bench_corpus.corpus_roots()
+    assert set(before) <= set(after), (
+        "naming a second corpus must add to the deny, never replace it — a runner flag "
+        "that lifted the vault corpus's protection would trade one leak for a bigger one")
+    assert bench_corpus.register_corpus_root(str(tmp_path / "another_corpus")) == \
+        bench_corpus.register_corpus_root(str(tmp_path / "./another_corpus")), (
+        "the same directory spelled two ways must not occupy two entries")
+
+
+def test_duplicate_card_ids_across_two_corpus_dirs_raise(tmp_path,
+                                                         _restore_corpus_roots):
+    """Two cards answering to one id make the run's rows attributable to neither."""
+    from scripts.autoresearch.bench_runner_sdk import resolve_corpus_tasks
+    a, b = tmp_path / "a", tmp_path / "b"
+    a.mkdir()
+    b.mkdir()
+    _eb_card(a, "eb_dup")
+    _eb_card(b, "eb_dup")
+    with pytest.raises(ValueError) as exc:
+        resolve_corpus_tasks(_cfg(), [str(a), str(b)])
+    assert "eb_dup" in str(exc.value)
+
+
+def test_the_cli_accepts_a_repeatable_corpus_dir_flag():
+    """Wiring, not a mechanism claim: the flag exists, repeats, and defaults to None."""
+    from scripts.autoresearch.bench_runner_sdk import _build_arg_parser
+    parser = _build_arg_parser()
+    one = parser.parse_args(["--corpus-dir", "/tmp/a"])
+    assert one.corpus_dir == ["/tmp/a"]
+    two = parser.parse_args(["--corpus-dir", "/tmp/a", "--corpus-dir", "/tmp/b"])
+    assert two.corpus_dir == ["/tmp/a", "/tmp/b"]
+    assert parser.parse_args([]).corpus_dir is None, (
+        "an empty list would mean 'the run selected a corpus of nothing'")
+
+
+def test_a_card_naming_the_copy_without_a_writes_scope_raises_before_the_turn(tmp_path):
+    """No copy exists, so substituting would dispatch a literal `{fixture_root}`."""
+    from scripts.autoresearch.bench_runner_sdk import run_trial
+    task = {"id": "eb_nocopy", "prompt": "edit {fixture_root}/edit_batching/x.cfg",
+            "requires_runtime": False}
+    with pytest.raises(ValueError) as exc:
+        asyncio.run(run_trial(task, "v", tmp_path, "test-model", 30))
+    assert "no `writes:` scope" in str(exc.value)

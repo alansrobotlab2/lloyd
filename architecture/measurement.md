@@ -80,6 +80,7 @@ a row naming a deleted arm both fail.
 | `codebase_navigability` | what an agent pays, in the primary's tokens, to read the file defining each first-party symbol `tests/` imports: file tokens, overhead beyond the definition, 2,000-line `Read` windows, and a grep-then-read simulation; offline, no model call; dated results in `eval/measurements/codebase-navigability/` (#5039, [[testing]] "Codebase navigability") | `eval/codebase_navigability/bench.py`, `tests/test_codebase_navigability.py` |
 | `errand_bench` | Alan-shaped multi-step errands from his real sessions run through the real harness under a sandboxed bench id, scored on the final reply and the proposed calls; `--dry` checks every fixture and scorer offline ([[assistant]]) | `eval/run_errand_bench.py`, `eval/errand_bench/tasks.yaml`, `tests/test_errand_bench.py` |
 | `triage_replay` | whether the current single-triage prompt still confirms past confirmations that landed and stayed landed (40 `good_confirm`), and the 2 a person later closed as superseded; text-only, no tools; one-sided by construction (`architecture/automod.md` §12.3) | `eval/triage_replay/run.py`, hand-run; `tests/test_triage_replay.py` drives it with a fake model |
+| `edit_batching` | whether the batched `edits` property on `Edit` earns the catalog tokens it advertises (#4973 shipped it, #5114 measures it): 6 `requires_runtime: true` cards, every one needing at least 2 hunks and covering both same-file-multi-hunk and cross-file shapes, each run through the SDK harness on a **disposable copy** of the repo (#3403's shape, declared by the card's `writes: [edit_batching]` scope) in two arms that differ only in whether `edits` sits in the advertised schema — `advertised` and `withheld` — and scored on median turns and pass rate per arm. Every seed carries a `KEEP_ME` canary its `expected.txt` asserts, so a trial that replaces a file wholesale with `Write` instead of editing the named regions fails the card rather than passing it; paired rows land in `eval/measurements/edit-batching-bench-<date>.jsonl`, and the keep/retire rule stated in the row is median turns down ≥30% with pass rate flat ([[editing-safeguards]] "The paired bench") | `scripts/autoresearch/edit_batching.py`, `eval/edit_batching/tasks/`, `eval/edit_batching/checks/check_edits.sh`, `tests/test_edit_batching_corpus.py`, `tests/test_edit_batching_arms.py`, `tests/test_edit_batching_bench_row.py` |
 
 The corpora are the point of the arms; the scripts that read them mostly live one
 level up, so an arm's *meaning* is in the arm and its *method* is in a runner.
@@ -100,13 +101,16 @@ an annotation, but such a pair is never an admissible verdict.
 ## Arms that are flag values: the compaction-recall runner
 
 §The arms inventories **directories**. The same word carries a second, unrelated
-sense in this tree: `--arms` is a flag ten runner scripts under `eval/` and
+sense in this tree: `--arms` is a flag eleven runner scripts under `eval/` and
 `scripts/` declare (six when this section was written), and its values are
 configuration presets inside one script. The preset table below is graded against
-`eval/run_compaction_recall_eval.py`'s `ARMS` dict alone — one of the ten — so the
-other eight's values (`enforce-off`/`enforce-on`, the `choices=` of `--arms` in
+`eval/run_compaction_recall_eval.py`'s `ARMS` dict alone — one of the eleven — so the
+other ten's values (`enforce-off`/`enforce-on`, the `choices=` of `--arms` in
 `eval/egress_arms.py`, surface names in `eval/cross_engine_disagreement.py`) are
-outside the guard (#3582).
+outside the guard (#3582). The eleventh is #5114's `scripts/autoresearch/edit_batching.py`,
+whose `--arms` takes the pair `advertised,withheld` — the two catalog shapes of the
+batched `edits` property, so for that runner an arm is neither a directory nor a
+compaction preset.
 `memory_eval` is the collision spelled out — it is a directory arm *and* a
 runner whose `--arms` values (`closed_book`, `history`, `prefetch`) are not
 directories. Nothing separates the two senses but this paragraph: **an `--arms`

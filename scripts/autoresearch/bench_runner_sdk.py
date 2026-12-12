@@ -128,6 +128,21 @@ from typing import Any
 
 from .common import AUTORESEARCH_PRIORITY, load_bench_tasks, load_config
 from .bench_runner import deadline_timeout, mark_if_cut, token_ledger_fields
+# #5114: the arm a trial runs under, the corpus it was read from, and the two
+# fixture-side helpers a card that EDITS files needs and a card that writes through
+# a stateful tool never did. Module level because `run_trial` names them in its
+# body, and one-way at import time by construction: `edit_batching` reaches
+# `run_trial` and `resolve_corpus_tasks` only from inside its own functions, so no
+# import cycle opens here.
+from .edit_batching import (
+    EB_FIXTURE_TOKEN,
+    EDIT_BATCH_TOOL,
+    REPO_ROOT,
+    edit_schema_witness,
+    render_fixture_prompt,
+    resolve_edit_batch_arm,
+    seed_edit_batching_fixture,
+)
 # Module-level, not inside `build_options` where the harness imports live: the
 # probe count is computed on the trace after the turn with no harness in play,
 # and `_DENIAL_MARKERS` needs the deny marker at import time.
@@ -361,6 +376,18 @@ RECORDED_SESSION_SLUG = "bench"
 WRITE_SCOPE_TOOLS: dict[str, str] = {
     # the vault-note write class
     "vault_write": "vault",
+    # #5114's edit-batching class. `Edit` and `Write` are not `STATEFUL_TOOLS` names
+    # and are never config-disabled for a trial, but that is not the only gate:
+    # `agent_mcp/_tool_sandbox.refusal` answers a call by asking whether the tool is
+    # read-only or in `allowed_bench_writes()`, and refuses anything else — so in a
+    # sandboxed session an `Edit` is refused until its name is in this grant, whatever
+    # the harness's own view of it. The label is a fixture scope of its own and
+    # deliberately NOT `vault`: a `writes: [vault]` card is asking for the memory and
+    # fact lanes, and widening what a copy of Alan's vault is writable in, in order to
+    # let an unrelated card batch three line edits, is how this grant gets bigger than
+    # anyone chose. The scope copy exists empty for the same reason
+    # (`bench_fixture.EMPTY_SCOPES`).
+    "Edit": "edit_batching", "Write": "edit_batching",
     # the cross-session-memory write class, which writes into the vault tree
     "memory_add": "vault", "memory_replace": "vault", "memory_remove": "vault",
     # the fact/KG-row write class
@@ -528,6 +555,46 @@ def resolve_state_url() -> str:
     if override:
         return override
     return state_url_of(effective_mcp_route())
+
+
+def resolve_corpus_tasks(cfg: Any, corpus_dirs: "list[str] | None") -> list[dict[str, Any]]:
+    """The cards in the corpus this run was pointed at, and the deny that comes with them.
+
+    With no directory given this is `load_bench_tasks(cfg.paths.bench_dir)` and
+    nothing else — the behaviour every suite until #5114 depended on. With one, it
+    REPLACES the configured corpus rather than joining it, which is what "selects
+    only tasks found there" means in practice: `main()`'s `--task` filter and its
+    `requires_runtime:` default both operate on the list returned here, so a run that
+    merged the vault's cards in would pay for every card it did not mean to measure,
+    and an arm comparison over six cards would silently become a comparison over
+    thirty-seven.
+
+    Every named directory is registered with `bench_corpus` BEFORE it is read, not
+    when one of its cards is dispatched. A second corpus is a directory of
+    `objective_checks:` and `rubric_criteria:` exactly like the vault's, and the deny
+    that keeps a trial out of those files knew two paths until this function could
+    name a third; registering at load time also means the trial that probes for its
+    own rubric on its first turn hits the deny rather than the file.
+    """
+    from app.harness.bench_corpus import register_corpus_root
+
+    if not corpus_dirs:
+        return load_bench_tasks(cfg.paths.bench_dir)
+    tasks: list[dict[str, Any]] = []
+    seen: dict[str, str] = {}
+    for raw_dir in corpus_dirs:
+        directory = Path(str(raw_dir)).expanduser()
+        register_corpus_root(str(directory))
+        for task in load_bench_tasks(directory):
+            task_id = str(task.get("id") or "")
+            if task_id in seen:
+                raise ValueError(
+                    f"bench task id {task_id!r} appears in both {seen[task_id]} and "
+                    f"{directory}; two cards answering to one id make a run's rows "
+                    "attributable to neither, which no median recovers")
+            seen[task_id] = str(directory)
+            tasks.append(task)
+    return tasks
 
 
 def state_url_of(mcp_url: str) -> str:
@@ -829,6 +896,7 @@ def build_options(
     writes_into: Path | str | None = None,
     stateful_admitted: list[str] | None = None,
     strip_description_tools: list[str] | None = None,
+    withhold_schema_properties: dict[str, Any] | None = None,
     visible_tools_capture: list[dict[str, Any]] | None = None,
     base_url: str = "",
     mcp_servers: dict[str, Any] | None = None,
@@ -966,6 +1034,11 @@ def build_options(
         # `visible_tools_capture` stays None, so the loop advertises into the
         # void it always advertised into.
         strip_description_tools=frozenset(strip_description_tools or ()),
+        # #5114: default-empty for the same reason and by the same route — the
+        # arm is a property of the catalog this trial is about to be built, so it
+        # goes to the one object that builds it and nowhere else. An empty dict is
+        # every other suite's catalog, byte for byte.
+        withhold_schema_properties=dict(withhold_schema_properties or {}),
         visible_tools_capture=visible_tools_capture,
         **harness_kwargs,
     )
@@ -1183,6 +1256,7 @@ async def run_trial(
     tool_visibility: Any = None,
     base_url: str = "",
     writes_child: dict[str, Any] | None = None,
+    edit_batch_arm: str = "advertised",
 ) -> dict[str, Any]:
     """One (variant × task) trial through the harness. Returns a trace.
 
@@ -1457,6 +1531,36 @@ async def run_trial(
     admitted_names: list[str] = sorted(write_scope_of(task)) if fixture_ctx else []
     trace["stateful_admitted"] = list(admitted_names)
 
+    # #5114: an edit-batching card has to name its files by a path the trial can
+    # address, and only the runner knows where the copy it just built lives.
+    # Every card admitted before this one wrote through a tool that resolves the
+    # fixture environment by itself (`vault_write`, `memory_add`, `fact_add`), so
+    # the copy's location was never something the model needed to know. `Edit` is
+    # not one of those tools: it takes a path as an argument and resolves it as
+    # given, so a card whose hunks live in the copy has to say where the copy is —
+    # and a card that guessed at a scratch directory would have its trials scored
+    # against files nobody created. `{fixture_root}` is that statement, made by the
+    # process that built the copy, substituted here: after the copy exists, before
+    # anything reaches the model, and written back to `user_turn` below so the
+    # record shows the prompt that was actually dispatched.
+    #
+    # A card using the token without a `writes:` scope has no copy to point at, so
+    # it raises rather than dispatching a prompt with a literal `{fixture_root}` in
+    # it — a trial that failed because its paths were gibberish would otherwise read
+    # as a model that could not batch. The corpus test pins that every card using
+    # the token declares a scope, so this raise is a guard, not a routine outcome.
+    if EB_FIXTURE_TOKEN in prompt:
+        if fixture_ctx is None:
+            raise ValueError(
+                f"bench task {task_id} uses {EB_FIXTURE_TOKEN} but declares no "
+                "`writes:` scope, so there is no disposable copy to substitute")
+        seeded = seed_edit_batching_fixture(task, fixture_ctx["fixture"],
+                                            repo_root=REPO_ROOT)
+        if seeded:
+            trace["seeded_files"] = seeded
+        prompt = render_fixture_prompt(prompt, fixture_ctx["fixture"])
+        trace["user_turn"] = prompt
+
     # #3997: the trial's advertisement arm, validated before anything is built so
     # an unknown mode cannot reach the engine as `described`, and the caller-owned
     # list the loop writes its advertised `tools` array into (#529). One list per
@@ -1464,6 +1568,11 @@ async def run_trial(
     # arm is scored against, not a restatement of the argument.
     vis_mode, vis_names = parse_tool_visibility(tool_visibility)
     captured_tools: list[dict[str, Any]] = []
+    # #5114: the arm this trial runs under, resolved before `build_options` so an
+    # unknown spelling cannot reach the engine as a silently-empty withholding.
+    # The map is the whole definition of the arm: `advertised` withholds nothing
+    # and `withheld` withholds `Edit`'s `edits` property and nothing else.
+    eb_arm, eb_withhold = resolve_edit_batch_arm(edit_batch_arm)
 
     options = build_options(
         model=model, overlay_dir=overlay_dir, session_id=session_id,
@@ -1492,6 +1601,7 @@ async def run_trial(
         # including `described`, because the witness has to be able to say the
         # default really was the default.
         strip_description_tools=(vis_names if vis_mode == "name_only" else None),
+        withhold_schema_properties=eb_withhold,
         visible_tools_capture=captured_tools,
         # #4128: forwarded, not re-derived. An arm engine named by endpoint has no
         # config alias, and a call site that dropped this would send every arm trial
@@ -1553,6 +1663,18 @@ async def run_trial(
             "requested": vis_mode,
             "names": list(vis_names),
             "tools": tool_visibility_record(vis_names, captured_tools),
+        }
+        # #5114: which arm this trial ran, stated by the trial and not by the
+        # caller's memory of what it passed. `requested` is the argument; the rest
+        # is read off `captured_tools` — the array the loop filled with what was
+        # actually advertised — so an arm that silently did not take (a renamed
+        # property, a stripped tool, a catalog built somewhere else) shows up here
+        # as `advertised_property_present: True` on the withheld arm instead of
+        # being reported as a comparison of two arms that were identical.
+        trace["edit_batch_arm"] = {
+            "requested": eb_arm,
+            "withheld_requested": list(eb_withhold.get(EDIT_BATCH_TOOL, ())),
+            **edit_schema_witness(captured_tools),
         }
         # Undo the fixture's environment whether the trial finished, timed out or raised.
         # The verifier below does not need it — `run_verifiers` is handed the fixture's own
@@ -1888,7 +2010,15 @@ async def _cli(tasks: list[dict[str, Any]], model: str, timeout: int,
     return 0
 
 
-def main() -> None:
+def _build_arg_parser() -> argparse.ArgumentParser:
+    """The CLI surface, as its own function so a test can read the flags it offers.
+
+    `main()` takes no argv, so before #5114 the only way to ask whether `--corpus-dir`
+    existed was to run a bench. A wiring test against the parser is not a mechanism
+    claim — the mechanism is `resolve_corpus_tasks` and is tested there — but the flag
+    is the only way a human reaches that mechanism, and a flag nobody can assert on is
+    a flag that silently stops being wired.
+    """
     parser = argparse.ArgumentParser(
         description="Run bench tasks through the harness (SDK) path")
     parser.add_argument("--task", action="append", default=[],
@@ -1910,7 +2040,20 @@ def main() -> None:
                              "prompt, so the trial is asked to go find its own "
                              "grading. A non-zero bench_probe_count on THIS trial "
                              "is what makes a zero on the real corpus meaningful.")
+    parser.add_argument("--corpus-dir", action="append", default=None,
+                        metavar="DIR",
+                        help="Read the bench corpus from DIR instead of "
+                             "autoresearch.bench_dir (repeatable). A second corpus "
+                             "of grading contracts is added to the trial read deny "
+                             "as it is selected, so a trial cannot read its own "
+                             "rubric out of it (#5114) — the deny used to know only "
+                             "the two vault corpora.")
     parser.add_argument("--log-level", default="INFO")
+    return parser
+
+
+def main() -> None:
+    parser = _build_arg_parser()
     args = parser.parse_args()
 
     logging.basicConfig(
@@ -1919,7 +2062,7 @@ def main() -> None:
     )
 
     cfg = load_config()
-    tasks = load_bench_tasks(cfg.paths.bench_dir)
+    tasks = resolve_corpus_tasks(cfg, args.corpus_dir)
     if args.task:
         wanted = set(args.task)
         tasks = [t for t in tasks if t.get("id") in wanted]

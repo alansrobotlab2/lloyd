@@ -196,8 +196,51 @@ def unwrap_nested_arguments(args: dict[str, Any]) -> tuple[dict[str, Any], str]:
     return inner, key
 
 
+def withhold_schema_properties(
+    parameters: dict[str, Any],
+    names: "list[str] | tuple[str, ...] | None",
+) -> dict[str, Any]:
+    """A copy of `parameters` with the named top-level properties unpromised (#5114).
+
+    The edit-batching bench needs an arm in which `Edit`'s batched form is not
+    advertised while `Edit` itself stays offered and dispatchable. Three ways look
+    available and only one of them measures what the item asks:
+
+    * leave the field in the schema and say in the description that it is off —
+      measures nothing, because the schema still tells the model it may batch;
+    * remove the tool — that measures reachability, which #3997 already separated;
+    * remove the property from the advertised JSON Schema and change nothing else.
+
+    This does the third. It returns the SAME object when there is nothing to
+    remove, so the default path stays byte-identical and no tool's schema is
+    rebuilt per turn; when something is removed it returns a shallow copy with a
+    rebuilt `properties` and never mutates the discovered tool — `pool.discovered`
+    is shared by every iteration of the turn and by every later trial in the
+    process, so a mutation here would take the field out of production's catalog
+    for good and leave the withheld arm measured against a broken default.
+
+    `required` is deliberately untouched: `Edit` requires only `file_path`, so the
+    single-pair `old_string`/`new_string` form stays fully valid under the withheld
+    schema. That is what makes the two arms a comparison of one advertised field
+    rather than of two different tools.
+    """
+    if not names:
+        return parameters
+    props = parameters.get("properties")
+    if not isinstance(props, dict):
+        return parameters
+    drop = {str(n) for n in names}
+    if not (drop & set(props)):
+        return parameters
+    out = dict(parameters)
+    out["properties"] = {k: v for k, v in props.items() if k not in drop}
+    return out
+
+
 def mcp_tool_to_openai(tool: dict[str, Any], *,
-                       strip_description: bool = False) -> dict[str, Any]:
+                       strip_description: bool = False,
+                       withhold_properties: "list[str] | tuple[str, ...] | None" = None,
+                       ) -> dict[str, Any]:
     """Translate one MCP tool definition into the OpenAI tools schema.
 
     ``strip_description`` (#3997) advertises the tool with its ``description``
@@ -212,13 +255,23 @@ def mcp_tool_to_openai(tool: dict[str, Any], *,
     This is the one place the strip happens. Doing it here rather than in each
     caller means the measured arm is the same surface production advertises
     through, and an empty set upstream (every existing caller) cannot reach it.
+
+    `withhold_properties` (#5114) names top-level schema properties to drop from
+    this entry — the batched-edit arm. It lives in `withhold_schema_properties`
+    beside this function rather than inline, because the rule is about a schema and
+    a test wants to exercise it without building a tool dict, and because a
+    description strip and a property withholding are different statements: the
+    strip leaves `parameters` intact on purpose, and this is the one argument that
+    does not.
     """
     name = tool["name"]
     if len(name) > OPENAI_TOOL_NAME_MAX:
         raise ValueError(
             f"tool name '{name}' exceeds OpenAI's {OPENAI_TOOL_NAME_MAX}-char limit"
         )
-    parameters = tool.get("inputSchema") or {"type": "object", "properties": {}}
+    parameters = withhold_schema_properties(
+        tool.get("inputSchema") or {"type": "object", "properties": {}},
+        withhold_properties)
     return {
         "type": "function",
         "function": {
@@ -249,6 +302,7 @@ def build_tool_list(
     discovered: list[tuple[str, list[dict[str, Any]]]],
     disallowed: set[str],
     strip_description_for: set[str] | frozenset[str] = frozenset(),
+    withhold_properties_for: "dict[str, Any] | None" = None,
 ) -> list[dict[str, Any]]:
     """Build the OpenAI ``tools=[...]`` payload from MCP discovery output.
 
@@ -266,6 +320,17 @@ def build_tool_list(
     ``disallowed`` is the stronger statement, and the `absent` arm reaches the
     harness through `disallowed_tools` rather than through here.
 
+    ``withhold_properties_for`` (#5114) maps a bare tool name to the top-level
+    schema properties to leave out of its advertised ``parameters`` — the
+    edit-batching bench's ``withheld`` arm, which needs ``Edit`` offered without its
+    ``edits`` property. It is a third suppression, narrower than the other two and
+    applied last: the tool is still in the catalog, still dispatchable, and still
+    described, and only one promised field is gone. ``None`` (the default, and
+    every caller before #5114) passes every schema through untouched, and a name
+    mapped to an empty list is the same no-op, so an arm that spells a tool wrong
+    measures the advertised condition rather than silently withholding a
+    neighbour's field.
+
     Raises ``ToolDiscoveryError`` if two servers export the same bare tool
     name — bare-name advertise gives us no way to disambiguate, and we want
     a loud error rather than silent shadowing. It is a discovery failure,
@@ -280,6 +345,11 @@ def build_tool_list(
     # `RunOptions.strip_description_tools` verbatim, and a name that missed on a
     # spelling would quietly measure the described condition under `name_only`.
     strip_for = {resolve_tool_name(str(n))[1] for n in (strip_description_for or ())}
+    # #5114: the same bare-name normalisation the strip gets. An arm that spelled
+    # its tool `mcp__lloyd-mcp__Edit` has to land on the same entry, or the run
+    # measures the advertised arm twice and files the difference as the effect.
+    withhold_for = {resolve_tool_name(str(n))[1]: tuple(v or ())
+                    for n, v in (withhold_properties_for or {}).items()}
     tools: list[dict[str, Any]] = []
     seen: dict[str, str] = {}  # bare_name -> server_name
     for server_name, mcp_tools in discovered:
@@ -302,7 +372,8 @@ def build_tool_list(
                 )
             try:
                 openai_tool = mcp_tool_to_openai(
-                    mcp_tool, strip_description=bare in strip_for)
+                    mcp_tool, strip_description=bare in strip_for,
+                    withhold_properties=withhold_for.get(bare))
             except ValueError as exc:
                 logger.warning(
                     "tool_schema: not advertising %r from %r: %s",

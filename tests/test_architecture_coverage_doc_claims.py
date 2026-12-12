@@ -234,8 +234,8 @@ def test_the_arm_check_sees_an_arm_that_went_unlisted(tmp_path):
 # --------------------------------------------------------------------------- #
 
 #: Which corpus size each §The arms row states, the phrase that states it, and
-#: (by `_ARMS_QUANTITY_ARTIFACTS`) the file that decides it. Four of the twenty-one
-#: rows state one; the other seventeen carry item numbers, published rates and dated
+#: (by `_ARMS_QUANTITY_ARTIFACTS`) the file that decides it. Four of the twenty-two
+#: rows state one; the other eighteen carry item numbers, published rates and dated
 #: run-state sentences, and are absent because there is no artifact to read a size
 #: out of — not because they were overlooked. What those other rows publish about
 #: HAVING run is priced next door by `_ARMS_UNRUN_PHRASES`; no row is in both sets.
@@ -246,8 +246,8 @@ def test_the_arm_check_sees_an_arm_that_went_unlisted(tmp_path):
 #: size, and zero occurrences of that phrase, `c6036084` having rewritten the two
 #: rows that carried it while the comment went on describing the old shape. A
 #: comment that names a graded set is itself a published claim about the tree, and
-#: it is now stated as a measurement (twenty-one rows since 2026-12-09 added
-#: `errand_bench`, after #5039's `codebase_navigability`) with its count re-derivable by
+#: it is now stated as a measurement (twenty-two rows since #5114 added
+#: `edit_batching`, after 2026-12-09's `errand_bench`) with its count re-derivable by
 #: `test_the_arms_run_state_guard_prices_run_state_and_nothing_else`.
 #:
 #: A row's HISTORY is outside this set on purpose, which is why every phrase below
@@ -1057,10 +1057,10 @@ def test_the_arms_run_state_guard_prices_run_state_and_nothing_else():
     measured sentence are #3581's excluded history, and a node that priced them would
     fail on the calendar, so a measured sentence's figures are moved here and the
     guard has to stay green. (2) The shape of the table the comment beside the
-    quantity guard now states — twenty rows (nineteen until #5039), four of them carrying
-    a graded corpus size, sixteen that do not — is re-derived here rather than trusted, because that
-    comment's own previous version stated seventeen and thirteen and named a phrase no
-    row contains. (3) The set of phrases is the set #4700 names, so a fifth run-state
+    quantity guard now states — twenty-two rows (twenty-one until #5114's `edit_batching`
+    row), four of them carrying a graded corpus size, eighteen that do not — is re-derived
+    here rather than trusted, because that comment's own previous version stated seventeen
+    and thirteen and named a phrase no row contains. (3) The set of phrases is the set #4700 names, so a fifth run-state
     wording cannot join by accident.
     """
     text = _text("measurement.md")
@@ -1068,12 +1068,12 @@ def test_the_arms_run_state_guard_prices_run_state_and_nothing_else():
                                   "no artifact exists", "is owed")
 
     rows = arms_run_state_rows(text)
-    assert len(rows) == 21, (
+    assert len(rows) == 22, (
         f"§The arms has {len(rows)} rows; the comment beside `_ARMS_QUANTITY_SITES` "
-        "and this node both state twenty-one — an arm added or dropped moves both")
+        "and this node both state twenty-two — an arm added or dropped moves both")
     sized = {m["arm"] for m in arms_quantity_matches(text)}
-    assert len(sized) == 4 and len(rows) - len(sized) == 17, (
-        f"{sorted(sized)} carry a graded size; the comment states four of twenty-one")
+    assert len(sized) == 4 and len(rows) - len(sized) == 18, (
+        f"{sorted(sized)} carry a graded size; the comment states four of twenty-two")
     assert not [a for a, r in rows.items() if r["unrun"]], (
         "a row states an unmeasured run state; the guard above should already be red")
 
@@ -6676,16 +6676,19 @@ def test_the_flag_value_section_names_the_egress_pair_by_its_declared_values():
 # today one unreadable file would surface as a `SyntaxError` traceback at collection,
 # which reads to whoever finds it as a broken test module.
 
-#: The declarers of `--arms`, as of #3642. Nine stood at `aead64fc`, unchanged by the
+#: The declarers of `--arms`, as of #5114. Nine stood at `aead64fc`, unchanged by the
 #: recursive walk; #3642's complement probe is the tenth, and it is the first declarer
 #: under a `scripts/` sub-directory, so §Arms that are flag values moved nine -> ten with
 #: it. The "(six when this section was written)" parenthetical is a dated record and does
-#: NOT move. An eleventh has to move this set and that count-word together.
+#: NOT move. An eleventh has to move this set and that count-word together, and #5114's
+#: `scripts/autoresearch/edit_batching.py` is that eleventh: its `--arms` takes the pair
+#: `advertised,withheld`, the two catalog shapes of the batched `edits` property.
 ARMS_FLAG_DECLARERS = {
     "eval/cross_engine_disagreement.py", "eval/diagnosis_fanout_replay.py",
     "eval/egress_arms.py", "eval/run_compaction_recall_eval.py",
     "eval/run_memory_eval.py", "eval/run_prefetch_cost_eval.py",
     "eval/run_stale_fact_eval.py", "eval/run_tts_fidelity_eval.py",
+    "scripts/autoresearch/edit_batching.py",
     "scripts/autoresearch/strategy_arms.py",
     "scripts/retrieval/complement_probe.py"}
 
@@ -6766,13 +6769,16 @@ def test_a_root_whose_enumeration_holds_no_sub_directory_path_is_refused(tmp_pat
         "something other than a flat walk")
 
 
-def test_the_recursive_walk_still_returns_the_ten_scripts_the_flat_walk_returned():
-    """#3638 note 1 on the live tree, re-measured by #3642: the walk reads ten now.
+def test_the_recursive_walk_still_returns_the_eleven_scripts_the_flat_walk_returned():
+    """#3638 note 1 on the live tree, re-measured by #3642 and again by #5114: eleven now.
 
-    Ten paths, of which one — `scripts/retrieval/complement_probe.py` — is a declarer in
-    a `scripts/` sub-directory, which is exactly the case #3638's note said would make the
-    count ten and told the next author to move §Arms' count-word with it. That is what
-    happened at #3642, and `test_the_flag_value_section_states_the_declarer_count_the_tree_has`
+    Eleven paths, of which three — `scripts/retrieval/complement_probe.py`,
+    `scripts/autoresearch/strategy_arms.py` and #5114's
+    `scripts/autoresearch/edit_batching.py` — are declarers in a `scripts/`
+    sub-directory, which is exactly the case #3638's note said would move the count and
+    told the next author to move §Arms' count-word with it. That is what happened at
+    #3642 (nine -> ten) and at #5114 (ten -> eleven), and
+    `test_the_flag_value_section_states_the_declarer_count_the_tree_has`
     re-derives the section's number from this same set, so the two cannot part company. No
     declarer sits under `eval/` below depth 1, which is the same fact as "a recursive eval
     walk and the old flat one agree today", stated from the scan's own output rather than
@@ -6780,8 +6786,8 @@ def test_the_recursive_walk_still_returns_the_ten_scripts_the_flat_walk_returned
     """
     declared = arms_flag_declarers()
     assert declared == ARMS_FLAG_DECLARERS, (
-        f"the declarer set changed from ten ({sorted(declared)}); the walk now reads "
-        "files it did not before, or one stopped declaring the flag")
+        f"the declarer set changed from the eleven this set carries ({sorted(declared)}); "
+        "the walk now reads files it did not before, or one stopped declaring the flag")
     nested_eval = [d for d in declared
                    if d.startswith("eval/") and "/" in d[len("eval/"):]]
     assert not nested_eval, (

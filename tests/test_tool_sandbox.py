@@ -934,7 +934,11 @@ def test_the_blanket_refusal_still_holds_for_a_task_that_declares_no_scope(monke
     assert "memory_add" in STATEFUL_TOOLS and _refuses("memory_add") is not None
 
 
-def test_every_grantable_name_is_a_stateful_tool_in_the_deny_list_spelling(monkeypatch):
+#: The two grantable names the trial deny list does NOT carry, on purpose.
+SANDBOX_ONLY_FILE_TOOLS = {"Edit", "Write"}
+
+
+def test_every_grantable_name_is_a_deny_list_tool_or_a_sandbox_file_tool(monkeypatch):
     """The grant reaches a trial through `disallowed_tools`, which holds BARE names. An
     earlier cut of `WRITE_SCOPE_TOOLS` spelled its keys `mcp__lloyd-mcp__memory_add`, the
     MCP-qualified form, and silently granted nothing: `t not in admitted` compared a bare
@@ -943,11 +947,32 @@ def test_every_grantable_name_is_a_stateful_tool_in_the_deny_list_spelling(monke
     and no trial-level assertion can see it — the row looks correct either way.
 
     The three write classes the item names must each have a grantable name, or the suite
-    has no way to express them."""
+    has no way to express them.
+
+    The relation excludes exactly two names, and the asymmetry is the design, not the bug
+    this node guards: the five MCP tools reach a trial through BOTH surfaces (the deny
+    list and the sandbox), so their keys have to spell the way `disallowed_tools` spells
+    them or a declared scope grants nothing. `Edit` and `Write` reach it through the
+    sandbox's bind set alone — `agent_mcp._tool_sandbox.refusal` decides them by the path
+    they name, which is why the no-`writes:` branch there still returns the task's
+    writable root while the MCP branch returns nothing. A scope therefore cannot admit
+    them past a deny they are not in, nor withhold them from a trial the mount already
+    lets write, so they are deliberately absent from `STATEFUL_TOOLS` (#5114's
+    `writes: [edit_batching]` cards are what makes that visible). A new grantable name
+    that is neither a deny-list name nor one of this pair is what has to fail here: it
+    would be a tool no surface knows it is supposed to be granting."""
     _scope_off(monkeypatch)
-    assert set(WRITE_SCOPE_TOOLS) <= set(STATEFUL_TOOLS), (
-        f"grantable names absent from the deny list: "
-        f"{sorted(set(WRITE_SCOPE_TOOLS) - set(STATEFUL_TOOLS))}")
+    assert set(WRITE_SCOPE_TOOLS) <= set(STATEFUL_TOOLS) | SANDBOX_ONLY_FILE_TOOLS, (
+        "grantable names that are neither deny-list tools nor the sandbox's file pair, so "
+        "no surface would honour a scope naming them: "
+        f"{sorted(set(WRITE_SCOPE_TOOLS) - set(STATEFUL_TOOLS) - SANDBOX_ONLY_FILE_TOOLS)}")
+    assert SANDBOX_ONLY_FILE_TOOLS <= set(WRITE_SCOPE_TOOLS), (
+        "the sandbox decides `Edit`/`Write` by path, but a card's scope no longer names "
+        "them, so the file-editing class has no grantable spelling")
+    assert not (SANDBOX_ONLY_FILE_TOOLS & set(STATEFUL_TOOLS)), (
+        "`Edit`/`Write` joined `STATEFUL_TOOLS`: the deny list would then hide them from "
+        "every card that declares no `writes:` scope, and the corpus that writes only "
+        "into its own sandbox-visible copy would start scoring refusals")
     for scope in ("vault", "kg", "backlog"):
         assert write_scope_of({"writes": [scope]}), f"scope {scope} grants no tool"
     # The three classes the item's acceptance names, by their representative tool.

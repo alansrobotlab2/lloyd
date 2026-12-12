@@ -167,14 +167,17 @@ def test_every_shipped_source_pointer_resolves_to_a_real_line():
 
 
 def test_a_repo_file_line_pointer_resolves_inside_the_checkout():
-    # 2360: shipped at 2341, 2342 after #4698 added one import line to loop.py, 2360
-    # after #5027 (runaway repetition) added 18 lines above it — the anchor slid. The number is a pointer and this is the node
-    # that says so — it is the only thing standing between a moved line and a
-    # caption rate measured against a rule nobody can find, so it fails on the
-    # day of the move and gets re-pointed by the diff that moved it.
-    p = BE.resolve_source("app/harness/loop.py:2360")
+    # The anchor is the `_CAPTION_NUDGE` assignment. It shipped at 2341, slid to 2342
+    # when #4698 added one import line to loop.py, to 2360 when #5027 (runaway
+    # repetition) added 18 lines above it, and to 2366 when #5114 put the
+    # withheld-catalog-arm argument into the `_open_turn` call (6 lines). The number
+    # is a pointer and this is the node that says so — it is the only thing standing
+    # between a moved line and a caption rate measured against a rule nobody can
+    # find, so it fails on the day of the move and gets re-pointed by the diff that
+    # moved it.
+    p = BE.resolve_source("app/harness/loop.py:2366")  # `_CAPTION_NUDGE` lives here
     assert p == ROOT / "app" / "harness" / "loop.py"
-    assert "_CAPTION_NUDGE" in p.read_text(encoding="utf-8").splitlines()[2359], (
+    assert "_CAPTION_NUDGE" in p.read_text(encoding="utf-8").splitlines()[2365], (
         "the pointer resolved but not to the anchor the spec is about: the code moved and "
         "the line number came with it")
 

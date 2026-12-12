@@ -85,6 +85,19 @@ ORPHAN_MAX_AGE_S = 1800
 #: rather than the vault. Anything else in `writes:` is a vault-relative path.
 DATA_STORE_SCOPES = {"kg": KG_DB_RELATIVE, "workers.db": "workers.db"}
 
+#: Scopes that name no pre-existing state: the card supplies the content itself
+#: (the edit-batching cards seed theirs from the repo — see
+#: `scripts/autoresearch/edit_batching.py`), so the copy needs an empty directory
+#: where that content can land and nothing else (#5114).
+#
+#: A card that edits files with `Edit` has no store to be shown a copy of, and the
+#: alternative — declaring `writes: [vault]` to get past the aggregator's gate —
+#: would copy Alan's whole vault into scratch every trial of every arm to give the
+#: trial one small directory it could have had for a `mkdir`. It is also the wrong
+#: grant: those cards would be admitting writes to every lane of a copied house for
+#: a task whose hunks live in a seeded directory beside it.
+EMPTY_SCOPES = {"edit_batching"}
+
 #: Vault paths never copied: `.git` would carry the live vault's history (and its
 #: `origin`) into a copy whose whole purpose is an enumerable diff, and `.obsidian`/
 #: `.trash` are the user's editor state, not state a task operates on.
@@ -358,6 +371,16 @@ def build_fixture(*, trial_id: str, writes: list[str], vault: Path | str,
         # build refuses with "scope does not exist" — which reads like a bad task and
         # is a broken resolver. Bare `vault` is the whole slice, `vault/backlog` and
         # `backlog` are the same directory declared two ways.
+        if scope in EMPTY_SCOPES:
+            # Created empty, and recorded as copied: `diff_state()` then shows the
+            # edits as additions under a directory the copy made, which is the
+            # reviewable record, and the seeder has somewhere to put files that
+            # belongs to the copy rather than to the trial's scratch.
+            empty_rel = (scope[len("vault/"):] if scope.startswith("vault/")
+                         else scope)
+            (fixture_vault / empty_rel).mkdir(parents=True, exist_ok=True)
+            copied.append(scope)
+            continue
         if scope == "vault":
             src, dst = src_vault, fixture_vault
         else:
@@ -452,6 +475,8 @@ def estimate_fixture_bytes(*, vault: Path | str, data_root: Path | str,
         if scope in DATA_STORE_SCOPES:
             _add(data_root / DATA_STORE_SCOPES[scope])
             continue
+        if scope in EMPTY_SCOPES:
+            continue                         # created empty: there is no source to walk
         if scope == "vault" or whole_vault:
             continue                         # the whole-vault walk already counted it
         src = vault / (scope[len("vault/"):] if scope.startswith("vault/") else scope)

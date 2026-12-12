@@ -390,7 +390,13 @@ async def _open_turn(
     if not getattr(options, "intra_turn_microcompact_observation_stubs", False):
         surface_hidden.add(RECALL_OBSERVATION_TOOL)
     hidden = set(options.disallowed_tools) | surface_hidden
-    catalog = build_tool_list(list(pool.discovered), hidden, options.strip_description_tools)
+    # #5114: the withheld-schema arm travels through this call and no other, for
+    # the reason #3997 established for the strip — there is one MCP→OpenAI seam,
+    # and an arm applied anywhere else is a surface production never advertises
+    # through, so the measured arm would not be the shipped one.
+    catalog = build_tool_list(
+        list(pool.discovered), hidden, options.strip_description_tools,
+        getattr(options, "withhold_schema_properties", None))
     # Every advertised tool grows one extra string parameter the model
     # fills in with a phrase describing what the call is doing, which
     # the transcript renders beside the tool name. `summary_tools` is

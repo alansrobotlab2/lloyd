@@ -85,6 +85,16 @@ class RunOptions:
     # reachability, and the suite needs the two measured apart.
     strip_description_tools: frozenset[str] = frozenset()
 
+    # #5114: bare tool name -> the top-level JSON Schema properties to leave out
+    # of that tool's advertised `parameters` while the tool itself stays offered
+    # and dispatchable. The edit-batching bench's `withheld` arm is this and
+    # nothing else: an `edits` property the catalog never mentions measures
+    # whether the agent batches when nothing tells it that it may. Empty — the
+    # default, and every turn before #5114 — leaves every schema byte-identical,
+    # and unlike `strip_description_tools` this one is read by the production
+    # session too, because both ride the one catalog seam in `loop.py`.
+    withhold_schema_properties: dict[str, tuple[str, ...]] = field(default_factory=dict)
+
     # MCP / tools
     mcp_servers: dict[str, dict] = field(default_factory=dict)
 

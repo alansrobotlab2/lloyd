@@ -1,0 +1,4 @@
+logger.http = LEVEL_HTTP_V2
+logger.db = LEVEL_DB_V2
+logger.auth = LEVEL_AUTH_V2
+logger.gpu = LEVEL_GPU_V2

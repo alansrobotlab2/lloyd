@@ -1,0 +1,7 @@
+need	pin.cfg	PIN_ALPHA_CURRENT
+need	pin.cfg	PIN_BETA_CURRENT
+need	pin.cfg	PIN_GAMMA_CURRENT
+gone	pin.cfg	PIN_ALPHA_LEGACY
+gone	pin.cfg	PIN_BETA_LEGACY
+gone	pin.cfg	PIN_GAMMA_LEGACY
+need	pin.cfg	KEEP_ME

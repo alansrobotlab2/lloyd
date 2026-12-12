@@ -216,11 +216,42 @@ than re-deriving it. `tests/test_edit_granularity_recorder.py` pins the census o
 a seeded fixture whose answer is known by construction, so the census itself cannot
 rot into an unfalsifiable number.
 
-Not measured here, and owed: whether the model uses the arm (a post-landing
-re-run has to show the singleton share below 0.974 or the array is dead schema
-weight), and the paired `requires_runtime:` bench — 0.9179 prefix-cache hit rate
-since boot means the widened `Edit` schema is cheap, but "cheap" is not "free" at
-a 0.25 raw / 0.01 cache-adjusted tool-share (#4924).
+The paired runtime bench has been run, and neither run clears the bar the arm was
+held to. `scripts/autoresearch/edit_batching.py` runs the six `requires_runtime:`
+cards under `eval/edit_batching/tasks/` twice — `Edit` advertised with its `edits`
+property, and `Edit` advertised with that property withheld from the schema while the
+single-pair `old_string`/`new_string` form still applies — through the same SDK runner,
+on a disposable copy per trial (#3403's shape), publishing one row per run to
+`eval/measurements/edit-batching-bench-<date>.jsonl`. The newest row (2026-12-11, model
+`primary`, 3 trials per card per arm = 18 trials per arm, 36 in all, every one scored) is
+median turns per task 4.0 advertised against 5.0 withheld with pass rate 1.0 on both arms:
+a 25.0% change, so `meets_30pct_reduction` is false and the arm does not reach the ≥30%
+it was held to. It supersedes two same-day runs at one trial per card per arm (n = 6)
+that disagreed with each other about pass rate — 1.0/1.0 then 1.0/0.8333 — which is the
+reason the sample was raised before anything was concluded from it. At the larger n the
+two arms agree on pass rate and the direction is stable, so the missing 5 points of
+turns is the whole distance between the measured 25.0% and the claimed 30%, not noise:
+the honest reading is that batching every hunk into one call did not pay for its 82
+catalog tokens on this corpus on this box. That reading is the owed-check job's to make,
+not this page's; what this page settles is that the paired comparison now exists, and
+passing the observational figure above off as the paired result is what this paragraph
+exists to prevent. Each row names the arm each of its trials ran under (twelve in the two n = 6 rows,
+thirty-six in the 3-trial row) and whether the property
+was in the schema each was offered, and each carries `live_baseline.carried: false`:
+the 230 batched calls / 168 applied / 62 refused / 2.8356 iterations-per-edited-file
+quoted by #5114 have no committed source — `scripts/context_cost/edit_granularity.py`
+records no batched applied/refused counters — so the row declines to restate them as
+measured. Re-run with `.venvs/lloyd/bin/python -m scripts.autoresearch.edit_batching
+--trials 3`; the dated `.jsonl` is the default destination, and `--corpus-dir` exists
+to point the run at another corpus, which also adds that corpus to the trial read deny
+(`app.harness.bench_corpus.register_corpus_root`).
+
+Still owed, and not measured here: whether the model uses the arm at all (a
+post-landing re-run has to show the singleton share below 0.974 or the array is dead
+schema weight), and the keep-versus-retire ruling on the 82 tokens, for which the rows
+above are now the evidence. 0.9179 prefix-cache hit rate since boot means the widened
+`Edit` schema is cheap, but "cheap" is not "free" at a 0.25 raw / 0.01 cache-adjusted
+tool-share (#4924).
 
 ## The long versions (moved from CLAUDE.md, 2026-09-25)
 

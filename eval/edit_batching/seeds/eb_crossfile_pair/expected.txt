@@ -1,0 +1,6 @@
+need	a.cfg	ALPHA_CURRENT
+need	b.cfg	BETA_CURRENT
+gone	a.cfg	ALPHA_LEGACY
+gone	b.cfg	BETA_LEGACY
+need	a.cfg	KEEP_ME
+need	b.cfg	KEEP_ME

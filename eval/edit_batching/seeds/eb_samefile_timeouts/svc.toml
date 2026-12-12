@@ -1,0 +1,5 @@
+[net]
+connect_timeout = TIMEOUT_CONNECT_LEGACY
+read_timeout = TIMEOUT_READ_LEGACY
+idle_timeout = TIMEOUT_IDLE_LEGACY
+unrelated = KEEP_ME

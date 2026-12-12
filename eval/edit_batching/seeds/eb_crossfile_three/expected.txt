@@ -1,0 +1,9 @@
+need	x.cfg	XKEY_CURRENT
+need	y.cfg	YKEY_CURRENT
+need	z.cfg	ZKEY_CURRENT
+gone	x.cfg	XKEY_LEGACY
+gone	y.cfg	YKEY_LEGACY
+gone	z.cfg	ZKEY_LEGACY
+need	x.cfg	KEEP_ME
+need	y.cfg	KEEP_ME
+need	z.cfg	KEEP_ME

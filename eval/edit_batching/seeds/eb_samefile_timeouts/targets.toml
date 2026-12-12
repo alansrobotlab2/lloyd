@@ -1,0 +1,3 @@
+connect_timeout = TIMEOUT_CONNECT_V2
+read_timeout = TIMEOUT_READ_V2
+idle_timeout = TIMEOUT_IDLE_V2

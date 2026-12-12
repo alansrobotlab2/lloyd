@@ -1,0 +1,7 @@
+need	svc.toml	TIMEOUT_CONNECT_V2
+need	svc.toml	TIMEOUT_READ_V2
+need	svc.toml	TIMEOUT_IDLE_V2
+gone	svc.toml	TIMEOUT_CONNECT_LEGACY
+gone	svc.toml	TIMEOUT_READ_LEGACY
+gone	svc.toml	TIMEOUT_IDLE_LEGACY
+need	svc.toml	KEEP_ME
