@@ -305,3 +305,74 @@ def test_the_scorers_own_fallback_arm_bands_on_changed_paths_not_reach():
            f"(`basis: paths`) | {len(fb)}" in md_text, \
         f"the .md must count the {len(fb)} fallback rows where its blast arm means " \
         f"changed paths, not reach"
+
+
+DOC_CLAIM_ROW_FILES = 25  # tests/ files selecting a row with startswith("|"), 2026-12-12
+AUTOMOD_DOC_ROWS = 283    # `|`-starting lines in architecture/automod.md, 2026-12-12
+_AUTOMOD_DOC = ROOT / "architecture" / "automod.md"
+
+
+def _wrapped_table_rows(lines: list[str]) -> list[tuple[int, str]]:
+    """(1-based opener line, first continuation line) for each GFM table row that
+    runs onto a following non-empty line instead of closing on its own line."""
+    return [(i + 1, lines[i + 1][:120])
+            for i in range(len(lines) - 1)
+            if lines[i].lstrip().startswith("|") and lines[i + 1].strip()
+            and not lines[i + 1].lstrip().startswith("|")]
+
+
+def test_no_table_row_in_the_automod_page_wraps_onto_a_continuation_line():
+    """Clause 4: a later doc round cannot silently re-wrap a row the selectors read.
+
+    25 files under `tests/` select a documentation row with
+    `next(l for l in text.splitlines() if "..." in l and l.strip().startswith("|"))`
+    — one physical line. A row hard-wrapped across three lines therefore keeps every
+    figure in the file while the string each selector grades loses all of them at
+    once: that is how commit 31ef6ed80 turned
+    `test_the_architecture_page_records_the_measured_fpr_and_the_saturated_axis` red,
+    leaving the row's opener holding 195 of the row's 2,177 characters while FPR
+    `0.797`, TPR `0.894` and the `1,406` count sat two lines past what was graded.
+    The wrap is also a published-page defect — the §14 header declares two columns,
+    an unclosed single-cell row ends the table, and ~1,900 characters of measured
+    record spill below it as loose prose.
+
+    This node reads one file: extending the same guard to the rest of
+    `architecture/*.md` is a scope ruling this item defers, not a claim it makes.
+    """
+    lines = _AUTOMOD_DOC.read_text(encoding="utf-8").splitlines()
+    openers = sum(1 for l in lines if l.lstrip().startswith("|"))
+    assert openers > 100, (
+        f"architecture/automod.md exposes only {openers} `|`-starting lines, "
+        f"against {AUTOMOD_DOC_ROWS} measured on 2026-12-12 — the file was not "
+        f"read as a doc, so the wrap check below would pass on nothing")
+    bad = _wrapped_table_rows(lines)
+    assert not bad, (
+        f"architecture/automod.md has {len(bad)} table row(s) wrapped onto a "
+        f"continuation line — opener line then continuation: {bad}. The "
+        f"one-physical-line row selectors in tests/ cannot follow a wrapped row, "
+        f"so keep every row on one line closed with `|`.")
+
+
+def test_the_merge_risk_row_is_well_formed_and_keeps_the_scorer_cross_reference():
+    """Clauses 1-2: the repaired row is a closed two-column row, and a re-wrap not a revert.
+
+    `31ef6ed80` replaced the row's `already records (§4.6).` tail with the shipped
+    scorer's path and the event it records onto — §4.6 is the `judgment_replay`
+    section, not this scorer, so the pointer was wrong before the wrap. Repairing
+    the line break must leave that wording standing.
+    """
+    text = _AUTOMOD_DOC.read_text(encoding="utf-8")
+    row = next((l for l in text.splitlines()
+                if "merge-risk" in l.lower() and l.strip().startswith("|")), None)
+    assert row, "architecture/automod.md carries no merge-risk table row"
+    assert row.startswith("|") and row.endswith("|"), (
+        f"the row must open and close with `|` to render at all: {row[:120]}…")
+    assert row.count("|") == 3, (
+        f"a row under the two-column `|---|---|` header needs exactly 3 pipes; "
+        f"this one has {row.count('|')}, so GFM puts the rest of the text in cell 1")
+    assert "scripts/automod/merge_risk.py" in row and "`preflight`" in row, (
+        "the row no longer names the scorer and the `preflight` event — the fix "
+        "reverted 31ef6ed80's cross-reference instead of re-wrapping the row")
+    assert "(§4.6)" not in row, (
+        "the row is back to the pre-31ef6ed80 `(§4.6)` pointer, which names the "
+        "judgment_replay section rather than the merge-risk scorer")
