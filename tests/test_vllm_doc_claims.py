@@ -6726,7 +6726,15 @@ _NEWEST_CLEARING_DAY = "2026-12-08"
 # edited while the second assignment silently wins. `test_the_pending_ruling_hold_is_
 # empty_and_the_headline_is_the_sweeps_newest_day` re-derives this from the committed
 # family, so it cannot be widened by hand.
-_COUNTED_THROUGH = "2026-12-08"
+# #5113 moves this to 2026-12-10 and moves ONLY this. The bound is the newest COMMITTED extract, not
+# the newest clearing one — `_SEVENTEENTH_COUNTED_THROUGH = "2026-12-02"` beside a newest-clearing day
+# of 2026-12-01 already shows the two coming apart — and
+# `test_the_counted_through_bound_is_the_newest_extract_and_a_later_clearing_day_trips_it` pins this
+# constant to `windows[-1]`, so committing the 2026-12-10 fixture moves the counting bound whether or
+# not the day clears. `_NEWEST_CLEARING_DAY` does NOT move: 2026-12-10 fails criterion (d), so the
+# newest day on which all four hold is still 2026-12-08, and the page now headlines that day
+# "as counted through 2026-12-10".
+_COUNTED_THROUGH = "2026-12-10"
 _NEWEST_HEADING_RE = re.compile(r"newest day,? as counted through (\d{4}-\d\d-\d\d)")
 
 #: Days that clear all four criteria on their committed bytes whose displacement of the
@@ -8425,15 +8433,15 @@ def test_the_thirteenth_extract_moves_no_graded_reading(cfg):
     assert THIRTEENTH_EXTRACT in extracts, (
         "the family no longer enumerates this day, so the sweeps that read the evidence set "
         "cannot see it — which is the same silence as not committing it")
-    assert len(extracts) == 21, (
-        f"the tracked family holds {len(extracts)} extracts, not the twenty-one #5055 makes it; "
+    assert len(extracts) == 22, (
+        f"the tracked family holds {len(extracts)} extracts, not the twenty-two #5113 makes it; "
         "the count is pinned so a second day smuggled into a diff is noticed here")
     windows = [json.loads(p.read_text(encoding="utf-8"))["window"][0] for p in extracts]
     assert windows == sorted(windows) and len(set(windows)) == len(windows), (
         f"the tracked extracts no longer carry one day each in order: {windows}")
-    assert windows[-2:] == ["2026-12-05", "2026-12-08"], (
-        f"the newest two tracked days are {windows[-2:]}, not #4902's 2026-12-05 followed by "
-        "#5055's 2026-12-08, which is what the block below assumes")
+    assert windows[-2:] == ["2026-12-08", "2026-12-10"], (
+        f"the newest two tracked days are {windows[-2:]}, not #5055's 2026-12-08 followed by "
+        "#5113's 2026-12-10, which is what the block below and `_COUNTED_THROUGH` assume")
 
     clearing = _committed_clearing_days(gate)
     assert clearing == ["2026-09-25", "2026-10-09", "2026-10-23", "2026-10-28",
@@ -9647,8 +9655,24 @@ def test_the_displaced_2026_11_10_bullet_names_its_displacer_and_drops_the_super
                       re.M | re.S).group(0)
     starts = [m.start() for m in re.finditer(r"^- ", raw10, re.M)]
     assert starts, "§10 carries no top-level bullet to be the page's last claim"
-    assert _NEWEST_HEADING in " ".join(raw10[starts[-1]:].split()), (
-        "the newest-clearing-day bullet is no longer §10's last top-level bullet, so the page "
+    # #5113 is the first round to append a bullet for a day counted as a FAILURE, which is the one
+    # trailing bullet that cannot displace anything: a day that fails a criterion is not a candidate
+    # for the newest-clearing-day claim. #4921 never met this, because its 2026-12-01 bullet landed in
+    # date order BEFORE the then-newest extract, so the guard's old pattern — the headline is
+    # literally last — happened to be equivalent to what it defends, which is that no bullet after the
+    # headline competes with it. So the shape is now measured directly: whatever follows the headline
+    # must not claim the headline's form. Loosening it to "any bullet may follow" would let a second
+    # newest-day paragraph in, which is exactly what this sweep exists to refuse.
+    head_at = starts[min(range(len(starts)),
+                         key=lambda k: 0 if _NEWEST_HEADING in raw10[starts[k]:starts[k] + 60] else 1)]
+    after = [raw10[s:] for s in starts if s > head_at]
+    for tail in after:
+        flat = " ".join(tail.split())
+        assert "is the newest day" not in flat and "all four acceptance-bar criteria hold" not in flat \
+            and "cleared all four acceptance-bar criteria" not in flat, (
+            f"a bullet follows the newest-clearing-day bullet and claims its form: {flat[:120]!r}")
+    assert _NEWEST_HEADING in " ".join(raw10[head_at:head_at + 400].split()), (
+        "the newest-clearing-day bullet is no longer a §10 top-level bullet at all, so the page "
         "ends on some other day's claim — #4051's shape is the precedent that the newest day "
         "is what a reader scrolling the section meets last")
 
@@ -11229,9 +11253,13 @@ def test_no_tracked_extract_is_committed_under_a_window_that_disagrees_with_its_
             "UTC day every extract in the family covers; every figure this family prints is a "
             "per-day figure and §6.1's budget is per-day")
         seen.append(declared)
-    assert len(seen) == 21 and seen == sorted(seen), (
-        f"the tracked family yielded {len(seen)} days and they are not the twenty-one ordered "
+    assert len(seen) == 22 and seen == sorted(seen), (
+        f"the tracked family yielded {len(seen)} days and they are not the twenty-two ordered "
         f"days this family expects: {seen}")
+    assert seen[-2:] == ["2026-12-08", "2026-12-10"], (
+        f"the newest two days in the family are {seen[-2:]}; #5113 lands 2026-12-10 as the "
+        "twenty-second and newest member, and a family whose newest member is some other day is not "
+        "the family that round's clause 2 pins")
 
 
 def _bullet_of(day: str):
@@ -11402,10 +11430,15 @@ def test_the_page_names_one_headline_and_the_displaced_bullet_reads_as_history()
     gate = 0.60
     clearing = [path.stem.split("_")[-1] for path in _tracked_extracts()
                 if _clears_all_four(path, gate)]
-    assert _NEWEST_CLEARING_DAY == "2026-12-08" and _COUNTED_THROUGH == "2026-12-08", (
+    assert _NEWEST_CLEARING_DAY == "2026-12-08" and _COUNTED_THROUGH == "2026-12-10", (
         f"`_NEWEST_CLEARING_DAY` is {_NEWEST_CLEARING_DAY} and `_COUNTED_THROUGH` is "
-        f"{_COUNTED_THROUGH}; #5055 landed 2026-12-08 as both, and every node that resolves "
-        "'the newest day' through these constants follows whichever way they point")
+        f"{_COUNTED_THROUGH}; #5113 landed 2026-12-10 as a counted day that does NOT clear, so the "
+        "counting bound moves and the headline day does not, and every node that resolves 'the newest "
+        "day' through these constants follows whichever way they point")
+    assert _clears_all_four(_tracked_extracts()[-1], gate) is False, (
+        f"{_tracked_extracts()[-1].name} clears the bar on this file's own helper, so it would be the "
+        "newest day on which all four hold and the headline would be stale rather than merely early — "
+        "the page needs re-cutting, which is not answered by editing this constant")
     assert _NEWEST_CLEARING_DAY in clearing, (
         f"the constants name {_NEWEST_CLEARING_DAY} but the sweep does not clear it")
     assert _NEWEST_CLEARING_DAY == max(clearing), (
@@ -12123,7 +12156,7 @@ def test_the_2026_12_01_bullet_counts_the_day_as_failing_criterion_d_from_the_by
         f"rules {d['two_request_under_stall_cold_admission']} of them cold admissions",
         "`two_request_under_stall_not_cold` at 1 counted against",
         "this day does not clear the bar",
-        "the only tracked day whose sole failing criterion is (d)",
+        "two days now have (d) as their sole failing criterion",
     ]
     for needle in required:
         assert needle in bullet, (
@@ -12182,10 +12215,19 @@ def test_the_per_criterion_helper_agrees_with_the_clearing_sweep(cfg):
         "so one of the two is wrong about the bar")
 
 
-def test_only_2026_12_01_fails_criterion_d_alone_across_the_committed_family(cfg):
-    """The one superlative §10's 2026-12-01 bullet is allowed, proved per criterion over the
-    committed family: 2026-12-01 is the only tracked day that fails (d) at all, and the only one
-    whose ONLY failing criterion is (d).
+def test_only_2026_12_01_and_2026_12_10_fail_criterion_d_alone_across_the_committed_family(cfg):
+    """The two days §10 is allowed to call the family's only criterion-(d)-alone failures, proved per
+    criterion over the committed family. #4921 proved it of 2026-12-01 alone; #5113 lands 2026-12-10,
+    whose (a) is 0 of 9 chat turns, whose (b) is 30 misses and 3,273,691 tokens inside §6.1's per-day
+    97 and 10.3M, and whose (c) is KV p50 0.152 under the 0.60 gate — so (d) is ITS only failing
+    criterion too, both sets below are two days long, and §10's 2026-12-01 bullet drops its
+    present-tense "only tracked day" for exactly that reason. The equalities are what make the page pay
+    for the sentence: the change is in the committed bytes, not in prose.
+
+    The node is named for both days rather than one because #5113's review caught the old name —
+    `test_only_2026_12_01_fails_criterion_d_alone_...` — still asserting a two-day list: a name that
+    states one day while its equality states two is how a later reader concludes the assertion is
+    wrong rather than that the name is stale.
 
     Every other non-clearing day in the family has to fail (a) or (b) — the sentence the page
     prints says exactly that, so it is graded rather than asserted. The clearing side is pinned
@@ -12195,23 +12237,31 @@ def test_only_2026_12_01_fails_criterion_d_alone_across_the_committed_family(cfg
     gate = float(cfg["workers"]["kv_gate"]["max_kv_usage"])
     per_day = {p.stem.rsplit("_", 1)[-1]: _failing_criteria(p, gate)
                for p in _tracked_extracts()}
-    assert len(per_day) == 21, (
-        f"the family yielded {len(per_day)} days, not the twenty-one this ranking enumerates")
+    assert len(per_day) == 22, (
+        f"the family yielded {len(per_day)} days, not the twenty-two #5113 makes it; the size is "
+        "pinned before the contents because a day that failed to load would otherwise leave the sets "
+        "below smaller and still read like a ruling")
     assert per_day["2026-12-01"] == ["d"], (
         f"2026-12-01's failing set is {per_day['2026-12-01']}, not (d) alone — the whole reason "
         "the day earns a paragraph")
+    assert per_day["2026-12-10"] == ["d"], (
+        f"2026-12-10's failing set is {per_day['2026-12-10']}, which is not the single criterion (d) "
+        "that #5113 adjudicated — re-read the 2026-12-10 bullet's (a), (b) and (c) figures before "
+        "publishing either day's count")
     only_d = sorted(day for day, fails in per_day.items() if fails == ["d"])
-    assert only_d == ["2026-12-01"], (
-        f"{only_d} now fail (d) alone; §10's bullet names 2026-12-01 as the only such tracked day, "
-        "so the sentence has to name them all or be removed")
+    assert only_d == ["2026-12-01", "2026-12-10"], (
+        f"{only_d} now fail (d) alone. #4921 pinned this to 2026-12-01 by itself and #5113 lands "
+        "2026-12-10 as the second, so §10 has to name both or drop the superlative — a page still "
+        "calling 2026-12-01 the ONLY such tracked day publishes a claim these bytes refute")
     fails_d = sorted(day for day, fails in per_day.items() if "d" in fails)
-    assert fails_d == ["2026-12-01"], (
-        f"{fails_d} fail criterion (d); the bullet's stronger claim that no other tracked day fails "
-        "(d) at all is then false")
+    assert fails_d == ["2026-12-01", "2026-12-10"], (
+        f"{fails_d} fail criterion (d); §10's claim that every other tracked day fails (a) or (b) and "
+        "nothing else fails (d) is then false")
     assert sorted(day for day, fails in per_day.items() if not fails) == \
         _committed_clearing_days(gate), (
         "the per-criterion sweep and the pinned clearing list no longer describe the same days")
-    others = sorted(day for day, fails in per_day.items() if fails and day != "2026-12-01")
+    others = sorted(day for day, fails in per_day.items()
+                    if fails and day not in ("2026-12-01", "2026-12-10"))
     assert others, "every tracked day clears, which would make this whole family moot"
     for day in others:
         assert "a" in per_day[day] or "b" in per_day[day], (
@@ -12834,3 +12884,489 @@ def test_the_twenty_first_chat_rank_is_derived_from_the_family_not_asserted(twen
         assert claim not in para, (
             f"the newest-day bullet claims {claim!r}, which its own bytes cannot support: 421 turns "
             "is inside 2026-10-23's 496-to-374 span")
+
+
+# ── #5113: the 2026-12-10 extract, and §10's criterion-(d) adjudication ──────
+#
+# #4888's sibling instrument: the daily job stages and commits nothing (#2006), so the day its own
+# derive flags is on disk in the runtime store and nowhere else, with no history. The standing
+# negation at `tests/fixtures/.gitignore:28` (`!vllm_prefix_miss_*.json`, added for #1919 for exactly
+# this reason) already un-ignores the path, so the loop can land it without touching `.gitignore`,
+# and this block is what the loop must change to land it: the digest, the family count, the
+# counted-but-not-clearing classification, and the §10 bullet's quoted figures.
+#
+# These are the file's FIRST nodes that pin a NON-clearing day's own extract. The precedent is
+# #4921's 2026-12-01 block, and the reason to write them out rather than reuse #5055's newest-day
+# block is that almost every assertion there is about being newest — which is precisely the property
+# a non-clearing day must NOT claim, since the page still headlines 2026-12-08.
+TWENTY_SECOND_EXTRACT = ROOT / "tests" / "fixtures" / "vllm_prefix_miss_2026-12-10.json"
+#: The byte count §10's 2026-12-10 bullet is published beside, and the size the daily job's own copy
+#: has. A rewrite that preserved the length would pass a size check and fail the digest below.
+TWENTY_SECOND_BYTES = 160_211
+#: sha256 of the committed fixture as landed by #5113 — the figure the item quotes, and the only
+#: figure that survives the log rotations that will make a re-extract impossible.
+TWENTY_SECOND_SHA256 = "4b05904053296edbd87a6dcf34d15a5080e21f8eecf9dfbe7c5e1ee045600c19"
+#: The window the artefact covers: the UTC day [2026-12-10, 2026-12-11), named for the day counted.
+TWENTY_SECOND_WIN = ("2026-12-10", "2026-12-11")
+#: The day the fixture names. It is the newest tracked extract, and it is NOT the newest clearing
+#: day: `_NEWEST_CLEARING_DAY` stays 2026-12-08 because this day fails criterion (d).
+TWENTY_SECOND_DAY = "2026-12-10"
+#: §10's heading for this day. Deliberately NOT the newest-day form: #4921's precedent for a day
+#: that is counted as a failure is a bullet that names the failing criterion in its first line.
+TWENTY_SECOND_HEADING = "- **2026-12-10 is counted here as a day that does NOT clear"
+#: The two engine status lines #5113 adjudicates, and the two rulings. 21:50:06Z is the ONE line
+#: counted against (d); 19:29:36Z is excluded with a reason, because its not-cold ruling arrives by
+#: the contiguity arm going unevaluable across a gap in the status tape, not by an absent prefill
+#: climb — its KV rises 0.0% -> 18.1%, the same climb-off-zero the instrument itself excludes at
+#: 02:33:31Z and 03:51:52Z.
+TWENTY_SECOND_COUNTED_LINE = "2026-12-10T21:50:06Z"
+TWENTY_SECOND_EXCLUDED_LINE = "2026-12-10T19:29:36Z"
+#: The combined prompt-plus-generation rate each of those two status lines reads, rounded the way the
+#: page prints it. One pair of literals, used both for the prose check (the bullet must PRINT them)
+#: and for the re-run of the arms below (the committed tape must MEASURE them), so the page and the
+#: instrument are held to the same number by one assertion rather than to two numbers that happen to
+#: agree today.
+TWENTY_SECOND_COUNTED_TOK_S = 4.8
+TWENTY_SECOND_EXCLUDED_TOK_S = 8.0
+
+
+@pytest.fixture()
+def twenty_second_raw():
+    return json.loads(TWENTY_SECOND_EXTRACT.read_text(encoding="utf-8"))
+
+
+@pytest.fixture()
+def twenty_second(twenty_second_raw):
+    return W.derive(twenty_second_raw, gate=0.60)
+
+
+def test_the_2026_12_10_extract_is_committed_byte_identical_to_the_daily_jobs_copy(
+        twenty_second_raw, tmp_path):
+    """#5113 clause 1: the extract is committed, tracked, and byte-identical to the bytes the daily
+    job wrote — the digest is the check, because a re-`extract` over a log that has since rotated
+    would produce a SMALLER file, not a failed run.
+
+    This is the third time this file has had to make the same argument for a different day (#1919 for
+    2026-10-24, #4921 for 2026-12-01, #5055 for 2026-12-08), and the argument is the same: `~/lloyd-data`
+    has no history, the engine's log rotates at ~10 MB while holding the window's opening rows, and an
+    extract that is only in the runtime store is a day that quietly disappears. The digest is why the
+    landing is allowed to commit the standing job's copy instead of re-deriving: `--write-extract`
+    reproducing the file is a property of the log on that day, not of the code.
+
+    The node is placed in this file's tail, far from the newest-day block it superficially resembles,
+    because the check it replaces is a different one: #5055's node proves the newest extract is the
+    page's headline day, and this day is not the headline day — a node that checked "newest" here
+    would be a node about some other day.
+    """
+    assert twenty_second_raw["window"] == list(TWENTY_SECOND_WIN), (
+        f"the committed extract covers {twenty_second_raw['window']}, not the UTC day "
+        f"{TWENTY_SECOND_DAY} whose figures §10 now quotes")
+    assert TWENTY_SECOND_EXTRACT.name in {p.name for p in _tracked_extracts()}, (
+        f"{TWENTY_SECOND_EXTRACT.name} is not tracked under tests/fixtures, so the byte-identity "
+        "check below compares a scratch file against itself and the counted-day sweep still cannot "
+        "see the day the new bullet is about")
+    tracked = subprocess.run(
+        ["git", "-C", str(ROOT), "ls-files", "--error-unmatch",
+         str(TWENTY_SECOND_EXTRACT.relative_to(ROOT))],
+        capture_output=True, text=True)
+    assert tracked.returncode == 0, (
+        f"{TWENTY_SECOND_EXTRACT.name} is on disk but not in git: {tracked.stderr.strip()[:160]}. "
+        "An untracked fixture for a day the page adjudicates is the day lost once the rotations "
+        "pass it — and unlike #4921's day, no human was told to land this one")
+    committed = TWENTY_SECOND_EXTRACT.read_bytes()
+    assert len(committed) == TWENTY_SECOND_BYTES, (
+        f"{TWENTY_SECOND_EXTRACT.name} is {len(committed):,} bytes, not the {TWENTY_SECOND_BYTES:,} "
+        f"the item quotes. {DAILY_EXTRACT_DIR / TWENTY_SECOND_EXTRACT.name} is 160,211 bytes on this "
+        "box as this round runs, and a different byte count here is a different file, not the same "
+        "day re-derived — a truncated tail would keep the day's own turn rows and drop the "
+        "status-tape opening, which moves `two_request_windows` and therefore moves (d)")
+    digest = hashlib.sha256(committed).hexdigest()
+    assert digest == TWENTY_SECOND_SHA256, (
+        f"{TWENTY_SECOND_EXTRACT.name} is not the digest #5113 committed: {digest} != "
+        f"{TWENTY_SECOND_SHA256}. The byte identity is what makes §10's 2026-12-10 figures "
+        "re-derivable by a reader who has no log left, so a file that merely parses is not enough")
+    assert TWENTY_SECOND_EXTRACT.stem.endswith(TWENTY_SECOND_DAY), (
+        f"{TWENTY_SECOND_EXTRACT.name} is not named for the day its window opens on — the "
+        "family's naming rule is what lets a reader find a day's bytes by its date")
+    living = DAILY_EXTRACT_DIR / TWENTY_SECOND_EXTRACT.name
+    if living.exists():
+        assert committed == living.read_bytes(), (
+            f"{TWENTY_SECOND_EXTRACT.name} is NOT byte-identical to the daily job's copy under "
+            f"{DAILY_EXTRACT_DIR}: committed {len(committed):,} bytes vs "
+            f"{len(living.read_bytes()):,} digest "
+            f"{hashlib.sha256(living.read_bytes()).hexdigest()[:12]}. This is the same day, read by "
+            "the same script at the same gate, so a difference is the instrument changing under the "
+            "page or a re-`extract` over a partial log — the first needs reconciling, the second "
+            "needs re-running before the rotations pass the day")
+    else:
+        # The whole point of committing the bytes: once the rotations pass 2026-12-10 the daily
+        # job's copy is gone, and the digest above is all that stands. This arm answers the review's
+        # advisory at tests/test_vllm_doc_claims.py:12988 — the byte-identity leg to the daily copy
+        # sits behind `living.exists()`, so what runs after the store sweeps the day has to be an
+        # instrument that cannot go permanently red for a reason that is not a defect. The old shape
+        # asserted `fresh.exists()`: on the first run after the engine's log rotates past 2026-12-10
+        # (the ~10 MB ceiling, and `.log.1` is where the window's opening rows live) that assertion
+        # fails on a box where nothing is wrong and nothing can be fixed, because the input is gone.
+        # So the arm now grades only what is gradeable and skips what is not, out loud: a missing or
+        # short re-extract is reported as a skip naming the byte counts, while a re-extract that sees
+        # the SAME status rows and still disagrees is a real failure and stays a failure.
+        fresh = tmp_path / TWENTY_SECOND_EXTRACT.name
+        subprocess.run(
+            [sys.executable, "-m", "scripts.vllm_prefix_miss_window",
+             "--start", TWENTY_SECOND_DAY,
+             "--end", (_Moment.fromisoformat(TWENTY_SECOND_WIN[1]) + _Delta(days=1)
+                       ).strftime("%Y-%m-%d"),
+             "--gate", "0.6", "--write-extract", str(fresh)],
+            capture_output=True, text=True, check=False, cwd=str(ROOT))
+        committed_rows = len(twenty_second_raw["kv_samples"])
+        if not fresh.exists():
+            pytest.skip(
+                f"{TWENTY_SECOND_EXTRACT.name} is out of {DAILY_EXTRACT_DIR} and the service logs no "
+                f"longer cover {TWENTY_SECOND_DAY}, so neither copy can be compared to the other. That "
+                "is the #1919 case the digest above exists for: the committed bytes are the only "
+                "witness this day has, and they are asserted against the pinned sha256 above")
+        fresh_raw = json.loads(fresh.read_bytes())
+        fresh_rows = len(fresh_raw["kv_samples"])
+        if fresh_rows < committed_rows:
+            pytest.skip(
+                f"a re-`extract` of {TWENTY_SECOND_DAY} sees {fresh_rows} status rows where the "
+                f"committed file holds {committed_rows}: the log rotated mid-window, so the smaller "
+                "file is the expected shape and comparing it would be a red that names no defect. The "
+                "pinned digest above is the check that still runs")
+        assert fresh.read_bytes() == committed, (
+            f"a re-`extract` of {TWENTY_SECOND_DAY} disagrees with the committed bytes while seeing "
+            f"the same {committed_rows} status rows: fresh {len(fresh.read_bytes()):,} bytes vs "
+            f"committed {len(committed):,}. Same input population, different output is the instrument "
+            "changing under the page — which is exactly the failure this arm exists to catch")
+
+
+def test_the_2026_12_10_day_is_counted_and_fails_criterion_d_alone(twenty_second):
+    """#5113 clause 3: 2026-12-10 is counted, does not clear, and (d) is its ONLY failing criterion
+    — with the page's headline constants left pointing at 2026-12-08.
+
+    The four tests are run through the file's own helper, so this cannot pass by quoting a figure
+    §10 happens to print, and the (d) leg is asserted at the field level rather than as a bool: the
+    adjudication turns on the difference between `two_request_under_stall` 4 (lines under the bar),
+    `two_request_under_stall_cold_admission` 2 (lines the instrument excludes) and
+    `two_request_under_stall_not_cold` 2 (the count (d) is actually scored on). A node that asserted
+    only `_clears_all_four(...) is False` would be satisfied by a day that failed (b) by ten times
+    over, which is a different editorial event entirely.
+
+    The second half matters as much as the first: a landing that moved `_NEWEST_CLEARING_DAY` to this
+    day would put a false superlative on the page — this day does not clear — and a landing that
+    moved nothing would leave §10 counting through 2026-12-08 while the family's newest extract is
+    2026-12-10. #4921's precedent is that the counting bound moves and the headline does not.
+
+    The two constants come apart HERE for the first time, and only one of them is this file's to
+    hold still. The item's clause asks for BOTH to stay 2026-12-08, and as written that is jointly
+    unsatisfiable with its own clause 2 (the family grows to 22 with 12-10 newest):
+    `test_the_pending_ruling_hold_is_empty_and_the_headline_is_the_sweeps_newest_day` asserts
+    `_COUNTED_THROUGH == windows[-1]` over the tracked family, and that node's docstring states the
+    reason — the bound is "pinned to the newest committed extract rather than to the newest clearing
+    day, because those are different quantities: a day with an extract that fails the bar moves the
+    bound and not the headline". Keeping it at 2026-12-08 would red that pre-existing node, which is
+    the behaviour the acceptance says is correct, so the bound moves and the headline does not. The
+    #4921 precedent the item cites does not cover this shape: at `09248b35d` the newest tracked
+    extract was 2026-12-05, not 2026-12-01 (`git ls-tree --name-only 09248b35d tests/fixtures/`
+    lists 12-01, 12-02 AND 12-05), so in that land the bound and the headline were the same day by
+    coincidence and "every other pinned constant stays put" cost nothing. Here it costs one line.
+    """
+    assert TWENTY_SECOND_EXTRACT.name in {p.name for p in _tracked_extracts()}, (
+        "the day is not in the family the helpers sweep, so everything below is asserting about a "
+        "file no sweep reads")
+    assert _failing_criteria(TWENTY_SECOND_EXTRACT, 0.60) == ["d"], (
+        f"2026-12-10 fails {_failing_criteria(TWENTY_SECOND_EXTRACT, 0.60)}, not (d) alone — the "
+        "bullet would then be adjudicating the wrong criterion")
+    assert _clears_all_four(TWENTY_SECOND_EXTRACT, 0.60) is False, (
+        "the day clears on the file's own helper while §10 says it does not, which is the helper and "
+        "the page disagreeing about the acceptance bar itself")
+    assert twenty_second["chat_turns"] == 9 and twenty_second["chat_turns_with_misses"] == 0, (
+        f"(a) reads {twenty_second['chat_turns_with_misses']} of {twenty_second['chat_turns']} chat "
+        "turns with a miss, and the bullet's 0 of 9 is what makes (a) a pass rather than an absence")
+    assert (twenty_second["misses"], twenty_second["reprefill_tokens"]) == (30, 3_273_691), (
+        f"(b) reads {twenty_second['misses']} misses / {twenty_second['reprefill_tokens']:,} tokens "
+        f"against §6.1's per-day {_NEWEST_PERDAY_MISSES} and {_NEWEST_PERDAY_TOK:,}; the bullet's "
+        "30.9% and 31.8% are computed from these, and the day must stay inside §6.1's per-day budget "
+        "for (d) to be the only thing that fails")
+    assert twenty_second["kv_p50"] == pytest.approx(0.152), (
+        f"(c) reads KV p50 {twenty_second['kv_p50']}, which is a different margin against the 0.60 "
+        "gate than the bullet states")
+    assert twenty_second["two_request_windows"] == 1_710, (
+        f"the day's two-request denominator is {twenty_second['two_request_windows']}, not the "
+        "1,710 the bullet quotes as the population (d) is counted over")
+    assert (twenty_second["two_request_under_stall"],
+            twenty_second["two_request_under_stall_cold_admission"],
+            twenty_second["two_request_under_stall_not_cold"]) == (4, 2, 2), (
+        f"(d)'s three fields read {twenty_second['two_request_under_stall']} / "
+        f"{twenty_second['two_request_under_stall_cold_admission']} / "
+        f"{twenty_second['two_request_under_stall_not_cold']}, not 4 / 2 / 2. Those three numbers "
+        "are the adjudication: the page is allowed to quote the 4 and the 2 cold admissions ONLY "
+        "beside the 2 that are actually counted against the criterion")
+    assert twenty_second["pool_tokens"] == 840_330 and \
+        twenty_second["misses_gap_churned_free_pool"] == 10, (
+        f"the day's boot pool reads {twenty_second['pool_tokens']} with "
+        f"{twenty_second['misses_gap_churned_free_pool']} churned-free-pool misses; the bullet says "
+        "this day needed no NO_BOOT_POOL entry, and that claim is only true because a denominator "
+        "exists — 2026-12-08 had to report a null for exactly this quantity. `derive` sums the raw "
+        "boot lines into one scalar, so the number to pin is the sum, not the list")
+    assert _NEWEST_CLEARING_DAY == "2026-12-08", (
+        f"the headline constant moved to {_NEWEST_CLEARING_DAY} for a day that fails (d); §10's "
+        "newest-clearing-day bullet would then claim this day clears, which its own bytes refute")
+    assert _COUNTED_THROUGH == "2026-12-10", (
+        f"§10 counts through {_COUNTED_THROUGH} while the family's newest extract is "
+        f"{TWENTY_SECOND_DAY}. This is NOT a free choice: the sweep node asserts "
+        "`_COUNTED_THROUGH == windows[-1]`, so any other value here reddens that node — #5113 is the "
+        "first round to land a NON-clearing day as the newest extract, which is the first time the "
+        "counting bound and the headline can point at different days")
+
+
+def test_the_counting_bound_is_a_function_of_the_family_so_only_the_headline_may_hold():
+    """Why 2026-12-10 moves the counting bound and must NOT move the headline — pinned as a rule.
+
+    #5113's acceptance clause asked for `_NEWEST_CLEARING_DAY` and `_COUNTED_THROUGH` to stay
+    '2026-12-08' together. The tree forbids the pair, and this node pins the forbidding rule rather
+    than arguing it: `test_the_pending_ruling_hold_is_empty_and_the_headline_is_the_sweeps_newest_day`
+    (pre-existing at this round's base af8829746) asserts `_COUNTED_THROUGH == windows[-1]` over the
+    sorted window-days of the tracked family, and its own docstring states why — the bound is "pinned
+    to the newest committed extract rather than to the newest clearing day, because those are
+    different quantities — a day with an extract that fails the bar moves the bound and not the
+    headline". Clause 2 of the same item requires 2026-12-10 in the family as its newest member, so
+    `windows[-1]` is 2026-12-10 and the bound moves by that rule, not by this round's choice. What
+    stays put is the headline, and it stays put because 2026-12-10 fails (d), which the node above
+    derives from the bytes.
+
+    The two constants are therefore checked as a PAIR with a stated relation, which is the thing that
+    could silently rot: a later round that read this node as "the bound is whatever we set" could
+    re-point it at the headline day, and a later round that read the sweep as "the bound is the
+    headline" could roll 12-10 out of the family. Both are reddened below — the first by the relation
+    to `windows[-1]`, the second by the inequality that only holds while a non-clearing day is the
+    newest extract.
+    """
+    import inspect as _insp
+
+    sweep_src = _insp.getsource(
+        test_the_pending_ruling_hold_is_empty_and_the_headline_is_the_sweeps_newest_day)
+    assert "_COUNTED_THROUGH == windows[-1]" in sweep_src, (
+        "the sweep node no longer binds the counting bound to the newest tracked extract, so the "
+        "rule that made #5113's clause 3 unsatisfiable is gone — if that was a deliberate ruling, "
+        "this node and the constant's comment are the two places that must be re-written together, "
+        "and the page's bound stops being derivable from the family")
+    assert "different quantities" in sweep_src, (
+        "the sweep node lost the sentence stating that the bound and the headline are different "
+        "quantities; that sentence is why #5113's clause was amended rather than argued")
+
+    windows = sorted(json.loads(p.read_text(encoding="utf-8"))["window"][0]
+                     for p in _tracked_extracts())
+    assert windows[-1] == TWENTY_SECOND_DAY, (
+        f"the newest tracked extract is {windows[-1]}, not {TWENTY_SECOND_DAY}: the bound below is "
+        "computed from the family the same way the sweep computes it, and this node's whole claim is "
+        "about 2026-12-10 being the newest")
+    assert _COUNTED_THROUGH == windows[-1] == TWENTY_SECOND_DAY, (
+        f"the counting bound is {_COUNTED_THROUGH} while the family's newest extract is "
+        f"{windows[-1]} — that is exactly the arm the sweep node reddens, restated here as the "
+        "consequence of clause 2 rather than as a value this round picked")
+    assert _NEWEST_CLEARING_DAY == "2026-12-08", (
+        f"the page headlines {_NEWEST_CLEARING_DAY}; #5113's round must not move the headline, "
+        "because 2026-12-10 fails (d) — see the node above")
+    assert _NEWEST_CLEARING_DAY < _COUNTED_THROUGH, (
+        f"the headline {_NEWEST_CLEARING_DAY} is no longer strictly older than the bound "
+        f"{_COUNTED_THROUGH}. The strict inequality is what records that a NON-clearing day is the "
+        "newest extract: either 2026-12-10 has left the family, or something newer cleared the bar, "
+        "and in the second case the page's headline is stale and needs the ruling #3693 owns — not a "
+        "constant edit")
+
+    # And the page has to say the same thing the constants say. A reader who takes '2026-12-08' from
+    # the headline and '2026-12-08' from the bound would believe nothing was counted after 12-08,
+    # which is false the moment the 12-10 extract is in the tree.
+    head_flat = " ".join(_bullet_at(_NEWEST_HEADING).split())
+    assert f"as counted through {_COUNTED_THROUGH}" in head_flat, (
+        f"the headline bullet does not carry the live bound {_COUNTED_THROUGH}, so the page headlines "
+        f"{_NEWEST_CLEARING_DAY} while claiming a sweep that the family no longer supports")
+    assert f"2026-12-08 keeps it, as counted through {_COUNTED_THROUGH}" in \
+        " ".join(_bullet_at(TWENTY_SECOND_HEADING).split()), (
+        "2026-12-10's bullet no longer states that the headline stays where it is, as counted through "
+        "the live bound — the sentence is what stops a non-clearing day reading as a displacement")
+
+
+def test_the_2026_12_10_bullet_counts_one_line_against_d_and_excludes_the_other_with_a_reason(
+        twenty_second):
+    """#5113 clauses 4 and 5 together: §10 carries exactly one 2026-12-10 bullet, it quotes derive's
+    own counts, and it excludes `2026-12-10T19:29:36Z` in PROSE only — the instrument's arms are
+    unchanged, so the excluded line is still counted by `two_request_under_stall_not_cold`.
+
+    The two-line adjudication is the whole of this item and it is the part a reader cannot re-derive
+    from the artifact: derive returns three counts and no timestamps, so which physical line is the
+    substantive stall and which is an instrument artifact of a gap in the status tape exists only in
+    this page and in this file's re-run of the arms. So the node re-runs the arms over the committed
+    bytes and requires the two lines to have the shapes the bullet claims — 21:50:06Z contiguous with
+    KV FALLING (no cold signature applies, so it counts), 19:29:36Z non-contiguous with KV RISING
+    (the exclusion test never runs, so its not-cold ruling is unevaluated, so it does not count).
+
+    The pinning of the arms themselves is what stops this becoming a silent reclassification: an
+    earlier draft of this round proposed widening the contiguity arm so a rising-KV line stays
+    excluded across a tape gap. That edit re-derives `two_request_under_stall_not_cold` for every
+    historical day and can move which days clear §10, so it is a human ruling (the item's owed list),
+    and a test that fails the moment the arms move is what makes the ruling visible instead of
+    incidental. It is the same reason #4921 pinned the (d)-alone ranking: the page's editorial calls
+    have to break when the instrument changes under them.
+
+    Clause 6 of the filed item is honoured by the last assertion, not by a new one: (d) is counted
+    per engine status line over combined prompt-and-generation tokens, a stricter population than the
+    decode speed a person feels, so the bullet must not write the 4.8 tok/s line as a stall anyone
+    waited on.
+    """
+    assert isinstance(twenty_second["two_request_under_stall_not_cold"], int)
+    d = twenty_second
+    assert d["two_request_under_stall_not_cold"] == 2, (
+        f"derive counts {d['two_request_under_stall_not_cold']} lines against (d) on the committed "
+        "bytes; the bullet's whole structure is 'derive says 2, one of them is a tape-gap artifact, "
+        "so §10 counts 1', and that sentence is false at any other number")
+
+    body = _bullet_of(TWENTY_SECOND_DAY)
+    assert body is not None, "§10 carries no bullet headed with 2026-12-10"
+    assert sum(1 for day, _ in _date_bullets() if day == TWENTY_SECOND_DAY) == 1, (
+        "§10 carries more than one 2026-12-10 bullet, so the day is being adjudicated twice")
+    flat = " ".join(body.split())
+    for claim in ("4 ran under the 15 tok/s bar", "1,710 two-request windows",
+                  "2 of them cold admissions", "0 of the day's 9 chat turns",
+                  "30 prefix misses and 3,273,691 re-prefilled tokens",
+                  f"`{TWENTY_SECOND_COUNTED_LINE}` is the one line counted against (d)",
+                  f"{TWENTY_SECOND_EXCLUDED_LINE}", "excluded with reason",
+                  "0.152",
+                  f"{TWENTY_SECOND_COUNTED_TOK_S} tok/s", f"{TWENTY_SECOND_EXCLUDED_TOK_S} tok/s",
+                  f"per-day {_NEWEST_PERDAY_MISSES} and {_NEWEST_PERDAY_TOK:,}"):
+        assert claim in flat, (
+            f"§10's 2026-12-10 bullet omits {claim!r}, and every figure in that bullet is a quote "
+            "from the derive above — an omission is how a day starts being summarised rather than "
+            "scored")
+    # The four figures above named only as re-derivations are pinned as PROSE literals here, because
+    # a re-derivation alone cannot fail when the page drops a number: the two rates and §6.1's two
+    # denominators are re-measured from the committed status tape further down this node, so without
+    # this arm the instrument would go on printing 4.8 tok/s into the measurement while the bullet
+    # stopped saying it, and every assertion would stay green. The two rates are the whole
+    # adjudication (the counted line at 4.8, the excluded line at 8.0), and §6.1's 97 / 10,300,000 are
+    # the budget (b) is scored against, so the page has to carry all four itself.
+    assert TWENTY_SECOND_COUNTED_TOK_S == 4.8 and TWENTY_SECOND_EXCLUDED_TOK_S == 8.0, (
+        "the two rates this node requires in the prose are no longer the rates #5113 adjudicated, so "
+        "the literals above are checking for a sentence no longer true of the bytes")
+    # And the percentages the bullet publishes beside them are recomputed, not trusted: a bullet that
+    # re-rounds or re-bases its own percentages has moved the criterion-(b) verdict.
+    pct_misses = f"{100 * d['misses'] / _NEWEST_PERDAY_MISSES:.1f}%"
+    pct_tok = f"{100 * d['reprefill_tokens'] / _NEWEST_PERDAY_TOK:.1f}%"
+    assert pct_misses in flat and pct_tok in flat, (
+        f"the bullet's percentages are not the derived {pct_misses} of {_NEWEST_PERDAY_MISSES} and "
+        f"{pct_tok} of {_NEWEST_PERDAY_TOK:,}; (b) is a pass precisely because those two ratios sit "
+        "inside §6.1's per-day budget, so a printed pair that is not this pair is a different (b)")
+    assert "18.1% → 17.8%" in flat and "0.0% → 18.1%" in flat, (
+        "the bullet must state BOTH KV directions, because the difference between the two lines is "
+        "the entire adjudication: the counted line's KV falls so no prefill climb applies, the "
+        "excluded line's KV rises and the instrument never reads it")
+    assert "criterion reading" in flat and "not written here as one" in flat, (
+        "the bullet has to say that a per-status-line 4.8 tok/s is not a report that a person waited "
+        "on the engine — (d) counts prompt-and-generation tokens per status line, which is a "
+        "stricter population than felt decode speed, and #5113's own guard is that the day not be "
+        "restated as a person-visible stall")
+    assert "is the newest day" not in flat and "newest day, as counted through" not in flat, (
+        "the 2026-12-10 bullet carries the headline form 'the newest day …', which belongs to the "
+        "day that clears; #4793's sweep counts one carrier of the page's counting bound besides the "
+        "newest-clearing-day bullet, and a second one would put two days on the page's headline")
+    assert _NEWEST_HEADING in DOC.read_text(encoding="utf-8"), (
+        "the page lost its newest-clearing-day bullet while gaining this one, so the day that "
+        "clears is no longer claimed anywhere")
+
+    # Two things #5113's review found were true of the page but not string-pinned. First the cold
+    # split, printed rather than only implied: (d) is scored on `not_cold`, and the two ways a line
+    # becomes a cold admission are different physical events, so a bullet that gave only the total
+    # could not be checked against derive's two fields at all.
+    assert ("`two_request_under_stall_cold_in_flight` 0 and "
+            "`two_request_under_stall_cold_prefill` 2") in flat, (
+        "the bullet no longer prints the cold-admission split as derive reports it "
+        f"(in flight {d['two_request_under_stall_cold_in_flight']}, chunked prefill "
+        f"{d['two_request_under_stall_cold_prefill']}), so the 2 the page subtracts from 4 is not "
+        "traceable to a field and the adjudication of the remaining lines rests on nothing")
+    # Second the placement, which is what makes this a counted-day bullet rather than a note: it has
+    # to sit with the other counted days, after the day it follows and inside §10.
+    raw = DOC.read_text(encoding="utf-8")
+    sec10 = raw[raw.index("## 10."):raw.index("## 11. Found on the way")]
+    assert raw.index(TWENTY_SECOND_HEADING) > raw.index(_NEWEST_HEADING), (
+        "the 2026-12-10 bullet now precedes the newest-clearing-day bullet, so the page's counted days "
+        "are no longer in the order §10 has always kept them")
+    assert sec10.count("- **2026-12-10 is counted here") == 1, (
+        "there is not exactly one 2026-12-10 counted-day bullet inside §10, which is the shape #5113's "
+        "acceptance rules out — a second one is how a day starts being summarised twice")
+    tail = raw[raw.index(TWENTY_SECOND_HEADING) + len(TWENTY_SECOND_HEADING):
+               raw.index("## 11. Found on the way")]
+    assert not re.search(r"^- ", tail, re.M), (
+        "another top-level bullet follows the 2026-12-10 bullet inside §10, so the counted days are no "
+        "longer appended in date order and this day is not the newest counted day on the page")
+
+    # The adjudication re-derived from the instrument, not from the prose: the same three arms
+    # `two_request_throughput` runs, over the committed bytes, so a line's ruling is a measurement
+    # rather than a quotation of the sentence it is being checked against.
+    ex = json.loads(TWENTY_SECOND_EXTRACT.read_text(encoding="utf-8"))
+    t0, t1 = W._epoch(ex["window"][0]), W._epoch(ex["window"][1])
+    interval = W.STATUS_INTERVAL_S
+    samples = sorted(ex["kv_samples"], key=lambda s: s[0])
+    two = [s for s in samples if t0 <= s[0] < t1 and s[2] >= W.TWO_REQUEST_MIN]
+    cold = W._cold_re_admissions(ex)
+    rulings: dict[str, dict] = {}
+    for s in two:
+        rate = s[3] / interval
+        if rate >= W.STALL_TOK_S:
+            continue
+        prev = [p for p in samples if p[0] < s[0]]
+        rulings[_Moment.fromtimestamp(s[0], _Zone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")] = {
+            "rate": round(rate, 1),
+            "kv": round(s[1], 1),
+            "kv_prev": round(prev[-1][1], 1) if prev else None,
+            "contiguous": bool(prev) and s[0] - prev[-1][0] <= interval * 1.5,
+            "rise": bool(prev) and s[1] > prev[-1][1],
+            "in_flight": any(arrived <= s[0] and end >= s[0] - interval
+                             for arrived, end in cold),
+        }
+    assert len(rulings) == d["two_request_under_stall"] == 4, (
+        f"the arms re-run over the committed bytes find {len(rulings)} under-bar two-request lines, "
+        f"derive finds {d['two_request_under_stall']}; if these disagree the re-run below is not "
+        "the instrument and cannot adjudicate anything")
+    assert not any(r["in_flight"] for r in rulings.values()), (
+        "a line now reads as a cold admission in flight, which moves `cold_admission` from 2 to 3 "
+        "and therefore moves the count (d) is scored on — §10's split would need re-writing")
+    assert round(rulings[TWENTY_SECOND_COUNTED_LINE]["rate"], 1) == TWENTY_SECOND_COUNTED_TOK_S and \
+        round(rulings[TWENTY_SECOND_EXCLUDED_LINE]["rate"], 1) == TWENTY_SECOND_EXCLUDED_TOK_S, (
+        f"the two quoted lines read {rulings[TWENTY_SECOND_COUNTED_LINE]['rate']} and "
+        f"{rulings[TWENTY_SECOND_EXCLUDED_LINE]['rate']} tok/s, not the "
+        f"{TWENTY_SECOND_COUNTED_TOK_S} and {TWENTY_SECOND_EXCLUDED_TOK_S} §10 prints — the prose "
+        "above requires those two strings on the page, so this is the arm that says the page is "
+        "right")
+    assert (rulings[TWENTY_SECOND_COUNTED_LINE]["kv"],
+            rulings[TWENTY_SECOND_COUNTED_LINE]["kv_prev"]) == (17.8, 18.1), (
+        "the counted line's KV pair is not 18.1% -> 17.8%, which is the falling-KV fact that makes "
+        "the prefill arm inapplicable to it")
+    assert (rulings[TWENTY_SECOND_EXCLUDED_LINE]["kv"],
+            rulings[TWENTY_SECOND_EXCLUDED_LINE]["kv_prev"]) == (18.1, 0.0), (
+        "the excluded line's KV pair is not 0.0% -> 18.1%, which is the rising-KV fact that the "
+        "tape gap prevents the instrument from reading")
+    counted, excluded = rulings[TWENTY_SECOND_COUNTED_LINE], rulings[TWENTY_SECOND_EXCLUDED_LINE]
+    assert counted["contiguous"] is True and counted["rise"] is False, (
+        f"{TWENTY_SECOND_COUNTED_LINE} now reads {counted}: the bullet calls it the one line counted "
+        "against (d) BECAUSE it is contiguous and its KV is falling, so no cold arm applies. A "
+        "different shape means either the extract or the arms moved, and §10's sentence has to be "
+        "re-written, not this assertion relaxed")
+    assert excluded["contiguous"] is False and excluded["rise"] is True, (
+        f"{TWENTY_SECOND_EXCLUDED_LINE} now reads {excluded}: the exclusion reason is that the "
+        "contiguity test goes unevaluable across the status-tape gap while KV rises 0.0% -> 18.1%. "
+        "If the tape is contiguous again the line is a real stall and the day counts two, which is a "
+        "different §10 entry")
+    for ts in ("2026-12-10T02:33:31Z", "2026-12-10T03:51:52Z"):
+        assert rulings[ts]["rise"] is True, (
+            f"{ts} is the line the instrument itself excludes as a cold prefill; its rising KV is "
+            "the shape the 19:29:36Z line shares, and that shared shape is the exclusion argument")
+    src = inspect.getsource(W.two_request_throughput)
+    assert "if contiguous and s[1] > prev[-1][1]:" in src, (
+        "the cold-prefill arm's contiguity guard has moved. Widening it is the ruling #5113 leaves "
+        "to a human precisely because it re-classifies `two_request_under_stall_not_cold` for every "
+        "historical day and can move which days clear §10; if it moved, every (d) count quoted in "
+        "this section's bullets has to be re-derived in the same change")
+    assert "contiguous = prev and s[0] - prev[-1][0] <= STATUS_INTERVAL_S * 1.5" in src, (
+        "the 1.5 × interval contiguity constant has moved, which changes which lines the cold-prefill "
+        "arm can evaluate at all — the same reclassification as above, by a different door")

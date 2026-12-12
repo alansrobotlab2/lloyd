@@ -1385,7 +1385,7 @@ has still not been run as of 2026-09-11.
   vLLM#57032 comment is not to be posted, and no counted day re-opens it.
 - **2026-10-09 is the newest day, as counted through 2026-10-19, on which all
   four acceptance-bar criteria hold.** That bound is no longer the page's
-  headline: as counted through 2026-12-08, 2026-12-08 clears all four, and that day
+  headline: as counted through 2026-12-10, 2026-12-08 clears all four, and that day
   now carries the page's headline — 2026-10-23 held that claim before it, as counted
   through 2026-10-24 — and what
   follows re-derives this day's own figures unchanged rather than restating them
@@ -1853,8 +1853,8 @@ has still not been run as of 2026-09-11.
   `autocode.status_pipeline` / `close_on_settle` handover decision carried from #3089, and a better
   day moves none of the four marks made against 2026-09-25.
 
-- **2026-12-01 is counted here as a day that does NOT clear the acceptance bar, and it is the
-  only tracked day whose sole failing criterion is (d).** Derived by
+- **2026-12-01 is counted here as a day that does NOT clear the acceptance bar, and until
+  2026-12-10 it was the only tracked day whose sole failing criterion was (d).** Derived by
   `scripts.vllm_prefix_miss_window.derive` over the extract committed as
   `tests/fixtures/vllm_prefix_miss_2026-12-01.json`, byte-identical to the standing daily job's
   copy and re-produced from the same service logs by the same invocation, at the gate
@@ -1872,8 +1872,9 @@ has still not been run as of 2026-09-11.
   `two_request_under_stall_not_cold` at 1 counted against. One window that came in under the bar
   without a cold engine behind it is exactly what (d) exists to catch, so this day does not clear
   the bar: it is counted, and it is counted as a failure. What earns it a paragraph is the shape —
-  over the committed family of extracts the only day whose sole failing criterion is (d) is this
-  one: every other day the family carries either clears, or fails (a) or (b) or both, and none of
+  over the committed family of extracts two days now have (d) as their sole failing criterion, this
+  one and 2026-12-10: every other day the family carries either clears, or fails (a) or (b) or both,
+  and none of
   them fails (d) at all. `tests/test_vllm_doc_claims.py` re-derives that ranking per criterion
   from the committed bytes and checks its own helper against `_clears_all_four` on every day in
   the family, so the sentence above cannot outlive a fixture that contradicts it. The claim is
@@ -1943,7 +1944,7 @@ has still not been run as of 2026-09-11.
   still count four days. The day this bullet displaces took the headline in #4793 and held it until
   2026-12-05 displaced it, and its own bullet stays on this page as that history.
 
-- **2026-12-08 is the newest day, as counted through 2026-12-08, on which all four
+- **2026-12-08 is the newest day, as counted through 2026-12-10, on which all four
   acceptance-bar criteria hold.** Derived by `scripts.vllm_prefix_miss_window.derive` over the
   extract committed as `tests/fixtures/vllm_prefix_miss_2026-12-08.json`, byte-identical to the
   standing daily job's copy and re-produced from the same service logs by the same invocation, at
@@ -1997,6 +1998,42 @@ has still not been run as of 2026-09-11.
   days. The day this bullet displaces cleared all four as counted through 2026-12-05, took the
   headline in #4902 and held it until 2026-12-08 displaced it, and its own bullet stays on this page
   as that history.
+- **2026-12-10 is counted here as a day that does NOT clear the acceptance bar, and criterion (d)
+  fails it alone.** Derived by `scripts.vllm_prefix_miss_window.derive` over the extract committed
+  as `tests/fixtures/vllm_prefix_miss_2026-12-10.json`, byte-identical to the standing daily job's
+  copy, at the gate `config.yaml` carries (0.60): **0 of the day's 9 chat turns carries a prefix
+  miss**, which passes (a); **30 prefix misses and 3,273,691 re-prefilled tokens** against §6.1's
+  per-day figures, 30.9% and 31.8% of the per-day 97 and 10,300,000, which passes (b); KV p50 0.152
+  under the 0.60 gate, which passes (c). (d) is the criterion that fails. Of the day's **1,710
+  two-request windows, 4 ran under the 15 tok/s bar**, and `derive` rules **2 of them cold
+  admissions** — `two_request_under_stall_cold_in_flight` 0 and `two_request_under_stall_cold_prefill`
+  2 — which leaves `two_request_under_stall_not_cold` at **2**, and those two lines are adjudicated
+  here rather than published as an undifferentiated count. **`2026-12-10T21:50:06Z` is the one line
+  counted against (d)**: 4.8 tok/s combined over 2 requests resident, contiguous with the previous
+  status line, with KV *falling* 18.1% → 17.8%, so the chunked-prefill climb that would exclude it is
+  absent and no cold signature applies. **`2026-12-10T19:29:36Z`, 8.0 tok/s over 2 requests resident
+  with KV rising 0.0% → 18.1%, is excluded with reason and is not counted against (d)** — its not-cold
+  ruling comes from the contiguity arm: `contiguous` is computed at
+  `scripts/vllm_prefix_miss_window.py:244` and gates the climb test at `:245`, and it is False across
+  the gap in the status tape there (the previous sample sits more
+  than 1.5 × 10 s earlier), so the rising KV on that line is never read; its shape is the same
+  climb-off-zero the same instrument itself excludes at 02:33:31Z and 03:51:52Z. The day therefore
+  fails (d) on one line, and `derive`'s own count stays 2 — this page re-adjudicates in prose only and
+  does not move the instrument. The ruling is worth stating at that length because (d) is counted per
+  engine status line over combined prompt-and-generation tokens, which is a stricter population than
+  the decode speed a person would have felt: the 21:50:06Z line is a criterion reading, not a report
+  that anyone waited on the engine, and it is not written here as one. No engine start/stop marker
+  exists on 2026-12-10 near either line, so neither is a restart artifact, and the window does carry a
+  pool — a single boot line at 840,330 tokens, so `misses_gap_churned_free_pool` is 10 of the 30
+  misses rather than the null 2026-12-08 had to report. The trigger that filed this day is (iv): 0 of 9
+  chat turns missed, so (i) was never called; 30 of 97 and 3,273,691 of 10,300,000 sit inside §6.1's
+  per-day budget, so (ii) did not fire; KV p50 0.152 is under the gate, so (iii) did not fire; and
+  criterion (d) itself moved from 0 lines counted against on 2026-12-08 to 1 here. What the day does
+  not do is take the page's headline: 2026-12-08 keeps it, as counted through 2026-12-10. It is, however,
+  the second tracked day whose only failing criterion
+  is (d), which is why the 2026-12-01 bullet above is re-worded to the past tense; that ranking is
+  re-derived from the committed bytes, not asserted from this prose, by
+  `test_only_2026_12_01_and_2026_12_10_fail_criterion_d_alone_across_the_committed_family`.
 
 ## 11. Found on the way
 
