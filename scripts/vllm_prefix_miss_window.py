@@ -224,6 +224,14 @@ def two_request_throughput(ex: dict, *, stall_tok_s: float = STALL_TOK_S) -> dic
       afterwards").
 
     A line with neither is a two-request window that simply ran slowly.
+
+    #5139 publishes the split of that last population rather than leaving it to be re-walked by
+    hand: `two_request_under_stall_not_cold` is the union of a line whose KV did NOT climb (a
+    genuine (d) failure) and a line whose KV rose but whose previous sample sits more than
+    1.5 × STATUS_INTERVAL_S earlier, so the climb test above was never reached (a hole in the
+    status tape). `two_request_under_stall_not_cold_gap_veto` counts the second kind only. It is
+    additive — no arm moved, so no pre-existing count did — and the 2026-12-10 extract is its
+    worked example: 2 not-cold lines, 1 of them gap-produced.
     """
     t0, t1 = _epoch(ex["window"][0]), _epoch(ex["window"][1])
     samples = sorted(ex["kv_samples"], key=lambda s: s[0])
@@ -231,7 +239,7 @@ def two_request_throughput(ex: dict, *, stall_tok_s: float = STALL_TOK_S) -> dic
     two = [s for s in in_window if s[2] >= TWO_REQUEST_MIN]
     tok_s = [s[3] / STATUS_INTERVAL_S for s in two]
     cold = _cold_re_admissions(ex)
-    in_flight = prefill = 0
+    in_flight = prefill = gap_veto = 0
     for s in two:
         if s[3] / STATUS_INTERVAL_S >= stall_tok_s:
             continue
@@ -244,6 +252,14 @@ def two_request_throughput(ex: dict, *, stall_tok_s: float = STALL_TOK_S) -> dic
         contiguous = prev and s[0] - prev[-1][0] <= STATUS_INTERVAL_S * 1.5
         if contiguous and s[1] > prev[-1][1]:
             prefill += 1
+        elif prev and s[0] - prev[-1][0] > STATUS_INTERVAL_S * 1.5 and s[1] > prev[-1][1]:
+            # #5139: the line above stays not-cold only because the arm just failed on the GAP,
+            # not on the climb — KV did rise across a hole in the status tape longer than
+            # 1.5 × STATUS_INTERVAL_S, so the climb test was never reached. Counted additively;
+            # the two arms are byte-unchanged (the owed ruling on #5113 keeps them as written).
+            # A line with no previous sample (`prev` empty) is neither: the arm was falsy on
+            # `prev` itself, not on a gap, so it is not attributable to the tape here.
+            gap_veto += 1
     slow = sum(1 for v in tok_s if v < stall_tok_s)
     return {
         "two_request_windows": len(two),
@@ -254,6 +270,8 @@ def two_request_throughput(ex: dict, *, stall_tok_s: float = STALL_TOK_S) -> dic
         "two_request_under_stall_cold_prefill": prefill,
         "two_request_under_stall_cold_admission": in_flight + prefill,
         "two_request_under_stall_not_cold": slow - in_flight - prefill,
+        # #5139: the subset of those not-cold lines the status-tape gap produced.
+        "two_request_under_stall_not_cold_gap_veto": gap_veto,
     }
 
 

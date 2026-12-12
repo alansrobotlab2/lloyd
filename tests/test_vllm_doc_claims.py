@@ -13370,3 +13370,316 @@ def test_the_2026_12_10_bullet_counts_one_line_against_d_and_excludes_the_other_
     assert "contiguous = prev and s[0] - prev[-1][0] <= STATUS_INTERVAL_S * 1.5" in src, (
         "the 1.5 × interval contiguity constant has moved, which changes which lines the cold-prefill "
         "arm can evaluate at all — the same reclassification as above, by a different door")
+
+
+# ── #5139: publishing WHICH not-cold lines the contiguity veto produced ────────────────────
+#
+# `two_request_under_stall_not_cold` is the union of two physically different lines: one whose KV
+# did NOT climb (a genuine §10 (d) failure) and one whose KV rose but whose previous status sample
+# sits more than 1.5 × STATUS_INTERVAL_S earlier, so the climb test is never reached (a hole in the
+# engine's status tape). The arms that decide this are RULED and stay byte-unchanged; what was
+# missing is a published count of the second kind, which is the difference between a day failing
+# (d) being attributable from the derive row and having to be re-walked by hand, as
+# test_the_2026_12_10_bullet_counts_one_line_against_d_and_excludes_the_other_with_a_reason had to
+# do in prose off a `file:line` citation into the arms.
+
+GAP_VETO_KEY = "two_request_under_stall_not_cold_gap_veto"
+
+# The 36 derive keys and the derive output of all 22 tracked extracts, captured from the module at
+# this round's base commit 59c13dc17 (`gate=0.60`, the value the daily job's `--gate` default and
+# every node in this section use). A pure addition may not move any of it; the digest is the whole
+# pre-existing map serialized canonically, so the pin covers every key's exact value and not just
+# the eight `two_request_*` numbers this round's function publishes.
+PRE_EXISTING_DERIVE_KEYS = frozenset({
+    "by_kind",
+    "chat_turns",
+    "chat_turns_with_misses",
+    "cold_events",
+    "gap_s_p50",
+    "kv_max",
+    "kv_p50",
+    "kv_p90",
+    "kv_samples",
+    "measured",
+    "median_turn_misses",
+    "miss_events",
+    "miss_kv_during_p50",
+    "miss_kv_during_p90",
+    "miss_kv_gap_max",
+    "miss_kv_gap_p50",
+    "miss_kv_gap_p90",
+    "misses",
+    "misses_gap_churned_free_pool",
+    "misses_gap_over_90",
+    "misses_gap_over_gate",
+    "misses_with_gap",
+    "pool_tokens",
+    "reprefill_tokens",
+    "running_p50",
+    "turns",
+    "turns_with_misses",
+    "two_request_tok_s_min",
+    "two_request_tok_s_p50",
+    "two_request_under_stall",
+    "two_request_under_stall_cold_admission",
+    "two_request_under_stall_cold_in_flight",
+    "two_request_under_stall_cold_prefill",
+    "two_request_under_stall_not_cold",
+    "two_request_windows",
+    "worst_turn_tokens",
+})
+
+PRE_EXISTING_DERIVE_DIGESTS = {
+    "vllm_prefix_miss_2026-09-23.json": "044f52b459889d13",
+    "vllm_prefix_miss_2026-09-25.json": "bc465b9063b8027c",
+    "vllm_prefix_miss_2026-09-27.json": "74e4a223f284c732",
+    "vllm_prefix_miss_2026-09-28.json": "9b1b1e4cd2c5c062",
+    "vllm_prefix_miss_2026-09-29.json": "e3e242b275b3d5f6",
+    "vllm_prefix_miss_2026-10-01.json": "046be85e2bb1dad0",
+    "vllm_prefix_miss_2026-10-09.json": "f0abe62c77c4c4c0",
+    "vllm_prefix_miss_2026-10-12.json": "aa9e459c6dc9349f",
+    "vllm_prefix_miss_2026-10-15.json": "501d756cafb0b3da",
+    "vllm_prefix_miss_2026-10-23.json": "50c4ae2f4e98fd8f",
+    "vllm_prefix_miss_2026-10-25.json": "f26a15a0a7f78a2d",
+    "vllm_prefix_miss_2026-10-28.json": "f5e7bf181cf08aee",
+    "vllm_prefix_miss_2026-10-29.json": "cc0d4c0ed216e9ea",
+    "vllm_prefix_miss_2026-11-10.json": "fdab7279d605f603",
+    "vllm_prefix_miss_2026-11-11.json": "5b844ad361af26d1",
+    "vllm_prefix_miss_2026-11-18.json": "ae1bb0ed96595c9b",
+    "vllm_prefix_miss_2026-11-26.json": "7a513d1edd00fdc4",
+    "vllm_prefix_miss_2026-12-01.json": "73d919404fbe873c",
+    "vllm_prefix_miss_2026-12-02.json": "4b971cf067dee9a6",
+    "vllm_prefix_miss_2026-12-05.json": "c68925557e3562f7",
+    "vllm_prefix_miss_2026-12-08.json": "7fbd5de05446d914",
+    "vllm_prefix_miss_2026-12-10.json": "543993a4feea8fc6",
+}
+
+
+def _derive_pre_existing_map(extract_path: Path) -> dict:
+    """derive's row with the #5139 key removed, so the digest is over the pre-existing map only."""
+    row = W.derive(json.loads(extract_path.read_text(encoding="utf-8")), gate=0.60)
+    return {k: v for k, v in row.items() if k != GAP_VETO_KEY}
+
+
+def _synthetic_two_request_tape(gap_s: int) -> dict:
+    """One under-bar two-request line whose KV rose, with `gap_s` of status tape before it.
+
+    The two variants differ in that ONE number. `gap_s=20` is longer than the veto's 15-second
+    threshold (1.5 × STATUS_INTERVAL_S with STATUS_INTERVAL_S 10), so the climb test is never
+    reached and the line survives as not-cold; `gap_s=10` is contiguous, so the climb test runs,
+    sees KV rise from 0.0 % to 18.1 %, and excludes the line as cold prefill. Both carry the same
+    line: two requests running, 48 tokens in the 10-second interval = 4.8 tok/s, under the 15.0
+    tok/s bar, with no cold re-admission anywhere (`misses` empty, so nothing is in flight).
+    """
+    base = _Moment.strptime("2026-01-05T09:00:00", "%Y-%m-%dT%H:%M:%S")
+    base = base.replace(tzinfo=_Zone.utc).timestamp()
+    prev = int(base) - gap_s
+    return {
+        "window": ["2026-01-05", "2026-01-06"],
+        "engine_tz": None,
+        "misses": [],
+        # each sample: [epoch, kv_pct, num_running, tokens generated in the interval]
+        "kv_samples": [
+            [prev - 300, 0.0, 2, 4000],   # 400 tok/s: the same two requests, above the bar
+            [prev, 0.0, 2, 4000],         # the sample the veto looks back at
+            [int(base), 18.1, 2, 48],     # the line under test: 4.8 tok/s, KV climbed
+        ],
+    }
+
+
+def test_derive_publishes_which_not_cold_lines_the_contiguity_veto_produced(twenty_second_raw):
+    """#5139 clause 1: the derive row names the gap-produced subset, not just the union.
+
+    `two_request_under_stall_not_cold_gap_veto` counts the under-bar two-request lines left not-cold
+    ONLY because the previous status sample sits more than 1.5 × STATUS_INTERVAL_S earlier while KV
+    rose over that gap — so the climb test the arm would have run was never evaluated. On the
+    committed 2026-12-10 extract it is 1 of the 2 not-cold lines: the 19:29:36Z line (gap 20 s, KV
+    0.0 % → 18.1 %) is gap-produced and the 21:50:06Z line (gap 10 s, KV 18.1 % → 17.8 %) is not,
+    which is exactly the split this section previously had to make in prose.
+
+    The counter is re-walked here from the tape by the two facts the prose names — contiguity False,
+    climb True — rather than from the function's own bookkeeping, and the sum it is a subset of is
+    re-counted too, so a counter that drifted from the arms fails rather than agreeing with itself.
+    """
+    row = W.derive(twenty_second_raw, gate=0.60)
+    assert GAP_VETO_KEY in row, (
+        "derive's row carries no tape-gap counter, so a day that fails §10 (d) still cannot be "
+        "attributed without re-walking the arms by hand")
+    published = W.two_request_throughput(twenty_second_raw)
+    assert GAP_VETO_KEY in published and published[GAP_VETO_KEY] == row[GAP_VETO_KEY], (
+        "two_request_throughput and derive disagree on the tape-gap count — derive only "
+        "merges that function's keys, so a divergence means one of the two was edited alone")
+
+    ex = twenty_second_raw
+    day = _Moment.strptime(ex["window"][0], "%Y-%m-%d").replace(tzinfo=_Zone.utc)
+    t0, t1 = day.timestamp(), day.timestamp() + 86400.0
+    interval = W.STATUS_INTERVAL_S
+    samples = sorted((int(s[0]), float(s[1]), int(s[2]), int(s[3]))
+                     for s in ex["kv_samples"] if len(s) >= 4)
+    two = [s for s in samples if t0 <= s[0] < t1 and s[2] >= W.TWO_REQUEST_MIN]
+    cold = W._cold_re_admissions(ex)
+    survived = 0
+    gap_produced = 0
+    for s in two:
+        if s[3] / interval >= W.STALL_TOK_S:
+            continue
+        if any(arrived <= s[0] and end >= s[0] - interval for arrived, end in cold):
+            continue
+        prev = [p for p in samples if p[0] < s[0]]
+        contiguous = bool(prev) and s[0] - prev[-1][0] <= interval * 1.5
+        rose = bool(prev) and s[1] > prev[-1][1]
+        if contiguous and rose:
+            continue          # the climb arm owns this line: cold prefill, not not-cold
+        survived += 1
+        if rose and not contiguous:
+            gap_produced += 1
+    assert survived == row["two_request_under_stall_not_cold"] == 2, (
+        f"the re-walk counted {survived} not-cold lines where derive says "
+        f"{row['two_request_under_stall_not_cold']}: the arms at :244-245 and this "
+        "independent walk no longer describe the same population")
+    assert row[GAP_VETO_KEY] == gap_produced == 1, (
+        f"derive publishes {row[GAP_VETO_KEY]} gap-produced lines where the tape says "
+        f"{gap_produced}: on 2026-12-10 exactly one of the two not-cold lines is the "
+        "19:29:36Z line whose previous sample sits 20 s earlier with KV risen across it")
+    assert row[GAP_VETO_KEY] <= row["two_request_under_stall_not_cold"], (
+        "the gap-produced count exceeds the population it is a subset of")
+
+
+def test_only_the_2026_12_10_extract_has_a_gap_produced_not_cold_line():
+    """#5139 clause 2: across the 22 tracked extracts the new key is 1 once and 0 twenty-one times.
+
+    Enumerated through `_tracked_extracts()` rather than by name so the newest counted day cannot
+    slip past this count. Across the family exactly 3 lines are not-cold and exactly 1 of them is
+    gap-produced: 2026-12-10 has not_cold 2 / gap_veto 1, 2026-12-01 has not_cold 1 / gap_veto 0
+    (its 15:51:32Z line has a 10 s gap and KV NOT rising, a genuine non-climb), and every other
+    extract is 0/0. The subset relation is asserted per fixture, so a counter that fired on a
+    cold-excluded or above-bar line cannot pass.
+    """
+    seen = {}
+    for p in _tracked_extracts():
+        row = W.derive(json.loads(p.read_text(encoding="utf-8")), gate=0.60)
+        assert GAP_VETO_KEY in row, p.name
+        assert 0 <= row[GAP_VETO_KEY] <= row["two_request_under_stall_not_cold"], (
+            f"{p.name}: gap-produced {row[GAP_VETO_KEY]} is not a subset of not-cold "
+            f"{row['two_request_under_stall_not_cold']}")
+        seen[p.name] = (row[GAP_VETO_KEY], row["two_request_under_stall_not_cold"])
+    assert seen["vllm_prefix_miss_2026-12-10.json"] == (1, 2), seen["vllm_prefix_miss_2026-12-10.json"]
+    assert seen["vllm_prefix_miss_2026-12-01.json"] == (0, 1), seen["vllm_prefix_miss_2026-12-01.json"]
+    assert len(seen) == 22, f"the tracked family is {len(seen)} extracts, not the 22 measured"
+    assert {k: v for k, v in seen.items() if v[0]} == {"vllm_prefix_miss_2026-12-10.json": (1, 2)}, (
+        "more than one day is gap-produced: " + str({k: v for k, v in seen.items() if v[0]}))
+    assert sum(v[1] for v in seen.values()) == 3 and sum(v[0] for v in seen.values()) == 1, (
+        "the family-wide totals moved: 3 not-cold lines, 1 of them gap-produced")
+
+
+def test_the_gap_counter_is_a_pure_addition_to_the_derive_row():
+    """#5139 clause 3: the key is added and nothing else moves, on all 22 fixtures.
+
+    Two pins. The key set is the 36 captured at the base commit plus exactly this one name, and the
+    canonical digest of the pre-existing map matches the base-commit digest for every extract — so
+    no pre-existing key was renamed, dropped, or had its value changed. And the two arm lines are
+    still present verbatim: the owed ruling on #5113 keeps `contiguous and s[1] > prev[-1][1]` as
+    written, and publishing why an arm fired is not a licence to widen it.
+    """
+    assert W.STATUS_INTERVAL_S == 10 and W.STALL_TOK_S == 15.0 and W.TWO_REQUEST_MIN == 2, (
+        "the constants the gap threshold is built from moved, so the numbers in this section's "
+        "docstrings and the veto's 15-second threshold are no longer the same measurement")
+    for p in _tracked_extracts():
+        pre = _derive_pre_existing_map(p)
+        assert set(pre) == PRE_EXISTING_DERIVE_KEYS, p.name
+        row = W.derive(json.loads(p.read_text(encoding="utf-8")), gate=0.60)
+        assert set(row) == PRE_EXISTING_DERIVE_KEYS | {GAP_VETO_KEY}, (
+            f"{p.name}: derive's key set is not the base-commit 36 plus "
+            f"{GAP_VETO_KEY} — a renamed or dropped key is not a pure addition")
+        digest = hashlib.sha256(
+            json.dumps(pre, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()[:16]
+        assert digest == PRE_EXISTING_DERIVE_DIGESTS[p.name], (
+            f"{p.name}: a pre-existing derive value changed (digest {digest}, "
+            f"base commit {PRE_EXISTING_DERIVE_DIGESTS[p.name]}) — §10 quotes these figures")
+
+    src = inspect.getsource(W.two_request_throughput)
+    assert "if contiguous and s[1] > prev[-1][1]:" in src, (
+        "the climb arm's literal condition moved, which the owed ruling on #5113 forbids and which "
+        "would change every (d) count this section quotes")
+    assert "contiguous = prev and s[0] - prev[-1][0] <= STATUS_INTERVAL_S * 1.5" in src, (
+        "the contiguity arm's literal condition moved, same ruling")
+    ten = _derive_pre_existing_map(
+        ROOT / "tests" / "fixtures" / "vllm_prefix_miss_2026-12-10.json")
+    assert {k: ten[k] for k in sorted(ten) if k.startswith("two_request")} == {
+        "two_request_tok_s_min": 0.0,
+        "two_request_tok_s_p50": 1389.2,
+        "two_request_under_stall": 4,
+        "two_request_under_stall_cold_admission": 2,
+        "two_request_under_stall_cold_in_flight": 0,
+        "two_request_under_stall_cold_prefill": 2,
+        "two_request_under_stall_not_cold": 2,
+        "two_request_windows": 1710,
+    }, (
+        "the eight two_request_* figures for 2026-12-10 moved: architecture/vllm.md quotes "
+        "not_cold 2 and the (d) verdict off exactly these numbers")
+
+
+def test_the_only_tape_gap_makes_the_only_synthetic_line_survive_as_not_cold():
+    """#5139 clause 4: the synthetic pair — a gap makes it survive, contiguity does not.
+
+    Same line, two tapes. With 20 s before it (> 1.5 × 10 s) the climb test is never reached, so the
+    line is not-cold 1 and gap_veto 1. With 10 s before it the arm runs, sees KV rise 0.0 % → 18.1 %
+    and excludes the line as cold prefill, so not_cold 0 and gap_veto 0. Both variants report the
+    same `two_request_under_stall` of 1, which is what makes the comparison a control rather than two
+    different lines: the only thing that changed is the hole in the status tape.
+    """
+    veto_threshold = W.STATUS_INTERVAL_S * 1.5
+    assert veto_threshold == 15.0, (
+        f"the veto threshold is {veto_threshold}s, so the 20s/10s pair below no longer straddles it")
+
+    gapped = W.two_request_throughput(_synthetic_two_request_tape(20))
+    assert gapped["two_request_under_stall"] == 1, gapped
+    assert gapped["two_request_under_stall_not_cold"] == 1, (
+        f"the gapped line is not-cold {gapped['two_request_under_stall_not_cold']}, not 1 — the "
+        "climb arm excluded a line whose climb it was never allowed to test")
+    assert gapped[GAP_VETO_KEY] == 1, (
+        f"the gapped line published gap_veto {gapped[GAP_VETO_KEY]}, not 1 — a >1.5-interval gap "
+        "before a rising-KV under-bar line is precisely what the counter is for")
+    assert gapped["two_request_under_stall_cold_prefill"] == 0, gapped
+    assert gapped["two_request_under_stall_cold_in_flight"] == 0, gapped
+
+    contiguous = W.two_request_throughput(_synthetic_two_request_tape(10))
+    assert contiguous["two_request_under_stall"] == 1, contiguous
+    assert contiguous["two_request_under_stall_cold_prefill"] == 1, (
+        f"the contiguous line is cold prefill {contiguous['two_request_under_stall_cold_prefill']}, "
+        "not 1 — with a 10s previous sample the climb arm must run and must exclude the climb")
+    assert contiguous["two_request_under_stall_not_cold"] == 0, contiguous
+    assert contiguous[GAP_VETO_KEY] == 0, (
+        "the contiguous line was counted as gap-produced even though its climb test ran")
+
+
+def test_the_published_gap_counter_is_the_one_line_the_10_bullet_excludes_by_reason(twenty_second):
+    """#5139 clause 5: the published figure and §10's prose exclusion are the SAME count.
+
+    The 2026-12-10 bullet keeps its counted figures — `two_request_under_stall_not_cold` 2, the
+    21:50:06Z line as the one counted against (d), and the 19:29:36Z line excluded with a reason.
+    That bullet performs exactly one reason-exclusion, and the new key must equal it: prose that
+    excludes a second gap line without the counter moving, or a counter that moves without the
+    prose, both fail here. This is the coupling that turns "did the tape gap produce this day's
+    failure?" into a figure rather than a citation into the arms.
+    """
+    assert twenty_second["two_request_under_stall_not_cold"] == 2, (
+        "the counted figure the 2026-12-10 bullet quotes moved")
+    assert sum(1 for day, _ in _date_bullets() if day == TWENTY_SECOND_DAY) == 1, (
+        "§10 carries more than one 2026-12-10 bullet, so the day is being adjudicated twice and "
+        "there is no single prose exclusion left to compare the published counter against")
+    bullet = _bullet_of(TWENTY_SECOND_DAY)
+    assert bullet is not None and TWENTY_SECOND_EXTRACT.exists(), (
+        "#5119's extract or its bullet went missing from a document this section quotes")
+    assert f"`{TWENTY_SECOND_COUNTED_LINE}` is the one line counted against (d)" in bullet, (
+        "the bullet no longer names 21:50:06Z as the single line counted against (d)")
+    assert f"`{TWENTY_SECOND_EXCLUDED_LINE}`" in bullet, (
+        f"the bullet no longer names the {TWENTY_SECOND_EXCLUDED_LINE} line it excludes")
+    prose_exclusions = bullet.count("excluded with reason")
+    assert prose_exclusions == 1, (
+        f"the bullet performs {prose_exclusions} reason-exclusions, not the one the split of "
+        "2 into 1 counted + 1 excluded depends on")
+    assert twenty_second[GAP_VETO_KEY] == prose_exclusions == 1, (
+        f"derive publishes gap_veto {twenty_second[GAP_VETO_KEY]} where the bullet excludes "
+        f"{prose_exclusions} line by reason: the published attribution and §10's prose "
+        "adjudication of 2026-12-10 have to stay the same number")
