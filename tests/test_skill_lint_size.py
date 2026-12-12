@@ -3004,7 +3004,14 @@ def test_moving_the_cli_dispatch_to_the_foot_left_the_cited_region_byte_for_byte
     a cited line stops holding what `skill_lint.py` cites it for. The AST scan is the clause's
     ordering half and fails on any `__main__` dispatch sitting at or above old :3340; it is
     read off the parse tree rather than off one line index, because the claim is about where
-    the dispatch is, not about what one numbered line reads. The region compare against
+    the dispatch is, not about what one numbered line reads. Its bound is STRICTLY above 3340
+    because the pre-move dispatch's own `if` line was :3340 — measured, `grep -n "^if __name__"
+    on `64a6c468^` of this file gives 3340 — so a bound of `> 3339` is satisfied by the very
+    ordering this clause exists to retire. #5123's first landed round shipped exactly that
+    bound, and its own review rung named it ("the node's new AST assert is off by one and
+    cannot fail on an un-moved guard"); the corrected bound reddens this node on that tree,
+    which is what makes the sentence above about the ordering half true rather than intended.
+    The region compare against
     `HEAD`'s copy is deliberately a watcher of the PENDING diff, not of the tree: it is
     equal-by-consequence once this round's commit is `HEAD`, exactly like the sibling node
     `test_an_insertion_leaves_no_citation_into_vault_round_behind`, whose own docstring says
@@ -3037,10 +3044,13 @@ def test_moving_the_cli_dispatch_to_the_foot_left_the_cited_region_byte_for_byte
 
     guards = [n.lineno for n in ast.parse(src).body
               if isinstance(n, ast.If) and "__name__" in ast.unparse(n.test)]
-    assert guards and min(guards) > 3339, (
-        f"the door's `__main__` dispatch sits at {guards}, at or above old :3340 — the region "
-        "this clause is about is only byte-unchanged if the move happened, and a dispatch "
-        "above that line is the #5123 NameError still standing")
+    # 3340, not 3339: that is the line number the dispatch's own `if` held before the move, so
+    # a bound that merely clears 3339 lets the un-moved ordering through and cannot fail.
+    assert guards and min(guards) > 3340, (
+        f"the door's `__main__` dispatch sits at {guards}, at or above old :3340 (its own line "
+        "before #5123 moved it to the foot) — the region this clause is about is only "
+        "byte-unchanged if the move happened, and a dispatch at or above that line is the "
+        "#5123 NameError still standing")
 
     base = subprocess.run(["git", "-C", str(ROOT), "show", f"HEAD:{_DOOR_FILE}"],
                           capture_output=True, text=True)
