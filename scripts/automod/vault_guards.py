@@ -848,7 +848,7 @@ def _run_selection(python: Path, tree: Path, files: list[str], vault: Path,
            # mirror and nothing else. A guard that writes under its own vault home
            # writes into this scratch copy — the property `baseline_vault`'s docstring
            # states of the copy, true of the path and not only of `rmtree`.
-           "LLOYD_VAULT_ROOT": str(vault),
+           "LLOYD_VAULT_ROOT": _draw_knob(vault, home),
            "HOME": str(home),
            "LLOYD_DATA": str(data_root),
            NESTING_ENV: "1"}
@@ -930,11 +930,11 @@ def _run_selection(python: Path, tree: Path, files: list[str], vault: Path,
     # instances of. `collected` counts a skipped node; `ran` must not.
     ran = int(counts["collected"]) - int(counts["tests_skipped"])
     if not int(counts["collected"]):
-        return {"ran": 0, "failed": failed_ids(text), "seconds": spent(),
+        return {"ran": 0, **_known_env_split(failed_ids(text)), "seconds": spent(),
                 "files": len(named), "targets": len(files), "workers": workers,
                 "note": f"pytest produced no summary (rc={rc}): {tail}",
                 "excerpt": text[-1500:]}
-    return {"ran": ran, "failed": failed_ids(text), "seconds": spent(),
+    return {"ran": ran, **_known_env_split(failed_ids(text)), "seconds": spent(),
             "files": len(named), "targets": len(files), "workers": workers,
             "note": (f"collected {counts['collected']} ({counts['tests_skipped']} "
                      f"skipped), failed {counts['failed']}, errors {counts['errors']} "
@@ -2392,3 +2392,162 @@ def autonomy_description_errors(*, paths: list[str], vault: Path,
             f"prompted with."
             for name, quoted, actual in report.found)
     return errors
+
+
+
+
+#: ── #5138: what a DRAW may be told about its vault, and what it may not ────────
+#:
+#: Everything below this marker sits BELOW every `vault_guards.py:NNN` line a
+#: comment, an `architecture/` page or a test cites — including the widest sweep
+#: any round has run against it, `tests/test_skill_lint_size.py::
+#: test_every_line_pointer_a_diff_authors_resolves_and_names_its_construct`, which
+#: re-checks every numeric pointer a committed diff authors. It is the rule that
+#: round `SM_20261212_145557` learned the hard way and #5123 wrote down for
+#: `vault_round.py`: a diff that grows the cited region re-dates every cite above
+#: it, and the sweep that proves it lives in the same tree.
+#:
+#: #5138 is the item that fixed the family these are what is LEFT of. A draw's
+#: pytest process used to inherit `LLOYD_VAULT_ROOT` from the identity dict above,
+#: `app/data_root.vault_root()` honours that name AHEAD of
+#: `Path.home() / "obsidian"`, and every fixture that sandboxes the vault by
+#: redirecting home therefore wrote its files under its own scratch tree while the
+#: code under test kept reading the mirror. Measured over the six files the item
+#: names, in a draw that is `_run_selection` itself with `probe_home`'s farm home
+#: and a whole-vault mirror, at base `2b2dd8c0e`: **34 nodes failed of 1,075 with
+#: the export, 1 without it** (349 s and 250 s).
+#:
+#: An entry in `KNOWN_ENV_FAILURES` earns its place by two measurements, not one.
+#: The first: a draw over the WHOLE `guard_selection` selection on the tree
+#: carrying the entry, with the gate's mark expression, the ids being exactly what
+#: that draw reported failing. The second: the same node GREEN on the gate's
+#: `tests` rung, which runs the identical tree without the farm home, the mirror
+#: and the steered `HOME`. A node red on both is a red in the tree, not an env
+#: failure, and belongs in a fix, not here;
+#: `tests/test_automod_hardening.py::test_the_known_env_list_is_pinned_exact_and_documented`
+#: refuses an entry whose comment does not cite the rung that runs it green.
+#:
+#: Being on the list changes two things and only two: the node is reported
+#: separately as `known_env_failed` instead of counted as a failure the probe
+#: watched and could not adjudicate, and it is never re-asked. Nothing is taken OUT
+#: of a draw: the pytest command line still names every file and node it would
+#: have named, with no `--deselect` and no `-k`, so a listed node still runs, its
+#: result is still read, and a listed node whose cause was fixed comes back as a
+#: pass and stops being reported at all.
+#: `tests/test_automod_hardening.py::test_nothing_leaves_a_draw_except_a_listed_node`
+#: pins that.
+#:
+#: The list is EMPTY as #5138 lands, and that is a measurement, not an omission.
+#: The one residue the item's A/B recorded inside the six files —
+#: `tests/test_automod_spec.py::test_the_idle_worker_grant_adds_one_entry_and_edits_no_existing_one`
+#: — failed on BOTH sides of the export ("ARM A (no mirror, no export): 1 failed")
+#: and again as a single node run twice, so it is not something the mirror
+#: manufactures and this list has no licence to name it: an entry here asserts the
+#: node is green on the gate's `tests` rung, and nothing has measured that.
+#: #5138's owed-check job rules on whether it is a real red at HEAD or an artefact
+#: of a fresh scratch tree.
+
+#: Nodes the probe's draw cannot run green for a reason the draw's own environment
+#: creates, and that the gate's `tests` rung runs green. See the block above.
+KNOWN_ENV_FAILURES: tuple[str, ...] = ()
+
+#: The ceiling on that list. The failure this bounds is the silent one: a draw that
+#: manufactures failures nobody reads becomes a list nobody reads, and the probe
+#: reports a clean verdict over a candidate it never actually judged. Six is the
+#: #5138 residue measured (1) plus room for a known flake per heavy file family,
+#: without a land being able to look clean because the list grew to fit the noise.
+#: Past it `_known_env_split` refuses to use the list at all, which is the loud
+#: outcome, and the fix belongs in the environment as #5138's clause 3 states.
+KNOWN_ENV_FAILURES_MAX = 6
+
+#: Cap on the ids the row may carry beside the figure, in the shape
+#: `vault_round._guards_row` already applies to `unadjudicated`. A constant because
+#: `tests/test_automod_hardening.py::test_the_pinned_nodes_are_named_by_id` reads it
+#: rather than a second copy of the number.
+KNOWN_ENV_NODES_ON_ROW = 10
+
+def _same_dir(a: Path, b: Path) -> bool:
+    """Whether two paths are the same directory, following a symlink or two.
+
+    `Path.resolve()` is what makes this work for the farm home, whose `obsidian` is
+    a symlink to a mirror the caller renamed (`child_home`'s mangled-name route):
+    comparing strings would call those two directories and hand the draw a knob it
+    does not need — which is the #5138 family back again, on the half of the probe
+    that names its mirror anything but `obsidian`.
+    """
+    try:
+        return Path(a).resolve() == Path(b).resolve()
+    except OSError:
+        return False
+
+
+def _knob_only_when_it_moves(a: Path, b: Path) -> str:
+    """`str(a)` when `a` and `b` are NOT the same directory; `""` when they are.
+
+    An empty value is what `app/data_root.py` reads as no override at all:
+    `vault_root()` ends on `Path(override) if override else Path.home() /
+    "obsidian"`, and the falsy-empty case is exactly why
+    `tests/test_dashboard_sections.py`, `tests/test_prefetch.py`,
+    `tests/test_intel_pipeline_scorer.py` and the rest of the #5138 family are
+    green outside a probe today — they patch `pathlib.Path.home` per test and never
+    touch the name. So an empty value does not merely hide the knob, it hands the
+    test back the mechanism it is written against. And the name stays in the dict
+    either way, which is what the `architecture/autonomy.md` citation at :851 needs
+    and what `tests/test_automod_vault_round.py::
+    test_the_prober_hands_its_child_one_vault_and_still_clears_the_knob` pins from
+    the child's own `os.environ`.
+    """
+    return "" if _same_dir(a, b) else str(a)
+
+
+def _draw_knob(vault: Path, home: Path) -> str:
+    """The `LLOYD_VAULT_ROOT` value a draw's pytest process gets: `vault` only when
+    it is NOT already the directory `<home>/obsidian`.
+
+    While the two are one directory the knob adds nothing to `HOME`: both routes
+    resolve to the same mirror, and the only thing the extra channel can do is
+    outrank a fixture that redirected `Path.home()` — which is the #5138 family, 33
+    of its 34 nodes. And neither case is ever reached by a name match, which is
+    load-bearing: `child_home` derives a draw's home FROM the vault it was shown and
+    symlinks `<home>/obsidian` to it when the vault carries another name, so a string
+    comparison would call a scratch corpus and its own derived home two directories
+    and export the knob for every `--vault-root` draw — the family, back again. The
+    symlinked case is pinned by `tests/test_automod_vault_round.py::
+    test_a_corpus_outside_the_farm_home_is_still_the_draws_only_vault`.
+
+    The witnesses at `tests/test_automod_vault_round.py:1344`, `:1363`, `:2701` and
+    `:3423` read the documented route — the override name, falling back to the home —
+    and #5138 moved them off the bare subscript onto it, because an empty value would
+    otherwise have turned each into the missing-environment error clause 3 forbids.
+    """
+    return _knob_only_when_it_moves(vault, Path(home) / HOME_VAULT_NAME)
+
+
+def _known_env_split(node_ids: list[str]) -> dict:
+    """Turn a draw's failing ids into the fields the row is built from.
+
+    #5138's clause 3, and the whole of what `KNOWN_ENV_FAILURES` is allowed to do: a
+    listed node moves from `failed` to `known_env_failed`, in first-seen order, and
+    nothing else changes. It is still run, still read from pytest's own report, and
+    still named — by id — in the row a land books, so a reader can see the node the
+    probe is not asking about rather than having to wonder what it was. Nothing is
+    taken out of the draw itself: no `--deselect`, no `-k`, so a listed node whose
+    cause was fixed comes back as a pass on its own and stops being reported at all.
+
+    Past `KNOWN_ENV_FAILURES_MAX` the list stops being a record and starts being a way
+    to look clean, so this refuses to use it: everything the draw reported stays a
+    failure the land must answer for, which is the loud outcome.
+    """
+    pinned = set(KNOWN_ENV_FAILURES)
+    if not pinned:
+        return {"failed": list(node_ids)}
+    if len(pinned) > KNOWN_ENV_FAILURES_MAX:
+        raise AssertionError(
+            f"KNOWN_ENV_FAILURES holds {len(pinned)} node(s), over the "
+            f"KNOWN_ENV_FAILURES_MAX = {KNOWN_ENV_FAILURES_MAX} this module will "
+            "report against: a draw is not clean because the list grew to fit it")
+    out = {"failed": [n for n in node_ids if n not in pinned],
+           "known_env_failed": [n for n in node_ids if n in pinned]}
+    if out["known_env_failed"]:
+        out["known_env_failed_nodes"] = out["known_env_failed"][:KNOWN_ENV_NODES_ON_ROW]
+    return out

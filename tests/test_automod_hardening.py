@@ -3120,3 +3120,220 @@ def test_a_row_that_committed_over_seen_failures_carries_both_keys_together():
         "a proposed side that completed and attributed its failures is not a heavy rung "
         "that judged nothing")
     assert "unadjudicated" not in pre_land, pre_land
+
+
+# --------------------------------------------------------------------------- #
+# #5138: the two ways a vault-agreement probe can lose to its own environment.
+#
+# Every land draws the whole vault-reading selection into a mirrored copy of the
+# vault and adjudicates what loses. That draw is a pytest run inside a pytest run,
+# in an environment this module builds — a farm `HOME`, a scratch `LLOYD_DATA`, and
+# the vault itself named twice, once as `<home>/obsidian` and once as
+# `LLOYD_VAULT_ROOT`. Two failures are possible, and the tree has suffered both:
+#
+#   * the draw manufactures failures by handing its child a vault name that
+#     outranks the mechanism the failing tests are written against — the #5138
+#     family, 34 nodes of the six files the item names, 74 across the whole
+#     selection, every one of them green on the gate's own `tests` rung; and
+#   * the residue that survives the fix gets silently dropped, which looks exactly
+#     like a clean candidate.
+#
+# The first is answered by `vault_guards._draw_knob` (pinned end-to-end in
+# `tests/test_automod_vault_round.py`, which runs a real draw). The second is what
+# these nodes pin: `KNOWN_ENV_FAILURES` is the only sanctioned place a node leaves a
+# figure, it cannot grow, and it says on the row what it took.
+# --------------------------------------------------------------------------- #
+
+
+def test_the_known_env_list_is_pinned_exact_and_documented():
+    """Clause 5: a known-env-failure list is exact, cited, and capped.
+
+    Exact node ids rather than file names or substrings, because the whole defect is
+    that whole *files* were being treated as one unit — both re-asks of every
+    probe-bearing land drew 21 files and adjudicated none of them. A prefix or a
+    file entry would let a green node hide behind a red one in the same file, which
+    is the trade #5138 refuses.
+    """
+    from scripts.automod import vault_guards as VG
+    assert isinstance(VG.KNOWN_ENV_FAILURES, tuple)
+    assert len(VG.KNOWN_ENV_FAILURES) <= VG.KNOWN_ENV_FAILURES_MAX, (
+        f"{len(VG.KNOWN_ENV_FAILURES)} entries is more than the probe will report "
+        "against: past the ceiling `_known_env_split` refuses the list, so carrying "
+        "more is carrying a rule that is not in force")
+    for nid in VG.KNOWN_ENV_FAILURES:
+        assert nid.count("::") == 1, (
+            f"{nid!r} is not an exact node id: the list takes `file::node` only, so "
+            "a file entry cannot stand in for the nodes it holds (#5138)")
+        assert nid.startswith("tests/") and nid.endswith(".py::" + nid.split("::", 1)[1]), (
+            f"{nid!r} does not name a test file of this repo and a node inside it")
+    assert len(set(VG.KNOWN_ENV_FAILURES)) == len(VG.KNOWN_ENV_FAILURES)
+
+    # The comment that owns the list: from the #5138 section banner down to the
+    # ceiling constant. Checked as text because the list's whole safety is who is
+    # allowed to add to it, and a future reader has to be able to see that rule
+    # where the list is, not in a backlog item.
+    src = Path(VG.__file__).read_text(encoding="utf-8")
+    anchor = src.index("KNOWN_ENV_FAILURES: tuple[str, ...]")
+    doc = src[src.rindex("#: \u2500\u2500 #5138", 0, anchor):src.index("KNOWN_ENV_FAILURES_MAX", anchor)]
+    assert doc.count("5138") >= 2, (
+        "the block that owns KNOWN_ENV_FAILURES names #5138 fewer than twice, so a "
+        "reader at the list cannot see what family it is the residue of")
+    assert "rung" in doc, (
+        "the block states no rule for earning an entry: an entry has to cite the rung "
+        "that runs the node green, or the list becomes a place to park a red")
+    assert "Nothing is taken OUT" in doc, (
+        "the block no longer states that the list moves a node between report fields "
+        "rather than out of the draw, which is the claim "
+        "test_nothing_leaves_a_draw_except_a_listed_node pins")
+
+
+def test_nothing_leaves_a_draw_except_a_listed_node(monkeypatch):
+    """Clause 5's second half: no node is excluded from a draw without being on the list.
+
+    The rule is not "fewer nodes are deselected", it is "nothing is deselected":
+    `_known_env_split` post-processes what pytest reported and never touches the
+    command line, so a pinned node still runs and its result is still read. A future
+    author who adds a `--deselect` to the draw would get a faster probe and no
+    witness at all, which is the failure this pins shut.
+    """
+    from scripts.automod import vault_guards as VG
+    drawn = ["tests/test_dashboard_sections.py::test_overdue_tasks_are_not_reported_as_upcoming",
+             "tests/test_prefetch.py::test_backlog_index_reparses_only_changed_files",
+             "tests/test_intel_pipeline_scorer.py::test_cli_run_writes_a_graded_item_it_liked"]
+    monkeypatch.setattr(VG, "KNOWN_ENV_FAILURES", tuple(drawn[:2]))
+    out = VG._known_env_split(drawn)
+    assert out["failed"] == drawn[2:], out
+    assert out["known_env_failed"] == drawn[:2], out
+    assert sorted(out["failed"] + out["known_env_failed"]) == sorted(drawn), (
+        "a node was neither adjudicated nor reported: every id pytest named has to "
+        "appear in exactly one of the two fields (#5138)")
+
+    # Sweep the draw's command construction, comment lines excluded: the function's
+    # prose names `--collect-only` and `-p no:cacheprovider` to explain why they are
+    # NOT used, and a flag appearing in that sentence is not the flag being passed.
+    src = Path(VG.__file__).read_text(encoding="utf-8")
+    start = src.index("def _run_selection(")
+    body = src[start:src.index("\ndef ", start + 10)]
+    cmd = "\n".join(ln for ln in body.splitlines() if not ln.lstrip().startswith("#"))
+    assert '"--continue-on-collection-errors"' in cmd, (
+        "the slice above is no longer the draw's command construction, so the sweep "
+        "below proves nothing")
+    for banned in ("--deselect", "--ignore", "--co ", "-k ", "--ignore-glob"):
+        assert banned not in cmd, (
+            f"the draw's command line now carries {banned!r}: nothing may leave a "
+            "draw except through KNOWN_ENV_FAILURES, and deselection leaves no "
+            "witness that it happened (#5138)")
+
+
+def test_the_pinned_nodes_are_named_by_id(monkeypatch):
+    """The row carries the figure AND the ids, because a count nobody can check is noise.
+
+    74 was carried as a figure for six weeks and the item's own findings record that
+    the file histogram read off `unadjudicated` — the only ids the row published —
+    named 9 files of the 21 the draw actually drew. So the pinned nodes are named
+    beside their count, capped at `KNOWN_ENV_NODES_ON_ROW` in the same shape
+    `unadjudicated` already caps to.
+    """
+    from scripts.automod import vault_guards as VG
+    drawn = [f"tests/test_fam{i}.py::test_node" for i in range(VG.KNOWN_ENV_NODES_ON_ROW + 4)]
+    monkeypatch.setattr(VG, "KNOWN_ENV_FAILURES", tuple(drawn))
+    monkeypatch.setattr(VG, "KNOWN_ENV_FAILURES_MAX", len(drawn))
+    out = VG._known_env_split(drawn)
+    assert out["known_env_failed"] == drawn, "every pinned node must be reported, capped or not"
+    assert out["known_env_failed_nodes"] == drawn[:VG.KNOWN_ENV_NODES_ON_ROW], (
+        "the ids on the row must be capped by the named constant, not by a second "
+        "copy of the number")
+    assert VG.KNOWN_ENV_NODES_ON_ROW <= 10, (
+        f"a cap of {VG.KNOWN_ENV_NODES_ON_ROW} ids would outdraw `unadjudicated`'s own "
+        "cap of 10, and the row's byte budget is what capped that one")
+
+    # And the probe's own report carries the figure and the ids apart, so whatever
+    # the row can carry is a display decision, never a loss of the measurement:
+    # `vault_round._guards_row` is frozen byte-for-byte above the old CLI dispatch by
+    # `tests/test_skill_lint_size.py::
+    # test_moving_the_cli_dispatch_to_the_foot_left_the_cited_region_byte_for_byte_alone`,
+    # which is #5138's filed blocker for the row-side field.
+    assert out["known_env_failed"] == drawn, out
+    assert out["known_env_failed_nodes"] == drawn[:VG.KNOWN_ENV_NODES_ON_ROW], out
+    assert len(out["known_env_failed_nodes"]) == VG.KNOWN_ENV_NODES_ON_ROW, (
+        "the cap must be the cap: a row that carries 10 of 14 pinned ids and says "
+        "`known_env_failed: 14` is the truncated histogram this item was filed over")
+
+
+def test_a_pinned_node_is_reported_apart_and_never_re_asked(monkeypatch):
+    """A pinned node stops costing the thing the 74-node family cost every land.
+
+    The cost #5138 names is not the failure itself, it is what the probe did with it:
+    the first draw burned the budget on 74 nodes it could not clear, so both re-ask
+    draws ran out of their sub-budget before starting and reported `ran: 0` — the
+    row then read `state=skipped` over 74 unadjudicated failures with the verdict
+    "this land commits over failures the probe watched". A pinned node is answered at
+    the cost of the draw that found it, and is not re-asked.
+    """
+    from scripts.automod import vault_guards as VG
+    pinned = "tests/test_dashboard_sections.py::test_overdue_tasks_are_not_reported_as_upcoming"
+    monkeypatch.setattr(VG, "KNOWN_ENV_FAILURES", (pinned,))
+    out = VG._known_env_split([pinned])
+    assert out["failed"] == [], (
+        "a node the probe cannot adjudicate for an environmental reason must not stand "
+        "in the way of a land as a refusal the land cannot fix")
+    assert out["known_env_failed"] == [pinned], out
+
+    # And it is not re-asked: the re-ask's command line is built from the failures,
+    # so a field that no longer holds the node cannot spend the sub-budget on it.
+    targets = VG._node_targets(out["failed"]) + VG._failing_files(out["failed"])
+    assert pinned not in targets, (
+        "a pinned node came back into the re-ask's targets: the re-ask is what every "
+        "probe-bearing land spent its sub-budget on and then timed out of (#5138)")
+
+
+def test_the_known_env_split_refuses_a_list_that_outgrew_its_ceiling(monkeypatch):
+    """The list may not become the way a draw looks clean.
+
+    Past `KNOWN_ENV_FAILURES_MAX` the split raises rather than quietly reporting
+    fewer failures: the loud outcome is a probe that cannot run, and the quiet one is
+    a probe that reports `candidate.failed` in single figures because it agreed not to
+    look. That quiet outcome is the shape of the incident #5138 is fixing, so the
+    ceiling is what makes the list safe to keep.
+    """
+    from scripts.automod import vault_guards as VG
+    drawn = [f"tests/test_fam{i}.py::test_node" for i in range(VG.KNOWN_ENV_FAILURES_MAX + 1)]
+    monkeypatch.setattr(VG, "KNOWN_ENV_FAILURES", tuple(drawn))
+    with pytest.raises(AssertionError) as exc:
+        VG._known_env_split(drawn)
+    assert "KNOWN_ENV_FAILURES_MAX" in str(exc.value), str(exc.value)
+
+
+def test_the_probed_file_still_loads_after_the_guards_move():
+    """The probe's own file has to answer, not just its rules.
+
+    Every caller imports `scripts.automod.vault_guards` at module import, so a
+    `NameError` in the #5138 additions to that module goes red at *collection* and
+    the suite's own import sweep catches it only on the tree it runs on. This node
+    asks a fresh process, across the import boundary, that the module loads and
+    exports the five names #5138 added, and that the environment a draw is built
+    from still names the vault down both routes the architecture page cites.
+    """
+    from scripts.automod import vault_guards as VG
+    src_file = Path(VG.__file__)
+    out = subprocess.run(
+        [sys.executable, "-c",
+         "import scripts.automod.vault_guards as m;"
+         "print(sorted(n for n in dir(m) if n.startswith('KNOWN_ENV')"
+         " or n in ('_draw_knob', '_known_env_split')))"],
+        cwd=str(src_file.parents[2]), capture_output=True, text=True, timeout=120)
+    assert out.returncode == 0, f"the probe's own module no longer imports: {out.stderr[-800:]}"
+    loaded = out.stdout.strip()
+    for name in ("KNOWN_ENV_FAILURES", "KNOWN_ENV_FAILURES_MAX", "KNOWN_ENV_NODES_ON_ROW",
+                 "_draw_knob", "_known_env_split"):
+        assert repr(name) in loaded, f"{name} is gone from the shipped module: {loaded}"
+
+    # And the identity dict a draw is built from still names both routes — the knob
+    # and HOME — or the architecture page's citation and the 33 guards that read the
+    # home route both go dark.
+    src = src_file.read_text(encoding="utf-8")
+    block = src[src.index('"LLOYD_VAULT_ROOT"'):]
+    block = block[:block.index("NESTING_ENV")]
+    assert "_draw_knob" in block and '"HOME"' in block, (
+        "the draw's environment no longer names the vault down both routes the "
+        "architecture page says it does (#5138's clause 4)")

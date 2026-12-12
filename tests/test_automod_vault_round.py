@@ -1341,7 +1341,7 @@ def _store_lines():
 @pytest.mark.skipif(os.environ.get("GUARD_FORCE_SKIP") == "1",
                     reason="fixture switch: the denominator can be driven to zero")
 def test_the_prose_states_the_count_the_script_prints():
-    text = (Path(os.environ["LLOYD_VAULT_ROOT"]) / "skills" / "foo" / "SKILL.md").read_text()
+    text = (Path(os.environ.get("LLOYD_VAULT_ROOT") or (Path.home() / "obsidian")) / "skills" / "foo" / "SKILL.md").read_text()
     stated = [int(l.split()[-1]) for l in text.splitlines() if l.startswith("stores: ")]
     assert len(stated) == 1, f"the skill states {len(stated)} counts"
     assert stated[0] == len(_store_lines()), f"prose {stated[0]}, script {len(_store_lines())}"
@@ -1360,7 +1360,7 @@ from pathlib import Path
 
 
 def test_a_guard_that_mutates_the_vault_it_judges():
-    v = Path(os.environ["LLOYD_VAULT_ROOT"])
+    v = Path(os.environ.get("LLOYD_VAULT_ROOT") or (Path.home() / "obsidian"))
     (v / "PROBED").write_text("written by the probe")
     text = (v / "skills" / "foo" / "SKILL.md").read_text()
     stated = [int(l.split()[-1]) for l in text.splitlines() if l.startswith("stores: ")]
@@ -2698,7 +2698,7 @@ def _unused():
 
 def test_the_prose_states_the_count_the_script_prints():
     time.sleep(120)
-    text = (Path(os.environ["LLOYD_VAULT_ROOT"]) / "skills" / "foo" / "SKILL.md").read_text()
+    text = (Path(os.environ.get("LLOYD_VAULT_ROOT") or (Path.home() / "obsidian")) / "skills" / "foo" / "SKILL.md").read_text()
     stated = [int(l.split()[-1]) for l in text.splitlines() if l.startswith("stores: ")]
     assert stated == [4], f"prose {stated}, script 4"
 '''
@@ -3420,7 +3420,7 @@ from pathlib import Path
 
 
 def test_a_guard_that_flakes_only_under_parallelism(request):
-    v = Path(os.environ["LLOYD_VAULT_ROOT"])
+    v = Path(os.environ.get("LLOYD_VAULT_ROOT") or (Path.home() / "obsidian"))
     assert (v / "skills" / "foo" / "SKILL.md").exists()
     assert not hasattr(request.config, "workerinput"), (
         "lost in an xdist worker process, not under this land")
@@ -3497,6 +3497,12 @@ def test_the_proposed_vault_run_gets_the_gates_worker_count_on_its_argv(monkeypa
     silently change the selection. `start_new_session` is asserted here for the
     same reason it exists: without it the group kill in `_reap_group` has no group
     of its own to kill, and it is a kwarg, so nothing on the argv would show it.
+
+    Since #5138 the vault is asserted across this boundary only through the
+    documented name-or-home route, never as a literal path in the child's value: the
+    draw's `HOME` is derived FROM the vault it is shown, so the exported name is empty
+    for this child, and a non-empty literal there is the second answer that made the
+    #5138 family red.
     """
     import scripts.automod.gate as GATE
 
@@ -3567,10 +3573,26 @@ def test_the_proposed_vault_run_gets_the_gates_worker_count_on_its_argv(monkeypa
     child_env = envs[0]
     for name in VG.PYTEST_CHILD_ENV_DROP:
         assert name not in child_env, f"the outer run's {name} reached the child"
-    for name, want in (("LLOYD_VAULT_ROOT", str(tmp_path / "vault")),
-                       ("LLOYD_DATA", str(tmp_path / "data")),
+    for name, want in (("LLOYD_DATA", str(tmp_path / "data")),
                        (VG.NESTING_ENV, "1")):
         assert child_env[name] == want, child_env
+    # The vault is NOT asserted here as a literal path in the child's environment, and
+    # #5138 is why: `child_home` derives this draw's home FROM the vault it was shown,
+    # so `<home>/obsidian` already IS that directory and `_draw_knob` hands the name
+    # EMPTY instead of a second answer that would outrank a fixture's own redirected
+    # `Path.home()`. What this boundary still has to guarantee is that the name is
+    # PRESENT — a witness that reads it must not die on a missing key — and that the
+    # documented name-or-home route reaches the draw's own vault. Where the name does
+    # move the answer it is handed non-empty, pinned by
+    # `test_the_vault_name_is_handed_only_when_it_moves_the_answer`.
+    assert "LLOYD_VAULT_ROOT" in child_env, (
+        "the probe stopped handing its draw the vault-root name at all, so every "
+        "witness that reads it KeyErrors instead of resolving its corpus (#5138)")
+    drawn_vault = Path(child_env["LLOYD_VAULT_ROOT"]
+                       or (Path(child_env["HOME"]) / VG.HOME_VAULT_NAME))
+    assert drawn_vault.resolve() == (tmp_path / "vault").resolve(), (
+        f"neither route reached the draw's own vault: name="
+        f"{child_env['LLOYD_VAULT_ROOT']!r}, HOME={child_env['HOME']!r}")
     # The other half of clause 3 at the same boundary: `workers=1` is a serial
     # run, and a serial run never grew these two tokens. `-n 1` is not how you
     # ask for one, because passing `-n` at all hands the run to xdist.
@@ -5148,13 +5170,13 @@ from pathlib import Path
 
 
 def test_a_guard_that_flakes_only_under_parallelism(request):
-    v = Path(os.environ["LLOYD_VAULT_ROOT"])
+    v = Path(os.environ.get("LLOYD_VAULT_ROOT") or (Path.home() / "obsidian"))
     assert (v / "skills" / "foo" / "SKILL.md").exists()
     assert not hasattr(request.config, "workerinput"), "lost under xdist, not under this land"
 
 
 def test_a_guard_that_loses_only_the_first_serial_draw():
-    v = Path(os.environ["LLOYD_VAULT_ROOT"])
+    v = Path(os.environ.get("LLOYD_VAULT_ROOT") or (Path.home() / "obsidian"))
     assert (v / "skills" / "foo" / "SKILL.md").exists()
     if os.environ.get("PYTEST_XDIST_WORKER"):
         return
@@ -9755,7 +9777,10 @@ def test_the_probe_child_reads_its_own_home_as_the_vault(tmp_path, vault, probed
     proposed = _side(rows, "home-proposed")
     assert len(proposed) == 1, f"nothing failed, so one draw was expected: {rows}"
     r = proposed[0]
-    assert r["home_vault"] == r["env_vault"], r
+    # #5138: the name is empty exactly when `<home>/obsidian` already IS the draw's
+    # vault, which is the case a draw over the gate's own selection is always in. A
+    # non-empty value still has to name that same directory.
+    assert r["env_vault"] in ("", r["home_vault"]), r
     assert r["prose"] == 4, r
     assert str(tmp_path / "probe-scratch") in r["home"], r
     assert r["home"] != str(Path.home()), "the child was handed the account's home"
@@ -9796,7 +9821,9 @@ def test_a_land_that_reddens_a_home_anchored_guard_is_refused(vault, tmp_path,
     assert {r["prose"] for r in base} == {4}, (
         f"the pre-land draw read the pre-land prose, not this land's: {base}")
     for r in rows:
-        assert r["home_vault"] == r["env_vault"], r
+        assert r["env_vault"] in ("", r["home_vault"]), (
+            f"a draw exported {r['env_vault']!r} while its home route named "
+            f"{r['home_vault']!r}: the two routes have to be one directory (#5138)")
     assert {r["home"] for r in proposed}.isdisjoint({r["home"] for r in base}), \
         "both draws shared one home"
 
@@ -13966,3 +13993,388 @@ def test_the_cli_validate_subprocess_answers_a_first_arm_in_json_not_a_traceback
     refused = json.loads(bad.stdout)
     assert refused["ok"] is False, refused
     assert any(probe in e and "arms a task" in e for e in refused["errors"]), refused
+
+
+# --------------------------------------------------------------------------- #
+# #5138: the vault-agreement probe's DRAW may not export a vault name that
+# outranks the suite's own way of moving the vault.
+#
+# The process boundary this pins is the one the probe crosses twice a land: the
+# probe's own process launches a fresh pytest (the "draw") over every
+# vault-reading guard file, and the draw in turn launches guard children. Three
+# things have to be true at once across that boundary, and no single-node test of
+# `vault_root()` can see any of them:
+#
+#   * a node whose fixture redirects the vault by patching `pathlib.Path.home`
+#     has to pass inside the draw — that is the #5138 family, 34 nodes of 1,075
+#     red inside `_run_selection`'s environment and 1 outside it at `2b2dd8c0e`;
+#   * the probe's own witnesses, which resolve their corpus through
+#     `LLOYD_VAULT_ROOT`, have to keep resolving it to the draw's mirror, by
+#     subscript and without a KeyError;
+#   * `architecture/autonomy.md`'s citation has to keep landing on the line that
+#     hands the child its vault.
+#
+# The mechanism is `_draw_knob`: the name is exported only where it changes the
+# answer — where `vault` is not already the directory `<home>/obsidian` — and is
+# handed EMPTY where the two routes already agree, because an empty value is what
+# `app/data_root.py` reads as no override at all and so hands a test back the
+# `Path.home()` mechanism it was written against.
+# --------------------------------------------------------------------------- #
+
+#: One node, run by the probe itself, that reads the vault down both routes and
+#: refuses the draw from inside the child. Every value it checks is one the draw's
+#: own process sees, so this is the answer `tests/test_automod_vault_round.py`
+#: cannot get by looking at the parent's dictionary.
+
+
+_REPO = Path(__file__).resolve().parents[1]
+
+# --------------------------------------------------------------------------- #
+# #5138: the vault-agreement probe's DRAW may not hand its child a vault name that
+# outranks the suite's own way of moving the vault.
+#
+# The process boundary this section pins is the one the probe crosses twice a land:
+# the probe's own process launches a fresh pytest (the "draw") over every
+# vault-reading guard file, and that draw launches guard children of its own. Three
+# things have to hold across it at once, and no single-node test of `vault_root()`
+# can see any of them:
+#
+#   * a node whose fixture redirects the vault by patching `pathlib.Path.home` has
+#     to pass inside the draw. That is the #5138 family: 34 nodes of the six files
+#     the item names were red inside `_run_selection`'s environment and 1 outside it
+#     at `2b2dd8c0e`, and 74 across the whole selection on every probe-bearing land;
+#   * the probe's own witnesses, which resolve their corpus through the vault-root
+#     name, have to keep resolving it to the draw's own vault, and keep doing it
+#     without a missing-environment error;
+#   * `architecture/autonomy.md`'s citation has to keep landing on the line that
+#     hands the child its vault.
+#
+# The mechanism is `vault_guards._draw_knob`: the name is exported only where it
+# changes the answer — where the draw's vault is not already the directory
+# `<home>/obsidian` — and EMPTY where the two routes agree, because an empty value is
+# what `app/data_root.py` reads as no override at all and so leaves a test the
+# `Path.home()` mechanism it was written against. `child_home` derives the draw's
+# home FROM the vault it was shown, so for every draw this probe builds the two
+# routes are one directory and the name is empty: `HOME` alone carries the vault.
+# --------------------------------------------------------------------------- #
+
+#: One node, run inside the draw, that reads its vault the two ways a vault-reading
+#: guard can and refuses from the child's own point of view. Every value it reports is
+#: one the draw's process sees, which is what this file cannot get by looking at the
+#: parent's own dictionary.
+WITNESS_GUARD_SRC = '''"""One node that reads its vault the two ways a vault-reading guard can."""
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+VAULT = Path("__VAULT__").resolve()
+LIVE = Path("__LIVE__").resolve()
+REAL_HOME = Path("__REALHOME__")
+HOME_VAULT = "__HOME_VAULT__"
+
+
+def test_both_routes_are_the_draw_vault():
+    # (a) the name is still handed down: #5138 fixed the family by emptying the
+    # value, and a probe that dropped the key would KeyErrors every witness that
+    # still reads it.
+    assert "LLOYD_VAULT_ROOT" in os.environ, (
+        "the probe stopped handing its draw the vault-root name at all, so a witness "
+        "that reads it KeyErrors instead of resolving the corpus (#5138)")
+    # (b) the value is empty precisely because the home route already names this
+    # vault — the identity `_draw_knob` decides on, and the empty value is what lets
+    # a fixture that redirected `Path.home()` answer for the vault again.
+    assert os.environ["LLOYD_VAULT_ROOT"] == "", (
+        f"the draw exported LLOYD_VAULT_ROOT="
+        f"{os.environ['LLOYD_VAULT_ROOT']!r} while `HOME` was already steered at the "
+        "same directory: that value is what outranked a fixture's own redirected home")
+    # (c) the child's HOME is a farm home inside the probe's scratch root, never the
+    # account's — the steered `HOME` is the route 33 of the 267 vault-reading files
+    # take, and it is the one that has to carry the vault now.
+    home = Path(os.environ["HOME"]).resolve()
+    assert str(home).startswith(str(LIVE.parent.parent)), (
+        f"HOME={os.environ['HOME']!r} is outside the probe's scratch root")
+    assert home != Path(LIVE.parent.parent).resolve(), (
+        f"`HOME` is the account's home ({home}), so the draw can read ~/obsidian")
+    # (d) `<home>/obsidian` IS the vault the draw was shown, and a write through the
+    # documented route lands there. The route is the safe form the guards use —
+    # `os.environ.get(...) or Path.home()/"obsidian"` — which is what keeps clause 3
+    # true for a draw whose name is empty.
+    resolved = Path(os.environ.get("LLOYD_VAULT_ROOT")
+                    or (Path.home() / HOME_VAULT)).resolve()
+    assert resolved == VAULT, (
+        f"the documented route resolved to {resolved}, not the draw's vault {VAULT}")
+    # (e) no vault-bearing variable the child is handed names the operator's vault.
+    # `PATH` and friends legitimately name the account, so this is about the names
+    # that can carry a vault: the two override names, `HOME`, and the scratch roots.
+    named_live = sorted(k for k in ("LLOYD_VAULT_ROOT", "LLOYD_VAULT", "HOME",
+                                    "PYTHONPATH", "LLOYD_DATA")
+                        if str(REAL_HOME / HOME_VAULT) in (os.environ.get(k) or ""))
+    assert not named_live, (
+        f"the draw handed its child the operator's ~/obsidian through {named_live}")
+    # (f) a write through that route lands in the draw's vault.
+    (resolved / "written-by-the-draw.md").write_text("mirror\\n")
+    # (g) and `app.data_root.vault_root()`, the other of the two routes the
+    # architecture page names, agrees: one vault per draw, which is what
+    # `probe_home`'s docstring claims and what the 34 knob-honouring files rely on.
+    sys.path.insert(0, "__LLOYD__")
+    from app.data_root import vault_root
+    assert vault_root().resolve() == VAULT, (
+        f"`vault_root()` resolved to {vault_root().resolve()}, not {VAULT}")
+'''
+
+#: The idiom the #5138 family's fixtures use, one node: a fixture that sandboxes the
+#: vault by patching `pathlib.Path.home`, the shape of
+#: `tests/test_dashboard_sections.py:41-47`'s `vault` and `tests/test_prefetch.py`'s
+#: `vault_home`. Before #5138 the name the draw exported outranked this patch: the
+#: fixture wrote its files under its own directory, the code under test read the
+#: mirror, and the assert saw an empty board — `assert [] == ['stale']` in
+#: `test_overdue_tasks_are_not_reported_as_upcoming`.
+HOME_FIXTURE_SRC = '''"""One node of the #5138 family: a home-redirecting vault fixture."""
+import sys
+from pathlib import Path
+
+import pytest
+
+
+@pytest.fixture()
+def vault(tmp_path, monkeypatch):
+    """The `tests/test_dashboard_sections.py` fixture, verbatim in shape."""
+    home = tmp_path / "home"
+    (home / "obsidian" / "autonomy").mkdir(parents=True)
+    # The spelling that file uses — the base class, so a caller's `Path.home()` is
+    # the thing that moves — and the reason a second channel to the vault is fatal:
+    # whatever wins `Path.home()` is what the code under test then reads.
+    monkeypatch.setattr("pathlib.Path.home", classmethod(lambda cls: home))
+    return home / "obsidian"
+
+
+def test_the_fixture_redirects_the_code_under_test(vault):
+    sys.path.insert(0, "__LLOYD__")
+    from app.data_root import vault_root
+    (vault / "autonomy" / "task.md").write_text("stale\\n")
+    # What every node of the family asserts: the code under test reads what the
+    # fixture wrote. Red inside #5138's mirrored draw, green outside it.
+    assert vault_root() == vault, (
+        f"the fixture redirected home to {vault} but `vault_root()` answered "
+        f"{vault_root()} — the draw's exported name outranked the patch (#5138)")
+    assert (vault_root() / "autonomy" / "task.md").read_text() == "stale\\n"
+'''
+
+
+def _draw_tree(root: Path, src: str, *, vault: Path, live: Path) -> Path:
+    """A scratch code tree holding one guard file, shaped like a probe target.
+
+    The guard's `parents[1]` is that tree, which is what `_run_selection` puts on
+    `PYTHONPATH`; the real checkout is named explicitly because this tree is a
+    directory of guard files rather than a checkout, and in a real probe the tree IS
+    the checkout, so `__LLOYD__` is then the same directory the draw runs in.
+    """
+    tree = root / "tree"
+    (tree / "tests").mkdir(parents=True, exist_ok=True)
+    (tree / "conftest.py").write_text("")
+    (tree / "tests" / "test_guard.py").write_text(
+        src.replace("__VAULT__", str(vault)).replace("__LIVE__", str(live))
+        .replace("__HOME_VAULT__", VG.HOME_VAULT_NAME)
+        .replace("__REALHOME__", str(Path.home())).replace("__LLOYD__", str(_REPO)))
+    return tree
+
+
+def _farm_mirror(tmp_path: Path, live_vault: Path, rel: str) -> Path:
+    """A pre-land mirror of `live_vault`, laid down the way `agreement` lays one down."""
+    home = tmp_path / "farm"
+    home.mkdir()
+    VG.probe_home(home, lloyd_target=_REPO)
+    mirror = home / VG.HOME_VAULT_NAME
+    VG.baseline_vault(mirror, live_vault, [rel])
+    assert mirror.is_dir() and not mirror.is_symlink(), (
+        "a farm mirror is a REAL directory, which is what tells `_draw_knob` that "
+        "exporting the vault-root name would add a second answer rather than the only "
+        "one — the symlinked fallback is for a renamed mirror")
+    return mirror
+
+
+def _scratch_corpus(tmp_path: Path, live_vault: Path, rel: str) -> Path:
+    """A corpus OUTSIDE any farm home, the shape `agreement --vault-root` is shown.
+
+    `child_home` still derives a home for it — `<corpus-parent>/<child home>/obsidian`
+    symlinked to the corpus — so the two routes are one directory here too, through a
+    symlink rather than a name match. That is why `_draw_knob` compares resolved
+    paths: a string comparison would call these two directories different and hand
+    the draw the knob that re-breaks the family.
+    """
+    corpus = tmp_path / "corpus-vault"
+    VG.baseline_vault(corpus, live_vault, [rel])
+    home, err = VG.child_home(corpus)
+    assert err is None, err
+    assert (corpus.parent / VG.CHILD_HOME_NAME / VG.HOME_VAULT_NAME).is_symlink(), (
+        "a renamed corpus is reached by the home route through a symlink, which is "
+        "the case `_draw_knob` has to resolve rather than compare as strings")
+    return corpus
+
+
+def _one_draw(tree: Path, vault: Path, data_root: Path) -> dict:
+    """One real `_run_selection`, serial, over a tree of a single guard file.
+
+    `workers=1` because the point is the environment the child is handed, not the
+    parallelism, and a one-file draw under xdist spends longer booting controllers
+    than it spends on the node. The budget is this draw's own ceiling, which is the
+    shape `agreement` uses when it has no larger budget to divide.
+    """
+    return VG._run_selection(Path(sys.executable), tree, ["tests/test_guard.py"],
+                             vault, data_root, "not llm and not slow", 600.0, workers=1)
+
+
+def _live_vault(tmp_path: Path) -> Path:
+    live_vault = tmp_path / "live-vault"
+    (live_vault / "autonomy").mkdir(parents=True)
+    (live_vault / "autonomy" / "task.md").write_text("live\\n")
+    return live_vault
+
+
+def _assert_one_green(out: dict, why: str) -> None:
+    assert out["ran"] == 1, f"{why}: ran {out['ran']} node(s). {out['note']} {out['excerpt']}"
+    assert out["failed"] == [], f"{why}: {out['excerpt']}"
+
+
+def test_a_home_redirecting_fixture_is_green_inside_a_real_mirrored_draw(tmp_path):
+    """#5138's clause 1, run the way the probe runs it.
+
+    The node inside the draw is the family's shape — a fixture that patches
+    `Path.home` — and the draw is `_run_selection` itself with `probe_home`'s farm
+    home and a whole-vault mirror: the environment that made 34 of the item's 74
+    nodes red at `2b2dd8c0e` and 1 green. It passes, and it passes for the reason the
+    item asked for, which the node itself asserts: the fixture's redirect is the
+    answer `vault_root()` gives.
+    """
+    live_vault = _live_vault(tmp_path)
+    mirror = _farm_mirror(tmp_path, live_vault, "autonomy/task.md")
+    tree = _draw_tree(tmp_path, HOME_FIXTURE_SRC, vault=mirror, live=live_vault)
+
+    _assert_one_green(_one_draw(tree, mirror, tmp_path / "probe-data"),
+                      "the family's fixture is still red inside a mirrored draw")
+
+
+def test_the_prober_hands_its_child_one_vault_and_still_clears_the_knob(tmp_path):
+    """#5138's clauses 2 and 3, answered from inside the child.
+
+    The name stays in the draw's environment — a probe that deleted the key would
+    send every witness that reads it into a missing-environment error, the worse
+    trade the item refuses — and it is EMPTY, because `HOME` already names the
+    draw's vault and a second channel could only contradict a fixture that redirected
+    the home. `<home>/obsidian`, the documented safe route, and `vault_root()` are
+    then one directory, and none of the three is the live vault.
+    """
+    live_vault = _live_vault(tmp_path)
+    mirror = _farm_mirror(tmp_path, live_vault, "autonomy/task.md")
+    tree = _draw_tree(tmp_path, WITNESS_GUARD_SRC, vault=mirror, live=live_vault)
+
+    _assert_one_green(_one_draw(tree, mirror, tmp_path / "probe-data"),
+                      "the draw's own child refused the environment it was handed")
+    assert (mirror / "written-by-the-draw.md").read_text() == "mirror\n", (
+        "a guard writing through the documented vault route did not write into the "
+        "draw's mirror")
+    assert not (live_vault / "written-by-the-draw.md").exists(), (
+        "the draw wrote the live vault, so ~/obsidian is reachable from inside a probe")
+
+
+def test_a_corpus_outside_the_farm_home_is_still_the_draws_only_vault(tmp_path):
+    """#5138's clause 3, from the side the fix must not break: a renamed corpus.
+
+    `agreement --vault-root`, and every witness in this file that hands `agreement` a
+    scratch vault, show the probe a vault that is not named `obsidian`. The name still
+    may not be the second answer — `child_home` derives a farm home for that corpus
+    and symlinks its `obsidian` to it, so the two routes are one directory through a
+    symlink and `_draw_knob`'s identity test has to follow it. Compare strings and
+    this draw exports the knob again, which is the family back; compare directories
+    and the guard's own write proves which corpus it was reading.
+    """
+    live_vault = _live_vault(tmp_path)
+    corpus = _scratch_corpus(tmp_path, live_vault, "autonomy/task.md")
+    tree = _draw_tree(tmp_path, WITNESS_GUARD_SRC, vault=corpus, live=live_vault)
+
+    _assert_one_green(_one_draw(tree, corpus, tmp_path / "probe-data"),
+                      "a symlinked corpus no longer resolves to one vault for its draw")
+    assert (corpus / "written-by-the-draw.md").read_text() == "mirror\n", (
+        "the guard wrote somewhere other than the corpus it was shown")
+    assert not (live_vault / "written-by-the-draw.md").exists(), (
+        "a draw over a scratch corpus wrote the live vault")
+
+
+def test_the_probers_env_still_names_the_knob_the_architecture_page_cites():
+    """#5138's clause 4, on the sentence `architecture/autonomy.md` builds from it.
+
+    `tests/test_architecture_coverage_doc_claims.py` requires that page's
+    `scripts/automod/vault_guards.py:NNN` citation to land on a line naming the knob.
+    The line still names it — #5138 changed the value the key gets, not the key — and
+    the page's claim that the probe hands its child the vault down both routes
+    "each naming the same directory" is now true by construction, which is what
+    `_draw_knob` decides.
+    """
+    doc = (_REPO / "architecture" / "autonomy.md").read_text(encoding="utf-8")
+    cited = sorted(set(re.findall(r"scripts/automod/vault_guards\.py:(\d+)", doc)), key=int)
+    assert cited, "architecture/autonomy.md cites no line of the probe at all"
+    lines = (_REPO / "scripts" / "automod" / "vault_guards.py").read_text(
+        encoding="utf-8").splitlines()
+    named = []
+    for n in cited:
+        assert 1 <= int(n) <= len(lines), (
+            f"architecture/autonomy.md cites scripts/automod/vault_guards.py:{n}, past "
+            f"the end of a {len(lines)}-line file")
+        if "LLOYD_VAULT_ROOT" in lines[int(n) - 1]:
+            named.append(lines[int(n) - 1].strip())
+    assert named, ("no line architecture/autonomy.md cites still names "
+                   "`LLOYD_VAULT_ROOT`, so the page's two-routes sentence has nothing "
+                   "to point at")
+    assert any("_draw_knob" in t for t in named), (
+        f"the cited line reads {named!r}: it names the knob but not the rule that "
+        "decides what the probe's child gets in it (#5138)")
+
+
+def test_the_vault_name_is_handed_only_when_it_moves_the_answer(tmp_path):
+    """#5138's clause 1 biconditional, pinned on the value and not on a draw.
+
+    Both end-to-end nodes above can only ever see the EMPTY arm, because
+    `_run_selection` derives the child's home FROM the vault it is shown: for the
+    probe's own draws `<home>/obsidian` already is that directory. So the half of the
+    rule that keeps the probe's witnesses alive has to be pinned at the decision
+    itself — the name is empty exactly when `<home>/obsidian` IS the draw's vault, and
+    non-empty whenever it is another directory. A knob that were always empty would
+    strand every corpus reached some other way, including the one the gate's canary
+    runs; a knob that were always the path is the #5138 family back. `app/data_root.py`
+    reads an empty value as no override at all and falls through to
+    `Path.home()/"obsidian"`, which is the route a home-redirecting fixture patches —
+    and a fresh-process child proving that fall-through reaches the draw's mirror is
+    `test_the_prober_hands_its_child_one_vault_and_still_clears_the_knob`.
+    """
+    home = tmp_path / "farm"
+    mirror = home / VG.HOME_VAULT_NAME
+    mirror.mkdir(parents=True)
+    # (a) the arm every probe draw is in: the name adds nothing to HOME, so it is empty.
+    assert VG._draw_knob(mirror, home) == "", (
+        "the draw exported a vault name that only repeated what HOME already said, "
+        "which is the second answer that outranks a fixture's redirected home (#5138)")
+    # (b) a corpus in another directory: the name is the only thing that can reach it.
+    elsewhere = tmp_path / "elsewhere" / "corpus"
+    elsewhere.mkdir(parents=True)
+    assert VG._draw_knob(elsewhere, home) == str(elsewhere), (
+        "a corpus no home can reach was handed no name, so the draw would read the "
+        f"farm home's empty `{VG.HOME_VAULT_NAME}` instead of the copy under audit")
+    # (c) the renamed corpus `child_home` points at through the symlink it builds: one
+    # directory through that link, which only a resolved comparison can call so — a
+    # string compare would call it two and re-export the knob that breaks the family.
+    corpus = tmp_path / "scratch" / "renamed-vault"
+    corpus.mkdir(parents=True)
+    derived, err = VG.child_home(corpus)
+    assert err is None, err
+    # Both arms of `child_home -> tuple[Path | None, str | None]` are narrowed here, not
+    # just the error: the edge that returns no error is the edge that returns a real
+    # home, and the two lines below would be an Optional operand if that ever changed.
+    assert derived is not None, "child_home reported no error and no home"
+    assert (derived / VG.HOME_VAULT_NAME).is_symlink(), (
+        "child_home stopped building the symlink, so the case below is no longer the "
+        "one it claims to be")
+    assert VG._draw_knob(corpus, derived) == "", (
+        "the corpus reached through child_home's own symlink was handed a name, so "
+        "every fixture that patches Path.home inside that draw reads the mirror")
