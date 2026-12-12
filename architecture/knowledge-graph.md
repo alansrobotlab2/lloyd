@@ -497,11 +497,25 @@ p=0.935 on 2026-12-04 — yet that entity went 21→27 active rows in the five n
 landing, one sentence from `ai-engineer.md` re-filed every night. The cause was not what the
 item said (`ask()` passing no `samples=`: re-asking the leaked 12-04T04:24 pair returns 0.825
 on today's auto policy, so it already suppresses; `samples=8` moves it +0.011) and no cutoff
-placement can fix it, because the class answers *below* 0.8: of the 1,264 post-landing writes
-whose normalised content equalled a shortlisted candidate's, **122 were written**, at
-P(restated) between 0.017 and 0.78. What those pairs change is voice — the extractor re-files
-one sentence prescriptively, and the tokens they differ on are `should` (67), `be` (55), `is`
-(47), `are` (20), `can` (15), with **0 differing in a digit**. So `decide()` now asks nothing:
+placement can fix it: re-derived 2026-12-12 with the shipped `content()`/`_RESTATE_IGNORED`
+over `ts in [2026-11-28, 2026-12-04T13:13:14.610851+00:00)` — the #4680 landing through the
+265 row's own timestamp — **1,337** post-landing writes had normalised content equal to a
+shortlisted candidate's, of which **129 were written** and **1,208** were already being
+NOOPed. P(restated) on those 129 spans **0.0056 to 0.9996** (lowest 0.005580459 at
+2026-12-01T18:30:36; highest **0.999609 at 2026-11-30T20:38:12**) and **7** of them answer at
+or above the shipped `NOOP_THRESHOLD = 0.8`, the lowest of those **0.8838** at
+2026-12-01T22:46:56 — yet all seven (0.8838 at 2026-12-01T22:46:56, 0.9773 at
+2026-11-29T13:00:32, 0.9881 at 2026-12-01T01:03:08, 0.9919 at 2026-12-01T14:08:23, 0.9953 at
+2026-12-01T14:08:27, 0.9995 at 2026-12-03T19:37:31, 0.9996 at 2026-11-30T20:38:12) logged
+`reason: below_threshold`, because
+`verdict_from()` discards an answer whose `label_mass` is under `LABEL_MASS_FLOOR = 0.3`
+before the cutoff is read, and those seven hold 0.0879 to 0.2991. The answer was discarded as
+untrusted, not below the cutoff, which is why no placement sees them (the seven, with their
+`label_mass`, in `backlog/data/2026-12-04.4842-content-equal-written.witness.md`). And the
+match is content-set equality itself, so the two sides of those 129 pairs share every content
+word:
+what the extractor changes is voice, and voice is exactly what the rule is allowed to drop.
+So `decide()` now asks nothing:
 `same_claim(new, old)` compares each side's content words — everything `_ALNUM` finds minus
 `_RESTATE_IGNORED` — the articles, the copula and auxiliary, the prepositions and
 demonstratives `_CONTAIN_STOP` has always declared droppable for `contains`, plus the 13
@@ -511,17 +525,21 @@ What it keeps is what makes a fact new: every number, because
 `OpenClaw released version 2026.3.23 on 2026-03-24` beside
 `OpenClaw version 2026.3.2 was released on 2026-03-03` reaches token Jaccard **1.0** — the
 `len ≥ 3` floor in `tokens()` drops the version and date fragments, which is why this reads
-`_ALNUM` and why 121 of those 122 rows differ ONLY in a number that `tokens()` erases; and
+`_ALNUM`, and why 0 of the 129 content-equal writes differ from their matched candidate in a
+number — nothing numeric is in `_RESTATE_IGNORED`, so content equality settles number
+agreement structurally rather than by observation, and no token histogram exists for those
+rows either; and
 every negation, on the raw tokens as well as the content sets, since
 `_CONTAIN_STOP` deliberately holds negations out of its drop-list ("a negation is
-information") and 0 of the 443 rows with a Jaccard-1.0 candidate split across one. One
+information") and 0 of the 443 rows with a Jaccard-1.0 candidate split across one.
 One direction only, the new fact's content inside the candidate's, and only up to
 `RESTATE_EXTRA = 1` content word of its own. A write with TWO content words is over the cap
 and still goes to djev: `PARAPHRASE + " on every retry"`, which is what #4680's five-node
 fixture became — it was `+ " again"`, and the identity rule answers THAT shape in Python, so
 no rule can catch the leak and keep the old fixture. Where the cap sits is a chosen boundary,
-and it is the boundary this item's newest row sits on: all 122 measured rows agree on every
-content word, while the 12-04T04:24 row (`... A/B prompt ...` beside `... A/B test prompt
+and it is the boundary #4842's newest row sits on: each of the 129 re-cut rows adds ZERO
+content words to its matched candidate — adding nothing is what the match is — while the
+12-04T04:24 row (`... A/B prompt ...` beside `... A/B test prompt
 ...`) adds the single content word `test`, so read from the active row's side that one word
 is containment within the cap and **the rule refuses it**. `RESTATE_EXTRA = 0` would spare
 that row and nothing else, and the price of 1 is the shape #4680 chose to keep:
@@ -556,9 +574,15 @@ claim that accretes one detail per night is *written* every night and its earlie
 never retired — that mechanism, not the voice flip, is the second cause of the same 21→27
 trend, and it is the shape `test`-added 12-04 row has. Measured over the rows of
 `~/lloyd-data/_pipeline/vault-derived/fact-write-gate.jsonl` whose ISO `ts` prefix is at or
-after the #4680 landing (2026-11-28T18:35) through 2026-12-04, read on 2026-12-04: **265 rows**
+after the #4680 landing **DATE**, `ts >= "2026-11-28"`, through 2026-12-04, read on
+2026-12-04: **265 rows**
 carry `verdict: "update"` with `applied: "add"` — that store is past the 1 MiB witness ceiling,
-so the count is an extract, not a whole-file `wc`. Fixing it means arming `on`, which the 402
+so the count is an extract, not a whole-file `wc`. The bound is the DATE and not the landing's
+clock time: applying the landing's literal `18:35` to the same field returns **236** rows over
+**4,139** written rows, not 265 over **4,603**, so quoting the time silently changes the
+population (pinned in
+`backlog/data/2026-12-04.4842-vault-derived-fact-write-gate.witness.md`, *Which bound the 265
+is pinned to*). Fixing it means arming `on`, which the 402
 logged UPDATE verdicts do not authorise (see above) — so it belongs to whoever decides to
 measure the LloydMemEval `knowledge_update` gain, not to this round.
 

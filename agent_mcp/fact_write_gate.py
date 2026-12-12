@@ -29,9 +29,12 @@ on djev (`app/djev.py`), in three steps:
    entity already holds and it is NOOP with djev never asked. `restated_noop` is
    the reason; `djev.asked` stays False. This exists because the extractor re-files
    one sentence in the prescriptive voice and djev reads `is` → `should be` as a new
-   claim: of 1,264 post-#4680 writes whose normalised token set equalled their
-   candidate's, 122 were written anyway, P(restated) on them ranging 0.017-0.78, so
-   no cutoff placement sees them. Containment rather than set equality because the
+   claim: re-derived 2026-12-12 with this module's shipped `content()` equality over the
+   post-#4680 window `ts` in [2026-11-28, 2026-12-04T13:13:14.610851+00:00) — **1,337**
+   writes equalled a shortlisted candidate's content, **129** were written anyway and
+   **1,208** were already NOOPed, P(restated) on the 129 spanning 0.0056-0.9996 with 7 of
+   them at or above the 0.8 cutoff but discarded on `label_mass` before the cutoff is read,
+   so no cutoff placement sees them. Containment rather than set equality because the
    leak is never exactly equal: across the seven post-landing writes of
    `Recorded LLM step`, three restate with a modal swapped and a word dropped, two
    ADD one word (`worker`, `test`), one loses one (`test`), and one SWAPS a noun
@@ -234,11 +237,13 @@ RESTATE_EXTRA = 1
 #: reusing it rather than inventing a narrower list — and the 2026-11-30T07:33
 #: leak is what a narrower list costs: that row restates the stored fact as `is TO
 #: be replayed` against `should be replayed`, and `to` is only in `_CONTAIN_STOP`.
-#: MEASURED class, not guessed: of the 1,264 post-#4680 writes whose normalised
-#: content equalled a shortlisted candidate's, 122 were written anyway, and the
-#: tokens those pairs disagreed on were `should` (67), `be` (55), `is` (47),
-#: `are` (20), `can` (15), `was` (8), with 0 rows differing in a digit. The class
-#: is one sentence re-filed in the prescriptive voice.
+#: MEASURED class, not guessed: re-derived 2026-12-12 with the shipped `content()` equality
+#: over `ts` in [2026-11-28, 2026-12-04T13:13:14.610851+00:00), 1,337 writes equalled a
+#: shortlisted candidate's content and 129 were written anyway. The tokens those 129 pairs
+#: disagreed on are none — the match IS content-set equality, so their content-word
+#: symmetric difference is empty and 0 of them differ in a number, which is structural:
+#: nothing numeric is in this list. The class is one sentence re-filed in the prescriptive
+#: voice.
 #:
 #: What is NOT droppable is enforced separately, below, on the RAW tokens:
 #:   * every negation — `_RESTATE_NEGATION`. `_CONTAIN_STOP` itself holds `not`

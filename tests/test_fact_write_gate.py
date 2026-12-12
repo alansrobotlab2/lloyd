@@ -12,6 +12,7 @@ djev is stubbed at `app.djev.ask_sync` with a real server-shaped payload, so
 Run: .venvs/lloyd/bin/python -m pytest tests/test_fact_write_gate.py
 """
 import datetime
+import gzip
 import inspect
 import json
 import re
@@ -2492,3 +2493,250 @@ def test_the_architecture_page_keeps_the_clauses_an_earlier_item_amended():
     assert "SHORTLIST_K = 1" in sec and "0.8" in sec, (
         "the sentence saying the thresholds did not move — this round must keep it")
     assert "21 active rows" in sec, "the 21-row figure #4680 recorded, not silently restated"
+
+
+# ── #5129: the paraphrase-gate section publishes the SHIPPED filter ──────────
+#
+# The section published #4842's narrower function-word reading — "of the 1,264 post-landing
+# writes … 122 were written, at P(restated) between 0.017 and 0.78" and "121 of those 122
+# rows differ ONLY in a number" — figures no shipped code reproduces and no test derived, so
+# the page and the module docstring could (and did) drift from the rule they describe while
+# the suite stayed green. owed-check run 20261212_014853_owedcheck_c3f2 ruled on #5109 owed
+# entry 2: re-derive with shipped `content()`/`_RESTATE_IGNORED`, retire the narrower list as
+# a published basis. These nodes therefore make each published figure DERIVED — the population
+# is recomputed here from the decision-log store with the shipped comparison, and the page has
+# to agree with the number the code produces, not with one a person once typed.
+
+#: The bound that ruling fixes: the #4680 landing DATE through the 265 row's own ts.
+KG_WINDOW_LO = "2026-11-28"
+KG_WINDOW_HI = "2026-12-04T13:13:14.610851+00:00"
+
+#: The landing's clock instant, which the section used to call the bound. It returns a
+#: different population, which is the whole reason the 265 could not be reproduced.
+KG_LANDING_INSTANT = "2026-11-28T18:35"
+
+#: The committed witness for the 129 rows, in the #5075 store-extract shape.
+KG_EXTRACT = "backlog/data/2026-12-04.4842-content-equal-written.jsonl"
+KG_EXTRACT_WITNESS = KG_EXTRACT[:-len(".jsonl")] + ".witness.md"
+
+#: One scan per run: the section nodes all ask about the same population.
+_KG_POP: dict | None = None
+
+
+def _kg_fold(text: str) -> str:
+    """Collapse the page's hard wraps so a needle can be a phrase, not a line."""
+    return re.sub(r"\s+", " ", text)
+
+
+def _kg_paraphrase_section() -> str:
+    """The *The paraphrase gate* section of the REPO page, to its next heading, folded.
+
+    The clause names `### Entity resolution` as the terminator; the repo page has no such
+    heading (the section's next is `## What a fact carries`), so the slice ends at whichever
+    heading follows — the same span, defined structurally rather than by a name this page does
+    not carry.
+    """
+    doc = (ROOT / "architecture/knowledge-graph.md").read_text(encoding="utf-8")
+    rest = doc[doc.index("### The paraphrase gate"):]
+    ends = [i for i in (rest.find("\n## ", 10), rest.find("\n### ", 10)) if i > 0]
+    return _kg_fold(rest[:min(ends)] if ends else rest)
+
+
+def _kg_documents() -> list:
+    """The store and every rotation of it: live file first, then the monthly gzips."""
+    return [LIVE_LOG] + sorted(LIVE_LOG.parent.glob("fact-write-gate-archive-*.jsonl.gz"))
+
+
+def _kg_numset(text: str) -> set:
+    """Numeric tokens the shipped rule keeps: `_ALNUM` ∩ `_DIGIT`."""
+    return {tok for tok in gate._ALNUM.findall((text or "").lower())
+            if gate._DIGIT.match(tok)}
+
+
+def _kg_scan(keep_rows: bool = False) -> dict:
+    """Recompute the section's population with the SHIPPED comparison, over live + archived.
+
+    Content equality is `gate.content()` set equality against a shortlisted candidate — the
+    shipped rule, not #4842's function-word list — and "written" means `applied` is not `noop`,
+    the same test the section states. The 265 and the 236 are the two bound variants of the
+    UPDATE-applied-as-ADD count over the same window, derived here rather than carried.
+    """
+    global _KG_POP
+    if keep_rows or _KG_POP is None:
+        require_live_data(LIVE_LOG, "the fact write gate's decision log", kind="file")
+        matched = written = nooped = window = num_diff = 0
+        probs: list[float] = []
+        high: list[tuple[float, float, str]] = []
+        sym_diff: set[str] = set()
+        rows: list[dict] = []
+        bounds = {b: [0, 0] for b in (KG_WINDOW_LO, KG_LANDING_INSTANT)}
+        for f in _kg_documents():
+            opener = (gzip.open if f.suffix == ".gz" else
+                      (lambda p: p.open("rt", encoding="utf-8", errors="replace")))
+            with opener(f) as fh:
+                for raw in fh:
+                    try:
+                        row = json.loads(raw)
+                    except ValueError:
+                        continue
+                    ts = row.get("ts")
+                    if not isinstance(ts, str) or not (KG_WINDOW_LO <= ts < KG_WINDOW_HI):
+                        continue
+                    window += 1
+                    for bound in bounds:
+                        if ts >= bound:
+                            if row.get("applied") != "noop":
+                                bounds[bound][1] += 1
+                                if row.get("verdict") == "update":
+                                    bounds[bound][0] += 1
+                    fact = row.get("fact") or ""
+                    ct = gate.content(fact)
+                    if not ct:
+                        continue
+                    cand = next((c for c in (row.get("candidates") or [])
+                                 if gate.content(c.get("fact") or "") == ct), None)
+                    if cand is None:
+                        continue
+                    matched += 1
+                    if row.get("applied") == "noop":
+                        nooped += 1
+                        continue
+                    written += 1
+                    old = cand.get("fact") or ""
+                    if _kg_numset(fact) != _kg_numset(old):
+                        num_diff += 1
+                    sym_diff |= (ct ^ gate.content(old))
+                    ans = (row.get("answers") or {}).get("c0") or {}
+                    p = (ans.get("probabilities") or {}).get("restated")
+                    if isinstance(p, (int, float)):
+                        probs.append(p)
+                        if p >= (gate.NOOP_THRESHOLD or 0.8):
+                            high.append((p, ans.get("label_mass") or 0.0, ts))
+                    if keep_rows:
+                        rows.append(row)
+        pop = {"window": window, "matched": matched, "written": written, "nooped": nooped,
+               "probs": probs, "high": high, "num_diff": num_diff, "sym_diff": sym_diff,
+               "bounds": bounds, "rows": rows}
+        if keep_rows:
+            return pop
+        _KG_POP = pop
+    return _KG_POP
+
+
+def _kg_extract_rows() -> list[dict]:
+    path = vault_root() / KG_EXTRACT
+    require_live_data(path, "the committed content-equal-written extract", kind="file")
+    return [json.loads(line) for line in
+            path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+
+def test_the_paraphrase_gate_section_publishes_the_shipped_filter_population():
+    """#5129 clause 1. The section's population is what shipped `content()`/`_RESTATE_IGNORED`
+    returns over the ruled window — 1,337 content-equal writes, 129 written, 1,208 already
+    NOOPed, window and read date inline — and the retired reading is gone from the page.
+    Derived here first, so the needles cannot be met by a page typed to match them."""
+    pop = _kg_scan()
+    sec = _kg_paraphrase_section()
+    doc = (ROOT / "architecture/knowledge-graph.md").read_text(encoding="utf-8")
+    assert (pop["matched"], pop["written"], pop["nooped"]) == (1337, 129, 1208), pop
+    assert pop["window"] == 12506, pop["window"]
+    for needle in ("1,337", "**129 were written**", "**1,208**",
+                   KG_WINDOW_LO, KG_WINDOW_HI, "re-derived 2026-12-12",
+                   "shipped `content()`/`_RESTATE_IGNORED`"):
+        assert needle in sec, needle
+    # The retired reading is gone from the whole page, and the control that both sides were
+    # really read: the new figure is in the section, and the derived counts are non-zero.
+    for gone in ("1,264", "122 were written"):
+        assert gone not in doc, gone
+    assert "1,337" in sec
+
+
+def test_the_page_says_the_high_probability_writes_were_discarded_not_below_the_cutoff():
+    """#5129 clause 2. The old premise was that the class answers BELOW 0.8. It does not:
+    P(restated) on the 129 written rows runs to 0.9996, and the seven at or above the shipped
+    cutoff were written because `verdict_from()` throws away an answer whose `label_mass` is
+    under `LABEL_MASS_FLOOR` before the cutoff is consulted — a different claim, which the page
+    now has to make. The already-NOOPed count stays, because that is what the data supports:
+    1,208 of the 1,337 never reached a decision at all."""
+    pop = _kg_scan()
+    sec = _kg_paraphrase_section()
+    assert len(pop["probs"]) == pop["written"] == 129
+    assert min(pop["probs"]) == pytest.approx(0.005580459, abs=1e-6)
+    assert max(pop["probs"]) == pytest.approx(0.999609194, abs=1e-6)
+    high = sorted(pop["high"])
+    assert len(high) == 7, [(round(p, 4), t) for p, _, t in high]
+    assert high[0][0] == pytest.approx(0.883789, abs=1e-5)
+    assert high[0][2].startswith("2026-12-01T22:46:56"), high[0]
+    assert high[-1][0] == pytest.approx(0.999609, abs=1e-5)
+    assert high[-1][2].startswith("2026-11-30T20:38:12"), high[-1]
+    assert gate.LABEL_MASS_FLOOR == 0.3 and (gate.NOOP_THRESHOLD or 0.8) == 0.8
+    assert all(lm < gate.LABEL_MASS_FLOOR for _, lm, _ in high), high
+    for needle in ("0.0056 to 0.9996", "**7**", "**0.8838**", "2026-12-01T22:46:56",
+                   "0.999609 at 2026-11-30T20:38:12", "LABEL_MASS_FLOOR = 0.3",
+                   "discarded as untrusted, not below the cutoff", "**1,208**",
+                   "0.0879 to 0.2991"):
+        assert needle in sec, needle
+    assert "the class answers *below* 0.8" not in sec
+
+
+def test_the_number_claim_agrees_with_the_recut_population_and_no_voice_histogram_survives():
+    """#5129 clause 3. The section asserted "121 of those 122 rows differ ONLY in a number" and
+    attributed a voice-token histogram (`should` 67, `be` 55, `is` 47, `are` 20, `can` 15) to
+    those rows. Neither survives the re-cut, and the histogram cannot: the match IS content-set
+    equality, so the symmetric difference of content words across the 129 is empty by
+    construction, and a frequency list over them measures a different population. The number
+    result is structural too — nothing numeric is in `_RESTATE_IGNORED`, so content equality
+    settles number agreement without observing it."""
+    pop = _kg_scan()
+    sec = _kg_paraphrase_section()
+    assert pop["num_diff"] == 0 and pop["written"] == 129
+    assert pop["sym_diff"] == set(), sorted(pop["sym_diff"])[:10]
+    assert not (_kg_numset("released version 2026.3.23 on 2026-03-24")
+                & {t.lower() for t in gate._RESTATE_IGNORED})
+    assert "0 of the 129 content-equal writes differ from their matched candidate in a number" in sec
+    assert "structural" in sec
+    for gone in ("121 of those", "`should` (67)", "`be` (55)", "`is`\n(47)", "(47)", "(67)",
+                 "(55)", "`are` (20)", "`can` (15)"):
+        assert gone not in sec, gone
+
+
+def test_the_265_count_is_bounded_by_the_landing_date_not_its_clock_time():
+    """#5129 clause 4. The 265 rows are `ts >= "2026-11-28"` inside the ruled window; the
+    landing's literal clock instant returns **236** over **4,139** written rows, not 265 over
+    **4,603**, so the sentence that named the instant introduced a population that does not
+    produce its own number. Both bounds derived here from live + archived; the section keeps
+    the 265, names the DATE, and records the 236. The sibling witness records the same under
+    *Which bound the 265 is pinned to*."""
+    sec = _kg_paraphrase_section()
+    doc = (ROOT / "architecture/knowledge-graph.md").read_text(encoding="utf-8")
+    assert _kg_scan()["bounds"] == {KG_WINDOW_LO: [265, 4603],
+                                    KG_LANDING_INSTANT: [236, 4139]}
+    assert "**265 rows**" in sec and "**DATE**" in sec and f'"{KG_WINDOW_LO}"' in sec
+    assert "**236**" in sec and "**4,139**" in sec and "**4,603**" in sec
+    assert KG_LANDING_INSTANT not in sec and KG_LANDING_INSTANT not in doc
+    assert "`18:35`" in sec                       # the instant that yields 236, named as such
+
+
+def test_the_committed_extract_is_the_129_rows_the_section_counts():
+    """#5129 clause 5, across the process boundary: repo page → committed vault extract. The
+    extract must be exactly the rows the shipped scan returns today (ts for ts), sit under the
+    1 MiB witness ceiling at 129 lines / 123,298 bytes, and its `.witness.md` must carry the
+    #5075 split — `item:` the landing item, `source_item: 4842` — naming the live store AND all
+    three monthly rotations it was read across."""
+    rows = _kg_extract_rows()
+    assert len(rows) == 129
+    path = vault_root() / KG_EXTRACT
+    size = len(path.read_bytes())
+    assert (len(rows), size) == (129, 123298), (len(rows), size)
+    assert size <= 1_048_576                                     # WITNESS_MAX_BYTES
+    assert {r["ts"] for r in rows} == {r["ts"] for r in _kg_scan(keep_rows=True)["rows"]}
+    assert all(r.get("applied") != "noop" for r in rows)
+    front = (vault_root() / KG_EXTRACT_WITNESS).read_text(encoding="utf-8").split("---\n")[1]
+    for key in ("item: 5129", "source_item: 4842",
+                f"artifact: {KG_EXTRACT}", "extracted_from:",
+                "fact-write-gate-archive-202609", "202610", "202611"):
+        assert key in front, key
+    assert str(LIVE_LOG) in front                                # names the live store
+    wm = (vault_root() / KG_EXTRACT_WITNESS).read_text(encoding="utf-8")
+    assert "print(f'{matched} matches / {kept} written')" in wm
+    assert "1337" in wm and "129" in wm
