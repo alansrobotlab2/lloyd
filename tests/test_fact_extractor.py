@@ -2641,3 +2641,214 @@ def test_no_front_matter_line_carries_a_backslash_escape(extractor):
         assert offenders == [], f"escaped front-matter lines: {offenders}"
         fm = yaml.safe_load("\n".join(fm_lines))
         assert [f["fact"] for f in fm["facts"]] == facts, fm["facts"]
+
+
+# ═════════════════════════════════════════════════════════════════════════════
+# #5127 — a clip-gate refusal on the per-fact path leaves a sidecar row
+# ═════════════════════════════════════════════════════════════════════════════
+#
+# `_gate_entity` answered `('', 'junk')` for a clipped per-fact subject and wrote
+# the name down nowhere. The sidecar is the only surface such a name can reach: a
+# refused name never becomes an entity directory, and the knowledge-health report
+# builds its Thin Entities table over directories that exist, so it cannot list a
+# name the mint refused. The live sidecar at triage held 614 rows carrying exactly
+# three reasons — `no declared type` 318, `backlog/board-item citation` 285,
+# `document primary refused (junk)` 11 — and zero clip-shaped names among them.
+
+#: The note the clipped names are refused FROM, as `doc_path` reaches the gate.
+#: #5101 measured all 24 clipped dirs out of this one.
+CLIPPED_SOURCE_NOTE = CHANNEL_EVAL_NOTE
+
+#: The only reason this section admits, verbatim as the row carries it.
+CLIP_REFUSAL_REASON = "clipped name refused (junk)"
+
+
+def _clip_answer(entity, fact_text="the note's own cell is cut off at an ellipsis"):
+    """One fact whose subject is `entity`, under a valid typed document primary.
+
+    The primary must be a name the gate accepts. A clipped name that is the
+    DOCUMENT primary is already recorded by `extract_from_document` as
+    `document primary refused (junk)`, and `record_entity_candidate` dedupes by
+    name for the process lifetime — so a primary that left a row of its own would
+    confound the count every test here is about.
+    """
+    return _answer({"entity": "Lloyd", "entity_type": "system", "category": "state",
+                    "facts": [_fact(fact_text, entity=entity, entity_type="concept")]})
+
+
+def _rows_for(path, name):
+    return [r for r in _candidates(path) if r["name"] == name]
+
+
+# ── clause 1 + clause 4: one row, its own reason, its own source document ──────
+
+def test_a_clipped_filename_refused_as_a_subject_is_recorded_once(extractor, sidecar,
+                                                                  monkeypatch):
+    """Clause 1 (filename shape) and clause 4. The live mint source: a backlog
+    path printed with its middle elided, arriving as the subject of one fact
+    inside a note whose own subject is fine. Before #5127 the gate returned
+    `('', 'junk')` and the sidecar stayed silent about it."""
+    e = extractor
+    clipped = "5098-vault-commit-sh-prints-no-pre-command-head-so-the-loa…md"
+    assert en.is_ellipsis_truncated_name(clipped) is True
+    monkeypatch.setattr(e, "_call_llm", _clip_answer(clipped))
+
+    out = e.extract_from_document(Path(CLIPPED_SOURCE_NOTE), "one clipped row\n")
+
+    rows = _rows_for(sidecar, clipped)
+    assert len(rows) == 1, rows
+    assert rows[0]["reason"] == CLIP_REFUSAL_REASON, rows
+    assert rows[0]["source_doc"] == CLIPPED_SOURCE_NOTE, rows
+    # The refusing name is the only thing this run had to say: a valid primary
+    # and a dropped fact write no row, so the sidecar is a census of clipped
+    # names and not a copy of the junk volume.
+    assert len(_candidates(sidecar)) == 1, _candidates(sidecar)
+    assert out["entity"] == "Lloyd", out["entity"]
+
+
+def test_a_clipped_table_cell_refused_as_a_subject_is_recorded_once(extractor, sidecar,
+                                                                    monkeypatch):
+    """Clause 1 (cell shape), the arm #4361 opened and #5101 widened: a truncated
+    attribution. `comm...` is the spelling the knowledge-health report asks
+    about, and it reaches the same one line."""
+    e = extractor
+    clipped = "comm..."
+    assert en.is_ellipsis_truncated_name(clipped) is True
+    monkeypatch.setattr(e, "_call_llm", _clip_answer(clipped))
+
+    e.extract_from_document(Path(CLIPPED_SOURCE_NOTE), "one clipped row\n")
+
+    rows = _rows_for(sidecar, clipped)
+    assert len(rows) == 1, rows
+    assert rows[0]["reason"] == CLIP_REFUSAL_REASON, rows
+    assert rows[0]["source_doc"] == CLIPPED_SOURCE_NOTE, rows
+
+
+# ── clause 2: the verdict, the dropped fact and the unbuilt directory ──────────
+
+def test_recording_a_clip_leaves_the_verdict_and_the_mint_untouched(extractor,
+                                                                    sidecar,
+                                                                    monkeypatch):
+    """Clause 2. The row is a witness, not a pardon: the gate still answers
+    `('', 'junk')`, the fact is still held back, and no `facts/comm.../` appears
+    — the directory shape #5101's sweep went round expiring."""
+    e = extractor
+    clipped = "comm..."
+    monkeypatch.setattr(e, "_call_llm", _clip_answer(clipped))
+
+    out = e.extract_from_document(Path(CLIPPED_SOURCE_NOTE), "one clipped row\n")
+
+    assert e._gate_entity(clipped, CLIPPED_SOURCE_NOTE, declared_type="concept",
+                          record_clip=True) == ("", "junk")
+    assert out["facts"] == [], out["facts"]
+    assert out["held_back"] == 1, out
+    assert kg_store.store().entities.lookup(clipped) is None
+    assert not (e.facts_dir / clipped).exists()
+    # Positive control, load-bearing: a writable name through this same extractor
+    # does build a directory, so the `not exists()` above is a refusal that
+    # happened and not a tree that writes nothing at all.
+    control = "Zephyr Intent Evals"
+    assert e.write_fact_file(control, "state", {"facts": [_fact("x")]},
+                             source_doc=CLIPPED_SOURCE_NOTE) is not None
+    assert (e.facts_dir / control).is_dir(), (
+        "the control wrote no directory, so the assertion above proves nothing")
+
+
+# ── clause 3: the arms that are not the clip arms still say nothing ────────────
+
+def test_a_junk_refusal_from_a_non_clip_arm_writes_no_clip_row(extractor, sidecar,
+                                                               monkeypatch):
+    """Clause 3. These three are refused — `looks_like_junk_entity` is True for
+    each — but by the bare-number, code-call and identifier arms, so the sidecar
+    gains no clip row: `1051` still lands under its own #743 citation reason and
+    the other two stay silent, exactly as before. Recording every junk arm would
+    make the file a copy of the junk volume, which is why the bound here is the
+    reason and not the count."""
+    e = extractor
+    for name in ("1051", "query()", "backlog_amend_clause"):
+        assert en.looks_like_junk_entity(name) is True, name
+        assert en.is_ellipsis_truncated_name(name) is False, name
+        monkeypatch.setattr(e, "_call_llm",
+                            _clip_answer(name, f"the subject {name} is refused"))
+        out = e.extract_from_document(Path(CLIPPED_SOURCE_NOTE),
+                                      f"a fact about {name}\n")
+        assert out["facts"] == [], (name, out["facts"])
+
+    rows = _candidates(sidecar)
+    assert [r for r in rows if r["reason"] == CLIP_REFUSAL_REASON] == [], rows
+    assert [r["reason"] for r in rows] == ["backlog/board-item citation"], rows
+
+
+def test_prose_quoting_a_clipped_cell_is_not_a_refusal_and_records_nothing(extractor,
+                                                                           sidecar):
+    """Clause 3's other half. The end-anchored arm refuses `comm...` and not a
+    sentence that QUOTES one: dots mid-string belong to the prose. That name is
+    not refused at all, so nothing is recorded about it — the row count stays at
+    zero whether or not the gate accepts it."""
+    e = extractor
+    prose = "Gus Iwanaga, comm… on stage"
+    assert en.looks_like_junk_entity(prose) is False
+    assert en.is_ellipsis_truncated_name(prose) is False
+
+    assert e._gate_entity(prose, CLIPPED_SOURCE_NOTE, declared_type="concept",
+                          record_clip=True)[1] != "candidate"
+
+    assert _candidates(sidecar) == [], _candidates(sidecar)
+
+
+# ── clause 5: two refusals of one name in one document, one row ────────────────
+
+def test_a_clipped_name_refused_twice_in_one_document_records_one_row(extractor,
+                                                                       sidecar,
+                                                                       monkeypatch):
+    """Clause 5. Two facts of one note name the same clipped cell, and the
+    recorder dedupes by name for the process lifetime, so the document yields one
+    line — the volume this route adds is distinct clipped names, not refusals."""
+    e = extractor
+    clipped = "Kathryn Grayson Na..."
+    assert en.is_ellipsis_truncated_name(clipped) is True
+    monkeypatch.setattr(e, "_call_llm", _answer({
+        "entity": "Lloyd", "entity_type": "system", "category": "state",
+        "facts": [_fact("the first row's attribution is clipped",
+                        entity=clipped, entity_type="concept"),
+                  _fact("the second row's attribution is clipped too",
+                        entity=clipped, entity_type="concept")]}))
+
+    out = e.extract_from_document(Path(CLIPPED_SOURCE_NOTE), "two clipped rows\n")
+
+    assert out["facts"] == [], out["facts"]
+    assert out["held_back"] == 2, out
+    assert len(_rows_for(sidecar, clipped)) == 1, _candidates(sidecar)
+
+
+def test_the_nightly_route_records_a_clipped_subject_with_the_path_it_was_given(tmp_path,
+                                                                               monkeypatch,
+                                                                               sidecar):
+    """One process boundary out, where this code actually runs: the nightly
+    fan-out calls `extract_from_document` with the `md_file` Path itself, not a
+    vault-relative string, so this is also where the row's `source_doc` shows up
+    as an absolute path — the same shape the 11 `document primary refused (junk)`
+    rows already carry in the live sidecar. The name is recorded once, the note
+    is named, and no fact file is written."""
+    ne = _load("nightly_extraction", "scripts/memory/next-gen-memory/nightly_extraction.py")
+    kg_store.configure(tmp_path / "kg.sqlite")
+    try:
+        x = ne.NightlyExtraction()
+        x.extractor.facts_dir = tmp_path / "facts"
+        x.extractor.facts_dir.mkdir()
+        monkeypatch.setattr(x.extractor, "_call_llm", _clip_answer("comm..."))
+        monkeypatch.setattr(ne, "VAULT", tmp_path)
+        doc = tmp_path / "ai-engineer.md"
+        doc.write_text("one clipped row\n")
+
+        processed, facts, ok, *_ = x._process_single_file(doc, True, 1, 1)
+
+        assert (processed, facts, ok) == (1, 0, True)
+        assert x.held_back_facts == 1
+        assert list(x.extractor.facts_dir.rglob("*.md")) == []
+        rows = _rows_for(sidecar, "comm...")
+        assert len(rows) == 1, rows
+        assert rows[0]["reason"] == CLIP_REFUSAL_REASON, rows
+        assert rows[0]["source_doc"] == str(doc), rows
+    finally:
+        kg_store.reset()

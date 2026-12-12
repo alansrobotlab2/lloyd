@@ -24,6 +24,12 @@ if str(_LLOYD_ROOT) not in sys.path:
     sys.path.insert(0, str(_LLOYD_ROOT))
 from app.entity_naming import known_entities_in_text as _known_entities
 from app.entity_naming import looks_like_junk_entity as _is_junk_entity
+# The clip arms sitting behind that predicate (#5127), exposed so a junk refusal
+# can say WHICH arm fired it. `is_ellipsis_truncated_name` at
+# `app/entity_naming.py:222` already ORs the arm that
+# `is_ellipsis_clipped_filename` implements, so one call covers both shapes: the
+# clipped table cell (`comm...`) and the clipped filename (`…loa…md`).
+from app.entity_naming import is_ellipsis_truncated_name as _is_clipped_name
 from app.entity_naming import ENTITY_CANDIDATES_PATH, SCHEMA_TYPES
 # The declared-identity gate (#537). `normalize_and_register` — mint a canonical
 # on every alias miss — is what produced the sibling families the schema now
@@ -391,8 +397,12 @@ class FactExtractor:
                 # at write time when absent).
                 fact_type = f.get("entity_type") or doc_type
                 if f.get("entity"):
-                    entity, verdict = self._gate_entity(f["entity"],
-                                                        declared_type=fact_type)
+                    # The document path goes in so a refused clipped subject is
+                    # recorded against the note it came from (#5127) — the same
+                    # value the refused-primary record below already passes.
+                    entity, verdict = self._gate_entity(f["entity"], str(doc_path),
+                                                        declared_type=fact_type,
+                                                        record_clip=True)
                     if verdict == "candidate":
                         # The subject is not an entity this run may create, and
                         # its name is in the sidecar. Filing the fact under the
@@ -500,13 +510,22 @@ class FactExtractor:
     
     def _gate_entity(self, entity: str, source_doc: str | None = None,
                      declared_type: str | None = None, *,
-                     enforce: bool = True) -> tuple[str, str]:
+                     enforce: bool = True,
+                     record_clip: bool = False) -> tuple[str, str]:
         """Sanitize, then apply the declared-identity gate. Returns (name, verdict).
 
         Sanitization strips path characters; the junk predicate runs BEFORE
         registration, so a leaked filename or a pipeline run name never
         enters the alias table. (It used to be registered first and rejected
         at write time, which is why 921 run-named canonicals existed.)
+
+        `record_clip` says this call is a PER-FACT subject on the extraction
+        route, which is the one place a clipped name was refused in silence
+        (#5127); it and `source_doc` travel together. A clipped document PRIMARY
+        leaves it unset because `extract_from_document` records that name itself,
+        under its own reason, and `record_entity_candidate` dedupes by name for
+        the process lifetime — a record fired here would win the name first and
+        silently drop the row the primary route writes.
         """
         if not entity:
             return "", "junk"
@@ -533,6 +552,19 @@ class FactExtractor:
                               source_doc=source_doc, declared_type=declared_type)
             return "", "candidate"
         if _is_junk_entity(entity, source_doc):
+            # #5127: the clip arms are the one junk class this route records, for
+            # the reason #743 gave for a citation — a guard that drops a whole
+            # class of names in silence stops remembering things and nobody
+            # notices, and a refused name never becomes a directory, so the Thin
+            # Entities table cannot show it either. Bounded to the clip arms on
+            # purpose: `_TRUNCATED_ELLIPSIS_EXT_RE` is end-anchored, so prose
+            # QUOTING a clipped cell (`Gus Iwanaga, comm… on stage`) is not a
+            # refusal at all, and recording every junk arm would make the sidecar
+            # a copy of the junk volume instead of a census of clipped names.
+            # The verdict is unchanged either way: `junk`, fact dropped, no mint.
+            if record_clip and _is_clipped_name(entity):
+                _record_candidate(entity, reason="clipped name refused (junk)",
+                                  source_doc=source_doc)
             return "", "junk"
         return _identity_gate(entity, declared_type=declared_type,
                               source_doc=source_doc, enforce=enforce)
