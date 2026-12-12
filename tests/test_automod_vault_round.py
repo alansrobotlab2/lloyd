@@ -13812,3 +13812,157 @@ def test_the_probe_ceiling_is_where_the_measured_worst_land_fits(tmp_path):
         "(292.6 s, 2026-10-06T17:57:25Z) and 2400.0 s is the rung's own ceiling — a reader "
         "who finds cheaper lands has to be able to see both bounds and where the old number "
         f"came from: {comment!r}")
+
+
+# ── #5123: the two documented CLI subcommands, driven as real processes ───────────────
+#
+# `scripts/automod/vault_round.py` advertises `python -m scripts.automod.vault_round
+# {validate,land}`, and until #5123 its `if __name__ == "__main__"` dispatch sat at :3340
+# ABOVE four helpers both routes call. A child process ran the dispatch while the module
+# body was still executing, so those names were not bound yet: `land` committed the vault
+# and then died building its own `vault_land` row literal, and `validate` died with
+# `NameError: name '_first_arm_errors' is not defined` on an autonomy first arm. No node in
+# this file could see either half — the existing CLI land node monkeypatched `V.land`, so
+# `_land` and its splats never ran, and the one green subprocess node staged a `skills/`
+# file, which `schedule_state_errors` skips before it reaches the helper. These three nodes
+# spawn the module as a child of the checkout under test, so the only thing they can observe
+# is where the dispatch sits: red on the mid-file ordering, green at the foot.
+
+
+def _cli_task_text(task_id: int, status: str) -> str:
+    """An `autonomy/<id>-*.md` whose body carries the loader's own contract line.
+
+    The contract line is imported, never copied: a task file without it is refused by the
+    body rail for a reason that has nothing to do with the dispatch, and a copy here would
+    silently rot the day the contract text moves.
+    """
+    from agent_mcp._shared import TASK_BODY_CONTRACT as _CONTRACT
+    return (f"---\nid: {task_id}\nstatus: {status}\n---\n\n"
+            f"{_CONTRACT}\n\n# the task\n")
+
+
+def _cli_run(vault, tmp_path, *argv: str) -> tuple[subprocess.CompletedProcess, list[dict]]:
+    """Run `python -m scripts.automod.vault_round <argv>` as a real child of THIS checkout.
+
+    Three redirects, each one needed for the child to touch nothing real: the vault comes
+    from `LLOYD_VAULT_ROOT` (the scratch fixture), the promotion ledger from
+    `LLOYD_AUTOMOD_STATE` (an empty directory under `tmp_path`, so the `vault_land` rows
+    this node reads back are this land's and nobody else's), and the module from
+    `PYTHONPATH`+`cwd` (the checkout under test, which in a gate is the round's snapshot —
+    the child must import the bytes the node is grading).
+
+    The child inherits `LLOYD_VAULT_GUARD_PROBE=1` from `tests/conftest.py`, which is what
+    keeps this a seconds-long test: the nesting rule skips the ~300 s code-agreement probe
+    that `land()` otherwise runs, and which the CLI route still runs in production.
+    """
+    state = tmp_path / "cli-automod-state"
+    state.mkdir(parents=True, exist_ok=True)
+    env = {**os.environ,
+           "LLOYD_VAULT_ROOT": str(vault),
+           "LLOYD_AUTOMOD_STATE": str(state),
+           "PYTHONPATH": str(repo())}
+    proc = subprocess.run([sys.executable, "-m", "scripts.automod.vault_round", *argv],
+                          cwd=str(repo()), env=env, capture_output=True, text=True)
+    ledger = state / "promotions.jsonl"
+    rows = ([r for r in S.read_events(path=ledger) if r.get("event") == "vault_land"]
+            if ledger.exists() else [])
+    return proc, rows
+
+
+def _cli_failure_witness(proc: subprocess.CompletedProcess) -> str:
+    """What a red on these nodes prints: the child's exit code and both of its streams."""
+    return (f"exit {proc.returncode}\n--- stdout ---\n{proc.stdout[-3000:]}\n"
+            f"--- stderr ---\n{proc.stderr[-3000:]}")
+
+
+def test_the_cli_land_subprocess_exits_zero_with_its_json_outcome(vault, tmp_path):
+    """#5123 clause 1. The `land` invocation the docstring advertises lands, as a process.
+
+    Asserted on the three observables a caller has — exit code, stdout, stderr — because the
+    bug was one of them going missing rather than being wrong: pre-fix the vault commit was
+    already made when `_land` raised `NameError: name '_census_row' is not defined` at the
+    row literal, so the child exited 1, printed no JSON, and left a traceback on stderr. The
+    commit assertion is here too because that is the half that made the crash destructive:
+    bytes were in `~/obsidian` history that the caller was told had not happened.
+    """
+    rel = "backlog/9-item.md"
+    (vault / rel).write_text("---\nstatus: done\n---\n# item\n\nLanded through the CLI.\n",
+                             encoding="utf-8")
+    proc, _rows = _cli_run(vault, tmp_path, "land", "-m", "#5123 the CLI land lands", rel)
+    assert "Traceback" not in proc.stderr and "NameError" not in proc.stderr, \
+        _cli_failure_witness(proc)
+    assert proc.returncode == 0, _cli_failure_witness(proc)
+    out = json.loads(proc.stdout)
+    assert out["ok"] is True, out
+    head = git(vault, "rev-parse", "HEAD").stdout.strip()
+    assert head.startswith(str(out["commit"])), \
+        f"the commit the CLI reported ({out['commit']}) is not the vault HEAD ({head})"
+    assert "status: done" in git(vault, "show", f"HEAD:{rel}").stdout
+
+
+def test_the_cli_land_subprocess_books_a_vault_land_row_for_the_commit_it_made(
+        vault, tmp_path):
+    """#5123 clause 2. A successful CLI land leaves its durable row, not just its commit.
+
+    The row is the whole point of the land: it is what `scripts/maintenance/*` and the owed
+    passes read back, and the scan #5123 owes after landing is over exactly the commits this
+    crash made without one. Read from the child's own redirected ledger, so the sha in the
+    row is the one this command printed — not a row some earlier test wrote into the shared
+    state directory.
+    """
+    rel = "backlog/9-item.md"
+    (vault / rel).write_text("---\nstatus: done\n---\n# item\n\nLanded through the CLI.\n",
+                             encoding="utf-8")
+    proc, rows = _cli_run(vault, tmp_path, "land", "-m", "#5123 the CLI land books its row", rel)
+    assert proc.returncode == 0, _cli_failure_witness(proc)
+    out = json.loads(proc.stdout)
+    assert len(rows) == 1, f"{len(rows)} vault_land rows for one CLI land: {rows}"
+    row = rows[0]
+    assert row["ok"] is True, row
+    assert str(row["commit"]) == str(out["commit"]), \
+        f"the row books {row.get('commit')!r} but the CLI printed {out['commit']!r}"
+    assert row["paths"] == [rel], row
+
+
+def test_the_cli_validate_subprocess_answers_a_first_arm_in_json_not_a_traceback(
+        vault, tmp_path):
+    """#5123 clause 3. `validate` as a real process answers with a payload, in both directions.
+
+    The first arm is the shape that used to crash: `schedule_state_errors` asks
+    `first_arm_allowed`, and when policy allows the move it extends its errors with
+    `_first_arm_errors` — a helper that sat under the dispatch, so the child died there.
+    What the shipped rule ANSWERS on that path is measured, not assumed: a session-less CLI
+    process resolves to "not a round" (`round_worktree_for_session(None)` is None), so
+    `_first_arm_errors` returns no error and the arm is allowed. The clause's `exits 1 with
+    a {false, ...} payload` is therefore true of this route one shape over, and this node
+    pins that too, from the same rail in the same process: a task CREATED `status: up_next`
+    is refused, as JSON. Read the two halves for what each one witnesses: only the move
+    reaches the crashed line, because a create is answered by `schedule_state_errors`'s
+    create branch, which `continue`s before it — so the refusal half is non-vacuity for
+    "the rail runs in a child and can say no there", and the draft->up_next half is the
+    ordering witness. Claiming the split is what keeps the node honest about which assert
+    would have caught #5123.
+    """
+    rel = "autonomy/1-task.md"
+    # The fixture's vault HEAD holds the task at `status: up_next`; commit it back to
+    # `draft` first, or the working-tree edit is no move at all and the rail is skipped.
+    (vault / rel).write_text(_cli_task_text(1, "draft"), encoding="utf-8")
+    git(vault, "add", rel)
+    git(vault, "commit", "-q", "-m", "the task goes back to draft")
+    (vault / rel).write_text(_cli_task_text(1, "up_next"), encoding="utf-8")
+
+    proc, _rows = _cli_run(vault, tmp_path, "validate", rel)
+    assert "Traceback" not in proc.stderr and "NameError" not in proc.stderr, \
+        _cli_failure_witness(proc)
+    assert proc.returncode == 0, _cli_failure_witness(proc)
+    allowed = json.loads(proc.stdout)
+    assert allowed["errors"] == [], allowed
+    assert rel in allowed["buckets"]["validated"], allowed
+
+    probe = "autonomy/9999-probe.md"
+    (vault / probe).write_text(_cli_task_text(9999, "up_next"), encoding="utf-8")
+    bad, _bad_rows = _cli_run(vault, tmp_path, "validate", probe)
+    assert bad.returncode == 1, _cli_failure_witness(bad)
+    refused = json.loads(bad.stdout)
+    assert refused["ok"] is False, refused
+    assert any(probe in e and "arms a task" in e for e in refused["errors"]), refused

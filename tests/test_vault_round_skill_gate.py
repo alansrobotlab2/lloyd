@@ -1327,21 +1327,30 @@ _CITED_INTO_VAULT_ROUND = {2006: "raise VaultRoundError",
 def test_the_arm_sits_below_every_cited_line_and_above_the_cli_dispatch():
     """The arm's placement has two edges, and this round paid for both in full.
 
-    Below the last cited line: `skill_lint.py` and `protected_paths.py` point at lines 1934,
-    2508 and 3019 of `vault_round.py` by NUMBER, so an insertion above any
+    Below the last cited line: `skill_lint.py` and `protected_paths.py` point at lines 2006,
+    2580 and 3091 of `vault_round.py` by NUMBER — 1934, 2508 and 3019 before #5013's net +72,
+    and the live set is `_CITED_INTO_VAULT_ROUND` below, because a pointer is kept by the
+    construct it names and never by arithmetic on the old number. An insertion above any
     of them leaves a pointer naming a different construct — that is the five-node
     `tests` rung failure that refused the FIRST #5015 round, and the three asserts
     here are what it would have given for a guard like this one.
 
-    Above the CLI dispatch: the foot is where the #4962 census block lives and the
-    convention reads as "add at the foot", but that block can sit there only
-    because nothing the dispatch calls reaches it. `validate()` is reached from
+    Above the CLI dispatch: `validate()` is reached from
     `python -m scripts.automod.vault_round validate`, the dispatch runs while the
     module is still executing, and a helper defined under it does not exist yet —
     `test_the_validate_subprocess_refuses_the_cite_as_a_real_process` was red on the
     foot placement with `NameError: name '_skill_activation_errors' is not
     defined`, which is the second gate this round lost. Both edges are pinned here
     because either one, broken alone, looks like the other.
+
+    What this docstring used to add — that the #4962 census block at the foot "can sit
+    there only because nothing the dispatch calls reaches it" — was false, and #5123 is the
+    bill. Five helpers sat under that dispatch and both documented subcommands reached them:
+    `land` committed a vault and then died booking its `vault_land` row, and `validate` died
+    with `NameError: name '_first_arm_errors' is not defined`. The dispatch is now the file's
+    last top-level statement, so an appended block can no longer strand a helper under it —
+    `test_the_cli_dispatch_is_the_last_top_level_statement_of_the_door` pins that on the AST,
+    which is the only reading of "last" that survives the file growing.
     """
     src = (ROOT / "scripts" / "automod" / "vault_round.py").read_text(encoding="utf-8")
     lines = src.splitlines()
@@ -1360,3 +1369,51 @@ def test_the_arm_sits_below_every_cited_line_and_above_the_cli_dispatch():
         "the arm's helpers are below the `__main__` dispatch, so the CLI route that "
         "imports this module runs validate() before they are bound — a NameError at "
         "validate, which is the door refusing by crashing rather than by ruling")
+
+
+def test_the_cli_dispatch_is_the_last_top_level_statement_of_the_door():
+    """#5123 clause 4. Nothing can be stranded under the dispatch, because nothing is.
+
+    `python -m scripts.automod.vault_round` executes the module body top to bottom and runs
+    the dispatch inside that same pass, so a `def` written after `if __name__ == "__main__":`
+    is not bound when `main()` reaches it. Five of this door's own helpers were written after
+    it — `_first_arm_errors`, and the four row splats `_land` expands unconditionally on its
+    success path (`_census_row`, `_strand_unread_row`, `_table_membership_row`,
+    `_sibling_unread_row`) — so both documented subcommands crashed in a child process while
+    every in-process caller stayed green, since an import finishes the body before anything
+    is called. #5123 moved the two-line guard to end-of-file and changed nothing else.
+
+    Measured on the AST, not on a line count: "last" is the claim, and a byte offset of a
+    number is exactly the reading that goes stale when someone appends a helper — which is
+    the failure this node exists to catch, so it cannot be allowed to depend on where the
+    file happens to end today.
+    """
+    import ast
+    src = (ROOT / "scripts" / "automod" / "vault_round.py").read_text(encoding="utf-8")
+    body = ast.parse(src).body
+    last = body[-1]
+    assert isinstance(last, ast.If), (
+        f"the last top-level statement is a {type(last).__name__} at line "
+        f"{last.lineno}, not the CLI dispatch: anything appended after the dispatch is "
+        "defined after `main()` runs, which is the #5123 NameError")
+    assert ast.unparse(last.test).replace("'", '"') == '__name__ == "__main__"', (
+        f"the last `if` tests {ast.unparse(last.test)}, not `__name__ == \"__main__\"`")
+    assert [ast.unparse(stmt) for stmt in last.body] == ["sys.exit(main())"], (
+        f"the dispatch body is {[ast.unparse(s) for s in last.body]}, not `sys.exit(main())`")
+
+    guards = [n for n in body if isinstance(n, ast.If) and "__name__" in ast.unparse(n.test)]
+    assert len(guards) == 1, (
+        f"{len(guards)} `__name__` dispatches in the door: a second one runs before the "
+        "helpers below the first are bound, which is #5123 again")
+
+    defs = [n for n in body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                              ast.ClassDef))]
+    assert defs, "no module-level def parsed: the AST read is wrong, not the file"
+    stranded = [f"{n.name}:{n.lineno}" for n in defs if n.lineno > last.lineno]
+    assert not stranded, (
+        f"defs below the CLI dispatch, unbound when it runs: {stranded} — `validate` and "
+        "`land` reach below-guard code, which is how #5123's land committed a vault and then "
+        "died booking its row")
+    names = {n.name for n in defs}
+    assert {"main", "validate", "land", "_first_arm_errors", "_census_row"} <= names, (
+        f"the door no longer defines the five names this node is about: {sorted(names)[:8]}")

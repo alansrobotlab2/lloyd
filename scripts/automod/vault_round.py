@@ -3337,10 +3337,6 @@ def _skill_activation_errors(rows: list[dict]) -> list[str]:
     return errs
 
 
-if __name__ == "__main__":
-    sys.exit(main())
-
-
 # ── the #4962 census advisory: report-only, on the route that actually lands ──
 #
 # Everything about this rule lives below the last line any note quotes by number (the
@@ -3830,3 +3826,28 @@ def _budget_row_keys(guards: dict) -> dict:
         out["budget_clamped"] = True
     return out
 
+
+
+# ── #5123: the CLI dispatch is the LAST top-level statement in this file ──────────────
+#
+# It used to sit at :3340, with four of this module's own helpers below it. A dispatch is
+# not a call boundary: it runs while the module body is still executing, so anything
+# `main()` reaches that is defined under it is not bound yet. Both documented subcommands
+# did exactly that. `validate` reached `_first_arm_errors` through `schedule_state_errors`
+# and died with a NameError; `land` reached the four row splats in `_land`, which is the
+# worse half because the splat builds the `vault_land` row literal after the vault commit
+# is already made: the commit stood, no row was booked, stdout printed nothing, and the
+# traceback went to whoever typed the command this module's docstring advertises. The
+# in-process callers never saw it, because an import runs this whole body first — which is
+# also why no test caught it: the suite drove `main()` in-process with `V.land`
+# monkeypatched, and the one green subprocess node staged a `skills/` file, which the
+# schedule rail skips before it ever reaches the helper.
+#
+# Sitting at the foot is what makes the class impossible rather than unlikely: no helper
+# can be stranded under the dispatch again. Pinned by
+# `tests/test_vault_round_skill_gate.py::
+# test_the_cli_dispatch_is_the_last_top_level_statement_of_the_door`, and both routes are
+# driven as real processes by the CLI nodes at the foot of
+# `tests/test_automod_vault_round.py`.
+if __name__ == "__main__":
+    sys.exit(main())

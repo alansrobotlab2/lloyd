@@ -2986,3 +2986,67 @@ def test_the_roster_advisory_entered_the_row_literals_without_moving_a_cite():
     assert helpers and min(helpers) > max(VAULT_ROUND_CITES), (
         f"the roster helpers start at {helpers}, at or above the highest inbound cite "
         f"{max(VAULT_ROUND_CITES)} — appending at the foot is what keeps that cite alive")
+
+
+def test_moving_the_cli_dispatch_to_the_foot_left_the_cited_region_byte_for_byte_alone():
+    """#5123 clause 5. Deleting two lines at :3340 moved nothing anyone is holding.
+
+    `scripts/automod/vault_round.py`'s CLI guard used to sit at :3340 and is now the file's
+    last statement (its `def`-ordering half is pinned by
+    `tests/test_vault_round_skill_gate.py::
+    test_the_cli_dispatch_is_the_last_top_level_statement_of_the_door`). The reason that move
+    is safe and an insertion is not: a deletion at :3340 shifts only lines BELOW :3340, and
+    every pointer into this file is at or below :3091 — so the four cited lines keep both
+    their number and their bytes.
+
+    Which of the four asserts below can actually fail, and on what: the cite set and the two
+    construct resolutions are readings of the tree and fail the day a fifth number appears or
+    a cited line stops holding what `skill_lint.py` cites it for. The AST scan is the clause's
+    ordering half and fails on any `__main__` dispatch sitting at or above old :3340; it is
+    read off the parse tree rather than off one line index, because the claim is about where
+    the dispatch is, not about what one numbered line reads. The region compare against
+    `HEAD`'s copy is deliberately a watcher of the PENDING diff, not of the tree: it is
+    equal-by-consequence once this round's commit is `HEAD`, exactly like the sibling node
+    `test_an_insertion_leaves_no_citation_into_vault_round_behind`, whose own docstring says
+    it is watching the diff and that an unchanged tree is the case where nothing needs
+    watching. Its job is to fire on a diff that edits anything above old :3340 — #5123's diff
+    touches the file's COMMENTS below the guard for exactly that reason, and one edited
+    comment line below the last cite and above the old guard turns this node red. That is also
+    why the now-doubly-false census comment above the old guard was left standing rather than
+    corrected here: the comment fix is owed separately, precisely so this region stays
+    untouched by the move.
+    """
+    import ast
+    import re
+    src = (ROOT / _DOOR_FILE).read_text(encoding="utf-8")
+    lines = src.splitlines()
+
+    raw: set[int] = set()
+    for rel in _CITING_FILES:
+        for line in (ROOT / rel).read_text(encoding="utf-8").splitlines():
+            raw.update(int(m.group(1)) for m in re.finditer(r"vault_round\.py:(\d{2,5})", line))
+    assert raw == {237, 2006, 2580, 3091}, (
+        f"the cites into {_DOOR_FILE} are now {sorted(raw)}: this round's premise was that "
+        "the guard move disturbs none of them, so a fifth number or a vanished one has to be "
+        "explained here, not absorbed")
+
+    for n in (2006, 2580, 3091):
+        assert _span_holds(_vault_round_line(n), VAULT_ROUND_CITES[n]), (
+            f"vault_round.py:{n} no longer holds {VAULT_ROUND_CITES[n]!r}, which "
+            f"`skill_lint.py`/`protected_paths.py` cite it for")
+
+    guards = [n.lineno for n in ast.parse(src).body
+              if isinstance(n, ast.If) and "__name__" in ast.unparse(n.test)]
+    assert guards and min(guards) > 3339, (
+        f"the door's `__main__` dispatch sits at {guards}, at or above old :3340 — the region "
+        "this clause is about is only byte-unchanged if the move happened, and a dispatch "
+        "above that line is the #5123 NameError still standing")
+
+    base = subprocess.run(["git", "-C", str(ROOT), "show", f"HEAD:{_DOOR_FILE}"],
+                          capture_output=True, text=True)
+    assert base.returncode == 0, base.stderr
+    base_lines = base.stdout.splitlines()
+    assert lines[:3339] == base_lines[:3339], (
+        "the region above the old guard (old :3340) is not byte-unchanged against HEAD: a "
+        "cite below :3091 has not moved, but a number a human may be holding in a note has, "
+        "and VAULT_ROUND_CITES_MOVED is the record that makes that honest rather than silent")
