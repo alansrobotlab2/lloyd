@@ -1545,7 +1545,7 @@ def _guards_row(guards: dict) -> dict:
         # JSONL row: the value is one of three words, and a cap is what keeps a caller
         # that passed something else from writing a paragraph into the ledger.
         out["budget_origin"] = str(guards["budget_origin"])[:16]
-    if guards.get("budget_clamped"):
+    if guards.get("budget_clamped") or "budget_derived" in guards:
         # #5013 clause 1. The ceiling binding a derived grant used to exist only inside
         # `budget_source`'s prose — which this function then declined to copy — so all 24
         # guards-bearing `vault_land` rows of the trailing 4 MB (re-read 2026-12-10) could
@@ -1554,8 +1554,8 @@ def _guards_row(guards: dict) -> dict:
         # nowhere. Written only when true, so on a row written from here its absence says
         # the grant was not cut down; a row written before 2026-12-08 carries no marker
         # and no origin at all, which is why `budget_origin` is the discriminator to read
-        # on the ledger's history and this key only on its future.
-        out["budget_clamped"] = True
+        # on the ledger's history, and this key or `budget_derived` only on its future.
+        out.update(_budget_row_keys(guards))
     if str(guards.get("budget_source") or "").startswith("fallback"):
         # Only the fallback is named, because it is the case that changes how every
         # other number on the row reads: a `budget` of 300.0 that was DERIVED to be
@@ -3799,4 +3799,34 @@ def _sibling_unread_row(census_unread: str, orphan_unread: str,
         ("orphan_check_unavailable", orphan_unread),
         ("clock_check_unavailable", clock_unread),
     ) if v}
+
+
+def _budget_row_keys(guards: dict) -> dict:
+    """The budget-marker keys a `vault_land` row carries, assembled as one dict (#5121).
+
+    Two keys, each written only when it means something, which is what keeps the row free
+    of placeholders: `budget_clamped` appears only when a derived grant was cut down to the
+    probe's ceiling, and `budget_derived` only when a derivation happened at all — a grant
+    named by a caller or fallen back to has no uncapped figure to state, so the key is
+    absent there rather than null.
+
+    The derived figure is the ASK and `budget` on the row is the grant. Before #5121 the
+    projection copied the clamp marker and nothing else, so every probe-bearing land could
+    read `budget: 900.0` with no number on the row showing that the derivation had asked
+    for several times that — and the ask being several times the ceiling is the arithmetic
+    that silenced the probe, which the row had no way to say. Subtract one from the other
+    for the seconds the ceiling took.
+
+    Defined at the foot of the file rather than beside the projection that calls it, which
+    is #5121 clause 5: every line inserted above the live `file:line` pointers into this
+    module moves those pointers off the construct each one names, and adding a field to a
+    ledger row is not worth a refused round. The projection reaches it by name at call
+    time, and nothing above this point needs to know it exists.
+    """
+    out: dict = {}
+    if "budget_derived" in guards:
+        out["budget_derived"] = guards["budget_derived"]
+    if guards.get("budget_clamped"):
+        out["budget_clamped"] = True
+    return out
 

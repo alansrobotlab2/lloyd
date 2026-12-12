@@ -2938,11 +2938,11 @@ def test_a_capped_probe_budget_names_the_grant_and_the_clamp_on_the_row(tmp_path
     every land. That is the shape the live ledger is in — all 24 guards-bearing
     `vault_land` rows in its trailing 4 MB read `budget: 900.0` and none carries a
     `budget_source` (re-read 2026-12-08), where the derivation measured 1176.7 s and the
-    ceiling refused 276.7 s of it. A 300 s parallel draw with 20 s
-    re-asks derives 380 s and is simply granted that, with no marker. And a derivation that
-    lands EXACTLY on 900.0 — 820 s + 4 x 20 s — is granted 900.0 with no marker either,
-    because the ceiling did not bind it; without that case the marker degenerates into
-    "the number is 900.0", the very reading this item exists to make impossible.
+    ceiling refused 276.7 s of it. A 400 s parallel draw with 20 s
+    re-asks derives 480 s and is simply granted that, with no marker. And a derivation that
+    lands EXACTLY on the 1200.0 s ceiling — 1120 s + 4 x 20 s — is granted 1200.0 with no
+    marker either, because the ceiling did not bind it; without that case the marker
+    degenerates into "the number is the ceiling", the very reading this item made impossible.
     """
     import json
 
@@ -2969,13 +2969,27 @@ def test_a_capped_probe_budget_names_the_grant_and_the_clamp_on_the_row(tmp_path
                                "budget_source": detail["source"],
                                "budget_origin": detail["origin"],
                                "budget_clamped": detail["clamped"],
-                               "reason": "the serial re-ask could not start"})
+                               "reason": "the serial re-ask could not start",
+                               # The probe's report carries the ask whenever a derivation
+                               # happened, so the report this projects has to carry it too —
+                               # a hand-written dict without the key tests the projection
+                               # against a report the code cannot produce.
+                               **({"budget_derived": round(detail["derived_s"], 1)}
+                                  if "derived_s" in detail else {})})
 
-    over = VG.probe_budget_detail(ledger=ledger([drawn(724.7, 111.1)], "over.jsonl"))
+    # The widest parallel draw ever recorded, 724.7 s. With the live 2026-12-08 re-ask
+    # mean of 111.1 s it derived 1169.1 s, which the 900.0 s ceiling then in force
+    # truncated to 900.0; the ceiling is 1200.0 s since #5121, so THAT row is now the
+    # `under` case. The fatter re-ask mean here (205.55 s, deriving 1546.9 s) is what
+    # keeps this the capped case it is here to test.
+    over = VG.probe_budget_detail(ledger=ledger([drawn(724.7, 205.55)], "over.jsonl"))
     assert over["origin"] == "derived" and over["clamped"] is True, over
-    assert over["budget"] == VG.PROBE_BUDGET_CEILING_S == 900.0, over
+    assert over["budget"] == VG.PROBE_BUDGET_CEILING_S, over
+    assert over["derived_s"] == pytest.approx(724.7 + 4 * 205.55), over
     over_row = row_for(over)
-    assert over_row["budget"] == 900.0, over_row
+    assert over_row["budget"] == VG.PROBE_BUDGET_CEILING_S, over_row
+    assert over_row["budget_derived"] == pytest.approx(724.7 + 4 * 205.55), over_row
+    assert over_row["budget_derived"] > over_row["budget"], over_row
     assert over_row["budget_clamped"] is True, (
         "the seconds the ceiling refused have to be named on the row beside the grant")
     assert over_row["budget_origin"] == "derived", over_row
@@ -2985,16 +2999,24 @@ def test_a_capped_probe_budget_names_the_grant_and_the_clamp_on_the_row(tmp_path
 
     under = VG.probe_budget_detail(ledger=ledger([drawn(300.0, 20.0)], "under.jsonl"))
     assert under["budget"] == 380.0 and under["clamped"] is False, under
+    assert under["derived_s"] == pytest.approx(380.0), (
+        "an unclamped derivation still reports its ask, and there the ask and the grant "
+        "agree — which is the reading that tells a reader the ceiling was not involved")
     under_row = row_for(under)
     assert under_row["budget"] == 380.0 and under_row["budget_origin"] == "derived"
     assert "budget_clamped" not in under_row, (
         "a grant under the ceiling must not read as a cap that happened to miss")
 
-    exact = VG.probe_budget_detail(ledger=ledger([drawn(820.0, 20.0)], "exact.jsonl"))
-    assert exact["budget"] == 900.0 and exact["clamped"] is False, (
+    exact = VG.probe_budget_detail(ledger=ledger([drawn(1120.0, 20.0)], "exact.jsonl"))
+    assert exact["budget"] == VG.PROBE_BUDGET_CEILING_S and exact["clamped"] is False, (
         "a derivation that lands exactly on the ceiling was not cut down by it")
+    assert exact["derived_s"] == pytest.approx(VG.PROBE_BUDGET_CEILING_S), (
+        "the fixture derives the ceiling to the last tenth of a second — 1120 s + 4 x 20 s "
+        "— so this is the case where the ask and the grant are the same number and only the "
+        "absent marker distinguishes it from a truncation")
     exact_row = row_for(exact)
-    assert exact_row["budget"] == 900.0 and "budget_clamped" not in exact_row, exact_row
+    assert exact_row["budget"] == VG.PROBE_BUDGET_CEILING_S \
+        and "budget_clamped" not in exact_row, exact_row
 
     # The fallback keeps the one prose the row has always carried, and now says in a word
     # what that prose used to be the only trace of.
@@ -3003,11 +3025,17 @@ def test_a_capped_probe_budget_names_the_grant_and_the_clamp_on_the_row(tmp_path
           "guards": {"state": "skipped", "refuse": False}}], "cold.jsonl"))
     assert cold["origin"] == "fallback" and cold["budget"] == VG.PROBE_TIMEOUT_SECONDS
     assert cold["clamped"] is False
+    assert "derived_s" not in cold, (
+        "#5121 clause 3: nothing was derived, so there is no uncapped ask to carry — a "
+        "placeholder here would read as an unclamped derivation on a box that measured "
+        "nothing at all")
     # The third branch, named for the same reason as the other two: `agreement` can be
     # handed a budget, and that is neither a measurement nor a default.
     caller = VG.probe_budget_detail(123.0)
     assert caller["origin"] == "caller" and caller["budget"] == 123.0
     assert caller["clamped"] is False
+    assert "derived_s" not in caller, (
+        "a caller named the number; no derivation happened and no ask preceded it")
     caller_row = row_for(caller)
     cold_row = row_for(cold)
     assert cold_row["budget_origin"] == "fallback"
@@ -3015,6 +3043,10 @@ def test_a_capped_probe_budget_names_the_grant_and_the_clamp_on_the_row(tmp_path
         "the third branch is named too: a caller-supplied budget is neither a measurement "
         "nor a default, and on the row those three readings used to be one absence")
     assert "budget_clamped" not in caller_row, caller_row
+    assert "budget_derived" not in caller_row and "budget_derived" not in cold_row, (
+        "the projection invents nothing: a report with no derivation has no ask to put on "
+        "the row, and a `budget_derived: null` would be exactly the placeholder this row "
+        "has kept out since #5013")
     assert cold_row["budget_source"].startswith("fallback"), (
         "#2383's key is untouched: the origin is added beside it, not instead of it")
     assert "budget_clamped" not in cold_row, (

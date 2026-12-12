@@ -1067,10 +1067,10 @@ BASELINE_DRAWS = 2
 #: tests lock from winning the slot to its `finally`, and the gate's own `tests` rung
 #: queues behind it up to `Gate.SERIAL_MAX_WAIT` (`gate.py:1349`, 2400.0 s), so a
 #: derivation with no ceiling would be an open-ended hold on every gate on the box,
-#: decided by whatever the last slow run happened to cost. 900 s is three of the
-#: slowest parallel draws ever rowed (292.6 s, 2026-10-06T17:57:25Z) and still well
-#: inside the queue the rung already tolerates.
-PROBE_BUDGET_CEILING_S = 900.0
+#: decided by whatever the last slow run cost. 900.0 s was three of the slowest
+#: parallel draws ever rowed (292.6 s); #5121 raises it to 1200.0 s because the worst
+#: land measured post-#5009 needs 895.7 + 111 + 135 s, and 2400.0 s caps it at the rung.
+PROBE_BUDGET_CEILING_S = 1200.0
 
 #: The floor for a budget derived from the PARALLEL side alone (#3718), and the reason
 #: the fallback below cannot simply be widened. A ledger that measured a parallel draw
@@ -1418,7 +1418,8 @@ def probe_budget_detail(explicit: float | None = None,
                 # Strictly greater: a derivation that lands exactly on the ceiling was
                 # not cut down by it, and a marker that fires either way would make the
                 # figure it exists to distinguish unreadable again.
-                "clamped": derived > PROBE_BUDGET_CEILING_S}
+                "clamped": derived > PROBE_BUDGET_CEILING_S,
+                "derived_s": derived}
     derived = float(parallel) + (PROPOSED_DRAWS + BASELINE_DRAWS) * float(serial)
     budget = min(max(derived, float(PROBE_TIMEOUT_SECONDS)), PROBE_BUDGET_CEILING_S)
     return {"budget": budget,
@@ -1428,8 +1429,9 @@ def probe_budget_detail(explicit: float | None = None,
                        f"capped at {PROBE_BUDGET_CEILING_S:.0f}s"),
             "origin": "derived",
             # Strictly greater, as on the parallel-only branch above: the marker means
-            # "the ceiling cost us seconds", not "the figure is 900.0".
-            "clamped": derived > PROBE_BUDGET_CEILING_S}
+            # "the ceiling cost us seconds", not "the figure is the ceiling".
+            "clamped": derived > PROBE_BUDGET_CEILING_S,
+            "derived_s": derived}
 
 
 def probe_budget(explicit: float | None = None,
@@ -1639,6 +1641,14 @@ def agreement(*, paths: list[str], ack: list[str] | None = None,
                     # row written by this code its absence is the statement "the grant was
                     # not cut down" and never a placeholder.
                     "budget_origin": budget_detail["origin"]}
+    if budget_detail.get("derived_s") is not None:
+        # #5121 clause 3: the ASK, beside the grant. `budget` above is what the probe ran
+        # on, so every clamped row said "900.0" while the measurement that produced it had
+        # asked for ~3,600 s — the reason 24 lands could read `skipped` with nothing on the
+        # row to show that the cap, not the scope, was what silenced the probe. Absent
+        # unless a derivation actually happened: a `caller` or `fallback` grant has no
+        # uncapped figure to state, and the row keeps its no-placeholder rule.
+        report["budget_derived"] = round(float(budget_detail["derived_s"]), 1)
     if budget_detail["clamped"]:
         report["budget_clamped"] = True
 
@@ -1978,12 +1988,13 @@ def agreement(*, paths: list[str], ack: list[str] | None = None,
         # finished — `proposed_runs: 0`, `state: skipped`, `refuse: false`, and the vault
         # committed. That is the shape on 185 of 185 landed rows.
         #
-        # The draw after it stays FILE-scoped over every file the failures name, which is
-        # #2283's witness and is not narrowed at all — see the loop below. So the economy
-        # is not in asking a smaller question twice, it is in asking the cheap question
-        # first: a node draw over 84 ids costs a fraction of a 22-file draw, and
-        # `share()` recomputes `left()` after every run, so the file draw inherits whatever
-        # the node draw did not spend instead of a pre-cut half.
+        # The draw after it is FILE-scoped too, but over the files of the nodes that are
+        # STILL losing, not over every file the parallel run named (#5121). #2283's witness
+        # survives intact, because what is re-run is a loser's whole file — what stops being
+        # paid for is the 21 files whose nodes the node draw had already cleared. The cheap
+        # question still comes first, and now the second question is cheap as well: a node
+        # draw over 84 ids costs a fraction of a 22-file draw, and `share()` recomputes
+        # `left()` after every run, so what is left goes to a draw that can finish.
         #
         # A failure set whose ids carry no `::` part — the gate's `_failed_node_ids` also
         # emits bare `ERROR tests/test_x.py` lines for a file that will not collect — is
@@ -2036,7 +2047,15 @@ def agreement(*, paths: list[str], ack: list[str] | None = None,
             # `flake_only_failures`/`parallel_only_failures`, never as a disagreement. With
             # one draw configured there would be no cheap node draw at all, which is why
             # the condition is "the first draw" rather than "every draw".
-            targets = retry_nodes if (node_scoped and not draws) else retry_files
+            #
+            # After the first draw the file scope narrows to the files of the nodes still
+            # standing (#5121 clause 1): a node the node draw cleared has no live claim on
+            # this land, and re-running its whole file is what a 22-file draw paid for to
+            # answer nothing. A draw that reported no failures at all has nothing to narrow
+            # to, so the old whole-set scope stands and #2283's witness is unshortened.
+            targets = (retry_nodes if (node_scoped and not draws)
+                       else (_failing_files(draws[-1]["failed"]) or retry_files)
+                       if node_scoped else retry_files)
             draws.append(_run_selection(interp, tree, targets, proposed_vault,
                                         probe_data, mark_expr or mark, room, 1))
             # No break on `ran: 0` any more, and #2521 is why the old rule came off.
@@ -2098,8 +2117,18 @@ def agreement(*, paths: list[str], ack: list[str] | None = None,
             # a node the serial re-ask also lost is still a failure this land is
             # committing over, and the whole reason a second draw exists is that the
             # first one could not settle it alone.
+            #
+            # But the draw that DID complete adjudicated something, and #5121 says the row
+            # has to record that instead of the nothing: `skipped` was the state on all 24
+            # probe-bearing lands since 2026-12-08 even though every one of them had a
+            # candidate run and a node draw that came back with names. `checked` here is
+            # not a verdict on those nodes — `refuse` stays false and they go out under
+            # `unadjudicated`/`unadjudicated_count` exactly as before — it is the ledger
+            # saying a re-ask ran and what it saw. The two returns above this one are the
+            # rows where nothing ran, and they stay `skipped`.
             _name_unadjudicated(draws)
-            return done(reason=(f"only {len(completed)} of the {PROPOSED_DRAWS} draws "
+            return done(state="checked", refuse=False,
+                        reason=(f"only {len(completed)} of the {PROPOSED_DRAWS} draws "
                                 f"against the vault as proposed could run inside the "
                                 f"{budget:.0f}s probe budget ({left():.1f}s left), and "
                                 f"one draw cannot tell a flake from a disagreement, so "

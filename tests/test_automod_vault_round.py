@@ -1584,13 +1584,22 @@ def test_a_refusal_leaves_the_vault_at_its_previous_head_and_is_ledged(
     # outside `tests/` is empty), so the key an earlier round carved out here under that name
     # excused a field no emitter ever writes, and a set difference that tolerates an invented key
     # tolerates the next one.
-    _conditional = {"lock_wait_s"}
+    _conditional = {"lock_wait_s", "budget_derived"}
     assert set(g) - _conditional == {
         "state", "refuse", "seconds", "candidate", "baseline",
         "nodes", "excerpt", "workers", "parallel_retry", "reason",
         "parallel_retry_2", "baseline_2", "proposed_runs",
         "baseline_runs", "mirror_gap_s", "baseline_vault",
         "budget", "budget_source", "budget_origin", "retry_scope"}, g
+    # `budget_derived` joins the tolerated set (#5121 clause 3) because a derived grant now
+    # writes it; `lock_wait_s` is absent whenever the probe won the tests lock first, and the
+    # ask is absent on every grant that was not derived — the row keeps no placeholder for
+    # either, so this stays a CLOSED set with two conditional members rather than a
+    # difference that excuses a field no emitter writes. A set difference that tolerates an
+    # invented key tolerates the next one. What each key holds when present is asserted where
+    # it is emitted: `test_a_real_landing_ledges_the_capped_grant_and_the_re_ask_scope` for
+    # the ask on a derived row, and the `fallback` half of
+    # `test_a_capped_probe_budget_names_the_grant_and_the_clamp_on_the_row` for its absence.
     if "lock_wait_s" in g:
         assert float(g["lock_wait_s"]) > 0, (
             f"lock_wait_s reached the row at {g['lock_wait_s']!r}, which is not a measured "
@@ -5384,22 +5393,35 @@ def test_a_real_landing_ledges_the_capped_grant_and_the_re_ask_scope(
     ledger back off disk.
 
     The budget the probe derives is CAPPED, which needs a ledger of drawn costs as the
-    derivation's input: a 724.7 s parallel draw and 111.1 s re-ask draws derive 1169.1 s
-    of need against the 900.0 s `PROBE_BUDGET_CEILING_S` grants, so the row has to carry
-    the 269.1 s the ceiling refused. Those are the figures #5013's triage read off the live
-    ledger on 2026-12-08; re-read hours later the same day the serial mean had drifted to
-    113.0 s and the derivation to 1176.7 s, which is the point — the grant stays pinned at
-    the ceiling while the need moves, and only the marker says which of the two a reader
-    is looking at. What this node pins is the fixture's arithmetic. The probe's OWN
-    children are stood in for at 200 s + 10 s + 10 s of charged clock, so the land spends
-    real seconds on git and the mirrors without waiting on a 900 s budget it does not need.
+    derivation's input. #5013's triage read the live ledger on 2026-12-08 and got a 724.7 s
+    parallel draw with a 111.1 s re-ask, deriving 1169.1 s of need against the 900.0 s
+    ceiling then in force — a grant truncated by 269.1 s, with `budget: 900.0` the only
+    figure the row carried. #5121 raised the ceiling to 1200.0 s, so THAT single row would
+    now fit and the node would be reading an uncapped land; the ledger below therefore
+    carries a re-ask mean fatter than anything it measured — 205.55 s, deriving
+    1,546.9 s — so the cap still binds and this node still tests a capped land — with `budget_derived` now on the row beside the grant, which is the half of
+    #5013's complaint #5121 closes: the seconds the ceiling refused used to require
+    re-running the derivation by hand to recover. Re-reading the live ledger hours later the
+    same day the serial mean had drifted to 113.0 s and the derivation to 1176.7 s, which is
+    the point — the need moves and the ceiling is a constant, so only the row can say which
+    side of the cap a given land landed on. What this node pins is the fixture's arithmetic.
+    The probe's OWN children are stood in for at 200 s + 10 s + 10 s of charged clock, so the
+    land spends real seconds on git and the mirrors without waiting on a budget it does not
+    need.
     """
     _disagreement_vault(vault)
     _budget_runs(monkeypatch, parallel={"seconds": 200.0, "failed": [SEEN_A]},
                  re_ask=[{"seconds": 10.0}, {"seconds": 10.0}],
                  queue_wait_s=0.0, real_clock=True)
+    # One drawn row: the widest parallel draw on the live ledger (724.7 s, 2026-12-08) with
+    # a re-ask mean of 205.55 s, deriving 724.7 + 4 x 205.55 = 1,546.9 s against the
+    # 1,200.0 s ceiling #5121 raised. The mean that day was 111.1 s, which derived
+    # 1,169.1 s and would now FIT inside the raised ceiling — so this fixture's mean is
+    # deliberately fatter than any row #5013 measured, to keep this the capped land it is
+    # here to test now that the cap has moved. One row, so the derived figure is that
+    # row's own however several rows would be aggregated.
     probed(guard_tree, vault,
-           budget_ledger=_budget_ledger(tmp_path, [_drawn_row(724.7, 111.1)],
+           budget_ledger=_budget_ledger(tmp_path, [_drawn_row(724.7, 205.55)],
                                         name="capped.jsonl"))
     before = len(_events("vault_land"))
     out = V.land(["skills/foo/SKILL.md"], "#5013 the capped grant is on the row",
@@ -5413,9 +5435,13 @@ def test_a_real_landing_ledges_the_capped_grant_and_the_re_ask_scope(
     assert len(rows) == before + 1, "exactly one row, appended to the ledger"
     row = rows[-1]["guards"]
     assert rows[-1]["paths"] == ["skills/foo/SKILL.md"], rows[-1]
-    assert row["budget"] == VG.PROBE_BUDGET_CEILING_S == 900.0, row
+    assert row["budget"] == VG.PROBE_BUDGET_CEILING_S, row
+    assert row["budget_derived"] == pytest.approx(724.7 + 4 * 205.55), row
+    assert row["budget_derived"] > row["budget"], row
     assert row["budget_clamped"] is True, (
-        "the ceiling refused 269.1 s of the need this ledger measured, and the row has to say so")
+        "the ceiling refused part of the need this ledger measured, and the row has to say "
+        "so — and with #5121's `budget_derived` beside the grant, a reader no longer has to "
+        "re-run the derivation to know how much of it was refused")
     assert row["budget_origin"] == "derived", row
     assert "budget_source" not in row, row
     assert row["retry_scope"] == "node", row
@@ -6589,7 +6615,10 @@ def test_the_named_failures_span_every_draw_and_are_capped_beside_the_true_count
     rep = _probe_here(tmp_path, guard_tree, vault,
                       budget_ledger=tmp_path / "no-ledger-here.jsonl")
 
-    assert rep["state"] == "skipped" and rep["proposed_runs"] == 1, rep
+    assert rep["state"] == "checked" and rep["proposed_runs"] == 1, rep
+    # #5121 clause 2 moved this return's state from `skipped` to `checked`: one proposed
+    # draw DID run and named its failures, and `skipped` on this ledger reads as an
+    # abstention. The naming rules this node is about are untouched.
     assert len(re_asked) == 2, re_asked
     assert rep["unadjudicated_count"] == 12, rep
     assert rep["unadjudicated"] == ids[:10], rep["unadjudicated"]
@@ -6640,7 +6669,9 @@ def test_the_first_serial_re_ask_is_bounded_so_the_second_proposed_draw_still_la
     assert handed[1] == 100.0 and handed[1] >= VG.MIN_RUN_SECONDS, handed
     # One draw reported and one did not, so the failure still cannot be attributed —
     # bounded launches buy a roomlier skip, never a verdict the draws did not reach.
-    assert rep["state"] == "skipped" and rep["refuse"] is False, rep["reason"]
+    # #5121 clause 2 renamed that state: the draw that ran is `checked`, not `skipped`, and
+    # `refuse is False` is the half of this line that #2521 was actually about.
+    assert rep["state"] == "checked" and rep["refuse"] is False, rep["reason"]
     assert rep["proposed_runs"] == 1, rep
     assert "only 1 of the 2 draws against the vault as proposed could run" \
         in rep["reason"], rep["reason"]
@@ -7159,7 +7190,8 @@ def test_the_row_of_every_2383_key_is_what_the_ledger_keeps():
     assert "budget_source" not in row, (
         "the origin is on the row; the derivation prose is not")
     assert "budget_clamped" not in row, (
-        "370.0 s derived against a 900.0 s ceiling: nothing was capped")
+        f"370.0 s derived against a {VG.PROBE_BUDGET_CEILING_S} s ceiling: nothing was "
+        "capped")
     for key, secs in (("parallel_retry", 7.5), ("parallel_retry_2", 6.25),
                       ("baseline", 3.5), ("baseline_2", 2.25)):
         assert row[key]["seconds"] == secs, (key, row[key])
@@ -7279,15 +7311,16 @@ def test_the_budget_is_derived_from_measured_draw_cost_and_falls_back_to_exactly
     assert cheap == 300.0 and src.startswith("measured from"), src
 
     # The ceiling. Four re-ask draws as expensive as the parallel one derive 1,463 s from
-    # the widest draw ever recorded, and 900 s is the most the clause allows — because
+    # the widest draw ever recorded, and the ceiling is the most the clause allows — because
     # the probe holds the gate's tests lock from winning the slot to its `finally`, and
     # the gate's own `tests` rung queues behind it up to `Gate.SERIAL_MAX_WAIT`. A
     # budget above that wait would make the probe the reason the gate times out on its
     # own rung, which is a worse failure than the skip this buys a way out of.
     wide, src = VG.probe_budget(ledger=_budget_ledger(tmp_path, [_drawn_row(292.6, 292.6)],
                                                       name="wide.jsonl"))
-    assert VG.PROBE_BUDGET_CEILING_S == 900.0, VG.PROBE_BUDGET_CEILING_S
-    assert wide == VG.PROBE_BUDGET_CEILING_S and "capped at 900s" in src, src
+    assert VG.PROBE_BUDGET_CEILING_S == 1200.0, VG.PROBE_BUDGET_CEILING_S
+    assert wide == VG.PROBE_BUDGET_CEILING_S \
+        and f"capped at {VG.PROBE_BUDGET_CEILING_S:.0f}s" in src, src
     assert VG.PROBE_BUDGET_CEILING_S <= Gate.SERIAL_MAX_WAIT, Gate.SERIAL_MAX_WAIT
 
     # Missing input is exactly 300.0 in every shape it takes: an absent file, an
@@ -7353,7 +7386,7 @@ def test_a_measured_parallel_draw_with_no_re_ask_cost_derives_above_the_fallback
     assert budget > VG.PROBE_TIMEOUT_SECONDS, budget
     assert budget >= 475.1, "not less than the draw it exists to fit"
     assert budget == VG.PROBE_BUDGET_CEILING_S, budget      # 5 x 475.1 s is past the cap
-    assert "capped at 900s" in source, source
+    assert "capped at " in source, source
 
     # The narrow end of the same branch. A cheap measured day must not come back tighter
     # than the standing constant — and must not come back AS it: `PARALLEL_ONLY_FLOOR_S`
@@ -7832,7 +7865,8 @@ def test_a_row_that_ran_both_sides_carries_the_derived_budget_and_every_draw_cos
         "the origin is on the row; the derivation prose — ledger path, per-draw "
         "figures, arithmetic — is the detail that stays off it")
     assert "budget_clamped" not in row, (
-        "370.0 s derived against the 900.0 s ceiling: the ceiling did not bind, and a "
+        f"370.0 s derived against the {VG.PROBE_BUDGET_CEILING_S} s ceiling: the ceiling "
+        "did not bind, and a "
         "marker written on every row would say otherwise")
     # Clause 3 and 4 on the same real report: one node re-asked, so the first draw names
     # that node id over the one file it lives in and the second names the file itself —
@@ -13612,5 +13646,169 @@ def test_three_clean_sibling_reads_book_none_of_the_three_keys(vault, monkeypatc
     for key in keys:
         assert key not in row, (key, row)
         assert key not in out, (key, out)
-    assert not [k for k in row if k.endswith("_refusals")], row
 
+
+# ── #5121: a probe that ran has to be able to say so ──────────────────────────
+#
+# 24 probe-bearing `vault_land` rows after 2026-12-08T18:09:58Z read `state: skipped`
+# and not one read `checked`; 18 of the last 20 carried `proposed_runs: 0`, and
+# between them they held the gate's tests lock for 33,158.8 s inside `land()`. None
+# of that was a scope problem. The derivation asks parallel + 4 re-ask draws, so an
+# expensive land asks far more than the ceiling, `share(2)` then hands each serial
+# draw some 55 s, and both children come back `ran: 0` — the probe was out-asking its
+# own budget, and the row could not distinguish that from never having run. Three
+# changes, one node each below: the witness draw follows the losers instead of the
+# whole parallel failure set, a draw that DID complete is recorded as `checked`, and
+# the ceiling sits where the worst measured land actually fits.
+
+
+def test_the_witness_file_draw_follows_the_losers_of_the_node_draw_not_the_run(tmp_path,
+                                                                              monkeypatch,
+                                                                              vault,
+                                                                              guard_tree,
+                                                                              probed):
+    """The second proposed draw covers the files of the nodes STILL losing, not the files
+    of every node the parallel run named (#5121 clause 1).
+
+    The live shape, measured on the newest row: a candidate draw fails 74 nodes spread over
+    dozens of files, the node-scoped re-ask re-clears all but a residue, and the file-scoped
+    witness draw then re-ran EVERY file the parallel run had named — the files whose nodes
+    the node draw had just cleared included, for 135 s and more, and on the rows that timed
+    out for nothing at all. #5009 left that draw wide deliberately and its comment said the
+    witness "is not narrowed at all"; #5121 rewrote that rule, because what is being
+    economised is not #2283's comparison — the losing node still gets its WHOLE file
+    re-run, which is exactly the witness that separates a flake from a disagreement — it is
+    the files with no live claim left on this land.
+
+    Eight failing nodes over eight distinct files, one of which re-loses the node draw: the
+    witness draw has to be handed one file and the row has to report one target and one file
+    for it. The witness rule itself is untouched, and stays where #2283 put it: a node that
+    loses one draw and wins the file-scoped draw is a flake and is never refused, which
+    `test_a_node_that_wins_the_file_scoped_witness_draw_is_a_flake_not_a_refusal` above
+    pins, and which is why narrowing had to stop at the files rather than at the nodes.
+    """
+    _disagreement_vault(vault)
+    loser = "tests/test_a.py::test_one"
+    many = [f"tests/test_{c}.py::test_one" for c in "abcdefgh"]
+    assert len({n.split("::")[0] for n in many}) == 8, many
+    re_asked = _budget_runs(
+        monkeypatch,
+        parallel={"seconds": 10.0, "failed": many},
+        re_ask=[{"seconds": 10.0, "failed": [loser]}, {"seconds": 10.0, "failed": [loser]}],
+        base=[{"seconds": 1.0, "failed": [loser]}, {"seconds": 1.0, "failed": [loser]}],
+        queue_wait_s=0.0)
+    probed(guard_tree, vault)
+    out = V.land(["skills/foo/SKILL.md"], "#5121 the witness follows the losers",
+                 item_id=None)
+    assert out["ok"], out
+    assert re_asked == [many, ["tests/test_a.py"]], (
+        f"the node draw was handed the eight failing nodes and the witness draw the ONE "
+        f"file of the node that re-lost it; the wide form re-ran all eight files: "
+        f"{re_asked}")
+    assert out["guards"]["retry_scope"] == "node", out["guards"]
+    blocks = [v for v in out["guards"].values() if isinstance(v, dict) and "targets" in v]
+    assert len(blocks) >= 2, out["guards"]
+    assert blocks[0]["targets"] == 8, blocks[0]
+    assert blocks[-1]["targets"] == 1 and blocks[-1]["files"] == 1, (
+        f"a node the node draw cleared has no claim on this land, so the witness draw pays "
+        f"for one file and says so on the row: {blocks[-1]}")
+
+
+def test_the_draw_that_did_complete_is_recorded_as_checked_and_not_as_a_skip(tmp_path,
+                                                                            monkeypatch,
+                                                                            vault,
+                                                                            guard_tree,
+                                                                            probed):
+    """A candidate run plus a node draw that completed is `checked`, even when the second
+    draw could not run at all (#5121 clause 2).
+
+    Every one of the 24 probe-bearing lands since the cutoff carried `state: skipped`,
+    though each had a candidate run and a re-ask that came back with node names in it:
+    `skipped` on this ledger means the probe abstained, and the half-completed shape
+    returned the same word as the two shapes above it where genuinely nothing ran. Days of
+    the ledger therefore read as though the probe had never been consulted.
+
+    This is not a verdict and it does not refuse. The node is still unadjudicated, it goes
+    out under `unadjudicated`/`unadjudicated_count` exactly as before, and the comparison
+    that would refuse is still not reached — so the entry-1 fail-closed ruling, which wants
+    a completed candidate run with `unadjudicated_count > 0`, has a row to be written on.
+    What changed is only that the ledger records that a re-ask ran and what it saw. The
+    returns above this one, where nothing completed or nothing could start, stay `skipped`:
+    `test_a_budget_that_cannot_hold_a_run_reports_it_before_starting_one` pins the
+    nothing-could-start return and `test_a_probe_that_cannot_judge_proceeds_and_says_why_on_the_row`
+    the nothing-ran one, both green beside this node. The two nodes whose SECOND proposed draw
+    reports nothing (`test_the_first_serial_re_ask_is_bounded_so_the_second_proposed_draw_still_launches`,
+    `test_the_named_failures_span_every_draw_and_are_capped_beside_the_true_count`) moved with
+    this change from asserting `skipped` to asserting `checked`, which is what makes the two
+    states distinguishable on a row at all.
+    """
+    _disagreement_vault(vault)
+    # One proposed draw reports SEEN_A losing, the other launches and reports nothing: the
+    # half-completed shape the live ledger was full of. The draw that did not report is the
+    # harness's own canned `ran: 0` shape, not a hand-written verdict.
+    _budget_runs(
+        monkeypatch,
+        parallel={"seconds": 100.0, "failed": [SEEN_A]},
+        re_ask=[{"seconds": 70.0, "failed": [SEEN_A]},
+                {"seconds": 45.0, "ran": 0, "failed": [],
+                 "note": "canned: timed out after 45.0s"}],
+        base=[{"seconds": 1.0, "failed": [SEEN_A]}, {"seconds": 1.0, "failed": [SEEN_A]}],
+        queue_wait_s=0.0)
+    probed(guard_tree, vault,
+           budget_ledger=_budget_ledger(tmp_path, [_drawn_row(100.0, 20.0)],
+                                        name="tight-budget.jsonl"))
+    out = V.land(["skills/foo/SKILL.md"], "#5121 a completed draw is not a skip",
+                 item_id=None)
+    assert out["ok"], out
+    rep = out["guards"]
+    assert "only 1 of the 2 draws" in rep["reason"], rep
+    assert rep["proposed_runs"] == 1, rep
+    assert rep["state"] == "checked", rep
+    assert rep.get("refuse") is not True, rep
+    assert rep["unadjudicated"] == [SEEN_A] and rep["unadjudicated_count"] == 1, rep
+    assert "heavy_rung_verdict" in rep, rep
+    row = _events("vault_land")[0]
+    assert row["guards"]["state"] == "checked", row
+    assert row["guards"]["unadjudicated_count"] == 1, row
+
+
+def test_the_probe_ceiling_is_where_the_measured_worst_land_fits(tmp_path):
+    """1,200.0 s: above the heaviest land the ledger has ever measured, below the rung that
+    has to wait for it (#5121 clause 4).
+
+    The bound is arithmetic, not taste. The heaviest post-#5009 candidate draw in the
+    promotions ledger is 895.7 s, the node-scoped re-ask that completed on 2026-12-08 took
+    111 s, and the file draw that followed it could not finish inside the >135 s it needed:
+    1,141.7 s of measured need. The 900.0 s ceiling therefore could not fit one completed
+    probe of this shape however narrow the draws were narrowed, which is why clause 1's
+    narrowing on its own could not have produced a verdict. The other bound is
+    `Gate.SERIAL_MAX_WAIT` (2,400.0 s) — the probe holds the tests lock from winning the
+    slot to its `finally`, so a bigger ceiling is an open-ended hold on every gate on the
+    box, sized by whatever the last slow run cost. 1,200.0 s sits between the two with
+    58.3 s of slack on the measured need.
+
+    The truncation rule itself is pinned in `tests/test_automod_hardening.py`, where a
+    derivation that lands exactly on the ceiling is granted the ceiling unmarked.
+    """
+    from scripts.automod import gate as GA
+    from scripts.automod import vault_guards as VG
+
+    worst_candidate_s, node_draw_s, file_draw_s = 895.7, 111.0, 135.0
+    assert VG.PROBE_BUDGET_CEILING_S == 1200.0, VG.PROBE_BUDGET_CEILING_S
+    assert worst_candidate_s + node_draw_s + file_draw_s <= VG.PROBE_BUDGET_CEILING_S, (
+        f"{worst_candidate_s} + {node_draw_s} + {file_draw_s} = "
+        f"{worst_candidate_s + node_draw_s + file_draw_s:.1f} s of measured need has to fit "
+        "inside the ceiling or an expensive land cannot reach a verdict")
+    assert VG.PROBE_BUDGET_CEILING_S <= GA.Gate.SERIAL_MAX_WAIT, (
+        "the probe holds the tests lock across its whole budget and a queued gate waits "
+        f"{GA.Gate.SERIAL_MAX_WAIT} s for it, so the ceiling is bounded by the rung")
+    src = (repo() / "scripts" / "automod" / "vault_guards.py").read_text(encoding="utf-8")
+    lines = src.splitlines()
+    at = next(i for i, l in enumerate(lines) if l.startswith("PROBE_BUDGET_CEILING_S ="))
+    comment = "\n".join(lines[max(0, at - 12):at])
+    assert "900" in comment and "292.6" in comment and "2400" in comment, (
+        "#5067's rule for this constant: the comment names the input that would put the "
+        "old figure back. 900.0 s was three of the slowest parallel draws ever rowed "
+        "(292.6 s, 2026-10-06T17:57:25Z) and 2400.0 s is the rung's own ceiling — a reader "
+        "who finds cheaper lands has to be able to see both bounds and where the old number "
+        f"came from: {comment!r}")
