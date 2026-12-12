@@ -2025,6 +2025,39 @@ DIRECTION_PASSTHROUGH_COLUMNS = ("confidence", "provenance", "source_doc",
 DIRECTION_DENY_FIELDS = ("source", "target", "id", "origin", "type", "expired_at",
                          "expired_reason", "superseded_edge_id", "created_at")
 
+
+def count_direction_fix_expired_edges() -> Optional[int]:
+    """How many ``origin='conversation'`` rows the #4914 correction expired.
+
+    ``retype`` moves a corrected pair to a NEW row and leaves the original behind
+    expired with ``DIRECTION_FIX_REASON``, while the approving proposal row keeps
+    its single ``edge_id`` — so the expired original is a store row that is never
+    stamped and never deleted. ``count_store_conversation_edges()`` counts it on
+    purpose (#1584), which left the file-vs-store comparison permanently unequal:
+    six consecutive #51 nights printed the #3364 line over a gap of nothing but
+    these rows, and two of those reports attributed a stamp clobber that had not
+    happened. This is the count that comparison sets aside.
+
+    Counted BY REASON, never as a stored number: ``--fix-directions`` is a manual
+    flag and every run leaves its flipped originals in the store, so the class
+    only grows — the gap the line printed was 8 on 2026-12-07 and 9 from
+    2026-12-08 onward, and grows again at the next correction.
+
+    Returns ``None`` when the store is unreachable, for the same reason as
+    ``count_store_conversation_edges()``: an unknown here must not read as "zero
+    set aside", which is the exact shape that re-opens the false divergence.
+    """
+    from app.kg_store import StoreUnavailable, store
+    try:
+        st = store()
+    except StoreUnavailable:
+        return None
+    return int(st._query(
+        "SELECT count(*) AS n FROM edges WHERE origin=? "
+        "AND expired_at IS NOT NULL AND expired_reason=?",
+        (EDGE_ORIGIN, DIRECTION_FIX_REASON))[0]["n"])
+
+
 # ── The content-date fallback (#4922) ────────────────────────────────────────
 #
 # `orient_relation` decides a date-directed pair by its PATH dates or not at all,
@@ -2780,7 +2813,27 @@ def cmd_approve(band: bool = False, band_cap: int = BAND_DEFAULT_CAP):
     else:
         print("Approval stamps in the file (approved rows carrying an edge_id): "
               f"{stamped}")
-    if stamped is not None and in_store is not None and stamped != in_store:
+    # The #4914 originals are compared away before the two sides are weighed, and
+    # only they are: a row the direction correction expired is a store row that can
+    # never carry a stamp, so comparing it made the line below fire every night on a
+    # standing gap (#5130). The exclusion is keyed on `expired_reason`, so an expired
+    # row of any OTHER reason — a band row whose stamp moved, say — still trips it.
+    # Both numbers above stay raw: `Conversation edges in the store: N` is the #1584
+    # edge-loss tripwire and reads expired rows deliberately, and the set-aside is
+    # printed rather than folded in silently, so the printed pair stays reconcilable.
+    direction_fix = (count_direction_fix_expired_edges()
+                     if in_store is not None else None)
+    comparable = in_store if not direction_fix else in_store - direction_fix
+    if direction_fix:
+        reconciled = (f"{in_store} - {direction_fix} = {comparable} store row(s)")
+        if stamped is not None:
+            reconciled += f" against {stamped} file stamp(s)"
+        print(f"  [file-vs-store] {direction_fix} {EDGE_ORIGIN}-origin row(s) "
+              f"expired as {DIRECTION_FIX_REASON} are set aside from the "
+              f"comparison: {reconciled}. The flip moved the pair to a corrected "
+              f"row and left the original expired, and the approving proposal "
+              f"carries one edge_id, so the original is never stamped.")
+    if stamped is not None and comparable is not None and stamped != comparable:
         # Both numbers in the line, because the gap alone is the wrong statement:
         # the store count covers every row this job ever wrote, expired band edges
         # included and rows whose proposal has since been deduped out of the file,

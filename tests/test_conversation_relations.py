@@ -3513,6 +3513,182 @@ def test_the_approve_run_reports_the_stamps_its_own_save_left_against_the_store(
         "the file itself does not hold the count the line printed")
 
 
+def _stamped_proposal(cr, source, target, edge_id, typ="supersedes"):
+    """An approved proposal row carrying an `edge_id` — the state a landed pair is
+    left in, and the only thing `count_file_approval_stamps` counts."""
+    return _aged_proposal(cr, source=source, target=target, type=typ,
+                          status="approved", edge_id=int(edge_id),
+                          classification_source="llm", confidence=0.95)
+
+
+def _stale_supersedes_row(store, cr, source, target):
+    """A `supersedes` row that landed pointing from the OLDER document.
+
+    That is the state that existed before #4914 fixed the emit path, and the only
+    input `cmd_fix_directions` acts on, so the correction in the tests below is the
+    real command rather than a hand-made expired row. `source` must carry the
+    earlier date: `orient_relation` reads the dates out of the paths."""
+    edge_id = int(store.edges.add(
+        {"source": source, "target": target, "type": "supersedes",
+         "provenance": "INFERRED", "confidence": 0.95}, origin=cr.EDGE_ORIGIN))
+    assert edge_id > 0
+    return edge_id
+
+
+def test_direction_fix_expired_rows_do_not_open_a_file_vs_store_divergence(
+        store, cr, tmp_path, monkeypatch, capsys):
+    """Clauses 1 and 4: a row the #4914 direction correction expired is not a
+    disagreement, and the report says what it set aside.
+
+    `retype` moves a corrected pair to a new row and leaves the original behind
+    expired with `DIRECTION_FIX_REASON`, while the approving proposal keeps its one
+    `edge_id` — so the original is a store row that can never be stamped and never
+    leaves. Counting it against the file made the #3364 line fire every night on a
+    standing gap of 8 then 9, and two #51 reports read that permanent red as a stamp
+    clobber that had not happened. Two corrections are built rather than one: the
+    class grows with every `--fix-directions` run, so a set-aside that happened to
+    match a single row would pass this test and still fire nightly.
+    """
+    pair_one = ("knowledge/2026-01-01-old.md", "knowledge/2026-11-27-new.md")
+    pair_two = ("knowledge/2026-02-01-earlier.md", "knowledge/2026-11-27-newer.md")
+    originals = [_stale_supersedes_row(store, cr, *pair_one),
+                 _stale_supersedes_row(store, cr, *pair_two)]
+    props = _approve_world(cr, tmp_path, monkeypatch, [
+        _stamped_proposal(cr, pair_one[0], pair_one[1], originals[0]),
+        _stamped_proposal(cr, pair_two[0], pair_two[1], originals[1])])
+    capsys.readouterr()
+
+    cr.cmd_approve()
+    out = capsys.readouterr().out
+    assert "DIVERGENCE" not in out, (
+        "one stamped row per store row is the clean state:\n" + out)
+
+    cr.cmd_fix_directions()
+    capsys.readouterr()
+    for edge_id in originals:
+        row = dict(store.edges.by_id(edge_id))
+        assert row["expired_at"], f"the correction did not expire row {edge_id}"
+        assert row["expired_reason"] == cr.DIRECTION_FIX_REASON, row["expired_reason"]
+
+    # Two live corrected rows, two expired originals, two file stamps: the raw
+    # store count is 4 and the file holds 2, so the bare comparison still fires.
+    cr.cmd_approve()
+    out = capsys.readouterr().out
+    assert "DIVERGENCE" not in out, (
+        "the direction-fix originals were compared against the file again:\n" + out)
+    assert "Conversation edges in the store: 4" in out, (
+        "the store read-back must stay raw while the comparison is narrowed:\n" + out)
+    assert ("Approval stamps in the file (approved rows carrying an edge_id): 2"
+            in out), out
+    assert (f"2 {cr.EDGE_ORIGIN}-origin row(s) expired as {cr.DIRECTION_FIX_REASON} "
+            f"are set aside from the comparison: 4 - 2 = 2 store row(s) against 2 "
+            f"file stamp(s)") in out, (
+        "the run set rows aside silently: the reader has to be able to reconcile "
+        "the two printed numbers from the report alone:\n" + out)
+    assert sum(1 for r in json.loads(props.read_text())["proposals"]
+               if r.get("edge_id")) == 2, (
+        "the file itself does not hold the stamp count the line printed")
+
+
+def test_any_other_cause_still_prints_the_file_vs_store_divergence_line(
+        store, cr, tmp_path, monkeypatch, capsys):
+    """Clause 2: the set-aside is keyed on one reason, so every other cause of a
+    disagreement still prints the line, naming both counts.
+
+    The shape that has to survive is an expired row of a DIFFERENT reason — a band
+    edge whose stamp moved is exactly that — because a set-aside written on
+    "expired" rather than on `DIRECTION_FIX_REASON` would swallow it and re-open the
+    blind spot with a wider one. A live row with no stamp is the #3364 shape the
+    line was written for, checked here with a direction-fix original already in the
+    store, so the clause is pinned through the new branch rather than around it.
+    """
+    pair = ("knowledge/2026-01-01-old.md", "knowledge/2026-11-27-new.md")
+    original = _stale_supersedes_row(store, cr, *pair)
+    _approve_world(cr, tmp_path, monkeypatch,
+                   [_stamped_proposal(cr, pair[0], pair[1], original)])
+    cr.cmd_fix_directions()
+    capsys.readouterr()
+    cr.cmd_approve()
+    out = capsys.readouterr().out
+    assert "DIVERGENCE" not in out, (
+        f"the direction-fix baseline itself diverged:\n{out}")
+
+    # (a) an expired row whose reason is the band's TTL, with no stamp behind it.
+    band_edge = int(store.edges.add(
+        {"source": "knowledge/band-a.md", "target": "knowledge/band-b.md",
+         "type": "related_to", "provenance": "INFERRED", "confidence": 0.78},
+        origin=cr.EDGE_ORIGIN))
+    assert store.edges.expire(band_edge, cr.BAND_EXPIRY_REASON)
+    cr.cmd_approve()
+    out = capsys.readouterr().out
+    assert "DIVERGENCE" in out, (
+        "an expired row of another reason was set aside with the direction-fix "
+        "rows:\n" + out)
+    assert "the proposals file holds 1 approved row(s) carrying an edge_id" in out
+    assert "the store holds 3 conversation-origin edges" in out, (
+        "the divergence line names one side only; both numbers are what makes it "
+        "checkable: " + out)
+
+    # (b) plus a LIVE row no approval authorises: the #3364 shape.
+    assert store.edges.add({"source": "knowledge/lost.md",
+                            "target": "knowledge/gone.md", "type": "related_to",
+                            "provenance": "INFERRED", "confidence": 0.95},
+                           origin=cr.EDGE_ORIGIN) > 0
+    cr.cmd_approve()
+    out = capsys.readouterr().out
+    assert "DIVERGENCE" in out, (
+        "a live store row with no stamp stopped being a divergence:\n" + out)
+    assert "the proposals file holds 1 approved row(s) carrying an edge_id" in out
+    assert "the store holds 4 conversation-origin edges" in out, (
+        "the divergence line names one side only; both numbers are what makes it "
+        "checkable: " + out)
+
+
+def test_the_store_read_back_counts_expired_rows_the_divergence_comparison_sets_aside(
+        store, cr, tmp_path, monkeypatch, capsys):
+    """Clause 3: narrowing the comparison leaves `Conversation edges in the store:
+    N` and `count_store_conversation_edges()` counting every row of this origin,
+    expired included.
+
+    That number is #1584's and #1664's edge-loss tripwire, and its docstring says
+    the raw total is deliberate — a rebuild `swap` that quarantines the store shows
+    up here as a drop. Folding the exclusion into the counter would have made the
+    night that loses rows look like a smaller, healthier store, so the exclusion
+    lives only where the file is weighed against the store. The world is the live
+    arithmetic in miniature — one corrected pair, one band row that keeps its stamp
+    — the shape in which 1,347 live + 10 band + 9 originals balanced exactly.
+    """
+    pair = ("knowledge/2026-01-01-old.md", "knowledge/2026-11-27-new.md")
+    original = _stale_supersedes_row(store, cr, *pair)
+    band_edge = int(store.edges.add(
+        {"source": "knowledge/band-a.md", "target": "knowledge/band-b.md",
+         "type": "related_to", "provenance": "INFERRED", "confidence": 0.78},
+        origin=cr.EDGE_ORIGIN))
+    assert store.edges.expire(band_edge, cr.BAND_EXPIRY_REASON)
+    _approve_world(cr, tmp_path, monkeypatch, [
+        _stamped_proposal(cr, pair[0], pair[1], original),
+        _stamped_proposal(cr, "knowledge/band-a.md", "knowledge/band-b.md",
+                          band_edge, typ="related-to")])
+    cr.cmd_fix_directions()
+    capsys.readouterr()
+
+    # 1 corrected live row + 1 expired direction-fix original + 1 expired band row.
+    assert cr.count_store_conversation_edges() == 3, (
+        "the counter stopped reporting expired rows, which is the #1584 tripwire "
+        "losing its raw total")
+    cr.cmd_approve()
+    out = capsys.readouterr().out
+    assert "Conversation edges in the store: 3" in out, (
+        "the read-back line was narrowed alongside the comparison:\n" + out)
+    assert "Approval stamps in the file (approved rows carrying an edge_id): 2" in out
+    assert "DIVERGENCE" not in out, (
+        "the balanced shape — every live row stamped, the band row keeping its "
+        f"stamp, 1 original set aside — printed a divergence anyway:\n{out}")
+    assert (f"1 {cr.EDGE_ORIGIN}-origin row(s) expired as {cr.DIRECTION_FIX_REASON} "
+            f"are set aside from the comparison: 3 - 1 = 2 store row(s) against 2 "
+            f"file stamp(s)") in out, out
+
+
 def test_a_reverse_order_copy_of_an_approved_pair_merges_into_the_one_row(
         store, cr, tmp_path, monkeypatch, capsys):
     """The merge's identity is the UNORDERED pair, which is what makes the store-side
