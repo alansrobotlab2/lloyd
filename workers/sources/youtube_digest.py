@@ -678,6 +678,126 @@ def _unexpected_vault_writes(before: set[str]) -> list[str]:
     return sorted(p for p in changed if not p.startswith(EXPECTED_VAULT_PREFIXES))
 
 
+# ── The measurement pointer a re-digest must not lose ────────────────────────
+
+#: The heading a video note carries to point at the measurement of the claim it
+#: records. The rule that a re-digest carries it across is the vault skill's, and
+#: the skill is delivered to the session as prose (`load_skill` → `build_prompt`),
+#: so nothing here noticed a rewrite that lost it — the digest turn re-emits the
+#: whole note from the transcript, and a section it does not re-emit is simply
+#: gone from a note Alan reads. This block is the mechanical half: it compares
+#: HEAD's copy with what the turn left behind and says so in the run record.
+MEASURED_HEADING = "## Measured in Lloyd"
+
+_MEASURED_RE = re.compile(r"^## Measured in Lloyd[ \t]*$", re.M)
+_RELATED_RESOURCES_RE = re.compile(r"^## Related Resources[ \t]*$", re.M)
+_OPEN_QUESTIONS_RE = re.compile(r"^## Open Questions[ \t]*$", re.M)
+
+
+def _git_head_text(note_path: Path) -> Optional[str]:
+    """HEAD's copy of this note, or None when there is nothing to preserve.
+
+    Read from HEAD and not from a pre-turn snapshot because the vault is a live
+    tree with no worktree: `git show HEAD:<rel>` is the last committed state of
+    the file, which is exactly what the turn was supposed to preserve. The route
+    is the one the automod vault guards use (`scripts/automod/vault_guards.py`
+    and `witness.py` both shell `git -C <vault> show HEAD:<path>`).
+
+    None is returned for every case where the guard has no basis to judge: the
+    note lives outside the vault root, git is unavailable, or the exit is
+    nonzero — which covers a note the vault has never committed AND one that
+    exists only as an uncommitted working-tree file. Both are fresh work, and
+    fresh work is what this guard must never fail.
+    """
+    try:
+        rel = note_path.resolve().relative_to(Path(VAULT_ROOT).resolve()).as_posix()
+    except (OSError, ValueError):
+        return None
+    try:
+        out = subprocess.run(
+            ["git", "-C", str(VAULT_ROOT), "show", f"HEAD:{rel}"],
+            capture_output=True, text=True, timeout=30, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return None if out.returncode else out.stdout
+
+
+def _heading_slot(text: str) -> Optional[tuple[int, Optional[int]]]:
+    """The (open, close) offsets of the section's slot, or None if unevaluable.
+
+    The slot is the region after the LAST `## Related Resources` up to the first
+    `## Open Questions` that follows it — the placement the skill's tail check
+    reads the section from. None means the front anchor is absent, so no position
+    in the file can be judged wrong: this guard owns the loss of the section, not
+    a note whose headings never had the conventional shape.
+    """
+    anchors = list(_RELATED_RESOURCES_RE.finditer(text))
+    if not anchors:
+        return None
+    start = anchors[-1].start()
+    following = _OPEN_QUESTIONS_RE.search(text, start)
+    return start, (following.start() if following else None)
+
+
+def _measured_placement(text: str) -> str:
+    """Where the measured section sits: 'absent', 'in_slot', or 'out_of_slot'.
+
+    The FIRST heading's position is the one judged; the two notes this guard was
+    written for carry exactly one each, and a note carrying two is a schema
+    problem owned by the knowledge-schema checks, not by a digest run.
+    """
+    m = _MEASURED_RE.search(text)
+    if m is None:
+        return "absent"
+    slot = _heading_slot(text)
+    if slot is None:
+        return "in_slot"
+    open_off, close_off = slot
+    if m.start() < open_off:
+        return "out_of_slot"
+    return "in_slot" if close_off is None or m.start() < close_off else "out_of_slot"
+
+
+def _note_text(path: Path) -> Optional[str]:
+    """The whole note, or None if it cannot be read.
+
+    Whole, not `_read_head`'s 6 KB head: the section sits below the two headings
+    it is slotted between, which on a long note is well past a head read.
+    """
+    try:
+        return path.read_text(errors="ignore")
+    except OSError:
+        return None
+
+
+def _measured_section_lost(note_path: Path) -> str:
+    """Why this rewrite lost the measurement pointer, or '' if it did not.
+
+    Both edges are read through `_measured_placement`, so the comparison is one
+    measurement taken of two texts rather than two rules that can drift. A lost
+    section is one where HEAD had the heading and the rewrite no longer has it
+    ('dropped'), or where HEAD had it in its slot and the rewrite has it somewhere
+    else ('moved'). A note whose HEAD copy never carried the heading, or carried it
+    out of slot already, has nothing here to take from it — the guard preserves the
+    state HEAD attests to, it does not enforce the convention retroactively.
+    """
+    head = _git_head_text(note_path)
+    if head is None:
+        return ""
+    head_placement = _measured_placement(head)
+    if head_placement == "absent":
+        return ""
+    disk = _note_text(note_path)
+    if disk is None:
+        return ""
+    disk_placement = _measured_placement(disk)
+    if disk_placement == "absent":
+        return "dropped"
+    if head_placement == "in_slot" and disk_placement == "out_of_slot":
+        return "moved"
+    return ""
+
+
 # ── The script ───────────────────────────────────────────────────────────────
 
 
@@ -1227,6 +1347,37 @@ async def execute(item: QueueItem) -> dict[str, Any]:
                          "stop_reason": stop_reason,
                          "empty_response": not text.strip(),
                          "unexpected_vault_writes": unexpected, **verdict_meta}}
+
+    # 3c. The note is on disk and the turn demonstrably ran, so what is left to
+    #     check is not whether the digest happened but what it cost. A re-digest
+    #     re-emits a note it did not author, and the section it has no business
+    #     losing is the measurement pointer: the skill tells the session to carry
+    #     it across, and until now nothing mechanical noticed when it did not, so
+    #     a note Alan reads silently stopped pointing at its own measurement.
+    #
+    #     Record only. The note the turn wrote stays on disk exactly as written,
+    #     the session is not re-run, and nothing here writes anything new — the
+    #     failure goes to the script by the same `_fail` call every other failed
+    #     arm uses, and the flag rides in the run record so the loss is visible in
+    #     `runs.meta_json` and not merely in a log line. Reaching this point at all
+    #     requires `existing_note`: a fresh note has no HEAD copy to have lost
+    #     something from, and is why this sits after the branch above rather than
+    #     inside it (that one also fires for a note that is simply absent).
+    if meta.get("existing_note"):
+        lost = await asyncio.to_thread(_measured_section_lost, note_path)
+        if lost:
+            why = (f"rewrite dropped the '{MEASURED_HEADING}' section at {note_path}"
+                   if lost == "dropped" else
+                   f"rewrite moved the '{MEASURED_HEADING}' section out of its slot at {note_path}")
+            logger.warning("youtube-digest: %s %s: %s", channel, video_id, why)
+            await _fail(channel, video_id, why)
+            return {"status": "failed", "summary": f"{channel} {video_id}: {_one_line(why)}",
+                    "response": text,
+                    "meta": {**base_meta, "session_id": session_id, "note": str(note_path),
+                             "stop_reason": stop_reason,
+                             "num_turns": run.get("num_turns"),
+                             "measured_section_lost": True,
+                             "unexpected_vault_writes": unexpected, **verdict_meta}}
 
     eval_result = _eval_record(parsed, session_id)
     if eval_result.get("filed"):

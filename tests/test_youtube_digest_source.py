@@ -17,7 +17,9 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -523,6 +525,210 @@ async def test_a_kept_note_is_a_success(tmp_path, backlog, monkeypatch):
     result = await Y.execute(_item({"channel": "ai-engineer", "video_id": "abc123"}))
     assert result["status"] == "success" and "note kept" in result["summary"]
     assert json.loads(script.opt(1, "--eval-json"))["note_result"] == "kept"
+
+
+# ---------------------------------------------------------------------------
+# The measurement pointer a re-digest must not lose
+#
+# The carry-across rule is the vault skill's prose; what is pinned here is the
+# mechanical notice that a rewrite lost the section, on both edges of it. HEAD's
+# copy is not a commit a test can make in the live vault, so it is handed over as
+# the answer to the one `git show` the guard issues, and the argv is asserted: a
+# guard that read the working tree instead of HEAD would compare a file with
+# itself and pass on every loss.
+#
+# `Y.VAULT_ROOT` is patched so the note sits INSIDE a vault root at all (every
+# other node in this file writes under `tmp_path/vault`, outside it, which is why
+# they never reach the compare). The file already names a vault root — its
+# `backlog` fixture writes under `tmp_path / "obsidian"` — so it is already in
+# `scripts.automod.vault_guards.guard_selection`'s selection (measured 2026-12-12:
+# 375 files, this one among them), and these nodes add nothing to what a vault
+# land already pays for.
+# ---------------------------------------------------------------------------
+
+
+def _digest_note(*, measured: str) -> str:
+    """A note the digest turn could hand back, with the section where we want it.
+
+    `in_slot` is the shape the live video notes carry — the heading between
+    `## Related Resources` and `## Open Questions`. `absent` is a rewrite that
+    stopped emitting it; `out_of_slot` is one that emitted it after the questions,
+    which is where a re-ordered tail puts it and where the schema's tail check
+    stops reading it. Every variant clears `_note_is_real`'s floor.
+    """
+    section = ("## Measured in Lloyd\n\n"
+               "- Tool-error rate over the last 40 runs: 11.2% to 4.1% "
+               "(measured 2026-11-30 from `runs.meta_json`).\n")
+    head = ("---\nsegment: knowledge\nvideo_id: abc123\n---\n"
+            "# Second Harness\n\nIntro prose about the harness.\n\n"
+            "## Related Resources\n\n- https://github.com/acme/harness\n\n")
+    tail = ("## Open Questions\n\n- Does the second harness cut tool errors on a "
+            "cold cache?\n\nClosing prose. " + "body " * 200 + "\n")
+    if measured == "absent":
+        return head + "\n" + tail
+    if measured == "in_slot":
+        return head + section + "\n" + tail
+    return head + "\n" + tail + "\n" + section
+
+
+class _ShowResult:
+    def __init__(self, returncode: int, stdout: str):
+        self.returncode = returncode
+        self.stdout = stdout
+
+
+def _git_show(head_text: str | None, *, committed: bool = True):
+    """A `subprocess` stand-in whose `run` answers one `git show HEAD:<rel>`.
+
+    `committed=False` is the never-committed note: exit 128 and an empty stdout,
+    which is what git really answers for a path HEAD has no blob for.
+    """
+    state = {"cmds": []}
+
+    def run(cmd, *, capture_output, text, timeout, check):
+        state["cmds"].append(list(cmd))
+        if not committed:
+            return _ShowResult(128, "")
+        return _ShowResult(0, head_text or "")
+
+    return type("subprocess_stub", (), {
+        "SubprocessError": subprocess.SubprocessError,
+        "run": staticmethod(run),
+        "cmds": state["cmds"],
+    })()
+
+
+def _rewrite_turn(disk: str, *, note: Path):
+    """A digest turn that re-emits `note` with exactly `disk` bytes, and counts itself.
+
+    The count is the clause it serves: a lost section is recorded, not undone, so
+    the session launcher must still have been called exactly once when the run
+    comes back failed — a guard that re-ran the digest would show up here.
+    """
+    async def run(prompt, **kwargs):
+        run.calls += 1
+        note.parent.mkdir(parents=True, exist_ok=True)
+        note.write_text(disk)
+        return {"text": BLOCK.format(note=note).replace("FILED: #523", "FILED: none"),
+                "session_id": "20261204_youtubed_ab12", "stop_reason": "stop",
+                "num_turns": 9, "errors": [], "structured": None, "structured_error": ""}
+    run.calls = 0
+    return run
+
+
+async def _redigest(tmp_path, monkeypatch, backlog, *, head: str | None, disk: str,
+                    committed: bool = True, claims_existing: bool = True):
+    """Run one re-digest: HEAD holds `head`, the turn rewrites the note to `disk`.
+
+    The bundle claims a pre-existing note (the `--requeue` shape: `register_since`
+    re-pends a `completed` row and preserves its `existing_note`), and the note
+    path sits under a vault root so the guard's `git show HEAD:<rel>` resolves.
+    `claims_existing=False` leaves the key unset, which is a fresh note.
+    """
+    root = tmp_path / "vault"
+    note = root / "knowledge" / "youtube" / "20260904-second-harness.md"
+    meta = _meta(tmp_path, existing=str(note))
+    if not claims_existing:
+        meta["existing_note"] = None
+    git = _git_show(head, committed=committed)
+    turn = _rewrite_turn(disk, note=note)
+    script = _Script({"ok": True, "meta": meta})
+    monkeypatch.setattr(Y, "VAULT_ROOT", root)
+    monkeypatch.setattr(Y, "subprocess", git)
+    monkeypatch.setattr(Y, "_script", script)
+    monkeypatch.setattr(Y, "run_prompt_in_session", turn)
+    result = await Y.execute(_item({"channel": "ai-engineer", "video_id": "abc123"}))
+    return SimpleNamespace(result=result, script=script, git=git, turn=turn,
+                           note=note, root=root)
+
+
+async def test_a_measured_section_dropped_by_a_redigest_fails_the_run(tmp_path, monkeypatch, backlog):
+    """HEAD carries the pointer, the rewrite does not: the run is failed, and the
+    summary says which note lost it."""
+    case = await _redigest(tmp_path, monkeypatch, backlog,
+                           head=_digest_note(measured="in_slot"),
+                           disk=_digest_note(measured="absent"))
+    assert case.result["status"] == "failed"
+    assert Y.MEASURED_HEADING in case.result["summary"], "the summary names the lost heading"
+    assert str(case.note) in case.result["summary"]
+    assert "dropped" in case.result["summary"]
+    assert case.script.modes() == ["--fetch", "--fail"], "the failure rides the existing _fail call"
+    assert Y.MEASURED_HEADING in case.script.opt(1, "--reason")
+
+
+async def test_a_measured_section_moved_out_of_its_slot_fails_the_run(tmp_path, monkeypatch, backlog):
+    """A rewrite that keeps the heading but pushes it past `## Open Questions`
+    loses it just as far as the tail check is concerned, and fails the same way."""
+    case = await _redigest(tmp_path, monkeypatch, backlog,
+                           head=_digest_note(measured="in_slot"),
+                           disk=_digest_note(measured="out_of_slot"))
+    assert case.result["status"] == "failed"
+    assert Y.MEASURED_HEADING in case.result["summary"] and "slot" in case.result["summary"]
+    assert str(case.note) in case.result["summary"]
+    assert case.script.modes() == ["--fetch", "--fail"]
+
+
+async def test_a_measured_section_loss_records_the_flag_and_nothing_else(tmp_path, monkeypatch, backlog):
+    """Record only: the flag is in the run meta, the note keeps the bytes the turn
+    wrote, HEAD is read by the one route and no second session is started."""
+    disk = _digest_note(measured="absent")
+    case = await _redigest(tmp_path, monkeypatch, backlog,
+                           head=_digest_note(measured="in_slot"), disk=disk)
+    assert case.result["meta"]["measured_section_lost"] is True
+    assert case.result["meta"]["note"] == str(case.note)
+    assert case.note.read_text() == disk, "the note is left exactly as the turn wrote it"
+    assert case.turn.calls == 1, "the session is not re-run"
+    assert case.git.cmds == [["git", "-C", str(case.root), "show",
+                              "HEAD:knowledge/youtube/20260904-second-harness.md"]], \
+        "HEAD's copy, read once, through git -C <vault> show HEAD:<rel>"
+
+
+async def test_a_measured_section_carried_across_still_completes(tmp_path, monkeypatch, backlog):
+    """The compliant re-digest: the section survives in its slot, so the run
+    completes and the note is marked complete by the script as it always was."""
+    case = await _redigest(tmp_path, monkeypatch, backlog,
+                           head=_digest_note(measured="in_slot"),
+                           disk=_digest_note(measured="in_slot"))
+    assert case.result["status"] == "success"
+    assert "measured_section_lost" not in case.result["meta"]
+    assert case.script.modes() == ["--fetch", "--complete", "--eval-report"]
+
+
+async def test_a_measured_section_guard_is_inert_on_a_fresh_note(tmp_path, monkeypatch, backlog):
+    """No `existing_note` in the bundle means nothing pre-existed to lose, so the
+    guard is not entered at all — HEAD would have said 'section dropped', and the
+    run completes exactly as it did before this check existed."""
+    case = await _redigest(tmp_path, monkeypatch, backlog,
+                           head=_digest_note(measured="in_slot"),
+                           disk=_digest_note(measured="absent"),
+                           claims_existing=False)
+    assert case.result["status"] == "success"
+    assert "measured_section_lost" not in case.result["meta"]
+    assert case.git.cmds == [], "no HEAD read for a note the bundle does not claim pre-existed"
+    assert case.script.modes() == ["--fetch", "--complete", "--eval-report"]
+
+
+async def test_a_measured_section_guard_is_inert_when_head_has_no_blob(tmp_path, monkeypatch, backlog):
+    """A note HEAD has no commit for — never committed, or committed nowhere yet —
+    has no prior state to preserve, so a nonzero `git show` leaves the run alone."""
+    case = await _redigest(tmp_path, monkeypatch, backlog,
+                           head=_digest_note(measured="in_slot"),
+                           disk=_digest_note(measured="absent"),
+                           committed=False)
+    assert case.result["status"] == "success"
+    assert "measured_section_lost" not in case.result["meta"]
+    assert case.script.modes() == ["--fetch", "--complete", "--eval-report"]
+
+
+async def test_a_measured_section_guard_is_inert_when_head_never_carried_it(tmp_path, monkeypatch, backlog):
+    """A note written before the convention, re-digested without the section, is
+    not a loss this run caused: HEAD is the only thing this guard preserves."""
+    case = await _redigest(tmp_path, monkeypatch, backlog,
+                           head=_digest_note(measured="absent"),
+                           disk=_digest_note(measured="absent"))
+    assert case.result["status"] == "success"
+    assert "measured_section_lost" not in case.result["meta"]
+    assert case.script.modes() == ["--fetch", "--complete", "--eval-report"]
 
 
 # ---------------------------------------------------------------------------
