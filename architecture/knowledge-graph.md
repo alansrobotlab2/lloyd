@@ -532,8 +532,12 @@ rows either; and
 every negation, on the raw tokens as well as the content sets, since
 `_CONTAIN_STOP` deliberately holds negations out of its drop-list ("a negation is
 information") and 0 of the 443 rows with a Jaccard-1.0 candidate split across one.
-One direction only, the new fact's content inside the candidate's, and only up to
-`RESTATE_EXTRA = 1` content word of its own. A write with TWO content words is over the cap
+Two arms, ORed by `same_claim` (`agent_mcp/fact_write_gate.py:324`): the new fact's content inside the
+candidate's (`new_c ⊆ old_c`), or the candidate's inside the new fact's with at most
+`RESTATE_EXTRA = 1` content word of its own — in code, `old_c ⊆ new_c` and the write's own
+extra words within `RESTATE_EXTRA`. Forward is the extractor re-filing one sentence a word
+shorter; the reverse arm is the night that ADDS a word, which is the half the leak was made of,
+and it is why the cap is about growth and not about length. A write with TWO content words is over the cap
 and still goes to djev: `PARAPHRASE + " on every retry"`, which is what #4680's five-node
 fixture became — it was `+ " again"`, and the identity rule answers THAT shape in Python, so
 no rule can catch the leak and keep the old fixture. Where the cap sits is a chosen boundary,
@@ -547,7 +551,21 @@ that row and nothing else, and the price of 1 is the shape #4680 chose to keep:
 difference, is refused by the rule too — pinned at the function, not by the writer.
 Measured on the 09-25 holdout (`replay_k1`): fires on 12 of 400 rows, every one of them
 labelled E or S, flipping no UPDATE, so **NOOP rightness holds at 76/77** while catching 4
-restatements djev had missed; over the post-landing log it refuses 549 of 4,603 written rows.
+restatements djev had missed. Replayed over the post-landing log under the shipped two-arm rule
+at `RESTATE_EXTRA = 1`, read 2026-12-12 across the live journal and its three monthly rotations,
+every written row (`applied` is not `noop`) whose ISO `ts` is in
+[`2026-11-28`, `2026-12-04T13:13:14.610851+00:00`) and each tested against its own logged
+shortlist, the rule refuses **802 of 4,603 written rows**. At the landing's own clock instant
+`18:35` the same scan refuses **746** of the **4,139** that earlier bound returns. **549** of
+those **802** is all the forward arm (`new_c ⊆ old_c`) reaches on its own, and the reverse arm
+adds the other **253** — so 549 is the figure this page carried as the whole refusal count,
+measured before the arm that supplies those 253 shipped: added by #4842's own amend `f7faebe6f`
+and reaching HEAD inside that item's squashed landing `f05e36521`, so 549 survives here only as
+the forward-arm number it always was. It is a replay and not a log
+count, and it has to be read as one: the rule landed at `2026-12-04T13:37:34Z`, AFTER this
+window's own upper bound, so **0** of the 12,506 rows in the window carry `restated_noop` — all
+**7,903** NOOP rows in it carry djev's own `restated p=…` — and a reader who comes looking for
+refusals the gate logged in that window will find none.
 It never expires: the target is named for the log line only, and `noop` mode stamps nothing.
 `log_decision` used to skip every un-asked decision, which would have made the leak look
 fixed in a log recording none of the refusals, so `restated_noop` is now the one un-asked row

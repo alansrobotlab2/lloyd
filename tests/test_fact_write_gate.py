@@ -2547,10 +2547,57 @@ def _kg_documents() -> list:
     return [LIVE_LOG] + sorted(LIVE_LOG.parent.glob("fact-write-gate-archive-*.jsonl.gz"))
 
 
+def _kg_rows():
+    """Every row of the store and of every rotation of it, parsed, live file first.
+
+    `_kg_scan` keeps its own loop over `_kg_documents()` because the population it counts is a
+    single pass with a dozen accumulators; this iterator is for the node that re-measures ONE
+    figure against that pass, so the two agree on which bytes were read — the live journal and
+    every `fact-write-gate-archive-*.jsonl.gz` — without copying the scan's arithmetic.
+    Unparseable lines are the store's own noise and skipped, as the scan skips them, and so is
+    any line that is not an object.
+    """
+    for f in _kg_documents():
+        opener = (gzip.open if f.suffix == ".gz" else
+                  (lambda p: p.open("rt", encoding="utf-8", errors="replace")))
+        with opener(f) as fh:
+            for raw in fh:
+                try:
+                    row = json.loads(raw)
+                except ValueError:
+                    continue
+                if isinstance(row, dict):
+                    yield row
+
+
 def _kg_numset(text: str) -> set:
     """Numeric tokens the shipped rule keeps: `_ALNUM` ∩ `_DIGIT`."""
     return {tok for tok in gate._ALNUM.findall((text or "").lower())
             if gate._DIGIT.match(tok)}
+
+
+def _kg_forward_arm_hit(fact: str, cands) -> bool:
+    """Some candidate holds the write's content words: the FORWARD arm alone.
+
+    Shipped `same_claim` (agent_mcp/fact_write_gate.py:324) ORs the two arms, so no
+    shipped function answers one arm alone and the split has to be recomputed here to
+    publish it. Same guard the shipped function applies first — number and negation
+    agreement on the RAW tokens — so this is the shipped forward arm and not a looser one.
+    """
+    new_raw = frozenset(gate._ALNUM.findall((fact or "").lower()))
+    new_c = frozenset(w for w in new_raw if w not in gate._RESTATE_IGNORED)
+    if not new_c:
+        return False
+    for cand in cands or []:
+        old_raw = frozenset(gate._ALNUM.findall(str(cand.get("fact") or "").lower()))
+        old_c = frozenset(w for w in old_raw if w not in gate._RESTATE_IGNORED)
+        if not old_c:
+            continue
+        if not gate._agree_on_numbers_and_negations(new_raw, old_raw):
+            continue
+        if new_c <= old_c:
+            return True
+    return False
 
 
 def _kg_scan(keep_rows: bool = False) -> dict:
@@ -2559,17 +2606,21 @@ def _kg_scan(keep_rows: bool = False) -> dict:
     Content equality is `gate.content()` set equality against a shortlisted candidate — the
     shipped rule, not #4842's function-word list — and "written" means `applied` is not `noop`,
     the same test the section states. The 265 and the 236 are the two bound variants of the
-    UPDATE-applied-as-ADD count over the same window, derived here rather than carried.
+    UPDATE-applied-as-ADD count over the same window, derived here rather than carried, and so
+    are the refusal counts: `refusals[bound]` is `[shipped, forward, reverse_only]` written rows
+    at that bound, the shipped figure from `gate.restatement_of` itself.
     """
     global _KG_POP
     if keep_rows or _KG_POP is None:
         require_live_data(LIVE_LOG, "the fact write gate's decision log", kind="file")
         matched = written = nooped = window = num_diff = 0
+        noop_rows = restated_noop_rows = 0
         probs: list[float] = []
         high: list[tuple[float, float, str]] = []
         sym_diff: set[str] = set()
         rows: list[dict] = []
         bounds = {b: [0, 0] for b in (KG_WINDOW_LO, KG_LANDING_INSTANT)}
+        refusals = {b: [0, 0, 0] for b in bounds}
         for f in _kg_documents():
             opener = (gzip.open if f.suffix == ".gz" else
                       (lambda p: p.open("rt", encoding="utf-8", errors="replace")))
@@ -2589,6 +2640,25 @@ def _kg_scan(keep_rows: bool = False) -> dict:
                                 bounds[bound][1] += 1
                                 if row.get("verdict") == "update":
                                     bounds[bound][0] += 1
+                    if row.get("applied") == "noop":
+                        noop_rows += 1
+                        if row.get("reason") == gate.RESTATE_REASON:
+                            restated_noop_rows += 1
+                    else:
+                        # The refusal figure the section publishes, measured on EVERY written
+                        # row and not only the content-equal ones below: the reverse arm's
+                        # rows differ in content by construction, so a scan that filtered on
+                        # content equality would silently drop all 253 of them. Shipped
+                        # `restatement_of` answers the union; the arms are split by hand.
+                        cands = row.get("candidates") or []
+                        refused = (gate.restatement_of(row.get("fact") or "", cands)
+                                   is not None)
+                        forward = _kg_forward_arm_hit(row.get("fact") or "", cands)
+                        for bound in bounds:
+                            if ts >= bound:
+                                refusals[bound][0] += refused
+                                refusals[bound][1] += forward
+                                refusals[bound][2] += (refused and not forward)
                     fact = row.get("fact") or ""
                     ct = gate.content(fact)
                     if not ct:
@@ -2616,7 +2686,8 @@ def _kg_scan(keep_rows: bool = False) -> dict:
                         rows.append(row)
         pop = {"window": window, "matched": matched, "written": written, "nooped": nooped,
                "probs": probs, "high": high, "num_diff": num_diff, "sym_diff": sym_diff,
-               "bounds": bounds, "rows": rows}
+               "bounds": bounds, "refusals": refusals, "noop_rows": noop_rows,
+               "restated_noop_rows": restated_noop_rows, "rows": rows}
         if keep_rows:
             return pop
         _KG_POP = pop
@@ -2740,3 +2811,89 @@ def test_the_committed_extract_is_the_129_rows_the_section_counts():
     wm = (vault_root() / KG_EXTRACT_WITNESS).read_text(encoding="utf-8")
     assert "print(f'{matched} matches / {kept} written')" in wm
     assert "1337" in wm and "129" in wm
+
+
+def test_the_paraphrase_section_sells_the_refusals_both_shipped_arms_derive():
+    """#5146: the section's restatement-refusal figure becomes the one the shipped rule derives.
+
+    What was wrong: `architecture/knowledge-graph.md` closed the rule's own section with "over the
+    post-landing log it refuses 549 of 4,603 written rows", and no test derived either number. 549
+    is what the FORWARD arm alone (`new_c <= old_c`) returns; `same_claim` has been two arms since
+    #4842's own amend `f7faebe6f` ("the reverse arm, because the two newest leak nights ADD a
+    word"), which reached HEAD inside that item's squashed landing `f05e36521` — so the shipped
+    function (`restatement_of`, in agent_mcp/fact_write_gate.py) refuses **802** of those same **4,603**
+    written rows, 253 more, every one of them the reverse arm. The sentence's framing was wrong in
+    the same breath: the rule landed at 2026-12-04T13:37:34Z, AFTER the window's own upper bound
+    `2026-12-04T13:13:14.610851+00:00`, so it refused nothing IN that log — 0 of the 12,506 rows
+    carry `restated_noop` and all 7,903 NOOP rows carry djev's own `restated p=…` — which is why
+    the re-cut sentence says REPLAYED and a reader can no longer go hunting for rows that never
+    existed. Both bounds are re-derived here twice: once through the shared `_kg_scan` counters and
+    once through `gate.restatement_of` called directly over `_kg_rows()` — every row of the files
+    `_kg_documents()` lists, the live journal and each monthly rotation — the two agreeing. The
+    numbers stay pinnable because the window's upper bound is a timestamp in the
+    past: the live journal only gains rows ABOVE it, and rotation moves them into an archive this
+    scan also reads. If a retention sweep ever deletes an archive holding these rows the derived
+    counts fall and this node goes red, which is the honest outcome — the figure would no longer be
+    measurable, not a smaller one.
+    """
+    pop = _kg_scan()
+    sec = _kg_paraphrase_section()
+
+    # Twice the same measure, by two routes, before the page is consulted at all. The second one
+    # calls the shipped function directly — the scan's own counters must agree with it.
+    direct_written = {KG_WINDOW_LO: 0, KG_LANDING_INSTANT: 0}
+    direct_refused = {KG_WINDOW_LO: 0, KG_LANDING_INSTANT: 0}
+    for row in _kg_rows():
+        ts = row.get("ts")
+        if not isinstance(ts, str) or not (KG_WINDOW_LO <= ts < KG_WINDOW_HI):
+            continue
+        if row.get("applied") == "noop":
+            continue
+        for bound in direct_written:
+            if ts >= bound:
+                direct_written[bound] += 1
+                if gate.restatement_of(row.get("fact") or "",
+                                       row.get("candidates") or []) is not None:
+                    direct_refused[bound] += 1
+    assert direct_written == {KG_WINDOW_LO: 4603, KG_LANDING_INSTANT: 4139}, direct_written
+    assert direct_refused == {KG_WINDOW_LO: 802, KG_LANDING_INSTANT: 746}, direct_refused
+    assert {b: v[1] for b, v in pop["bounds"].items()} == direct_written, pop["bounds"]
+    assert {b: v[0] for b, v in pop["refusals"].items()} == direct_refused, pop["refusals"]
+
+    # The arm split, and the two bounds' figures the re-cut sentence has to carry. [shipped,
+    # forward, reverse-only] — the split is a partition on both bounds by construction.
+    assert pop["refusals"] == {KG_WINDOW_LO: [802, 549, 253],
+                               KG_LANDING_INSTANT: [746, 511, 235]}, pop["refusals"]
+    for bound, (shipped, forward, reverse_only) in pop["refusals"].items():
+        assert forward + reverse_only == shipped, bound
+        assert forward <= shipped and reverse_only <= shipped, bound
+    assert gate.RESTATE_EXTRA == 1, "the page states the cap; the page must state the shipped one"
+
+    # The replay claim, measured rather than asserted in prose: nothing in this window was ever
+    # refused by this rule, because the rule postdates the window.
+    assert pop["window"] == 12506 and pop["noop_rows"] == 7903, pop["window"]
+    assert pop["restated_noop_rows"] == 0, "the window predates the rule; see its landing instant"
+
+    # The retired sentence is gone: the old figure as a whole-refusal count, and the one-arm rule
+    # text that contradicted the shipped `same_claim` and the section's own boundary rows.
+    assert "refuses 549 of 4,603" not in sec
+    assert "One direction only" not in sec
+
+    # And the replacement carries THESE derived numbers, formatted as the page writes them —
+    # assembled from the measurements above, so a figure that drifts fails here rather than
+    # agreeing with a hand-typed copy of itself.
+    shipped, forward, reverse_only = pop["refusals"][KG_WINDOW_LO]
+    assert f"refuses **{shipped} of {direct_written[KG_WINDOW_LO]:,} written rows**" in sec, shipped
+    assert f"**{direct_refused[KG_LANDING_INSTANT]}**" in sec
+    assert f"**{direct_written[KG_LANDING_INSTANT]:,}**" in sec
+    assert f"**{forward}**" in sec and f"**{reverse_only}**" in sec
+    assert "`RESTATE_EXTRA = 1`" in sec and "read 2026-12-12" in sec
+    # 549 survives — named as the forward arm alone, with the reverse arm's 253 stated beside it.
+    assert "the forward arm (`new_c ⊆ old_c`) reaches on its own" in sec
+    assert "adds the other" in sec
+    # Both shipped arms are now on the page, matching `same_claim`'s two disjuncts.
+    assert "`new_c ⊆ old_c`" in sec and "`old_c ⊆ new_c`" in sec
+    # And the replay is labelled one, with its own measured evidence.
+    assert "rows in the window carry `restated_noop`" in sec
+    assert f"**{pop['noop_rows']:,}** NOOP rows" in sec
+
