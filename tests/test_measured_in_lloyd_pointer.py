@@ -282,9 +282,41 @@ def test_no_file_in_knowledge_gained_the_section_heading():
     assert offenders == [], "\n".join(offenders)
 
 
+def _residue_drift(residue: set[str]) -> str:
+    """Which way `residue` moved off `RESIDUE_CARRIERS`, in the words that fit that way.
+
+    Set equality is symmetric, so until #5124's owed-check one sentence covered both
+    directions and a heading deleted from a carrier got blamed on the date cut in
+    `_retro_fit` — a function with no part in that defect. Each branch below carries one
+    direction and the lookups belonging to it, and names none belonging to the other.
+    """
+    gone = sorted(RESIDUE_CARRIERS - residue)
+    gained = sorted(residue - RESIDUE_CARRIERS)
+    out = []
+    if gone:
+        out.append(
+            f"`{HEADING}` is no longer in a pre-convention carrier: {gone}. The heading "
+            "was deleted from that note, or the note itself was deleted or renamed — "
+            "either way the carrier set lost a member it had. Decide who did it from the "
+            "job queue first: a `runs` row whose `meta_json` names "
+            "`measured_section_lost` would say the digest rewrite dropped the section, "
+            "and since that flag has exactly one writer, no such row means the removal "
+            f"came from elsewhere — take the removing commit from vault history: "
+            f"`git -C ~/obsidian log -S{HEADING!r} -- <path>`.")
+    if gained:
+        out.append(
+            f"the pre-convention set gained {gained}, which is not one of the two #1164 "
+            "residue writes, so the date cut in `_retro_fit` exempts something else now: "
+            f"either `{CONVENTION_COMMIT}` no longer marks the commit that recorded the "
+            "convention, or a heading arrived with a backdated committer date. "
+            f"Pre-convention carriers now: {sorted(residue)}.")
+    return "\n".join(out)
+
+
 def test_the_residue_carriers_are_the_two_pre_convention_writes():
     """The exemption's factual basis is fixed history, and this is what notices if it
-    stops being fixed.
+    stops being fixed — and it says WHICH way, because the two directions are different
+    defects with different lookups.
 
     `0050139c` recorded the convention on 2026-10-08 15:41, and exactly two notes already
     had a section: the Tolan source note (`04277b23`, 2026-10-03 22:16, "#2159 (#1164
@@ -293,16 +325,166 @@ def test_the_residue_carriers_are_the_two_pre_convention_writes():
     rejection in the self-question research note"). Those are the writes the entry names as
     its own motivation for "never retro-fit".
 
-    Vault history only grows at the end, so a third member here is not a normal event: it
-    means the convention's own commit moved, or a heading was committed with a backdated
-    date — and either way the date cut in `_retro_fit` is no longer the exemption it claims
-    to be, which is the thing worth a red test.
+    A MEMBER THAT APPEARED is the date cut moving. Vault history only grows at the end, so
+    a third member here is not a normal event: it means the convention's own commit moved,
+    or a heading was committed with a backdated date — and either way the date cut in
+    `_retro_fit` is no longer the exemption it claims to be, which is the thing worth a red
+    test.
+
+    A MISSING member is not that. It means the `## Measured in Lloyd` heading was deleted
+    from one of the two pre-convention carriers, so that note carries no section any more,
+    and the lookups are elsewhere: a `runs` row whose `meta_json` names
+    `measured_section_lost` says the digest rewrite itself dropped the heading, and the
+    ABSENCE of such a row is the signal that matters — it says the removal came from a
+    writer outside that rewrite, so the next stop is vault history for the commit that
+    deleted the heading (`git -C ~/obsidian log -S"## Measured in Lloyd" -- <path>`).
+
+    The node stays even though the digest worker gained its own guard, because that guard
+    (`_measured_section_lost`, `workers/sources/youtube_digest.py:773`) compares HEAD's
+    copy (`_git_head_text`, `:697`) only while rewriting a digest note — its single call
+    site is `:1367` — so a heading deleted and committed by any other writer is outside
+    its reach, and outside every other node here:
+    `test_the_measured_section_is_never_retro_fitted` iterates `_carriers()`, which can
+    only pass judgement on a heading it still finds.
     """
     residue = {_rel(p) for p in _carriers()
                if _heading_write(_rel(p))[1] < _convention_ts()}
-    assert residue == RESIDUE_CARRIERS, (
-        "the pre-convention carriers moved off the two #1164 residue writes, so the date "
-        f"cut in `_retro_fit` exempts something else now: {sorted(residue)}")
+    assert residue == RESIDUE_CARRIERS, _residue_drift(residue)
+
+
+def test_a_missing_residue_carrier_is_reported_as_a_deleted_heading(monkeypatch):
+    """The MISSING direction, driven for real: take one of the two live carriers out of
+    `_carriers()` and read what the node actually raises.
+
+    The patch is the only stand-in a deleted heading has, because `_carriers()` rglobs the
+    live vault and removing a heading there would be editing somebody's note. So the
+    fixture first asserts the victim IS a carrier today — otherwise the patch hides
+    nothing, the set never changes, and the node would be a green-looking driver with no
+    failure behind it — and what is asserted is the raised message, not a helper's return
+    value.
+    """
+    # `sys.modules[__name__]`, not the dotted name: pytest imports this file by PATH, so
+    # importing `tests.test_measured_in_lloyd_pointer` hands back a second module object
+    # and the patch lands on globals the node never reads.
+    mine = sys.modules[__name__]
+    victim = next(p for p in RESIDUE_CARRIERS if "tolan" in p)
+    real_carriers = mine._carriers
+    assert victim in {_rel(p) for p in real_carriers()}, (
+        f"fixture: {victim} is not a carrier today, so hiding it drives nothing out of "
+        "the residue set and this node proves nothing")
+    monkeypatch.setattr(mine, "_carriers",
+                        lambda: [p for p in real_carriers() if _rel(p) != victim])
+
+    with pytest.raises(AssertionError) as raised:
+        test_the_residue_carriers_are_the_two_pre_convention_writes()
+    msg = str(raised.value)
+    assert victim in msg, (
+        f"the message did not name {victim} as the carrier at fault: {msg}")
+    said = msg.lower()
+    assert "deleted" in said and "carrier" in said, (
+        f"the message did not say the heading was deleted from a carrier: {msg}")
+    assert "measured_section_lost" in said, (
+        "the message handed over no way to tell which writer removed the heading: "
+        f"{msg}")
+    assert "date cut" not in said and "_retro_fit" not in said, (
+        "a deleted heading was blamed on the date cut again, which is the misdirection "
+        f"this change exists to end: {msg}")
+
+
+def test_a_third_pre_convention_member_is_reported_as_a_moved_date_cut(monkeypatch):
+    """The APPEARED direction, same shape: drive a third member into the residue set by
+    backdating one real carrier's heading commit, and check the message says the date cut
+    moved and borrows no vocabulary from the other direction.
+
+    Backdating is the failure the node's own docstring names ("a heading was committed with
+    a backdated date"), and it is reachable without touching the vault: the note is a real
+    post-convention carrier and only its committer timestamp is stood up. The last assert
+    is the one that matters for #5142 — a message that hedged both ways would send a reader
+    to the wrong lookup exactly as the old one did.
+    """
+    mine = sys.modules[__name__]
+    extra = sorted({_rel(p) for p in _carriers()} - RESIDUE_CARRIERS)
+    assert extra, (
+        "fixture: every carrier is already pre-convention, so nothing can be backdated "
+        "into the residue set and this node proves nothing")
+    third = extra[0]
+    real_write = mine._heading_write
+    assert _heading_write(third)[1] >= _convention_ts(), (
+        f"fixture: {third}'s heading already predates the convention, so standing its "
+        "date up would not add a member and the patch would change nothing")
+    monkeypatch.setattr(
+        mine, "_heading_write",
+        lambda rel: ("backdated", _convention_ts() - 1, "backdated driver commit")
+        if rel == third else real_write(rel))
+
+    with pytest.raises(AssertionError) as raised:
+        test_the_residue_carriers_are_the_two_pre_convention_writes()
+    msg = str(raised.value)
+    assert third in msg, f"the message did not name {third} as the member added: {msg}"
+    said = msg.lower()
+    # Paths come out before the word scan: a note named e.g. `…-lost-…` must not be able
+    # to trip the vocabulary check by being quoted.
+    for carrier in _carriers():
+        said = said.replace(_rel(carrier).lower(), " ")
+    assert "gained" in said, (
+        f"an added member was not reported as an addition: {msg}")
+    assert "date cut" in said and "_retro_fit" in said, (
+        f"an added member was not attributed to the date cut moving: {msg}")
+    for word in ("deleted", "disappear", "missing", "lost"):
+        assert word not in said, (
+            f"the added-member message carried the other direction's word {word!r}, "
+            f"which is how a reader is sent to the wrong lookup: {msg}")
+
+
+def test_the_node_s_own_docstring_carries_both_readings_and_both_lookups():
+    """What a fresh session reads is the prose on the node, so it is pinned off the live
+    object (`__doc__`), not off a line number in this file — a numbered read of a shifted
+    file reports a different function, which is the source-shift false red class.
+
+    A red residue node is read by someone who has never seen this vault and cannot tell
+    whether the history moved or a heading was deleted, so all four things have to be in
+    the docstring: both readings, where each one is looked up, and why the node survives
+    the digest worker's own guard.
+    """
+    raw = test_the_residue_carriers_are_the_two_pre_convention_writes.__doc__ or ""
+    flat = " ".join(raw.split())
+    said = flat.lower()
+    assert "missing" in said and "deleted" in said and "pre-convention carrier" in said, (
+        "the docstring no longer says that a vanished member means the heading was "
+        f"deleted from a pre-convention carrier: {flat[:300]!r}")
+    assert "third member" in said and "date cut" in said, (
+        "the docstring no longer carries the third-member reading, so the direction that "
+        f"is a provenance problem has no explanation: {flat[:300]!r}")
+    assert "measured_section_lost" in said and "meta_json" in said, (
+        "the docstring no longer names the queue lookup for the deletion direction")
+    assert "absence" in said, (
+        "the queue lookup is written as a positive search again: a `measured_section_lost` "
+        "row exists only when the digest rewrite did it, so it is the ABSENCE of one that "
+        "says another writer deleted the heading")
+    assert "vault history" in said, (
+        "the docstring no longer says where the removing commit is found")
+    assert "workers/sources/youtube_digest.py:773" in flat, (
+        "the docstring no longer cites the digest guard, so its claim that the node is "
+        "still needed cannot be checked")
+    assert "head" in said and "rewrite" in said, (
+        "the docstring no longer says why the guard does not cover this: it compares "
+        "HEAD's copy only during a digest rewrite")
+    # Every number that citation carries is a claim about a file, so each is resolved
+    # here: the guard's def, the HEAD read it compares, and its one call site. If one of
+    # them stops naming what the prose says, the reading in the docstring is stale and the
+    # message says which — that is cheaper than a session trusting a dead pointer.
+    guard = Path(__file__).resolve().parents[1] / "workers/sources/youtube_digest.py"
+    cited = guard.read_text(encoding="utf-8").splitlines()
+    for line_no, wants in ((773, "def _measured_section_lost"),
+                           (697, "def _git_head_text"),
+                           (1367, "_measured_section_lost")):
+        assert wants in cited[line_no - 1], (
+            f"the docstring cites {guard.name}:{line_no} for {wants!r}, but that line "
+            f"holds {cited[line_no - 1].strip()[:70]!r} — re-point the citation")
+    assert sum(1 for ln in cited if "_measured_section_lost" in ln) == 2, (
+        "the guard no longer has exactly one call site besides its own def, so the "
+        "docstring's claim that a committed deletion elsewhere is outside its reach has "
+        "to be re-read")
 
 
 def test_a_heading_written_by_a_different_item_s_closure_is_refused():
