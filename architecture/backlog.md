@@ -18,7 +18,7 @@ summary: The markdown kanban at ~/obsidian/backlog/ — one file per task, a
   four-word status vocabulary shared by five readers, the four backlog_* MCP
   tools, write-time dedupe, and the tags the unattended loop writes on itself.
 type: reference
-date: 2026-11-12
+date: 2026-12-13
 status: implemented
 
 ---
@@ -64,7 +64,12 @@ in Obsidian while four programs are writing to it.
   go through it. The witness rows stay embedded; what changed is that nothing
   reads an item out of them.
 - **Id:** parsed from the **filename** (`^(\d+)[-_].*\.md$`), not the
-  frontmatter. A create takes `max(existing ids) + 1`. 188 legacy files still
+  frontmatter. A create takes `max(existing ids) + 1`, and since 2026-11-22 all
+  three creators (the MCP tool, the loop's `new_item`, the board's create route)
+  allocate **inside one lock** — `app.backlog_write.id_allocation_lock` — because
+  each used to scan and create with nothing held between, and `new_item`'s
+  `O_EXCL` only excluded `<id>-<slug>.md`: two different names at one id both
+  succeeded, and triage runs two sessions at a time. 188 legacy files still
   carry an `id:` key; no current writer emits one — `agent_mcp/backlog.py::save_task`
   explicitly drops `id`, `filename` and `body` before dumping the frontmatter.
 - **Slug:** generated once from the name at creation (lowercased, every
@@ -113,7 +118,12 @@ nothing migrated what was already on disk.
   / 0 / 432; the board has since been settled and swept rather than emptied by
   hand; the corpus grew by 1,455 files over that month and the open count is 50
   against 12, of which `board_health` reads 28 as self-spawned — bounded by the
-  sweep (3 unswept, 42 swept, 13 parked) rather than by expiry.
+  sweep (3 unswept, 42 swept, **0 parked** — the 13 this line carried until
+  2026-12-13 is the odd one out against the two measurements under Mission
+  Control below, which read the same date's partition as having no parked left
+  and the buckets as 3/42/0, and 3+42+13 exceeds the 50 open the same sentence
+  counts) rather than by expiry. Today the same buckets read 0 unswept / 31
+  swept / 4 parked over 40 open items.
 - `CLOSED_ALIASES` — `closed`, `cancelled`, `wontfix`. Exactly the non-`done`
   members of the set `dashboard._BACKLOG_CLOSED` has carried all along, which
   is the tree's only record that those words ever meant anything. Inventing
@@ -126,6 +136,20 @@ nothing migrated what was already on disk.
   since no reader lowercases. An *absent* status is not off-vocabulary at all —
   every reader already defaults it to `draft`, so the two halves agree and
   there is nothing on disk to correct.
+- `resolve_status(value, current)` is the module's **write-side** half (#4525,
+  2026-11-24) and the one place a requested status becomes a written one: all
+  three writers call it, so a check added here is seen by the MCP tool, the
+  board route's update and its create at once. It declares the four words as a
+  schema `enum` on both MCP tools, and it also accepts three words the enum
+  rejects — `open`, `todo`, `backlog` (`STATUS_GUESS_WORDS`: the exact spellings
+  off 10 rejected writes across 9 run records, measured 2026-11-24, out of ~30
+  rejected status writes and ~110 tool calls in the same 7 days). A guess word
+  lands on `draft` (`GUESS_TARGET`) and **only while the item is absent or
+  already `draft`**; on anything else it raises the identical `ValueError` an
+  unknown word costs, because a guess must not move a live item backwards.
+  `closed` is never guessed — it is a retired *terminal* word, so coercing it
+  would close an item. The MCP result reports the substitution as
+  `status_coerced` rather than swallowing it.
 
 `backlog.rescue_off_vocabulary` walks by **board** rather than by status (it
 uses `all_items`, the one reader that ignores `OPEN_STATUSES`; an Alfie item
@@ -310,6 +334,16 @@ read at boot:
 With both off every item ranks 0, no item file is opened, and the order is
 what it was (`tests/test_item_class.py`, "switched off").
 
+**Arming either switch today would change almost nothing**, which is worth
+knowing before anyone rules on it: counted 2026-12-13 over all 5,100 task files,
+470 carry a `class` at all — 258 `fix`, 208 `maintenance`, 2 `simplify`, 2
+`improvement` — and both `improvement` items are closed, so the input
+`prefer_improvement` prefers is an empty set on the live board, and
+`net_lines_budget`'s `simplify` leg has two closed items to promote. The
+elicitation half is where the class comes from (the sweep still states none), so
+a decision to arm a switch is a decision to make triage state classes and metric
+names far more often than it does now.
+
 **`simplify`: the implicit check.** The implement prompt appends one
 un-numbered note to a `simplify` item's contract — net non-test Python lines
 removed must be positive (`item_class.net_lines` over `git diff --numstat`:
@@ -353,7 +387,7 @@ behind a fifteen-line helper. `tests/test_backlog_tags_shape.py` pins it.
 | `spawned-by-fitness` | Stamped by the two writers that file on a measurement (2026-11-22, both ship off): `scripts/automod/fitness_intake.py` files at most one `class: improvement` draft a day against the behaviour bench that most regressed outside its noise floor, and `scripts/automod/measured_close.py` files one revert proposal when a landed improvement did not move its bench. Every such item also carries `fitness_bench: <bench>`, and **one open item per bench** is the rule both writers check before filing — against `metric:` or `fitness_bench:`, because a re-triage that calls the item anything but `improvement` removes `metric`. Like `spawned-by-owed` the tag is covered by the `spawned-by-` prefix (expiry, the gauge) and is **not** quarantined; `source_yield.source_of` reads it as its own `fitness` source in scorecard row 21. [[automod]] §12.4. `tests/test_fitness_intake.py`. |
 | `spawned-by-distill` | Stamped by `workers/sources/_distill_filing.py` (2026-12-09, on by code default, `workers.sources.session-distill.file_improvements`): one draft per distilled HUMAN chat session at most, from its first `## Struggles`/`## Gaps` finding, written through `_handle_write` (dedupe applies) and stamped `class: improvement` + `metric: errand` (or `reply_approval` after a thumbs-down) + `distill_session`. At most `file_improvements_per_day` (1) per 24 h and none while `file_improvements_max_open` (3) are open. Prefix gives expiry and the gauge; **not** quarantined, like `spawned-by-fitness`. [[assistant]]. `tests/test_distill_filing.py`. |
 | `swept` / `parked` | Written by the autotriage **sweep** (`workers.sources.autotriage.sweep: true`, `sweep_batch: 8`, `select_sweep_batch`/`record_sweep_verdicts`): one pass that reads every open item once and ranks it (`worth`, `size`) instead of expiring it. Both tags are expiry-exempt; `parked` is also its own bucket in `board_health`'s `draft` partition. Group and single triage yield to the sweep while `unswept` is non-zero. **The `swept` tag is a rank only with a `worth` beside it** (2026-11-22, `has_standing_rank`): an item filed with a copied `swept` tag and no rank is still read by the sweep — #4225 sat in no pool that way, quarantined as self-filed, never swept, and exempt from expiry on the tag — and a `keep` the turn ranked with no `worth` is not recorded, so the item is offered again (0 of 2,949 keeps on the ledger; closed by construction). |
-| `board-steward-disagreement` | **A loop producer this page did not name until 2026-11-12.** `workers/sources/board_steward.py` — config source `board-steward`, every 900 s — reads the open board and *proposes* a status per item; it writes through `_apply_status` like any other loop writer **only when `apply: true`**, and production ran `apply: false` until #4147 flipped it at 2026-11-16T00:06Z, so the four-writer list above was true under that flag and is a live fifth writer without it. `workers/board_disagreement.py` runs at the end of that same tick, and it files on a measurement rather than on a ledger lookup: only when the rolling-7-day agreement is **measured and under owed-check's flip bar** — `judged >= 50` AND `rate >= 0.90`, the same pair that gates `apply` — which is what `below_floor` decides and the only gate on filing (post-flip the same function gains a second leg, `reverted_moves`: a `steward_move` the state machine moved back inside the window, which `rate` can no longer score). It is never one item per disagreement: `file_or_update` collects the `lloyd`-board open items carrying this tag into `openers`, files nothing while any of them is `in_progress`, and otherwise adds its rows to `openers[0]` (`_merge`), so at most **one open item** exists at a time. `ROWS_MAX` bounds **rows per item** (40, and a tick proposes at most `MOVES_MAX` moves anyway), not items per tick. Those items carry **no** `spawned-by-*` tag, so `loop_spawn_tag` never matches them: the scorecard's open self-spawned gauge never counts them, and neither `loop_spawn_tags()` nor `quarantine_tags()` selects them — which is what has kept them in the single-item triage pool every one of them has so far been closed by. The residual is a **≤ 1-item undercount** in that gauge for as long as the merge design holds, and adding the tag to those two sets is a design call owed-check owns, not a defect in the filer. |
+| `board-steward-disagreement` | **A loop producer this page did not name until 2026-11-12.** `workers/sources/board_steward.py` — config source `board-steward`, every 900 s — reads the open board and *proposes* a status per item; it writes through `_apply_status` like any other loop writer **only when `apply: true`**, and production ran `apply: false` until #4147 flipped it at 2026-11-16T00:06Z, so the four-writer list above was true under that flag and it was a live fifth writer without it. **The flip was reversed five days later**: the flag's own 7-day stop condition fired 6 times, 2 of them on genuine reverts (`up_next`→`draft`, a round in flight at both ends), and #4409 set `apply` back to **`false` on 2026-11-21**, where it stands on 2026-12-13 — so the steward proposes and files disagreements but writes no statuses, and the four-writer list is true again. What stands between a bad flip and the board is three code-side refusals: `split_writable` against the `round_flag` projection (no `up_next` while a round is in flight or under observation), a round-citation gate (a move whose note names a round its item never ran is withheld and abstained, #4080), and `spent_moves` (no un-park of an item the state machine parked as spent, #4716, 2026-11-29). The config comment's re-arm ruling — dated 2026-11-22, a refusal rather than a proposal — demands a **fourth** and says it is still absent: a rail refusing the move for an item whose store "already carries a round row before the move" (#4172, whose `round_start` predates the applied move by 1m54s). Reading the two functions confirms the comment rather than contradicting it: `round_flag` is "a projection of what is already rendered, never a second read of the ledger", and the map behind it, `unfinished_rounds`, names an item only while its round is **not over** (`worktree`/`gate`/`landing`, or `promoted`/`closing`), so an item whose round settled or aborted moments ago answers `none` and the write goes through. That is the class the ruling will not flip without, and it is the bar a re-arm still has to clear. `workers/board_disagreement.py` runs at the end of that same tick, and it files on a measurement rather than on a ledger lookup: only when the rolling-7-day agreement is **measured and under owed-check's flip bar** — `judged >= 50` AND `rate >= 0.90`, the same pair that gates `apply` — which is what `below_floor` decides and the only gate on filing (post-flip the same function gains a second leg, `reverted_moves`: a `steward_move` the state machine moved back inside the window, which `rate` can no longer score). It is never one item per disagreement: `file_or_update` collects the `lloyd`-board open items carrying this tag into `openers`, files nothing while any of them is `in_progress`, and otherwise adds its rows to `openers[0]` (`_merge`), so at most **one open item** exists at a time. `ROWS_MAX` bounds **rows per item** (40, and a tick proposes at most `MOVES_MAX` moves anyway), not items per tick. Those items carry **no** `spawned-by-*` tag, so `loop_spawn_tag` never matches them: the scorecard's open self-spawned gauge never counts them, and neither `loop_spawn_tags()` nor `quarantine_tags()` selects them — which is what has kept them in the single-item triage pool every one of them has so far been closed by. The residual is a **≤ 1-item undercount** in that gauge for as long as the merge design holds, and adding the tag to those two sets is a design call owed-check owns, not a defect in the filer. |
 | `umbrella` | A consolidation item that carries `members`. Never merged by write-time dedupe. |
 | `grouped` | Folded into an umbrella; out of both pools until that umbrella lands. |
 | `blocker` | The one finding an implement round may still file as its own item. Never merged. While the item it blocks is open it is *live*: triaged first, never quarantined, held or expired (see **Blockers** below). |
@@ -615,8 +649,13 @@ Pinned by `tests/test_frontmatter_parsing.py` and `tests/test_dashboard_yaml_loa
 - **`description` appends by default.** `description_mode` takes `append`
   (default), `replace` or `prepend`; `replace` preserves the existing `#`
   heading when the new text does not carry its own.
-- **`tags` replaces the list wholesale**, and `status` is validated against the
-  four words.
+- **`tags` replaces the list wholesale**, and `status` is an `enum` of the four
+  words in the tool's own schema and goes through
+  `app.backlog_status.resolve_status` at runtime — the same function the board's
+  routes call, so one check covers all three writers. `open` / `todo` /
+  `backlog` on a create or an already-`draft` item are accepted as `draft` and
+  reported back as `status_coerced`; anywhere else they cost the same refusal as
+  any other unknown word.
 - Every create returns `similar`, and a spawn-tagged create may come back with
   `merged_into` instead of a new id — see below.
 
@@ -805,7 +844,9 @@ tag-vocabulary maintenance, since no query-time consumer reads these strings.
 
 - **Collection:** `backlog` → `/home/alansrobotlab/obsidian/backlog`, pattern
   `**/*.md`, in `~/.config/qmd/index.yml`; 124 witness files under
-  `backlog/data/` sat embedded beside the tasks on 2026-11-12 (39 on 2026-10-13).
+  `backlog/data/` sat embedded beside the tasks on 2026-11-12 (39 on 2026-10-13,
+  **157 on 2026-12-13** — the store is flat, one level of `.md` files beside
+  `.json` and `.ndjson` records, not a directory per round).
   `**` is recursive, so their text still reaches every query — what no longer
   reaches anything is their **path**: `app/backlog_paths.py::backlog_hit_id` is
   now the one hit→id rule and it takes an id only from a direct child of the
@@ -819,7 +860,13 @@ tag-vocabulary maintenance, since no query-time consumer reads these strings.
 - The directory is *also* inside the whole-vault `subliminal` collection, which
   is how backlog items reach pre-call context retrieval — see [[subliminal]].
 - **Reachable from:** `vault_search` and `vault_recall`, which fan out over
-  `VAULT_SEGMENTS` in `agent_mcp/vault.py` — `backlog` is one of the eleven, so
+  `VAULT_SEGMENTS` in `agent_mcp/vault.py` — `backlog` is one of the **twelve**
+  counted 2026-12-13 (`memory`, `knowledge`, `projects`, `personal`, `work`,
+  `skills`, `architecture`, `lloyd`, `autonomy`, `backlog`, `people`, `plans`);
+  the twelfth is #4276's `plans`, named 2026-11-22 and now a configured qmd
+  collection (`~/obsidian/plans`, `**/*.md`), though the code comment beside it
+  still reads "named, not yet indexed" — a reader after the truth of that half
+  should check `~/.config/qmd/index.yml`, not the comment. `backlog` is one of them, so
   `scope: "backlog"` restricts a search to the board. `backlog_similar` queries
   the same collection directly with `rerank: true`, and
   `scripts/automod/cluster.py` reads the chunk-0 vectors qmd has already stored
@@ -900,7 +947,11 @@ the panel rather than an obvious `null`. A failure still costs `by_status`
 nothing.
 `all_items`/`open_items` take `backlog_dir` for readers like this one that
 resolve the vault at call time: `BACKLOG_DIR` is bound at import.
-It is TTL-cached for 10 s — the board is 4,047 markdown task files. The sibling
+It is TTL-cached for 10 s — the board is 5,100 markdown task files on 2026-12-13,
+up from the 4,047 this page counted on 2026-11-12. The growth is all in `done`
+(5,060 of the 5,100): `by_status` reads 19 `draft` / 19 `up_next` / 2
+`in_progress`, 40 open against the 50 then, so the corpus is widening while the
+working set is not. The sibling
 routes `GET /api/backlog/tasks` and `GET /api/backlog/boards` do not use that TTL:
 they share `_backlog_scan()`, a per-file cache keyed on `(mtime_ns, size)` whose
 entries outlive a request, so a cold call is one parse pass and a warm call
@@ -975,7 +1026,9 @@ most active is the worst possible reading of "bounded".
 ## Splitting `scripts/automod/backlog.py`: assessed 2026-11-22, cut from 2026-11-23
 
 **Done so far**, bottom-up as planned below, then the witness block (the module
-went from 10,805 lines to 10,263, then to 8,946):
+went from 10,805 lines to 10,263, then to 8,946 — and is **9,542 on 2026-12-13**,
+so 596 lines of ordinary work have gone back on since the third cut and the
+ledger half named below is still untouched):
 
 | module | what | names | lines |
 |---|---|---|---|
@@ -1195,3 +1248,56 @@ in #220 and in the vault's 2026-03 daily notes.
   `board_health_offload.py` and `backlog_evidence.py`, which sized `TIMEOUT_S`),
   #4113 (the guardian's `task-update` close path, which this page's Access rules
   denies exists).
+- 2026-12-13 — **stale**, corrected in place; the mechanisms all still hold and
+  four dated claims had passed. The largest was the board steward: production
+  `apply` is **`false`** again (`config.yaml:2353`, #4409 reversed #4147's flip on
+  2026-11-21 after 6 stop-condition firings), so the steward writes no statuses
+  and the four-writer list is true — the row now says so and states the re-arm
+  rails, including that #4172's round-row rail is still absent (`round_flag`
+  projects the board line and `unfinished_rounds` names only an *unfinished*
+  round, so an item whose round just settled still gets its `up_next` write —
+  #5165). `app/backlog_status.py` has gained a write-side half the page did not
+  name: `resolve_status` (#4525) is what all three writers call, it declares the
+  four words as a schema `enum`, and `open`/`todo`/`backlog` land on `draft` as
+  `status_coerced` only on a create or an already-`draft` item — added to Status
+  and to the `backlog_write_task` bullet, which said only "validated against the
+  four words". A create's `max(id)+1` now happens inside
+  `app.backlog_write.id_allocation_lock` (three creators used to scan-and-create
+  unguarded, and `O_EXCL` only excluded `<id>-<slug>.md`, so two names at one id
+  both landed) — added to Storage. `VAULT_SEGMENTS` is **twelve**, not eleven:
+  #4276's `plans` is in the list and is now a configured qmd collection, though
+  the comment beside it still reads "named, not yet indexed". One **internal
+  disagreement** reconciled: the Status section's sweep buckets (3/42/**13**
+  parked) against the Mission Control section's two measurements of the same date
+  (partition with "no … parked … left", buckets 3/42/**0**), and 3+42+13 exceeds
+  the 50 open the same sentence counts — the 13 was the false side. Refreshed the
+  census (`backlog.py` 9,542 lines, up 596 since the third cut; 5,100 task files,
+  5,060 of them `done`, 40 open against the 50 then, sweep buckets now 0/31/4),
+  and added the measured `class` census (470 of 5,100 classed: 258 fix / 208
+  maintenance / 2 simplify / 2 improvement, both improvements closed) beside the
+  two selection switches, because arming either today would move an empty set.
+  The `backlog/data/` witness store is 157 flat `.md` files (the page counted 124
+  a month earlier) — flat, not a `backlog_*/` directory per round, which the
+  wording there now says so a reader does not go looking for directories.
+  Checked against the tree and left unchanged: the vocabulary and its aliases,
+  `board_health`'s `draft` precedence as its own docstring words it (grouped >
+  needs-human > held > triaged > quarantined > pool, so `held` before
+  `quarantined`), `is_parked`'s
+  2026-11-12 re-reading (#4586), the `simplify_note` exclusion and why it stayed,
+  `MAX_RECHECKS` at 4 (the docstring's 2/3/4 history, not a fifth),
+  `TRIAGE_REQUEST_CAP` 5, `MOVES_MAX`/`ROWS_MAX` 40, `max_items: 80`, the 75%/90 s
+  split, `_SCORECARD_TTL_S` 60.0 and `TIMEOUT_S` 120.0 (so the stale 0.40 s in
+  `board_health`'s docstring is not a live risk), `_MCP_TIMEOUT_S` 2.0, all six
+  `/api/backlog/*` routes, `DEDUPE_LOG`'s path and the djev defaults (5.0 s, 2048,
+  600), `_unparsed_guard`'s six call sites, `APPEND_ONLY_KEYS`,
+  `DEFAULT_NEW_TASK_TAGS`, the guardian's still-unfenced `task-update` close, and
+  that `rescue_off_vocabulary`, `promotion_ruling`/`apply_promotion_ruling` and
+  `owed._reopen_refusal` are each really called. The legacy halves are still live
+  but frozen as the page words them: 204 task files carry a line-anchored
+  `## Activity Log` heading, newest #365 (#4689's match is a prose mention, and
+  #266 carries both a doubled heading and dated entries), and 187 files — the 188
+  of a month earlier, one lower — carry a front-matter `id` the loaders ignore, and 5,076 /
+  5,078 files carry `blocked:` / `assigned:` there, which is what the field table's
+  "no machine acts on them" is about. Note for a later pass: the log
+  entries above name `QUARANTINE_TAGS`, which no longer exists as a constant —
+  its one reader is `quarantine_tags()`.
