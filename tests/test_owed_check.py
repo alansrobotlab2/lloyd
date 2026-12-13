@@ -560,6 +560,52 @@ def test_a_colliding_answer_set_writes_no_acceptance_clauses_key_on_an_item_with
     assert O.entries_of(fm, derived=False) and not _events("clause_amended")
 
 
+def test_a_work_answer_that_files_its_child_at_the_cap_still_settles_with_that_child(isolated):
+    """#5177 clause 4: the cap bounds the UNFILEABLE hold, not `work` itself. An
+    answer that gets a child away at `rechecks == MAX_RECHECKS` still settles with
+    that child's id — retiring it as a cap ruling instead would drop the only
+    pointer to the item that now carries the debt."""
+    p = write_item(isolated, 970, status="done", extra={"owed": [
+        {"what": "the retention sweep gains a store arm for fixture baselines",
+         "kind": "check", "since": "2026-12-06T03:00:00Z",
+         "rechecks": O.MAX_RECHECKS, "note": "work named no fileable follow-up"}]})
+    out = O.apply_verdict(p, O.entries_of(fm_of(p), derived=False), [{
+        "n": 1, "outcome": "work", "evidence": "the arm is written and its test is green",
+        "follow_up": {"name": "Add a store arm to the retention sweep's baseline check",
+                      "body": "Wire the arm into scripts/groundskeeper/retention-sweep.py "
+                              "and cover it with a test."}}], item_id=970)
+    fm = fm_of(p)
+    assert len(out["filed"]) == 1, "a fileable follow-up still files at the cap"
+    rec = fm["owed_settled"][-1]
+    assert rec["outcome"] == "work" and rec["follow_up"] == out["filed"][0]
+    assert "no fileable follow-up" not in (rec.get("ruling") or ""), "no cap ruling"
+    assert not O.entries_of(fm, derived=False), "the debt moved to the child"
+
+
+def test_a_collision_on_an_entry_at_the_cap_gains_no_recheck_and_is_not_retired(isolated):
+    """#5177 clause 4, second half — the pin at
+    `test_two_answers_naming_one_entry_leave_it_owed_rather_than_choosing_last`
+    with the counter already AT the cap. An ambiguous answer is a fault in the
+    answer format, not a stubborn entry: the new cap arm lives in the `work`
+    route, so this entry keeps its count and stays owed rather than being
+    converted into a ruling the session never gave."""
+    p = write_item(isolated, 971, extra={
+        "acceptance_clauses": [_PLANTED_CLAUSE],
+        "owed": [{"what": "its unattended attempts are spent; owed-check decides",
+                  "kind": "decide", "since": "2026-10-05T11:47:04",
+                  "rechecks": O.MAX_RECHECKS}]})
+    S.append_event({"event": "backlog_implement", "item_id": 971, "phase": "finished"},
+                   path=S.LEDGER_PATH)
+    out = O.apply_verdict(p, O.entries_of(fm_of(p), derived=False), _COLLIDING, item_id=971)
+    fm = fm_of(p)
+    (entry,) = O.entries_of(fm, derived=False)
+    assert entry["rechecks"] == O.MAX_RECHECKS, "a collision never counts toward the cap"
+    assert entry["note"] == _COLLISION_NOTE
+    assert not fm.get("owed_settled"), "the cap does not settle an unanswered entry"
+    assert out["notes"] == [f"#1 {_COLLISION_NOTE}"]
+    assert not _events("clause_amended")
+
+
 def test_the_owed_check_row_carries_amended_empty_so_a_summary_is_checkable(isolated, monkeypatch):
     """The #3908 row's `summary` said clause 1 was rewritten while the same ledger
     held no `clause_amended` event, because the row kept only `remaining`, `filed`

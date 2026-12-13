@@ -108,7 +108,106 @@ def test_a_witness_follow_up_is_not_filed_and_the_debt_stays_on_the_parent(owed_
     assert sorted(x.name for x in owed_board.glob("*.md")) == before
     still = O.entries_of(_fm(p))
     assert [e["what"] for e in still] == ["the quoted bytes have no history"]
-    assert still[0].get("rechecks", 0) == 1     # counted, so MAX_RECHECKS bounds it
+    assert still[0].get("rechecks", 0) == 1     # counted, and #5177 bounded it
+
+
+# ── the unfileable `work` hold is bounded at the cap (#5177) ───────────────
+#
+# The arm above counted `rechecks` and re-armed the entry one day out, and the
+# comment beside it asserted that `MAX_RECHECKS` turns a stubborn `work` into a
+# ruling. No arm read the cap there: `git grep -nw rechecks -- scripts/automod/owed.py`
+# answered only the `recheck` arm and the refused-`reopen` arm. So the counter
+# climbed with nothing reading it — on 2026-12-13, 36 backlog files carried a
+# live `work named no fileable follow-up` entry, 10 of them at `rechecks` 5-14
+# (past `MAX_RECHECKS = 4` and still owed), 18 due again on 2026-12-14, and all
+# 36 `status: done`, which `owing_items` queues anyway. #4756 re-fired on 12-06,
+# 12-07, 12-08, 12-10 and 12-11 before the model ruled on its own on 12-13.
+
+#: The debt shape that cannot be filed: only a copy of bytes out of a store
+#: clears it, and a child named for it is refused by `backlog._DERIVED_NAME`.
+_OVER_CEILING = ("Copy the 2026-11-30 trajectory extract that reproduces the "
+                 "quoted figure into backlog/data and re-derive it with wc -l -c")
+
+#: The pass clock, so the one-day hold below is measurable against a fixed zero.
+NOW_DT = datetime.fromtimestamp(int(NOW), timezone.utc)
+
+
+def _held(d: Path, item_id: int, what: str, *, rechecks: int) -> Path:
+    """An item whose one owed entry previous `work` answers already held
+    `rechecks` times — the state those 10 board items sat in."""
+    fm = {"status": "done", "priority": "medium", "board": "lloyd", "tags": ["backlog"],
+          "created": (datetime.now(timezone.utc) - timedelta(days=8)).isoformat(),
+          "owed": [{"what": what, "kind": "check", "since": "2026-12-06T03:00:00Z",
+                    "rechecks": rechecks, "note": "work named no fileable follow-up"}]}
+    path = d / f"{item_id}-a-thing.md"
+    path.write_text(f"---\n{yaml.dump(fm, default_flow_style=False)}---\n\n# A thing\n\nBody.\n",
+                    encoding="utf-8")
+    return path
+
+
+def _witness_answer(n: int = 1) -> list[dict]:
+    """A `work` answer whose only named follow-up is the witness child the
+    `_DERIVED_NAME` rule refuses, so nothing can be filed this pass."""
+    return [{"n": n, "outcome": "work", "evidence": "the store is over the ceiling",
+             "follow_up": {"name": "Commit the 2026-11-30 witness bytes to backlog/data",
+                           "body": "Copy the store to backlog/data and commit it."}}]
+
+
+def test_a_work_hold_at_the_cap_is_retired_as_a_ruling_and_leaves_the_owed_list(owed_board):
+    """#5177 clause 1: an entry the last `MAX_RECHECKS` passes could not file is
+    settled into `owed_settled` with outcome `ruling`, so the owed-check job stops
+    being offered the same unclearable debt every day forever."""
+    p = _held(owed_board, 23, _OVER_CEILING, rechecks=O.MAX_RECHECKS)
+    before = sorted(x.name for x in owed_board.glob("*.md"))
+    out = O.apply_verdict(p, O.entries_of(_fm(p), derived=False), _witness_answer(),
+                          item_id=23, now=NOW_DT)
+    fm = _fm(p)
+    assert out["filed"] == [], "the derived child is still refused at the cap"
+    assert sorted(x.name for x in owed_board.glob("*.md")) == before, "no child was created"
+    assert O.entries_of(fm, derived=False) == [], "the cap takes the debt out of `owed`"
+    assert out["remaining"] == 0
+    records = fm["owed_settled"]
+    assert len(records) == 1, "the retirement is recorded, not silently dropped"
+    assert records[-1]["outcome"] == "ruling", (
+        "an unfileable `work` at the cap becomes a recorded ruling, the same "
+        "escalation `recheck` gets — not a `work` record, and not a re-arm")
+    assert records[-1]["what"] == _OVER_CEILING
+
+
+def test_a_work_hold_below_the_cap_is_still_dated_and_counted_by_exactly_one(owed_board):
+    """#5177 clause 2: the bound is at the cap and nowhere earlier. One more
+    recheck, one day out, the same note — the hold that stopped 53 of 549
+    owed-check sessions in the week to 2026-11-09 being this answer re-fired on
+    the next tick (#3688 took six between 08:15 and 10:16 on 11-07) is unchanged."""
+    p = _held(owed_board, 24, _OVER_CEILING, rechecks=O.MAX_RECHECKS - 2)
+    out = O.apply_verdict(p, O.entries_of(_fm(p), derived=False), _witness_answer(),
+                          item_id=24, now=NOW_DT)
+    fm = _fm(p)
+    assert out["filed"] == []
+    assert not fm.get("owed_settled"), "the pass before the cap settles nothing"
+    (entry,) = O.entries_of(fm, derived=False)
+    assert entry["rechecks"] == O.MAX_RECHECKS - 1, "counted by exactly one"
+    assert entry["note"] == "work named no fileable follow-up"
+    at = datetime.fromisoformat(entry["recheck_after"].replace("Z", "+00:00"))
+    assert at == NOW_DT + timedelta(days=1), "a day out, never the next tick"
+
+
+def test_the_cap_retirement_names_the_passes_and_quotes_the_debt_it_retires(owed_board):
+    """#5177 clause 3: `owed_settled` holds both discharges and retirements, so a
+    reader must be able to tell them apart. The text states the count of passes
+    that filed nothing and quotes the entry's own `what`. The quote leads the
+    ruling, because `_bounded` cuts at the last sentence end: a quote that
+    trailed the verdict would be the first thing a long debt lost."""
+    p = _held(owed_board, 25, _OVER_CEILING, rechecks=O.MAX_RECHECKS + 6)
+    O.apply_verdict(p, O.entries_of(_fm(p), derived=False), _witness_answer(),
+                    item_id=25, now=NOW_DT)
+    ruling = _fm(p)["owed_settled"][-1]["ruling"]
+    assert f"no fileable follow-up arrived in {O.MAX_RECHECKS} owed-check passes" in ruling
+    assert ruling.startswith(f"Owed: {_OVER_CEILING}"), "quoted, not paraphrased"
+    assert ruling.index(_OVER_CEILING) < ruling.index("retired"), (
+        "the quote leads the verdict, so a `_bounded` cut cannot be the one to lose it")
+    assert "retired" in ruling and "not discharged" in ruling, (
+        "a retirement must not read as a discharge to the next reader")
 
 
 # ── the spawn cap at the write ───────────────────────────────────────────

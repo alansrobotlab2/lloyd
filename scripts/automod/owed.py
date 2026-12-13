@@ -2066,17 +2066,46 @@ def apply_verdict(path: Path, entries: list[dict], answers: list[dict], *, item_
                     else f"#{n} named a re-arm condition that is not a demand: refused, "
                          f"the ruling stands unre-armed")
         elif out == "work":
-            # No follow-up could be filed (cap reached, none named, or a
-            # placeholder): still owed. Dated and counted like every other hold:
-            # bare, the entry was due again on the next tick, and 53 of 549
-            # owed-check sessions in the week to 2026-11-09 were this answer
-            # repeated (#3688 took six between 08:15 and 10:16 on 11-07);
-            # counted, `MAX_RECHECKS` turns a stubborn `work` into a ruling.
-            _still_owed(e, recheck_after=recheck_date("", now),
-                        rechecks=e.get("rechecks", 0) + 1,
-                        note="work named no fileable follow-up")
-            notes.append(f"#{n} work owed but not filed this pass")
-            continue
+            # No follow-up could be filed (cap reached, none named, a placeholder,
+            # or this item's spawn cap is spent): still owed. Dated and counted
+            # like every other hold: bare, the entry was due again on the next
+            # tick, and 53 of 549 owed-check sessions in the week to 2026-11-09
+            # were this answer repeated (#3688 took six between 08:15 and 10:16 on
+            # 11-07). Counted AND bounded here, exactly as `recheck` is bounded
+            # above: the sentence that stood here — "counted, `MAX_RECHECKS` turns
+            # a stubborn `work` into a ruling" — described an arm no commit ever
+            # added. `git grep -nw rechecks` read the cap only in the `recheck`
+            # arm and the refused-`reopen` arm, so the counter climbed with
+            # nothing reading it: on 2026-12-13, 36 board files carried a live
+            # `work named no fileable follow-up` entry, 10 of them at `rechecks`
+            # 5-14 — past the cap and still owed — 18 due again on 2026-12-14, and
+            # all 36 `status: done`, which `owing_items` queues anyway. #4756 fired
+            # five passes running (12-06…12-11) before the model ruled on its own.
+            # At the cap the debt is retired as a `ruling` and falls through to the
+            # settle below, so a debt that only a data slice could clear reaches a
+            # ruling instead of re-firing daily (#5177).
+            if e.get("rechecks", 0) >= MAX_RECHECKS:
+                own = _text(record.get("ruling") or evidence, 400)
+                out = "ruling"
+                record["outcome"] = out
+                # The entry's own `what` leads, so the quote survives even a
+                # sentence-end cut, and the text says plainly that nothing
+                # discharged it: a reader must be able to tell this retirement
+                # from a settled debt.
+                record["ruling"], cap_cut = _bounded(
+                    f"Owed: {_text(e.get('what'), 300)} — no fileable follow-up "
+                    f"arrived in {MAX_RECHECKS} owed-check passes, so this debt is "
+                    f"retired as a ruling, not discharged: nothing was measured, "
+                    f"filed or written that settles it."
+                    + (f" The pass said: {own}" if own else ""))
+                if cap_cut and not record.get("artifact"):
+                    record["artifact"] = _text(a.get("artifact"), 300) or session_id
+            else:
+                _still_owed(e, recheck_after=recheck_date("", now),
+                            rechecks=e.get("rechecks", 0) + 1,
+                            note="work named no fileable follow-up")
+                notes.append(f"#{n} work owed but not filed this pass")
+                continue
         if out == "reopen":
             item_move, move_why = "reopen", record.get("ruling") or evidence
         elif out == "close" and item_move != "reopen":
