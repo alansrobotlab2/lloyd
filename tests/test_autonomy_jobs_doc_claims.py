@@ -157,7 +157,14 @@ TIERS_HEADER = jm.TIERS_HEADER
 #: DOCUMENT says it has no consumer — never from a run.
 NO_CONSUMER = {"#36"}
 
-_WORDS = {
+#: The table exactly as it shipped up to #5158: hand-listed, one..nineteen, then `twenty` with
+#: only its three first compounds, `thirty` with its three, and a bare `forty`. Named rather
+#: than inlined because it is the seed of
+#: `test_the_words_leg_fires_on_the_table_that_shipped_red` below — the hole in this table is
+#: triage's measured `KeyError: 'twenty-four'` — and a seed re-typed from memory drifts from
+#: the thing it is meant to seed. `git show 848437fb4:tests/test_autonomy_jobs_doc_claims.py`
+#: answers this dict, byte for byte.
+_WORDS_LISTED = {
     "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7,
     "eight": 8, "nine": 9, "ten": 10, "eleven": 11, "twelve": 12, "thirteen": 13,
     "fourteen": 14, "fifteen": 15, "sixteen": 16, "seventeen": 17, "eighteen": 18,
@@ -165,6 +172,25 @@ _WORDS = {
     "thirty": 30, "thirty-one": 31,
     "thirty-two": 32, "thirty-three": 33, "forty": 40,
 }
+
+# #5158: the table above jumps from `twenty-three` to `thirty` — so `twenty-four`, a perfectly
+# legal English word the day §Watch the machinery gains its 24th member, raised
+# `KeyError: 'twenty-four'` inside `_num` instead of failing with a verdict. Filled by
+# composition rather than by adding the eleven missing words one at a time: a hand-listed table
+# can only ever be as wide as the roster that was read the day it was written, and #4727's own
+# docstring says a rostering round moves that count. `_WORDS_LISTED` stays untouched above so
+# the composition is what is measured, and
+# `test_every_spelled_number_word_in_the_doc_resolves_through_words` fails naming any word that
+# still does not resolve, so a wider roster produces a named gap, not a crash.
+_WORDS = dict(_WORDS_LISTED)
+for _tens_word, _tens in (("twenty", 20), ("thirty", 30), ("forty", 40), ("fifty", 50),
+                          ("sixty", 60), ("seventy", 70), ("eighty", 80), ("ninety", 90)):
+    _WORDS.setdefault(_tens_word, _tens)
+    for _unit_word, _unit in tuple(_WORDS.items()):
+        if 1 <= _unit <= 9 and _unit_word in (
+                "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"):
+            _WORDS.setdefault(f"{_tens_word}-{_unit_word}", _tens + _unit)
+del _tens_word, _tens, _unit_word, _unit
 
 #: The jobs created since the last membership pass that both tables must list:
 #: #90 (`corpus-shape-trend`, the shape metrics over four nightly corpora, created
@@ -499,9 +525,18 @@ def _count(flat: str, pattern: str, what: str) -> tuple[int, int, str]:
     return _WORDS[m.group(1).lower()], _WORDS[m.group(2).lower()], m.group(0)
 
 
-def _num(tok: str) -> int:
-    """A count written either way the doc writes them: `36` or `thirty-six`."""
-    return int(tok) if tok.isdigit() else _WORDS[tok.lower()]
+def _num(tok: str, table: "dict[str, int] | None" = None) -> int:
+    """A count written either way the doc writes them: `36` or `thirty-six`.
+
+    `table` defaults to the live `_WORDS`, and every caller in this file passes nothing. It is
+    a parameter for one reason: `test_the_words_leg_fires_on_the_table_that_shipped_red` asks
+    this exact function to read a word out of the table as it shipped before #5158, so that the
+    failure mode is the real `_num` raising on the real word rather than a stand-in dict made to
+    look like it. A caller that cannot reproduce the incident through the function the incident
+    happened in has not reproduced it.
+    """
+    words = _WORDS if table is None else table
+    return int(tok) if tok.isdigit() else words[tok.lower()]
 
 
 def _functions_section() -> str:
@@ -11016,6 +11051,585 @@ def test_the_watch_tier_paragraph_spells_the_split_the_two_tables_count():
         f"the paragraph's `{totalled.group(0)}` disagrees with the tables: "
         f"{len(unattended)} unattended + {len(report_only)} report-only of {len(watch)} "
         "heading members")
+
+
+# ── #5158 — the §Watch membership sentences OUTSIDE that paragraph ───────────
+
+#: Every spelled membership statement of §Watch the machinery, each with the expected set for
+#: each number-word its pattern captures. The four set names are the keys of
+#: `_watch_membership_sizes`: `heading` is the ids on the group's own heading line,
+#: `report_only` that set ∩ the write-authority tier table's Reports-only row (the sentence at
+#: `:1908` counts it, and `_tiers_from` reads the row rather than anyone typing 18), `leaders`
+#: the ids the floor sentence names after its colon, and `rest` the heading minus those.
+#:
+#: The three sentences are named by a fragment of their own wording, not by a line number,
+#: because the doc reflows: at base the rotted ones sat at `:1908` and `:2050`, and the
+#: paragraph above is read by the node this one extends. Sentences are keyed on their own
+#: patterns for the reason `_MEASURE_COUNTS` states — §Watch spells many counts that are not
+#: its membership ("not scattered through the six groups above", "Six readings follow … five
+#: jobs", "All five rows are `state=completed`") and a blanket sweep is unsatisfiable.
+#: Each entry's third field is the expected set for EVERY capture group of its pattern, in
+#: capture order — so a pattern that captures the numerator as well as the denominator declares
+#: two, and the reader of this table never has to guess which group is which. It used to be one
+#: subset name per entry plus an `i > 1` branch in the loop below that tried to infer it, and
+#: because every pattern here has one group but the floor sentence's, that inference was dead
+#: code on three of the four entries and wrong in its own way on the fourth.
+_WATCH_MEMBERSHIP_COUNTS = (
+    ("the section's opening sentence, which states the group's size to a reader arriving "
+     "at it", r"\b[Tt]hese ([\w-]+) ask a different question", ("heading",)),
+    ("the tier paragraph's tail, which counts the report-only set",
+     r"none of the ([\w-]+) files anything in the vault or the queue", ("report_only",)),
+    ("the floor sentence: its own numerator, then the group it takes those members from",
+     r"\b([\w-]+) of these ([\w-]+) are the reason", ("leaders", "heading")),
+    ("the floor sentence's remainder: the members left once the two are named",
+     r"the other ([\w-]+) are trusted at all", ("rest",)),
+)
+
+
+#: Where each expected set comes from, in the words a reader needs when a finding names it.
+#: The number in a finding is worthless without its provenance: `18` from the tier row and `18`
+#: from the heading are different claims about the doc, and the whole point of deriving both is
+#: that they are derived differently.
+_WATCH_SUBSET_WHERE = {
+    "heading": "the id list on the `## Watch the machinery:` heading line",
+    "report_only": "the Reports-only row of the write-authority tier table, restricted to those ids",
+    "leaders": "the ids the floor sentence itself names after its colon",
+    "rest": "those ids minus the ones the floor sentence names",
+}
+
+
+def _watch_floor_leaders(flat: str) -> int:
+    """How many ids the floor sentence names after its colon — its own numerator.
+
+    Read from the sentence rather than typed, because the sentence is the thing that makes
+    the claim: `Two of these …` is only true if two ids follow, and the day a third auditor
+    joins the pair the number in the prose is what has to move.
+    """
+    m = re.search(r"[\w-]+ of these [\w-]+ are the reason the other [\w-]+ are trusted "
+                  r"at all: (.+?)\. ", flat)
+    assert m, (
+        "the floor sentence no longer names the ids it counts after its colon, so neither "
+        "its `Two` nor its `other twenty-one` can be derived: "
+        f"{flat[flat.find('of these are the reason') - 40:][:160]!r}")
+    named = {f"#{n}" for n in re.findall(r"#(\d+)", m.group(1))}
+    assert named, f"the floor sentence names no job id in {m.group(1)[:120]!r}"
+    return len(named)
+
+
+def _watch_membership_sizes(text: str) -> dict[str, int]:
+    """Every set size a membership sentence may count, derived from the doc and the tables."""
+    headings = [ln for ln in text.splitlines() if ln.startswith(WATCH_HEADING)]
+    assert len(headings) == 1, (
+        f"{WATCH_HEADING!r} opens {len(headings)} headings; the group whose membership "
+        "counts this node grades is no longer locatable by its own heading")
+    watch = _ids(headings[0])
+    tiers = _tiers_from(text)
+    report_only = [j for j in watch if j in tiers["Reports only"]]
+    flat = _flat(re.split(r"\n## ", text.split("## Watch the machinery", 1)[1], 1)[0])
+    leaders = _watch_floor_leaders(flat)
+    return {"heading": len(watch), "report_only": len(report_only),
+            "rest": len(watch) - leaders, "leaders": leaders}
+
+
+def _watch_membership_flat() -> str:
+    """The whole §Watch section flattened, so a wrapped sentence matches whole."""
+    return _flat(_watch_section())
+
+
+def _watch_membership_findings(text: str) -> list[str]:
+    """Every disagreement between a §Watch membership sentence and the heading/tables.
+
+    Returns findings instead of asserting so the seeded leg can ask the same question of a
+    doctored copy of the doc without rebuilding the module.
+    """
+    flat = _flat(re.split(r"\n## ", text.split("## Watch the machinery", 1)[1], 1)[0]) \
+        if "## Watch the machinery" in text else None
+    assert flat is not None, (
+        "architecture/autonomy-jobs.md has no §Watch the machinery section, so the "
+        "membership sentences this node reads have no home")
+    sizes = _watch_membership_sizes(text)
+    out: list[str] = []
+    for label, pattern, subsets in _WATCH_MEMBERSHIP_COUNTS:
+        m = re.search(pattern, flat, re.I)
+        if not m:
+            out.append(f"{label}: no sentence matches /{pattern}/ — the membership "
+                       "statement moved or was dropped, and nothing pins the group's size "
+                       "in that place any more")
+            continue
+        # `strict=True`, not a zip that quietly stops short: a pattern and a subset list that
+        # have stopped agreeing on how many numbers the sentence holds would otherwise leave
+        # the last number-word of that sentence unchecked while every assertion stayed green.
+        for subset, tok in zip(subsets, m.groups(), strict=True):
+            want, got = sizes[subset], _num(tok)
+            if got != want:
+                out.append(f"{label}: `{m.group(0)}` says {tok} = {got} where {want} is what "
+                           f"{_WATCH_SUBSET_WHERE[subset]} holds")
+    return out
+
+
+def test_every_watch_membership_count_agrees_with_the_heading():
+    """#5158 clause 1+2: §Watch's spelled membership counts follow its heading.
+
+    §Measure's counts have been pinned since #3569 by a node that reads every
+    "<M> of the <N>"-shaped statement in that section against `_measure_heading()`.
+    §Watch had no equivalent, and two of its spelled counts had silently kept the roster
+    from before #112/#113/#115/#116/#117/#118 arrived: `none of the seventeen files
+    anything in the vault or the queue` three lines under a paragraph that had just said
+    the report-only set is eighteen out of twenty-three, and `Two of these twenty are the
+    reason the other eighteen are trusted at all` about a twenty-three-strong group. Both
+    were corrected at `848437fb4`; the reason they could rot is what this node closes.
+
+    Every number here is derived. The denominator of each sentence is the count of ids on
+    `WATCH_HEADING`, read from the doc; the numerator of the report-only sentence is the
+    size of that set ∩ the Reports-only row of the write-authority tier table, via
+    `_tiers_from`; and the numerator of the floor sentence is how many ids that same
+    sentence goes on to name. So the event #4727's locator was de-counted to survive — a
+    rostering round adding a member — moves the expected value with the heading and needs
+    no number retyped here, which is what the clause asks for.
+
+    Clause 2 is the negative half, and it is why these are four keyed patterns holding five
+    number-words rather than a sweep of the section: §Watch legitimately spells counts that are
+    not its membership, and the seeded leg seeds two of them (`six groups above`,
+    `Six readings … five jobs`) to prove the node does not read them.
+    """
+    findings = _watch_membership_findings(_text())
+    assert findings == [], "\n".join(findings)
+
+
+def test_a_rostered_twenty_fourth_member_moves_the_expected_counts_not_the_test():
+    """Clause 1's derivation proof: widen the group in the DOC and the expectation moves.
+
+    "All derived so a member added to the group passes with no number retyped in the test" is a
+    claim about where the numbers come from, and a node that is green on a 23-strong group is
+    evidence for it only if the alternative was measured. So #119 is rostered into a copy of the
+    doc twice over. First on the heading alone, where the node must redden on exactly the three
+    sentences whose expected set the new id joins — intro 24, floor denominator 24, floor
+    remainder 22 — and must NOT redden on the report-only tail, because #119 is not in the
+    Reports-only tier row and that sentence counts the intersection, not the heading. That
+    asymmetry is the proof the two sets are derived separately rather than one count reused.
+
+    Then the same id is added to the tier row as well, which moves the tail's expectation to 19
+    and leaves the node red on a prose tail that still says eighteen. With all four doc numbers
+    rewritten — and nothing in this file touched — the node goes green. Nothing here needed a
+    number edited in the test, which is the difference between a derivation and a sample that
+    happens to agree today. `_tiers_from` drops the table's count column (its own docstring), so
+    the row's trailing `28` is left standing and irrelevant to this reading.
+    """
+    text = DOC.read_text()
+    heading = next(ln for ln in text.splitlines() if ln.startswith(WATCH_HEADING))
+
+    def one(source: str, old: str, new: str, where: str) -> str:
+        assert source.count(old) == 1, f"{where}: seed matched {source.count(old)} times: {old[:40]!r}"
+        return source.replace(old, new, 1)
+
+    grown = text.replace(heading, heading + " #119", 1)
+    assert grown != text and grown.count("#119") == 1, "the heading seed did not land"
+    sizes = _watch_membership_sizes(grown)
+    assert sizes == {"heading": 24, "report_only": 18, "rest": 22, "leaders": 2}, (
+        f"rostering #119 onto the heading alone moved the derived sets to {sizes}; the tail's "
+        "set must not move, because the new id is in no tier row")
+    stale = _watch_membership_findings(grown)
+    assert len(stale) == 3, (
+        f"a 24-strong heading reddened {len(stale)} sentences, expected 3 (intro, floor "
+        f"denominator, floor remainder) and none else: {stale}")
+    assert all(re.search(r"\b(24|22)\b", f) for f in stale), (
+        f"a finding does not name the derived count it measured: {stale}")
+
+    grown_prose = one(grown, "These twenty-three ask a different question",
+                      "These twenty-four ask a different question", "intro")
+    grown_prose = one(grown_prose,
+                      "Two of these twenty-three are the reason the other twenty-one",
+                      "Two of these twenty-four are the reason the other twenty-two", "floor")
+    assert not _watch_membership_findings(grown_prose), (
+        "a heading-grown group whose prose was updated in step still reddens the node, so the "
+        "expectation is not derived from the heading after all: "
+        f"{_watch_membership_findings(grown_prose)}")
+
+    tiered = one(grown_prose, "#117 · #118 | 28 |", "#117 · #118 · #119 | 28 |",
+                 "the Reports-only tier row")
+    assert _watch_membership_sizes(tiered)["report_only"] == 19, (
+        "adding #119 to the Reports-only row did not move the report-only set, so the tail "
+        "sentence is not counting the tier intersection this node derives")
+    assert len(_watch_membership_findings(tiered)) == 1, (
+        "the tail sentence still said eighteen against a nineteen-strong report-only set, so "
+        "exactly one finding was due")
+    tiered = one(tiered, "none of the eighteen files anything",
+                 "none of the nineteen files anything", "the tail sentence")
+    assert not _watch_membership_findings(tiered), (
+        "the fourth rewritten number did not satisfy the node: "
+        f"{_watch_membership_findings(tiered)}")
+
+
+_WATCH_CENSUS_TOOLS = frozenset({"Write", "Edit"})
+
+
+def _watch_objective_checks_census(cache: dict | None = None) -> set[str]:
+    """The §Watch ids whose own task file binds `Write` and `Edit` as `tool_not_called`.
+
+    The derivation clause 3 asks for, with no fixture: for every id on the group heading,
+    resolve its task file the way the scheduler does — `_find_task_file` at
+    `app/autonomy.py:172`, the first name in `AUTONOMY_DIR` that starts with `<id>-` — then
+    read `acceptance.objective_checks` out of that file, and keep the id when an entry of type
+    `tool_not_called` lists BOTH tools. That is the same test the provenance node applies to
+    #112, #114, #115 and #118, run over the whole group instead of four rows; the tools can
+    arrive under one `value:` key or a `values:` list and both shapes are read, because the
+    fleet uses both.
+
+    `cache`, when given, collects every id whose file was read, so a caller can tell "a member
+    has no task file" from "its file declares no block": the second is the census's complement
+    and the doc's exception list, the first is drift in the heading itself.
+    """
+    import yaml
+
+    task_dir = Path.home() / "obsidian" / "autonomy"
+    carriers: set[str] = set()
+    for line in _text().splitlines():
+        if not line.startswith(WATCH_HEADING):
+            continue
+        for job in _ids(line):
+            n = job.lstrip("#")
+            hits = sorted(task_dir.glob(f"{n}-*.md"))
+            assert hits, (
+                f"{job} is on the §Watch heading but {task_dir} holds no {n}-*.md, so "
+                "the census cannot be derived for that member")
+            fm = yaml.safe_load(hits[0].read_text(encoding="utf-8").split("---", 2)[1])
+            if cache is not None:
+                cache[job] = fm
+            # The union over the file's `tool_not_called` entries, not one entry: the fleet
+            # writes the two tools as two entries (`#118`: `value: Edit`, then `value: Write`)
+            # and some write one list, so the bound is the file's, not a single check's.
+            bound = {str(v) for check in ((fm.get("acceptance") or {}).get("objective_checks")
+                                          or []) if isinstance(check, dict)
+                     and check.get("type") == "tool_not_called"
+                     for v in ([check["value"]] if check.get("value")
+                               else (check.get("values") or [])) if v}
+            if _WATCH_CENSUS_TOOLS <= bound:
+                carriers.add(job)
+    assert carriers, (
+        "no §Watch task file declares a Write/Edit `tool_not_called` block, so the census "
+        "has nothing to count and the doc's sentence cannot be checked")
+    return carriers
+
+
+def test_seeding_a_drifted_watch_count_reddens_the_node_that_owns_it():
+    """#5158 clause 5, seeded: each rotted number reddens the pin, naming both numbers.
+
+    `test_growing_one_exemption_list_reddens_the_rail`'s convention: mutate the source, ask the
+    same derived question, and require the complaint to name the drifted word AND the measured
+    value — a finding that says only "wrong" cannot be acted on without re-deriving the number
+    by hand, which is the work the pin exists to remove. So each seed carries the words its
+    finding must contain: the doc's own drifted spelling, and the figure the derivation measured.
+
+    The three membership seeds are the exact drifts that shipped silently at `c38969e1fdfe`,
+    which triage re-seeded into a copy of the doc and watched the module stay green (258 passed,
+    the only failure the deliberate `**Five of the twenty-four` control). The two non-membership
+    seeds are clause 2's negative leg: they must produce NO finding, which is what keeps this a
+    membership pin rather than a sweep of the section. The census's own seeds are in
+    `test_seeding_a_drifted_census_count_reddens_the_census_node`, which needs the live task
+    files and therefore carries the marker; nothing here touches the vault.
+    """
+    text = DOC.read_text()
+
+    def sub1(old: str, new: str) -> str:
+        assert text.count(old) == 1, f"seed matched {text.count(old)} times: {old[:40]!r}"
+        return text.replace(old, new)
+
+    drifted = (
+        ("the report-only tail, rotted to the pre-#112 group size",
+         sub1("none of the eighteen files anything", "none of the seventeen files anything"),
+         ("seventeen", "18")),
+        ("the floor sentence, rotted at both numbers",
+         sub1("Two of these twenty-three are the reason the other twenty-one",
+              "Two of these twenty are the reason the other eighteen"),
+         ("twenty ", "23", "eighteen", "21")),
+        ("the section intro, rotted to the pre-#118 size",
+         sub1("These twenty-three ask a different question",
+              "These twenty-two ask a different question"),
+         ("twenty-two", "23")),
+    )
+    for label, seeded, needles in drifted:
+        fired = _watch_membership_findings(seeded)
+        assert fired, (
+            f"the drift in {label} produced no finding, which is the #5158 premise: the "
+            "sentence sits where no node reads it")
+        joined = "; ".join(fired)
+        missing = [n for n in needles if n not in joined]
+        assert not missing, (
+            f"the finding for {label} does not name {missing} — it has to carry both the "
+            f"doc's drifted word and the derived figure it disagrees with: {joined[:300]!r}")
+
+    # Clause 2's negative leg: §Watch spells counts that are not its membership, and a node
+    # that reddens on those would be a node a rostering round cannot survive.
+    for label, seeded in (
+        ("the six groups above", sub1("scattered through the six groups",
+                                      "scattered through the nine groups")),
+        ("six readings, five jobs", sub1("Six readings follow from that — five jobs",
+                                         "Nine readings follow from that — eight jobs")),
+    ):
+        assert not _watch_membership_findings(seeded), (
+            f"retyping {label} reddened the membership pin, so the node reads the section's "
+            "prose and not its membership sentences")
+
+    assert not _watch_membership_findings(text), (
+        "the unseeded doc does not pass its own pin, so every seeded result above is noise")
+
+
+@live_vault
+def test_seeding_a_drifted_census_count_reddens_the_census_node():
+    """#5158 clause 5's census leg: the two census drifts redden the census pin, naming both.
+
+    Same convention as the membership seeds, split into its own node for one reason: the derived
+    side of a census seed is the task files, so this node reads `~/obsidian/autonomy/` through
+    `_watch_objective_checks_census` and carries `@live_vault` like every other reader of that
+    tree in this file, including `test_the_watch_objective_checks_census_matches_the_task_files`
+    whose claim it seeds. Keeping the two nodes apart is what lets the three doc-only membership
+    seeds run under the gate's `-m "not live_vault and not fault_injection"` while these two wait
+    for the vault-marked run — the same run the item names as owed for the census node itself, so
+    the leg and the node it grades are verified on the same pass and neither pretends the gate
+    saw it.
+
+    The seeds are the two triage measured as silent: a numerator one short and an exception list
+    one id short, which together returned 259 passed / 0 failed on the seeded copy.
+    """
+    text = DOC.read_text()
+    read: dict = {}
+    carriers = _watch_objective_checks_census(read)
+    watch = _ids(next(ln for ln in text.splitlines() if ln.startswith(WATCH_HEADING)))
+    non_carriers = {j for j in watch if j not in carriers}
+    assert len(non_carriers) == 6, (
+        f"the derived complement is {sorted(non_carriers)}, not the six the doc names; the "
+        "exception-list seed below assumes a six-id list to shorten by one")
+
+    def sub1(old: str, new: str) -> str:
+        assert text.count(old) == 1, f"seed matched {text.count(old)} times: {old[:40]!r}"
+        return text.replace(old, new)
+
+    for label, seeded, needles in (
+        ("the census numerator, one carrier short",
+         sub1("Seventeen of the twenty-three carry an `acceptance.objective_checks`",
+              "Sixteen of the twenty-three carry an `acceptance.objective_checks`"),
+         ("Sixteen", str(len(carriers)))),
+        ("the exception list, one id short",
+         sub1("#91, #92, #102, #105, #116 and #117 carry no such block",
+              "#91, #92, #102, #105 and #116 carry no such block"),
+         ("#117", "file-only")),
+    ):
+        fired = _watch_census_findings(seeded, watch, carriers)
+        assert fired, (
+            f"the drift in {label} produced no finding, which is the #5158 premise: the "
+            "census is re-derivable and nothing re-derives it")
+        joined = "; ".join(fired)
+        missing = [n for n in needles if n not in joined]
+        assert not missing, (
+            f"the finding for {label} does not name {missing} — it has to carry both the doc's "
+            f"drifted statement and the derived value: {joined[:300]!r}")
+
+    assert not _watch_census_findings(text, watch, carriers), (
+        "the unseeded doc fails its own census pin, so the seeded results above are noise")
+
+
+_SPELLED_NUMBER = re.compile(
+    r"\b(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|"
+    r"fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|"
+    r"eighty|ninety)(?:-(one|two|three|four|five|six|seven|eight|nine))?\b", re.I)
+
+
+#: The cardinal words the English language supplies for a count under a hundred, as three lists
+#: of spelling rules rather than as a copy of `_WORDS`. The distinction is the whole point:
+#: SM_20261213_004559's first attempt at this check scanned the doc with a pattern whose grammar
+#: was already a subset of the composed table, so the review rung found a node that "cannot fail
+#: for any input" — a table checked against a grammar cut from the same cloth agrees by
+#: construction. The yardstick here is the language, which is wider than any table this file has
+#: held and does not change when the table does.
+_WORDS_ONES = ("one", "two", "three", "four", "five", "six", "seven", "eight", "nine")
+_WORDS_TEENS = ("ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen",
+                "seventeen", "eighteen", "nineteen")
+_WORDS_TENS = ("twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety")
+
+
+def _cardinal_words_to_ninety_nine() -> list[str]:
+    """Every English cardinal word for a count under a hundred, hyphenated the way the doc writes."""
+    return [*_WORDS_ONES, *_WORDS_TEENS, *_WORDS_TENS,
+            *(f"{tens}-{unit}" for tens in _WORDS_TENS for unit in _WORDS_ONES)]
+
+
+def _unread_number_words(table: "dict[str, int]", words) -> list[tuple[str, str]]:
+    """Each word in `words` that `table` cannot read, as `(word, why)` pairs.
+
+    Every read goes through the real `_num`, because the incident this covers *is* `_num`
+    raising: the review rung refused the first version of this node partly for asserting
+    against a hand-built dict's `__missing__` protocol, which is Python's behaviour, not this
+    file's. A gap proved through a stand-in is a gap proved about the stdlib.
+    """
+    out: list[tuple[str, str]] = []
+    for word in words:
+        try:
+            got = _num(word, table)
+        except KeyError:
+            out.append((word, "raises KeyError: the table holds no such word"))
+            continue
+        if not isinstance(got, int) or got <= 0:
+            out.append((word, f"resolves to {got!r}, which is not a positive count"))
+    return out
+
+
+def test_every_spelled_number_word_in_the_doc_resolves_through_words():
+    """#5158 clause 4: no count the doc spells can reach a word `_num` cannot read.
+
+    `_WORDS` was hand-listed and jumped from `twenty-three` to `thirty`, so `twenty-four` —
+    the count the day §Watch the machinery gains a 24th member, the exact event #4727's
+    docstring says its locator was de-counted to survive — raised `KeyError: 'twenty-four'`
+    inside `_num` instead of reporting a verdict. Measured at `848437fb4` by seeding
+    `**Five of the twenty-four` into a copy of the doc: the one failure in the module was that
+    KeyError, from a node that was trying to say the count had moved.
+
+    Two input sets, because they fail for different reasons. The doc's own spelled words are the
+    clause's object and the cheaper half: a word appearing in prose that the table lacks reddens
+    this naming it. The generated 1..99 enumeration is the half that keeps the node alive: the
+    doc today spells twenty distinct cardinal words — every one of them between `one` and
+    `twenty-three`, plus `thirty` — and all twenty are already inside the enumeration, so a scan
+    of the doc alone can only ever test the table against a sample of itself. The enumeration is what the composition loop below `_WORDS_LISTED` is *for* —
+    99 words, all of which must resolve — and `test_the_words_leg_fires_on_the_table_that_shipped_red`
+    shows the leg by which that assertion fails.
+    """
+    assert len(_cardinal_words_to_ninety_nine()) == 99, (
+        "the enumeration is 99 words because that is every cardinal under a hundred; a different "
+        "count means one of the three spelling lists lost an entry, and the check below would be "
+        "quietly measuring a narrower language than its name claims")
+
+    doc_words = {m.group(0).lower() for m in _SPELLED_NUMBER.finditer(DOC.read_text())}
+    assert doc_words, (
+        "the scan read no spelled number-word out of architecture/autonomy-jobs.md at all, so "
+        "the doc half of this check is reading an empty set and proving nothing")
+
+    gap = _unread_number_words(_WORDS, sorted(doc_words | set(_cardinal_words_to_ninety_nine())))
+    assert not gap, (
+        "these spelled counts cannot be read by `_num`, so the first node that reaches one dies "
+        "by KeyError instead of failing: "
+        + "; ".join(f"`{w}` {why}" for w, why in gap)
+        + " — the table is `_WORDS_LISTED` plus the decade-composition loop under it, and this is "
+          "how a hand-listed table goes stale.")
+
+
+def test_the_words_leg_fires_on_the_table_that_shipped_red():
+    """#5158 clause 4's failure leg: the check catches the table as it shipped.
+
+    The review rung's finding on SM_20261213_004559 was that the node above could not fail for
+    any input, so this node supplies the input: `_WORDS_LISTED`, the pre-#5158 table byte for
+    byte (`git show 848437fb4:tests/test_autonomy_jobs_doc_claims.py`), pushed through the same
+    `_unread_number_words` the node runs. It is not a synthetic hole — it is the hole, and
+    `twenty-four` is the word triage measured raising inside `_num`.
+
+    The assertion is therefore *inverted*: a non-empty gap here is the proof. If the listed
+    table ever grows until it reads every cardinal itself, the composition loop stops doing any
+    work, this seed stops demonstrating anything, and the node says so rather than passing on a
+    seed that can no longer fall through.
+    """
+    gap = dict(_unread_number_words(_WORDS_LISTED, _cardinal_words_to_ninety_nine()))
+    assert gap, (
+        "_WORDS_LISTED reads every cardinal under a hundred, so it is no longer a table with a "
+        "hole in it and this seed proves nothing: either delete this node, or keep the listed "
+        "table as narrow as the roster that was actually hand-listed — the composition loop "
+        "above is what makes the live table wide, and it is the thing being tested")
+    assert "twenty-four" in gap, (
+        f"the shipped table's gap does not contain `twenty-four`, the word triage measured as "
+        f"`KeyError: 'twenty-four'` at 848437fb4; the seed is no longer that table: "
+        f"{sorted(gap)[:6]}")
+    assert not _unread_number_words(_WORDS, _cardinal_words_to_ninety_nine()), (
+        "the seeded table fails and the live one does not, which is the fix; if the live table "
+        "now fails too, the composition loop stopped covering the enumeration")
+
+
+def _watch_census_findings(text: str, watch: list[str], carriers: set[str]) -> list[str]:
+    """Findings for the census sentence, over a text that may be a seeded copy.
+
+    Returns rather than asserts, for the same reason `_watch_membership_findings` does: the
+    seeded leg has to ask this question of wording that is not in the file. `watch` and
+    `carriers` are always the derived ones, so a seeded doc can only ever disagree with them.
+    """
+    flat = _flat(re.split(r"\n## ", text.split("## Watch the machinery", 1)[1], 1)[0])
+    out: list[str] = []
+    non_carriers = {j for j in watch if j not in carriers}
+    stated = re.search(r"(\w+) of the ([\w-]+) carry an `acceptance\.objective_checks` "
+                       r"block naming `Write`", flat, re.I)
+    if stated is None:
+        out.append("the census sentence is no longer in the form this node reads")
+    else:
+        want = len(carriers)
+        if _num(stated.group(2)) != len(watch):
+            out.append(f"the census sentence counts the group as {stated.group(2)} while the "
+                       f"heading lists {len(watch)} ids")
+        if _num(stated.group(1)) != want:
+            out.append(f"the census sentence says {stated.group(1)} carry the block while "
+                       f"re-deriving it from {len(watch)} task files gives {want} "
+                       f"{_id_order(sorted(carriers, key=lambda j: int(j[1:])))}")
+    named_re = re.search(r"((?:#\d+[,;]?\s*(?:and\s+)?)+) carry no such block", flat)
+    if named_re is None:
+        out.append("the census names no exception ids before `carry no such block`")
+    else:
+        named = {f"#{n}" for n in re.findall(r"#(\d+)", named_re.group(1))}
+        if named != non_carriers:
+            out.append(f"the doc's exception list is "
+                       f"{_id_order(sorted(named, key=lambda j: int(j[1:])))} while the "
+                       f"derived complement is "
+                       f"{_id_order(sorted(non_carriers, key=lambda j: int(j[1:])))} "
+                       f"(doc-only: {_id_order(sorted(named - non_carriers))}, file-only: "
+                       f"{_id_order(sorted(non_carriers - named))})")
+    return out
+
+
+@pytest.mark.live_vault
+def test_the_watch_objective_checks_census_matches_the_task_files():
+    """#5158 clause 3: the `tool_not_called` census is what the task files say it is.
+
+    §Watch claims ":1885 Seventeen of the twenty-three carry an
+    `acceptance.objective_checks` block naming `Write` and `Edit`" and then names the six
+    that do not. Both halves were unpinned: seeding the numerator one short and dropping
+    one id from the exception list left the whole module green, which is how the item
+    measured it (259 passed, 0 failed on that seeded copy).
+
+    Derived from the board, no fixture: for each id on the group's heading line, the task
+    file's `acceptance.objective_checks` is parsed for a `tool_not_called` entry whose
+    values cover both `Write` and `Edit` — the same test `WATCH_JOBS` provenance checks
+    make, re-used here rather than re-implemented. The doc's numerator must equal the
+    derived carrier count and its named exceptions must equal the derived complement, so a
+    rostered member with the block moves the numerator and a rostered member without it
+    moves the exception list, and either drift reddens this node naming the set it measured.
+    """
+    text = _text()
+    headings = [ln for ln in text.splitlines() if ln.startswith(WATCH_HEADING)]
+    assert len(headings) == 1, (
+        f"{WATCH_HEADING!r} opens {len(headings)} headings; the group whose census this node "
+        "re-derives is no longer locatable by its own heading")
+    watch = _ids(headings[0])
+    read: dict = {}
+    carriers = _watch_objective_checks_census(read)
+    missing = [j for j in watch if j not in read]
+    assert not missing, (
+        f"\u00a7Watch names {missing}, which has no task file to re-derive the census from: "
+        "`ls ~/obsidian/autonomy | grep -E '^<id>-'`")
+
+    flat = _watch_membership_flat()
+    stated = re.search(r"(\w+) of the ([\w-]+) carry an `acceptance\.objective_checks` "
+                       r"block naming `Write`", flat, re.I)
+    assert stated, (
+        "§Watch no longer states the tool_not_called census in the form this node reads, so "
+        "the claim has escaped its pin rather than been corrected — re-point the pattern")
+    assert _num(stated.group(2)) == len(watch), (
+        f"the census sentence counts the group as {stated.group(2)} while "
+        f"{WATCH_HEADING.strip()} lists {len(watch)} ids")
+    assert _num(stated.group(1)) == len(carriers), (
+        f"the doc says {stated.group(1)} of {len(watch)} carry the block; re-deriving it "
+        f"from {len(watch)} task files gives {len(carriers)} "
+        f"{_id_order(sorted(carriers, key=lambda j: int(j[1:])))}")
+
+    findings = _watch_census_findings(text, watch, carriers)
+    assert not findings, "; ".join(findings)
+
+    # The sentence names its exceptions and goes straight on to why each one is prose-bound
+    # (`— #116's …`), so the list IS the count and the equality above is what makes it so.
+    # No spelled count of the exceptions exists, and a node asserting one would be asserting
+    # a sentence the doc does not contain.
 
 
 #: The §Watch ids whose four `WATCH_JOBS` probes a node re-derives from the live task
