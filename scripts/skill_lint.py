@@ -1380,11 +1380,15 @@ _INVENTORY_CITED_LINE = int("8" + "94")
 #: 2026-12-04 #4858 removed `nightly-reflection-signals`' three, whose cites had left its
 #: served `SKILL.md` for its sibling `probes-archive.md`: #4718's own rule is that "a cite
 #: leaving a served SKILL.md must take its exemption entry with it", because a keep naming a
-#: cite that is gone is a false claim in the file that is supposed to be the record.
+#: cite that is gone is a false claim in the file that is supposed to be the record. On
+#: 2026-12-13 #5175 removed `nightly-skills-management`'s two for the same reason, one step
+#: later: vault `e79b9f8ed` had already re-pointed that skill's prose to symbols, so its
+#: keeps were naming cites the served `SKILL.md` no longer contains at all, and the live scan
+#: was reporting the entry as stale.
 #:
-#: What it holds today, in the one form a reader can check at a glance: CARRY TODAY: 135
-#: cites here across 37 skills; LINE_CITE_EXEMPT 136 cites over 38 skills; 0 cites of the
-#: corpus uncovered; 0 entries stale. Every number on those two lines is re-derived from this
+#: What it holds today, in the one form a reader can check at a glance: CARRY TODAY: 133
+#: cites here across 36 skills; LINE_CITE_EXEMPT 134 cites over 37 skills; 0 cites of the
+#: corpus uncovered; 0 entries stale. Every number in that sentence is re-derived from this
 #: table and a live scan by
 #: `tests/test_skill_lint_gates.py::test_the_preamble_publishes_the_numbers_the_table_actually_holds`,
 #: which is what stops a repeat of the six days this comment published "0 entries stale" while
@@ -1484,10 +1488,6 @@ LINE_CITE_GRANDFATHERED: dict[str, dict[str, list[int]]] = {
         "scripts/automod/gate.py": [185],
         "tests/conftest.py": [223],
     },
-    "nightly-skills-management": {
-        "agent_mcp/skills.py": [216],
-        "/lloyd/scripts/vault/segment_scan.py": [103],
-    },
     "poisoned-worker-troubleshoot": {
         "workers/queue.py": [303, 262, 69, 322, 260],
         "agent_mcp/autonomy.py": [79],
@@ -1567,10 +1567,10 @@ LINE_CITE_EXEMPT.update({
 #: ban publishes anywhere in this module or its report can be derived rather than remembered
 #: (#4858). The two counts are NOT interchangeable and the difference is the trap:
 #: `LINE_CITE_GRANDFATHERED` is keyed skill -> path -> [lines], so `sum(len(v) for v in
-#: LINE_CITE_GRANDFATHERED.values())` is the PATH count (86 today) while the assembled
-#: (skill, path, line) count is the CITE count (135 today) — a file citing two lines is one
-#: path and two carries. The report used to print the first under the words "pre-existing
-#: cites", which understated the carry by 49 against the figure
+#: LINE_CITE_GRANDFATHERED.values())` is the PATH count (84 today, measured 2026-12-13) while
+#: the assembled (skill, path, line) count is the CITE count (133 today, same date) — a file
+#: citing two lines is one path and two carries. The report used to print the first under the
+#: words "pre-existing cites", which understated the carry by 49 against the figure
 #: `tests/test_skill_lint_gates.py` pins.
 LINE_CITE_CARRIED_CITES = sum(len(lines) for by_path in LINE_CITE_GRANDFATHERED.values()
                              for lines in by_path.values())

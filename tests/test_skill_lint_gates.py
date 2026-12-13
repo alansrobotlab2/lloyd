@@ -830,12 +830,16 @@ def test_the_carried_cites_are_assembled_never_spelled():
               for by_path in sl.LINE_CITE_GRANDFATHERED.values()
               for path, lines in by_path.items()
               for line in lines]
-    # 135 as of #4858, which removed `nightly-reflection-signals`' three keeps: its cites
-    # moved into its sibling `probes-archive.md`, and #4718's own rule is that a cite leaving
-    # a served SKILL.md takes its exemption entry with it. 138 before that, and the figure
-    # this assertion guards is the one the report line and the preamble both publish.
-    assert len(joined) == 135, (
-        f"the carry table assembles {len(joined)} cites, not the 135 the table holds: an "
+    # 133 as of #5175, which removed `nightly-skills-management`'s two keeps: vault `e79b9f8ed`
+    # had re-pointed that skill's prose to symbols, so its keeps named cites the served
+    # `SKILL.md` no longer contains — nothing moved to a sibling, the entry was simply dead and
+    # the live scan was reporting it stale. 135 as of #4858, which removed
+    # `nightly-reflection-signals`' three keeps: its cites moved into its sibling
+    # `probes-archive.md`, and #4718's own rule is that a cite leaving a served SKILL.md takes
+    # its exemption entry with it. 138 before that, and the figure this assertion guards is the
+    # one the report line and the preamble both publish.
+    assert len(joined) == 133, (
+        f"the carry table assembles {len(joined)} cites, not the 133 the table holds: an "
         "entry was added, or one hand-written path key collided with another in the same "
         "skill and Python kept only the last of them and dropped the rest")
     for skill, by_path in sl.LINE_CITE_GRANDFATHERED.items():
@@ -1001,9 +1005,12 @@ def test_the_carried_figure_printed_is_the_cite_count_never_the_path_count(live_
     assert cites_assembled != cites_by_path, (
         f"the two counts are equal ({cites_assembled}), so this corpus no longer distinguishes "
         "them and the node proves nothing — it needs a table where a file cites two lines")
-    assert cites_assembled == 135, (
-        f"the table assembles {cites_assembled} cites, not the 135 the table holds after "
-        "#4858 — the same figure `test_the_carried_cites_are_assembled_never_spelled` pins")
+    # 133 since #5175 deleted `nightly-skills-management`'s two vanished keeps; 135 was the
+    # figure after #4858. The 2026-12-04 measurement in the docstring above is a dated reading
+    # of the table as it then stood and stays exactly as written.
+    assert cites_assembled == 133, (
+        f"the table assembles {cites_assembled} cites, not the 133 the table holds after "
+        "#5175 — the same figure `test_the_carried_cites_are_assembled_never_spelled` pins")
 
     section = _line_cite_section(LINT.render_report(live_scan))
     m = _CARRIED_FIGURES.search(section)
@@ -1101,6 +1108,32 @@ def test_the_preamble_publishes_the_numbers_the_table_actually_holds():
         assert published(lying) != want, (
             f"slot {slot} ({truth}) can be changed in the comment without this node noticing, "
             "so the check is not weighing the figure it claims to weigh")
+
+    # #5175 found a second typed figure set with the same rot: the carry-counting note above
+    # `LINE_CITE_CARRIED_*` published "(86 today)" paths and "(135 today)" cites and no parser
+    # reached either, so one deletion had already left both a sentence behind the table. The
+    # preamble's own node now reaches that note too and re-derives its three figures — paths,
+    # cites, and the gap the note narrates — from the table rather than trusting the literals.
+    def note_figures(text: str):
+        m = re.search(r"PATH count \((\d+).*?CITE count \((\d+).*?understated the carry by "
+                      r"(\d+)", text)
+        assert m, f"the carry-counting note states no re-derivable figure set:\n{text[:400]}"
+        return tuple(int(g) for g in m.groups())
+
+    note_at = src.index("#: The carry table counted three ways")
+    note_body = src[note_at:src.index("LINE_CITE_CARRIED_CITES =")]
+    note = " ".join(" ".join(line[2:] if line.startswith("#:") else line
+                             for line in note_body.splitlines()).split())
+    want_note = (sl.LINE_CITE_CARRIED_PATHS, sl.LINE_CITE_CARRIED_CITES,
+                 sl.LINE_CITE_CARRIED_CITES - sl.LINE_CITE_CARRIED_PATHS)
+    assert note_figures(note) == want_note, (
+        f"the carry-counting note publishes {note_figures(note)} while the table derives "
+        f"{want_note} (paths, cites, gap): a typed figure in the file that is the record has to "
+        "move with the table, or not be printed at all")
+    for slot, truth in enumerate(want_note):
+        assert note_figures(note.replace(str(truth), "999", 1)) != want_note, (
+            f"the note's slot {slot} ({truth}) can be changed in the comment without this node "
+            "noticing, so the reading has no teeth on it")
 
     # #4875: and the figure this round ADDED is computed, not typed. This preamble is a
     # six-slot sentence that the parser above reads with a fixed-shape regex, so a seventh
