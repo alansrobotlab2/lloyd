@@ -101,6 +101,14 @@ from pathlib import Path
 
 import yaml
 
+# The one clamp definition (#5180). The bootstrap comes first because this file is run as
+# a script (`python3 scripts/util/bench_drop_watch.py`), where sys.path[0] is
+# `scripts/util`; `app.window_clamp` is stdlib-only, so this cannot drag the app's import
+# graph into a watch that is meant to answer a question about files.
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from app.window_clamp import (  # noqa: E402 — needs the bootstrap above
+    RUN_STORE_RETENTION_DAYS, reach_fields, runs_store_reach)
+
 #: The door's drop line, tied to the prefix `tests/test_vault_commit_bench_assertion_refusal.py:271`
 #: pins on the emitter side. Column-0 anchored because the emitter writes it there.
 FIRE_RE = re.compile(r"^vault-commit\.sh:[ \t]+BENCH[ \t]+ASSERTION[ \t]+DROP\b")
@@ -389,6 +397,14 @@ def read_workers_db(path: Path) -> Store:
     over the 1,048,576 B witness ceiling, and a watch that orders 11k rows across five
     columns to count a literal is the wrong instrument. `runs` also holds no autonomy rows
     at all, so this store's counts are the store's own and can never be a job's zero.
+
+    The store line names its own depth beside the row count (#5180). `runs=12137` on a
+    table the retention sweep prunes at a rolling 30-day horizon is not the store's whole
+    history, and a reader who took it that way would compare this watch's zero against a
+    past the file cannot hold; so `oldest_input` and `window_seen_hours` — measured by
+    `app.window_clamp` over the queue's own oldest-run accessor, against the 30 days the
+    bare count implies — ride the same line. A fixture store or a schema without
+    `completed_at` prints `unknown` with the reason, not a zero.
     """
     store = Store("workers_db", True, f"path={path}")
     if not path.is_file():
@@ -408,11 +424,15 @@ def read_workers_db(path: Path) -> Store:
             "select summary from runs where summary like '%BENCH ASSERTION%'"
         ).fetchall()
         total = con.execute("select count(*) from runs").fetchone()[0]
+        # Read while the count is in hand: one store, one line, and the depth is stated
+        # against the same file the count came from (#5180).
+        reach = runs_store_reach(path, days=RUN_STORE_RETENTION_DAYS)
         counts = Counts()
         for (summary,) in rows:
             counts.add(scan_text(summary or ""))
         store.counts = counts
-        store.detail = f"path={path} runs={total} summary_candidates={len(rows)}"
+        store.detail = (f"path={path} runs={total} {reach_fields(reach)} "
+                        f"summary_candidates={len(rows)}")
     except sqlite3.Error as exc:
         store.readable = False
         store.unreadable_reason = f"{type(exc).__name__}: {exc}"

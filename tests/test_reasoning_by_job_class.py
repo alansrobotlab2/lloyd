@@ -1000,3 +1000,140 @@ def test_a_missing_store_is_refused_rather_than_created(tmp_path):
         build_table(workers_db=workers, usage_db=usage, since=None)
     assert "no such store" in str(caught.value)
     assert not workers.exists(), "the refusal still created the store it refused"
+
+
+# ── #5180: the table's window label is the one the runs store can support ──────────────
+
+
+def _seed_runs_deep(path: Path, rows: list[tuple[str, str, str, list[str], str]]) -> None:
+    """`_seed_workers` plus `completed_at` — the column the store's age is read from.
+
+    The shared fixture above types `runs` as four columns and never supplies
+    `completed_at`, which is correct for the join and means an instrument asking the store
+    how deep it is gets `no such column`. A clamp node therefore needs the column the real
+    table has (workers/queue.py `CREATE TABLE … runs`: `completed_at TEXT NOT NULL`), and
+    nothing else.
+    """
+    con = sqlite3.connect(str(path))
+    try:
+        con.execute("create table runs (source text, started_at text, status text,"
+                    " meta_json text, completed_at text)")
+        con.executemany("insert into runs values (?,?,?,?,?)",
+                        [(s, t, st, json.dumps({"session_ids": sids}), done)
+                         for s, t, st, sids, done in rows])
+        con.commit()
+    finally:
+        con.close()
+
+
+def test_a_since_the_runs_store_cannot_reach_labels_the_table_with_the_clamped_window(tmp_path):
+    """Clause 3 of #5180: the printed window is the one the scan can support, and the pair
+    that says so comes from the store.
+
+    Window here: `since=2026-11-01T00:00:00`, far edge the newest usage row
+    (`2026-11-20T12:00:00`, the corpus's newest record and not the clock — the script's own
+    no-`datetime.now()` rule, which the clamp obeys too), so the asked span is 19.5 d =
+    468.0 h. The oldest run completed 2026-11-18T00:00:00, so the run-derived span is 60.0 h:
+    four thousand three hundred and eighty seconds of the window's claim are a period this
+    table does not cover. The header therefore leads with the clamped start and prints the
+    asked one inside the note, and the reach line names the store's own oldest row —
+    auditable substitution, not a silently moved window.
+    """
+    w_db = tmp_path / "w.db"
+    u_db = tmp_path / "u.db"
+    _seed_runs_deep(w_db, [("autocode", "2026-11-19T00:00:00", "succeeded", ["s1"],
+                           "2026-11-18T00:00:00")])
+    _seed_usage(u_db, [("s1", "2026-11-20T12:00:00", 10, 50)])
+    result = build_table(workers_db=w_db, usage_db=u_db, since="2026-11-01T00:00:00")
+    w = result["window"]
+    assert w["oldest_input"] == "2026-11-18T00:00:00", w
+    assert (w["window_seen_hours"], w["window_requested_hours"]) == (60.0, 468.0), w
+    assert w["window_clamped"] is True and w["clamped_since"] == "2026-11-18T00:00:00", w
+    assert w["reach_error"] is None and w["since"] == "2026-11-01T00:00:00", \
+        "the requested start must survive alongside the clamped one"
+
+    head = render(result).splitlines()[0]
+    assert "since=2026-11-18T00:00:00" in head, head
+    assert "window_clamped to 60.0 of 468.0 h" in head, head
+    assert "asked since=2026-11-01T00:00:00" in head, head
+    reach = render(result).splitlines()[1]
+    assert reach.startswith("runs store reach: ") and "oldest_input=2026-11-18T00:00:00" in reach
+    assert "window_seen_hours=60.0" in reach, reach
+
+    # A store deeper than the asked window keeps the requested label: the pair is a
+    # measurement, and printing a clamp that is not there is as false as hiding one.
+    deep = tmp_path / "deep.db"
+    _seed_runs_deep(deep, [("autocode", "2026-11-19T00:00:00", "succeeded", ["s1"],
+                           "2026-10-20T00:00:00")])
+    covered = build_table(workers_db=deep, usage_db=u_db, since="2026-11-01T00:00:00")
+    assert (covered["window"]["window_seen_hours"],
+            covered["window"]["window_clamped"]) == (468.0, False), covered["window"]
+    assert "since=2026-11-01T00:00:00" in render(covered).splitlines()[0]
+    assert "window_clamped" not in render(covered).splitlines()[0]
+
+
+def test_a_runs_store_without_the_column_is_reported_unknown_and_not_as_zero(tmp_path):
+    """"#5180's shape rule, on the instrument that could most easily get it wrong: a store
+    whose age it cannot read prints `unknown` and the reason, never `0`.
+
+    A zero here would say "this store covers no period" — the exact inverse of an unknown
+    depth, and the inversion the whole clamp exists to prevent. This is the ordinary state of
+    this repo's own fixtures (`_seed_workers` has no `completed_at`), so the fallback is not
+    hypothetical: it is what every existing node in this file sees, and they must keep
+    passing with the requested window unlabelled rather than clamped to nothing.
+    """
+    w_db = tmp_path / "no-completed-at.db"
+    u_db = tmp_path / "u.db"
+    _seed_workers(w_db, [("autocode", "2026-11-19T00:00:00", "succeeded", ["s1"])])
+    _seed_usage(u_db, [("s1", "2026-11-20T12:00:00", 10, 50)])
+    result = build_table(workers_db=w_db, usage_db=u_db, since="2026-11-01T00:00:00")
+    w = result["window"]
+    assert w["oldest_input"] is None and w["window_seen_hours"] is None, w
+    assert w["window_clamped"] is False, "an unknown depth must not label anything clamped"
+    assert "OperationalError" in (w["reach_error"] or ""), w["reach_error"]
+    lines = render(result).splitlines()
+    assert "oldest_input=unknown" in lines[1] and "window_seen_hours=unknown" in lines[1], lines
+    assert "reach_error" in lines[1], lines
+    assert "since=2026-11-01T00:00:00" in lines[0], lines[0]
+
+
+def test_the_cli_itself_prints_the_clamped_window_and_still_exits_zero(tmp_path):
+    """#5180 clause 3 across the only boundary that matters to its reader: the real
+    `python -m scripts.reasoning_by_job_class --days 45`, its stdout, and its exit code.
+
+    The two in-process nodes above prove `build_table` computes the pair and `render`
+    labels with it; neither proves the shipped command prints it. The nightly reader gets
+    this process's stdout, and the instrument's whole purpose is a figure whose wording
+    claims a period, so the substitution of the run-derived start for the asked one has to
+    be seen at the argv edge. `--days 45` over a usage store whose newest row is
+    2026-11-20T12:00:00 asks for 1080.0 h back to 2026-10-06T12:00:00; the oldest run
+    completed 2026-11-18T00:00:00, so 60.0 h of the claim is real and the label says so.
+
+    Exit 0 is asserted because the clamp must never be a failure — the same rule
+    `scripts/maintenance/cost_replay.py:117-121` enforces with its own exit code, and the
+    one the item's wording ("refuse to print") would have turned into a red nightly if it
+    had been read as a non-zero return.
+    """
+    import subprocess
+    import sys
+
+    w_db = tmp_path / "w.db"
+    u_db = tmp_path / "u.db"
+    _seed_runs_deep(w_db, [("autocode", "2026-11-19T00:00:00", "succeeded", ["s1"],
+                            "2026-11-18T00:00:00")])
+    _seed_usage(u_db, [("s1", "2026-11-20T12:00:00", 10, 50)])
+    repo = Path(__file__).resolve().parents[1]
+    proc = subprocess.run(
+        [sys.executable, "-m", "scripts.reasoning_by_job_class",
+         "--workers-db", str(w_db), "--usage-db", str(u_db), "--days", "45"],
+        cwd=repo, capture_output=True, text=True, timeout=300)
+    assert proc.returncode == 0, f"the clamp made the instrument fail: {proc.stderr[-800:]}"
+    head = next(ln for ln in proc.stdout.splitlines()
+                if ln.startswith("#2576 reasoning-by-job-class"))
+    reach = next(ln for ln in proc.stdout.splitlines()
+                 if ln.startswith("runs store reach:"))
+    assert "since=2026-11-18T00:00:00" in head, head
+    assert "window_clamped to 60.0 of 1080.0 h" in head, head
+    assert "asked since=2026-10-06T12:00:00" in head, head
+    assert "oldest_input=2026-11-18T00:00:00" in reach, reach
+    assert "window_seen_hours=60.0" in reach, reach

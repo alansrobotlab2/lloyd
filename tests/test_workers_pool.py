@@ -4615,3 +4615,162 @@ async def test_the_hold_that_engaged_in_the_harness_is_the_one_the_refund_read(
         "SOURCES, and an engaged hold over some other list is not the one the incident "
         "journalled")
     assert q.get(item_id).attempts == 0, q.get(item_id).attempts
+
+
+# ── #5180: one window-clamp definition, one store-age statement ────────────────────────
+#
+# `workers.db:runs` is a rolling store: the retention sweep deletes rows past
+# `WORKER_RUN_MAX_AGE_DAYS` (scripts/groundskeeper/retention-sweep.py:34-40), so its depth
+# drifts between ~28 and ~30 days — measured 2026-12-13 at oldest completed_at
+# 2026-11-15T03:58:11.578668+00:00 over 12,137 rows, 27.9 days. The health endpoint already
+# published that depth as `oldest_input` / `window_clamped_to_hours`; the three instruments
+# that read the same table by direct SQL published figures whose wording implies a period
+# with no clamp at all, so a 90-day ask over a 28-day store read as a 90-day measurement.
+# These nodes pin the two things that make the split impossible to re-create: ONE arithmetic
+# function, and ONE store-age statement.
+
+
+def test_the_health_endpoint_and_the_instruments_share_one_clamp_definition():
+    """Clause 1 of #5180: `_health_window_fields` is a delegation, not a second copy.
+
+    The pair's shape is the one #1401 settled — `{oldest_input, window_clamped_to_hours}`,
+    both null when the store covers the window — and the arithmetic behind it now lives in
+    `app/window_clamp.py`, which a census script can import without importing the engine.
+    The numbers are the live store: 30 days asked over a store whose oldest run completed
+    2026-11-15T03:58:11.578668+00:00 is 687.03 h seen of the 720.0 h asked. A second copy
+    of that subtraction is how a clamped window came to read as a full one, so this asserts
+    the endpoint's body CONTAINS the call and NOT the span arithmetic.
+    """
+    from app import autonomy as A
+    from app import window_clamp as WC
+
+    body = inspect.getsource(A._health_window_fields)
+    assert "health_window_fields(now, days, oldest_input, observed)" in body, body
+    for rederived in ("total_seconds()", "timedelta(", "1e-9"):
+        assert rederived not in body, f"the endpoint re-derives the span ({rederived})"
+
+    now = datetime(2026, 12, 13, 19, 0, tzinfo=timezone.utc)
+    oldest = "2026-11-15T03:58:11.578668+00:00"
+    assert A._health_window_fields(now, 30, oldest, True) == {
+        "oldest_input": oldest, "window_clamped_to_hours": 687.03}
+    assert A._health_window_fields(now, 2, oldest, True) == {
+        "oldest_input": None, "window_clamped_to_hours": None}, \
+        "a store deeper than the window must publish the null pair, not 0"
+    assert A._health_window_fields(now, 30, oldest, False) == {
+        "oldest_input": oldest, "window_clamped_to_hours": 0.0}, \
+        "a window that returned no row saw NOTHING, which is 0 h and not 'unknown'"
+    assert A._health_window_fields(now, 30, None, True) == {
+        "oldest_input": None, "window_clamped_to_hours": None}
+
+    reach = WC.window_reach(now, 30, oldest, True)
+    assert (reach["window_seen_hours"], reach["window_requested_hours"]) == (687.03, 720.0)
+    assert reach["window_clamped"] is True
+    assert WC.health_window_fields(now, 30, oldest, True) == {
+        "oldest_input": oldest, "window_clamped_to_hours": 687.03}
+    # A naive stored stamp means UTC here exactly as it does in the endpoint (#1517).
+    assert WC.window_reach(now, 30, "2026-11-15T03:58:11.578668", True)[
+        "window_seen_hours"] == 687.03
+
+
+def test_the_store_has_one_age_statement_and_the_read_only_reader_agrees_with_it(tmp_path):
+    """Clause 1's other half: every publisher takes the store's age from the queue's own
+    accessor, and that accessor is one SQL string (#5180).
+
+    `workers.queue.oldest_run_completed_at(db_path)` exists because a census script cannot
+    build a `WorkQueue` to ask a question: the constructor runs `_init_db()` and
+    `PRAGMA journal_mode=WAL`, so pointing one at `~/lloyd-data/workers.db` would write to
+    the production queue from an instrument that only reads — and `landed_outcomes`,
+    `bench_drop_watch` and `reasoning_by_job_class` all keep their read-only, never-create
+    discipline. Both routes must therefore answer from the SAME statement: a second `MIN()`
+    over `started_at` would have `/api/workers/health` and the instruments publish two ages
+    for one store, which is the argument nobody can settle after the fact.
+    """
+    import sqlite3
+    from pathlib import Path
+
+    from workers import queue as WQ
+
+    db = tmp_path / "workers.db"
+    q = WorkQueue(db)
+    con = sqlite3.connect(str(db))
+    for run_id, stamp in (("r-early", "2026-11-15T03:58:11.578668+00:00"),
+                          ("r-late", "2026-12-13T09:00:00+00:00")):
+        con.execute(
+            "insert into runs (run_id, source, status, started_at, completed_at,"
+            " duration_seconds) values (?, 'autocode', 'succeeded', ?, ?, 60)",
+            (run_id, stamp, stamp))
+    con.commit()
+    con.close()
+
+    oldest = "2026-11-15T03:58:11.578668+00:00"
+    assert q.oldest_run_completed_at() == oldest
+    assert WQ.oldest_run_completed_at(db) == oldest, "the two routes disagree"
+    assert WQ.oldest_run_completed_at(db, "autotriage") is None
+    assert WQ.OLDEST_RUN_SQL == "SELECT MIN(completed_at) FROM runs"
+    assert Path(WQ.__file__).read_text(encoding="utf-8").count(
+        '"SELECT MIN(completed_at) FROM runs"') == 1, \
+        "a second spelling of the store-age statement appeared in queue.py"
+
+    # Read-only, in the two senses that matter: it never creates, and it never writes.
+    missing = tmp_path / "absent" / "workers.db"
+    assert WQ.oldest_run_completed_at(missing) is None
+    assert not missing.exists(), "the read-only reader created a store"
+    before = sorted(p.name for p in tmp_path.iterdir())
+    size = db.stat().st_size
+    assert WQ.oldest_run_completed_at(db) == oldest
+    assert sorted(p.name for p in tmp_path.iterdir()) == before, "asking wrote a sidecar"
+    assert db.stat().st_size == size
+
+
+def test_no_instrument_computes_its_own_store_age_and_each_publishes_the_pair():
+    """The acceptance check for #5180, pinned as a node: the clamp words are present in all
+    three direct-SQL readers, and none of them reaches for `MIN(started_at)` of its own.
+
+    The first half is the grep triage ran to confirm the item (`grep -nE
+    "oldest_input|window_clamp|window_seen|window_clamped"` over the three scripts, 0
+    matches before this round). The second half is the one that keeps the two publishers
+    comparable: `min(started_at)` is a real number over the same rows and a DIFFERENT age —
+    the health endpoint's oldest row is `completed_at`-based, and the item's own proving
+    command reads `min(started_at)`, which is precisely the drift this round refuses to
+    publish twice.
+    """
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    readers = ("scripts/automod/landed_outcomes.py", "scripts/util/bench_drop_watch.py",
+               "scripts/reasoning_by_job_class.py")
+    for rel in readers:
+        text = (root / rel).read_text(encoding="utf-8")
+        assert "oldest_input" in text, f"{rel} publishes no store age"
+        assert "window_seen_hours" in text, f"{rel} publishes no seen span"
+        assert "min(started_at)" not in text.lower(), f"{rel} invents its own store age"
+        assert "from app.window_clamp import" in text, f"{rel} does not use the one definition"
+    assert (root / "app/routers/workers.py").read_text(encoding="utf-8").count(
+        "min(started_at)") == 0
+
+
+def test_the_clamp_import_stays_out_of_module_scope_because_anchors_are_cited():
+    """Clause 5 of #5180, pinned at the mechanism that protects it: the clamp import lives
+    inside `_health_window_fields`, not at module scope.
+
+    The architecture docs cite `app/autonomy.py` by line number, and
+    `test_every_line_anchor_in_an_architecture_doc_lands_inside_a_definition` grades those
+    citations against the file's own syntax tree. A previous round of this item added
+    `from app.window_clamp import health_window_fields` to the import block near line 92 and
+    six anchor assertions in `architecture/autonomy-jobs.md`, `architecture/skills.md` and
+    `architecture/workers-jobs.md` went red on a diff that had not touched a definition: the
+    insertion shifted every line below it. A function-body import costs one lookup per health
+    call and moves no line above it, so this asserts the import is absent from everything
+    before the first definition after the import block, and present inside the delegation.
+    """
+    from pathlib import Path
+
+    from app import autonomy as A
+
+    root = Path(__file__).resolve().parents[1]
+    text = (root / "app/autonomy.py").read_text(encoding="utf-8")
+    head = text.split("\ndef recover_stuck_tasks", 1)[0]
+    assert "from app.window_clamp import" not in head, \
+        "a module-scope clamp import moved every line anchor below the import block"
+    assert "from app.window_clamp import health_window_fields" in inspect.getsource(
+        A._health_window_fields), "the delegation no longer imports what it delegates to"

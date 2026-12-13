@@ -810,3 +810,157 @@ def test_the_real_cli_prints_the_block_and_the_withheld_literal_end_to_end():
     # And the live ledger answers at least one escalation class, so the CLI line a
     # reader trusts was not produced by a join that reads nothing.
     assert "answered " in out
+
+
+# ── #5180: the runs join says how deep the store it read actually is ───────────────────
+#
+# `_join_rounds`'s SELECT has no WHERE, so every seconds figure the join produces is over
+# `runs` as deep as the retention sweep has left it — measured 2026-12-13 at oldest
+# completed_at 2026-11-15T03:58:11.578668+00:00 over 12,137 rows, 27.9 days. The report
+# already prints its own window on every figure and already refuses a percentage over an
+# empty corpus (#1870); what it never said was that the store behind the JOIN is shallower
+# than the window in the heading. `app/routers/workers.py` has said that about this same
+# store since #1401, in `oldest_input` / `window_clamped_to_hours`.
+
+CLAMP_ROUND = "SM_20261213_000000"
+#: The clamp's fixed clock: 2026-12-13T19:00Z, the day the store was measured, so the
+#: 687.03 h below is reproducible and not a wall-clock race.
+CLAMP_NOW = datetime(2026, 12, 13, 19, 0, tzinfo=timezone.utc)
+
+
+def _clamp_store(tmp_path: Path, name: str, stamps: list[str],
+                 *, with_completed_at: bool = True) -> Path:
+    """A `runs` fixture as deep as the node says, with one row naming `CLAMP_ROUND`.
+
+    Columns are the four the join selects plus `completed_at`, which is the column the
+    queue's own oldest-run accessor reads (the same `SELECT MIN(completed_at) FROM runs`
+    behind `/api/workers/health`), so the clamp here is measured off the store the same way
+    the endpoint measures it. `with_completed_at=False` is the schema an ad-hoc fixture has
+    without it: the join must still run, and the depth must come back unknown rather than 0.
+    """
+    import sqlite3
+
+    db = tmp_path / f"workers-{name}.db"
+    con = sqlite3.connect(str(db))
+    try:
+        if with_completed_at:
+            con.execute("create table runs (run_id integer primary key autoincrement,"
+                        " duration_seconds real, summary text, response_json text,"
+                        " meta_json text, completed_at text)")
+            con.executemany(
+                "insert into runs (duration_seconds, summary, completed_at) values (?,?,?)",
+                [(1800.0, f"Round {CLAMP_ROUND}: Implement #2001 — fixture", s)
+                 for s in stamps])
+        else:
+            con.execute("create table runs (run_id integer primary key autoincrement,"
+                        " duration_seconds real, summary text, response_json text,"
+                        " meta_json text)")
+            con.execute("insert into runs (duration_seconds, summary) values (?,?)",
+                        (1800.0, f"Round {CLAMP_ROUND}: Implement #2001 — fixture"))
+        con.commit()
+    finally:
+        con.close()
+    return db
+
+
+def test_the_runs_join_publishes_the_depth_of_the_store_it_actually_scanned(tmp_path):
+    """Clause 2 of #5180: the join's result carries `oldest_input` and `window_seen_hours`
+    measured from the table it read, and both are non-null whenever that table holds rows.
+
+    30 days asked over the live fixture's oldest run (2026-11-15T03:58:11.578668+00:00) at
+    CLAMP_NOW is 687.03 h of the 720.0 h requested — 32.97 h short, which is the exact size
+    of the claim a reader would otherwise over-read. A store deeper than the window must
+    publish `window_seen_hours` equal to the request and `window_clamped` false: the pair is
+    a measurement of the store, not an apology for a short one.
+    """
+    shallow = _clamp_store(tmp_path, "shallow", ["2026-11-15T03:58:11.578668+00:00"])
+    out = LO.run_round_join({CLAMP_ROUND}, db_path=shallow, n_landings=1,
+                            window_days=30, now=CLAMP_NOW)
+    assert (out["available"], out["k"], out["rows_scanned"]) == (True, 1, 1), out
+    assert out["oldest_input"] == "2026-11-15T03:58:11.578668+00:00"
+    assert out["window_seen_hours"] == 687.03
+    assert out["window_requested_hours"] == 720.0
+    assert out["window_clamped"] is True
+    assert out["reach_error"] is None
+
+    deep = _clamp_store(tmp_path, "deep", ["2026-10-01T00:00:00+00:00"])
+    covered = LO.run_round_join({CLAMP_ROUND}, db_path=deep, n_landings=1,
+                                window_days=30, now=CLAMP_NOW)
+    assert (covered["window_seen_hours"], covered["window_clamped"]) == (720.0, False), \
+        "a store deeper than the window read as clamped"
+
+    for db in (shallow, deep):
+        got = LO.run_round_join({CLAMP_ROUND}, db_path=db, n_landings=1,
+                                window_days=30, now=CLAMP_NOW)
+        assert got["oldest_input"] and got["window_seen_hours"] is not None, \
+            f"a store holding rows answered the pair with nulls: {got}"
+
+    bare = _clamp_store(tmp_path, "bare", ["x"], with_completed_at=False)
+    unknown = LO.run_round_join({CLAMP_ROUND}, db_path=bare, n_landings=1,
+                                window_days=30, now=CLAMP_NOW)
+    assert (unknown["available"], unknown["k"]) == (True, 1), \
+        f"a depth it cannot see must not break the join: {unknown}"
+    assert unknown["oldest_input"] is None and unknown["window_seen_hours"] is None
+    assert "OperationalError" in (unknown["reach_error"] or ""), unknown["reach_error"]
+
+
+def test_a_shallow_store_is_named_beside_the_cost_figure_and_the_report_exits_zero(tmp_path):
+    """Clause 2 of #5180: when the store is shallower than the window, the printed figure
+    is labelled with the clamped window, and the instrument still exits 0.
+
+    Exit 0 is load-bearing, not laziness: `scripts/maintenance/cost_replay.py:117-121` keeps
+    a short store at 0 because "a young store is the normal state of this box", and a
+    nightly instrument that went red every time the sweep pruned below the asked window
+    would be silenced inside a week. So the clamp is PRINTED and the figure LABELLED — and
+    only the join-derived figure: `gpu_hours_per_landing` is ledger time, and the ledger is
+    not pruned on this horizon, so clamping it would name the wrong input as short.
+    """
+    from datetime import timedelta
+
+    db = _clamp_store(tmp_path, "shallow", ["2026-11-15T03:58:11.578668+00:00"])
+    join = LO.run_round_join({CLAMP_ROUND}, db_path=db, n_landings=1,
+                             window_days=30, now=CLAMP_NOW)
+    events = [_ev("gate", "2026-12-13T10:00:00", round_id=CLAMP_ROUND, seconds=3600.0),
+              _ev("promoted", "2026-12-13T11:00:00", round_id=CLAMP_ROUND)]
+    cost = LO.cost_per_landing(events, since=(CLAMP_NOW - timedelta(days=30)).timestamp(),
+                               now=CLAMP_NOW.timestamp(), join=join)
+    assert cost["n"] == 1 and cost["join"]["strong"] is True, cost
+    lines = LO.cost_lines(cost)
+    joined = [ln for ln in lines if ln.startswith("joined_run_hours_per_landing")]
+    assert len(joined) == 1, lines
+    assert "window_clamped to 687.03 of 720.0 h" in joined[0], joined[0]
+    assert "oldest row 2026-11-15T03:58:11.578668+00:00" in joined[0], joined[0]
+    assert "2026-11-13T19:00:00Z → 2026-12-13T19:00:00Z" in joined[0], joined[0]
+    per_landing = [ln for ln in lines if ln.startswith("gpu_hours_per_landing")]
+    assert len(per_landing) == 1 and "window_clamped" not in per_landing[0], per_landing
+    join_line = [ln for ln in lines if ln.startswith("run_join")]
+    assert "oldest_input=2026-11-15T03:58:11.578668+00:00" in join_line[0], join_line
+    assert "window_seen_hours=687.03" in join_line[0], join_line
+
+
+def test_the_live_report_names_the_store_depth_on_the_run_join_line():
+    """Clause 2 as instrument #97 actually runs it: the CLI exits 0 and the `run_join` line
+    names `oldest_input` and `window_seen_hours`.
+
+    Unconditional on purpose, and value-free on purpose. Whether the live clamp bites on a
+    given night depends on the 28→30-day retention band, and inside a round worktree the
+    ledger resolves to the run's scratch root (`tests/conftest.py` refuses a live
+    `LLOYD_DATA`), so this command's own window can legitimately be 0 days here while the
+    nightly one is 30. What must not vary is that the PAIR is published: the shape
+    (`oldest_input=` naming either a stored stamp or the word `unknown`, and
+    `window_seen_hours=` naming a number or `unknown`, never a bare `runs=N` scan with no
+    period) is the whole of clause 2's printable half. This is also the only node here that
+    crosses the CLI boundary, so the `run_join` label is proved on the real command and not
+    only on the function that builds it.
+    """
+    repo = Path(LO.__file__).resolve().parents[2]
+    proc = subprocess.run([sys.executable, "-m", "scripts.automod.landed_outcomes",
+                           "--since", "7d"],
+                          cwd=repo, capture_output=True, text=True, timeout=600)
+    assert proc.returncode == 0, proc.stderr[-1200:]
+    line = [ln for ln in proc.stdout.splitlines() if ln.startswith("run_join")]
+    assert len(line) == 1, proc.stdout
+    assert re.search(r"oldest_input=(\d{4}-\d{2}-\d{2}T[\d:.]+\+00:00|unknown)", line[0]), \
+        f"no store age on the live run_join line: {line[0]}"
+    assert re.search(r"window_seen_hours=(\d+\.\d+|unknown)", line[0]), line[0]
+    assert "window_requested_hours=" in line[0], line[0]

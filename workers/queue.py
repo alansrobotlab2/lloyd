@@ -801,6 +801,14 @@ def queue_age_meta(item: QueueItem) -> dict:
     return {"queue_age_seconds": item.queue_age_seconds}
 
 
+#: THE store-age statement, one spelling for the whole repo (#5180).
+#: `WorkQueue.oldest_run_completed_at` and the module-level reader below are the only
+#: two callers, and they differ in how they connect, never in what they ask: a second
+#: `MIN()` over `started_at` or over the window-filtered rows would have the health
+#: endpoint and the census instruments publish two different ages for one store.
+OLDEST_RUN_SQL = "SELECT MIN(completed_at) FROM runs"
+
+
 class WorkQueue:
     """Thread-safe SQLite-backed work queue.
 
@@ -2409,12 +2417,10 @@ class WorkQueue:
         """
         with self._connect() as conn:
             if source is None:
-                row = conn.execute(
-                    "SELECT MIN(completed_at) FROM runs").fetchone()
+                row = conn.execute(OLDEST_RUN_SQL).fetchone()
             else:
                 row = conn.execute(
-                    "SELECT MIN(completed_at) FROM runs WHERE source=?",
-                    (source,)).fetchone()
+                    OLDEST_RUN_SQL + " WHERE source=?", (source,)).fetchone()
         return row[0] if row and row[0] else None
 
     def list_runs_joined(self, source: str, since_iso: str,
@@ -2714,6 +2720,38 @@ def configured_db_path() -> Path:
     from app.config import CONFIG
     raw = (CONFIG.get("workers") or {}).get("db_path") or str(paths.WORKERS_DB)
     return Path(str(raw).replace("${LLOYD_DATA}", str(paths.DATA_ROOT))).expanduser()
+
+
+def oldest_run_completed_at(db_path: str | Path,
+                            source: Optional[str] = None) -> Optional[str]:
+    """`WorkQueue.oldest_run_completed_at` for a process that does not own the store.
+
+    The instruments that report over `workers.db` — `scripts/automod/landed_outcomes.py`,
+    `scripts/util/bench_drop_watch.py`, `scripts/reasoning_by_job_class.py` — open it read
+    only and refuse to create it, and they must keep doing that: `WorkQueue(db_path)` runs
+    `_init_db()` and `PRAGMA journal_mode=WAL`, so booting one to ask a question would
+    write to the production queue from a census. This asks the same question — the one
+    `OLDEST_RUN_SQL`, not a second `MIN()` over some other column — over a `mode=ro`
+    connection, so the health endpoint's `oldest_input` and an instrument's are the same
+    measurement of the same store (#5180).
+
+    A missing or unopenable file is a `None`, which is the store saying it holds nothing
+    reachable, and is how a caller distinguishes "no rows" from "no store". A store whose
+    `runs` table lacks `completed_at` (a hand-made fixture, or a pre-migration file)
+    raises `sqlite3.OperationalError` like any other bad query: a wrong schema is an
+    error, not an empty answer.
+    """
+    path = Path(db_path).expanduser()
+    if not path.is_file():
+        return None
+    uri = f"file:{path}?mode=ro"
+    con = sqlite3.connect(uri, uri=True)
+    try:
+        row = (con.execute(OLDEST_RUN_SQL).fetchone() if source is None else
+               con.execute(OLDEST_RUN_SQL + " WHERE source=?", (source,)).fetchone())
+    finally:
+        con.close()
+    return row[0] if row and row[0] else None
 
 
 def configured_max_attempts() -> int:

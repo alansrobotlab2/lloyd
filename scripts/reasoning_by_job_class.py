@@ -105,6 +105,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from app.paths import USAGE_DB, WORKERS_DB, describe_tree  # noqa: E402 — data root
+from app.window_clamp import (  # noqa: E402 — the one clamp definition (#5180)
+    RUN_STORE_RETENTION_DAYS, clamp_note, parse_store_stamp, reach_fields,
+    runs_store_reach)
 
 #: The row for turns no worker run claims. Named in #2576's acceptance, so it is
 #: a stable label and not a display string.
@@ -299,6 +302,35 @@ def _read_only(db: Path) -> sqlite3.Connection:
     return sqlite3.connect(f"file:{db}?mode=ro", uri=True)
 
 
+def _runs_reach(*, workers_db: Path, since: str | None, far_edge: str | None,
+                observed: bool) -> dict[str, Any]:
+    """How deep the `runs` store behind this table actually reaches.
+
+    The requested span is the printed one — `since` up to the newest usage row — measured
+    between those two stamps rather than back from the clock, because this table's far edge
+    is the corpus's newest row and not the moment of the run: two runs over an unchanged
+    corpus must print byte-identical output (the `side_effect_traffic_census.py` rule in the
+    module docstring), so `datetime.now()` is not available to this instrument, and the
+    clamp is no exception. Both stamps go through the shared parser, so a naive stored stamp
+    means UTC here exactly as it does in the health endpoint (#1517's one clock). `observed`
+    is whether the window returned any run row: a window that held none saw nothing, and
+    "nothing" is the honest span. `--all` has no `since`, where the claim a reader brings is
+    the retention horizon, 30 days.
+    """
+    edge = parse_store_stamp(far_edge)
+    if edge is None:
+        # An empty usage store has no newest row, so the window has no end to measure from
+        # and the reach is UNKNOWN, not zero — and the clock is not borrowed to invent one.
+        return {"window_requested_hours": float(RUN_STORE_RETENTION_DAYS) * 24.0,
+                "oldest_input": None, "window_seen_hours": None,
+                "window_clamped": False, "reach_error": "no far edge in the corpus",
+                "db": str(workers_db)}
+    start = parse_store_stamp(since)
+    days = (RUN_STORE_RETENTION_DAYS if start is None
+            else max((edge - start).total_seconds(), 0.0) / 86400.0)
+    return runs_store_reach(workers_db, days=days, now=edge, observed=observed)
+
+
 def build_table(*, workers_db: Path, usage_db: Path, since: str | None) -> dict[str, Any]:
     """The class table over the two stores. Pure read; returns dicts, prints nothing.
 
@@ -396,6 +428,14 @@ def build_table(*, workers_db: Path, usage_db: Path, since: str | None) -> dict[
 
     table = sorted(classes.values(), key=lambda r: r.source)
     total_turns = sum(r.turns for r in table) + unattributed.turns
+    reach = _runs_reach(workers_db=workers_db, since=since, far_edge=newest,
+                        observed=bool(run_rows))
+    # The table's own label is the window it can support: when `since` predates the
+    # store's oldest run, `since` names a period this table does not cover, and the
+    # clamped start is the run-derived one (#5180, and the `--witness-out` template
+    # already calls this "the run-derived window that scan closed on").
+    clamped_since = (reach["oldest_input"]
+                     if reach["window_clamped"] and reach["oldest_input"] else None)
     return {
         # The corpus identity, because `app.paths` resolves inside whichever tree
         # the module was imported from: run this from an automod worktree with no
@@ -405,7 +445,14 @@ def build_table(*, workers_db: Path, usage_db: Path, since: str | None) -> dict[
         # into an item as a finding.
         "corpus": {"describe_tree": describe_tree(),
                    "workers_db": str(workers_db), "usage_db": str(usage_db)},
-        "window": {"since": since, "until": newest},
+        "window": {"since": since, "until": newest,
+                   "oldest_input": reach["oldest_input"],
+                   "window_seen_hours": reach["window_seen_hours"],
+                   "window_requested_hours": reach["window_requested_hours"],
+                   "window_clamped": reach["window_clamped"],
+                   "window_clamp_note": clamp_note(reach),
+                   "reach_error": reach["reach_error"],
+                   "clamped_since": clamped_since},
         "runs": len(run_rows),
         "sessions_named_by_runs": len(session_class),
         "multi_class_sessions": len(collisions),
@@ -476,12 +523,26 @@ def aligned_displacement(row: dict[str, Any]) -> str:
 
 
 def render(result: dict[str, Any]) -> str:
-    """The human-readable table. Every column is a definition, not a guess."""
+    """The human-readable table. Every column is a definition, not a guess.
+
+    The header's `since` is the window the table can support, not the one that was asked
+    for, whenever the two differ: a `--since` that predates the store's oldest run names a
+    period these rows do not cover, and the run-derived start is what the figures rest on
+    (#5180). The requested start is still printed beside the clamp, and the reach fields
+    name the store's own oldest row and seen span, so the substitution is auditable
+    rather than a silent move of the window.
+    """
     out: list[str] = []
     w = result["window"]
     c = result["corpus"]
-    out.append(f"#2576 reasoning-by-job-class  window: since={w['since'] or '(all)'} "
-               f"until={w['until'] or '(empty store)'}  runs={result['runs']}")
+    clamped = bool(w.get("window_clamped"))
+    shown_since = (w.get("clamped_since") or w["since"]) if clamped else w["since"]
+    note = (f"; asked since={w['since'] or '(all!)'}" if clamped else "")
+    asked = (f"  [{w['window_clamp_note']}{note}]" if clamped
+             else (f"  [reach: {w['reach_error']}]" if w.get("reach_error") else ""))
+    out.append(f"#2576 reasoning-by-job-class  window: since={shown_since or '(all)'} "
+               f"until={w['until'] or '(empty store)'}  runs={result['runs']}{asked}")
+    out.append(f"runs store reach: {reach_fields(w)}")
     out.append(f"corpus: {c['describe_tree']}")
     out.append(f"stores: workers={c['workers_db']} usage={c['usage_db']}")
     out.append("")

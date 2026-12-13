@@ -89,6 +89,8 @@ from typing import Any
 
 from eval.stats import wilson_ci
 
+from app.window_clamp import (RUN_STORE_RETENTION_DAYS, clamp_note, reach_fields,
+                              runs_store_reach)
 from scripts.automod import scorecard as SC
 from scripts.automod.scorecard import HUMAN_TOUCH_DAYS, LOOP_AUTHORS
 
@@ -566,13 +568,23 @@ def share_text(share: dict, *, unit: str = "s") -> str:
 
 
 def join_text(join: dict) -> str:
-    """The join's own match rate, printed beside the figure that leans on it."""
+    """The join's own match rate, printed beside the figure that leans on it.
+
+    The clamp pair rides the same line as the rate (#5180), always printed and not only
+    when it bites: the scan behind this rate has no `where`, so on a store the retention
+    sweep has pruned to less than the window the rate is a share of a shallower pile than
+    the heading says. A reader told `622/622` and nothing about the store would take a
+    complete match over 27.9 days for a complete match over the 30 the window claims, and
+    `oldest_input` is the only field that lets them check it.
+    """
     k, n = join["k"], join["n"]
     head = f"{k}/{n} promoted landings attributed to at least one run row"
+    tail = f"  [{reach_fields(join)}]" if join.get("db") else ""
     if not n:
-        return f"{head} ({NO_LANDINGS})"
+        return f"{head} ({NO_LANDINGS}){tail}"
     return (f"{head} ({100 * k / n:.1f} %), floor {join['floor']:.2f}"
-            + ("" if join["strong"] else " — too weak to interpret a cost figure"))
+            + ("" if join["strong"] else " — too weak to interpret a cost figure")
+            + tail)
 
 
 def round_spend(events: list[dict], *, since: float, now: float) -> dict[str, float]:
@@ -620,12 +632,28 @@ def _workers_db() -> Path:
     return production_data_root() / "workers.db"
 
 
+#: The clamp pair's keys (#5180), copied out of a reach dict wherever a figure the
+#: store's depth bounds gets published: into the join result, into the row's
+#: `run_join` view, and into `cost["join"]` so the printed cost block can name the
+#: depth the join actually read beside the figure that leans on it.
+WINDOW_KEYS = ("oldest_input", "window_seen_hours", "window_requested_hours",
+               "window_clamped")
+
+
 def _empty_join(why: str) -> dict[str, Any]:
-    """A join that was never run: `strong` false, so no cost figure prints."""
+    """A join that was never run: `strong` false, so no cost figure prints.
+
+    Carries the #5180 clamp keys at `None` so a join that never opened a store and a
+    join that opened an empty one are still two different readings of one shape, and
+    the report's `run_join` line can name which it is.
+    """
     return {"available": False, "why": why, "db": None, "k": 0, "n": 0,
             "share": None, "floor": JOIN_FLOOR, "strong": False,
             "seconds": {}, "runs": 0, "ambiguous_runs": 0,
-            "runs_naming_rounds": 0, "rows_scanned": 0}
+            "runs_naming_rounds": 0, "rows_scanned": 0,
+            "oldest_input": None, "window_seen_hours": None,
+            "window_requested_hours": None, "window_clamped": False,
+            "reach_error": None}
 
 
 def _meta_round_id(meta_json: Any) -> str | None:
@@ -653,7 +681,9 @@ def _meta_round_id(meta_json: Any) -> str | None:
 
 
 def run_round_join(round_ids: set[str], *, db_path: Path | None = None,
-                   n_landings: int | None = None) -> dict[str, Any]:
+                   n_landings: int | None = None,
+                   window_days: float | None = None,
+                   now: datetime | None = None) -> dict[str, Any]:
     """Which of `round_ids` at least one `runs` row names, and their seconds.
 
     A row is attributed by its structured `meta_json.round_id` when it has one
@@ -678,10 +708,22 @@ def run_round_join(round_ids: set[str], *, db_path: Path | None = None,
     is the denominator the caller means (every promoted landing in the window,
     attributed or not) — the match rate is over landings, not over the rounds
     that happened to be scanned.
+
+    The scan carries no `where`, and that is deliberate — a round that landed inside the
+    window can have its runs recorded any time the store still holds them — but it means
+    every seconds figure below is a figure over however deep `workers.db:runs` happens to
+    be, and the retention sweep prunes that table on a rolling horizon. So the join
+    reports its own reach: `oldest_input`, `window_seen_hours` and `window_requested_hours`
+    from `app.window_clamp` over the queue's own oldest-run accessor, beside the match
+    rate that is printed as a period. `window_days` defaults to the sweep's horizon, the
+    depth a reader assumes when nothing is stated, and a shallow store clamps it — loudly,
+    at exit 0, per `scripts/maintenance/cost_replay.py:117-121` (#5180).
     """
     wanted = {str(r) for r in round_ids if str(r)}
     out = _empty_join("no runs db read")
     out["n"] = (len(wanted) if n_landings is None else int(n_landings))
+    requested = RUN_STORE_RETENTION_DAYS if window_days is None else float(window_days)
+    out["window_requested_hours"] = round(requested * 24.0, 2)
     if db_path is None:
         return out
     path = Path(db_path)
@@ -700,6 +742,11 @@ def run_round_join(round_ids: set[str], *, db_path: Path | None = None,
     except sqlite3.Error as exc:               # a missing table is "no join", not a crash
         out["why"] = f"runs table unreadable at {path}: {str(exc)[:120]}"
         return out
+    reach = runs_store_reach(path, days=requested,
+                             now=now or datetime.now(timezone.utc),
+                             observed=bool(rows))
+    out.update({key: reach[key] for key in WINDOW_KEYS})
+    out["reach_error"] = reach["reach_error"]
     seconds: dict[str, float] = {}
     counts: dict[str, int] = {}
     ambiguous = named = 0
@@ -787,7 +834,11 @@ def cost_per_landing(events: list[dict], *, since: float, now: float,
                                          if joined else None),
         "median_full_gate_s": median_full_gate_s,
         "join": {"k": join["k"], "n": join["n"], "share": join["share"],
-                 "floor": join["floor"], "strong": bool(join["strong"])},
+                 "floor": join["floor"], "strong": bool(join["strong"]),
+                 # The join's own reach (#5180): the cost figure below leans on run
+                 # rows, so the depth of the store they came from belongs on its line.
+                 **{key: join.get(key) for key in WINDOW_KEYS},
+                 "db": join.get("db")},
         "join_available": bool(join["available"]),
         "join_why": join.get("why"),
         "ambiguous_runs": int(join.get("ambiguous_runs") or 0),
@@ -803,21 +854,26 @@ def _cost_key_lines(cost: dict[str, Any]) -> list[str]:
     measured figure with its own `n` and the window on the same line.
     """
     window = f"{cost['window_from']} → {cost['window_to']}"
+    # Only the JOINED figure gets the clamp appended: `gpu_hours_per_landing` is ledger
+    # time, and the ledger is not pruned on the sweep's horizon, so clamping it to the
+    # runs store's depth would misdescribe which input is short (#5180).
+    note = clamp_note(cost["join"])
+    jwindow = f"{window}  [{note}]" if note else window
     per_landing = f"{'gpu_hours_per_landing':30s}"
     joined = f"{'joined_run_hours_per_landing':30s}"
     if not cost["n"]:
         return [f"{per_landing} {NO_LANDINGS}  {window}",
-                f"{joined} {NO_LANDINGS}  {window}"]
+                f"{joined} {NO_LANDINGS}  {jwindow}"]
     if not cost["join"]["strong"]:
         # The match rate itself is on the `run_join` line above; repeating the
         # whole clause here would put the same 0/622 on the page twice. What this
         # branch must not do is print a figure that looks interpretable.
         weak = (f"{JOIN_TOO_WEAK}  (run join {cost['join']['k']}/{cost['join']['n']}, "
                 f"floor {cost['join']['floor']:.2f})")
-        return [f"{per_landing} {weak}", f"{joined} {weak}  {window}"]
-    joined_text = (f"{cost['joined_gpu_hours_per_landing']} h  n={cost['joined_n']}  {window}"
+        return [f"{per_landing} {weak}", f"{joined} {weak}  {jwindow}"]
+    joined_text = (f"{cost['joined_gpu_hours_per_landing']} h  n={cost['joined_n']}  {jwindow}"
                    if cost["joined_gpu_hours_per_landing"] is not None
-                   else f"n/a (no run row attributed to a landing)  {window}")
+                   else f"n/a (no run row attributed to a landing)  {jwindow}")
     return [
         f"{per_landing} {cost['gpu_hours_per_landing']:.3f} h"
         f" (total {cost['gpu_hours_total']} h, median "
@@ -1124,7 +1180,9 @@ def by_author(*, now: float | None = None, since_days: float | None = None,
     landed_rounds = {str(e.get("round_id")) for e in events
                      if e.get("event") == "promoted" and e.get("round_id")
                      and since <= SC._ts(e) <= now}
-    join = run_round_join(landed_rounds, db_path=runs_db, n_landings=len(landed_rounds))
+    join = run_round_join(landed_rounds, db_path=runs_db, n_landings=len(landed_rounds),
+                          window_days=(now - since) / 86400.0,
+                          now=datetime.fromtimestamp(now, tz=timezone.utc))
     if runs_db is None:
         join = _empty_join("no runs db read (pass runs_db= to measure the join)")
         join["n"] = len(landed_rounds)

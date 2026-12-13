@@ -6662,20 +6662,20 @@ def _health_window_fields(now: datetime.datetime, days: int,
     Shaped this way because `app/routers/dashboard.py:458-462` already does the
     same job for the worker rollup with `window_hours` beside `window_start`,
     and its comment says why: a reader must be able to reproduce the number
-    instead of guessing at "roughly two days"."""
-    requested_hours = float(days) * 24.0
-    oldest = _parse_iso(oldest_input)
-    if oldest is None:
-        return {"oldest_input": None, "window_clamped_to_hours": None}
-    window_start = now - datetime.timedelta(hours=requested_hours)
-    if not observed:
-        span_hours = 0.0
-    else:
-        span_hours = (now - max(window_start, oldest)).total_seconds() / 3600.0
-    if span_hours >= requested_hours - 1e-9:
-        return {"oldest_input": None, "window_clamped_to_hours": None}
-    return {"oldest_input": oldest_input,
-            "window_clamped_to_hours": round(span_hours, 2)}
+    instead of guessing at "roughly two days".
+
+    The arithmetic is `app.window_clamp.health_window_fields`, imported inside this
+    body rather than at module scope on purpose: an insertion above this `def` moves
+    every line anchor the architecture docs cite further down the file, and the only
+    cheaper way to keep those citations pointing at their function is not to move the
+    lines they name. The cost is one import per health call.
+
+    The same `workers.db:runs` store is read by direct SQL by three instruments
+    (`scripts/automod/landed_outcomes.py`, `scripts/util/bench_drop_watch.py` and
+    `scripts/reasoning_by_job_class.py`), so this delegation is what keeps the
+    endpoint and them from publishing two different depths for one store (#5180)."""
+    from app.window_clamp import health_window_fields
+    return health_window_fields(now, days, oldest_input, observed)
 
 
 def compute_health(rows: list[dict], tasks: list[dict], days: int,

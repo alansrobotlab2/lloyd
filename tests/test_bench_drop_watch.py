@@ -715,3 +715,44 @@ def test_two_drop_lines_with_the_one_summary_line_the_duty_asks_for_stay_copied(
     assert line.startswith(bdw.DROPPED_COPIED), line
     assert "drops=2 copies=1" in line, line
     assert bdw.classify_line(second) == (True, False)
+
+
+def test_the_workers_db_store_line_names_the_depth_behind_the_row_count(tmp_path):
+    """Clause 4 of #5180: `runs=N` never reads as the store's whole reach.
+
+    The count on this line is the store's row total, and the store is a rolling window:
+    `scripts/groundskeeper/retention-sweep.py:34-40` deletes `runs` rows past
+    `WORKER_RUN_MAX_AGE_DAYS`, so the live file is ~28 days deep (measured 2026-12-13: oldest
+    completed_at 2026-11-15T03:58:11.578668+00:00 over 12,137 rows). A bare `runs=12137` in a
+    line that reads as the store's reach is therefore a period claim with no period, and the
+    30-day horizon it implicitly claims is the one `RUN_STORE_RETENTION_DAYS` names — measured
+    against the store, never assumed from that constant.
+
+    The fixture's oldest run is 20 days back, so the clamp figure is 480.0 of 720.0 h however
+    often this runs: pinning an absolute date instead would make the node fail on a Thursday
+    for a reason that has nothing to do with the code.
+    """
+    from datetime import datetime, timedelta, timezone
+
+    oldest = (datetime.now(timezone.utc) - timedelta(days=20)).isoformat()
+    db = tmp_path / "workers.db"
+    con = sqlite3.connect(str(db))
+    con.execute("CREATE TABLE runs (run_id TEXT PRIMARY KEY, source TEXT, summary TEXT,"
+                " completed_at TEXT)")
+    con.executemany("INSERT INTO runs VALUES (?,?,?,?)", [
+        ("r1", "autocode", DOOR_DROP, oldest),
+        ("r2", "autotriage", NEGATION_SEEDS["zero_rung_lines"], oldest),
+        ("r3", "autocode", "nothing bench-shaped here", oldest),
+    ])
+    con.commit()
+    con.close()
+    runs = tmp_path / "autonomy-runs"
+    _job(runs, 24, "clean run with no bench drop")
+    proc = _watch(tmp_path=tmp_path, runs_dir=runs, workers_db=db)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    line = _store_line(proc, "workers_db")
+    assert f"runs=3 oldest_input={oldest}" in line, line
+    assert "window_seen_hours=480.0" in line, line
+    assert "window_requested_hours=720.0" in line, line
+    assert "window_clamped to 480.0 of 720.0 h" in line, line
+    assert "summary_candidates=2" in line, "the count the clamp rides is gone"
