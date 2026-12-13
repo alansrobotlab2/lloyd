@@ -2346,8 +2346,15 @@ def test_the_unusable_floor_alarm_survives_a_negative_recorded_count(tmp_path,
 
 def test_a_usable_floor_moves_the_alarm_set_in_neither_direction():
     """Clause 2, at the function: the shrink line keeps its exact words, the new entry
-    never rides with it, and a count at or above the floor stays as silent as it was."""
-    shrink = (f"active edges 1 is below 50% of the baseline {LIVE_FLOOR:,}")
+    never rides with it, and a count at or above the floor stays as silent as it was.
+
+    The expected strings carry the `[instant]` prefix from #5181 clause 2 — "Every clause
+    returned by `_alarms()` … leaves that function marked `instant`" — which is a prefix
+    and nothing else: the words after it are byte-identical to the pre-#5181 line, so this
+    node still pins the `<` versus `<=` boundary and the two-entry separation it was
+    written for, and now also pins that the marking added no clause and changed no word.
+    """
+    shrink = (f"[instant] active edges 1 is below 50% of the baseline {LIVE_FLOOR:,}")
 
     below = khr._alarms({"edges_active": 1}, _clean_hygiene(), 0, LIVE_FLOOR)
     assert below == [shrink], below
@@ -2359,33 +2366,44 @@ def test_a_usable_floor_moves_the_alarm_set_in_neither_direction():
                        LIVE_FLOOR) == []
     assert khr._alarms({"edges_active": LIVE_FLOOR + 1}, _clean_hygiene(), 0,
                        LIVE_FLOOR) == []
-    # One edge under half, on the live floor, on the old line and nothing else.
+    # One edge under half, on the live floor, on the old line and nothing else — the
+    # `[instant]` prefix being #5181 clause 2's addition to the line, not a new clause.
     assert khr._alarms({"edges_active": LIVE_FLOOR // 2 - 1}, _clean_hygiene(), 0,
                        LIVE_FLOOR) == [
-        f"active edges {LIVE_FLOOR // 2 - 1:,} is below 50% of the baseline "
+        f"[instant] active edges {LIVE_FLOOR // 2 - 1:,} is below 50% of the baseline "
         f"{LIVE_FLOOR:,}"]
 
 
 def test_a_floor_below_half_still_alarms_on_the_old_line_alone(tmp_path, monkeypatch):
     """Clause 2 end to end: with a usable floor the exit code still comes from the
-    half-the-baseline comparison, and the entry is that line word for word."""
+    half-the-baseline comparison, and the entry is that line word for word — where "word
+    for word" now includes the `[instant]` kind #5181 clause 2 puts on every clause this
+    function returns, so what reaches the alert payload is the marked line, not a line the
+    emitter marked on the way out."""
     rc, alerts = _run_main_with_a_floor(tmp_path, monkeypatch,
                                         shape=LIVE_FLOOR * 4, store_edges=100)
 
     assert rc == khr.EXIT_ALARM, f"rc={rc}"
-    assert alerts == [["active edges 100 is below 50% of the baseline 200,608"]], alerts
+    assert alerts == [["[instant] active edges 100 is below 50% of the baseline 200,608"]], alerts
 
 
 def test_the_two_silent_zeros_stay_silent():
     """Clause 3, at the function: a store that legitimately holds nothing says nothing,
-    and an unreadable store still says exactly the one thing it always said."""
+    and an unreadable store still says exactly the one thing it always said, marked.
+
+    The unreadable-store clause is the one clause that leaves `_alarms` by its early
+    return, and it is marked too (#5181 clause 2: EVERY clause the function returns):
+    `store_stats is None` is `_kg_store().stats()` failing at run time, which is the
+    definition of an instantaneous probe, and it is also the clause a reader is most
+    likely to weight as "the store has been unreadable all day".
+    """
     assert khr._alarms({"edges_active": 0}, _clean_hygiene(), 0, 0) == []
     assert khr._alarms(None, _clean_hygiene(), 0, 0) == [
-        "the knowledge-graph store could not be read"]
+        "[instant] the knowledge-graph store could not be read"]
     # An absent store outranks the floor: without a count there is no comparison
     # to have failed, and the report already has its one true statement.
     assert khr._alarms(None, _clean_hygiene(), 0, LIVE_FLOOR) == [
-        "the knowledge-graph store could not be read"]
+        "[instant] the knowledge-graph store could not be read"]
 
 
 def test_an_empty_store_with_no_floor_still_exits_zero(tmp_path, monkeypatch):
@@ -2675,3 +2693,143 @@ def test_the_three_docstrings_stop_sending_the_cohort_rows_to_the_rotted_bucket(
     assert "2026-11-22 is when it stops being 0" in src, (
         "STALE_ROTTED_STAMP_KEY's comment is the one flip-date claim that stays true of "
         "the count it describes, and this round leaves it alone")
+
+
+# ── #5181: every clause this instrument can raise says it probed one instant ──
+#
+# A sampler of period T reading instantaneous state sees an event of duration d with
+# probability `min(1, d/T)`. This instrument runs daily (T = 24 h) and its median
+# subject — a worker run — lasts 101.35 s (measured over the 12,147 `workers.db:runs`
+# rows of the 30 days to 2026-12-13), so one nightly firing holds roughly a 0.1 % sight
+# of what it is reporting on. That is not a defect to fix here; it is a fact the alarm
+# line has to carry, because until now a reader had nothing on the line to weigh except
+# the numbers themselves.
+
+
+def _all_five_input_alarms():
+    """One firing of every clause `_alarms` can raise, from each of its five inputs.
+
+    The shapes are the ones the clauses read, not a fixture with spare keys: a store at
+    a tenth of its floor, contamination and untagged facts past the 5 % floor from the
+    same tree walk, three duplicate-ID files, and ghost and orphan rows above the 60
+    floor. That is six lines, because the ghost input alarms on both row kinds.
+    """
+    return khr._alarms(
+        {"edges_active": 10, "nodes_total": 1},
+        {"contaminated_dirs": 3, "foreign_facts": 9,
+         "untagged": {"over_floor": True, "facts": 500, "share_pct": 40,
+                      "records": 1200, "dirs": 30, "floor_pct": 5},
+         "ghost_rows": 90, "ghost_entities": 5, "ghost_rate": 0.0, "ghost_files": 0},
+        3, 100, {"facts": 90, "entities": 90, "unregistered_dirs": 0})
+
+
+def test_every_clause_the_report_can_alarm_on_is_marked_instant():
+    """Clause 2 of #5181: the `ALARM:` block cannot be read as a 24-hour verdict.
+
+    Six clauses, six marks, no clause inheriting a neighbour's. The marking happens in
+    `_alarms` — the producer — and not at the `print`, which is what lets the same
+    string reach the report's alarm block, the notify body that joins the clauses, and
+    the daily note without a transport re-deciding what was looked at.
+    """
+    from app.alarms import INSTANT, kind_of
+
+    alarms = _all_five_input_alarms()
+    assert len(alarms) == 6, (
+        f"expected one line from each of the five inputs (the ghost input alarms on two "
+        f"row kinds), got {len(alarms)}: {alarms}")
+    unmarked = [a for a in alarms if kind_of(a) is None]
+    assert not unmarked, (
+        f"{len(unmarked)} of {len(alarms)} alarm clauses carry no observation kind, so a "
+        f"reader weights a nightly sample as if it were a day of history: {unmarked!r}")
+    assert all(kind_of(a) == {"kind": INSTANT, "hours": None} for a in alarms), (
+        "a clause of this instrument claims a window it never read: none of its five "
+        "inputs is a durable-store read")
+    assert all(a.startswith(f"[{INSTANT}] ") for a in alarms), (
+        "the mark is not on the clause as produced by `_alarms`, so some consumer downstream "
+        "is adding it and another can drop it")
+
+    # The mark must be produced here and not by a printer. `_alarms` has two exits, so it
+    # hands both to one helper in this file rather than spelling the mark at each door;
+    # the claim this checks is unchanged — the clause is marked where it is made — but the
+    # name to look for moved one level down, and `mark_clause(line, INSTANT)` has to be
+    # reachable from `_alarms` through that helper and through nothing else in the file
+    # that only prints.
+    src = inspect.getsource(khr._alarms)
+    assert "_marked_instant(" in src, (
+        "`_alarms` no longer routes its clauses through the marking helper, so an exit can "
+        "leave unmarked and the six marks above became a property of one code path")
+    helper = inspect.getsource(khr._marked_instant)
+    assert "mark_clause" in helper and "INSTANT" in helper, (
+        "`_marked_instant` no longer calls `mark_clause(line, INSTANT)`, so the mark became "
+        "a printer's decoration rather than a property of the claim")
+    assert "mark_clause" not in inspect.getsource(
+        khr._alert), "the notify path marks too, which is a second mark on one clause"
+
+
+def test_the_instant_mark_is_earned_by_reading_no_ledger_at_all():
+    """`instant` is a claim about this file, and the claim is checked against the file.
+
+    The honest version of the mark is the one that can be falsified: this instrument
+    reads `_kg_store().stats()`, the tree walk under `compute_hygiene`,
+    `count_index_ghosts`, `_duplicate_id_files` and one stored baseline integer, and
+    nothing else. So it contains no ledger read, no HTTP read and no service query — the
+    strings below are what a durable or remote read would have to be spelled with, and
+    the node strips comments first because this file's own prose cites `workers.db` and
+    `/api/autonomy/health` in three places. If a future clause does read the queue, this
+    node fires and the author has to classify that clause as a window instead of letting
+    the whole report keep printing `instant` by inheritance.
+    """
+    import io
+    import tokenize
+
+    src = (ROOT / "scripts/memory/knowledge-health-report.py").read_text(encoding="utf-8")
+    code = "".join(tok.string + "\n" for tok in
+                   tokenize.generate_tokens(io.StringIO(src).readline)
+                   if tok.type != tokenize.COMMENT)
+    for forbidden in ("workers.db", "from runs", "oldest_run_completed_at",
+                      "/api/", "httpx", "requests.", "systemctl", "watermarks"):
+        assert forbidden not in code, (
+            f"the script now contains {forbidden!r} outside its comments, so `instant` on "
+            "every clause may be a lie — classify the ledger-backed clause with "
+            "`app.alarms.window_kind_from_store` and leave the rest marked instant")
+
+
+def test_every_exit_from_alarms_marks_its_clauses_instant():
+    """#5181 clause 2 at the door, not just at the clause: `_alarms` has two returns, and
+    the one that is not the last line of the function is the one a marker gets forgotten
+    on.
+
+    The unreadable-store case returns early, before the four comparisons, so a mark added
+    only where the function ends would leave the report's loudest clause — the store could
+    not be read — as the single unmarked line in the file. `app.alarms.kind_of` answers
+    None for an unmarked line rather than `instant`, so that bug is invisible from the
+    note: the line just stops saying anything about what it looked at, and the reader
+    supplies the 24 hours that are not there. Both halves are pinned because the behavioural
+    half alone would not notice a THIRD exit added later, and the structural half alone
+    would pass on a helper that marked nothing.
+    """
+    import ast
+    import inspect
+
+    # Behavioural: the early return's own clause, from the input that reaches it.
+    unreadable = khr._alarms(None, _clean_hygiene(), 0, LIVE_FLOOR)
+    assert len(unreadable) == 1, unreadable
+    assert unreadable[0].startswith("[instant] "), unreadable
+    assert unreadable[0] == "[instant] the knowledge-graph store could not be read", (
+        "the store-unreadable clause changed wording while being marked, so the mark is "
+        "no longer a prefix and every reader that matched the old line is blind to it")
+
+    # Structural: every `return` in the function returns the output of the one marker
+    # helper, so a new exit cannot leave by an unmarked door.
+    tree = ast.parse(inspect.getsource(khr._alarms).strip())
+    returns = [n for n in ast.walk(tree) if isinstance(n, ast.Return) and n.value is not None]
+    assert returns, "the node's premise is dead: `_alarms` has no return to check"
+    for node in returns:
+        value = node.value
+        is_marked_call = (isinstance(value, ast.Call)
+                          and isinstance(value.func, ast.Name)
+                          and value.func.id == "_marked_instant")
+        assert is_marked_call, (
+            f"`_alarms` line {node.lineno} returns something other than "
+            "`_marked_instant(...)`, so a clause can leave that door without an "
+            "observation kind and no test would say which one")

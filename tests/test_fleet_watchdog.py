@@ -3894,11 +3894,18 @@ def test_the_cluster_reads_source_from_the_query_the_census_already_makes(
 
     The distinct-source count is a column the census did not fetch before this item, and
     the cheap way to get it is a second `SELECT` over the same store on the same tick.
-    That is the thing this node refuses: exactly three statements touch `runs` per census
-    (the day-is-complete probe, the two-day counts, the day's rows), and the one that
-    fetches the day's rows is the one that names `source`. The 4 in `sources` is then
-    asserted against the same fixture, so a query that selected a literal or a join that
-    collapsed the sources cannot pass it either.
+    That is the thing this node refuses: exactly four statements touch `runs` per census,
+    and the one that fetches the day's rows is the one that names `source`. The 4 in
+    `sources` is then asserted against the same fixture, so a query that selected a literal
+    or a join that collapsed the sources cannot pass it either.
+
+    Four, not the three this node was written against: #5181 added the store's own age
+    (`SELECT MIN(completed_at) FROM runs`, issued by `WorkQueue.oldest_run_completed_at()` in
+    `workers/queue.py`) so the alarm can publish
+    the hours it really covers instead of the hours it asked for. That one is named below and
+    excluded from the count this clause is about, because the claim is that the *source*
+    count costs no extra read — and a claim quietly relaxed from three to four would grade
+    nothing.
     """
     _boot_pinned(monkeypatch, _THROUGHPUT_CLUSTER_BOOT)
     q = _throughput_queue(tmp_path / "one-reading.db",
@@ -3909,10 +3916,17 @@ def test_the_cluster_reads_source_from_the_query_the_census_already_makes(
         "41 against 9 has to reach a census before its SQL can be graded")
 
     over_runs = [s for s in seen if "FROM runs" in s]
-    assert len(over_runs) == 3, (
-        f"the census is supposed to read `runs` three times per verdict (complete-day "
-        f"probe, day counts, the day's rows) and issued {len(over_runs)}: "
-        f"{over_runs}")
+    age_reads = [s for s in over_runs if "MIN(completed_at)" in s]
+    assert len(age_reads) == 1, (
+        f"exactly one statement dates the store for the window marker, and there were "
+        f"{len(age_reads)}: {age_reads}")
+    counted = [s for s in over_runs if s not in age_reads]
+    assert len(counted) == 3, (
+        f"the census is supposed to read `runs` three times per verdict for its own counts "
+        f"(complete-day probe, day counts, the day's rows) and issued {len(counted)}: "
+        f"{counted}")
+    assert census["observation_kind"]["kind"] == "window", (
+        "the age read exists to date the window, so it cannot be there without a marker")
     day_query = [s for s in over_runs if "substr(started_at, 1, 10) = ?" in s]
     assert len(day_query) == 1, (
         f"exactly one statement fetches the counted day's rows, so the cluster's "
@@ -5311,3 +5325,150 @@ async def test_a_beat_inside_the_six_hour_skip_window_still_samples(tmp_path):
     assert await fw._check_research_artifacts(q, now=later, reader=reader) is None, (
         "the registry arm answers at +4 min, so the two arms have been collapsed onto one "
         "cadence and the independence asserted above no longer means anything")
+
+
+# ── #5181: the census clause carries the window it actually counted, in hours ──
+
+
+def test_the_throughput_clause_is_window_backed_though_no_lower_bound_grep_shows_it(
+        tmp_path):
+    """Clause 4 of #5181: a durable read behind an accessor is `window`, not `instant`.
+
+    This is the alarm that has always been window-backed — `_throughput_census` counts
+    `runs` for the last two complete UTC days — and the reason the kind cannot be
+    detected by reading the emitter's text is right here in the file: the census opens
+    the store at `queue._connect()` and its SQL says `FROM runs` in capitals, so the
+    lowercase `grep "from runs"` the fleet census was built on finds no code line at all
+    in this module. Classifying a clause by that pattern would have re-rated the one
+    genuinely window-backed alarm as blind — the failure direction that turns an honest
+    alarm into a suspected gap. So the kind is declared by the code that read the store,
+    and its hours come from the store's own accessor.
+    """
+    from app.alarms import kind_of, marker
+    from app.autonomy import _health_window_fields
+
+    # The lower-bound premise, re-checked rather than asserted from the item's prose:
+    # no line of this module's code spells the token the census-classifier would match.
+    code_lines = [ln for ln in (Path(__file__).resolve().parents[1] / "workers" /
+                                "fleet_watchdog.py").read_text(encoding="utf-8").splitlines()
+                  if "from runs" in ln and not ln.lstrip().startswith("#")]
+    assert not code_lines, (
+        f"the module now contains {len(code_lines)} code line(s) spelling `from runs`, so "
+        "the lower-bound premise of this node has to be re-read before it can keep "
+        "arguing that the pattern-match would have missed this clause")
+
+    q = _throughput_queue(tmp_path / "kind.db",
+                          _throughput_rows(_THROUGHPUT_PREV, 7)
+                          + _throughput_rows(_THROUGHPUT_DAY, 41))
+    census = fw._throughput_census(q, now=_THROUGHPUT_NOW)
+    assert census is not None, "the census declined to count a store with two complete days"
+
+    want = _health_window_fields(_THROUGHPUT_NOW, fw._THROUGHPUT_WINDOW_DAYS,
+                                 q.oldest_run_completed_at(), True)
+    got = census["observation_kind"]
+    assert got["kind"] == "window", (
+        f"a clause that counted `runs` for two complete UTC days left as {got!r}: a "
+        "store-backed alarm re-rated as instantaneous is exactly the mislabel this "
+        "clause exists to prevent")
+    assert got["hours"] == (want["window_clamped_to_hours"] or
+                            fw._THROUGHPUT_WINDOW_DAYS * 24.0), (
+        f"the marker claims {got['hours']} h while the one window definition says "
+        f"{want['window_clamped_to_hours']!r} for the same store, clock and request")
+    assert marker(got) == f"window:{got['hours']:g}", marker(got)
+
+    line = fw._throughput_alert_message(census)
+    assert kind_of(line) == got, (
+        f"the printed line's kind ({kind_of(line)}) is not the kind the census resolved "
+        f"({got}): a consumer that re-reads the marker has to read the same verdict the "
+        "read produced")
+    assert line.startswith(f"[{marker(got)}] worker pool failure throughput:"), line[:90]
+    assert "instant" not in line.split("]")[0], line[:90]
+
+
+def test_a_thin_store_narrows_the_printed_window_instead_of_claiming_two_days(tmp_path):
+    """The hours are the store's span, not the two days the rule asks for.
+
+    The store has two complete UTC days, so the census runs, but its oldest completed
+    row is 25 h 5 min back — the prior day's rows are seeded at 23:00Z with FULL ISO
+    instants, because `_throughput_rows` builds `'HH:MM'` stamps by arithmetic on
+    `first_minute` and 23*60 would come out as `1380:1380`, a string no parser accepts
+    and the accessor would hand on unparsed. The line must say `window:25.08` and must
+    not let `_THROUGHPUT_WINDOW_DAYS` be read as coverage: this is #5180's clamp
+    arriving in an alarm a person acts on, where over-claiming coverage is what lets a
+    thin store's line be mistaken for a two-day history.
+    """
+    from app.alarms import kind_of, marker
+
+    rows = ([(_THROUGHPUT_PREV, "run held: no structured answer",
+              f"{_THROUGHPUT_PREV}T23:00:0{n}+00:00") for n in range(7)]
+            + _throughput_rows(_THROUGHPUT_DAY, 41, first_minute=360))
+    q = _throughput_queue(tmp_path / "thin-kind.db", rows)
+    oldest = q.oldest_run_completed_at()
+    assert oldest == f"{_THROUGHPUT_PREV}T23:00:00+00:00", (
+        f"the thin store's own accessor reports its age as {oldest!r}, which is not a "
+        "parseable instant — then the clamp cannot be measured and the hours below prove "
+        "nothing about coverage")
+
+    census = fw._throughput_census(q, now=_THROUGHPUT_NOW)
+    assert census is not None, (
+        "the census declined a store that has two complete UTC days, so it has no "
+        "verdict here for the hours to describe")
+    want_hours = (25 * 3600 + 5 * 60) / 3600.0     # 23:00Z day-2 -> 00:05Z today
+    got = census["observation_kind"]
+    assert got["kind"] == "window" and abs(got["hours"] - want_hours) < 0.02, (
+        f"a store whose oldest completed row is 25 h 5 min back published {got!r}, so the "
+        "hours on the line are the requested span rather than the covered one")
+    assert marker(got) == "window:25.08", marker(got)
+    assert kind_of(fw._throughput_alert_message(census))["hours"] == got["hours"]
+
+
+def test_a_store_that_cannot_date_itself_is_refused_not_defaulted_to_instant(tmp_path):
+    """Clause 4 of #5181, at the seat: a store that cannot answer
+    `oldest_run_completed_at` raises in `app.alarms`, and the census turns that raise into
+    the silence it already keeps for an unreadable store — never into an `instant` line.
+
+    Two shapes, both required. The shared definition has to refuse rather than default,
+    because the error it is guarding is directional: guessing `instant` for a clause that
+    counted `runs` downgrades the one genuinely window-backed alarm on this box to a blind
+    probe, and a downgraded alarm reads as a gap in coverage rather than as a bug. At the
+    seat the contract is older and opposite — `_throughput_census` "never raises", because
+    it runs on the pool's 60 s tick beside two stall alarms (#1682) — so the kind is
+    resolved inside the same `try` as the counts and the raise lands on the path that
+    already says nothing. The live control at the end is what makes the `None` mean the
+    missing accessor and not some other reason the census declines.
+    """
+    from app.alarms import AlarmKindError, kind_of, window_kind_from_store
+
+    class _UndatableStore:
+        """Opens the runs table and knows nothing about its own age.
+
+        Not a `WorkQueue` with the method deleted: the claim is about the seam, so the
+        fixture has to be an object that can open the store but cannot date it, which is
+        precisely what a future caller with a thinner wrapper will hand over.
+        """
+
+        def __init__(self, inner):
+            self._inner = inner
+
+        def _connect(self):
+            return self._inner._connect()
+
+    rows = _throughput_rows(_THROUGHPUT_PREV, 7) + _throughput_rows(_THROUGHPUT_DAY, 41)
+    q = _throughput_queue(tmp_path / "undatable.db", rows)
+    blind = _UndatableStore(q)
+
+    with pytest.raises(AlarmKindError) as refused:
+        window_kind_from_store(blind, requested_days=fw._THROUGHPUT_WINDOW_DAYS,
+                               now=_THROUGHPUT_NOW)
+    assert "oldest_run_completed_at" in str(refused.value), refused.value
+
+    assert fw._throughput_census(blind, now=_THROUGHPUT_NOW) is None, (
+        "the census published a verdict whose window it could not date; the only honest "
+        "answers for a store that cannot answer its own age are a raised kind or silence")
+
+    live = fw._throughput_census(q, now=_THROUGHPUT_NOW)
+    assert live is not None, (
+        "the control store was declined too, so the None above proves nothing about the "
+        "accessor")
+    assert live["observation_kind"]["kind"] == "window", live["observation_kind"]
+    assert kind_of(fw._throughput_alert_message(live)) == live["observation_kind"]

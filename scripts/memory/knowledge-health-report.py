@@ -34,6 +34,16 @@ from app.kg_store import (EDGE_TYPES, StoreUnavailable, canonical_edge_type,
 # second regex here: the report and `looks_like_junk_entity` must not hold different
 # spellings of the shape, and this file already carries its own list (#4361).
 from app.entity_naming import is_ellipsis_truncated_name
+# The observation kind an alarm clause carries (#5181). Imported rather than spelled
+# here so the marker text and, for a window-backed clause, the hours stay defined in one
+# place. This instrument raises no ledger-backed clause: no statement in it reads
+# `workers.db`, queries a `runs` table, calls `/api/`, or asks a service — its three
+# prose mentions of those stores are commentary about other instruments — so every clause
+# `_alarms` can raise is a probe taken at run time and must be marked `instant`, not read
+# as a 24-hour verdict. `tests/test_knowledge_health_stale_facts.py` re-checks that
+# against this file's tokens, so a clause that later does read the queue cannot inherit
+# the mark by silence.
+from app.alarms import INSTANT, mark_clause
 from scripts.reflection_archive import (EXPECTED_MTIME_WITNESSES,
                                         REPORT_CYCLE_LOOKBACK_DAYS,
                                         RETIRED_COPY_WINDOW_DAYS,
@@ -2846,11 +2856,22 @@ def _alarms(store_stats: dict | None, hygiene: dict, duplicate_id_files: int,
     Its five inputs are the whole of what can alarm, and the #4180 absent-night row is
     not one of them: a report-only line stays report-only by not being reachable from
     here, so a night the scheduler skipped cannot page about somebody else's outage.
+
+    Every clause comes back marked `[instant]` (#5181): each of those five inputs is
+    read at run time, so one run of this instrument sees the state at one instant, not
+    the day. A clause that reads a durable store would be marked `window:<hours>` with
+    the hours from `app.autonomy._health_window_fields`, and this file can raise none —
+    that is the point of the mark, not an omission.
     """
     out = []
     if store_stats is None:
         out.append("the knowledge-graph store could not be read")
-        return out
+        # Marked on this exit as well as the last one. This is the clause that fires when
+        # the store is unreadable — the loudest thing the report can say — and a mark the
+        # happy path alone carried would leave exactly that line free to be read as a
+        # day-long verdict. Both exits go through `_marked_instant`, so a clause cannot
+        # pick an exit that skips the kind.
+        return _marked_instant(out)
     active = store_stats.get("edges_active", 0)
     if baseline > 0 and active < baseline * 0.5:
         out.append(f"active edges {active:,} is below 50% of the baseline {baseline:,}")
@@ -2923,7 +2944,28 @@ def _alarms(store_stats: dict | None, hygiene: dict, duplicate_id_files: int,
                        f"being orphaned, not left behind once. "
                        f"`entities.register()` never prunes, so only a "
                        f"referentially-checked prune clears them")
-    return out
+    # Every clause leaves this one door carrying its observation kind (#5181). Marked
+    # here rather than at the `ALARM:` print so the transport that joins the clauses into
+    # the notify body carries the kind too, and marked per clause rather than once for
+    # the report: all five inputs are run-time probes — `_kg_store().stats()`, the tree
+    # walk under `compute_hygiene`, `count_index_ghosts`, `_duplicate_id_files` and one
+    # stored baseline int — so a daily run of this instrument is a ~0.1 %-duty-cycle
+    # sample of what it claims about, and the line must say so where a reader weights it.
+    return _marked_instant(out)
+
+
+def _marked_instant(lines: list[str]) -> list[str]:
+    """Put the observation kind on every clause, at the one place both exits pass.
+
+    A function rather than a comprehension repeated at each return, because this report
+    leaves `_alarms` by two doors and the failure of the repeated version is invisible:
+    `app.alarms.kind_of` reads an unmarked line as NO KIND, never as `instant`, so a
+    clause that escaped the mark would look like a clause nobody marked rather than like
+    the bug it is. #5181's clause is that every clause this instrument can raise carries
+    its kind, and `tests/test_knowledge_health_stale_facts.py`
+    ::test_every_clause_the_report_can_alarm_on_is_marked_instant walks both doors.
+    """
+    return [mark_clause(line, INSTANT) for line in lines]
 
 
 def _duplicate_id_files(entities: dict) -> int:

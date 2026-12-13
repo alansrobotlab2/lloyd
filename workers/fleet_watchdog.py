@@ -94,6 +94,13 @@ from workers.queue import MAX_LEGITIMATE_QUEUE_WAIT_SECONDS, WorkQueue
 # cycle; a box with no pool in this process gets `[]` and every waiting row counts as
 # starvation, which is the side that cannot hide an outage.
 from workers.pool import current_held_source_names
+# The observation kind this module's alarms carry (#5181). The throughput census reads
+# `runs` for two complete UTC days through `queue._connect()`, so its clause is
+# window-backed even though its SQL is reached through an accessor and no `from runs`
+# grep that is case-sensitive finds it — which is exactly why the kind is declared here
+# and its hours resolved through the queue's own accessor, in the one definition that
+# exists (`app.alarms`, which reads `app.autonomy._health_window_fields`).
+from app.alarms import mark_clause, window_kind_from_store
 
 logger = logging.getLogger("lloyd-workers.fleet_watchdog")
 
@@ -258,6 +265,12 @@ _THROUGHPUT_FLOOR = 40
 #: day that trips both reach a person twice, which is one alarm spending its own
 #: silence.
 _THROUGHPUT_WM_KEY = "throughput_day"
+
+#: How much of the store this census speaks over, in days: the last two COMPLETE UTC
+#: days, which is what `_throughput_census` selects. Declared rather than re-derived so
+#: the alarm's own window has one spelling, and the hours the marker publishes come from
+#: `app.alarms.window_kind_from_store` over that span — never from a second `min()` here.
+_THROUGHPUT_WINDOW_DAYS = 2
 #: Failure classes, read off `runs.summary` as substrings. These are the strings
 #: the 2026-10-16 census actually found (99 / 24 / 3 / 6 / 3 / 1 of its 137), not a
 #: taxonomy imposed on it — and the census reports an `other` remainder beside them
@@ -1900,6 +1913,16 @@ def _throughput_census(queue: WorkQueue, now=None) -> dict | None:
         # print time from a second opening of the store, and it cannot raise: a journal
         # that will not answer costs its own clause, never the alarm.
         pause = _throughput_pause_shape(conn, boot, now)
+        # The observation kind travels with the verdict (#5181), resolved HERE, inside
+        # the same read: this clause counts rows the store still holds, so the hours it
+        # may claim are the store's own span over the two-day request, and the only
+        # honest place to take that is the accessor that reads the oldest completed row.
+        # A store that cannot answer cannot support an alarm either way, so this sits in
+        # the same `try` as the counts rather than degrading to `instant` on a read
+        # failure — the one error direction that would quietly re-rate a window-backed
+        # alarm as a blind one.
+        observation_kind = window_kind_from_store(
+            queue, requested_days=_THROUGHPUT_WINDOW_DAYS, now=now, observed=True)
     except Exception:
         logger.exception("failure-throughput census: the runs store could not be "
                         "read; saying nothing rather than guessing")
@@ -1992,6 +2015,10 @@ def _throughput_census(queue: WorkQueue, now=None) -> dict | None:
         # the thing this census exists to avoid. None only when no row of the day
         # carried a parsable stamp.
         "cluster": cluster,
+        # #5181: how far the counts above actually reach. It rides with the verdict for
+        # the same reason `cluster` does — a line whose kind had to be re-derived at
+        # print time would be reading a store the census already read once.
+        "observation_kind": observation_kind,
     }
 
 
@@ -2199,13 +2226,19 @@ def _throughput_alert_message(census: dict) -> str:
     # leaks into the unheld case both breaks the guard that greps this line and blames a
     # person who touched nothing.
     pause_part = _throughput_pause_clause(census.get("pause"))
-    return (
+    # The kind is the FIRST thing on the line (#5181). This alarm is the box's model
+    # window-backed clause — its counts come off two complete UTC days of `runs` — and
+    # the hours are the store's own span, not the two days a reader would assume, so a
+    # thin store says `window:20.5` here rather than implying a full two days.
+    return mark_clause(
+        (
         f"worker pool failure throughput: {census['newer']} failed runs on UTC "
         f"{census['day']} against {census['older']} on UTC {census['prev']} "
         f"({'; '.join(rules)}){cluster_part}{boot_part}; classes: "
         f"{', '.join(parts)}{bounds}.{pause_part} Times and days are UTC; this note is "
         f"keyed to America/Los_Angeles, so the day named is not necessarily this note's "
-        f"day.")
+        f"day."),
+        census["observation_kind"])
 
 
 def _throughput_reported_day(queue: WorkQueue) -> str | None:

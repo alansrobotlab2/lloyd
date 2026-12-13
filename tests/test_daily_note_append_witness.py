@@ -2059,3 +2059,229 @@ def test_a_confirmed_append_books_the_whole_line_it_wrote(witness):
     assert wide["line"] == wide["entry_prefix"] + wide["line"][
         A.WITNESS_ENTRY_PREFIX_CHARS:], "the hint is a cut, not the record"
     assert len(wide["line"]) > A.WITNESS_ENTRY_PREFIX_CHARS, wide
+
+
+# ── #5181: the observation kind a clause carries has to arrive with the clause ──
+
+
+def _knowledge_health_script():
+    """The #60 instrument, loaded the way the scheduler runs it (a hyphenated script)."""
+    spec = importlib.util.spec_from_file_location(
+        "_khr_5181", Path(__file__).resolve().parents[1] / "scripts" / "memory" /
+        "knowledge-health-report.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_the_report_hands_the_notify_route_every_kind_it_marked(tmp_path, monkeypatch):
+    """#5181 clause 5, first leg: the #60 report's own emitter delivers a body in which
+    every clause still carries its kind — and that route is where the clause's chain ends
+    on an unconfigured box.
+
+    The clause names the chain `knowledge-health-report.py::_alert` →
+    `app.discord_notify._discord_notify_task_complete` → `app.autonomy.append_daily_alert_line`.
+    The first arrow is real and is proven below. The second one does not exist here:
+    `_discord_notify_task_complete` returns at its own `if not home_channel or not token:`
+    guard (app/discord_notify.py:64-65) without the fall-through `discord_alert` has, and
+    this box carries `discord.home_channel: null` and an empty token by Alan's ruling of
+    2026-11-07. So the last assertion pins THAT — no note line — rather than letting the
+    node read as if the note leg had run. The note leg is proven by the next node, over
+    the transport alarms actually take, and #5181's item text carries the finding that the
+    task-complete route drops an alarm instead of falling back.
+    """
+    from app.alarms import INSTANT, kind_of
+    import app.discord_notify as discord_notify
+
+    notes = tmp_path / "notes"
+    notes.mkdir()
+    monkeypatch.setenv("LLOYD_DAILY_NOTE_DIR", str(notes))
+    monkeypatch.setenv(LEDGER_ENV, str(tmp_path / "alerts" / "appends.jsonl"))
+    # The box's real state, pinned rather than assumed: no token means no post is
+    # attempted and no network is touched, which is also how this box runs.
+    monkeypatch.setattr(discord_notify, "_discord_token", lambda: None)
+
+    khr = _knowledge_health_script()
+    alarms = khr._alarms(
+        {"edges_active": 10, "nodes_total": 1},
+        {"contaminated_dirs": 3, "foreign_facts": 9,
+         "untagged": {"over_floor": True, "facts": 500, "share_pct": 40,
+                      "records": 1200, "dirs": 30, "floor_pct": 5},
+         "ghost_rows": 90, "ghost_entities": 5, "ghost_rate": 0.0, "ghost_files": 0},
+        3, 100, {"facts": 90, "entities": 90, "unregistered_dirs": 0})
+    assert len(alarms) == 6, f"expected six clauses from the five inputs, got {alarms}"
+
+    # The instrument's own emitter, run for real: `_alert` builds the body, imports the
+    # notify function inside its own body and drives it with `asyncio.run`, so none of
+    # that is reproduced here. The spy only watches what crossed the boundary.
+    captured = []
+    real = discord_notify._discord_notify_task_complete
+
+    async def _spy(task_id, title, response_preview):
+        captured.append((task_id, title, response_preview))
+        return await real(task_id, title, response_preview)
+
+    monkeypatch.setattr(discord_notify, "_discord_notify_task_complete", _spy)
+    khr._alert(alarms, tmp_path / "knowledge-health-2026-12-13.json")
+
+    assert len(captured) == 1, (
+        f"`_alert` reached the notify route {len(captured)} times, so the body asserted "
+        "below is not the one the shipped emitter builds")
+    task_id, title, body = captured[0]
+    assert (task_id, title) == (60, "Knowledge Health Report"), (task_id, title)
+    marked = [kind_of(ln) for ln in body.splitlines() if kind_of(ln)]
+    assert len(marked) == 6, (
+        f"the join inside `_alert` arrived with {len(marked)} of six markers, so the kind "
+        "is a property of the producer's list and not of the text a transport carries")
+    assert all(k == {"kind": INSTANT, "hours": None} for k in marked), marked
+    # The route's real end on this box: the task-complete notifier declines, and unlike
+    # `discord_alert` it declines into nothing. Pinned because the item asserted the
+    # opposite, and a reader who believed that would look for these six lines in a note.
+    note = notes / f"{datetime.now().astimezone().date().isoformat()}.md"
+    assert not note.exists(), (
+        "the task-complete notify route wrote to the daily note, so the fall-through this "
+        "node says it lacks now exists and #5181's finding about it is stale")
+
+
+def test_a_marked_clause_over_the_alarm_transport_lands_with_its_kind(tmp_path,
+                                                                      monkeypatch):
+    """#5181 clause 5, the leg that does exist: a marked clause the worker fleet actually
+    emits travels `workers.fleet_watchdog._alert` → `discord_alert` →
+    `_survive_the_dropped_alert` → `append_daily_alert_line` and is still classifiable
+    where a person reads.
+
+    Both kinds are sent, because the two shapes are the whole vocabulary and the note has
+    to carry each honestly: the `window` line is built by the shipped throughput emitter
+    from a census over a real seeded `runs` store, so its hours are the store's own age
+    rather than a literal in this file; the `instant` line is one of the #60 report's
+    clauses, whose own notify route stops short of the note (the node above), sent here
+    over the transport alarms take so the marker's survival is proven for both kinds.
+
+    The kinds are read back FROM THE NOTE. Every hop rewrites the head of a line — the
+    join puts a bullet before a clause, the fallback puts a bold delivery-failure sentence
+    before the body — so a parser anchored at byte 0 would be unreadable on the one
+    surface this change exists for.
+    """
+    import asyncio
+    import sqlite3
+
+    from app.alarms import INSTANT, kind_of, mark_clause
+    import app.discord_notify as discord_notify
+    import workers.fleet_watchdog as fw
+    from workers.queue import WorkQueue
+
+    notes = tmp_path / "notes"
+    notes.mkdir()
+    # The full trio (#2213 and the fold's own half of it): note dir, witness ledger and
+    # fold state, so nothing here reaches the live note or suppresses a production alarm
+    # off a synthetic day.
+    monkeypatch.setenv("LLOYD_DAILY_NOTE_DIR", str(notes))
+    monkeypatch.setenv(LEDGER_ENV, str(tmp_path / "alerts" / "appends.jsonl"))
+    monkeypatch.setenv(discord_notify.DAILY_NOTE_FOLD_STATE_ENV,
+                       str(tmp_path / "alerts" / "fold.json"))
+    monkeypatch.setattr(discord_notify, "_discord_token", lambda: None)
+
+    # A real store with two complete UTC days: 7 failures on the older day, 41 on the
+    # newer, the 2026-10-16 shape this alarm was written for.
+    today = datetime.now(timezone.utc).date()
+    day = (today - timedelta(days=1)).isoformat()
+    prev = (today - timedelta(days=2)).isoformat()
+    db = tmp_path / "kind-note.db"
+    WorkQueue(db)                                        # creates the schema
+    conn = sqlite3.connect(str(db))
+    rows = ([(f"{prev}T12:00:{n:02d}+00:00") for n in range(7)]
+            + [f"{day}T00:{n // 60:02d}:{n % 60:02d}+00:00" for n in range(41)])
+    for n, stamp in enumerate(rows):
+        conn.execute(
+            "INSERT INTO runs (run_id, queue_id, source, task_id, status,"
+            " started_at, completed_at, summary) VALUES (?,?,?,?,?,?,?,?)",
+            (f"run-{n}", None, "unit-test", None, "failed", stamp, stamp,
+             f"run {n} failed: no structured answer"))
+    conn.commit()
+    conn.close()
+
+    now = datetime.fromisoformat(f"{today.isoformat()}T00:05:00+00:00")
+    census = fw._throughput_census(WorkQueue(db), now=now)
+    assert census is not None, (
+        "the census declined a store with two complete UTC days, so there is no shipped "
+        "emitter here for the marker to travel on")
+    window_line = fw._throughput_alert_message(census)
+    assert kind_of(window_line) == census["observation_kind"], (
+        "the emitted line does not carry the kind the census resolved")
+    # 25 h 5 min of coverage on a two-day request: the oldest seeded row is 12:00Z on the
+    # prior day and the clock is pinned to 00:05Z today, so a marker that printed the
+    # REQUEST would say 48 and the store can only prove 25.08.
+    assert kind_of(window_line)["hours"] < 48.0, (
+        f"the marker printed the requested span ({kind_of(window_line)}) instead of the "
+        "store's own coverage")
+
+    instant_line = mark_clause(
+        "90 facts_idx rows whose file_path the walk parsed no fact file for — above the "
+        "60 floor", INSTANT)
+
+    asyncio.run(fw._alert(window_line))
+    asyncio.run(discord_notify.discord_alert(
+        "Knowledge-graph health alarm:\n• " + instant_line,
+        title="Knowledge Health Report"))
+
+    note = notes / f"{datetime.now().astimezone().date().isoformat()}.md"
+    assert note.is_file(), f"the fallback wrote no note at {note}"
+    written = note.read_text(encoding="utf-8")
+    landed = [kind_of(ln) for ln in written.splitlines() if kind_of(ln)]
+    assert len(landed) == 2, (
+        f"only {len(landed)} of the two clause kinds survived into the daily note, so a "
+        f"responder cannot tell what each clause looked at: {written!r}")
+    assert {"kind": INSTANT, "hours": None} in landed, landed
+    assert landed.count(census["observation_kind"]) == 1, landed
+    assert "**Scheduler alert not delivered**" in written, (
+        "the fallback's own sentence is gone from the note, so this run did not travel "
+        "the route the claim is about")
+
+
+def test_marking_a_folded_alarm_is_refused_so_the_fold_cannot_be_un_folded():
+    """#5181 clause 5, the guard half: a clause whose head is one of the DECLARED fold
+    families cannot be marked, because the fold matches at `^` and a prefix would split
+    one finding back into a line per fire.
+
+    The fixtures are read out of `app.discord_notify._ALARM_FAMILIES` itself rather than
+    typed from memory, and the node asserts it covered both declared families: a family
+    added later without a fixture here is a family this guard has silently stopped
+    weighing. Both `queue-age` heads are checked, because #2692 is the reason that family
+    has two spellings and a guard that knew only one would un-fold the alternating alarm
+    the fold was widened to catch.
+    """
+    from app.alarms import INSTANT, AlarmKindError, mark_clause
+    import app.discord_notify as discord_notify
+
+    heads = {
+        "queue-age": ["autonomy scheduler may be stalled: the oldest claimable queue item "
+                      "is 240 min old",
+                      "queue behind higher-priority work: the oldest claimable queue item "
+                      "is 240 min old"],
+        "past-next-run": ["13 draft/up_next task(s) more than one period past their own "
+                          "next_run — 3 of them more than two periods"],
+    }
+    assert {f.name for f in discord_notify._ALARM_FAMILIES} == set(heads), (
+        f"the fold declares {[f.name for f in discord_notify._ALARM_FAMILIES]}, this node "
+        f"weighs {sorted(heads)}: a family nobody weighs is a family a marker can break")
+
+    for name, fixtures in heads.items():
+        for head in fixtures:
+            assert discord_notify._alarm_family(head) is not None, (
+                f"{head[:60]!r} is no longer a folded alarm, so the check below passes "
+                "vacuously and the guard it is supposed to weigh may be gone")
+            with pytest.raises(AlarmKindError) as refused:
+                mark_clause(head, INSTANT)
+            assert "fold" in str(refused.value), refused.value
+            assert name in str(refused.value), (
+                f"the refusal does not name the family it protected ({name}): a reader "
+                "cannot act on a refusal that does not say what would have broken")
+
+    # And the clause this round DOES mark must be one the fold ignores, before and after:
+    # if that ever stops being true, the mark has to move off the head or be refused.
+    plain = ("worker pool failure throughput: 45 failed runs on UTC 2026-12-12 against 7 "
+             "on UTC 2026-12-11")
+    marked = mark_clause(plain, "instant")
+    assert (discord_notify._alarm_family(plain)
+            is discord_notify._alarm_family(marked) is None), (
+        "the throughput alarm became a fold family, so marking its head now un-folds it")
