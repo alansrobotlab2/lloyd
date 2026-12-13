@@ -4649,7 +4649,7 @@ ruled out when it was gitignored but still inside the tree; it has lived in
 | `judgment_replay.jsonl` | the `judgment_replay` rung, and `judgment_replay record` | one row per replay of a judging prompt: surface, prompt fingerprint, case-file hash, verdict per case. The baseline a later round's rewrite is compared with (§4.6) |
 | `scorecard.jsonl` | `round scorecard --record` | the trend, so a row survives the terminal it was printed in |
 | `eval-noise.json` | regression worker | the measured noise floor (§8.1) |
-| `arch_review.json` | `arch-review` worker | per-unit review cursor: verdict, `reviewed_commit`, attempts, the ids each unit filed (`workers/sources/arch_review.py:243`) |
+| `arch_review.json` | `arch-review` worker | per-unit review cursor: verdict, `reviewed_commit`, attempts, the ids each unit filed (`workers/sources/arch_review.py:258`) |
 
 The ledger deliberately does **not** reuse
 `scripts.autoresearch.common.ledger_append`, whose contract is "best-effort,

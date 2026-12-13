@@ -143,32 +143,40 @@ gitignored, `git status` does not report an ignored path, so §2.1's sweep is
 structurally incapable of seeing a fact write and the deny-list is the only
 defence there, not the second one.
 
-1. **A `git status` diff, not a snapshot.** Baselines are taken in the
-   checkout, on live and across the vault except `backlog/` *before* the turn,
-   with `--untracked-files=all` so an untracked directory is never one entry to
-   delete wholesale. Afterwards, every path that appeared in the checkout or
-   the vault and is not the doc is reverted: tracked back to HEAD, untracked
-   unlinked (in the checkout that is moot — it is deleted — but the record is
-   the point). A snapshot would revert a human's open editor buffer; a diff
-   cannot. A path already dirty *before* the turn is fingerprinted and a
-   rewrite of it is reported, never reverted (#915); a vault `autonomy/*.md`
-   task file is the scheduler's and is kept (#1296). **On live, the turn's
-   own writes are reverted precisely, everything else is reported.** A
-   `git status` diff of live cannot tell a model's write into `~/lloyd` by
-   absolute path from a human's, a landing's or a nightly's made in the same
-   minutes, so live is not swept. The per-turn change ledger can:
+1. **A `git status` diff for the baseline, the change ledger for the revert.**
+   Baselines are taken in the checkout, on live and across the vault except
+   `backlog/` *before* the turn, with `--untracked-files=all` so an untracked
+   directory is never one entry to delete wholesale. A snapshot would revert a
+   human's open editor buffer; a diff cannot. But a diff also cannot say *who*
+   wrote a path, and on a shared tree that is the difference between tidying up
+   after a turn and destroying somebody else's work — so only the checkout, which
+   belongs to the turn alone, is reverted off the diff: every path that appeared
+   there and is not the doc goes back to HEAD or is unlinked (moot in a tree that
+   is deleted anyway — the record is the point).
+   **In the vault and on live, the turn's own writes are reverted precisely and
+   everything else is reported.** The per-turn change ledger is the one instrument
+   in either tree that names a writer:
    `revert_live_ledger_writes` walks every turn of the review's own session
    under `sessions/<sid>.changes/` (the session is minted for this review, and
    the turn id never returns to the caller), takes each entry whose realpath is
-   under live and not under the checkout, and reverts it through
+   under that tree and not under the checkout, and reverts it through
    `_change_ledger.revert` — pre-image restored, a create removed
    (`reverted via change ledger (restored|deleted)`). The ledger refuses a file
    whose content moved since the turn wrote it, and a refusal is reported by
-   name (`refused by change ledger: …; not reverted`), never forced. A live
-   path that changed but is in no ledger entry — a human's edit, a Bash write,
-   which the ledger does not see — is reported
-   (`changed on live during the turn; not reverted`). `backlog/` is
-   deliberately outside the sweep, because filing is the job.
+   name (`refused by change ledger: …; not reverted`), never forced. Anything
+   else that appeared or changed there — a human's edit, a landing, a research
+   note the worker settled mid-turn, or a Bash write, which the ledger does not
+   see — is reported, never reverted, and a path already dirty *before* the turn
+   is fingerprinted and a rewrite of it reported by hash (#915). Before #5168 the
+   vault was on the diff instead, and a diff deletes what it cannot attribute:
+   three research notes were unlinked while still untracked — git-traceless, zero
+   `git log --diff-filter=D` rows for `knowledge/research/` against 36 vault-wide
+   — and a tracked skill file another writer had edited was checked out from under
+   them. What the rule now costs is stated rather than hidden: a vault write made
+   through `Bash` has no ledger entry, so it survives the turn, and its stray row
+   is the only trace of it. `backlog/` is deliberately outside the watch, because
+   filing is the job, and a vault `autonomy/*.md` task file is booked as the
+   scheduler's own (#1296).
 2. **The doc's own diff is bounded.** More than `max_delta_lines` (400)
    changed lines is a rewrite, not a correction — that cap is `git diff
    --numstat` over the whole file for both unit kinds. More than
@@ -361,9 +369,12 @@ Kill switch: `workers.sources.arch-review.enabled`.
 - **It does not fix what it finds** outside the one doc. A phantom tool name in
   a SKILL.md, an unbounded autonomy step, a dead consumer: all filed. This is
   the rule most likely to look like waste and is the reason the sweep in §2.1
-  exists — the model is told it, *and* the tree enforces it. The sweep covers
-  the checkout whole-tree and the whole vault bar `backlog/`, and watches live;
-  what it cannot cover
+  exists — the model is told it, *and* the tree enforces it. The watch covers
+  the checkout whole-tree, the whole vault bar `backlog/`, and live. Coverage is
+  what gets **booked**; since #5168 it is not also what gets undone, because on
+  the vault and on live only a path this unit's own change ledger names is
+  reverted and everything else the baseline saw is reported and left on disk.
+  What it cannot cover
   is a **gitignored** path, since `git status` does not report one, so the
   tools that write under `_pipeline/` (`fact_*`) or to `lloyd/MEMORY.md`
   (`memory_*`) are denied instead (#709).

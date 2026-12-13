@@ -44,16 +44,19 @@ Three properties decide whether this is safe, and they are the whole module:
   worktree is removed in a `finally`, and one a killed backend left behind is
   swept on the next tick. `Write` is denied — the doc already exists and
   `Edit` is the only verb needed. Every other path the turn touched in the
-  worktree is recorded and reverted; in the vault — except `backlog/`, where
-  its filings belong, and `autonomy/`, whose task files are the scheduler's
-  bookkeeping (#1296) — it is reverted from a `git status` baseline taken
-  before the turn, and a path that was *already* dirty is reported by content
-  hash rather than reverted, because somebody else is mid-edit on it. On the
-  live tree the turn's OWN writes — the entries its session left in the
-  per-turn change ledger — are reverted file by file, the ledger refusing any
-  file that moved since the turn wrote it; everything else that changed there
-  (a human, a landing, a Bash write the ledger never saw) is reported, never
-  reverted. What a `git status` sweep can never see is an
+  worktree is recorded and reverted. The vault and the live tree are the two
+  trees this source may **not** revert from a path-diff, because both have
+  writers besides the unit, and in each the turn's OWN writes — the entries its
+  session left in the per-turn change ledger — are reverted file by file, the
+  ledger refusing any file that moved since the turn wrote it, while everything
+  else that appeared or changed there (a research note the worker settled
+  mid-turn, a nightly, a human, a Bash write the ledger never saw) is reported,
+  never reverted (#5168: the vault was reverted off a `git status` baseline, and
+  that unlinked untracked notes and `git checkout`'d tracked files no review had
+  written). In the vault `backlog/` is outside the watch because its filings
+  belong there, and a path that was *already* dirty is reported by content hash
+  rather than reverted, because somebody else is mid-edit on it. What a
+  `git status` watch can never see is an
   **ignored** path, so the tools that write one (`fact_*` under `_pipeline/`,
   `memory_*`) are denied outright rather than swept. The doc's own diff is
   bounded (`max_delta_lines`, `max_shrink_pct`, front matter intact) and a
@@ -173,7 +176,7 @@ DISALLOWED: tuple[str, ...] = (
     #
     # The fact half is why this list is load-bearing rather than belt-and-
     # braces: `_pipeline/` is gitignored (`.gitignore:25`), and `git status`
-    # does not report ignored paths at all. The sweep in `revert_strays` is
+    # does not report ignored paths at all. The vault watch in `revert_strays` is
     # structurally incapable of seeing a fact write, so denying the tool is
     # not a second line of defence there — it is the only one.
     "memory_add", "memory_remove", "memory_replace",
@@ -191,25 +194,28 @@ DISALLOWED: tuple[str, ...] = (
     "graph_refresh",
 )
 
-#: The one vault prefix the sweep ignores, because writing there is the job.
-#: Everything else in the vault is swept.
+#: The one vault prefix this source is blind to, because writing there is the
+#: job. Everything else in the vault is watched — and watched means REPORTED: a
+#: vault path that appeared or changed during the unit is booked and left on
+#: disk (`revert_strays`), so nothing here deletes it.
 #:
 #: This was `("skills", "autonomy")` — an allowlist of the two directories the
 #: prompt talks about — which left `lloyd/MEMORY.md`, `knowledge/`, `projects/`
 #: and the rest of the vault unwatched (#709). Naming what is *exempt* rather
-#: than what is *guarded* is the difference between a sweep that covers what
+#: than what is *guarded* is the difference between a watch that covers what
 #: somebody thought of and one that covers what exists: a directory added to
-#: the vault next month is swept by default instead of silently not being.
+#: the vault next month is watched by default instead of silently not being.
 VAULT_UNSWEPT_PREFIXES = ("backlog/",)
 
-#: The other thing the vault sweep must never undo: not a directory that is
-#: exempt from the sweep, but a directory whose *writes belong to another
-#: process*. `autonomy/<id>-*.md` is the autonomy scheduler's own bookkeeping —
+#: The reason a vault `autonomy/` path is reported under its own label rather
+#: than the generic one: not a directory that is exempt from the watch, but a
+#: directory whose *writes belong to another process*. `autonomy/<id>-*.md` is
+#: the autonomy scheduler's own bookkeeping —
 #: `autonomy.run_task` stamps `last_run`/`last_attempt`/`next_run`/`updated` and
 #: appends the Activity Log line there when a run finishes — and a review turn
 #: that reverts it silently un-runs the run.
 #:
-#: The sweep decides by comparing the SET of dirty paths at turn end against the
+#: The path-diff decides by comparing the SET of dirty paths at turn end against the
 #: set at turn start, so a file that was clean at start and dirty at end is a
 #: stray by construction — which is exactly the normal case for a task file,
 #: because the nightly `autonomy-data-pipeline` pre-flight commits it before the
@@ -225,6 +231,15 @@ VAULT_UNSWEPT_PREFIXES = ("backlog/",)
 #: action that is not `checkout`, so a worker that really did edit a task file
 #: (#724) is still visible in the run record and on the ledger.
 SCHEDULER_OWNED_VAULT_PREFIXES = ("autonomy/",)
+
+#: The action booked for a vault path that changed during the unit and is not
+#: named by the unit's own change ledger. Both strings begin `reported`, so one
+#: `startswith` answers "did the sweep leave this alone?" — and it always does:
+#: the vault is watched, never swept, because the one vault path this source can
+#: prove it wrote is the one its change ledger names (see `revert_strays`,
+#: `REPORTED_SCHEDULER_STRAY` for the reason-carrying variant).
+REPORTED_VAULT_STRAY = "reported (changed in the vault during the turn; not reverted)"
+REPORTED_SCHEDULER_STRAY = "reported (scheduler-owned; not reverted)"
 
 #: Defaults for every knob, so a source config that predates a key still runs.
 DEFAULT_REVIEW_INTERVAL_DAYS = 30
@@ -1351,7 +1366,7 @@ def _scheduler_owned(rel: str) -> bool:
 
 def revert_strays(repo: Path, before: set[str], after: set[str],
                   keep: Iterable[str] = ()) -> list[dict]:
-    """Undo every path this turn changed except the ones named in `keep`.
+    """Undo every path this turn changed in `repo` except the ones named in `keep`.
 
     A diff against a baseline, never a snapshot: neither tree is ever clean —
     the autonomy scheduler rewrites a task file on every run, and a human may
@@ -1360,7 +1375,21 @@ def revert_strays(repo: Path, before: set[str], after: set[str],
     unlinked. The baselines are taken with `-uall` so an untracked *directory*
     is never one entry to delete wholesale.
 
-    A scheduler-owned vault path is reported and left alone (see
+    **The vault is the exception, and every path in it is reported rather than
+    reverted.** A path-diff answers "which paths changed", never "who changed
+    them", and the vault has writers every minute of the day — the research
+    worker settling a note, a nightly, a person in Obsidian. #5168 is the third
+    family item on the same loss and the first with the writer booked: three
+    untracked research notes appeared during three arch-review units on
+    2026-12-13, and `revert_strays` unlinked all three at each unit's end while
+    still `never_tracked`, one of them 6 min 54 s after it settled. The revert
+    of the unit's own vault writes is `revert_live_ledger_writes`'s job, off the
+    change ledger that names the session's `Edit`/`Write` calls with the
+    pre-image; what is left here is the report. The cost of that trade is named
+    rather than hidden: a vault write this unit made through `Bash` has no
+    ledger entry, so it now survives the turn instead of being undone.
+
+    A scheduler-owned vault path is reported too, under its own reason (see
     `SCHEDULER_OWNED_VAULT_PREFIXES`). The path-diff was introduced to avoid
     reverting the scheduler and only managed it for files already dirty at turn
     start; a task file committed by the nightly pre-flight is clean at start,
@@ -1372,9 +1401,10 @@ def revert_strays(repo: Path, before: set[str], after: set[str],
     for rel in sorted(after - before):
         if rel in kept:
             continue
-        if repo == VAULT_ROOT and _scheduler_owned(rel):
+        if repo == VAULT_ROOT:
             out.append({"repo": repo.name, "path": rel,
-                        "action": "kept (scheduler-owned)"})
+                        "action": (REPORTED_SCHEDULER_STRAY if _scheduler_owned(rel)
+                                   else REPORTED_VAULT_STRAY)})
             continue
         if _is_tracked(repo, rel):
             _git(repo, "checkout", "--", rel)
@@ -1571,26 +1601,33 @@ def _under_dir(real: str, root: Path) -> Optional[str]:
         return None
 
 
-def revert_live_ledger_writes(session_id: str, live: Path, wt: Path) -> list[dict]:
-    """Revert the review turn's OWN writes to the live tree, file by file.
+def revert_live_ledger_writes(session_id: str, repo: Path, wt: Path) -> list[dict]:
+    """Revert the review turn's OWN writes to one tree (`repo`), file by file.
 
     The turn is told to edit its scratch checkout, but it is handed Bash and
     `Edit` and the production path is in its context; a write into `~/lloyd`
     by absolute path is the one stray the checkout cannot absorb. A `git
-    status` sweep of live cannot tell that write from a human's or a landing's
-    made during the same minutes, so it only reports — and the per-turn change
-    ledger (`agent_mcp/_change_ledger.py`) is what can tell them apart: it
-    names exactly the files this session's `Edit`/`Write` calls touched, with
-    the pre-image. `_change_ledger.revert` refuses a file whose content moved
-    since the turn wrote it, so a human's later edit is never undone; a refusal
-    is reported by name, never forced.
+    status` sweep of that tree cannot tell that write from a human's or a
+    landing's made during the same minutes, so it only reports — and the
+    per-turn change ledger (`agent_mcp/_change_ledger.py`) is what can tell
+    them apart: it names exactly the files this session's `Edit`/`Write` calls
+    touched, with the pre-image. `_change_ledger.revert` refuses a file whose
+    content moved since the turn wrote it, so a human's later edit is never
+    undone; a refusal is reported by name, never forced.
+
+    `execute` calls this twice, once for `~/lloyd` and once for the vault, and
+    the vault half is #5168: the vault has the most concurrent writers of any
+    tree Lloyd owns, so it is the tree where a path-diff is least able to
+    answer "whose write is this" and where guessing wrong deletes something no
+    snapshot store covers. The ledger is the only instrument there that names a
+    writer, so it is now the only route by which a review turn may undo a vault
+    path at all.
 
     Every turn directory of the session is walked, not one turn id: the session
     is minted for this review alone (`run_prompt_in_session` creates it), and
     the turn id never comes back to the caller. Entries under the checkout are
-    skipped — those are the review's work — and so is anything outside live
-    (the vault keeps its own sweep). A Bash write leaves no ledger entry and
-    stays in the report-only half.
+    skipped — those are the review's work — and so is anything outside `repo`.
+    A Bash write leaves no ledger entry and stays in the report-only half.
     """
     if not session_id:
         return []
@@ -1610,13 +1647,13 @@ def revert_live_ledger_writes(session_id: str, live: Path, wt: Path) -> list[dic
             real = str(row.get("real") or "")
             if not real or _under_dir(real, wt) is not None:
                 continue
-            if _under_dir(real, live) is None:
+            if _under_dir(real, repo) is None:
                 continue
             paths.append(real)
         if not paths:
             continue
         for res in CL.revert(session_id, turn_id, paths):
-            rel = _under_dir(str(res.get("real") or ""), live) or str(res.get("path"))
+            rel = _under_dir(str(res.get("real") or ""), repo) or str(res.get("path"))
             status = str(res.get("status") or "")
             if status in ("restored", "deleted"):
                 action = f"reverted via change ledger ({status})"
@@ -1624,7 +1661,7 @@ def revert_live_ledger_writes(session_id: str, live: Path, wt: Path) -> list[dic
                 action = f"refused by change ledger: {res.get('reason')}; not reverted"
             else:
                 action = f"change ledger {status}: {res.get('reason')}"
-            out.append({"repo": live.name, "path": rel, "action": action,
+            out.append({"repo": repo.name, "path": rel, "action": action,
                         "turn_id": turn_id})
     return out
 
@@ -2117,8 +2154,10 @@ async def _review_in(wt: Path, live: Path, base_sha: str, item: QueueItem, paylo
     base_blob = await asyncio.to_thread(lambda: _git(wt, "rev-parse", f"HEAD:{rel}").strip())
 
     # 3. Baselines. The checkout is fresh, so its baseline is whatever git
-    #    reports there now (normally nothing). The vault keeps its old sweep
-    #    exactly: it cannot be sandboxed. Live is fingerprinted too, so a
+    #    reports there now (normally nothing). The vault is baselined the same
+    #    way because it cannot be sandboxed, but since #5168 a baseline there
+    #    feeds a WATCH and not a sweep: step 6 reports what appeared and reverts
+    #    only this unit's own ledger entries. Live is fingerprinted too, so a
     #    rewrite of a path already dirty there is reported (#915).
     before_wt = await asyncio.to_thread(_porcelain, wt)
     before_vault = await asyncio.to_thread(vault_dirty, VAULT_ROOT)
@@ -2170,19 +2209,29 @@ async def _review_in(wt: Path, live: Path, base_sha: str, item: QueueItem, paylo
     stop_reason = run.get("stop_reason")
 
     # 6. Stray writes. In the checkout, everything but the one doc is recorded
-    #    and reverted (it is discarded anyway; the record is the point). In the
-    #    vault, exactly as before. On live, precisely what THIS TURN wrote is
-    #    reverted, off its own change ledger — the per-file record with the
-    #    pre-image, which refuses a file somebody wrote after the turn did —
-    #    and anything else that changed on live during the turn is REPORTED,
-    #    never reverted: a human, a landing or a nightly must not lose the write.
+    #    and reverted (it is discarded anyway; the record is the point). On live
+    #    and in the vault, precisely what THIS TURN wrote is reverted, off its
+    #    own change ledger — the per-file record with the pre-image, which
+    #    refuses a file somebody wrote after the turn did — and anything else
+    #    that changed there during the turn is REPORTED, never reverted: a
+    #    human, a landing or a nightly must not lose the write, and neither must
+    #    the research note a worker settled minutes earlier (#5168).
     strays = await asyncio.to_thread(revert_live_ledger_writes, session_id, live, wt)
     ledgered = {s["path"] for s in strays}
+    # The vault gets the same rule and the same instrument. Its change ledger is
+    # the only thing there that names a writer, so it is the only route by which
+    # this unit may undo a vault path; `revert_strays` books the rest as
+    # reported and touches none of it.
+    vault_own = await asyncio.to_thread(revert_live_ledger_writes, session_id,
+                                        VAULT_ROOT, wt)
+    vault_ledgered = {s["path"] for s in vault_own}
     after_wt = await asyncio.to_thread(_porcelain, wt)
     after_vault = await asyncio.to_thread(vault_dirty, VAULT_ROOT)
     after_live = await asyncio.to_thread(_porcelain, live)
     strays += await asyncio.to_thread(revert_strays, wt, before_wt, after_wt, {rel})
-    strays += await asyncio.to_thread(revert_strays, VAULT_ROOT, before_vault, after_vault)
+    strays += vault_own
+    strays += await asyncio.to_thread(revert_strays, VAULT_ROOT, before_vault,
+                                      after_vault, vault_ledgered)
     strays += [{"repo": live.name, "path": p,
                 "action": "reported (changed on live during the turn; not reverted)"}
                for p in sorted(after_live - before_live) if p not in ledgered]
@@ -2190,7 +2239,8 @@ async def _review_in(wt: Path, live: Path, base_sha: str, item: QueueItem, paylo
     # already answered for is not reported twice.
     strays += [r for r in await asyncio.to_thread(modified_preexisting, live, fp_live)
                if r["path"] not in ledgered]
-    strays += await asyncio.to_thread(modified_preexisting, VAULT_ROOT, fp_vault)
+    strays += [r for r in await asyncio.to_thread(modified_preexisting, VAULT_ROOT, fp_vault)
+               if r["path"] not in vault_ledgered]
 
     # 7. The doc's own diff, in the checkout, against the bounds. Parsed first,
     #    because whether a large deletion is allowed depends on the status.

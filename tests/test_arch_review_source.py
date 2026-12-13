@@ -977,9 +977,23 @@ async def test_a_stray_write_in_the_repo_is_reverted(tree, monkeypatch):
     assert _arch_events(tree)[0]["stray_writes"], "the strays are on the ledger event"
 
 
-async def test_a_stray_write_in_the_vault_is_reverted_too(tree, monkeypatch):
-    """`skills/` and `autonomy/` only: filing into `backlog/` is the job, and a
-    sweep that reverted it would delete the review's findings."""
+async def test_a_stray_write_in_the_vault_is_reported_not_undone(tree, monkeypatch):
+    """#5168 flipped this node, which used to assert `not skill.exists()` and to
+    call the deletion of an untracked vault file correct.
+
+    That assertion was the rail that destroyed the thing #5168 files: a path-diff
+    cannot tell this unit's write from another writer's, so every untracked vault
+    path that appeared during a unit was unlinked at its end — three research
+    notes the worker had settled minutes earlier on 2026-12-13, one of them 6 min
+    54 s after it settled and all three still `never_tracked`, plus two
+    `knowledge/youtube/AI_Engineer/` digests with no snapshot store behind them.
+    The unit's OWN vault writes are still reverted, off its change ledger, by
+    `test_the_units_own_ledgered_vault_write_is_reverted_and_its_neighbours_are_`
+    `not`; what moved from reverted to reported is a write the ledger cannot
+    name, and the named cost is that a skill 'fix' the turn was told not to make
+    now survives on disk. `Write` and `vault_write` are denied and filing is the
+    prompt's job — the stray row is what shows the trade was paid.
+    """
     skill = tree["vault"] / "skills" / "some-skill.md"
     kept = tree["backlog"] / "900-a-finding.md"
 
@@ -988,9 +1002,12 @@ async def test_a_stray_write_in_the_vault_is_reverted_too(tree, monkeypatch):
         kept.write_text("---\nid: 900\n---\n# filed\n")
     monkeypatch.setattr(A, "run_prompt_in_session", _turn(_block(), edits=edits))
     out = await A.execute(_item(_payload("doc:memory", "doc", "memory")))
-    assert not skill.exists(), "a skill fix is FILED, never made"
+    assert skill.exists(), "an untracked vault path is left on disk, never unlinked"
     assert kept.exists(), "the backlog item it filed survives"
     assert [s["path"] for s in out["meta"]["stray_writes"]] == ["skills/some-skill.md"]
+    assert out["meta"]["stray_writes"][0]["action"].startswith("reported"), (
+        "leaving it is only a rail if the row says so: ",
+        out["meta"]["stray_writes"][0]["action"])
 
 
 TASK_AT_NIGHT_BEFORE = """\
@@ -1981,9 +1998,15 @@ def test_denying_the_fact_writers_is_the_only_defence_not_a_second_one(tree):
     assert (facts / "Lloyd-state.md").exists(), "so nothing reverts it"
 
 
-def test_the_sweep_covers_the_whole_vault_not_two_directories(tree, monkeypatch):
+def test_the_watch_covers_the_whole_vault_not_two_directories(tree, monkeypatch):
     """#709. It was an allowlist of the two directories the prompt mentions,
-    which left `lloyd/MEMORY.md`, `knowledge/` and the rest unwatched."""
+    which left `lloyd/MEMORY.md`, `knowledge/` and the rest unwatched. #5168
+    changed what coverage BUYS — a watched vault path is now reported and left on
+    disk rather than deleted — and not what narrowing it costs: a path outside
+    the watch is not merely unreverted, it is unreported, and the two
+    `knowledge/youtube/` digests nothing can re-derive are what that looks like.
+    So the two areas the old allowlist forgot must still reach the stray list.
+    """
     vault = tree["vault"]
     (vault / "lloyd").mkdir()
     (vault / "knowledge").mkdir()
@@ -1995,11 +2018,11 @@ def test_the_sweep_covers_the_whole_vault_not_two_directories(tree, monkeypatch)
     monkeypatch.setattr(A, "run_prompt_in_session", _turn(_block(), edits=edits))
     out = await_sync(A.execute(_item(_payload("doc:memory", "doc", "memory"))))
 
-    assert not (vault / "lloyd" / "MEMORY.md").exists()
-    assert not (vault / "knowledge" / "note.md").exists()
+    assert (vault / "lloyd" / "MEMORY.md").exists(), "watched and left alone, not swept"
+    assert (vault / "knowledge" / "note.md").exists(), "watched and left alone, not swept"
     assert (tree["backlog"] / "900-a-real-finding.md").exists(), "backlog/ is the job"
-    swept = {s["path"] for s in out["meta"]["stray_writes"]}
-    assert swept == {"lloyd/MEMORY.md", "knowledge/note.md"}
+    watched = {s["path"] for s in out["meta"]["stray_writes"]}
+    assert watched == {"lloyd/MEMORY.md", "knowledge/note.md"}
 
 
 def test_the_exempt_prefix_names_what_is_skipped_not_what_is_guarded(tree):
@@ -2752,3 +2775,165 @@ def test_the_title_the_prompt_emits_and_the_title_the_doc_quotes_are_one_string(
     assert A.RETIREMENT_TITLE.replace("<slug>", "memory") in p, (
         "the rendered prompt is not the constant with the slug filled in, so the doc "
         "quotes a string no turn is ever shown")
+
+
+# ── 23. #5168: a unit may only undo the vault paths ITS OWN LEDGER NAMES ─────
+#
+# Three untracked research notes appeared in the vault during three arch-review
+# units on 2026-12-13 and `revert_strays` unlinked all three at unit end —
+# `stray_writes` rows with `"action":"unlink"` in
+# `~/.local/state/lloyd-automod/promotions.jsonl`, each 0.6-1.4 s before the sync
+# client's `Deleting remote file` for the same name. The same rows carry a
+# `git checkout --` of `skills/intelligence-pipeline/SKILL.md`, a tracked vault
+# file the unit also did not write. The four nodes below are the four clauses:
+# an untracked vault path survives and is booked `reported…`, a tracked one is
+# not checked out, the unit's own ledgered vault write IS still reverted, and
+# every changed vault path is still booked and counted, because a report nobody
+# reads is not a rail.
+
+#: One string, shared with the module, so a re-wording that drops the marker is
+#: caught rather than re-pinned by a literal copied into two places.
+_REPORTED = A.REPORTED_VAULT_STRAY
+
+
+async def test_an_untracked_vault_note_the_unit_did_not_write_survives(tree,
+                                                                       monkeypatch):
+    """Clause 1, and the exact loss the item files: a research note another writer
+    settled mid-turn, untracked, appearing in `after - before` at unit end.
+
+    On the base commit this is where `p.unlink()` ran and the row read `unlink`,
+    which is git-traceless — `git log --all --diff-filter=D` returns 0 rows for
+    `knowledge/research/` against 36 vault-wide, so the disappearance leaves no
+    history at all. Now the file is on disk and the row's action begins
+    `reported`, which is the only trace a git-traceless loss can have.
+    """
+    note = tree["vault"] / "knowledge" / "research" / "2026-12-13-a-lost-note.md"
+    note.parent.mkdir(parents=True)
+
+    def another_writer_settles_a_note():
+        note.write_text("# unicode case folding versus naive lowercasing\n" * 40)
+    monkeypatch.setattr(A, "run_prompt_in_session",
+                        _turn(_block(updated="no"), edits=another_writer_settles_a_note))
+    out = await A.execute(_item(_payload("doc:memory", "doc", "memory")))
+
+    assert note.is_file(), "the note is left on disk, not unlinked"
+    assert len(note.read_bytes()) > 100, "and its content is the writer's, untouched"
+    rows = {s["path"]: s["action"] for s in out["meta"]["stray_writes"]}
+    assert rows == {"knowledge/research/2026-12-13-a-lost-note.md": _REPORTED}
+    assert rows["knowledge/research/2026-12-13-a-lost-note.md"].startswith("reported")
+    assert "unlink" not in str(out["meta"]["stray_writes"])
+
+
+async def test_a_tracked_vault_file_the_unit_did_not_write_is_not_checked_out(
+        tree, monkeypatch):
+    """Clause 2. Tonight's second damage mode: the `doc:backlog` unit's row set
+    booked `{"path":"skills/intelligence-pipeline/SKILL.md","action":"checkout"}`
+    — an unrelated writer's uncommitted edit to a tracked vault file, reverted
+    out from under it by a unit that never touched the path. It is the same
+    path-diff, the tracked arm, and it is invisible in the client log as a
+    re-upload 24 ms before the research deletion it also caused.
+    """
+    victim = tree["vault"] / "skills" / "intelligence-pipeline" / "SKILL.md"
+    victim.parent.mkdir(parents=True)
+    victim.write_text("---\nname: intelligence-pipeline\n---\n# as committed\n")
+    _git(tree["vault"], "add", "-A")
+    _git(tree["vault"], "commit", "-qm", "seed the skill file")
+    assert _git(tree["vault"], "status", "--porcelain", "-uall").strip() == ""
+
+    def another_writer_edits_it():
+        victim.write_text("---\nname: intelligence-pipeline\n---\n# their edit\n")
+    monkeypatch.setattr(A, "run_prompt_in_session",
+                        _turn(_block(updated="no"), edits=another_writer_edits_it))
+    out = await A.execute(_item(_payload("doc:memory", "doc", "memory")))
+
+    assert victim.read_text().endswith("# their edit\n"), (
+        "the other writer's uncommitted bytes are still there; `git checkout --` "
+        "would have put the committed blob back")
+    rows = {s["path"]: s["action"] for s in out["meta"]["stray_writes"]}
+    assert rows == {"skills/intelligence-pipeline/SKILL.md": _REPORTED}
+    assert "checkout" not in str(out["meta"]["stray_writes"])
+    assert "during the turn" in rows["skills/intelligence-pipeline/SKILL.md"], (
+        "the row has to say when it changed, or a reader cannot tell it from a "
+        "path that was dirty before the unit opened")
+
+
+async def test_the_units_own_ledgered_vault_write_is_reverted_and_its_neighbours_are_not(
+        tree, monkeypatch):
+    """Clause 3. The exemption is scoped to the WRITER, not to a directory: a
+    review session that really does `Edit` a vault file still has it put back,
+    off the pre-image its own change ledger holds, while an untracked file in the
+    same directory that no ledger entry names is left where it is.
+
+    Without this half the fix would be 'the vault is never cleaned', which is
+    defence against the wrong thing — the unit's own mess is the one thing it is
+    allowed to clean up, and the ledger is what tells the two apart.
+    """
+    tracked = tree["vault"] / "skills" / "alpha.md"
+    tracked.write_text("# committed alpha\n")
+    _git(tree["vault"], "add", "-A")
+    _git(tree["vault"], "commit", "-qm", "seed alpha")
+    created = tree["vault"] / "skills" / "beta.md"
+    neighbour = tree["vault"] / "skills" / "gamma.md"
+
+    def the_unit_writes_two_vault_files():
+        _ledger_write(tracked, "# alpha rewritten by the review\n")
+        _ledger_write(created, "# beta created by the review\n", turn="turn-2")
+
+    def another_writer_writes_a_third():
+        neighbour.write_text("# gamma, somebody else's note\n")
+    monkeypatch.setattr(A, "run_prompt_in_session",
+                        _turn(_block(updated="no"), edits=the_unit_writes_two_vault_files,
+                              live_edits=another_writer_writes_a_third))
+    out = await A.execute(_item(_payload("doc:memory", "doc", "memory")))
+
+    assert tracked.read_text() == "# committed alpha\n", "the unit's own edit is undone"
+    assert not created.exists(), "and so is the file it created"
+    assert neighbour.read_text() == "# gamma, somebody else's note\n", (
+        "the neighbour with no ledger entry is not")
+    rows = {s["path"]: s["action"] for s in out["meta"]["stray_writes"]}
+    assert rows == {
+        "skills/alpha.md": "reverted via change ledger (restored)",
+        "skills/beta.md": "reverted via change ledger (deleted)",
+        "skills/gamma.md": _REPORTED,
+    }, rows
+    assert all(not a.startswith("unlink") and "checkout" not in a
+               for a in rows.values()), rows
+
+
+async def test_every_vault_path_that_changed_during_the_unit_is_booked_and_counted(
+        tree, monkeypatch):
+    """Clause 4. Report-only is only a rail if the report is read, so a path the
+    sweep now leaves alone must still reach `stray_writes` on the event AND the
+    completion line's `N stray write(s)` — the two places the 2026-12-13 writer
+    was finally named from (3 ledger rows, 3 `stray write(s)` lines in
+    server.err at 17:22:13 / 19:21:51 / 21:16:39 PST).
+
+    Two paths, one per arm, because the tracked arm used to be booked `checkout`
+    and the untracked one `unlink`: if either silently dropped out of the count,
+    'reported' would mean invisible and the next loss would have no witness.
+    """
+    note = tree["vault"] / "knowledge" / "research" / "2026-12-13-counted.md"
+    note.parent.mkdir(parents=True)
+    tracked = tree["vault"] / "skills" / "delta.md"
+    tracked.write_text("# committed delta\n")
+    _git(tree["vault"], "add", "-A")
+    _git(tree["vault"], "commit", "-qm", "seed delta")
+
+    def edits():
+        _edit(_doc(tree), "Body line 1.", "Body line one.")()
+        note.write_text("# a note another writer settled mid-turn\n")
+        tracked.write_text("# delta, edited by somebody else\n")
+    monkeypatch.setattr(A, "run_prompt_in_session", _turn(_block(), edits=edits))
+    out = await A.execute(_item(_payload("doc:memory", "doc", "memory")))
+
+    assert "doc committed" in out["summary"], (
+        "the unit's own doc edit landed, so the count below is the completion line "
+        "of a review that finished and committed, not the one a rejected edit or a "
+        f"no-op doc diff produces: {out['summary']}")
+    rows = {s["path"]: s["action"] for s in out["meta"]["stray_writes"]}
+    assert set(rows) == {"knowledge/research/2026-12-13-counted.md", "skills/delta.md"}
+    assert all(a == _REPORTED for a in rows.values()), rows
+    assert {s["path"] for s in _arch_events(tree)[0]["stray_writes"]} == set(rows), (
+        "the promotions ledger row and the completion record are the same set")
+    assert len(rows) == 2
+    assert "2 stray write(s)" in out["summary"], out["summary"]

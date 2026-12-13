@@ -343,23 +343,31 @@ def test_the_owners_the_block_names_say_what_the_block_says():
 
 # --- clause 3: the two directions the old sentence got backwards -------------
 
-def test_the_block_says_a_vault_stray_outside_the_exempt_prefixes_is_reverted():
-    """One sentence, containing the owner, the revert, and at least one vault area
-    the OLD comment implied was untouched. The direction matters: the misleading
-    half was that a stray into `knowledge/` or a daily note was thought to survive
-    the turn, so the corrected sentence has to say so where the reader will not
-    have to go find the constant to learn it.
+def test_the_block_says_a_vault_stray_outside_the_exempt_prefixes_is_reported_not_reverted():
+    """#709's direction, re-pointed by #5168. The misleading half #709 fixed was
+    that a stray into `knowledge/` or a daily note was thought to survive the turn
+    *unseen*, and the fix was to watch the whole vault. #5168 changed what watching
+    BUYS, not what it covers: a path-diff cannot tell this unit's write from the
+    research worker's, so a watched vault path is booked as reported and left on
+    disk, and only the entries this unit's own change ledger names are reverted.
+    One sentence must therefore carry five things — the owner constant, a vault area
+    outside the exemption, the exempt prefix, the reporting verb, and the negation.
+    "booked" alone points a reader at a row that is not there; "reverted" alone is
+    the claim whose `unlink` arm deleted three research notes on 2026-12-13.
     """
     s = _sentence_naming("VAULT_UNSWEPT_PREFIXES")
-    assert re.search(r"\brevert", s, re.I), (
-        "the sentence that names the coverage constant never says such a write is "
-        "reverted, which is the direction the old comment got wrong")
-    assert "vault" in s, "the sentence does not say the vault is the swept area"
-    swept = [a for a in ("knowledge/", "memory/", "plans/", "daily note") if a in s]
-    assert swept, (
-        "the sentence names the constant but no vault area it now covers; the whole "
-        "point of clause 3 is that a reader of THIS comment learns that a stray into "
-        "`knowledge/`, `memory/`, `plans/` or a daily note goes back to HEAD")
+    assert re.search(r"\breport", s, re.I), (
+        "the sentence that names the coverage constant never says such a path is "
+        "reported, which is what watching a vault path buys since #5168")
+    assert re.search(r"\b(?:not|never)\s+reverted\b", s, re.I), (
+        "the sentence files a vault stray under reverts again — the wording that "
+        "promised a reader the sweep would undo a write it could not attribute")
+    assert "vault" in s, "the sentence does not say the vault is the watched area"
+    watched = [a for a in ("knowledge/", "memory/", "plans/", "daily note") if a in s]
+    assert watched, (
+        "the sentence names the constant but no vault area it covers; the whole "
+        "point of this clause is that a reader of THIS comment learns a write into "
+        "`knowledge/`, `memory/`, `plans/` or a daily note is seen and booked")
     assert "backlog" in s, "the exempt prefix the constant names is not stated"
 
 
