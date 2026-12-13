@@ -2437,6 +2437,25 @@ workers:
       max_inflight: 1
       max_duration_seconds: 1800
       max_variants: 3
+    # The review rung's grader (`scripts/automod/review.py::write_session`). Not a
+    # pool source: nobody enqueues under it, the pool never claims it, and it is
+    # declared in `app/background_sources.py` rather than in `workers/sources/`.
+    # It has a block because it is the one out-of-tree producer whose turn is a
+    # real agent turn on the chat endpoint, and `/api/workers/health` builds a row
+    # for any `source` that appears in the run table whether or not a block exists
+    # — which is how it came to answer `configured: false, inner_voice: null` for a
+    # source with hundreds of recorded runs. Off is the shipped answer and stays
+    # off: a gate's grade must not depend on a summariser's mood. The mint does
+    # NOT read this key at runtime — its only reader would be
+    # `workers.sources._common`, which imports `app.paths`, and the gate process
+    # must not import that — so a test compares this value against the record the
+    # mint really writes (`tests/test_background_inner_voice.py::
+    # test_the_declared_config_value_is_the_value_the_grader_mints`). Flipping one
+    # side without the other reddens that node; flipping the mint's declared value
+    # in `app/background_sources.py` is the act that opts the grader in, and this
+    # block has to be flipped in the same commit.
+    automod-review:
+      inner_voice: false
     # Retrieval-quality regression check for a landed self-modification.
     # It is a no-op without an unmeasured promotion on the ledger, so polling
     # it costs nothing between landings.

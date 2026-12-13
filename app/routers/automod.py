@@ -37,6 +37,8 @@ import time
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
+from app.background_sources import AUTOMOD_REVIEW
+
 router = APIRouter()
 logger = logging.getLogger("lloyd-automod")
 
@@ -63,9 +65,13 @@ def set_drain(on: bool, ttl_s: float = 180.0) -> float:
 
 
 # The `source` the review rung stamps on the session it mints
-# (`scripts/automod/review.py::write_session`). Spelled here rather than
-# imported: the backend does not import the automod CLI package on a chat path.
-REVIEW_SESSION_SOURCE = "automod-review"
+# (`scripts/automod/review.py::write_session`). One literal, imported from the
+# registry both sides now read (`app/background_sources.py`): the backend never
+# did import the automod CLI package on a chat path, and it still does not —
+# this module imports nothing but `dataclass` and a string (#5162). A second
+# spelling of the same source is how `/api/workers/health` can report a name the
+# mint no longer writes.
+REVIEW_SESSION_SOURCE = AUTOMOD_REVIEW
 
 
 def drain_admits(session_id: str, *, busy: bool | None = None) -> bool:

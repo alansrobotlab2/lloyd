@@ -69,6 +69,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Sequence
 
+from app.background_sources import AUTOMOD_REVIEW, shipped_inner_voice
 from scripts.automod import testpaths as TP
 
 # #4562: the two places a review's own bookkeeping can fail — no dispatch store,
@@ -1787,6 +1788,15 @@ def record_review_run(*, kind: str, status: str, started: datetime,
                        kind, status, exc)
 
 
+#: This grader's source name and its shipped observability come from the one
+#: out-of-tree source registry (`app/background_sources.py`), imported at the head
+#: of this module: one literal backs the `source` the mint stamps, the tail of the
+#: `grant_scope` `_grade_once` POSTs, the `REVIEW_SESSION_SOURCE` the backend
+#: reports on `/api/workers/health`, and the value the Inner Voice sweep checks.
+#: The registry imports nothing but `dataclasses` and `app/__init__.py` is empty,
+#: so naming itself costs the gate process no app package.
+
+
 def write_session(sessions_dir: Path, *, item_id: int, round_id: str, model: str) -> str:
     """Mint a grading session, and give it a start cwd OUTSIDE the live checkout.
 
@@ -1806,22 +1816,40 @@ def write_session(sessions_dir: Path, *, item_id: int, round_id: str, model: str
     """
     session_id = f"{time.strftime('%Y%m%d_%H%M%S')}_review_{secrets.token_hex(2)}"
     sessions_dir.mkdir(parents=True, exist_ok=True)
-    # Local wall clock with its offset, as `app.sessions_io.session_now_iso`
-    # writes it (#1154); not imported, so the gate does not pull `app/` in.
-    now = datetime.now().astimezone().isoformat(timespec="seconds")
-    (sessions_dir / f"{session_id}.json").write_text(json.dumps({
-        "session_id": session_id, "id": session_id,
-        "title": f"review #{item_id} ({round_id})"[:80],
-        "model": model,
+    # The record is `app.session_shape.session_record`, the shape
+    # `app.sessions_io.create_session` writes — imported here rather than at
+    # module scope, exactly as `stamp_new_session` below is, so importing this
+    # module in a bare interpreter still does not pull the app package in. That
+    # builder imports only `datetime`, which is why it could be shared at all.
+    # This mint used to hand-type 10 of the 14 keys, so `experiment_id` and
+    # `inner_voice_evaluate_user_turns` were missing from every grader
+    # transcript and each reader had to default them (#5162).
+    from app.session_shape import session_record
+    data = session_record(
+        session_id=session_id,
+        title=f"review #{item_id} ({round_id})",
+        model=model,
         # `worker`: the one platform word that makes the router honour
         # `final_schema` and arm the authority gate, and keeps the transcript
         # out of the user's chat history. `canary_smoke` uses `canary`, which
         # is neither.
-        "platform": "worker", "source": "automod-review",
-        "inner_voice": False,
-        "messages": [], "created_at": now, "last_active": now,
-        "preview": "", "message_count": 0,
-    }), encoding="utf-8")
+        platform="worker", source=AUTOMOD_REVIEW,
+        # The declared shipped state, read back out of the registry rather than
+        # typed here — a bare `False` is what #1393 ruled out for `deep-research`
+        # (a caller-baked answer makes `workers.sources.automod-review` a block
+        # that renders in the UI and decides nothing). It is deliberately NOT
+        # resolved from `config.yaml` at mint time: the resolver lives in
+        # `workers/sources/_common.py`, which imports `app.paths`, and pulling
+        # that into the gate is the isolation this hand-mint exists to keep.
+        # What closes the loop is a test that reads both halves —
+        # `tests/test_background_inner_voice.py::
+        # test_the_declared_config_value_is_the_value_the_grader_mints` — so
+        # flipping the block without changing the declaration reddens that node
+        # instead of silently disagreeing with the grader's own sessions.
+        inner_voice=shipped_inner_voice(AUTOMOD_REVIEW),
+    )
+    (sessions_dir / f"{session_id}.json").write_text(
+        json.dumps(data, indent=2), encoding="utf-8")
     # Stamped after the file exists, because `app.session_cwd.stamp_new_session` refuses
     # to mint a half-populated session record — `write_session` above is its only writer.
     # It swallows every failure of its own (a scratch it cannot create, a record caught
@@ -2957,7 +2985,11 @@ def _grade_once(report: dict, *, backend: str, payload_prompt: str, session_id: 
     payload = {
         "session_id": session_id, "text": prompt, "model": model,
         "priority": 1, "max_turns": int(max_turns),
-        "grant_scope": "worker:automod-review",
+        # `worker:` + the registry's source name, so the authority scope this
+        # turn asks for and the `source` its session record carries cannot be
+        # named differently. Pinned by `tests/test_session_platform_checks.py::
+        # test_the_grader_posts_the_scope_its_session_source_names`.
+        "grant_scope": f"worker:{AUTOMOD_REVIEW}",
         "extra_disallowed": list(REVIEW_DENY),
         "deadline_seconds": float(timeout),
         "final_schema": final_schema or REVIEW_SCHEMA,

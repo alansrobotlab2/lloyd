@@ -28,6 +28,12 @@ import urllib.request
 from collections import Counter
 from pathlib import Path
 
+# The one session shape and the one clock, shared with `create_session` (#5162).
+# Importable at module scope here, unlike in `review.py`, because this module is
+# only ever reached as `scripts.automod.canary_smoke` from `gate.py`, which has
+# already imported the app package by the time it gets here.
+from app.session_shape import session_record
+
 
 def _post_stream(url: str, payload: dict, timeout: float):
     """Yield parsed SSE events from POST `url`."""
@@ -56,26 +62,62 @@ def _post_stream(url: str, payload: dict, timeout: float):
                 event_type = None
 
 
-def run(*, backend: str, sessions_dir: Path, timeout: float = 150.0,
-        model: str = "primary") -> dict:
-    sentinel = f"LLOYD_CANARY_{secrets.token_hex(4)}"
+def mint_canary_session(sessions_dir: Path, *, model: str) -> str:
+    """Write the canary's session record and return its id.
+
+    A function of its own for the same reason `scripts/automod/review.py::
+    write_session` is one: it lets `tests/test_background_inner_voice.py` run
+    the real mint and compare the record it ships against the declared source
+    and against `create_session`'s shape, instead of pattern-matching this
+    module's text (#5162).
+
+    The record is the shared builder's (`app/session_shape.py`) — the same shape
+    `app.sessions_io.create_session` writes, which `create_session` itself does
+    not import (see that module's docstring for why) and which
+    `tests/test_session_platform_checks.py` compares record-to-record — so this
+    shape cannot drift from the real one again, and with it comes the clock.
+    `created_at` used to be `time.strftime("%Y-%m-%dT%H:%M:%SZ")`: a naive local
+    wall clock wearing a `Z` it did not earn, and a naive stamp in a
+    machine-facing payload is read as UTC by whoever parses it — so on a box at
+    UTC-8 every canary session was filed eight hours in its own past for the
+    retention and age maths that reads the field. #1154 is what made session
+    stamps offset-bearing in the first place (`app/sessions_io.py::
+    session_now_iso`); this mint had simply never joined it.
+
+    `source` is deliberately not passed, and that is the one key here not
+    shared with `create_session`'s callers: `_session_identity` feeds a
+    session's `source` to the grant gate, and this probe POSTs with no
+    `grant_scope` on purpose, so inventing a producer string there would be a
+    policy change to the rung rather than a label on it.
+    """
+    # The id shape is the census's business as well as the runtime's:
+    # `tests/test_session_platform_checks.py` identifies a minter by the id
+    # literal written inside it, so splitting this mint out of `run` had to bring
+    # the literal with it or the census would report the minter as gone.
     session_id = f"canary_{int(time.time())}_{secrets.token_hex(3)}"
     sessions_dir = Path(sessions_dir)
     sessions_dir.mkdir(parents=True, exist_ok=True)
-    (sessions_dir / f"{session_id}.json").write_text(json.dumps({
-        "id": session_id,
-        "title": "automod canary smoke",
-        "model": model,
-        "platform": "canary",
-        # Deliberately unobserved, and NOT a hole in the "rounds run under
-        # Inner Voice" rule. This is a gate rung, not an automod job: it drives
-        # one synthetic turn to prove a build can dispatch a tool. The observer
-        # adds LLM calls and non-determinism to a check whose entire value is
-        # that it fails if and only if code under test is broken.
-        "inner_voice": False,
-        "messages": [],
-        "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ"),
-    }), encoding="utf-8")
+    (sessions_dir / f"{session_id}.json").write_text(json.dumps(
+        session_record(
+            session_id=session_id,
+            title="automod canary smoke",
+            model=model,
+            platform="canary",
+            # Deliberately unobserved, and NOT a hole in the "rounds run under
+            # Inner Voice" rule. This is a gate rung, not an automod job: it drives
+            # one synthetic turn to prove a build can dispatch a tool. The observer
+            # adds LLM calls and non-determinism to a check whose entire value is
+            # that it fails if and only if code under test is broken. Declared as
+            # the shipped state in `app/background_sources.py` and compared
+            # against this record by `tests/test_background_inner_voice.py`.
+        ), indent=2), encoding="utf-8")
+    return session_id
+
+
+def run(*, backend: str, sessions_dir: Path, timeout: float = 150.0,
+        model: str = "primary") -> dict:
+    sentinel = f"LLOYD_CANARY_{secrets.token_hex(4)}"
+    session_id = mint_canary_session(sessions_dir, model=model)
 
     prompt = (f"Run `echo {sentinel}` via the Bash tool and tell me exactly "
               f"what it printed.")

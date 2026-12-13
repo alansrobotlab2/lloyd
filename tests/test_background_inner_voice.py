@@ -335,7 +335,53 @@ def _session_backed_sources():
                      and isinstance(n.value, ast.Constant)), None)
         assert name, f"{path.name} runs a session turn but declares no NAME"
         found[name] = path
+    # The out-of-tree half (#5162). Producers that mint a background session
+    # from `scripts/` are invisible to the walk above — that is the gap class
+    # #1064 closed for platform words and this sweep never closed for
+    # observability — so they are DECLARED, in `app/background_sources.py`.
+    # The two asserts are what stop the declaration being a wish: the module
+    # must exist on disk and the mint it names must be a real `def` in it, so a
+    # renamed or deleted mint fails here instead of quietly dropping a source
+    # out of the sweep.
+    from app.background_sources import OUT_OF_TREE_SOURCES
+
+    for declared, spec in OUT_OF_TREE_SOURCES.items():
+        path = _mint_file(spec.mint)
+        fn = spec.mint.partition("::")[2]
+        tree = ast.parse(path.read_text())
+        assert any(isinstance(n, ast.FunctionDef) and n.name == fn
+                   for n in ast.walk(tree)), (
+            f"{declared}: declares {spec.mint} but {path} has no such def")
+        found[declared] = path
     return found
+
+
+def _mint_file(mint: str):
+    """The file behind a declared `path.py::function` mint, resolved off disk.
+
+    No import machinery: `scripts` has no `__init__.py`, so a namespace lookup
+    can fail on the very question this has to answer — is the file there.
+    """
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent.parent
+    path = root / mint.partition("::")[0]
+    assert path.exists(), f"declared mint file {path} is not on disk"
+    return path
+
+
+def _mint_module(mint: str) -> str:
+    """The importable module name for a declared `path.py::function` mint."""
+    return mint.partition("::")[0][:-3].replace("/", ".")
+
+
+#: `inner_voice` passed as a call argument with a bare boolean: a caller
+#: deciding its own observability. A pool source passes `source_inner_voice(name)`
+#: (resolved from `config.yaml`); an out-of-tree mint passes
+#: `shipped_inner_voice(name)` (read out of the registry that `config.yaml`'s
+#: block is pinned to). Either lookup is a reader; a typed boolean is the thing
+#: #1393 ruled out.
+_BAKED_SWITCH = __import__("re").compile(r"inner_voice\s*=\s*(True|False)\b")
 
 
 #: Session-backed sources the observer watches in the shipped config. Off for
@@ -368,9 +414,24 @@ def test_only_the_named_session_backed_sources_are_observed_in_the_shipped_confi
 
 def test_no_call_site_bakes_its_own_answer_in():
     """`deep-research` passed `inner_voice=False` as a literal, which is to
-    say it was not a setting. One reader, or the config is decoration."""
+    say it was not a setting. One reader, or the config is decoration.
+
+    A regex on `inner_voice=<bare bool>` rather than the old substring test, and
+    it had to become one for the out-of-tree half: the grader mint now passes
+    `inner_voice=shipped_inner_voice(name)`, which contains the substring and is
+    precisely NOT a baked answer — the only way to tell the two apart is to read
+    the value. Nothing is loosened for the pool sources on the strength of it:
+    the `inner_voice=False` literals under `workers/sources/` are all in
+    `_common.py`, which the underscore rule excludes. Verify the swept root:
+    `git grep -n "inner_voice=" -- scripts/automod/` names the registry lookups
+    and no boolean. Two `inner_voice=False` literals do survive outside this
+    sweep, and both are decided rather than missed: `_common.py` is the resolver
+    itself, and `scripts/autoresearch/bench_runner_sdk.py` mints through
+    `create_session` with the bench-observability ruling #4786 behind its `False`."""
     for name, path in _session_backed_sources().items():
-        assert "inner_voice=" not in path.read_text(), name
+        offenders = [m.group(0) for m in
+                     _BAKED_SWITCH.finditer(path.read_text(encoding="utf-8"))]
+        assert not offenders, f"{name}: {offenders}"
 
 
 def test_the_switch_is_ui_mutable_without_dirtying_the_tracked_config(tmp_path,
@@ -560,3 +621,198 @@ def test_the_endpoint_passes_the_query_parameter_through(tmp_path, monkeypatch):
     assert {r["source"] for r in opted["sessions"]} == {
         "bench", "bench-mine", "autonomy-task:39"}
     assert opted["bench_hidden"] == 0
+
+
+# ── The out-of-tree mints (#5162) ───────────────────────────────────
+
+def _run_mint(source: str) -> dict:
+    """Call one declared mint for real into a tmp dir; hand back its record.
+
+    Running the producer is the point: a dict compared key-for-key against a
+    hand-written expectation says what the author thought, while the record a
+    mint writes says what the shipped code does.
+    """
+    import importlib
+    import json
+    import tempfile
+    from pathlib import Path
+
+    from app.background_sources import OUT_OF_TREE_SOURCES
+
+    spec = OUT_OF_TREE_SOURCES[source]
+    fn = getattr(importlib.import_module(_mint_module(spec.mint)),
+                 spec.mint.partition("::")[2])
+    with tempfile.TemporaryDirectory() as td:
+        if source == "automod-review":
+            sid = fn(Path(td), item_id=0, round_id="SM_PIN", model="primary")
+        else:
+            sid = fn(Path(td), model="primary")
+        path = Path(td) / f"{sid}.json"
+        assert path.exists(), f"{source}: {spec.mint} wrote no {path.name}"
+        return json.loads(path.read_text(encoding="utf-8"))
+
+
+def test_an_out_of_tree_mint_ships_the_observability_it_declares():
+    """Run each declared producer and compare its record to the declaration.
+
+    These two mint outside `workers/sources/`, so until #5162 no sweep saw them
+    and their shipped state was a hand-typed literal compared to nothing. Only
+    the observability half is checked here: the platform word and the minted id
+    shape are already pinned as a set by `tests/test_session_platform_checks.py`
+    (`_scripts_session_minters`), and a second copy of that assertion would
+    drift the same way the dicts did.
+    """
+    from app.background_sources import OUT_OF_TREE_SOURCES
+
+    for source, spec in OUT_OF_TREE_SOURCES.items():
+        assert spec.keyed is (source == "automod-review"), (
+            f"{source}: keyed={spec.keyed} — only the grader has a "
+            f"`workers.sources` block; the canary stays unkeyed so Mission "
+            f"Control cannot offer a switch on a probe (#1464)")
+        shipped = _run_mint(source)
+        assert shipped["inner_voice"] is spec.observed, (
+            f"{source} mints inner_voice={shipped['inner_voice']!r} but "
+            f"declares observed={spec.observed!r}")
+
+
+def test_the_declared_name_is_the_name_the_server_stamps():
+    """One string per source, not two.
+
+    `automod-review` reaches `/api/workers/health` at all because it is a
+    distinct `source` in the queue's run rows and the route unions run-table
+    names into its row set — which is how a source that demonstrably drives
+    chat-endpoint turns can answer `configured: false, inner_voice: null`. The
+    server already had its own literal (`app/routers/automod.py::
+    REVIEW_SESSION_SOURCE`, which the backend cannot import from the automod CLI
+    package on a chat path); the registry is now the thing it imports, so the
+    name the health route reports, the name the mint stamps and the name this
+    sweep checks cannot be three different words.
+    """
+    from app.background_sources import AUTOMOD_REVIEW, OUT_OF_TREE_SOURCES
+    from app.routers.automod import REVIEW_SESSION_SOURCE
+
+    assert AUTOMOD_REVIEW == "automod-review"
+    assert set(OUT_OF_TREE_SOURCES) == {AUTOMOD_REVIEW, "canary"}
+    assert REVIEW_SESSION_SOURCE == AUTOMOD_REVIEW
+    # …and the grader mint stamps that same word on the session it writes.
+    assert _run_mint(AUTOMOD_REVIEW)["source"] == REVIEW_SESSION_SOURCE
+
+
+def test_the_declared_config_value_is_the_value_the_grader_mints():
+    """Declared state and shipped state, read out of both files and compared.
+
+    The grader's mint does NOT consult `config.yaml`. Its only reader,
+    `workers.sources._common.source_inner_voice`, imports `app.paths`, and
+    importing that inside the gate process is the exact isolation
+    `scripts/automod/review.py::write_session` exists to keep. So the block is not
+    wired to the mint, it is PINNED to it — the same guarantee, with a test where
+    the import cannot go: read the record the shipped mint really writes, read the
+    `workers.sources.automod-review` block out of the tracked config, and require
+    the two to agree. Flipping one side without the other reddens this node, which
+    is what the caller-baked literal used to make impossible.
+
+    The agreed answer is `False`, and False for the reason it has always been
+    False: an unattended gate turn ships unobserved. Opting the grader in is now a
+    two-file act — `OUT_OF_TREE_SOURCES["automod-review"].observed` and the block
+    in `config.yaml` — and this node refuses the one-file version.
+
+    `canary` and `queue-maintenance` are the other half of the clause, and neither
+    may carry an `inner_voice` key. The canary is a gate probe whose whole value is
+    that it fails if and only if the build is broken; a switch on it is the #1464
+    decoy shape. `queue-maintenance` runs no agent turn at all — it lives in
+    `workers/maintenance.py`, and `/api/workers/health` reports its `session_ids`
+    empty — so a key on it would mean nothing while reading like a decision. Its
+    null is the honest answer, and this node is what keeps it null.
+    """
+    import yaml
+
+    from app.paths import LLOYD_HOME
+
+    cfg = yaml.safe_load((LLOYD_HOME / "config.yaml").read_text(encoding="utf-8"))
+    sources = cfg["workers"]["sources"]
+    declared = sources["automod-review"]["inner_voice"]
+    assert declared is False, f"shipped block says {declared!r}, not False"
+    assert _run_mint("automod-review")["inner_voice"] is declared, (
+        "config.yaml and the grader mint disagree on observability")
+    for name in ("canary", "queue-maintenance"):
+        block = sources.get(name) or {}
+        assert "inner_voice" not in block, f"{name} declares an observability key"
+
+
+def test_a_new_scripts_producer_that_drives_a_turn_must_be_declared():
+    """The declaration's own completeness check, over the root the sweep can't.
+
+    `workers/sources/*.py` is discovered from the filesystem, so a pool source
+    cannot escape the rule; a producer in `scripts/` could, and did. This walks
+    `scripts/**/*.py` for the two signals that make something a background
+    session source — it mints a session record and it drives a turn on the chat
+    endpoint — and requires each to be declared. A third such module joins the
+    sweep the day it is added, which is the property the pool half always had.
+
+    Deliberately scoped to `scripts/`: `agent_mcp/discord_bot.py` also posts to
+    `/api/message/stream`, but it is a user channel adapting someone's message,
+    not an unattended producer, and `eval/measure_session_io_stalls.py` writes
+    synthetic fixtures for a bench. Both were checked for this round and neither
+    has an observability setting to declare (#4786 closed bench observation).
+    """
+    import subprocess
+
+    from app.background_sources import OUT_OF_TREE_SOURCES
+
+    root = __import__("pathlib").Path(__file__).resolve().parent.parent
+    posted = set(subprocess.run(
+        ["git", "grep", "-l", "/api/message/stream", "--", "scripts/"],
+        cwd=root, capture_output=True, text=True).stdout.split())
+    minting = {p for p in posted
+               if "session_record(" in (root / p).read_text(encoding="utf-8")}
+    declared = {str(_mint_file(spec.mint).relative_to(root))
+                for spec in OUT_OF_TREE_SOURCES.values()}
+    assert minting == declared, (
+        f"out-of-tree producers on disk {sorted(minting)} are not the declared set "
+        f"{sorted(declared)} — a new module that drives a turn is undeclared, or "
+        f"one that stopped driving it is still declared")
+
+
+def test_the_sweep_sees_the_producers_that_live_outside_workers_sources():
+    """The gap this item was filed for, closed as a set membership.
+
+    `_session_backed_sources` used to answer "which sources run a turn in a
+    session" by AST-walking `workers/sources/*.py` and nothing else. Both
+    out-of-tree producers run real turns on the chat endpoint
+    (`scripts/automod/review.py::_grade_once` POSTs `/api/message/stream` with a
+    `grant_scope`, and the canary probe posts one too), and neither was in the
+    walked root — measured at base `5875dd132` by importing this very module from
+    a pristine copy of that commit: the swept set came back as nine names,
+    `arch-review, autocode, autotriage, board-steward, deep-research, errand,
+    owed-check, watch, youtube-digest`, with neither of them among them. So a new
+    platform word, a renamed mint, or somebody opting the grader into observation
+    reddened nothing.
+
+    They are in the swept set now, through one registry module that is NOT under
+    `workers/sources/` — `app/background_sources.py` — and the second assert is
+    what stops that module becoming a second place to spell the grader's name:
+    the swept key for the review producer is the same string the backend reports
+    (`app/routers/automod.py::REVIEW_SESSION_SOURCE`), which is itself an alias of
+    the registry's constant rather than a copy of it.
+    """
+    from pathlib import Path
+
+    from app.background_sources import AUTOMOD_REVIEW, CANARY, OUT_OF_TREE_SOURCES
+    from app.routers.automod import REVIEW_SESSION_SOURCE
+
+    swept = _session_backed_sources()
+    assert {AUTOMOD_REVIEW, CANARY} <= set(swept), (
+        f"the sweep still does not see the out-of-tree producers: swept {sorted(swept)}")
+    root = Path(__file__).resolve().parent.parent
+    registry = root / "app" / "background_sources.py"
+    assert registry.exists(), "the registry module is gone"
+    assert registry.relative_to(root).parts[:2] != ("workers", "sources"), (
+        "the registry has to sit outside the walked root, or the walk and the "
+        "declaration become one mechanism and neither catches the other")
+    # The swept entries name the mints themselves, in `scripts/` — the files a
+    # walk over `workers/sources/*.py` never opens, which is the whole gap.
+    assert swept[AUTOMOD_REVIEW] == root / "scripts" / "automod" / "review.py", swept
+    assert swept[CANARY] == root / "scripts" / "automod" / "canary_smoke.py", swept
+    # One spelling of the grader's name, shared with the backend's report.
+    assert REVIEW_SESSION_SOURCE == AUTOMOD_REVIEW == "automod-review"
+    assert set(OUT_OF_TREE_SOURCES) == {AUTOMOD_REVIEW, CANARY}

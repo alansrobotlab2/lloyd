@@ -1223,9 +1223,14 @@ def test_brief_delivery_keeps_the_deny_list_and_the_split_stays_honest():
 _SCRIPT_MINTERS = {
     ("scripts/automod/review.py", "write_session"):
         "four-part `<ts>_review_<4hex>`, stamped `worker`; proven behaviourally",
-    ("scripts/automod/canary_smoke.py", "run"):
+    ("scripts/automod/canary_smoke.py", "mint_canary_session"):
         "chat-shaped `canary_<epoch>_<6hex>`, stamped `canary`, off the allow-list",
 }
+
+
+#: Calls that build a session record. A function containing one of these with a
+#: literal `platform=` is a minter whether or not it types the dict itself.
+_BUILDER_CALLS = ("session_record", "create_session")
 
 
 def _scripts_session_minters():
@@ -1277,6 +1282,20 @@ def _scripts_session_minters():
                                 and isinstance(val, ast.Constant)
                                 and isinstance(val.value, str)):
                             stamps.add(val.value)
+                elif isinstance(node, ast.Call) and (
+                        getattr(node.func, "id", None)
+                        or getattr(node.func, "attr", None)) in _BUILDER_CALLS:
+                    # #5162: the record may be built by the shared builder
+                    # instead of typed as a dict here. Before this arm the census
+                    # went blind the moment both scripts/ mints moved to
+                    # `session_record(platform=...)` — it found zero minters and
+                    # the table assert below reported them as GONE, which is the
+                    # vacuous-census failure this census was written against.
+                    for kw in node.keywords:
+                        if (kw.arg == "platform"
+                                and isinstance(kw.value, ast.Constant)
+                                and isinstance(kw.value.value, str)):
+                            stamps.add(kw.value.value)
             if mint is not None and stamps:
                 found.append((str(path.relative_to(ROOT)), fn.name,
                               [c for c in mint if isinstance(c, str)], stamps))
@@ -1288,9 +1307,9 @@ def test_a_scripts_minter_of_a_background_shape_names_a_machine_platform(tmp_pat
 
     `scripts/` mints ids too, and the mint census above covers only
     `app`/`agent_mcp`/`workers`, so it cannot see them. Two files write a session
-    JSON directly: `scripts/automod/review.py:630` mints `<ts>_review_<4hex>`,
+    JSON directly: `scripts/automod/review.py` mints `<ts>_review_<4hex>`,
     which IS background-shaped, and stamps it `worker` in the same function;
-    `scripts/automod/canary_smoke.py:61` mints `canary_<epoch>_<6hex>` — three
+    `scripts/automod/canary_smoke.py` mints `canary_<epoch>_<6hex>` — three
     parts, a chat shape — and stamps `canary`, a word on neither list. So the rule
     is not "three parts means a conversation". The rule `is_conversation_session`
     relies on is that a transcript written by a script is never a conversation,
@@ -1347,11 +1366,13 @@ def test_a_scripts_minter_of_a_background_shape_names_a_machine_platform(tmp_pat
     assert is_conversation_session(f"{sid}.json", data) is False, (
         "the review transcript would be listed as a conversation and embedded")
 
-    # The canary mint cannot be run — `run()` POSTs to the gate's backend — so what
-    # is pinned is what its literals state: a `canary_` prefix, hence a chat-shaped
-    # id, whose platform is off the allow-list. That pairing is deliberate, not an
-    # accident: the turn is a synthetic tool-dispatch probe, so it belongs neither
-    # in the human history nor in the embedded corpus.
+    # The canary mint's id shape is the other half of the pairing. It is a real
+    # function now (`mint_canary_session`, extracted by #5162 so a test could run
+    # it — see `test_the_canary_record_carries_the_offset_it_earned`), but what
+    # this node needs from it is the literal: a `canary_` prefix, hence a
+    # chat-shaped id, whose platform is off the allow-list. That pairing is
+    # deliberate, not an accident: the turn is a synthetic tool-dispatch probe, so
+    # it belongs neither in the human history nor in the embedded corpus.
     canary = [m for m in minters if m[0].endswith("canary_smoke.py")][0]
     prefix, canary_platform = canary[2][0], next(iter(canary[3]))
     assert prefix.startswith("canary"), (
@@ -1907,7 +1928,7 @@ def test_no_session_body_writer_stamps_a_naive_now():
         r'(datetime\.now\(\)\.isoformat\(\)|time\.strftime\()')
     offenders = []
     for rel in ("app/sessions_io.py", "app/routers/messages.py",
-                "scripts/automod/review.py"):
+                "scripts/automod/review.py", "app/session_shape.py"):
         text = (ROOT / rel).read_text(encoding="utf-8")
         for i, line in enumerate(text.splitlines(), 1):
             if naive.search(line):
@@ -1922,8 +1943,12 @@ def test_no_session_body_writer_stamps_a_naive_now():
     # `now` in those two functions is the offset-bearing helper, not a naive now.
     sio = (ROOT / "app" / "sessions_io.py").read_text(encoding="utf-8")
     assert sio.count("now = session_now_iso()") == 2
-    rv = (ROOT / "scripts" / "automod" / "review.py").read_text(encoding="utf-8")
-    assert 'now = datetime.now().astimezone().isoformat(timespec="seconds")' in rv
+    # The two script mints no longer stamp at all: #5162 gave them the shared
+    # builder, so there is no `created_at` assignment left in either file to go
+    # naive, and `tests/test_background_inner_voice.py` proves they still write an
+    # offset-bearing stamp by running them and reading the record.
+    for rel in ("scripts/automod/review.py", "scripts/automod/canary_smoke.py"):
+        assert '"created_at"' not in (ROOT / rel).read_text(encoding="utf-8"), rel
 
 
 @pytest.mark.anyio
@@ -2537,3 +2562,329 @@ def test_the_chat_listing_ships_metadata_already_on_disk(tmp_path):
         "url": _PAGE_URL, "title": "(218) Startups Are Side P"}, (
         "the field stopped riding on the row under the name both comments "
         "promise; SessionRow reads it through browserPageLabel")
+
+
+# ── #5162: the two out-of-tree mints share the builder; the pin runs all three ─
+
+#: How far a freshly minted `created_at` may sit from the wall clock and still be
+#: the time it claims. Ten minutes: a mint writes its stamp in the same call that
+#: returns the id, so anything larger is a wrong zone, not a slow reader — and
+#: eight hours, the size of the defect this exists for, is far outside it.
+STAMP_SKEW_SECONDS = 600
+
+
+def _load_script_minter(rel: str, alias: str):
+    """Load one `scripts/` minter as a module, by file path.
+
+    The gate imports these as `scripts.automod.<name>`; a test loads them by path
+    because that package's `__init__` is the automod CLI's own, and this file
+    already loads `review.py` this way for the mint census above.
+    """
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(alias, ROOT / rel)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _stamp_is_offset_bearing(stamp: str) -> tuple[bool, str]:
+    """Does `stamp` say what time it is, in a zone a reader can place?
+
+    Three readings, all three load-bearing, because the shape the canary minted
+    until #5162 — `time.strftime("%Y-%m-%dT%H:%M:%SZ")` on a UTC-8 box — survives
+    the first two. Python 3.11's `datetime.fromisoformat` accepts the `Z`, so it
+    parses; and it comes back tz-aware, so a `tzinfo is not None` check passes.
+    What it cannot survive is the third reading: the instant it names is eight
+    hours away from the wall clock it was written next to, so every age computed
+    from it — a retention window, a session's own duration — is wrong by the
+    box's offset. #1154 is the item that made session stamps offset-bearing
+    (`app/sessions_io.py::session_now_iso`); this node is what keeps a mint from
+    opting back out of it.
+
+    Returns `(ok, why)` so a failing assert can say which reading failed rather
+    than only that something did.
+    """
+    from datetime import datetime, timezone
+
+    try:
+        parsed = datetime.fromisoformat(stamp)
+    except ValueError as exc:
+        return False, f"does not parse as an ISO timestamp ({exc})"
+    if parsed.tzinfo is None:
+        return False, "parses naive: no offset, so the reader assumes a zone"
+    skew = abs((datetime.now(timezone.utc) - parsed).total_seconds())
+    if skew > STAMP_SKEW_SECONDS:
+        return False, (f"names an instant {skew / 3600:.2f} h from the wall clock")
+    return True, "offset-bearing and current"
+
+
+def test_the_three_session_writers_agree_on_the_key_set(tmp_path, monkeypatch):
+    """`create_session`, `write_session` and the canary mint, run into one
+    directory, put three records with one key set on disk.
+
+    The expected keys are read out of the file `create_session` itself wrote, not
+    typed here: a hand-typed list drifts the same way the three literals did, and
+    then the test and the code are wrong together with nobody the wiser.
+
+    What they were wrong about, measured at base `5875dd132` by parsing the three
+    dict literals out of the three files: `create_session` wrote 14 keys,
+    `scripts/automod/review.py::write_session` 12 and
+    `scripts/automod/canary_smoke.py` 7. The grader mint lacked exactly
+    `experiment_id` and `inner_voice_evaluate_user_turns`; the canary mint those
+    two plus `session_id`, `source`, `last_active`, `preview` and
+    `message_count`. Nothing crashed, because every reader defaults a missing key
+    (`app/sessions_io._session_fields_of`,
+    `app/routers/_messages_inner_voice._session_iv_flags`) — which is the whole
+    reason this is a pin rather than a bugfix, and why it had to be an execution
+    comparison: two producers were omitting the field that makes a source's
+    observability switch able to fire at all, and only a test that runs the
+    mints can see an omission of that kind.
+
+    The grader's record carries one key more than the canonical 14, named in the
+    assert below: `start_cwd`, the #2701 pin that records the directory the round
+    started outside of. It is added after the record is built, no chat session
+    needs it, and this node requires it to be the ONLY difference — a mint that
+    invents a second private key is the drift this node exists to catch.
+    """
+    import app.sessions_io as S
+    from app.background_sources import AUTOMOD_REVIEW, OUT_OF_TREE_SOURCES
+
+    monkeypatch.setattr(S, "SESSIONS_DIR", tmp_path)
+
+    chat_id = S.create_session("20261213_000000_pin_0000",
+                              title="the canonical writer", platform="chat")
+    review = _load_script_minter("scripts/automod/review.py", "s5162_review")
+    canary = _load_script_minter("scripts/automod/canary_smoke.py", "s5162_canary")
+    review_id = review.write_session(tmp_path, item_id=5162,
+                                     round_id="SM_PIN", model="primary")
+    canary_id = canary.mint_canary_session(tmp_path, model="primary")
+
+    def _keys(sid: str) -> set:
+        assert (tmp_path / f"{sid}.json").exists(), (
+            f"{sid} was returned by a writer that put no record on disk")
+        return set(json.loads((tmp_path / f"{sid}.json").read_text(
+            encoding="utf-8")).keys())
+
+    canonical = _keys(chat_id)
+    # The derived set must still be the one that can carry the switch, or the
+    # comparison below is comparing a shrunk fixture and the drift returns.
+    for key in ("experiment_id", "inner_voice_evaluate_user_turns", "session_id",
+                "source", "last_active", "preview", "message_count"):
+        assert key in canonical, f"{key} missing from the canonical record"
+
+    records = {AUTOMOD_REVIEW: _keys(review_id), "canary": _keys(canary_id)}
+    assert set(records) == set(OUT_OF_TREE_SOURCES), (
+        "the registry and this node are checking different producers")
+    assert records["canary"] == canonical, (
+        f"the canary record drifted: missing {sorted(canonical - records['canary'])}, "
+        f"extra {sorted(records['canary'] - canonical)}")
+    assert records[AUTOMOD_REVIEW] - canonical == {"start_cwd"}, (
+        f"the grader record carries the private keys "
+        f"{sorted(records[AUTOMOD_REVIEW] - canonical)}; `start_cwd` (#2701) is "
+        f"the only one it is allowed, and it may not lose the canonical set: "
+        f"missing {sorted(canonical - records[AUTOMOD_REVIEW])}")
+    assert canonical <= records[AUTOMOD_REVIEW]
+
+
+def test_the_shared_session_builder_is_importable_without_the_app_package():
+    """The gate can build a session record and cannot import the app package.
+
+    `scripts/automod/review.py` runs inside the gate, where importing
+    `app.sessions_io` means importing the world (config, paths, the KG) to get a
+    dict literal — that is the reason both mints hand-typed one for as long as
+    they did, and it is the excuse this node retires. The builder is loaded by
+    file path in a child process that is given no `PYTHONPATH` and a cwd outside
+    the checkout, so `import app` fails there by construction rather than by
+    assertion; if `app/session_shape.py` ever grows an `app.` or `workers.`
+    import, the load itself reddens. The AST leg names which import, because "the
+    subprocess exited 1" is not a failure message anyone can act on.
+    """
+    import ast
+    import os
+    import subprocess
+    import sys
+    import tempfile
+
+    builder = ROOT / "app" / "session_shape.py"
+    tree = ast.parse(builder.read_text(encoding="utf-8"))
+    imported = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            imported.update(a.name for a in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
+            imported.add(node.module)
+    app_imports = sorted(m for m in imported
+                         if m.split(".")[0] in ("app", "workers", "agent_mcp",
+                                                "scripts"))
+    assert not app_imports, (
+        f"the shared builder imports the app package after all: {app_imports} — "
+        f"and then the gate cannot mint through it")
+
+    script = (
+        "import importlib.util, json, sys\n"
+        f"ROOT = {str(ROOT)!r}\n"
+        "try:\n"
+        "    import app  # noqa: F401\n"
+        "except ImportError:\n"
+        "    pass\n"
+        "else:\n"
+        "    sys.exit('the app package WAS importable, so this proves nothing')\n"
+        "spec = importlib.util.spec_from_file_location('bare_shape', ROOT + "
+        "'/app/session_shape.py')\n"
+        "mod = importlib.util.module_from_spec(spec)\n"
+        "spec.loader.exec_module(mod)\n"
+        "rec = mod.session_record(session_id='20261213_000000_pin_0000',\n"
+        "                        platform='worker', model='primary')\n"
+        "rec['created_at'] = mod.session_now_iso()\n"
+        "print(json.dumps(sorted(rec)))\n")
+    # The inherited `PYTHONPATH` is the trap, and the gate is what sets it:
+    # `scripts/automod/gate.py` runs the suite with `PYTHONPATH=<worktree>`, and a
+    # child inherits the environment, so a spawned process can `import app` from
+    # the checkout whatever its cwd is. That is why this node read green in a
+    # hand-run shell and red at the gate's `tests` rung on commit `d1cbfde25` —
+    # the child's own guard fired, on a true statement about the child's env and a
+    # false one about the builder. The fix is on this side of the seam: hand the
+    # child the environment this node claims to be testing. cwd outside the
+    # checkout, stdin so no script directory joins `sys.path`, and no inherited
+    # path are the three ways `import app` could reach a child, and all three are
+    # closed here rather than one. The child's `sys.exit` guard stays as the second
+    # instrument, which is what the stripped env makes meaningful: put an `app.`
+    # import into the builder and the load still has to fail, while an inherited
+    # path would only ever report the env.
+    bare_env = {k: v for k, v in os.environ.items()
+                if k not in ("PYTHONPATH", "PYTHONHOME")}
+    with tempfile.TemporaryDirectory() as outside:
+        done = subprocess.run([sys.executable, "-"], input=script, cwd=outside,
+                              capture_output=True, text=True, timeout=120,
+                              env=bare_env)
+    assert done.returncode == 0, (
+        f"the builder would not load without the app package:\n"
+        f"{done.stdout}\n{done.stderr}")
+    keys = json.loads(done.stdout.strip())
+    assert "inner_voice_evaluate_user_turns" in keys and "experiment_id" in keys, keys
+
+
+def test_neither_out_of_tree_mint_types_a_session_record():
+    """Both script mints call the builder; neither file holds the literal back.
+
+    "Hand-typing" is given a definition here rather than asserted by feel: a
+    `dict` literal in one of these two files that carries both `created_at` and
+    `platform` as keys is a session record, because that pair is what makes a
+    record a record — an id-shaped dict with them is what a reader parses. The
+    builder call is the positive half; without it the negative half would be
+    satisfied by deleting the mint outright, which the census above already
+    refuses and this one should too.
+    """
+    import ast
+
+    for rel, func in (("scripts/automod/review.py", "write_session"),
+                      ("scripts/automod/canary_smoke.py", "mint_canary_session")):
+        tree = ast.parse((ROOT / rel).read_text(encoding="utf-8"))
+        typed = []
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Dict):
+                keys = {k.value for k in node.keys if isinstance(k, ast.Constant)}
+                if {"created_at", "platform"} <= keys:
+                    typed.append(node.lineno)
+        assert not typed, (
+            f"{rel} hand-types a session record again at line(s) {typed}; the "
+            f"builder is `app/session_shape.py::session_record`")
+        body = [n for n in ast.walk(tree)
+                if isinstance(n, ast.FunctionDef) and n.name == func]
+        assert body, f"{rel} no longer defines {func}"
+        calls = [n for n in ast.walk(body[0])
+                 if isinstance(n, ast.Call)
+                 and (getattr(n.func, "id", None) == "session_record")]
+        assert calls, f"{rel}::{func} builds its record without the shared builder"
+
+
+def test_the_canary_stamp_carries_the_offset_its_readers_assume(tmp_path):
+    """The canary's `created_at` is a moment, not a wall clock wearing a `Z`.
+
+    `scripts/automod/canary_smoke.py` stamped it
+    `time.strftime("%Y-%m-%dT%H:%M:%SZ")`: the local time, formatted by hand, with
+    a UTC designator appended that nothing had earned. On this box (UTC-8) every
+    canary session was therefore filed eight hours in its own past, which is the
+    number a retention window or a duration subtracts. The leg that reddens a
+    regression is deliberately NOT read off this machine's zone — it constructs
+    the exact shape (a UTC-8 wall clock, naive, with `Z` glued on) so the node
+    fails the same way on a UTC runner, where the naive stamp would otherwise be
+    indistinguishable from a correct one.
+    """
+    from datetime import datetime, timedelta, timezone
+
+    canary = _load_script_minter("scripts/automod/canary_smoke.py", "s5162_canary_ts")
+    sid = canary.mint_canary_session(tmp_path, model="primary")
+    stamp = json.loads((tmp_path / f"{sid}.json").read_text(
+        encoding="utf-8"))["created_at"]
+
+    ok, why = _stamp_is_offset_bearing(stamp)
+    assert ok, f"the canary's created_at ({stamp!r}) {why}"
+    # And it is the LOCAL zone carrying the offset, not a Z coerced onto a UTC
+    # box: the item's own post-landing check is that this box's stamp shows an
+    # offset rather than a Z.
+    assert stamp.endswith("Z") is False, (
+        f"the canary stamp is {stamp!r}: a trailing Z on a UTC-8 box is the shape "
+        f"this replaced, and `astimezone()` would have written -08:00")
+    assert (datetime.fromisoformat(stamp).utcoffset()
+            == datetime.now().astimezone().utcoffset()), stamp
+
+    # The regression leg, zone-independent: 2026-12-13T00:00:00 in a UTC-8
+    # timezone is a real instant; the same digits naive plus a Z is eight hours
+    # away from it, and must be refused here on any box.
+    offender = (datetime.now(timezone(timedelta(hours=-8)))
+                .replace(tzinfo=None).isoformat(timespec="seconds") + "Z")
+    ok, why = _stamp_is_offset_bearing(offender)
+    assert not ok, (
+        f"a naive local stamp wearing a Z ({offender!r}) passed the check, so the "
+        f"check cannot tell a zone from a suffix and this node is decoration")
+    # A stamp with no suffix at all is the other half of the same lie.
+    ok, why = _stamp_is_offset_bearing(
+        datetime.now().isoformat(timespec="seconds"))
+    assert not ok, "a bare naive stamp passed the check"
+
+
+def test_the_grader_posts_the_scope_its_session_source_names(tmp_path, monkeypatch):
+    """The mint's `source` and the POST's `grant_scope` come from one literal.
+
+    The mint and the turn are two surfaces: `write_session` writes a record whose
+    `source` the server reads as the identity of the run, while `_grade_once`
+    POSTs a `grant_scope` that is what the authority gate actually honours. They
+    were two spellings of the same name (`"worker:automod-review"` typed into the
+    payload), so renaming the source in the mint would have left the grader
+    asking for a scope no source owns — and, worse, the run table would report
+    one name while the sessions said another. This crosses that boundary by
+    calling the real `_grade_once` with only its transport replaced, so the
+    payload under test is the one the grader would have sent.
+    """
+    from app.background_sources import AUTOMOD_REVIEW
+
+    review = _load_script_minter("scripts/automod/review.py", "s5162_scope")
+    sent: dict = {}
+
+    def _capture(url, payload, timeout):
+        sent["url"], sent["payload"] = url, payload
+        return iter(())          # no events: `_grade_once` is done either way
+
+    monkeypatch.setattr(review, "_post_stream", _capture)
+    sid = review.write_session(tmp_path, item_id=5162, round_id="SM_PIN",
+                              model="primary")
+    # The keys `run_grader` puts in the report it hands `_grade_once`, so the
+    # call below is the call the gate makes rather than a partial one.
+    report = {"ok": False, "error": "", "session_id": sid, "text": "",
+              "stop_reason": None, "structured": None, "structured_error": ""}
+    review._grade_once(report, backend="http://127.0.0.1:1", session_id=sid,
+                       payload_prompt="grade this", timeout=5, model="primary",
+                       max_turns=1)
+
+    assert "payload" in sent, (
+        "`_grade_once` reached no transport, so there was no payload to read and "
+        "this node proved nothing about the scope it claims to pin")
+    posted = sent["payload"]
+    minted = json.loads((tmp_path / f"{sid}.json").read_text(encoding="utf-8"))
+    assert posted["grant_scope"] == f"worker:{minted['source']}", (
+        f"the grader POSTs {posted['grant_scope']!r} while its own session record "
+        f"says source={minted['source']!r}")
+    assert posted["grant_scope"] == f"worker:{AUTOMOD_REVIEW}"
+    assert posted["session_id"] == sid

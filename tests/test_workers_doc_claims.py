@@ -154,9 +154,31 @@ def test_workers_md_source_table_is_the_registry():
 
 def test_config_configures_only_registered_sources():
     """An unregistered block is inert (the pool iterates the registry), which
-    is exactly why it would outlive its source unnoticed."""
+    is exactly why it would outlive its source unnoticed.
+
+    One exemption, and it is a named set rather than a looser rule: the sources
+    declared in `app/background_sources.py` are not in the pool registry because
+    nobody enqueues under them. `automod-review`'s block is not inert either — it
+    is what `/api/workers/health` reports as that source's configured
+    observability, and `tests/test_background_inner_voice.py::
+    test_the_declared_config_value_is_the_value_the_grader_mints` pins it to the
+    value the grader's mint actually writes, so it cannot quietly become the
+    decoration this node exists to refuse. `canary` deliberately gets no block:
+    a switch on a gate probe is the #1464 mistake. Verify the exemption stayed
+    narrow: `git grep -ln "OUT_OF_TREE_SOURCES" -- app/` names the registry and
+    nothing else, and the loop below requires `keyed` for exactly the sources
+    that have a block.
+    """
+    from app.background_sources import OUT_OF_TREE_SOURCES
+
     cfg = yaml.safe_load((ROOT / "config.yaml").read_text(encoding="utf-8"))
-    assert set(cfg["workers"]["sources"]) <= _registry()
+    configured = set(cfg["workers"]["sources"])
+    assert configured <= (_registry()
+                          | {n for n, sp in OUT_OF_TREE_SOURCES.items() if sp.keyed}), (
+        sorted(configured - _registry()))
+    # …and a block may not exist for a declared source that says it has none.
+    for name, spec in OUT_OF_TREE_SOURCES.items():
+        assert (name in configured) is spec.keyed, name
 
 
 # ---------------------------------------------------------------- §2, #1713
