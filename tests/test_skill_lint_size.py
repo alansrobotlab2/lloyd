@@ -2044,8 +2044,13 @@ def _diff_base() -> "str | None":
     return base if base and base != head else None
 
 
-def _diff_added_lines(base: str) -> list[tuple[str, int, str]]:
+def _diff_added_lines(base: str, head: str = "") -> list[tuple[str, int, str]]:
     """(repo-relative file, new line number, text) for every line the diff against `base` adds.
+
+    With `head` the diff is between two finished revs, which is what the reader's own proof needs;
+    without it the far side is the working tree, which is what the grading path needs so an
+    uncommitted edit is graded too. The two are the same read of the same output format, so the
+    proof exercises the parser the rules depend on rather than a second copy of it.
 
     Numbers come from the hunk header and advance only on lines that exist in the NEW file —
     an addition or a context line — because a deleted line has no number in the file being read.
@@ -2054,8 +2059,10 @@ def _diff_added_lines(base: str) -> list[tuple[str, int, str]]:
     silently grades the line next to the cite and calls it a pass.
     """
     import subprocess
-    diff = subprocess.run(["git", "-C", str(ROOT), "-c", "diff.noprefix=true", "diff", "-U0", base],
-                          capture_output=True, text=True).stdout
+    argv = ["git", "-C", str(ROOT), "-c", "diff.noprefix=true", "diff", "-U0", base]
+    if head:
+        argv.append(head)
+    diff = subprocess.run(argv, capture_output=True, text=True).stdout
     rel, newno, in_hunk, out = None, 0, False, []
     for line in diff.split("\n"):
         if line.startswith("diff --git"):
@@ -2077,6 +2084,40 @@ def _diff_added_lines(base: str) -> list[tuple[str, int, str]]:
         elif line.startswith(" ") or line.startswith("\\"):
             newno += 1
     return out
+
+
+#: How far back the merged-tree exit looks for a commit whose diff it can read (#5161). The reader
+#: reports only `.py` additions, by design, because a graded pointer can only name a Python file —
+#: so the commit it samples has to be one that ADDED Python. It used to sample exactly one commit,
+#: its own parent, and the architecture writer's output is a single `.md` file: two such commits at
+#: the tip (the tree live when #5161 was filed, `git diff --name-only HEAD~1 HEAD` answering one
+#: markdown path) left that sample reporting zero lines, and the node's self-check then accused the
+#: reader of being broken for a tree the reader was reading correctly. A window, not a sample: the
+#: proof is the first commit in it that yields an added `.py` line, and a reader that is genuinely
+#: broken returns nothing for every commit in the window, so the check keeps the force it had.
+_READER_PROOF_COMMITS = 25
+
+
+def _reader_proof_rev() -> "str | None":
+    """The newest commit in the window whose own diff the reader can read, or None if none reads.
+
+    "Its own diff" is first-parent semantics — `rev^ rev`, not `rev` against the working tree —
+    because what the merged-tree exit is about to claim is that no *pending* diff exists, and a
+    sample that quietly includes the working tree would be measuring the thing under dispute. A
+    commit with no first parent (the root) is skipped rather than diffed against the empty tree,
+    which is why the fixture below puts its Python-adding commit one step off the root.
+    """
+    import subprocess
+    revs = subprocess.run(
+        ["git", "-C", str(ROOT), "rev-list", f"--max-count={_READER_PROOF_COMMITS}", "HEAD"],
+        capture_output=True, text=True).stdout.split()
+    for rev in revs:
+        parent = subprocess.run(
+            ["git", "-C", str(ROOT), "rev-parse", "--verify", "-q", f"{rev}^1"],
+            capture_output=True, text=True).stdout.strip()
+        if parent and _diff_added_lines(parent, rev):
+            return rev
+    return None
 
 
 _TARGET_INDEX: "dict[str, str] | None" = None
@@ -2510,8 +2551,13 @@ def test_every_line_pointer_a_diff_authors_resolves_and_names_its_construct():
     base = _diff_base()
     if base is None:
         # Merged, or nothing pending against `main`: the vacuous case the byte-shift node above
-        # documents. Prove the reader still reads before saying so.
-        assert _diff_added_lines("HEAD~1"), "the diff reader itself is broken"
+        # documents. Prove the reader still reads before saying so, over the window #5161 describes
+        # rather than over the single tip commit, which is often a documentation commit with no
+        # Python line in it to read.
+        assert _reader_proof_rev() is not None, (
+            "the diff reader itself is broken: it reported no added .py line for any commit in the "
+            f"last {_READER_PROOF_COMMITS} of this tree, so it cannot be trusted to call this "
+            "diff empty")
         return
     added = _diff_added_lines(base)
     assert added, f"{base[:9]}..HEAD is an empty diff to read: re-ground this node"
@@ -2712,6 +2758,77 @@ def test_an_unregistered_door_pointer_from_a_citing_module_is_still_refused(tmp_
     assert "unrecorded — add the number and" in str(got.value), (
         f"the door's bookkeeping rule did not run: {got.value}")
     assert "no pointer into vault_round.py on an added line" not in str(got.value)
+
+
+def _merged_fixture(tmp_path: Path, monkeypatch, *, py_on_top: int,
+                    docs_on_top: int) -> "tuple[Path, str]":
+    """The pointer fixture MERGED, with `py_on_top` Python commits then `docs_on_top` markdown
+    commits stacked onto its base, newest last. Returns the repo and the newest Python commit's
+    sha, empty when there is no such commit.
+
+    Merged means `main` is dragged onto HEAD, so `_diff_base` answers None and the node under test
+    takes its merged-tree exit — the only path on which the reader's proof runs, and the path the
+    nightly suite on `main` stands on every night. The markdown commits go on TOP because that is
+    the shape that went red for #5161: the architecture writer's commit touches one `.md` file,
+    and the tip commit is exactly what the old single-commit sample read. The Python commit sits one
+    step off the root rather than being the root, because a root has no first parent for the walk to
+    diff against.
+    """
+    repo, _base = _pointer_fixture(tmp_path, monkeypatch)
+    py_sha = ""
+    for i in range(py_on_top):
+        (repo / "notes" / f"extra{i}.py").write_text(f"EXTRA_{i} = {i}\n", encoding="utf-8")
+        _pointer_fixture_commit(repo, f"adds a python module {i}")
+        py_sha = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"],
+                                capture_output=True, text=True).stdout.strip()
+    (repo / "architecture").mkdir()
+    for i in range(docs_on_top):
+        (repo / "architecture" / f"note{i}.md").write_text(f"# note {i}\n", encoding="utf-8")
+        _pointer_fixture_commit(repo, f"documents something {i}")
+    _git(repo, "branch", "-f", "main", "HEAD")
+    return repo, py_sha
+
+
+def test_a_merged_tree_with_a_docs_only_tip_commit_still_proves_the_reader(tmp_path, monkeypatch):
+    """#5161: a documentation commit at the tip is not a broken reader.
+
+    The tree here is the one the gate's base probe stood on when it filed this item: merged, so the
+    node takes its vacuous exit, and the newest commit adds only markdown while a Python commit sits
+    two steps back. The old self-check read one commit — that markdown one — got nothing, and
+    reported `the diff reader itself is broken` about a reader that was reading perfectly well: it
+    deliberately reports only `.py` additions, because a pointer can only name a Python file, so a
+    commit that added no Python has no line for it to report. The three asserts here pin the shape
+    first and the fix second, and the last one is the node itself returning, which is what failed
+    before the window existed.
+    """
+    _, py_sha = _merged_fixture(tmp_path, monkeypatch, py_on_top=1, docs_on_top=2)
+    assert _diff_base() is None, "the fixture is not merged, so the node would take its grading path"
+    assert not _diff_added_lines("HEAD~1"), (
+        "the tip commit adds Python: this is not the markdown-tip shape #5161 was filed on")
+    assert _reader_proof_rev() == py_sha, (
+        "the walk did not land on the fixture's Python commit, so it is not reading history back")
+    test_every_line_pointer_a_diff_authors_resolves_and_names_its_construct()
+
+
+def test_a_merged_tree_whose_whole_window_lacks_a_python_commit_still_refuses(tmp_path, monkeypatch):
+    """The window is a wider sample, not an amnesty: with nothing to read, the exit still refuses.
+
+    Three markdown commits and nothing else above the root, so no first-parent diff in the window
+    yields an added `.py` line and the proof comes back empty. A walk that keeps looking could just
+    as easily keep silent, and then the node would be declaring "no pending diff" on the strength of
+    a reader nobody has ever seen report a line — the exact silent false-pass the self-check was
+    written for. The refusal names what it read, so the next author can tell a docs-only window from
+    a reader that stopped working.
+    """
+    _merged_fixture(tmp_path, monkeypatch, py_on_top=0, docs_on_top=3)
+    assert _diff_base() is None, "the fixture is not merged, so the node would take its grading path"
+    assert _reader_proof_rev() is None, (
+        "every commit above the root adds markdown, so nothing in the window should read")
+    with pytest.raises(AssertionError) as got:
+        test_every_line_pointer_a_diff_authors_resolves_and_names_its_construct()
+    report = str(got.value)
+    assert "the diff reader itself is broken" in report, f"refused for the wrong reason: {report}"
+    assert "no added .py line" in report, f"the refusal does not say what it read: {report}"
 
 
 def test_the_widened_sweep_refuses_the_cites_it_was_written_for():
