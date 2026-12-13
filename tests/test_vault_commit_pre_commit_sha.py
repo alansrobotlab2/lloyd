@@ -26,16 +26,22 @@ clean path, and its ABSENCE when `rev-parse` cannot answer — the last because 
 is a fact about one commit and `HEAD` is not, which is the reason #2488 removed that
 substitution for the post-flight check. The node after them is the control showing the
 token is what makes the instrument bite: on one fixture holding one truncation, the
-token-bound loop refuses and the HEAD-bound loop prints nothing.
+token-bound loop refuses and the HEAD-bound loop prints nothing. There are two of those
+controls now, one per shrunken file: `lloyd/MEMORY.md` 5 → 2 and `lloyd/SOUL.md` 4 → 2. The
+SOUL.md control is what #5184 added — the fixture held three of the four files the shipped
+loop walks, so until it held all four a truncation of that one reached no finding in any
+node here.
 
 The boundary under test is bash plus the git index, as in `tests/
 test_vault_commit_attribution.py`: every node here runs the real wrapper as a subprocess
 against a real fixture repo, because asserting on the script's text would not fail if
-the `printf` were moved after the commit or the guard dropped. The last node reads the
-live vault, because the loop it re-points is a skill body no round controls — the
+the `printf` were moved after the commit or the guard dropped. Two nodes read the live
+vault: one executes the loop as the skill ships it, the other compares the file set named
+by every prose copy of that list against the fixture's. They read the vault because the
+loop and the list are a skill body no round controls — the
 precedent for pinning that surface is
 `tests/test_vault_commit_attribution.py::test_the_signals_skill_tells_the_job_to_copy_the_list_into_its_run_record`,
-and it carries the same `live_vault` mark for the same reason. Run it with:
+and they carry the same `live_vault` mark for the same reason. Run them with:
 
     .venvs/lloyd/bin/python -m pytest -m live_vault \\
         tests/test_vault_commit_pre_commit_sha.py
@@ -61,17 +67,25 @@ LIVE_SKILL = (Path.home() / "obsidian" / "skills" / "nightly-reflection-signals"
 TOKEN = re.compile(r"^PRE_COMMIT_SHA=[0-9a-f]{40}$", re.MULTILINE)
 TOKEN_PREFIX = "PRE_COMMIT_SHA="
 
-#: The three curated files the skill's loop walks, and the line counts the fixture
-#: gives them. MEMORY.md is the one that shrinks, 5 to 2: both figures appear verbatim
-#: in the asserted `REFUSE:` line, so a loop comparing a file to itself cannot produce
-#: that string. The other two exist so the loop walks its real file set and reports
-#: only the file that actually moved.
+#: The four curated loaded-memory files the shipped loop walks — in the order it names
+#: them — and the line counts the fixture gives them. Two shrink: MEMORY.md 5 to 2 and
+#: SOUL.md 4 to 2, and both figures appear verbatim in the `REFUSE:` line the node that
+#: truncates that file asserts, so a loop comparing a file to itself cannot produce either
+#: string. The other two exist so the loop walks its real file set and reports only the
+#: file that actually moved. `_shrink_loop` takes its paths from these keys, and the parity
+#: node compares them to every prose copy of the list, so no two can name different sets.
 CURATED = {
-    "lloyd/MEMORY.md": "goal\nstate\nruling\ncorrection\nreference\n",
     "lloyd/USER.md": "who\npreferences\nrulings\n",
+    "lloyd/MEMORY.md": "goal\nstate\nruling\ncorrection\nreference\n",
+    "lloyd/SOUL.md": "identity\nprime-directives\ntone\nrefusals\n",
     "memory/mental-models.md": "model\nmodel\nmodel\nmodel\n",
 }
 SHORT_MEMORY = "goal\nstate\n"
+
+#: The fixture's second truncation, 4 lines to 2. `lloyd/SOUL.md` is the path #5143's
+#: landing added to the shipped loop and this fixture never held, so it is the one the
+#: widening has to prove it can actually see.
+SHORT_SOUL = "identity\nprime-directives\n"
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -125,13 +139,15 @@ def _tokens(stderr: str) -> list[str]:
 
 
 def _shrink_loop(prep_sha: str) -> str:
-    """The skill's comparison leg, run against `prep_sha` as its binding: same files,
-    same `git show`, same `REFUSE:` text — so one node can put either binding through
-    it and read the difference. The `|| echo 0` on the live side is this harness's only
-    addition, so a missing file cannot raise an arithmetic error in place of a finding.
+    """The skill's comparison leg, run against `prep_sha` as its binding: the same files as
+    the fixture, because the list IS `CURATED`'s keys rather than a second copy of them —
+    same `git show`, same `REFUSE:` text — so one node can put either binding through it and
+    read the difference. The `|| echo 0` on the live side is this harness's only addition,
+    so a missing file cannot raise an arithmetic error in place of a finding.
     """
+    files = " ".join(CURATED)
     return f"""
-for f in lloyd/USER.md lloyd/MEMORY.md memory/mental-models.md; do
+for f in {files}; do
   live=$(wc -l < "$f" 2>/dev/null || echo 0)
   head=$(git show "{prep_sha}":"$f" 2>/dev/null | wc -l)
   [ "$live" -lt "$head" ] && echo "REFUSE: $f shrank $head → $live"
@@ -144,6 +160,23 @@ def _truncate_memory(repo: Path) -> None:
     """The incident, in miniature: a curated loaded-memory file loses three lines and
     the tree is dirty, which is what a pre-flight commit is about to certify."""
     (repo / "lloyd" / "MEMORY.md").write_text(SHORT_MEMORY, encoding="utf-8")
+
+
+def _truncate_soul(repo: Path) -> None:
+    """The same shape on `lloyd/SOUL.md`: two of its four fixture lines gone, dirty."""
+    (repo / "lloyd" / "SOUL.md").write_text(SHORT_SOUL, encoding="utf-8")
+
+
+def _refuse_loop_files(text: str, where: str) -> set[str]:
+    """The file set of the one fenced `REFUSE:` loop in a live copy's markdown."""
+    blocks = [b for b in re.findall(r"```bash\n(.*?)```", text, re.DOTALL)
+              if "REFUSE:" in b]
+    assert len(blocks) == 1, (
+        f"{where}: expected exactly one fenced shrink loop, found {len(blocks)}; this "
+        "check compares one canonical loop per copy")
+    loops = re.findall(r"for f in ([^;]+); do", blocks[0])
+    assert len(loops) == 1, f"{where}: expected one `for f in ...; do` line: {loops}"
+    return set(loops[0].split())
 
 
 # ---------------------------------------------------------------------------
@@ -274,6 +307,45 @@ def test_a_head_bound_loop_is_blind_where_the_token_bound_one_refuses(vault):
 
 
 # ---------------------------------------------------------------------------
+# Clause 3 of #5184: SOUL.md is exercised, which is what makes the widening load-bearing.
+# ---------------------------------------------------------------------------
+
+def test_a_soul_md_shrink_refuses_by_name_where_the_head_bound_loop_says_nothing(vault):
+    """Only `lloyd/SOUL.md` moves, 4 lines to 2: the token-bound loop prints
+    `REFUSE: lloyd/SOUL.md shrank 4 → 2`, and the same fixture HEAD-bound prints no REFUSE.
+
+    Before #5143's `26de5cd9b` gave the shipped loop a fourth path, no node in this file
+    wrote to SOUL.md at all, and the drift that item filed left the fixture still without
+    it: a truncation of one of the four files the chain guards was reported by nothing and
+    the suite stayed green. Truncating MEMORY.md instead, or dropping SOUL.md back out of
+    the fixture, both turn this node red — which is why the finding is asserted by file
+    name and not as a bare `REFUSE`.
+
+    It reads no vault path, so the gate's `-m "not live_vault"` selection keeps it as
+    graded evidence; the nodes that read `~/obsidian` cannot be.
+    """
+    _truncate_soul(vault)
+    proc = _commit(vault, "dream-consolidation: fold SOUL.md", paths=["lloyd/"])
+    assert proc.returncode == 0, proc.stderr
+    token = _tokens(proc.stderr)[0][len(TOKEN_PREFIX):]
+
+    bound = subprocess.run(["bash", "-c", _shrink_loop(token)], capture_output=True,
+                           text=True, cwd=str(vault), timeout=120)
+    assert bound.returncode == 0, bound.stderr
+    assert "REFUSE: lloyd/SOUL.md shrank 4 → 2" in bound.stdout, bound.stdout
+    assert "REFUSE: lloyd/MEMORY.md" not in bound.stdout, (
+        "MEMORY.md was not touched on this fixture, so a finding for it is the loop "
+        "comparing a file to itself: " + bound.stdout)
+
+    head = _git(vault, "rev-parse", "HEAD").strip()
+    blind = subprocess.run(["bash", "-c", _shrink_loop(head)], capture_output=True,
+                           text=True, cwd=str(vault), timeout=120)
+    assert "REFUSE" not in blind.stdout, (
+        "the HEAD-bound loop folded this shrink in and must report nothing; a REFUSE here "
+        "means the commit under test did not actually carry it: " + blind.stdout)
+
+
+# ---------------------------------------------------------------------------
 # Clause 5: the skill's loop is the token-bound one, and runs non-vacuously.
 # ---------------------------------------------------------------------------
 
@@ -288,7 +360,11 @@ def test_the_signals_skill_binds_its_shrink_loop_to_the_token(vault):
     this test must not write to — so what runs is the instruction the nightly job
     follows, not this file's paraphrase of it. Its exit status is deliberately not
     asserted: the loop's last command is a `[ ... ] && echo`, which is 1 on the normal
-    no-finding answer, so the finding is in its stdout.
+    no-finding answer, so the finding is in its stdout. Stderr IS asserted, and empty:
+    the shipped leg has no `|| echo 0` fallback on its `wc -l`, so a curated path the
+    fixture does not hold comes back as `No such file or directory` plus an
+    `[: : integer expression expected`, and the loop then prints zero findings while
+    still exiting as if it had measured all four files.
     """
     text = LIVE_SKILL.read_text(encoding="utf-8")
     blocks = [b for b in re.findall(r"```bash\n(.*?)```", text, re.DOTALL)
@@ -316,3 +392,64 @@ def test_the_signals_skill_binds_its_shrink_loop_to_the_token(vault):
                                            "HOME": str(vault.parent)})
     assert "shrink loop NOT RUN" not in run.stdout, run.stdout
     assert "REFUSE: lloyd/MEMORY.md shrank 5 → 2" in run.stdout, run.stdout
+    # The stdout assertion above is the finding; this one is the proof the loop ran over
+    # every file it names. A four-path loop against a fixture holding three files used to
+    # satisfy the assertion while bash reported the missing file on stderr — the exact
+    # zero-finding green this instrument was filed against.
+    assert run.stderr == "", (
+        "the shipped loop wrote to stderr against the fixture — look for "
+        "`No such file or directory` or `[: : integer expression expected`: either means "
+        f"a path it names is not in the fixture, so its counts are not counts: {run.stderr!r}")
+
+
+# ---------------------------------------------------------------------------
+# Clause 5 of #5184: every live copy of the curated set walks the fixture's set.
+# ---------------------------------------------------------------------------
+
+MAINTENANCE_SKILL = (Path.home() / "obsidian" / "skills" / "nightly-vault-maintenance"
+                     / "SKILL.md")
+CLOBBER_NOTE = (Path.home() / "obsidian" / "knowledge" / "software"
+                / "memory-md-clobber-2026-09-10.md")
+
+
+@pytest.mark.live_vault
+def test_every_live_copy_of_the_curated_set_names_the_files_the_loop_walks():
+    """The shipped fenced loop, the maintenance skill's curated-set parenthetical and the
+    clobber note's `for f in` line each name exactly the set `CURATED` gives the fixture.
+
+    Three prose copies of one list, and no instrument comparing them: that is how #5143's
+    landing left the shipped leg with a fourth path while this test's loop kept three, and
+    how #5157 then widened two of the vault copies while the test stayed behind. Both vault
+    copies are four-path already (#5157's `1feea222f`), so on today's tree the only set
+    this node can catch out of step is the fixture's own — it is the guard against the next
+    half-landing, not a report of a current one.
+
+    The fenced loop is the canonical copy. The same file carries a second, inline-prose
+    twin of the loop in its standing-non-findings section, outside any ```bash fence; this
+    node does not parse it, because the fenced block is the one the nightly job is told to
+    run and the filter that finds it asserts exactly one fenced loop.
+
+    Marked `live_vault`: it reads `~/obsidian`, which no round under test controls, and the
+    automod gate deselects it with `-m "not live_vault"` (pytest.ini) for the same reason
+    the node above is — so this is a reporting copy on a tree a nightly job can rewrite.
+    """
+    fixture = set(CURATED)
+    shipped = _refuse_loop_files(LIVE_SKILL.read_text(encoding="utf-8"),
+                                 "skills/nightly-reflection-signals/SKILL.md")
+    note = _refuse_loop_files(CLOBBER_NOTE.read_text(encoding="utf-8"),
+                              "knowledge/software/memory-md-clobber-2026-09-10.md")
+    parens = re.findall(r"curated loaded-memory file\s*\(([^)]*)\)",
+                        MAINTENANCE_SKILL.read_text(encoding="utf-8"), re.DOTALL)
+    assert len(parens) == 1, (
+        f"expected one curated-set parenthetical in the maintenance skill, found "
+        f"{len(parens)}; the prose this parses has moved")
+    named = {p.strip().strip("`") for p in parens[0].split(",")}
+
+    assert shipped == fixture, (
+        f"shipped loop names {sorted(shipped)}, fixture names {sorted(fixture)}: a loop "
+        "widened or shrunk without the other walks a file set nothing pins")
+    assert note == fixture, (
+        f"the clobber note names {sorted(note)}, fixture names {sorted(fixture)}")
+    assert named == fixture, (
+        f"the maintenance skill names {sorted(named)}, fixture names {sorted(fixture)}")
+
