@@ -1078,7 +1078,8 @@ round that ran it and for nothing else.
   the disarmed class arm, the tab's 150 rows on a 10 s poll — and every constant
   re-measured true (`_BACKGROUND_PLATFORM_SCAN_CEILING` 600, `SESSION_SCAN_CEILING`
   400, the 30/90/7/30/30 sweep ages, `CLEARANCE_STREAK_K` 30, `TOOL_RESULT_MAX_CHARS`
-  2000, `RECORDED_SESSION_SLUG` at `bench_runner_sdk.py:356`). Six statements had
+  2000, `RECORDED_SESSION_SLUG` at `scripts/autoresearch/bench_runner_sdk.py:356`).
+  Six statements had
   moved: §1 and §7 promised a session on every autonomy outcome, when #5029's monitor
   mode books a `monitor: no_change` success that opens none; §9's observed set omitted
   `errand` and `watch` (observed since 2026-12-09, four names in the pin now) and its

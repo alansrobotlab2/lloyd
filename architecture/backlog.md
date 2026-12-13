@@ -1250,7 +1250,8 @@ in #220 and in the vault's 2026-03 daily notes.
   denies exists).
 - 2026-12-13 — **stale**, corrected in place; the mechanisms all still hold and
   four dated claims had passed. The largest was the board steward: production
-  `apply` is **`false`** again (`config.yaml:2353`, #4409 reversed #4147's flip on
+  `apply` is **`false`** again
+  (`workers.sources.board-steward.apply`, #4409 reversed #4147's flip on
   2026-11-21 after 6 stop-condition firings), so the steward writes no statuses
   and the four-writer list is true — the row now says so and states the re-arm
   rails, including that #4172's round-row rail is still absent (`round_flag`

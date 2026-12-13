@@ -2547,6 +2547,13 @@ def test_every_line_pointer_a_diff_authors_resolves_and_names_its_construct():
     and a full gate each. A diff that never touched the door's cites now takes the same vacuous
     exit the merged tree takes at the top of this node; a diff that dropped a door pointer is
     refused exactly as before, by `_grade_authored_pointers`.
+
+    A third vacuous exit, added by #5170: a diff that is entirely non-Python. The reader reports
+    only `.py` additions, so a documentation round reads as zero added lines, and the node called
+    that "an empty diff to read" and refused the round — which is the same false #5161 removed
+    from the merged arm and left standing here. Grading runs first (it still refuses a dropped door
+    pointer, which `moved` sees without any added line), and the reader proof decides whether the
+    silence is the diff's or the reader's.
     """
     base = _diff_base()
     if base is None:
@@ -2559,9 +2566,24 @@ def test_every_line_pointer_a_diff_authors_resolves_and_names_its_construct():
             f"last {_READER_PROOF_COMMITS} of this tree, so it cannot be trusted to call this "
             "diff empty")
         return
-    added = _diff_added_lines(base)
-    assert added, f"{base[:9]}..HEAD is an empty diff to read: re-ground this node"
     _grade_authored_pointers(base)
+    if not _diff_added_lines(base):
+        # A pending diff that authored no Python line has no pointer on an added line to grade, and
+        # that is the vacuous case, not an empty diff: `_diff_added_lines` reports only `.py`
+        # additions BY DESIGN (the note on `_READER_PROOF_COMMITS` says so, for the same reason it
+        # gives the proof a window) — a graded pointer can only name a Python file. So a round whose
+        # whole diff is two `architecture/*.md` files read as nothing here, and the `assert added`
+        # this replaced refused it for having nothing to author (#5170's round paid a full `tests`
+        # rung on it: "545c9fdc9..HEAD is an empty diff to read"). The grading above still runs
+        # first and still bites, because `_authored_pointer_report` derives `moved` from the cites
+        # the diff DELETED, which no added-line count can speak for: a diff that drops a door
+        # pointer while adding no Python line owes the re-point exactly as before. What is left to
+        # establish is that the silence is the diff's and not the reader's, which is the same proof
+        # the merged arm above takes, over the same window.
+        assert _reader_proof_rev() is not None, (
+            "the diff reader itself is broken: it reported no added .py line for this diff or for "
+            f"any commit in the last {_READER_PROOF_COMMITS} of this tree, so its silence on "
+            f"{base[:9]}..HEAD means nothing")
 
 
 #: The fixture below needs a door file, numbers inside it (one on text, one on a blank line), a
@@ -2693,6 +2715,63 @@ def test_a_diff_that_drops_a_door_pointer_without_re_pointing_is_refused(tmp_pat
     moved = _diff_moved_cites(base)
     assert _door_repoint_required(moved), (
         f"the deleted door pointer is not in the fixture's diff: {moved}")
+    with pytest.raises(AssertionError) as got:
+        test_every_line_pointer_a_diff_authors_resolves_and_names_its_construct()
+    assert "no pointer into vault_round.py on an added line" in str(got.value), (
+        f"refused for the wrong reason: {got.value}")
+
+
+def test_a_pending_diff_that_authors_no_python_line_is_graded_as_vacuous(tmp_path, monkeypatch):
+    """#5170: a prose-only round is the vacuous case, not "an empty diff to read".
+
+    `main` is advanced onto a commit that adds one Python line, so the reader has something to
+    prove itself against one step off the root (#5161's fixture shape, in the arm #5161 did not
+    fix), and the pending diff after it adds one markdown file and nothing else. The node's base is
+    therefore the Python commit — a real pending diff, not the merged exit — while
+    `_diff_added_lines` on it is empty, because the reader keeps to `.py` by design. The node used
+    to call that emptiness the author's fault and refuse the round; it now grades what there is
+    (nothing) and proves the reader. Against the code before #5170 this fixture fails on
+    `..HEAD is an empty diff to read`.
+    """
+    repo, _root = _pointer_fixture(tmp_path, monkeypatch)
+    (repo / "notes" / "added.py").write_text("EXTRA = 1\n", encoding="utf-8")
+    _pointer_fixture_commit(repo, "adds the one python line the reader proof needs")
+    py_sha = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"],
+                            capture_output=True, text=True).stdout.strip()
+    _git(repo, "branch", "-f", "main", "HEAD")
+    (repo / "docs").mkdir()
+    (repo / "docs" / "note.md").write_text("# a prose re-point\n\nno code line here.\n",
+                                            encoding="utf-8")
+    _pointer_fixture_commit(repo, "an architecture-doc re-point with no python in it")
+    _fixture_diff_is_read(py_sha)
+    assert not _diff_added_lines(py_sha), (
+        "the fixture's pending diff added a python line, so it is not the prose-only shape")
+    assert _reader_proof_rev() == py_sha, (
+        "the reader found no python-adding commit in its window, so the node would be proving "
+        "nothing about a reader that reads")
+    test_every_line_pointer_a_diff_authors_resolves_and_names_its_construct()
+
+
+def test_a_diff_that_drops_a_door_pointer_without_adding_python_is_still_refused(
+        tmp_path, monkeypatch):
+    """The hole the vacuous exit above must not open: the door demand keys on DELETED cites.
+
+    One line of the fixture's citing module is deleted and nothing is added to any `.py` file — the
+    added lines are a markdown file only — so `_diff_added_lines` is empty here too. A fix that
+    returned early on that emptiness would have waived the re-point #5073 exists to enforce, which
+    is why grading runs before the exit and why this diff still comes back with the door message
+    rather than passing quietly.
+    """
+    repo, base = _pointer_fixture(tmp_path, monkeypatch)
+    (repo / "notes" / "helper.py").write_text("VALUE = 1\n", encoding="utf-8")
+    (repo / "docs").mkdir()
+    (repo / "docs" / "note.md").write_text("# unrelated prose\n", encoding="utf-8")
+    _pointer_fixture_commit(repo, "deletes the door pointer and adds only markdown")
+    _fixture_diff_is_read(base)
+    assert not _diff_added_lines(base), (
+        "the fixture added a python line, so it is not the prose-only shape")
+    assert _door_repoint_required(_diff_moved_cites(base)), (
+        "the deleted door pointer is not in the fixture's diff: re-ground this node")
     with pytest.raises(AssertionError) as got:
         test_every_line_pointer_a_diff_authors_resolves_and_names_its_construct()
     assert "no pointer into vault_round.py on an added line" in str(got.value), (
