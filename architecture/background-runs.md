@@ -3,7 +3,7 @@ segment: architecture
 tags: [architecture, lloyd, workers, autonomy, inner-voice, sessions]
 type: reference
 status: implemented
-date: 2026-11-12
+date: 2026-12-13
 ---
 
 # Background runs: recorded always, observed on request
@@ -11,7 +11,11 @@ date: 2026-11-12
 Everything Lloyd does without being asked — scheduled autonomy tasks and the
 worker sources in `architecture/workers.md` — now leaves the same record a
 chat turn does: a session, a transcript, an event log, and a change ledger for
-the files it wrote. Whether the Inner Voice observer *watches* one of those
+the files it wrote. The one firing that opens no session is #5029's monitor mode:
+a task declaring `monitor_script:` or `monitor_url:` runs that cheap source
+first, and when its output hash is unchanged `app/autonomy_monitor.py::record_no_change`
+books a `success` run carrying `monitor: no_change` and starts no model at all
+(§7). Whether the Inner Voice observer *watches* one of those
 runs is a separate, per-job decision. Chat history and background history are
 split into two listings, and Mission Control has a **Background** tab for the
 second one.
@@ -184,7 +188,14 @@ that needs the whole of one follows the pointer.
 ## 6. One session writer
 
 `sessions_io.create_session(session_id, *, platform, model, title, source,
-inner_voice, preview)` creates every non-chat session. `workers.sources._common.
+inner_voice, preview)` creates every non-chat session the queue's own sources
+mint — `_common.new_worker_session` and `bench_runner_sdk` among them. Two
+in-tree mints sit outside it on purpose, because the gate must not import
+`app/`: `scripts/automod/review.py::write_session` (`platform: worker`,
+`source: automod-review`) and `scripts/automod/canary_smoke.py` (`platform:
+canary`) hand-write the file, and the first of them bakes `inner_voice: False`
+into it — the literal §9 says was removed from the sources (§9, filed).
+`workers.sources._common.
 new_worker_session` goes through it too; it had its own copy of the shape,
 which already disagreed with the chat path's — `id` where the chat path writes
 `session_id`, and no `last_active`, so a worker session sorted by file mtime
@@ -214,8 +225,12 @@ be ~70 model calls a day to relabel rows nobody asked about.
 Four records per run, and each can reach the others.
 
 - **Run record → transcript.** An autonomy run's `autonomy-runs/<id>/<run>.md`
-  frontmatter carries `session_id` on every outcome: success, timeout,
-  cancellation, empty response, exception.
+  frontmatter carries `session_id` on every outcome that opened one: success,
+  timeout, cancellation, empty response, exception. #5029's monitor mode is the
+  outcome that does not — a `no_change` success is written by
+  `app/autonomy_monitor.py::record_no_change` with no session to name, and
+  `/api/autonomy/health` counts it in `no_change_runs` so a task that skips most
+  periods still reads as working rather than idle.
 - **Worker run row → transcripts.** `runs.meta_json.session_ids` lists every
   session the claimed job created. The pool binds an empty list in
   `sessions_io.current_run_sessions` around the job — beside `current_scope`
@@ -483,9 +498,11 @@ stops at `_RECENT_KEPT` user rows or `sessions_io.SESSION_SCAN_CEILING` (400)
 files opened. Since #4267 that walk is `sessions_io.scan_session_heads`, the one
 newest-first bounded enumeration of the directory — its read ceiling arrives as a
 parameter, and the two Mission Control briefs below take the same call rather than
-each re-globbing the store with its own bound (the dashboard's `_RECENT_CEILING`, the
-Chat brief's `_CHAT_SCAN_CEILING`, the Background brief's unnamed `400`, three numbers
-on one store). `app/routers/sessions.py::_BACKGROUND_PLATFORM_SCAN_CEILING` (600)
+each re-globbing the store with its own bound: the dashboard's `_RECENT_CEILING`, the
+Chat brief's `_CHAT_SCAN_CEILING` and the Background brief's unnamed `400` were three
+numbers on one store, and #4267 collapsed all three onto
+`sessions_io.SESSION_SCAN_CEILING`. (#4447 left the Inner Voice brief's head count
+ceilingless on purpose — that number claims the whole directory.) `app/routers/sessions.py::_BACKGROUND_PLATFORM_SCAN_CEILING` (600)
 stays separate on purpose: it budgets 2 KB head reads of the chat-shaped half only and
 `continue`s rather than breaking.
 
@@ -586,6 +603,8 @@ override with a literal reads as broken the one time somebody uses it.
 | `arch-review` | false | reviews docs and edits the one doc it was given (`f80c9d0`) |
 | `board-steward` | false | moves backlog statuses (`6d59b7c`); unset until #1015, so it was observed |
 | `owed-check` | false | the seventh session-backed source; keyed off in config.yaml, and the table's "six" predates it |
+| `errand` | **true** since 2026-12-09 | work Alan handed over and will read; shipped observed with the personal-assistant surface (`79f8f20be`) |
+| `watch` | **true** since 2026-12-09 | topic watches judging work Alan asked for, and his rule is that such work is a visible, watched session |
 
 **All six were off** from 2026-09-12 (`97a86cc`, cut 1 of
 senses-not-supervision; `board-steward` since #1015), pinned by
@@ -597,7 +616,11 @@ anchors and the gate. **Since 2026-09-25 `autocode` and `autotriage` are on
 again** (Alan: fix it inside Inner Voice, don't switch it off): every worker
 review carries a PLATFORM/round note and a rail rewrites any "deliver the
 report" inject — [[inner-voice]] § "Workers: back on for autocode and
-autotriage". The override file wins over config.yaml for this key. The
+autotriage". **`errand` and `watch` joined them on 2026-12-09** (`79f8f20be`), by
+Alan's decision when those two sources were specified, so the pin's observed set is
+now four names — `OBSERVED_SOURCES = {autocode, autotriage, errand, watch}` — and the
+live route reports `inner_voice: true` for all four. The override file wins over
+config.yaml for this key. The
 deterministic turn guards (`app/harness/turn_guards.py`) run on every turn
 regardless of the switch. Recording is untouched: all of these are still real
 sessions in the Background tab.
@@ -611,7 +634,9 @@ watched on primary every 15 minutes against the measured default while the
 tests that should have caught it named five sources and four files by hand.
 The test now discovers the session sources from `workers/sources/*.py` and
 resolves each against the shipped config, so a source added without a key —
-an eighth, once `owed-check` is counted — fails it.
+nine of them now that `errand` and `watch` are here — fails it. The glob is also
+the blind spot: a background turn driven from outside that directory is invisible
+to it, and `automod-review` is exactly that (§6).
 
 `/api/workers/health` reports the key tri-state for the same reason — `null`
 means "not set", which for a direct-path source means "not observable", and a
@@ -797,7 +822,9 @@ volume a list would be a wall of near-identical titles in the model's context.
   recorder writes. A violet mark means the run was observed.
 - **Sources** — `GET /api/workers/health`: per-source config, queue depth, a
   7-day outcome rollup aggregated in SQL (`WorkQueue.run_rollup_by_source`)
-  and the last five runs. `/api/workers/status` reports what a source is
+  and the last five runs. The route clamps `days` to what `workers.db` actually
+  holds, and the panel now names that span above the cards (`WorkersWindowNote`,
+  #4108) — a clamped rollup no longer prints under a 7-day label. `/api/workers/status` reports what a source is
   *allowed* to do and how much is queued; nothing joined a source to its
   outcomes, so a source failing every run looked exactly like one succeeding
   at every run. `fail_rate` is `null` over zero runs, never 0.0 — "0% failing"
@@ -896,9 +923,11 @@ round that ran it and for nothing else.
   `workers/sources/bench_mine.py`, whose 424 live transcripts this item never
   counted. Both stamp `platform: "worker"`, so the platform cannot tell a trial from a
   job and only `source` can; a rule matching `bench` alone leaves a fifth of the family
-  on the 30-day horizon. One set, `app.sessions_io.BENCH_SOURCES`, read rather than
-  restated by the listing and the sweep — the lesson §11's producer list learned the hard
-  way. The sweep reads the source out of the head’s first **2 KB, and not for the
+  on the 30-day horizon. One set, `app.sessions_io.BENCH_SOURCES`, which the listing
+  reads; the sweep **restates** it as its own `BENCH_SESSION_SOURCES`, stdlib-only for
+  the cron reason §8 gives for the platform tuple, and `tests/test_retention_sweep.py`
+  pins the two spellings equal — the lesson §11's producer list learned the hard
+  way, guarded at the join rather than at the constant. The sweep reads the source out of the head’s first **2 KB, and not for the
   reason this page first gave**: it claimed a trial’s own `"source":` sits at byte
   347-742 behind `sources: []` and `source_session_id`, so that a 512-byte budget would
   have matched nothing. Measured 2026-10-13 over all 2,019 live bench-family files, that
@@ -1041,3 +1070,22 @@ round that ran it and for nothing else.
   #4109 (a reduction sidecar whose head is removed by hand has no collector) and
   #4110 (neither transcript-removing route leaves a record — the missing witness
   §8 can only report the absence of).
+- 2026-12-13 — **stale**. Re-checked every path, constant, config key and named test
+  against `ca017bdd792f`, plus both live health routes (`window_clamped_to_hours` and
+  `oldest_input` are `null` on each, so their 7-day figures really are 7 days). The
+  mechanism sections all still hold — the recorder's exact signature, the spill-at-2 KB
+  shaper, the two predicates, both joins, the one `build_turn_options`, the tiers and
+  the disarmed class arm, the tab's 150 rows on a 10 s poll — and every constant
+  re-measured true (`_BACKGROUND_PLATFORM_SCAN_CEILING` 600, `SESSION_SCAN_CEILING`
+  400, the 30/90/7/30/30 sweep ages, `CLEARANCE_STREAK_K` 30, `TOOL_RESULT_MAX_CHARS`
+  2000, `RECORDED_SESSION_SLUG` at `bench_runner_sdk.py:356`). Six statements had
+  moved: §1 and §7 promised a session on every autonomy outcome, when #5029's monitor
+  mode books a `monitor: no_change` success that opens none; §9's observed set omitted
+  `errand` and `watch` (observed since 2026-12-09, four names in the pin now) and its
+  source count was two behind; §6 said `create_session` writes every non-chat session,
+  when `scripts/automod/review.py::write_session` and `canary_smoke.py` hand-write
+  theirs; §8 named three scan ceilings where #4267 left one; §11 still labelled the
+  Sources rollup 7 days after #4108 landed and the panel began stating its true span;
+  §12 said the sweep reads `BENCH_SOURCES` when it restates it, guarded at the join
+  rather than at the constant. Filed #5162 (`automod-review`'s hand-minted session,
+  outside `create_session` and outside §9's discovery glob).
