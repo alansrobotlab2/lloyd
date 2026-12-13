@@ -5,13 +5,13 @@ tags:
 - lloyd
 status: implemented
 type: reference
-timestamp: '2026-11-12T00:00:00'
+timestamp: '2026-12-13T00:00:00'
 ---
 # Autonomy System Architecture
 
 **Created:** 2026-03-22
-**Last updated:** 2026-12-09
-**Status:** Active — 53 task files, dispatched by the `scheduled-task` worker source
+**Last updated:** 2026-12-13
+**Status:** Active — 60 task files, dispatched by the `scheduled-task` worker source
 
 ## Overview
 
@@ -34,8 +34,8 @@ dispatch gated on GPU utilization, polling every 250 ms and dispatching under
 30%, so that background work never competed with a foreground turn. That loop
 is gone. `workers/pool.py` is the only dispatcher now and
 `architecture/workers.md` is its document; the surviving trace of the old model
-is the `agent_id:` field, still written on 51 of the 53 task files (28 `memory`,
-16 `worker`, 4 `researcher`, 2 `general-purpose`, 1 `operator`) and read by
+is the `agent_id:` field, still written on 58 of the 60 task files (28 `memory`,
+23 `worker`, 4 `researcher`, 2 `general-purpose`, 1 `operator`) and read by
 nothing that schedules.
 
 **Storage:** Vault markdown files (migrated from SQLite 2026-03-29). Task files
@@ -306,9 +306,10 @@ trajectory running 57 before 56. What "fresh" means depends on the windows:
   `_window_dependency_fresh`): the dependent's cycle is its window occurrence
   that last opened, closing at C; the upstream's output is fresh unless the
   upstream still OWES a run before C — its next slot (`_next_run_after`, the
-  instant dispatch will next take it) falls before C. So #57 (open 23:00
-  local) waits for #56 (01:00 local) of the same night, and #42 follows #38
-  in their shared window, whatever the hour count. The old bound, half the
+  instant dispatch will next take it) falls before C. So #57 (open 03:00
+  local, its window `[3, 4, 5, 6, 7, 8]` measured 2026-12-13) waits for #56
+  (open 01:00 local, `[1, 2]`) of the same night, and #42 follows #38
+  in their shared window `[22, 23, 0, 1, 2, 3, 4]`, whatever the hour count. The old bound, half the
   dependent's interval, straddled the window whenever a dependent's window
   opened before its upstream's: in the healthy chain it needed a bypass over
   21.9 h to stay safe and after a slip one under 21.0 h to release, so no
@@ -390,7 +391,15 @@ the field was set on the reflection chain and described in this document as
 letting a dependent run with stale input, and **nothing read it**.
 `_dependency_bypassed` does now. It bypasses only while the upstream is not
 `in_progress`, so a merely-late upstream is still waited for, and an upstream
-that has never succeeded is bypassable. Since #1437 a bypass also needs the
+that has never succeeded is bypassable. Since #4254 the elapsed measure is the
+upstream's *unpaused* age (`_unpaused_age_s`): held time never accumulates toward
+the bound, so a parked upstream cannot age its dependent's fail-forward open. A
+passed bound is still not a dispatch either: `_dependency_refusal` holds the
+dependent when the scheduler is starting that upstream in the same pass (the
+dependent would consume nothing of it), and #4299 widened that hold to the case
+where the upstream is not merely due but **itself held** higher in the chain —
+`_chain_block_above` walks up, and `CHAIN_HELD_UPSTREAM_HOLD` holds the dependent
+until the chain catches up. Since #1437 a bypass also needs the
 upstream's declared `output_artifact` on disk (`_upstream_artifact_on_disk`: a
 `{date}` candidate for its last run, dated by completion or by start, at least
 512 bytes; no mtime test, since stale input is the point): fail-forward means
@@ -444,8 +453,8 @@ closed, and lost that night too. Now it is due at 05:00Z. The run-record guard
 asks the same function of each success, and a completion writes `next_run` as
 the first in-window instant at or after it (`_next_run_after`), so the board
 names the slot dispatch will use. Windowless and sub-daily tasks are unchanged:
-`last_run + interval - slack`, `next_run = last_run + interval`. Thirty-five of
-the 53 tasks end up with an enforced window: thirty-four set
+`last_run + interval - slack`, `next_run = last_run + interval`. Thirty-seven of
+the 60 tasks end up with an enforced window: thirty-six set
 `preferred_hours`, and #84's empty list falls through to the hour in its
 `scheduled_at`.
 
@@ -1022,13 +1031,13 @@ key. Deliberately left in the source: the vLLM gate and `_note_vllm_outage`,
 because #938's invariant is that an outage pauses dispatch and not the watching.
 Beside them sits `workers/dispatch_watch.py` (#1681), which watches the source
 itself through a `last_enqueue_ok` watermark the pool stamps only on a clean
-return — the only signal that survives a source raising on every tick. Two steps have
-joined the seat since #1682 moved those in, and its roster of record is now **six**
+return — the only signal that survives a source raising on every tick. Five steps have
+joined the seat since #1682 moved those in, and its roster of record is now **nine**
 (#3516, held to `tick()` by `tests/test_fleet_watchdog.py`), so the list above is
-missing two: the lost-cycle ledger `_window_losses` (#2552), the one reader that can
-see a `preferred_hours` occurrence close while the pool's claims were held, and the
+missing five: the lost-cycle ledger `_window_losses` (#2552), the one reader that can
+see a `preferred_hours` occurrence close while the pool's claims were held, the
 failure-throughput census `_census_failure_throughput` (#2890, extended by #2899,
-#2956 and #3494), the only writer about worker-pool failure throughput. It reads the
+#2956 and #3494), the only writer about worker-pool failure throughput — it reads the
 newest COMPLETE UTC day's `failed` count against its calendar-adjacent predecessor and
 posts on either of two legs over that one reading: a `_THROUGHPUT_RATIO` (10×,
 denominator floored at 1) rise, or the absolute `_THROUGHPUT_FLOOR` (40). The floor is
@@ -1037,7 +1046,18 @@ denominator floored at 1) rise, or the absolute `_THROUGHPUT_FLOOR` (40). The fl
 before each was already bad, so neither reached a note. Both legs share one per-day
 watermark (`_THROUGHPUT_WM_KEY`), so a day that trips both reaches a person once; the
 line classifies that day's failures off `runs.summary` with an `other` remainder, and
-carries the host's boot instant (#2956) and a failure-cluster width (#3494).
+carries the host's boot instant (#2956) and a failure-cluster width (#3494) —
+and three detectors that arrived after the November review: the engine-build check
+`_check_engine_build` (#4137, its own 6 h cadence), the caller
+`scripts/maintenance/engine_build_drift.py` never had — a true DRIFT sat at exit 1
+for 32 days because nothing ran it — and the only seat here that reaches the
+engine, `/version` only, placed last in the tick so a slow answer stays off the
+stall alarms' path; the research-artifact watch `_check_research_artifacts` (#4273,
+second arm #4971, 6 h), which alerts when `research_store.stats()` newly names a
+missing artifact path or an unsnapshotted settle row; and the untracked-research-note
+probe `_check_research_untracked` (#4865, its own 4 min cadence, NOT behind the 6 h
+gate), which brackets the write-then-delete exposure measured at 2 min 50 s to
+1 h 34 min and attributes notes `git log --diff-filter=D` can never see.
 
 The two gates that stayed:
 
@@ -1234,23 +1254,29 @@ hand-labelled check of the grader.
 
 ## The fleet today
 
-53 task files measured 2026-11-12: **49 `up_next` and four `draft`** — #68 Email
+60 task files measured 2026-12-13: **54 `up_next` and six `draft`** — #68 Email
 & Calendar Triage, parked on purpose by Alan on 2026-09-17 with a `parked:`
 declaration in its own file and a standing ruling that nobody restore it or
-re-file an item to re-enable it; #98 and #102, each likewise carrying its own
-`parked:` line; and #105 Check-health census weekly, `draft` with **no**
-`parked:` declaration, which is the unattributed flip #1121 built the stall alarm
-for rather than a declared park. Nothing sits `in_progress` between runs,
-which is the point of the recovery path rather than a normal state. **All 53 pin
+re-file an item to re-enable it; #98, #102 and #117, each likewise carrying its
+own `parked:` line (the #4104 hand-down rule has since been refuted — see that
+item's closure); and #115 Witness naming weekly record and #116
+constraint-conflict visibility arms, `draft` with **no** `parked:` declaration.
+#115 is the #1121 shape again — armed (a stamped `next_run`, one recorded success
+on 2026-12-05) in a dispatch-stopping status nobody declared a reason for, past
+its own stamp — while #116 has never run, which #4104's closure distinguishes as
+a never-triaged filing rather than an unexplained park. (#105, which held the
+undeclared slot at the last review, was triaged to `up_next` on 2026-12-10.)
+Nothing sits `in_progress` between runs,
+which is the point of the recovery path rather than a normal state. **All 60 pin
 `model: primary`** — the `secondary` pin and the undefined-alias task this
 section used to list are both gone from the fleet — and **no task sets
 `inner_voice: true`**, so the fleet is recorded and unobserved. Fifteen retired
 tasks sit in `_archived/`, invisible to a non-recursive walk rather than merely
 inactive, and on this date **none of them has a run row in the seven-day
-window** (unclamped: `window_clamped_to_hours` null, 262 runs, 3.1% fail rate,
-31.7 GPU-h); `compute_health` would report such a row as `task: null` and never as a
-ghost, `idle_tasks` names five live files with no run in the window (#47, which is
-weekly, plus the four drafts), and `stalled` names three of them (#68, #98, #102).
+window** (unclamped: `window_clamped_to_hours` null, 285 runs, 4.2% fail rate,
+30.1 GPU-h); `compute_health` would report such a row as `task: null` and never as a
+ghost, `idle_tasks` names seven live files with no run in window (the six drafts
+plus #84), and `stalled` names three of them (#68, #98, #102).
 
 The nightly chain is **#38 → #42 → #39 → #40 → #47**, and two of the ids this
 document used to give were wrong: Knowledge Analysis is **#42**, never "#39a",
@@ -1274,14 +1300,16 @@ reflection chain, trace2skill, and the knowledge-graph chain below.
 
 ## Config
 
-`autonomy:` in config.yaml carries four keys on 2026-10-13, and of the five keys
-this block recognises two are read — `ticker_enabled` is live in the code
+`autonomy:` in config.yaml now carries four scalar keys plus the `monitor:`
+sub-block #5029 landed with, and of the keys this block recognises three are read
+— `ticker_enabled` is live in the code
 (`CONFIG.get("autonomy").get("ticker_enabled", True)`) but is **not written in
 config.yaml at all**, present only in the automod canary's generated config:
 
 | key | status |
 |---|---|
 | `inner_voice: false` | **live** — the fleet default for the observer; a task's own `inner_voice:` beats it |
+| `monitor:` | **live** — monitor mode's block (`app/autonomy_monitor.py`): `enabled: true` the fleet-wide switch, `timeout_seconds: 60` per task (capped by `max_timeout_seconds: 300`), `max_bytes: 262144` the stdout/body bound, plus the diff and output display caps |
 | `ticker_enabled` | **live** — default true; `false` skips the startup stuck-task recovery (the automod canary sets it) |
 | `task_dir: ~/obsidian/autonomy` | dead — no reader reads the key. Each one derives `vault_root() / "autonomy"` (`app/autonomy.py:82`, `app/routers/autonomy.py:32`, `agent_mcp/autonomy.py:53`), so since the runtime-state rule what relocates the fleet is `$LLOYD_VAULT_ROOT`, not this key. `scripts/memory/conversation_relations.py` carried a fourth derivation of it until #4105 asked the router for the enumeration instead |
 | `tick_interval: 60` | dead — the real cadence is `workers.sources.scheduled-task.interval_seconds`, which is also 60 |
@@ -1398,3 +1426,22 @@ it. See `architecture/knowledge-graph.md`.
   `max_duration_seconds`, half the configured 3600 and a third number from the pool's
   own 900 — is closed: the cap has one reader now, and *Two timeouts, and the thirty
   seconds between them* above carries what replaced it.
+
+- **2026-12-13 — `stale`.** The scheduler mechanics all re-verified against the
+  tree — the gate order, `dependency_resolution_set` and its three watchdog
+  callers, every constant (`_INFRA_CEILING` 5, `_INFRA_EMPTY_MAX_SECONDS` 15,
+  the period-derived ladder, `_POOL_TIMEOUT_MARGIN` 30), the chain table's
+  depends/bypass pairs, the eight MCP tools, the run-record shape and the
+  monitor section. What had moved: the nightly chain's windows were re-timed
+  (the doc's `#57 open 23:00 / #56 open 01:00` example is now `[3,4,5,6,7,8]`
+  and `[1,2]`) so the window-freshness
+  example was re-pointed to the current hours; `stale_bypass_hours` has two
+  semantics the doc did not carry — #4254's unpaused-age measure and #4299's
+  chain-held hold — now named in the bypass paragraph; the watchdog seat grew
+  from six to nine with `_check_engine_build` (#4137), `_check_research_artifacts`
+  (#4273/#4971) and `_check_research_untracked` (#4865); the fleet snapshot moved
+  to 60 files (54 `up_next`, six `draft`, two of the drafts — #115 and #116 —
+  undeclared parks, #105 triaged back to `up_next`), the config block grew the
+  `monitor:` sub-block, and the seven-day health figures were re-measured
+  (285 runs, 4.2%, 30.1 GPU-h, unclamped). Filed: #5160 (#115's armed,
+  past-`next_run`, undeclared `draft`).
