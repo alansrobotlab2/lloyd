@@ -3866,7 +3866,7 @@ def rebuild_inflight_age_s(started_iso, now: datetime) -> float | None:
 HELD_COPY_IN_PROGRESS_MTIME_S = 900
 
 
-def held_copy_in_progress(name: str, vectors_live=None,
+def held_copy_in_progress(name: str, vectors_live=None, hashes_pending=None,
                           now: datetime | None = None) -> dict | None:
     """Whether the copy a TOP-UP is about to take may still be being written, and what says so.
 
@@ -3896,6 +3896,17 @@ def held_copy_in_progress(name: str, vectors_live=None,
         `built_utc` and no `started` at all — the older builds' shape, and this file's own test
         helper's until #4827 planted the real one.
 
+    The bar the stamp is aged against is the SAME `fresh_build_projection` the build decision
+    pays at the FRESH branch, priced off `hashes_pending` when the caller has it (#5159).
+    Without it this reader always fell to the labelled live-vector fallback — the mispricer
+    #4957 exists to demote — so on the 2026-12-12 index the note aged a stamp against
+    105,979 live vectors x 4,272.0/78,980 = 5,732.4 s while the same run's 12,451 hashes
+    pending price a build at 4,266.5 s (band 3,375.5-5,157.6 s): the note over-reported the
+    collision window by ~1,466 s. The carried count is THIS run's, not the in-progress
+    build's, which is the accepted approximation in the note's own wording — "a build of this
+    index" — and the only alternative is no bound at all. With no measurable count (None, 0 or
+    unparseable) the fallback still prices it, exactly as before this change.
+
     A readable `started` that says the build is over ENDS the question, and the mtime is not
     consulted: falling through there would let a `cp`, a `touch` or any later read of the file
     outrank the direct proof, and would report an ordinary held copy from an earlier night of a
@@ -3923,7 +3934,10 @@ def held_copy_in_progress(name: str, vectors_live=None,
         mtime_age_s = (now - stamp).total_seconds()
         mtime_iso = stamp.isoformat()
 
-    projection = fresh_build_projection(vectors_live)
+    # #5159: the count goes in, so this reader and the build decision are priced by one
+    # measurement; a bare-arity call here silently took the live-vector fallback every night
+    # a count was readable, which is the mispricer, not the exception.
+    projection = fresh_build_projection(vectors_live, hashes_pending)
     projected_s = None if projection is None else projection["projected_s"]
     if started_age_s is not None:
         # The stamp answers when it can, and its answer stands. An unparseable or absent one is
@@ -4239,7 +4253,12 @@ def scheduled_side_copy_build(started: datetime, vectors_live=None,
         # which the build's own first-second marker satisfies. So the stamp is read here and
         # carried beside the reuse: the 2026-11-28 night recorded a plain `reused` over a
         # 1,803 s embed into a copy born 21:09:18 the previous evening with no route report.
-        in_progress = held_copy_in_progress(name, vectors_live)
+        # The count crosses into the NOTE's age bar only (#5159): the bar asks "could the
+        # build that made this copy still be running", and that question is priced the way
+        # every other build question here is priced. It does not make this branch priced:
+        # `hashes_measurable` above stays False and no `projection` key is recorded beside
+        # `reused`, because a top-up is still not a fresh build.
+        in_progress = held_copy_in_progress(name, vectors_live, hashes_pending)
         if in_progress:
             out["resumed_in_progress"] = in_progress
         print(f"  side copy TOP-UP    {name}: a copy this route built earlier in this "

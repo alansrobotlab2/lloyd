@@ -10213,6 +10213,12 @@ def test_a_top_up_whose_marker_stamp_is_inside_the_build_window_says_resumed_in_
     2026-11-28 shape — that night took `rebuild-20261127`, born 21:09:18 the previous evening
     with no route report beside it, topped it up over 1,803 s of embed, and recorded a plain
     `reused`.
+
+    The 3,272.7 s is the labelled live-vector FALLBACK, and this node earns that only because
+    its fixture leaves no readable index for `pending_hash_count` to read — asserted below, so
+    a later fixture that grows a readable index cannot quietly turn this node into a second
+    hash-priced node that still asserts the fallback price (#5159; the hash-priced bar is the
+    next node's subject).
     """
     at = _local_wallclock(5, 1)
     held = f"rebuild-{(at - timedelta(days=1)):%Y%m%d}"
@@ -10229,6 +10235,9 @@ def test_a_top_up_whose_marker_stamp_is_inside_the_build_window_says_resumed_in_
     assert got["basis"] == "marker_started", got
     assert got["name"] == held, got
     assert 55 <= got["age_s"] <= 65, got
+    assert m.pending_hash_count() is None, (
+        "this fixture must leave no readable index: the bar asserted below is the fallback's, "
+        "and a fixture that could read a count would be asserting it for the wrong reason")
     projected = m.fresh_build_projection(OCT_20_SHAPE["vectors_live"])["projected_s"]
     assert abs(got["limit_s"] - projected) < 0.5, (
         f"the bar is this run's own fresh-build projection, 60,505 x the committed witness "
@@ -10238,6 +10247,123 @@ def test_a_top_up_whose_marker_stamp_is_inside_the_build_window_says_resumed_in_
         f"beside `reused` is a number for a build that did not run: {block}")
     assert "RESUMED" in out, out
     assert rc == 0, rc
+
+
+def test_the_sentinel_prices_its_bar_on_the_same_hash_count_the_build_decision_pays(
+        monkeypatch, tmp_path, capsys):
+    """#5159: given a measurable pending-hash count, the sentinel's bar IS the hash price, so
+    the note and the build decision are priced by one measurement instead of two.
+
+    The top-up shape is the node above's — a `started` 60 s old on a copy the selector offered
+    — and the only thing that changes is that this run can read a count: `pending_hash_count`
+    is monkeypatched to the 2026-12-07 measurement of 12,036, the pattern the #4957 nodes use.
+    That prices a fresh build at 12,036 x the mean of the two committed witnesses = 4,124.3 s,
+    where the labelled fallback says 60,505 x 4,272.0/78,980 = 3,272.7 s. Before #5159
+    `held_copy_in_progress` called `fresh_build_projection` with the vector count alone, so on
+    exactly these inputs its bar fell to the fallback and this node failed by 851.6 s — which
+    is the whole of 69b31a80b's "both readers share" claim, unmet for the sentinel until now.
+
+    What the count is allowed to reach is the bar and nothing wider: the branch still records
+    `hashes_measurable: False` and records no `projection` key beside `reused`, because a
+    top-up of a copy that exists is not a fresh build (#3460 clause 2).
+    """
+    monkeypatch.setattr(m, "pending_hash_count", lambda index=None: HASHES_PENDING_2026_12_07)
+    at = _local_wallclock(5, 1)
+    held = f"rebuild-{(at - timedelta(days=1)):%Y%m%d}"
+    stamp = (datetime.now() - timedelta(seconds=60)).isoformat()
+
+    rc, report, out, _shell, builds, _err = _scheduled_nightly(
+        monkeypatch, tmp_path, capsys, at=at, copy_present=held, marker_started=stamp)
+    block = report["side_copy_build"]
+    got = block["resumed_in_progress"]
+
+    assert m.pending_hash_count() == HASHES_PENDING_2026_12_07, (
+        "the fixture did not leave a readable count, so this node would be witnessing the "
+        "fallback it exists to rule out")
+    assert builds == [held] and block["reused"] == held, (builds, block)
+    assert got["basis"] == "marker_started", got
+    assert 55 <= got["age_s"] <= 65, got
+
+    rates = [w["elapsed_s"] / w["hashes_pending"]
+             for w in m.SIDE_COPY_BUILD_HASH_WITNESSES]
+    hashed = (sum(rates) / len(rates)) * HASHES_PENDING_2026_12_07
+    fallback = (m.SIDE_COPY_BUILD_WITNESS_ELAPSED_S
+                / m.SIDE_COPY_BUILD_WITNESS_VECTORS_LIVE) * OCT_20_SHAPE["vectors_live"]
+    assert abs(got["limit_s"] - hashed) < 0.5, (
+        f"the note's bar is not the hash price of this run's count ({hashed:,.1f} s over "
+        f"{HASHES_PENDING_2026_12_07:,} hashes pending): {got}")
+    assert abs(got["limit_s"] - fallback) > 100.0, (
+        f"the note's bar is the labelled live-vector fallback ({fallback:,.1f} s), which "
+        "prices every stored vector as if it still needed re-embedding — the mispricer "
+        f"#4957 demoted and #5159 removes from this reader: {got}")
+
+    assert block["hashes_measurable"] is False, (
+        f"a count priced the age bar and also claimed this branch was priced: {block}")
+    assert "projection" not in block, (
+        f"a top-up night recorded a fresh-build price beside its reuse: {block}")
+    assert "RESUMED" in out, out
+    assert rc == 0, rc
+
+
+def test_the_sentinel_ages_on_the_labelled_fallback_when_no_hash_count_is_measurable(
+        monkeypatch, tmp_path, capsys):
+    """Clause 3 on the note path: None, 0 and an unparseable count each keep the labelled
+    live-vector fallback, so demoting it never meant removing it.
+
+    Same young `started` as the hash-priced node, which leaves the count as the only variable:
+    each unmeasurable value prices the fixture's 60,505-vector index at 60,505 x 4,272.0/78,980
+    = 3,272.7 s and the stamp is still inside that bar, so the note still fires and still says
+    so. A locked or missing index is the production shape that reaches this arm — it is
+    `pending_hash_count`'s own `sqlite3.Error` swallow returning None — and the night must keep
+    its honesty note, not lose it.
+    """
+    fallback = (m.SIDE_COPY_BUILD_WITNESS_ELAPSED_S
+                / m.SIDE_COPY_BUILD_WITNESS_VECTORS_LIVE) * OCT_20_SHAPE["vectors_live"]
+    at = _local_wallclock(5, 1)
+    held = f"rebuild-{(at - timedelta(days=1)):%Y%m%d}"
+    stamp = (datetime.now() - timedelta(seconds=60)).isoformat()
+
+    for unmeasured in (None, 0, -5, "not a count"):
+        monkeypatch.setattr(m, "pending_hash_count", lambda index=None, v=unmeasured: v)
+        rc, report, out, _shell, builds, _err = _scheduled_nightly(
+            monkeypatch, tmp_path, capsys, at=at, copy_present=held, marker_started=stamp)
+        block = report["side_copy_build"]
+        got = block["resumed_in_progress"]
+
+        assert builds == [held] and block["reused"] == held, (unmeasured, builds, block)
+        assert got["basis"] == "marker_started", (unmeasured, got)
+        assert abs(got["limit_s"] - fallback) < 0.5, (unmeasured, got)
+        assert m.fresh_build_projection(OCT_20_SHAPE["vectors_live"], unmeasured)["basis"] \
+            == "live_vector_fallback", (unmeasured,)
+        assert block["hashes_measurable"] is False, (unmeasured, block)
+        assert "projection" not in block, (unmeasured, block)
+        assert "RESUMED" in out, (unmeasured, out)
+        assert rc == 0, (unmeasured, rc)
+
+
+def test_no_call_site_prices_a_fresh_build_without_the_count_it_could_pass():
+    """Clause 1 pinned statically: inside the module, every call to `fresh_build_projection`
+    carries a pending-hash count, because a one-argument call is not the same question asked
+    more cheaply — it is a different price, and the cheaper-looking one is the mispricer.
+
+    The sentinel reader is what this catches: it passed the vector count alone, so its bar fell
+    to the labelled live-vector fallback on every night a hash count was readable while the
+    build decision a few lines below priced the same index on the witness rate. The guard reads
+    the module's source and not the repository, because this file's own one-argument calls are
+    deliberate fallback probes (`test_the_live_vector_rate_survives_only_as_a_labelled_fallback`)
+    — a grep over everything would be a grep that has to be switched off, and a switch-off is
+    where an absence guard dies.
+    """
+    tree = ast.parse(Path(m.__file__).read_text(encoding="utf-8"))
+    bare = [n.lineno for n in ast.walk(tree)
+            if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+            and n.func.id == "fresh_build_projection"
+            and len(n.args) < 2
+            and not any(k.arg == "hashes_pending" for k in n.keywords)]
+    assert bare == [], (
+        f"`fresh_build_projection` is called with no pending-hash count at {bare}: with no "
+        "count the price falls to the labelled live-vector fallback, which prices the whole "
+        "live corpus as if every stored vector still needed re-embedding")
 
 
 def test_a_top_up_of_a_copy_whose_marker_has_no_started_falls_back_to_its_mtime(
