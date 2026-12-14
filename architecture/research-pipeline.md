@@ -196,7 +196,19 @@ as empty. It alarms on a newly-named path rather than on `written`-status paths 
 the payload carries no status per path. The two arms are reported apart and answered
 apart, because what each
 costs is different: a missing note still has the snapshot, so its alarm ends in
-`research_store recover`, while an unsnapshotted row has no second copy at all, so its
+`research_store recover` — and since #5197 that ending carries its addressee, because the
+sentence is an instruction, and a lane can read an alert too. On 2026-12-13 one did: an
+unattended Config Application run, on a day with no human-authored session, restored three
+notes and committed them, which is the act #4723 and #4860 reserve to a person. So the CLI
+arm of `recover` now asks who is calling — `recover_caller_class`, the same
+`LLOYD_SESSION_ID`-through-`classify_session` reading
+`scripts/memory/link_stranded_entities.py` ships — and refuses `BACKGROUND` or `UNKNOWN`
+with a message naming the reservation by ITEM NUMBER, never a `file:line` into someone's
+working tree. A person at a plain terminal gets through precisely because no session id
+there means no lane. It is a routing control on the route the alert prints, not a wall:
+`recover` the function stays the open seam it was built to be, and arming the
+outcome-keyed arm that could be one (#4048) is a person's ruling. An unsnapshotted row has
+no second copy at all, so its
 alarm names the row id, says the vault note is the only copy, and offers no restore —
 the command would be reading a snapshot directory that was never written to.
 

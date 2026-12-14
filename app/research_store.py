@@ -1278,6 +1278,80 @@ def reset() -> None:
         _default_note_store = None
 
 
+#: #5197: who may run the CLI restore, and what the answer is built from.
+#:
+#: On 2026-12-13 a day with zero human-authored sessions, an unattended lane read the
+#: research-loss alert, ran `python -m app.research_store recover` three times and
+#: restored three notes into the vault working tree, then committed them. The outcome was
+#: right; the act was one this project's own records reserve to a person (#4723's
+#: `human_clauses`: whether to restore, and so write into `~/obsidian`, "is a ruling no
+#: round makes"; #4860 ruled the same and declined automatic recovery). Those
+#: reservations live in CLOSED items, which bind nobody and which no acting lane reads at
+#: act time — so the reservation was prose while the command in the alert was an
+#: instruction, and an autonomous lane and a person received the identical sentence. This
+#: makes the reservation mechanical at the command itself.
+RECOVER_GUARD = "research_store_recover"
+
+#: A caller with no Lloyd session at all. `classify_session` answers `ATTENDED` for an
+#: empty id — deliberately, because no id is a session anyone can attribute privileges to
+#: and every existing guard reads an empty id as "no guard applies" — so this gate does
+#: not ask that question first, and refuses BACKGROUND and UNKNOWN instead. The polarity
+#: is the opposite of `scripts/memory/link_stranded_entities.py`'s, and for one reason:
+#: the empty case here is the operator at a plain terminal, which is exactly the reader
+#: the alert names. A refusal that swallowed it would leave the command unrunnable by its
+#: own addressee. A typable `--operator` flag was considered and rejected: the lane being
+#: gated can type it.
+NO_SESSION_ID = "no-session-id"
+
+#: Distinct from `recover`'s own refusals (1: nothing to restore, or a note still on
+#: disk) and from argparse's usage error (2). A wrapper can tell "you may not ask" from
+#: "there is nothing there" without parsing prose.
+RECOVER_REFUSAL_EXIT = 3
+
+
+def recover_caller_class() -> str:
+    """`ATTENDED`, `BACKGROUND`, `UNKNOWN` or `NO_SESSION_ID` for this process.
+
+    The environment only — never the working directory, which a caller chooses and which
+    `app/session_cwd.py` names after a sanitised, non-invertible projection of a session
+    id. The variable is read through `rpc_policy.ENV_SESSION_ID`, the constant
+    `agent_mcp/_rpc.py` stamps into every nested Bash child (independent of
+    `harness.rpc.enabled`), so the name cannot drift from the stamper's and an autonomy
+    or worker run arrives classified as `BACKGROUND` rather than blank. `guard=` names
+    this gate in the classifier's miss record, so a systematic miss is attributable.
+    """
+    from app.harness.rpc_policy import ENV_SESSION_ID
+    from app.harness.service_control import classify_session
+    sid = str(os.environ.get(ENV_SESSION_ID) or "").strip()
+    if not sid:
+        return NO_SESSION_ID
+    return classify_session(sid, guard=RECOVER_GUARD)
+
+
+def recover_authority_refusal(klass: str) -> str:
+    """Why a caller of class `klass` may not restore a note; "" when it may.
+
+    The text is the point, not the exit code: the lane that ran the three restores on
+    2026-12-13 deliberated in its own transcript about whether it was allowed and
+    proceeded, because the thing that would have told it no was a sentence inside a
+    closed backlog item it never opened. A refusal must therefore carry the reservation
+    and say where the ruling lives — by item NUMBER, the identifier a lane can look up,
+    not a `file:line` into someone's working tree — and name the class it wanted.
+    """
+    from app.harness.rpc_policy import ENV_SESSION_ID
+    from app.harness.service_control import ATTENDED
+    if klass in (ATTENDED, NO_SESSION_ID):
+        return ""
+    return (
+        f"REFUSED recover: restoring a research note writes into `~/obsidian`, which "
+        f"#4723 and #4860 reserve to a person — whether to restore at all is a ruling no "
+        f"lane makes, and #5197 is the item that put this check here. The calling session "
+        f"class is {klass}, not an attended chat turn, so nothing was written. A person "
+        f"running this from their own terminal is allowed (there {ENV_SESSION_ID} is "
+        f"unset, which is why no id is not a refusal); an unattended lane that reaches "
+        f"this line must report the loss and stop, not restore it.")
+
+
 def recover(artifact_path: str, *,
             registry: Optional[ResearchStore] = None) -> int:
     """Put a lost research note back from its #4272 snapshot copy. Returns an exit code.
@@ -1308,6 +1382,17 @@ def recover(artifact_path: str, *,
     mistake from having nothing to restore. On success the copy stays where it is, so a
     second loss of the same note is still recoverable, and the restored path is printed
     because the caller is often a shell.
+
+    The authority question is NOT asked here. #5197 gates the ROUTE — `_main`, the arm
+    the alert body tells a reader to run — via `recover_authority_refusal`, and this
+    function stays the open seam it was built to be: the documented test seam
+    (`registry=`), and the shape a future in-process caller would need. That is a real
+    limit, stated plainly: a caller that imports this instead of running the module skips
+    the gate, the same way #3768's session-class guard can be skipped by a caller that
+    sets the variable. It is a routing control on the route the alert prints, not a wall
+    against an adversary that reads this file, and arming the outcome-keyed arm that
+    could (#4048, `harness.action_class_arm.enabled`) is a person's ruling, not this
+    round's.
     """
     text = str(artifact_path or "").strip()
     if not text:
@@ -1361,6 +1446,12 @@ def _main(argv: list[str]) -> int:  # pragma: no cover - operator entry point
     if args.cmd == "import":
         print(json.dumps(store().import_legacy(args.path, dry_run=args.dry_run), indent=2))
     elif args.cmd == "recover":
+        # #5197: the alert body prints this command to a person, and printed it to an
+        # unattended lane as well until the two of them were indistinguishable here.
+        refusal = recover_authority_refusal(recover_caller_class())
+        if refusal:
+            print(refusal)
+            return RECOVER_REFUSAL_EXIT
         return recover(args.artifact_path)
     else:
         print(json.dumps(store().stats(), indent=2, default=str))

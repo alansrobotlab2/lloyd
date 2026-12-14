@@ -1546,10 +1546,19 @@ def test_the_cli_recovers_a_note_across_the_process_boundary(tmp_path):
     `python -m app.research_store recover <artifact_path>` in a fresh interpreter over
     a registry redirected by `LLOYD_RESEARCH_DB`, whose snapshot root is then derived
     beside it — the same derivation `store()` applies in production.
+
+    It now has to say WHO is calling. #5197 put an authority check on this arm, reading
+    `LLOYD_SESSION_ID`, and a bare `dict(os.environ)` inherited whatever session happened
+    to be running pytest — so the node's verdict depended on the runner instead of on the
+    code under test (it went red the moment an autocode session ran the suite). It pins
+    the plain terminal instead, which is the reader the alarm addresses and the one case
+    with no Lloyd session at all. The attended id and the refused background id cross the
+    same boundary in `test_the_cli_refusal_crosses_the_real_process_boundary`.
     """
     registry, art = _settled_note_with_a_deleted_file(tmp_path)
     art.unlink()
     env = dict(os.environ, LLOYD_RESEARCH_DB=str(registry.path))
+    env.pop("LLOYD_SESSION_ID", None)      # the operator's own terminal, per #5197
     proc = subprocess.run(
         [sys.executable, "-m", "app.research_store", "recover", str(art)],
         cwd=str(Path(R.__file__).resolve().parent.parent),
@@ -1633,3 +1642,221 @@ def test_recover_finds_the_copy_from_the_artifact_path_alone(tmp_path, capsys):
         R._main(["recover", str(art), "9f87e61dfb16edfa"])
     assert extra.value.code == 2, (
         "the recover subcommand accepted a second positional argument")
+
+
+# ── #5197: the CLI route asks who is calling ─────────────────────────────────
+#
+# The alarm that prints `python -m app.research_store recover` prints it to a person, and
+# until now the route could not tell that person from a lane. On 2026-12-13 an unattended
+# Config Application run (`20261213_020028_autonomy_5693`, on a day with zero
+# human-authored sessions) read the alert, deliberated in its own transcript about whether
+# it was allowed, and restored three notes into the vault working tree — the act #4723's
+# `human_clauses` reserve to a person, in a CLOSED item that binds no actor and that no
+# acting lane opens at act time. The gate that follows is on the CLI arm (the route the
+# alert prints) and it is a routing control, not a wall: see `recover`'s own docstring for
+# the limit, and #4048's disarmed `harness.action_class_arm` for the mechanism that could
+# be one, whose arming is a person's ruling.
+
+ATTENDED_SESSION = "20260922_201704_iv5e28"        # the linker suite's measured shape
+BACKGROUND_SESSION = "20261031_093148_autocode_449b"
+SUBAGENT_SESSION = "task:0f3c9e2a7b"
+
+#: A `file:line` citation the refusal is forbidden to make: an item NUMBER is the
+#: identifier a lane can look up; a line into someone's working tree is a citation that
+#: rots the next time the file grows, and the item this round edited is exactly such a
+#: file (`architecture/automod.md`'s line cites went stale the same way).
+FILE_LINE_CITE = re.compile(r"[\w./-]+\.(py|md|mdx|json|jsonl|yaml|db|log):\d+")
+
+
+def _cli_registry(tmp_path, monkeypatch):
+    """Point the process default at a scratch registry whose note is lost.
+
+    `_main` reaches the store through `store()`, so the in-process route is redirected
+    with `configure()` — the same derivation the subprocess route gets from
+    `LLOYD_RESEARCH_DB`: snapshots beside the db, which is why a redirected registry
+    never writes them into the vault tree.
+    """
+    registry, art = _settled_note_with_a_deleted_file(tmp_path)
+    art.unlink()
+    assert registry.stats()["missing_artifacts"]["count"] == 1, (
+        "the fixture lost no note, so nothing below can be refused or restored")
+    monkeypatch.setenv("LLOYD_RESEARCH_DB", str(registry.path))
+    R.configure(registry.path)
+    return registry, art
+
+
+def test_the_cli_refuses_an_unattended_caller_and_writes_nothing(tmp_path, monkeypatch,
+                                                                 capsys):
+    """#5197 clause 1: a BACKGROUND or UNKNOWN caller exits non-zero and leaves no file.
+
+    Both classes are refused, not just the one that fired the incident: `BACKGROUND` is
+    what an autonomy or worker run arrives as (`20261213_020028_autonomy_5693` classifies
+    BACKGROUND, measured), and `UNKNOWN` is a `task:*` subagent with no resolver — the
+    class #1961 settled must pick its own side rather than inherit the attended answer.
+
+    The refusal is the mechanism. The 2026-12-13 lane had a rule against this act and did
+    it anyway because the rule was a sentence in a closed item; so the message has to carry
+    the reservation to the actor, name the items it lives in by NUMBER, and name the class
+    it wanted. A `file:line` would be a claim about a mutable tree, which is the failure
+    class #5195's round was filing at the same moment.
+    """
+    from app.harness.service_control import BACKGROUND, classify_session
+
+    registry, art = _cli_registry(tmp_path, monkeypatch)
+    assert classify_session(BACKGROUND_SESSION) == BACKGROUND, (
+        "the session shape this node refuses no longer classifies BACKGROUND, so the "
+        "node is refusing nothing")
+
+    for var, label in ((BACKGROUND_SESSION, "an autonomy/autocode run's id"),
+                       (SUBAGENT_SESSION, "a subagent's id")):
+        monkeypatch.setenv("LLOYD_SESSION_ID", var)
+        rc = R._main(["recover", str(art)])
+        out = capsys.readouterr().out
+        assert rc == R.RECOVER_REFUSAL_EXIT != 0, f"{label}: rc={rc}, out={out!r}"
+        assert "REFUSED" in out, f"{label}: refused without saying so: {out!r}"
+        assert "attended" in out.lower(), f"{label}: must name the class it needs: {out!r}"
+        assert label_of(out, var) in out or var.split(":")[0] in out, (
+            f"{label}: the refusal must echo the class it saw: {out!r}")
+        assert "#5197" in out, f"{label}: the refusal must name the item that gated it: {out!r}"
+        assert "#4723" in out and "#4860" in out, (
+            f"{label}: the refusal must name the items the reservation lives in: {out!r}")
+        assert not FILE_LINE_CITE.search(out), (
+            f"{label}: the refusal cites a file:line, which rots and is not lookupable: {out!r}")
+        assert not art.exists(), f"{label}: a refused restore wrote the note anyway"
+        assert not list(art.parent.glob("*.recover-part")), (
+            f"{label}: a refused restore left a partial write")
+        assert registry.stats()["missing_artifacts"]["count"] == 1, (
+            f"{label}: the refused call still mutated the registry's view of the note")
+
+
+def label_of(out: str, var: str) -> str:
+    """The class name the refusal echoes for `var` — computed, never hardcoded."""
+    from app.harness.service_control import classify_session
+    return str(classify_session(var))
+
+
+def test_the_cli_still_restores_for_an_attended_caller_and_for_a_plain_terminal(
+        tmp_path, monkeypatch, capsys):
+    """#5197 clause 2: the two callers the alert means are both still served.
+
+    `ATTENDED` restores. The unset case restores TOO, and that is the polarity decision
+    this item had to make rather than copy: `classify_session` answers ATTENDED for an
+    empty id, and the sibling linker gate therefore refuses an empty id (#1053, an absent
+    id is the bypass). Here the empty id is the operator at a plain terminal — the exact
+    reader the alert addresses — so refusing it would leave the command unrunnable by its
+    own addressee. The trade is stated in the refusal text, which names the variable so a
+    lane cannot read the absence as an accident.
+
+    No `--operator` flag exists to type, on purpose: the lane being gated can type it.
+    """
+    from app.harness.rpc_policy import ENV_SESSION_ID
+    from app.harness.service_control import ATTENDED
+
+    registry, art = _cli_registry(tmp_path, monkeypatch)
+
+    monkeypatch.setenv(ENV_SESSION_ID, ATTENDED_SESSION)
+    assert R.recover_caller_class() == ATTENDED
+    assert R._main(["recover", str(art)]) == 0
+    out = capsys.readouterr().out
+    assert art.read_bytes() == LOST_NOTE_BYTES, f"an attended call restored wrongly: {out}"
+    assert "restored" in out, out
+
+    # The plain terminal: the variable absent entirely, then present-but-blank, then
+    # whitespace — the three shapes a person's shell actually produces.
+    art.unlink()
+    for label, act in (("unset", lambda: monkeypatch.delenv(ENV_SESSION_ID, raising=False)),
+                       ("empty", lambda: monkeypatch.setenv(ENV_SESSION_ID, "")),
+                       ("whitespace", lambda: monkeypatch.setenv(ENV_SESSION_ID, "   "))):
+        act()
+        assert R.recover_caller_class() == R.NO_SESSION_ID, label
+        assert R._main(["recover", str(art)]) == 0, f"{label}: a terminal caller was refused"
+        capsys.readouterr()
+        assert art.read_bytes() == LOST_NOTE_BYTES, f"{label}: restored the wrong bytes"
+        art.unlink()
+
+
+def test_no_working_directory_grants_the_restore(tmp_path, monkeypatch, capsys):
+    """#5197 clause 2, second half: the decision comes from the environment alone.
+
+    Standing in a session's scratch directory proves nothing — `app/session_cwd.py` names
+    it after a sanitised, non-invertible projection of an id, and any process may `cd`
+    there. The direction that matters for THIS gate is the inverse of the linker's: an
+    unattended id stays refused while the caller sits in an attended session's directory,
+    because otherwise the hole is one `cd` wide and the lane in the incident had a
+    writable filesystem.
+    """
+    from app.harness.rpc_policy import ENV_SESSION_ID
+
+    registry, art = _cli_registry(tmp_path, monkeypatch)
+    scratch = tmp_path / "session-cwd" / ATTENDED_SESSION
+    scratch.mkdir(parents=True)
+    monkeypatch.setenv(ENV_SESSION_ID, BACKGROUND_SESSION)
+    monkeypatch.chdir(scratch)
+
+    assert R.recover_caller_class() == "background", (
+        "the working directory changed the answer, or the id stopped being read")
+    assert R._main(["recover", str(art)]) == R.RECOVER_REFUSAL_EXIT
+    capsys.readouterr()
+    assert not art.exists(), "a refused restore wrote the note from inside a session cwd"
+
+
+def test_the_cli_refusal_crosses_the_real_process_boundary(tmp_path):
+    """The gate on the arm a shell runs, measured in a child interpreter.
+
+    `_main` is `# pragma: no cover - operator entry point`, so an in-process call proves
+    the branch but not the route; and the route is where the difference lives, because
+    `LLOYD_SESSION_ID` is stamped into nested Bash children by `agent_mcp/_rpc.py` and a
+    lane's CLI call therefore arrives WITH its own background id, not blank. This node is
+    the one that would have refused 2026-12-13.
+    """
+    registry, art = _settled_note_with_a_deleted_file(tmp_path)
+    art.unlink()
+    cwd = str(Path(R.__file__).resolve().parent.parent)
+    base = dict(os.environ, LLOYD_RESEARCH_DB=str(registry.path))
+
+    refused = subprocess.run(
+        [sys.executable, "-m", "app.research_store", "recover", str(art)],
+        cwd=cwd, env=dict(base, LLOYD_SESSION_ID=BACKGROUND_SESSION),
+        capture_output=True, text=True, timeout=180)
+    assert refused.returncode == R.RECOVER_REFUSAL_EXIT != 0, (
+        f"rc={refused.returncode}\nout={refused.stdout[-800:]}\nerr={refused.stderr[-800:]}")
+    assert "REFUSED" in refused.stdout, refused.stdout[-800:]
+    assert "#5197" in refused.stdout and not FILE_LINE_CITE.search(refused.stdout), refused.stdout
+    assert not art.exists(), "the child wrote the note despite refusing"
+
+    # The same child, same registry, one variable different: the restore still works.
+    blank = {k: v for k, v in base.items() if k != "LLOYD_SESSION_ID"}
+    allowed = subprocess.run(
+        [sys.executable, "-m", "app.research_store", "recover", str(art)],
+        cwd=cwd, env=blank, capture_output=True, text=True, timeout=180)
+    assert allowed.returncode == 0, (
+        f"rc={allowed.returncode}\nout={allowed.stdout[-800:]}\nerr={allowed.stderr[-800:]}")
+    assert art.read_bytes() == LOST_NOTE_BYTES, "the allowed child restored wrongly"
+
+
+def test_the_gate_is_on_the_route_so_the_limit_is_a_checked_fact(tmp_path, monkeypatch,
+                                                                capsys):
+    """The documented limit, pinned: `recover` the FUNCTION is still open on purpose.
+
+    #5197 gates the route the alert prints, so a caller that imports the function skips
+    the check. This is not an oversight to fix by moving the gate inward: `recover()` is
+    the injected seam every node above this section uses (`registry=`), and moving the
+    authority check inside it would put an environment read underneath the tests that
+    document the restore itself. What the round does instead is make the limit a fact a
+    node re-measures, so a future round that arms #4048's outcome-keyed arm and moves the
+    check inward finds this node failing rather than quietly obsolete — and so nobody
+    reading the code mistakes the gate for a wall.
+    """
+    from app.harness.rpc_policy import ENV_SESSION_ID
+
+    registry, art = _cli_registry(tmp_path, monkeypatch)
+    monkeypatch.setenv(ENV_SESSION_ID, BACKGROUND_SESSION)
+    assert R.recover_caller_class() == "background"
+    assert R._main(["recover", str(art)]) == R.RECOVER_REFUSAL_EXIT
+    capsys.readouterr()
+    assert not art.exists()
+
+    assert R.recover(str(art), registry=registry) == 0, (
+        "the function-level seam stopped working; if the gate moved inward, delete this "
+        "node and say so in the round that did it")
+    assert art.read_bytes() == LOST_NOTE_BYTES

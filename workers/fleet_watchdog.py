@@ -2841,13 +2841,25 @@ def _research_missing_artifacts() -> dict:
 #: snapshot directory (#4723), so a row that never got a snapshot has nothing for it to
 #: open — advertising it for an undurable id sends a reader to a file that was never
 #: written (#4971 clause 4).
+#:
+#: The last two sentences are the addressee (#5197). The command above was landed as an
+#: acceptance clause of #4723 because a person reading an alarm needs it, and on
+#: 2026-12-13 an unattended lane read the same sentence, deliberated in its transcript
+#: about whether it was allowed, and ran it three times. Printing a command addresses it
+#: to whoever reads the alert, so the alert now says who that is — and the command it
+#: prints refuses a caller whose session class is unattended, so the sentence and the
+#: behaviour agree.
 _RESEARCH_RESTORE_HINT = (
     "Each is a topic row whose `artifact_path` no longer "
     "exists (`python -m app.research_store stats` lists them all). To put one back "
     "from the copy taken when its row settled, run `python -m app.research_store "
     "recover <artifact_path>` — it refuses when the note is on disk again and says "
     "so when no copy was ever taken, and only in that last case re-settle the "
-    "topic.")
+    "topic. That command is addressed to the person reading this alert and to no "
+    "automated lane: putting a note back writes into the vault working tree, which "
+    "#4723 and #4860 reserve to a person, and `recover` refuses a caller whose "
+    "session class is unattended (#5197). A lane that received this alert reports "
+    "the loss; it does not restore.")
 
 
 def _research_artifact_message(previous: dict, current: dict,
@@ -3129,7 +3141,10 @@ def _research_untracked_loss_message(losses: list[dict]) -> str:
 
     Two sentences are load-bearing here. The recovery pointer is included because every
     loss of this class has been recoverable and anonymous — the snapshot copy exists, so
-    the reader's first act is `research_store recover`, not archaeology. And the
+    the reader's first act is `research_store recover`, not archaeology — and since #5197
+    the pointer carries its addressee with it, because that pointer was read as an
+    instruction by an unattended lane on 2026-12-13 and the act it names is reserved to a
+    person. And the
     candidate-not-culprit line is included because the alternative is worse than no
     alert: #4723's triage closed by naming a deleter that turned out to be a file which
     never existed in this repo (`scripts/obsidian_sync.py`), and a message that reads as
@@ -3146,7 +3161,11 @@ def _research_untracked_loss_message(losses: list[dict]) -> str:
         f"`~/lloyd-data/research-note-snapshots/`, so run "
         f"`python -m app.research_store recover <artifact_path>` for the path above "
         f"first — it refuses when the note is on disk again and says so when no copy "
-        f"was ever taken.\n\n"
+        f"was ever taken. Restoring it is an act for the person reading this, not for an "
+        f"automated lane: the write lands in the vault working tree, which #4723 and "
+        f"#4860 reserve to a person, and `recover` refuses a caller whose session class "
+        f"is unattended (#5197). A lane that received this alert reports the loss; it "
+        f"does not restore.\n\n"
         f"The bracket, both HEAD shas and the sync state at each end are recorded in "
         f"`~/lloyd-data/research-untracked-probe/losses.jsonl`, and the samples either "
         f"side of it in `samples.jsonl` there.\n\n"

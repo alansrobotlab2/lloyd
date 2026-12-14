@@ -712,3 +712,101 @@ async def test_a_mixed_cohort_alerts_once_and_names_only_the_untracked_note(queu
     assert untracked["path"] in msg, msg
     assert tracked["path"] not in msg, msg
     assert "Research note deleted" in msg, msg
+
+
+# ── #5197: the restore command now travels with its addressee ─────────────────
+#
+# `python -m app.research_store recover` was landed by #4723 as the thing to run when this
+# alert fires, and it stayed the only sentence about who may run it. On 2026-12-13 an
+# unattended Config Application lane read exactly that sentence on a day with no
+# human-authored session, restored three notes into the vault working tree, and committed
+# them — an act #4723 and #4860 reserve to a person. The command has to stay in the body
+# (a person triaging a real loss needs it), so the fix is the addressee, and the addressee
+# has to sit where the command sits: in the recoverable-loss arms, never in the undurable
+# arm, which has nothing to restore from (#4971 clause 4).
+
+RECOVER_COMMAND = "python -m app.research_store recover"
+
+#: The clause both restore arms now end on, and which the undurable arm must never carry.
+ADDRESSEE_CLAUSE = "it does not restore"
+
+
+def test_the_restore_hint_keeps_the_command_and_names_the_person_it_addresses():
+    """#5197 clause 3: the missing-artifact hint says who the command is for.
+
+    Both halves are load-bearing. Drop the command and the alarm is a report with no
+    route, which is the state #4723 landed to fix. Keep the command alone and the alarm is
+    an instruction to whoever reads it, attended or not — which is what an unattended lane
+    acted on. So the literal command stays and the addressee goes with it: a person, not a
+    lane, and the wording states the reservation is #4723's and #4860's rather than
+    inventing a new rule here.
+    """
+    hint = fw._RESEARCH_RESTORE_HINT
+    assert RECOVER_COMMAND in hint, hint
+    assert "person" in hint, f"the hint names no addressee: {hint}"
+    assert ADDRESSEE_CLAUSE in hint, f"the hint never tells a lane to stop: {hint}"
+    assert "lane" in hint, f"the addressee must exclude the automated reader too: {hint}"
+    assert "#5197" in hint, f"the addressee must be traceable to its item: {hint}"
+
+    # And it survives assembly into the arm, not just the constant it was written in.
+    msg = fw._research_artifact_message(
+        {"count": 0, "paths": [], "undurable_notes": {"count": 0, "ids": []}},
+        {"count": 1, "paths": ["/r/gone.md"], "undurable_notes": {"count": 0, "ids": []}},
+        ["/r/gone.md"], [])
+    assert RECOVER_COMMAND in msg and ADDRESSEE_CLAUSE in msg, msg
+    assert "/r/gone.md" in msg, msg
+
+
+def test_the_untracked_loss_alert_addresses_the_same_person():
+    """#5197 clause 4: the other alert that prints the command carries the addressee too.
+
+    Two builders print `research_store recover` at a reader — the registry arm above and
+    the never-tracked loss alert here — and a fix to one of them leaves the other printing
+    a bare instruction. This alert is the one that fires for the class of loss the
+    2026-12-13 restores were about, so leaving it unaddressed would leave the widest
+    surface of the two unchanged.
+    """
+    msg = fw._research_untracked_loss_message([_bracketed_loss()])
+    assert RECOVER_COMMAND in msg, msg
+    assert "person" in msg, f"the alert names no addressee: {msg}"
+    assert ADDRESSEE_CLAUSE in msg, f"the alert never tells a lane to stop: {msg}"
+    assert "#5197" in msg, msg
+    # The two claims the alert had before this change are still standing in it.
+    assert "not a culprit" in msg.lower(), msg
+    assert "never reached a commit" in msg.lower(), msg
+
+
+def test_the_addressee_stays_inside_the_arms_that_have_a_copy_to_restore():
+    """#5197 clause 5: an undurable fire gets neither command nor addressee.
+
+    #4971 clause 4 already forbids the command in an undurable-only body and in the
+    undurable section of a mixed one; the addressee sentence inherits that ban by the same
+    reasoning, because a sentence explaining WHO may restore still tells a reader that
+    restoring is on the table for a row whose snapshot was never written. A mixed fire is
+    the real test: the restore arm and the undurable arm share one body, so the addressee
+    has to be on the correct side of the split.
+    """
+    undurable = fw._research_artifact_message(
+        {"count": 0, "paths": [], "undurable_notes": {"count": 0, "ids": []}},
+        {"count": 0, "paths": [], "undurable_notes": {"count": 1, "ids": [7]}},
+        [], [7])
+    assert "#7" in undurable, undurable
+    assert RECOVER_COMMAND not in undurable, undurable
+    assert ADDRESSEE_CLAUSE not in undurable, (
+        f"an undurable row has nothing to restore, so it may not be addressed: {undurable}")
+    assert "person" not in undurable, (
+        f"the addressee sentence leaked into a fire with no restore: {undurable}")
+
+    mixed = fw._research_artifact_message(
+        {"count": 1, "paths": ["/r/old.md"],
+         "undurable_notes": {"count": 0, "ids": []}},
+        {"count": 3, "paths": ["/r/old.md", "/r/a.md", "/r/b.md"],
+         "undurable_notes": {"count": 2, "ids": [7, 9]}},
+        ["/r/a.md", "/r/b.md"], [7, 9])
+    head, sep, tail = mixed.partition("have no snapshot copy")
+    assert sep, f"the undurable section is absent: {mixed}"
+    assert RECOVER_COMMAND in head and ADDRESSEE_CLAUSE in head, mixed
+    assert RECOVER_COMMAND not in tail, tail
+    assert ADDRESSEE_CLAUSE not in tail, (
+        f"the addressee must not follow a row that has no copy: {tail}")
+    assert "#7" in tail and "#9" in tail, tail
