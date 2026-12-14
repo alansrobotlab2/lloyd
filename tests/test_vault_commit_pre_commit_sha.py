@@ -108,9 +108,11 @@ def _env(repo: Path, extra_path: str | None = None) -> dict:
 
 @pytest.fixture
 def vault(tmp_path):
-    """A real git repo on `main`, holding the three curated files and one seed file no
-    test touches — the seed is what keeps stderr's path list a list of THIS commit
-    rather than a listing of the repository."""
+    """A real git repo on `main`, holding all FOUR curated loaded-memory files — the four
+    keys of `CURATED`, which is the set the shipped loop walks — plus one seed file no
+    test touches. The seed is what keeps stderr's path list a list of THIS commit rather
+    than a listing of the repository, and holding all four curated paths is what lets the
+    loop below measure its real file set instead of three of it."""
     repo = tmp_path / "vault"
     for rel, text in CURATED.items():
         path = repo / rel
@@ -142,8 +144,27 @@ def _shrink_loop(prep_sha: str) -> str:
     """The skill's comparison leg, run against `prep_sha` as its binding: the same files as
     the fixture, because the list IS `CURATED`'s keys rather than a second copy of them —
     same `git show`, same `REFUSE:` text — so one node can put either binding through it and
-    read the difference. The `|| echo 0` on the live side is this harness's only addition,
-    so a missing file cannot raise an arithmetic error in place of a finding.
+    read the difference. The `|| echo 0` on the live side is no longer this harness's own
+    addition: vault `6432c9e75` shipped it into all three live copies —
+    `skills/nightly-reflection-signals/SKILL.md:533` (the fenced loop), the same file's
+    inline-prose twin at `:576`, and the copy jobs propagate from
+    `knowledge/software/memory-md-clobber-2026-09-10.md:85` — so a curated path missing
+    from the working tree cannot raise an arithmetic error in place of a finding there
+    either.
+
+    The two `live=` reads still differ, and this one is NOT the shipped text: here it is
+    `wc -l < "$f" 2>/dev/null || echo 0`, in the shipped leg `wc -l 2>/dev/null < "$f" ||
+    echo 0`. Position is the whole difference, because bash applies redirections left to
+    right. In the SHIPPED leg `2>/dev/null` is already in force by the time the input
+    redirect fails, so the shell's own redirect failure is discarded and stderr stays at 0
+    bytes — that is what makes the missing path fail closed as a `REFUSE` line. In THIS
+    leg the input redirect is attempted first, so the failure is written to the caller's
+    stderr before `2>/dev/null` gets applied. Re-measured on this box with `$f` set to
+    `lloyd/SOUL.md`: this order leaks 55 B under bash and 53 B under sh, the shipped order
+    writes 0 B under both. The byte count is the shell's message for that path, so it
+    scales with the path and is nothing to assert on. No node in this file can see the
+    difference either way (every one runs this loop over a fixture holding all four
+    paths), so it is recorded here rather than tested.
     """
     files = " ".join(CURATED)
     return f"""
@@ -360,11 +381,23 @@ def test_the_signals_skill_binds_its_shrink_loop_to_the_token(vault):
     this test must not write to — so what runs is the instruction the nightly job
     follows, not this file's paraphrase of it. Its exit status is deliberately not
     asserted: the loop's last command is a `[ ... ] && echo`, which is 1 on the normal
-    no-finding answer, so the finding is in its stdout. Stderr IS asserted, and empty:
-    the shipped leg has no `|| echo 0` fallback on its `wc -l`, so a curated path the
-    fixture does not hold comes back as `No such file or directory` plus an
-    `[: : integer expression expected`, and the loop then prints zero findings while
-    still exiting as if it had measured all four files.
+    no-finding answer, so the finding is in its stdout. Stderr IS asserted, and empty.
+
+    What a curated path missing from the working tree now does, since vault `6432c9e75`
+    put `|| echo 0` on the shipped leg's `wc -l`, is fail CLOSED and visibly: the live
+    count reads 0 against the count at the binding, so the loop prints a named
+    `REFUSE: <path> shrank <head> → 0` on stdout and writes 0 bytes to stderr. It no
+    longer dies at the arithmetic test and prints nothing.
+
+    That is why the stderr assertion below is no longer the set-parity guard it used to
+    be. A fixture missing one of the four curated paths now surfaces as a spurious extra
+    `REFUSE` line with CLEAN stderr, and nothing here forbids an extra `REFUSE` naming a
+    path the fixture does not hold — so parity between the fixture's set and every live
+    copy of the list rests on
+    `test_every_live_copy_of_the_curated_set_names_the_files_the_loop_walks`, not on this
+    assertion. What this assertion still catches is a command in the block failing for
+    some other reason: a `cd` that cannot land, a `git` that cannot answer, a token
+    capture that never happened.
     """
     text = LIVE_SKILL.read_text(encoding="utf-8")
     blocks = [b for b in re.findall(r"```bash\n(.*?)```", text, re.DOTALL)
@@ -392,14 +425,19 @@ def test_the_signals_skill_binds_its_shrink_loop_to_the_token(vault):
                                            "HOME": str(vault.parent)})
     assert "shrink loop NOT RUN" not in run.stdout, run.stdout
     assert "REFUSE: lloyd/MEMORY.md shrank 5 → 2" in run.stdout, run.stdout
-    # The stdout assertion above is the finding; this one is the proof the loop ran over
-    # every file it names. A four-path loop against a fixture holding three files used to
-    # satisfy the assertion while bash reported the missing file on stderr — the exact
-    # zero-finding green this instrument was filed against.
+    # The stdout assertion above is the finding; this one is the shell-error tripwire for
+    # the block itself. It used to be the proof that the loop ran over every file it names:
+    # a four-path loop against a fixture holding three files satisfied the stdout assertion
+    # while bash reported the missing file on stderr — the exact zero-finding green this
+    # instrument was filed against. Since vault 6432c9e75 shipped the `|| echo 0` the
+    # missing path prints a REFUSE line with clean stderr instead, so that guarantee moved
+    # to test_every_live_copy_of_the_curated_set_names_the_files_the_loop_walks.
     assert run.stderr == "", (
-        "the shipped loop wrote to stderr against the fixture — look for "
-        "`No such file or directory` or `[: : integer expression expected`: either means "
-        f"a path it names is not in the fixture, so its counts are not counts: {run.stderr!r}")
+        "the shipped loop wrote to stderr against the fixture, so something in the block "
+        "itself failed — the shipped `|| echo 0` means a curated path absent from the "
+        "working tree gets here with 0 bytes and a REFUSE line on stdout, so read this as "
+        "a `cd`, a `git` or the token capture misbehaving, not as a missing curated path "
+        f"(parity of the file set is the parity node's job): {run.stderr!r}")
 
 
 # ---------------------------------------------------------------------------
