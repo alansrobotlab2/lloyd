@@ -1293,25 +1293,25 @@ READ_MAX_CLAUSES = 12
 CLAUSE_MAX_CHARS = 600
 
 
-def clean_clauses(values, *, limit: int = READ_MAX_CLAUSES) -> list[str]:
-    """Clauses as a bounded list of non-placeholder strings, `MAX_CLAUSES` on a
-    write; a verdict trailer or a row naming no demand (`names_a_demand`) is none."""
+def clean_clauses(values, *, limit: int = READ_MAX_CLAUSES, max_chars: int = CLAUSE_MAX_CHARS) -> list[str]:
+    """Clauses as a bounded list of non-placeholder strings, `MAX_CLAUSES` on a write; a
+    verdict trailer or a row naming no demand (`names_a_demand`) is none; `fit_clause` cuts."""
     out: list[str] = []
     for v in (values or []):
         s = "" if trailer_placeholder_row(str(v)) else acceptance_text(v)
         if s and names_a_demand(s) and s not in out:
-            out.append(s[:CLAUSE_MAX_CHARS])
+            out.append(fit_clause(s, max_chars)[0])
         if len(out) >= limit:
             break
-    return _strip_self_numbering(_join_wrapped_clause(out))
+    return _strip_self_numbering(_join_wrapped_clause(out, max_chars))
 
 
-def cap_new_clauses(values) -> tuple[list[str], list[str]]:
+def cap_new_clauses(values, *, max_chars: int = CLAUSE_MAX_CHARS) -> tuple[list[str], list[str]]:
     """`(clauses, dropped)` for a contract being written: cleaned, capped at
     `MAX_CLAUSES`, and the real clauses that fell past the cap — kept as text,
     because the prose ACCEPTANCE still states them and a count alone would
-    lose what they said."""
-    every = clean_clauses(values, limit=10_000)
+    lose what they said. `max_chars=0` caps the count and leaves length alone."""
+    every = clean_clauses(values, limit=10_000, max_chars=max_chars)
     return every[:MAX_CLAUSES], every[MAX_CLAUSES:]
 
 
@@ -1838,7 +1838,7 @@ def _strip_self_numbering(entries: list[str]) -> list[str]:
     return seen
 
 
-def _join_wrapped_clause(entries: list[str]) -> list[str]:
+def _join_wrapped_clause(entries: list[str], max_chars: int = CLAUSE_MAX_CHARS) -> list[str]:
     """Join back the row that one wrapped clause was stored as, so a contract
     has as many rows as it has clauses (#3098).
 
@@ -1870,9 +1870,9 @@ def _join_wrapped_clause(entries: list[str]) -> list[str]:
     pins each.
 
     Runs before `_strip_self_numbering`, so the joined list is fully and
-    correctly numbered and its enumerators then strip as one list; and it runs
-    under `CLAUSE_MAX_CHARS`, which caps a CLAUSE — two halves of one clause
-    share the cap exactly as one long clause would.
+    correctly numbered and its enumerators then strip as one list; and the join is
+    fitted to `CLAUSE_MAX_CHARS` by `fit_clause`, which caps a CLAUSE — two halves
+    of one clause share the cap exactly as one long clause would (#5120).
     """
     if len(entries) < 2:
         return entries
@@ -1886,7 +1886,7 @@ def _join_wrapped_clause(entries: list[str]) -> list[str]:
     k = orphans[0]
     joined = list(entries)
     tail = joined.pop(k)
-    joined[k - 1] = f"{joined[k - 1]} {tail}"[:CLAUSE_MAX_CHARS]
+    joined[k - 1], _ = fit_clause(f"{joined[k - 1]} {tail}", max_chars)
     return joined
 
 
@@ -2146,9 +2146,9 @@ def amend_clause(item_id: int, clause: int, text: str, reason: str, *,
                  round_id: str, ledger: Path | None = None) -> dict:
     """Replace one acceptance clause the review rung judged unsatisfiable.
 
-    Refuses (ValueError) for a clause no admitted review marked `unsatisfiable`, an
-    index off the list, empty text or reason, or a clause already amended and
-    awaiting ratification. Returns the amendment record, state `pending`.
+    Refuses (ValueError) for a clause no admitted review marked `unsatisfiable`, an index off the
+    list, empty text or reason, a clause already amended and awaiting ratification, or a text over
+    `CLAUSE_MAX_CHARS` (`clause_within_cap` refuses by name, #5120). Returns the record, state `pending`.
 
     The second door decides from the STORED TEXT: a stored row that is nothing but a
     placeholder sentinel word (`clause_is_placeholder`) states no condition any diff
@@ -2176,7 +2176,7 @@ def amend_clause(item_id: int, clause: int, text: str, reason: str, *,
         raise ValueError(f"no backlog item #{item_id} on disk")
     raw = path.read_text(encoding="utf-8")
     fm, body = _split_frontmatter(raw)
-    clauses = clean_clauses(fm.get("acceptance_clauses") or [])
+    clauses = clean_clauses(stored_clauses := clauses_uncapped(fm.get("acceptance_clauses") or []))
     seeded_from = ""
     if not clauses:
         if _unparsed_guard(path, raw, fm, "amend_clause"):
@@ -2199,8 +2199,8 @@ def amend_clause(item_id: int, clause: int, text: str, reason: str, *,
         raise ValueError(f"clause must be an integer, got {clause!r}")
     if not 1 <= idx <= len(clauses):
         raise ValueError(f"clause {idx} is off the list (item #{item_id} has {len(clauses)})")
-    text = " ".join(str(text or "").split())[:CLAUSE_MAX_CHARS]
-    reason = " ".join(str(reason or "").split())[:CLAUSE_MAX_CHARS]
+    text = clause_within_cap(" ".join(str(text or "").split()), idx)
+    reason, reason_dropped = fit_clause(" ".join(str(reason or "").split()))
     if not text or not reason:
         raise ValueError("both the amended clause text and a reason are required")
     review = last_graded_review(ledger, round_id)
@@ -2247,7 +2247,7 @@ def amend_clause(item_id: int, clause: int, text: str, reason: str, *,
     stamp = now_stamp()
     old = clauses[idx - 1]
     clauses[idx - 1] = text
-    fm["acceptance_clauses"] = clauses
+    store_amended_contract(fm, clean_clauses(clauses), stored_clauses, idx, text)
     own = verdicts.get(idx)
     basis = (
         f"round {prior_rid}, whose branch this round resumed, judged it unsatisfiable "
@@ -2256,8 +2256,8 @@ def amend_clause(item_id: int, clause: int, text: str, reason: str, *,
         ("review judged it unsatisfiable" if own == "unsatisfiable"
          else f"its stored text was the placeholder sentinel {old!r}, which states no "
               f"condition any diff can satisfy"))
-    rec = {"clause": idx, "was": old, "now": text, "reason": reason,
-           "round_id": str(round_id), "at": stamp, "state": "pending", "basis": basis}
+    rec = {"clause": idx, "was": old, "now": text, "reason": reason, "round_id": str(round_id),
+           "at": stamp, "state": "pending", "basis": basis, **char_drop_field(REASON_CHARS_DROPPED, reason_dropped)}
     fm[AMENDMENTS_KEY] = list(fm.get(AMENDMENTS_KEY) or []) + [rec]
     log = list(fm.get("activity_log") or [])
     log.append(f"**{stamp}** — automod round {round_id} amended clause {idx} ({basis}; awaiting "
@@ -2313,13 +2313,13 @@ def settle_amendments(item_id: int, round_id: str, *, ratified: bool,
 _LETTERED = re.compile(r"\(([a-h]|\d{1,2})\)\s+")
 
 
-def split_inline_lettered(text: str) -> list[str]:
+def split_inline_lettered(text: str, *, max_chars: int = CLAUSE_MAX_CHARS) -> list[str]:
     """`(a) … ; (b) … ; (c) …` written as one paragraph, into clauses.
 
     Eleven of the first forty confirmed acceptances enumerated sub-clauses
     inline this way — #544's `(a)`–`(e)` among them — before a clauses field
-    existed. Fewer than two markers is prose, not a list, and comes back
-    empty so the caller keeps the whole text as one clause.
+    existed. Fewer than two markers is prose, not a list. `max_chars=0` splits
+    without shortening, for a caller that shortens the rows itself (#5120).
     """
     marks = list(_LETTERED.finditer(str(text or "")))
     if len(marks) < 2:
@@ -2331,7 +2331,7 @@ def split_inline_lettered(text: str) -> list[str]:
         seg = re.sub(r"\s+(and|plus)$", "", seg)
         if seg:
             parts.append(seg)
-    return clean_clauses(parts)
+    return clean_clauses(parts, max_chars=max_chars)
 
 
 @dataclass
@@ -8078,7 +8078,7 @@ def record_verdict(item: Item, verdict: str, evidence: str, *,
             # Into the implement pool. Before 2026-09-09 a confirmed item
             # stayed wherever it was, and #353 landed while still `draft`.
             fm["status"] = IMPLEMENT_POOL_STATUS
-    clauses, past_cap = cap_new_clauses(acceptance_clauses)
+    clauses, past_cap = cap_new_clauses(acceptance_clauses := clauses_uncapped(acceptance_clauses))
     past_cap = list(dropped_clauses) + past_cap
     # #4953: a confirmed contract of nothing but sentinel words is no contract, and
     # it is the kind no round can pass. `clean_clauses` already refuses `none` and
@@ -8107,7 +8107,7 @@ def record_verdict(item: Item, verdict: str, evidence: str, *,
                     f"placeholder sentinel {sentinel!r}: the verdict's ACCEPTANCE states no "
                     f"demand to record in its place, so nothing on disk would be gradeable. "
                     f"Record the acceptance in prose, or return a verdict that does not confirm.")
-            clauses, prose_dropped = cap_new_clauses(split_inline_lettered(prose) or [prose])
+            clauses, prose_dropped = cap_new_clauses(acceptance_clauses := split_inline_lettered(prose, max_chars=0) or [prose])
             past_cap = list(past_cap) + prose_dropped
     # #2289: the witness demands this verdict generates, which go to the owed list
     # rather than the graded contract. A list because #2382 put a second demand on the
@@ -8164,7 +8164,7 @@ def record_verdict(item: Item, verdict: str, evidence: str, *,
         # On the item, not only in the ledger: the review rung reads the
         # contract from disk, and a human editing the clauses here is editing
         # what the grader holds the next round to.
-        fm["acceptance_clauses"] = clauses
+        store_contract(fm, clauses, acceptance_clauses)
     if verdict == "confirmed" and human:
         # What a person must do before this is done. Kept apart from the
         # clauses so no round is asked to fake an audit (#578's clause 5).
@@ -8385,8 +8385,8 @@ def record_group_verdict(cluster: dict, members: list[Item], verdicts: dict[int,
                          + (f" — {evidence}" if evidence else ""))
             counts["kept"] += 1
     if umbrella is not None and fold_ids:
-        clauses, dropped = cap_new_clauses(umbrella_fields.get("acceptance_clauses") or ())
-        dropped = list(umbrella_fields.get("clauses_dropped_text") or []) + dropped
+        clauses, dropped, raw_clauses, inherited = umbrella_contract(umbrella_fields)
+        # The raw list goes down to `record_verdict`; the capped copy stays with the event.
         # The same guard the single-item writer applies (#3988), on the clauses this
         # call is about to record. A guard on one of the two `confirmed_verdicts`
         # writers is no guard at all: an umbrella is a confirmed row like any other, and
@@ -8396,7 +8396,7 @@ def record_group_verdict(cluster: dict, members: list[Item], verdicts: dict[int,
         record_verdict(umbrella, "confirmed", str(umbrella_fields.get("evidence") or ""),
                        check=str(umbrella_fields.get("check") or ""),
                        acceptance=str(umbrella_fields.get("acceptance") or ""),
-                       acceptance_clauses=clauses, dropped_clauses=dropped, hold=hold,
+                       acceptance_clauses=raw_clauses, dropped_clauses=inherited, hold=hold,
                        surface_note=surface_note)
         update_frontmatter(umbrella.path, {"members": sorted(fold_ids)}, add_tags=("umbrella",))
         S.append_event({"event": "backlog_triage", "item_id": umbrella.id, "verdict": "confirmed",
@@ -8408,7 +8408,7 @@ def record_group_verdict(cluster: dict, members: list[Item], verdicts: dict[int,
                         "check": str(umbrella_fields.get("check") or ""),
                         "evidence": str(umbrella_fields.get("evidence") or "")[:1000],
                         "acceptance": str(umbrella_fields.get("acceptance") or ""),
-                        "acceptance_clauses": clauses, "spawned": [], "closed": False,
+                        "acceptance_clauses": clauses, **char_drop_field(CLAUSE_CHARS_DROPPED_KEY, sum(clause_char_drops(raw_clauses, clauses).values())), "spawned": [], "closed": False,
                         "umbrella": True, "members": sorted(fold_ids), "group_cluster": cid,
                         "session_id": session_id, "verdict_source": (extra or {}).get("verdict_source", "structured")},
                        path=_ledger_or(extra))
@@ -9540,3 +9540,238 @@ def _paths_to_judge(text: str, *, split_arrow: bool = True) -> list[str]:
     found = [re.sub(r":\d[\d\-,:]*$", "", t.strip("`'\"()[],;:")).rstrip(".")
              for t in _PATH_TOKEN.findall(_PLACEHOLDER_SEGMENT.sub("x", source))]
     return [t for t in found if t]
+
+# --------------------------------------------------------------------------- #
+# The clause cap, and what a clause has to keep when it does not fit (#5120).
+# --------------------------------------------------------------------------- #
+
+#: The tail a shortened clause has to keep. The triage prompts state the
+#: convention (`End each clause with the test file that pins it`), so the file that
+#: pins a clause sits at the END of its text, introduced by a dash — and
+#: `review.py` downgrades a `met` whose recorded node id is missing to `partial`
+#: mechanically, which is the same tail arriving at the grader by the other route.
+#: A plain slice therefore removed exactly the half the review rung reads, silently
+#: (#5113's clause 3 stored at 600 characters ending `…rather than this r`).
+#: A vault-surface clause names a vault path in the same position, so both shapes
+#: are what gets kept.
+#:
+#: The dash is optional, and what makes the rule specific is the ANCHOR: the path
+#: has to be at the END of the clause, because that is the only position the
+#: convention puts the pointer in. A path mid-sentence is data the clause lists,
+#: not the tail it is closed with — so a red-tree node list (`these named nodes
+#: must pass: tests/a.py::t1, tests/b.py::t2`) keeps its last node id, which is
+#: the run the cap would otherwise take, and nothing earlier is mistaken for it.
+CLAUSE_POINTER_RX = re.compile(
+    r"\s+[—–-]?\s*"
+    r"(?:(?:[~$]?[A-Za-z0-9_.\-]*[/\\])+[A-Za-z0-9_.\-]+|\b[A-Za-z0-9_\-]+)"
+    r"\.[A-Za-z]{1,8}"
+    r"(?:::[^\s,;]+)?"
+    # The closers a clause can be WRAPPED in, not only the ones a sentence ends
+    # with: the vault and the triage prose write a pointer as `— (see tests/x.py)`,
+    # `— `tests/x.py`` or `— "tests/x.py"`, and a bracket outside this class makes
+    # the ANCHOR fail, so the fit drops the path — the exact loss this cap exists
+    # to avoid. None of these characters can end a real path on this box. A node
+    # pointer (`…::the-node-name)`) already survives by a different route: the
+    # node-id group above swallows the `)` into the run it protects.
+    r"[.,;:)\]}\"'`»]*\s*$"
+)
+
+#: The front matter key that carries the character cuts, named after the count
+#: cap's `clauses_dropped`: that field says whole clauses left the contract, this
+#: one says a clause that stayed was shortened. It goes on the ITEM, beside the
+#: clauses themselves, because that is the row the review rung reads.
+CLAUSE_CHARS_DROPPED_KEY = "clause_chars_dropped"
+
+#: The same mark inside one amendment record, for the reason the amendment
+#: stores: an over-cap reason is shortened rather than refused, because no grader
+#: is graded against it — but a shortened reason is still a shortened text.
+REASON_CHARS_DROPPED = "reason_chars_dropped"
+
+
+def clause_pointer(text) -> str:
+    """The trailing pointer of a clause — the file the review rung grades against — or "".
+
+    The dash is optional (a clause may end `… pinned by tests/x.py`), the path may be
+    `~/`- or `/`-rooted, relative, or a bare module name, and the suffix is any short
+    extension, so a clause ending `5120-research-ledger.jsonl` keeps its tail the
+    way `tests/test_vllm_doc_claims.py` does. What it must NOT match is the unfilled template
+    the prompts quote: `— tests/<file>.py` carries an angle bracket no path does, and a
+    slice is exactly as blind to that instruction as to prose.
+    """
+    m = CLAUSE_POINTER_RX.search(str(text or ""))
+    return m.group(0) if m else ""
+
+
+def fit_clause(text, max_chars: int = CLAUSE_MAX_CHARS) -> tuple[str, int]:
+    """`(stored_text, chars_dropped)`: `text` brought within `max_chars` the way
+    the clause contract needs brought — its trailing pointer survives.
+
+    A clause that already fits comes back byte-identical with 0 dropped, so every
+    call site that was a no-op slice stays exactly as it was. An over-cap clause
+    with no pointer is cut at the same byte as the plain end-slice it replaces
+    (same text, same length). The ONE behaviour that changes is the one #5120
+    names: where a pointer was there to be found, the same number of characters
+    comes off the head instead of off the tail, so the result still ends at the
+    cap and still names the test file the review rung grades against.
+
+    `max_chars=0` lifts the cap entirely, which is how an uncapped twin of a
+    clause list is obtained so the cut can be measured against it.
+    """
+    s = str(text or "")
+    if not max_chars or len(s) <= max_chars:
+        return s, 0
+    pointer = clause_pointer(s)
+    if pointer and len(pointer) < max_chars:
+        # The cut lands inside the head, where `acceptance_text` has already run
+        # every space run down to one, so a trailing space here would store a
+        # double space in front of the pointer's own. The dropped count is the
+        # store's own shortfall, not the cap's, so the mark is the number of
+        # characters that really are no longer in the clause.
+        stored = s[:max_chars - len(pointer)].rstrip(" ") + pointer
+        return stored, len(s) - len(stored)
+    return s[:max_chars], len(s) - max_chars
+
+
+def clause_overflow(idx: int, given: int, limit: int = CLAUSE_MAX_CHARS) -> str:
+    """The refusal an over-cap clause amendment gets, at every amendment writer.
+
+    Amending is refused by name rather than sliced because the amendment route
+    writes the text a LATER review must ratify: the tail a slice would take is the
+    pointer, so the slice did not merely shorten the clause, it made the clause
+    ungradeable and recorded nothing. The message carries the three numbers a
+    caller needs to fix it — which clause, how long it came in at, what the limit
+    is — in the shape `test_an_overlong_verdict_is_capped_and_says_how_much`
+    established for the count cap.
+    """
+    return (f"clause {idx} text is {given} characters, over the CLAUSE_MAX_CHARS limit of "
+            f"{limit}; shorten it — keeping its trailing `— tests/<file>.py` (or vault-path) "
+            f"pointer — and amend again")
+
+
+def clause_within_cap(text: str, idx: int) -> str:
+    """`text` for an amended clause, or the `clause_overflow` refusal.
+
+    The amend writers refuse rather than fit: an amendment is stored as the text
+    the NEXT review ratifies, so a cut here is a clause nobody can grade, and a
+    caller that gets a refusal can re-word instead of discovering the loss two
+    rounds later. `clean_clauses` fits instead of refusing because it also runs on
+    the READ path — a clause already stored whole above the cap must still reach
+    the grader naming its file, not raise on the way there.
+    """
+    if len(text) > CLAUSE_MAX_CHARS:
+        raise ValueError(clause_overflow(idx, len(text)))
+    return text
+
+
+def clauses_uncapped(values) -> list[str]:
+    """The clause list `clean_clauses` would produce with the character cap
+    lifted — the twin the cut is measured against at the store.
+
+    `record_verdict` rebinds its `acceptance_clauses` to this at the cap call, so
+    the same list that was capped for storage is still in hand, whole, at the line
+    that writes the row: the stored bytes are what a clause became, and this is
+    what it was, which is the only pair that says how much was lost."""
+    return clean_clauses(values, limit=10_000, max_chars=0)
+
+
+def char_drop_field(key: str, dropped: int) -> dict:
+    """`{key: dropped}` when something was dropped, `{}` when it was not — so a
+    caller spreads it into a row and an uncut row keeps no mark."""
+    return {key: dropped} if dropped else {}
+
+
+def clause_char_drops(values, stored) -> dict[int, int]:
+    """Characters the cap removed from each stored clause, keyed by 1-based
+    position in `stored` — the mark saying a clause was cut, beside the count
+    cap's `clauses_dropped`.
+
+    Measured against the SAME list cleaned with the character cap lifted
+    (`clauses_uncapped`) and matched by running the same `fit_clause` over that
+    uncapped twin, so a numbering strip, a wrapped-clause join, the count cap or
+    the post-landing split can renumber the list between the cut and the store
+    without losing the mark. A stored clause with no over-cap twin is no cut and
+    is not recorded, and a clause the COUNT cap dropped is recorded by
+    `clauses_dropped`, not here.
+    """
+    whole = clauses_uncapped(values)
+    drops: dict[int, int] = {}
+    for i, t in enumerate(stored or [], 1):
+        for w in whole:
+            fitted, dropped = fit_clause(w)
+            if dropped and fitted == t:
+                drops[i] = dropped
+                break
+    return drops
+
+
+def store_contract(fm: dict, clauses, uncapped) -> None:
+    """Put the graded contract in an item's front matter, and mark the cuts.
+
+    Every clause the character cap shortened gets its lost length in
+    `clause_chars_dropped`, keyed by the stored position the review grades, so no
+    clause reaches a grader cut with nothing saying so. Keyed by the STORED
+    position because a clause the count cap dropped, or a post-landing split, can
+    move the rest down the list between the cut and this line — and `clauses`, not
+    the caller's raw input, is what a byte of the contract is.
+    """
+    fm["acceptance_clauses"] = clauses
+    drops = clause_char_drops(uncapped, clauses)
+    if drops:
+        # String keys, on purpose: the ledger row this mark also goes on is JSONL,
+        # where a key is ALWAYS a string, while YAML hands an int key back as an
+        # int. Normalising here means one spelling for a reader of either file,
+        # instead of a grader comparing ints against a string it never matches.
+        fm[CLAUSE_CHARS_DROPPED_KEY] = clause_drop_map(drops)
+
+
+def store_amended_contract(fm: dict, clauses, stored, idx: int, text: str) -> None:
+    """Store a just-amended contract, and mark the cut the READ path made on a clause
+    this call never touched.
+
+    `amend_clause` therefore reads the stored list twice, once uncapped, because
+    three contracts in `~/obsidian/backlog` hold a clause stored whole above the cap
+    (at 725, 1082 and 1935 characters): read through `clean_clauses` — the same
+    reader `acceptance_clauses_of` hands the review rung — such a clause was fitted
+    right there and written back shorter by a call that was asked to amend a
+    DIFFERENT clause, with no figure anywhere saying so. The twin is the stored list
+    as it came in with this call's new text substituted, so an untouched over-cap
+    clause is measured against what it was rather than against its own shortened
+    copy. The seeded case (front matter with no clauses, so an empty `stored`) marks
+    nothing: the cut there happened at verdict time, and the figure is on that row.
+    """
+    twin = list(stored) if len(stored) >= idx else []
+    if twin:
+        twin[idx - 1] = text
+    store_contract(fm, clauses, twin)
+
+
+def umbrella_contract(umbrella_fields: dict) -> tuple[list[str], list[str], list[str], list[str]]:
+    """`(capped, dropped_text, raw, inherited)` for an umbrella's folded contract.
+
+    The raw list has to be what reaches `record_verdict`: that writer measures a
+    character cut against the list IT is handed, so a caller that caps first and
+    passes the result reports a cut of zero — the umbrella's clause loses its tail to
+    THIS cap and its row reads as never cut. The capped copy stays with the
+    `backlog_triage` event instead, which is the row `acceptance_clauses_of` reads as
+    a contract when the item's front matter has none, so the ledger copy keeps the
+    count bound it had before this helper existed (#5120 clause 4).
+    """
+    raw = list(umbrella_fields.get("acceptance_clauses") or ())
+    inherited = list(umbrella_fields.get("clauses_dropped_text") or [])
+    capped, dropped = cap_new_clauses(raw)
+    return capped, inherited + dropped, raw, inherited
+
+
+def clause_drop_map(drops) -> dict:
+    """`drops` in the ONE spelling a character cut is stored under: clause position as a
+    STRING key, count as an int.
+
+    `clause_char_drops` keys by int because that is what a loop over `stored` hands it,
+    but the mark reaches two media with different key rules — YAML hands an int key back
+    as an int, JSONL can only ever hold a string — so a writer that puts the raw map on a
+    row leaves a reader of the item file comparing `1` against `"1"` and never matching,
+    which is how `red_tree.py`'s merge route shipped an ungradeable mark while its create
+    route, going through `store_contract`, did not (#5120 clause 4). Every writer that
+    puts the map on a row calls THIS, so a new one cannot choose the other spelling.
+    """
+    return {str(k): int(v) for k, v in (drops or {}).items()}

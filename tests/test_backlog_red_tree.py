@@ -102,6 +102,61 @@ def test_a_red_tree_is_filed_once_high_and_confirmed(isolated, repo):
     assert len(B.open_red_tree_items()) == 1 and len(_events("red_tree_filed")) == 1
 
 
+def test_a_node_list_cut_by_the_character_cap_says_so(isolated, repo):
+    """#5120. A red-tree clause's tail IS its node list, and the slice
+    `_red_tree_clauses` applied had no care for that end: on a long list the
+    clause stored named the first nodes and stopped mid-name. The bytes are the
+    same ones that slice produced — these clauses carry no `— tests/<file>.py`
+    pointer, so `fit_clause` trims the same end — and what changed is that the cut
+    is now marked on the item, the way the count cap marks `clauses_dropped`."""
+    r, c = repo
+    # The node id names a file IN THIS TREE: a fixture is data, but a
+    # `file.py::test_node` string naming a file no reader can open is the exact shape
+    # #5120 clause 5 refuses to create. The figure below is then DERIVED from the
+    # builder rather than copied in, because a red-tree clause carries the group's file
+    # path and so its length — and therefore the cut — moves with that name.
+    nodes = [f"tests/test_backlog_red_tree.py::test_{'a' * 55}{i}"
+             for i in range(9)]
+    raw = B._red_tree_clauses(nodes)[0]
+    assert len(raw) > B.CLAUSE_MAX_CHARS, len(raw)
+    res = B.file_red_tree_item(c["c1"], nodes, "SM_A", [], live_root=r)
+    fm = _fm(B.item_by_id(res["item_id"]))
+    clause = fm["acceptance_clauses"][0]
+    assert clause == raw[:B.CLAUSE_MAX_CHARS], "the stored bytes are not the old slice"
+    assert len(clause) == B.CLAUSE_MAX_CHARS == 600, len(clause)
+    # The mark's key is a STRING clause index, the one spelling `store_contract`
+    # normalises to: the same figure goes on a YAML item file, where a key reads
+    # back as an int, and on a JSONL ledger row, where a key is always a string.
+    assert fm["clause_chars_dropped"] == {"1": len(raw) - B.CLAUSE_MAX_CHARS}, \
+        fm.get("clause_chars_dropped")
+
+
+def test_a_merged_node_list_cut_by_the_cap_marks_it_in_the_one_key_spelling(isolated, repo):
+    """#5120 clause 4, on the red-tree route that does NOT go through `store_contract`.
+
+    A merge patches the item's front matter with `update_frontmatter` directly, so it
+    spelled `clause_chars_dropped` straight from `clause_char_drops`' int-keyed dict while
+    the create route, which reaches the same field through `record_verdict`, normalised the
+    keys to strings. One field then read `2: 87` on a merged item and `"2": 87` on a
+    created one, and the JSONL row that carries the same figure can only ever hold the
+    string form — so the mark a grader matches against a clause position silently missed on
+    exactly the items whose clause list grew past the cap by being merged."""
+    r, c = repo
+    created = B.file_red_tree_item(c["c1"], [RED], "SM_A", [], live_root=r)
+    # The long group's file sorts AFTER the one already on the item, so the cut clause
+    # lands at stored position 2 rather than 1 and an int key is unmistakable.
+    long_nodes = [f"tests/test_vllm_doc_claims.py::test_{'a' * 55}{i}" for i in range(9)]
+    res = B.file_red_tree_item(c["c1"], [RED, *long_nodes], "SM_B", [], live_root=r)
+    assert res == {"item_id": created["item_id"], "action": "merged"}
+    raw = B._red_tree_clauses(sorted({RED, *long_nodes}))
+    assert len(raw[1]) > B.CLAUSE_MAX_CHARS, len(raw[1])
+    cuts = _fm(B.item_by_id(res["item_id"]))["clause_chars_dropped"]
+    # The long file's clause is the SECOND stored clause, so an int key here is a key no
+    # reader of the JSONL spelling can match — which is what this node exists to catch.
+    assert cuts == {"2": len(raw[1]) - B.CLAUSE_MAX_CHARS}, cuts
+    assert [k for k in cuts if not isinstance(k, str)] == [], cuts
+
+
 def test_the_next_round_takes_it_first(isolated, repo):
     r, c = repo
     write_item(isolated, 10, days_old=300)

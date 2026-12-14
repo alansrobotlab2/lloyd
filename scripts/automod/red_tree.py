@@ -28,7 +28,17 @@ def _red_tree_file(node: str) -> str:
 def _red_tree_clauses(nodes: list[str]) -> list[str]:
     """One clause per failing file, then the no-escape clause — at most
     `MAX_CLAUSES` in all, the files past the budget folded into the last file
-    clause so every node stays in the contract."""
+    clause so every node stays in the contract.
+
+    Returned uncapped by `CLAUSE_MAX_CHARS`. Both callers run the list through
+    `cap_new_clauses` → `clean_clauses`, which applies the character cap itself,
+    and the second cap here was the silent one: it cut the END off a clause whose
+    end IS the node list, so the stored clause named the first nodes and dropped
+    the later ones with nothing recording that a list had been cut (#5120). The
+    stored bytes are what that slice produced — a clause like this carries no
+    `— tests/<file>.py` pointer, so `fit_clause` trims the same end — and what
+    changes is that the uncapped text reaches `record_verdict`, which now marks
+    the cut on the item instead of hiding it."""
     by_file: dict[str, list[str]] = {}
     for n in sorted(set(nodes)):
         by_file.setdefault(B._red_tree_file(n), []).append(n)
@@ -47,7 +57,7 @@ def _red_tree_clauses(nodes: list[str]) -> list[str]:
         out.append(f'`pytest -m "{B._RED_TREE_MARK_EXPR}" {" ".join(rest)}` exits 0; '
                    f"{sum(len(by_file[f]) for f in rest)} node(s) failed across these files")
     out.append(B._RED_TREE_NO_ESCAPE)
-    return [c[:B.CLAUSE_MAX_CHARS] for c in out]
+    return out
 
 
 def _red_tree_body(base: str, nodes: list[str], round_id: str) -> str:
@@ -183,9 +193,18 @@ def file_red_tree_item(base: str, node_ids, round_id: str, changed_paths=(), *,
             union = sorted(set(old_nodes) | set(nodes))
             action = "merged"
             new_base = old_base or base
-        clauses, _dropped = B.cap_new_clauses(B._red_tree_clauses(union))
-        B.update_frontmatter(item.path, {"red_tree_base": new_base, "red_tree_nodes": union,
-                                       "acceptance_clauses": clauses},
+        raw = B._red_tree_clauses(union)
+        clauses, _dropped = B.cap_new_clauses(raw)
+        # The count cap's leftovers go to `_dropped`; the character cap's go on the
+        # item the same way `record_verdict` puts them there, because this write
+        # bypasses that function and a clause cut with no mark beside it is the
+        # state #5120 was filed for.
+        patch = {"red_tree_base": new_base, "red_tree_nodes": union,
+                 "acceptance_clauses": clauses}
+        drops = B.clause_char_drops(raw, clauses)
+        if drops:
+            patch[B.CLAUSE_CHARS_DROPPED_KEY] = B.clause_drop_map(drops)
+        B.update_frontmatter(item.path, patch,
                            activity=(f"red tree {action} by round {round_id}: base "
                                      f"{new_base[:12]}, {len(union)} failing node(s)"))
         _event(item.id, action, union)
@@ -214,18 +233,22 @@ def file_red_tree_item(base: str, node_ids, round_id: str, changed_paths=(), *,
     B.update_frontmatter(item.path, {"red_tree_base": base, "red_tree_nodes": nodes,
                                    "red_tree_round": round_id})
     item = B.load_item(item.path) or item
-    clauses, dropped = B.cap_new_clauses(B._red_tree_clauses(nodes))
+    raw = B._red_tree_clauses(nodes)
+    clauses, dropped = B.cap_new_clauses(raw)
+    char_drops = B.clause_char_drops(raw, clauses)
     acceptance = (f"Every test listed on the item passes at live HEAD under the gate's "
                   f"selection (-m \"{B._RED_TREE_MARK_EXPR}\"), with no test skipped, xfailed, "
                   f"deleted or excluded to get there.")
     evidence = (f"filed by the gate: round {round_id}'s `tests` rung reproduced "
                 f"{len(nodes)} failure(s) at base {base[:12]} with its diff absent")
     B.record_verdict(item, "confirmed", evidence, acceptance=acceptance,
-                   acceptance_clauses=clauses, dropped_clauses=dropped)
+                   acceptance_clauses=raw, dropped_clauses=dropped)
     S.append_event({"event": "backlog_triage", "item_id": item.id, "verdict": "confirmed",
                     "held": False, "surface": "code", "check": "",
                     "evidence": evidence, "acceptance": acceptance,
                     "acceptance_clauses": clauses, "clauses_dropped": len(dropped),
+                    **({B.CLAUSE_CHARS_DROPPED_KEY: B.clause_drop_map(char_drops)}
+                       if char_drops else {}),
                     "spawned": [], "closed": False, "auto": True, "red_tree": True,
                     "round_id": round_id, "verdict_source": "gate"}, path=ledger)
     _event(item.id, "created", nodes)

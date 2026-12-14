@@ -1300,3 +1300,506 @@ def test_the_fixture_sweep_is_not_neutered():
         assert not B.names_a_demand(row), f"{row!r} is exempt but no longer refused: {why}"
         assert (node, row) in corpus, (
             f"{row!r} is no longer a fixture row of {node}; drop its exemption: {why}")
+
+
+# --------------------------------------------------------------------------- #
+# The character cap cut the wrong end of a clause (#5120)
+#
+# `CLAUSE_MAX_CHARS` was applied as a bare end-slice at five sites, so an over-cap
+# clause lost its TAIL — and by the convention the triage prompts state and
+# `test_both_prompts_ask_each_clause_for_the_test_file_that_pins_it` enforces, the
+# tail IS the test file the review rung grades against. `review.py` then downgrades
+# a `met` carrying no `test_node_id` to `partial` mechanically, so the slice did not
+# merely shorten a clause, it made it ungradeable — and nothing recorded that a cut
+# had happened. Measured on the live board when the item was filed: #5113's clause 3
+# stored at exactly 600 characters ending `…rather than this r` (mid-word, naming no
+# node), and 111 clauses vault-wide sitting at exactly 600, 109 of them naming no
+# file.
+# --------------------------------------------------------------------------- #
+
+DEMAND = "Gate must print verdict in run report"
+POINTER = "— tests/test_clause_budget.py"
+
+
+def _padded(words: int, pointer: str = "") -> str:
+    """`DEMAND`, `words` filler words, then `pointer` — single-spaced, so the
+    length asserted here is still the length after `acceptance_text`'s whitespace
+    normalising and after `amend_clause`'s own `" ".join(split())`."""
+    parts = [DEMAND] + ["detail"] * words
+    if pointer:
+        parts.append(pointer)
+    return " ".join(parts)
+
+
+def _demand(i: int) -> str:
+    return f"behaviour {i} is pinned by a test"
+
+
+def _amendable(prior_rid, new_rid, item_id, clause):
+    """The ledger rows that authorise amending one clause mid-round — the finished
+    implement run, the admitted review that graded that clause `unsatisfiable`, and
+    the resumed round carrying the instruction — the same authorisation
+    `test_the_amended_text_is_what_lands_in_the_front_matter` builds by hand, minus
+    its refusals."""
+    S.append_event({"event": "backlog_implement", "item_id": item_id, "phase": "finished",
+                    "round_id": prior_rid, "stop_reason": "stop", "num_turns": 5,
+                    "tail": f"the review marked clause {clause} unsatisfiable"},
+                   path=S.LEDGER_PATH)
+    S.append_event({"event": "review", "round_id": prior_rid, "item_id": item_id,
+                    "ok": False, "blocking": True, "kind": "retry", "premise": "sound",
+                    "attempt": 1, "head": "h" * 40, "findings": "f",
+                    "clauses": [{"clause": clause, "verdict": "unsatisfiable"}]},
+                   path=S.LEDGER_PATH)
+    S.append_event({"event": "backlog_implement", "item_id": item_id, "phase": "finished",
+                    "round_id": new_rid, "stop_reason": "stop", "num_turns": 1},
+                   path=S.LEDGER_PATH)
+    S.append_event({"event": "round_start", "round_id": new_rid, "base": "b" * 40,
+                    "item_id": int(item_id), "from_branch": f"automod/{prior_rid}"},
+                   path=S.LEDGER_PATH)
+
+
+def _in_progress_item(isolated, n, rid, clauses):
+    """An item held by round `rid` with `clauses` as its contract, `id` in the
+    front matter because `amend_clause` resolves the item by it."""
+    return write_item(isolated, n, extra={
+        "id": n, "status": "in_progress", "round_id": rid,
+        "acceptance_clauses": list(clauses)})
+
+
+def test_an_over_cap_clause_keeps_its_test_file_pointer_at_the_cap():
+    """The tail is what the grader reads, so the tail is what does not get cut."""
+    over = _padded(90, POINTER)                            # 697 characters
+    assert len(over) == 697 and len(over) > B.CLAUSE_MAX_CHARS, len(over)
+    got = B.clean_clauses([over], limit=B.MAX_CLAUSES)
+    assert len(got) == 1, got
+    # 599, not 600: the head cut lands one character short of a clean join, and the
+    # cap is a ceiling, not a target.
+    assert len(got[0]) == 599, len(got[0])
+    assert got[0].endswith("tests/test_clause_budget.py"), repr(got[0][-40:])
+    assert B.clause_pointer(got[0]), got[0]
+
+
+def test_a_clause_stored_whole_over_the_cap_still_names_its_file_when_read():
+    """Three live clauses are stored ABOVE the cap (#2228 c5 at 725 characters,
+    #2796 c1 at 1082, #2180 c5 at 1935), so they are shortened only at READ time —
+    and the read path is the grader's: the reviewer's clause list comes from
+    `scripts/automod/review.py`'s `clauses = B.acceptance_clauses_of(ev, fm)`. Named by
+    symbol and call text, not by number — this sentence used to cite `review.py:649` for
+    a call that sat at :650, which is the exact brittleness clause 5 exists to stop. A
+    write-side-only fix left those three clauses graded with no tail."""
+    over = _padded(150, POINTER)                           # 1117 characters
+    fm = {"acceptance_clauses": [over]}
+    got = B.acceptance_clauses_of(None, fm)
+    assert len(got) == 1 and len(got[0]) == 599, [len(x) for x in got]
+    assert got[0].endswith("tests/test_clause_budget.py"), repr(got[0][-40:])
+    assert fm["acceptance_clauses"][0] == over, "a read must not rewrite the row"
+
+
+def test_a_joined_clause_keeps_its_pointer_at_the_cap():
+    """The wrapped-clause join is the second slice site, and the pointer lives at
+    the end of the CONTINUATION row — precisely where an end-slice there removes
+    it. The join caps at `CLAUSE_MAX_CHARS` (600), and the enumerator strip that
+    follows takes the `1. ` off, leaving 597: shorter than the cap, pointer intact."""
+    joined = B.clean_clauses(["1. " + _padded(60), _padded(20, POINTER)],
+                             limit=B.MAX_CLAUSES)
+    assert len(joined) == 1, joined
+    assert len(joined[0]) == 597, len(joined[0])
+    assert joined[0].endswith("tests/test_clause_budget.py"), repr(joined[0][-40:])
+
+
+def test_a_clause_with_no_pointer_is_cut_at_the_same_byte_it_always_was():
+    """The tail-keeping trim is for clauses that HAVE a tail worth keeping. A
+    clause with none — a red-tree clause whose tail is a node list — must land on
+    the same bytes the bare end-slice produced, so this round changes no text that
+    never had a pointer to protect."""
+    over = _padded(90)                                     # no pointer at all
+    assert B.clause_pointer(over) == ""
+    assert B.clean_clauses([over], limit=B.MAX_CLAUSES) == [over[:B.CLAUSE_MAX_CHARS]]
+
+
+def test_a_clause_the_cap_shortens_on_the_way_in_records_the_characters_dropped(isolated):
+    """The count cap already says how much it lost (`clauses_dropped`); the
+    character cap said nothing at all. #5120's complaint is a cut with no mark
+    beside it — a stored clause that was shortened has to say by how much."""
+    over = _padded(90, POINTER)                            # 697 characters
+    p = write_item(isolated, 66201)
+    B.record_verdict(_board_item(66201), "confirmed", "measured", acceptance="a",
+                     acceptance_clauses=[over])
+    fm = _fm(p)
+    stored = fm["acceptance_clauses"][0]
+    assert len(stored) == 599, len(stored)
+    assert stored.endswith("tests/test_clause_budget.py"), repr(stored[-40:])
+    assert fm["clause_chars_dropped"] == {"1": 98}, fm.get("clause_chars_dropped")
+
+
+def test_a_clause_that_needed_no_cut_leaves_no_cut_mark(isolated):
+    """The mark is evidence, so it appears when and only when a clause was cut. A
+    contract carrying zeroes for clauses nobody trimmed teaches a reader to ignore
+    the field."""
+    p = write_item(isolated, 66202)
+    B.record_verdict(_board_item(66202), "confirmed", "measured", acceptance="a",
+                     acceptance_clauses=[_demand(1), _demand(2)])
+    fm = _fm(p)
+    assert len(fm["acceptance_clauses"]) == 2, fm["acceptance_clauses"]
+    assert "clause_chars_dropped" not in fm, fm.get("clause_chars_dropped")
+
+
+def test_the_count_cap_and_the_character_cap_report_separately(isolated):
+    """Two different losses, two different marks: the count cap drops WHOLE clauses
+    past `MAX_CLAUSES` and the triage row says how many (`clauses_dropped`); the
+    character cap shortens the clauses that STAYED and says how much, beside them.
+    So the char map has an entry for exactly the kept clause that was cut, and none
+    for the clause that left the contract whole."""
+    over = _padded(90, POINTER)
+    p = write_item(isolated, 66203)
+    B.record_verdict(_board_item(66203), "confirmed", "measured", acceptance="a",
+                     acceptance_clauses=[over] + [_demand(i) for i in range(2, 8)])
+    fm = _fm(p)
+    assert len(fm["acceptance_clauses"]) == B.MAX_CLAUSES == 6, fm["acceptance_clauses"]
+    assert fm["acceptance_clauses"][0].endswith("tests/test_clause_budget.py")
+    assert list(fm["clause_chars_dropped"]) == ["1"], fm["clause_chars_dropped"]
+    assert fm["clause_chars_dropped"]["1"] == 98, fm["clause_chars_dropped"]
+
+
+def test_an_over_cap_amendment_is_refused_by_name_and_changes_no_stored_clause(isolated):
+    """The amendment route writes the text a LATER review must ratify, so slicing
+    it was the worst of the five sites: the clause the next review ratifies arrived
+    with no node to tie its `met` to — #5113's `clause_amendments[0]`, `state:
+    pending`, ending `…rather than this r`. It is refused by name instead — which
+    clause, how long it came in at, what the limit is — and a refusal writes
+    nothing: the item's stored clauses and amendments are byte-identical after it."""
+    p = _in_progress_item(isolated, 66204, "SM_20261212_a",
+                          [_demand(i) for i in range(1, 5)])
+    _amendable("SM_20261212_p", "SM_20261212_a", 66204, 4)
+    raw = p.read_text()
+    over = _padded(120, POINTER)                           # 907 characters
+    assert len(over) > B.CLAUSE_MAX_CHARS, len(over)
+    with pytest.raises(ValueError) as exc:
+        B.amend_clause(66204, 4, over, "the review marked this clause unsatisfiable",
+                       round_id="SM_20261212_a")
+    msg = str(exc.value)
+    assert "clause 4" in msg, msg
+    assert "907" in msg, msg
+    assert "600" in msg and "CLAUSE_MAX_CHARS" in msg, msg
+    assert "pointer" in msg, msg
+    assert p.read_text() == raw, "a refused amendment must not touch the item"
+
+
+def test_the_amend_tool_reports_an_over_cap_clause_as_an_error(isolated, monkeypatch,
+                                                               tmp_path):
+    """The boundary this clause is answered across is the MCP tool: an implementer
+    mid-round calls `automod_amend_clause`, whose contract is a `{"error": ...}`
+    result for every ValueError — which is what carries the refusal's three numbers
+    (clause index, the length it was given, the limit) to the caller as an
+    instruction instead of a stack trace it cannot read."""
+    import yaml as _yaml
+    import agent_mcp.automod as AM
+    p = _in_progress_item(isolated, 66205, "SM_20261212_b",
+                          [_demand(i) for i in range(1, 5)])
+    _amendable("SM_20261212_q", "SM_20261212_b", 66205, 4)
+    rounds = tmp_path / "rounds" / "SM_20261212_b"
+    rounds.mkdir(parents=True)
+    (rounds / "run_spec.yaml").write_text(_yaml.dump(
+        {"item": {"id": 66205, "board": "lloyd", "path": str(p)}}), encoding="utf-8")
+    monkeypatch.setattr(S, "ROUNDS_DIR", tmp_path / "rounds")
+    out = AM._amend_clause("SM_20261212_b", 4, _padded(120, POINTER),
+                           "the review marked this clause unsatisfiable")
+    assert "error" in out, out
+    assert "clause 4" in out["error"] and "907" in out["error"], out
+    assert "600" in out["error"] and "CLAUSE_MAX_CHARS" in out["error"], out
+    fm = _fm(p)
+    assert list(fm["acceptance_clauses"]) == [_demand(i) for i in range(1, 5)], fm
+    assert "clause_amendments" not in fm, sorted(fm)
+
+
+def test_the_item_check_finds_a_pointer_on_every_clause_of_a_fresh_contract(isolated):
+    """#5120's own check, run the way the item runs it: parse the stored front
+    matter and ask, of each clause, whether the text after the LAST em dash names a
+    file. It printed `3 600 NO POINTER` and `4 597 NO POINTER` on #5113 because a
+    slice had taken the tail off; on a contract written after this fix every clause
+    that came in with a pointer keeps one, in whichever shape its surface uses —
+    `— tests/<file>.py` on the code surface, a vault path on the vault surface."""
+    code = _padded(90, POINTER)                                   # 697 characters
+    vault = _padded(90, "— knowledge/wake-word-audio.md")         # vault surface
+    assert B.clause_pointer(vault), vault
+    p = write_item(isolated, 66206)
+    B.record_verdict(_board_item(66206), "confirmed", "measured", acceptance="a",
+                     acceptance_clauses=[code, vault, _demand(1)])
+    fm = _fm(p)
+    clauses = fm["acceptance_clauses"]
+    assert all(len(c) <= B.CLAUSE_MAX_CHARS for c in clauses), [len(c) for c in clauses]
+    tails = [c.rsplit("\u2014", 1)[-1].strip() for c in clauses]
+    assert re.search(r"[\w./-]+\.py\b", tails[0]), repr(tails[0])
+    assert re.search(r"[\w./-]+\.md\b", tails[1]), repr(tails[1])
+    assert sorted(fm["clause_chars_dropped"]) == ["1", "2"], fm["clause_chars_dropped"]
+
+
+def test_a_sentinel_substituted_prose_clause_is_stored_within_the_cap_and_marked(isolated):
+    """#4953's substitution writes the prose ACCEPTANCE as the contract, so it is a
+    clause writer like any other. A lettered prose whose first row runs over the cap
+    must come out of it the same way a clause list does — the row that had a pointer
+    keeps it, the row that did not is cut where the plain slice always cut it, and the
+    number of characters the cap took is on the row. Stored whole above the cap
+    instead, the cut would happen only at read, which is the state #5120 was filed
+    for; stored sliced as before, the pointer would be gone."""
+    long_row, short_row = _padded(90, POINTER), "a node pins the refusal"
+    assert len(long_row) > B.CLAUSE_MAX_CHARS, len(long_row)
+    p = write_item(isolated, 66207)
+    B.record_verdict(_board_item(66207), "confirmed", "re-measured, unchanged",
+                     acceptance=f"(a) {long_row}; (b) {short_row}",
+                     acceptance_clauses=["PLACEHOLDER"])
+    fm = _fm(p)
+    stored = fm["acceptance_clauses"]
+    assert len(stored[0]) <= B.CLAUSE_MAX_CHARS, len(stored[0])
+    assert stored[0].endswith("tests/test_clause_budget.py"), repr(stored[0][-40:])
+    assert stored[1] == short_row, stored[1]
+    assert fm["clause_chars_dropped"] == {"1": len(long_row) - len(stored[0])}, \
+        fm["clause_chars_dropped"]
+
+
+def test_the_clause_helpers_are_defined_below_the_witness_block_the_prose_cites():
+    """Prose cites lines of `backlog.py` by ABSOLUTE number, and one grader
+    re-derives the line it grades from the source — so a helper inserted ABOVE the
+    witness block moves the line out from under that cite and reddens a node about
+    witnesses, not clauses. Two rounds of this item died exactly there. Everything
+    this change adds to the module therefore lives at its END, below
+    `_witness_within_size_bound`, the last construct any of those cites names.
+
+    The same rule holds INSIDE a function body, where no placement check on
+    module-level definitions can see it: the review of SM_20261213_234401 measured
+    +14 net lines above `load_item` at :2464, +22 at :8396 and +31 at :8408, every line
+    of it comment or argument wrap inside three functions, and that is what left ~15
+    cites into this file naming a different statement. So the cited lines below are
+    asserted to carry the construct each is cited for, which is only true while every
+    hunk this change lands above them stays line-count neutral."""
+    src = (Path(__file__).resolve().parents[1]
+           / "scripts" / "automod" / "backlog.py").read_text(encoding="utf-8")
+    lines = src.splitlines()
+
+    def _line(prefix: str) -> int:
+        hits = [i + 1 for i, s in enumerate(lines) if s.startswith(prefix)]
+        assert len(hits) == 1, (prefix, hits)
+        return hits[0]
+
+    floor = _line("def _witness_within_size_bound(")
+    for name in ("CLAUSE_POINTER_RX = ", "CLAUSE_CHARS_DROPPED_KEY = ",
+                 "REASON_CHARS_DROPPED = ", "def clause_pointer(", "def fit_clause(",
+                 "def clause_overflow(", "def clause_within_cap(", "def clauses_uncapped(",
+                 "def char_drop_field(", "def clause_char_drops(", "def store_contract(",
+                 "def store_amended_contract(", "def umbrella_contract("):
+        assert _line(name) > floor, f"{name} sits at or above the cited witness block"
+
+    # (cited line, the construct prose cites it for). These three are the witness block
+    # `app/harness/protected_paths.py` and `app/harness/denial_journal.py` name, and a
+    # node in `tests/test_architecture_coverage_doc_claims.py` re-reads all three by
+    # number. A drifted hunk moves one of these off its number, and the node that
+    # trusts the number cannot see it — only this can.
+    for line, needle in ((1397, "the two shapes that must not match"),
+                         (1426, "WITNESS_ARTIFACT_DIR = "),
+                         (1450, "WITNESS_MAX_BYTES = ")):
+        assert needle in lines[line - 1], (
+            f"backlog.py:{line} is {lines[line - 1][:70]!r}; the construct cited for it "
+            "has moved, so that cite now points at a different statement")
+
+
+# ── the shapes, and the two routes that still cut without a mark (#5120 c3, c4) ──
+#
+# The review of SM_20261213_161820 graded clause 3 UNMET on proof, not on behaviour: the
+# predicate admitted an em/en dash and a plain relative path, and the shapes the prompts
+# and the vault actually emit — ` - tests/x.py`, `pinned by tests/x.py`,
+# `~/obsidian/backlog/…jsonl` — were argued for in prose and pinned by nothing. Clause 4
+# was PARTIAL on two named routes: the umbrella triage, and the write-backs that re-clean
+# a stored list. Both are measured below, through the routes the grader uses.
+
+# (label, the clause's tail as written, the string the shortened clause must end with).
+# The KEPT string is the path, never the prose lead-in that introduces it: a fit that
+# held onto the words "pinned by" while losing `tests/x.py` would still satisfy a
+# substring test and still leave the grader with nothing to read.
+PY = "tests/test_clause_budget.py"
+POINTER_SHAPES = [
+    ("em dash", f"— {PY}", PY),
+    ("en dash", f"– {PY}", PY),
+    ("hyphen", f"- {PY}", PY),
+    ("no dash at all", PY, PY),
+    ("prose lead-in, no dash", f"pinned by {PY}", PY),
+    ("comma, no dash", f", {PY}", PY),
+    ("tilde-rooted vault path", "— ~/obsidian/backlog/2215-x-research-ledger.jsonl",
+     "~/obsidian/backlog/2215-x-research-ledger.jsonl"),
+    ("slash-rooted vault path", "— /home/alansrobotlab/obsidian/backlog/x.md",
+     "/home/alansrobotlab/obsidian/backlog/x.md"),
+    ("vault prose path", "— backlog/data/x-research-ledger.jsonl",
+     "backlog/data/x-research-ledger.jsonl"),
+    ("node id on the pointer", f"— {PY}::test_x", f"{PY}::test_x"),
+    # The residual the review of SM_20261213_184020 named: a pointer CLOSED by a
+    # delimiter outside the sentence-enders. `[.,;:]*` alone let the ANCHOR fail on
+    # `— (see tests/x.py)`, so the fit dropped the path — the loss in a new dress.
+    ("paren-closed", f"— (see {PY})", f"{PY})"),
+    ("bracket-closed", f"— see {PY}]", f"{PY}]"),
+    ("brace-closed", f"— run {PY}}}", f"{PY}}}"),
+    ("quote-closed", f'— run {PY}"', f'{PY}"'),
+    ("backtick-closed", f"— run {PY}`", f"{PY}`"),
+    ("node id inside a bracket", f"— (see {PY}::test_x)", f"{PY}::test_x)"),
+    ("template is NOT a pointer", "— tests/<file>.py", ""),
+]
+
+
+def test_every_pointer_shape_the_prompts_emit_survives_the_grader_read():
+    """Clause 3: no clause the reviewer reads ends with its pointer cut off.
+
+    Measured through `acceptance_clauses_of`, the function `review.py` builds the graded
+    contract from — not through `fit_clause` directly, because the route the grader
+    takes is the route that has to keep the tail. Each shape is 120 characters over the
+    cap, the size of the cut #5113's clause 3 took, not two: a fit that trims one padding
+    character says nothing about which end it protects.
+
+    The unfilled template `— tests/<file>.py` is in the table because it must NOT be
+    kept: it carries an angle bracket no real path does, so preserving it would pin
+    nothing and cost the clause 21 characters of substance.
+    """
+    for label, tail, keep in POINTER_SHAPES:
+        raw = _padded(100, tail)
+        assert len(raw) > B.CLAUSE_MAX_CHARS, (label, len(raw))
+        got = B.acceptance_clauses_of(None, {"acceptance_clauses": [raw]})[0]
+        assert len(got) <= B.CLAUSE_MAX_CHARS, (label, len(got))
+        if not keep:
+            assert not got.endswith("tests/<file>.py"), repr(got[-40:])
+            continue
+        assert got.endswith(keep), (
+            f"{label}: the shortened clause ends {got[-40:]!r}, not the pointer "
+            f"{keep!r}")
+
+
+def test_a_node_list_keeps_its_last_node_and_drops_the_filler_not_the_run():
+    """A red-tree clause's tail IS its run, so fitting keeps the last node.
+
+    Both nodes cannot fit alongside 120 over-cap characters. Keeping the earlier one and
+    losing the last is the cut that made #5113 clause 3 ungradeable — and the ANCHOR on
+    end-of-clause is what makes the predicate pick the tail rather than any path in the
+    sentence, so the filler goes and the node id stays.
+    """
+    raw = ("the nodes named in the merged red set must pass as one pytest invocation in "
+           "this order " + "detail " * 100
+           + "tests/test_clause_budget.py::test_one, tests/test_owed_check.py::test_two")
+    assert len(raw) > B.CLAUSE_MAX_CHARS, len(raw)
+    got = B.acceptance_clauses_of(None, {"acceptance_clauses": [raw]})[0]
+    assert len(got) <= B.CLAUSE_MAX_CHARS, len(got)
+    assert got.endswith("tests/test_owed_check.py::test_two"), repr(got[-40:])
+
+
+def test_amending_one_clause_marks_the_clause_the_read_path_shortened(isolated):
+    """Clause 4: a write-back may not cut a clause it was never asked to touch in silence.
+
+    Three items in `~/obsidian/backlog` hold a clause stored whole ABOVE the cap (725,
+    1082 and 1935 characters). Amending any OTHER clause on one of those items reads the
+    stored list through `clean_clauses`, which shortens that clause by hundreds of
+    characters, and then wrote the shortened text back with no figure anywhere — a call
+    that amends clause 2 silently rewriting clause 1's stored bytes.
+    """
+    big = _padded(200, POINTER)                            # 1,117 characters
+    p = _in_progress_item(isolated, 66207, "SM_20261213_c1",
+                          [big, _demand(2)])
+    # The authorisation the route really demands, in the shape the live ledger
+    # writes: `ok=True` means the second reader RAN (a blocking refusal still
+    # carries ok=True — see SM_20261213_161820's review row), and the new round
+    # has to be open on a branch that resumes the round that graded the clause.
+    for rid, head in (("SM_20261213_p1", "a" * 40), ("SM_20261213_c1", "b" * 40)):
+        S.append_event({"event": "backlog_implement", "item_id": 66207, "phase": "finished",
+                        "round_id": rid, "stop_reason": "stop", "num_turns": 5},
+                       path=S.LEDGER_PATH)
+        S.append_event({"event": "review", "round_id": rid, "item_id": 66207, "ok": True,
+                        "kind": "retry", "blocking": True, "head": head,
+                        "findings": "Clause 3: unsatisfiable as written.",
+                        "clauses": [{"clause": 2, "verdict": "unsatisfiable"}]},
+                       path=S.LEDGER_PATH)
+    S.append_event({"event": "round_start", "round_id": "SM_20261213_c1", "base": "b" * 40,
+                    "item_id": 66207, "rebased_onto": "b" * 40,
+                    "from_branch": "automod/SM_20261213_p1"}, path=S.LEDGER_PATH)
+    assert len(_fm(p)["acceptance_clauses"][0]) == len(big), "stored whole, as filed"
+    B.amend_clause(66207, 2, "clause 2, reworded — tests/test_clause_budget.py",
+                   "the review marked this clause unsatisfiable",
+                   round_id="SM_20261213_c1")
+    fm = _fm(p)
+    stored = fm["acceptance_clauses"]
+    assert len(stored[0]) < len(big), "the probe no longer drives the read-path fit"
+    assert stored[0].endswith("tests/test_clause_budget.py"), repr(stored[0][-40:])
+    assert fm.get(B.CLAUSE_CHARS_DROPPED_KEY) == {"1": len(big) - len(stored[0])}, (
+        f"clause 1 was cut on the way back into the row and the row carries "
+        f"{fm.get(B.CLAUSE_CHARS_DROPPED_KEY)!r}, not the {len(big) - len(stored[0])} "
+        f"characters that left")
+
+
+def test_the_umbrella_cap_hands_the_unfitted_list_to_the_verdict_writer(isolated):
+    """Clause 4, through the umbrella route itself: an umbrella whose clause the count
+    cap shortened must say so, on its row and in its front matter.
+
+    `record_group_verdict` ran its clauses through `cap_new_clauses` and handed the
+    RESULT to `record_verdict`, which measures the cut against the input it is given —
+    already inside the cap, so the figure was zero and the umbrella row was booked as
+    never having been cut. Driving the route is the only proof that survives a rewrap
+    of the call site: the blind measurement below is the bug's mechanism, asserted
+    first because it says why an already-fitted list can never carry the figure.
+    """
+    raw = _padded(120, POINTER)                            # 907 characters
+    capped, dropped = B.cap_new_clauses([raw])
+    assert dropped == [] and len(capped[0]) < len(raw), "the cap cut, as claimed"
+    assert B.clause_char_drops(capped, capped) == {}, (
+        "measuring a fitted list finds nothing to report — which is exactly why the "
+        "caller has to pass what came in")
+
+    write_item(isolated, 66310, name="Umbrella of the capped clause")
+    write_item(isolated, 66311)
+    res = B.record_group_verdict(
+        {"id": "grp-cap"}, [_board_item(66311)],
+        {66311: {"verdict": "fold", "evidence": "same premise as the umbrella"}},
+        _board_item(66310),
+        {"acceptance_clauses": [raw], "evidence": "measured over the board",
+         "surface": "code"}, session_id="sess")
+    assert res["folded"] == 1, res
+
+    lost = len(raw) - len(capped[0])
+    fm = _fm(B._item_path(66310))
+    assert fm["acceptance_clauses"] == capped, "the umbrella is stored fitted, as before"
+    assert fm.get(B.CLAUSE_CHARS_DROPPED_KEY) == {"1": lost}, (
+        f"the umbrella's clause lost {lost} characters to the count cap and its front "
+        f"matter carries {fm.get(B.CLAUSE_CHARS_DROPPED_KEY)!r}")
+    row = [r for r in S.read_events(path=S.LEDGER_PATH)
+           if r["event"] == "backlog_triage" and r.get("item_id") == 66310][-1]
+    assert row.get(B.CLAUSE_CHARS_DROPPED_KEY) == lost, (
+        f"the umbrella's ledger row is the one triage reads, and it carries "
+        f"{row.get(B.CLAUSE_CHARS_DROPPED_KEY)!r}, not {lost}")
+
+
+def test_the_characters_a_cap_cut_reach_the_ledger_row_the_reviewer_reads():
+    """Clause 4, across the one boundary the mark actually crosses: the JSONL row.
+
+    `clauses_dropped` has been read off `promotions.jsonl` by triage and by the review
+    rung for a year; `clause_chars_dropped` is a NEW field on the same row, and a field
+    that survives the Python dict but not the JSON round trip is a mark nobody can see.
+    This writes a row through the ledger writer and reads it back through the ledger
+    reader — the real file, not a dict — and asks the two questions that matter: is the
+    figure still there, and does the row whose clauses were cut still hand a grader its
+    clauses. `acceptance_clauses_of` is the reader `review.py` calls, so the last assert
+    is the grader's own path, not a lookalike.
+
+    The per-clause mark is keyed by STRING clause index for exactly this reason: the
+    ledger row stringifies every key, while YAML hands an int key back as an int, so
+    one spelling is the only one a reader of both files can compare against. (The
+    umbrella triage's row carries a scalar total instead of a per-clause map, because
+    its clauses are generated in the same call that caps them.)
+    """
+    raw = _padded(120, POINTER)                            # 907 characters
+    fitted = B.clean_clauses([raw])
+    drops = B.clause_char_drops([raw], fitted)
+    assert drops == {1: len(raw) - len(fitted[0])} and drops[1] > 300, drops
+    stored_form = {str(k): v for k, v in drops.items()}
+    S.append_event({"event": "backlog_triage", "item_id": 66209, "verdict": "confirmed",
+                    "acceptance_clauses": fitted,
+                    B.CLAUSE_CHARS_DROPPED_KEY: stored_form}, path=S.LEDGER_PATH)
+    row = [r for r in S.read_events(S.LEDGER_PATH)
+           if r.get("item_id") == 66209][-1]
+    assert row[B.CLAUSE_CHARS_DROPPED_KEY] == stored_form == {"1": drops[1]}, (
+        "the figure did not survive the row: a reader of promotions.jsonl sees "
+        f"{row.get(B.CLAUSE_CHARS_DROPPED_KEY)!r}, not {stored_form!r}")
+    graded = B.acceptance_clauses_of(row, {})
+    assert len(graded) == 1 and graded[0] == fitted[0], (
+        "the row carrying the cut no longer hands the reviewer its clause")

@@ -1171,7 +1171,7 @@ def _cites_item(text: str, item_id: int) -> bool:
 
 def _item_id_of_path(path: Path | None) -> int | None:
     """The id an item file's name carries, by `load_item`'s own pattern
-    (`backlog.py:2464`), so the guard needs no second parse of the file."""
+    (`scripts/automod/backlog.py`, `load_item`), so the guard needs no second parse."""
     if path is None:
         return None
     # `path.name`, not the whole path: `load_item` matches the item file's NAME, and
@@ -1642,22 +1642,27 @@ def amend_item_clause(path: Path, clause, text: str, why: str, *, item_id: int,
 
     Not `backlog.amend_clause`: that one is the implementer's, mid-round, and is
     ratified by the review rung against a clause it graded `unsatisfiable`. This
-    is the decider's, between rounds, and its record is the ledger row and the
-    item's activity line, old text included. Raises ValueError for an index off
-    the list or empty text; the caller keeps the entry owed."""
+    is the decider's, between rounds; its record is the ledger row and the item's activity line, old
+    text included. Raises ValueError for an index off the list, empty text, or text over CLAUSE_MAX_CHARS
+    (B.clause_within_cap refuses by name as backlog.amend_clause does, #5120); the caller keeps it owed."""
     from scripts.automod import backlog as B, state as S
     raw = path.read_text(encoding="utf-8")
     fm, _ = B._split_frontmatter(raw)
     if B._unparsed_guard(path, raw, fm, "owed.amend_item_clause"):
         raise ValueError(f"item #{item_id} front matter parsed to no keys")
-    clauses = B.acceptance_clauses_of(B.confirmed_verdicts(B.LEDGER_DEFAULT()).get(int(item_id)) or {}, fm)
+    verdict = B.confirmed_verdicts(B.LEDGER_DEFAULT()).get(int(item_id)) or {}
+    clauses = B.acceptance_clauses_of(verdict, fm)
+    # The list `acceptance_clauses_of` read its clauses out of, UNCLEANED: that reader
+    # fits every row to CLAUSE_MAX_CHARS, so an item stored with a clause above the cap
+    # comes back shortened, and this call rewrites the row it was asked about (#5120).
+    clause_source = fm.get("acceptance_clauses") or verdict.get("acceptance_clauses") or []
     try:
         idx = int(clause)
     except (TypeError, ValueError):
         raise ValueError(f"clause must be an integer, got {clause!r}")
     if not 1 <= idx <= len(clauses):
         raise ValueError(f"clause {idx} is off the list (item #{item_id} has {len(clauses)})")
-    text = " ".join(str(text or "").split())[:B.CLAUSE_MAX_CHARS]
+    text = B.clause_within_cap(" ".join(str(text or "").split()), idx)
     if not text:
         raise ValueError("the amended clause text is empty")
     if declines_amendment(text):
@@ -1669,7 +1674,15 @@ def amend_item_clause(path: Path, clause, text: str, why: str, *, item_id: int,
     if " ".join(old.split()) == text:
         raise ValueError("the amended text is the clause as it stands")
     clauses[idx - 1] = text
-    B.update_frontmatter(path, {"acceptance_clauses": clauses},
+    # `store_contract` is the one place the character mark is spelled, and this write
+    # goes through it too: a clause this call never asked about but the read path
+    # shortened has to leave its figure on the row, or the item reads as uncut.
+    mark: dict = {}
+    B.store_contract(mark, clauses, clause_source)
+    patch = {"acceptance_clauses": clauses,
+             **({B.CLAUSE_CHARS_DROPPED_KEY: mark[B.CLAUSE_CHARS_DROPPED_KEY]}
+                if B.CLAUSE_CHARS_DROPPED_KEY in mark else {})}
+    B.update_frontmatter(path, patch,
                          activity=(f"owed-check ({session_id or 'session'}) amended clause {idx}: "
                                    f"{_text(why, 300)} — was: {_text(old, 400)}")[:1200])
     S.append_event({"event": "clause_amended", "by": "owed-check", "item_id": int(item_id),

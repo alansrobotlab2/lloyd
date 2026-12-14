@@ -19132,3 +19132,79 @@ def test_the_rail_s_rationale_names_the_bound_it_actually_rests_on():
                 "seed swapped for a string the regex could not match regardless refuses "
                 "nothing, and a page that stopped writing the shape leaves the refusal "
                 "untestable from here")
+
+
+def test_the_new_clause_helpers_live_below_the_last_graded_cite():
+    """#5120 clause 5: the absolute cites into `backlog.py` still resolve after a change
+    to the clause cap, because everything that change adds is appended at module END.
+
+    The corpus cites `scripts/automod/backlog.py` by ABSOLUTE line number — `:1397` is
+    the comment naming the two path shapes `WITNESS_PATH_RX` must not match, `:1426` is
+    `WITNESS_ARTIFACT_DIR`, `:1450` is `WITNESS_MAX_BYTES` — and citation-liveness nodes
+    in this file and `test_skill_stranded_ruled_sets.py` grade those numbers against the
+    file as it stands. A helper inserted above the witness block moves all three out from
+    under their numbers and reddens nodes about witnesses over a diff about clauses:
+    `SM_20261212_012216` died exactly there, its `fit_clause`/`clause_overflow` landing
+    at :1331/:1358 and pushing `:1450` to :1461.
+
+    Three assertions, each an extraction compared to the file: the cited anchors land
+    inside the witness block they name; every symbol this change added is BELOW the last
+    of them; and the ordering predicate is shown to discriminate, on a line list this
+    file writes, so a helper moved back up fails here rather than at the gate.
+    """
+    src = (ROOT / "scripts" / "automod" / "backlog.py").read_text(encoding="utf-8")
+    lines = src.splitlines()
+
+    def _below_last_cite(symbol_prefix: str, cited: int) -> bool:
+        hits = [n for n, line in enumerate(lines, 1) if line.startswith(symbol_prefix)]
+        assert len(hits) == 1, (symbol_prefix, hits)
+        return hits[0] > cited
+
+    cited = [n for n, line in enumerate(lines, 1) if line.startswith("WITNESS_MAX_BYTES = ")]
+    assert cited == [1450], f"`WITNESS_MAX_BYTES` is at {cited}, not 1450"
+    last = cited[0]
+    assert lines[1426 - 1].startswith("WITNESS_ARTIFACT_DIR = "), lines[1426 - 1]
+    assert lines[1397 - 1].lstrip("#: ").startswith("the two shapes that must not match"), (
+        f":1397 is {lines[1397 - 1]!r}; the witness comment block the corpus cites moved")
+
+    added = ("CLAUSE_POINTER_RX = ", "CLAUSE_CHARS_DROPPED_KEY = ", "REASON_CHARS_DROPPED = ",
+             "def clause_pointer(", "def fit_clause(", "def clause_overflow(",
+             "def clause_within_cap(", "def clauses_uncapped(",
+             "def char_drop_field(", "def clause_char_drops(", "def store_contract(",
+             "def store_amended_contract(", "def umbrella_contract(", "def clause_drop_map(")
+
+    # `added` is read out of the file, not asserted about itself: the block this change
+    # appended (its banner, up to the next section banner or EOF) is scanned for
+    # module-level constructs, and the listing below has to cover exactly those. A tuple
+    # of literals whose length is compared to its own length cannot fail, and the one
+    # thing this node is for is that a construct added to that block later — which also
+    # has to sit below the cited block — does not walk past the check unnoticed.
+    def _module_level(line: str) -> str:
+        if line.startswith(("def ", "class ")):
+            return line[:line.index("(") + 1]
+        m = re.match(r"^([A-Z][A-Z0-9_]*)(?= = )", line)
+        return f"{m.group(1)} = " if m else ""
+
+    banner = next(n for n, line in enumerate(lines, 1) if "does not fit (#5120)" in line)
+    # The block's own closing rule sits one line under its title, so the scan for the
+    # NEXT section banner has to start below it — otherwise the block is empty and the
+    # listing below is compared to nothing.
+    block_end = next((n for n, line in enumerate(lines[banner + 1:], banner + 2)
+                      if line.startswith("# ---")), len(lines) + 1)
+    in_block = tuple(s for s in (_module_level(line) for line in lines[banner - 1:block_end - 1])
+                     if s)
+    assert in_block == added, (
+        f"the #5120 block at backlog.py:{banner} holds {in_block}, but the placement check "
+        f"below only walks {added} — a construct this block gained that is not listed is "
+        "never checked for sitting below the witness cites (#5120 clause 5)")
+    for prefix in added:
+        assert _below_last_cite(prefix, last), (
+            f"{prefix!r} sits at or above the witness block prose cites at :1450 — "
+            "every line below the insertion moved, and the nodes that grade those "
+            "cites fail on a diff that never touched the witness constants (#5120)")
+
+    # The predicate discriminates: a construct that genuinely lives above the block
+    # fails it, so the loop above is not green because nothing could ever fail it.
+    assert not _below_last_cite("CLAUSE_MAX_CHARS = ", last), (
+        "`CLAUSE_MAX_CHARS` is supposed to sit above the witness block; if it reads as "
+        "below, the ordering check has stopped locating lines and the loop above is vacuous")

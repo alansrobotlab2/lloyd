@@ -439,6 +439,52 @@ def test_the_writer_refuses_text_that_is_not_a_new_clause(isolated, text):
     assert fm_of(p)["acceptance_clauses"] == ["a — tests/a.py", "b — tests/b.py"]
 
 
+def test_an_over_cap_ruling_text_is_refused_by_name_and_not_sliced(isolated):
+    """#5120. This writer capped the clause text with a bare slice at
+    `B.CLAUSE_MAX_CHARS`, so an owed-check ruling that reworded a clause in more
+    than 600 characters stored the first 600 of it — and the bytes that came off
+    the end were the `— tests/<file>.py` pointer the next review needs in order to
+    grade the clause at all. It now refuses with the same wording
+    `B.amend_clause` refuses with: which clause, how long the text came in at, and
+    the limit. The stored clause is unchanged, and no `clause_amended` row is
+    booked, so the ruling stays owed rather than half-applied."""
+    over = " ".join(["a ruling that rewords the clause in plain words"] * 14) \
+        + " — tests/b.py"
+    assert len(over) == 684 and len(over) > B.CLAUSE_MAX_CHARS, len(over)
+    p = _contract(isolated, 9302, ["a — tests/a.py", "b — tests/b.py"])
+    with pytest.raises(ValueError) as exc:
+        O.amend_item_clause(p, 2, over, "the grader was wrong as written", item_id=9302)
+    msg = str(exc.value)
+    assert "clause 2" in msg, msg
+    assert "684" in msg, msg
+    assert "600" in msg and "CLAUSE_MAX_CHARS" in msg, msg
+    assert fm_of(p)["acceptance_clauses"] == ["a — tests/a.py", "b — tests/b.py"], \
+        "a refused ruling must not rewrite the contract"
+    assert not _events("clause_amended"), "and must not book the ruling as applied"
+
+
+def test_an_owed_amendment_marks_the_clause_the_read_path_shortened(isolated):
+    """#5120 clause 4, on this writer. It builds the list it rewrites with the same
+    reader the review rung uses, so an item whose stored clause sits ABOVE
+    CLAUSE_MAX_CHARS came back already shortened, and the row written back carried
+    that cut with no figure anywhere — a ruling on clause 2 silently re-cut clause 1.
+    After the fix the pointer survives the fit and the characters that left are on
+    the row the next reader reads, keyed by the stored position, the way the count
+    cap records `clauses_dropped`."""
+    big = ("a clause stored whole above the cap " + ("pad " * 150)).strip() + " — tests/a.py"
+    assert len(big) == 648 and len(big) > B.CLAUSE_MAX_CHARS, len(big)
+    p = _contract(isolated, 9303, [big, "b — tests/b.py"])
+    O.amend_item_clause(p, 2, "b reworded — tests/b.py", "the grader read it wrong", item_id=9303)
+    fm = fm_of(p)
+    stored = fm["acceptance_clauses"]
+    assert len(stored) == 2, stored
+    assert stored[0] != big, "the probe no longer drives the read-path fit"
+    assert len(stored[0]) <= B.CLAUSE_MAX_CHARS, len(stored[0])
+    assert stored[0].endswith("tests/a.py"), repr(stored[0][-40:])
+    assert fm["clause_chars_dropped"] == {"1": len(big) - len(stored[0])}, \
+        fm.get("clause_chars_dropped")
+
+
 def test_a_work_answer_that_files_nothing_is_dated_and_counted(isolated):
     """Bare, the entry was due again on the next tick: 53 of 549 owed-check
     sessions in the week to 2026-11-09 were this answer repeated."""
