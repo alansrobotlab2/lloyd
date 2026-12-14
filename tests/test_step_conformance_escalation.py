@@ -1110,25 +1110,37 @@ RUN_REPORT = "midnight-summary-latest.md"
 NOT_WRITTEN_HEADING = "## Not written, with reasons"
 
 
-def _declared_report(*, names: list[str], written: list[str] = ()) -> str:
-    """A terminal report: a not-written block naming `names`, then a section after the block
-    naming the files in `written` as written."""
+def _declared_report(*, names: list[str], written: list[str] = (),
+                     heading: str = NOT_WRITTEN_HEADING) -> str:
+    """A terminal report: a skip-declaration block naming `names`, then a section after the block
+    naming the files in `written` as written.
+
+    `heading` is that block's section title, and it is a parameter because #5206 is entirely about
+    the title: the detector read only the skill's own literal — which is the default here, so every
+    pre-#5206 test keeps judging exactly what it judged before — while the reports that actually
+    fired carry one of the seven titles collected in `SKIPPED_HEADINGS_SEEN` below."""
     block = "\n".join(f"- **`{name}`** — not written; its handoff section was empty."
                       for name in names)
     after = "\n".join(f"- `{name}` — written, archive copy taken." for name in written)
     return (f"# Midnight summary\n\n## Files written\n\n- `{RUN_REPORT}`.\n\n"
-            f"{NOT_WRITTEN_HEADING}\n\n{block}\n\n## Archive copies\n\n{after}\n")
+            f"{heading}\n\n{block}\n\n## Archive copies\n\n{after}\n")
 
 
 def _pointer_replay(tmp_path: Path, *, report_text: str | None, stray_text: str | None = None,
                     report_by_every_run: bool = True, faulty_at: int = 5, count: int = 6,
-                    report_stamp: str = "inside", pointer_elsewhere: bool = False):
+                    report_stamp: str = "inside", pointer_elsewhere: bool = False,
+                    extra_missing_tool: str | None = None):
     """Six runs of one task, replayed through the real loaders.
 
     Every run writes its terminal report — that is the artifact the baseline learns, and the one
     the detector reads to find a declared skip — and every run except the faulty one also
     publishes the pattern pointer, so `write:patterns-latest.md` is expected of the faulty run by
     the same support arithmetic the other corpora here use.
+
+    `extra_missing_tool` names one more tool the faulty run alone does not call, so the corpus
+    carries a `tool:` deviation next to the `write:` one and a test can ask what a declaration does
+    about each. It is a name outside `TOOL_EQUIVALENTS` for the same reason the real one is: a tool
+    in that table could be discharged by its sibling and stop being a missing step at all.
 
     `report_text` is what is on disk at the report's learned path when the replay runs; with
     `report_by_every_run=False` no run's trace names that write, so the task's baseline holds no
@@ -1164,6 +1176,9 @@ def _pointer_replay(tmp_path: Path, *, report_text: str | None, stray_text: str 
         calls = [base._tool("Read", path=str(reflection / "handoff-latest.md"), seq=1),
                  base._tool("Write", path=str(reflection / "notes-latest.md"), seq=2)]
         seq = 3
+        if extra_missing_tool and not faulty:
+            calls.append(base._tool(extra_missing_tool, seq=seq))
+            seq += 1
         if report_by_every_run:
             calls.append(base._tool("Write", path=str(report), seq=seq))
             seq += 1
@@ -1626,3 +1641,196 @@ def test_an_equivalent_naming_an_unlearned_directory_stays_a_flagged_missing_ste
     assert [t["step"] for t in targets] == ["write:scratch-latest.md"], targets
     filed = sc.file_escalations(result, backlog_dir=backlog)
     assert len(filed) == 1 and len(_drafts(backlog)) == 1
+
+
+# --------------------------------------------------------------------------- #
+# #5206 — the declaration anchor recognised only the skill's one prescribed
+# section title, so a skip declared under any other title filed a draft anyway.
+# --------------------------------------------------------------------------- #
+
+#: The skip-section titles the nightly knowledge-write writers actually file, each copied from the
+#: report named in its comment (`~/lloyd-data/_pipeline/reflection/knowledge-write-<date>.md`, its
+#: headings read off that file on 2026-12-14). These are all seven titles those eleven reports use,
+#: and none of the eleven titles its skip section with the literal the detector anchored on: no
+#: report's section title *starts with* "not written", so the suppression #2708 added could not fire
+#: for this task once. The incident run's is the `Skipped / owed` one — that night the run's budget
+#: ran out before `memory/mental-models.md`, the report named the file and the reason under that
+#: heading, and the replay escalated it anyway.
+SKIPPED_HEADINGS_SEEN = [
+    "## Items skipped, with reasons",   # 2026-12-06, -09, -10, -11 and -14
+    "## Skipped / owed, with reasons",  # 2026-12-12 — the run #5206 names
+    "## Skipped, with reasons (all dispositions, not unparseable sections)",   # 2026-12-08
+    "## Items skipped, and people processed",   # 2026-12-13
+    "## Vault propagations applied / skipped",  # 2026-12-04
+    "## Skipped / errors",                      # 2026-12-07
+    "## Owed next cycle",                       # 2026-12-05
+]
+
+#: Titles that declare no disposition at all. `## Vault propagations applied` is the real sibling of
+#: `## Vault propagations applied / skipped` three places above — the same section, one disposition
+#: short, and a file named under it is a file the report says it *wrote*. `Unskipped` and `borrowed`
+#: are here because they carry a disposition word only as a piece of a longer word: the anchor tests
+#: on whole words, and a substring test would read "unskipped" as a skip and forgive a stage that
+#: ran.
+NON_DECLARATION_HEADINGS = [
+    "## Files written",
+    "## Errors encountered",
+    "## Gate rows (mandated citations)",
+    "## Unskipped stages",
+    "## Rows we borrowed from the archive",
+    "## Vault propagations applied",   # 2026-12-10, -11 and -14, with nothing skipped to name
+]
+
+
+@pytest.mark.parametrize("heading", SKIPPED_HEADINGS_SEEN)
+def test_a_declared_skip_is_honoured_under_the_titles_the_writers_use(tmp_path, heading):
+    """The positive half of #5206, once per real title: #2708's corpus with nothing changed but the
+    section title, so the run that dropped the pointer and declared exactly that under a heading
+    carrying a disposition word is reasoned `declared_skip_in_run_report` and files nothing. Red
+    before the fix for all six, which is the recurrence the item is about — the suppression existed
+    and was unreachable for the task that needed it."""
+    result = _pointer_replay(tmp_path,
+                             report_text=_declared_report(names=[POINTER_ARTIFACT], heading=heading))
+    flagged = _flagged(result)
+    assert _steps(flagged[0]) == [f"write:{POINTER_ARTIFACT}"], (heading, _steps(flagged[0]))
+    deviation = flagged[0]["deviations"][0]
+    assert deviation["reason"] == sc.REASON_DECLARED_SKIP, (heading, deviation["reason"])
+    assert deviation["declared_in"].endswith(RUN_REPORT), deviation["declared_in"]
+    assert sc.escalation_targets(result) == [], heading
+    backlog = tmp_path / "backlog"
+    assert sc.file_escalations(result, backlog_dir=backlog) == [], heading
+    assert _drafts(backlog) == [], heading
+
+
+@pytest.mark.parametrize("heading", NON_DECLARATION_HEADINGS)
+def test_a_section_that_declares_no_skip_is_still_not_read_as_one(tmp_path, heading):
+    """The other edge of the same width, and the reason the anchor matches a whole word and not a
+    substring. A basename named under a section that declares no disposition has not been declared
+    skipped, so #2708 clause 4 still files exactly one draft for it — the section stays the bounded
+    region it was, and widening which titles open it must not widen what counts as being inside it."""
+    result = _pointer_replay(tmp_path,
+                             report_text=_declared_report(names=[POINTER_ARTIFACT], heading=heading))
+    flagged = _flagged(result)
+    assert flagged[0]["deviations"][0]["reason"] == sc.REASON_MISSING, heading
+    assert [t["step"] for t in sc.escalation_targets(result)] == [f"write:{POINTER_ARTIFACT}"], heading
+    backlog = tmp_path / "backlog"
+    assert len(sc.file_escalations(result, backlog_dir=backlog)) == 1, heading
+    assert len(_drafts(backlog)) == 1, heading
+
+
+def test_a_declaration_excuses_a_write_and_never_a_missing_tool_call(tmp_path, capsys):
+    """The limit #5206 draws, in the shape the incident run itself has. That night declared both its
+    unwritten `mental-models.md` and its skipped `fact_add` calls in one block; the replay flags both,
+    and only the write is de-escalated. A `tool:` step names no artifact, so `artifact_basename`
+    answers "" and there is no basename a report could excuse — the tool's own name sitting inside
+    the declared block is here precisely so a widening that reached past `write:` steps has somewhere
+    to be caught: were a declaration ever to excuse it, that deviation's reason would move to
+    `declared_skip_in_run_report` and the assertion below would go red. The zero drafts are not this
+    suppression: a `tool:` step files nothing anyway, which is #2104 clause 2 and what the run's
+    printed `missing 'tool:fact_add'` line has always meant. Both observations survive, with the two
+    reasons side by side, which is what lets a reader tell declared from unexplained."""
+    result = _pointer_replay(
+        tmp_path, extra_missing_tool="fact_add",
+        report_text=_declared_report(names=[POINTER_ARTIFACT, "fact_add"],
+                                     heading="## Skipped / owed, with reasons"))
+    flagged = _flagged(result)
+    reasons = {d["step"]: d["reason"] for d in flagged[0]["deviations"]}
+    assert reasons == {f"write:{POINTER_ARTIFACT}": sc.REASON_DECLARED_SKIP,
+                       "tool:fact_add": sc.REASON_MISSING}, reasons
+    assert result["runs_flagged"] == 1 and result["deviations"] == 2, result
+    assert sc.escalation_targets(result) == [], sc.escalation_targets(result)
+    backlog = tmp_path / "backlog"
+    assert sc.file_escalations(result, backlog_dir=backlog) == []
+    assert _drafts(backlog) == []
+    sc.print_replay(result)
+    printed = capsys.readouterr().out
+    assert f"missing 'write:{POINTER_ARTIFACT}'" in printed, printed
+    assert "missing 'tool:fact_add'" in printed, printed
+
+
+@pytest.mark.parametrize("heading", SKIPPED_HEADINGS_SEEN)
+def test_the_declaration_region_opens_on_a_disposition_word(heading):
+    """The matcher's own edges, which every corpus test above leans on: a section whose title
+    carries a disposition word whole is a bounded declaration region, and a section whose title
+    carries only a piece of one is not. Checked beside the replay because the corpus tests can only
+    show one heading at a time, and the boundary is per-section."""
+    body = "\n\n- `patterns-latest.md` — not written; the handoff section was empty.\n"
+    assert len(sc._not_written_blocks(f"# Report\n\n{heading}{body}")) == 1, heading
+    assert sc.declared_skip_in_report(f"# Report\n\n{heading}{body}", POINTER_ARTIFACT), heading
+    for quiet in NON_DECLARATION_HEADINGS:
+        assert sc._not_written_blocks(f"# Report\n\n{quiet}{body}") == [], (heading, quiet)
+
+
+def test_a_mixed_disposition_section_declares_every_name_inside_it():
+    """The cost of reading a SECTION as the unit of a declaration, pinned rather than discovered.
+
+    Two of the seven real titles name a disposition and a non-disposition together —
+    `## Vault propagations applied / skipped`, and `## Items skipped, and people processed` — so
+    under them a block carries lines recording a file as applied next to lines recording one as
+    skipped. Every name inside such a section reads as declared, including one whose own line says
+    it was applied. That looseness is what #5206 bought, and it is bounded twice: the region is
+    still the section (#2708 clause 4), so a title naming no disposition keeps the file escalatable
+    — which is why the real `## Vault propagations applied` sibling sits in the negative family —
+    and a declaration can only ever suppress a draft, never erase the observation.
+    """
+    body = ("- **`patterns-latest.md`** — skipped; the budget ran out before it.\n"
+            "- **`memory-md-ledger.md`** — applied, committed in the same sha.\n")
+    mixed = "# Report\n\n## Vault propagations applied / skipped\n\n" + body
+    assert sc.declared_skip_in_report(mixed, "patterns-latest.md")
+    assert sc.declared_skip_in_report(mixed, "memory-md-ledger.md"), \
+        "the section is the unit; this is the looseness the round accepted, not a bug"
+    # The same two lines under a title that names no disposition declare nothing at all.
+    applied_only = "# Report\n\n## Vault propagations applied\n\n" + body
+    assert sc._not_written_blocks(applied_only) == []
+    assert not sc.declared_skip_in_report(applied_only, "patterns-latest.md")
+
+
+def test_a_dated_declaration_still_honours_the_whole_word_rule():
+    """A dated heading excuses by the same path the nightly writers use, and the fold stays #2708's.
+
+    `## Items skipped 2026-12-12, with reasons` declares, and because `normalize_basename` folds a
+    learned `<date>` placeholder to digits the match is by SHAPE: the section excuses the learned
+    `patterns-<date>.md` and the concrete `patterns-2026-12-11.md` the report actually wrote
+    equally, and any date stands for any date — that is the pre-existing tolerance this round did
+    not touch, so it is pinned here rather than discovered later. What still does not pass is a
+    different artifact, and a heading naming no disposition still declares nothing, dated or not.
+    """
+    dated = ("# Report\n\n## Items skipped 2026-12-12, with reasons\n\n"
+             "- `patterns-2026-12-11.md` — not written.\n")
+    assert sc.declared_skip_in_report(dated, "patterns-<date>.md")
+    assert sc.declared_skip_in_report(dated, "patterns-2026-12-11.md")
+    assert not sc.declared_skip_in_report(dated, "handoff-<date>.md"), \
+        "the fold is over the date run, not over the artifact"
+    for heading in NON_DECLARATION_HEADINGS:
+        assert not sc.declared_skip_in_report(
+            f"# Report\n\n{heading} 2026-12-12\n\n- `patterns-2026-12-11.md` — written.\n",
+            "patterns-<date>.md"), heading
+
+
+def test_the_shipped_cli_files_neither_the_declared_skip_nor_the_missing_tool_call(tmp_path):
+    """The incident's two deviations, through the process boundary the nightly filer crosses.
+
+    The same corpus as the in-process tool-step test — one run whose report declares both its
+    unwritten pointer artifact and its skipped `fact_add` under `## Skipped / owed, with reasons`,
+    the title from the incident report — but replayed by `python3 scripts/step_conformance.py replay
+    --escalate-writes` as a subprocess over the same trace store and ledger, which is how the
+    autonomy task invokes it. Both sides of the outcome the incident needs: the board gains no
+    draft (`escalations_filed=0/0`, an empty backlog dir), while the report the human reads still
+    prints both missing steps, one reasoned `declared_skip_in_run_report` and the tool step still
+    `missing_structural_step`. Without this node the widened anchor is proven only against an
+    in-process call no scheduler makes.
+    """
+    corpus = tmp_path / "corpus"
+    _pointer_replay(tmp_path, extra_missing_tool="fact_add",
+                    report_text=_declared_report(names=[POINTER_ARTIFACT, "fact_add"],
+                                                 heading="## Skipped / owed, with reasons"))
+    backlog = tmp_path / "backlog"
+    proc = _run_cli(corpus, backlog, "--escalate-writes")
+    assert proc.returncode == 0, proc.stderr[-1500:]
+    assert "escalations_filed=0/0" in proc.stdout, proc.stdout[-2000:]
+    assert _drafts(backlog) == [], _drafts(backlog)
+    printed = proc.stdout
+    assert (f"missing 'write:{POINTER_ARTIFACT}' (structural, "
+            f"reason={sc.REASON_DECLARED_SKIP})") in printed, printed[-2000:]
+    assert ("missing 'tool:fact_add' (structural, reason=missing_structural_step)"
+            in printed), printed[-2000:]

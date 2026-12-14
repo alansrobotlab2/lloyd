@@ -1262,15 +1262,36 @@ def _end_time(run: RunRecord | None, trace: Trace, now: datetime):
     return _parse_ts(trace.trace_ts, assume_local=True) or now
 
 
-#: The opening words of the heading a run's not-written declaration sits under. §2e of the
+#: The whole words that make a report's section title a skip declaration. §2e of the
 #: knowledge-write skill gives a stage whose input turned out to be empty exactly two endings —
 #: perform the write, or "name that exact file in the completion report's `Not written, with
 #: reasons` block" — and `tests/test_skill_reflection_archive.py` pins that sentence as prose on
-#: the skill. The detector anchors on the same literal so the two surfaces move together: if the
-#: skill is ever re-worded, this heading stops matching, every declared skip files a draft again,
-#: and the regression is visible in the escalation queue rather than hidden in the code. Matching
-#: the opening words rather than the whole title tolerates a trailing colon or an added qualifier.
-NOT_WRITTEN_HEADING = "not written"
+#: the skill. The anchor used to be that one literal, on the reasoning that the skill and the
+#: reports would then move together or a draft would show it. They never did: of the eleven nightly
+#: knowledge-write reports 2026-12-04…12-14, none titles its skip section with it. Those reports use
+#: seven titles — `Items skipped, with reasons`, `Skipped / owed, with reasons`, `Skipped, with
+#: reasons (all dispositions, not unparseable sections)`, `Items skipped, and people processed`,
+#: `Vault propagations applied / skipped`, `Skipped / errors`, `Owed next cycle` — every one pinned
+#: in `tests/test_step_conformance_escalation.py`, and #5206 is the draft that fired for a 2026-12-12
+#: run whose declaration sat under the second of them.
+#:
+#: So the anchor is the disposition vocabulary rather than one title: a section is a declaration if
+#: its title carries any of these words WHOLE, wherever in the title it sits. Whole, not substring —
+#: `## Unskipped stages` and `## Rows we borrowed from the archive` declare nothing, which is the
+#: pair `test_a_section_that_declares_no_skip_is_still_not_read_as_one` keeps honest. What did not
+#: move is the region property that made the anchor worth having: the basename still has to sit
+#: inside the block, so a report that merely mentions a file somewhere else has still not declared a
+#: skip, and the visible-regression property is unchanged in kind — a writer that stops naming a
+#: disposition in its section titles files its drafts again, in the queue rather than in the code.
+SKIP_DECLARATION_WORDS = ("not written", "skipped", "owed")
+
+#: A declaration word standing alone in a lower-cased heading title. The look-arounds, not `\b`, so
+#: that punctuation breaks a word (which is what lets `Skipped / owed` and `applied / skipped`
+#: through) while a letter or digit does not (which is what keeps `unskipped` and `borrowed` out).
+#: The two-word marker spans horizontal space only: a markdown heading is one line.
+_SKIP_DECLARATION_RE = re.compile(
+    r"(?<![a-z0-9_])(?:" + "|".join(w.replace(" ", r"[ \t]+") for w in SKIP_DECLARATION_WORDS) + r")"
+    r"(?![a-z0-9_])")
 
 #: A markdown heading: level, then the title.
 _HEADING_RE = re.compile(r"^(#{1,6})\s+(.*)$")
@@ -1288,11 +1309,12 @@ MAX_DECLARATION_READ_BYTES = 2 * 1024 * 1024
 
 
 def _not_written_blocks(text: str) -> list[str]:
-    """The bodies of every not-written declaration section in a report.
+    """The bodies of every skip-declaration section in a report.
 
     A section runs from its heading to the next heading of the same or a shallower level, so the
     declaration is a bounded region rather than a substring: the point of clause 4 of #2708 is
     that a report which merely *mentions* the basename somewhere else has not declared a skip.
+    Which headings open a section is `_SKIP_DECLARATION_RE`'s business.
     """
     blocks: list[str] = []
     lines = text.splitlines()
@@ -1303,7 +1325,7 @@ def _not_written_blocks(text: str) -> list[str]:
         if heading is None:
             continue
         level = len(heading.group(1))
-        if not heading.group(2).strip().lower().startswith(NOT_WRITTEN_HEADING):
+        if not _SKIP_DECLARATION_RE.search(heading.group(2).strip().lower()):
             continue
         body: list[str] = []
         while index < len(lines):
@@ -1319,7 +1341,8 @@ def _not_written_blocks(text: str) -> list[str]:
 def declared_skip_in_report(text: str, basename: str) -> bool:
     """Does this report declare that ``basename`` was deliberately not written?
 
-    True only for a name inside a not-written block. Searching the whole report instead would read
+    True only for a name inside a skip-declaration block, one whose title names a disposition
+    (`SKIP_DECLARATION_WORDS`). Searching the whole report instead would read
     "we wrote ``x-latest.md`` this night, unlike the 2026-10-07 run, which did not write
     ``x-latest.md``" as a declaration, and would excuse a run that wrote the artifact in the same
     breath as one that did not. Names are compared the way every other artifact name in this
