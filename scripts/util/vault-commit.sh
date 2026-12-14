@@ -35,6 +35,12 @@
 #      naming every path it carries, and the same list goes to stderr for the job to
 #      copy into its own run record. A pre-flight snapshot does commit state it did
 #      not write; the message now says that instead of hiding it. #1070.
+#   3b. Leave a vault land's paths out of that sweep entirely. A path named by a
+#      marker under the automod state dir's `vault_lands/` whose land is still running
+#      is not staged, stays dirty for that land, and is reported on stderr as
+#      `LEFT DIRTY`. A snapshot that takes it costs the authorship #1070 exists to
+#      protect and writes the land a false "nothing to commit on those paths"
+#      refusal. No-pathspec mode only — see the block below. #5202.
 #   4. Skip the commit cleanly (exit 0) if there is nothing to commit.
 #   5. Before committing, print any autonomy task-status transition sitting in the
 #      staged tree (see the autonomy-status block below). That step reports and
@@ -85,6 +91,10 @@
 #               honoured only alongside LLOYD_JOB. A path-scoped commit then
 #               reports as unattributed every path it carries that is not on this
 #               list — see the ownership block below.
+#   LLOYD_AUTOMOD_STATE  automod state dir (default ~/.local/state/lloyd-automod),
+#               read by the in-flight vault-land rung below for its `vault_lands/`
+#               markers. Unset means the real state dir, which is what a nightly job
+#               wants; a test points it at a fixture with no land in flight.
 #
 # Exit codes:
 #   0 — committed successfully OR nothing to commit
@@ -305,7 +315,93 @@ for record in ${RECORDS[@]+"${RECORDS[@]}"}; do
     fi
 done
 
+# 5a. #5202: a vault land in flight owns the paths its marker names.
+#
+# `automod_vault_land` writes its vault files, then spends minutes in validation, the
+# second reader's review and the code-agreement probe, and only then stages and commits.
+# A no-pathspec snapshot landing inside that window commits those files under the
+# snapshot's subject, and the land's own commit step — `scripts/automod/vault_round.py
+# ::land`, which has its own `git add` and `git commit` and never calls this wrapper —
+# finds a clean worktree for them and refuses itself. That is vault `6a167ad2d`
+# ("skills-mgmt: pre-run snapshot (unattributed dirty state)", 2026-12-14 11:07:16Z)
+# taking item 5199's two `skills/nightly-reflection-signals/*` paths 17 minutes into
+# that land and two more named by a second live marker in the same commit: the land
+# ledgered `ok: false` reading "nothing to commit on those paths", whose only stated
+# remedy is reading a foreign commit body, and the round's prose reached main with
+# `nightly-skills-management` as its `git blame` author. Measured at triage: 35 such
+# rows since 2026-11-30, 39 of their 58 `held_by` path entries naming a
+# `(unattributed dirty state)` commit, from all three snapshot producers.
+#
+# The lever is this array, not the `git add` below it: `CHANGED` is every changed path
+# in the tree when no pathspec was passed, so filtering here is what leaves the land's
+# bytes dirty and unstaged for the land to take. Liveness is not reimplemented here —
+# `scripts/util/vault_land_holdings.py` asks `scripts.automod.state`, the same rule the
+# land's own retry refusal reads, so no marker can be live to one door and dead to the
+# other. Liveness rather than file EXISTENCE is the other half, and it is the common
+# case: 5 of the 5 markers on disk at triage were dead (a land whose process died
+# leaves its marker behind on purpose), so a skip keyed on existence would freeze the
+# nightly snapshot on unowned paths forever.
+#
+# Two things this does NOT do, both stated in the rung's docstring: it never unstages a
+# held path another writer had already put in the index (`land()` stages and then
+# commits with a plain `git commit`, so a `git reset` here would hand it a commit
+# missing its own paths and a row saying the opposite), and it does not fire when a
+# pathspec was passed — a caller that named its paths made an explicit claim, and
+# silently dropping one of them would leave a job's own write uncommitted in silence.
+HELD=()
+if [ ${#PATHSPEC[@]} -eq 0 ] && [ ${#CHANGED[@]} -gt 0 ]; then
+    LAND_RUNG="$SCRIPT_DIR/vault_land_holdings.py"
+    if [ ! -f "$LAND_RUNG" ]; then
+        echo "vault-commit.sh: in-flight vault-land CHECK SKIPPED (missing $LAND_RUNG)" >&2
+    elif [ -z "$PY" ]; then
+        echo "vault-commit.sh: in-flight vault-land CHECK SKIPPED (no python interpreter)" >&2
+    else
+        set +e
+        HELD_PATHS="$(printf '%s\n' "${CHANGED[@]}" \
+            | "$PY" "$LAND_RUNG" --vault "$VAULT" --paths-stdin)"
+        LAND_RC=$?
+        set -e
+        if [ "$LAND_RC" -ne 0 ]; then
+            # Fail-open on purpose, with the reason the sidecar rung gives: a door that
+            # refuses on its own broken input strands every writer's state, which is
+            # #2245's ~20 minutes of stranded commits. The rung prints its report to
+            # this stderr, so only the paths it named are held.
+            echo "vault-commit.sh: in-flight vault-land CHECK FAILED (exit $LAND_RC); staging every dirty path" >&2
+        else
+            while IFS= read -r held_path; do
+                [ -n "$held_path" ] || continue
+                HELD+=("$held_path")
+            done <<< "$HELD_PATHS"
+        fi
+    fi
+fi
+
+if [ ${#HELD[@]} -gt 0 ]; then
+    _LAND_KEPT=()
+    for path in ${CHANGED[@]+"${CHANGED[@]}"}; do
+        _land_hit=0
+        for _held_path in "${HELD[@]}"; do
+            if [ "$path" = "$_held_path" ]; then
+                _land_hit=1
+            fi
+        done
+        if [ "$_land_hit" -eq 0 ]; then
+            _LAND_KEPT+=("$path")
+        fi
+    done
+    CHANGED=(${_LAND_KEPT[@]+"${_LAND_KEPT[@]}"})
+fi
+
 if [ ${#CHANGED[@]} -eq 0 ]; then
+    # A tree whose ONLY dirt belongs to a land in flight is not a clean tree, and the
+    # clean-tree sentence below is the one a job's run record quotes as the reason
+    # nothing happened. Printing it here would tell the snapshot's author that no state
+    # was waiting anywhere, when the state is sitting there unstaged with an owner.
+    # The per-path `LEFT DIRTY` lines are already on stderr; this says what came of them.
+    if [ ${#HELD[@]} -gt 0 ]; then
+        echo "vault-commit.sh: nothing committed — ${#HELD[@]} dirty path(s) belong to a vault land in flight and stay dirty for it, each named above (#5202)" >&2
+        exit 0
+    fi
     # Two different trees reach here. A genuinely clean one still takes the fast
     # exit; a tree whose only record was a deletion already in the index (a
     # lone staged `git rm`, with no destination to add) does not, because the index

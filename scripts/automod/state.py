@@ -1765,6 +1765,43 @@ def _vault_land_marker_live(rec: dict) -> bool:
     return began <= started + MARKER_START_SLACK_S
 
 
+def live_vault_land_markers() -> list[dict]:
+    """Every marker in the land dir whose land is STILL in flight, oldest stamp first.
+
+    `vault_land_in_progress` answers for ONE item or session, which is the question a
+    retried `automod_vault_land` asks. The door that has to ask about all of them at
+    once is `scripts/util/vault-commit.sh`'s whole-tree sweep (#5202): with no pathspec
+    it stages every dirty path in the vault, and a path a live land is about to commit
+    is dirty by definition — so the snapshot takes the land's content under its own
+    subject and the land's commit step then truthfully reports "nothing to commit on
+    those paths" (35 such `vault_land ok:false` rows since 2026-11-30).
+
+    Liveness is `_vault_land_marker_live` and nothing else, deliberately: a marker that
+    read as live to the retry refusal but dead to the sweep would let the snapshot
+    commit content the refusal is protecting, and a marker keyed on file existence
+    would freeze the nightly snapshot forever, because 5 of the 5 markers on disk when
+    #5202 was triaged were dead — a land whose process died leaves its marker behind
+    for the next writer (`clear_vault_land_marker` runs only in the land's own
+    `finally`). A corrupt or unreadable marker is not live, matching
+    `read_vault_land_marker`, so a half-written file cannot hold a path hostage; a
+    missing directory is simply no lands in flight.
+    """
+    out: list[dict] = []
+    try:
+        candidates = sorted(_vault_land_dir().glob("*.json"))
+    except OSError:
+        return out
+    for path in candidates:
+        try:
+            rec = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(rec, dict) and _vault_land_marker_live(rec):
+            out.append(rec)
+    out.sort(key=lambda rec: float(rec.get("started_at") or 0.0))
+    return out
+
+
 def vault_land_in_progress(*, item_id=None, session_id: str | None = None,
                            events: list[dict] | None = None) -> dict | None:
     """The live marker for this item's (or session's) vault land, with its stage, or None.

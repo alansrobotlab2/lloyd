@@ -55,6 +55,7 @@ round controls, so those tests carry `live_vault` like the #668 tests next door.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
@@ -86,6 +87,11 @@ def _git(repo: Path, *args: str, env: dict | None = None) -> subprocess.Complete
     return proc
 
 
+def _state_dir(repo: Path) -> Path:
+    """The automod state dir the fixture's wrapper is told to read (#5202)."""
+    return repo.parent / "automod-state"
+
+
 def _env(repo: Path, job: str | None = None,
          writes: str | None = None) -> dict:
     """A minimal env: no HOME, so no `~/.gitconfig` leaks an identity into a
@@ -95,9 +101,18 @@ def _env(repo: Path, job: str | None = None,
     `writes` is #1867's declared write list. `None` leaves the variable out of the
     environment, which is the unset case every call site has today; `""` is the
     distinct case of a job that set it from a variable that was not itself set.
+
+    `LLOYD_AUTOMOD_STATE` points the #5202 in-flight-land rung at an EMPTY state dir
+    beside the fixture. Without it the wrapper would read the real
+    `~/.local/state/lloyd-automod/vault_lands/`, so a vault land that happened to be
+    running while this file ran could hold one of these fixtures' paths out of a
+    commit and redden tests that have nothing to do with lands. Every test here now
+    sees no land in flight unless it writes a marker itself.
     """
+    _state_dir(repo).mkdir(parents=True, exist_ok=True)
     env = {"VAULT_DIR": str(repo), "PATH": "/usr/bin:/bin:/usr/local/bin",
-           "LLOYD_PYTHON": sys.executable}
+           "LLOYD_PYTHON": sys.executable,
+           "LLOYD_AUTOMOD_STATE": str(_state_dir(repo))}
     if job is not None:
         env["LLOYD_JOB"] = job
     if writes is not None:
@@ -1901,3 +1916,289 @@ def test_no_skill_or_markdown_file_holds_a_copy_of_the_emitted_check():
                      and shipped in p.read_text(encoding="utf-8", errors="replace"))
     assert in_repo == [str(WITNESS_COPY.relative_to(REPO_ROOT))], (
         f"only #2184's in-repo witness may carry the form; found {in_repo}")
+
+
+# ---------------------------------------------------------------------------
+# #5202: a vault land in flight owns its paths — the whole-tree sweep leaves them
+# dirty for it instead of committing them under the snapshot's subject.
+#
+# `nightly-skills-management` opens by running this wrapper with a message and no
+# pathspec, which makes `CHANGED` every dirty path in the vault. Vault `6a167ad2d`
+# (2026-12-14 11:07:16Z, "skills-mgmt: pre-run snapshot (unattributed dirty state)")
+# took exactly that: the two paths named by the marker for item 5199, whose land
+# started 17 minutes earlier with its pid still running. The land's own commit step
+# then had nothing left to commit, so it ledgered `ok: false` reading "nothing to
+# commit on those paths" and the round's prose reached main under a snapshot subject
+# — `git blame` names `nightly-skills-management` as its writer. Measured that night
+# over the ledger: 35 `vault_land ok:false` rows containing that sentence since
+# 2026-11-30, and 39 of the 58 path entries in their `held_by` maps name a
+# `(unattributed dirty state)` commit, from all three snapshot producers.
+#
+# The boundary is bash + the git index + one python rung reading a state dir another
+# process owns, so each test writes a real marker file and runs the real wrapper the
+# way the job does, then reads the commit back with `git show`. Asserting the
+# wrapper's text would not fail if `git add` stopped consulting the marker.
+# ---------------------------------------------------------------------------
+
+#: The stderr literal naming a path the sweep left dirty, asserted as a constant for
+#: the same reason `UNATTRIBUTED` is: a job's run record and a reader's grep both key
+#: on it. One line per path, with the owning item or session named on it.
+LEFT_DIRTY = "vault-commit.sh: LEFT DIRTY"
+
+
+def _land_marker(repo: Path, paths: list[str], *, item_id: int | None = None,
+                 session_id: str = "", pid: int | None = None,
+                 started_at: float | None = None) -> Path:
+    """Write an in-flight-land marker into the fixture's automod state dir.
+
+    The record and the filename are `scripts.automod.state.write_vault_land_marker`'s
+    own shape — `pid`, `started_at`, `item_id`, `session_id`, `paths`, at
+    `vault_lands/item-<id>.json` or `vault_lands/session-<sid>.json` — because what is
+    under test is a shell door reading files a different component writes. A fixture
+    with its own spelling would keep passing if the rung stopped reading the real ones.
+
+    `pid=None` is this test process: alive, and started before the marker's stamp, so
+    state's own liveness rule calls the marker live. Pass `pid` or `started_at` to
+    stage one of the two dead arms.
+    """
+    state = _state_dir(repo)
+    (state / "vault_lands").mkdir(parents=True, exist_ok=True)
+    key = f"item-{item_id}" if item_id is not None else f"session-{session_id}"
+    rec = {"pid": os.getpid() if pid is None else pid,
+           "started_at": time.time() if started_at is None else started_at,
+           "started_iso": "2026-12-14T10:50:37Z",
+           "item_id": item_id, "session_id": session_id, "paths": list(paths)}
+    path = state / "vault_lands" / f"{key}.json"
+    path.write_text(json.dumps(rec), encoding="utf-8")
+    return path
+
+
+def _dead_pid() -> int:
+    """A pid that no longer exists: a child spawned, run to exit, and reaped."""
+    proc = subprocess.Popen([sys.executable, "-c", "pass"])
+    proc.wait(timeout=60)
+    return proc.pid
+
+
+def test_a_live_land_marker_holds_its_path_out_of_the_whole_tree_sweep(vault_repo):
+    """Clause 1: the held path is out of the commit and still dirty after it, while
+    an unrelated dirty path in the same tree is committed as it always was.
+
+    This is the 11:07:16Z shape on 2026-12-14: a land mid-flight, a snapshot with no
+    pathspec, two dirty paths of which one belongs to the land.
+    """
+    _write(vault_repo, "skills/in-flight/SKILL.md")
+    _write(vault_repo, "memory/unrelated.md")
+    _land_marker(vault_repo, ["skills/in-flight/SKILL.md"], item_id=5199)
+    proc = _run_wrapper(vault_repo,
+                        "skills-mgmt: pre-run snapshot (unattributed dirty state)")
+    assert proc.returncode == 0, proc.stderr
+    assert _commit_paths(vault_repo) == ["memory/unrelated.md"], _body(vault_repo)
+    after = _dirty_paths(vault_repo)
+    assert "skills/in-flight/SKILL.md" in after, after
+    assert "memory/unrelated.md" not in after, after
+    # Clause 4's report, on the run that DOES commit: one line per path left out,
+    # naming whose land it is being left for.
+    assert f"{LEFT_DIRTY} skills/in-flight/SKILL.md" in proc.stderr, proc.stderr
+    assert "item 5199" in proc.stderr, proc.stderr
+
+
+def test_a_marker_whose_pid_is_gone_does_not_hold_its_path(vault_repo):
+    """Clause 2, first dead arm: the marker's process has exited.
+
+    The stale marker is the COMMON case, not the edge: `~/.local/state/lloyd-automod/
+    vault_lands/` held 5 markers when #5202 was triaged and every one of them was
+    dead, the oldest ~15 days old, because a land whose process died leaves its marker
+    behind "for the next writer to overwrite". A skip keyed on file EXISTENCE would
+    freeze the nightly snapshot on those paths forever.
+    """
+    _write(vault_repo, "memory/stale-land.md")
+    _land_marker(vault_repo, ["memory/stale-land.md"], item_id=47,
+                 pid=_dead_pid())
+    proc = _run_wrapper(vault_repo,
+                        "autonomy-data-pipeline: pre-flight 2026-12-14")
+    assert proc.returncode == 0, proc.stderr
+    assert _commit_paths(vault_repo) == ["memory/stale-land.md"], _body(vault_repo)
+    assert LEFT_DIRTY not in proc.stderr, proc.stderr
+
+
+def test_a_marker_whose_pid_started_after_its_own_stamp_is_dead(vault_repo):
+    """Clause 2, second dead arm: a RECYCLED pid.
+
+    The marker names a live process, but one that began an hour after the marker was
+    written — the pid counter came round. `kill -0` alone says "live", and the live
+    marker in that case holds whatever path it names (`lloyd/MEMORY.md` is one the
+    stale set names) out of every later commit. state's liveness rule compares the
+    process's start against the stamp, and the skip reads that rule, so the snapshot
+    commits.
+    """
+    _write(vault_repo, "knowledge/recycled-pid.md")
+    _land_marker(vault_repo, ["knowledge/recycled-pid.md"], item_id=7777,
+                 started_at=time.time() - 3600.0)
+    proc = _run_wrapper(vault_repo, "nightly-reflection: pre-flight 2026-12-14")
+    assert proc.returncode == 0, proc.stderr
+    assert _commit_paths(vault_repo) == ["knowledge/recycled-pid.md"], _body(vault_repo)
+    assert LEFT_DIRTY not in proc.stderr, proc.stderr
+
+
+def test_a_sweep_whose_only_dirt_is_held_commits_nothing_without_a_clean_tree_claim(
+        vault_repo):
+    """Clause 4: exit 0, no commit, the held path still dirty — and no sentence
+    claiming the tree was clean.
+
+    "nothing to commit (clean tree on main)" is the literal the wrapper prints for a
+    genuinely clean vault, and a job's run record quotes it as the reason nothing
+    happened. Here the tree was NOT clean: the dirt is sitting there, deliberately
+    unstaged, waiting for the land that owns it. A job told the tree was clean would
+    stop looking.
+    """
+    _write(vault_repo, "skills/in-flight/SKILL.md")
+    _land_marker(vault_repo, ["skills/in-flight/SKILL.md"], item_id=5199)
+    before = _head(vault_repo)
+    proc = _run_wrapper(vault_repo,
+                        "skills-mgmt: pre-run snapshot (unattributed dirty state)")
+    assert proc.returncode == 0, proc.stderr
+    assert _head(vault_repo) == before, "a commit was created for held paths"
+    assert "skills/in-flight/SKILL.md" in _dirty_paths(vault_repo)
+    assert "nothing to commit (clean tree on main)" not in proc.stderr, proc.stderr
+
+
+def test_the_left_dirty_line_names_the_session_of_an_item_less_land(vault_repo):
+    """Clause 4's other half: an item-less land is keyed by session, and the report
+    has to name whichever owner the marker carries.
+
+    `vault_lands/session-<sid>.json` is the shape `automod_vault_land` writes when it
+    is called with no item, which is most prose lands. `item None` on that line would
+    send a reader looking for an item that does not exist.
+    """
+    _write(vault_repo, "memory/held-by-session.md")
+    _write(vault_repo, "knowledge/not-held.md")
+    _land_marker(vault_repo, ["memory/held-by-session.md"],
+                 session_id="20261214_020627_autonomy_9e20")
+    proc = _run_wrapper(vault_repo, "skills-mgmt: pre-run snapshot")
+    assert proc.returncode == 0, proc.stderr
+    assert _commit_paths(vault_repo) == ["knowledge/not-held.md"], _body(vault_repo)
+    line = [ln for ln in proc.stderr.splitlines()
+            if ln.startswith(f"{LEFT_DIRTY} memory/held-by-session.md")]
+    assert len(line) == 1, proc.stderr
+    assert "session 20261214_020627_autonomy_9e20" in line[0], line[0]
+    assert "item None" not in line[0], line[0]
+
+
+def test_a_path_scoped_commit_still_takes_a_path_a_live_land_names(vault_repo):
+    """The boundary of the skip: the no-pathspec sweep only.
+
+    A caller that writes `-- memory/` has CLAIMED those paths as its own work, which
+    is the opposite of the sweep's implicit claim, and silently dropping a path the
+    caller named would leave a job's own write uncommitted with no word said. So the
+    skip keys on the mode #5202's evidence names — the three snapshot producers, all
+    invoked with a message and no `--` — and this test pins that scoped commits are
+    untouched. Whether the scoped door should also consult markers (or whether the
+    skills should start passing a pathspec, which is the ruling #5202 leaves owed) is
+    a separate decision, recorded on the item rather than taken here.
+    """
+    _write(vault_repo, "memory/held-and-named.md")
+    _write(vault_repo, "knowledge/other.md")
+    _land_marker(vault_repo, ["memory/held-and-named.md"], item_id=5199)
+    proc = _run_wrapper(vault_repo, "job: my own writes", paths=["memory/"])
+    assert proc.returncode == 0, proc.stderr
+    assert _commit_paths(vault_repo) == ["memory/held-and-named.md"], _body(vault_repo)
+
+
+#: The python rung the wrapper spawns. Its own door is tested below because the
+#: wrapper is not its only caller: a person running the sweep by hand, or a job that
+#: grows one, reaches the same two files.
+RUNG = REPO_ROOT / "scripts" / "util" / "vault_land_holdings.py"
+
+
+def _run_rung(repo: Path, candidates: list[str], *, vault_flag: bool = True,
+              job_label: str = "") -> subprocess.CompletedProcess:
+    """Spawn the rung the way the wrapper does: paths on stdin, answer on stdout.
+
+    `vault_flag=False` leaves out `--vault`, which is the hand-run case and the only
+    way to exercise the resolver default. `job_label` only decorates the failure text.
+    """
+    env = {"PATH": "/usr/bin:/bin:/usr/local/bin", "LLOYD_PYTHON": sys.executable,
+           "LLOYD_AUTOMOD_STATE": str(_state_dir(repo)),
+           "LLOYD_VAULT_ROOT": str(repo)}
+    argv = [sys.executable, str(RUNG)]
+    if vault_flag:
+        argv += ["--vault", str(repo)]
+    argv.append("--paths-stdin")
+    proc = subprocess.run(argv, input="\n".join(candidates) + "\n",
+                          capture_output=True, text=True, timeout=120, env=env)
+    assert proc.returncode == 0, f"{job_label}: rung exit {proc.returncode}: {proc.stderr}"
+    return proc
+
+
+def test_the_rung_door_answers_on_stdout_and_names_the_owner_on_stderr(vault_repo):
+    """The rung's own contract, across the process boundary the wrapper crosses.
+
+    stdout is the machine-readable half — one held path per line, which is what the
+    wrapper pulls out of its `CHANGED` array — and stderr is the human half. A
+    candidate no live marker names must not appear on stdout, or the wrapper would
+    drop a path it was entitled to commit.
+
+    The second arm leaves `--vault` out and writes the marker's entry ABSOLUTE
+    (`<vault>/memory/abs.md`), which is what a hand-called land caller records. The
+    rung takes its vault root from `app.data_root.vault_root`, honouring both override
+    names, so the absolute entry still has to resolve to the relative candidate: an
+    entry the strip misses holds NOTHING (the sweep sweeps), which is the safe
+    direction, but it also means the resolver was never consulted, and that is the
+    half of the door a `--vault`-always-passes-wrapper cannot see.
+    """
+    _write(vault_repo, "memory/held-by-cli.md")
+    _land_marker(vault_repo, ["memory/held-by-cli.md"], item_id=5199)
+    proc = _run_rung(vault_repo, ["memory/held-by-cli.md", "memory/free.md"],
+                     job_label="relative entry")
+    assert proc.stdout.split() == ["memory/held-by-cli.md"], proc.stdout
+    assert f"{LEFT_DIRTY} memory/held-by-cli.md" in proc.stderr, proc.stderr
+    assert "item 5199" in proc.stderr, proc.stderr
+    assert "memory/free.md" not in proc.stdout, proc.stdout
+
+    _land_marker(vault_repo, [f"{vault_repo.resolve()}/memory/abs.md"], item_id=5200)
+    bare = _run_rung(vault_repo, ["memory/abs.md"], vault_flag=False,
+                     job_label="absolute entry, no --vault")
+    assert bare.stdout.split() == ["memory/abs.md"], (
+        f"the vault resolver default did not strip an absolute marker entry: "
+        f"stdout={bare.stdout!r} stderr={bare.stderr!r}")
+    assert "item 5200" in bare.stderr, bare.stderr
+
+
+def test_a_broken_land_rung_fails_open_and_says_so_instead_of_stranding_the_commit(
+        vault_repo, tmp_path):
+    """The `set +e` arm: a rung that cannot answer must not stop the sweep.
+
+    The wrapper runs under `set -e`, so a rung exiting non-zero would kill the whole
+    commit right where every job's uncommitted state is meant to be saved — the shape
+    #2245 is about. The rung call is therefore wrapped in `set +e` / `set -e` and a
+    non-zero answer degrades to the pre-#5202 behaviour: stage everything, say loudly
+    that the check did not run, exit 0.
+
+    The rung is broken here by an interpreter shim that dies ONLY on it, because
+    `LLOYD_PYTHON` names one interpreter for every rung the wrapper spawns — identity,
+    witness, and this one alike. A shim that died for all of them would be testing a
+    wrapper that cannot commit at all, which is a different claim.
+    """
+    shim = tmp_path / "python-shim.sh"
+    shim.write_text("#!/bin/sh\n"
+                    "case \"$*\" in\n"
+                    "  *vault_land_holdings.py*) exit 7 ;;\n"
+                    "esac\n"
+                    f"exec {sys.executable} \"$@\"\n", encoding="utf-8")
+    shim.chmod(0o755)
+    _write(vault_repo, "memory/held-and-swept.md")
+    _write(vault_repo, "knowledge/other.md")
+    _land_marker(vault_repo, ["memory/held-and-swept.md"], item_id=5199)
+    env = _env(vault_repo)
+    env["LLOYD_PYTHON"] = str(shim)
+    proc = subprocess.run(["bash", str(WRAPPER),
+                           "skills-mgmt: pre-run snapshot (unattributed dirty state)"],
+                          capture_output=True, text=True, timeout=120,
+                          cwd=str(vault_repo), env=env)
+    assert proc.returncode == 0, proc.stderr
+    assert "CHECK FAILED" in proc.stderr, proc.stderr
+    assert _commit_paths(vault_repo) == ["knowledge/other.md",
+                                         "memory/held-and-swept.md"], _body(vault_repo)
+    assert LEFT_DIRTY not in proc.stderr, (
+        f"a rung that never answered must not report holdings: {proc.stderr}")

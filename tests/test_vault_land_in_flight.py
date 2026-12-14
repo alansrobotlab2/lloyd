@@ -23,19 +23,26 @@ Pinned here, against a scratch state dir:
   actually takes — derived from the ledger's `guards.seconds` at the instant the
   answer is built, the same figure in its `land_duration` key, its in-progress
   sentence and the refusal text, so a below-maximum elapsed on a live pid reads as a
-  land in progress and only a gone pid or an elapsed past that maximum says stalled.
+  land in progress and only a gone pid or an elapsed past that maximum says stalled;
+* and, from #5202 at the very end, that the OTHER consumer of these markers — the
+  whole-vault sweep in `scripts/util/vault-commit.sh`, which now leaves a live land's
+  paths dirty instead of committing them under its own subject — decides liveness by
+  asking this module's own function, so one marker cannot read live to the retry
+  refusal and dead to the sweep.
 
 The finalizer's half is in `tests/test_automod_review.py` (#4583 section), and the
 second-call refusal across the MCP dispatch seam is in `tests/test_automod_hardening.py`.
 """
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import re
 import subprocess
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
@@ -680,3 +687,209 @@ def test_a_land_thread_that_never_wrote_its_marker_is_still_reported_as_running(
     assert "Do not call automod_vault_land again" in out["next"], out
     words = [w for w in STALL_WORDS if w in _said(out, "no_commit_yet", "next", "in_flight")]
     assert not words, f"stall wording {words} on a thread this process is still running"
+
+
+# ---------------------------------------------------------------------------
+# #5202 — the second consumer of these markers.
+#
+# A `nightly-skills-management` pre-run snapshot runs `vault-commit.sh` with a message
+# and no pathspec, which stages every dirty path in the vault. Vault `6a167ad2d`
+# (2026-12-14 11:07:16Z) took the two paths named by item 5199's marker, live since
+# 10:50:37Z, plus two more named by a second marker live since 10:10:18Z; the land's
+# own commit step then truthfully refused itself ("nothing to commit on those paths")
+# and the round's prose sat under a snapshot subject, `git blame` naming
+# `nightly-skills-management` as its writer. The wrapper now asks one python rung which
+# of its dirty paths a live marker names, and this section pins that the answer comes
+# from THIS module's liveness rule and not a copy of it — because a marker that read
+# live to `vault_land_in_progress` (the retry refusal) and dead to the sweep would let
+# the snapshot commit exactly the content the refusal is protecting.
+#
+# The rule those tests must respect: live means the pid is alive AND the process began
+# no later than the marker's stamp (+ `MARKER_START_SLACK_S`). So a stamp OLDER than
+# this test process's own start is the RECYCLED-pid arm — dead — and two markers are
+# made live-but-differently-aged by stamping them after `_proc_start_epoch(os.getpid())`.
+# ---------------------------------------------------------------------------
+
+def _holdings_rung():
+    """The rung `vault-commit.sh` calls, loaded by path.
+
+    `scripts/util/` is not a package (no `__init__.py`), so import-by-name is not
+    available — the same route `sqlite_sidecar_findings` takes in its own test. Loading
+    it as a module rather than shelling out is what lets these tests pin WHICH function
+    decided: monkeypatching `S` moves the rung's answer only if the rung really asks
+    `S`.
+    """
+    spec = importlib.util.spec_from_file_location(
+        "vault_land_holdings",
+        Path(__file__).resolve().parents[1] / "scripts" / "util" / "vault_land_holdings.py")
+    assert spec is not None and spec.loader is not None, "the rung is not where this test looks"
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+HOLDINGS = _holdings_rung()
+
+#: The vault the rung strips absolute entries against. A path is only ever held if it
+#: is a candidate, so the value matters only for an entry given as `/vault/memory/x.md`.
+_VAULT = Path("/vault")
+
+
+def _land_dir() -> Path:
+    """The scratch land dir the autouse fixture points state at.
+
+    Narrowed through an assert rather than left as the attribute: `VAULT_LAND_DIR` is
+    typed `Path | None` because None means "beside the ledger", and every test here has
+    the fixture above setting it to scratch.
+    """
+    directory = S.VAULT_LAND_DIR
+    assert directory is not None, "the fixture did not isolate VAULT_LAND_DIR"
+    return directory
+
+
+def _marker(item_id, paths, *, pid=None, started_at=None, session_id=""):
+    """A marker file in the scratch state dir, with the stamp and pid the arm needs.
+
+    Written directly rather than through `write_vault_land_marker`, which always stamps
+    `time.time()` and so cannot stage the aged arms this needs.
+    """
+    directory = _land_dir()
+    directory.mkdir(parents=True, exist_ok=True)
+    key = f"item-{item_id}" if item_id is not None else f"session-{session_id}"
+    path = directory / f"{key}.json"
+    path.write_text(json.dumps({
+        "pid": pid if pid is not None else os.getpid(),
+        "started_at": (time.time() if started_at is None else started_at),
+        "started_iso": "2026-12-14T10:50:37Z",
+        "item_id": item_id, "session_id": session_id, "paths": list(paths)}),
+        encoding="utf-8")
+    return path
+
+
+def _stamp_after_this_process_began(offset: float) -> float:
+    """A marker stamp that postdates this process's start, so the marker is live.
+
+    Derived from the same clock the rule reads instead of from a guessed process start:
+    `time.time()` alone would do for one marker, and the ordering claim needs two.
+    """
+    began = S._proc_start_epoch(os.getpid())
+    return (began if began is not None else time.time() - 60.0) + offset
+
+
+def test_a_live_marker_is_live_to_the_refusal_and_to_the_sweep_alike():
+    """One live marker, one verdict, every door that reads it.
+
+    `vault_land_in_progress` is what refuses a second `automod_vault_land` for the same
+    item; `live_vault_land_markers` is what tells the snapshot door to keep its hands
+    off. They must agree in the same direction on the same bytes — this is the shape of
+    item 5199's land, whose marker named `skills/nightly-reflection-signals/SKILL.md`
+    while its pid was alive.
+    """
+    _marker(5199, ["skills/nightly-reflection-signals/SKILL.md"])
+    assert S.vault_land_in_progress(item_id=5199) is not None, "the refusal says not in flight"
+    assert [rec["item_id"] for rec in S.live_vault_land_markers()] == [5199]
+    assert [p for p, _ in HOLDINGS.held_paths(
+        ["skills/nightly-reflection-signals/SKILL.md"], _VAULT)] == [
+        "skills/nightly-reflection-signals/SKILL.md"]
+
+
+def test_a_dead_marker_is_dead_to_the_refusal_and_to_the_sweep_alike():
+    """Both dead arms, and the common one is the reason they must be dead.
+
+    A gone pid is a land whose process died — lloyd-mcp restarted underneath it. A pid
+    that began AFTER its own stamp is a recycled number, and `kill -0` alone would call
+    it alive: the live marker in that case holds whatever it names (one marker on disk
+    at triage names `lloyd/MEMORY.md`) out of every later commit, forever. Both agree
+    with the refusal, because both read the same function. A marker keyed on file
+    EXISTENCE would instead freeze the nightly snapshot on unowned paths permanently —
+    5 of the 5 markers on disk when #5202 was triaged were dead, the oldest ~15 days.
+    """
+    _marker(3, ["memory/gone-pid.md"], pid=_dead_pid())
+    _marker(4, ["memory/recycled-pid.md"],
+            started_at=_stamp_after_this_process_began(-3600.0))
+    for item_id in (3, 4):
+        assert S.vault_land_in_progress(item_id=item_id) is None
+    assert S.live_vault_land_markers() == []
+    assert HOLDINGS.held_paths(["memory/gone-pid.md", "memory/recycled-pid.md"],
+                              _VAULT) == []
+
+
+def test_live_vault_land_markers_answers_for_every_land_at_once_oldest_first():
+    """The reader the sweep needs, and why the per-item reader is not enough.
+
+    `vault_land_in_progress` answers for ONE item — the question a retried land asks. A
+    door about to commit the whole vault has to ask about every land in the tree at
+    once, oldest stamp first (that is what lets the report name the earliest owner when
+    two lands name one path, which is what `6a167ad2d` did — two lands, one commit).
+    The unparseable file is the state a killed writer leaves behind: read as not live,
+    like `read_vault_land_marker` reads it as nothing, so it cannot hold a path hostage.
+    """
+    _marker(1, ["memory/older.md"], started_at=_stamp_after_this_process_began(1.0))
+    _marker(2, ["memory/newer.md"], started_at=_stamp_after_this_process_began(2.0))
+    (_land_dir() / "item-5.json").write_text("{not json", encoding="utf-8")
+    live = S.live_vault_land_markers()
+    assert [rec["item_id"] for rec in live] == [1, 2], [rec["item_id"] for rec in live]
+    assert [rec["paths"] for rec in live] == [["memory/older.md"], ["memory/newer.md"]]
+
+
+def test_the_snapshot_rung_asks_states_liveness_rule_and_not_a_copy_of_it(monkeypatch):
+    """Clause 3, measured by moving state's answer rather than trusting a reading.
+
+    `S._vault_land_marker_live` is the function `vault_land_in_progress` uses. Forcing
+    it True on a GONE pid makes the rung hold the path it names, and forcing it False
+    on a live pid makes both doors release it together. A rung carrying its own
+    `kill -0` would ignore both flips and stay green here, which is exactly how a
+    second definition of liveness starts disagreeing with the refusal in production.
+    """
+    _marker(5199, ["skills/nightly-reflection-signals/SKILL.md"], pid=_dead_pid())
+    assert S.vault_land_in_progress(item_id=5199) is None
+    assert HOLDINGS.held_paths(["skills/nightly-reflection-signals/SKILL.md"],
+                              _VAULT) == []
+    monkeypatch.setattr(S, "_vault_land_marker_live", lambda rec: True)
+    assert [p for p, _ in HOLDINGS.held_paths(
+        ["skills/nightly-reflection-signals/SKILL.md"], _VAULT)] == [
+        "skills/nightly-reflection-signals/SKILL.md"], (
+        "the snapshot's skip is not consulting state's liveness rule")
+    monkeypatch.setattr(S, "_vault_land_marker_live", lambda rec: False)
+    _marker(5199, ["skills/nightly-reflection-signals/SKILL.md"])  # live pid, patched dead
+    assert S.vault_land_in_progress(item_id=5199) is None
+    assert HOLDINGS.held_paths(["skills/nightly-reflection-signals/SKILL.md"],
+                              _VAULT) == []
+
+
+def test_the_rung_holds_only_a_dirty_candidate_the_marker_names():
+    """What the sweep may leave out: a candidate the marker names, or sits under.
+
+    A marker naming a path that is not dirty says nothing — reporting `LEFT DIRTY` for
+    a file that was never going into the commit would point a reader at dirt that is not
+    there. A marker naming a DIRECTORY has to hold what is under it, because `land()` is
+    handed `skills/foo/SKILL.md` while a hand-written marker could name `skills/foo`.
+    The trailing slash is the boundary rule, shared with the wrapper's `owns_one_of`, so
+    an entry `mem` cannot claim `memory/uncited.md`: two ownership readings in one tree
+    must not disagree about what a name covers.
+    """
+    _marker(5199, ["skills/nightly-reflection-signals/", "memory/cited.md", "mem"])
+    held = HOLDINGS.held_paths(
+        ["skills/nightly-reflection-signals/SKILL.md",
+         "skills/nightly-reflection-signals/probes-archive.md",
+         "memory/cited.md", "memory/uncited.md", "knowledge/other.md"], _VAULT)
+    assert [p for p, _ in held] == [
+        "skills/nightly-reflection-signals/SKILL.md",
+        "skills/nightly-reflection-signals/probes-archive.md",
+        "memory/cited.md"], held
+
+
+def test_the_report_names_the_item_when_there_is_one_and_the_session_when_there_is_not():
+    """Who a `LEFT DIRTY` line points a reader at.
+
+    `automod_vault_land` keys its marker by item when the caller passed one and by
+    session when it did not — which is most prose lands — and a job log reading `item
+    None` sends its reader hunting for an item that was never filed.
+    """
+    _marker(5199, ["memory/a.md"])
+    _marker(None, ["memory/b.md"], session_id="20261214_020627_autonomy_9e20")
+    owners = dict(HOLDINGS.held_paths(["memory/a.md", "memory/b.md"], _VAULT))
+    assert "item 5199" in owners["memory/a.md"], owners["memory/a.md"]
+    label = owners["memory/b.md"]
+    assert "session 20261214_020627_autonomy_9e20" in label, label
+    assert "item None" not in " ".join(owners.values()), owners
