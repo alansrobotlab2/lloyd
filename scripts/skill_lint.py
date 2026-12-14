@@ -1115,7 +1115,7 @@ LINE_CITE_RE = re.compile(r"[A-Za-z0-9_/]+\.py:\s*\n?\s*\d+")
 # sentence quotable: `skill_lint: LINE_CITE 0` reads as "the corpus has no line cites" while
 # `path.<ext>:<line>` cites sat in the served SKILL.md, counted by nothing (measured over the
 # same served set `lint()` walks — `skill_roots()` minus `is_quarantined_skill_file`; **50** cites
-# in **19** served SKILL.md on 2026-12-06, the day this block was widened, and 41 in 16 before
+# in **18** served SKILL.md on 2026-12-06, the day this block was widened, and 41 in 15 before
 # that widening). #4858 settled
 # that failure shape on the sibling axis: count it, name it, fail nothing. This is that answer
 # moved to the extension axis, and it is deliberately a SEPARATE symbol, because
@@ -1132,14 +1132,17 @@ LINE_CITE_RE = re.compile(r"[A-Za-z0-9_/]+\.py:\s*\n?\s*\d+")
 # contradiction in the other direction is a corpus that moved, which the paragraph below spells out.
 # `test_the_non_py_comment_records_a_taken_decision_and_ties_to_its_own_counts` ties those numbers
 # to each other and to the classes this matcher ships. Its instrument is the served set named
-# above, measured 2026-12-06: 50 non-.py line cites in 19 served SKILL.md (14 records exempt),
+# above, measured 2026-12-14: 50 non-.py line cites in 18 served SKILL.md (13 records exempt),
 # and over every `.md` in the loader's skill roots (siblings and quarantined files included — the
 # wider corpus a ban would meet if it ever grew past SKILL.md) `127.0.0.1:<digits>` 46 times and
 # `.tsv:<digits>`
-# 1 time (noise re-measured 2026-12-08).
+# 1 time (noise re-measured 2026-12-14).
 #
 # EVERY COUNTED FIGURE ABOVE IS A FLOOR, NOT AN EQUALITY, and it is written down so no later reader
-# takes the floor for a waiver. The corpus behind them moves on its own and on other jobs' ordinary
+# takes the floor for a waiver. The bold pair is one such floor and not the 2026-12-06 reading: the
+# counts #4944 published when it widened the set were 50 in 19 and 41 in 16, and a re-count after a
+# shrink lands below the day a figure was first published — which is where 18 and 15 now sit. The corpus
+# behind them moves on its own and on other jobs' ordinary
 # work: a dated run-log filed under a served skill root carries host:port cites of its own, and 5 of
 # the 8 hits they carry arrived in the two days before this line, which is how 44 stated on
 # 2026-12-06 sat against 46 counted on 2026-12-08. A cite count moves the same way, because a
@@ -1179,8 +1182,8 @@ LINE_CITE_RE = re.compile(r"[A-Za-z0-9_/]+\.py:\s*\n?\s*\d+")
 _NON_PY_LINE_CITE_EXT = r"(?:md|yaml|yml|sh|toml|json|txt|conf|ts|log)"
 
 #: Path class admits `-`, which `LINE_CITE_RE`'s does not, and that difference is a measurement:
-#: over the served set the hyphen is worth 1 cite and 1 skill — 49/18 under a strict
-#: `[A-Za-z0-9_/]+` against the 50/19 this ships, both re-measured 2026-12-06 by the node named
+#: over the served set the hyphen is worth 1 cite and 1 skill — 49/17 under a strict
+#: `[A-Za-z0-9_/]+` against the 50/18 this ships, both re-measured 2026-12-14 by the node named
 #: above — because `[A-Za-z0-9_/]+` stops at the hyphen and reduces `memory/2026-11-25.md:12` to
 #: the key `25.md:12` and `signals-latest-2026-10-24-0500.md:80` to `0500.md:80`. A cite keyed
 #: `25.md:12` cannot be classified as a record, so the hyphen is what lets the rule below fire.
@@ -1192,7 +1195,7 @@ NON_PY_LINE_CITE_RE = re.compile(
 
 #: Cites that are RECORDS rather than anchors, decided from the cite's own text, never from a
 #: list of skills. Each arm is named with the count it matched over the 50-cite served set as
-#: measured 2026-12-06, and
+#: measured 2026-12-14, and
 #: `test_the_published_non_py_count_is_the_corpus_recounted_not_a_carried_number` asserts every
 #: arm still matches at least one live cite while
 #: `test_the_non_py_comment_records_a_taken_decision_and_ties_to_its_own_counts` pins
@@ -1209,12 +1212,12 @@ NON_PY_LINE_CITE_RE = re.compile(
 #:                             so the cite names one run and nothing else. Overlaps the stamp
 #:                             arm below on every one of those 7, and the planted fixture in
 #:                             `tests/test_skill_lint_gates.py` pins both by exact arm set.
-#:   `\d{4}-\d{2}-\d{2}`     — 5, e.g. `memory/2026-11-25.md:12`. The date in the name is the
+#:   `\d{4}-\d{2}-\d{2}`     — 4, e.g. `memory/2026-11-25.md:12`. The date in the name is the
 #:                             retention key, which is the same argument as above.
 #:   `\d{8}_\d{6}`           — 7: the stamp a run id ends with, so it overlaps the arm above.
 #:   `\blatest-\d`           — 1, `signals-latest-2026-10-24-0500.md:80`: a rolling pointer to
 #:                             the freshest record, so the line it names moves by itself.
-#:   `(?:^|/)memory/`        — 2, e.g. `memory/2026-11-02.md:39`. The daily-note directory,
+#:   `(?:^|/)memory/`        — 1, e.g. `memory/2026-11-02.md:39`. The daily-note directory,
 #:                             named for the class the date arm catches — and reachable only
 #:                             with the hyphenated path class, which is why that class is here.
 #:   `(?:^|/)autonomy/`      — 2, e.g. `autonomy/56-nightly-trajectory-extraction.md:33`. Task
@@ -1222,13 +1225,13 @@ NON_PY_LINE_CITE_RE = re.compile(
 #:                             command's argument, and an archived task is not dispatchable at
 #:                             all (`app/autonomy.py:108`'s scan is non-recursive).
 #:
-#: 14 of the 50 land here, and the counts above sum past 14 because 10 of those 14 match more
+#: 13 of the 50 land here, and the counts above sum past 13 because 9 of those 13 match more
 #: than one arm — a run-log name carries a date inside it. The published K is the UNION, not the
-#: sum. The other 36 do NOT, and publishing that is the point: cross-skill `*/SKILL.md:<n>` cites
+#: sum. The other 37 do NOT, and publishing that is the point: cross-skill `*/SKILL.md:<n>` cites
 #: (`correction-handling`'s 8), `lloyd/USER.md:20`, `architecture/testing.md:30` and the `.sh`
 #: anchors are dated witnesses or real anchors. #4944 took only the extension-set decision;
 #: whether a dated witness counts as a record is still owed-check's to rule, and the count it
-#: would move is the 36 above — treating them as exempt here would be the hand-exemption #4858
+#: would move is the 37 above — treating them as exempt here would be the hand-exemption #4858
 #: refused one axis over.
 RECORD_CITE_RES: tuple[str, ...] = (
     r"(?:^|/)autonomy-runs/",

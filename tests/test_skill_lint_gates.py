@@ -2067,11 +2067,11 @@ def test_the_non_py_comment_records_a_taken_decision_and_ties_to_its_own_counts(
         ("widening total contradicting conf+ts+log", "ext",
          "That is 9 cites", "That is 11 cites"),
         ("strict-path pair contradicting the hyphen worth", "ext",
-         "49/18 under a strict", "50/18 under a strict"),
+         "49/17 under a strict", "50/17 under a strict"),
         ("record split contradicting the published triple", "rec",
-         "14 of the 50 land here", "16 of the 50 land here"),
+         "13 of the 50 land here", "16 of the 50 land here"),
         ("anchors-left contradicting cites minus records", "rec",
-         "The other 36 do NOT", "The other 20 do NOT"),
+         "The other 37 do NOT", "The other 20 do NOT"),
         ("an arm figure deleted from the roster", "rec",
          "`\\blatest-\\d`           — 1,", "`\\blatest-\\d`           — ,"),
         ("the tail's only noise witness zeroed", "ext",
@@ -2131,8 +2131,8 @@ _NOISE_WALK_KEYS = ("ip", "tsv")
 #: sentence and this node's docstring carries it too, and
 #: `test_the_live_node_docstring_and_the_shipped_block_state_one_figure_set` requires all three to
 #: agree, because an undated floor is a number nobody can tell a refresh from a stale copy of one.
-NOISE_MEASURED_AT = "2026-12-08"
-BASE_MEASURED_AT = "2026-12-06"
+NOISE_MEASURED_AT = "2026-12-14"
+BASE_MEASURED_AT = "2026-12-14"
 
 
 def _block_stated() -> dict:
@@ -2344,10 +2344,10 @@ def test_the_non_py_comment_figures_are_the_ones_the_live_corpus_gives():
     The block is where a future maintainer decides whether this ban is load-bearing, and a number
     in it that has quietly rotted talks them out of a gate that works — which is why #1717 clause 5
     weighs every figure against a walk of the corpus rather than trusting a carried count. Measured
-    2026-12-06, with the noise pair re-measured 2026-12-08: 50 cites / 19 carrying files / 14
-    records, 36 left over as anchors, 9 conf|ts|log cites over 7 files with 3 of those newly
-    carrying, the strict-path class at 49/18, and 46 `127.0.0.1:<digits>` plus 1 `.tsv:<digits>`
-    over every `.md` under the loader's skill roots.
+    2026-12-14, noise re-measured 2026-12-14: 50 cites / 18 carrying files / 13 records, 37 left
+    over as anchors, 9 conf|ts|log cites over 7 files with 3 of those newly carrying, the
+    strict-path class at 49/17, and 46 `127.0.0.1:<digits>` plus 1 `.tsv:<digits>` over every
+    `.md` under the loader's skill roots.
 
     Every one of those figures is a LOWER BOUND, not an equality, and that is what #5100 changed. The
     corpus behind them is a tree other jobs write into: an ordinary line of documentation prose that
@@ -2608,7 +2608,7 @@ def test_a_stated_figure_one_above_the_walk_redds_the_live_node_naming_that_figu
     Two controls close each row. The message the live node raises has to carry the slot key this plant
     refuted, so the red is credited to this figure and not to some unrelated disagreement; and the
     unpatched live node has to pass afterwards, which is the state #5100 asks for — the shipped block,
-    figures still at 50 and 36, a sound lower bound on today's corpus on all twelve floored figures at
+    figures still at 50 and 37, a sound lower bound on today's corpus on all twelve floored figures at
     once.
     """
     live = _live_non_py_figures()
@@ -2753,8 +2753,8 @@ def _docstring_figure_gaps(doc: str, stated: dict) -> dict:
     """Where a docstring reporting these figures disagrees with the shipped block; empty if nowhere.
 
     Read with its own pattern per figure, because the two texts are written in different shapes — the
-    block says "50 non-.py line cites in 19 served SKILL.md (14 records exempt)", the node's
-    docstring says "50 cites / 19 carrying files / 14 records" — so what can agree is the tuple. A
+    block says "50 non-.py line cites in 18 served SKILL.md (13 records exempt)", the node's
+    docstring says "50 cites / 18 carrying files / 13 records" — so what can agree is the tuple. A
     figure the docstring does not state at all is a gap rather than a skip: prose that dropped a
     number misleads exactly as much as prose that got one wrong, and #4996's first diagnosis went
     looking in this file precisely because a paragraph stated a count nobody was checking.
@@ -2804,8 +2804,9 @@ def test_the_live_node_docstring_and_the_shipped_block_state_one_figure_set():
     node learns what the numbers mean — it is to make the copy answer to the original.
 
     Each figure has to read the same both ways, in the shape each text uses. The dating is part of
-    the claim: the block says "measured 2026-12-06" for the served set and "noise re-measured
-    2026-12-08" for the floor, so this node requires both dates on BOTH sides. A docstring that
+    the claim: the block dates the served set and the noise floor in two separate sentences —
+    "measured 2026-12-14" and "noise re-measured 2026-12-14" as #5198 refreshed them — so this node
+    requires every date the block states to appear on BOTH sides. A docstring that
     dropped the re-measurement date would leave a reader holding 46 with no way to tell it from the
     44 it replaced, which is how #3028 and #3722 each read as fresh defects instead of refreshes.
     """
@@ -2823,12 +2824,12 @@ def test_the_live_node_docstring_and_the_shipped_block_state_one_figure_set():
         f"{_docstring_figure_gaps(doc, stated)}")
 
     ext_flat = _flat_comment(_non_py_comment()[0])
-    # `[Mm]easured`, not `measured`: this node's own docstring opens "Measured 2026-12-06", and a
+    # `[Mm]easured`, not `measured`: the live node's docstring opens "Measured 2026-12-14", and a
     # lowercase-only pattern would read that sentence as stating no date and demand one the prose
     # already carries.
     block_dates = set(re.findall(r"[Mm]easured (\d{4}-\d{2}-\d{2})", ext_flat))
-    # On the flattened docstring, not the raw one: this node's own prose wraps as "Measured\n    #
-    # 2026-12-06", and a scan of the raw text would miss the date that is plainly there — a pin that
+    # On the flattened docstring, not the raw one: the live node's prose wraps as "Measured\n    #
+    # 2026-12-14", and a scan of the raw text would miss the date that is plainly there — a pin that
     # fails because of a line break is a pin that gets deleted.
     doc_dates = set(re.findall(r"[Mm]easured (\d{4}-\d{2}-\d{2})", " ".join(doc.split())))
     assert block_dates == doc_dates == {BASE_MEASURED_AT, NOISE_MEASURED_AT}, (
@@ -2839,8 +2840,8 @@ def test_the_live_node_docstring_and_the_shipped_block_state_one_figure_set():
     # And the figure each date belongs to: a refreshed number with the stale date beside it is a
     # refresh nobody can age, which is the trap #4994's provenance node exists to close.
     assert re.search(rf"noise re-measured {NOISE_MEASURED_AT}", ext_flat), (
-        "the shipped block no longer dates the noise figure separately, so 46 reads as a 2026-12-06 "
-        "count and a reader cannot tell a refresh from the stale copy it replaced")
+        "the shipped block no longer dates the noise figure separately, so it carries no date of its "
+        "own and a reader cannot tell a refresh from the stale copy it replaced")
 
     # Teeth: the same comparison over a docstring that states one ip cite MORE than the block. It has
     # to refuse, or the pin above is a comment with a green check beside it — the failure mode this
