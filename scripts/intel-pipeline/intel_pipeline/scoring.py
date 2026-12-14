@@ -599,8 +599,8 @@ def stage2_score(
     nothing" from "the model was not asked" from "the model ran out of calls" from
     "the model was asked about these on an earlier pass". It sets
     ``stage2_score.last_no_body`` to how many survivors were dropped whole for holding no
-    body text (`models.stores_no_body`) while the pipeline already rated them worth asking
-    on their own title and body, and that count is why the returned list can be
+    body text (`models.stores_no_body`) while this pass already rated them worth asking
+    on the text stage 1 gated them in, and that count is why the returned list can be
     SHORTER than ``items``: ``len(returned) == len(items) - last_no_body``. Such an item
     is neither graded nor returned, and the drop happens before the store is read, so a
     grade cached for its id on an earlier pass cannot put it back. The prompt is built
@@ -705,7 +705,7 @@ def stage2_score(
         grade_source = GRADE_KEYWORD
 
         eligible = use_model and kw_score > LLM_KEYWORD_THRESHOLD
-        # ── no body, no grade, no entry (#5042) ────────────────────────────────────
+        # ── no body, no grade, no entry (#5042, widened by #5189) ──────────────────
         # Placed AFTER eligibility and BEFORE `stored = grades.get(...)` below, and that
         # position is the point: the store is keyed by item id and already holds the 9/10
         # this guard exists to stop (`youtube:UCzWnSedVeqUyze_R6M5BqwA:TWYM8mRB4pE`, graded
@@ -721,27 +721,40 @@ def stage2_score(
         # section, and #1155's fallback-to-`why` contract needs it reachable.)
         #
         # The condition is emptiness (`models.stores_no_body`: whitespace renders nothing a
-        # reader could read) plus the eligibility this function ALREADY computes. No source
-        # test, no tag test, and `gate_match_text`/stage 1 are untouched — the gate still
-        # KEEPS such a row on any title token (`humanoid` in the 2026-12-09 title is what
-        # carried it); the gate's job is interest, this one's is having something to grade.
-        # `text` is the unabridged copy, so this adds no ablation and no new gate.
+        # reader could read) plus the eligibility this function ALREADY computes, and
+        # nothing else. No source test, no tag test, no third score, and
+        # `gate_match_text`/stage 1 are untouched — the gate still KEEPS such a row on any
+        # token in the widest copy it reads (`humanoid` in the 2026-12-09 title, the
+        # channel's own ad block on 2026-12-14); the gate's job is interest, this one's is
+        # having something to grade.
         #
-        # `eligible` alone is NOT the condition, and that is load-bearing rather than
-        # incidental: since #2463 eligibility is read off `gate_match_text`, so a survivor
-        # stage 1 kept by its `source_tags` — its own title and body matching no topic — IS
-        # eligible, and that class is here on purpose. #2092 sends those rows to the model
-        # precisely to find out whether a tag is noise, and their grade is the
-        # instrumentation for switching it off, not a candidate body of knowledge
-        # (`test_a_gate_only_keep_is_put_to_the_model_rather_than_keeping_the_stand_in`).
-        # So the second term asks the other question — did this pipeline already rate the
-        # row worth asking on WHAT IT SAYS ABOUT ITSELF — by scoring the unabridged
-        # title-plus-summary copy (`text`, computed above) against the same threshold. The
-        # 2026-12-09 row scores 1.0 on `humanoid` and is dropped; a tag-only keep scores
-        # 0.0 on its own text and keeps its probing grade. Retiring that class from a
-        # body-quality fix would be a second decision taken from this one.
-        own_text_score = keyword_score(text, profile)
-        if stores_no_body(item) and eligible and own_text_score > LLM_KEYWORD_THRESHOLD:
+        # `eligible` alone IS the condition, and until #5189 it was not: the guard carried
+        # a third term, `keyword_score(text) > LLM_KEYWORD_THRESHOLD`, there so that a
+        # survivor "stage 1 kept by its `source_tags`" could keep the probing grade #2092
+        # exists to collect. That class cannot reach this line. Stage 1 dropped
+        # `if matched or item.source_tags` on 2026-09-11 and has since #2463 matched on
+        # `gate_match_text(item)`; `keyword_match` is handed a string and never sees an
+        # item; `source_tags` is read nowhere between the scanners and `vault_writer`. Every
+        # keep that gets here is a keyword match on the gate text, so the term spared
+        # exactly and only the rows whose sole keyword sits in the pre-strip copy — which is
+        # the text the strip exists to remove before anything is graded or published.
+        # The 2026-12-14 row is one: `Anthropic’s Model 7 Just Crossed a TERRIFYING Line`,
+        # stored `summary` '' (0.0 on `text`), and a 610-char `gate_description` that is
+        # nothing but TheAIGRID's subscribe/newsletter/chapters block, in which
+        # `🎓 Learn AI With Me For Free -` and `19:42 AI is starting to build AI` still
+        # score 1.0 on `gate_match_text` after #2463's URL ablation, on the bare `ai` token
+        # of the live profile. `clip_body(strip_link_footer(that block))` returns the empty
+        # string — every character that bought the keep is one the strip removes — so the ad
+        # copy bought the survivor slot, the grade call, a relevance 8, and a published
+        # `None — the feed carried no description of this item` (#5189).
+        #
+        # Widening the OTHER side — ablating the `strip_link_footer` spans out of the gate
+        # input too, so an ad cannot even buy the keep — was weighed and rejected here: it
+        # also retracts the #2241 keeps for rows that do have bodies, a ruling about who is
+        # interested rather than about who has something to read, and #2463's ruling is that
+        # the gate's ablation reaches only WHO IS ASKED. Stage 1 still keeps such a row for
+        # the interest job; stage 2 is where having nothing to grade bites.
+        if stores_no_body(item) and eligible:
             no_body += 1
             continue
         # The store is consulted exactly where a call would otherwise be made, so an

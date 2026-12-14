@@ -3386,20 +3386,32 @@ def test_widening_who_gets_asked_publishes_the_stripped_summary_and_never_the_ga
 
     #2314 moves stage 2's *eligibility* test onto `item.stage1_text()`. The published copy
     is a different consumer and stays where #2241 left it: `ScoredItem.summary`, and the
-    note rendered from it, are the stripped body — here the description that
+    note rendered from it, are the stripped body. The gate text here is the link block
     `strip_link_footer` returns `""` for, which is the whole reason the field exists. This
     drives the real scoring pass so the assertion is on the object the writer reads, not on
     a hand-built `ScoredItem`: if the widening ever leaks into `_score_prompt` or the
     rebuild, the model or the note starts carrying the link block.
 
     `grade_source == "model"` is the first assert because it is the premise: without the
-    widening this item is never asked, and a test that only checks the empty summary would
+    widening this item is never asked, and a test that only checks the published copy would
     pass against the behaviour #2314 is fixing.
+
+    The stored summary is the stripped body `GATE_ONLY_SUMMARY` rather than the `""` that
+    `strip_link_footer` returns for this description on its own, and that is #5189: a row with
+    no stored body at all is dropped by `stage2_score` before the callable or the writer, so
+    an empty one here would reach neither consumer and assert nothing about either. The row
+    #2314 was written for had 498 stored characters; the description that empties to nothing —
+    a link block and nothing else, so the summary is `""` — is pinned by
+    `test_the_pre_strip_gate_description_reaches_neither_the_summary_nor_the_body` above, and
+    the row that used to be graded and published on an empty body is pinned by the two ad-block
+    nodes in `tests/test_intel_pipeline_scorer.py`.
     """
     monkeypatch.setattr(scoring_mod, "GRADE_STORE", intel_state / "grades.jsonl")
     profile = {"topics": [{"name": "ai-llms", "weight": 0.9, "keywords": ["vllm"]}]}
     assert body_mod.clip_body(body_mod.strip_link_footer(URL_ONLY_DESCRIPTION)) == "", \
         "the fixture stopped being the stripped-to-empty shape"
+    assert "vllm" not in GATE_ONLY_SUMMARY.lower(), \
+        "the stored body gained the profile keyword, so the keep below is not gate-only"
 
     prompts: list[str] = []
 
@@ -3412,8 +3424,7 @@ def test_widening_who_gets_asked_publishes_the_stripped_summary_and_never_the_ga
     raw = FeedItem(id="youtube:UClinkfarm:linkonly", source="youtube",
                    title=LINK_FARM_TITLE,
                    url="https://www.youtube.com/watch?v=linkonly",
-                   summary=body_mod.clip_body(
-                       body_mod.strip_link_footer(URL_ONLY_DESCRIPTION)),
+                   summary=GATE_ONLY_SUMMARY,
                    discovered_at="2026-10-06T06:00:00+00:00",
                    gate_description=URL_ONLY_DESCRIPTION)
 
@@ -3423,7 +3434,7 @@ def test_widening_who_gets_asked_publishes_the_stripped_summary_and_never_the_ga
     assert scored[0].grade_source == "model", \
         "the item was never put to the model, so nothing below is under test"
 
-    assert scored[0].summary == "", repr(scored[0].summary)
+    assert scored[0].summary == GATE_ONLY_SUMMARY, repr(scored[0].summary)
     assert scored[0].gate_description == URL_ONLY_DESCRIPTION, \
         "the gate text has to survive for the day file, just not into `summary`"
     # `_score_prompt` still shows the model the stripped summary (`item.summary[:900]`),
@@ -3433,7 +3444,10 @@ def test_widening_who_gets_asked_publishes_the_stripped_summary_and_never_the_ga
         assert line not in prompts[0], line
 
     published = _publish(intel_state, scored[0], profile=profile)
-    assert "Scores 6/10" in published, f"nothing was published\n{published}"
+    # The body the writer renders is the stored summary, so that sentence is both the proof
+    # that something was published and the proof that the published copy is the stripped body
+    # rather than the gate text the row was matched on.
+    assert GATE_ONLY_SUMMARY in published, f"nothing was published\n{published}"
     # The note carries the item's own `[Link](…)` — one URL, the video's. What must not be
     # there is any line of the block the strip removed, so the assertion is on the lines
     # themselves and not on the substring `http`, which the video link legitimately has.

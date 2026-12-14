@@ -4594,6 +4594,16 @@ URL_ONLY_DESCRIPTION = "\n".join([
 # The recorded row's title: no keyword of the fixture profile occurs in it.
 LINK_FARM_TITLE = "Is automation the only way to save US manufacturing?"
 
+# A stored `summary` that carries no keyword of the fixture profile, for the nodes that are
+# about WHICH COPY DECIDES ELIGIBILITY (#2314, #2463). Those three used to run it empty, and
+# an empty summary is now dropped by `stage2_score` on its own predicate — #5042's guard as
+# widened by #5189 closes a row whose only keyword survives in the pre-strip copy — so an
+# empty one in those nodes makes them assert the drop instead of the thing they test. A body
+# is also the recorded shape: the 2026-10-06 row #2314 was written for carried 498 stored
+# characters, and the node below that measures both copies still scores 0.0 on the row's own.
+GATE_ONLY_SUMMARY = ("A factory-floor tour: why the line's throughput stalled for six "
+                     "weeks, and what the crew changed afterwards.")
+
 
 def test_the_gate_keeps_a_link_only_description_the_stored_summary_lost(redirect_paths):
     """Clause 1 (#2241): a link-only description is judged on the title alone.
@@ -4808,11 +4818,18 @@ def test_a_keyword_inside_only_a_url_address_buys_no_stage2_call(redirect_paths)
     (scoring.py:38, `0.3`), so before this change it was a candidate for a call that the
     stage-1 drop means it never earns. The second half is the #2314 ruling staying intact:
     the prose keep must STILL be put to the model.
+
+    Both rows carry a stored summary, the same one, so the pair stays one variable. Run
+    empty, the prose half would also be #5189's ad-carried class and would be dropped before
+    the call, which is a different predicate than the one this node grades; with a body the
+    only difference between the two rows is still where its keyword sits.
     """
     profile = _profile(redirect_paths)
-    address_item = _item("address-only", title=LINK_FARM_TITLE, summary="",
+    address_item = _item("address-only", title=LINK_FARM_TITLE,
+                         summary=GATE_ONLY_SUMMARY,
                          gate_description=ADDRESS_ONLY_DESCRIPTION)
-    prose_item = _item("prose-keyword", title=LINK_FARM_TITLE, summary="",
+    prose_item = _item("prose-keyword", title=LINK_FARM_TITLE,
+                       summary=GATE_ONLY_SUMMARY,
                        gate_description=URL_ONLY_DESCRIPTION)
 
     assert profile_mod.keyword_score(address_item.stage1_text(), profile) == 0.9, \
@@ -4957,9 +4974,17 @@ def test_a_gate_only_keep_is_put_to_the_model_rather_than_keeping_the_stand_in(
     The three asserts before the call are the premise, so the pass below cannot be a
     looser gate: the same item is still kept by stage 1, still scores 0.0 on the text
     stage 2 used to read, and the model stand-in is what supplied the number.
+
+    The stored summary is a body and not an empty string, deliberately: an empty one is
+    dropped by `stage2_score` before the callable is reached (#5042 as widened by #5189, and
+    `test_a_body_less_survivor_carried_by_the_pre_strip_prose_is_dropped_like_the_title_carry`
+    is that node), so an empty fixture here would report a #2314 regression that no longer
+    exists. The recorded row this item was written for had 498 stored characters, so a body
+    is also the shape of the record; what #2314 moved is which copy buys the call, and both
+    numbers below are unchanged.
     """
     profile = _profile(redirect_paths)
-    item = _item("gate-only", title=LINK_FARM_TITLE, summary="",
+    item = _item("gate-only", title=LINK_FARM_TITLE, summary=GATE_ONLY_SUMMARY,
                  gate_description=URL_ONLY_DESCRIPTION)
 
     assert [i.id for i in scoring_mod.stage1_filter([item], profile)] == ["gate-only"], \
@@ -5032,13 +5057,17 @@ def test_a_gate_only_keep_reaches_the_day_file_graded_and_with_its_gate_text(tmp
     still dropping it, which is why this one drives the real command and reads the real
     file. The model here is the same loopback stub the other CLI tests use.
 
-    The stored summary comes back empty as it went in: the widening is of who is asked,
-    never of what is published.
+    The stored summary comes back byte for byte as it went in, and it is a body rather than
+    an empty string: an empty one is dropped by `stage2_score` before any grade (#5042 as
+    widened by #5189), which would leave this node with no row to hand over and no grade to
+    follow. The widening is of who is asked, never of what is published, and the row's own
+    summary is the published half of that.
     """
     home, feeds = _cli_home(tmp_path)
     today = _today_str()
     (feeds / "raw" / f"{today}.jsonl").write_text(
-        _item("gateonly", source="youtube", title=LINK_FARM_TITLE, summary="",
+        _item("gateonly", source="youtube", title=LINK_FARM_TITLE,
+              summary=GATE_ONLY_SUMMARY,
               gate_description=URL_ONLY_DESCRIPTION).to_json() + "\n")
 
     day, proc = _run_cli(home, 7, "--score")
@@ -5055,7 +5084,8 @@ def test_a_gate_only_keep_reaches_the_day_file_graded_and_with_its_gate_text(tmp
     assert row["relevance"] == 7, "the day file must carry the model's grade"
     assert row["gate_description"] == URL_ONLY_DESCRIPTION, \
         "the gate text was dropped between the scorer and the day file"
-    assert row["summary"] == "", "the published copy gained the pre-strip description"
+    assert row["summary"] == GATE_ONLY_SUMMARY, (
+        f"the published copy is not the stored summary: {row['summary']!r}")
     assert "LLM scored 1 of 1" in proc.stdout, proc.stdout[-2000:]
 
 
@@ -6307,50 +6337,244 @@ def test_the_run_names_the_body_less_drop_in_its_summary(redirect_paths, capsys)
     `vault_writer.write_all_to_vault`, and `NEVER
     ASKED:` here — are the shape copied, and both numbers are asserted: the count and the
     pre-drop denominator, so `1 of 2` cannot silently become `1 of 1`.
+
+    Three survivors and two drops, because the second drop is the class #5189 adds: the
+    title-carried row of 2026-12-09 (`_body_less`) and the ad-carried row of 2026-12-14
+    (`_ad_carried`), whose keyword survives only in the channel's pre-strip boilerplate. The
+    widened guard has to count both in the same line, and the third row — a twin with a body
+    — is why the numerator is 2 and not 3.
     """
     profile = _profile(redirect_paths)
     llm = RecordingLLM(relevance=9)
 
-    items = [_body_less(), _body_full()]
+    items = [_body_less(), _ad_carried(), _body_full()]
     scored = scoring_mod.run_scoring_pipeline(items, profile, llm_call=llm)
     out = capsys.readouterr().out
 
-    assert "NO BODY: 1 of 2 survivors" in out, out
+    assert "NO BODY: 2 of 3 survivors" in out, out
     assert "stores_no_body" in out, "the named count must name the predicate it used"
     # The two numbers have to agree, or the line is decoration: the denominator is the
     # survivor count BEFORE the drop and the list the caller holds is the one AFTER it.
-    assert scoring_mod.stage2_score.last_no_body == 1
+    assert scoring_mod.stage2_score.last_no_body == 2
     assert len(scored) == len(items) - scoring_mod.stage2_score.last_no_body, (
         f"the summary reported a drop but the returned list is {len(scored)} of "
         f"{len(items)}; the count and the shrink must be the same event")
 
 
-def test_the_emptiness_alone_is_not_the_condition_a_tag_probing_keep_keeps_its_grade(
+def test_a_body_less_survivor_carried_by_the_pre_strip_prose_is_dropped_like_the_title_carry(
         redirect_paths):
-    """Emptiness is necessary, not sufficient: #2092's tag-probing class must survive.
+    """Retargeted by #5189: this node used to pin the defect, and the shape IS the row.
 
-    The 2026-12-09 row and this one share the property "stored summary is empty", and they
-    part company on whether the pipeline already rated the item worth asking on its own
-    title and body. This row — a title carrying no topic keyword and a description whose
-    only keywords sit inside addresses — is a survivor stage 1 let through by its tags, and
-    #2092 puts exactly those to the model to find out whether a tag is noise: the grade is
-    the instrumentation for switching the tag off, not a body of knowledge. A guard that
-    dropped on emptiness alone would silence that probe, so the drop is asserted NOT to
-    fire here: the callable is handed the row, and `last_no_body` says nothing was dropped.
+    Until this round the node here was called
+    `test_the_emptiness_alone_is_not_the_condition_a_tag_probing_keep_keeps_its_grade` and it
+    asserted the OPPOSITE of what it now asserts: that this same fixture — an empty stored
+    `summary`, a title carrying no topic keyword, a keyword sitting in the pre-strip
+    description as prose — was handed to the callable (`len(llm.asked) == 1`) and came back
+    `grade_source: model`. #5042's guard carried a third term, a second
+    `keyword_score(f"{title} {summary}")` above the threshold, whose only effect was to spare
+    this row, on the theory that stage 1 had kept it by its `source_tags` and that #2092 needs
+    the grade as the instrumentation for switching a noisy tag off.
+
+    That class cannot reach the guard. `stage1_filter` dropped `if matched or
+    item.source_tags` on 2026-09-11 and has matched on `gate_match_text(item)` since #2463;
+    `keyword_match` is handed a string and never sees an item, so `source_tags` is not
+    something a keep can be attributed to — and this fixture has no tags at all, because
+    `_item`'s `tags` default is `()` (tests/test_intel_pipeline_scorer.py:189). What the term
+    did spare is the 2026-12-14 row below: ad copy that scores above the threshold on the gate
+    text and 0.0 on the row's own text, which bought a survivor slot, a grade call, a
+    relevance 8, and a published `None — the feed carried no description of this item`. The
+    fixture here is the same shape under the fixture profile, so it is now asserted to be
+    dropped: no call, no row, and `last_no_body` counts it.
     """
     profile = _profile(redirect_paths)
-    item = _item("tag-probe", title=LINK_FARM_TITLE, summary="",
+    item = _item("ad-carried", title=LINK_FARM_TITLE, summary="",
                  gate_description=URL_ONLY_DESCRIPTION)
     llm = RecordingLLM(relevance=2)
 
-    scored = scoring_mod.stage2_score([item], profile, llm_call=llm)
-
     assert stores_no_body(item) is True, (
         "the fixture is no longer empty-bodied, so this node proves nothing about the "
-        "second term of the drop")
-    assert len(llm.asked) == 1, (
-        "a body-less item the pipeline rates worth asking on its own text was dropped; "
-        "that is the same mistake that would silence #2092's tag probe")
-    assert scoring_mod.stage2_score.last_no_body == 0
-    assert len(scored) == 1 and scored[0].grade_source == "model", (
-        "the probing grade is the point of the class, so it must still be model-graded")
+        "emptiness half of the drop")
+    assert profile_mod.keyword_score(f"{item.title} {item.summary}", profile) == 0.0, (
+        "the row's own text gained a keyword, so it is no longer the ad-carried shape")
+    assert profile_mod.keyword_score(scoring_mod.gate_match_text(item), profile) == 0.9, (
+        "the pre-strip prose stopped carrying the only match, so nothing is under test here")
+
+    scored = scoring_mod.stage2_score([item], profile, llm_call=llm)
+
+    assert llm.asked == [], (
+        "the callable was handed a row whose body is empty and whose only keyword is the "
+        "channel's ad copy — the row #5189 closes")
+    assert scored == [], f"the ad-carried row was returned: {scored}"
+    assert scoring_mod.stage2_score.last_no_body == 1, (
+        "the drop happened without being counted, so the run summary cannot report it")
+
+
+# ── the keep an ad block bought (#5189) ────────────────────────────────────────────
+#
+# The autonomy run of 2026-12-14 (task #30, coverage 63/63 feeds, stage 1 kept 21, 21/21
+# model-graded, 14 written) put `### Anthropic’s Model 7 Just Crossed a TERRIFYING Line`
+# into `knowledge/ai-llms/youtube-digest.md` at Relevance 8/10 with this as its entire body:
+#
+#     None — the feed carried no description of this item
+#
+# Its stored `summary` is empty, its title matches no topic of any profile, and its
+# `source_tags` (`['TheAiGrid']`) match nothing — so the only thing that carried the keep was
+# the channel's own subscribe/newsletter/chapters block, which the scanner had already
+# stripped out of `summary` and which #2463's URL ablation leaves standing as prose: the bare
+# `ai` of `🎓 Learn AI With Me For Free -` and of `19:42 AI is starting to build AI`, against
+# the live profile's `ai-llms` keyword list. `clip_body(strip_link_footer(gate_description))`
+# returns the empty string for the block, so every character that bought the keep, the call
+# and the publish is a character the strip exists to remove before anything is graded.
+#
+# This is #5042's class arriving by a route #5042's guard did not contemplate: the guard's
+# spare term read the row's own text, and only the gate text carried the keyword. The grade is
+# now cached in `grades.jsonl` at relevance 8, which is why the guard has to sit above the
+# lookup — the test below writes that row into a redirected store rather than trusting it.
+
+AD_ID = "youtube:UCbY9xX3_jW5c2fjlZVBI4cg:KTdwmDSdLws"
+# The recorded bytes, U+2019 and all: a straight apostrophe would be a different title.
+AD_TITLE = "Anthropic’s Model 7 Just Crossed a TERRIFYING Line"
+AD_WHY = ("Directly addresses AI/LLM developments, a core interest, despite the "
+          "sensationalist title.")
+# The 610 characters of `gate_description` the raw row carries, copied verbatim from
+# `raw/2026-12-14.jsonl`; the length is asserted below so an edit here cannot silently drift
+# away from the record.
+AD_DESCRIPTION = "\n".join([
+    '🌐Subscribe To My Newsletter - https://aigrid.beehiiv.com/subscribe',
+    '🎧 Listen on Spotify: https://creators.spotify.com/pod/profile/TheAIGRID/',
+    '🎓 Learn AI With Me For Free - https://www.skool.com/the-aigrid-community-1726',
+    'Get your Free AGI Preparedness Guide - https://theaigrid.kit.com/agi',
+    '',
+    '🐤 Follow Me on Twitter https://twitter.com/TheAiGrid',
+    '',
+    '⏱️ Chapters',
+    '0:00 Intro',
+    '1:37 What Anthropic actually announced',
+    '5:12 What Model 7 actually did',
+    '10:23 The rogue copy problem',
+    '14:07 Model 7 can think without showing its work',
+    '19:42 AI is starting to build AI',
+    '25:03 Why Anthropic hit the brakes',
+    '28:08 What this means for you',
+])
+# One substitution, named: the fixture profile's `ai-llms` list (`PROFILE_MD`) carries
+# `agent, llm, mcp, vllm` and no bare `ai`, so the recorded carry — that bare token, a
+# keyword of the live list — is reproduced with the fixture list's own keyword in an ad line
+# of the same shape: one prose keyword, one address, inside the block the strip removes.
+# Nothing else here is authored; the rest is the raw row.
+AD_CARRY = ("\n\n\U0001F393 Learn to build vLLM agents with me for free - "
+            "https://www.skool.com/the-aigrid-community-1726")
+
+
+def _ad_carried(**kw):
+    """The 2026-12-14 row: empty stored `summary`, keyword only in the pre-strip ad block."""
+    kw.setdefault("item_id", AD_ID)
+    kw.setdefault("source", "youtube")
+    kw.setdefault("title", AD_TITLE)
+    kw.setdefault("summary", "")
+    kw.setdefault("tags", ["TheAiGrid"])
+    kw.setdefault("gate_description", AD_DESCRIPTION + AD_CARRY)
+    return _item(**kw)
+
+
+def test_the_recorded_ad_carried_row_makes_no_call_and_takes_no_row_from_a_cached_grade(
+        redirect_paths, capsys):
+    """Clause 2 (#5189): the recorded row, replayed, reaches nothing downstream.
+
+    Three routes, driven in one pass, because each was independently enough to publish it: the
+    CALLABLE (a prompt built from a title and an empty body, which the model answered 8), the
+    GRADE STORE — `grades.jsonl` holds relevance 8 for this id since that run, written here
+    into the redirected store rather than assumed, and a guard below the lookup would replay
+    it — and the DAY FILE the writer reads, which is the only artifact that can put a
+    `None — the feed carried no description of this item` into `knowledge/`. The twin with a
+    body rides along so a zero from the writer reads as the guard working and not as a batch
+    that wrote nothing.
+
+    The two fixture asserts at the top are the premise: the ad block is still the 610
+    characters the raw row carries, and `strip_link_footer` still removes all of it, which is
+    what makes this row's whole carry boilerplate rather than some of it.
+    """
+    profile = _profile(redirect_paths)
+    feeds = (redirect_paths / "lloyd" / "_pipeline" / "vault-derived" / "memory"
+             / "feeds")
+    feeds.mkdir(parents=True, exist_ok=True)
+    (feeds / "grades.jsonl").write_text(json.dumps({
+        "id": AD_ID, "relevance": 8, "why": AD_WHY, "projects": [],
+        "category": "ai-llms"}) + "\n")
+    assert scoring_mod.load_grade_store()[AD_ID]["relevance"] == 8, (
+        "the fixture store must hold the recorded grade, or this node proves nothing")
+    assert len(AD_DESCRIPTION) == 610, (
+        "the fixture is no longer the raw row's 610 gate characters: "
+        f"{len(AD_DESCRIPTION)}")
+    assert body_mod.clip_body(body_mod.strip_link_footer(AD_DESCRIPTION)) == "", (
+        "part of the ad block now survives the strip, so this is no longer a row whose "
+        "entire carry is the text the strip removes")
+
+    llm = RecordingLLM(relevance=8)
+    scored = scoring_mod.stage2_score([_ad_carried(), _body_full()], profile,
+                                      llm_call=llm)
+
+    assert all(AD_TITLE not in p for p in llm.asked), (
+        "the callable was shown the ad-carried row: " + repr(llm.asked)[:300])
+    assert [s.id for s in scored] == [_body_full().id], (
+        "the ad-carried row was returned by stage2_score")
+    assert scoring_mod.stage2_score.last_no_body == 1
+    assert scoring_mod.stage2_score.last_grade_cache_hits == 0, (
+        "the store answered for a row the guard should have dropped before the lookup")
+
+    day = "2026-09-11"
+    with open(feeds / f"intel-{day}.jsonl", "w") as fh:
+        for si in scored:
+            fh.write(si.to_json() + "\n")
+    assert AD_ID not in (feeds / f"intel-{day}.jsonl").read_text(), (
+        "the dropped row is in the day file, which is the only thing the writer reads")
+    capsys.readouterr()
+
+    written = vw_mod.write_all_to_vault(day)
+    assert written == 1, f"the batch wrote {written}; only the twin may be published"
+    text = _knowledge_prose(redirect_paths)
+    assert f"### {AD_TITLE}" not in text, (
+        "an entry block was published for the ad-carried row")
+    assert vw_mod.NO_ITEM_DESCRIPTION not in text, (
+        "the `None — the feed carried no description of this item` body was published for it")
+
+
+def test_the_gate_still_keeps_the_ad_carried_row_and_its_text_still_only_loses_addresses(
+        redirect_paths):
+    """Clause 4 (#5189): the fix is in stage 2, and the gate keeps both of its halves.
+
+    The rejected alternative was to ablate the `strip_link_footer` spans out of the gate input
+    too, so an ad could not even buy the keep; it also retracts the #2241 keeps for rows that
+    DO have bodies, which is a ruling about who is interested rather than about who has
+    something to read. So two properties have to survive this round unchanged, and both are
+    asserted: stage 1 still keeps this row on its pre-strip prose — the interest decision is
+    still made on the widest copy the scanner carries — and `gate_match_text` still performs
+    exactly one transformation, the URL-run substitution, checked against the reference
+    pattern this file re-declares as `GATE_URL_RUN` rather than against the module's own copy,
+    so a second substitution added inside the function fails here even if its author updates
+    the pattern beside it.
+    """
+    profile = _profile(redirect_paths)
+    item = _ad_carried()
+
+    assert stores_no_body(item) is True
+    assert profile_mod.keyword_score(f"{item.title} {item.summary}", profile) == 0.0, (
+        "the row's own text gained a keyword, so the keep below is not the ad-carried shape")
+
+    kept = scoring_mod.stage1_filter([item], profile)
+    assert [i.id for i in kept] == [AD_ID], (
+        "stage 1 stopped keeping a row it can still match on the copy #2241 gave it; the "
+        "gate's job is interest, stage 2's is having something to read")
+
+    gate = scoring_mod.gate_match_text(item)
+    assert gate == GATE_URL_RUN.sub(" ", item.stage1_text()), (
+        "gate_match_text now does something other than substituting URL runs — the gate grew "
+        "the strip_link_footer span removal this item weighed and rejected")
+    for phrase in ("Subscribe To My Newsletter", "Learn AI With Me For Free",
+                   "Learn to build vLLM agents", "What this means for you"):
+        assert phrase in gate, (
+            f"{phrase!r} left the gate input, so the gate is now reading stripped prose")
+    assert "https://" not in gate, "the ablation stopped removing addresses"
+    assert body_mod.strip_link_footer(AD_DESCRIPTION + AD_CARRY) == "", (
+        "the boilerplate the gate must keep is no longer the boilerplate the strip removes, "
+        "so the two halves of this clause are about different text")
