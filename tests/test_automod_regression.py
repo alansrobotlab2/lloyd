@@ -188,40 +188,61 @@ def test_the_regression_source_never_names_the_skill_arm_metric():
 # has since deleted, so they are cited from the ledger and architecture/automod.md
 # §8.1a, not from disk. `paired_check` is this module's own two-arm run against
 # the frozen snapshot, and its figures are the current era's, published
-# 2026-10-25T12:11Z by `scripts/maintenance/published_maxima_probe.py`, which
+# 2026-12-14T15:42Z by `scripts/maintenance/published_maxima_probe.py`, which
 # runs the re-check command in `automod_regression.py` verbatim:
 # `regression_check` rows since c6e79b45's first check, 2026-09-22T04:08:33Z,
 # pin naming `agent-qmd-daemon.conf`, read from `promotions.jsonl` AND every
-# `promotions-archive-*.jsonl.gz` rotated beside it — n=1,204 rows, 2,408 arm
-# readings, none of them over the bound. 471 of those rows are in the live file
-# and 733 in the two archives, so the live ledger alone is under 40 % of the
-# population and reading only it is the mistake #3037 was about. That era is the
-# population the ceiling was set from on 2026-09-24 (#1247) and is re-checked
-# against since (#2145). The bound is fixed; these constants are its evidence,
-# not its formula.
+# `promotions-archive-*.jsonl.gz` rotated beside it — n=2,114 rows, 4,228 arm
+# readings, none of them over the bound, at the read that stamped
+# 2026-12-14T15:42Z. `n` is a count of rows at that instant and it grows by one on
+# every check, so it is quoted beside its stamp and never as a property of the
+# ledger: 256 of those rows were in the live file and 1,858 in the three archives
+# (2026-09 / -10 / -11), so the live ledger alone was 12 % of the population at
+# that read and reading only it is the mistake #3037 was
+# about. That era is the population the ceiling was set from on 2026-09-24 (#1247)
+# and is re-checked against since (#2145). The bound is fixed; these constants are
+# its evidence, not its formula.
 #
-# RETIRED, dated, not deleted: the 2026-10-20T02:29Z publication — 1,035 rows,
-# 2,070 arm readings, maxima 905.3 ms fresh (ledger 2026-10-19T15:30:09Z, commit
-# 4a68589b) and 401.3 ms graded (2026-10-17T07:54:49Z, commit bf52e97c) — was
-# superseded by the read above five days and 169 rows later. It sat 21.97 % under
-# the fresh arm's ledger maximum and 16.02 % under the graded arm's, and nothing
-# in this suite could see it: `test_no_recorded_run_reads_over_budget` only asks
-# whether 1,600.0 clears the published figure. The recorder is what closes that
-# gap; `test_the_superseded_2026_10_20_publication_is_kept_as_a_dated_retirement`
-# is what keeps the retirement readable here.
+# RETIRED, dated, not deleted — two publications, each kept because each is
+# evidence, not because either was wrong when taken:
+#
+#  * the 2026-10-20T02:29Z publication — 1,035 rows, 2,070 arm readings, maxima
+#    905.3 ms fresh (ledger 2026-10-19T15:30:09Z, commit 4a68589b) and 401.3 ms
+#    graded (2026-10-17T07:54:49Z, commit bf52e97c) — was superseded by the read
+#    below five days and 169 rows later. It sat 21.97 % under the fresh arm's
+#    ledger maximum and 16.02 % under the graded arm's, and nothing in this suite
+#    could see it: `test_no_recorded_run_reads_over_budget` only asks whether
+#    1,600.0 clears the published figure. The recorder is what closes that gap.
+#  * the 2026-10-25T12:11Z publication (#3304, the read that closed the gap above)
+#    — 1,204 rows, 2,408 arm readings, maxima 1,160.2 ms fresh (ledger
+#    2026-10-20T21:37:13Z, commit 64914c67a) and 477.9 ms graded
+#    (2026-10-21T22:13:46Z, commit d2847a349) — was superseded 50 days and 910
+#    rows later by the read above. Unlike its predecessor this drift was SEEN: the
+#    recorder raised it as a red row on 26 of 39 daily rows recorded up to
+#    2026-12-14T14:38Z, the first red from
+#    2026-11-19T01:58:49+00:00 on a 0.8 ms gap and the last on
+#    391.5 ms, every one of them beside an `over_bound_count` of 0 and a journal
+#    row that still appended, so the job reported `success` and only stderr said
+#    otherwise. What #5208 settles is what that red row OBLIGES: re-publish the
+#    pair beside new stamps, never move the bound. The two nodes named below are
+#    what keep each retirement readable here.
 POST_WIDENING_MS = {
     # The step #504 bought: 708 ms nightly before it, 4,230-4,379 ms after, and
     # nobody graded it because nothing read the field.
     R.CONTEXT_NIGHTLY: 4378.8,        # nightly-20260917-20260917-060324.json
     # The graded (current, replayed) arm's highest reading in the published set.
-    R.CONTEXT_PAIRED_CHECK: 477.9,    # ledger 2026-10-21T22:13:46Z, commit d2847a349
+    R.CONTEXT_PAIRED_CHECK: 786.8,    # ledger 2026-11-29T00:11:56Z, commit 646fd7de8
 }
 # The highest reading each context has published, and the two contexts are NOT
 # one date: the nightly pair is still the `eval/baselines/*.json` read of
 # 2026-09-18 (artifacts the wipe deleted, so their re-derivation is a human's and
 # is explicitly out of #3304's scope), and the paired pair is the era-D ledger
 # maxima `scripts/maintenance/published_maxima_probe.py` printed on
-# 2026-10-25T12:11Z. Each figure is named by its own stamp below.
+# 2026-12-14T15:42Z. Each figure is named by its own stamp below — its own, not
+# the set's: 21 era-D ledger rows separate the graded peak at 2026-11-29T00:11:56Z
+# from the fresh peak at 2026-11-30T07:36:29Z — 31 h 24 min, not one day — and a set
+# stamped with only the newer of the two is half re-stamped,
+# which is the shape a hand-copied publication keeps.
 # The next current-era record moves the paired figures and nothing else — it never
 # moves the bound. They are deliberately NOT called the population's worst-ever,
 # because nothing in this suite re-reads the ledger: a constant that claimed to
@@ -237,14 +258,17 @@ POST_WIDENING_MS = {
 # floor. It is NOT half the ceiling: the ceiling was set at twice the fresh-arm
 # worst on 2026-09-24 and has been FIXED since, re-checked against this
 # population rather than recomputed from it (the module comment above
-# LATENCY_BUDGET_MS says why — 2 x 1,160.230 = 2,320.5 ms would round up to
-# 2,400 ms, and that looser bound was declined on 2026-10-03 and stands again on
-# the 2026-10-25 read with 0 of 1,204 rows reaching 1,600. The arithmetic changed;
-# the decision did not, and only a ruling changes it. (The retired 2026-10-20
-# publication ran the same arithmetic on 2 x 905.256 and reached 1,900 ms.)
+# LATENCY_BUDGET_MS says why — 2 x 1,551.7 = 3,103.4 ms would round up to
+# 3,200 ms, and that looser bound is declined on this read for the same reason it
+# was declined on 2026-10-03 and again on the 2026-10-25 read, when the arithmetic
+# was 2 x 1,160.230 = 2,320.5 ms -> 2,400 ms: 0 of the 2,114 rows of this
+# publication's read reaches 1,600.
+# The arithmetic changed three times; the decision did not, and only a ruling
+# changes it. (The two retired publications ran the same arithmetic on
+# 2 x 905.256 and 2 x 1,160.230 and reached 1,900 ms and 2,400 ms.)
 PUBLISHED_MAXIMA_MS = {
     R.CONTEXT_NIGHTLY: 4408.0,        # nightly-20260904-20260904-060219.json
-    R.CONTEXT_PAIRED_CHECK: 1160.2,   # ledger 2026-10-20T21:37:13Z, commit 64914c67a
+    R.CONTEXT_PAIRED_CHECK: 1551.7,   # ledger 2026-11-30T07:36:29Z, commit cf06a3163
 }
 # Excluded from the paired population on purpose: readings before a54ccda
 # (2026-09-19T01:22Z) measured a pin that restated qmd's settings, not
@@ -302,21 +326,24 @@ def test_no_recorded_run_reads_over_budget():
         assert not R.over_budget({"latency_ms_avg": post}, context)["over"]
 
 
-def test_the_paired_constants_are_the_2026_10_25_publication_with_their_stamps():
-    """#3037 clause 1, re-stamped by #3304: the paired figures equal the era-D
-    ledger maxima as published on 2026-10-25T12:11Z, and each names its row.
+def test_the_paired_constants_are_the_2026_12_14_publication_with_their_stamps():
+    """#3037 clause 1, re-stamped by #3304 and by #5208: the paired figures equal
+    the era-D ledger maxima as published on 2026-12-14T15:42Z, and each names its row.
 
     `tests/` reads these constants, never the ledger, so a figure with no stamp is
-    a figure nobody can re-check. The fresh arm's 1,160.2 ms is the ledger row at
-    2026-10-20T21:37:13Z on commit 64914c67a; the graded arm's 477.9 ms is the row
-    at 2026-10-21T22:13:46Z on d2847a349. Both came off the module's own
-    archive-inclusive re-check filter — run verbatim by
-    `scripts/maintenance/published_maxima_probe.py` at 12:11Z — over n=1,204 era
-    rows (2,408 arm readings), of which 471 sit in the live ledger and 733 in the
-    two rotated archives. The floors are asserted too, because a refreshed figure
-    that came in BELOW the row it names would be a transcription error and still
-    keep the suite green: 1,160.2 and 477.9 are what that query answered, and the
-    bound they sit under stays 1,600.0.
+    a figure nobody can re-check. The fresh arm's 1,551.7 ms is the ledger row at
+    2026-11-30T07:36:29Z on commit cf06a3163; the graded arm's 786.8 ms is the row
+    at 2026-11-29T00:11:56Z on 646fd7de8 — stored 1,551.661 and 786.77, which are
+    the exact values the probe prints as `fresh_max_exact` and `graded_max_exact`, read
+    by the module's own archive-inclusive re-check filter run verbatim by
+    `scripts/maintenance/published_maxima_probe.py` over n=2,114 era rows (4,228 arm
+    readings) at the 2026-12-14T15:42Z read, of which 256 sat in the live ledger and
+    1,858 in the three rotated
+    archives. The floors are asserted too, because a refreshed figure that came in
+    BELOW the row it names would be a transcription error and still keep the suite
+    green: 1,551.7 and 786.8 are what that query answered, and the bound they sit
+    under stays 1,600.0 — 48.3 ms of headroom, which is the number the next era-D
+    record eats and the reason this node's floors are floors and not comfort.
 
     What this node cannot do is notice the NEXT record — it reads this file, and
     `tests/conftest.py` sends `LLOYD_AUTOMOD_STATE` to a scratch dir, so a
@@ -329,51 +356,62 @@ def test_the_paired_constants_are_the_2026_10_25_publication_with_their_stamps()
     graded = src[src.index("POST_WIDENING_MS = {"):src.index("# The highest reading")]
     fresh = src[src.index("PUBLISHED_MAXIMA_MS = {"):]
     for block, figure, stamp, sha in (
-            (fresh, "1160.2", "2026-10-20T21:37:13Z", "64914c67a"),
-            (graded, "477.9", "2026-10-21T22:13:46Z", "d2847a349")):
+            (fresh, "1551.7", "2026-11-30T07:36:29Z", "cf06a3163"),
+            (graded, "786.8", "2026-11-29T00:11:56Z", "646fd7de8")):
         line = next((ln for ln in block.splitlines() if f": {figure}," in ln), "")
         assert line, f"the paired {figure} ms figure is no longer a constant"
         assert stamp in line and sha in line, (
             f"the {figure} ms constant lost its ledger stamp ({stamp}, commit {sha}); "
             "an unstamped maximum is the hand-copied number #1247 exists to kill")
-    assert PUBLISHED_MAXIMA_MS[R.CONTEXT_PAIRED_CHECK] >= 1160.2
-    assert POST_WIDENING_MS[R.CONTEXT_PAIRED_CHECK] >= 477.9
+    assert PUBLISHED_MAXIMA_MS[R.CONTEXT_PAIRED_CHECK] >= 1551.7
+    assert POST_WIDENING_MS[R.CONTEXT_PAIRED_CHECK] >= 786.8
     assert R.LATENCY_BUDGET_MS[R.CONTEXT_PAIRED_CHECK] == 1600.0, (
         "the bound is fixed: refreshing a maximum never lifts it")
 
 
-def test_the_superseded_2026_10_20_publication_is_kept_as_a_dated_retirement():
-    """#3304 clause 4: the retired figures stay readable, anchored to a phrase.
+def test_the_superseded_publications_are_kept_as_dated_retirements():
+    """#3304 clause 4, extended by #5208: both retired sets stay readable, anchored
+    to a phrase.
 
-    The 2026-10-20T02:29Z publication is not deleted from this file: it is the
-    evidence that a set can sit 21.97 % and 16.02 % under the ledger with the
-    whole suite green, and #1247's rule against an un-owned number applies to a
-    retirement as much as to a publication. Each needle is a PHRASE, never a bare
-    figure — `architecture/automod.md:1827` carries an unrelated −0.482, and this
-    file carries a retired `2 x 905.256` — and each is shown to bite the retired
-    sentence it belongs to by sitting inside `retirement`, the block that opens
-    `# RETIRED, dated, not deleted:`.
+    Neither superseded publication is deleted from this file. The 2026-10-20T02:29Z
+    set is the evidence that a pair can sit 21.97 % and 16.02 % under the ledger with
+    the whole suite green; the 2026-10-25T12:11Z set is the opposite evidence — it is
+    the pair the recorder CAUGHT, red on 26 of 39 daily rows from
+    2026-11-19T01:58:49+00:00, first on a 0.8 ms gap and last on 391.5 ms, every one
+    of them appending a journal row and reporting `success` while only stderr said
+    otherwise. #1247's rule against an un-owned number applies to a retirement as
+    much as to a publication. Each needle is a PHRASE, never a bare figure —
+    `architecture/automod.md:1827` carries an unrelated −0.482, and this file carries
+    a retired `2 x 905.256` — and each is shown to bite the retired sentence it
+    belongs to by sitting inside `retirement`, the block that opens
+    `# RETIRED, dated, not deleted`.
     """
     src = Path(__file__).read_text(encoding="utf-8")
     head = src[:src.index("POST_WIDENING_MS = {")]
-    retirement = head[head.index("# RETIRED, dated, not deleted:"):]
+    retirement = head[head.index("# RETIRED, dated, not deleted"):]
     block = " ".join(ln[1:].strip() if ln.lstrip().startswith("#") else ln
                      for ln in retirement.splitlines())
     for phrase in ("1,035 rows", "2,070 arm readings", "905.3 ms", "401.3 ms",
-                   "2026-10-20T02:29Z", "21.97 %", "16.02 %"):
+                   "2026-10-20T02:29Z", "21.97 %", "16.02 %",
+                   # #5208: the second retirement, with the alarm history that is
+                   # the whole reason this pair's staleness is a RULING and not an
+                   # oversight — 26 red rows seen, not one missed.
+                   "1,204 rows", "2,408 arm readings", "1,160.2 ms", "477.9 ms",
+                   "2026-10-25T12:11Z", "26 of 39", "2026-11-19T01:58:49+00:00",
+                   "0.8 ms", "391.5 ms"):
         assert phrase in block, (
-            f"{phrase!r} is the retired publication's own wording: dropping it drops "
-            "the record that this set went stale unnoticed")
+            f"{phrase!r} is a retired publication's own wording: dropping it drops "
+            "the record of how this set went stale, and whether the recorder saw it")
     # And the retired figures must no longer be what the constants SAY. The
     # constants themselves are the two lines, not the prose around them.
-    for figure in ("905.3", "401.3"):
+    for figure in ("905.3", "401.3", "1160.2", "477.9"):
         constant_lines = [ln for ln in src.splitlines()
                           if ln.lstrip().startswith("R.CONTEXT_PAIRED_CHECK:")]
         assert all(figure not in ln for ln in constant_lines), (
             f"{figure} is back as a constant value; the retired figure belongs in the "
             "retirement note above, where it is dated")
-    assert PUBLISHED_MAXIMA_MS[R.CONTEXT_PAIRED_CHECK] == 1160.2
-    assert POST_WIDENING_MS[R.CONTEXT_PAIRED_CHECK] == 477.9
+    assert PUBLISHED_MAXIMA_MS[R.CONTEXT_PAIRED_CHECK] == 1551.7
+    assert POST_WIDENING_MS[R.CONTEXT_PAIRED_CHECK] == 786.8
 
 
 def test_the_paired_constants_are_a_dated_publication_not_the_worst_ever():
@@ -494,22 +532,31 @@ def test_the_paired_provenance_publishes_the_era_d_recomputation():
     # needle-set complete in its own right, sliced between this publication's own
     # opening and the retirement paragraph that closes it, so a figure that drifts
     # in the live block fails here rather than quietly matching the retired text.
-    live = prose[prose.index("Re-checked 2026-10-25T12:11Z"):
+    live = prose[prose.index("Re-checked 2026-12-14T15:42Z"):
                  prose.index("RETIRED, dated, not deleted")]
-    for needle in ("1,204 rows", "2,408 arm readings",
-                   "2026-09-22T04:08:33Z to 2026-10-25T11:34:04Z",
-                   "median 227.7", "max 477.9 ms", "477.877",
-                   "2026-10-21T22:13:46Z", "commit d2847a349",
-                   "median 620.1", "max 1,160.2 ms", "1,160.230",
-                   "2026-10-20T21:37:13Z", "commit 64914c67a",
+    for needle in ("2,114 rows", "4,228 arm readings",
+                   "2026-09-22T04:08:33Z to 2026-12-14T15:27:27Z",
+                   "256 of the rows in the live ledger",
+                   "1,858 across the three monthly archives",
+                   "median 269.5", "p95 406.5, max 786.8 ms", "786.77",
+                   "2026-11-29T00:11:56Z", "commit 646fd7de8",
+                   "median 645.4", "p95 765.4, max 1,551.7 ms", "1,551.661",
+                   "2026-11-30T07:36:29Z", "commit cf06a3163",
                    "P95 is nearest-rank", "published_maxima_probe",
-                   "0 of the 1,204 rows reads over 1,600 ms"):
+                   "0 of the 2,114 rows reads over 1,600 ms"):
         assert needle in live, (
             f"the live provenance block no longer states {needle!r} beside the "
-            "2026-10-25T12:11Z stamp — this is the block the published constants "
+            "2026-12-14T15:42Z stamp — this is the block the published constants "
             "are read out of by eye, so a figure drifting here is the #3037 rot "
             "with a fresh date on it")
-    assert "2026-10-25T12:11Z" in prose, (
+    for superseded in ("1,160.2", "477.9 ", "1,204", "2,408", "620.1", "227.7",
+                      "64914c67a", "d2847a349", "2026-10-25T11:34:04Z",
+                      "2026-10-20T21:37:13Z", "2026-10-21T22:13:46Z"):
+        assert superseded not in live, (
+            f"{superseded!r} is back in the LIVE provenance block: it is the "
+            "2026-10-25T12:11Z publication's figure, and its place now is the dated "
+            "retirement below, where a reader can tell it from the current read")
+    assert "2026-12-14T15:42Z" in prose, (
         "the provenance block lost the stamp of the publication it publishes, so a "
         "reader cannot tell current maxima from the read before them")
 
@@ -574,7 +621,8 @@ def test_the_paired_provenance_publishes_the_era_d_recomputation():
     # bound. Each is stripped only as a WHOLE quoted price — stripping the bare prefix
     # `2 x 905.256` the way this rail used to would let a third derivation through by
     # hiding behind a partial match, and the point of the assert is to catch a third.
-    declined = ("2 x 1,160.230 = 2,320.5 -> 2,400 ms", "2 x 905.256 = 1,810.5")
+    declined = ("2 x 1,551.661 = 3,103.3 -> 3,200 ms",
+                "2 x 1,160.230 = 2,320.5 -> 2,400 ms", "2 x 905.256 = 1,810.5")
     for price in declined:
         assert price in paired_only, (
             f"the comment no longer quotes the declined recomputation {price!r}, so "
@@ -633,7 +681,7 @@ def test_the_2026_09_20_tail_is_ruled_not_left_to_a_human():
     evidence, all five of it: both arms slow together (before-arm 8,053.5 / 6,798.7
     / 11,973.5 ms against that era's ~4,300 ms before-median), ranking quality
     identical to those eras' medians (ndcg10 0.592 / 0.582, doc_hit_rate 1.00 on
-    both arms), no recurrence in the 1,204 current-era rows, the journal still
+    both arms), no recurrence in the 2,114 current-era rows, the journal still
     covering that day, and the one host-level candidate it offers measured against
     and not fitting. "a human's call" was still standing when the tail had already
     been called, so the module read as open on a question the board closed.
@@ -654,7 +702,7 @@ def test_the_2026_09_20_tail_is_ruled_not_left_to_a_human():
         "the tail hedge is back: the ruling is 2026-10-03, #1247 owed entry 2")
     prose, _ = _budget_prose()
     for needle in ("16,256", "11,868", "11,561", "HOST-LEVEL", "cross-encoder era",
-                   "NOT a retrieval degradation", "BOTH arms", "1,204 current-era"):
+                   "NOT a retrieval degradation", "BOTH arms", "2,114 current-era"):
         assert needle in prose, f"the tail ruling no longer states {needle!r}"
     # The negative control as readings, not as a mood: the journal's reach, the
     # record class, the three tail readings, the day's control distribution, and
@@ -2784,7 +2832,9 @@ def test_the_recorder_stays_off_the_promotion_path_and_the_bound_is_untouched():
     paired_line = next(ln for ln in block.splitlines() if '"paired_check"' in ln)
     assert paired_line.split("#")[0].strip().endswith("1600.0,"), (
         f"the paired_check bound moved: {paired_line!r}")
-    assert "2026-10-25T12:11Z" in paired_line and "1,160.2" in paired_line, (
-        "the budget line lost the publication stamp clause 3 requires beside it")
+    assert "2026-12-14T15:42Z" in paired_line and "1,551.7" in paired_line, (
+        "the budget line lost the stamp of the publication it publishes beside it")
+    assert "1,160.2" in paired_line, (
+        "the budget line dropped the retirement #5208 published over")
     assert "905.3" in paired_line, (
         "the budget line dropped the retired publication it is a refresh OF")

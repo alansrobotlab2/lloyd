@@ -5,17 +5,26 @@ points `LLOYD_AUTOMOD_STATE` at a scratch dir for every pytest run, so a
 ledger-reading test is vacuously green inside a gate round — which is why the
 recorder is off-suite and the live guard stays `over_budget()` in
 `workers/sources/automod_regression.py`. What IS pinned here is the probe's own
-contract, over a fixture ledger whose numbers are the ones the 2026-10-25
-round read off the real thing: fresh max 1,160.230 ms and graded max 477.877 ms.
+contract, over a fixture ledger whose numbers are real ledger rows: the 2026-10-25
+publication's pair — fresh max 1,160.230 ms and graded max 477.877 ms — which is the
+RETIRED pair, kept as fixture material because the drift it demonstrates is the
+incident this probe exists to catch. The pair the live ledger carries now is
+1,551.661 / 786.77 (`PUBLISHED_PEAKS` below, published 2026-12-14T15:42Z by #5208),
+and the end-to-end node uses THAT against the unpatched constants.
 
 Two figures the tests exist to keep honest:
 
-  * n=1,204 with 733 of those rows in the rotated archives — 471 in the live
-    ledger alone, under 40 % of the population. A probe that read only
+  * population and reach: at the 2026-10-25 read n=1,204 with 733 of those rows in
+    the rotated archives and 471 in the live file alone, under 40 % of the
+    population; at the 2026-12-14 read n=2,114 with 1,858 archived and 256 live, an
+    eighth. A probe that read only
     `promotions.jsonl` would be the second version of the mistake #3037 found.
   * The drift it must catch is 905.3 against 1,160.230 (21.97 % under) and 401.3
-    against 477.877 (16.02 % under). #3304 asked for a 25 % trigger and the item
-    review refused it: a margin that size reads GREEN over both arms, so the
+    against 477.877 (16.02 % under) — the 2026-10-20 pair against the 2026-10-25
+    read — and the same rule's next catch was 1,160.2 against 1,551.7 (25.23 %
+    under), which held red from 2026-11-19 until #5208 published. #3304 asked for a 25 % trigger and the item
+    review refused it: a margin that size reads GREEN over both of the first pair,
+    so the
     rule under test is STRICT equality upward, and `test_a_25_percent_margin…`
     below is the regression that keeps anyone from re-adding one.
 """
@@ -48,8 +57,11 @@ def _probe():
 
 P = _probe()
 
-#: The two maxima the live ledger carries, and the rows that carry them — the
-#: same stamps and commits the refreshed publication cites.
+#: The pair the 2026-10-25T12:11Z publication carried, and the rows that carried it —
+#: RETIRED by #5208 on 2026-12-14, kept here as fixture material because these are
+#: real ledger rows and because most nodes below build a synthetic ledger around them
+#: to pin the reading rules. The figures the LIVE ledger carries are
+#: `PUBLISHED_PEAKS` further down; do not read these as current.
 FRESH_MAX = 1160.230
 GRADED_MAX = 477.877
 FRESH_STAMP = "2026-10-20T21:37:13Z"
@@ -372,12 +384,116 @@ def test_constants_that_cannot_be_read_are_an_alarm_not_a_green(tmp_path: Path):
 def test_the_real_test_file_still_resolves(ledger: Path):
     """The parse must work on the file it actually reads, and the keys are
     `R.CONTEXT_PAIRED_CHECK` — attribute nodes, not string literals, which is
-    what broke the first draft's `literal_eval`."""
+    what broke the first draft's `literal_eval`.
+
+    The figures are the #5208 publication (2026-12-14T15:42Z): fresh 1,551.7 ms and
+    graded 786.8 ms, the era-D ledger maxima with their own row stamps. They are the
+    two `max()` the fixture below reproduces row for row, so the file the probe
+    parses and the ledger it measures agree by construction — the day they stop
+    agreeing is the drift this node exists to catch."""
     got = P.published_constants()
     assert got["fresh"] is not None, f"cannot read the published pair: {got['source']}"
     assert got["graded"] is not None
-    assert got["fresh"] == 1160.2 and got["graded"] == 477.9, \
+    assert got["fresh"] == 1551.7 and got["graded"] == 786.8, \
         "the probe must read the same figures the module publishes beside them"
+
+
+#: The era-D peaks the #5208 publication cites, row for row, as the ledger carries
+#: them — the two rows verbatim, other arm included, over the full stored commit.
+#: 1,551.661 rounds to the published 1,551.7 and 786.77 to 786.8, so a pair
+#: published at those figures sits exactly ON its maxima — the one state the
+#: margin-free rule calls current.
+PUBLISHED_PEAKS = {
+    # arm -> (this arm's stored peak, the row's OTHER arm as stored, created_at, commit)
+    "fresh": (1551.661, 406.89, "2026-11-30T07:36:29Z",
+              "cf06a316347a345a652caedfc2d82544bf2b2c6f"),
+    "graded": (786.77, 858.501, "2026-11-29T00:11:56Z",
+               "646fd7de8b13dc1a4ed6c976bc1c204bc46c7dda"),
+}
+
+
+def test_the_published_pair_sits_exactly_on_the_real_peaks_end_to_end(
+        tmp_path: Path, monkeypatch, capsys):
+    """#5208 clause 4: the whole command, exit 0, its own receipt, no ALARM.
+
+    `published_constants()` is UNPATCHED here — the figures compared are the ones
+    `tests/test_automod_regression.py` carries on its `R.CONTEXT_PAIRED_CHECK:`
+    constant lines — and the ledger is a fixture rebuilt from the two real peak rows
+    (fresh arm 1,551.661 ms at 2026-11-30T07:36:29Z commit `cf06a3163`, graded arm
+    786.77 ms at 2026-11-29T00:11:56Z commit `646fd7de8`, each row's other arm kept
+    as stored) plus a rotated archive row that must
+    still count. That is the shape of the live ledger at publication time, held
+    fixed: the live file cannot be the fixture, because `tests/conftest.py:93` moves
+    `LLOYD_AUTOMOD_STATE` to a scratch dir for every pytest run and #3304 declined a
+    ledger-reading rail for exactly that reason.
+
+    So this is the publish seen from both ends at once. If a constant is edited
+    without re-stamping the fixture, or a stamp is re-stamped without the constant,
+    the drift rule fires and this node goes red — which is the outcome the margin
+    below refuses to soften: one tenth of a millisecond above these peaks, and
+    `main` is red again.
+    """
+    state = tmp_path / "published-ledger"
+    state.mkdir()
+    (state / "promotions.jsonl").write_text(
+        "\n".join([
+            _row(PUBLISHED_PEAKS["fresh"][2], PUBLISHED_PEAKS["fresh"][0],
+                 PUBLISHED_PEAKS["fresh"][1], PUBLISHED_PEAKS["fresh"][3]),
+            _row(PUBLISHED_PEAKS["graded"][2], PUBLISHED_PEAKS["graded"][1],
+                 PUBLISHED_PEAKS["graded"][0], PUBLISHED_PEAKS["graded"][3]),
+            _row("2026-12-13T09:00:00Z", 620.1, 269.5),
+        ]) + "\n", encoding="utf-8")
+    (state / "promotions-archive-202611.jsonl.gz").write_bytes(
+        gzip.compress(("\n".join([
+            _row("2026-11-02T09:00:00Z", 1160.230, 477.877),
+            _row("2026-11-30T02:00:00Z", 1222.4, 512.9),
+        ]) + "\n").encode()))
+
+    monkeypatch.setattr("app.data_root.production_data_root",
+                        lambda: tmp_path / "data-root")
+    out = capsys
+    assert P.main(["--state-dir", str(state)]) == 0, \
+        "the published pair must sit at the ledger maxima, below the bound"
+
+    captured = out.readouterr()
+    assert "published: fresh 1551.7 / graded 786.8" in captured.out, \
+        f"the receipt must name both arms as published: {captured.out}"
+    assert "journal: appended 1 row to" in captured.out, \
+        "a green run lands its row before it evaluates, so the receipt is the " \
+        "thing that makes exit 0 mean a measurement happened"
+    # Checked on BOTH streams, because `evaluate()`'s problems are printed to
+    # stderr (`published_maxima_probe.py`: `print(..., file=sys.stderr)`), never to
+    # stdout — a `not in stdout` assertion here could not fail, green or red. The
+    # overshoot run below is the falsifier: it shows the ALARM line arriving on
+    # stderr, which is the stream this assertion had to cover.
+    assert "ALARM" not in captured.out and "ALARM" not in captured.err, \
+        f"a green receipt must carry no drift alarm on either stream: {captured}"
+
+    row = json.loads(
+        (tmp_path / "data-root/_pipeline/automod"
+         / "published-maxima.jsonl").read_text().splitlines()[-1])
+    assert row["published_fresh"] == row["fresh_max"] == 1551.7 and \
+        row["published_graded"] == row["graded_max"] == 786.8, \
+        f"the journal row must read as a current publication: {row}"
+    assert row["over_bound_count"] == 0 and row["budget"] == 1600.0, \
+        "the bound the row is checked against is the fixed 1,600 ms decision"
+
+    # The margin-free trigger, on the SAME ledger: one tenth of a millisecond
+    # above the fresh peak — one step of the published grid — and the command is
+    # red again. A publish buys green only until the next record above the figure.
+    (state / "promotions.jsonl").write_text(
+        (state / "promotions.jsonl").read_text()
+        + _row("2026-12-14T09:00:00Z", 1551.8, 269.5) + "\n", encoding="utf-8")
+    assert P.main(["--state-dir", str(state)]) == 1, \
+        "a 0.1 ms overshoot must alarm: widening the rule to keep this node green " \
+        "is the one answer the ruling forbids"
+    over = out.readouterr()
+    assert "ALARM: published paired_check set is below the ledger" in over.err, (
+        f"the drift line must reach stderr, where #106's record and the fleet "
+        f"watchdog read it: {over}")
+    assert "ALARM" not in over.out, (
+        "the alarm is not on stdout, which is why the green assertion above reads "
+        "both streams instead of trusting the receipt's")
 
 
 def test_the_probe_is_off_the_promotion_path():

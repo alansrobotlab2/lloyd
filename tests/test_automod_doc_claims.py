@@ -979,8 +979,11 @@ def test_row_7_carries_the_era_d_ceiling_provenance_and_the_tail_ruling():
     about half this era and looks no different from one that read all of it.
 
     #3304 re-ran that read on 2026-10-25T12:11Z and republished the row: 1,204 rows,
-    graded max 477.9 ms, fresh max 1,160.2 ms, still 0 over the bound. The retired
-    2026-10-20T02:29Z set did not vanish — it is dated in the row's own retirement
+    graded max 477.9 ms, fresh max 1,160.2 ms, still 0 over the bound. #5208 re-ran it
+    again on 2026-12-14T15:42Z and republished it a second time: 2,114 rows, graded max
+    786.8 ms, fresh max 1,551.7 ms, still 0 over the bound — the first re-publish the
+    recorder itself asked for, raised as a red row and owed from #3304's closure.
+    Neither retired set did vanish — each is dated in the row's own retirement
     sentence, and the assertions below are split the same way: the live figures are
     needles on the row, the retired ones are needles INSIDE that sentence, so the
     record of the drift survives without the row ever stating a stale figure as
@@ -989,10 +992,10 @@ def test_row_7_carries_the_era_d_ceiling_provenance_and_the_tail_ruling():
     """
     from workers.sources import automod_regression as R
     flat = _flat(DOC)
-    assert "1,204 rows" in flat, "row 7 no longer states the era-D population"
-    assert "1,160.2 ms" in flat, "row 7 no longer states the fresh arm's era-D maximum"
-    assert "477.9 ms" in flat, "row 7 no longer states the graded arm's era-D maximum"
-    assert "published 2026-10-25T12:11Z" in flat, (
+    assert "2,114 rows" in flat, "row 7 no longer states the era-D population"
+    assert "1,551.7 ms" in flat, "row 7 no longer states the fresh arm's era-D maximum"
+    assert "786.8 ms" in flat, "row 7 no longer states the graded arm's era-D maximum"
+    assert "published 2026-12-14T15:42Z" in flat, (
         "row 7's figures have lost the date they were read on, which is the only "
         "thing that tells a reader whether they are still the current maxima")
     assert "promotions-archive-" in flat, (
@@ -1001,9 +1004,9 @@ def test_row_7_carries_the_era_d_ceiling_provenance_and_the_tail_ruling():
     assert "not recomputed" in flat.lower(), (
         "row 7 does not say the bound is re-checked rather than recomputed, so a "
         "reader of the doc alone would still recompute it from the max")
-    assert "2,400 ms" in flat, (
+    assert "3,200 ms" in flat, (
         "row 7 does not name the number recomputation would give on the published "
-        "read (2 × 1,160.2 = 2,320.5 → 2,400 ms), which is the number the fixed "
+        "read (2 × 1,551.7 = 3,103.3 → 3,200 ms), which is the number the fixed "
         "bound is declined against — the figure moves with each publication, the "
         "declining never does")
     # The retirement sentence is where the superseded set lives, and it is the ONLY
@@ -1018,12 +1021,17 @@ def test_row_7_carries_the_era_d_ceiling_provenance_and_the_tail_ruling():
         "been deleted rather than dated — the opposite of what a dated record is for")
     retired = " ".join(row7[row7.index("Retired, dated, not deleted:"):].split())
     for phrase in ("2026-10-20T02:29Z", "1,035 rows", "905.3 ms", "401.3 ms",
-                   "1,900 ms", "2 × 905.3", "21.97 %", "16.02 %"):
+                   "1,900 ms", "2 × 905.3", "21.97 %", "16.02 %",
+                   # #5208: the second retirement, with the alarm history that makes
+                   # this pair a re-publish that was RULED rather than an oversight.
+                   "2026-10-25T12:11Z", "1,204 rows", "1,160.2 ms", "477.9 ms",
+                   "2,400 ms", "2 × 1,160.2", "25.23 %", "39.26 %",
+                   "26 of 39", "2026-11-19T01:58:49+00:00"):
         assert phrase in retired, (
             f"the retired publication's {phrase!r} is no longer in the retirement "
             "sentence: without it the row states a stale figure with no date, and "
             "the drift #3037 found becomes invisible again")
-    for live in ("1,204 rows", "1,160.2 ms", "2,400 ms"):
+    for live in ("2,114 rows", "1,551.7 ms", "786.8 ms", "3,200 ms"):
         assert live not in retired, (
             f"{live!r} is a CURRENT figure; naming it inside the retirement sentence "
             "puts a live maximum in the same breath as a superseded one")

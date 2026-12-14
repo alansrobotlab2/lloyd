@@ -13792,3 +13792,98 @@ def test_the_ceiling_block_is_prose_that_defers_the_mechanism_to_autonomy_md():
             f"the roster now restates the mechanism ({owned!r}), which [[autonomy]] owns and "
             "`tests/test_autonomy_timeout.py` pins; two copies of a clamp are two ways to be "
             "wrong")
+
+
+# ── #5208 — the #106 row states what a red drift alarm OBLIGES ──────────────────
+#
+# Before #5208 the row said only what the probe must never do, so every run that
+# printed `ALARM: published paired_check set is below the ledger` — 26 of the 39
+# rows recorded in its journal up to 2026-12-14T14:38Z — deferred to #3304, and
+# #3304 is `status:
+# done`: a closed item is not an owner, so the alarm had no consequence and no cadence
+# and the row was noise with an exit code. The ruling now lives in prose, and prose a
+# reader can delete is prose nobody keeps: this node is the fixture that falsifies it,
+# and it fails in BOTH directions — a row that drops the obligation, and a row that
+# takes the forbidden shortcut (lift the bound or widen the trigger) to get green.
+
+_SKILL_ROOTS = [Path.home() / "obsidian" / "skills", ROOT / "skills"]
+_SKILL_SLUG = "published-maxima-probe-daily-record"
+
+_DRIFT_OBLIGATION = (
+    "What a red drift alarm now obliges",          # the ruling, named as a ruling
+    "re-publishing the paired constant pair beside their own new ledger stamps",
+    "never obliges a change to the 1,600 ms bound",  # the bound stays a decision
+    "only a ruling moves",
+    "one red row is the whole notification",         # the cadence, named not scheduled
+    "never a widened threshold and never a lifted bound",
+)
+
+
+def _probe_row() -> str:
+    """#106's own row in §Watch the machinery, flattened."""
+    heading = _WATCH_SECTION.search(_text())
+    assert heading, (
+        f"§Watch the machinery is gone, so {_PROBE_ID}'s row cannot be found to check "
+        "what its drift alarm obliges")
+    section = _text()[heading.start():].split("\n## ", 1)[0]
+    rows = [ln for ln in section.splitlines() if ln.startswith(f"| {_PROBE_ID} |")]
+    assert len(rows) == 1, (
+        f"§Watch the machinery holds {len(rows)} rows for {_PROBE_ID}; exactly one is owed")
+    return _flat(rows[0])
+
+
+def test_the_published_maxima_row_states_the_consequence_of_a_drift_alarm():
+    """#5208 clause 5: a red drift row has a named consequence, in the repo's prose.
+
+    Two surfaces carry the ruling: this document's {_PROBE_ID} row and the job's skill
+    at `skills/published-maxima-probe-daily-record/SKILL.md`. Both must say the same
+    thing, because the daily run reads the skill and a human triaging the alarm reads
+    this row — and #5208's own history is the reason: 26 red rows over 26 days each
+    deferred to a closed item, and the item's text described that deferral as unowned
+    rather than as an instruction.
+
+    The assertion is scoped to what a red DRIFT row means (published < ledger max with
+    `over_bound_count` 0), not to the budget alarm, which is a different report with a
+    different answer: a drift alarm re-publishes figures beside new stamps and may not
+    touch the 1,600 ms bound, which #1247 fixed and which was re-declined on the
+    2026-10-03, 2026-10-25 and 2026-12-14 reads.
+    """
+    row = _probe_row()
+    for phrase in _DRIFT_OBLIGATION:
+        assert phrase in row, (
+            f"the {_PROBE_ID} row no longer states {phrase!r}: with the obligation gone, "
+            "a red drift row is an exit code with no consequence, which is the state that "
+            "let 26 consecutive rows defer to a closed item")
+
+    # The forbidden shortcut, pinned absent: the row may not tell its reader to buy
+    # green by moving either number the ruling holds fixed.
+    obligation = row[row.index(_DRIFT_OBLIGATION[0]):]
+    for shortcut in ("lift the bound", "raise the bound", "25 % margin", "margin rule"):
+        assert shortcut not in obligation, (
+            f"the obligation now offers {shortcut!r}: the bound is 1,600 ms and the "
+            "trigger is margin-free by ruling, so the only permitted answer is a "
+            "re-publish")
+    assert "1,600 ms" in obligation and "no margin" in obligation, (
+        "the obligation no longer names the bound it holds fixed and the margin-free "
+        "trigger it refuses to widen, so a reader cannot tell a drift alarm from the "
+        "budget alarm it is not")
+
+    skill = next((root / _SKILL_SLUG / "SKILL.md" for root in _SKILL_ROOTS
+                  if (root / _SKILL_SLUG / "SKILL.md").is_file()), None)
+    if skill is not None:
+        text = _flat(skill.read_text(encoding="utf-8"))
+        for phrase in ("obliges", "re-publish", "1,600 ms", "red"):
+            assert phrase in text, (
+                f"the job's own skill no longer says {phrase!r} about a red row, so the "
+                "run that raises the alarm is told something different from the document "
+                "a human triages it against")
+    else:
+        # Not skipped: the skill is this job's operative instruction, and a vault move
+        # that orphans it must read red here rather than silently reduce this node to
+        # the repo half. Both roots are searched because a job's skill resolves from
+        # the vault or, for a checkout without one, from the repo — the same pair
+        # `tests/test_archived_skill_artifacts.py:63` walks.
+        raise AssertionError(
+            f"{_PROBE_ID}'s skill {_SKILL_SLUG}/SKILL.md is in neither root "
+            f"{_SKILL_ROOTS}; the cadence's operative ruling has no home, and the row's "
+            "obligation has nothing to agree with")
