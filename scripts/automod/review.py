@@ -1123,8 +1123,13 @@ def _constant_mirror_findings(rel: str, post_code: str, pre_code: str) -> list[d
 #: `vault_round.py:1215` (`VG.agreement(paths=…)` as a probe, not a pytest node).
 _CONSTANT_STALE_SEVERITY = "advisory"
 
-#: A module-level constant with a bare integer for its value — the only line whose
-#: value a task description can quote, and the spelling `constant_quotes` compares.
+#: A module-level constant with a bare INTEGER for its value. This is NOT the only line
+#: whose value a task description can quote: `constant_quotes` resolves `NAME = 1200.0`
+#: as well (#5213). This arm stayed int-only, so the asymmetry is real — the land edge
+#: does compare a moved float, pinned by
+#: `tests/test_constant_quotes.py::test_the_land_edge_prints_a_moved_float_without_truncating_it`,
+#: while this finding cannot see one. Widening `_INT_CONST_RX` is recorded on #5213, not
+#: taken by that round.
 _INT_CONST_RX = re.compile(r"^(?P<name>[A-Z][A-Z0-9_]*) = (?P<value>-?\d+)$")
 
 

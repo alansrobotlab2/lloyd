@@ -16,10 +16,13 @@ reads BOTH sides. Nothing did — the one place that parses that file at all
 the hole this module fills: it reads both sides itself.
 
 **What it resolves.** A description↔constant pair is resolved when a name that
-`tree_constants()` scraped (`^NAME = <int>`) appears in the description with a
-number bound to it. Three spellings are in the corpus that motivated this, all three
-are read, and `mismatches()` says which one it used nowhere because the answer is
-the same tuple either way:
+`tree_constants()` scraped — `^NAME = <int>`, or `^NAME = <float>` in the form
+`NAME = 1200.0` (`PROBE_BUDGET_CEILING_S`, widened by #5213) — appears in the
+description with a number bound to it. A bound float carries its decimals with it, so a
+quote that differs from the tree only in its decimal part is a mismatch and not an
+agreement rounded to one: `NAME quoted 1200.5, tree says 1200.0`. Three spellings are in
+the corpus that motivated this, all three are read, and `mismatches()` says which one it
+used nowhere because the answer is the same tuple either way:
 
 * `NAME (N)` — `WORKTREE_DIR_MAX_AGE_DAYS (7)`, including the code-span form
   `` `vault_writer.RELEVANCE_FLOOR` (4) ``, which names the module inside the span.
@@ -57,9 +60,15 @@ from dataclasses import dataclass
 from pathlib import Path
 
 #: A constant this module can resolve: a module-level ALL-CAPS name bound to a bare
-#: integer. This is the only spelling whose value a description can quote, because
-#: it is the only one with the value sitting on the same line as the name.
-TREE_ASSIGN_RX = re.compile(r"^(?P<name>[A-Z][A-Z0-9_]*) = (?P<value>-?\d+)$", re.M)
+#: integer or a bare float (`PROBE_BUDGET_CEILING_S = 1200.0`, #5213). This is the only
+#: spelling whose value a description can quote, because it is the only one with the
+#: value sitting on the same line as the name. An EXPONENT spelling (`= 1e3`) and a
+#: value with a trailing comment stay unresolvable, as they did before this widening:
+#: the widening is of the VALUE's shape, not of what counts as a bare assignment on one
+#: line. A name they leave unresolvable binds no pair, and the denominator says how many
+#: pairs the grammar did compare, so the reach stops where it stops without going quiet.
+TREE_ASSIGN_RX = re.compile(r"^(?P<name>[A-Z][A-Z0-9_]*) = (?P<value>-?\d+(?:\.\d+)?)$",
+                            re.M)
 
 #: The same name's spelling inside prose. `[A-Z][A-Z0-9_]*` cannot start mid-word
 #: (`\b` would also stop at `_`, which is a word character, so a shorter name never
@@ -74,10 +83,23 @@ _NAME_TOKEN_RX = re.compile(r"[A-Z][A-Z0-9_]*")
 #: `` `vault_writer.RELEVANCE_FLOOR` (4) `` and naming the module in the span is how
 #: that file says which module's constant it means. A grammar that stopped at the
 #: name's last letter would resolve 7 of the 8 pairs in this vault and never say so.
-_AFTER_NAME_RX = re.compile(r"[`\"]?\s*\(\s*(?P<n>\d+)")
+#:
+#: The optional `.digits` is #5213's, and it is the half that turns a MISS into a catch:
+#: a digits-only grammar reads `1200` out of `NAME (1200.5)`, and beside a tree value of
+#: `1200.0` that truncated read came back as a resolved pair that AGREED. A quote whose
+#: decimal is the only thing wrong is therefore the one input this grammar must read in
+#: full — reading it partially is worse than not reading it at all.
+_AFTER_NAME_RX = re.compile(r"[`\"]?\s*\(\s*(?P<n>\d+(?:\.\d+)?)")
 
 #: Spelling 3's number: `30d`, `>30d`. `(?<![\\w.])` keeps `1.30d` and `X30d` from
 #: reading as a day count and `\\b` keeps `30do` from it.
+#:
+#: Integer-only, and it stays that way through #5213, which widened the other two
+#: grammars. Widening this one would undo the guard the lookbehind exists for, because a
+#: decimal grammar simply starts the match earlier: `1.30d` would bind `1.30`. And this
+#: spelling cannot truncate a decimal into false agreement the way the bracket one
+#: could — a value with a decimal point followed by `d` matches nothing here at all, so
+#: the cost is a pair the denominator reports, not a manufactured clean.
 _DAYS_BEFORE_RX = re.compile(r"(?<![\w.])(?P<n>\d+)d\b")
 
 #: How far back spelling 3's number may sit from the brackets that name the
@@ -116,7 +138,7 @@ class Report(Sequence):
     resolver was able to compare at all.
     """
 
-    found: tuple[tuple[str, int, int], ...] = ()
+    found: tuple[tuple[str, int | float, int | float], ...] = ()
     resolved: int = 0
     names: tuple[str, ...] = ()
 
@@ -144,10 +166,31 @@ class Report(Sequence):
                 f"pair(s){': ' + ', '.join(_text(m) for m in self.found) if self.found else ''}")
 
 
-def _text(m: tuple[str, int, int]) -> str:
-    """A mismatch as one readable clause: the name and both numbers."""
+def _text(m: tuple[str, int | float, int | float]) -> str:
+    """A mismatch as one readable clause: the name and both numbers.
+
+    Both numbers print as THEIR OWN values, so a float constant's mismatch reads
+    `tree says 1200.0` and never `tree says 1200` (#5213 clause 3). A refusal that tells
+    an author to type `1200` for a tree value of `1200.0` leaves them editing the prose to
+    a number no file contains, and every caller that reports a mismatch does it through
+    `Report.summary()` and so through here, which is why the rounding had to die in this
+    function rather than at a print site.
+    """
     name, quoted, actual = m
     return f"{name} quoted {quoted}, tree says {actual}"
+
+
+def _num(text: str) -> int | float:
+    """A scraped or quoted number as the value ITS OWN spelling states: `14` is an int,
+    `1200.0` is a float.
+
+    Keeping the spelling matters twice over. Printed, coercing everything to float would
+    rewrite every existing message from `tree says 14` into `tree says 14.0`; compared,
+    coercing everything to int is the truncation that caused #5213. Nothing is lost by
+    the split, because `1200 == 1200.0` — a whole number never disagrees with its own
+    float spelling, so the two spellings of one value still come out as agreement.
+    """
+    return float(text) if "." in text else int(text)
 
 
 def _paren_spans(text: str) -> list[tuple[int, int]]:
@@ -173,17 +216,21 @@ def _inside_a_span(spans: list[tuple[int, int]], at: int) -> bool:
 
 
 def _bind(text: str, start: int, end: int, spans: list[tuple[int, int]],
-          tree: Mapping[str, int]) -> int | None:
+          tree: Mapping[str, int | float]) -> int | float | None:
     """The number this occurrence of `text[start:end]` (a known constant's name)
     states, or None when the prose binds no number to it here.
 
     `start`/`end` are the name's own offsets. Spellings are tried in the order the
     corpus states them; the first that matches wins, so a name written
     `NAME (30)` never also claims the `Nd` sitting before it.
+
+    The returned number keeps the decimals the prose wrote (#5213): a quote of
+    `NAME (1200.5)` comes back as `1200.5`, not as the `1200` that a digits-only
+    read would have handed to the comparison.
     """
     after = _AFTER_NAME_RX.match(text, end)
     if after:
-        return int(after.group("n"))
+        return _num(after.group("n"))
     if not _inside_a_span(spans, start):
         return None
     window = text[max(0, start - _MAX_LOOKBEHIND):start]
@@ -193,12 +240,12 @@ def _bind(text: str, start: int, end: int, spans: list[tuple[int, int]],
             continue
         if any(tree.get(t) is not None for t in _NAME_TOKEN_RX.findall(between)):
             continue  # the number belongs to the nearer name
-        return int(m.group("n"))
+        return _num(m.group("n"))
     return None
 
 
 def mismatches(description_text: str,
-             tree_consts: Mapping[str, int]) -> Report:
+             tree_consts: Mapping[str, int | float]) -> Report:
     """Compare every constant quote in `description_text` against `tree_consts`.
 
     Pure: it reads nothing from disk, so a caller decides what counts as the
@@ -217,8 +264,8 @@ def mismatches(description_text: str,
     if not text or not tree_consts:
         return Report()
     spans = _paren_spans(text)
-    pairs: list[tuple[str, int]] = []
-    seen: set[tuple[str, int]] = set()
+    pairs: list[tuple[str, int | float]] = []
+    seen: set[tuple[str, int | float]] = set()
     for m in _NAME_TOKEN_RX.finditer(text):
         name = m.group()
         if tree_consts.get(name) is None:
@@ -231,9 +278,13 @@ def mismatches(description_text: str,
             continue
         seen.add(key)
         pairs.append(key)
-    found = tuple((name, quoted, int(tree_consts[name]))
+    # `!=` on the two numbers with NO coercion on either side: `1200 != 1200.0` is False,
+    # so a whole-number quote of a float constant agrees exactly as it should, and
+    # `1200.5 != 1200.0` is True — which is the whole of #5213. Wrapping either side in
+    # `int()` is what made that second comparison come out as agreement.
+    found = tuple((name, quoted, tree_consts[name])
                   for name, quoted in pairs
-                  if quoted != int(tree_consts[name]))
+                  if quoted != tree_consts[name])
     return Report(found=found, resolved=len(pairs),
                   names=tuple(dict.fromkeys(name for name, _ in pairs)))
 
@@ -296,13 +347,25 @@ def task_descriptions(vault_dir: Path) -> dict[str, str]:
     return out
 
 
-def tree_constants(root: Path) -> dict[str, int]:
-    """Every `^NAME = <int>` in `root`'s Python files, as name -> value.
+def tree_constants(root: Path) -> dict[str, int | float]:
+    """Every `^NAME = <int>` or `^NAME = <float>` in `root`'s Python files, as
+    name -> value.
 
     A git tree is scraped with `git grep`, which sees tracked files only; anything
     else (a test's scratch directory) is walked, skipping `_SKIP_DIRS`. Both
     branches end in the same regex over the same lines, so the two cannot answer
     differently about one file.
+
+    That last sentence is a claim about TWO patterns, and #5213 is why it is now tested
+    rather than prose: the `git grep` arm below carries the line grammar a SECOND time,
+    as an ERE string, because grep cannot be handed a Python object. Widening
+    `TREE_ASSIGN_RX` alone would therefore have widened only the arm the wired callers do
+    not take — `review.py` and `vault_guards.py` both hand this function a checkout, and
+    a checkout has a `.git`, so it is the ERE string that decides what is resolvable. The
+    two spellings are pinned equal by
+    `tests/test_constant_quotes.py::test_both_scrape_arms_answer_the_same_over_the_trees_own_constant_lines`,
+    which harvests the tree's own assignment lines, writes them into one file, and
+    requires the committed and uncommitted scrapes to return the same map.
 
     A name bound to MORE THAN ONE value in the tree is dropped rather than guessed:
     with `DEFAULT_MAX_TURNS = 7` in one module and `= 20` in another, which one a
@@ -311,10 +374,13 @@ def tree_constants(root: Path) -> dict[str, int]:
     denominator reports; it never manufactures a mismatch.
     """
     root = Path(root)
-    rows: dict[str, set[int]] = {}
+    rows: dict[str, set[int | float]] = {}
     if (root / ".git").exists():
+        # The ERE spelling of TREE_ASSIGN_RX, and it has to move with it: `-?[0-9]+` is
+        # `-?\d+`, and the optional `(\.[0-9]+)?` is `(?:\.\d+)?`. This string, not the
+        # compiled regex, is what decides the line set for every real call here.
         r = subprocess.run(["git", "-C", str(root), "grep", "-h", "-E",
-                            r"^[A-Z][A-Z0-9_]* = -?[0-9]+$", "--", "*.py"],
+                            r"^[A-Z][A-Z0-9_]* = -?[0-9]+(\.[0-9]+)?$", "--", "*.py"],
                            capture_output=True, text=True, timeout=120)
         lines = r.stdout
     else:
@@ -328,13 +394,13 @@ def tree_constants(root: Path) -> dict[str, int]:
                 continue
         lines = "\n".join(chunks)
     for m in TREE_ASSIGN_RX.finditer(lines):
-        rows.setdefault(m.group("name"), set()).add(int(m.group("value")))
+        rows.setdefault(m.group("name"), set()).add(_num(m.group("value")))
     return {name: next(iter(values))
             for name, values in rows.items() if len(values) == 1}
 
 
 def scan(descriptions: Mapping[str, str],
-         tree_consts: Mapping[str, int]) -> dict:
+         tree_consts: Mapping[str, int | float]) -> dict:
     """`mismatches()` over a whole corpus, with one denominator for all of it.
 
     `descriptions` maps a label (a vault-relative path is what both callers pass) to
@@ -349,7 +415,7 @@ def scan(descriptions: Mapping[str, str],
     is NOT a failure of its own, since most autonomy tasks legitimately state no
     constant and a land that touches one of them must not be refused for it.
     """
-    mismatched: list[tuple[str, str, int, int]] = []
+    mismatched: list[tuple[str, str, int | float, int | float]] = []
     silent: list[str] = []
     pairs = 0
     for label in sorted(descriptions):

@@ -27,6 +27,7 @@ here before:
 """
 from __future__ import annotations
 
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -54,6 +55,12 @@ REPO = str(HERE.parent)
 #: somebody else's to move (#1050). They are chosen to keep the three stores the real
 #: file contrasts distinguishable from each other (90, 30, 14, 7), so an inverted
 #: binding shows up as a wrong value rather than as a coincidence.
+#:
+#: `TICK_BUDGET_S` is the float half of #5213: a name in the same invented shape whose
+#: value carries a decimal, which is the spelling the real tree has
+#: (`PROBE_BUDGET_CEILING_S = 1200.0` in `scripts/automod/vault_guards.py`) and the
+#: scrape could not read before this round. Its name is this file's, and no node here
+#: asserts what any real constant equals.
 FIXTURE_TREE = {
     "LEDGER_ARCHIVE_AGE_DAYS": 14,
     "WORKTREE_DIR_MAX_AGE_DAYS": 7,
@@ -61,6 +68,7 @@ FIXTURE_TREE = {
     "VOICE_TURNS_MAX_AGE_DAYS": 90,
     "BACKGROUND_SESSION_ARCHIVE_AGE_DAYS": 30,
     "SESSION_ARCHIVE_AGE_DAYS": 90,
+    "TICK_BUDGET_S": 1200.0,
 }
 
 
@@ -352,6 +360,277 @@ def test_a_description_may_name_a_constant_through_its_code_span(fixture_tree):
         ("RELEVANCE_FLOOR", 5, 4)]
 
 
+@pytest.fixture
+def float_task_description() -> str:
+    """The front-matter description of the float-quoted-wrong fixture, read through the
+    same reader both write edges use.
+    """
+    return CQ.front_matter_description((FIXTURES / "budget-task.md").read_text())
+
+
+def test_the_float_fixture_yields_exactly_the_wrong_decimal(float_task_description,
+                                                            fixture_tree):
+    """#5213's red→green pair over the float spelling, read the way a land reads it.
+
+    The fixture quotes `TICK_BUDGET_S (1200.5)` where the invented tree says
+    `1200.0`. Under the int-only resolver this pair was not merely missed — it was
+    COUNTED: `resolved=1, mismatches=[]`, a wrong decimal reported as agreement, which
+    is the failure the module docstring exists to prevent. `WORKTREE_DIR_MAX_AGE_DAYS
+    (7)` is the int case in the same sentence, so the denominator proves both
+    spellings were compared and a widening that dropped ints could not pass quietly.
+
+    The int-only resolver read only the whole-number part inside the brackets (its
+    prose grammar matched digits and no decimal point) and coerced the tree's value
+    with `int()`, so the two sides met at 1200 and the pair was booked as agreeing.
+    """
+    out = CQ.mismatches(float_task_description, fixture_tree)
+    assert list(out) == [("TICK_BUDGET_S", 1200.5,
+                          fixture_tree["TICK_BUDGET_S"])]
+    assert out.resolved == 2, "the wrong float quote and the correct int quote both bind"
+    assert "TICK_BUDGET_S quoted 1200.5, tree says 1200.0" in out.summary(), out.summary()
+
+
+def test_a_module_level_float_constant_is_scraped_and_an_int_stays_an_int(tmp_path):
+    """Clause 1's walk arm: `NAME = 1200.0` resolves, and `NAME = 7` still answers as
+    an int.
+
+    `TICK_BUDGET_S = 1200.0` is the shape of the real case
+    (`PROBE_BUDGET_CEILING_S = 1200.0` in `scripts/automod/vault_guards.py`), which an
+    int-only scrape could not see at all — so a description quoting it bound no pair and
+    a stale quote read as agreement. The two `isinstance` asserts are the half that a
+    plain equality check cannot do: `7 == 7.0`, so a widening that turned EVERY value
+    into a float would satisfy `out == {..., "SMALL": 7, ...}` while quietly changing the
+    type of every int constant in the tree, which is what reaches a printed refusal as
+    `tree says 14.0`. A trailing comment and an exponent spelling stay unresolvable, as
+    `X = 7 # tail` already does above.
+    """
+    (tmp_path / "c.py").write_text(
+        "TICK_BUDGET_S = 1200.0\nSMALL = 7\nNEG = -1.5\n"
+        "TRAILING = 1.5 # a tail comment\nSCIENTIFIC = 1e3\n")
+    out = CQ.tree_constants(tmp_path)
+    assert out == {"TICK_BUDGET_S": 1200.0, "SMALL": 7, "NEG": -1.5}, out
+    assert isinstance(out["TICK_BUDGET_S"], float), out
+    assert isinstance(out["SMALL"], int), out
+
+
+def test_both_scrape_arms_answer_the_same_over_the_trees_own_constant_lines(tmp_path):
+    """Clause 1's invariant, tested instead of only claimed: the git arm and the walk
+    arm end in one regex over the same lines, so they cannot answer differently.
+
+    `tree_constants`' own docstring states that invariant, and for #5213 it was the
+    trap — widening `TREE_ASSIGN_RX` alone leaves the `git grep` arm carrying its own
+    int-only pattern string, and the git arm is the one EVERY real call takes, because
+    both callers hand it a checkout. So: harvest the real tree's own constant-assignment
+    lines, write them into one file, and scrape that file twice — once committed to a
+    git repo, once in a plain directory. Any disagreement between the two maps, in
+    either direction, is the invariant broken.
+    """
+    harvest = subprocess.run(
+        ["git", "-C", REPO, "grep", "-h", "-E",
+         r"^[A-Z][A-Z0-9_]* = .*$", "--", "*.py"],
+        capture_output=True, text=True, timeout=120)
+    assert harvest.returncode == 0, harvest.stderr[-2000:]
+    lines = harvest.stdout
+    assert lines, "git grep named no constant-assignment line, so nothing was harvested"
+
+    def build(name: str, as_git: bool) -> Path:
+        d = tmp_path / name
+        d.mkdir()
+        (d / "lines.py").write_text(lines, encoding="utf-8")
+        if as_git:
+            for args in (["init", "-q", "-b", "main", "."],
+                         ["config", "user.email", "t@e.com"],
+                         ["config", "user.name", "t"],
+                         ["add", "lines.py"],
+                         ["commit", "-q", "-m", "base"]):
+                r = subprocess.run(["git", *args], cwd=d, capture_output=True,
+                                   text=True, timeout=120)
+                assert r.returncode == 0, r.stderr[-2000:]
+        return d
+
+    git_map = CQ.tree_constants(build("git", True))
+    walk_map = CQ.tree_constants(build("plain", False))
+    assert git_map == walk_map, (
+        f"the arms disagree: git-only {set(git_map) - set(walk_map)}, "
+        f"walk-only {set(walk_map) - set(git_map)}, "
+        f"value clashes {[n for n in set(git_map) & set(walk_map) if git_map[n] != walk_map[n]]}")
+    assert len(walk_map) > 100, (
+        f"the harvest resolved {len(walk_map)} names; a scrape that thin is not this "
+        "checkout's constant set, so the equality below would prove nothing")
+    assert any(isinstance(v, float) for v in git_map.values()), (
+        "no float-valued constant in the harvest, so this node could not tell a "
+        "widened scrape from an int-only one")
+
+
+def test_a_quote_that_differs_only_in_its_decimal_is_a_mismatch(fixture_tree):
+    """Clause 2, and the false clean #5213's triage measured.
+
+    Beside a tree value of `1200.0`: `NAME (1200.0)` and `NAME (1200)` are both
+    agreement (the second because a whole number written without a decimal IS that
+    value), and `NAME (1200.5)` is exactly one mismatch. The int-only resolver read
+    only the whole-number part inside the brackets (its prose grammar matched digits
+    and no decimal point) and coerced the tree's value with `int()`, so the wrong
+    decimal came out as `resolved=1, mismatches=[]` — a check reporting agreement on
+    the one input designed to disagree. The last assertion is the same hazard from the
+    other side: a decimal quote beside an INTEGER constant, which no amount of
+    tree-side widening would catch if the comparison still truncated the tree.
+    """
+    tree = dict(fixture_tree, TICK_BUDGET_S=1200.0)
+    for spelling in ("TICK_BUDGET_S (1200.0)", "TICK_BUDGET_S (1200)"):
+        out = CQ.mismatches(f"the probe stops at {spelling} per round", tree)
+        assert list(out) == [], spelling
+        assert out.resolved == 1, (
+            f"{spelling} must count as a compared pair, not silently bind nothing")
+    wrong = CQ.mismatches("the probe stops at TICK_BUDGET_S (1200.5) per round", tree)
+    assert list(wrong) == [("TICK_BUDGET_S", 1200.5, 1200.0)]
+    assert wrong.resolved == 1
+    int_tree = CQ.mismatches("the probe stops at TICK_BUDGET_S (1200.5) per round",
+                             dict(fixture_tree, TICK_BUDGET_S=1200))
+    assert list(int_tree) == [("TICK_BUDGET_S", 1200.5, 1200)]
+    assert int_tree.resolved == 1
+
+
+def test_the_printed_mismatch_keeps_the_trees_decimal(fixture_tree):
+    """Clause 3: `tree says 1200.0`, never `tree says 1200`.
+
+    A refusal that prints `tree says 1200` for a tree value of `1200.0` tells the
+    author to type a number the code does not contain, and the author who does that
+    leaves the rail permanently refusing a description that now agrees with nothing.
+    Both callers format these tuples into their own sentences, so the coercion has to
+    die at the source rather than at each print site.
+    """
+    out = CQ.mismatches("the probe stops at TICK_BUDGET_S (1200.5) per round",
+                        dict(fixture_tree, TICK_BUDGET_S=1200.0))
+    assert out.summary().endswith("TICK_BUDGET_S quoted 1200.5, tree says 1200.0"), (
+        out.summary())
+
+
+def test_the_module_docstring_names_the_float_spelling():
+    """Clause 3's second half, pinned as a node rather than as a diff reviewers hope
+    they would have read.
+
+    The docstring's "What it resolves" section is what tells a reader which constants
+    this module can compare at all; a reader who is told `<int>` writes prose that
+    quotes `1200.0`, gets zero resolved pairs, and reads that silence as agreement.
+    Only the resolving half is searched — the section that follows is about what is
+    NOT resolved, and must not be credited with the spelling.
+    """
+    doc = CQ.__doc__ or ""
+    section = doc.split("**What it does not resolve")[0]
+    assert "What it resolves" in section, "the named section is not in the docstring"
+    assert "NAME = 1200.0" in section, section
+    assert re.search(r"\bfloat\b", section), section
+
+
+def test_the_days_spelling_stays_integer_only_and_binds_no_decimal(fixture_tree):
+    """Spelling 3 (`30d`) is deliberately NOT widened by #5213, and this node is why.
+
+    `_AFTER_NAME_RX` had to gain the decimal because a digits-only read of
+    `NAME (1200.5)` truncated into false AGREEMENT. `_DAYS_BEFORE_RX` has no such
+    exposure: a value with a decimal point followed by `d` matches nothing at all, so a
+    decimal day count costs a pair (which the denominator reports) instead of
+    manufacturing a clean. Widening it would actively break the lookbehind it carries —
+    `1.30d` is prose for a time, not a day count, and that guard exists precisely to
+    refuse it — so the two assertions here are that the float day count binds nothing and
+    that the int day count still works, which is the asymmetry kept on purpose.
+    """
+    tree = dict(fixture_tree, TICK_BUDGET_S=1200.0)
+    out = CQ.mismatches("the probe stops (>1200.5d after X > TICK_BUDGET_S)", tree)
+    assert list(out) == []
+    assert out.resolved == 0, "a decimal day count must bind nothing, not 1200"
+    still = CQ.mismatches("(stale if >30d after X > BRANCH_MAX_AGE_DAYS)", tree)
+    assert list(still) == []
+    assert still.resolved == 1, "the int day count must still resolve after the widening"
+
+
+def test_a_decimal_in_brackets_binds_only_to_a_resolvable_name(fixture_tree):
+    """The one new exposure #5213 creates, pinned rather than left as a comment.
+
+    `_AFTER_NAME_RX` now reads a decimal out of the brackets, so it binds in one place
+    the digits-only grammar did not reach: `(1.5 %` or `(61.4 s`, where the ALL-CAPS
+    token before the bracket is not a constant at all. One live description contains
+    exactly that shape — a byte total in brackets followed by a percentage — and it binds
+    no pair only because the token before it happens not to be a resolvable constant
+    name. So the safety here is the resolution gate, not the grammar, and the gate is
+    what these two assertions pin: beside a tree that DOES hold a one-letter name, the
+    percentage prose binds and a wrong value is caught; beside a tree that does not,
+    nothing binds at all. A future round that widens what counts as a name has to pass
+    through this node.
+    """
+    percent = "the worst rolling volume is 644,204 B (61.4 % of the cap)"
+    out = CQ.mismatches(percent, fixture_tree)
+    assert out.resolved == 0, "no ALL-CAPS token in that sentence is in the map"
+    gated = CQ.mismatches(percent, dict(fixture_tree, B=2))
+    assert list(gated) == [("B", 61.4, 2)], (
+        "the map is the only thing deciding whether that percentage is policed at all")
+
+
+def test_the_land_edge_prints_a_moved_float_without_truncating_it(tmp_path):
+    """One float crosses the land edge end to end: scraped from a real tree, compared,
+    and printed in the refusal a vault land would get (#5213).
+
+    The unit nodes above stop at `mismatches()`. This one calls the rail itself —
+    `vault_guards.autonomy_description_errors`, the function that refuses a land — over a
+    scratch tree whose only constant is `TICK_BUDGET_S = 1200.0` and a scratch vault
+    whose task description quotes `(1200.5)`. Both trees are this file's, and the assert
+    is about the SENTENCE: the number the author is told to type has to be `1200.0`,
+    because an instruction to type `1200` would leave the description agreeing with no
+    file and the land refusing forever.
+    """
+    from scripts.automod import vault_guards as VG
+
+    tree_root = tmp_path / "checkout"
+    (tree_root / "scripts").mkdir(parents=True)
+    (tree_root / "scripts" / "probe.py").write_text(
+        "TICK_BUDGET_S = 1200.0\n", encoding="utf-8")
+    vault = tmp_path / "vault"
+    (vault / "autonomy").mkdir(parents=True)
+    (vault / "autonomy" / "5-probe.md").write_text(
+        '---\n'
+        'id: 5\n'
+        'name: Probe\n'
+        'description: The probe stops at TICK_BUDGET_S (1200.5) per round.\n'
+        '---\n\n# Probe\n', encoding="utf-8")
+    errors = VG.autonomy_description_errors(paths=["autonomy/5-probe.md"],
+                                            vault=vault, tree_root=tree_root)
+    assert len(errors) == 1, errors
+    assert "quotes TICK_BUDGET_S as 1200.5" in errors[0], errors[0]
+    assert "tree says 1200.0" in errors[0], errors[0]
+    assert "tree says 1200." in errors[0], errors[0]
+
+
+def test_the_policed_corpus_is_still_only_the_autonomy_task_files():
+    """#5213 clause 5's corpus half: widening what can be RESOLVED did not widen what
+    is policed.
+
+    This round widened the value grammar, and the tempting companion change is a second
+    corpus — the in-repo Python docstrings. #5212 measured that corpus at 293
+    false-flagged pairs (178 for the file-local variant), so the corpus is a decision
+    and not a default, and the two write edges are the only places that assemble one.
+    Two greps say the whole claim: the description side of each edge is scoped to the
+    vault's `autonomy/` task files, and this module still offers exactly the corpus
+    readers it offered before, so a future round that wires prose in has to edit this
+    node rather than slip it past.
+    """
+    import inspect
+
+    from scripts.automod import review as RV
+    from scripts.automod import vault_guards as VG
+
+    assert "task_descriptions(" in inspect.getsource(RV.stale_constant_quotes)
+    assert '"autonomy"' in inspect.getsource(RV.stale_constant_quotes)
+    # The land rail's real name is `autonomy_description_errors`; the module docstring
+    # used to call it `description_constant_errors`, which has never existed, and this
+    # node is what keeps the two edges nameable from here on.
+    assert 'p.startswith("autonomy/")' in inspect.getsource(
+        VG.autonomy_description_errors)
+    readers = {n for n, v in vars(CQ).items()
+               if not n.startswith("_") and inspect.isfunction(v)
+               and getattr(v, "__module__", None) == CQ.__name__}
+    assert readers == {"front_matter_description", "task_descriptions",
+                       "tree_constants", "mismatches", "scan"}, readers
+
+
 def test_the_gate_selection_collects_both_halves_of_the_pair():
     """The #1276/#2036 lesson, pinned as a node: the red half must be in the
     selection the gate actually runs.
@@ -424,6 +703,13 @@ def test_the_live_vault_witness_reports_the_pair_count_it_checked():
     # this node exists to record.
     print(f"silent (resolved no pair): {len(out['silent'])} of {len(descriptions)} "
           f"{out['silent'][:5]}")
+    # The widened denominator (#5213): the pair count above only means something once a
+    # reader knows how much of the tree the scrape could resolve at all, and before this
+    # round that excluded every float-valued constant. PRINTED, not asserted — these
+    # counts belong to the tree and move with it, and no node here may pin one (#1050).
+    floats = sorted(n for n, v in tree.items() if isinstance(v, float))
+    print(f"scraped denominator: {len(tree)} resolvable name(s), "
+          f"{len(floats)} of them float-valued ({floats[:6]})")
     for label, name, quoted, actual in out["mismatched"]:
         print(f"  MISMATCH {label}: {name} quoted {quoted}, tree says {actual}")
     assert out["pairs"] >= 2, (
