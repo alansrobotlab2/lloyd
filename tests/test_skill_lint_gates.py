@@ -2061,17 +2061,17 @@ def test_the_non_py_comment_records_a_taken_decision_and_ties_to_its_own_counts(
     # one of these anchor strings fails here instead of quietly deleting a check. `"ext"`/`"rec"`
     # is which comment region the anchor lives in.
     mutants = [
-        ("per-class figure contradicting the cite sum", "ext", "md=29", "md=99"),
+        ("per-class figure contradicting the cite sum", "ext", "md=27", "md=99"),
         ("published count contradicting the per-class sum", "ext",
-         "50 non-.py line cites", "48 non-.py line cites"),
+         "46 non-.py line cites", "44 non-.py line cites"),
         ("widening total contradicting conf+ts+log", "ext",
          "That is 9 cites", "That is 11 cites"),
         ("strict-path pair contradicting the hyphen worth", "ext",
-         "49/17 under a strict", "50/17 under a strict"),
+         "45/15 under a strict", "46/15 under a strict"),
         ("record split contradicting the published triple", "rec",
-         "13 of the 50 land here", "16 of the 50 land here"),
+         "11 of the 46 land here", "14 of the 46 land here"),
         ("anchors-left contradicting cites minus records", "rec",
-         "The other 37 do NOT", "The other 20 do NOT"),
+         "The other 35 do NOT", "The other 20 do NOT"),
         ("an arm figure deleted from the roster", "rec",
          "`\\blatest-\\d`           — 1,", "`\\blatest-\\d`           — ,"),
         ("the tail's only noise witness zeroed", "ext",
@@ -2322,8 +2322,9 @@ def _nudge(value, delta: int = 1):
 def _one_above_walk(walked_value):
     """A stated figure ONE above this walk, at exactly one slot — the plant clause 3 asks for.
 
-    Built from the WALK and not from the block, because #5100 leaves the block sitting UNDER its own
-    corpus on eight of these figures: a plant that lifted the block's number by one would still land
+    Built from the WALK and not from the block, because #5200 leaves the block sitting two UNDER its
+    own corpus on every floored slot whose walk reaches 5: a plant that lifted the block's number by
+    one would still land
     below the walk on `published`, refute nothing, and read as a dead comparison instead of as a plant
     that never reached the line. One slot at a time, for the reason `_noise_at` gives — a plant that
     lifted every slot could be absorbed by whichever element the comparison is not reading, and would
@@ -2343,20 +2344,31 @@ def test_the_non_py_comment_figures_are_the_ones_the_live_corpus_gives():
 
     The block is where a future maintainer decides whether this ban is load-bearing, and a number
     in it that has quietly rotted talks them out of a gate that works — which is why #1717 clause 5
-    weighs every figure against a walk of the corpus rather than trusting a carried count. Measured
-    2026-12-14, noise re-measured 2026-12-14: 50 cites / 18 carrying files / 13 records, 37 left
-    over as anchors, 9 conf|ts|log cites over 7 files with 3 of those newly carrying, the
-    strict-path class at 49/17, and 46 `127.0.0.1:<digits>` plus 1 `.tsv:<digits>` over every
-    `.md` under the loader's skill roots.
+    weighs every figure against a walk of the corpus rather than trusting a carried count. The walk
+    these floors were cut from is dated 2026-12-14 and held 52 cites in 18 carrying files with 13 of
+    them records; every figure below is cut two clear of that, and the block's own dated line reads,
+    measured 2026-12-14: 46 cites / 16 carrying files / 11 records, 35 left over as anchors, 9
+    conf|ts|log cites over 6 files with 3 of those newly carrying, the strict-path class at 45/15,
+    and 46 `127.0.0.1:<digits>` plus 1 `.tsv:<digits>` (the wider walk behind that pair held 54 and
+    1, noise re-measured 2026-12-14) over every `.md` under the loader's skill roots. The date on
+    that line dates the day the floors were cut, not a count of anything: the numbers beside it are
+    floors, and the census is the one `lint()` prints.
 
     Every one of those figures is a LOWER BOUND, not an equality, and that is what #5100 changed. The
     corpus behind them is a tree other jobs write into: an ordinary line of documentation prose that
     adds a `path.<ext>:<line>` cite — `#5087`'s `agent-llm-secondary.conf:5` is the one now on the
-    record — walked the count past the published 50/36 and re-armed a red main that contained no
+    record — walked the count past the 50 cites / 37 anchors the block then published and re-armed a
+    red main that contained no
     defect, exactly as a dated run-log re-armed the noise pair in #4996. So what keeps each claim true
     is `counted >= stated`, weighed slot by slot across the tuples and the per-class dict, and the
     direction that still bites is overstating: a block that claims MORE than the corpus holds is a
-    figure refusing to be re-measured.
+    figure refusing to be re-measured. Being a floor is not the same as sitting AT the walk, and #5200
+    is the ruling on the difference — the set #5198 refreshed stood exactly on its walk on 14 slots, so
+    the first cite anybody deleted re-armed the red that refresh had just cleared. Every floor here is
+    therefore cut two below the walk figure printed beside it, and
+    `test_the_shipped_floors_keep_their_margin_under_the_walks_the_block_names` weighs the two against
+    each other out of the block's own text: no corpus, so it runs inside a gate round and a refresh
+    that inks a floor at its walk is refused there instead of by the next night's shrink.
     `test_a_stated_figure_one_above_the_walk_redds_the_live_node_naming_that_figure_alone` plants one
     such figure per floored figure and requires THIS node to name that figure and no other,
     `test_a_stated_noise_count_one_above_the_walk_redds_the_live_node` does the same per noise arm, and
@@ -2608,8 +2620,8 @@ def test_a_stated_figure_one_above_the_walk_redds_the_live_node_naming_that_figu
     Two controls close each row. The message the live node raises has to carry the slot key this plant
     refuted, so the red is credited to this figure and not to some unrelated disagreement; and the
     unpatched live node has to pass afterwards, which is the state #5100 asks for — the shipped block,
-    figures still at 50 and 37, a sound lower bound on today's corpus on all twelve floored figures at
-    once.
+    its floors at 46 cites and 35 anchors, a sound lower bound on today's corpus on all twelve floored
+    figures at once, and two clear of it wherever the walk reaches 5 (#5200).
     """
     live = _live_non_py_figures()
     expected = _non_py_expected(live)
@@ -2692,6 +2704,238 @@ def test_the_mutation_precondition_floors_the_noise_pair_as_the_comparison_does(
                 f"bound the live node runs says {sorted(mismatched)} — one of the two is an equality")
 
 
+#: The headroom a published floor keeps under the walk figure printed beside it (#5200). A floor
+#: inked AT its walk survives exactly one deletion, and the deletions come from other jobs: the set
+#: #5198 refreshed stood on its walk on 14 slots, so the first cite anybody dropped re-armed the red
+#: that refresh had just cleared. Two is the smallest margin that survives a deletion and still keeps
+#: the figure within reading distance of the corpus it describes.
+_FLOOR_MARGIN = 2
+
+#: Below this, a margin is impossible rather than merely unkind: a walk of 4 cannot give 2 of
+#: headroom and leave a figure worth publishing, so #5200 clause 3 keeps these slots EXACT instead.
+_MARGIN_MIN_WALK = 5
+
+#: The walk figures the shipped block publishes beside its floors, as one pattern for the extension
+#: block's dated sentence, one for the record header's, and one for the noise pair's wider walk. Each
+#: is read out of the block's OWN text, which is what lets
+#: `test_the_shipped_floors_keep_their_margin_under_the_walks_the_block_names` run inside a gate round
+#: with no corpus under it. A sentence that stops matching is a GAP, never a skip: a refresh that
+#: rewords its way out of the comparison must not be able to withdraw the check by rewording.
+_BLOCK_WALK_RE = re.compile(
+    r"The walk measured (\d{4}-\d{2}-\d{2}) held (\d+) cites in (\d+) served SKILL\.md with (\d+) "
+    r"of them records, gave `md` (\d+), `sh` (\d+) and `conf` (\d+) of the ten classes with (\d+) "
+    r"`yaml`, (\d+) `ts` and (\d+) `log` and nothing in `yml`, `toml`, `json` or `txt`, and the "
+    r"widening (\d+) cites over (\d+) files")
+
+_REC_WALK_RE = re.compile(
+    r"the walk measured (\d{4}-\d{2}-\d{2}) split (\d+) records from (\d+) cites, (\d+) of the "
+    r"(\d+) matching more than one arm, and the run-id and stamp arms held (\d+) cites each")
+
+_NOISE_WALK_RE = re.compile(r"the wider walk behind those two floors held (\d+) and (\d+)")
+
+#: The slots the block does NOT give a walk figure for, because every one of them sits under
+#: `_MARGIN_MIN_WALK` and is published exact (#5200 clause 3). Asserted as a set, so a slot cannot
+#: escape the margin by having its walk sentence quietly deleted: that moves it into this roster, and
+#: this roster is fixed text. If one of these figures ever grows past 5, the roster is re-inked with
+#: it and the slot starts owing headroom.
+_MARGIN_EXEMPT_SLOTS = frozenset({
+    "widening[2]", "widening[3]",
+    "hyphen_worth[0]", "hyphen_worth[1]",
+    "arms[0]", "arms[2]", "arms[4]", "arms[5]", "arms[6]",
+})
+
+
+def _flat_prose(region: str) -> str:
+    """`_flat_comment` with the record header's leftover `#:` colons folded out.
+
+    `_flat_comment` strips a leading `#` and leaves the `#:` style's colon standing at every line
+    join — `split 13 : records from 52 cites` — which is invisible to a reader and fatal to a
+    pattern. No figure or walk pattern in this file contains a colon, so folding one out cannot
+    invent a match; it only stops a mid-sentence wrap from hiding a figure that is plainly printed.
+    """
+    return re.sub(r"\s*:\s*", " ", _flat_comment(region))
+
+
+def _figure_slots(stated: dict) -> list[tuple[str, int]]:
+    """Every slot the block states across the floored roster, keyed the way the live node keys it.
+
+    One function, because the live node, the mutants and the margin check all have to agree on what
+    `per_class[md]` and `arms[3]` mean; three copies of the keying is how a figure ends up weighed by
+    one node and skipped by another.
+    """
+    out = []
+    for name in _FLOOR_FIGURES:
+        value = stated[name]
+        if isinstance(value, dict):
+            out += [(f"{name}[{k}]", v) for k, v in sorted(value.items())]
+        elif isinstance(value, (tuple, list)):
+            labels = (list(_NOISE_TERMS) if name == "noise"
+                      else [str(i) for i in range(len(value))])
+            out += [(f"{name}[{lab}]", item) for lab, item in zip(labels, value)]
+        else:
+            out.append((name, value))
+    return out
+
+
+def _margin_gaps(ext_flat: str, rec_flat: str, stated: dict) -> tuple[dict, set]:
+    """Where each published floor sits against the walk the block itself names, and what escapes.
+
+    Takes the two comment regions already flattened by `_flat_prose`, exactly as `_stated_figures`
+    does via `_flat_comment`, because the block wraps its prose mid-sentence and a walk figure the
+    reader can see is invisible to a pattern written against lines. The colon fold is applied again
+    here so a caller that passed `_flat_comment` output still gets the same reading.
+
+    Returns `(gaps, unwalked)`: `gaps` is every slot that fails #5200 — closer than `_FLOOR_MARGIN`
+    to a walk of `_MARGIN_MIN_WALK` or more, not exact where it is supposed to be exact, or compared
+    against nothing — and `unwalked` is the slots the block gives no walk figure for. Derived slots
+    (`strict` = cites minus the hyphen worth, `bold` = the walk minus the widening, `anchors` = cites
+    minus records) use the identities `_figure_problems` already pins, so no new arithmetic is
+    invented here for the margin alone.
+    """
+    gaps: dict[str, str] = {}
+    walked: dict[str, int] = {}
+    ext_flat = re.sub(r"\s*:\s*", " ", ext_flat)
+    rec_flat = re.sub(r"\s*:\s*", " ", rec_flat)
+
+    m = re.search(_BLOCK_WALK_RE, ext_flat)
+    if m is None:
+        gaps["ext walk sentence"] = ("the sentence giving the walk these floors were cut from is "
+                                     "gone, so nothing here can be weighed against it")
+    else:
+        w_date = m.group(1)
+        w_cites, w_files, w_records = (int(m.group(i)) for i in (2, 3, 4))
+        w_md, w_sh, w_conf = (int(m.group(i)) for i in (5, 6, 7))
+        w_yaml, w_ts, w_log = (int(m.group(i)) for i in (8, 9, 10))
+        w_widen, w_widen_files = (int(m.group(i)) for i in (11, 12))
+        if w_date != BASE_MEASURED_AT:
+            gaps["ext walk date"] = (f"the block dates its walk {w_date} and the served floors "
+                                     f"{BASE_MEASURED_AT}")
+        walked.update({
+            "published[0]": w_cites, "published[1]": w_files, "published[2]": w_records,
+            "bold[0]": w_cites, "bold[1]": w_files,
+            "ships[0]": w_cites, "ships[1]": w_files,
+            "widening[0]": w_widen, "widening[1]": w_widen_files,
+            "per_class[md]": w_md, "per_class[sh]": w_sh, "per_class[conf]": w_conf,
+            # The four classes the sentence says the walk holds nothing of are walked as 0, so a
+            # refresh cannot ink a nonzero figure for one of them beside a sentence that still says
+            # `nothing in`.
+            "per_class[yaml]": w_yaml, "per_class[ts]": w_ts, "per_class[log]": w_log,
+            "per_class[yml]": 0, "per_class[toml]": 0, "per_class[json]": 0, "per_class[txt]": 0,
+            "bold[2]": w_cites - w_widen,
+            "bold[3]": w_files - stated["widening"][3],
+            "strict[0]": w_cites - stated["hyphen_worth"][0],
+            "strict[1]": w_files - stated["hyphen_worth"][1],
+            "anchors[0]": w_cites - w_records,
+        })
+
+    mr = re.search(_REC_WALK_RE, rec_flat)
+    if mr is None:
+        gaps["rec walk sentence"] = ("the record header no longer states the walk its arm floors "
+                                     "were cut from")
+    else:
+        r_records, r_cites, r_multi, r_multi_of, r_arm = (int(mr.group(i)) for i in (2, 3, 4, 5, 6))
+        walked.update({
+            "record_split[0]": r_records, "record_split[1]": r_cites,
+            "multi_arm[0]": r_multi, "multi_arm[1]": r_records,
+            "arms[1]": r_arm, "arms[3]": r_arm,
+        })
+        if (r_records, r_cites) != (walked.get("published[2]"), walked.get("published[0]")):
+            gaps["walk sentences disagree"] = (
+                f"the record header walks {r_records} records from {r_cites} cites and the extension "
+                f"block walks {walked.get('published[2]')} from {walked.get('published[0]')}")
+        if r_multi_of != r_records:
+            gaps["multi-arm base"] = (f"the header says {r_multi} of the {r_multi_of} records match "
+                                      f"more than one arm, but it walks {r_records} records")
+        elif r_multi > r_records:
+            gaps["multi-arm bound"] = (f"{r_multi} records cannot carry more than one arm when the "
+                                       f"walk holds {r_records} of them")
+
+    mn = re.search(_NOISE_WALK_RE, ext_flat)
+    if mn is None:
+        gaps["noise walk clause"] = ("the wider walk behind the two noise floors is gone, so the "
+                                     "pair can be re-inked at its own count unnoticed")
+    else:
+        walked[f"noise[{_NOISE_TERMS[0]}]"] = int(mn.group(1))
+        walked[f"noise[{_NOISE_TERMS[1]}]"] = int(mn.group(2))
+
+    for key, stated_v in _figure_slots(stated):
+        if key not in walked:
+            continue
+        walked_v = walked[key]
+        if walked_v < _MARGIN_MIN_WALK:
+            if stated_v != walked_v:
+                gaps[key] = (f"stated {stated_v} against a walk of {walked_v}; a slot below "
+                             f"{_MARGIN_MIN_WALK} is published exact, not floored")
+        elif walked_v - stated_v < _FLOOR_MARGIN:
+            gaps[key] = (f"stated {stated_v} against a walk of {walked_v} — a floor that close is "
+                         f"one deleted cite from a red; {_FLOOR_MARGIN} of headroom is required")
+    return gaps, {key for key, _ in _figure_slots(stated) if key not in walked}
+
+
+def test_the_shipped_floors_keep_their_margin_under_the_walks_the_block_names():
+    """#5200: a floor is cut TWO BELOW the walk it came from, and this node is where that is a rule.
+
+    `test_the_non_py_comment_records_a_taken_decision_and_ties_to_its_own_counts` ties the block's
+    figures to the identities between them, and the live node ties them to the corpus; neither says
+    how far under the corpus a floor has to sit. That gap is what #5200 measured: the set #5198
+    refreshed was exact on 14 floored slots — `published` 18 carrying files, `record_split` 13
+    records, `per_class` md 29 and sh 9, the run-id and stamp arms at 7 — and `counted >= stated`
+    means one cite deleted in somebody else's landing reddens 14 live_vault nodes the day after the
+    round that cleared them. The margin is only worth anything if a refresh cannot quietly drop it, so
+    the comparison is between the block's FLOORS and the block's OWN walk sentences: no corpus, no
+    `live_vault` mark, and it runs inside the gate round that would otherwise re-ink the floors at
+    their walk and find out from the next night's shrink.
+
+    The two weighings are `>= _FLOOR_MARGIN` wherever the walk reaches `_MARGIN_MIN_WALK`, and
+    EXACTNESS below it — clause 3's rule, because a figure of 3 inked at 1 is not a conservative
+    floor, it is a wrong one. `unwalked` is asserted as a fixed roster for the same reason the
+    marks above are: a slot whose walk sentence was reworded away would otherwise leave the
+    comparison silently, looking like compliance.
+    """
+    ext, rec = _non_py_comment()
+    ext_f, rec_f = _flat_prose(ext), _flat_prose(rec)
+    stated = _block_stated()
+    gaps, unwalked = _margin_gaps(ext_f, rec_f, stated)
+    assert gaps == {}, f"the shipped floors fail #5200's margin: {gaps}"
+    assert unwalked == set(_MARGIN_EXEMPT_SLOTS), (
+        f"the slots with no walk figure in the block are {sorted(unwalked)}, not the small-slot "
+        f"roster {sorted(_MARGIN_EXEMPT_SLOTS)} — a deleted walk sentence withdraws the weighing "
+        "from the slot it covered")
+
+    # Teeth, so neither arm of the weighing is vacuous. Each plant is one figure moved, and the gap
+    # roster has to name that figure and nothing else.
+    teeth = [
+        ("a floor re-inked at its own walk",
+         dict(stated, published=(52, 16, 11)), ["published[0]"]),
+        ("a class floor re-inked at its walk",
+         dict(stated, per_class={**stated["per_class"], "md": 29}), ["per_class[md]"]),
+        ("an arm floor re-inked at its walk",
+         dict(stated, arms=(2, 7, 4, 5, 1, 1, 2)), ["arms[1]"]),
+        ("the anchors floor re-inked at its walk",
+         dict(stated, anchors=(39,)), ["anchors[0]"]),
+        ("a small slot moved off exact",
+         dict(stated, noise=(46, 0)), [f"noise[{_NOISE_TERMS[1]}]"]),
+    ]
+    for label, planted, expected in teeth:
+        found, _un = _margin_gaps(ext_f, rec_f, planted)
+        assert list(found) == expected, (
+            f"{label}: the margin check named {sorted(found)} instead of {expected}")
+
+    # And the sentences themselves: dropping the digits out of either has to register as a gap, not
+    # as a slot that no longer needs weighing.
+    lost, _un = _margin_gaps(ext_f.replace("held 52 cites in 18 served SKILL.md", "held cites in"),
+                             rec_f, stated)
+    assert "ext walk sentence" in lost, (
+        "the extension block's walk sentence was deleted and the margin check stayed silent")
+    lost_rec, _un = _margin_gaps(ext_f, rec_f.replace("split 13 records from 52 cites",
+                                                      "split 13 records from cites"), stated)
+    assert "rec walk sentence" in lost_rec, (
+        "the record header's walk sentence was deleted and the margin check stayed silent")
+    disagree, _un = _margin_gaps(ext_f, rec_f.replace("split 13 records", "split 14 records"), stated)
+    assert "walk sentences disagree" in disagree, (
+        "the two sentences the block walks its cites in can disagree and nothing says so")
+
+
 def test_the_noise_floor_nodes_keep_the_marks_they_started_with():
     """#4996 clause 3, second half: the bound bites, and nothing about how these nodes RUN changed.
 
@@ -2708,10 +2952,12 @@ def test_the_noise_floor_nodes_keep_the_marks_they_started_with():
     same reason, because they walk the same corpus to build their plants — #5100 widened the floor to
     every counted figure, and a widened floor is precisely the moment a mutant's mark gets "temporarily"
     dropped to make a round go green. The four nodes that read only this test file and the shipped
-    block carry NO mark, so the gate's own selection runs them — the three #4996 added plus #5052's
-    guard node, which belongs in the plain selection on purpose: the state its guard has to tolerate is
-    the one the corpus is in on most nights, and a mark would hide it from every round. None of the
-    seven may carry a suppressor.
+    block carry NO mark, so the gate's own selection runs them — the three #4996 added, #5052's
+    guard node, and #5200's margin node, each of which belongs in the plain selection on purpose: the
+    state their guard has to tolerate is the one the corpus is in on most nights, a mark would hide
+    them from every round, and a margin check that could not run inside the round that breaks it would
+    be checking nothing. None of the
+    eight may carry a suppressor.
     """
     nodes = {
         test_the_non_py_comment_figures_are_the_ones_the_live_corpus_gives: {"live_vault"},
@@ -2722,6 +2968,7 @@ def test_the_noise_floor_nodes_keep_the_marks_they_started_with():
             "live_vault"},
         test_the_mutation_precondition_floors_the_noise_pair_as_the_comparison_does: set(),
         test_the_live_node_docstring_and_the_shipped_block_state_one_figure_set: set(),
+        test_the_shipped_floors_keep_their_margin_under_the_walks_the_block_names: set(),
     }
     for node, expected_marks in nodes.items():
         # `parametrize` is the one mark a node here may carry beside its own: it multiplies a node into
@@ -2753,8 +3000,8 @@ def _docstring_figure_gaps(doc: str, stated: dict) -> dict:
     """Where a docstring reporting these figures disagrees with the shipped block; empty if nowhere.
 
     Read with its own pattern per figure, because the two texts are written in different shapes — the
-    block says "50 non-.py line cites in 18 served SKILL.md (13 records exempt)", the node's
-    docstring says "50 cites / 18 carrying files / 13 records" — so what can agree is the tuple. A
+    block says "46 non-.py line cites in 16 served SKILL.md (11 records exempt)", the node's
+    docstring says "46 cites / 16 carrying files / 11 records" — so what can agree is the tuple. A
     figure the docstring does not state at all is a gap rather than a skip: prose that dropped a
     number misleads exactly as much as prose that got one wrong, and #4996's first diagnosis went
     looking in this file precisely because a paragraph stated a count nobody was checking.
