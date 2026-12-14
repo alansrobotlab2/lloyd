@@ -401,13 +401,13 @@ def _vault_land_bounded(VR, paths, message, *, item_id, session_id,
                         ack: list[str] | None = None):
     """Run the land where it can outlive the caller's wait, and answer at the bound.
 
-    `vault_round.land` is synchronous and, at the measured median, costs 900 s — past
-    both the 660 s tool-call ceiling and the cap of every autonomy task that calls it —
-    so holding the caller for it produced a transport error over a healthy land and then
-    a cap-kill that read as a budget problem (#4625, #4563, #4628). The land therefore
-    gets a thread of its own, inside this process: lloyd-mcp owns the commit either way,
-    which is also why #4563's owed half was never a stray thread to stop but a caller
-    that had to stop waiting for it.
+    `vault_round.land` is synchronous and its median cost — derived per call by
+    `state.vault_land_duration_stats`, as the handback answer sends — is past both the 660 s
+    tool ceiling and the cap of every autonomy task that calls it, so holding the caller for
+    it produced a transport error over a healthy land and then a cap-kill that read as
+    budget trouble (#4625, #4563, #4628). The land therefore gets a thread of its own,
+    inside this process: lloyd-mcp owns the commit either way, which is also why #4563's
+    owed half was never a stray thread to stop but a caller that had to stop waiting for it.
 
     Two things already in place make an early answer safe rather than a lie:
 

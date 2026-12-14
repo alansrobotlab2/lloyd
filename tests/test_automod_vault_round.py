@@ -14378,3 +14378,126 @@ def test_the_vault_name_is_handed_only_when_it_moves_the_answer(tmp_path):
     assert VG._draw_knob(corpus, derived) == "", (
         "the corpus reached through child_home's own symlink was handed a name, so "
         "every fixture that patches Path.home inside that draw reads the mirror")
+
+
+# ── #5212 — what a probe may take, and what a land costs, are derived not remembered ──
+#
+# `135e49652` (#5121, 2026-12-11) raised `PROBE_BUDGET_CEILING_S` 900.0 → 1200.0 and
+# touched only the assignment plus its own comment. Two sentences elsewhere kept printing
+# the old figure as current — `probe_wall_bound`'s widest-hold clause, and
+# `_vault_land_bounded`'s "at the measured median, costs 900 s" — and no node read either
+# docstring, so the bump ORPHANED them instead of reddening them. These three nodes are
+# the missing readers: each recomputes from the source of truth instead of quoting prose.
+
+
+def test_the_widest_stated_probe_bound_is_the_sum_of_the_constants_it_names(tmp_path):
+    """#5212 clauses 1, 2 and 5: the stated bound is derived, and prints no frozen value.
+
+    (a) The ARITHMETIC, recomputed rather than quoted. The widest hold is the widest
+    budget a probe can be granted, plus the widest queue it can wait, plus the two reap
+    terms — four constants, nothing else. This node adds those four itself, so a bump of
+    any of them moves a number HERE instead of quietly invalidating a sentence THERE:
+    `135e49652` (#5121, 2026-12-11) raised `PROBE_BUDGET_CEILING_S` 900.0 → 1200.0 and the
+    docstring's stated total was left 300.0 s short of the function beside it. No total is
+    written into this docstring either, for the same reason. The queue is driven to its
+    outer cap by a synthetic ledger rather than read off the live one: the widest hold is a
+    property of the constants, not of what the last land happened to wait.
+
+    (b) The PROSE. `probe_wall_bound`'s docstring is where a caller is sent to read the
+    total: `agreement` quotes it as the bound, and the caller above that — the synchronous
+    `VR.land(...)` arm of `agent_mcp/automod.py::_vault_land_bounded` — waits on it with no
+    outer timeout of its own. So the docstring is pinned to NAME the four constants in its
+    widest-hold clause and to print none of their values. The ban is measured against the
+    constants themselves, plus 900 and 3304, the two figures the last bump orphaned, so
+    neither can come back dressed as the old number.
+    """
+    import re
+
+    from scripts.automod.gate import Gate
+
+    # (a) the sum, derived from the constants it is made of.
+    hold_ledger = _budget_ledger(tmp_path, [_drawn_row(9000.0)], name="widest.jsonl")
+    assert VG.probe_queue_ceiling(ledger=hold_ledger) == Gate.SERIAL_MAX_WAIT, (
+        "the queue did not run to the gate's own cap, so the total below is not the "
+        "widest hold and this node would be proving a narrower bound than it claims")
+    widest = VG.probe_wall_bound(VG.PROBE_BUDGET_CEILING_S, ledger=hold_ledger)
+    assert widest == (VG.PROBE_BUDGET_CEILING_S + Gate.SERIAL_MAX_WAIT
+                      + VG.GROUP_TERM_GRACE_S + VG.REAP_DRAIN_S), widest
+
+    # (b) the sentence that states it to a reader.
+    doc = VG.probe_wall_bound.__doc__
+    assert doc, "probe_wall_bound lost the docstring that carries the stated bound"
+    flat = re.sub(r"\s+", " ", doc)
+    at = flat.find("the widest")
+    assert at >= 0, "the docstring no longer states its widest hold at all"
+    clause = flat[at:at + 500]
+    for name in ("PROBE_BUDGET_CEILING_S", "Gate.SERIAL_MAX_WAIT",
+                 "GROUP_TERM_GRACE_S", "REAP_DRAIN_S"):
+        assert name in clause, f"the widest-hold clause no longer names {name}: {clause}"
+    for word in ("budget", "queue", "reap"):
+        assert word in clause, f"the widest-hold clause stopped saying what {word} costs"
+    frozen = re.search(r"\d+(?:\.\d+)?\s*s of (?:budget|queue|reap)", clause)
+    assert frozen is None, (
+        f"the widest-hold clause froze a constant's value ({frozen.group(0)!r}) — naming "
+        "the constants is what keeps this sentence true across a bump, which is exactly "
+        "what 900.0 s of budget was not")
+    for figure in (f"{VG.PROBE_BUDGET_CEILING_S:g}", f"{Gate.SERIAL_MAX_WAIT:g}",
+                   f"{widest:g}", "900", "3304"):
+        assert figure not in flat, (
+            f"probe_wall_bound's docstring prints {figure!r}: a value here is the value "
+            "the next bump orphans, and the node above is why the names are enough")
+
+
+def test_the_handback_says_what_a_land_costs_by_derivation_not_by_memory():
+    """#5212 clause 3: `_vault_land_bounded` points at the derived cost, not a remembered one.
+
+    The sentence this node exists over claimed `vault_round.land` "at the measured median,
+    costs 900 s" with no date on it. The helper that measures that median
+    (`state.vault_land_duration_stats`, over the newest `VAULT_LAND_STATS_WINDOW` lands)
+    answered 1726.7 s on the day #5212 was triaged — the prose was not merely undated, it
+    was 1.9x wrong, and it disagreed with the `land_duration` key the same module hands
+    the caller it was talking about. So the pin is: no cost or median stated as a literal
+    seconds figure in that docstring, and the derived helper named in its place.
+
+    This is the same rule #4763 wrote for `vault_land_duration_note` — "keep the numbers
+    out of this function's own text" — applied to the one other place the loop quotes a
+    land's cost from memory.
+    """
+    import re
+
+    from agent_mcp import automod as AM
+
+    doc = AM._vault_land_bounded.__doc__
+    assert doc, "_vault_land_bounded lost the docstring that justifies the bound"
+    flat = re.sub(r"\s+", " ", doc)
+    assert re.search(r"costs\s+[\d.]+\s*s", flat) is None, (
+        "the bound is justified by a remembered cost again; derive it or date it")
+    assert re.search(r"median[^\d.]{0,40}\d+(?:\.\d+)?\s*s", flat) is None, (
+        "a median cost is stated as a literal here, which is the figure "
+        "`state.vault_land_duration_stats` exists to answer instead")
+    assert "vault_land_duration_stats" in flat, (
+        "the docstring no longer says where the real figure comes from")
+
+
+def test_the_handback_bound_keeps_its_dated_november_cohort_as_provenance():
+    """#5212 clause 4: `VAULT_LAND_HANDBACK_SECONDS` keeps the cohort it was set against.
+
+    The 900.0 s median INSIDE this comment is not the same kind of claim as the one the
+    node above removes: it names its population and its month ("the 165 `vault_land` rows
+    dated November 2026 in `promotions.jsonl`"), so it stays true whatever a land costs
+    now, and it is the provenance for why the bound is 120 s and not a tenth of the
+    ceiling. Dated history is kept; undated current-ness is what goes. This node is the
+    difference written down, because the two sentences are otherwise one `git revert`
+    apart and a future reader cannot tell which is which.
+    """
+    import inspect
+
+    from agent_mcp import automod as AM
+
+    assert AM.VAULT_LAND_HANDBACK_SECONDS == 120.0, AM.VAULT_LAND_HANDBACK_SECONDS
+    src = inspect.getsource(AM)
+    assert "dated November 2026" in src, (
+        "the bound's provenance lost the cohort it was measured over, so the next "
+        "reader has a dated figure with nothing to date it to")
+    assert "900.0 s median" in src, (
+        "the dated cohort's own measurement was deleted rather than dated")

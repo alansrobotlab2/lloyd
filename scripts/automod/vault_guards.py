@@ -1168,8 +1168,11 @@ def probe_wall_bound(budget: float, max_wait_s: float | None = None,
     makes unbundling the queue a longer call, and that is only acceptable while the
     longest it can be is a figure someone can read here. It is also why the derived hold
     is capped by `Gate.SERIAL_MAX_WAIT` and not left to grow with the ledger: the widest
-    this can now state is 900.0 s of budget + 2400.0 s of queue + 4.0 s of reap, and a
-    longer queue than the gate's own `tests` rung tolerates is not a longer queue at all.
+    this can state is `PROBE_BUDGET_CEILING_S` of budget + `Gate.SERIAL_MAX_WAIT` of queue
+    + `GROUP_TERM_GRACE_S` of grace + `REAP_DRAIN_S` of reap — the four constants this
+    function adds, named rather than added up: a value written here is the value the next
+    bump orphans, and `tests/test_automod_vault_round.py` recomputes this total from those
+    names. A longer queue than the gate's own `tests` rung is not a longer queue at all.
     """
     ceiling = probe_queue_ceiling(max_wait_s, ledger)
     return float(budget) + ceiling + GROUP_TERM_GRACE_S + REAP_DRAIN_S
