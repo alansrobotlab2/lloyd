@@ -545,6 +545,107 @@ def test_the_reference_reads_the_newest_twenty_lands_and_no_further(tmp_path):
                                                    "p90_s": 23.0, "max_s": 25.0}
 
 
+# ─── #5211: the rationale behind that conclusion, and the number that rotted ─────
+#
+# The docstring explained the median's skew as a cap: "900.0 s is
+# `vault_guards.PROBE_BUDGET_CEILING_S`, and a large band of rows clamp there". A constant
+# copied into prose, so the ceiling going 900.0 to 1200.0 in 135e49652 invalidated it while
+# the conclusion it supported stayed right. Measured on the live ledger 2026-12-14, the
+# newest 20 lands run 227.7 s to 3510.7 s with a median of 1726.7 s — ABOVE both ceilings, so
+# no clamp at either value can be what puts the median there — while `lock_wait_s` over the
+# 89 rows carrying it has a mean of 803.3 s and a max of 2401.0 s, and no row anywhere in the
+# 138 measured lands sits at 1200.0. The fix names the queue and states no ceiling figure,
+# because writing today's value in its place is exactly how the next bump re-stales it. These
+# nodes fail if the reason reverts to a cap, if a fresh literal is written in its place, or if
+# the dated #4762 instance the helper exists because of goes out with the wrong claim.
+
+#: The #4762 instance, verbatim, as the docstring records it. Clause 3's object: the fix
+#: deletes a causal claim, not the dated measurement that made this helper necessary. The
+#: comparison below is whitespace-flattened so a reflow of the prose cannot fail it — what
+#: has to survive is the sentence's content, not its wrapping.
+HISTORICAL_4762_SENTENCE = (
+    '#4762 was filed 499 s into a land that committed at 900 s, its body claiming '
+    '"13+ min later", because the one figure the run could see was the 120 s wait bound.')
+
+#: A ceiling value, in either spelling the code uses, that must not reappear in prose.
+CEILING_FIGURES = ("900", "1200")
+
+
+def _duration_rationale() -> str:
+    """The `vault_land_duration_stats` docstring, wrapping flattened.
+
+    This docstring is the only prose that says why the median is not the stall threshold, so
+    it is what a future reader trusts — and nothing but a test like this one re-reads it.
+    """
+    doc = S.vault_land_duration_stats.__doc__
+    assert doc, "the helper lost the docstring that carries its rationale"
+    return re.sub(r"\s+", " ", doc).strip()
+
+
+def test_the_duration_rationale_blames_the_queue_and_names_no_ceiling_value():
+    """Clauses 1 and 2: no probe-ceiling claim anywhere, and `lock_wait_s` named instead.
+
+    Two halves, both load-bearing. Removing the wrong cause must not leave the sentence with
+    no cause at all, so it asks for the token `lock_wait_s` and for the conclusion verbatim
+    ("judged against `max_s` and never against the median"). And it asks for the ceiling
+    figures NOWHERE but the dated #4762 sentence, which clause 3 pins — a rationale that
+    states a budget value is a rationale the next `PROBE_BUDGET_CEILING_S` bump invalidates,
+    which is the defect this item exists to close.
+    """
+    doc = _duration_rationale()
+    assert "PROBE_BUDGET_CEILING_S" not in doc, \
+        "the rationale names the probe budget ceiling constant again"
+    assert "clamp" not in doc.lower(), \
+        f"the rationale still blames a cap artefact: {doc}"
+    assert "lock_wait_s" in doc, \
+        "the rationale states no cause for the skew now the cap claim is gone"
+    assert re.search(r"judged against `max_s` and never against the median", doc), \
+        f"the conclusion the whole helper exists for is gone from its own rationale: {doc}"
+    everywhere_but_4762 = doc.replace(HISTORICAL_4762_SENTENCE, " ")
+    for figure in CEILING_FIGURES:
+        assert figure not in everywhere_but_4762, \
+            f"a figure {figure} is in the prose again, where the next bump will stale it"
+
+
+def test_the_duration_rationale_keeps_the_dated_4762_measurement():
+    """Clause 3: the sentence that says why this reference exists stays in the file.
+
+    `guards.seconds: 900` on #4762's land is a dated observation, not a standing claim about
+    a ceiling, and it is the reason a caller of this helper was ever handed a duration at all.
+    Deleting it with the wrong causal sentence would remove the evidence, so this node pins
+    the sentence and the next one pins what the reference still has to be without it.
+    """
+    doc = _duration_rationale()
+    assert HISTORICAL_4762_SENTENCE in doc, (
+        "the dated #4762 instance went out with the cap claim: "
+        f"expected {HISTORICAL_4762_SENTENCE!r} in {doc!r}")
+
+
+def test_the_duration_reference_is_still_derived_after_the_rationale_change():
+    """Clause 4, re-pinned from this side: only prose moved.
+
+    The same three facts the rationale describes, read off a seeded ledger and an empty one:
+    the derived quartiles, `vault_land_duration_note`'s load-bearing `median of` / `at most`
+    labels, and a stall verdict that needs a measured maximum before it can say stalled. A
+    docstring edit that touched behaviour would fail here while the answer nodes above,
+    reaching the same helpers through `agent_mcp.automod._handback_answer`, stayed green.
+    """
+    assert S.vault_land_duration_stats() == {"n": 0}
+    assert S.vault_land_over_measured_maximum({"elapsed_s": 5000.0}) is False, \
+        "with no history an enormous elapsed is not evidence of a stall"
+    assert "no measured duration" in S.vault_land_duration_note(), \
+        "the n=0 note stopped saying it has nothing to compare against"
+    _seed_lands(*SEED_SECONDS)
+    st = S.vault_land_duration_stats()
+    assert st == {"n": 3, "median_s": 300.0, "p90_s": 900.0, "max_s": 900.0}, st
+    note = S.vault_land_duration_note(st)
+    assert float(MEDIAN_LABEL.search(note).group(1)) == st["median_s"], note
+    assert float(AT_MOST_LABEL.search(note).group(1)) == st["max_s"], note
+    assert S.vault_land_over_measured_maximum({"elapsed_s": 900.0}, st) is False
+    assert S.vault_land_over_measured_maximum({"elapsed_s": 900.1}, st) is True, \
+        "the stall verdict stopped being a comparison against the derived max_s"
+
+
 def test_the_handback_key_and_the_in_progress_sentence_both_carry_the_derived_median(
         monkeypatch):
     """Clause 2: the figure is in the payload AND the sentence, and moves with the ledger.

@@ -1864,10 +1864,15 @@ def vault_land_duration_stats(ledger: Path | None = None,
     every `vault_land` row that carries a numeric one. A refused land stays in the
     population: the land a caller is waiting on may yet be refused, and its cost comes
     off the same legs. The reference is derived here on every call rather than written
-    down anywhere, because the median is a cap artefact and not a centre — 900.0 s is
-    `vault_guards.PROBE_BUDGET_CEILING_S`, and a large band of rows clamp there — which is
-    why the spread comes back with it and why a stall is judged against `max_s` and never
-    against the median.
+    down anywhere, because the median here is not a centre either: the long leg is
+    `lock_wait_s` — the probe queued behind a running gate's tests lock — and that queue,
+    not the land's own compute, is the variable half of what a land costs. So the newest
+    window spans an order of magnitude and the median moves with whichever lands happened
+    to wait, which is why the spread comes back with it and why a stall is judged against
+    `max_s` and never against the median. No probe budget figure belongs in that
+    explanation: the ceiling is a constant that has been raised since this helper was
+    written, a measured window straddles it either way, and a number written here would
+    only go stale the next time it moves.
     """
     secs: list[float] = []
     for row in ledger_rows(ledger or LEDGER_PATH):
