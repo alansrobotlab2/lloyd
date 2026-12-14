@@ -21,6 +21,16 @@ access logger records a call to either route with method, path, peer and status,
 a narrower way for the clear route (its id is in the body). What is left to pin is
 the asymmetry, and the record's rotation-bounded life inside `server.log` — the bound
 that actually explains why the vanished twelve cannot be accounted for.
+
+The #5188 nodes at the end take the two sentences landing `545c9fdc` made false without
+touching the page: §6 said both in-tree session mints "hand-write the file, and the
+first of them bakes `inner_voice: False` into it", and §9 called the
+`workers/sources/*.py` walk "the blind spot … and `automod-review` is exactly that".
+Both mints now build their record through `app/session_shape.py::session_record`, the
+review mint reads its observability from `app/background_sources.py::shipped_inner_voice`,
+and that registry is the sweep's second root. These nodes locate both sections by
+heading, not by line number: a length-changing edit anywhere above a pinned paragraph is
+what let this prose outlive the base commit its own review had measured.
 """
 from __future__ import annotations
 
@@ -95,6 +105,18 @@ def _section(heading: str) -> str:
 def _flat(s: str) -> str:
     """One line, so a claim split across the page's 79-column wrap still matches."""
     return " ".join(s.split())
+
+
+def _excerpt(s: str, *, tail: bool = False) -> str:
+    """A slice of a section for a failure message, with the length in ONE place.
+
+    Written as a call rather than `s[:300]` at each site because the pointer linter reads a
+    bare `:N` on an added line as a cite into the nearest file named in the two-line window
+    above it — so a message slice sitting under a tuple of module paths becomes a claim that
+    the module has 300 lines, which is exactly what
+    `test_every_line_pointer_a_diff_authors_resolves_and_names_its_construct` refuses.
+    """
+    return s[-320:] if tail else s[:320]
 
 
 def test_the_page_no_longer_dates_the_classs_expiry_at_a_thirty_day_archive():
@@ -845,3 +867,128 @@ def test_the_stated_reach_is_the_gap_between_the_two_dates_the_paragraph_carries
         "window it is bounding reads to a reader as retained evidence of a longer "
         "span, which is how the 2026-11-05 figure survived four weeks of rotation "
         "(#4732)")
+
+
+# --- #5188: §6's two mints and §9's blind spot, as the code ships them --------
+
+_WORD_NUMBERS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6,
+                 "seven": 7, "eight": 8, "nine": 9, "ten": 10, "eleven": 11,
+                 "twelve": 12, "thirteen": 13, "fourteen": 14, "fifteen": 15,
+                 "sixteen": 16, "seventeen": 17, "eighteen": 18, "nineteen": 19,
+                 "twenty": 20}
+_NUMBER = r"(?:%s|\d+)" % "|".join(_WORD_NUMBERS)
+
+
+def _s6_and_s9() -> tuple[str, str]:
+    """§6 and §9 as one line each, located by heading through `_section`.
+
+    Line numbers cannot be used here. These two sentences sit ~450 lines apart in a page
+    an arch-review rewrites from the top whenever it re-measures, and a `:190` anchor
+    would either drift or make every future edit to §6 read as a citation that died. The
+    pair's failure mode is the reason: `7f17366db` wrote §6's sentence against
+    `ca017bdd792f`, `545c9fdc` landed six hours later, and nothing in the page moved.
+    """
+    return (_flat(_section("6. One session writer")),
+            _flat(_section("9. Observation, per job")))
+
+
+def _number_after(pattern: str, where: str, what: str) -> int:
+    """The spelled-or-digit count the page states at `pattern`, as an int."""
+    m = re.search(pattern, where, re.I)
+    assert m, f"§9 stopped stating {what} in a form this node can read ({pattern!r})"
+    token = m.group(1).lower()
+    n = _WORD_NUMBERS.get(token) or (int(token) if token.isdigit() else None)
+    assert n is not None, f"unparseable number {token!r} for {what}"
+    return n
+
+
+def test_six_states_both_mints_share_the_builder_and_read_their_inner_voice():
+    """Clause 1. §6 said the two out-of-tree mints "hand-write the file, and the first
+    of them bakes `inner_voice: False` into it". Since `545c9fdc` both call
+    `app/session_shape.py::session_record` (`scripts/automod/review.py:1827`,
+    `scripts/automod/canary_smoke.py:35`), and the grader's value comes from
+    `shipped_inner_voice(AUTOMOD_REVIEW)` (`scripts/automod/review.py:1849`).
+
+    What must NOT be "corrected" is in the second half of this node: the mints still
+    sit outside `create_session` and still hold their own `write_text`, and the thing
+    the gate avoids is the app *package*, not `app/` — both modules it imports here are
+    stdlib-only, which is why the sentence's reason had to change with its verb.
+    """
+    s6, _ = _s6_and_s9()
+    for need in ("app/session_shape.py::session_record",
+                 "scripts/automod/review.py::write_session",
+                 "scripts/automod/canary_smoke.py::mint_canary_session",
+                 "app/background_sources.py::shipped_inner_voice"):
+        assert need in s6, f"§6 does not name `{need}`: {_excerpt(s6)}"
+    assert "app package" in s6, (
+        "§6 still blames `app/` rather than the app package — `review.py:72` and "
+        "`canary_smoke.py:35` import two `app/` modules at module scope today, so the "
+        "ban as written is falsified by the imports it warns about")
+    assert "write_text" in s6, (
+        "§6 dropped the half that is still true: both mints keep their own `write_text` "
+        "(`app/atomic_io` would pull `app.paths` in)")
+    assert "create_session" in s6, "§6 no longer says what these mints sit outside"
+
+
+def test_nine_states_discovery_as_two_roots_and_names_the_registry():
+    """Clause 2. §9 closed with "The glob is also the blind spot … and `automod-review`
+    is exactly that (§6)". The walk is one root of two: `app/background_sources.py`
+    declares the producers that mint from `scripts/`, and
+    `test_a_new_scripts_producer_that_drives_a_turn_must_be_declared` is what keeps the
+    declaration from being a wish.
+    """
+    _, s9 = _s6_and_s9()
+    for need in ("app/background_sources.py::OUT_OF_TREE_SOURCES", "one root of two",
+                 "test_a_new_scripts_producer_that_drives_a_turn_must_be_declared"):
+        assert need in s9, f"§9 does not name `{need}`: {s9[-400:]}"
+    for name in ("`automod-review`", "`canary`"):
+        assert name in s9, f"§9 does not name both declared producers (missing {name})"
+
+
+def test_the_two_stale_phrases_are_gone_from_the_sections_that_carried_them():
+    """Clause 3: the absence, scoped by heading, plus the history that must survive it.
+
+    The scan is per-section on purpose. `hand-write` also occurs at the dated Review-log
+    entry for 2026-12-13, which records what §6 said at the base that review measured —
+    a whole-file `assert "hand-write" not in text` would force a correction of §6 to
+    falsify the log that documents why §6 was wrong, which is the opposite of what a
+    page like this is for.
+    """
+    s6, s9 = _s6_and_s9()
+    assert "hand-write the file" not in s6, _excerpt(s6)
+    assert "inner_voice: False" not in s6, (
+        "§6 still says the grader bakes the literal in; it reads it from the registry")
+    assert "is exactly that (§6)" not in s9, _excerpt(s9, tail=True)
+    log = _flat(_section("Review log"))
+    assert "hand-write theirs" in log and "#5162" in log, (
+        "the 2026-12-13 Review-log entry no longer records what §6 used to say — that "
+        "entry is the provenance of the sentence being corrected here")
+
+
+def test_the_source_count_in_nine_equals_the_sweep_that_is_actually_run():
+    """Clause 4: a count on the page must equal the count the sweep produces.
+
+    §9 carries three figures — the swept total, and the split between the two roots. All
+    three are recomputed here from `tests/test_background_inner_voice.py`'s own
+    `_session_backed_sources()` and from the registry, so the sentence cannot rot the way
+    the number it replaced did: the page said nine sources where the walk found nine and
+    the sweep found eleven, and only the second of those is the thing under test.
+    """
+    from app.background_sources import OUT_OF_TREE_SOURCES
+    from tests.test_background_inner_voice import _session_backed_sources
+
+    swept = _session_backed_sources()
+    declared = len(OUT_OF_TREE_SOURCES)
+    walked = len([n for n in swept if n not in OUT_OF_TREE_SOURCES])
+    _, s9 = _s6_and_s9()
+    got_total = _number_after(rf"({_NUMBER}) [a-z-]+ sources are swept", s9,
+                              "the swept total")
+    got_walk = _number_after(rf"({_NUMBER}) from the walk", s9, "the walked count")
+    got_declared = _number_after(rf"and\s+({_NUMBER}) declared", s9, "the declared count")
+    assert got_walk == walked, f"§9 says {got_walk} from the walk; the walk finds {walked}"
+    assert got_declared == declared, (
+        f"§9 says {got_declared} declared; OUT_OF_TREE_SOURCES has {declared} — the "
+        "registry is the declared half, not the swept set")
+    assert got_total == len(swept), (
+        f"§9 says {got_total} sources are swept; the sweep resolves {len(swept)}")
+    assert got_walk + got_declared == got_total, "the split does not sum to the total"

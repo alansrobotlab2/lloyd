@@ -190,11 +190,21 @@ that needs the whole of one follows the pointer.
 `sessions_io.create_session(session_id, *, platform, model, title, source,
 inner_voice, preview)` creates every non-chat session the queue's own sources
 mint — `_common.new_worker_session` and `bench_runner_sdk` among them. Two
-in-tree mints sit outside it on purpose, because the gate must not import
-`app/`: `scripts/automod/review.py::write_session` (`platform: worker`,
-`source: automod-review`) and `scripts/automod/canary_smoke.py` (`platform:
-canary`) hand-write the file, and the first of them bakes `inner_voice: False`
-into it — the literal §9 says was removed from the sources (§9, filed).
+in-tree mints sit outside it on purpose, because the gate must not import the
+app package: `scripts/automod/review.py::write_session` (`platform: worker`,
+`source: automod-review`) and
+`scripts/automod/canary_smoke.py::mint_canary_session` (`platform: canary`)
+each keep their own `write_text`, but since #5162 neither types its own dict
+literal — both build the record through
+`app/session_shape.py::session_record`. The ban is on the package, not on the
+directory: that builder imports only `datetime` and `app/__init__.py` is empty,
+so `canary_smoke.py` can import it at module scope and `review.py` imports it
+lazily inside `write_session`, and neither has to run the router's chain
+(`app.routers.automod` pulls FastAPI and `app.config`) that the gate cannot.
+The grader's `inner_voice` is read back out of the registry rather than typed —
+`app/background_sources.py::shipped_inner_voice` applied to `AUTOMOD_REVIEW` —
+which is what lets a test pin the minted value to its `workers.sources` block
+instead of to a literal two files away (§9).
 `workers.sources._common.
 new_worker_session` goes through it too; it had its own copy of the shape,
 which already disagreed with the chat path's — `id` where the chat path writes
@@ -634,9 +644,14 @@ watched on primary every 15 minutes against the measured default while the
 tests that should have caught it named five sources and four files by hand.
 The test now discovers the session sources from `workers/sources/*.py` and
 resolves each against the shipped config, so a source added without a key —
-nine of them now that `errand` and `watch` are here — fails it. The glob is also
-the blind spot: a background turn driven from outside that directory is invisible
-to it, and `automod-review` is exactly that (§6).
+nine of them now that `errand` and `watch` are here — fails it. The walk is one
+root of two, not the whole blind spot: a background turn driven from outside that
+directory is invisible to it, so the producers that mint their session from
+`scripts/` are declared in `app/background_sources.py::OUT_OF_TREE_SOURCES` —
+`automod-review` (§6) and `canary` — and a third that ships undeclared reddens
+`test_a_new_scripts_producer_that_drives_a_turn_must_be_declared`. Eleven
+session-backed sources are swept across the two roots (measured 2026-12-13), nine
+from the walk and two declared; the registry holds the two, not the eleven.
 
 `/api/workers/health` reports the key tri-state for the same reason — `null`
 means "not set", which for a direct-path source means "not observable", and a
