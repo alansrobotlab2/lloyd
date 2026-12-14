@@ -1111,7 +1111,7 @@ def reconcile_outcome_landing(outcome: dict | None, *, round_id: str | None = No
     if not outcome or not outcome.get("landed"):
         return outcome, ""
     if landing_seen:
-        return outcome, ""
+        return _stamp_marker_only_landing(outcome, round_id, events, item_id, surface, session_id)
     if round_landing_rows(events, round_id=round_id, item_id=item_id, surface=surface,
                           session_id=session_id):
         return outcome, ""
@@ -5170,7 +5170,7 @@ def _close_settled_items(ledger: Path, boards: tuple[str, ...] | None, *,
     from scripts.automod import state as S
     by_id = {i.id: i for i in open_items(boards, backlog_dir=backlog_dir)}
     done: list[dict] = []
-    for landing in settled_landings(ledger):
+    for landing in _settled_after_reverify(ledger):
         item = by_id.get(landing["item_id"])
         if item is None:
             continue
@@ -7536,7 +7536,7 @@ def landed_items_trailing(ledger: Path, days: float = 7, *, now: float | None = 
     now = time.time() if now is None else now
     since = now - float(days) * 86400
     ids: set[int] = set()
-    for landing in settled_landings(ledger):
+    for landing in _settled_after_reverify(ledger):
         t = _iso_ts(landing.get("settled_at"))
         if t is not None and since <= t <= now:
             ids.add(int(landing["item_id"]))
@@ -9775,3 +9775,248 @@ def clause_drop_map(drops) -> dict:
     puts the map on a row calls THIS, so a new one cannot choose the other spelling.
     """
     return {str(k): int(v) for k, v in (drops or {}).items()}
+
+
+# ---------------------------------------------------------------------------
+# A `landed: true` whose only support was a landing marker (#5203)
+# ---------------------------------------------------------------------------
+#: Stamped on a `landed: true` whose ONLY support was a landing process that was
+#: alive at the moment the turn reported. The claim stands — an item is not
+#: reopened while a land may still be writing its row — but the row now says out
+#: loud that nothing in the ledger backs it. Before this the
+#: `landing_seen` arm of `reconcile_outcome_landing` returned BEFORE the
+#: `round_landing_rows` lookup, so a marker-only green was never even asked the
+#: ledger question. And nothing records the failure this covers: a land killed
+#: between writing its marker and appending its row leaves no row at all, and
+#: `scripts/automod/state.py` leaves the dead marker on disk "for the next
+#: writer to overwrite". The stamp makes that state findable;
+#: `outcome_landing_reverify` below is what revisits it.
+LANDING_UNCONFIRMED = "landing_unconfirmed"
+
+#: The retraction event: one row naming the item, the round, the dead pid and
+#: the claim it retracts. A LEDGER row on purpose — `late_vault_landing` keys on
+#: an `ok: true` land row and `held_by_head_landing` on an `ok: false` row
+#: carrying `held_by`, so a land that wrote NOTHING satisfies neither, and prose
+#: in an item body is not countable over `promotions.jsonl`.
+LANDING_REVERIFY_EVENT = "landing_reverify"
+
+
+def _landing_claim_of(row: dict) -> dict:
+    """The finalizer's outcome as recorded on a `backlog_implement` row.
+
+    The finalizer NESTS it: `workers/sources/autocode.py:2905` writes
+    `"outcome": outcome` and flattens only three siblings beside it
+    (`outcome_error`, `outcome_refused`, `outcome_landing_mismatch`). So a live
+    green row carries its claim at `outcome.landed` and its demotion text at
+    `outcome_landing_mismatch`, and a reader that speaks only the flattened
+    spelling finds no claim at all. Both are merged here, nested last so it
+    wins on a key the two spellings share (#1527's rule: a reader that agrees
+    with one spelling agrees with whatever its fixture happened to use).
+    """
+    claim = {str(k)[len("outcome_"):]: v for k, v in row.items()
+             if str(k).startswith("outcome_")}
+    nested = row.get("outcome")
+    if isinstance(nested, dict):
+        claim.update(nested)
+    return claim
+
+
+def _reverify_rows(ledger) -> list[dict]:
+    """Every ledger row of one file, through the SHARED row cache.
+
+    `state.ledger_rows` is the only reader this may use: it decodes a file at
+    most once per change to it (keyed on mtime_ns/size/inode), and
+    `tests/test_backlog_ledger_cache.py` pins that one dashboard cycle decodes
+    the ledger ONCE — a raw `Path.read_text` here put it back to two and the
+    census from 2,000 decodes to 4,000. Uncapped on purpose, unlike
+    `state.read_events` (newest 100 only): the claim this reader must retract
+    can be months old, and 18 of the standing false greens this item measured
+    sit further back than the newest 100 rows. The rows are shared objects —
+    read only; nothing here mutates them or keeps them past the call.
+    """
+    from scripts.automod import state as S
+    return list(S.ledger_rows(Path(ledger)))
+
+
+def _land_marker_state(surface, round_id, item_id, session_id: str | None = None):
+    """`(present, alive, pid)` for the landing marker of one claim's surface.
+
+    The code surface owns `rounds/<round_id>/land.running`, the vault surface a
+    per-item (or per-session) marker. Liveness is the SAME read the turn-time
+    support used — `land_in_progress` for a round, `_vault_land_marker_live` for
+    a vault land — so a claim cannot be green to the writer and demoted by a
+    stricter reader.
+    """
+
+    from scripts.automod import state as S
+    if str(surface or "code").strip().lower() == "vault":
+        rec = S.read_vault_land_marker(item_id=item_id, session_id=session_id)
+        alive = bool(rec) and S._vault_land_marker_live(rec)
+    else:
+        rid = str(round_id or "")
+        rec = S.read_land_marker(rid) if rid else None
+        alive = bool(rec) and S.land_in_progress(rid) is not None
+    if not rec:
+        return False, False, None
+    return True, alive, int(rec.get("pid") or 0) or None
+
+
+def _reverify_decision(claim_row: dict, events: list[dict]) -> dict | None:
+    """The demotion this green claim deserves, or None when it deserves none.
+
+    Ordered so the joins that already settle a landing keep precedence: ANY
+    landing row for the surface answers first, then the marker — which is only
+    decisive when it is PRESENT and its pid is gone. An absent marker is the
+    normal state of every round that finished, so refusing on absence is most
+    of not demoting half the ledger.
+    """
+    view = _landing_claim_of(claim_row)
+    if view.get("landed") is not True or view.get("landed_mismatch"):
+        return None
+    rid = str(claim_row.get("round_id") or "") or None
+    surface = str(claim_row.get("surface") or "code")
+    item_id = claim_row.get("item_id")
+    sid = str(claim_row.get("session_id") or "") or None
+    if round_landing_rows(events, round_id=rid, item_id=item_id, surface=surface,
+                          session_id=sid):
+        return None
+    if _held_by_refusal_support(events, item_id, sid):
+        return None
+    present, alive, pid = _land_marker_state(surface, rid, item_id, sid)
+    if not present or alive:
+        return None
+    wanted = (LANDING_LEDGER_EVENTS if surface.strip().lower() == "vault"
+              else CODE_LANDING_EVENTS)
+    return {
+        "event": LANDING_REVERIFY_EVENT,
+        "item_id": item_id,
+        "round_id": rid,
+        "surface": surface,
+        "landed": False,
+        "landed_mismatch": (
+            f"re-verified: self-report claimed `landed: true` but round "
+            f"{rid or '(none opened)'} (surface {surface}) has no {'/'.join(wanted)} "
+            f"ledger row and its land marker's pid {pid} is gone"),
+        "dead_pid": pid,
+        "retracts_claim_ts": claim_row.get("ts"),
+        "retracted_landed": True,
+        "retracted_acceptance": view.get("acceptance"),
+        "retracted_vault_commits": view.get("vault_commits") or [],
+    }
+
+
+def _already_retracted(rows: list[dict], item_id, round_id) -> bool:
+    """Whether this exact claim already has its retraction row."""
+    rid = str(round_id or "")
+    return any(r.get("event") == LANDING_REVERIFY_EVENT and r.get("item_id") == item_id
+               and str(r.get("round_id") or "") == rid for r in rows)
+
+
+def outcome_landing_reverify(item_id: int, *, ledger=None, events: list[dict] | None = None):
+    """Re-read one item's standing green claim and retract it if nothing backs it.
+
+    Takes an item id, re-runs BOTH the marker/pid-liveness read and the
+    surface's landing-row lookup, and appends exactly one
+    `landing_reverify` row when the newest `backlog_implement` row for the item
+    claims `landed: true`, the marker for its surface is present with a pid that
+    is now gone, and the surface's lookup is still empty. Live marker, absent
+    marker, or any landing row: nothing appended, `None` returned. `events` lets
+    a caller that already read the ledger hand the rows over instead of opening
+    the file again.
+    """
+
+    from scripts.automod import state as S
+    led = Path(ledger) if ledger else S.LEDGER_PATH
+    rows = events if events is not None else _reverify_rows(led)
+    mine = [r for r in rows if r.get("event") == "backlog_implement"
+            and r.get("item_id") == item_id]
+    if not mine:
+        return None
+    decision = _reverify_decision(mine[-1], rows)
+    if decision is None or _already_retracted(rows, item_id, decision.get("round_id")):
+        return None
+    S.append_event(decision, path=led)
+    return decision
+
+
+def sweep_landed_claims(ledger=None) -> list[dict]:
+    """Retract every standing green whose marker died and whose rows never came.
+
+    One ledger read, then one marker read per item that holds a green claim —
+    a stat and a `/proc` check, so the cost is the file, not the item count.
+    Returns the rows appended, which is usually none.
+    """
+
+    from scripts.automod import state as S
+    led = Path(ledger) if ledger else S.LEDGER_PATH
+    rows = _reverify_rows(led)
+    newest: dict = {}
+    for r in rows:
+        if r.get("event") == "backlog_implement" and r.get("item_id") is not None:
+            newest[r["item_id"]] = r
+    out: list[dict] = []
+    for item_id, claim in newest.items():
+        decision = _reverify_decision(claim, rows)
+        if decision is None or _already_retracted(rows, item_id, decision.get("round_id")):
+            continue
+        S.append_event(decision, path=led)
+        out.append(decision)
+    return out
+
+
+def _settled_after_reverify(ledger) -> list[dict]:
+    """`settled_landings` with the #5203 re-verify run first, on the same pass.
+
+    This is the hook the retraction needs: the path that next touches a landed
+    or closed item's landing is what turns a dead marker's green claim into a
+    ledger row, rather than a note in the item body. One extra full ledger read
+    per pass, the same order of work `settled_landings` already does there.
+    """
+    sweep_landed_claims(ledger)
+    return settled_landings(ledger)
+
+
+def _held_by_refusal_support(rows, item_id, session_id: str | None = None):
+    """The item's newest `vault_land` refused because HEAD already held its
+    paths (`ok: false` with a non-empty `held_by`), or None.
+
+    This is the second join that must keep precedence over the #5203 stamp and
+    the retraction: a land that got that far DID write its row, so it is not the
+    silent death this change looks for, and #5199's item closed through exactly
+    this shape (`held_by_head`) with every clause met. Attribution follows
+    `held_by_head_landing`'s rule, not a looser one — a row that names an item
+    is that item's and is never borrowed by session.
+
+    Deliberately lighter than `held_by_head_landing` itself: that join also
+    demands an all-`met` `vault_review` because it is what CLOSES the item, and
+    this helper only decides whether a claim may be retracted. Requiring the
+    grading here would demote an item whose review has not run yet.
+    """
+    sid = str(session_id or "")
+    lands = [r for r in (rows or ()) if r.get("event") == VAULT_LANDING_EVENT
+             and (r.get("item_id") == item_id
+                  or (r.get("item_id") is None and bool(sid)
+                      and str(r.get("session_id") or "") == sid))]
+    if not lands:
+        return None
+    newest = lands[-1]
+    held = newest.get("held_by")
+    return newest if (not newest.get("ok") and isinstance(held, dict) and held) else None
+
+
+def _stamp_marker_only_landing(outcome, round_id, events, item_id, surface,
+                               session_id):
+    """`(outcome, mismatch)` for a green claim the turn could SEE landing.
+
+    The claim is kept as reported, but when the surface's `round_landing_rows`
+    lookup comes back empty the outcome carries `landing_unconfirmed` naming the
+    round. The `landing_seen`-false path in `reconcile_outcome_landing` is
+    untouched and still produces the same `landed_mismatch` text. A `held_by`
+    refusal row answers first: it is a landing row this function must not stamp.
+    """
+    if round_landing_rows(events, round_id=round_id, item_id=item_id, surface=surface,
+                          session_id=session_id):
+        return outcome, ""
+    if _held_by_refusal_support(events, item_id, session_id):
+        return outcome, ""
+    return {**outcome, LANDING_UNCONFIRMED: str(round_id or "")}, ""

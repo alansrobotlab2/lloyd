@@ -6885,3 +6885,98 @@ def test_a_vault_land_in_flight_does_not_vouch_for_a_code_surface_round(
     ev = _implement_turn_isolated(isolated, monkeypatch, LANDING_CLAIM,
                                   mid_turn=land_still_running, surface="code")
     assert ev["outcome"]["landed"] is False, ev["outcome"]
+
+
+# ── #5203: replaying a land that died mid-commit ────────────────────────────
+#
+# Two real ledger shapes, replayed. #5077 (`SM_20261210_162729`) is the false
+# green: its `backlog_implement` row at 2026-12-10T17:05:42Z carries
+# `outcome.landed: true, acceptance: met` with no `outcome_landing_mismatch`,
+# and no `promoted` / `item_landed` / ok-`vault_land` row names its round or its
+# item anywhere in `promotions.jsonl` and its three monthly archives. #5199
+# (`SM_20261214_095003`) is the must-not-demote case: its land refused with a
+# `held_by` map and its `item_landed` row carries `kind: held_by_head`.
+
+_R5077 = "SM_20261210_162729"
+_R5199 = None              # #5199's vault turn opened no round: `round_id: null`
+_DEAD_PID = 1207562        # pid 1207562 of rounds/SM_20261124_152419/land.running
+
+
+def _land_marker(monkeypatch, tmp_path, round_id, pid, alive):
+    """A `land.running` marker on disk plus its liveness read, so the replay
+    runs the same two reads the live turn and the reader run."""
+    root = tmp_path / "rounds" / round_id
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "land.running").write_text(
+        '{"pid": %d, "started_at": 1795535450.05, '
+        '"started_iso": "2026-11-24T15:50:50Z", "by": "round.land"}' % pid,
+        encoding="utf-8")
+    monkeypatch.setattr(S, "ROUNDS_DIR", tmp_path / "rounds")
+    monkeypatch.setattr(S, "land_in_progress",
+                        lambda rid: {"pid": pid} if alive else None)
+    monkeypatch.setattr(S, "_vault_land_marker_live", lambda rec: alive)
+
+
+def test_a_land_that_died_mid_commit_ends_with_the_item_not_landed(isolated, monkeypatch,
+                                                                    tmp_path):
+    """Clause 4: #5077's shape end to end. A live `land.running` at write time
+    keeps the self-report; with that pid gone and zero landing rows, the pass
+    that next touches the item's landing leaves its final stored claim NOT
+    `landed: true`."""
+    (isolated / "items").mkdir(exist_ok=True)
+    _land_marker(monkeypatch, tmp_path, _R5077, _DEAD_PID, True)
+
+    out, mismatch = B.reconcile_outcome_landing(
+        {"landed": True, "acceptance": "met", "vault_commits": []},
+        round_id=_R5077, item_id=5077, surface="code", events=[], landing_seen=True)
+    assert out is not None, out
+    assert out["landed"] is True and out["landing_unconfirmed"] == _R5077, out
+    assert mismatch == "", mismatch
+
+    S.append_event({"event": "backlog_implement", "item_id": 5077, "phase": "finished",
+                    "round_id": _R5077, "surface": "code",
+                    "outcome": {"landed": True, "acceptance": "met",
+                                "vault_commits": []},
+                    "outcome_landing_mismatch": ""}, path=S.LEDGER_PATH)
+
+    _land_marker(monkeypatch, tmp_path, _R5077, _DEAD_PID, False)   # the land died
+    B._settled_after_reverify(S.LEDGER_PATH)
+
+    rows = [e for e in S.read_events(path=S.LEDGER_PATH, limit=100)
+            if "landed" in e and e.get("item_id") == 5077]
+    assert rows, "the retraction must be a ledger row, not prose"
+    last = rows[-1]
+    assert last["event"] == B.LANDING_REVERIFY_EVENT, last
+    assert last["landed"] is False, last
+    assert last["round_id"] == _R5077 and last["dead_pid"] == _DEAD_PID, last
+    assert "re-verified" in last["landed_mismatch"], last
+    assert str(_DEAD_PID) in last["landed_mismatch"], last
+
+
+def test_an_item_closed_through_held_by_head_is_never_demoted(isolated, monkeypatch,
+                                                               tmp_path):
+    """Clause 4's other half: #5199's shape — no round opened, `ok: false` +
+    `held_by`, then `item_landed` kind `held_by_head` — gets no retraction row
+    from the new reader, with its marker's pid gone."""
+    (isolated / "items").mkdir(exist_ok=True)
+    # The vault surface's marker is the per-item land marker, not a round's
+    # `land.running`, and it is PRESENT and DEAD here — so the only thing that
+    # can bar the retraction is the landing row, which is what this proves.
+    monkeypatch.setattr(S, "ROUNDS_DIR", tmp_path / "rounds")
+    monkeypatch.setattr(S, "read_vault_land_marker",
+                        lambda item_id=None, session_id=None: {"pid": _DEAD_PID})
+    monkeypatch.setattr(S, "_vault_land_marker_live", lambda rec: False)
+    S.append_event({"event": "backlog_implement", "item_id": 5199, "phase": "finished",
+                    "round_id": _R5199, "surface": "vault",
+                    "outcome": {"landed": True, "acceptance": "met",
+                                "vault_commits": []},
+                    "outcome_landing_mismatch": ""}, path=S.LEDGER_PATH)
+    S.append_event({"event": "vault_land", "item_id": 5199, "round_id": _R5199,
+                    "ok": False, "commit": "", "surface": "vault",
+                    "held_by": {"backlog/5199-x.md": "6a167ad2d"}}, path=S.LEDGER_PATH)
+    S.append_event({"event": "item_landed", "item_id": 5199, "round_id": _R5199,
+                    "kind": "held_by_head", "commit": "6a167ad2d"}, path=S.LEDGER_PATH)
+
+    B._settled_after_reverify(S.LEDGER_PATH)
+    assert [e for e in S.read_events(path=S.LEDGER_PATH, limit=100)
+            if e.get("event") == B.LANDING_REVERIFY_EVENT] == []

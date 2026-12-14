@@ -417,3 +417,93 @@ def test_a_dry_run_retracts_nothing(isolated, vault, monkeypatch):
 class _Job:
     def __init__(self, payload):
         self.payload = payload
+
+
+# ── #5203 clause 2: a landing row keeps precedence over the new stamp ───────
+#
+# `round_landing_rows` only counts a `vault_land` when `ok` is truthy, so the
+# `held_by` refusal row needs its own guard — `_held_by_refusal_support` — and
+# both joins are exercised here rather than assumed.
+
+#: #5199's vault turn opened NO round — its rows carry `round_id: null` — and
+#: its land refused because HEAD already held the named paths (`ok: false` with
+#: a `held_by` map), after which the item closed through `held_by_head` with
+#: every clause met. The pid is the one a real dead marker still carries:
+#: `rounds/SM_20261124_152419/land.running`, pid 1207562, gone since
+#: 2026-11-24T15:50:50Z.
+_VAULT_RID = None            # round_id: null
+_VAULT_DEAD_PID = 1207562
+
+
+def _vault_marker(monkeypatch, alive: bool) -> None:
+    """The vault land marker read and its liveness, both pinned."""
+    monkeypatch.setattr(S, "read_vault_land_marker",
+                        lambda item_id=None, session_id=None: {"pid": _VAULT_DEAD_PID})
+    monkeypatch.setattr(S, "_vault_land_marker_live", lambda rec: alive)
+
+
+def test_an_ok_vault_land_row_bars_the_landing_unconfirmed_stamp():
+    """A `vault_land` with `ok: true` and a non-empty commit is the landing: the
+    outcome comes back byte-identical, with no `landing_unconfirmed` key."""
+    rows = [{"event": "vault_land", "item_id": 5199, "round_id": _VAULT_RID,
+             "ok": True, "commit": "6a167ad2d"}]
+    outcome = {"landed": True, "acceptance": "met", "vault_commits": ["6a167ad2d"]}
+    out, mismatch = B.reconcile_outcome_landing(
+        outcome, round_id=_VAULT_RID, item_id=5199, surface="vault",
+        events=rows, landing_seen=True)
+    assert out is outcome, out
+    assert out is not None, out
+    assert B.LANDING_UNCONFIRMED not in out, out
+    assert mismatch == "", mismatch
+
+
+def test_a_held_by_refusal_row_bars_the_landing_unconfirmed_stamp():
+    """The item's newest `vault_land` being `ok: false` with a `held_by` map is
+    precedence too: no stamp and no mismatch — #5199's shape exactly."""
+    rows = [{"event": "vault_land", "item_id": 5199, "round_id": _VAULT_RID,
+             "ok": False, "commit": "",
+             "held_by": {"backlog/5199-x.md": "6a167ad2d"}}]
+    outcome = {"landed": True, "acceptance": "met", "vault_commits": []}
+    out, mismatch = B.reconcile_outcome_landing(
+        outcome, round_id=_VAULT_RID, item_id=5199, surface="vault",
+        events=rows, landing_seen=True)
+    assert out is not None, out
+    assert B.LANDING_UNCONFIRMED not in out, out
+    assert mismatch == "", mismatch
+
+
+@pytest.mark.parametrize("shaping", ["ok + commit", "held_by"])
+def test_a_landing_row_bars_the_retraction_too(isolated, monkeypatch, shaping):
+    """The same two shapes at verify time: the marker's pid gone and a landing
+    row beside the claim appends nothing and returns nothing, so an item that
+    legitimately landed is never demoted. Each arm carries its own item id, so
+    the `held_by` arm is not sitting on the `ok: true` row its sibling wrote —
+    and with the `held_by` guard removed this node goes red. The reader needs
+    only the ledger and the marker, so no item file is in this fixture."""
+    item = 5199 if shaping == "ok + commit" else 5198
+    _ev(event="backlog_implement", item_id=item, phase="finished",
+        round_id=_VAULT_RID, surface="vault",
+        outcome={"landed": True, "acceptance": "met", "vault_commits": []},
+        outcome_landing_mismatch="")
+    _ev(event="vault_land", item_id=item, round_id=_VAULT_RID,
+        **({"ok": True, "commit": "6a167ad2d"} if shaping == "ok + commit" else
+           {"ok": False, "commit": "",
+            "held_by": {f"backlog/{item}-x.md": "6a167ad2d"}}))
+    _vault_marker(monkeypatch, False)
+
+    assert B.outcome_landing_reverify(item, ledger=S.LEDGER_PATH) is None, shaping
+    assert _events(B.LANDING_REVERIFY_EVENT) == [], (shaping, _events("vault_land"))
+
+
+def test_no_landing_row_at_all_does_get_retracted(isolated, monkeypatch):
+    """The same fixture with the supporting row removed, so the two nodes above
+    are proof of precedence and not of an inert reader."""
+    _ev(event="backlog_implement", item_id=5199, phase="finished",
+        round_id=_VAULT_RID, surface="vault",
+        outcome={"landed": True, "acceptance": "met", "vault_commits": []},
+        outcome_landing_mismatch="")
+    _vault_marker(monkeypatch, False)
+    decision = B.outcome_landing_reverify(5199, ledger=S.LEDGER_PATH)
+    assert decision is not None and decision["landed"] is False, decision
+    assert decision["dead_pid"] == _VAULT_DEAD_PID, decision
+    assert len(_events(B.LANDING_REVERIFY_EVENT)) == 1, _events("landing_reverify")

@@ -30,6 +30,7 @@ import yaml
 from scripts.automod import backlog as B, state as S
 from workers.sources import _common as C
 from workers.sources import autocode as I
+import json
 
 
 # The finalizer objects as recorded (`backlog_implement` / `finished`, 2026-09-18).
@@ -464,3 +465,189 @@ def test_the_model_is_told_what_landed_means_where_it_answers(isolated, monkeypa
     assert "`landed` is true if you called automod_land on a passed gate" in finalizer
     assert "no reason for `landed: false`, `not_met` or `rejected`" in finalizer
     assert "neither fits a round you landed with every clause met" in finalizer
+
+
+# ── #5203: a `landed: true` whose only support was a landing marker ─────────
+#
+# The fixture this file already has redirects `S.ROUNDS_DIR`, `S.LEDGER_PATH` and
+# `read_current`, so a marker can be written and killed here exactly as
+# `round.land` does it on disk.
+
+#: #5077's round: its land died mid-commit, leaving `land.log` and no
+#: `land.running`, and its `backlog_implement` row still reads
+#: `landed: true, acceptance: met` with no `landed_mismatch`.
+MARKER_ONLY_ROUND = "SM_20261210_162729"
+
+#: #4276's marker pid — `rounds/SM_20261124_152419/land.running` still on disk
+#: with a pid that has been gone since 2026-11-24T15:50:50Z.
+DEAD_LAND_PID = 1207562
+
+
+def _write_land_marker(round_id: str, pid: int) -> None:
+    """A `land.running` marker in the shape `round.land` writes it."""
+    p = Path(S.ROUNDS_DIR) / round_id / "land.running"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps({"pid": pid, "started_at": 1795535450.05,
+                             "started_iso": "2026-11-24T15:50:50Z", "by": "round.land"}),
+                 encoding="utf-8")
+
+
+def _marker_alive(monkeypatch, alive: bool) -> None:
+    """One knob for both marker liveness reads, so a claim cannot be green to
+    the turn-time support and demoted by a stricter reader."""
+    monkeypatch.setattr(S, "land_in_progress",
+                        lambda rid: {"pid": DEAD_LAND_PID} if alive else None)
+    monkeypatch.setattr(S, "_vault_land_marker_live", lambda rec: alive)
+
+
+def _green_implement_row(item_id: int, round_id: str, surface: str = "code",
+                         ledger=None, *, flattened: bool = False) -> dict:
+    """The finalizer's row for a turn that reported `landed: true`, in the
+    shape production writes: the outcome NESTED (`autocode.py` puts
+    `"outcome": outcome` on the row) with only its siblings flattened.
+    `flattened=True` is the other spelling, which one node pins still readable.
+    """
+    claim = {"landed": True, "acceptance": "met", "vault_commits": []}
+    row = {"event": "backlog_implement", "item_id": item_id, "phase": "finished",
+           "round_id": round_id, "surface": surface, "outcome_landing_mismatch": ""}
+    row.update({f"outcome_{k}": v for k, v in claim.items()} if flattened
+               else {"outcome": claim})
+    S.append_event(row, path=ledger or S.LEDGER_PATH)
+    return row
+
+
+def _rows(event: str, ledger=None) -> list[dict]:
+    return [e for e in B._reverify_rows(ledger or S.LEDGER_PATH)
+            if e.get("event") == event]
+
+
+def test_the_stamp_reaches_the_ledger_row_the_finalizer_writes(isolated):
+    """Clause 1's stamp where a later reader looks for it: the finalizer nests
+    the outcome it was given, so the retraction-ready state rides on the ledger
+    row and not only in the turn's return value."""
+    out, mismatch = B.reconcile_outcome_landing(
+        {"landed": True, "acceptance": "met"}, round_id=MARKER_ONLY_ROUND,
+        item_id=5077, surface="code", events=[], landing_seen=True)
+    assert out is not None, out
+    S.append_event({"event": "backlog_implement", "item_id": 5077,
+                    "phase": "finished", "round_id": MARKER_ONLY_ROUND,
+                    "surface": "code", "outcome": out,
+                    "outcome_landing_mismatch": mismatch}, path=S.LEDGER_PATH)
+    row = [e for e in S.read_events(path=S.LEDGER_PATH)
+           if e.get("event") == "backlog_implement"][-1]
+    assert B._landing_claim_of(row)["landing_unconfirmed"] == MARKER_ONLY_ROUND, row
+
+
+def test_the_flattened_spelling_of_a_green_claim_is_still_read(isolated, monkeypatch):
+    """A row that carries its claim flattened instead of nested must not make
+    the reader blind to it (#1527: two spellings, one reader)."""
+    _write_land_marker(MARKER_ONLY_ROUND, DEAD_LAND_PID)
+    _green_implement_row(5077, MARKER_ONLY_ROUND, flattened=True)
+    _marker_alive(monkeypatch, False)
+    decision = B.outcome_landing_reverify(5077, ledger=S.LEDGER_PATH)
+    assert decision is not None and decision["retracted_landed"] is True, decision
+
+
+def test_a_landed_claim_supported_only_by_a_marker_is_stamped_not_silenced():
+    """Clause 1: `landing_seen` true and the surface's landing lookup empty
+    keeps `landed: true` and stamps `landing_unconfirmed` naming the round id."""
+    out, mismatch = B.reconcile_outcome_landing(
+        {"landed": True, "acceptance": "met", "vault_commits": []},
+        round_id=MARKER_ONLY_ROUND, item_id=5077, surface="code", events=[],
+        landing_seen=True)
+    assert out is not None, out
+    assert out["landed"] is True, out
+    assert out["landing_unconfirmed"] == MARKER_ONLY_ROUND, out
+    assert "landed_mismatch" not in out, out
+    assert mismatch == "", mismatch
+
+
+def test_a_marker_backed_claim_with_a_landing_row_is_still_untouched():
+    """The stamp is only for a claim the ledger cannot see: one `promoted` row
+    for the round, and the outcome comes back byte-identical."""
+    outcome = {"landed": True, "acceptance": "met"}
+    rows = [{"event": "promoted", "round_id": MARKER_ONLY_ROUND, "settled": True}]
+    out, mismatch = B.reconcile_outcome_landing(
+        outcome, round_id=MARKER_ONLY_ROUND, item_id=5077, surface="code",
+        events=rows, landing_seen=True)
+    assert out is outcome, out
+    assert B.LANDING_UNCONFIRMED not in out, out
+    assert mismatch == "", mismatch
+
+
+def test_the_no_marker_arm_still_produces_the_same_landed_mismatch_text():
+    """Clause 1's second half: with `landing_seen` false and no landing row the
+    demotion text is the one this function produced before #5203, unchanged, and
+    the claim is flipped to `landed: False` — no stamp on that path."""
+    out, mismatch = B.reconcile_outcome_landing(
+        {"landed": True, "acceptance": "met"}, round_id=MARKER_ONLY_ROUND,
+        item_id=5077, surface="code", events=[], landing_seen=False)
+    assert out is not None, out
+    assert out["landed"] is False, out
+    assert B.LANDING_UNCONFIRMED not in out, out
+    assert mismatch == (
+        f"self-report claimed `landed: true` but round {MARKER_ONLY_ROUND} "
+        f"(surface code) has no {'/'.join(B.CODE_LANDING_EVENTS)} ledger row "
+        f"and no landing in flight"), mismatch
+    assert out["landed_mismatch"] == mismatch, out
+
+
+def test_a_dead_marker_and_no_landing_row_demotes_the_standing_claim(isolated, monkeypatch):
+    """Clauses 3 and 4: a reader taking an item id re-runs the marker/pid read
+    and the surface's landing lookup, and appends EXACTLY ONE ledger row naming
+    the round and the dead pid — read back from a temp ledger."""
+    _write_land_marker(MARKER_ONLY_ROUND, DEAD_LAND_PID)
+    _green_implement_row(5077, MARKER_ONLY_ROUND)
+    _marker_alive(monkeypatch, False)          # the land process died mid-commit
+
+    decision = B.outcome_landing_reverify(5077, ledger=S.LEDGER_PATH)
+    assert decision is not None, "a green claim with no landing row must be retracted"
+    assert decision["item_id"] == 5077, decision
+    assert decision["round_id"] == MARKER_ONLY_ROUND, decision
+    assert decision["dead_pid"] == DEAD_LAND_PID, decision
+    assert decision["landed"] is False, decision
+    assert decision["retracted_landed"] is True, decision
+    assert decision["retracted_acceptance"] == "met", decision
+    assert MARKER_ONLY_ROUND in decision["landed_mismatch"], decision
+    assert str(DEAD_LAND_PID) in decision["landed_mismatch"], decision
+
+    rows = _rows(B.LANDING_REVERIFY_EVENT)
+    assert len(rows) == 1, rows
+    assert rows[0]["item_id"] == 5077 and rows[0]["round_id"] == MARKER_ONLY_ROUND
+    assert rows[0]["dead_pid"] == DEAD_LAND_PID, rows[0]
+    assert rows[0]["retracted_landed"] is True, rows[0]
+
+    # Idempotent: touching the item again must not write a second retraction.
+    assert B.outcome_landing_reverify(5077, ledger=S.LEDGER_PATH) is None
+    assert len(_rows(B.LANDING_REVERIFY_EVENT)) == 1, _rows(B.LANDING_REVERIFY_EVENT)
+
+
+@pytest.mark.parametrize("why", ["live marker", "no marker", "a landing row"])
+def test_the_reader_appends_nothing_when_anything_still_backs_the_claim(
+        isolated, monkeypatch, tmp_path, why):
+    """Clause 3's other arms: a live marker, an absent marker (the normal state
+    of every round that finished), or any landing row — no row, no demotion."""
+    if why != "no marker":
+        _write_land_marker(MARKER_ONLY_ROUND, DEAD_LAND_PID)
+    if why == "a landing row":
+        S.append_event({"event": "promoted", "round_id": MARKER_ONLY_ROUND,
+                        "settled": True}, path=S.LEDGER_PATH)
+    _green_implement_row(5077, MARKER_ONLY_ROUND)
+    _marker_alive(monkeypatch, why == "live marker")
+
+    assert B.outcome_landing_reverify(5077, ledger=S.LEDGER_PATH) is None
+    assert _rows(B.LANDING_REVERIFY_EVENT) == []
+
+
+def test_the_path_that_next_touches_a_landed_item_writes_the_retraction(
+        isolated, monkeypatch):
+    """Clause 4: the demotion is written by the sweep that reads landed/closed
+    items' landings, not only as prose in the item body."""
+    _write_land_marker(MARKER_ONLY_ROUND, DEAD_LAND_PID)
+    _green_implement_row(5077, MARKER_ONLY_ROUND)
+    _marker_alive(monkeypatch, False)
+    items = B.BACKLOG_DIR / "items"
+    items.mkdir(exist_ok=True)
+
+    B._settled_after_reverify(S.LEDGER_PATH)
+    assert len(_rows(B.LANDING_REVERIFY_EVENT)) == 1, _rows(B.LANDING_REVERIFY_EVENT)
