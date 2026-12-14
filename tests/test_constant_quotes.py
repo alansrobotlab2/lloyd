@@ -27,6 +27,8 @@ here before:
 """
 from __future__ import annotations
 
+import importlib
+import importlib.util
 import re
 import subprocess
 import sys
@@ -619,9 +621,11 @@ def test_the_policed_corpus_is_still_only_the_autonomy_task_files():
 
     assert "task_descriptions(" in inspect.getsource(RV.stale_constant_quotes)
     assert '"autonomy"' in inspect.getsource(RV.stale_constant_quotes)
-    # The land rail's real name is `autonomy_description_errors`; the module docstring
-    # used to call it `description_constant_errors`, which has never existed, and this
-    # node is what keeps the two edges nameable from here on.
+    # The land rail's real name is `autonomy_description_errors`, and the assert below is
+    # about THAT FUNCTION: it pins that the rail's own body still scopes its corpus to
+    # `autonomy/` files. It says nothing about how the module docstring SPELLS that name
+    # — that is `test_every_lloyd_name_the_docstring_names_a_real_rail`, which is the
+    # node that catches a docstring citing a rail no file defines.
     assert 'p.startswith("autonomy/")' in inspect.getsource(
         VG.autonomy_description_errors)
     readers = {n for n, v in vars(CQ).items()
@@ -629,6 +633,155 @@ def test_the_policed_corpus_is_still_only_the_autonomy_task_files():
                and getattr(v, "__module__", None) == CQ.__name__}
     assert readers == {"front_matter_description", "task_descriptions",
                        "tree_constants", "mismatches", "scan"}, readers
+
+
+#: The packages whose modules a `module.member` name in THIS module's prose must
+#: resolve against. `vault_writer` is deliberately absent: the docstring's
+#: `` `vault_writer.RELEVANCE_FLOOR` (4) `` is a verbatim quotation of
+#: `autonomy/30-intelligence-pipeline-scan-score.md`, and that constant lives in the
+#: intel-pipeline's own package (`scripts/intel-pipeline/intel_pipeline/vault_writer.py`),
+#: which no Lloyd module imports. A predicate that graded it would be red on prose that
+#: is correctly quoting a vault file, so the scoping is what makes the check nameable
+#: without a list of exempt names.
+_NAME_PACKAGES = ("scripts.automod", "app", "agent_mcp", "workers")
+
+#: A dotted `module.member` name in prose.
+_DOTTED_RX = re.compile(r"([a-z_][a-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_]*)")
+
+#: Characters that make a name's head the tail of a PATH or of a longer hyphenated word
+#: rather than a module. `scripts/groundskeeper/retention-sweep.py` puts `sweep` behind a
+#: `-`, and `scripts/automod/gate.py` puts `gate` behind a `/` — and BOTH
+#: `scripts.automod.sweep` and `scripts.automod.gate` are real modules, so without this
+#: the docstring's two filename spellings would be graded as `module.member` names and
+#: the node would be red on prose that never erred.
+_PATH_EDGE = frozenset("-/")
+
+
+def _dotted_names(text: str) -> list[str]:
+    """Every `module.member` name in `text`, with a line-wrapped name joined first.
+
+    Whitespace around the dot is collapsed BEFORE the match, not by turning a newline
+    into a space: the real instance in `constant_quotes.py` wrapped as
+    "`vault_guards`" then "`.name`", and the space-flatten leaves `vault_guards .name`,
+    which this regex does not match at all. That is the difference between a node that
+    can see the defect and one that reports it clean — see
+    `test_the_extractor_joins_a_name_wrapped_across_a_newline`.
+    """
+    joined = re.sub(r"\s*\.\s*", ".", text)
+    out: list[str] = []
+    for m in _DOTTED_RX.finditer(joined):
+        if m.start() and joined[m.start() - 1] in _PATH_EDGE:
+            continue
+        out.append(f"{m.group(1)}.{m.group(2)}")
+    return out
+
+
+def _lloyd_module(head: str) -> str | None:
+    """The importable `pkg.head` for a prose head, or None if it is no Lloyd module."""
+    for pkg in _NAME_PACKAGES:
+        try:
+            if importlib.util.find_spec(f"{pkg}.{head}") is not None:
+                return f"{pkg}.{head}"
+        except (ImportError, ValueError, AttributeError):
+            continue
+    return None
+
+
+def test_every_lloyd_name_the_docstring_names_a_real_rail():
+    """The write edges this module's docstring names have to exist (#5214 clause 4).
+
+    The docstring tells an author which two edges call this resolver so they can go
+    read the enforcement. One of them never existed: it named a
+    `vault_guards.`-qualified rail that no file in the tree defines — `git grep` found
+    that name in exactly two places, this module's docstring and a comment in THIS file
+    claiming the docstring had already been fixed, which is how a phantom survives the
+    round that reports it dead — while the function that actually refuses a land is
+    `vault_guards.autonomy_description_errors`, called from `scripts/automod/vault_round.py`
+    and `agent_mcp/autonomy.py`. Prose citing a phantom function is worse than no
+    citation: the reader greps it, finds nothing, and concludes the enforcement is
+    missing when the sentence was the thing that was wrong.
+
+    Only names whose head imports as one of `_NAME_PACKAGES` are graded, so the quoted
+    vault name stays green — and stays SEEN, which is asserted rather than assumed: an
+    extractor that quietly saw nothing would make "green" meaningless.
+    """
+    seen = _dotted_names(CQ.__doc__ or "")
+    graded = sorted({n for n in seen if _lloyd_module(n.split(".")[0])})
+    assert graded, (
+        "the docstring names no Lloyd module at all, so this node is grading an empty "
+        "set — the extraction or the docstring has gone missing")
+    for name in graded:
+        head, member = name.split(".", 1)
+        mod = _lloyd_module(head)
+        assert hasattr(importlib.import_module(mod), member), (
+            f"`{name}` in the module docstring is no attribute of `{mod}`: prose that "
+            "points a reader at an edge has to name the edge that exists")
+    assert "vault_guards.agreement" in graded, (
+        f"`vault_guards.agreement` must be in the graded set or the extraction broke; "
+        f"graded={graded} seen={sorted(set(seen))}")
+    assert "vault_guards.autonomy_description_errors" in graded, (
+        "the land edge has to be named by the rail that really refuses a vault land "
+        "(see test_the_land_edge_prints_a_moved_float_without_truncating_it)")
+    assert "vault_writer.RELEVANCE_FLOOR" in seen, (
+        f"the extraction no longer even sees the quoted vault name, so staying green on "
+        f"it below is an accident of a broken parser; seen={sorted(set(seen))}")
+    assert "vault_writer.RELEVANCE_FLOOR" not in graded, (
+        "`vault_writer` is not a Lloyd module — its package is scripts/intel-pipeline — "
+        "so this name is quoted vault prose and grading it would refuse a correct "
+        "docstring")
+
+
+def test_the_extractor_joins_a_name_wrapped_across_a_newline():
+    """The parser trap of #5214, pinned on the extractor rather than on the docstring.
+
+    The phantom was written across a line break: `vault_guards` at the end of one line,
+    `.name` at the start of the next. Measured on the live docstring, the obvious
+    flatten (`text.replace("\n", " ")`) yields a token set that contains
+    `vault_guards.agreement` and NOT the phantom, because a space is left before the dot
+    — a node built on it went green with the defect standing, and it would have gone
+    green again after the next regression. So the join is `_dotted_names`' job, and this
+    node is what stops anyone inlining the space-flatten again.
+    """
+    wrapped = "the two edges (`vault_guards\n.agreement` refuses a vault land)"
+    assert _dotted_names(wrapped) == ["vault_guards.agreement"], (
+        "a `module` / `.member` pair split over a line break is still one name; the "
+        "defect this file exists for was spelled exactly that way")
+    assert _dotted_names("`vault_guards.agreement` is a probe") == ["vault_guards.agreement"]
+    assert _dotted_names("`scripts/automod/gate.py` and `retention-sweep.py`") == [], (
+        "a path's or a hyphenated filename's last segment is not a module name: "
+        "scripts.automod.gate and scripts.automod.sweep are both real modules, so "
+        "reading them as `module.member` turns a correct docstring red")
+
+
+#: The invented rail name (#5214 clause 3). Spelled in two adjacent pieces on purpose:
+#: the node below scans EVERY file under `scripts/` and `tests/` for this exact name, so
+#: a file that spelled it out while declaring it banned would need an exception for
+#: itself to pass — and a scan with an exception for its own file is not a scan. The
+#: real rail is `autonomy_description_errors`, and the docstring now names that.
+_PHANTOM_RAIL = "description" "_constant_errors"
+
+
+def test_the_phantom_rail_name_is_in_no_shipped_file():
+    """No file under `scripts/` or `tests/` may spell the rail that never existed.
+
+    The name was asserted by `constant_quotes.py`'s module docstring, and the only two
+    places `git grep` could find it were that docstring and a comment in this file that
+    claimed the docstring had been corrected — a phantom plus a false repair report is
+    the combination that lets it stand, which is why the pin here is a tree-wide
+    absence rather than one more comment. Zero exclusions: this file is scanned too, and
+    it passes because `_PHANTOM_RAIL` is the only place the name is assembled, and it is
+    assembled in two pieces.
+    """
+    hits = []
+    for root in (Path(REPO) / "scripts", HERE):
+        for p in root.rglob("*"):
+            if not p.is_file() or "__pycache__" in p.parts:
+                continue
+            if p.suffix not in {".py", ".md", ".toml", ".txt", ".yaml", ".yml", ".ini"}:
+                continue
+            if _PHANTOM_RAIL in p.read_text(encoding="utf-8", errors="replace"):
+                hits.append(str(p.relative_to(REPO)))
+    assert hits == [], f"the invented rail name is still spelled in: {sorted(hits)}"
 
 
 def test_the_gate_selection_collects_both_halves_of_the_pair():

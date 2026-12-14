@@ -3268,9 +3268,12 @@ async def _off_loop(fn, *args, **kwargs):
 
     `run` executes on the backend's event loop (`workers/sources/autoresearch.py`),
     and `promote` / `restore_for_decline` can reach `vault_round.land`, whose guard
-    probe runs a pytest suite for up to `vault_guards.PROBE_BUDGET_CEILING_S`
-    (900 s). Called inline they froze the whole backend for that long — /health,
-    chat, Mission Control — which is what py-spy caught on 2026-11-12: MainThread in
+    probe runs a pytest suite for up to `vault_guards.PROBE_BUDGET_CEILING_S` —
+    1200.0 s as of #5121's raise (`135e49652`), and
+    `tests/test_autoresearch_off_loop.py` recomputes that figure from the constant, so
+    only a stale number in this prose can disagree with the tree. Called inline they
+    froze the whole backend for that long — /health, chat, Mission Control — which is
+    what py-spy caught on 2026-11-12: MainThread in
     `vault_guards._run_selection`'s `communicate()` under `restore_for_decline`.
 
     A thread cannot be stopped, so when the pool's `wait_for` cancels this

@@ -47,7 +47,7 @@ every caller here carries it.
 **What it is not.** Not a claim registry: it verifies nothing about a description
 that does not name a scraped constant, and it never edits prose. It is not
 surface-scoped either — the two write edges that call it (`vault_guards
-.description_constant_errors` refuses a vault land, `review` names an advisory
+.autonomy_description_errors` refuses a vault land, `review` names an advisory
 finding when code moves the constant) share this one resolver, so the two directions
 of the same drift cannot drift apart from each other.
 """
