@@ -3536,3 +3536,293 @@ def test_the_parked_tag_is_described_as_the_triage_fallback_never_a_hold_on_a_pe
     sweep = (ROOT / "scripts" / "automod" / "sweep.py").read_text(encoding="utf-8")
     assert "until a person removes the tag" not in sweep
     assert "parked: the triage pool's fallback" in sweep
+
+
+# ── #5195: the one published count of clauses stored at the clause cap ────────
+#
+# §3 of this page told the story of the 600-character cut and published no count of
+# what the cut left, so two scans of the same board were quotable against each other
+# (109 derived by the named predicate, 33 by a scan keyed on the clause's punctuation
+# instead, a rival 75 that no scan run here reproduces) and the page could not settle
+# which was right. The row now published beside that story is findable by this
+# marker, and the five nodes below grade it — one per acceptance clause of #5195.
+#
+# No node here reads the live vault, and none carries the figures as literals.
+# `pytest.ini` marks `live_vault` and the gate runs `-m "not live_vault"`, so a
+# node that re-ran the scan would certify nothing at the gate; and a node holding
+# `112`/`109` as its expectation would redden the next time someone honestly
+# refreshes a row that invites refreshing. What is pinned is the DERIVATION the
+# row names, the cohort it describes, the date that bounds the figure, the ruling
+# that keeps it, and that it has one published home.
+CLAUSE_ROW_MARKER = "**The at-cap clause cohort, MEASURED"
+
+# The definition #5195 exists to end: a count of clause pointers given by its
+# punctuation ("the em-dash scan") instead of by the predicate that produces it.
+# Any of these in the row means the page is back to naming a scan nobody can
+# re-run, which is the ambiguity the ruling picked one predicate to close.
+DASH_SCAN_PHRASES = ("em-dash", "em dash", "dash-based", "dash scan",
+                     "dash-delimited", "trailing dash", "ending in a dash")
+
+# Ends a sentence only where a period is followed by whitespace and a sentence
+# opener, so `~/obsidian/backlog/*.md.` and `2026-12-14` inside a run of prose do
+# not cut one mid-claim.
+DOC_SENTENCE_RX = re.compile(r"(?<=[.!?])\s+(?=[A-Z(*`_$])")
+
+# Prose about the at-cap clause COHORT. Hyphen-bound on purpose: "the round ended
+# at the cap" is about iterations, and a guard that fired on prose like that is a
+# guard a future writer learns to route around rather than satisfy.
+CAP_COHORT_RX = re.compile(r"CLAUSE_MAX_CHARS|at-cap|clause cap\b|clauses? at exactly")
+ANY_FIGURE_RX = re.compile(r"(?<![\w.,])\d[\d,]*(?![\w])")
+PREDICATE_RX = re.compile(r"clause_pointer|CLAUSE_POINTER_RX")
+
+# The rival count the 2026-12-14 ruling retired (#5120's owed entry). Bounded by a
+# non-digit, non-dot lookbehind and a word edge, so `0.75`, `1,375` and `[75–81]`
+# stay innocent while a bare `75` standing in a sentence about clauses is caught.
+RIVAL_CLAUSE_COUNT_RX = re.compile(r"(?<![\w.])75(?![\w])")
+CLAUSE_WORD_RX = re.compile(r"\bclauses?\b|CLAUSE")
+
+DATE_RX = re.compile(r"20\d\d-\d\d-\d\d")
+
+
+def _clause_row() -> str:
+    """The page's one published at-cap cohort row, flattened onto a single line."""
+    text = DOC.read_text(encoding="utf-8")
+    hits = [m.start() for m in re.finditer(re.escape(CLAUSE_ROW_MARKER), text)]
+    assert len(hits) == 1, (
+        f"`architecture/automod.md` must publish the at-cap clause count exactly once; "
+        f"found {len(hits)}. Two rows is two counts again, which is what #5195 closed.")
+    end = text.find("\n\n", hits[0])
+    assert end != -1, "the cohort row is the last block on the page"
+    return " ".join(text[hits[0]:end].split())
+
+
+def _doc_sentences() -> list[str]:
+    """The page cut into sentences, for the claim-scoped guards in clause 5."""
+    return [s for s in DOC_SENTENCE_RX.split(DOC.read_text(encoding="utf-8")) if s.strip()]
+
+
+def _figure_before(row: str, anchor: str, window: int = 48) -> int:
+    """The figure standing closest in front of `anchor`, read out of the row.
+
+    The closest, not the first in the window: the row's sentence opens with the
+    board-wide totals, and a leftmost match would take a total for the cohort.
+    """
+    at = row.index(anchor)
+    segment = row[max(0, at - window):at]
+    figures = ANY_FIGURE_RX.findall(segment)
+    assert figures, (
+        f"nothing within {window} characters in front of {anchor!r} states a number, so "
+        f"the figure has come unstuck from the thing it counts: {row[:220]}...")
+    return int(figures[-1].replace(",", ""))
+
+
+def test_the_at_cap_cohort_row_names_the_predicate_by_symbol():
+    """#5195 clause 1: the count is published with the predicate that derives it.
+
+    The row has to name `backlog.clause_pointer` and `CLAUSE_POINTER_RX` in
+    `scripts/automod/backlog.py`, and must not describe the scan by its
+    punctuation. The seam across which this prose is load-bearing is the module:
+    the row promises that re-running what it names re-derives what it states, so
+    the node loads the module and exercises the predicate rather than trusting
+    the spelling of a name in prose.
+    """
+    from scripts.automod import backlog
+
+    row = _clause_row()
+    for needle in ("backlog.clause_pointer", "CLAUSE_POINTER_RX",
+                   "scripts/automod/backlog.py"):
+        assert needle in row, (
+            f"the at-cap cohort row no longer names {needle!r}, so the count on this "
+            f"page cannot be re-derived from the page: {row[:200]}...")
+
+    lowered = row.lower()
+    for phrase in DASH_SCAN_PHRASES:
+        assert phrase not in lowered, (
+            f"the row describes the scan as {phrase!r} — a punctuation-first definition "
+            f"is exactly the ambiguity #5195 was filed to end")
+
+    assert callable(backlog.clause_pointer), "`clause_pointer` is no longer callable"
+    assert backlog.clause_pointer.__name__ == "clause_pointer"
+    assert isinstance(vars(backlog)["CLAUSE_POINTER_RX"], re.Pattern), (
+        "`CLAUSE_POINTER_RX` is not the compiled pattern the row's prose describes")
+    assert backlog.clause_pointer(
+        "guards the tail of the contract — tests/test_automod_doc_claims.py"), (
+        "`clause_pointer` finds no pointer at the end of a clause that carries one, so "
+        "the cohort the row counts would not be the cohort the predicate selects")
+    assert backlog.clause_pointer("a clause that ends in ordinary prose") == "", (
+        "`clause_pointer` matched where there is no pointer, which would shrink the "
+        "empty-pointer cohort the row publishes")
+
+
+def test_the_at_cap_cohort_row_states_the_key_scanned_and_both_cohort_figures():
+    """#5195 clause 2: what was counted, and both figures, each on its own label.
+
+    The denominator is part of the defect. #5195's own body carried 5,131 where a
+    scan of this board returns 5,133, and its findings warn that the same total
+    read as FILES HOLDING CLAUSES is a different number again (3,653 of the 5,133
+    carry one). So the row has to name the key it counted (`acceptance_clauses`),
+    the glob it was read over, and label its file count as scanned: a bare
+    "5,133 files" is the ambiguity this row exists to close, in a new place.
+    The two cohort figures are located by the words that give them their meaning —
+    the figure standing at `CLAUSE_MAX_CHARS` is the cohort, the figure standing at
+    an empty `clause_pointer()` is its subset — and the only value compared against
+    code is the cap itself, which the module owns.
+    """
+    from scripts.automod import backlog
+
+    row = _clause_row()
+    assert "`acceptance_clauses`" in row, (
+        "the row no longer names the front-matter key it counted, so a re-derivation "
+        f"could count any other clause list and agree with it: {row[:200]}...")
+    assert "~/obsidian/backlog/*.md" in row, (
+        "the row does not name the board it scanned, so its figures have no domain")
+    assert re.search(r"\b[Ss]canned [\d,]+ files", row), (
+        "the file count is not labelled as files scanned — the denominator ambiguity "
+        "is why this item carried two file totals for a week")
+    assert "files with clauses" not in row, (
+        "the row calls its denominator files WITH clauses — that set is the smaller "
+        "one, and a reader who re-runs the scan against the row gets a different "
+        "count and concludes the row is wrong")
+
+    at_cap = _figure_before(row, "CLAUSE_MAX_CHARS")
+    no_pointer = _figure_before(row, "clause_pointer()", window=60)
+    assert at_cap >= 1, f"an at-cap cohort of {at_cap} publishes nothing to rule on"
+    assert 0 <= no_pointer <= at_cap, (
+        f"the empty-pointer figure ({no_pointer}) is not a subset of the at-cap cohort "
+        f"({at_cap}); one of the two labels has slid off its number")
+
+    cap_written = re.search(r"CLAUSE_MAX_CHARS`? \((\d+)\)", row)
+    assert cap_written, (
+        "the row names the cap without its value, so the row cannot be re-run from "
+        "the row")
+    assert int(cap_written.group(1)) == backlog.CLAUSE_MAX_CHARS, (
+        f"the row says CLAUSE_MAX_CHARS is {cap_written.group(1)} while "
+        f"`scripts/automod/backlog.py` holds {backlog.CLAUSE_MAX_CHARS} — the figure in "
+        "prose and the bound in code have come apart")
+
+
+def test_the_at_cap_cohort_row_is_a_dated_snapshot_that_invites_its_own_refresh():
+    """#5195 clause 3: the figure is dated, so it is a snapshot and not a live claim.
+
+    The house form is the §11 rounds row: a date bound to the measurement, in
+    `20xx-xx-xx`, on the same row. A date with no measurement is decoration and a
+    measurement with no date is the #1228 failure — `test_background_runs_doc_claims.py`
+    still carries that one — where a figure outlived the tree it counted. The date
+    has to come BEFORE the figures, because that is the order a skimming reader
+    meets them in.
+    """
+    row = _clause_row()
+
+    dated = DATE_RX.search(row)
+    assert dated, (
+        f"the at-cap cohort row states figures with no date in `20xx-xx-xx` form, which "
+        f"is the form #4060 was filed against: {row[:220]}...")
+    assert dated.start() < row.index("CLAUSE_MAX_CHARS"), (
+        "the date stands after the figures it measures: a reader takes the number as "
+        "current and never reaches the date that bounds it")
+
+    assert "dated snapshot" in row, (
+        "the row does not say in words that its figures are a snapshot of a moving "
+        "board, which is the sentence that stops the next reader trusting them as a "
+        "property of the code")
+    assert "re-run that predicate" in row and "this row's date" in row, (
+        "the row publishes a dated figure with no instruction to refresh it, so the "
+        "date silently becomes a stale claim")
+
+
+def test_the_at_cap_cohort_row_records_the_ruling_to_leave_the_cohort_as_stored():
+    """#5195 clause 4: the ruling is on the page, dated, with its reason.
+
+    owed-check ruled on 2026-12-14 that the at-cap cohort stays as stored — no bulk
+    re-word pass, no new scan item. That ruling was recorded only inside a `done`
+    item's body, where nothing looks; a later reader who found the count and not the
+    ruling would file the re-word scan all over again. So the row states the
+    ruling, names the item that carries it, dates it, and says why: a clause is
+    what a finished round was graded against, and re-wording one rewrites that
+    record.
+    """
+    row = _clause_row()
+    for needle in ("stay exactly as stored", "no bulk re-word pass",
+                   "no new scan item", "#5120", "graded against"):
+        assert needle in row, (
+            f"the cohort row no longer states {needle!r}; the ruling that keeps this "
+            f"cohort is not findable from the page that publishes its count")
+
+    ruling = [s for s in _doc_sentences() if "as stored" in s]
+    assert len(ruling) == 1, (
+        f"{len(ruling)} sentences state the leave-as-stored ruling; a ruling written "
+        "twice is a ruling two readers can quote differently")
+    assert DATE_RX.search(ruling[0]), (
+        "the ruling that leaves the cohort as stored carries no date, so a reader "
+        "cannot tell whether the decision or the board moved first")
+
+
+def test_no_at_cap_clause_count_stands_without_the_predicate_and_the_retired_rival_stays_retired():
+    """#5195 clause 5: no un-predicated count on the page, and `75` stays retired.
+
+    Two failure modes, one node. (a) A second count appears somewhere else on the
+    page without the predicate beside it — the state this item opened in, where the
+    page's number could not be traced to a scan. Every sentence that talks about the
+    at-cap cohort and states a figure must therefore name the predicate in the same
+    sentence. (b) The rival figure comes back as a clause count: the ruling
+    retired `75` because no scan on this box reproduces it (the named predicate
+    gives 109, a scan keyed on the clause's punctuation instead gives 33), and a
+    retired number loose in a live page
+    is a number a skimming reader takes for current — the §11 row's reason for
+    forbidding `825`. The architecture pages as a set are checked too, because
+    #5195's own premise was that the count lived on no page at all, and the fix is
+    one published home, not two.
+    """
+    sentences = _doc_sentences()
+
+    offenders = [s for s in sentences
+                 if CAP_COHORT_RX.search(s) and ANY_FIGURE_RX.search(s)
+                 and not PREDICATE_RX.search(s)]
+    assert not offenders, (
+        f"{len(offenders)} sentence(s) state a figure about the at-cap clause cohort "
+        "with no predicate named beside it, so the page is back to publishing a count "
+        f"no reader can re-derive: {' | '.join(' '.join(o.split())[:110] for o in offenders)}")
+
+    cap_sentences = [s for s in sentences if "CLAUSE_MAX_CHARS" in s]
+    assert len(cap_sentences) == 1, (
+        f"{len(cap_sentences)} sentences name CLAUSE_MAX_CHARS; the cohort count is "
+        "publishable once")
+
+    rival = [s for s in sentences
+             if RIVAL_CLAUSE_COUNT_RX.search(s) and CLAUSE_WORD_RX.search(s)]
+    assert not rival, (
+        f"the retired figure 75 is stated as a clause count in {len(rival)} sentence(s) "
+        "— it is retired precisely because no scan here reproduces it, and the named "
+        "predicate is the only derivation this page quotes")
+
+    named_in = [p.name for p in sorted((ROOT / "architecture").glob("*.md"))
+                if "CLAUSE_MAX_CHARS" in p.read_text(encoding="utf-8")]
+    assert named_in == ["automod.md"], (
+        f"`CLAUSE_MAX_CHARS` is named on {named_in}; #5195 was confirmed against a "
+        "page set that named it nowhere, and the count has one home — this page's "
+        "clause-cap story, not the background-runs page that first misfiled it")
+
+    # One home means one PLACE as well as one page. The row belongs beside the
+    # story that explains what the cohort is — the §3 paragraph about the
+    # acceptance check being cut in the ledger — because a figure that lands in
+    # an unrelated section is a figure no reader of that story ever meets. That
+    # is also why the item's own body first asked for `background-runs.md`: the
+    # number had no section, so it got filed wherever a scan happened to run.
+    # The section is found FROM the story, not by a heading number, so a
+    # renumbering moves this assertion with the prose instead of reddening it.
+    text = DOC.read_text(encoding="utf-8")
+    story = text.find("600 chars in the ledger")
+    assert story != -1, (
+        "the §3 narrative about the clause cap being cut in the ledger is gone from "
+        "the page; the cohort row's anchor is that story, so this node and the row "
+        "have to be re-anchored together, not one without the other")
+    headings = [m.start() for m in re.finditer(r"(?m)^#{2,4} .*", text)]
+    section_start = max(h for h in headings if h < story)
+    section_end = min((h for h in headings if h > story), default=len(text))
+    row_at = text.index(CLAUSE_ROW_MARKER)
+    assert section_start <= row_at, (
+        "the cohort row now sits ABOVE the story that defines the cohort it counts, "
+        "so a reader meets the figures before learning what was cut")
+    assert row_at < section_end, (
+        "the cohort row has left the section holding the clause-cap story; it is a "
+        "stray figure again, which is the state #5195 was filed from")

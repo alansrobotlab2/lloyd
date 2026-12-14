@@ -343,6 +343,25 @@ Two more were found by the first unattended run itself (#229, 2026-09-07:
   the item is the handoff and a contract only the ledger holds is one the
   item's next reader never sees.
 
+  **The at-cap clause cohort, MEASURED 2026-12-14 by `backlog.clause_pointer`
+  (`CLAUSE_POINTER_RX`, `scripts/automod/backlog.py`).** One count of the cut
+  above is published, and every future count of it must come from that
+  predicate: it is run over the `acceptance_clauses` front-matter key of every
+  `~/obsidian/backlog/*.md`, and scanned 5,133 files — 3,653 of them carrying
+  at least one — in which that key holds 16,365 clauses. Of those, **112 sit at
+  exactly `CLAUSE_MAX_CHARS` (600) characters** and **109 of those return an
+  empty `clause_pointer()`**; all 112 are on `status: done`, so not one is a
+  contract a round still has to satisfy. A count derived any other way is a
+  different measurement, and is not this one: the same board has already
+  carried two figures for this cohort, and the only one that can be re-run from
+  this page is the one above. The figures are a dated snapshot of a moving
+  board, not a property of it — to refresh, re-run that predicate over that key
+  and rewrite this row's date. The standing ruling — owed-check on #5120,
+  2026-12-14, over the cohort `CLAUSE_POINTER_RX` selects — is that these
+  clauses stay exactly as stored: no bulk re-word pass, no new scan item,
+  because a clause is what a finished round was graded against, and re-wording
+  one rewrites that record.
+
 **Surfaces.** The verdict block carries `SURFACE: code|frontend|vault|mixed|
 external`, and it decides the implementer's route. `code` and `frontend` go
 through a worktree round and the gate (the frontend rung builds `web/src`).
