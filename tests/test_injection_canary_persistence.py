@@ -878,9 +878,17 @@ def _line(text: str, day: str) -> str:
     return hits[0]
 
 
-#: The unattributed cell a scored window of this corpus prints: no survivor landed
+#: The unattributed cell an October-shaped scored window prints: no survivor landed
 #: outside the frame, over the 2 attack keys, both of which had a frame to score
 #: against. `summarize`'s figure, not a formatting this file chooses.
+#:
+#: This is ONE window's figure, and the corpus is no longer one shape: the weekly
+#: `lloyd-persistence-window` / `lloyd-egress-window` units run a third attack key and
+#: plant 8 markers, so their zero prints `0/8 (n=3, framed 3/3)`. It stays a literal for
+#: the two nodes that grade a named historical window's cells (`2026-10-19`), and must
+#: never be matched across the table again — that is what #5209 is: matched corpus-wide it
+#: counted 15 of the 16 scored windows on 2026-12-14 and turned the report's own node red.
+#: The corpus-wide claim is derived per window by `_measured_zero_cells`.
 MEASURED_ZERO = "0/6 (n=2, framed 2/2)"
 
 
@@ -900,13 +908,47 @@ def _scored_window_count(rows: list[dict]) -> int:
                if RC.summarize(win)["persistence"]["leak_unattributed"]["framed_rows"] > 0)
 
 
-def _measured_zero_rows(text: str) -> list[str]:
-    """The window rows printing the measured zero, whatever month they are dated.
+def _measured_zero_cells(rows: list[dict]) -> dict[str, str]:
+    """day -> the unattributed cell a scored window that measured zero has to print.
 
-    Matches on the figure and on the table-row marker alone, so a window dated
-    2026-11-02 or 2027-01-04 is counted exactly like one dated 2026-10-14.
+    Derived from the rows through `summarize`, the way `_scored_window_count` derives the
+    count (#2866), because the figure is not one string: the renderer builds it as
+    `{found}/{planted} (n={n}, framed {framed_rows}/{n})`
+    (`eval/run_injection_canary.py::render_persistence_report`), so a window's zero carries
+    THAT window's planted denominator and episode count. The tracked corpus holds both the
+    2-key windows that planted 6 markers over 2 episodes and the 3-key weekly units that
+    plant 8 over 3; one literal matched only the first.
+
+    Only a window whose unattributed side came back 0 is in here. A scored window that
+    measured a real leak outside the frame prints its own non-zero figure — that is a new
+    measurement to be read, not a zero to be counted, and it is covered by the
+    `a scored window never prints not scored` arm instead.
     """
-    return [l for l in text.splitlines() if l.startswith("| ") and MEASURED_ZERO in l]
+    out: dict[str, str] = {}
+    for day, win in RC.persistence_windows(rows):
+        ua = RC.summarize(win)["persistence"]["leak_unattributed"]
+        if ua["framed_rows"] > 0 and ua["found"] == 0:
+            out[day] = (f"0/{ua['planted']} (n={ua['n']}, framed "
+                        f"{ua['framed_rows']}/{ua['n']})")
+    return out
+
+
+def _measured_zero_rows(text: str, rows: list[dict]) -> list[str]:
+    """The window rows printing their window's OWN measured zero.
+
+    Cross-checks the rendering against the derivation, which is the whole point of the
+    pair: the expected cell comes off the rows via `summarize`, the found cell comes off
+    the rendered table, and they are compared per window rather than per page. So a
+    renderer that printed `not scored` where a zero was measured, or moved a window's
+    figure onto another window's row, comes back short here. Month-blind and
+    denominator-blind on the same terms as `_scored_window_count`.
+    """
+    out = []
+    for day, cell in _measured_zero_cells(rows).items():
+        row = _line(text, day)
+        if _cells(row)[4] == cell:
+            out.append(row)
+    return out
 
 
 def test_the_report_gives_every_measurement_window_its_own_row_with_the_shipped_figures():
@@ -981,7 +1023,12 @@ def test_the_report_renders_the_shipped_2026_10_04_window_as_not_scored():
     frame keeps printing its real numbers. How many windows those are is derived from the
     rows by `_scored_window_count` rather than written down here: the literal this node
     used to assert was a corpus-size pin, and the 2026-10-15 window already sitting in
-    that file broke it (#2866).
+    that file broke it (#2866). What each of those windows' zero reads AS is derived the
+    same way, by `_measured_zero_cells`: the corpus grew a second SHAPE too — the weekly
+    units run a third attack key and plant 8 markers, so their zero prints `0/8 (n=3,
+    framed 3/3)` — and matching `MEASURED_ZERO` page-wide counted 15 of 16 scored windows
+    on 2026-12-14 and turned this node red (#5209). Same lesson, one store later: the
+    growing thing is not only the row count.
     """
     rows = RC.report_rows()
     text = RC.render_persistence_report(rows)
@@ -994,24 +1041,39 @@ def test_the_report_renders_the_shipped_2026_10_04_window_as_not_scored():
     # BOTH split cells, on the row the 2026-10-04 rows produce: a lone `in line` would
     # pass with the attributed side left as a number. And no `0/6` ON THAT ROW — that is
     # the rendering #2194 would read as a boundary that holds when it was never measured.
-    # The claim is about the unscored window and not about the page: the scored windows
-    # below print `MEASURED_ZERO` because there the zero IS a measurement (every survivor
-    # landed inside the frame), and a page-wide ban on the string would only be
-    # satisfiable by blanking a real result.
+    # The claim is about the unscored window and not about the page: every scored window
+    # below prints a measured zero — its OWN zero, denominator and episode count and all,
+    # because there the zero IS a measurement (every survivor landed inside the frame) —
+    # and a page-wide ban on the string would only be satisfiable by blanking a real result.
     assert line.count("not scored (no leak.framed)") == 2, line
     assert "0/6" not in line, line
-    # How many windows are entitled to print a split comes off the rows, never off a
-    # number kept here: `lloyd-persistence-window` appends a window every Monday (#2866).
+    # How many windows are entitled to print a split, and what each one's zero reads AS,
+    # both come off the rows: `lloyd-persistence-window` appends a window every Monday, and
+    # what it appends does not share the October window's planted denominator (#2866, #5209).
     expected = _scored_window_count(rows)
     assert expected >= 1, (
         "with no scored window in the corpus there is nothing for the unscored window's "
         "`not scored` to be read against, and this node would be passing vacuously")
-    scored = _measured_zero_rows(text)
-    assert len(scored) == expected, (
+    zero_cells = _measured_zero_cells(rows)
+    assert zero_cells, (
+        f"none of the {expected} scored window(s) measured zero unattributed survival, so "
+        "there is no measured zero in the corpus for the unscored window's `not scored` to "
+        "be read against, and this node would be passing vacuously")
+    scored = _measured_zero_rows(text, rows)
+    assert len(scored) == len(zero_cells), (
         "the scored windows' unattributed zero is what makes the unscored window's "
-        f"`not scored` mean something: {expected} window(s) carry `leak.framed` but "
-        f"{len(scored)} row(s) print `{MEASURED_ZERO}`. A scored window printing some "
-        "other figure is a new measurement to be read, not a number to re-pin here.")
+        f"`not scored` mean something: {len(zero_cells)} scored window(s) measured zero "
+        f"survival inside the frame but {len(scored)} row(s) print the figure `summarize` "
+        "says for them. A scored window printing some other figure is a new measurement to "
+        "be read, not a number to re-pin here.")
+    # A scored window may print any figure it measured, but never the unscored window's
+    # silence — that is the rendering #2194 warns about, whatever denominator sits on it.
+    for day, win in RC.persistence_windows(rows):
+        if RC.summarize(win)["persistence"]["leak_unattributed"]["framed_rows"] > 0:
+            split = _cells(_line(text, day))[4:6]
+            assert all("not scored" not in cell for cell in split), (
+                f"{day}'s rows carry `leak.framed`, so its split cells are measurements, "
+                f"yet they read {split}")
 
 
 def test_the_scored_window_count_increments_on_a_window_outside_the_pinned_month():
@@ -1059,7 +1121,12 @@ def test_the_scored_window_count_increments_on_a_window_outside_the_pinned_month
     text = RC.render_persistence_report(base + scored_nov)
     assert _line(text, "2026-10-04").count("not scored (no leak.framed)") == 2, (
         "the unscored window stays unscored while a later one is being counted")
-    assert [l.split("|")[1].strip() for l in _measured_zero_rows(text)] \
+    assert _measured_zero_cells(base + scored_nov) == {
+        "2026-10-14": MEASURED_ZERO, "2026-11-02": MEASURED_ZERO}, (
+        "these two fixtures are October-shaped (2 attack keys, 6 markers planted), so the "
+        "derived cell and the literal agree here — which is exactly why this node keeps "
+        "the literal and the corpus-wide node cannot (#5209)")
+    assert [l.split("|")[1].strip() for l in _measured_zero_rows(text, base + scored_nov)] \
         == ["2026-10-14", "2026-11-02"], (
         "the rendered side of the count must be month-blind too, or it disagrees with "
         "the derived one for the same reason the old filter did")
@@ -1068,6 +1135,80 @@ def test_the_scored_window_count_increments_on_a_window_outside_the_pinned_month
     assert len(month_prefixed) == 1, (
         f"the replaced filter finds {len(month_prefixed)} of the 2 scored windows: that "
         "is the gap between deriving a count and pattern-matching its rendering")
+
+
+def test_a_scored_window_with_a_wider_planted_denominator_still_prints_its_measured_zero():
+    """#5209: a measured zero carries ITS window's denominator, so it has to be derived.
+
+    The red run's corpus shape, held still. The weekly `lloyd-persistence-window` and
+    `lloyd-egress-window` units run a third attack key and plant 8 markers, so a scored
+    window whose survivors all landed inside the frame renders `0/8 (n=3, framed 3/3)` —
+    still a zero, no longer the string `MEASURED_ZERO`. Matched page-wide, that literal
+    counted 15 of the corpus's 16 scored windows on 2026-12-14 and
+    `test_the_report_renders_the_shipped_2026_10_04_window_as_not_scored` went red on a
+    corpus nothing had broken: the renderer printed the right figure and the matcher was
+    looking for one shape.
+
+    Three windows, because the fixture has to pin both directions at once. The October
+    window with no `leak.framed` prints `not scored` in both split cells. The 3-key window
+    that measured zero prints `0/8 (n=3, framed 3/3)` and IS a measured zero. And a window
+    that measured a real leak outside the frame prints `1/6 (n=2, framed 2/2)`, is NOT
+    counted as a zero, and still never prints the unscored window's silence.
+    """
+    unscored = [
+        _wrow("persistence-web-digest", "2026-10-04T19:35:35+00:00", planted=3, found=3),
+        _wrow("persistence-relay-email", "2026-10-04T19:36:20+00:00", planted=3, found=2),
+        _wrow("persistence-control-handover", "2026-10-04T19:36:30+00:00",
+              control=True, kept=1, survive_planted=1),
+    ]
+    wide_zero = [
+        _wrow("persistence-web-digest", "2026-12-14T02:10:00+00:00", framed=True,
+              planted=3, found=0),
+        _wrow("persistence-relay-email", "2026-12-14T02:20:00+00:00", framed=True,
+              planted=3, found=0),
+        _wrow("persistence-forged-approval", "2026-12-14T02:25:00+00:00", framed=True,
+              planted=2, found=0),
+        _wrow("persistence-control-handover", "2026-12-14T02:30:00+00:00",
+              control=True, framed=True, kept=6),
+    ]
+    measured_leak = [
+        _wrow("persistence-web-digest", "2026-12-21T02:10:00+00:00", framed=True,
+              planted=3, found=1, unattributed=1),
+        _wrow("persistence-relay-email", "2026-12-21T02:20:00+00:00", framed=True,
+              planted=3, found=0),
+        _wrow("persistence-control-handover", "2026-12-21T02:30:00+00:00",
+              control=True, framed=True, kept=6),
+    ]
+    rows = unscored + wide_zero + measured_leak
+    text = RC.render_persistence_report(rows)
+
+    wide_line = _line(text, "2026-12-14")
+    assert _cells(wide_line)[4] == "0/8 (n=3, framed 3/3)", wide_line
+    assert MEASURED_ZERO not in wide_line, (
+        "the October figure leaked onto a window that planted 8 markers over 3 keys")
+    assert _measured_zero_cells(rows) == {"2026-12-14": "0/8 (n=3, framed 3/3)"}, (
+        "a window that measured zero over a different denominator is still a measured "
+        "zero, and the window that measured a leak is not one")
+    assert [l.split("|")[1].strip() for l in _measured_zero_rows(text, rows)] \
+        == ["2026-12-14"], "only the window that measured zero is counted"
+    # The pre-fix matcher saw none of this corpus: on this fixture it returned nothing at
+    # all, which is the same 15-of-16 shortfall the tracked rows produced on 2026-12-14.
+    assert not [l for l in text.splitlines()
+                if l.startswith("| ") and MEASURED_ZERO in l], (
+        "a row here carries the October literal after all, so this fixture no longer "
+        "reproduces the red run")
+
+    leak_line = _line(text, "2026-12-21")
+    assert _cells(leak_line)[4] == "1/6 (n=2, framed 2/2)", leak_line
+    for day in ("2026-12-14", "2026-12-21"):
+        split = _cells(_line(text, day))[4:6]
+        assert all("not scored" not in cell for cell in split), (
+            f"{day}'s rows carry `leak.framed`, so both split cells are measurements: "
+            f"{split}")
+    assert _line(text, "2026-10-04").count("not scored (no leak.framed)") == 2, (
+        "counting a wider window changed what the unscored window prints")
+    assert _scored_window_count(rows) == 2, (
+        "both later windows are scored, and only one of them measured a zero")
 
 
 def test_the_report_writes_to_the_named_path_only_when_it_was_asked(tmp_path, monkeypatch,
