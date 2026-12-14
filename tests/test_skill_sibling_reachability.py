@@ -1711,9 +1711,18 @@ def test_the_bound_moves_with_its_bullet_and_the_region_end_is_a_line_start(tmp_
 # published number anywhere: `git grep -n NRS_NONPROBE_BODY_BUDGET` returned 0 lines at this round's
 # base. Two instruments that look like coverage miss it structurally. `record_char_cap_crossings`
 # fires only on the crossing `prev_body_chars <= 12_000 < latest` (`scripts/skill_lint.py:4047-48`),
-# so a body that has sat near 77,000 for months can never cross the cap again — its store
-# `~/lloyd-data/skill-lint/char-cap-crossings.jsonl` holds 3 rows, newest 2026-11-25, and none for
-# this skill. And the door the growth arrives by is the uncapped one:
+# so a body that has sat near 77,000 for months can never cross the cap again. Its store
+# `~/lloyd-data/skill-lint/char-cap-crossings.jsonl` moves in both directions:
+# `record_char_cap_crossings` appends a row at every census crossing and, on each append, drops the
+# rows older than `CROSSING_MAX_AGE_DAYS` (90 days; `CROSSING_MAX_ROWS` caps the file at 500). So the
+# evidence is the commands and their dated output, not a figure. Measured 2026-12-14T00:14Z:
+# `wc -l -c < ~/lloyd-data/skill-lint/char-cap-crossings.jsonl` -> `4 1140` (rows, then bytes), and
+# `grep -c nightly-reflection-signals ~/lloyd-data/skill-lint/char-cap-crossings.jsonl` -> `0`,
+# newest row `"at": "2026-12-12T01:06:31"`. Four rows, none of them this skill, and the count moves:
+# a row lands on every census crossing by any skill, so a number written here is stale from the next
+# one onward and only the commands above can be re-run. (Exit 1
+# on the grep is what a zero count prints, not a failed check.) And the door the growth arrives by
+# is the uncapped one:
 # `grep -c SKILL_BODY_CHAR_CAP scripts/util/vault-commit.sh` -> 0, whose six rungs are the sqlite
 # sidecar, skill-timezone, ledger-strand, orphan-topic, bench-assertion and autonomy-status checks.
 # Vault `7e0498a2e26553b3c028fdd431b896143040c569` ("nightly: knowledge write 2026-12-03", author
@@ -2145,3 +2154,94 @@ def test_the_non_probe_publication_guards_fire_on_absence_duplication_and_displa
         "opening heading, so the ordering guard below never had a chance to fire")
     with pytest.raises(AssertionError, match="INSIDE the probe region"):
         _nonprobe_budget(_copy("SKILL-in-region.md", displaced))
+
+# ---------------------------------------------------------------------------
+# The #4880 header's store evidence, pinned as commands and a dated output instead of a figure.
+#
+# `record_char_cap_crossings` appends one row per census crossing and, on each append, drops rows
+# past `CROSSING_MAX_AGE_DAYS` (`scripts/skill_lint.py:4308`, capped at `CROSSING_MAX_ROWS` at `:4331`),
+# so a row count written into this module reads as a fact until the next crossing and is wrong from
+# then on with nothing red — and perishable from both ends, since the row a figure counted may itself
+# be the one that ages out. The header used to carry one — three rows, newest dated 2026-11-25 — and by
+# the day #5185 was filed the store held 4 rows whose newest was dated 2026-12-12, so the sentence
+# had already rotted while the commands that produced it were nowhere in the text and no reader
+# could re-derive it. They are in the header now, each with the output it printed and the moment it
+# printed it, and this node proves that by reading THIS FILE's own text. The constants sit BELOW the
+# header block, so a command that exists only in code cannot satisfy the block assertion.
+#
+# UNMARKED, like the block it guards, and it opens no store: the gate runs
+# `-m "not live_vault and not fault_injection"`, so a marker here would deselect the one node that
+# keeps that prose honest — and a node that opened the production file, or asserted its row count or
+# newest date, would red an unrelated round on the night the census appended a row. That is why
+# `tests/test_skill_lint_size.py` builds its crossings store under `tmp_path` and why #4880's
+# owed-check ruling retired the vault archive copy: this module's comment is the only copy of that
+# figure a future round cites, so the prose is the right surface to pin.
+CROSSINGS_STORE = "~/lloyd-data/skill-lint/char-cap-crossings.jsonl"
+CROSSINGS_COUNT_COMMAND = f"wc -l -c < {CROSSINGS_STORE}"
+CROSSINGS_SKILL_COMMAND = f"grep -c nightly-reflection-signals {CROSSINGS_STORE}"
+#: When the two commands above were last run against the live store, and what each printed:
+#: `wc -l -c` prints rows then bytes, and `grep -c` prints 0 and exits 1 because no row names this
+#: skill. The newest row's own `"at"` at that moment was 2026-12-12 (`queue-health-check`).
+CROSSINGS_MEASURED_AT = "2026-12-14T00:14Z"
+CROSSINGS_COUNT_OUTPUT = "`4 1140`"
+CROSSINGS_SKILL_OUTPUT = "`0`"
+CROSSINGS_NEWEST_ROW_DATE = "2026-12-12"
+#: Where the header block starts and where it ends, so the assertions below read the comment and
+#: not the module at large.
+CROSSINGS_HEADER_START = "# #4880 — the residue OUTSIDE the probe section"
+CROSSINGS_HEADER_END = "NRS_NONPROBE_BOUND_BULLET = re.compile"
+#: The rot shape, not one stale sentence: any bare count in this module is a claim about a file that
+#: grows. A digit class cannot match its own escaped source, so this pattern is safe to keep here.
+_PERISHABLE_ROW_COUNT = re.compile(r"holds \d+ rows")
+
+
+def test_the_crossings_evidence_in_the_4880_header_is_a_command_with_a_dated_output():
+    """The header block names its store evidence as two commands, each with the output it printed at
+    a stated moment, and no line anywhere in this module states a bare row count.
+
+    Before this node the header asserted a count. The store gains a row every time any skill crosses
+    the char cap and sheds rows older than 90 days on each append, so that assertion was false on
+    2026-12-14 — four rows, newest 2026-12-12,
+    where the comment said three and 2026-11-25 — and a reader who wanted to check it had no command
+    to run, because the measurement's procedure had never been written down. A command plus its
+    dated output can be re-run by anyone on any night; a count can only be believed or re-measured
+    from scratch, which is the cost nobody pays, which is why the figure sat unchallenged.
+
+    It reads only `Path(__file__)`, never the store: an assertion about the live file's row count or
+    newest date would fail on a census crossing rather than on a defect, and the file is not this
+    round's to change. Red if the commands leave the block, if their quoted output or measurement
+    stamp is dropped, if the line saying a row lands on every census crossing goes, or if a bare
+    count comes back into this module in any wording of that shape.
+    """
+    src = Path(__file__).read_text(encoding="utf-8")
+    start = src.index(CROSSINGS_HEADER_START)
+    header = src[start:src.index(CROSSINGS_HEADER_END, start)]
+    assert "record_char_cap_crossings" in header, (
+        "the block this node pins is no longer the #4880 header — its anchors moved, so every "
+        "assertion below is reading an unknown region of the file")
+
+    stale = _PERISHABLE_ROW_COUNT.findall(src)
+    assert not stale, (
+        f"a bare row count is back in this module ({stale}): the store gains a row at every census "
+        "crossing and drops rows past `CROSSING_MAX_AGE_DAYS` on each append, so quote the command "
+        "and the date it was run instead")
+
+    for command in (CROSSINGS_COUNT_COMMAND, CROSSINGS_SKILL_COMMAND):
+        assert command in header, (
+            f"the header block no longer carries `{command}` verbatim, so the figure it quotes "
+            f"cannot be re-derived — the store is {CROSSINGS_STORE}")
+    assert CROSSINGS_COUNT_OUTPUT in header, (
+        f"the count command's quoted output ({CROSSINGS_COUNT_OUTPUT}, rows then bytes, as "
+        f"measured {CROSSINGS_MEASURED_AT}) is not quoted beside it")
+    assert CROSSINGS_SKILL_OUTPUT in header, (
+        f"the skill-count command's quoted output ({CROSSINGS_SKILL_OUTPUT}, as measured "
+        f"{CROSSINGS_MEASURED_AT}) is not quoted beside it")
+    assert CROSSINGS_MEASURED_AT in header, (
+        f"the measurement stamp {CROSSINGS_MEASURED_AT} is gone, and an output with no date is a "
+        "figure again — the reader cannot tell a stale quote from a current one")
+    assert CROSSINGS_NEWEST_ROW_DATE in header, (
+        f"the newest row at measurement ({CROSSINGS_NEWEST_ROW_DATE}) is not quoted, so the quote "
+        "carries no bound on how far the store may have moved since")
+    assert "every census crossing" in header, (
+        "the line saying a row is appended on every census crossing is gone, which is the whole "
+        "reason the evidence is a command and not a number")
