@@ -3,7 +3,7 @@ segment: architecture
 tags: [architecture, lloyd, harness]
 type: reference
 status: implemented
-date: 2026-11-15
+date: 2026-12-15
 ---
 
 # The agent harness
@@ -33,7 +33,7 @@ below.
 | `tool_search.py`, `tool_search_cache.py` | progressive disclosure: a baseline toolset plus `ToolSearch` when the pool exceeds `threshold_tools` |
 | `hooks.py` | `HookRegistry` — pre/post tool-use callbacks (Inner Voice, safety, skill dispatch, the #534 grant gate, the credential-read deny) |
 | `safety.py` | the destructive-Bash patterns; the only thing between an unattended turn and `rm -rf`. The two lanes about protected paths are **delegated, not implemented here**: `check_protected_delete` and `check_bash_write_denied`, both imported from `protected_paths.py` inside `check_bash_command` — the row below is the arbiter, and the guard order it implements is told in `architecture/authority-surfaces.md`; a reader who wants to know what is sacred goes to those two places, not to this module's pattern list |
-| `secret_read_deny.py` | the credential-read deny (#3524): refuses `Read`/`Grep`/`Glob` (`READ_TOOLS`) into `~/lloyd/.env`, the credential registry and `~/.openclaw`. Armed on **every** source since #3949 — installed by `app/routers/turn_options.py` and `workers/sources/_common.py`, fail-closed, journaled as `secret_read` — where before it armed only for `capabilities.UNTRUSTED_INGEST_SOURCES`. `CREDENTIAL_CARVE_OUT_LABELS` (SSH keys, gh CLI) are the two entries an operator's own turn may read; it closes the *read* route only — `http_fetch`/`browser_navigate` can still carry a value out and `harness.egress_policy.enforce` is false |
+| `secret_read_deny.py` | the credential-read deny (#3524): refuses `Read`/`Grep`/`Glob` (`READ_TOOLS`) into `~/lloyd/.env`, the credential registry and `~/.openclaw`. Armed on **every** source since #3949 — installed at all four places that build a turn's hooks: `app/routers/turn_options.py`, `workers/sources/_common.py`, `app/autonomy.py:5709` (a scheduled task's own registry) and `agent_mcp/builtin_task.py:436` (a `task:` child's), fail-closed, journaled as `secret_read` — where before it armed only for `capabilities.UNTRUSTED_INGEST_SOURCES`. `CREDENTIAL_CARVE_OUT_LABELS` (SSH keys, gh CLI) are the two entries an operator's own turn may read; it closes the *read* route only — `http_fetch`/`browser_navigate` can still carry a value out and `harness.egress_policy.enforce` is false |
 | `protected_paths.py` | **the protected-path arbiter**: what may be *destroyed* (the structural shell check behind `check_protected_delete`), what may be *written* (`PROTECTED_WRITE_ROOTS` / `write_deny_reason` — the same set `Write`/`Edit`, `vault_write` and the Bash lane answer to), what an untrusted-input turn may *read* (`PROTECTED_READ_ROOTS`, armed by `secret_read_deny.py`), and what a shell redirect may *create* inside the vault (`VAULT_BASH_WRITE_ROOT` / `bash_vault_write_denial`, the Bash lane only). One module for all of them, so they cannot disagree about what is sacred (#1049, #3524, #3701). The guard stack's order and the full set are documented in `architecture/authority-surfaces.md` row 3, not here |
 | `sync_registration.py` | refuses a tool call that would unlink the Obsidian Sync registration — `ob sync-unlink` deletes a vault's whole registration by vault id and re-creating it needs Alan's E2E password (#1141); the sync lane itself is `architecture/vault-protection.md` |
 | `service_control.py` | refuses a background turn's restart, stop or hand-boot of an engine or a service, hand-boot counted as a bespoke restart (#1363); which tool surfaces it is `architecture/tools.md` |
@@ -51,7 +51,7 @@ below.
 | `context_meter.py` | the one figure for how much of the window this turn has actually used, shared by its three readers — the loop (when to relieve pressure, whether a terminal inject can still be answered), the `<context>` state anchor, and the Inner Voice observer (which stops nudging a turn with no room to act) — instead of three private estimators. The arithmetic and the relief rungs that consume it are `architecture/context-window.md` |
 | `finalizer.py` | one extra completion under a JSON schema after the turn (`final_schema`) |
 | `run_state.py` | schema-validated execution state for long *worker* turns (#529): a step's patch rides the `final_schema` path, `Σ` is merged with null-deletion, the reasoning is discarded, and every applied and rejected patch goes to `state-trace.ndjson`. Imported by `workers/sources/_common.py`, not by the router — and explicitly **not** for the interactive loop, where rewriting state every step is directly opposed to keeping position 0 stable |
-| `session_test_runs.py` | which test runs *this* session executed and whether each passed (#1950) — the record a policy gate was meant to read before allowing an unattended `git push`, rebuilt because the exactly-once effect ledger cannot hold that precondition (`side_effecting("Bash")` is False). Store only: the gate was never wired, and today nothing outside its own tests reads it |
+| `session_test_runs.py` | which test runs *this* session executed and whether each passed (#1950) — the record a policy gate was meant to read before allowing an unattended `git push`, rebuilt because the exactly-once effect ledger cannot hold that precondition (`side_effecting("Bash")` is False). Store-only for the *gate*: it was never wired, and the store's two readers are still only its own tests. The module's **classifier** is live, though — `app/harness/turn_guards.py:544` runs `TEST_CMD_RX` and `classify_test_run` on every turn to settle the #5031 unverified-edit debt — so "read by nothing" is true of the record, not of the file |
 | `capabilities.py` | each worker source's declared capability set, from which its envelope is `pool − allowed` rather than a hand-listed deny (#2269); `scheduled-task` is the only source with a per-job widening so far (#2471, #2670/#2671 wire `run_task` to its ceiling in shadow mode) |
 | `tool_roster.py` | the served tool names as a committed snapshot, so a typo in a declared capability set is an exception at boot; regenerate with `scripts/refresh_tool_roster.py` — a tool added upstream is absent from here until someone does |
 | `errors.py` | `HarnessError` (base), `ParseError`, `ToolDispatchError`, `MaxTurnsExceeded`, `ContextOverflowError`, `StreamStalledError`, `ToolDiscoveryError` |
@@ -209,8 +209,14 @@ disagree, because config.yaml is the state a fresh clone boots into and
 `enabled` decides whether the model is handed the whole catalog or a
 baseline plus `ToolSearch`.
 
-Four live blocks of this section are not in the list above, each read by code
-and each with its own off switch: `images` (how a tool-returned screenshot
+The list above is not the whole `harness:` block and is not meant to be:
+`config.yaml` carries 36 top-level keys under it, and most of the rest
+(`prompt_layout`, `context_relief`, `mcp_pool`, `stream_retry`, `echo_guard`,
+`max_turns_wrapup`, `action_review`, `injection_probe`, `vault_write_scan`,
+`secret_scrub`, `fetched_content`, `rpc`, `action_class_arm`) have their own
+section below, so they are documented — just not here. The four below are the
+live blocks nothing else on this page covers, each read by code and each with
+its own off switch: `images` (how a tool-returned screenshot
 reaches a model — `route: native | aux | auto | drop`, gated on
 `models.<alias>.supports_vision`, `agent_mcp`/`app/harness/tool_images.py`),
 `component_manifest` (the served chat template hashed into every request
@@ -796,9 +802,16 @@ requested again, and how many characters of each kind it had already yielded
 as deltas. `events.trim_discarded` is the one trim: `messages.py` applies it
 to `full_response` / `accumulated_thinking`, forwards a `retry` SSE frame and
 logs `harness.iteration_retry`; `run_recorder` trims its own buffers the same
-way. The browser ignores the frame today (`api.ts`'s SSE switch has no
-default arm). Nothing emits the event yet: the stream retry (D7) and the echo
-guard's `tool_choice` mode (P6a) will. `tests/test_iteration_retry.py`.
+way. Both ends named here as unbuilt have since been built. The browser does
+**not** ignore the frame: `web/src/api.ts:1220` has a `case 'retry'` arm that
+calls `onRetry`. And the event has three emitters in the loop — the stream
+retry at `app/harness/loop.py:752`, the echo guard's reprompt at
+`app/harness/loop.py:1095` (its **nudge** arm: the `tool_choice` mode this
+sentence named as the future emitter was deleted outright by P13.4–6, so that
+half will never fire), and the runaway-repetition cut at
+`app/harness/loop.py:3712` — which is what §Runaway repetition and §D7 describe.
+The sentence held on the day it was written; the emitters landed after it, and
+§X2 is where to look for the emitters' own count. `tests/test_iteration_retry.py`.
 
 ### X3 — `turn_id` on every row
 
@@ -1080,7 +1093,9 @@ fail-closed, and so does the bench-contamination guard
 deny `secret_read_deny._secret_read_pretool_cb` (`install_secret_read_deny` passes
 `fail_closed=True`: a gate that cannot evaluate has not answered the question).
 It is not one of "the three gates" above because it installs outside
-`install_policy_hook`, at the two options builders. `_pre` stays `(matcher, cb)` pairs (tests unpack them); the flag
+`install_policy_hook`, at the four builders the module map names — a guard that
+armed only at the two in-process builders would leave every scheduled task and
+every `task:` child unhooked. `_pre` stays `(matcher, cb)` pairs (tests unpack them); the flag
 lives index-for-index in `_pre_fail_closed`. Pins:
 `app/harness/tests/test_harness_unit.py` (the four `a_raising_*` /
 `a_raised_hook_*` tests) and
@@ -2524,6 +2539,28 @@ end, or Stop it. A **steer** is the third, adapted from hermes-agent
   "streamMessage steer frames").
 
 ## Review log
+
+- **2026-12-15 — `stale`.** Re-checked the unit against the tree at `a3e44d601fa2`.
+  Holding: the engine build (`0.35.0rc1.dev42+g44693d511`, equal to `TC_NONE_BUILD`
+  and to live `:8096/version`), the served model id, every `harness.*` value quoted
+  here (`parallel_tool_calls` off, `tool_search` off, `finalizer.max_tokens` 8192,
+  `action_class_arm` false, `vault_write_scan` refuse, `secret_scrub` true,
+  `fetched_content.untrusted_frame` false, `steer` on, `mcp_pool.discovery_ttl_s`
+  300), the spill / runaway / error-body / call-timeout constants, the memory
+  ceilings (25,600 / 32,768), the three `/api/subagents` routes, the module map's
+  coverage of all 45 `.py` files in `app/harness/`, and every named test path.
+  Not holding, and corrected in place:
+  **X2** said the `iteration_retry` event had no emitter and the browser ignored its
+  frame, while §Runaway repetition, §D7 and §P6a in the same file describe it firing
+  — three loop sites yield it and `api.ts` handles it, and the `tool_choice` mode X2
+  promised was deleted; the test-run store's module row said nothing outside its own
+  tests reads it, but `turn_guards` has run its classifier on every turn
+  since #5031; and the Config section's "Four live blocks … not in the list above"
+  understated a 36-key block, which read as a complete remainder. The
+  `secret_read_deny` install-site list is corrected to all four sites here; its
+  module docstring still asserts the two-site property as a completeness guarantee
+  ("only the two places … a guard widened at one of the two would not be widened"),
+  which `tests/test_secret_read_deny.py` contradicts — filed.
 
 - **2026-11-15 — `stale`.** The deny surface had moved under the doc since
   #3949/#3874 and the Config list had drifted: corrected in place —
