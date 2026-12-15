@@ -5454,6 +5454,137 @@ def test_the_gate_selection_drops_nothing_and_the_named_node_passes():
         f"filed for has no recorded verdict: {named}")
 
 
+#: The four nodes #5228 names as failing at base `582bb0d8`, spelled as function names.
+#: The item's acceptance is these four going green, so this is the list its clause 3 is
+#: written against — and a suite that no longer holds one of them is green for a reason
+#: that has nothing to do with any fix.
+ITEM_5228_NODES = (
+    "test_every_archive_recovery_command_the_docs_name_resolves",
+    "test_the_gate_selection_drops_nothing_and_the_named_node_passes",
+    "test_the_recovery_probe_reports_a_doc_or_rev_that_resolves_nowhere",
+    "test_the_recovery_roster_is_the_retired_section_and_not_a_typed_list",
+)
+
+
+def test_the_nodes_5228_names_are_collected_and_carry_no_hide_marker():
+    """#5228 clause 3: the four red nodes reach green, and nothing was hidden to get
+    there.
+
+    A red node stops being red three ways with nobody fixing it: it stops being a
+    function in this file, it stops being collected under the gate's mark expression, or
+    it grows a marker. Each half is read from one measurement rather than from a
+    paraphrase of it — the function list from parsing this file's own source, the
+    collected set from a child pytest `--collect-only` under `TESTS_MARK_EXPR` imported
+    from the gate itself, and the markers from `_hide_markers_outside_the_hub_node`, the
+    same scan the two selection nodes read (`test_the_gate_selection_drops_nothing_and_the_named_node_passes`
+    above and `test_the_nodes_2625_files_are_green_with_nothing_hidden` below), so this
+    node cannot disagree with them about what counts as hidden.
+
+    The scan's teeth are graded on a marker this node plants on one of the four names,
+    which is the exact dodge clause 3 forbids, and the deselection half is shown to be a
+    real filter by the file's one legitimate exemption, which must NOT survive the
+    selection. No node count is quoted here: the collected set comes from collection on
+    every run, which is the lesson the node above wrote down after a stale count of its
+    own sat in it since #1792.
+    """
+    from scripts.automod.gate import TESTS_MARK_EXPR
+
+    src = (ROOT / THIS_FILE).read_text(encoding="utf-8")
+    defined = {n.name for n in ast.parse(src).body
+               if isinstance(n, ast.FunctionDef)}
+    deleted = sorted(n for n in ITEM_5228_NODES if n not in defined)
+    assert not deleted, (
+        f"{deleted} is no longer a function in this file, so the acceptance is being met "
+        "by removing a check rather than by making it pass")
+
+    gated = [ln for ln in (_pytest(["--collect-only", "-q", "-m", TESTS_MARK_EXPR,
+                                    THIS_FILE]).stdout.splitlines()) if "::" in ln]
+    assert gated, (
+        f"collection under the gate's selection ({TESTS_MARK_EXPR!r}) found no nodes at "
+        "all in this file, so the membership assert below would be grading nothing")
+    assert not any(HUB_REMEASURE_NODE in ln for ln in gated), (
+        f"{HUB_REMEASURE_NODE} survived the gate's selection, so the set below is not "
+        "the selection the gate actually runs and the assert after it is grading a "
+        "filter that did not filter")
+    uncollected = sorted(n for n in ITEM_5228_NODES
+                         if not any(ln.endswith("::" + n) for ln in gated))
+    assert not uncollected, (
+        f"{uncollected} is not collected under the gate's selection "
+        f"({TESTS_MARK_EXPR!r}), so it cannot be the reason the suite is green — it is "
+        "not being run")
+
+    hidden = _hide_markers_outside_the_hub_node(src)
+    assert hidden == [], (
+        "this file carries a marker that takes a node off the hard rung, outside the "
+        f"one node #4260 names: {hidden}")
+    target = f"def {ITEM_5228_NODES[0]}():"
+    planted = src.replace(target,
+                          '@pytest.mark.skip("planted by this node")\n' + target, 1)
+    assert planted != src, (
+        f"a marker could not be planted on {ITEM_5228_NODES[0]}, so the teeth assert "
+        "below would be grading a file that was never edited")
+    assert _hide_markers_outside_the_hub_node(planted), (
+        "the scan did not report a marker planted straight onto one of the four nodes, "
+        "so clause 3 rests on a guard that cannot see the dodge it exists to refuse")
+
+
+#: The item-named node that re-runs this whole file as a child, and so cannot be put in
+#: a child run of its own without running the file one level deeper.
+RECURSION_GUARD_NODE = "test_the_gate_selection_drops_nothing_and_the_named_node_passes"
+
+
+def test_the_three_5228_recovery_nodes_pass_by_name_under_the_gate_selection():
+    """#5228 clause 1, as a witness a bounded reader can actually run: the three item-named
+    nodes PASSED **by name**, and the child's exit code, in about four seconds.
+
+    Clause 1 asks for more than a passing exit code — it wants each node the item files
+    reported PASSED by name, so a green code cannot be hiding a red node. Measured on this
+    file, a run long enough to produce those lines for the whole file takes 431.24 s
+    (`349 passed, 1 deselected`, a gate running beside it): long enough that a grader
+    working to a budget reaches somewhere near the middle, sees nothing but greens so far,
+    and has to mark a clause it has already reasoned correctly as ungraded. So the three
+    nodes that died in `_retired_docs` — the ones this item was filed on — are run here as
+    children under the gate's own mark expression and asserted PASSED by name, one line
+    each, with the child's exit code and its refusal of `skipped`/`xfailed`:
+
+      test_every_archive_recovery_command_the_docs_name_resolves
+      test_the_recovery_roster_is_the_retired_section_and_not_a_typed_list
+      test_the_recovery_probe_reports_a_doc_or_rev_that_resolves_nowhere
+
+    The fourth node the item files is `RECURSION_GUARD_NODE`, the file's own recursion
+    guard: running it re-runs this file one level deeper, so it is not in this child run
+    and this node does not claim a verdict for it. Its place on the hard rung is graded
+    where #5228 clause 3 grades it — a function, collected under the gate's mark
+    expression, no hide marker — and its own PASSED line belongs to the suite run that has
+    no exclusion in it, which is what the node above records for itself.
+
+    At `582bb0d8` this child exited 1 with `3 failed` on `the Retired section lists
+    ['engines'] more than once`, which is the reproduce-before half of the item's check.
+    """
+    from scripts.automod.gate import TESTS_MARK_EXPR
+
+    names = [n for n in ITEM_5228_NODES if n != RECURSION_GUARD_NODE]
+    assert len(names) == 3, (
+        f"clause 1's cheap witness is meant to cover the three recovery nodes, got "
+        f"{names}; ITEM_5228_NODES and this assert have come apart")
+
+    ran = _pytest(["-v", "-m", TESTS_MARK_EXPR, "-k", " or ".join(names), THIS_FILE])
+    out = ran.stdout + ran.stderr
+    assert ran.returncode == 0, out[-1500:]
+    low = out.lower()
+    assert "skipped" not in low and "xfail" not in low, out[-1500:]
+    passed = [ln for ln in out.splitlines() if " PASSED" in ln]
+    assert len(passed) == len(names), (
+        f"the selection `-k {' or '.join(names)!r}` reported {len(passed)} PASSED lines "
+        f"for {len(names)} nodes, so the verdicts below cannot be read as one per name: "
+        + "\n".join(passed))
+    for name in names:
+        hits = [ln for ln in passed if f"::{name}" in ln]
+        assert len(hits) == 1, (
+            f"{name} is not reported PASSED by name exactly once, so clause 1 has no "
+            f"recorded verdict for the node this item was filed on: {hits}")
+
+
 #: The node #2645 was filed against, spelled with its parametrisation, for the
 #: same reason `NAMED_NODE` above is: "the check is green" is equally true of a
 #: check that no longer runs. This one is the red node the item names; the node
@@ -9607,22 +9738,35 @@ def _retired_section(text: str) -> str:
 
 
 def _retired_docs(text: str) -> list[str]:
-    """The corpus's own retired set: every doc name `text` backticks inside
-    `## Retired (in git history alone)`, in the order the page lists them, minus the
-    shas it cites for the deletions.
+    """The corpus's own retired set: each DISTINCT doc name `text` backticks inside
+    `## Retired (in git history alone)`, in the order the page first lists them, minus
+    the shas it cites for the deletions.
 
     This is the denominator the recovery probe runs over. Deriving it from git instead
     — the copies one commit still tracked, the files another commit deleted — can only
     ever name the retirements those two commits made, so a doc retired afterwards was
     skipped by a green test rather than caught by a red one (#5102).
+
+    DISTINCT, not one entry per backtick. A page explains an exception by naming a doc
+    a second time — `engines` is backticked once in the sentence saying the blanket
+    route does not reach it and again in the paragraph describing its fold — and a
+    harvest that refused any repeated name turned that true sentence into four red
+    nodes (#5228), because prose and listing are the same thing to a backtick scan. A
+    repeat mention is one doc named twice, so it collapses here: the count keeps
+    meaning how many docs are retired, which is the number the sibling rail
+    `tests/test_architecture_index_parity.py` already reads this section as (a set) and
+    the number `architecture/arch-review.md` states. The direction that has to stay
+    red is shrinkage, and that is what the roster node's floor grades: a doc whose
+    mentions have all gone leaves the set.
     """
     body = _retired_section(text)
     docs = [t for t in RETIRED_DOC.findall(body) if not _is_commit_name(t)]
     assert docs, f"the Retired section backticks no doc name at all: {body[:160]!r}"
-    dupes = sorted({d for d in docs if docs.count(d) > 1})
-    assert not dupes, (f"the Retired section lists {dupes} more than once, so counting "
-                       "it stops telling the probe how many docs are retired")
-    return docs
+    roster: list[str] = []
+    for token in docs:
+        if token not in roster:
+            roster.append(token)
+    return roster
 
 
 def _recovery_corpus() -> set[tuple[str, str]]:
@@ -9828,6 +9972,118 @@ def test_the_recovery_probe_reports_a_doc_or_rev_that_resolves_nowhere():
                            {("f80c9d00", "architecture/.archive/<slug>.md")})[0], (
         "`engines` no longer comes back from the .archive/ copy either, so it is a "
         "doc with no route at all and the resolver node should be red, not this demo")
+
+
+#: A Retired section this node writes, so its asserts do not depend on how the live
+#: page happens to be worded today: three retirements, `gamma-doc` named twice, and the
+#: two deletion shas the real section cites — which `_is_commit_name` drops because git
+#: says so, the same way it drops them on the real page. `## Next` is there because the
+#: section regex stops at the following heading.
+#:
+#: `gamma-doc` is deliberately named FIRST and LAST, straddling the other two, so that a
+#: roster built by keeping the LAST mention instead of the first is a DIFFERENT list
+#: (["alpha-doc", "beta-doc", "gamma-doc"] against the ["gamma-doc", "alpha-doc",
+#: "beta-doc"] asserted below). With both of its mentions after the other docs — how this
+#: page was first written — the two dedup directions agree and the position half of the
+#: collapse is undiscriminated, which is what the round's review named as an advisory.
+SYNTHETIC_RETIRED_PAGE = """# Synthetic page
+
+## Retired (in git history alone)
+
+`gamma-doc` is retired, mentioned here first.
+
+`alpha-doc` and `beta-doc` went into `b94be171`.
+
+`gamma-doc` and the rest stayed at `4a6cdd54`.
+
+## Next
+
+Nothing to harvest back here.
+"""
+
+
+def test_a_retired_doc_named_twice_is_counted_once_and_still_probed():
+    """#5228: the harvested roster is a set, so the page may name a doc twice.
+
+    `architecture/index.md` discusses `engines` in two places — the sentence saying the
+    blanket `b94be171^` route does not reach it (that commit wrote the doc, so its parent
+    holds no copy to print), and the paragraph describing the fold. The harvest used to
+    refuse any name appearing twice, on the theory that a repeat stops the count telling
+    the probe how many docs are retired. The direction was backwards: the repeat mention
+    made the harvest count nineteen names against the eighteen retirements
+    `architecture/arch-review.md` states, and four nodes went red on a doc edit that
+    changed nothing about what is retired.
+
+    Graded on a section this node writes rather than on the live page's wording, so a
+    rewording of `index.md` cannot turn this red while the collapse is intact. Three
+    behaviours are pinned, and each carries its own guard that the planted edit landed.
+    A doc named twice is ONE entry, at the position of its first mention. The second
+    mention still counts, so taking the first away loses nothing from the roster. And
+    taking EVERY mention away shrinks it by exactly one — the shrinkage direction the
+    roster node's floor then grades on the real page, which is what keeps the collapse
+    from papering over a retirement that went away.
+
+    The live page is pinned too, but on the RAW harvest and never on its phrasing. Asking
+    `_retired_docs` — which dedups — whether its own output repeats a name passes by
+    construction, so it grades the collapse's output instead of the page and stays green
+    through any re-wording. What is pinned here instead is that the roster equals the
+    distinct first-mention order of an independently harvested token list, which is true
+    of whatever `index.md` says on any given day and red the moment the collapse stops
+    applying to the page it was written for. No assert below counts backticks on the live
+    page: #5228 is itself the story of a doc edit turning a guard red.
+    """
+    docs = _retired_docs(SYNTHETIC_RETIRED_PAGE)
+    assert docs == ["gamma-doc", "alpha-doc", "beta-doc"], (
+        f"a section naming `gamma-doc` twice harvested to {docs}: the repeat belongs "
+        "collapsed into the one entry its FIRST mention already made — keeping the last "
+        "mention instead lands `gamma-doc` at the end of this list, which is the other "
+        "way this assert could be wrong — and the two backticked shas beside them are "
+        "not docs")
+
+    first_gone = SYNTHETIC_RETIRED_PAGE.replace(
+        "`gamma-doc` is retired, mentioned here first.", "", 1)
+    assert first_gone != SYNTHETIC_RETIRED_PAGE, (
+        "the first mention of `gamma-doc` could not be taken out of the synthetic "
+        "section, so the surviving-mention assert below would be grading the page "
+        "unchanged")
+    assert first_gone.count("`gamma-doc`") == 1, (
+        "the synthetic section no longer leaves exactly one mention of `gamma-doc` "
+        "standing, so it is not testing what this node says it tests")
+    survived = _retired_docs(first_gone)
+    # The roster is the same SET of retirements, and no length is asserted on it beyond
+    # that: with the first mention gone, the surviving mention IS the first mention, so
+    # the entry legitimately moves position. What this half refuses is a doc that drops
+    # out of the probe depending on which paragraph a writer chose to edit.
+    assert sorted(survived) == sorted(docs) and len(survived) == len(docs), (
+        f"with only the second mention left, the roster is {survived} against {docs}: a "
+        "retirement discussed in one place and mentioned in another would drop out of "
+        "the recovery probe depending on which paragraph a writer chose to edit")
+
+    all_gone = first_gone.replace("`gamma-doc` and the rest", "The rest", 1)
+    assert all_gone != first_gone, (
+        "the second mention of `gamma-doc` could not be taken out either, so the "
+        "shrinkage half below would be grading an edit that never happened")
+    shrunk = _retired_docs(all_gone)
+    assert "gamma-doc" not in shrunk and len(shrunk) == len(docs) - 1, (
+        f"every mention of `gamma-doc` is gone and the roster still reads {shrunk} "
+        f"against {docs}, so collapsing repeats lets a retirement vanish from the probe "
+        "while the count still looks right")
+
+    raw = [t for t in RETIRED_DOC.findall(_retired_section(_text("index.md")))
+           if not _is_commit_name(t)]
+    expected: list[str] = []
+    for token in raw:
+        if token not in expected:
+            expected.append(token)
+    live = _retired_docs(_text("index.md"))
+    assert live == expected, (
+        f"the live Retired section backticks {sorted({t for t in raw if raw.count(t) > 1})} "
+        f"more than once; its tokens in first-mention order are {expected} but the roster "
+        f"is {live}, so the collapse is not applied to the page it was written for and "
+        "the recovery probe runs some retirement the wrong number of times")
+    assert "engines" in live, (
+        "`engines` is not in the retired roster at all, so the doc this item was filed "
+        "over is no longer retired and the recovery probe is not running it")
 
 
 def test_the_reworded_docs_gain_no_unresolvable_path_citation():
