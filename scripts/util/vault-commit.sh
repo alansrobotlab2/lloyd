@@ -41,6 +41,15 @@
 #      `LEFT DIRTY`. A snapshot that takes it costs the authorship #1070 exists to
 #      protect and writes the land a false "nothing to commit on those paths"
 #      refusal. No-pathspec mode only — see the block below. #5202.
+#   3c. Refuse the commit outright, in BOTH modes, while a path the INDEX already holds
+#      belongs to a land in flight — a path this wrapper did not stage is not its to
+#      take, and `git commit` reads the index, so a snapshot could otherwise carry a
+#      land's staged bytes and still tell that land its path was "left dirty". With no
+#      pathspec any held path refuses the whole tree (#5230); with `-- <paths>` the call
+#      is refused only when a held path falls under one of the paths the caller named
+#      (#5231 — 55 of the 611 stranded-path ledger entries named a commit that could only
+#      have been a path-scoped one). Nothing is committed, nothing is unstaged, exit 0,
+#      and each arm prints its own countable line. See the block below.
 #   4. Skip the commit cleanly (exit 0) if there is nothing to commit.
 #   5. Before committing, print any autonomy task-status transition sitting in the
 #      staged tree (see the autonomy-status block below). That step reports and
@@ -158,6 +167,32 @@ PY="${LLOYD_PYTHON:-$SCRIPT_DIR/../../.venvs/lloyd/bin/python}"
 if [ ! -x "$PY" ]; then
     PY="$(command -v python3 || true)"
 fi
+
+# THE one prefix rule of this file: does `path` equal one of `specs`, or sit UNDER it?
+# Exact match, or the slash boundary — so `memory/` covers `memory/audit/writes.jsonl`
+# while `mem` does not cover `memory/x.md`. Comparing raw prefixes without the slash
+# would let a declared `mem` claim a sibling directory called `memory/`, which is the
+# same bug #1593 is about one layer up.
+#
+# It is defined up here, ahead of both callers, rather than at its first historical use
+# (the #1070/#1867 ownership block, ~800 lines below) because the in-flight-vault-land
+# INDEX arm at section 5a needs it to decide whether a land's held path falls inside the
+# caller's own `-- <paths>` list (#5231), and that arm sits AHEAD of the `git add`. Two
+# readings of "does this pathspec cover this path" in one script is how `mem` ends up
+# claiming `memory/` at one door and not the other, so the newer door calls this
+# function instead of restating it.
+owns_one_of() {
+    local path="$1"
+    shift
+    local spec
+    for spec in "$@"; do
+        spec="${spec%/}"
+        if [ "$path" = "$spec" ] || [ "${path#"$spec"/}" != "$path" ]; then
+            return 0
+        fi
+    done
+    return 1
+}
 
 # Job identity (#668). A commit is attributed to the job that wrote it —
 # `lloyd-<job> <<job>@jobs.lloyd.local>` plus a `Job: <job>` trailer — so
@@ -320,8 +355,9 @@ for record in ${RECORDS[@]+"${RECORDS[@]}"}; do
     fi
 done
 
-# 5a. #5230: a path the INDEX already holds, owned by a land in flight, refuses the
-# whole snapshot commit.
+# 5a. #5230 / #5231: a path the INDEX already holds, owned by a land in flight, refuses
+# this commit — the whole tree when no pathspec was passed, and the caller's own commit
+# when a held path falls inside the paths it named.
 #
 # #5202 filtered `CHANGED` and so covered only paths the sweep was about to stage. A path
 # the land had ALREADY staged is in the index, and `git commit` below takes the whole
@@ -358,47 +394,94 @@ done
 #     was going to record is still there for the next cycle. What must NOT be printed is
 #     the clean-tree sentence: this tree is not clean, and a run record that says it is
 #     would be the third false statement in one run.
+#   * #5231 SCOPE: in `-- <paths>` mode the same answer refuses only when a held path
+#     falls inside one of the caller's pathspecs, tested by `owns_one_of` — the same
+#     slash-boundary rule the ownership block uses, so `skills/` is what strands the
+#     nightly-reflection call (`-- autonomy/ memory/ skills/ backlog/ …`) over a land's
+#     `skills/powerpoint/SKILL.md`, and a held `memory/x.md` does not refuse a commit
+#     that named only `knowledge/`. That scoping is the ruling #5202 left owed and
+#     #5230's clause 4 pinned as unchanged: measured by door over the ledger's 335
+#     "nothing to commit on those paths" rows, 55 of the `held_by` path entries (30
+#     distinct holder shas, newest 2026-12-12) name a commit whose body carries the
+#     DECLARED-ownership sentence, which `OWNERSHIP=declared` can only write when a
+#     pathspec was passed — so those losses all came through this door.
+#     A held path outside EVERY pathspec still rides into the commit, because the
+#     `git commit` at the end of this file takes the whole index: that residual is stated
+#     as owed to the #4382 scratch-index route and is NOT cleared here.
+#   * One token per ARM, so the owed-check can count the doors apart. The sweep's line
+#     below is byte-unchanged from #5230 (it is what the 2026-12-23 recheck greps); the
+#     pathspec arm's line carries `PATHSPEC COMMIT REFUSED` and deliberately carries
+#     neither `STAGED BY A LIVE LAND` nor `committing NOTHING`, both of which the other
+#     arm is counted by. Two countable lines, two countable rates.
+#   * The rung's per-path lines are relayed only on a run that actually refuses. Their
+#     sentence says the commit "is refused outright for the whole tree", which is true of
+#     the sweep and of a scoped refusal, and false of a pathspec run that goes ahead —
+#     and relaying a false verdict is the #5202 "not staged" defect again. A scoped run
+#     that carries a foreign held path is still recorded, by #1070's unattributed block,
+#     which names every staged path the caller cannot show it wrote.
 STAGED_LAND_HELD=()
-if [ ${#PATHSPEC[@]} -eq 0 ]; then
-    LAND_RUNG="$SCRIPT_DIR/vault_land_holdings.py"
-    STAGED_LAND_ARM_OK=1
-    if [ ! -f "$LAND_RUNG" ]; then
-        echo "vault-commit.sh: in-flight vault-land (INDEX arm) CHECK SKIPPED (missing $LAND_RUNG)" >&2
+HELD_IN_SCOPE=()
+LAND_RUNG="$SCRIPT_DIR/vault_land_holdings.py"
+STAGED_LAND_ARM_OK=1
+if [ ! -f "$LAND_RUNG" ]; then
+    echo "vault-commit.sh: in-flight vault-land (INDEX arm) CHECK SKIPPED (missing $LAND_RUNG)" >&2
+    STAGED_LAND_ARM_OK=0
+elif [ -z "$PY" ]; then
+    echo "vault-commit.sh: in-flight vault-land (INDEX arm) CHECK SKIPPED (no python interpreter)" >&2
+    STAGED_LAND_ARM_OK=0
+else
+    # No candidate list and no stdin: `--index` means "answer about every entry the
+    # index holds right now", so the index is measured once, in the rung. The same ask
+    # serves both modes — which paths a land owns AND which of them the index holds —
+    # and the only thing the pathspec door adds below is its own prefix test over the
+    # answer. No pid is judged here in either mode: liveness is the rung's to decide.
+    set +e
+    "$PY" "$LAND_RUNG" --vault "$VAULT" --index </dev/null \
+        > "$TMP_LANDSTAGED" 2> "$TMP_LANDSTAGEDERR"
+    LAND_RC=$?
+    set -e
+    mapfile -t STAGED_LAND_HELD < "$TMP_LANDSTAGED"
+    if [ "$LAND_RC" -gt 0 ]; then
+        # The other arm's reading, applied to the index: an empty answer where the
+        # index does hold land paths is indistinguishable from "no collision", and
+        # trusting it would refuse every snapshot forever on a transient import
+        # error. Commit, and say loudly that the index went unchecked.
+        cat "$TMP_LANDSTAGEDERR" >&2
+        echo "vault-commit.sh: in-flight vault-land (INDEX arm) CHECK FAILED (exit $LAND_RC); committing an index it could not check" >&2
         STAGED_LAND_ARM_OK=0
-    elif [ -z "$PY" ]; then
-        echo "vault-commit.sh: in-flight vault-land (INDEX arm) CHECK SKIPPED (no python interpreter)" >&2
-        STAGED_LAND_ARM_OK=0
-    else
-        # No candidate list and no stdin: `--index` means "answer about every entry the
-        # index holds right now", so the index is measured once, in the rung.
-        set +e
-        "$PY" "$LAND_RUNG" --vault "$VAULT" --index </dev/null \
-            > "$TMP_LANDSTAGED" 2> "$TMP_LANDSTAGEDERR"
-        LAND_RC=$?
-        set -e
-        mapfile -t STAGED_LAND_HELD < "$TMP_LANDSTAGED"
-        if [ "$LAND_RC" -gt 0 ]; then
-            # The other arm's reading, applied to the index: an empty answer where the
-            # index does hold land paths is indistinguishable from "no collision", and
-            # trusting it would refuse every snapshot forever on a transient import
-            # error. Commit, and say loudly that the index went unchecked.
-            cat "$TMP_LANDSTAGEDERR" >&2
-            echo "vault-commit.sh: in-flight vault-land (INDEX arm) CHECK FAILED (exit $LAND_RC); committing an index it could not check" >&2
-            STAGED_LAND_ARM_OK=0
-        elif [ ${#STAGED_LAND_HELD[@]} -gt 0 ]; then
+    elif [ ${#STAGED_LAND_HELD[@]} -gt 0 ]; then
+        if [ ${#PATHSPEC[@]} -eq 0 ]; then
+            # No pathspec means the caller claimed nothing, so every held path the
+            # index holds is in this commit's way.
+            HELD_IN_SCOPE=(${STAGED_LAND_HELD[@]+"${STAGED_LAND_HELD[@]}"})
+        else
+            for _held in ${STAGED_LAND_HELD[@]+"${STAGED_LAND_HELD[@]}"}; do
+                if owns_one_of "$_held" "${PATHSPEC[@]}"; then
+                    HELD_IN_SCOPE+=("$_held")
+                fi
+            done
+        fi
+        if [ ${#HELD_IN_SCOPE[@]} -gt 0 ]; then
             # The rung's own lines carry the path and its owner, which is what lets the
             # owed-check join this run to the land's failed row (that row names a PATH).
             # Relay them verbatim: re-saying them here would be a second rule about the
             # same path. This shell adds only the run line below.
             cat "$TMP_LANDSTAGEDERR" >&2
-            # One countable event per refusal: this line is the only place the token
-            # appears, so it is what the owed-check counts.
-            echo "vault-commit.sh: STAGED BY A LIVE LAND — committing NOTHING: ${#STAGED_LAND_HELD[@]} path(s) the index holds belong to a vault land in flight, each named above; they stay staged and untouched, and every other dirty path stays dirty for the next cycle (#5230)" >&2
+            if [ ${#PATHSPEC[@]} -eq 0 ]; then
+                # One countable event per refusal: this line is the only place the token
+                # appears, so it is what the owed-check counts.
+                echo "vault-commit.sh: STAGED BY A LIVE LAND — committing NOTHING: ${#STAGED_LAND_HELD[@]} path(s) the index holds belong to a vault land in flight, each named above; they stay staged and untouched, and every other dirty path stays dirty for the next cycle (#5230)" >&2
+            else
+                # The same refusal through the scoped door, on its own countable line:
+                # the token is unique to this arm so the two doors' collision rates stay
+                # separable for the 2026-12-23 recheck.
+                echo "vault-commit.sh: PATHSPEC COMMIT REFUSED — ${#HELD_IN_SCOPE[@]} path(s) the index holds belong to a vault land in flight AND fall under the paths this call named, each named above; no commit is created, those entries stay staged and untouched, and every other dirty path stays dirty for the next cycle (#5231, the door #5202 left owed and #5230 ruled in)" >&2
+            fi
             exit 0
         fi
-        if [ "$STAGED_LAND_ARM_OK" -eq 0 ]; then
-            echo "vault-commit.sh: in-flight vault-land (INDEX arm) CHECK FAILED: the commit went ahead without checking the index against the lands in flight, so a land may find its paths committed under this message; if it does, read this commit's body for the foreign paths rather than assuming your write was lost (#5230)" >&2
-        fi
+    fi
+    if [ "$STAGED_LAND_ARM_OK" -eq 0 ]; then
+        echo "vault-commit.sh: in-flight vault-land (INDEX arm) CHECK FAILED: the commit went ahead without checking the index against the lands in flight, so a land may find its paths committed under this message; if it does, read this commit's body for the foreign paths rather than assuming your write was lost (#5230)" >&2
     fi
 fi
 
@@ -433,13 +516,14 @@ fi
 # UNSTAGES a held path another writer had already put in the index (`land()` stages and
 # then commits with a plain `git commit`, so a `git reset` here would hand it a commit
 # missing its own paths and a row saying the opposite) — that case is met by the block
-# ABOVE, which refuses the whole commit instead of pulling the entry out (#5230), so the
-# path is neither committed by this snapshot nor taken away from the land. And this arm
-# does not fire when a pathspec was passed: a caller that named its paths made an
-# explicit claim, and silently dropping one of them would leave a job's own write
-# uncommitted in silence. #5230's refusal is in the same mode only, for the same reason;
-# whether the pathspec door should consult markers at all stays the ruling #5202 left
-# owed, and clause 4 of #5230 pins today's behaviour as unchanged.
+# ABOVE, which refuses the commit instead of pulling the entry out (#5230, and #5231 for
+# the scoped door), so the path is neither committed by this snapshot nor taken away from
+# the land. And this SKIP arm still does not fire when a pathspec was passed: a caller
+# that named its paths made an explicit claim, and silently dropping one of them would
+# leave a job's own write uncommitted in silence. What changed under #5231 is the OTHER
+# door, and it changed by REFUSING rather than skipping: in pathspec mode the INDEX arm
+# above now refuses the whole call when a held path falls under one of the caller's
+# paths, which is the ruling this file used to record as owed.
 HELD=()
 if [ ${#PATHSPEC[@]} -eq 0 ] && [ ${#CHANGED[@]} -gt 0 ]; then
     LAND_RUNG="$SCRIPT_DIR/vault_land_holdings.py"
@@ -945,23 +1029,9 @@ if [ ${#STAGED[@]} -eq 0 ]; then
     exit 0
 fi
 
-# Is this staged path one of the caller's own writes? Exact match, or the path
-# sitting UNDER the entry — so `memory/` covers `memory/audit/writes.jsonl` while
-# `mem` does not cover `memory/x.md`. Comparing raw prefixes without the slash would
-# let a declared `mem` claim a sibling directory called `memory/`, which is the same
-# bug #1593 is about one layer up.
-owns_one_of() {
-    local path="$1"
-    shift
-    local spec
-    for spec in "$@"; do
-        spec="${spec%/}"
-        if [ "$path" = "$spec" ] || [ "${path#"$spec"/}" != "$path" ]; then
-            return 0
-        fi
-    done
-    return 1
-}
+# `owns_one_of`, the rule this block compares staged paths against, is defined once up
+# with the other shared helper (the INDEX arm at section 5a calls the same function for
+# the same reason, and one reading has to answer both doors).
 
 # Whose writes this commit's contents are. A declared list, when the caller passed
 # one with a job name and a pathspec attached, IS the answer and the pathspec gets no

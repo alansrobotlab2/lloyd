@@ -2399,21 +2399,72 @@ def test_a_dead_marker_s_staged_path_is_committed_exactly_as_it_was(vault_repo):
     assert STAGED_BY_A_LIVE_LAND not in proc.stderr, proc.stderr
 
 
-def test_a_pathspec_run_takes_a_staged_path_a_live_land_names_as_it_always_did(
+#: The pathspec arm's token (#5231), asserted as a literal for the same reason
+#: `STAGED_BY_A_LIVE LAND` is: the owed-check counts run lines by it, and it must stay
+#: distinguishable from the sweep arm's line, which #5230's count already keys on.
+PATHSPEC_COMMIT_REFUSED = "PATHSPEC COMMIT REFUSED"
+
+#: #5230's run line, byte-for-byte, counted by a test rather than asserted by the code
+#: that writes it: #5231 adds a second refusal arm beside this one, and the owed-check's
+#: 2026-12-23 recheck counts the two arms apart. A reworded sweep line would silently
+#: move that rate, which is the only evidence that decides whether the collision is the
+#: expected sub-second staging race or something stalling the nightly producers.
+SWEEP_REFUSAL_LINE = (
+    "vault-commit.sh: STAGED BY A LIVE LAND — committing NOTHING: "
+    "1 path(s) the index holds belong to a vault land in flight, each named above; "
+    "they stay staged and untouched, and every other dirty path stays dirty for the "
+    "next cycle (#5230)")
+
+
+def test_a_pathspec_run_refuses_when_a_live_land_s_staged_path_is_inside_its_paths(
         vault_repo):
-    """Clause 4, second arm: the caller that passed ` -- <paths>` claimed those paths as
-    its own work, and #5202 left it owed whether that door should consult markers at
-    all. #5230's clause 4 pins that answer as unchanged, so this is the behaviour that
-    must survive — including the land's path, staged and already in the index.
+    """#5231 clause 1 — and the rewrite of this file's clause-4 pin of the OPPOSITE
+    behaviour.
+
+    This node used to assert `_commit_paths(...) == ["skills/in-flight/SKILL.md"]` with
+    no token, which was #5202's owed ruling left standing: it took the land's staged path
+    into the scoped commit. The ruling has since gone the other way, so that assertion
+    cannot survive the item that implements it — the acceptance clause now reads "no
+    commit created, path stays staged, exit 0" for exactly this fixture.
+
+    The reason the ruling changed is a count, not a theory: of the 611 `held_by` path
+    entries sitting under the ledger's 335 "nothing to commit on those paths" rows, 55
+    (over 30 holder shas, newest 2026-12-12) name a commit whose body carries the
+    DECLARED-ownership sentence, and that sentence is reachable only when a pathspec was
+    passed — so those losses all came through THIS door. The shape is the real one: the
+    nightly-reflection producer calls this wrapper `-- autonomy/ memory/ skills/
+    backlog/ knowledge/ people/ projects/ lloyd/`, and vault `ad2e55cfd` (2026-12-08)
+    carried five land-held `skills/…` paths inside that `skills/` entry.
     """
     _write(vault_repo, "skills/in-flight/SKILL.md")
+    _write(vault_repo, "memory/other-job.md")
     _stage(vault_repo, "skills/in-flight/SKILL.md")
     _land_marker(vault_repo, ["skills/in-flight/SKILL.md"], item_id=5199)
-    proc = _run_wrapper(vault_repo, "skills-mgmt: land my own segment",
-                        paths=["skills/in-flight/SKILL.md"])
-    assert proc.returncode == 0, proc.stderr
-    assert _commit_paths(vault_repo) == ["skills/in-flight/SKILL.md"], _body(vault_repo)
-    assert STAGED_BY_A_LIVE_LAND not in proc.stderr, proc.stderr
+    before = _head(vault_repo)
+    proc = _run_wrapper(vault_repo, "nightly-reflection: post-improvement 2026-12-08",
+                        paths=["autonomy/", "memory/", "skills/", "backlog/"])
+    assert proc.returncode == 0, (
+        f"a scoped refusal has to be survivable for the job that hit it: "
+        f"exit {proc.returncode} on {proc.stderr}")
+    assert _head(vault_repo) == before, (
+        f"the scoped call committed the land's staged path after all: HEAD moved "
+        f"{before[:8]} -> {_head(vault_repo)[:8]}")
+    assert "skills/in-flight/SKILL.md" in _staged(vault_repo), (
+        "the land's index entry is gone: this wrapper unstaged a path it never staged, "
+        "which would hand that land a commit of its own paths minus one")
+    assert sorted(_dirty_paths(vault_repo)) == ["memory/other-job.md",
+                                               "skills/in-flight/SKILL.md"], (
+        f"nothing was supposed to be swallowed by a refusal: "
+        f"{_dirty_paths(vault_repo)}")
+    assert PATHSPEC_COMMIT_REFUSED in proc.stderr, (
+        f"a refusal that does not name its own arm cannot be counted apart from the "
+        f"sweep's: {proc.stderr}")
+    assert "IN THIS COMMIT'S INDEX" in proc.stderr, (
+        f"the refusal must still name WHICH path it refused over, or the owed-check "
+        f"cannot join this run to the land's failed row: {proc.stderr}")
+    assert LEFT_DIRTY not in proc.stderr, (
+        f"#5202's skip arm claims the path is 'not staged', which is false here: "
+        f"{proc.stderr}")
 
 
 def test_a_broken_index_rung_commits_the_index_it_could_not_clear_and_exits_zero(
@@ -2527,3 +2578,263 @@ def test_the_rung_s_index_arm_answers_only_for_paths_the_index_actually_holds(va
     assert NOT_STAGED_CLAIM not in index.stderr, (
         f"the index arm reused #5202's sentence, which claims the path is not staged: "
         f"{index.stderr}")
+
+
+# ---------------------------------------------------------------------------
+# #5231: #5230's INDEX refusal covered only the no-pathspec sweep, because its block
+# opened with `if [  -eq 0 ]`. The pathspec door is where the losses
+# actually were: of the 611 `held_by` path entries under the ledger's 335 "nothing to
+# commit on those paths" rows, 55 (over 30 holder shas, newest 2026-12-12) name a commit
+# whose body carries the DECLARED-ownership sentence — and `OWNERSHIP=declared` is
+# reachable only with a non-empty pathspec, so every one of those 55 stranded a land
+# through THIS door. The callers are the three nightly producers, and they pass whole
+# directories: `-- autonomy/ memory/ skills/ backlog/ knowledge/ people/ projects/
+# lloyd/` (vault `skills/nightly-reflection-config/post-improvement-snapshots.md:19`), so
+# a land's `skills/powerpoint/SKILL.md` sits inside the sweep's own claimed scope — vault
+# `ad2e55cfd` (2026-12-08) carried five such paths.
+#
+# The same bash + git-index + one-python-rung boundary as #5230's nodes above, so the
+# same fixtures: a real marker file, the real wrapper, the commit read back with git.
+# ---------------------------------------------------------------------------
+
+def _run_wrapper_without_rungs(repo: Path, msg: str,
+                               paths: list[str]) -> subprocess.CompletedProcess:
+    """Run a COPY of the wrapper from a directory holding none of its rung modules.
+
+    The only way to ask the `CHECK SKIPPED` arm honestly: `LAND_RUNG` is resolved from the
+    script's own directory, so a copy in an empty directory is the same script whose
+    `vault_land_holdings.py` does not exist. A shim cannot stand in for it — a shim that
+    exits non-zero is the CHECK FAILED arm, which is a different promise (the rung
+    answered badly rather than not being there).
+    """
+    home = repo.parent / "rungless"
+    home.mkdir(exist_ok=True)
+    copy = home / "vault-commit.sh"
+    copy.write_text(WRAPPER.read_text(encoding="utf-8"), encoding="utf-8")
+    return subprocess.run(["bash", str(copy), msg, "--", *paths],
+                          capture_output=True, text=True, timeout=120,
+                          cwd=str(repo), env=_env(repo))
+
+
+def test_a_held_path_under_none_of_the_passed_paths_takes_the_commit_and_its_sha(
+        vault_repo):
+    """Clause 2: the scope test is the caller's own pathspec list, so a land path the
+    call has nothing to do with does not refuse it — the run commits and prints its sha.
+
+    This is also the bound the owed-check's deferred ruling sits behind: the `git commit`
+    at the end of the wrapper takes the WHOLE index, so the foreign held path rides in
+    anyway. That residual is asserted here rather than quietly improved, because the
+    item rules it undecided (#4382's scratch-index route is the candidate) and a test that
+    pretended the path had been spared would read as a fix that landed. What the wrapper
+    does do is disclose it: with a pathspec and no declared write list, ownership is the
+    pathspec, so the held path is foreign by that rule and #1070's block names it.
+    """
+    _write(vault_repo, "memory/held-elsewhere.md")
+    _write(vault_repo, "knowledge/own.md")
+    _stage(vault_repo, "memory/held-elsewhere.md")
+    _land_marker(vault_repo, ["memory/held-elsewhere.md"], item_id=5199)
+    before = _head(vault_repo)
+    proc = _run_wrapper(vault_repo, "knowledge-write: my segment",
+                        paths=["knowledge/"])
+    assert proc.returncode == 0, proc.stderr
+    assert PATHSPEC_COMMIT_REFUSED not in proc.stderr, proc.stderr
+    assert STAGED_BY_A_LIVE_LAND not in proc.stderr, proc.stderr
+    assert _head(vault_repo) != before, (
+        f"a held path outside the pathspec refused a call it has nothing to do with: "
+        f"{proc.stderr}")
+    assert re.search(r"^PRE_COMMIT_SHA=[0-9a-f]{40}$", proc.stderr, re.MULTILINE), (
+        f"a run that committed must print the sha it moved off, and this one printed "
+        f"no such line: {proc.stderr}")
+    assert "knowledge/own.md" in _commit_paths(vault_repo), _body(vault_repo)
+    assert "memory/held-elsewhere.md" in _body(vault_repo), (
+        "the foreign held path rode in silently: #1070's block is the only record this "
+        f"kind of carry has — {chr(10)}{_body(vault_repo)}")
+
+
+def test_a_pathspec_that_is_a_prefix_of_the_held_directory_refuses_nothing(vault_repo):
+    """Clause 3's prefix rule, on the side that must NOT match.
+
+    `skill/` is a two-character prefix of `skills/`, and a raw prefix comparison would
+    call the land's `skills/in-flight/SKILL.md` inside that call's scope — the #1593 bug
+    one layer up, in the arm whose answer is a refusal. The refusal therefore goes
+    through `owns_one_of`, the same slash-boundary rule the ownership block already uses
+    (one function, defined once, above both callers), not a fresh parameter expansion
+    written into the scoped arm.
+    """
+    _write(vault_repo, "skills/in-flight/SKILL.md")
+    _write(vault_repo, "knowledge/own.md")
+    _stage(vault_repo, "skills/in-flight/SKILL.md")
+    _land_marker(vault_repo, ["skills/in-flight/SKILL.md"], item_id=5199)
+    before = _head(vault_repo)
+    proc = _run_wrapper(vault_repo, "knowledge-write: my segment",
+                        paths=["skill/", "knowledge/"])
+    assert proc.returncode == 0, proc.stderr
+    assert PATHSPEC_COMMIT_REFUSED not in proc.stderr, (
+        f"`skill/` does not cover `skills/…`, so this call refused a path outside its "
+        f"own scope: {proc.stderr}")
+    assert _head(vault_repo) != before, proc.stderr
+    assert "knowledge/own.md" in _commit_paths(vault_repo), _body(vault_repo)
+
+
+def test_the_scoped_door_refuses_nothing_for_a_marker_liveness_calls_dead(vault_repo):
+    """Clause 3's other half: the scoped arm consults the rung's ANSWER and nothing else.
+
+    The item's clause (3) as first written asked the shell to exempt a marker whose pid is
+    the wrapper's own process or a `/proc` ancestor of it. That sub-clause is dropped, and
+    this node is the reason: liveness is `scripts.automod.state.live_vault_land_markers`
+    alone, and a second pid judgement in bash would be a second measurement of it — the
+    rule #5230's own round held at `scripts/util/vault-commit.sh` section 5a ("This shell
+    reads the answer and judges no pid"). It would also break the fix from underneath:
+    `_land_marker` stamps `pid` with the pytest process, the wrapper runs as that process's
+    child, so an ancestor rule makes every scoped refusal in this file non-refuse.
+
+    What the arm does honour is the dead arm the rung already knows: the same fixture with
+    a reaped pid commits the staged path as it did before #5231. Dead markers are the
+    common case (5 of the 5 on disk at #5202's triage), so an arm that keyed on existence
+    would freeze the nightly producers on paths nobody is writing.
+    """
+    _write(vault_repo, "skills/in-flight/SKILL.md")
+    _write(vault_repo, "memory/other-job.md")
+    _stage(vault_repo, "skills/in-flight/SKILL.md")
+    _land_marker(vault_repo, ["skills/in-flight/SKILL.md"], item_id=5199,
+                 pid=_dead_pid())
+    before = _head(vault_repo)
+    proc = _run_wrapper(vault_repo, "nightly-reflection: post-improvement 2026-12-08",
+                        paths=["autonomy/", "memory/", "skills/", "backlog/"])
+    assert proc.returncode == 0, proc.stderr
+    assert PATHSPEC_COMMIT_REFUSED not in proc.stderr, (
+        f"a marker with no land behind it refused a commit: {proc.stderr}")
+    assert _head(vault_repo) != before, (
+        f"the scoped door refused over a dead marker: {proc.stderr}")
+    assert sorted(_commit_paths(vault_repo)) == ["memory/other-job.md",
+                                                 "skills/in-flight/SKILL.md"], (
+        _body(vault_repo))
+
+
+def test_the_two_refusal_arms_are_countable_apart_and_the_sweep_line_is_unchanged(
+        vault_repo):
+    """Clause 4: one fixture, both doors, and each arm's run line counted on its own.
+
+    The owed-check counts refusal EVENTS by grepping run records for the token, and its
+    2026-12-23 recheck has to compare the two doors' rates — the sweep's `committing
+    NOTHING` line is already the #5230 numerator, so a scoped refusal carrying either of
+    that line's two grep handles would fold the new arm into an old count and report a
+    changed rate as if it were the same measurement. Hence: the pathspec line carries
+    `PATHSPEC COMMIT REFUSED` and neither `STAGED BY A LIVE LAND` nor `committing NOTHING`,
+    and the sweep's whole sentence is pinned here byte-for-byte rather than by its token.
+    """
+    _write(vault_repo, "skills/in-flight/SKILL.md")
+    _stage(vault_repo, "skills/in-flight/SKILL.md")
+    _land_marker(vault_repo, ["skills/in-flight/SKILL.md"], item_id=5199)
+
+    sweep = _run_wrapper(vault_repo,
+                         "skills-mgmt: pre-run snapshot (unattributed dirty state)")
+    assert sweep.returncode == 0, sweep.stderr
+    assert SWEEP_REFUSAL_LINE in sweep.stderr, (
+        f"#5230's run line changed wording, so the 2026-12-23 recheck's count is no "
+        f"longer the same quantity: {sweep.stderr}")
+    assert PATHSPEC_COMMIT_REFUSED not in sweep.stderr, sweep.stderr
+
+    scoped = _run_wrapper(vault_repo, "nightly-reflection: post-improvement 2026-12-08",
+                          paths=["skills/"])
+    assert scoped.returncode == 0, scoped.stderr
+    scoped_lines = [ln for ln in scoped.stderr.splitlines()
+                    if PATHSPEC_COMMIT_REFUSED in ln]
+    assert len(scoped_lines) == 1, (
+        f"exactly one line per refusal carries the arm's token, or a land holding "
+        f"{len(scoped_lines)} paths counts as that many collisions: {scoped.stderr}")
+    assert STAGED_BY_A_LIVE_LAND not in scoped.stderr, (
+        f"the scoped arm borrowed the sweep's grep handle, so #5230's rate would move "
+        f"without a sweep refusing anything: {scoped.stderr}")
+    assert "committing NOTHING" not in scoped.stderr, (
+        f"the scoped arm borrowed the sweep's other grep handle — the owed-check counts "
+        f"that phrase as the #5230 arm: {scoped.stderr}")
+
+
+def test_a_scoped_run_with_a_broken_index_rung_commits_and_exits_zero(vault_repo,
+                                                                      tmp_path):
+    """Clause 5, first arm: in pathspec mode a rung that cannot answer must not decide
+    the commit either way.
+
+    The rung's contract is to exit 0 whatever its answer, so a non-zero exit means "no
+    answer", and the only safe reading of that is today's pre-#5231 behaviour: commit, and
+    say the index went unchecked. Refusing instead would strand every nightly producer on
+    a transient import error, which is #2245's twenty minutes of stranded commits again.
+    The shim already matched `*vault_land_holdings.py*--index*`, so it fires in this mode
+    unchanged — which is itself the point: the ask is the same ask in both modes.
+    """
+    shim = tmp_path / "python-shim.sh"
+    shim.write_text("#!/bin/sh\n"
+                    "case \"$*\" in\n"
+                    "  *vault_land_holdings.py*--index*) exit 7 ;;\n"
+                    "esac\n"
+                    f"exec {sys.executable} \"$@\"\n", encoding="utf-8")
+    shim.chmod(0o755)
+    _write(vault_repo, "skills/in-flight/SKILL.md")
+    _stage(vault_repo, "skills/in-flight/SKILL.md")
+    _land_marker(vault_repo, ["skills/in-flight/SKILL.md"], item_id=5199)
+    env = _env(vault_repo)
+    env["LLOYD_PYTHON"] = str(shim)
+    before = _head(vault_repo)
+    proc = subprocess.run(["bash", str(WRAPPER),
+                           "nightly-reflection: post-improvement 2026-12-08",
+                           "--", "skills/"],
+                          capture_output=True, text=True, timeout=120,
+                          cwd=str(vault_repo), env=env)
+    assert proc.returncode == 0, proc.stderr
+    assert "CHECK FAILED" in proc.stderr, proc.stderr
+    assert PATHSPEC_COMMIT_REFUSED not in proc.stderr, (
+        f"a rung that never answered cannot have found a land: {proc.stderr}")
+    assert _head(vault_repo) != before, (
+        f"the broken rung blocked the commit it failed to check: {proc.stderr}")
+    assert "skills/in-flight/SKILL.md" in _commit_paths(vault_repo), _body(vault_repo)
+
+
+def test_a_scoped_run_with_no_index_rung_on_disk_reports_skipped_and_commits(vault_repo):
+    """Clause 5, second arm: the rung file missing, in pathspec mode.
+
+    Pinned separately from the shim node because the two arms make different promises:
+    `CHECK FAILED` says a rung was present and could not answer, `CHECK SKIPPED` says the
+    guard is not installed at all. Both are fail-open, and both have to stay fail-open
+    after #5231 widened this block's coverage — a door that grew a new refusal mode is
+    exactly where a missing-guard fallback gets lost.
+    """
+    _write(vault_repo, "skills/in-flight/SKILL.md")
+    _stage(vault_repo, "skills/in-flight/SKILL.md")
+    _land_marker(vault_repo, ["skills/in-flight/SKILL.md"], item_id=5199)
+    before = _head(vault_repo)
+    proc = _run_wrapper_without_rungs(vault_repo,
+                                      "nightly-reflection: post-improvement 2026-12-08",
+                                      ["skills/"])
+    assert proc.returncode == 0, proc.stderr
+    assert "in-flight vault-land (INDEX arm) CHECK SKIPPED" in proc.stderr, proc.stderr
+    assert PATHSPEC_COMMIT_REFUSED not in proc.stderr, proc.stderr
+    assert _head(vault_repo) != before, (
+        f"a call blocked by an absent guard is a guard that fails closed: {proc.stderr}")
+    assert "skills/in-flight/SKILL.md" in _commit_paths(vault_repo), _body(vault_repo)
+
+
+def test_a_scoped_run_still_stages_a_land_path_that_is_only_worktree_dirty(vault_repo):
+    """#5202's skip arm is unchanged by #5231, and this is the mode where it is easiest
+    to break: the arm that skips a land's UNSTAGED path stays no-pathspec-only, because a
+    caller that named a path made an explicit claim and silently dropping it would leave
+    that job's own write uncommitted in silence.
+
+    So the two arms of the same guard are deliberately scoped differently, and the
+    distinction has to be pinned from both sides: this fixture is clause 1's, minus the
+    staging. A land path that is dirty but NOT in the index is staged and committed as it
+    always was, with no `LEFT DIRTY` line, because in this mode the sweep never filters
+    anything. If a later round widened the skip arm to pathspec mode, this node goes red
+    while clause 1's stays green — which is the pair that says which arm moved.
+    """
+    _write(vault_repo, "skills/in-flight/SKILL.md")
+    _land_marker(vault_repo, ["skills/in-flight/SKILL.md"], item_id=5199)
+    proc = _run_wrapper(vault_repo, "nightly-reflection: post-improvement 2026-12-08",
+                        paths=["skills/"])
+    assert proc.returncode == 0, proc.stderr
+    assert LEFT_DIRTY not in proc.stderr, (
+        f"the skip arm fired in pathspec mode, which is a different ruling from the one "
+        f"#5231 landed: {proc.stderr}")
+    assert PATHSPEC_COMMIT_REFUSED not in proc.stderr, (
+        f"the index arm refused over a path the index does not hold: {proc.stderr}")
+    assert _commit_paths(vault_repo) == ["skills/in-flight/SKILL.md"], _body(vault_repo)

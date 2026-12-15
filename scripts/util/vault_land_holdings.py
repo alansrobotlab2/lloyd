@@ -80,9 +80,14 @@ caller's raw `paths` argument and `land()` normalises separately.
     `LEFT DIRTY …` one, because the truth about that path is the opposite. Given `--index`
     with NO candidate list, the index is the candidate list: that is how the wrapper asks
     (#5230), so no caller has to read the index to ask the question and this module stays
-    the only reader of it in the lane. The wrapper's no-pathspec mode then refuses the
-    whole commit rather than leaving a path out; the countable `STAGED BY A LIVE LAND`
-    token is the wrapper's run line to carry, one per refusal whatever the paths.
+    the only reader of it in the lane. The wrapper asks the SAME question in both modes
+    (#5231): with no pathspec any answer at all refuses the whole commit, and in
+    `-- <paths>` mode the call is refused only when a held path falls under one of the
+    caller's own paths — the scope test is the wrapper's `owns_one_of`, see "Taken by
+    #5231" below. Each arm carries its OWN countable token on the wrapper's run line
+    (`STAGED BY A LIVE LAND` for the sweep, `PATHSPEC COMMIT REFUSED` for the scoped
+    door), one per refusal whatever the paths, so the two doors' collision rates can be
+    counted apart instead of collapsing into one number.
   * exit 0 — it answered, whatever the answer was. Non-zero means it could not answer,
     and the wrapper then commits everything as it did before this rung existed: a
     snapshot door that fails closed would strand every nightly writer's state because
@@ -104,10 +109,25 @@ the OTHER half of what #5202's paragraph implied: the whole no-pathspec commit i
 REFUSED while a live land owns anything the index holds, so the land's path is neither
 committed by the snapshot nor pulled out from under it.
 
-**Not taken: the pathspec arm.** A caller that passed `-- <paths>` has claimed those
-paths as its own work, which is a different claim from the sweep's silent one; whether
-that door should consult markers too is the ruling #5202 leaves owed and #5230's clause 4
-pins as unchanged behaviour, not a change to make underneath either item.
+**Taken by #5231: the pathspec arm, scoped by the caller's own paths.** A caller that
+passed `-- <paths>` has claimed those paths as its own work — which is exactly why the
+door used to consult nothing, and why consulting everything would have been wrong: the
+ruling landed is that the index arm now runs in BOTH modes, and in pathspec mode it
+refuses only when a held path falls under one of the caller's pathspecs. The scope test
+is the wrapper's `owns_one_of` (this module's `_entry_matches` is the same rule for the
+marker side), applied to this rung's answer, so the one thing the scoped door adds is
+which of the held paths it is on the hook for. Measured by door over the ledger before
+the change: of the 611 `held_by` path entries under the 335 "nothing to commit on those
+paths" rows, 55 (over 30 holder shas, newest 2026-12-12) name a commit whose body carries
+the DECLARED-ownership sentence — and `OWNERSHIP=declared` is reachable only with a
+non-empty pathspec, so all 55 were losses through THIS door, from callers that pass whole
+directories (`-- autonomy/ memory/ skills/ backlog/ …`).
+
+What is still NOT taken: a held path that falls outside EVERY pathspec the caller named.
+The wrapper's `git commit` takes the whole index, so such a path rides in anyway; whether
+that residual should be cleared by the #4382 scratch-index route (which resets a COPY of
+the index, so it does not breach #5230's no-`git reset` ruling) is owed to owed-check, and
+the wrapper's clause-2 test pins today's behaviour as unchanged until it is ruled.
 """
 
 from __future__ import annotations
@@ -260,11 +280,12 @@ def refusal_line(path: str, owner: str) -> str:
     silently includes both answers a question nobody asked.
     """
     return (f"vault-commit.sh: IN THIS COMMIT'S INDEX {path} -- belongs to the vault "
-            f"land in flight for {owner}; it stays staged and untouched, and the "
-            f"snapshot commit is refused outright for the whole tree: nothing is "
-            f"committed and nothing is unstaged, because an entry this writer did not "
-            f"stage is not its to take, and resetting it would hand the land a commit "
-            f"of its own paths minus one (#5230, the window #5202 named and left open)")
+            f"land in flight for {owner}; it stays staged and untouched, and this "
+            f"commit is refused outright: nothing is committed and nothing is "
+            f"unstaged, because an entry this writer did not stage is not its to take, "
+            f"and resetting it would hand the land a commit of its own paths minus one "
+            f"(#5230, the window #5202 named and left open; #5231 takes the same answer "
+            f"through the scoped door when the path falls under one the caller named)")
 
 
 def _candidates(args: argparse.Namespace) -> list[str]:
