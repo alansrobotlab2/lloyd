@@ -294,10 +294,52 @@ LEDGER_MARKER = "-> RETIRE ROWS"
 #: ledger per loaded file: rows written to a second live file would be invisible to
 #: `orphan rows` and to `curate:` while both kept asking for them. So the only route
 #: the marker can honestly point at is fewer rows in THIS file.
+#: #5221: this constant used to close by ordering the reader to run
+#: `memory_ledger.py retire` to free the bytes — and that command cannot free a byte by
+#: this route.
+#: `retire`'s #2415 gate and its move loop read exactly the orphan set `status`
+#: publishes as `orphan_rows`: a ledger WITH an orphan gets the refusal (`refused, N
+#: orphan row(s) undispositioned`) and moves nothing, and a ledger WITHOUT one reaches
+#: the loop with nothing to move (`0 row(s) would archive`). Both states were measured
+#: on the live register the day this was filed, and the writer that obeyed the hint did
+#: nothing and stayed starved. So the frame now states the command's rule and hands the
+#: count to `ledger_marker_why`, which prints which of the two states the reader is in;
+#: the actuator in both endings is the curator pass, because that is the only one this
+#: file has. No byte figure is written here — the bound is derived, and retuning the
+#: multiplier that produces it must not make this sentence wrong.
 LEDGER_MARKER_WHY = (
-    "  the next row write here is refused by the ledger's own ceiling; free it with"
-    " `memory_ledger.py retire` (rows whose loaded index line is gone), or a curator"
-    " pass that rules each row's `retire_when:`")
+    "  the next row write here is refused by the ledger's own ceiling;"
+    " `memory_ledger.py retire` archives only rows whose loaded index line is gone:")
+
+#: The two endings, chosen from the orphan count `status` already computed for this
+#: ledger's own loaded file. Zero orphans means `retire` has no row to move at all; a
+#: positive count means the rows it would move are the ones #2415 withholds until each
+#: is dispositioned. Neither ending repeats the withheld imperative, because that is the
+#: defect: an order the named command cannot carry out.
+LEDGER_MARKER_WHY_NONE = (
+    " {n} of {rows} rows qualify, so it would archive nothing here — free it with a"
+    " curator pass that rules each row's `retire_when:`")
+
+LEDGER_MARKER_WHY_WITHHELD = (
+    " {n} of {rows} rows qualify and are withheld until each is dispositioned (#2415)"
+    " — free it with a curator pass that rules each row's `retire_when:`")
+
+
+def ledger_marker_why(orphan_rows: int, rows: int) -> str:
+    """The fired hint, carrying the eligibility figure `status` has already measured.
+
+    `orphan_rows` is the loaded file's own `orphan_rows` count from the same report and
+    `rows` is this ledger's own row count, so the printed line says what `retire` would
+    ACTUALLY do with the rows on disk instead of ordering a move it can never make.
+    Nothing here calls `retire`: it calls `status`, and `status` prints this line, so a
+    hint that asked `retire` for the figure would recurse. The figure is `status`'s own
+    measurement, which is also what keeps the hint and the #2415 gate reading one
+    number rather than two.
+    """
+    ending = (LEDGER_MARKER_WHY_WITHHELD if orphan_rows
+              else LEDGER_MARKER_WHY_NONE)
+    # Each ending already opens with the space that separates it from the frame.
+    return f"{LEDGER_MARKER_WHY.strip()}{ending.format(n=orphan_rows, rows=rows)}"
 
 
 def ledger_room(memories_dir: Path) -> list[dict]:
@@ -600,7 +642,15 @@ def main(argv=None) -> int:
                  if entry["mean_row"] is not None else ", no rows yet")
               + (f"  {LEDGER_MARKER}" if entry["tight"] else ""))
         if entry["tight"]:
-            print(f"  {stem}: {LEDGER_MARKER_WHY.strip()}")
+            # The eligibility figure comes out of the report already in hand, not out of
+            # `retire`: `rep[entry["loaded_file"]]["orphan_rows"]` is the same set
+            # `retire` gates on and moves, and asking `retire` for it would recurse
+            # through `status` (#5221). A loaded file with no record — reported missing
+            # below — contributes zero rows, which is the honest figure for a register
+            # that is not there.
+            eligible = len((rep.get(entry["loaded_file"])
+                            or {}).get("orphan_rows") or [])
+            print(f"  {stem}: {ledger_marker_why(eligible, entry['rows'])}")
     for name, r in rep.items():
         if name == LEDGERS_KEY:
             continue

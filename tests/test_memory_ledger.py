@@ -1248,6 +1248,185 @@ def test_the_marker_text_names_the_route_and_the_refusal_and_never_a_split(tmp_p
             "ledger or opening a second one hides its rows from this very report")
 
 
+# ── #5221: the fired hint must state what `retire` would actually do ──────────────
+#
+# `LEDGER_MARKER_WHY` used to be one constant printed verbatim, and it ended in an
+# order the named command cannot carry out: `retire` moves (or refuses) exactly the
+# orphan set `status` publishes, so the hint sent a starved writer to a route that
+# archives nothing in either state. These nodes pin the hint to `status`'s own figures.
+
+#: The imperative the fired hint must never print again, byte for byte — an unfired
+#: command named as the way to free bytes. Checked as a substring of the printed line.
+RETIRE_IMPERATIVE = "free it with `memory_ledger.py retire`"
+
+
+def _hint_lines(text: str, stem: str) -> list[str]:
+    """The hint line(s) printed UNDER a ledger line, which are indented `<stem>:`.
+
+    `_ledger_lines` selects the measurement line (`<stem>: … B …`) and deliberately not
+    the hint under it, so a node that means to grade the hint needs this selector — and
+    needs it not to swallow the measurement line, which is what would let a marker-only
+    change pass a hint-only clause.
+    """
+    return [ln for ln in text.splitlines() if ln.startswith(f"  {stem}:")]
+
+
+def _ledger_dir_no_orphans(tmp_path, rows: int = 6, free: int = 10):
+    """A firing `memory-md-ledger` where every row covers a line that is STILL loaded.
+
+    This is #5221's zero-eligibility state and the ordinary state of a register whose
+    index has not been edited since its rows were written: 0 of `rows` rows are
+    eligible, `retire --dry-run` answers `0 row(s) would archive`, and the marker is
+    firing anyway because the ledger's own bytes are near its derived bound. The rows
+    are built from `anchor_of` over the bullets actually written to `MEMORY.md`, so the
+    emptiness of `orphan_rows` is measured, not asserted by construction-by-luck.
+    """
+    from app import memory_ceiling as mc
+    bound = mc.topic_ceiling("memory-md-ledger")
+    d = tmp_path / "lloyd"
+    (d / "memory").mkdir(parents=True)
+    bullets = "".join(f"- [project] loaded line {i} has a row that still covers it\n"
+                      for i in range(1, rows + 1))
+    (d / "USER.md").write_text(USER, encoding="utf-8")
+    (d / "MEMORY.md").write_text(MEMORY_HEAD + bullets, encoding="utf-8")
+    text = "".join(_row(ml.anchor_of(ln)) for ln in bullets.splitlines())
+    pad = PAD_LINE + "\n"
+    while len(text.encode()) + len(pad) < bound - free:
+        text += pad
+    (d / "memory" / "memory-md-ledger.md").write_text(
+        text + PAD_LINE[:bound - free - len(text.encode())], encoding="utf-8")
+    return d
+
+
+def test_the_fired_hint_carries_the_eligibility_figure_status_measured(tmp_path,
+                                                                       capsys):
+    """Clause 1: the hint line states `<n> of <rows> rows` from the report in hand.
+
+    Two ledgers, both firing, on the same assertion: one whose every row is an orphan
+    (90 rows in the fixture, all of them orphans because the fixture writes rows whose
+    anchors no bullet carries) and one with no orphan at all. `n` and `rows` are read
+    out of `status`'s own report and not written into this node, so a hint that printed
+    a fixed number, or counted rows where it should count orphans, is red here.
+    """
+    fired = _ledger_dir_rows(tmp_path / "orphan",
+                             {"memory-md-ledger": (92_913, 90),
+                              "user-md-ledger": (2_000, 0)})
+    clean = _ledger_dir_no_orphans(tmp_path / "clean")
+    for d, want_eligible in ((fired, True), (clean, False)):
+        rep = ml.status(d)
+        entry = [e for e in rep[ml.LEDGERS_KEY]
+                 if e["ledger"] == "memory-md-ledger"][0]
+        assert entry["tight"] is True, entry
+        n = len(rep[entry["loaded_file"]]["orphan_rows"])
+        assert (n > 0) is want_eligible, (n, rep[entry["loaded_file"]]["orphan_rows"])
+        capsys.readouterr()
+        assert ml.main(["status", "--memories-dir", str(d)]) == 0
+        hint = _hint_lines(capsys.readouterr().out, "memory-md-ledger")
+        assert len(hint) == 1, hint
+        assert f"{n} of {entry['rows']} rows" in hint[0], (hint[0], n, entry["rows"])
+
+
+def test_the_hint_with_no_eligible_row_drops_the_retire_imperative(tmp_path, capsys):
+    """Clause 2: at zero eligibility the hint names the curator, not `retire`.
+
+    The live `memory-md-ledger` sits in exactly this state: `retire --dry-run` answers
+    `0 row(s) would archive, 107 kept (line still loaded)` while the hint told the
+    writer to run it. The node therefore asserts the imperative is GONE from the fired
+    line — not merely softened — and that the route which can free a byte, the curator
+    pass that rules each row's `retire_when:`, is the one named.
+    """
+    d = _ledger_dir_no_orphans(tmp_path)
+    assert len(ml.status(d)["MEMORY.md"]["orphan_rows"]) == 0
+    capsys.readouterr()
+    assert ml.main(["status", "--memories-dir", str(d)]) == 0
+    hint = " ".join(_hint_lines(capsys.readouterr().out, "memory-md-ledger"))
+    assert RETIRE_IMPERATIVE not in hint, hint
+    assert "curator" in hint and "retire_when:" in hint, hint
+    assert "0 of 6 rows" in hint, hint
+
+
+def test_the_hint_with_eligible_rows_says_2415_withholds_them(tmp_path, capsys):
+    """Clause 3: at non-zero eligibility the hint says the rows are withheld.
+
+    The other arm is no better: `retire` refuses the WHOLE ledger when an undispositioned
+    orphan exists, so `N row(s) eligible, go run retire` would be the same lie wearing a
+    count. The fired line must therefore say those rows are withheld until each is
+    dispositioned, cite #2415, and still not print the imperative.
+    """
+    d = _ledger_dir_rows(tmp_path, {"memory-md-ledger": (92_913, 90),
+                                    "user-md-ledger": (2_000, 0)})
+    n = len(ml.status(d)["MEMORY.md"]["orphan_rows"])
+    assert n == 90, n
+    capsys.readouterr()
+    assert ml.main(["status", "--memories-dir", str(d)]) == 0
+    hint = " ".join(_hint_lines(capsys.readouterr().out, "memory-md-ledger"))
+    assert RETIRE_IMPERATIVE not in hint, hint
+    assert "withheld" in hint and "#2415" in hint and "disposition" in hint, hint
+    assert f"{n} of 90 rows" in hint, hint
+    assert "curator" in hint and "retire_when:" in hint, hint
+
+
+def test_printing_status_never_calls_retire(tmp_path, monkeypatch, capsys):
+    """Clause 4: the figure comes from the report, so `status` cannot recurse.
+
+    `retire` calls `status` to get its orphan count, so a hint that asked `retire` what
+    it would do would be unbounded — the trap the item's first implementation option
+    offers. The stub below turns that recursion from a design argument into a failure a
+    run can see: printing the report must still exit 0 and still print both the marker
+    and the counted hint while `retire` raises the moment it is entered.
+    """
+    def _boom(*a, **k):
+        raise AssertionError("status must not call retire to word its own hint")
+
+    monkeypatch.setattr(ml, "retire", _boom)
+    d = _ledger_dir_rows(tmp_path, {"memory-md-ledger": (92_913, 90),
+                                    "user-md-ledger": (2_000, 0)})
+    capsys.readouterr()
+    assert ml.main(["status", "--memories-dir", str(d)]) == 0
+    out = capsys.readouterr().out
+    assert ml.LEDGER_MARKER in out, out
+    assert "90 of 90 rows" in " ".join(_hint_lines(out, "memory-md-ledger")), out
+
+
+def test_the_hint_change_is_wording_only_and_retires_surface_is_untouched(tmp_path,
+                                                                         capsys):
+    """Clause 5: both arms stay inside the old wording ban, and `retire` is unchanged.
+
+    Three things are graded together because the item asks for a wording change and
+    nothing else. (a) Neither arm of the hint — read from `ledger_marker_why` at both
+    counts, so the ban is not merely sampled on the live state — may name a split, a
+    second live file, a copy or a move of a live ledger, which would hide rows from this
+    very report; the stems are searched, not the phrases. (b) `retire`'s CLI still
+    offers exactly the four flags it offered before, so no new surface crept in beside
+    the hint. (c) `retire`'s rules still fire: an orphan ledger still gets the #2415
+    refusal byte for byte, and a ledger with no orphan still moves nothing.
+    """
+    for hint in (ml.ledger_marker_why(0, 107), ml.ledger_marker_why(3, 107)):
+        low = hint.lower()
+        assert RETIRE_IMPERATIVE not in hint, hint
+        for bad in ("split", "second", "another", "new ", "copy", "move the ledger"):
+            assert bad not in low, (f"the hint says `{bad}`", hint)
+
+    with pytest.raises(SystemExit) as stop:
+        ml.main(["retire", "--help"])
+    assert stop.value.code == 0
+    # `-h`/`--help` is argparse's own, offered for every command; anything else in this
+    # set would be a new route that the item did not ask for and §5 does not document.
+    assert set(re.findall(r"--[a-z][a-z-]*",
+                          capsys.readouterr().out)) == {"--memories-dir", "--dry-run",
+                                                        "--json", "--force", "--help"}
+
+    capsys.readouterr()
+    assert ml.main(["retire", "--memories-dir", str(_refused_dir(tmp_path)),
+                    "--dry-run"]) == 0
+    assert "USER.md: refused, 1 orphan row(s) undispositioned (#2415) — " \
+           "disposition first, or --force" in capsys.readouterr().out
+
+    clean = _ledger_dir_no_orphans(tmp_path / "clean")
+    moved = ml.retire(clean, dry_run=True)["MEMORY.md"]
+    assert moved["moved"] == [] and moved["kept"] == 6, moved
+
+
 def test_status_exits_zero_while_a_ledger_marker_is_firing(tmp_path, capsys):
     """Clause 4: the marker is advisory, like CURATE, and never a failure.
 
