@@ -529,6 +529,238 @@ def test_the_artifact_states_that_nothing_is_gated_on_it(window_ledger):
     assert "nothing in `promote.evaluate_promotion` reads a prediction" in text
 
 
+# ── #5232: the matched-chance baseline the artifact owes its own question ─────
+#
+# The published artifact asked "above chance?" and could not answer it: the only
+# chance caveat sat behind `low_n`, so the live window — 71 judged rows, 1 hit —
+# printed a bare 1.41 % with no baseline and no caveat, and the figure behind the
+# four-week ruling had to be derived ad hoc inside the session that read it. These
+# nodes pin the four things that make the artifact answer for itself: the arm is
+# classified by the same function (clause 1), it reaches the JSONL row and not just
+# the markdown (clause 2), it is printed beside every hit rate (clause 3), the
+# separation line fires on it and not only under the floor (clause 4), and an
+# uninformative proposer lands on it exactly (clause 5).
+
+#: Both chance-window fixtures start every task at this score, so every delta below
+#: is the printed one: A 0.85 is +0.15, B 0.95 is +0.25, and so on.
+CHANCE_BASELINE = {A: 0.70, B: 0.70}
+
+CHANCE_WIN_DECISIONS = [
+    decision("V_low", {"metric": A, "direction": "up", "threshold": 0.10}),
+    decision("V_big", {"metric": A, "direction": "up", "threshold": 0.20}),
+]
+CHANCE_WIN_VARIANTS = {"V_low": {A: 0.85, B: 0.95}, "V_big": {A: 0.99, B: 0.88}}
+
+
+@pytest.fixture
+def chance_window_ledger(tmp_path):
+    """Two judged rows — one SHADOWED hit and one clean hit — over a 2-task store.
+
+    `V_low` bets A `up` 0.10 and A does come true (+0.15) but B moves harder (+0.25),
+    so the unnamed-move guard files it `unpredicted-move` and it leaves `hit_rate`;
+    `V_big` bets A `up` 0.20, A moves +0.29 hardest, so it is a `predicted-hit`. The
+    window prints a hit rate of 1/3 = 33.33 %, which is ABOVE its own chance arm of
+    1/4 = 25.00 %, so it is also the fixture the silence case is read from.
+    """
+    return ledger_with(tmp_path, CHANCE_WIN_DECISIONS,
+                       trials_for(baseline=CHANCE_BASELINE, variants=CHANCE_WIN_VARIANTS))
+
+
+def many_variants(n, *, prediction, per_task):
+    """n judged variants, all betting the same bet and scoring the same pattern.
+
+    A line that could only ever fire under the 20-row floor needs a window OVER the
+    floor to pin the half that was missing, so these fixtures are built by count.
+    Each variant names the task that moves hardest, so every row is judgeable (in
+    `VERDICTS`) and `n_judged == n`.
+    """
+    return ([decision(f"W{i:02d}", dict(prediction)) for i in range(n)],
+            {f"W{i:02d}": dict(per_task) for i in range(n)})
+
+
+def test_the_chance_arm_is_classified_by_the_very_function_that_scores_the_real_bets(
+        monkeypatch, chance_window_ledger):
+    """Clause 1: one classifier, two arms. A chance arm with its own rule is not a baseline.
+
+    The arm is only comparable to the hit rate if the unnamed-move guard and the
+    `>= threshold` contract bind it exactly as they bind the proposer, so the sweep has
+    to run through `classify_row`. The spy is what pins that: every synthetic bet it
+    sees is one `{metric, direction, threshold}` object over a task id, in each
+    direction, at the judged variant's OWN threshold — and the two rates below are the
+    figures that sweep comes to, not numbers a re-implemented rule could invent.
+    """
+    seen: list[tuple[dict, dict]] = []
+    real = pl.classify_row
+
+    def spy(row, table):
+        seen.append((row, table))
+        return real(row, table)
+
+    monkeypatch.setattr(pl, "classify_row", spy)
+    m = pl.measure(ledger_path=chance_window_ledger, days=28, now=NOW)
+    ch = m["chance"]
+
+    assert ch["n_variants"] == 2, "one arm per JUDGED variant, unscored rows excluded"
+    assert ch["tasks_modelled"] == 2, "the two scored tasks of this store"
+    assert ch["predicted_hit"]["n"] == 8, "2 variants x (2 tasks x 2 directions)"
+    assert ch["bet_met"]["n"] == 8, "the same synthetic population, read the other way"
+    assert ch["predicted_hit"]["rate"] == pytest.approx(0.25, abs=1e-4), (
+        "2 hits of 8: `V_low`'s arm hits on B (A is shadowed by the unnamed-move guard), "
+        "V_big`'s on A")
+    assert ch["bet_met"]["rate"] == pytest.approx(0.375, abs=1e-4), (
+        "3 of the 8 named bets come true: `V_low` A up (+0.15) and B up (+0.25), and "
+        "`V_big` A up (+0.29); its B up falls short of its own 0.20")
+    for arm in ("predicted_hit", "bet_met"):
+        assert 0.0 <= ch[arm]["rate"] <= 1.0, arm
+
+    by_variant: dict[str, list[dict]] = {}
+    # `measure` also classifies the REAL rows through the same global, so the sweep's own
+    # calls are the ones the arm stamps on the row it builds; that marker is what keeps
+    # this node counting synthetic bets and not the proposer's.
+    arm_calls = [(row, table) for row, table in seen
+                 if row.get("event") == "chance-arm"]
+    assert arm_calls, "the sweep never reached classify_row at all"
+    for row, table in arm_calls:
+        assert table is not None, "the sweep scored against the real score table"
+        assert row["prediction"]["direction"] in ("up", "down")
+        assert row["prediction"]["metric"] in (A, B), (
+            "task ids only: `classify_row` excludes `composite` from the unnamed-move "
+            "guard, so a synthetic composite arm would dodge a penalty the real bets pay")
+        by_variant.setdefault(row["variant_id"], []).append(row["prediction"])
+    assert set(by_variant) == {"V_low", "V_big"}
+    own = {d["variant_id"]: d["prediction"]["threshold"] for d in CHANCE_WIN_DECISIONS}
+    for vid, preds in by_variant.items():
+        assert len(preds) == 4, f"{vid} swept 2 tasks x 2 directions"
+        assert {p["threshold"] for p in preds} == {own[vid]}, "at its own threshold"
+        assert {(p["metric"], p["direction"]) for p in preds} == {
+            (A, "up"), (A, "down"), (B, "up"), (B, "down")}
+
+
+def test_the_published_series_row_carries_the_chance_block_too(tmp_path):
+    """Clause 2: the JSONL row is what the next four-week read actually opens.
+
+    A markdown-only baseline would leave the machine-readable series still unable to
+    answer its own question — the exact hole #5232 was filed for, since the row on disk
+    today carries `low_n: false` and no key naming chance at all.
+    """
+    ledger = ledger_with(tmp_path, WINDOW_DECISIONS,
+                         trials_for(baseline=WINDOW_BASELINE, variants=WINDOW_VARIANTS))
+    m = pl.measure(ledger_path=ledger, days=28, now=NOW)
+    pl.publish(m, ledger_path=ledger)
+    row = json.loads((ledger.parent / pl.ROWS_FILENAME).read_text())
+
+    assert "chance" in row, sorted(row)
+    for arm in ("predicted_hit", "bet_met"):
+        assert row["chance"][arm]["n"] == m["chance"][arm]["n"] > 0, arm
+        assert row["chance"][arm]["rate"] == pytest.approx(m["chance"][arm]["rate"]), arm
+    assert row["chance"]["n_variants"] == m["chance"]["n_variants"]
+    assert "NaN" not in json.dumps(row)
+
+
+def test_no_hit_rate_is_printed_without_a_chance_figure_beside_it(chance_window_ledger,
+                                                                  tmp_path):
+    """Clause 3: printed in the same breath as the rate, because a bare fraction is
+    exactly what invites the next reader to gate on it.
+    """
+    m = pl.measure(ledger_path=chance_window_ledger, days=28, now=NOW)
+    lines = pl.artifact_text(m).splitlines()
+    at = next(i for i, line in enumerate(lines) if "Prediction hit rate" in line)
+    near = "\n".join(lines[at:at + 4])
+    assert "Matched-chance baseline" in near, near
+    assert f"predicted-hit {pl._fmt_rate(m['chance']['predicted_hit'])}" in near
+    assert f"bet_met {pl._fmt_rate(m['chance']['bet_met'])}" in near
+
+    # The empty window prints `none` for both arms and still prints them: the rule is
+    # "no rate without its chance arm", not "print the arm when there happens to be one".
+    empty = ledger_with(tmp_path, [], [])
+    m0 = pl.measure(ledger_path=empty, days=28, now=NOW)
+    lines0 = pl.artifact_text(m0).splitlines()
+    at0 = next(i for i, line in enumerate(lines0) if "Prediction hit rate" in line)
+    assert "Matched-chance baseline" in "\n".join(lines0[at0:at0 + 4])
+    assert m0["chance"]["predicted_hit"]["n"] == 0
+    assert m0["chance"]["predicted_hit"]["rate"] is None
+
+
+def test_a_rate_at_or_below_its_chance_arm_says_so_even_over_the_floor(tmp_path):
+    """Clause 4: the missing half — the separation line has to be reachable at n=20.
+
+    Each of the 20 variants bets A `up` 0.10, A comes true by +0.05, and B moves +0.25
+    hardest, so all 20 rows are filed `unpredicted-move`: the observed hit rate is 0/20
+    while the matched-chance arm, which is free to name B, reaches 1/4. That is
+    inseparability `low_n` could never state, because 20 judged rows are not under the
+    floor — and it is the live shape, a printed rate over the floor with no caveat.
+    """
+    decisions, variants = many_variants(
+        pl.LOW_N_FLOOR, prediction={"metric": A, "direction": "up", "threshold": 0.10},
+        per_task={A: 0.75, B: 0.95})
+    ledger = ledger_with(tmp_path, decisions,
+                         trials_for(baseline=CHANCE_BASELINE, variants=variants))
+    m = pl.measure(ledger_path=ledger, days=28, now=NOW)
+
+    assert m["low_n"] is False, "20 judged rows: the floor cannot be what fires here"
+    assert m["hit_rate"]["k"] == 0 and m["hit_rate"]["n"] == 20
+    assert m["chance"]["predicted_hit"]["rate"] == pytest.approx(0.25, abs=1e-4)
+    text = pl.artifact_text(m)
+    assert "cannot be separated from chance" in text
+    line = next(line for line in text.splitlines()
+                if "cannot be separated from chance" in line)
+    assert "Descriptive, not a verdict" in line
+    assert "matched-chance" in line, "the line names WHICH condition fired"
+    assert "(< 20)" not in line, "the floor parenthetical would be false at n=20"
+
+
+def test_a_rate_above_its_chance_arm_over_the_floor_is_not_called_chance(tmp_path):
+    """The line is a test and not a decoration: 20 rows that all bet A and all see A
+    move hardest reach 100 % against a 25 % arm and must not be told they are chance.
+    """
+    decisions, variants = many_variants(
+        pl.LOW_N_FLOOR, prediction={"metric": A, "direction": "up", "threshold": 0.10},
+        per_task={A: 0.85, B: 0.72})
+    ledger = ledger_with(tmp_path, decisions,
+                         trials_for(baseline=CHANCE_BASELINE, variants=variants))
+    m = pl.measure(ledger_path=ledger, days=28, now=NOW)
+    assert m["low_n"] is False
+    assert m["hit_rate"]["k"] == 20
+    assert m["chance"]["predicted_hit"]["rate"] == pytest.approx(0.25, abs=1e-4)
+    text = pl.artifact_text(m)
+    assert "cannot be separated from chance" not in text
+    assert "Matched-chance baseline" in text, "the arm is printed either way"
+
+
+def test_a_proposer_that_named_the_task_that_moved_scores_exactly_at_chance(tmp_path):
+    """Clause 5: the no-information window, where an uninformative proposer gets no
+    accuracy for free.
+
+    One scored task, which moves up; two variants, one betting it up and one betting it
+    down. Observed is 1/2, and the arm that bets that one task in both directions is 1/2
+    too — so the two figures are equal and the artifact has to say the rate cannot be
+    separated from chance. The old gate could not say so here on either ground: n=2 is
+    under the floor, and sitting exactly AT the arm was not a condition at all.
+    """
+    decisions = [decision("NI_up", {"metric": A, "direction": "up", "threshold": 0.10}),
+                 decision("NI_down", {"metric": A, "direction": "down",
+                                      "threshold": 0.10})]
+    ledger = ledger_with(tmp_path, decisions,
+                         trials_for(baseline={A: CHANCE_BASELINE[A]},
+                                    variants={"NI_up": {A: 0.90},
+                                              "NI_down": {A: 0.90}}))
+    m = pl.measure(ledger_path=ledger, days=28, now=NOW)
+
+    assert m["hit_rate"]["k"] == 1 and m["hit_rate"]["n"] == 2
+    assert m["hit_rate"]["rate"] == pytest.approx(0.5)
+    ch = m["chance"]
+    assert ch["n_variants"] == 2 and ch["tasks_modelled"] == 1
+    assert ch["predicted_hit"]["n"] == 4, "2 variants x 1 task x 2 directions"
+    assert ch["predicted_hit"]["rate"] == pytest.approx(m["hit_rate"]["rate"]), (
+        "an uninformative proposer lands ON the baseline: no accuracy is free")
+    assert ch["bet_met"]["rate"] == pytest.approx(0.5)
+
+    text = pl.artifact_text(m)
+    assert "Descriptive, not a verdict" in text
+    assert "cannot be separated from chance" in text
+    assert "(< 20)" not in text, "the line names its condition instead of the old paren"
+
+
 def test_the_wilson_interval_the_publisher_quotes_is_the_shared_helper():
     """Delegated to eval.stats.wilson_ci, so one arithmetic cannot drift from the other."""
     lo0, hi0 = wilson_interval(0, 0)

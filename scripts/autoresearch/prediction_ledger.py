@@ -28,6 +28,18 @@ proposer — "did it know which number it would move?" — and the two read noth
 each other. A proposer could be accurate here and no better than chance there, which
 is a variant that predicts its own noise.
 
+**The chance arm is printed, not left to the reader (#5232).** A hit rate is on its own
+no evidence of foresight: a proposer that names a task at random still files a hit
+whenever the task it named is the one that moved hardest by at least its own threshold.
+So `chance_baseline` sweeps the SAME `classify_row` over every scored task × {up, down}
+at each judged variant's own threshold, the artifact and the JSONL series row both
+carry both arms with their n, and the "cannot be separated from chance" line fires on
+an observed rate at or below that arm instead of only under the 20-row floor. That
+narrow gate is what this closes: the artifact published 2026-12-15 printed
+`Prediction hit rate: 1.41% (n=71, CI95 [0.0025, 0.0756])` and the word chance appears
+in it zero times, because 71 rows are over the floor — a fraction stated, and the
+question the item asked of it left unanswerable by the artifact that asked it.
+
 **The denominator is scored variants, not promotions.** The live ledger holds 5
 `promoted: true` rows out of ~1,254 decisions, so a hit rate over promoted variants
 would be a rate over 0 or 1 rows per four weeks. Every decision row already carries
@@ -73,7 +85,12 @@ if str(REPO_ROOT) not in sys.path:
 
 from app.tool_quality import wilson_interval  # noqa: E402
 
-from .common import COMPOSITE_METRIC, PREDICTION_FIELD, normalize_prediction  # noqa: E402
+from .common import (  # noqa: E402
+    COMPOSITE_METRIC,
+    PREDICTION_DIRECTIONS,
+    PREDICTION_FIELD,
+    normalize_prediction,
+)
 from .promotion_fp_rate import (  # noqa: E402
     DEFAULT_LEDGER,
     decision_rows,
@@ -396,6 +413,80 @@ def classify_rows(rows: list[dict[str, Any]],
     return out
 
 
+def chance_baseline(table: dict[tuple[str, str], dict[str, float]],
+                    judged: list[dict[str, Any]]) -> dict[str, Any]:
+    """The arm a bare hit rate has to be read against (#5232, report-only).
+
+    A hit rate proves foresight only if a proposer that named a task AT RANDOM would
+    have scored lower, and it cannot say that on its own: a random name still files a
+    `predicted-hit` whenever the task it happened to name is the one that moved hardest
+    by at least the bet's threshold. So this is that arm, and it is SWEPT rather than
+    guessed. For every JUDGED variant it builds one synthetic `{metric, direction,
+    threshold}` prediction per scored task in each direction — at that variant's OWN
+    threshold, so the sweep carries the same threshold distribution the real bets did —
+    and scores every one through `classify_row`, the very function that scored the real
+    ones. Calling it instead of re-deriving it is the whole point: the unnamed-move
+    guard and the `>= threshold` contract bind the arm exactly as they bind the
+    proposer, so a chance arm cannot come out cheaper than the thing it is compared to.
+
+    Two arms over the same synthetic population (n = judged variants x scored tasks x 2
+    directions, and each arm carries that n on its face):
+      * `predicted_hit` - the fraction the sweep files `predicted-hit`, the quantity
+        `hit_rate` measures and the figure the separation line is drawn against.
+      * `bet_met`       - the fraction whose named bet came true, the quantity the
+        unnamed-move guard shadows out of the hit rate, so the two readings of the real
+        rows have a matched reading here too.
+
+    Task ids only, never the `composite` aggregate. `classify_row` excludes `composite`
+    from the unnamed-move guard, so a synthetic composite bet escapes a penalty every
+    task bet pays and would lift the baseline for a reason that has nothing to do with
+    guessing; whether to model it beside this arm is a ruling owed on #5232.
+    """
+    tasks = sorted({task for scores in table.values() for task in scores})
+    hit_k = hit_n = bet_k = bet_n = 0
+    for rec in judged:
+        threshold = (rec.get("prediction") or {}).get("threshold")
+        if threshold is None or not tasks:
+            continue
+        for task in tasks:
+            for direction in PREDICTION_DIRECTIONS:
+                out = classify_row(
+                    {"event": "chance-arm", "round_id": rec.get("round_id"),
+                     "variant_id": rec.get("variant_id"),
+                     "hypothesis": f"chance arm: `{direction}` on `{task}`",
+                     "prediction": {"metric": task, "direction": direction,
+                                    "threshold": threshold}},
+                    table)
+                hit_n += 1
+                bet_n += 1
+                if out["verdict"] == HIT:
+                    hit_k += 1
+                if out.get("bet_met"):
+                    bet_k += 1
+    return {
+        "predicted_hit": rate_block(hit_k, hit_n),
+        "bet_met": rate_block(bet_k, bet_n),
+        "n_variants": len(judged),
+        "tasks_modelled": len(tasks),
+        "scope": ("task ids only, never `composite`: `classify_row` excludes the aggregate "
+                  "from the unnamed-move guard, so a synthetic composite bet would dodge a "
+                  "penalty every real task bet pays. Modelling it beside this arm is a "
+                  "ruling owed on #5232."),
+    }
+
+
+def _at_or_below_chance(observed: float | None, chance_rate: float | None) -> bool:
+    """Whether a printed hit rate is separable from its matched-chance arm (#5232).
+
+    Equality counts as inseparable: a proposer that lands exactly ON the arm has
+    reported nothing, which is what the no-information fixture pins. Either side `None`
+    is not a comparison - an unmeasured population is already called descriptive by
+    `low_n`, and an arm with no scored task to sweep has no figure to be at or below.
+    """
+    return (observed is not None and chance_rate is not None
+            and observed <= chance_rate)
+
+
 def measure(ledger_path: Path = DEFAULT_LEDGER, days: int = 28,
             now: datetime | None = None) -> dict[str, Any]:
     """One window's reading. Read-only over `ledger_path`; writes nothing.
@@ -423,6 +514,12 @@ def measure(ledger_path: Path = DEFAULT_LEDGER, days: int = 28,
     hits = [r for r in judged if r["verdict"] == HIT]
     moves = [r for r in judged if r["verdict"] == UNPREDICTED_MOVE]
     with_prediction = [r for r in records if r.get("prediction")]
+    # The matched-chance arm of the SAME population `hit_rate` divides by, swept through
+    # the same classifier. Computed here rather than at render time so the JSONL series
+    # row carries it too: that row is what a later window gets read against, and a
+    # markdown-only baseline would leave the machine-readable artifact still unable to
+    # answer the question printed above it (#5232).
+    chance = chance_baseline(table, judged)
 
     magnitude_by_verdict: dict[str, float | None] = {}
     for state in VERDICTS:
@@ -481,6 +578,8 @@ def measure(ledger_path: Path = DEFAULT_LEDGER, days: int = 28,
         "verdicts": verdicts,
         "hit_rate": rate_block(len(hits), n_judged),
         "unpredicted_move": rate_block(len(moves), n_judged),
+        # Both arms with their own n, beside the rate they are the baseline FOR.
+        "chance": chance,
         # Not a rate: a count of judged rows filed UNPREDICTED_MOVE whose bet still came
         # true. `hit_rate + shadowed_hits` is the plain "was the bet true" count, so the
         # two readings of the same rows stay reconcilable without either number moving.
@@ -541,6 +640,15 @@ def artifact_text(m: dict[str, Any]) -> str:
         f"- Coverage shortfall: {m['coverage_shortfall']['n']} row(s) carried no "
         f"prediction at all (`{UNSCORED_NO_PREDICTION}`)",
         f"- Prediction hit rate: {_fmt_rate(m['hit_rate'])}",
+        # The rate's own baseline, on the next line in the same block: a hit rate printed
+        # alone is exactly the bare fraction that invites someone to gate on it (#5232).
+        # Both arms, each with its n, whatever the window happens to hold.
+        f"- Matched-chance baseline (`classify_row` over every scored task x "
+        f"{{up,down}} at each judged variant's own threshold; "
+        f"{(m.get('chance') or {}).get('n_variants', 0)} variant(s) x "
+        f"{(m.get('chance') or {}).get('tasks_modelled', 0)} task(s), task ids only): "
+        f"predicted-hit {_fmt_rate((m.get('chance') or {}).get('predicted_hit'))}, bet_met "
+        f"{_fmt_rate((m.get('chance') or {}).get('bet_met'))}",
         f"- `unpredicted-move` share: {_fmt_rate(m['unpredicted_move'])}",
         # Printed with the two rates it reconciles, so the unnamed-move guard's cost is
         # visible instead of inferred: hit_rate.k + this = "the bet was true", and the
@@ -558,10 +666,23 @@ def artifact_text(m: dict[str, Any]) -> str:
     ]
     lines += [f"| `{state}` | {m['verdicts'][state]} |" for state in ALL_STATES]
     lines += ["", "## What this cannot tell you", ""]
+    # Two independent grounds for the same admission, and the line names whichever
+    # fired. The old wording hardcoded `(< 20)`, so it could only ever speak under the
+    # floor - which left a window like the published one (71 judged rows, 1 hit) stating
+    # a fraction, tested against no baseline of its own, and printing no caveat at all
+    # (#5232).
+    chance_arm = (m.get("chance") or {}).get("predicted_hit") or {}
+    reasons: list[str] = []
     if m["low_n"]:
+        reasons.append(f"judged rows = {den['judged_rows']} are under the "
+                       f"{m['low_n_floor']}-row floor")
+    if _at_or_below_chance(m["hit_rate"]["rate"], chance_arm.get("rate")):
+        reasons.append("the observed rate is at or below the matched-chance predicted-hit "
+                       f"arm ({_fmt_rate(m['hit_rate'])} vs {_fmt_rate(chance_arm)})")
+    if reasons:
         lines.append(
-            f"- **Descriptive, not a verdict.** judged rows = {den['judged_rows']} "
-            f"(< {m['low_n_floor']}): this hit rate cannot be separated from chance.")
+            "- **Descriptive, not a verdict**: this hit rate cannot be separated from "
+            f"chance ({'; '.join(reasons)}).")
     lines += [
         "- " + m["denominator_note"],
         "- A variant that IS judged here can still have never promoted: only 5 of the "
