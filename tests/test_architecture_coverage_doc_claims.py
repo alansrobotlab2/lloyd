@@ -87,6 +87,7 @@ from __future__ import annotations
 
 import ast
 import collections
+import configparser
 import functools
 import json
 import os
@@ -19208,3 +19209,206 @@ def test_the_new_clause_helpers_live_below_the_last_graded_cite():
     assert not _below_last_cite("CLAUSE_MAX_CHARS = ", last), (
         "`CLAUSE_MAX_CHARS` is supposed to sit above the witness block; if it reads as "
         "below, the ordering check has stopped locating lines and the loop above is vacuous")
+
+
+# ── #5227: the `startsecs` tier section vs the confs it inventories ───────────────
+#
+# `architecture/infrastructure.md` §"`startsecs` is a tier, not a formality" does two
+# jobs: it states the invariant (supervisord calls a process RUNNING when the
+# threshold elapses, so a threshold under the real boot hides a crash loop behind an
+# `autorestart=true` retry that never reaches FATAL), and it lists WHICH programs were
+# measured against their own boots. The second job is an inventory, and #5227 is what
+# not checking it costs: the section counted three tiered programs (900/25/15) and its
+# closing paragraph reported `agent-llm-secondary` as "still at **5 s**" through a week
+# in which that program's runtime moved from llama.cpp to a vLLM serve and its
+# threshold stayed under the boot. Nothing in this corpus compared the section's
+# numbers to `agent-services/supervisor/conf.d/*.conf`, so a doc written as the
+# authority on boot thresholds was free to name the wrong ones.
+#
+# Every node below extracts from the doc and compares to the tree, per this file's
+# rule that the failure it catches is drift and not a reworded sentence, and the two
+# proofs the preamble requires are here too: the extraction is asserted non-empty, and
+# the failure is demonstrated on text this file writes.
+
+#: A threshold above this is a measured boot, not a small default. The section's own
+#: split is "Those N are the ones that were measured. The rest of the confs sit at
+#: small values" — and the largest value it does NOT name is 10 s
+#: (`agent-obsidian-sync`), so the split stays true only while every conf above 10 s
+#: is named there beside its number.
+_STARTSECS_NAMED_FLOOR_S = 10
+
+#: The doc's spelling of a threshold claim: `` `agent-llm-primary` **900 s** ``.
+_STARTSECS_CLAIM = re.compile(r"`([a-z0-9][a-z0-9-]+)` \*\*(\d+) s\*\*")
+#: The same claim as a list item, i.e. one the section counts as a tiered program.
+_STARTSECS_BULLET = re.compile(r"^- `([a-z0-9][a-z0-9-]+)` \*\*(\d+) s\*\*", re.M)
+_STARTSECS_COUNT = re.compile(r"\b([A-Za-z]+) programs are tiered\b")
+# Prefixed: this file already owns `_NUMBER_WORDS` (line ~10387, the prose-number
+# helper the recovery-roster node parses with), and a module-level name here is
+# file-wide — shadowing that dict is how four unrelated nodes started KeyErroring.
+_TIER_COUNT_WORDS = {"two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7}
+
+_CONF_D_DIR = ROOT / "agent-services" / "supervisor" / "conf.d"
+
+
+def _conf_startsecs(program: str) -> int | None:
+    conf = _CONF_D_DIR / f"{program}.conf"
+    if not conf.is_file():
+        return None
+    cp = configparser.ConfigParser(interpolation=None, inline_comment_prefixes=None)
+    cp.read(conf)
+    try:
+        return int(cp[f"program:{program}"]["startsecs"])
+    except (KeyError, ValueError):
+        return None
+
+
+def _conf_startsecs_all() -> dict[str, int]:
+    """{program: startsecs} for every conf.d program that declares one."""
+    out = {}
+    for conf in sorted(_CONF_D_DIR.glob("*.conf")):
+        value = _conf_startsecs(conf.stem)
+        if value is not None:
+            out[conf.stem] = value
+    return out
+
+
+def _startsecs_section(text: str | None = None) -> str:
+    """The tier section, located by heading so the region cannot silently slide."""
+    doc = text if text is not None else (ARCH / "infrastructure.md").read_text(encoding="utf-8")
+    anchor = "### `startsecs` is a tier, not a formality"
+    assert anchor in doc, (
+        "architecture/infrastructure.md no longer carries the section that states the "
+        "startsecs invariant, which is the page every boot threshold on this box cites")
+    start = doc.index(anchor)
+    rest = doc[start + len(anchor):]
+    nxt = re.search(r"(?m)^#{2,4} ", rest)
+    return doc[start:start + len(anchor) + (nxt.start() if nxt else len(rest))]
+
+
+def _startsecs_claims(section: str) -> dict[str, int]:
+    """{program: seconds} for every threshold the section states."""
+    return {m.group(1): int(m.group(2)) for m in _STARTSECS_CLAIM.finditer(section)}
+
+
+def _startsecs_bullets(section: str) -> dict[str, str]:
+    """{program: full bullet text} for the section's tiered-program list items."""
+    out: dict[str, str] = {}
+    current = None
+    for line in section.splitlines():
+        m = _STARTSECS_BULLET.match(line)
+        if m:
+            current = m.group(1)
+            out[current] = line
+        elif current and line.startswith(("- ", "Those ", "The cost ")):
+            current = None
+        elif current:
+            out[current] += "\n" + line
+    return out
+
+
+def _missing_startsecs_claims(section: str) -> dict[str, int]:
+    """conf.d programs with a boot-sized threshold that the section does not name."""
+    claims = _startsecs_claims(section)
+    return {p: v for p, v in _conf_startsecs_all().items()
+            if v > _STARTSECS_NAMED_FLOOR_S and claims.get(p) != v}
+
+
+def _drop_startsecs_bullet(section: str, name: str) -> str:
+    """The section minus one list item — the seed for the failure proof below."""
+    out, dropping = [], False
+    for line in section.splitlines(keepends=True):
+        if line.startswith(f"- `{name}`"):
+            dropping = True
+            continue
+        if dropping and line.startswith(("- ", "Those ")):
+            dropping = False
+        if not dropping:
+            out.append(line)
+    return "".join(out)
+
+
+def test_every_startsecs_the_tier_section_states_is_what_conf_d_declares():
+    section = _startsecs_section()
+    claims = _startsecs_claims(section)
+    assert claims, (
+        "the tier section states no threshold at all, so it inventories nothing and "
+        "every comparison below would pass on an empty set")
+    bad = {p: (stated, _conf_startsecs(p)) for p, stated in claims.items()
+           if _conf_startsecs(p) != stated}
+    assert not bad, (
+        f"the doc states one boot threshold and conf.d declares another "
+        f"(program, doc, conf): {bad}")
+
+
+def test_every_boot_sized_startsecs_in_conf_d_is_counted_by_the_tier_section():
+    """The drift #5227 is exactly this shape: a program's boot was re-measured, its
+    conf moved, and the page that says which programs were measured never heard."""
+    missing = _missing_startsecs_claims(_startsecs_section())
+    measured = {p: v for p, v in _conf_startsecs_all().items()
+                if v > _STARTSECS_NAMED_FLOOR_S}
+    assert measured, (
+        f"no conf.d program declares startsecs above {_STARTSECS_NAMED_FLOOR_S} s — the "
+        "floor, not the doc, is what stopped meaning anything")
+    assert not missing, (
+        f"conf.d declares boot-sized thresholds the tier section does not count "
+        f"(program, startsecs): {missing}")
+
+
+def test_the_secondary_is_counted_as_a_tiered_program_with_its_measured_boot():
+    """#5227: the section names `agent-llm-secondary`, its threshold, and the boot that
+    threshold was priced against, instead of leaving it in a paragraph about the
+    programs that were measured."""
+    bullets = _startsecs_bullets(_startsecs_section())
+    assert "agent-llm-secondary" in bullets, (
+        "the tier list does not carry agent-llm-secondary; the section is back to "
+        "naming three programs while conf.d tiers four")
+    bullet = bullets["agent-llm-secondary"]
+    stated = int(_STARTSECS_CLAIM.search(bullet).group(2))
+    assert stated == _conf_startsecs("agent-llm-secondary"), (
+        f"the doc says {stated} s and the conf says {_conf_startsecs('agent-llm-secondary')} s")
+    assert stated > 70, (
+        f"the tiered threshold is {stated} s, under the measured 45-70 s boot-to-first-"
+        "serving-route the row is supposed to clear")
+    assert "45" in bullet and "70" in bullet, (
+        "the row states a threshold without its measurement, which is the difference "
+        "between a tiered number and a guess")
+    assert "Available routes are" in bullet, (
+        "the row must say what was measured: the API server's first "
+        "'Available routes are' line against supervisord's spawn stamp")
+
+
+def test_the_tiered_count_in_prose_matches_the_list_it_introduces():
+    section = _startsecs_section()
+    m = _STARTSECS_COUNT.search(section)
+    assert m, "the section no longer states how many programs are tiered"
+    stated = _TIER_COUNT_WORDS.get(m.group(1).lower())
+    assert stated is not None, f"unparsable count word {m.group(1)!r}"
+    bullets = _startsecs_bullets(section)
+    assert bullets, "the tier list parsed as empty, so the count comparison is vacuous"
+    assert stated == len(bullets), (
+        f"the prose says {m.group(1)} programs are tiered and the list under it has "
+        f"{len(bullets)} entries: {sorted(bullets)}")
+
+
+def test_the_startsecs_doc_checks_are_shown_able_to_fail():
+    """Both drift nodes, run against mutations this node writes, per the preamble's
+    second proof: a doc check that cannot fail is a doc check that has stopped reading."""
+    section = _startsecs_section()
+    seed = "`agent-djev` **180 s**"
+    assert seed in section, (
+        f"the mutation seed {seed!r} is not in the section, so the disagreement check "
+        "below is comparing against nothing — re-point it at the claim conf.d still "
+        f"declares ({_conf_startsecs('agent-djev')} s) rather than trusting it green")
+    assert _startsecs_claims(section.replace(seed, "`agent-djev` **999 s**"))["agent-djev"] == 999
+    bad = {p for p, stated in _startsecs_claims(section.replace(seed, "`agent-djev` **999 s**")).items()
+           if _conf_startsecs(p) != stated}
+    assert "agent-djev" in bad, "a 999 s claim did not read as a disagreement: the node is vacuous"
+
+    mutated = _drop_startsecs_bullet(section, "agent-llm-secondary")
+    assert "- `lloyd-backend`" in mutated, "the seed mutation ate more than one bullet"
+    assert "agent-llm-secondary" not in _startsecs_bullets(mutated), (
+        "deleting the secondary's row changed nothing the extractor sees, so the "
+        "tier-list node above cannot fail")
+    assert "agent-llm-secondary" in _missing_startsecs_claims(mutated), (
+        "with the secondary's row gone the boot-sized-threshold node stayed green — it "
+        "is not reading conf.d")

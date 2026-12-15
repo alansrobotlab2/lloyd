@@ -24,11 +24,13 @@ easy to get wrong:
     callers that genuinely want the lenient behavior catch it.
 """
 
+import configparser
 import os
 import time
 import xmlrpc.client as _xmlrpc
 import http.client as _http
 import socket as _socket
+from pathlib import Path
 
 
 # Overridable so a canary can be pointed at a throwaway supervisord (or at a
@@ -344,6 +346,66 @@ _FAULT_ALREADY_STARTED = 60
 _FAULT_NOT_RUNNING = 70
 
 
+# ---------------------------------------------------------------- startup budget --
+#
+# How long a restart waits for a program to reach RUNNING. This used to be the
+# single `start_timeout: float = 90.0` default on `restart_process`, which no caller
+# overrode — so every program whose conf declares a longer boot was reported as a
+# FAILED restart while it was booting normally. `agent-llm-primary` (startsecs=900)
+# has been in that state for months, and #5227's move of `agent-llm-secondary` onto a
+# vLLM engine (startsecs=180) extended the defect to a second engine:
+# `app/routers/services.py` turns the timeout string into an HTTP 500 on Mission
+# Control's restart button, and `scripts/automod/promote.py::_restart_program` reads
+# it as a failed restart leg. Neither passes a timeout, and
+# `tests/test_supervisor_client.py` now refuses either ever doing so again.
+#
+# The deadline therefore comes from the conf, the same file supervisord reads, so
+# there is one number rather than two that can disagree. `app/harness/` already reads
+# conf.d this way for the same reason (`supply_chain_inventory.SCOPE_FILES`,
+# `service_control._LAUNCHERS`).
+
+#: The programs' own definitions, beside the `supervisord.conf` that includes them.
+#: Resolved from this module's location, so a round's worktree and the candidate venv
+#: read their own confs and not the live checkout's.
+_CONF_D = Path(__file__).resolve().parent.parent / "agent-services" / "supervisor" / "conf.d"
+
+#: Floor for a program whose conf sets no threshold, or none readable: the old
+#: hard-coded default, kept so an ordinary 5 s service still fails fast.
+DEFAULT_START_TIMEOUT_S = 90.0
+
+#: Added to a conf's `startsecs` before a wait is called a failure. The threshold is
+#: when supervisord calls the process RUNNING; a boot that lands *exactly* on it
+#: still needs a poll cycle to be observed, and `start_process(wait=False)` plus the
+#: stop leg's own SIGKILL path sit in front of this wait.
+STARTSECS_MARGIN_S = 60.0
+
+
+def conf_startsecs(name: str) -> float | None:
+    """The `startsecs` the program's own conf declares, or None if unreadable.
+
+    Read with `configparser` rather than a line regex, matching
+    `tests/test_supervisor_client.py`: a `;` comment beside the value is legal
+    supervisord and a regex sees it as the value. Returns None — not 0 — when the
+    conf, the key or the number is missing, so an unreadable conf falls back to
+    `DEFAULT_START_TIMEOUT_S` instead of collapsing the wait to nothing.
+    """
+    conf = _CONF_D / f"{name.split(':')[-1]}.conf"
+    try:
+        cp = configparser.ConfigParser(interpolation=None, inline_comment_prefixes=None)
+        cp.read(conf)
+        return float(cp[f"program:{conf.stem}"]["startsecs"])
+    except Exception:
+        return None
+
+
+def start_deadline(name: str) -> float:
+    """Seconds `restart_process` should wait for `name` to reach RUNNING."""
+    declared = conf_startsecs(name)
+    if declared is None:
+        return DEFAULT_START_TIMEOUT_S
+    return max(DEFAULT_START_TIMEOUT_S, declared + STARTSECS_MARGIN_S)
+
+
 def start_process(name: str, wait: bool = False) -> tuple[bool, str]:
     """Start a supervisord-managed process by name. Idempotent.
 
@@ -383,7 +445,7 @@ def restart_process(
     name: str,
     *,
     stop_timeout: float = 25.0,
-    start_timeout: float = 90.0,
+    start_timeout: float | None = None,
     poll_interval: float = 0.5,
 ) -> tuple[bool, str]:
     """Stop then start a process, polling rather than blocking on supervisord.
@@ -394,12 +456,22 @@ def restart_process(
     `getProcessInfo` instead, which is also how `agent-llm-primary.conf`
     advises handling its 300s `startsecs`.
 
+    `start_timeout=None` — what both shipped callers pass — takes the wait from
+    the program's own conf via `start_deadline()`. A fixed default here is the
+    bug #5227 is about: at 90 s, restarting either model engine reported
+    "did not reach RUNNING within 90.0s" over a boot that was proceeding, and
+    `app/routers/services.py` answers that with HTTP 500 while
+    `scripts/automod/promote.py` books a failed restart leg. Pass a number to
+    override the derivation.
+
     If the process has not reached a stopped state by `stop_timeout` we SIGKILL
     its pid directly — `lloyd-backend.conf` sets `stopwaitsecs=15`, so a hung
     shutdown is a real possibility and leaving it half-stopped would wedge the
     restart. Returns (ok, message).
     """
     qualified = qualify(name)
+    if start_timeout is None:
+        start_timeout = start_deadline(name)
 
     stop_process(name, wait=False)
     deadline = time.monotonic() + stop_timeout

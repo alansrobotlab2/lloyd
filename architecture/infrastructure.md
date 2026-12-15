@@ -382,12 +382,23 @@ supervisord marks a program RUNNING once `startsecs` elapses, and after that
 a death is an *unexpected exit* — which `autorestart=true` retries forever,
 never reaching FATAL. A threshold shorter than the real boot therefore turns
 a boot failure into a silent crash loop that looks RUNNING most times you
-sample it. Three programs are tiered against their own boots:
+sample it. Four programs are tiered against their own boots:
 
 - `agent-llm-primary` **900 s**. A warm boot is 240–265 s, but a venv change
   empties the torch.compile / Triton cache and the first boot after one took
   775 s to health (measured 2026-09-10). At 300 s supervisord would have
   called that a crash and torn down a healthy-but-slow engine three times.
+- `agent-llm-secondary` **180 s**. Its occupant has been a vLLM serve of a 35B
+  MoE checkpoint since 2026-12-08 and the threshold it came over with was
+  **5 s**, which is the price of a shell exec'ing a llama.cpp server. Four
+  boots measured 2026-12-08 → 2026-12-14 put the API server's first
+  `Available routes are` line 45, 66, 70 and 48 s after supervisord's own
+  spawn stamp — every one of them called RUNNING, up to 14× before it could
+  serve, which is the shape that makes a mid-load death sample as RUNNING
+  (#5227). The worst slot on this box to leave it on: `secondary_standby: true`
+  beside `secondary_enabled: false` means `_sync_llm_slots` boots this engine on
+  every backend start and no turn is ever routed to it, while
+  `app/llm_slots.py`'s rule is that a standby engine is watched like any other.
 - `lloyd-backend` **25 s**. It binds its socket well before the startup hooks
   finish — the autonomy ticker, the worker pool, the file watcher — so at 5 s
   a failure at t=8 s read as an unexpected exit.
@@ -395,17 +406,21 @@ sample it. Three programs are tiered against their own boots:
   unset (supervisord's default: 1 s) until an aggregator dying during import
   retried forever instead of parking in FATAL.
 
-Those three are the ones that were measured. The rest of the confs sit at small
+Those four are the ones that were measured. The rest of the confs sit at small
 values, two of them boot-sized anyway (`agent-djev` **180 s**, raised off 30 s
 after #1359, and `agent-tts-omni` **30 s** against the ~2.5 min boot its own
-program row records); `agent-llm-secondary` is still at **5 s** with
-`startretries=3` although its occupant has been a vLLM engine since 2026-12-08,
-which is the shape that makes a mid-load death sample as RUNNING — and the worst
-slot to leave it on, because `app/llm_slots.py`'s rule is that a standby engine
-is watched like any other while no turn ever waits on it. Filed as #5227.
+program row records — a trade that conf writes beside its number: the worker
+takes connection refusals while the two engines come up and drops them, so
+nothing hangs and a fast FATAL is worth more there than a long threshold).
 
 The cost is that `supervisorctl start` blocks for that long;
-`supervisor_client.restart_process()` polls instead of blocking.
+`supervisor_client.restart_process()` polls instead of blocking, and since
+#5227 takes its polling deadline from the program's own `startsecs`
+(`conf_startsecs()` plus `STARTSECS_MARGIN_S`) rather than the 90 s it used to
+hardcode. At 90 s a Mission Control restart of either engine answered `did not
+reach RUNNING within 90.0s` across a boot that was going fine, and the route
+turns that string into an HTTP 500 — the same message `scripts/automod/promote.py`
+would have read as a failed restart leg during a promotion.
 
 `stopasgroup`/`killasgroup` are set on `lloyd-backend` and `lloyd-mcp` (not
 the frontend), and are load-bearing for rollback rather than tidiness:
