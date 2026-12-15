@@ -27,13 +27,21 @@ by a named carve-out instead of by leaving turns unhooked at all:
 needs, and every *other* source — including the whole untrusted fleet, exactly as
 #3524 left it — is still refused them. What stayed open before #3949 was wider than the
 attended turn: `scheduled-task`, `autocode` and `autotriage` runs are unattended and
-outside the fleet, so they ran unhooked on this box. The arm decision still reads the
-turn's *source*, which only the two places that build a turn's options know —
-`workers/sources/_common.py` (in-process turns) and `app/routers/turn_options.py`
-(session-backed turns, which is where the live video turn's options are actually built).
-Both call `install_secret_read_deny`, both are pinned by a node in
-`tests/test_secret_read_deny.py`, and a guard widened at one of the two would not be
-widened.
+outside the fleet, so they ran unhooked on this box. The arm decision reads the turn's
+*source*, so the coverage invariant is a rule about call sites, not a count of them: the
+rail is installed by whatever builds a turn's hook registry, and today that is four
+builders — `app/routers/turn_options.py` (session-backed turns, where the live video
+turn's options are actually built) and `workers/sources/_common.py` (in-process worker
+slots), plus the two that assemble a registry of their own and arm it themselves:
+`app/autonomy.py` (`run_task`, the scheduled-task executor) and
+`agent_mcp/builtin_task.py` (a `task:` child's turn, built inside the aggregator
+process). Each calls `install_secret_read_deny` on its own registry, so widening the
+rule at one installer site does not reach the others: a builder that omits the call is
+unarmed, not covered by the four. Those two self-arming builders are the ones an
+operator adding a dispatch path forgets, which is how the rail sat armed on two of them
+while this paragraph claimed the set was closed — so the roster and this sentence are
+both re-derived from the tree by nodes in `tests/test_secret_read_deny.py` rather than
+re-typed.
 
 A carve-out is a scope decision and lives here, never in
 `app/harness/protected_paths.py::read_deny_reason`: that predicate is
@@ -56,9 +64,11 @@ Why this is not a row in `app/harness/guard_arm_matrix.py`, which is the questio
 `architecture/guard-coverage.md` asks of every guard on this box: that table is
 derived, not curated — a row is a `def` reachable from `app/harness/main.py::main`
 whose body names an installer, and the arms are read out of that body by `_arms_in`.
-There is no such `def` here, because the two arm points above are the only places
-that can see a turn's source, and the arm is per source rather than per role: the
-same process serves an attended chat turn and a digest turn and must not deny the
+There is no such `def` here, because no `def` reachable from `main` arms the rail: all
+four arm points — `app/routers/turn_options.py`, `workers/sources/_common.py`,
+`app/autonomy.py`, `agent_mcp/builtin_task.py` — build their own registry and read the
+turn's source in it, and the arm is per source rather than per role: the same process
+serves an attended chat turn and a digest turn and must not deny the
 first. That is `tool_filter`'s situation exactly, which the matrix's own `main`
 records as absent for the same reason, so the doc keeps saying four and the
 published roster keeps its four names.

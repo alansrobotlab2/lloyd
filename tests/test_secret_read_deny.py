@@ -1262,3 +1262,133 @@ def test_the_arm_roster_equals_the_derived_set_of_turn_builders():
     assert not (set(READ_DENY_ARM_POINTS) & (evals | {
         "scripts/autoresearch/bench_runner_sdk.py"})), (
         "a developer-launched runner joined the arm roster; this round's scope says no")
+
+
+# ── #5223: the module's OWN coverage claim is re-derived from the tree ────────
+#
+# The node above re-derives who arms the rail. It said nothing about what the module's
+# docstring claims, which is the sentence a reader adding a fifth dispatch path actually
+# consults — and that sentence named two of the four builders as a closed set, so the
+# hole #3949 closed was one comment away from reopening. These two nodes make the prose
+# a checked artifact: the expected set comes from `_arm_state()` every run.
+
+def _secret_read_deny_doc() -> tuple[str, list[str]]:
+    """The module docstring collapsed to single spaces, and its paragraphs likewise.
+
+    Collapsing is what makes the ban below able to fail. One of the phrases it bans was
+    written line-wrapped across a newline, so that phrase checked against the raw text
+    cannot match the defect it names: measured at base `fd382c972`, the raw docstring trips
+    only `two places` and `two arm points`, while the collapsed one trips all three. Same
+    reason the paragraphs come back collapsed: a path or a pinned phrase broken by a wrap
+    must not read as an absent claim, which would fail the naming loop for the wrong reason.
+    """
+    import ast
+
+    raw = ast.get_docstring(ast.parse(
+        (ROOT / "app" / "harness" / "secret_read_deny.py").read_text(encoding="utf-8")))
+    assert raw, "the module lost its docstring, so the arm claim has nowhere to live"
+    return " ".join(raw.split()), [" ".join(p.split()) for p in raw.split("\n\n")]
+
+
+def _paragraph_naming(paras: list[str], marker: str) -> str:
+    """The one paragraph naming `marker`, with the two ways it stops being one named.
+
+    Located uniquely rather than by `next()` on the first match. A first-match read grades
+    whichever paragraph happens to mention the token first and still looks green, so both
+    ways that stops identifying the invariant are asserted here: a reflow that puts a
+    blank line inside it (the claim splits across two paragraphs, and the per-file loop
+    below judges half of it), and an earlier paragraph that merely mentions the installer
+    or the matrix (the loop judges prose that was never the coverage claim).
+    """
+    hits = [p for p in paras if marker in p]
+    assert hits, f"no paragraph of the module docstring names {marker!r} any more"
+    assert len(hits) == 1, (
+        f"{len(hits)} paragraphs name {marker!r}, so which one carries the coverage claim "
+        f"is undetermined — either the invariant is split by a blank line or something "
+        f"else now mentions {marker!r} first")
+    return hits[0]
+
+
+def test_the_module_docstring_names_every_builder_that_arms_the_rail():
+    """The docstring's arm invariant must equal the armed set the tree derives.
+
+    Not a re-typed list: the subject is the `_arm_state()` result, so the paragraph cannot
+    be quietly behind the code again. A fifth production builder that arms the rail makes
+    `armed` grow and this node fail until the paragraph names it — the exact failure that
+    would have caught the two-site claim this file has been contradicting since #4726.
+
+    The equality runs both ways on purpose. Naming a builder the derivation puts in the
+    unarmed set is the same defect pointing the other way: it promises a turn coverage it
+    does not have, which is what a reader of a security rail must never be handed.
+
+    The three exact phrases pinned at the end are the shape of this clause that costs
+    something: they reject a synonymous rewording of a claim that would still be true. That
+    is the trade made deliberately, because the alternative is a pin that accepts any prose
+    and so pins nothing — a rewording has to be a conscious edit to this file, not a drift.
+    """
+    import re
+
+    doc, paras = _secret_read_deny_doc()
+
+    armed, unarmed, _shapes = _arm_state()
+    turn_builders = armed | unarmed
+    named = set(re.findall(r"[A-Za-z0-9_./-]+\.py", doc)) & turn_builders
+    assert named == armed, (
+        f"docstring names {sorted(named)} of the {len(armed)} turn builders that arm the "
+        f"rail — missing {sorted(armed - named)}, claimed-but-unarmed {sorted(named - armed)}")
+
+    # The paragraph carrying the invariant is the one naming the installer, and it must
+    # itself name every armed builder rather than lean on a pointer elsewhere in the doc.
+    arm_para = _paragraph_naming(paras, "install_secret_read_deny")
+    for rel in sorted(armed):
+        assert rel in arm_para, (
+            f"{rel} arms the rail in the tree; the arm paragraph does not name it")
+
+    # No closed-set inference survives in the docstring, over the collapsed text so a
+    # wrapped rewording is caught rather than skimmed. The old wording still appears in
+    # `architecture/harness.md`'s 2026-12-15 note, quoted as the defect and correctly so —
+    # this node reads the module docstring and nothing else.
+    for banned in ("two places", "two arm points", "would not be widened"):
+        assert banned not in doc, f"the two-site claim is back in the docstring: {banned!r}"
+
+    # And the inference a reader actually needs is said outright: the sites are separate,
+    # so arming one is not arming the rest.
+    assert "whatever builds a turn's hook registry" in arm_para, (
+        "the invariant has to be a rule about the call site, not a count of sites")
+    assert "does not reach the others" in arm_para, (
+        "the paragraph must state that widening one installer site leaves the other "
+        "builders unarmed — the reason a new dispatch path needs its own call")
+    assert "on its own registry" in arm_para, (
+        "the paragraph must say each builder arms its own registry, which is why the "
+        "sites do not inherit from each other")
+
+
+def test_the_matrix_paragraph_names_every_arm_point_it_stays_out_of():
+    """Why the guard is off the matrix roster is told about all four sites, not two.
+
+    `app/harness/guard_arm_matrix.py` derives a row from a `def` reachable from
+    `app/harness/main.py::main` and this guard contributes none, deliberately — the
+    exclusion is pinned by
+    `test_the_guard_is_deliberately_outside_the_arm_matrix_roster`. The paragraph that
+    explains the exclusion justified it by claiming two arm points were the only places
+    that could see a turn's source: false, and the sentence a future integrator would use
+    to decide the matrix is right to stay at four names. It now lists all four arm points,
+    derived here, and re-asserts the exclusion so the paragraph cannot drift into an
+    argument for a row that the derivation would then have to answer for.
+    """
+    from app.harness import guard_arm_matrix as m
+
+    _doc, paras = _secret_read_deny_doc()
+    para = _paragraph_naming(paras, "guard_arm_matrix")
+    assert "derived, not curated" in para, (
+        "the paragraph must keep saying the roster is derived, which is the whole reason "
+        "a per-source arm cannot be a row")
+
+    armed, _unarmed, _shapes = _arm_state()
+    for rel in sorted(armed):
+        assert rel in para, f"the matrix paragraph omits an arm point: {rel}"
+
+    # The exclusion itself, re-read from the live matrix rather than trusted from the
+    # paragraph above it.
+    assert "secret_read" not in m.GUARDS, sorted(m.GUARDS)
+    assert "install_secret_read_deny" not in str(m.GUARD_INSTALLERS), m.GUARD_INSTALLERS
