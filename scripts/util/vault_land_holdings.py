@@ -51,7 +51,7 @@ caller's raw `paths` argument and `land()` normalises separately.
 
 ## Interface
 
-    vault_land_holdings.py [--vault PATH] [--paths-stdin | --paths-file F | --path P]…
+    vault_land_holdings.py [--vault PATH] [--paths-stdin | --paths-file F | --path P]… [--index]
 
   * `--vault` names the vault root, for the one thing it needs it for: stripping an
     entry a marker recorded absolutely as `<vault>/memory/x.md`. Its default is the
@@ -74,6 +74,15 @@ caller's raw `paths` argument and `land()` normalises separately.
     an `unattributed dirty state:` path entry by the reader at the other end. The line
     says the bytes are untouched, because "left out of this commit" must never read as
     "deleted".
+  * `--index` switches the arm, not the source: a candidate counts only if the index ALSO
+    holds it (`index_paths` reads that itself, at answer time), and a hit is reported with
+    `refusal_line` — the `IN THIS COMMIT'S INDEX` sentence — instead of `report_line`'s
+    `LEFT DIRTY …` one, because the truth about that path is the opposite. Given `--index`
+    with NO candidate list, the index is the candidate list: that is how the wrapper asks
+    (#5230), so no caller has to read the index to ask the question and this module stays
+    the only reader of it in the lane. The wrapper's no-pathspec mode then refuses the
+    whole commit rather than leaving a path out; the countable `STAGED BY A LIVE LAND`
+    token is the wrapper's run line to carry, one per refusal whatever the paths.
   * exit 0 — it answered, whatever the answer was. Non-zero means it could not answer,
     and the wrapper then commits everything as it did before this rung existed: a
     snapshot door that fails closed would strand every nightly writer's state because
@@ -81,19 +90,30 @@ caller's raw `paths` argument and `land()` normalises separately.
 
 ## Not taken, deliberately
 
-The skip is at the `git add` step, and only in the no-pathspec mode. A path another
-writer had ALREADY staged is in the index, and unstaging it would reach into that
-writer's index — `land()` stages at its own `git add` and commits minutes later with a
-plain `git commit` that commits the index, so a `git reset` here would hand it a commit
-missing its own paths and a ledger row saying the opposite. And a caller that passed
-`-- <paths>` has claimed those paths as its own work, which is a different claim from
-the sweep's silent one; whether that door should consult markers too is the ruling
-#5202 leaves owed, not a change to make underneath it.
+Two things are still not taken, and one thing is stated wrongly by the paragraph this
+one replaces, so read it as amended rather than as #5202's text.
+
+**Not taken: unstaging.** The skip arm stays at the `git add` step. A path another
+writer had already put in the index is NOT taken out of it: `git reset`/`restore
+--staged` on somebody else's index entry would reach into their write and hand `land()`
+— which stages at its own `git add` and commits minutes later with a plain `git commit`
+over the index — a commit of its paths minus one and a ledger row saying the opposite.
+That false green is worse than the false refusal #5230 now makes, and the ruling that
+chose the refusal is recorded on that item, not re-litigated here. What #5230 changed is
+the OTHER half of what #5202's paragraph implied: the whole no-pathspec commit is now
+REFUSED while a live land owns anything the index holds, so the land's path is neither
+committed by the snapshot nor pulled out from under it.
+
+**Not taken: the pathspec arm.** A caller that passed `-- <paths>` has claimed those
+paths as its own work, which is a different claim from the sweep's silent one; whether
+that door should consult markers too is the ruling #5202 leaves owed and #5230's clause 4
+pins as unchanged behaviour, not a change to make underneath either item.
 """
 
 from __future__ import annotations
 
 import argparse
+import subprocess
 import sys
 from pathlib import Path
 
@@ -105,21 +125,34 @@ from app.data_root import vault_root  # noqa: E402  — the vault root, both ove
 from scripts.automod import state as S  # noqa: E402  — liveness lives there, see the rule
 
 
+def _stripped(path: str, vault: Path) -> str:
+    """A path in the one spelling this module compares on: vault root, `./` and any
+    leading `/` off, trailing `/` off, whitespace off.
+
+    One helper because two readers need the same reading. A marker entry is the
+    caller's raw `paths` argument — which `land()` normalises separately, so it can
+    arrive absolute, `./`-prefixed or as the vault root itself — and a candidate comes
+    from `git status` or `git diff --cached`, which are always vault-relative. The
+    index arm of #5230 compares an index path against a candidate, and a comparison
+    where only one side has its prefix stripped is a comparison that quietly never
+    matches, which in this module's case means a false "nothing held" answer.
+    """
+    path = path.strip()
+    root = f"{vault.resolve()}/"
+    if path.startswith(root):
+        path = path[len(root):]
+    while path.startswith("./"):
+        path = path[2:]
+    return path.lstrip("/").rstrip("/")
+
+
 def _entry_matches(entry: str, path: str, vault: Path) -> bool:
     """Does a marker entry name `path`, or the directory holding it?
 
     Exact, or under it with the slash boundary — the wrapper's `owns_one_of` rule, so
     the two ownership readings in this script cannot disagree about what `mem` covers.
     """
-    entry = entry.strip()
-    if not entry:
-        return False
-    root = f"{vault.resolve()}/"
-    if entry.startswith(root):
-        entry = entry[len(root):]
-    while entry.startswith("./"):
-        entry = entry[2:]
-    entry = entry.lstrip("/").rstrip("/")
+    entry = _stripped(entry, vault)
     if not entry:
         return False
     return path == entry or path.startswith(entry + "/")
@@ -140,16 +173,48 @@ def owner_label(rec: dict) -> str:
     return f"{who} (pid {', '.join(bits)})"
 
 
+def index_paths(vault: Path) -> list[str]:
+    """Paths the INDEX holds right now — the same read the wrapper makes at its own
+    #1070 disclosure (`git diff --cached --name-only -z`).
+
+    Empty on any failure, and that is the right answer here: an index this rung cannot
+    read must not be reported as holding a land's path, because holding is the answer
+    that REFUSES a commit. A door that cannot read fails open, which is the same rule
+    the wrapper applies to this rung's exit code.
+    """
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(vault), "diff", "--cached", "--name-only", "-z"],
+            capture_output=True, text=True, timeout=60)
+    except Exception:      # noqa: BLE001 — no answer is the fail-open answer
+        return []
+    if proc.returncode != 0:
+        return []
+    return [p for p in proc.stdout.split("\0") if p]
+
+
 def held_paths(candidates: list[str], vault: Path,
-               markers: list[dict] | None = None) -> list[tuple[str, str]]:
+               markers: list[dict] | None = None,
+               restrict_to: list[str] | None = None) -> list[tuple[str, str]]:
     """(path, owner) for every candidate a LIVE land names, candidates in order.
 
     `markers` is a seam for tests and for a caller that already paid for the liveness
     reads; by default they come from `S.live_vault_land_markers()`, which is the whole
     point of the module and so is never defaulted away.
+
+    `restrict_to` is the index's own list (`index_paths`). When it is given, a candidate
+    counts only if the index holds it too — #5230's question, "which of the paths THIS
+    commit is about to carry does a live land own". The rung reads the index itself
+    rather than trusting a list the caller read earlier: the wrapper's own `CHANGED`
+    read happens hundreds of lines before its `git commit`, which is exactly the gap
+    that made #5202's report line false about a staged path. Comparing here, at answer
+    time, is what makes the answer true of the index the commit will take.
     """
     if markers is None:
         markers = S.live_vault_land_markers()
+    if restrict_to is not None:
+        held = {_stripped(p, vault) for p in restrict_to}
+        candidates = [c for c in candidates if _stripped(c, vault) in held]
     named = [([str(p) for p in rec.get("paths") or []], owner_label(rec))
              for rec in markers]
     out: list[tuple[str, str]] = []
@@ -163,10 +228,43 @@ def held_paths(candidates: list[str], vault: Path,
 
 def report_line(path: str, owner: str) -> str:
     """The stderr line for one held path: column 0, the path, the owner, and the fact
-    that the file is untouched on disk."""
+    that the file is untouched on disk.
+
+    The sentence's middle clause is a claim about the INDEX, not a figure of speech —
+    it is true only of a path this sweep is declining to `git add`. A path another
+    writer had already staged is the opposite case and must get `refusal_line`
+    instead (#5230; #5202 had no other line to give it, and so told the land its path
+    was left dirty in the same run that committed it).
+    """
     return (f"vault-commit.sh: LEFT DIRTY {path} — held by a vault land in flight for "
             f"{owner}; not staged, so it stays dirty for that land (its bytes on disk "
             f"are untouched) (#5202)")
+
+
+def refusal_line(path: str, owner: str) -> str:
+    """The stderr line for one path the index already holds that a LIVE land owns.
+
+    Same shape as `report_line` -- column 0, the path, the owner, what will be done about
+    it -- with the middle clause reversed, because the state is the opposite: the sweep
+    is not declining to stage the file, it is declining to COMMIT a file another writer
+    had already staged, and it is doing so for the whole commit.
+
+    It carries NO token, and that is a measurement decision rather than a taste. The
+    owed-check counts the wrapper's `STAGED BY A LIVE LAND` run line against
+    `vault_land ok:false` "nothing to commit on those paths" rows to tell a sub-second
+    staging collision from a stall that is freezing snapshots, so ONE token per REFUSAL
+    is what makes that count a count of events: a land holding three paths is one
+    collision, and a token on each path line would triple the very rate being judged.
+    The token is also deliberately not a substring of the `LEFT DIRTY` sentence above —
+    the two arms report different actions on different sets of paths, and a count that
+    silently includes both answers a question nobody asked.
+    """
+    return (f"vault-commit.sh: IN THIS COMMIT'S INDEX {path} -- belongs to the vault "
+            f"land in flight for {owner}; it stays staged and untouched, and the "
+            f"snapshot commit is refused outright for the whole tree: nothing is "
+            f"committed and nothing is unstaged, because an entry this writer did not "
+            f"stage is not its to take, and resetting it would hand the land a commit "
+            f"of its own paths minus one (#5230, the window #5202 named and left open)")
 
 
 def _candidates(args: argparse.Namespace) -> list[str]:
@@ -191,11 +289,27 @@ def main(argv: list[str] | None = None) -> int:
     src.add_argument("--paths-file", help="file of candidate paths, one per line")
     src.add_argument("--paths-stdin", action="store_true",
                      help="read candidate paths, one per line, from stdin")
+    ap.add_argument("--index", action="store_true",
+                    help="keep only candidates the index currently holds, and report a "
+                         "hit as a REFUSED COMMIT rather than as a path left out "
+                         "(#5230: the no-pathspec snapshot arm)")
     args = ap.parse_args(argv)
 
     vault = Path(args.vault) if args.vault else vault_root()
-    for path, owner in held_paths(_candidates(args), vault):
-        print(report_line(path, owner), file=sys.stderr, flush=True)
+    # Which line a hit earns is the two arms' whole difference: an answer about paths the
+    # sweep will decline to stage, and an answer about paths the commit is already
+    # carrying. `held_paths` stays the single liveness rule for both.
+    line = refusal_line if args.index else report_line
+    index = index_paths(vault) if args.index else None
+    candidates = _candidates(args)
+    if args.index and not candidates:
+        # `--index` with no candidate list is the wrapper's question: "what does the index
+        # hold that a land owns?" The index is then BOTH sides of the intersection, so the
+        # caller never has to read the index to ask — which is what keeps this module the
+        # only place in the lane that measures it.
+        candidates = list(index or [])
+    for path, owner in held_paths(candidates, vault, restrict_to=index):
+        print(line(path, owner), file=sys.stderr, flush=True)
         print(path, flush=True)
     return 0
 

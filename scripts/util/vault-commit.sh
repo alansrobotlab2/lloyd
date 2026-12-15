@@ -263,7 +263,12 @@ fi
 
 TMP_CHANGED="$(mktemp)"
 TMP_STAGED="$(mktemp)"
-trap 'rm -f "$TMP_CHANGED" "$TMP_STAGED"' EXIT
+# #5230: the rung's answer about the index, and that answer's stderr, kept separate so the
+# fail-open arm can relay what the rung actually said instead of swallowing it. This shell
+# holds no copy of the index — the rung reads it (see the #5a section).
+TMP_LANDSTAGED="$(mktemp)"
+TMP_LANDSTAGEDERR="$(mktemp)"
+trap 'rm -f "$TMP_CHANGED" "$TMP_STAGED" "$TMP_LANDSTAGED" "$TMP_LANDSTAGEDERR"' EXIT
 
 # Which paths hold a change? Ask `git status`, not `git add`: `git add -A -- p`
 # dies with "fatal: pathspec 'p' did not match any files" whenever p is clean or
@@ -315,7 +320,89 @@ for record in ${RECORDS[@]+"${RECORDS[@]}"}; do
     fi
 done
 
-# 5a. #5202: a vault land in flight owns the paths its marker names.
+# 5a. #5230: a path the INDEX already holds, owned by a land in flight, refuses the
+# whole snapshot commit.
+#
+# #5202 filtered `CHANGED` and so covered only paths the sweep was about to stage. A path
+# the land had ALREADY staged is in the index, and `git commit` below takes the whole
+# index, so the snapshot still carried it: measured at triage, a fixture run exited 0 and
+# created a commit holding the land's staged path with `git status` empty afterwards — the
+# land's own commit step then finds a clean tree and self-refuses, the #4734 shape — and
+# the same stderr swore that path was "not staged, so it stays dirty for that land". False
+# authorship over a path a live writer had claimed, a land stranded mid-write, and a run
+# record quoting a sentence that was untrue the moment it was written.
+#
+# The lever is refusing, not repairing. `git reset`/`restore --staged` on that entry would
+# hand the land a commit of its own paths minus one — a false green, worse than this false
+# refusal — and committing only the paths that are NOT the land's is the same
+# unattributed-authorship claim #1070 was written to stop. So nothing is committed, nothing
+# is unstaged, the other dirt stays dirty and VISIBLE for the next cycle, and the land's
+# path stays exactly as it left it.
+#
+# Three properties the owed-check depends on:
+#   * Liveness is not reimplemented here. The candidate list goes to
+#     `scripts/util/vault_land_holdings.py` — the same rung, the same stdin door, the same
+#     `scripts.automod.state.live_vault_land_markers` the land's own retry refusal reads —
+#     and `--index` is what switches the arm: the rung intersects the candidates with
+#     `index_paths()` at answer time and prints its `IN THIS COMMIT'S INDEX` sentence
+#     instead of `report_line`'s. This shell reads the answer and judges no pid.
+#   * What it asks about is the index AS THIS PROCESS FOUND IT, which is why it sits HERE,
+#     ahead of the `git add` further down: asking afterwards would find this snapshot's own
+#     freshly-staged copies and refuse every unattributed sweep forever — the failure mode
+#     the #5202 arm below exists to avoid. The rung is the only reader of the index in this
+#     file apart from the #1070 readback: a shell-side read here would be a second
+#     measurement of it, and the two sibling rung tests below order themselves by that
+#     readback's literal.
+#   * The exit is 0, deliberately. A non-zero exit over a sub-second staging collision
+#     would kill a nightly job that has nothing to do with the collision, and the dirt it
+#     was going to record is still there for the next cycle. What must NOT be printed is
+#     the clean-tree sentence: this tree is not clean, and a run record that says it is
+#     would be the third false statement in one run.
+STAGED_LAND_HELD=()
+if [ ${#PATHSPEC[@]} -eq 0 ]; then
+    LAND_RUNG="$SCRIPT_DIR/vault_land_holdings.py"
+    STAGED_LAND_ARM_OK=1
+    if [ ! -f "$LAND_RUNG" ]; then
+        echo "vault-commit.sh: in-flight vault-land (INDEX arm) CHECK SKIPPED (missing $LAND_RUNG)" >&2
+        STAGED_LAND_ARM_OK=0
+    elif [ -z "$PY" ]; then
+        echo "vault-commit.sh: in-flight vault-land (INDEX arm) CHECK SKIPPED (no python interpreter)" >&2
+        STAGED_LAND_ARM_OK=0
+    else
+        # No candidate list and no stdin: `--index` means "answer about every entry the
+        # index holds right now", so the index is measured once, in the rung.
+        set +e
+        "$PY" "$LAND_RUNG" --vault "$VAULT" --index </dev/null \
+            > "$TMP_LANDSTAGED" 2> "$TMP_LANDSTAGEDERR"
+        LAND_RC=$?
+        set -e
+        mapfile -t STAGED_LAND_HELD < "$TMP_LANDSTAGED"
+        if [ "$LAND_RC" -gt 0 ]; then
+            # The other arm's reading, applied to the index: an empty answer where the
+            # index does hold land paths is indistinguishable from "no collision", and
+            # trusting it would refuse every snapshot forever on a transient import
+            # error. Commit, and say loudly that the index went unchecked.
+            cat "$TMP_LANDSTAGEDERR" >&2
+            echo "vault-commit.sh: in-flight vault-land (INDEX arm) CHECK FAILED (exit $LAND_RC); committing an index it could not check" >&2
+            STAGED_LAND_ARM_OK=0
+        elif [ ${#STAGED_LAND_HELD[@]} -gt 0 ]; then
+            # The rung's own lines carry the path and its owner, which is what lets the
+            # owed-check join this run to the land's failed row (that row names a PATH).
+            # Relay them verbatim: re-saying them here would be a second rule about the
+            # same path. This shell adds only the run line below.
+            cat "$TMP_LANDSTAGEDERR" >&2
+            # One countable event per refusal: this line is the only place the token
+            # appears, so it is what the owed-check counts.
+            echo "vault-commit.sh: STAGED BY A LIVE LAND — committing NOTHING: ${#STAGED_LAND_HELD[@]} path(s) the index holds belong to a vault land in flight, each named above; they stay staged and untouched, and every other dirty path stays dirty for the next cycle (#5230)" >&2
+            exit 0
+        fi
+        if [ "$STAGED_LAND_ARM_OK" -eq 0 ]; then
+            echo "vault-commit.sh: in-flight vault-land (INDEX arm) CHECK FAILED: the commit went ahead without checking the index against the lands in flight, so a land may find its paths committed under this message; if it does, read this commit's body for the foreign paths rather than assuming your write was lost (#5230)" >&2
+        fi
+    fi
+fi
+
+# 5a-bis. #5202: a vault land in flight owns the paths its marker names.
 #
 # `automod_vault_land` writes its vault files, then spends minutes in validation, the
 # second reader's review and the code-agreement probe, and only then stages and commits.
@@ -342,12 +429,17 @@ done
 # leaves its marker behind on purpose), so a skip keyed on existence would freeze the
 # nightly snapshot on unowned paths forever.
 #
-# Two things this does NOT do, both stated in the rung's docstring: it never unstages a
-# held path another writer had already put in the index (`land()` stages and then
-# commits with a plain `git commit`, so a `git reset` here would hand it a commit
-# missing its own paths and a row saying the opposite), and it does not fire when a
-# pathspec was passed — a caller that named its paths made an explicit claim, and
-# silently dropping one of them would leave a job's own write uncommitted in silence.
+# Two things THIS ARM does not do, both stated in the rung's docstring. It never
+# UNSTAGES a held path another writer had already put in the index (`land()` stages and
+# then commits with a plain `git commit`, so a `git reset` here would hand it a commit
+# missing its own paths and a row saying the opposite) — that case is met by the block
+# ABOVE, which refuses the whole commit instead of pulling the entry out (#5230), so the
+# path is neither committed by this snapshot nor taken away from the land. And this arm
+# does not fire when a pathspec was passed: a caller that named its paths made an
+# explicit claim, and silently dropping one of them would leave a job's own write
+# uncommitted in silence. #5230's refusal is in the same mode only, for the same reason;
+# whether the pathspec door should consult markers at all stays the ruling #5202 left
+# owed, and clause 4 of #5230 pins today's behaviour as unchanged.
 HELD=()
 if [ ${#PATHSPEC[@]} -eq 0 ] && [ ${#CHANGED[@]} -gt 0 ]; then
     LAND_RUNG="$SCRIPT_DIR/vault_land_holdings.py"

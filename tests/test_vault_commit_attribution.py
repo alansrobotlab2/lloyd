@@ -2111,12 +2111,15 @@ def test_a_path_scoped_commit_still_takes_a_path_a_live_land_names(vault_repo):
 RUNG = REPO_ROOT / "scripts" / "util" / "vault_land_holdings.py"
 
 
-def _run_rung(repo: Path, candidates: list[str], *, vault_flag: bool = True,
-              job_label: str = "") -> subprocess.CompletedProcess:
+def _run_rung(repo: Path, candidates: list[str] | None, *, vault_flag: bool = True,
+              job_label: str = "", index: bool = False) -> subprocess.CompletedProcess:
     """Spawn the rung the way the wrapper does: paths on stdin, answer on stdout.
 
     `vault_flag=False` leaves out `--vault`, which is the hand-run case and the only
-    way to exercise the resolver default. `job_label` only decorates the failure text.
+    way to exercise the resolver default. `index=True` adds `--index`, the #5230 arm that
+    counts a candidate only if the index holds it. `candidates=None` leaves out the stdin
+    seam entirely — the wrapper's own shape, where `--index` is asked about the whole
+    index and nothing is piped in. `job_label` only decorates the failure text.
     """
     env = {"PATH": "/usr/bin:/bin:/usr/local/bin", "LLOYD_PYTHON": sys.executable,
            "LLOYD_AUTOMOD_STATE": str(_state_dir(repo)),
@@ -2124,8 +2127,13 @@ def _run_rung(repo: Path, candidates: list[str], *, vault_flag: bool = True,
     argv = [sys.executable, str(RUNG)]
     if vault_flag:
         argv += ["--vault", str(repo)]
-    argv.append("--paths-stdin")
-    proc = subprocess.run(argv, input="\n".join(candidates) + "\n",
+    stdin = ""
+    if candidates is not None:
+        argv.append("--paths-stdin")
+        stdin = "\n".join(candidates) + "\n"
+    if index:
+        argv.append("--index")
+    proc = subprocess.run(argv, input=stdin,
                           capture_output=True, text=True, timeout=120, env=env)
     assert proc.returncode == 0, f"{job_label}: rung exit {proc.returncode}: {proc.stderr}"
     return proc
@@ -2202,3 +2210,320 @@ def test_a_broken_land_rung_fails_open_and_says_so_instead_of_stranding_the_comm
                                          "memory/held-and-swept.md"], _body(vault_repo)
     assert LEFT_DIRTY not in proc.stderr, (
         f"a rung that never answered must not report holdings: {proc.stderr}")
+
+
+# ---------------------------------------------------------------------------
+# #5230: #5202's door reads `git status`, which is the WORKTREE. A land path that
+# another process had ALREADY staged is in the index, and the wrapper's commit takes
+# the index — so the snapshot committed it anyway, left `git status` empty, and told
+# the land in the same breath that its path had been "left dirty". Reproduced at this
+# round's base with the triage fixture: exit 0, one commit carrying the land's staged
+# path plus an unrelated dirty path, and an empty status afterwards — which is the
+# land's own commit step arriving to find nothing to commit (the #4734 shape). The
+# five nodes below run that fixture against the wrapper: a live marker, the path
+# staged before the run, unrelated dirt in the same tree.
+# ---------------------------------------------------------------------------
+
+#: The token a refusal is counted by. Asserted as a literal, like `UNATTRIBUTED` and
+#: `LEFT_DIRTY`, because the owed-check greps run records for exactly this string to
+#: tell a sub-second staging collision from a stall that is freezing snapshots.
+STAGED_BY_A_LIVE_LAND = "STAGED BY A LIVE LAND"
+
+#: #5202's sentence, and the reason it cannot be reused here: its middle clause claims
+#: the path is NOT staged. For the path this arm refuses, that clause is false.
+NOT_STAGED_CLAIM = "not staged, so it stays dirty for that land"
+
+
+def _stage(repo: Path, *paths: str) -> None:
+    """Put paths in the INDEX, which is what the wrapper's commit actually reads.
+
+    `git add`, never `git update-index --assume-unchanged` or a hand-built index: the
+    defect is about a real staging race between two processes, and only the real
+    command makes the entry the kind `git diff --cached` names and `git commit` takes.
+    """
+    _git(repo, "add", "--", *paths)
+
+
+def _staged(repo: Path) -> list[str]:
+    """Paths the INDEX holds, which is what `git commit` with no pathspec would take.
+
+    Separate from `_dirty_paths` on purpose: that one answers "what is uncommitted",
+    which is true of a path whether it is staged or only worktree-dirty. The claim
+    under test here is specifically about the index, because the index is what the
+    snapshot commit reads.
+    """
+    return _git(repo, "diff", "--cached", "--name-only").stdout.split()
+
+
+def test_a_staged_path_of_a_live_land_refuses_the_whole_snapshot_commit(vault_repo):
+    """Clause 1: the commit is refused outright — no commit at all, the land's path
+    still staged, and the rest of the tree left dirty rather than half-committed.
+
+    Refusing the whole thing is the ruling, not a shortcut: unstaging the land's entry
+    (`git reset`/`restore --staged`) would hand the land a commit of its own paths
+    minus one, and committing only the paths that are not the land's is the same
+    unattributed-authorship claim #1070 exists to stop.
+    """
+    _write(vault_repo, "skills/in-flight/SKILL.md")
+    _write(vault_repo, "memory/unrelated.md")
+    _stage(vault_repo, "skills/in-flight/SKILL.md")
+    _land_marker(vault_repo, ["skills/in-flight/SKILL.md"], item_id=5199)
+    before = _head(vault_repo)
+    proc = _run_wrapper(vault_repo,
+                        "skills-mgmt: pre-run snapshot (unattributed dirty state)")
+    assert proc.returncode == 0, proc.stderr
+    assert _head(vault_repo) == before, (
+        f"a live land's staged path was committed after all: HEAD moved "
+        f"{before[:8]} -> {_head(vault_repo)[:8]}")
+    assert "skills/in-flight/SKILL.md" in _staged(vault_repo), (
+        "the land's path is no longer staged — this wrapper reached into another "
+        "writer's index, the one thing the ruling forbids")
+    # Both paths are still uncommitted, and the land's is still STAGED (asserted
+    # above): nothing was swallowed and nothing was taken back. Sorted, because this
+    # claim is about WHICH paths survive, not about the order `git status` prints them
+    # in. At the round's base this list was empty — an empty status is the signal that
+    # the snapshot ate the land's write.
+    assert sorted(_dirty_paths(vault_repo)) == ["memory/unrelated.md",
+                                                "skills/in-flight/SKILL.md"], (
+        f"the tree should still show both paths as uncommitted: "
+        f"{_dirty_paths(vault_repo)}")
+
+
+def test_the_refusal_names_the_owner_and_the_token_and_never_the_sweep_s_lie(vault_repo):
+    """Clause 2: one owner line per staged land-owned path, exactly ONE line carrying the
+    token, and NOT #5202's sentence -- whose "not staged" clause is the exact opposite of
+    the state this arm is refusing because of.
+
+    The token count is the load-bearing assertion for the owed-check: it counts refusal
+    EVENTS by counting the token, so the token appears exactly once per refusal run
+    however many paths the refusal covers. A land holding two paths is one collision, not
+    two, and a rate computed over path lines would overstate the very quantity the ruling
+    is about -- whether this is the expected sub-second staging race or something stalling
+    snapshots every night. The token therefore rides the wrapper's run line; the rung's
+    per-path lines carry the path and the owner, which is what the owed-check needs in
+    order to join this run to the land's own `vault_land ok:false` row (that row names a
+    PATH, not a count).
+    """
+    _write(vault_repo, "skills/in-flight/SKILL.md")
+    _write(vault_repo, "memory/second-held.md")
+    _stage(vault_repo, "skills/in-flight/SKILL.md", "memory/second-held.md")
+    _land_marker(vault_repo, ["skills/in-flight/SKILL.md", "memory/second-held.md"],
+                 item_id=5199)
+    proc = _run_wrapper(vault_repo,
+                        "skills-mgmt: pre-run snapshot (unattributed dirty state)")
+    token_lines = [ln for ln in proc.stderr.splitlines() if STAGED_BY_A_LIVE_LAND in ln]
+    assert len(token_lines) == 1, (
+        f"the token belongs on exactly one line per refusal, got {len(token_lines)}: "
+        f"{proc.stderr}")
+    owner_lines = [ln for ln in proc.stderr.splitlines()
+                   if "5199" in ln and ln.startswith("vault-commit.sh:")]
+    assert len(owner_lines) == 2, (
+        f"one owner line per staged land-owned path, so the owed-check can name which "
+        f"paths the land lost: {proc.stderr}")
+    for path in ("skills/in-flight/SKILL.md", "memory/second-held.md"):
+        assert any(path in ln for ln in owner_lines), (
+            f"no stderr line names {path}, so this refusal cannot be matched to the "
+            f"land's own failed row: {proc.stderr}")
+    assert LEFT_DIRTY not in proc.stderr, (
+        "#5202's sentence asserts 'not staged, so it stays dirty for that land', which "
+        f"is false of a path the index holds: {proc.stderr}")
+
+
+def test_an_item_less_land_s_refusal_names_the_session_instead(vault_repo):
+    """Clause 2's other half: a land started for an ongoing session has no item id, and
+    the line has to name the thing that does — the same fallback #5202's door uses,
+    reached through the rung's single owner-label rule rather than a second one here.
+    """
+    _write(vault_repo, "skills/in-flight/SKILL.md")
+    _stage(vault_repo, "skills/in-flight/SKILL.md")
+    _land_marker(vault_repo, ["skills/in-flight/SKILL.md"], session_id="sess-77")
+    proc = _run_wrapper(vault_repo,
+                        "skills-mgmt: pre-run snapshot (unattributed dirty state)")
+    assert STAGED_BY_A_LIVE_LAND in proc.stderr, proc.stderr
+    assert any("skills/in-flight/SKILL.md" in ln and "sess-77" in ln
+               for ln in proc.stderr.splitlines()), proc.stderr
+
+
+def test_the_refusal_exits_zero_and_claims_neither_a_clean_tree_nor_a_sha(vault_repo):
+    """Clause 3: exit 0, because a sub-second staging collision must not kill a whole
+    nightly job — and therefore the refusal must not borrow any of the three
+    nothing-happened spellings a later reader would take for "the tree was clean".
+
+    The sha assertion is written as "no 40-hex token anywhere", not "not `before`",
+    because the latter held at this round's base: the base run moves HEAD, so the sha it
+    prints is a NEW one and comparing against the standing sha finds nothing. Measured on
+    the A/B fixture, the base run prints `PRE_COMMIT_SHA=<40 hex>` and then names the
+    commit it just created by sha in the loaded-memory post-flight line, so this form
+    fails there and passes here, where the refusal returns before either line. The
+    HEAD check rides along for the same reason: at base HEAD moves.
+    """
+    _write(vault_repo, "skills/in-flight/SKILL.md")
+    _write(vault_repo, "memory/unrelated.md")
+    _stage(vault_repo, "skills/in-flight/SKILL.md")
+    _land_marker(vault_repo, ["skills/in-flight/SKILL.md"], item_id=5199)
+    before = _head(vault_repo)
+    proc = _run_wrapper(vault_repo,
+                        "skills-mgmt: pre-run snapshot (unattributed dirty state)")
+    assert proc.returncode == 0, (
+        f"a refusal has to be survivable for the job: exit {proc.returncode} on "
+        f"{proc.stderr}")
+    assert "nothing to commit (clean tree on main)" not in proc.stderr, proc.stderr
+    assert before not in proc.stderr, (
+        "the refusal printed the standing sha, which a reader of a run record reads "
+        f"as a commit landing on it: {proc.stderr}")
+    shas = re.findall(r"\b[0-9a-f]{40}\b", proc.stderr)
+    assert not shas, (
+        f"a run record that carries a sha reads as a commit having landed, which is the "
+        f"opposite of this refusal: {shas} in {proc.stderr}")
+    assert _head(vault_repo) == before, (
+        f"HEAD moved on a refusal: {before[:8]} -> {_head(vault_repo)[:8]}")
+
+
+def test_a_dead_marker_s_staged_path_is_committed_exactly_as_it_was(vault_repo):
+    """Clause 4, first arm: a marker whose pid is gone is not a land in flight, so the
+    staged path rides into the snapshot as it does today and no token is printed.
+
+    Dead markers are the common case on a real box — 5 of the 5 on disk at #5202's
+    triage were dead — so an over-broad refusal would freeze every nightly snapshot.
+    """
+    _write(vault_repo, "skills/in-flight/SKILL.md")
+    _write(vault_repo, "memory/unrelated.md")
+    _stage(vault_repo, "skills/in-flight/SKILL.md")
+    _land_marker(vault_repo, ["skills/in-flight/SKILL.md"], item_id=5199,
+                 pid=_dead_pid())
+    proc = _run_wrapper(vault_repo,
+                        "skills-mgmt: pre-run snapshot (unattributed dirty state)")
+    assert proc.returncode == 0, proc.stderr
+    assert _commit_paths(vault_repo) == ["memory/unrelated.md",
+                                         "skills/in-flight/SKILL.md"], _body(vault_repo)
+    assert STAGED_BY_A_LIVE_LAND not in proc.stderr, proc.stderr
+
+
+def test_a_pathspec_run_takes_a_staged_path_a_live_land_names_as_it_always_did(
+        vault_repo):
+    """Clause 4, second arm: the caller that passed ` -- <paths>` claimed those paths as
+    its own work, and #5202 left it owed whether that door should consult markers at
+    all. #5230's clause 4 pins that answer as unchanged, so this is the behaviour that
+    must survive — including the land's path, staged and already in the index.
+    """
+    _write(vault_repo, "skills/in-flight/SKILL.md")
+    _stage(vault_repo, "skills/in-flight/SKILL.md")
+    _land_marker(vault_repo, ["skills/in-flight/SKILL.md"], item_id=5199)
+    proc = _run_wrapper(vault_repo, "skills-mgmt: land my own segment",
+                        paths=["skills/in-flight/SKILL.md"])
+    assert proc.returncode == 0, proc.stderr
+    assert _commit_paths(vault_repo) == ["skills/in-flight/SKILL.md"], _body(vault_repo)
+    assert STAGED_BY_A_LIVE_LAND not in proc.stderr, proc.stderr
+
+
+def test_a_broken_index_rung_commits_the_index_it_could_not_clear_and_exits_zero(
+        vault_repo, tmp_path):
+    """Clause 5: fail-open, in the one direction that cannot be a lie about ownership.
+
+    A rung that exits non-zero has not ANSWERED — its contract is to exit 0 whatever the
+    answer — so "no holdings" is not available as a fallback: the alternative to
+    trusting it is refusing every snapshot forever on a transient import error. The
+    commit therefore goes ahead with everything the index holds, and the CHECK FAILED
+    line says which arm broke.
+    """
+    shim = tmp_path / "python-shim.sh"
+    shim.write_text("#!/bin/sh\n"
+                    "case \"$*\" in\n"
+                    "  *vault_land_holdings.py*--index*) exit 7 ;;\n"
+                    "esac\n"
+                    f"exec {sys.executable} \"$@\"\n", encoding="utf-8")
+    shim.chmod(0o755)
+    _write(vault_repo, "skills/in-flight/SKILL.md")
+    _write(vault_repo, "memory/unrelated.md")
+    _stage(vault_repo, "skills/in-flight/SKILL.md")
+    _land_marker(vault_repo, ["skills/in-flight/SKILL.md"], item_id=5199)
+    env = _env(vault_repo)
+    env["LLOYD_PYTHON"] = str(shim)
+    proc = subprocess.run(["bash", str(WRAPPER),
+                           "skills-mgmt: pre-run snapshot (unattributed dirty state)"],
+                          capture_output=True, text=True, timeout=120,
+                          cwd=str(vault_repo), env=env)
+    assert proc.returncode == 0, proc.stderr
+    assert "CHECK FAILED" in proc.stderr, proc.stderr
+    assert STAGED_BY_A_LIVE_LAND not in proc.stderr, (
+        f"a rung that never answered cannot have found a land: {proc.stderr}")
+    assert _commit_paths(vault_repo) == ["memory/unrelated.md",
+                                         "skills/in-flight/SKILL.md"], _body(vault_repo)
+
+
+def test_the_index_arm_trusts_the_rung_and_a_stale_pid_claim_changes_nothing(
+        vault_repo):
+    """Clause 5's first half, measured through the seam rather than off the file's text.
+
+    A marker whose `pid` names a process that is ALIVE, stamped well after that pid's
+    recorded start, is dead by the rule in `scripts.automod.state` — a live pid is not
+    the same process, which is #4941's shape. A shell arm that guessed at liveness from
+    the pid alone would call that LIVE and refuse the commit. So the assertion is the
+    outcome the rung's answer makes possible, not a reading of the wrapper's prose: the
+    snapshot commits, and no token appears.
+    """
+    _write(vault_repo, "skills/in-flight/SKILL.md")
+    _write(vault_repo, "memory/unrelated.md")
+    _stage(vault_repo, "skills/in-flight/SKILL.md")
+    # A pid that answers to a live process RIGHT NOW and did not exist an hour ago:
+    # exactly a recycled pid, which is the second dead arm clause 4 names. Spawned
+    # rather than guessed at, because a made-up number is only the FIRST dead arm.
+    held_open = subprocess.Popen(["sleep", "120"])
+    try:
+        _land_marker(vault_repo, ["skills/in-flight/SKILL.md"], item_id=5199,
+                     pid=held_open.pid, started_at=time.time() - 3600.0)
+        proc = _run_wrapper(
+            vault_repo, "skills-mgmt: pre-run snapshot (unattributed dirty state)")
+    finally:
+        held_open.terminate()
+        held_open.wait(timeout=10)
+    assert proc.returncode == 0, proc.stderr
+    assert STAGED_BY_A_LIVE_LAND not in proc.stderr, (
+        f"a marker the shared rule calls dead was refused over: {proc.stderr}")
+    assert _commit_paths(vault_repo) == ["memory/unrelated.md",
+                                         "skills/in-flight/SKILL.md"], _body(vault_repo)
+
+
+def test_the_rung_s_index_arm_answers_only_for_paths_the_index_actually_holds(vault_repo):
+    """The seam itself, across the process boundary the wrapper crosses: the same two
+    candidate lines, one live marker, and an index holding only one of them — so the
+    sweep arm reports both and the index arm reports only the staged one.
+
+    Asserted through the rung's own door because the wrapper is not its only caller and
+    because the wrapper cannot be asked twice for one run: this is the node that says
+    which of the two lists is the gate, and which is only the question.
+    """
+    _write(vault_repo, "skills/in-flight/SKILL.md")
+    _write(vault_repo, "memory/other.md")
+    _stage(vault_repo, "skills/in-flight/SKILL.md")
+    _land_marker(vault_repo, ["skills/in-flight/SKILL.md", "memory/other.md"],
+                 item_id=5199)
+    candidates = ["skills/in-flight/SKILL.md", "memory/other.md"]
+    sweep = _run_rung(vault_repo, candidates, job_label="sweep arm")
+    assert sweep.stdout.split() == candidates, sweep.stdout
+    assert LEFT_DIRTY in sweep.stderr and STAGED_BY_A_LIVE_LAND not in sweep.stderr, (
+        sweep.stderr)
+    index = _run_rung(vault_repo, candidates, job_label="index arm", index=True)
+    assert index.stdout.split() == ["skills/in-flight/SKILL.md"], index.stdout
+    # And the way the wrapper actually asks it: `--index` with NO candidate list, where
+    # the index is both sides of the intersection. Pinned separately because it is a
+    # different call — a rung that only answers a caller-supplied list would report "no
+    # collision" for every real snapshot, which is the silent direction of failure.
+    whole = _run_rung(vault_repo, None, job_label="whole-index ask", index=True)
+    assert whole.stdout.split() == ["skills/in-flight/SKILL.md"], whole.stdout
+    assert whole.stdout.split() == index.stdout.split(), (
+        "the whole-index ask and the caller's list disagree about what the index holds")
+    assert "IN THIS COMMIT'S INDEX" in index.stderr, index.stderr
+    assert "5199" in index.stderr, (
+        f"the index arm's line must name the owner, since it is the only record of "
+        f"which paths the refusal was about: {index.stderr}")
+    # The token is the wrapper's run line, not the rung's per-path line: one refusal is
+    # one counted event however many paths it covers, so the rung reporting two paths
+    # must not emit two tokens for the owed-check to divide by.
+    assert STAGED_BY_A_LIVE_LAND not in index.stderr, (
+        f"the rung grew its own token line, so a refusal over "
+        f"{len(index.stdout.split())} path(s) would count as "
+        f"{len(index.stdout.split())} events: {index.stderr}")
+    assert NOT_STAGED_CLAIM not in index.stderr, (
+        f"the index arm reused #5202's sentence, which claims the path is not staged: "
+        f"{index.stderr}")
