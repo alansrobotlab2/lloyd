@@ -45,6 +45,17 @@ Rules that are not obvious
   "cached": the first thing `claim()` does after the scope check is a frozenset
   membership test, and classification comes from `agent_mcp.annotations`, the
   same table plan mode and the UI badges read.
+* **Classification is by name, and by argument where the name lies** (#5220).
+  `vault_write` is badged idempotent because setting a file to the same bytes
+  twice changes it once — but `mode: "append"` ADDS them, so the second attempt
+  of a requeued item wrote its section twice, and the badge meant no row was ever
+  written to catch it. `claim` therefore hands `arguments` to
+  `annotations.side_effecting`, which escalates only the modes named in
+  `annotations.NON_IDEMPOTENT_ARGS`; an overwrite still answers "not ledgered",
+  which is the row #544 protects. Note what this does NOT reach: a caller that
+  invokes the handler in-process never passes `claim` (its only live call site is
+  `agent_mcp/main.py::call_tool`), so an in-process appender needs a key of its
+  own.
 * **Failure is fail-open.** If the ledger DB is locked or missing, the call
   dispatches and the incident is logged. A ledger that can brick every write in
   the fleet because one WAL checkpoint is behind is a worse outage than the
@@ -259,7 +270,7 @@ def call_digest(tool: str, arguments: Any) -> str:
         f"{tool}\x00{canonical_arguments(arguments)}".encode("utf-8")).hexdigest()
 
 
-def ledgered(name: str) -> bool:
+def ledgered(name: str, tool_input: Any = None) -> bool:
     """Does this tool's second identical call risk a second durable effect?
 
     Classification comes from `agent_mcp.annotations` — the one ordered table the
@@ -267,8 +278,11 @@ def ledgered(name: str) -> bool:
     beside it. The read-only check lives inside `side_effecting`, and it is the
     first thing that runs: a frozenset membership test, which is what keeps the
     ledger off a read-only call's path entirely — no connect, no key, no SELECT.
+    `tool_input` is forwarded unchanged because the one escalation the table
+    makes is from the arguments (#5220); this module holds no rule of its own
+    about what a mode means.
     """
-    return tool_annotations.side_effecting(name)
+    return tool_annotations.side_effecting(name, tool_input)
 
 
 class Claim:
@@ -405,8 +419,11 @@ async def claim(name: str, arguments: Any, scope: str, session_id: str = "") -> 
     Off the event loop: the pool's own docstring is explicit that one loop
     serves every HTTP request and streams every turn, so a WAL write here has
     to hop threads like the queue's writes do.
+
+    `arguments` is not just the key material: it is what the classifier reads to
+    decide whether this call is ledgered at all (#5220).
     """
-    if not scope or not ledgered(name) or not enabled():
+    if not scope or not ledgered(name, arguments) or not enabled():
         return _UNLEDGERED
     if is_shadow_scope(scope):
         try:

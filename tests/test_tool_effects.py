@@ -1303,3 +1303,114 @@ async def test_two_batches_on_two_files_leave_one_record_each(tmp_path):
         }, meta=META)
         assert not _err(follow), follow.content[0].text
         assert p.read_text() == "delta\n"
+
+
+# ── #5220: the append is an effect, the overwrite is not ───────────────────
+
+#: The shape `workers/sources/watch.py` step 3 writes: one dated section added to the
+#: watch's own note, through `vault_write`'s append mode.
+NOTE = "memory/watch-example/2026-12-14.md"
+PRE_IMAGE = "# Watch — example\n\n## Run 1\n- kept 3 urls\n"
+SECTION = "\n## Run 2\n- kept 2 urls\n"
+
+
+@pytest.fixture
+def vault_scratch(tmp_path, monkeypatch):
+    """The real `vault_write` handler over a scratch vault, reachable through dispatch.
+
+    A stub writer here would prove only that `claim` was consulted; the clause is about
+    the section not appearing twice in a file, so the tool that runs has to be the tool
+    the worker calls. Same containment as `tests/test_vault_write_append_mode.py`:
+    never `~/obsidian`.
+    """
+    import agent_mcp.vault as V
+    from agent_mcp import _change_ledger as CL
+    from app import memory_ceiling as MC
+
+    root = tmp_path / "vault"
+    root.mkdir()
+    monkeypatch.setattr(V, "VAULT", root)
+    monkeypatch.setattr(V, "AUDIT_LOG_DIR", tmp_path / "audit")
+    monkeypatch.setattr(V, "AUDIT_LOG_FILE", tmp_path / "audit" / "writes.jsonl")
+    monkeypatch.setattr(V, "get_bound_session", lambda: "")
+    monkeypatch.setattr(V, "_notify_prompt_surface_write", lambda path: None)
+    monkeypatch.setattr(CL, "CHANGES_ROOT", tmp_path / "sessions")
+    (tmp_path / "sessions").mkdir()
+    (tmp_path / "lloyd").mkdir()
+    monkeypatch.setattr(MC, "MEMORIES_DIR", tmp_path / "lloyd")
+    base = dict(getattr(M, "_dispatch", None) or {})
+    base["vault_write"] = V
+    monkeypatch.setattr(M, "_dispatch", base)
+    (root / NOTE).parent.mkdir(parents=True, exist_ok=True)
+    (root / NOTE).write_text(PRE_IMAGE, encoding="utf-8")
+    return SimpleNamespace(root=root, mod=V)
+
+
+async def test_a_requeued_items_identical_append_is_replayed_not_appended_again(
+        monkeypatch, ledger, vault_scratch):
+    """Clause 2: the second attempt of one item appends once, across the RPC seam.
+
+    The re-run that matters is the pool's: an item cancelled at `max_duration_seconds`
+    is requeued and re-runs its whole turn, so attempt 2 re-issues the same
+    `vault_write(mode: "append")` — with a NEW `lloyd/call_id`, which is why
+    `_APPENDS_BY_CALL`, keyed `(session, call_id)`, cannot catch it. `META` here carries
+    no call id at all, the reading `_append_call_key()` returns `None` for, so the only
+    thing that can stop the second copy is the effect scope, which IS stable across
+    attempts (`workers/pool.py::effect_scope_for` → `item:<source>:<id>`). One
+    `tool_effects` row, and the file still holds one section.
+    """
+    args = {"path": NOTE, "content": SECTION, "mode": "append"}
+
+    first = await M.call_tool("vault_write", dict(args), META)
+    assert _err(first) is False, _texts(first)
+    assert (vault_scratch.root / NOTE).read_text(encoding="utf-8") == \
+        PRE_IMAGE + SECTION
+
+    second = await M.call_tool("vault_write", dict(args), META)
+    assert _err(second) is False, _texts(second)
+    on_disk = (vault_scratch.root / NOTE).read_text(encoding="utf-8")
+    assert on_disk == PRE_IMAGE + SECTION, "the section landed twice"
+    assert "already fired in this scope" in _texts(second), (
+        "the replay has to say where its answer came from")
+    rows = _rows(ledger)
+    assert [r["tool"] for r in rows] == ["vault_write"] and len(rows) == 1, rows
+    assert rows[0]["status"] == "ok" and rows[0]["suppress_count"] == 1, rows
+    assert TE.suppressed_total() == 1
+
+    # Over-suppression is still the failure that bites: the same item, a different
+    # section, appends — a new row, and the bytes go on.
+    third = await M.call_tool("vault_write",
+                             {**args, "content": SECTION + "- kept 1 more\n"}, META)
+    assert _err(third) is False, _texts(third)
+    assert (vault_scratch.root / NOTE).read_text(encoding="utf-8") == \
+        PRE_IMAGE + SECTION + SECTION + "- kept 1 more\n"
+    assert len(_rows(ledger)) == 2
+
+
+async def test_two_vault_write_overwrites_in_one_scope_are_still_not_ledgered(
+        monkeypatch, ledger, vault_scratch):
+    """Clause 3: the #544 exemption for `Write`-shaped writes did not move.
+
+    A re-run that re-sets a file to the same bytes is the case #544 deliberately leaves
+    alone — replaying "File written" over a file that may have moved since is the worse
+    failure — so making the classifier read `mode` may only ever ADD the append, never
+    extend the ledger to an overwrite. Both spellings are checked: no `mode`, and
+    `mode: "overwrite"` explicitly. The second write must actually apply, which is what
+    "not ledgered" means at the seam rather than in a unit.
+    """
+    body_v1 = PRE_IMAGE + "## Replaced by the second attempt\n"
+    body_v2 = PRE_IMAGE + "## Replaced by the third attempt\n"
+
+    first = await M.call_tool("vault_write", {"path": NOTE, "content": body_v1}, META)
+    assert _err(first) is False, _texts(first)
+    second = await M.call_tool("vault_write",
+                               {"path": NOTE, "content": body_v2,
+                                "mode": "overwrite"}, META)
+    assert _err(second) is False, _texts(second)
+    assert (vault_scratch.root / NOTE).read_text(encoding="utf-8") == body_v2, (
+        "an overwrite was answered from the ledger instead of written")
+    assert _rows_or_nothing(ledger) == [], "an overwrite was booked in the ledger"
+    assert TE.suppressed_total() == 0
+    # `Write` itself: the row #544 was protecting, unchanged by this classifier.
+    claim = await TE.claim("Write", {"file_path": "/tmp/x.py", "content": "a"}, SCOPE)
+    assert claim.key == "" and claim.may_dispatch

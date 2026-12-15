@@ -1641,3 +1641,59 @@ def test_no_served_description_cites_an_unserved_bridge_name(tools):
             offenders[lloyd] = dangling
     assert offenders == {}, (
         f"served descriptions cite bridge names nothing serves: {offenders}")
+
+
+# ── #5220: the exemption is decided by NAME, the effect by ARGUMENT ─────────
+
+
+def test_an_append_argument_is_side_effecting_under_an_idempotent_name():
+    """Clause 1: `side_effecting` answers with the arguments where the name lies.
+
+    `vault_write` sits in `IDEMPOTENT` because setting a file to the same bytes twice
+    changes it once, and that badge is what keeps a replayed `Write`-shaped write out
+    of the effect ledger (#544). Since #4453 the SAME NAME also takes `mode: "append"`,
+    which adds its content after the file's bytes — a second identical call is the
+    section twice, not a staler replay of the first. So the classifier takes the
+    tool input, the way `app/harness/policy.effective_tier` already does for the grant
+    gate, and books the append while `mode: "overwrite"` and a bare call keep the
+    exemption #544 bought.
+    """
+    assert A.side_effecting("vault_write", {"mode": "append"}) is True
+    assert A.side_effecting("vault_write") is False
+    assert A.side_effecting("vault_write", {"mode": "overwrite"}) is False
+    assert A.side_effecting("vault_write", {}) is False
+    # An explicit null mode is the handler's own default (`params.get("mode") or
+    # "overwrite"` in `agent_mcp/vault.py`), so it is an overwrite, not an append.
+    assert A.side_effecting("vault_write", {"mode": None}) is False
+    # The argument can never REMOVE a guard: a tool outside `IDEMPOTENT` answers True
+    # whatever it is handed, and an unclassified name keeps its safe default.
+    assert A.side_effecting("email_send", {"mode": "overwrite"}) is True
+    assert A.side_effecting("some_tool_nobody_classified", {"mode": "append"}) is True
+    # A non-dict tool input is a call nobody classified by argument, not a crash.
+    assert A.side_effecting("vault_write", None) is False
+    assert A.side_effecting("vault_write", "append") is False
+    assert A.side_effecting("vault_write", ["append"]) is False
+    # The escalable modes are a subset of the modes the tool actually advertises, or
+    # this table would guard a spelling no schema accepts.
+    from agent_mcp.vault import VAULT_WRITE_MODES
+
+    assert A.NON_IDEMPOTENT_ARGS["vault_write"] < frozenset(VAULT_WRITE_MODES)
+
+
+def test_the_staler_replay_ground_no_longer_names_vault_write():
+    """Clause 5: the docstring's stated ground must not name a tool it no longer covers.
+
+    The published reason `IDEMPOTENT` names are kept out of the ledger is that a replay
+    there "could only ever be staler than the real call". That is true of a `Write` of
+    the same bytes and false of an append, so `vault_write` may not sit inside that
+    ground any more — a reader who learns the exemption from this docstring would
+    otherwise re-derive the bug the classifier no longer has.
+    """
+    doc = A.side_effecting.__doc__
+    assert doc, "side_effecting lost its docstring, which is where the ground lives"
+    ground = re.search(r"staler than the real call \(([^)]*)\)", doc)
+    assert ground, "the ground sentence this classifier's whole exemption rests on is gone"
+    assert "vault_write" not in ground.group(1), (
+        f"the staler-replay ground still names vault_write: {ground.group(1)!r}")
+    # And the exception is documented beside the rule, not only in the table.
+    assert "append" in doc, "the argument-aware carve-out is undocumented"

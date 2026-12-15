@@ -83,8 +83,14 @@ each exclusion — is [[guard-coverage]] and the derived
   Two write paths record: `builtin_fs`'s `Write`/`Edit`, and `vault_write`
   (`agent_mcp/vault.py` since 2026-09-20), whose `_ledger_scope` delegates to
   `builtin_fs._ledger_scope` so both honour one switch and one first-writer
-  rule — and since `vault_write` is `IDEMPOTENT` and so kept out of the effect
-  ledger, this is its only undo. A third records since #5035 (2026-12-09): a
+  rule. The sentence long read as "`vault_write` is `IDEMPOTENT` and so kept out
+  of the effect ledger, so this is its only undo" was false twice over, and the
+  correction is worth its wrongness: since #5220 a scoped `mode: "append"` IS
+  effect-ledgered, so a re-run of one is answered from that row instead of needing
+  an undo; and for a call with no `turn_id` this ledger records nothing either,
+  because `_ledger_scope` needs `current_turn_id` — a turn-less in-process writer
+  has no undo on either surface, which is the gap that actually bites.
+  A third records since #5035 (2026-12-09): a
   foreground Bash command's write targets — `sed -i`, `perl -i`, `>`/`>>`, `tee`,
   the destination of `cp`/`mv`/`install` — are pre-imaged before the shell starts
   and recorded (`op: bash`, or `create`) when their bytes changed, so revert puts
@@ -100,17 +106,23 @@ each exclusion — is [[guard-coverage]] and the derived
   a dead run's partial writes stay on disk until someone decides otherwise.
 - **The effect ledger writes `unknown` before dispatch** and settles after;
   a second identical call in scope replays, an `unknown` one is refused.
-  Idempotent tools are not ledgered at all — `Write`, `vault_write`, every
+  Idempotent tools are not ledgered — `Write`, `vault_write`'s overwrite, every
   delete and setter, because a replay there could only ever be staler than
-  the real call. That ground is a claim about the tool, and since #4453
-  (2026-11-26) it has stopped holding for `vault_write`: its `mode: "append"`
-  adds bytes rather than setting them, so a replay is not stale, it is the
-  section twice. `agent_mcp/annotations.py` classifies by name, so the append
-  rides the overwrite's exemption and the ledger never books it; what stands
-  in its place is `_APPS_BY_CALL`, keyed `(session, call_id)`, which covers
-  the retry `MCPPool._retry_safe` re-sends and not the second attempt of a
-  requeued item, where the call id is new (`workers/sources/watch.py` step 3
-  appends a dated section per run). Filed as #5220.
+  the real call. That ground is a claim about the SHAPE of the call, not about
+  its name: since #4453 (2026-11-26) `vault_write` also has `mode: "append"`,
+  which adds bytes rather than setting them, so a replay is not stale, it is the
+  section twice. So `annotations.side_effecting(name, tool_input)` takes the
+  arguments and escalates the modes named in `annotations.NON_IDEMPOTENT_ARGS`
+  (#5220) — a scoped append is booked under the item's scope and a requeued
+  item's second attempt is replayed, where an overwrite keeps the exemption. Two
+  lanes are outside that, and both on purpose: `_APPENDS_BY_CALL`, keyed
+  `(session, call_id)`, still answers the transport retry
+  `MCPPool._retry_safe` re-sends, which reuses the call id and so is the same
+  call rather than the same effect; and a caller that runs the handler
+  in-process never reaches `claim` at all — its only live call site is
+  `agent_mcp/main.py::call_tool` — so an in-process appender such as
+  `app/watches.py::write_note_section` still needs a dedup key of its own rather
+  than a classification.
   `Edit` is excluded for the opposite reason: probed A→B,
   B→A, A→B in one scope, the third call was answered from the ledger and the
   file stayed at **A** — a silent non-edit delivered by the guard meant to
@@ -660,7 +672,8 @@ and `tests/test_automod_hardening.py::test_worker_turns_cannot_drive_the_loop`.
   ever be staler") stopped covering `vault_write` when #4453 gave it
   `mode: "append"`, and because `agent_mcp/annotations.py` classifies by tool name
   the append inherits the overwrite's exemption: a requeued item appends its section
-  twice, and `_APPS_BY_CALL` answers only the retry that reuses a call id. Filed with
+  twice, and `_APPENDS_BY_CALL` (the entry named a `_APPS_BY_CALL` that does not
+  exist) answers only the retry that reuses a call id. Filed with
   the argument-aware shape `effective_tier` already uses. Third, the sentence pricing
   the widened `Edit` schema quoted one since-boot engine reading (0.9179) and one
   store row (0.25 raw / 0.01 cache-adjusted) as constants; the same store's 2026-12-08

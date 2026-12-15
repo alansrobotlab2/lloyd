@@ -225,9 +225,21 @@ def test_the_incident_shape_reports_its_removal(scratch):
 # ── the retry the pool may send ──────────────────────────────────────────────
 
 def test_a_retried_append_with_the_same_call_id_lands_once(scratch, monkeypatch):
-    """`vault_write` is badged idempotent, so `MCPPool._retry_safe` re-sends it after a
-    transport drop carrying the same `lloyd/call_id`; the second copy must not append
-    the section again. A NEW call id is a new append and lands."""
+    """The transport retry — and the one caller `_APPENDS_BY_CALL` is the ONLY guard for.
+
+    `vault_write` is badged idempotent, so `MCPPool._retry_safe` re-sends it after a
+    transport drop carrying the same `lloyd/call_id`; the second copy must not append the
+    section again.
+
+    The second half — a NEW call id appending again — describes exactly the caller this
+    test is: `_vault_write` invoked directly, with no `lloyd/effect_scope` anywhere, and
+    `agent_mcp/_tool_effects.claim` books nothing for an empty scope. A fresh call id
+    INSIDE a scoped item is no longer a new append (#5220): the effect scope is stable
+    across a requeued item's attempts, so `tool_effects` answers the second copy from its
+    row. That case is pinned at the dispatch seam by
+    `tests/test_tool_effects.py::test_a_requeued_items_identical_append_is_replayed_not_appended_again`;
+    what stays here is the unscoped lane, which still has no ledger in front of it.
+    """
     from agent_mcp import _task_registry as TR
 
     monkeypatch.setattr(scratch.mod, "get_bound_session", lambda: "20261126_chat")

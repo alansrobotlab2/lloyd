@@ -24,6 +24,8 @@ the agent may do while drafting a plan.
 
 from __future__ import annotations
 
+from typing import Any
+
 from mcp.types import Tool, ToolAnnotations
 
 # ---------------------------------------------------------------------------
@@ -137,6 +139,8 @@ DESTRUCTIVE: frozenset[str] = frozenset({
 IDEMPOTENT: frozenset[str] = frozenset({
     "Write", "SetGoal", "ClearGoal", "TodoWrite",
     "EnterPlanMode", "ExitPlanMode",
+    # `vault_write` qualifies in its overwrite shape only — see
+    # `NON_IDEMPOTENT_ARGS` below for the mode that does not.
     "vault_write", "memory_replace", "memory_remove",
     "autonomy_delete_task", "autonomy_write_task",
     "email_delete", "email_delete_filter", "email_delete_folder",
@@ -157,6 +161,24 @@ IDEMPOTENT: frozenset[str] = frozenset({
     # Rebuilding an up-to-date graph writes the same graph again.
     "graph_refresh",
 })
+
+# ---------------------------------------------------------------------------
+# The one place a name in `IDEMPOTENT` does not answer for the call: the
+# exemption is decided by NAME, the effect is decided by ARGUMENT (#5220).
+# ---------------------------------------------------------------------------
+#: A badged-idempotent name, mapped to the mode that forfeits the badge.
+#: `vault_write` sets a file to given bytes, so replaying it changes the file
+#: once; since #4453 the same tool also takes `mode: "append"`, which ADDS its
+#: content after the file's bytes, so a second identical call is the section
+#: twice and a replayed answer is a lie about the file. Only the modes listed
+#: here lose the exemption, which is what keeps `mode: "overwrite"` — the row
+#: #544 bought for `Write`-shaped writes — out of the ledger.
+#: `agent_mcp.vault.VAULT_WRITE_MODES` is the schema's own list and
+#: `tests/test_mcp_layer.py` pins this one to be a strict subset of it, so a new
+#: mode is a decision made here rather than an exemption inherited by silence.
+NON_IDEMPOTENT_ARGS: dict[str, frozenset[str]] = {
+    "vault_write": frozenset({"append"}),
+}
 
 # ---------------------------------------------------------------------------
 # Repeat-expected (#544): tools an agent legitimately calls twice with
@@ -296,7 +318,7 @@ def read_only_tool_names() -> frozenset[str]:
     return READ_ONLY
 
 
-def side_effecting(name: str) -> bool:
+def side_effecting(name: str, tool_input: Any = None) -> bool:
     """Would a second call with these arguments be able to cause a second
     durable effect? (#544, consumed by `agent_mcp.tool_effects`.)
 
@@ -305,21 +327,46 @@ def side_effecting(name: str) -> bool:
     table's own definition is "repeating the call with identical arguments
     adds no further change", so there is no second effect to prevent and a
     replay could only ever be staler than the real call (`Write` of the same
-    bytes, `vault_write`, a delete, a setter); and `REPEAT_EXPECTED` because a
+    bytes, a delete, a setter); and `REPEAT_EXPECTED` because a
     repeat of those tools is normal operation whose replay would be stale.
     Everything else — senders, creators, appenders, task writers — is a
     candidate for the effect ledger. An unlisted tool counts as
     side-effecting, which is the same safe default `annotations_for` gives
     plan mode: a tool nobody classified gets guarded, not waved through.
 
+    `tool_input` is what makes that answer about THIS call rather than about
+    the name (#5220). One table needs it: `NON_IDEMPOTENT_ARGS`, whose entries
+    are badged idempotent by their setter shape but not by the mode the call
+    carries — `vault_write` with `mode: "append"` adds bytes instead of setting
+    them, so a replay is not stale, it is the section twice. The argument can
+    only ever ADD a guard: a name outside `IDEMPOTENT` answers True whatever it
+    is handed, and a name inside it keeps the exemption when the arguments do
+    not match, which is the `Write`-shaped row #544 bought.
+
     The first cut of #544 consulted only `READ_ONLY` and `REPEAT_EXPECTED`,
     which left 20 idempotent tools ledgered for no protective value — and
     `Write` among them, replaying "File written" over a file that may have
     moved since.
     """
-    if name in READ_ONLY or name in IDEMPOTENT:
+    if name in READ_ONLY:
         return False
+    if name in IDEMPOTENT:
+        return _mode_forfeits_idempotence(name, tool_input)
     return name not in REPEAT_EXPECTED
+
+
+def _mode_forfeits_idempotence(name: str, tool_input: Any) -> bool:
+    """Does this call carry the mode that gives up its idempotent exemption?
+
+    A tool input that is not a mapping (a malformed call, a caller with no
+    arguments to hand) is not an argument-aware escalation: an unparseable
+    argument forfeits nothing, and the name's own badge stands.
+    """
+    modes = NON_IDEMPOTENT_ARGS.get(name)
+    if not modes or not isinstance(tool_input, dict):
+        return False
+    value = tool_input.get("mode")
+    return isinstance(value, str) and value in modes
 
 
 # ---------------------------------------------------------------------------
