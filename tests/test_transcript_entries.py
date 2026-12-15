@@ -118,6 +118,249 @@ def test_an_already_spilled_block_is_stored_whole_not_cut_at_2k(spill_dir):
     assert te.persisted_path_of(out) == str(spill_dir / "c1.txt")
 
 
+def _read_call(path, call_id: str) -> dict:
+    """The call row behind a ``Read`` of ``path``, in the writers' own shape.
+
+    `build_tool_call` is exactly what `app/routers/messages.py` appends to its
+    call log and what `app/run_recorder.py` appends to `self.tool_calls`, and
+    those two rows are what the shaper is now handed: a result event carries
+    content and never arguments, so the row is the only place its `file_path`
+    lives. A test that handed the shaper anything else would be testing a shape
+    no writer produces.
+    """
+    return te.build_tool_call(call_id, "Read",
+                              json.dumps({"file_path": str(path)}))
+
+
+def _read_back(pointer: str, *, call_id: str) -> str:
+    """Shape the row for the ``Read`` a pointer's own sentence asks for.
+
+    The pointer block says "Read the full file with the Read tool if you need
+    more than the preview", so this is the whole loop a turn can run on the
+    chat surface: open the file the block names, and hand the answer to the
+    same shaper with the same session id and the call row that produced it,
+    which is what `app/routers/messages.py` and `app/run_recorder.py` pass. The
+    result is the row that later history is rebuilt from, so whatever comes
+    back here is what the next turn gets.
+    """
+    from pathlib import Path
+    path = te.persisted_path_of(pointer)
+    assert path, "the row must name a file for the recovery to open"
+    return te.shape_tool_result_for_transcript(
+        Path(path).read_text(), call_id=call_id, session_id=SID,
+        tool_name="Read", tool_call=_read_call(path, call_id))
+
+
+def test_a_reread_of_this_session_s_own_spill_file_is_stored_inline(spill_dir):
+    """Following the pointer's instruction returns content, clause 2.
+
+    The failure this pins is the loop the pointer's recovery sentence could not
+    escape: this shaper turns a 3,093-char result into a `<persisted-output>`
+    row naming `<sid>.tool-results/c1.txt`, and before this change it turned
+    the `Read` of exactly that file, at the same session id, into *another*
+    pointer naming a second file — so no turn after the one that made the call
+    ever saw the content. The arm at the end of this test is that pre-change
+    shape, still available to a caller that withholds the call row.
+
+    The witness is session `20261214_204808_ivf469`
+    (`~/lloyd-data/sessions/`): rows [7] and [10] of its `messages` begin
+    `<persisted-output>` and read "Output too large (3.0 KB, 3,093 chars)" and
+    "(27.5 KB, 28,157 chars)" at 2,415 and 2,433 chars of row, while the
+    sibling `.tool-results/` dir holds the 3,097- and 28,158-byte files. The
+    content reached the model inline in the turn that made the call and never
+    again: `TOOL_RESULT_MAX_CHARS` (2,000) re-pointed the re-read, so the row
+    the next turn's history is rebuilt from held a preview of a preview.
+
+    A re-read of this session's own spill file is therefore exempt down to
+    `SPILL_THRESHOLD_CHARS` (50,000), the same size the live turn keeps inline:
+    reading the pointer's file back must not cost more than never having
+    spilled it in the first place.
+    """
+    from app.harness.tool_result_spill import (
+        PERSISTED_OUTPUT_TAG, SPILL_THRESHOLD_CHARS,
+    )
+    body = _body(120)                        # 2,760 chars: over 2k, far under 50k
+    assert te.TOOL_RESULT_MAX_CHARS < len(body) <= SPILL_THRESHOLD_CHARS
+    pointer = te.shape_tool_result_for_transcript(
+        body, call_id="c1", session_id=SID, tool_name="Bash")
+    assert pointer.startswith(PERSISTED_OUTPUT_TAG)
+
+    row_text = _read_back(pointer, call_id="c2")
+    assert row_text == body, (
+        "the re-read must be the file's content, not a preview of it")
+    assert not row_text.startswith(PERSISTED_OUTPUT_TAG)
+    row = te.build_tool_result_entry("c2", row_text, timestamp="T")
+    assert "persisted_path" not in row["stats"], (
+        "a row that holds its whole result points at nothing")
+    assert sorted(p.name for p in spill_dir.iterdir()) == ["c1.txt"], (
+        "the re-read wrote a second spill file, so it was pointed, not stored")
+
+    # The falsifier, same body, same session, same file: with the call row
+    # withheld — which is what both writers passed before this change, and what
+    # the shaper's documented default does for a caller that did not look — the
+    # re-read is still a pointer, and to a *second* file. So the exemption is
+    # what returns content above, not the fixture.
+    pre_change = te.shape_tool_result_for_transcript(
+        body, call_id="c2b", session_id=SID, tool_name="Read")
+    assert pre_change.startswith(PERSISTED_OUTPUT_TAG)
+    assert te.persisted_path_of(pre_change) == str(spill_dir / "c2b.txt")
+    assert (spill_dir / "c2b.txt").read_text() == body
+
+
+def test_the_2k_guard_still_points_every_other_long_result_at_a_file(spill_dir):
+    """Clause 1: the guard that keeps a 250 kB Grep out of the session store.
+
+    The exemption above is a route back to one file, not a raised cap. A long
+    result from a tool with no file argument to name — the case the guard
+    exists for — still goes to a file and still leaves the row a pointer whose
+    `persisted_path` names it, at the two sizes that bracket the exemption: an
+    18,400-char sweep sitting inside the 2,001-50,000 band a followed pointer may
+    now return inline, and a 253,000-char one over the 50,000-char live spill
+    size, which would otherwise sit in every later turn's history.
+    """
+    from app.harness.tool_result_spill import PERSISTED_OUTPUT_TAG
+    for label, size in (("inside the exemption's band", 800),
+                        ("over the live spill size", 11_000)):
+        full = _body(size)                   # 18,400 and 253,000 chars
+        out = te.shape_tool_result_for_transcript(
+            full, call_id=f"g{size}", session_id=SID, tool_name="Grep")
+        path = spill_dir / f"g{size}.txt"
+        assert out.startswith(PERSISTED_OUTPUT_TAG), label
+        assert path.read_text() == full, f"{label}: the file must hold it all"
+        assert te.persisted_path_of(out) == str(path), label
+        assert te.build_tool_result_entry(
+            f"g{size}", out, timestamp="T")["stats"]["persisted_path"] == str(path)
+        assert len(out) < len(full), label
+
+
+def test_only_this_session_s_own_spill_dir_is_read_back_inline(spill_dir, tmp_path):
+    """Clause 3: the exemption is scoped to one directory, not to `Read`.
+
+    Four arms, each still a pointer, so the exemption cannot widen into
+    "any Read under 50k is inline" — which would put every vault note, /tmp
+    dump and repo file over 2 KB into the session store and out of the guard's
+    reach:
+
+      * a file inside `SESSIONS_DIR` but outside this session's spill dir;
+      * a file inside *another* session's spill dir;
+      * a file somewhere else entirely (the vault, /tmp, the repo are all this
+        arm — a path with no claim on this session);
+      * and these same bytes returned by a tool that is not `Read`, which has
+        no file argument to scope, so it keeps the guard.
+    """
+    from app.harness.tool_result_spill import PERSISTED_OUTPUT_TAG
+    body = _body(120)                        # 2,760 chars, as above
+
+    in_sessions = tmp_path / "loose-result.txt"
+    in_sessions.write_text(body)
+    other_session = tmp_path / "20260911_090000_other_bbbb.tool-results"
+    other_session.mkdir()
+    (other_session / "c1.txt").write_text(body)
+    elsewhere = tmp_path.parent / f"{tmp_path.name}-elsewhere" / "note.txt"
+    elsewhere.parent.mkdir(exist_ok=True)
+    elsewhere.write_text(body)
+
+    cases = {"sessions dir, not the spill dir": in_sessions,
+             "another session's spill dir": other_session / "c1.txt",
+             "no claim on this session": elsewhere}
+    for label, path in cases.items():
+        out = te.shape_tool_result_for_transcript(
+            body, call_id="r", session_id=SID, tool_name="Read",
+            tool_call=_read_call(path, "r"))
+        assert out.startswith(PERSISTED_OUTPUT_TAG), (
+            f"{label}: a Read from here must still be pointed at a file")
+        assert te.persisted_path_of(out) == str(spill_dir / "r.txt"), label
+    assert (tmp_path / "20260911_090000_other_bbbb.tool-results" / "c1.txt"
+            ).read_text() == body, "the other session's file is untouched"
+
+    # Same file, same bytes, a tool that is not `Read`: no exemption. A Bash
+    # `cat` of the session's own spill file still gets the guard, because the
+    # block that offered `Read` is the only recovery this scopes.
+    pointer = te.shape_tool_result_for_transcript(
+        body, call_id="c1", session_id=SID, tool_name="Bash")
+    own = te.persisted_path_of(pointer)
+    out = te.shape_tool_result_for_transcript(
+        body, call_id="c2", session_id=SID, tool_name="Bash",
+        tool_call=te.build_tool_call("c2", "Bash",
+                                     json.dumps({"command": f"cat {own}"})))
+    assert out.startswith(PERSISTED_OUTPUT_TAG)
+
+
+def test_a_call_row_that_cannot_be_placed_keeps_the_pointer(spill_dir):
+    """Clause 3's defaults: every odd call row lands on the guard, not on content.
+
+    `read_target_in_own_spill_dir` answers `""` for anything it cannot place
+    inside this session's spill directory, and `""` is the miss the shaper falls
+    through to a pointer on. Each arm is pinned twice — at the predicate, which
+    is where the answer is given, and at the shaper, which is where the answer
+    becomes a row — because a predicate that started returning a path here would
+    put content in the row without any test above noticing.
+
+    Seven arms: args JSON that is not JSON; args JSON that is a JSON value but
+    not an object; no `file_path`; a blank one; a relative path, which the
+    `Read` tool itself refuses and which cannot be placed without a cwd; the
+    spill directory itself rather than a file in it; and a real path in a real
+    spill directory asked about with no session id.
+    """
+    from app.harness.tool_result_spill import (
+        PERSISTED_OUTPUT_TAG, read_target_in_own_spill_dir,
+    )
+    body = _body(120)                        # 2,760 chars: in the exemption's band
+    spill_dir.mkdir(parents=True, exist_ok=True)
+    (spill_dir / "c1.txt").write_text(body)
+    own = spill_dir / "c1.txt"
+
+    arms = {
+        "args JSON that is not JSON": "not json at all",
+        "JSON, but not an object": json.dumps(["file_path", str(own)]),
+        "no file_path key": json.dumps({"path": str(own)}),
+        "blank file_path": json.dumps({"file_path": "   "}),
+        "a relative path": json.dumps({"file_path": "c1.txt"}),
+        "the spill directory itself": json.dumps({"file_path": str(spill_dir)}),
+    }
+    for label, args_json in arms.items():
+        assert read_target_in_own_spill_dir(args_json, SID) == "", label
+        out = te.shape_tool_result_for_transcript(
+            body, call_id="r", session_id=SID, tool_name="Read",
+            tool_call=te.build_tool_call("r", "Read", args_json))
+        assert out.startswith(PERSISTED_OUTPUT_TAG), (
+            f"{label}: the guard's default is a pointer, never inline content")
+        assert te.persisted_path_of(out) == str(spill_dir / "r.txt"), label
+    # The same file, the same predicate, with the session id taken away.
+    assert read_target_in_own_spill_dir(
+        json.dumps({"file_path": str(own)}), "") == "", (
+        "no session means no directory of its own, so no exemption")
+    assert read_target_in_own_spill_dir(
+        json.dumps({"file_path": str(own)}), SID) == str(own), (
+        "the arms above are the difference, not the fixture")
+
+
+def test_a_reread_over_the_live_spill_size_is_still_a_pointer(spill_dir):
+    """Clause 4: the exemption stops at 50,000 chars, the live turn's own cap.
+
+    A file big enough that the loop would have spilled it in front of the model
+    is not stored inline in the row either — otherwise the row that every later
+    turn's history is rebuilt from could carry 55 kB that the model itself was
+    never shown whole. It stays a pointer, and the pointer names a new file
+    holding it, which is the behaviour clause 2 exempts only below 50k.
+    """
+    from app.harness.tool_result_spill import (
+        PERSISTED_OUTPUT_TAG, SPILL_THRESHOLD_CHARS, persist_for_compaction,
+    )
+    body = _body(2_400)                      # 55,200 chars: over the live 50k spill
+    assert len(body) > SPILL_THRESHOLD_CHARS
+    own = persist_for_compaction(body, tool_use_id="c1", session_id=SID)
+    assert own and own.parent == spill_dir
+
+    out = te.shape_tool_result_for_transcript(
+        body, call_id="c2", session_id=SID, tool_name="Read",
+        tool_call=_read_call(own, "c2"))
+    assert out.startswith(PERSISTED_OUTPUT_TAG)
+    assert te.persisted_path_of(out) == str(spill_dir / "c2.txt")
+    assert (spill_dir / "c2.txt").read_text() == body, (
+        "the pointer must name a file that holds the whole result")
+
+
 def test_one_fetched_page_gets_one_recovery_text_at_both_spill_sizes(spill_dir):
     """The recovery sentence comes from the producing tool at BOTH spill
     sites, so the turn and the record cannot tell a fetch opposite stories.
@@ -322,10 +565,14 @@ def _chat_entries(events: list[dict]) -> list[dict]:
             # this file exists to catch. The router's reconstruct-from-log
             # branch is the `evt=None` call below, in the error path.
             from app.routers.messages import _tool_pair
+            # Looked up before the shaping and passed in, because that is what
+            # the router does: the shaper decides whether a long result is the
+            # `Read` of this session's own spill file, and only the call row
+            # carries the `file_path` that answers it (#5218).
+            tc = next(c for c in calls if c["call_id"] == evt["call_id"])
             result = te.shape_tool_result_for_transcript(
                 evt["content"], call_id=evt["call_id"], session_id=SID,
-                tool_name=evt["name"])
-            tc = next(c for c in calls if c["call_id"] == evt["call_id"])
+                tool_name=evt["name"], tool_call=tc)
             persisted.add(evt["call_id"])
             written.extend(_tool_pair(tc, result_str=result, timestamp="T",
                                       iteration_stats=iteration_stats,
@@ -406,6 +653,197 @@ def test_both_writers_produce_identical_entries(recorder_sessions):
     path = recorder_sessions / "20260910_120000_test_aaaa.tool-results" / "c2.txt"
     assert pointer["stats"]["persisted_path"] == str(path)
     assert path.read_text() == "z\n" * 5_000
+
+
+_FOLLOW_UP_BODY = "z\n" * 5_000             # 10,000 chars, as `_events()`'s c2
+
+
+def _pointer_then_follow_up(own_path) -> list[dict]:
+    """The two calls a pointer's own recovery sentence makes a turn run.
+
+    A `Read` of `/f.py` whose 10,000-char answer the transcript guard points at
+    `<sid>.tool-results/c2.txt`, then the `Read` of exactly that file the block
+    names. One builder because clause 5 is graded against both writers: the
+    recorder and the router must be fed byte-identical event streams, or a
+    difference in their rows could be a difference in the input.
+    """
+    return [
+        {"type": "system", "session_id": "s", "model": "primary"},
+        {"type": "tool_call", "call_id": "c2", "name": "Read",
+         "args_json": '{"file_path": "/f.py"}', "summary": "Reading f.py"},
+        {"type": "assistant_message", "text": "", "iteration": 1,
+         "tool_calls": [{"call_id": "c2"}],
+         "usage": {"input_tokens": 10, "output_tokens": 2},
+         "duration_ms": 120},
+        {"type": "tool_result", "call_id": "c2", "name": "Read",
+         "content": _FOLLOW_UP_BODY, "is_error": False, "raw_chars": 10_000},
+        {"type": "tool_call", "call_id": "c3", "name": "Read",
+         "args_json": json.dumps({"file_path": str(own_path),
+                                  "summary": "Following the pointer"}),
+         "summary": "Following the pointer"},
+        {"type": "assistant_message", "text": "", "iteration": 2,
+         "tool_calls": [{"call_id": "c3"}],
+         "usage": {"input_tokens": 12, "output_tokens": 2},
+         "duration_ms": 130},
+        {"type": "tool_result", "call_id": "c3", "name": "Read",
+         "content": _FOLLOW_UP_BODY, "is_error": False, "raw_chars": 10_000},
+        {"type": "result", "stop_reason": "stop", "num_turns": 2,
+         "duration_ms": 100, "response_text": "read it back",
+         "usage": {"input_tokens": 20, "output_tokens": 6}},
+    ]
+
+
+def _result_row(entries: list[dict], call_id: str) -> dict:
+    return next(e for e in entries if e.get("tool_call_id") == call_id)
+
+
+def test_following_a_pointer_back_gives_both_writers_the_same_content_row(recorder_sessions):
+    """The recovery loop through the two writers, not just through the shaper.
+
+    The exemption lives in `shape_tool_result_for_transcript`, but the argument
+    that decides it — the call's `file_path` — is read off the call row by each
+    writer separately, in two different modules. This drives both for one
+    two-call sequence. The background half goes through the real
+    `app.run_recorder.record_events`; the chat half through the router's own
+    `_tool_pair` and the same lookup its `tool_result` branch performs. The
+    router's own branch, executing inside `app/routers/messages.py`, is
+    `test_the_chat_router_itself_stores_a_followed_pointer_as_content` below —
+    that node is what fails if the router stops passing the call row; this one
+    pins the field-level parity the whole split rests on.
+    """
+    own = recorder_sessions / f"{SID}.tool-results" / "c2.txt"
+    events = _pointer_then_follow_up(own)
+
+    written = {"the run recorder": _recorder_entries(events, recorder_sessions),
+               "the chat writer": _chat_entries(events)}
+    assert own.read_text() == _FOLLOW_UP_BODY, "the first pointer promised this file"
+    for label, entries in written.items():
+        first = _result_row(entries, "c2")
+        assert first["stats"]["persisted_path"] == str(own), (
+            f"{label}: a Read of /f.py over the cap is still a pointer")
+        second = _result_row(entries, "c3")
+        assert second["content"][0]["text"] == _FOLLOW_UP_BODY, (
+            f"{label}: obeying the pointer returned another pointer, not content")
+        assert "persisted_path" not in second["stats"], label
+    assert _normalise([_result_row(written["the run recorder"], "c3")]) \
+        == _normalise([_result_row(written["the chat writer"], "c3")]), (
+        "the two writers disagree about the row a followed pointer writes")
+
+
+def _chat_router_rows(events, sessions_dir, monkeypatch,
+                      *, session_id: str) -> list[dict]:
+    """Run the REAL `app/routers/messages.py::_run_turn` over these events.
+
+    Returns the rows it handed to `_append_messages` — the transcript this
+    session's next turn is rebuilt from, which is the surface the reported
+    defect lives on, so clause 5 cannot be graded on a mirror of it.
+
+    The turn runs on a private copy of the router (`tests/_messages_copy.py`),
+    because `tests/test_session_queue.py` rebinds the live module's `_run_turn`
+    to its own recording stubs; a test that drove the live attribute would be
+    driving somebody else's fake. The harness is a generator over `events` and
+    then it ends. Everything that would leave the process is faked — the event
+    log, the observer, the history rebuild, the row write — and nothing else:
+    shaping the tool result is the router's own code, including the call-row
+    lookup its `tool_result` branch does before it calls the shaper.
+    """
+    from tests._messages_copy import load_messages_copy
+    from app.harness.options import RunOptions
+    from app.sessions_io import SessionQueue, SessionTurn
+
+    msg = load_messages_copy(monkeypatch,
+                             name="messages_under_pointer_reread_test")
+
+    rows: list[dict] = []
+
+    async def _append(sid, entries):
+        rows.extend(entries)
+
+    async def _harness(harness_messages, options):
+        for evt in events:
+            yield evt
+
+    async def _quiet(*a, **k):
+        return None
+
+    async def _compact(*a, **k):
+        return {"history": [], "truncated": False, "tokens_before": 0,
+                "tokens_after": 0, "context_window": 262144, "threshold": 0}
+
+    async def _prepare(history, model=None, **k):
+        return list(history)
+
+    monkeypatch.setattr(msg, "attach_observer_for_turn", _quiet)
+    monkeypatch.setattr(msg, "_build_state_anchor", lambda *a, **k: "")
+    monkeypatch.setattr(msg, "load_and_compact_session", _compact)
+    monkeypatch.setattr(msg, "_prepare_messages_for_harness", _prepare)
+    monkeypatch.setattr(msg, "_append_messages", _append)
+    monkeypatch.setattr(msg, "run_query", _harness)
+    monkeypatch.setattr(msg, "_fetch_files_changed", _quiet)
+    monkeypatch.setattr(msg, "_memory_flush_after_turn", _quiet)
+    monkeypatch.setattr(msg._event_log, "log_event", lambda *a, **k: None)
+
+    turn = SessionTurn(
+        turn_id="turn1", source="user",
+        payload={"text": "go", "prefetched_text": "go", "model": "primary",
+                 "options": RunOptions(model="primary", max_turns=60),
+                 "meta_path": sessions_dir / f"{session_id}.json",
+                 "deadline_seconds": 0.0},
+        enqueued_at=None,
+    )
+    q = SessionQueue()
+    q.cancel_event = asyncio.Event()
+
+    async def _drive():
+        await msg._run_turn(session_id, turn, q)
+        while not turn.events.empty():      # the SSE frames are not under test
+            turn.events.get_nowait()
+
+    asyncio.run(_drive())
+    return rows
+
+
+def test_the_chat_router_itself_stores_a_followed_pointer_as_content(
+        recorder_sessions, monkeypatch):
+    """Clause 5, on the surface the defect was reported from.
+
+    The reported failure is a chat turn that obeyed its own pointer and got a
+    preview of a preview back, and the row that loop lived in was written inside
+    `_run_turn`. A mirror of that branch cannot fail when the branch regresses,
+    so this drives the real function: the same two calls
+    `_pointer_then_follow_up` feeds the recorder, through the router's own
+    `tool_call`/`tool_result` handling.
+
+    Three things must hold of the rows the router itself wrote: the first result
+    is still the pointer that named the file, the second is the file's content
+    and points at nothing, and taking the router's `tool_call=` argument away
+    would therefore be a failing change here. The recorder's row for the same
+    call is asserted alongside, because the clause is that the two records of one
+    turn agree — not that either one is right in isolation.
+    """
+    own = recorder_sessions / f"{SID}.tool-results" / "c2.txt"
+    events = _pointer_then_follow_up(own)
+
+    chat = _chat_router_rows(events, recorder_sessions, monkeypatch,
+                             session_id=SID)
+    recorded = _recorder_entries(events, recorder_sessions)
+
+    first = _result_row(chat, "c2")
+    assert first["stats"]["persisted_path"] == str(own), (
+        "the router's first row must still be the pointer the guard writes")
+    assert first["content"][0]["text"].startswith("<persisted-output>"), (
+        "clause 1 must not regress on the chat surface either")
+    second = _result_row(chat, "c3")
+    assert second["content"][0]["text"] == _FOLLOW_UP_BODY, (
+        "the chat router turned the pointer it just wrote back into a pointer")
+    assert "persisted_path" not in second["stats"], (
+        "a row holding its whole result points at nothing")
+    rec_second = _result_row(recorded, "c3")
+    assert rec_second["content"][0]["text"] == second["content"][0]["text"], (
+        "the recorder and the chat router disagree about the row a followed "
+        "pointer writes")
+    assert _normalise([rec_second]) == _normalise([second]), (
+        "the two records of one turn differ beyond the content itself")
 
 
 def test_rows_carry_the_turn_that_wrote_them_and_omit_it_when_unknown():

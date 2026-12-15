@@ -1447,8 +1447,9 @@ async def _run_turn(session_id: str, turn: SessionTurn, q: SessionQueue) -> None
                 # the next turn's history is rebuilt from. The shaped string is
                 # what every downstream record keeps (the call log the cancel
                 # and error paths rebuild from, the SSE frame, the event log).
+                tc = next((t for t in tool_calls_log if t["call_id"] == call_id), None)
                 result_str = shape_tool_result_for_transcript(
-                    evt.get("content", ""), call_id=call_id,
+                    evt.get("content", ""), call_id=call_id, tool_call=tc,
                     session_id=session_id, tool_name=evt.get("name", ""),
                     disallowed_tools=list(options.disallowed_tools or []))
                 tool_results_log.append({"call_id": call_id, "result": result_str})
@@ -1477,7 +1478,6 @@ async def _run_turn(session_id: str, turn: SessionTurn, q: SessionQueue) -> None
                 # rides on the assistant tool-call row (the LLM produced
                 # the tool_call); the result row carries result_chars
                 # only since MCP dispatch has no token cost.
-                tc = next((t for t in tool_calls_log if t["call_id"] == call_id), None)
                 if tc and call_id not in persisted_tool_ids:
                     persisted_tool_ids.add(call_id)
                     await _append_messages(session_id, _tool_pair(

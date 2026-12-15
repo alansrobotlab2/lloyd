@@ -229,6 +229,52 @@ def recovery_notice(
     return _RECOVERY_WITHOUT_READ if read_denied else _RECOVERY_WITH_READ
 
 
+def read_target_in_own_spill_dir(args, session_id: str) -> str:
+    """The file this ``Read`` opens, when it is one of this session's own spills.
+
+    The recovery sentence above names a path under ``<session_id>.tool-results/``
+    and tells the turn to ``Read`` it. Answering "is this call that ``Read``?"
+    needs the call's arguments, which the result event does not carry
+    (:func:`app.harness.events.tool_result` ships content, size and error class,
+    never args) — so the caller hands over the args JSON it already holds on the
+    tool-call row, and this decides here, in the module that wrote the
+    sentence. One definition of "the file the pointer named", for both writers.
+
+    Returns the path as given when all four hold, and ``""`` otherwise: the
+    session id is known, ``file_path`` is present, the path is absolute (the
+    ``Read`` tool itself refuses anything else, and a relative path cannot be
+    placed without a cwd), and it resolves inside *this* session's spill
+    directory and is not that directory itself. A path that cannot be resolved
+    is a miss: the guard's default is a pointer, so the failure mode of a
+    strange path is the pre-existing behaviour, never content in a row.
+
+    Scoped to the one directory on purpose. ``Read`` is how a turn pages into the
+    vault, ``/tmp`` and the repo, and a ``Read`` result stored inline by size
+    alone would move every one of those over 2 KB into the session store —
+    which is what the transcript guard exists to stop.
+    """
+    if not session_id or not args:
+        return ""
+    if isinstance(args, str):
+        try:
+            args = json.loads(args)
+        except (ValueError, TypeError):
+            return ""
+    if not isinstance(args, dict):
+        return ""
+    raw = args.get("file_path")
+    if not isinstance(raw, str) or not raw.strip():
+        return ""
+    try:
+        target = Path(raw.strip()).expanduser()
+        if not target.is_absolute():
+            return ""
+        rel = target.resolve().relative_to(_spill_dir(session_id).resolve())
+    except (OSError, ValueError):
+        return ""
+    return "" if str(rel) == "." else str(target)
+
+
 def maybe_spill(
     content: str,
     *,
@@ -405,6 +451,7 @@ __all__ = [
     "READ_TOOL",
     "GREP_TOOL",
     "recovery_notice",
+    "read_target_in_own_spill_dir",
     "session_record_paths",
     "session_record_route",
     "tool_is_denied",

@@ -297,9 +297,16 @@ class _RunRecorder:
 
         elif etype == "tool_result":
             call_id = evt.get("call_id", "")
-            # D1: the same pointer-not-cut shaping the chat path applies.
+            # D1: the same pointer-not-cut shaping the chat path applies, and the
+            # same row it decides from: a `tool_result` event carries content and
+            # never args, so whether this long result is the `Read` of a file this
+            # run itself spilled can only be answered from the call. Looked up
+            # here and reused by the pair below, exactly as `messages.py` does,
+            # so the two writers cannot disagree about one turn.
+            tc = next((t for t in self.tool_calls
+                       if t["call_id"] == call_id), None)
             result = shape_tool_result_for_transcript(
-                str(evt.get("content", "") or ""), call_id=call_id,
+                str(evt.get("content", "") or ""), call_id=call_id, tool_call=tc,
                 session_id=self.session_id, tool_name=evt.get("name", ""),
                 disallowed_tools=self.disallowed_tools)
             self.results_by_id[call_id] = result
@@ -315,8 +322,6 @@ class _RunRecorder:
             if evt.get("raw_chars") is not None:
                 received["raw_chars"] = int(evt["raw_chars"])
             self._log("brain1.tool_result_received", received)
-            tc = next((t for t in self.tool_calls
-                       if t["call_id"] == call_id), None)
             if tc and call_id not in self.persisted_pairs:
                 self.persisted_pairs.add(call_id)
                 ts = datetime.now().isoformat()

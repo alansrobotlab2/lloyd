@@ -1137,6 +1137,20 @@ A block the live turn already spilled at 50k is stored whole — the old cut
 sliced off its recovery sentence. No session id, a failed write, or
 `compaction.transcript_spill.enabled: false` all give the old cut.
 
+The fifth case is that recovery sentence itself. It tells the turn to `Read` the
+file the block names, and pointing at the answer was a loop with no exit: the
+content was inline in the turn that made the call and a preview-of-a-preview in
+every later one, because that block is what the history is rebuilt from. So a
+`Read` whose `file_path` resolves inside *this* session's `<sid>.tool-results/`,
+at or under `SPILL_THRESHOLD_CHARS` (50k — the size the live turn keeps inline
+anyway), is stored in the row whole. The exemption is one directory wide: a long
+`Read` of anything else — the vault, `/tmp`, the repo, another session's spills —
+and anything over 50k stay pointers. The call's arguments decide it, since a
+`tool_result` event carries content and never args, so each writer hands the
+shaper the call row it already looks up by `call_id` (`build_tool_call`'s
+shape), and `tool_result_spill.read_target_in_own_spill_dir` is the single
+definition of "which file the pointer named".
+
 - **No file-name collision.** The live spill fires only at 50k, and then this
   function sees its block and writes nothing; below 50k the only other writer
   of `<call_id>.<ext>` is microcompact's `persist_for_compaction`, with the
@@ -1154,8 +1168,9 @@ sliced off its recovery sentence. No session id, a failed write, or
   and absolute path) in their 300 chars; `session_recall` indexes only
   user/assistant rows. `DELETE /api/sessions/{id}` now removes the spill
   directory too; `sweep_session_spills` ages the rest.
-- `tests/test_transcript_entries.py` pins the four shaping cases, the switch,
-  the delete and the two writers agreeing on a 10k pointer.
+- `tests/test_transcript_entries.py` pins the five shaping cases, the switch,
+  the delete, and the two writers agreeing both on a 10k pointer and on the row
+  that following one back writes.
 
 ### P11 — harness telemetry
 

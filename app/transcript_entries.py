@@ -146,15 +146,28 @@ def shape_tool_result_for_transcript(
     session_id: str,
     tool_name: str = "",
     disallowed_tools=None,
+    tool_call: dict | None = None,
 ) -> str:
     """The text a tool-result row stores: a pointer when it is long (D1).
 
-    Four cases, in order:
+    Five cases, in order:
 
       * already a `<persisted-output>` block — the live turn spilled it at
         50k and the block names the file; kept whole, never cut at 2k, which
         used to slice the path's recovery sentence off the end.
       * no session, or the switch off — the old 2 KB cut.
+      * the `Read` of a file this session itself spilled, at or under
+        `SPILL_THRESHOLD_CHARS` (50k) — stored inline. The pointer's recovery
+        sentence tells the turn to `Read` its own file, and pointing at a
+        *second* file was a loop with no exit: the model saw the content in the
+        turn that made the call, and every later turn got a preview of a
+        preview, because the row here is what that history is rebuilt from.
+        Reading a spill back now costs no more than never having spilled it,
+        since 50k is the size the live turn already keeps inline. Scoped to
+        this session's own spill directory by
+        `tool_result_spill.read_target_in_own_spill_dir`; a long `Read` of
+        anything else — the vault, /tmp, the repo, another session's spills —
+        is still a pointer, and so is anything over 50k.
       * over `TOOL_RESULT_MAX_CHARS` — written to
         `<sid>.tool-results/<call_id>.{txt,json}` by the same `maybe_spill`
         the loop uses, at this lower threshold, so the transcript pointer and
@@ -172,6 +185,14 @@ def shape_tool_result_for_transcript(
     `disallowed_tools` is the writing turn's deny list, so the block's
     recovery sentence offers only what that session can do (#1066).
 
+    `tool_call` is the call row that produced this result — `build_tool_call`'s
+    shape, the same dict the assistant row carries. A result event carries
+    content, size and error class and never the arguments, so this is the only
+    way to know which file a `Read` just opened, and the third case above cannot
+    be decided from the result text, which is content and not a path. Both
+    writers pass the call they already look up by `call_id`. None means the
+    caller did not look, and the default is the guard: a pointer.
+
     Every case below runs on `mask_credential`'s output (#4822), which is why
     the mask is here and not in the row writer: this one call is the only thing
     the transcript row, the spill file `maybe_spill` is about to write, and the
@@ -183,7 +204,10 @@ def shape_tool_result_for_transcript(
     documented working form anyway: `architecture/tools.md` tells a caller to
     substitute the file at shell time, never to carry the literal.
     """
-    from app.harness.tool_result_spill import PERSISTED_OUTPUT_TAG, maybe_spill
+    from app.harness.tool_result_spill import (
+        PERSISTED_OUTPUT_TAG, READ_TOOL, SPILL_THRESHOLD_CHARS,
+        bare_tool_name, maybe_spill, read_target_in_own_spill_dir,
+    )
 
     text = mask_credential(
         content if isinstance(content, str) else str(content or ""))
@@ -191,6 +215,15 @@ def shape_tool_result_for_transcript(
         return text
     if not session_id or not call_id or not transcript_spill_enabled():
         return truncate_tool_result(text)
+    fn = (tool_call if isinstance(tool_call, dict) else {}).get("function")
+    args_json = fn.get("arguments", "") if isinstance(fn, dict) else ""
+    if (bare_tool_name(tool_name or "") == READ_TOOL
+            and len(text) <= SPILL_THRESHOLD_CHARS
+            and read_target_in_own_spill_dir(args_json, session_id)):
+        # The turn obeyed the pointer and opened its own file. Hand the row
+        # back the content the pointer promised, rather than a pointer to a
+        # second file the next pointer would tell it to read.
+        return text
     try:
         out = maybe_spill(text, tool_name=tool_name, tool_use_id=call_id,
                           session_id=session_id,
