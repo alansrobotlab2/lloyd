@@ -3,7 +3,7 @@ segment: architecture
 tags: [architecture, lloyd, infrastructure, supervisord, systemd]
 type: reference
 status: implemented
-date: 2026-11-15
+date: 2026-12-15
 ---
 
 # Infrastructure
@@ -25,7 +25,7 @@ what to back up); this is the running shape.
 | Automod worktrees | `~/lloyd-work/SM_<stamp>/`, cut from live `main` per round |
 | Vault | `~/obsidian` (Obsidian Sync, headless via `agent-obsidian-sync`) |
 | Secrets | `.env` (gitignored), expanded into `config.yaml` `${VAR}` placeholders at boot |
-| Python venvs | `.venvs/lloyd` (backend, aggregator, voice worker), `vllm-flash-next-main-1202` (primary, served), `vllm-flash-next-main-1110` (the 11-10 build, first revert target), `vllm-flash-next-main-1012` (the 10-12 build), `vllm-flash-next-main` (the 09-17 build), `vllm-djev` (djev's engine), `vllm-omni` (the voice TTS's), `qwen3-tts`. Two more are named by launchers and **not installed**: `vllm-qwen38-flash-next` and `vllm-qwen3.8` — see §Model slots |
+| Python venvs | `.venvs/lloyd` (backend, aggregator, voice worker), `vllm-flash-next-main-1202` (primary, served), `vllm-flash-next-main-1110` (the 11-10 build, first revert target), `vllm-flash-next-main-1012` (the 10-12 build), `vllm-flash-next-main` (the 09-17 build), `vllm-djev` (djev's engine), `vllm-omni` (the voice TTS's), `vllm-qwen4-moe-1208` (the secondary's since 2026-12-08, pinned by its conf), `qwen3-tts`. Two more are named by launchers and **not installed**: `vllm-qwen38-flash-next` and `vllm-qwen3.8` — see §Model slots |
 | State outside the repo | `~/.local/state/lloyd-automod/` (ledger, rounds, clusters), `~/.local/state/lloyd-guardian/` (pinned guardian snapshot), `~/.local/share/<channel>/` (youtube `seen.json`) |
 
 ## GPUs
@@ -48,7 +48,7 @@ directory it was read out of, which is why
 line. The four live engine launchers export it themselves —
 `agent-services/bin/start-qwen38-flash-next.sh` (with `CUDA_VISIBLE_DEVICES=1` on the next
 line), `start-secondary.sh` (taking the conf's
-`GPU="2"`; before either exec it reads the card through
+`GPU="4"`, the card it moved to on 2026-12-08; before either exec it reads the card through
 `agent-services/bin/gpu-mem.sh` — see the preflight in `architecture/djev.md`),
 `agent-services/bin/start-djev.sh` (`:266-267`, taking its conf's `GPU="2"` — GPU 2's conf
 sets no `environment=` pin, so for the card's live tenant this launcher is the only pin
@@ -74,7 +74,7 @@ servers is answering for voice — and the header now says so;
 |---|---|---|---|
 | 0 | RTX 3090 | 24 GB | the desktop, the LiveKit voice worker (`lloyd-agent-worker`), and qmd: the daemon's embedding model and reranker (`agent-qmd-daemon`, `:8181`) and the watcher's re-embeds (`agent-qmd-watcher`). Until 2026-11-10 it also held the vendored TTS server (`:8090`, the fallback since 2026-10-09, now retired to `supervisor/retired/agent-tts.conf`); qmd spent 2026-11-10 to 12-08 on GPU 4 because the watcher's embed could not fit beside two TTS servers, and came back once GPU 4 was wanted for another use. This is the gen-4 slot (GPU 4's gen-3 slot cost the fallback rerank +16%) |
 | 1 | RTX PRO 6000 Blackwell | 96 GB | the primary LLM, vLLM (`agent-llm-primary`) |
-| 2 | RTX 3090 | 24 GB | djev, DiffusionGemma on vLLM (`agent-djev`) at `GPU_UTIL=0.97` since 2026-09-20, see [[djev]]. The secondary LLM (`agent-llm-secondary`, llama.cpp) shared this card as an either/or until it moved to GPU 4 on 2026-12-08, and a third conf pinned it until #4029 removed that on 2026-11-11 |
+| 2 | RTX 3090 | 24 GB | djev, DiffusionGemma on vLLM (`agent-djev`) at `GPU_UTIL=0.97` since 2026-09-20, see [[djev]]. The secondary LLM (`agent-llm-secondary`, llama.cpp until 2026-12-08) shared this card as an either/or until it moved to GPU 4 and to vLLM on that date, and a third conf pinned it until #4029 removed that on 2026-11-11 |
 | 3 | RTX 3090 | 24 GB | Qwen3-TTS 1.7B on vLLM-Omni (`agent-tts-omni`, `:8093`) — the TTS the voice path actually uses since 2026-10-09, UUID-pinned to this card by both its conf and its launcher; its two `VLLM::StageEngineCoreProc` stages are the ~9.6 GB resident here, see [[voice]] |
 | 4 | RTX 3090 | 24 GB | the secondary LLM since 2026-12-08: Qwen4-35B-A3B W4A16 on vLLM (`agent-llm-secondary`, `:8091`), its n-gram table on NVMe; on standby (`secondary_standby: true`, `secondary_enabled: false`), so nothing routes to it — see [[vllm]] "The secondary on GPU 4". Added 2026-10-07 alongside GPU 3; qmd held it from 2026-11-10 to 2026-12-08 |
 
@@ -102,7 +102,7 @@ check, and those checks are the only reason this table can be trusted.
 | Alias | Port | Engine | Model | Program |
 |---|---|---|---|---|
 | `primary` | 8096 | vLLM, venv `vllm-flash-next-main-1202` | Qwen3.8-Flash-Next NVFP4, FP8 KV, FP8 lm_head | `agent-llm-primary` |
-| `secondary` | 8091 | llama.cpp `llama-server`, `--parallel 1` | Qwen3.6-35B-A3B UD-Q3_K_XL | `agent-llm-secondary` |
+| `secondary` | 8091 | vLLM, venv `vllm-qwen4-moe-1208`, `--max-num-seqs 4` | Qwen4-35B-A3B W4A16 | `agent-llm-secondary` |
 | — | 8010 + 8011 | vLLM (`.venvs/vllm-djev`) with a structured-decision server in front | DiffusionGemma 26B-A4B NVFP4 | `agent-djev` |
 
 The djev row has no alias on purpose: it is not in `models:`, nothing routes a
@@ -116,13 +116,31 @@ follows is what holds for the slots as a set.
 
 ### The secondary is single-tenant by design
 
-llama.cpp divides `--ctx-size` across slots and the full 262,144 window was
-the point, so `--parallel 1`. Everything on the secondary queues: session
+The heading is the **llama.cpp arm's** rule, and that arm is not what answers on
+`:8091` today. Which runtime the alias reaches is set by
+`agent-services/supervisor/conf.d/agent-llm-secondary.conf`'s `environment=` —
+`MODEL="qwen4"`, `GPU="4"`,
+`VLLM_VENV="/home/alansrobotlab/lloyd/.venvs/vllm-qwen4-moe-1208"` since
+2026-12-08 — while the launcher's own default is still the llama.cpp arm,
+`MODEL=qwen36` (`agent-services/bin/start-secondary.sh:54`). One alias and one
+port therefore survive a runtime swap, which is exactly the 2026-09-06 failure
+this section was written for; `models.secondary.expect_model` is
+what says whether the slot holds what the table above claims. What the vLLM arm
+is *not* is single-tenant: `--max-num-seqs 4` against a 131,072-token window
+with an fp8 KV pool, and its 19.1 GiB FP8 n-gram table kept on NVMe
+(`--engram-config disk_offload`) because host RAM is the scarce thing beside the
+primary's pinned table — [[vllm]] "The secondary on GPU 4" is the long version.
+
+llama.cpp is what divides `--ctx-size` across slots, so the full 262,144 window
+being the point and `--parallel 1` following from it belongs to the
+`MODEL=qwen36` branch. Everything that arm serves queues: session
 titles (`app/session_titles.py`, geometric schedule), post-session and voice
 summaries (`app/secondary_models.py`), the cluster pair-judge, and any agent
-turn routed there.
+turn routed there. While `secondary_enabled` is false none of them arrive at
+all: `resolve_model_alias` sends every `secondary` call to the primary even
+though the standby engine is booted and watched.
 
-It also publishes a different Prometheus vocabulary.
+That llama.cpp arm also publishes a different Prometheus vocabulary.
 `vllm_metrics._translate_llamacpp` renames it into vLLM's so one dashboard
 card serves both, and three special cases hang off the same `is_llamacpp`
 flag: KV occupancy and TTFT are reported **`None`, not `0`** — it publishes
@@ -131,21 +149,37 @@ llama.cpp server is **awake** by definition, since it has no sleep-state gauge
 and falling through to the vLLM check renders a healthy engine "asleep"
 forever; and its model name comes from a `/props` probe cached per engine
 lifetime, because it labels none of its metrics and the loaded GGUF cannot
-change while the process lives.
+change while the process lives. The vLLM occupant labels its own metrics, so
+that whole branch runs only when a reverted conf puts llama.cpp back on the
+slot.
 
 ### `secondary_enabled` outranks supervisord
 
-`server.py::_sync_llm_slots` reconciles the program against that
-flag on every backend boot, so the conf's own `autostart=true` is not the
-deciding vote — leaving the flag false silently stopped the secondary three
-seconds after each backend restart. It is one hook for both GPU-2 slots (the
-`djev.enabled` half arrived later, and the config key keeps its old name because
-renaming it would silently un-guard every canary already on disk), and it holds
-the cards' mutual-exclusion rule: with both flags true it starts **neither** and
-logs the conflict, because starting the second one OOMs a 24 GiB card. The
-per-slot question is answered in one place, `app/llm_slots.py`, so the dashboard,
+`server.py::_sync_llm_slots` reconciles each optional slot's program against
+its config flag on every backend boot, so the conf's own `autostart` is not the
+deciding vote — both optional confs ship `autostart=false` *because* this hook
+is what starts them, and leaving the flag false silently stopped the secondary
+three seconds after each backend restart. It is one hook for both optional
+slots (the `djev.enabled` half arrived later, and the canary key keeps its old
+name — `services.sync_secondary_llm` — because renaming it would silently
+un-guard every canary already on disk), and it stands down whole while the
+Services tab's GPU switch is off (`app/gpu_power.py`), because starting a slot
+then would put djev back on GPU 2 behind the operator's back. The rule it used
+to hold is gone: until 2026-12-08 both slots lived on GPU 2 and both flags true
+started **neither**, on the theory that the second boot OOMs a 24 GiB card; the
+secondary moved to GPU 4 that day, the two never contend for one card now, and
+what guards a card is each launcher's own VRAM preflight
+(`agent-services/bin/gpu-mem.sh`, #1316 and #1355). The per-slot question is
+answered in one place, `app/llm_slots.py`, so the dashboard,
 the Services tab and the agent's own service counts cannot each keep their own
-table. It reroutes the *callers* too:
+table — and since 2026-12-08 it is **two** questions, because a slot can be
+running without being in use: `is_enabled` is that slot's own flag, what
+routing, the `requires_slot` arm guard and the task linter ask, while
+`should_run` is in use **or** on standby (`secondary_standby`), what the boot
+reconcile, the service tables, the engine cards and the health checks ask. This
+box sits in that gap: `secondary_standby: true` with `secondary_enabled: false`,
+so the secondary is booted on GPU 4, watched like any other service, and handed
+no traffic. It reroutes the *callers* too:
 `config.resolve_model_alias` rewrites `secondary` to `primary` while the flag
 is false, logged once per name because it is otherwise undetectable. Inner
 Voice's config said `model: secondary` from 2026-05-07 and ran on the primary
@@ -180,19 +214,23 @@ Four venvs **on this box** can serve the primary's model family, which is why
 (the 11-10 build, first revert target), `vllm-flash-next-main-1012` (the 10-12
 build) and the undated `vllm-flash-next-main`,
 the 09-17 build, all with the same fp8 QSA path. The launcher's *own* fallback default
-(`agent-services/bin/start-qwen38-flash-next.sh:224`) is **not** the absent
+(`agent-services/bin/start-qwen38-flash-next.sh:234`) is **not** the absent
 `.venvs/vllm-qwen38-flash-next` any more — #3136 moved it to
 `.venvs/vllm-flash-next-main`, the undated FP8 build `setup-vllm-flash-next-main.sh`
 rebuilds in place and the conf's second-named revert target. Until then the documented
-recovery died at the venv-exists guard (`:264-268`) with nothing underneath it, which is
+recovery died at the venv-exists guard
+(`agent-services/bin/start-qwen38-flash-next.sh:274`) with nothing underneath it, which is
 the failure this sentence used to describe as the design. A dropped `VLLM_VENV` therefore
-boots the 09-17 build today, and the fp8 QSA guard at `:611-619` lets it through — that
+boots the 09-17 build today, and the fp8 QSA guard at
+`agent-services/bin/start-qwen38-flash-next.sh:648` lets it through — that
 build does have the fp8 path the conf's `KV_CACHE_DTYPE=fp8` needs.
 The two absent venvs are still what other launchers default to, and those routes remain a
 rebuild rather than a variable: `.venvs/vllm-qwen38-flash-next` in
-`agent-services/bin/start-secondary.sh:45` (a vLLM arm only — the default `MODEL=qwen36`
-never reaches it), and `.venvs/vllm-qwen3.8` (the 27B revert target) in
-`agent-services/bin/start-qwen3.8-27b-nvfp4.sh:84`. #3136 closed the class for the primary
+`agent-services/bin/start-secondary.sh:52` (a vLLM arm only — the launcher's own default
+`MODEL=qwen36` never reaches it, and the conf that selects `MODEL=qwen4` pins the venv too,
+so the absent default is reachable only if both lines go), and `.venvs/vllm-qwen3.8` (the
+27B revert target) in
+`agent-services/bin/start-qwen3.8-27b-nvfp4.sh:91`. #3136 closed the class for the primary
 alone. `SETUP.md` Part 4
 (venvs) and Part 9 (LLM models) carry the builds and the weights.
 
@@ -285,13 +323,13 @@ by name, because that is still the slice whose pressure kills.
 | `lloyd-mc:lloyd-frontend` | 5173 | Vite dev server (HTTPS). It is the front door, not the thing behind one: it proxies `/api` to the backend and `/livekit` to the SFU | `npm --prefix web run dev` |
 | `lloyd-mc:lloyd-mcp` | 8500 | the MCP aggregator `Server("lloyd")`, Streamable HTTP at `/mcp`; `/state`, `/health`, `/changes` | `python -m agent_mcp.main` |
 | `agent-llm-primary` | 8096 | vLLM, Qwen3.8-Flash-Next, FP8 KV | `bin/start-qwen38-flash-next.sh` |
-| `agent-llm-secondary` | 8091 | llama-server, Qwen3.6-35B-A3B — **disarmed** since 2026-09-20 (`secondary_enabled: false`), which is why GPU 2 answers for djev | `bin/start-secondary.sh` |
+| `agent-llm-secondary` | 8091 | vLLM, Qwen4-35B-A3B W4A16 on GPU 4 — **on standby** since 2026-12-08 (`secondary_standby: true`, `secondary_enabled: false`), so it is booted and watched but nothing is routed to it. It left llama.cpp and GPU 2 on 2026-09-20, which is why djev answers there | `bin/start-secondary.sh` |
 | `agent-djev` | 8010 + 8011 | DiffusionGemma 26B-A4B on vLLM, with the structured-decision server on 8011; the GPU-2 tenant that is switched on (`djev.enabled: true`) | `agent-services/bin/start-djev.sh` |
 | `agent-tts-omni` | 8093 | Qwen3-TTS 1.7B Base on vLLM-Omni — the TTS voice mode uses since 2026-10-09 (GPU 3, UUID-pinned); two engines, so `/health` answers only at the end of a ~2.5 min boot | `bin/start-qwen3-tts-omni.sh` |
 | `agent-livekit-server` | 7880 | LiveKit SFU; signal/WS bind `0.0.0.0` (`conf/livekit.yaml` `bind_addresses`) and it is the **advertised ICE address** (`rtc.node_ip`) that resolves to the Tailscale address at boot | `bin/start-livekit-server.sh` |
 | `lloyd-agent-worker` | 8501 | the LiveKit voice agent: STT, TTS shaping, wake word (8501 is the loopback wake-miss diagnostic rig) | `agent-services/livekit_worker.py` |
 | `agent-qmd-daemon` | 8181 | qmd vector search over the vault (the fork in `~/lloyd/qmd`) | `node qmd/dist/cli/qmd.js mcp --http` |
-| `agent-qmd-watcher` | — | re-embeds on vault change | `scripts/qmd-watcher.sh` |
+| `agent-qmd-watcher` | — | re-embeds on vault change | `agent-services/scripts/qmd-watcher.sh` |
 | `agent-obsidian-sync` | — | headless Obsidian Sync | `bin/start-obsidian-sync.sh` |
 
 The vendored Qwen3-TTS server (`agent-tts`, `:8090`) is not in this table: it was
@@ -356,6 +394,15 @@ sample it. Three programs are tiered against their own boots:
 - `lloyd-mcp` **15 s**, which covers importing every tool module. It was
   unset (supervisord's default: 1 s) until an aggregator dying during import
   retried forever instead of parking in FATAL.
+
+Those three are the ones that were measured. The rest of the confs sit at small
+values, two of them boot-sized anyway (`agent-djev` **180 s**, raised off 30 s
+after #1359, and `agent-tts-omni` **30 s** against the ~2.5 min boot its own
+program row records); `agent-llm-secondary` is still at **5 s** with
+`startretries=3` although its occupant has been a vLLM engine since 2026-12-08,
+which is the shape that makes a mid-load death sample as RUNNING — and the worst
+slot to leave it on, because `app/llm_slots.py`'s rule is that a standby engine
+is watched like any other while no turn ever waits on it. Filed as #5227.
 
 The cost is that `supervisorctl start` blocks for that long;
 `supervisor_client.restart_process()` polls instead of blocking.
@@ -692,7 +739,8 @@ its sha256 in `clients.json`. If a publicly-trusted Tailscale cert has been
 provisioned for the MagicDNS name (`tailscale cert <name>`) Vite prefers it,
 because it is trusted by every device with no CA to install. One **is** on disk
 (`agent-services/cert/goliath.taile37041.ts.net.crt`, a 90-day Let's Encrypt leaf
-valid to 2026-12-19 when this was read), so that leaf — not the private CA's
+renewed since the previous pass and valid to 2027-03-05 as re-read on 2026-12-15), so
+that leaf — not the private CA's
 server cert — is what Vite serves. The selection is by **existence, not
 validity**, which is why `lloyd-cert-renew.timer` exists: an expired leaf is
 served as confidently as a live one and the only symptom is every tailnet client
@@ -796,6 +844,45 @@ triage and implementation ([[automod]]), research, digests and session
 mining. The systemd timers above are the only wall-clock schedules.
 
 ## Review log
+
+- **2026-12-15 — stale.** Whole-document pass against `582bb0d83b5f`. The 2026-12-08
+  move of the secondary had reached §GPUs' GPU-4 row and none of the tables that name
+  the engine: §Model slots and the §Process-management row still served llama.cpp's
+  Qwen3.6-35B-A3B GGUF on `:8091` while `agent-llm-secondary.conf` sets `MODEL="qwen4"`,
+  `GPU="4"` and `VLLM_VENV=".venvs/vllm-qwen4-moe-1208"` — vLLM, Qwen4-35B-A3B W4A16,
+  `--max-num-seqs 4`, 131,072 tokens, n-gram table on NVMe — so the doc disagreed with
+  itself about what answers on the slot's port, and §"single-tenant by design" asserted
+  an invariant the live arm does not hold (the heading stays, since
+  `architecture/mission-control.md` points at it by title; the body now says which arm
+  it describes). §"`secondary_enabled` outranks supervisord" still credited the hook
+  with a both-flags-true-starts-**neither** rule that `server.py::_sync_llm_slots`
+  deleted on the same date, and did not know `app/llm_slots.py` asks two questions since
+  (`is_enabled` / `should_run`) because `secondary_standby: true` boots a watched slot
+  that receives no traffic; `secondary_standby` appeared nowhere on this page but §GPUs.
+  Also corrected: the venv inventory's missing installed `vllm-qwen4-moe-1208`,
+  `start-secondary.sh` taking `GPU="4"` not `GPU="2"`, `autostart=true` on a program
+  whose conf says `autostart=false` precisely because that hook starts it, the
+  qmd-watcher start script (`agent-services/scripts/qmd-watcher.sh`), the tailnet leaf
+  (`notAfter` 2027-03-05 — the 2026-12-19 expiry the last pass recorded had already been
+  renewed past), and every re-pointed launcher line:
+  `agent-services/bin/start-qwen38-flash-next.sh:234`, `agent-services/bin/start-qwen38-flash-next.sh:274`,
+  `agent-services/bin/start-qwen38-flash-next.sh:648`,
+  `agent-services/bin/start-secondary.sh:52`,
+  `agent-services/bin/start-qwen3.8-27b-nvfp4.sh:91`
+  (`agent-services/bin/start-djev.sh:266` still holds). Re-read and unchanged: the
+  four confs setting `CUDA_DEVICE_ORDER`, the five-card roster and both power
+  declarations (275 W / 450 W), djev's `GPU="2"`/`GPU_UTIL=0.97`/8010+8011 with
+  `djev.enabled: true`, `startsecs` 900/25/15, `policy.WATCHED`'s three programs, every
+  timer's `OnCalendar` including the weekly Mondays, the alert fan-out and the ntfy phone
+  channel, and `starlette/middleware/cors.py:91`. §Ports re-read against a live
+  `ss -ltn` rather than changed: 8096, 8091, 8010/8011, 8080, 5173, 8093 and LiveKit's
+  7880/7881 are all listening as the table says; the rows for Mission Control's 8021,
+  heart-mula's 8500/8501 and LiveKit's 3005 media port name no listener, and the table
+  does not say so the way it says it for 11434 and 8000 — noted, not chased (one filed
+  item per review). Filed #5227, which also carries the stale
+  `scripts/qmd-watcher.sh` path-citation exemption this doc correction exposes and the
+  duplicate `engines` entry in `architecture/index.md`'s Retired section that already
+  holds four `tests/test_architecture_coverage_doc_claims.py` nodes red at this commit.
 
 - **2026-11-15 — stale.** Whole-document pass against `f9a6daa14d0d`. Wrong against the
   tree, and corrected here: §Model slots said the primary launcher's own `VLLM_VENV`
