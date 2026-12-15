@@ -562,6 +562,21 @@ def _drop_footer_residue(lines: list) -> list:
     `prose`, and a text with no residue tail is returned as the SAME list
     object so the caller can tell "nothing changed" from "changed to the same
     characters" (#2143's whitespace property).
+
+    #5217: the cut is the FIRST line this walk dropped, not the index the walk ends on.
+    Those two were the same line until a channel put a tag run BELOW its own table of
+    contents — `…chapters…\\n\\n#ai #aitools #agi #singularity #gpt #ainews`, the
+    `knowledge/ai-llms/youtube-digest.md` row of 2026-12-15 — because the walk then
+    dropped the run, met a timestamp row one line later, stepped OVER that trailer, and
+    the old `lines[:i]` cut fell above the whole chapter list. The deletion went two
+    objects wide: the run the classifier named, and fifteen timestamp rows it has ruled
+    content since #1561. Nothing about that ruling moved here — a trailer is still not
+    residue, `footer_residue_shape` still names no trailer (a shape for one would make
+    #3601 clause 2's `footer_only` refuse a body that IS a chapter list, and
+    `test_no_shipped_digest_is_footer_only` would be right to call that wrong) — only
+    where the cut may fall. A trailer the walk stepped over now stays in the kept part,
+    so the strip removes the residue and nothing else, and a description that is a
+    chapter list with no residue under it is still returned as the SAME list object.
     """
     # #3982: step over a trailing CHAPTER TRAILER — the timestamped rows and, above
     # them, the one heading that rules them — BEFORE judging the tail. A chapter row is
@@ -585,6 +600,7 @@ def _drop_footer_residue(lines: list) -> list:
     # one line later, and stopped over four residue lines it could name.
     i = _step_over_chapter_trailer(lines, len(lines))
     strong = False
+    cut = None
     while i > 0:
         line = lines[i - 1]
         if not line.strip():
@@ -602,10 +618,23 @@ def _drop_footer_residue(lines: list) -> list:
                          or _residue_welded_above(lines, i - 1))):
             break
         strong = True
+        # #5217: THIS index is the cut. The old code cut at wherever the walk ended, and
+        # the two differ exactly when the walk keeps going after a drop because
+        # `_step_over_chapter_trailer` answered with a smaller index — a tag run under a
+        # chapter trailer, the 2026-12-15 row. Recording the drop here is what keeps the
+        # stepped-over trailer in the kept part.
+        cut = i - 1
         i -= 1
-    if not strong or i == len(lines):
+    if not strong or cut is None:
         return lines
-    kept = lines[:i]
+    # `cut` is the first line of the dropped block: everything from there down is residue
+    # or blank, and none of it is a stepped-over trailer (#5217). The blank trim below
+    # reads it from one line above the first dropped line, which is the "#1900 never
+    # empties a body" guard's premise: `cut == 0` needs line 0 itself to be a
+    # self-contained shape or set off from nothing, so that guard only ever fires on a
+    # description with no chapter trailer over its tail, which is what it is written for.
+    # Asking it one line lower would let the walk empty a body.
+    kept = lines[:cut]
     while kept and not kept[-1].strip():
         kept.pop()
     if not any(ln.strip() for ln in kept):

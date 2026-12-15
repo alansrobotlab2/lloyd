@@ -5970,3 +5970,152 @@ def test_neither_shipped_shape_is_excused_read_side():
     assert body_mod.digest_structural_line("_" * 46) is True, (
         "#4402's narrowing of `digest_structural_line` to the weak set was earned and "
         "must survive this round too: a rule is furniture")
+
+
+# ── #5217 — the shipped 2026-12-15 row: a tag run BELOW a chapter trailer ─────────
+#
+# The row that turned #5217's two nodes red is the `### GPT 6.3 Astra just mogged
+# everyone` entry of `knowledge/ai-llms/youtube-digest.md`, and the body that was
+# published under it is a channel's table of contents with a hashtag run UNDER it:
+# fifteen `M:SS` rows, a blank, and one line of hashtags.
+#
+# The classifier named that run the whole time — `footer_residue_shape` answers
+# "hashtag-run" for it, which is what `test_the_live_digests_carry_no_residue_the_write_
+# path_could_have_dropped` read and reddened on. What lost it was the cut. The walk
+# dropped the run, met a timestamp row one line later, and `_step_over_chapter_trailer`
+# (#4558) answered with the index ABOVE the whole trailer; `kept = lines[:i]` cut there,
+# so the deletion went two objects wide — the run the classifier named, and the fifteen
+# rows #1561 has ruled content ever since. Then the "#1900 never empties a body" guard
+# found an empty kept part and returned the description IDENTICAL, so `strip_link_footer`
+# abstained, `_entry_body`'s `stripped == summary` short-circuit took it verbatim, and the
+# residue reached the note. Of the two wrong outcomes the file took the worse one: the
+# published tag run is the clause, the fifteen rows were only ever the reason the
+# abstention fired.
+#
+# The fix is where the cut falls, and moves neither ruling: the cut is now the first line
+# the walk DROPPED (`cut = i - 1`), so a trailer it only stepped over stays in the kept
+# part. A chapter trailer is still not residue — naming one would make #3601 clause 2's
+# `footer_only` refuse a body that IS a chapter list, which is what the next two nodes
+# pin against.
+
+#: The fifteen timestamp rows of that entry's body, verbatim — including the trailing
+#: space on the `15:31 Animation test` row, which is why the fixture's byte length is
+#: pinned below rather than trusted to a reviewer's eye.
+CHAPTER_TRAILER_ROWS_2026_12_15 = (
+    "0:00 GPT 6.3 Astra intro",
+    "0:55 Computer use test",
+    "3:28 CAD test",
+    "5:22 Circuit board test",
+    "7:47 Audio transcription",
+    "9:24 Extract notes video overlay",
+    "10:55 Higgsfield",
+    "12:16 3D modeling",
+    "15:31 Animation test ",
+    "17:47 MOST IMPORTANT PART",
+    "18:29 Identifying cancer",
+    "19:05 New ideas",
+    "21:14 Deep research",
+    "22:40 GPT 6.3 Astra features",
+    "24:06 Benchmarks",
+)
+
+#: The hashtag run the node names, verbatim, six tags deep.
+TAG_RUN_2026_12_15 = "#ai #aitools #agi #singularity #gpt #ainews"
+
+#: The shipped body: the trailer, a blank, the run. 378 bytes as published.
+CHAPTER_TRAILER_UNDER_A_TAG_RUN_2026_12_15 = (
+    "\n".join(CHAPTER_TRAILER_ROWS_2026_12_15) + "\n\n" + TAG_RUN_2026_12_15)
+
+
+def test_a_tag_run_below_a_chapter_trailer_goes_and_the_rows_stay():
+    """#5217 clause 1, at the function that dropped the run and the rows with it: the
+    strip removes the hashtag run and NOTHING ELSE.
+
+    Before this round `strip_link_footer` handed this description back untouched, which
+    is the shape the failing node calls "a summary that went out verbatim because the
+    strip abstained" — so the assertion has two halves and each one fails alone. The run
+    has to be gone; and the fifteen rows have to still be there, in order, byte for byte,
+    because the only reason the old code abstained was that keeping them had not occurred
+    to the cut.
+    """
+    assert len(CHAPTER_TRAILER_UNDER_A_TAG_RUN_2026_12_15) == 378, (
+        "the fixture stopped being the shipped 2026-12-15 body — the trailing space on "
+        "the `15:31 Animation test` row is part of it")
+    stripped = body_mod.strip_link_footer(CHAPTER_TRAILER_UNDER_A_TAG_RUN_2026_12_15)
+    assert stripped == "\n".join(CHAPTER_TRAILER_ROWS_2026_12_15), (
+        f"the strip did not return the chapter trailer alone: {stripped[-90:]!r} — the "
+        "walk may drop the run and step over the trailer, but the cut must fall at the "
+        "line it dropped, not at the index the step-over stopped on (#5217)")
+    assert TAG_RUN_2026_12_15 not in stripped, "the hashtag run survived the strip"
+    assert body_mod.footer_residue_lines(stripped) == [], (
+        "the instrument still flags a line of what the write path would publish: the "
+        "node that filed this item reads exactly this over the shipped note")
+
+
+def test_a_stepped_over_chapter_trailer_is_still_not_residue_and_still_survives():
+    """#5217 clause 1's other half, and the two rulings this round was not allowed to
+    move. A trailer with no residue under it is returned as the SAME list object — the
+    strip removes residue, it is not a licence to prune a channel's table of contents —
+    and `footer_residue_shape` still names no trailer, which is what keeps #3601 clause
+    2's `footer_only` False for a body that IS a chapter list. The tempting fix was to
+    give the classifier a trailer shape and let the walk eat it; that is the widening
+    #3601 and #4558 both refuse, and `test_no_shipped_digest_is_footer_only` would have
+    been right to call it wrong.
+    """
+    assert len(CHAPTER_TRAILER_ROWS_2026_12_15) == 15, (
+        "the fixture stopped being the fifteen rows the shipped row published")
+    chapters = "\n".join(CHAPTER_TRAILER_ROWS_2026_12_15)
+    lines = list(CHAPTER_TRAILER_ROWS_2026_12_15)
+    assert body_mod._drop_footer_residue(lines) is lines, (
+        "the walk returned a new list for a chapter trailer with no residue under it: "
+        "it deleted the rows it was only supposed to step over, or broke #2143's "
+        "identity signal that tells the caller 'nothing changed'")
+    assert body_mod.strip_link_footer(chapters) == chapters, (
+        "a description that is only a chapter list must come back exactly as it stands "
+        "(#1561: timestamps with no promo above them are content)")
+    for row in CHAPTER_TRAILER_ROWS_2026_12_15:
+        assert body_mod.footer_residue_shape(row) is None, (
+            f"{row!r} gained a residue shape; naming a chapter row is the widening this "
+            "round was forbidden, and it would make `footer_only` refuse a body that IS "
+            "a table of contents (#3601 clause 2)")
+    assert body_mod.footer_only(chapters) is False, (
+        "#3601 clause 2: a chapter list is not footer-only, and this round changed no "
+        "shape — the only thing that moved is where the cut falls")
+    assert body_mod.footer_residue_shape(TAG_RUN_2026_12_15) == "hashtag-run", (
+        "the run that filed this item stopped being named by the classifier, which is "
+        "the other way to make the shipped-digest nodes green by accident")
+    assert body_mod.strip_link_footer(TAG_RUN_2026_12_15) == TAG_RUN_2026_12_15, (
+        "#1900's guarantee, from the other side: a description that IS nothing but the "
+        "residue is returned untouched, so the strip never empties a body")
+
+
+def test_the_published_entry_holds_no_tag_run_below_its_chapter_trailer(intel_state):
+    """#5217 clause 1 across the boundary the residue actually crossed: the note.
+
+    This is the row as published on 2026-12-15, driven through `write_item_to_vault` and
+    read back out of the file. Before this round the run reached the note by way of the
+    abstention, and the assertion that fails on the old code is the one that matters
+    first — the run is not in the file. The second half records where the row goes now:
+    with the strip no longer abstaining, the writer's #1561 sentence gate sees a
+    remainder that ends no sentence and routes it to `why`, so a chapter trailer that is
+    ALL the description carries no body. That is the route #2143's URL-block drop already
+    sends that shape down — the strip changing the text is what opens the gate, and this
+    round opened it, it did not build it.
+    """
+    item = _yt(title="GPT 6.3 Astra just mogged everyone",
+               summary=CHAPTER_TRAILER_UNDER_A_TAG_RUN_2026_12_15)
+    assert body_mod.ends_a_sentence(
+        "\n".join(CHAPTER_TRAILER_ROWS_2026_12_15)) is False, (
+        "a timestamp row started ending a sentence: the second half of this node is "
+        "describing a writer that no longer exists")
+    entry = vw_mod._entry_body(item)
+    assert TAG_RUN_2026_12_15 not in (entry or ""), (
+        f"the writer still publishes the run: {(entry or '')[-90:]!r}")
+    published = _publish(intel_state, item)
+    assert TAG_RUN_2026_12_15 not in published, (
+        "the run reached the published note — the file the failing node reads is the "
+        "artifact, and an in-memory body alone proves nothing")
+    assert entry == "(No description)", (
+        "a chapter trailer that is the whole description now reaches the writer's "
+        "`why`/no-body route; if it started publishing the rows instead, that is a "
+        "change to #1561's sentence gate and this node's description of it is stale")
