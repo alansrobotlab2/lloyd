@@ -94,6 +94,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -5372,11 +5373,521 @@ def _hide_markers_outside_the_hub_node(src: str) -> list[str]:
     return [m.group(0) for m in _HIDE_RE.finditer(src) if not lo <= m.start() < hi]
 
 
+# ── #5229: the child bound scales with contention, and every child run records itself ──
+#
+# `_pytest` is this file's child-pytest helper — nine call sites, the expensive one being
+# the whole-file `-v` run inside
+# `test_the_gate_selection_drops_nothing_and_the_named_node_passes`. That run measured
+# 253.66 s and 256.32 s at load 4.2-6.7 on this box's 32 cores (the SM_20261215_145300
+# review read 244.50 s at the same shape), and #5228 records `349 passed, 1 deselected in
+# 469.65s` with another round's gate running beside it. Against the flat 300 s this file
+# used to pass as `timeout=`, the idle margin was 15% and the contended run went red — a
+# red that is the box and not the candidate, and that #5228's entry 2 shows landing on an
+# innocent round.
+
+#: The bound when nothing else is running: the flat number this file used until #5229,
+#: kept whole so an idle box is bounded exactly as it was before this shipped.
+CHILD_BOUND_BASE_S = 300.0
+
+#: The most contention may buy. A child needing twenty minutes is hung and an unbounded
+#: child is a hung gate, so the scaling has a roof as well as a floor.
+CHILD_BOUND_CEILING_S = 1200.0
+
+#: The run-queue depth, in units of `load_1min / ncpu`, at which the ceiling is reached:
+#: one core-count of runnable work, NOT four. `load_1min / ncpu` on this box reads
+#: 0.13-0.21 while gates and evals share it (32 cores, single-digit load), so using the
+#: ratio itself as the multiplier — #5229's first formula, `300 * clamp(ratio, 1, 4)` —
+#: sits on its floor and pays out exactly 300 s at the very load that goes red. As a
+#: slope rather than a multiplier, the same ratio pays out.
+CHILD_BOUND_CEILING_LOAD_RATIO = 1.0
+
+
+def _child_pytest_bound_s(load_1min: float, ncpu: int) -> float:
+    """The child-pytest bound for a box reading `load_1min` on `ncpu` cores (#5229).
+
+    Pure by construction: two arguments in, one float out, no environment, no `/proc`, and
+    no mutable global — which is what lets a test inject a load instead of waiting for the
+    box to become busy, the only way the curve below can be graded on an idle machine.
+
+    Linear in `load_1min / ncpu` between the base at zero load and the ceiling at
+    `CHILD_BOUND_CEILING_LOAD_RATIO` core-loads:
+
+      * `(0.0, 32)` → 300.0 — an idle box keeps the old bound exactly;
+      * `(8.0, 32)` → 525.0 — this box's real gate condition, above the 469.65 s the
+                              contended whole-file run actually took;
+      * `load >= 4 x ncpu` → 1200.0 — the ceiling, exactly, and from one core-load up.
+
+    A negative load reading and a zero core count are floored, never honoured: whatever the
+    caller injects, the answer is never under `CHILD_BOUND_BASE_S` and never over
+    `CHILD_BOUND_CEILING_S`.
+
+    The slope is the one figure here #5229 could not calibrate: the 469.65 s measurement
+    carries no loadavg, because nothing on this box recorded load beside elapsed until the
+    writer below started running. Re-deciding it from stored pairs is owed on the item,
+    deliberately not settled by this commit.
+    """
+    cores = max(1, int(ncpu))
+    ratio = max(0.0, float(load_1min)) / cores
+    saturates = min(ratio / CHILD_BOUND_CEILING_LOAD_RATIO, 1.0)
+    span = CHILD_BOUND_CEILING_S / CHILD_BOUND_BASE_S - 1.0
+    return CHILD_BOUND_BASE_S * (1.0 + span * saturates)
+
+
+#: Where a child run's measurement line goes, tried in this order. `LLOYD_AUTOMOD_STATE`
+#: is the name that exists during a real gate run: the tests rung exports it as
+#: `<round>/gate-state/automod` (`scripts/automod/gate.py::_child_env`), a directory that
+#: outlives the rung beside `gate.log`, while `tests/conftest.py` fills it with a scratch
+#: dir only when nothing else named one. `LLOYD_TEST_TIMING_DIR` is the out-of-gate name,
+#: for a harness that wants the lines and exports no state dir of its own.
+CHILD_TIMING_ENV_VARS = ("LLOYD_AUTOMOD_STATE", "LLOYD_TEST_TIMING_DIR")
+
+#: The file appended to inside whichever of those directories is usable.
+CHILD_TIMING_FILENAME = "child-pytest-timings.log"
+
+
+def _child_timing_path() -> Path | None:
+    """The file to append a child run's line to, or None when no name yields one.
+
+    Reads `is_dir()` rather than trusting the value, and never raises: a caller can name a
+    path that does not exist, or a plain file, and losing the record is the right answer
+    there — losing the child run it describes is not (#5229 clause 4).
+    """
+    for var in CHILD_TIMING_ENV_VARS:
+        raw = os.environ.get(var)
+        if not raw:
+            continue
+        try:
+            named = Path(raw)
+            if named.is_dir():
+                return named / CHILD_TIMING_FILENAME
+        except OSError:
+            continue
+    return None
+
+
+def _timing_lines(path: Path) -> list[str]:
+    """The lines recorded so far, or [] where nothing has been recorded yet."""
+    try:
+        return [ln for ln in path.read_text(encoding="utf-8").splitlines() if ln]
+    except OSError:
+        return []
+
+
+def _record_child_timing(elapsed_s: float, bound_s: float, load_1min: float,
+                         ncpu: int, extra: list[str]) -> None:
+    """Append the one line a child run is worth, and swallow anything writing it costs.
+
+    The line is the pair #5229 needs in order to calibrate the slope above — how long the
+    child took beside how loaded the box was while it ran — so it is written by the process
+    that measured it, into the directory that process was pointed at. It is worth nothing
+    if writing it can break the run it describes, hence the catch-all: an unwritable
+    directory, a full filesystem, or a record name that turned out to be a directory of its
+    own loses one line and changes no verdict (#5229 clause 4).
+
+    `target=` carries the call's last argument — the file or node id it asked for, spaces
+    as underscores — so a reader can tell the whole-file `-v` run from a `--collect-only`.
+    """
+    path = _child_timing_path()
+    if path is None:
+        return
+    target = (extra[-1] if extra else "-").replace(" ", "_")
+    try:
+        with path.open("a", encoding="utf-8") as fh:
+            fh.write(f"elapsed_s={elapsed_s:.2f} bound={bound_s:.1f} "
+                     f"load={load_1min:.2f} ncpu={ncpu} target={target}\n")
+    except Exception:
+        pass
+
+
 def _pytest(extra: list[str]) -> subprocess.CompletedProcess:
-    """Run pytest in a child interpreter, the way the gate's rung does."""
-    return subprocess.run(
-        [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", *extra],
-        cwd=ROOT, capture_output=True, text=True, timeout=300)
+    """Run pytest in a child interpreter, the way the gate's rung does.
+
+    #5229: the bound is computed from the box at call time (`_child_pytest_bound_s`) rather
+    than fixed, so a child that is slow because the machine is busy is not reported to the
+    gate as a failing candidate; and the run's own elapsed beside its own bound is recorded
+    where the gate exports state, which is the only route by which the slope above ever
+    gets a measurement to be re-decided against.
+    """
+    load_1min = os.getloadavg()[0]
+    ncpu = os.cpu_count() or 1
+    bound = _child_pytest_bound_s(load_1min, ncpu)
+    started = time.monotonic()
+    try:
+        return subprocess.run(
+            [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", *extra],
+            cwd=ROOT, capture_output=True, text=True, timeout=bound)
+    finally:
+        # `finally`, so a child that ran all the way to its bound is still on the record:
+        # the run that dies at the ceiling is the one the owed ruling is waiting for.
+        _record_child_timing(time.monotonic() - started, bound, load_1min, ncpu, extra)
+
+
+#: The node a gate-shaped child run is asked to execute: cheap, touches no environment of
+#: its own, and calls `_pytest` for real — so its measurement has to land in the directory
+#: the parent exported, which is the claim the boundary node below grades.
+TIMING_CHILD_NODE = "test_memory_doc_states_no_test_count_for_the_improvement_suite"
+
+#: The four fields a line of the record has to carry, in the spelling the owed ruling reads.
+TIMING_LINE_KEYS = ("elapsed_s=", "bound=", "load=", "ncpu=")
+
+
+def _timing_line_fields(line: str) -> dict[str, str]:
+    """The fields of one record line, as written."""
+    return dict(pair.split("=", 1) for pair in line.split() if "=" in pair)
+
+
+def _timing_line_rounding_s(ncpu: int) -> float:
+    """How far a written line may sit from the function, because of its own rounding.
+
+    The record writes `load` to two decimals and `bound` to one, so the pair it states is
+    only an approximation of the pair the helper measured. The bound moves
+    `(CEILING - BASE) / ncpu` seconds per second of load — 28.125 s per load unit on this
+    box's 32 cores — so half the last load digit is worth a seventh of a second here, and
+    half the last bound digit another twentieth. A check that ignored the notation would go
+    red when the box's load moved between the write and the read, which is a failure of the
+    same family #5229 is about: a verdict on the weather, reported as a verdict on the code.
+    """
+    slope = (CHILD_BOUND_CEILING_S - CHILD_BOUND_BASE_S) / max(1, int(ncpu))
+    return 0.5 * 10 ** -2 * slope + 0.5 * 10 ** -1
+
+
+def _assert_line_binds_as_the_function_says(line: str) -> None:
+    """The stored pair describes a bound `_child_pytest_bound_s` could have produced."""
+    fields = _timing_line_fields(line)
+    ncpu = int(fields["ncpu"])
+    bound = float(fields["bound"])
+    assert CHILD_BOUND_BASE_S <= bound <= CHILD_BOUND_CEILING_S, (
+        f"the record states a bound outside the interval #5229 sets: {line}")
+    gap = abs(bound - _child_pytest_bound_s(float(fields["load"]), ncpu))
+    tolerance = _timing_line_rounding_s(ncpu)
+    assert gap <= tolerance, (
+        f"the record states a bound the function does not compute for the load it states, "
+        f"by {gap:.3f} s against a notation tolerance of {tolerance:.3f} s: {line}")
+
+
+def test_the_child_bound_is_pure_and_is_the_only_bound_the_helper_uses(
+        monkeypatch, tmp_path):
+    """#5229 clauses 1 and 2: one pure function, and the value it returns is the bound.
+
+    Injected, not waited for. The reason the contract is a pure function of (load_1min,
+    ncpu) is that the load this box happens to be under at gate time cannot be summoned on
+    demand — and #5229's first formula is exactly what an injected grid catches and a live
+    run cannot: `300 * clamp(load/ncpu, 1, 4)` reads 0.13-0.21 here, sits on its clamp's
+    floor, and hands back 300 s at the load that goes red, while grading as correct on any
+    box as idle as this one is during a review.
+
+    The helper half is graded with `subprocess.run` replaced, so it says what clause 2
+    actually needs said: the bound reaching the child is the value the function computed,
+    there is exactly one call for one child (no second, unbounded path out of the helper),
+    and that value is inside the interval for every pair tried.
+    """
+    # The three points clause 1 names, at the values it names them with.
+    assert _child_pytest_bound_s(0.0, 32) == CHILD_BOUND_BASE_S == 300.0, (
+        "an idle box must be bounded by exactly the number it was bounded by before #5229")
+    assert _child_pytest_bound_s(0.0, 1) == 300.0, (
+        "the idle floor is a value, not a fraction of the core count")
+    assert _child_pytest_bound_s(8.0, 32) == 525.0, (
+        "load 8 on this box's 32 cores is the condition the whole-file child ran 469.65 s "
+        f"under, and the bound there must be strictly over the base, not on it: "
+        f"got {_child_pytest_bound_s(8.0, 32)}")
+    assert _child_pytest_bound_s(128.0, 32) == CHILD_BOUND_CEILING_S == 1200.0, (
+        "4x the core count is the ceiling exactly — not past it, and not short of it")
+    assert _child_pytest_bound_s(4096.0, 32) == 1200.0, (
+        "a load far past the ceiling buys nothing past the ceiling")
+
+    # The shape the two named points only imply, swept rather than spot-checked: monotone
+    # in load, floored at the base, capped at the ceiling, at four core counts and at five
+    # times each of them.
+    for ncpu in (1, 4, 32, 128):
+        previous = None
+        for step in range(41):                     # 0 .. 5x the core count
+            load = step * ncpu / 8.0
+            bound = _child_pytest_bound_s(load, ncpu)
+            assert 300.0 <= bound <= 1200.0, (load, ncpu, bound)
+            assert previous is None or bound >= previous, (load, ncpu, bound, previous)
+            previous = bound
+    assert _child_pytest_bound_s(-5.0, 32) == 300.0, (
+        "a negative reading must not buy a bound under the base")
+    assert _child_pytest_bound_s(0.0, 0) == 300.0, (
+        "a zero core count is floored to one core, not divided by")
+    assert _child_pytest_bound_s(5.0, 0) == 1200.0, (
+        "and the floored core count still saturates the ramp")
+    assert _child_pytest_bound_s(8.0, 32) == _child_pytest_bound_s(8.0, 32), (
+        "the same injection answers the same way twice: the bound is computed, not "
+        "accumulated by whoever asks first")
+
+    # Clause 2 across the helper. `subprocess.run` is replaced, so the child never runs;
+    # what is measured is the call the helper makes. The sink is a directory this test
+    # owns, so the recording arm runs on every injected pair and no other process can
+    # move the count graded at the end.
+    sink = tmp_path / "timings"
+    sink.mkdir()
+    monkeypatch.setenv("LLOYD_TEST_TIMING_DIR", str(sink))
+    monkeypatch.delenv("LLOYD_AUTOMOD_STATE", raising=False)
+    seen: list[dict] = []
+
+    def fake_run(cmd, **kwargs):
+        seen.append(kwargs)
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    cases = ((0.0, 32, 300.0), (8.0, 32, 525.0), (32.0, 32, 1200.0), (128.0, 32, 1200.0))
+    for load, ncpu, expected in cases:
+        seen.clear()
+        monkeypatch.setattr(os, "getloadavg",
+                            lambda l=load: (l, l, l, "1/1", 1))
+        monkeypatch.setattr(os, "cpu_count", lambda n=ncpu: n)
+        ran = _pytest(["--version"])
+        assert isinstance(ran, subprocess.CompletedProcess), (
+            f"load {load} / {ncpu} cores: the helper stopped returning the child's result")
+        assert len(seen) == 1, (
+            f"one child reached subprocess.run {len(seen)} times: the bound is one value "
+            "handed to one call, and a second path out of the helper is an unbounded child")
+        assert seen[0]["timeout"] == expected, (
+            f"load {load} on {ncpu} cores handed subprocess.run "
+            f"{seen[0]['timeout']!r}, not the {expected} the function computes")
+        assert 300.0 <= seen[0]["timeout"] <= 1200.0
+
+    recorded = _timing_lines(sink / CHILD_TIMING_FILENAME)
+    assert len(recorded) == len(cases), (
+        f"{len(cases)} child runs made, {len(recorded)} lines recorded: {recorded}")
+    for line, (load, ncpu, expected) in zip(recorded, cases):
+        assert f"bound={expected:.1f}" in line, line
+        assert f"load={load:.2f}" in line, line
+        assert f"ncpu={ncpu} " in line, line
+
+
+def test_a_child_run_records_one_line_in_the_directory_its_run_named(tmp_path,
+                                                                     monkeypatch):
+    """#5229 clause 3, in-process: one line per child run, four fields, right directory.
+
+    Both names point at directories this test owns, so the count can be exact — the gate's
+    real state directory is shared with every other child its rung starts, and a count
+    asserted against a directory this process does not own is a number someone else's run
+    can move. Which of the two names wins is graded here too, because clause 3 fixes the
+    order and the gate exports only the first of them.
+    """
+    state = tmp_path / "gate-state" / "automod"    # the shape gate.py::_child_env builds
+    other = tmp_path / "harness"
+    state.mkdir(parents=True)
+    other.mkdir()
+    monkeypatch.setenv("LLOYD_AUTOMOD_STATE", str(state))
+    monkeypatch.setenv("LLOYD_TEST_TIMING_DIR", str(other))
+
+    target = state / CHILD_TIMING_FILENAME
+    before = _timing_lines(target)
+    ran = _pytest(["--version"])
+    assert ran.returncode == 0, (ran.stdout + ran.stderr)[-400:]
+    after = _timing_lines(target)
+    assert len(after) == len(before) + 1, (
+        f"one child run appended {len(after) - len(before)} lines, not one: "
+        f"{after[len(before):]}")
+    assert _timing_lines(other / CHILD_TIMING_FILENAME) == [], (
+        "LLOYD_TEST_TIMING_DIR was written while LLOYD_AUTOMOD_STATE named a usable "
+        "directory: clause 3's order is the directory the gate exports, first")
+
+    line = after[-1]
+    for key in TIMING_LINE_KEYS:
+        assert key in line, f"{key} is not on the record: {line}"
+    fields = _timing_line_fields(line)
+    assert float(fields["elapsed_s"]) >= 0.0, line
+    assert int(fields["ncpu"]) == (os.cpu_count() or 1), (
+        f"the line records {fields['ncpu']} cores and this process sees "
+        f"{os.cpu_count()}: the pair must describe the box the child ran on")
+    assert abs(float(fields["load"]) - os.getloadavg()[0]) < 1.0, (
+        f"the line records load {fields['load']} and the box reads "
+        f"{os.getloadavg()[0]:.2f} a moment later: a pair that drifted this far is not "
+        f"the load the bound was computed for: {line}")
+    assert "target=--version" in line, line
+    _assert_line_binds_as_the_function_says(line)
+
+
+def test_a_gate_shaped_child_run_leaves_the_timing_line_on_disk(tmp_path):
+    """#5229 clause 3 across the process boundary: the line is on disk after the child is.
+
+    A record the suite holds only in its own process is the defect #5229's triage found in
+    the item's own sink names — variables that exist nowhere — wearing different clothes.
+    Two things can lose the line and neither one shows up as a red test otherwise:
+    `tests/conftest.py` deciding that a name already set by the gate is its business to
+    redirect anyway (it does not: it fills an unset name only), and the writer resolving
+    the directory somewhere other than the value it was handed. Both are answered by
+    starting one child the way the tests rung starts one — `-m TESTS_MARK_EXPR`, `cwd=ROOT`
+    — with an exported directory this test owns, and reading that directory back once the
+    child has exited.
+    """
+    from scripts.automod.gate import TESTS_MARK_EXPR
+
+    state = tmp_path / "gate-state" / "automod"
+    state.mkdir(parents=True)
+    proc = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "--no-header", "-p", "no:cacheprovider",
+         "-m", TESTS_MARK_EXPR, f"{THIS_FILE}::{TIMING_CHILD_NODE}"],
+        cwd=ROOT, env=dict(os.environ, LLOYD_AUTOMOD_STATE=str(state)),
+        capture_output=True, text=True,
+        timeout=_child_pytest_bound_s(os.getloadavg()[0], os.cpu_count() or 1))
+    out = proc.stdout + proc.stderr
+    assert proc.returncode == 0, out[-1500:]
+    assert "1 passed" in out, (
+        f"{TIMING_CHILD_NODE} reported no passing verdict, so its child run is not on "
+        f"the record either: {out[-600:]}")
+
+    lines = _timing_lines(state / CHILD_TIMING_FILENAME)
+    assert lines, (
+        "the child run exited 0 and wrote nothing to the directory it was exported — the "
+        "exported name was redirected, or the writer resolved elsewhere; either way a "
+        "gate run records no elapsed and the owed calibration never gets its pairs")
+    for line in lines:
+        for key in TIMING_LINE_KEYS:
+            assert key in line, f"{key} is not on the record: {line}"
+        assert float(_timing_line_fields(line)["elapsed_s"]) >= 0.0, line
+        _assert_line_binds_as_the_function_says(line)
+
+
+def test_timing_recording_never_breaks_the_child_run(tmp_path, monkeypatch):
+    """#5229 clause 4: a sink that cannot be written loses a line, never a verdict.
+
+    Four ways a directory stops being a sink, each reached with a real child rather than a
+    patched one, because what is under test is what the recording arm does to the run
+    around it. Nothing named at all; a name that is a plain file; a name under a path that
+    does not exist; and the worst of the four, where the sink resolves perfectly well and
+    the record path inside it turns out to be a directory — the guard passes and only the
+    `open` fails, which is the arm a bare `except` earns its keep on.
+    """
+    def expect_a_finished_child(label: str):
+        ran = _pytest(["--version"])
+        assert isinstance(ran, subprocess.CompletedProcess), (
+            f"{label}: the helper did not hand its caller the child's result")
+        assert ran.returncode == 0, (
+            f"{label}: the child's verdict changed because the sink was broken: "
+            f"{(ran.stdout + ran.stderr)[-400:]}")
+
+    monkeypatch.delenv("LLOYD_AUTOMOD_STATE", raising=False)
+    monkeypatch.delenv("LLOYD_TEST_TIMING_DIR", raising=False)
+    assert _child_timing_path() is None, (
+        "neither name is set and a sink still resolved — the fallback is a directory "
+        "nobody exported")
+    expect_a_finished_child("neither name set")
+
+    as_file = tmp_path / "not-a-directory"
+    as_file.write_text("a regular file where a directory was named\n", encoding="utf-8")
+    monkeypatch.setenv("LLOYD_AUTOMOD_STATE", str(as_file))
+    assert _child_timing_path() is None, "a plain file was accepted as a sink"
+    expect_a_finished_child("the named path is a regular file")
+
+    monkeypatch.setenv("LLOYD_AUTOMOD_STATE", str(tmp_path / "gone" / "automod"))
+    monkeypatch.setenv("LLOYD_TEST_TIMING_DIR", str(tmp_path / "also-gone"))
+    assert _child_timing_path() is None, "a path that does not exist was accepted"
+    expect_a_finished_child("neither named path exists")
+
+    hostile = tmp_path / "hostile"
+    hostile.mkdir()
+    (hostile / CHILD_TIMING_FILENAME).mkdir()      # the record path is a DIRECTORY
+    monkeypatch.setenv("LLOYD_AUTOMOD_STATE", str(hostile))
+    assert _child_timing_path() == hostile / CHILD_TIMING_FILENAME, (
+        "the guard should resolve this one — it is the write, not the name, that fails")
+    expect_a_finished_child("the record path exists as a directory")
+
+
+def test_the_isolated_home_bound_and_the_gate_probe_timeout_stay_untouched():
+    """#5229 clause 5: the scope the item drew is a fact about the tree, not just the diff.
+
+    Two flat bounds were put out of scope, and a scope that is only visible in a diff is
+    visible for one commit. Both are read off the file here: the single-node run under a
+    redirected `$HOME` keeps its own 300 s — it runs one node, not the file, so it is not
+    the run contention was measured on — and the dropped-exemption sweep keeps its 600 s.
+    The inventory is over every child pytest this file can start, so the claim is also
+    clause 2's other half: no pytest child reaches the box without a bound. The gate's own
+    `EXTERNAL_PROBE_TIMEOUT` is #5228's entry 2, lands first or not at all, and is pinned
+    here at the value it holds today so a later commit that moves it moves it on purpose.
+    """
+    src = (ROOT / THIS_FILE).read_text(encoding="utf-8")
+    tree = ast.parse(src)
+
+    def pytest_children(node) -> list[ast.Call]:
+        """`subprocess.run([... sys.executable, "-m", "pytest" ...])` calls under here."""
+        found = []
+        for call in (c for c in ast.walk(node) if isinstance(c, ast.Call)):
+            func = call.func
+            if not (isinstance(func, ast.Attribute) and func.attr == "run"
+                    and isinstance(func.value, ast.Name)
+                    and func.value.id == "subprocess"):
+                continue
+            head = []
+            for element in getattr(call.args[0], "elts", [])[:3] if call.args else []:
+                head.append(element.value if isinstance(element, ast.Constant) else
+                            ("sys.executable"
+                             if isinstance(element, ast.Attribute)
+                             and isinstance(element.value, ast.Name)
+                             and element.value.id == "sys"
+                             and element.attr == "executable" else None))
+            if head == ["sys.executable", "-m", "pytest"]:
+                found.append(call)
+        return found
+
+    def timeout_keyword(call: ast.Call):
+        return next((kw.value for kw in call.keywords if kw.arg == "timeout"), None)
+
+    all_children = pytest_children(tree)
+    assert len(all_children) == 4, (
+        f"this file now starts {len(all_children)} child pytests, and the four this node "
+        "inventories are the helper, the isolated-HOME single-node run, the "
+        "dropped-exemption sweep, and #5229's own gate-shaped boundary run — a fifth child "
+        "is a bound nobody has graded")
+
+    bounds: dict[str, object] = {}
+    for function in (n for n in tree.body if isinstance(n, ast.FunctionDef)):
+        for child in pytest_children(function):
+            bounds[function.name] = timeout_keyword(child)
+    assert len(bounds) == len(all_children), (
+        "a child pytest starts at module level or inside another child's function, so "
+        "this inventory is not the whole file")
+    assert set(bounds) == {
+        "_pytest",
+        "test_the_filed_node_passes_with_home_and_the_data_root_redirected",
+        "test_the_dropped_exemption_stays_dropped_with_home_and_data_root_emptied",
+        "test_a_gate_shaped_child_run_leaves_the_timing_line_on_disk",
+    }, f"the child-pytest inventory changed names: {sorted(bounds)}"
+    assert all(node is not None for node in bounds.values()), (
+        "a child pytest in this file reaches the box with no `timeout=` at all")
+
+    def asks_the_bound_function(function_or_call) -> bool:
+        return any(isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
+                   and call.func.id == "_child_pytest_bound_s"
+                   for call in ast.walk(function_or_call))
+
+    helper = next(n for n in tree.body
+                  if isinstance(n, ast.FunctionDef) and n.name == "_pytest")
+    assert asks_the_bound_function(helper), (
+        "the helper no longer asks the one bound function for its timeout, so a second "
+        "formula for the child bound is in the tree")
+    assert not isinstance(bounds["_pytest"], ast.Constant), (
+        "the helper's `timeout=` is a literal again — the exact shape #5229 exists to "
+        f"remove: {ast.dump(bounds['_pytest'])}")
+    assert asks_the_bound_function(
+        bounds["test_a_gate_shaped_child_run_leaves_the_timing_line_on_disk"]), (
+        "#5229's own boundary run is bounded by something other than the bound function, "
+        "which is the second unbounded child path clause 2 rules out")
+    assert (bounds["test_the_filed_node_passes_with_home_and_the_data_root_redirected"]
+            .value == 300), (
+        "the isolated-HOME single-node run lost its flat 300: #5229's clause 5 names it "
+        "out of scope, and a bound that moves there moves a run this item never measured")
+    assert (bounds[
+        "test_the_dropped_exemption_stays_dropped_with_home_and_data_root_emptied"]
+            .value == 600), (
+        "the emptied-home exemption sweep lost its flat 600, also out of scope")
+
+    # Built from the constant rather than spelled, because this node's own source would
+    # otherwise contain the needle it is counting and the count would never be one again.
+    flat_bound = f"timeout={CHILD_BOUND_BASE_S:.0f})"
+    assert src.count(flat_bound) == 1, (
+        "the flat bound is supposed to survive exactly once, at the isolated-HOME run: the "
+        "helper's literal going was the point of #5229, and a second one is a second flat "
+        f"bound in the file ({src.count(flat_bound)} seen)")
+
+    from scripts.automod.gate import EXTERNAL_PROBE_TIMEOUT
+    assert EXTERNAL_PROBE_TIMEOUT == 600.0, (
+        f"gate.py's probe timeout reads {EXTERNAL_PROBE_TIMEOUT}, not the 600.0 #5229 "
+        "leaves for #5228's entry 2 to move")
 
 
 def test_the_gate_selection_drops_nothing_and_the_named_node_passes():
