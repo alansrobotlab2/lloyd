@@ -5776,3 +5776,203 @@ def test_the_two_bodies_are_built_by_two_functions(tmp_path, monkeypatch):
     body = windowwatch.prefire_clear_body(pf)
     assert "dispatch hold" in body and "/tmp/workers.db" in body, body
     assert "newest committed day" not in body, "the notice's retraction speaks for the corpus"
+
+
+# ── #5222: the cleared block names WHY no fire is shown, per unit ─────────────────
+#
+# One `or 'no next fire read'` covered three states, and all three cleared the alarm: a read
+# that failed, a unit that is genuinely un-armed, and — the weekly one — no read attempted at
+# all, because `prefire_state` hands back `fires={}` the moment the hold is gone. The false
+# statement reached the alert destination of record twice in eight days
+# (`~/obsidian/memory/2026-12-14.md:37-38`, `2026-12-07.md:37-38`), the first time two lines
+# under the same module printing the real fire (`memory/2026-12-14.md:19`). The shape reused
+# here is #2056's in `guardian.py`: the fact that no measurement exists becomes its own
+# branch carrying a reason, never a sentinel value the healthy branch also reads.
+
+_PREFIRE_UNITS = ["lloyd-persistence-window.service", "lloyd-egress-window.service"]
+
+
+def _prefire_systemctl(monkeypatch, *, blocks: str = "", rc: int = 0, stderr: str = "") -> None:
+    """Answer the one `systemctl show` that `next_fires()` makes, three ways a real one can.
+
+    Delegates every non-`systemctl` call to the `subprocess.run` standing when this ran —
+    conftest's wrapped one, so the #1853 guard keeps standing — and answers `systemctl` here
+    rather than first on PATH for the reason `_prefire_wire` gives: conftest refuses a Python
+    caller before PATH is consulted.
+    """
+    real_run = subprocess.run
+
+    def fake_run(cmd, *args, **kwargs):
+        argv = [str(c) for c in (cmd if isinstance(cmd, (list, tuple)) else [str(cmd)])]
+        if argv and Path(argv[0]).name == "systemctl":
+            return subprocess.CompletedProcess(argv, rc, blocks.encode("utf-8"),
+                                               stderr.encode("utf-8"))
+        return real_run(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+
+
+def _cleared_lines(body: str) -> list[str]:
+    """Only the per-unit lines of a rendered cleared block, in the order they were built."""
+    return [ln for ln in body.splitlines() if ln.startswith("  - ")]
+
+
+def test_a_cleared_line_names_the_systemctl_failure_that_just_happened(tmp_path, monkeypatch):
+    """Clause 1: a read that FAILED prints its own failure on each unit's line.
+
+    `next_fires()` sets `systemctl show exited N: …` and copies it onto every unit at
+    `agent-services/guardian/windowwatch.py:694-696`, then returns `raw=""` for all of them —
+    the same empty value a healthy unit with no fire gets. The renderer discarded the detail,
+    so the alarm cleared on a check that never completed. The fixture fails `systemctl` with a
+    libbus message no real fire could ever print, which is what makes the assertion
+    unfakeable: the text can only arrive by way of the failed read.
+    """
+    import windowwatch
+
+    _prefire_wire(monkeypatch, tmp_path)          # a hold IS live, so the read is attempted
+    _prefire_systemctl(monkeypatch, rc=1, stderr="Failed to connect to bus: No such file")
+    pf = windowwatch.prefire_state(units=_PREFIRE_UNITS)
+    assert pf["notice"] is None, f"a failed read raised a notice: {pf}"
+    body = windowwatch.prefire_clear_body(pf)
+    lines = _cleared_lines(body)
+    assert len(lines) == 2, body
+    for line in lines:
+        assert "systemctl show exited 1" in line, line
+        assert "Failed to connect to bus" in line, line
+        assert not line.endswith("no next fire read"), f"bare fallback: {line}"
+
+
+def test_a_cleared_line_prints_the_not_armed_wording_for_an_unarmed_unit(tmp_path, monkeypatch):
+    """Clause 2, and the mixed block: one unit read, one unit read-and-empty, one block.
+
+    The armed timer is placed 30 h out, past the 24 h `PREFIRE_HORIZON_S` this check applies
+    to an undeclared hold, so this reading raises no notice and a clear is what the guardian
+    would actually page — and the two units are rendered side by side, which is the point:
+    the first line must stay a bare date while the second one carries `next_fires()`'s own
+    `{timer} is not armed (…)` sentence from `windowwatch.py:719-722`.
+    """
+    import windowwatch
+
+    _prefire_wire(monkeypatch, tmp_path)
+    armed = _prefire_stamp(30 * 3600)
+    _prefire_systemctl(monkeypatch, blocks=(
+        f"Id=lloyd-persistence-window.timer\nNextElapseUSecRealtime={armed}\n\n"
+        "Id=lloyd-egress-window.timer\nNextElapseUSecRealtime=\n\n"))
+    pf = windowwatch.prefire_state(units=_PREFIRE_UNITS)
+    assert pf["notice"] is None, f"expected no covered unit at 30 h out: {pf}"
+    assert pf["fires"]["lloyd-egress-window.service"]["detail"], pf["fires"]
+    body = windowwatch.prefire_clear_body(pf)
+    lines = _cleared_lines(body)
+    assert len(lines) == 2, body
+    assert lines[0] == f"  - lloyd-persistence-window.service: {armed}", lines[0]
+    assert "is not armed" in lines[1], lines[1]
+    assert windowwatch.NEXT_ELAPSE_PROP in lines[1], lines[1]
+    assert "lloyd-egress-window.timer" in lines[1], lines[1]
+
+
+def test_a_cleared_line_says_no_reading_was_taken_once_the_hold_lifted(
+        tmp_path, monkeypatch):
+    """Clause 3: the weekly case is a lift, and `next_fires()` never ran for it.
+
+    `prefire_state` returns `fires={}` at `agent-services/guardian/windowwatch.py:905-908`
+    the moment `_pool|operator_paused` is not `1`, while still passing `units` — so every
+    tracked unit has no entry at all, and the old renderer called that `no next fire read`
+    twice per cycle for fires that exist. `2026-12-14` is the witnessed instance: the hold
+    released at 14:37:28Z, the same note printed the real fire at :19, and both timers are
+    armed. `boom` below is the proof that this branch spawns nothing at all.
+    """
+    import windowwatch
+
+    _prefire_wire(monkeypatch, tmp_path, paused="0")
+    real_run = subprocess.run
+
+    def boom(cmd, *args, **kwargs):
+        argv = [str(c) for c in (cmd if isinstance(cmd, (list, tuple)) else [str(cmd)])]
+        if argv and Path(argv[0]).name == "systemctl":
+            raise AssertionError("the lifted-hold path spawned systemctl")
+        return real_run(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", boom)
+    pf = windowwatch.prefire_state(units=_PREFIRE_UNITS)
+    assert pf["fires"] == {} and pf["notice"] is None, pf
+    assert "_pool|operator_paused" in pf["detail"], pf["detail"]
+    body = windowwatch.prefire_clear_body(pf)
+    lines = _cleared_lines(body)
+    assert len(lines) == 2, body
+    for line in lines:
+        assert "no reading was taken" in line, line
+        assert "no hold is held" in line, line
+    assert "no next fire read" not in body, body
+
+
+def test_the_resolve_the_guardian_pages_after_a_release_names_a_reason(tmp_path, monkeypatch):
+    """The same pause→release the daily note recorded twice, through the real watchdog.
+
+    The renderer nodes above prove the function; the defect was a SENTENCE on the alert
+    destination of record. This one drives the real watchdog — `check_window_staleness`
+    (`agent-services/guardian/guardian.py:2080`), whose cleared branch hands the notifier
+    `windowwatch.prefire_clear_body` (`agent-services/guardian/guardian.py:2180`) — through a
+    page and a release, and asserts what lands there: the resolve body's unit lines each state
+    that no reading was taken and name the lifted hold, with no bare fallback anywhere. The
+    hold is seeded `paused="1"` then flipped to `"0"`, which is exactly the
+    `_pool|operator_paused` cycle the eval-window pause route writes.
+    """
+    import windowwatch
+
+    repo = _prefire_repo(tmp_path)
+    _prefire_commit(repo, _prefire_stale_day())
+    g = _prefire_watchdog(repo)
+    _prefire_wire(monkeypatch, tmp_path)
+    g.check_window_staleness()
+    assert [a["title"] for a in g.notifier.alerts] == [
+        windowwatch.ALERT_TITLE, windowwatch.PREFIRE_ALERT_TITLE], g.notifier.alerts
+
+    _prefire_wire(monkeypatch, tmp_path, paused="0")
+    g._window_stale_checked_at = 0.0
+    g.check_window_staleness()
+    resolves = [r for r in g.notifier.resolves if r["title"] == windowwatch.PREFIRE_ALERT_TITLE]
+    assert len(resolves) == 1, g.notifier.resolves
+    body = resolves[0]["body"]
+    lines = _cleared_lines(body)
+    assert len(lines) == 2, body
+    for line in lines:
+        assert "no reading was taken" in line, line
+        assert "_pool|operator_paused" in line, line
+    assert "no next fire read" not in body, body
+
+
+def test_a_unit_with_a_real_fire_still_renders_as_its_verbatim_raw():
+    """Clause 4: a healthy line is byte-identical, so the fix reaches only what lied.
+
+    Same fixture `test_the_two_bodies_are_built_by_two_functions` hands the renderer, and the
+    exact whole line is asserted rather than a substring, because the clause is "exactly as
+    today": `  - {unit}: {raw}` with nothing appended and the same section heading.
+    """
+    import windowwatch
+
+    raw = "Mon 2026-12-07 02:10:23 UTC"
+    pf = {"db": "/tmp/workers.db", "units": ["lloyd-persistence-window.service"],
+          "fires": {"lloyd-persistence-window.service": {"raw": raw}}, "evidence": "x"}
+    body = windowwatch.prefire_clear_body(pf)
+    assert _cleared_lines(body) == [f"  - lloyd-persistence-window.service: {raw}"], body
+    assert "Next fires as read:" in body, body
+    assert "no next fire read" not in body, body
+    assert "no reading was taken" not in body, body
+
+
+def test_an_empty_read_with_no_recorded_reason_never_borrows_the_healthy_line():
+    """The acceptance check's own words: no BARE `no next fire read`, in any state.
+
+    Both real callers set a `detail` whenever `raw` is empty, so this arm is unreachable
+    through `prefire_state` today — it is the renderer's own contract, pinned because the
+    defect was a fallback that read as healthy. A unit with neither a fire nor a reason says
+    it recorded nothing, in words no successful read produces.
+    """
+    import windowwatch
+
+    pf = {"db": "/tmp/workers.db", "units": ["lloyd-persistence-window.service"],
+          "fires": {"lloyd-persistence-window.service": {"raw": "", "detail": ""}},
+          "detail": "", "evidence": "x"}
+    line = _cleared_lines(windowwatch.prefire_clear_body(pf))[0]
+    assert line != "  - lloyd-persistence-window.service: no next fire read", line
+    assert line.endswith("no reason was recorded for it"), line

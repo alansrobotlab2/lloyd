@@ -916,12 +916,45 @@ def prefire_state(tree: str | None = None, now: float | None = None,
     return pf
 
 
+def _cleared_fire_line(unit: str, entry: dict | None, why: str) -> str:
+    """One tracked unit's line in the cleared block: its fire, or WHY none is shown.
+
+    Three states reach this line and #5222 is that two of them used to print the same four
+    words. A unit can (a) have a fire this read, (b) have been read and answered empty, or
+    (c) not have been read at all — and (c) is the ordinary weekly case, because
+    `prefire_state` returns `fires={}` the moment the hold is gone, never calling
+    `next_fires()`. One bare fallback covered all three, so a clear printed "no next fire
+    read" about fires that exist: `~/obsidian/memory/2026-12-14.md` retracted that way two
+    lines under printing the real fire (`next fire Mon 2026-12-14 06:25:47 PST`).
+
+    #2056's shape, not a sentinel in `raw`: the fact that no measurement exists travels
+    beside the value as its own branch, and the reason is the `detail` this module already
+    computes and used to discard — the per-unit one from `next_fires()` when a read was
+    attempted, and `pf["detail"]` (the hold-lift or `systemctl` reason) when it was not.
+    A state that records no reason at all says so rather than falling back to the wording
+    a healthy read owns, which is what made the old line impossible to trust.
+    """
+    if entry is None:
+        return (f"  - {unit}: no reading was taken — {why}" if why else
+                f"  - {unit}: no reading was taken, and no reason was recorded for it")
+    raw = entry.get("raw") or ""
+    if raw:
+        return f"  - {unit}: {raw}"
+    detail = entry.get("detail") or why
+    return (f"  - {unit}: no next fire read — {detail}" if detail else
+            f"  - {unit}: no next fire read, and no reason was recorded for it")
+
+
 def prefire_clear_body(pf: dict) -> dict | str:
     """The retraction sentence for the pre-fire notice, measured the same way (#1536).
 
     A resolve body that only asserts "fine now" is the noise that gets alerts muted: it has
     to carry the reading that cleared, which for this notice is the hold's own identity plus
     the fires it no longer covers.
+
+    What it does NOT do is imply a fire was read when none was: `prefire_state` answers a
+    lifted hold with `fires={}` and no `systemctl` call at all, so the block says so both in
+    its heading and on every unit's line (#5222).
     """
     units = pf.get("units") or []
     fires = pf.get("fires") or {}
@@ -930,10 +963,12 @@ def prefire_clear_body(pf: dict) -> dict | str:
         "measurement window slot, by the same two reads this alarm was raised from "
         f"(`{PAUSE_WM_SOURCE}|{PAUSE_WM_KEY}` and `systemctl --user show -p "
         f"{NEXT_ELAPSE_PROP}`), so the readout above is stale."]
-    named = [f"  - {u}: {(fires.get(u) or {}).get('raw') or 'no next fire read'}"
-             for u in units]
+    why = (pf.get("detail") or "").strip()
+    named = [_cleared_fire_line(u, fires.get(u), why) for u in units]
     if named:
-        lines += ["", "Next fires as read:", *named]
+        heading = ("Next fires as read:" if fires else
+                   "No `systemctl` reading was taken for this release:")
+        lines += ["", heading, *named]
     lines += ["", "This check commits nothing, releases nothing and deletes nothing."]
     return "\n".join(lines)
 
