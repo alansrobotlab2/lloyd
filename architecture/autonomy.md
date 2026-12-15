@@ -69,7 +69,7 @@ extension, the idler daemon):
 named `NN-slug.md`, so the config block and the stray reports in that directory are not
 tasks whatever their frontmatter says. It is NOT true that every reader skips a file
 whose name does not start with a digit: the shared pattern `_TASK_NAME_RE` also needs a
-**hyphen** after the digits, `app/routers/dashboard.py:746` settles for
+**hyphen** after the digits, `app/routers/dashboard.py:742` settles for
 `path.name[:1].isdigit()`, and `agent_mcp/autonomy.py` skipped exactly one filename by
 literal until #1692. The three shapes:
 
@@ -89,10 +89,10 @@ literal until #1692. The three shapes:
   on 2026-11-12). Same behaviour, four more copies of the literal, none of them importing
   the constant. `workers/sources/scheduled_task.py` has no gate of its own; it reaches
   the fleet through `app.autonomy` and inherits these.
-* **Looser by one character** — `app/routers/dashboard.py:746`, inside `_autonomy()`,
+* **Looser by one character** — `app/routers/dashboard.py:742`, inside `_autonomy()`,
   gates on `path.name[:1].isdigit()`. Because the shared regex requires the hyphen,
   a file named `9x-notes.md` counts on the Mission Control panel and is not a task to
-  the route, the tab or the MCP tool. (`:889` is the same idiom over the *backlog*
+  the route, the tab or the MCP tool. (`:885` is the same idiom over the *backlog*
   directory, where nothing dispatches on the difference.) The two id allocators,
   `_autonomy_next_id` and `_next_task_id`, parse the numeric prefix themselves and
   still skip the config block by literal.

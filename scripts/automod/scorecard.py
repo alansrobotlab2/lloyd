@@ -126,7 +126,7 @@ OVERRIDE_FIELDS = ("reason", "note")
 # sentences verbatim is size, and it is measured: the row without this section is
 # 2,736 bytes over the live ledger, with it 33,436 — inside a `/api/dashboard`
 # response that was 19,727 bytes, whose `automod` section was 2,827 of them, and
-# which `_automod()` caches for 60 s (`app/routers/dashboard.py:712`). Rows are
+# which `_automod()` caches for 60 s (`app/routers/dashboard.py:1012`). Rows are
 # newest-first and `found` is reported beside `count`, so if the cap ever does
 # bite, the report says so in its own numbers.
 OVERRIDE_ROW_CAP = 120

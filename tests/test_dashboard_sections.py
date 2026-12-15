@@ -501,8 +501,9 @@ def test_run_outcomes_cover_sources_the_config_does_not_name(queue):
 
 
 def test_the_run_outcome_block_carries_the_two_matrix_causes(queue):
-    """#1857's other reader: `_run_outcomes` embeds each source's rollup dict
-    into `by_source` verbatim (`dashboard.py:452,476`), so the split keys arrive
+    """#1857's other reader: `_run_outcomes` builds `by_source` from each source's
+    rollup dict and embeds it verbatim (`dashboard.py:515` builds it,
+    `dashboard.py:539` puts `by_source` in the payload), so the split keys arrive
     here as well — this is the second process boundary the change crosses, the
     2 s `GET /api/dashboard` poll rather than `/api/workers/health`.
 

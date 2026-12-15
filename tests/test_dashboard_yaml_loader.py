@@ -264,10 +264,11 @@ def test_the_pure_python_fallback_is_selected_when_libyaml_is_absent():
     # those two readers would resolve the ledger to a file that does not exist,
     # `read_events` would return `[]`, `total` would be 0, and the "a real file was
     # parsed, not a written fixture" assert below would fail for a reason that has
-    # nothing to do with the loader. `dashboard._automod` reads `S.LEDGER_PATH`
-    # fresh at each call (`app/routers/dashboard.py:721`), so pinning is exactly the
-    # path the endpoint takes: the subprocess then parses the same ledger the
-    # dashboard does.
+    # nothing to do with the loader. The dashboard's own fresh read of
+    # `S.LEDGER_PATH` is `_backlog_health`'s at `app/routers/dashboard.py:972`, not
+    # `_automod`'s — that section's ledger arrives as `compute`'s own default. Pinning
+    # is therefore exactly the path the endpoint takes: the subprocess parses the same
+    # ledger the dashboard does.
     env = {**os.environ, "LLOYD_AUTOMOD_STATE": str(
         Path.home() / ".local" / "state" / "lloyd-automod")}
     proc = subprocess.run([sys.executable, "-c", code], cwd=str(Path.cwd()),

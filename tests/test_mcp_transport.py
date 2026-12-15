@@ -788,7 +788,7 @@ async def test_the_dashboard_state_read_carries_the_credential(aggregator, monke
     The fourth legitimate caller, and the one whose credential had no test: the
     Mission Control dashboard reads the aggregator's `/state` route on every
     refresh, and dropping `headers=auth_headers_for(_MCP_STATE_URL)` from
-    `app/routers/dashboard.py:177-178` was caught by nothing: the broadest
+    `app/routers/dashboard.py:200-201` was caught by nothing: the broadest
     selection that names it (`pytest tests/ -k "agent_state or dashboard or
     state"`, measured on this branch before this node existed) ran 266 tests and
     all 266 passed. A regression there would ship as a dashboard whose agents

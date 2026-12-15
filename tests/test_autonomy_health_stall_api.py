@@ -1637,7 +1637,7 @@ def test_the_watchdog_skill_names_the_cap_out_total_it_prints():
         "endpoint now publishes is in no report a human reads")
 
 
-# ── #5219: a `dashboard.py:NNN` citation here is a claim about live code ───────
+# ── #5219 + #5224: a `dashboard.py:NNN` citation here is a claim about live code ───
 #
 # Four sentences — two in this file, two in `app/autonomy.py` — point at
 # `app/routers/dashboard.py` by line number: the window-fields precedent
@@ -1658,6 +1658,25 @@ def test_the_watchdog_skill_names_the_cap_out_total_it_prints():
 # every sweep in the tree. These two files are where that defect kept recurring: this is
 # the first pin of its kind for them.
 #
+# #5224 widened that first pin from two files to nine. The census at 582bb0d83 counted
+# fourteen `dashboard.py:N` citations across ten files: four inside the two files above,
+# ten outside them, and the grader run over those ten as they stood graded ZERO of them
+# while objecting to every site — six landing on a bare `continue`, an `out: list`
+# declaration, a `try:`, a docstring comment and two lines of docstring prose. Six are
+# now re-pointed to a line their own sentence names, one per file: the `by_source` split
+# (`_run_outcomes` builds it and returns it), the state read's `headers=`, the cached
+# `automod` row, `_gather`'s worker thread, the dashboard's `isdigit` name gate, and the
+# `S.LEDGER_PATH` read. Two more are records of drift rather than claims about a line,
+# and they sit on the exemption list below instead of being deleted.
+#
+# The ninth file with such a citation, `architecture/autonomy.md`, is deliberately NOT
+# in this corpus: its two sentences name `_TASK_NAME_RE` and `_autonomy`, and the
+# dashboard defines neither on the line it cites, so the identifier rule below would
+# grade it RED forever however accurate the number was. Its prose was re-pointed by hand
+# and whether the doc joins a graded corpus at all is a scope call this pin does not
+# make. The sweep that could take it is opt-in per doc, and its own docstring calls
+# adding a doc the scope call owed elsewhere.
+#
 # The check needs no table of expected line numbers, and that is the point: a citation
 # has to land on a line holding at least one identifier the prose around it names in
 # backticks, so a re-point stays green however far the code moves while a number that no
@@ -1666,10 +1685,39 @@ def test_the_watchdog_skill_names_the_cap_out_total_it_prints():
 # failure to grade rather than folded into the pass: an edit that quietly dropped the
 # named accessor would otherwise leave the tree reading clean.
 
-#: The two prose files whose citations are graded. Both are edited by any round that
-#: changes the health payload's window or `parked` fields, and neither is in the
-#: architecture-doc corpus.
-_CITATION_BEARING_FILES = ("app/autonomy.py", "tests/test_autonomy_health_stall_api.py")
+#: Every prose file whose dashboard citations are graded — the two #5219 started with
+#: plus the six #5224 re-pointed. Each is a file a round editing the dashboard's health
+#: payload is plausibly editing too, and none is in the architecture-doc corpus.
+_CITATION_BEARING_FILES = (
+    "app/autonomy.py",
+    "tests/test_autonomy_health_stall_api.py",
+    "tests/test_dashboard_sections.py",
+    "tests/test_mcp_transport.py",
+    "scripts/automod/scorecard.py",
+    "tests/test_dashboard_cold_render.py",
+    "tests/test_mc_summarize_autonomy_gate.py",
+    "tests/test_dashboard_yaml_loader.py",
+    "tests/test_dashboard_doc_claims.py",
+)
+
+#: Citations this pin is NOT allowed to call stale, keyed by (citing file, cited line),
+#: each with why. These are records of a number that used to be true, kept because the
+#: sentence around them is about the drift: deleting them to get green would destroy the
+#: evidence that the drift happened, and re-pointing them would make the sentence
+#: unreadable. Keyed by the CITED line rather than by the citing file's own line number
+#: because any edit above a site shifts the latter, and an exemption that silently
+#: stopped applying is the same silent-green failure this whole section exists to kill —
+#: the grader refuses an exemption whose citation is not in the corpus it was handed.
+_CITATION_EXEMPTIONS: dict[tuple[str, int], str] = {
+    ("tests/test_dashboard_yaml_loader.py", 118):
+        "the sentence is a census of labels that had drifted off the definitions they "
+        "named at #2069's triage (this one pointed at 118, the def was at 112); the "
+        "number IS the finding, so the record stays",
+    ("tests/test_dashboard_doc_claims.py", 56):
+        "names the literal comment #1204 removed, quoted as the negative fixture of a "
+        "latency-claim check — that comment is gone from the file by design, and the "
+        "check is testing that the pattern still flags it",
+}
 
 #: The file they cite.
 _CITED_FILE = "app/routers/dashboard.py"
@@ -1718,8 +1766,16 @@ def _citable_identifiers(text: str) -> list[str]:
     return out
 
 
+def _span_text(dead: tuple[int, int]) -> str:
+    """How a cited span is written and then reported: one number, or `lo-hi`."""
+    lo, hi = dead
+    return f"{lo}-{hi}" if hi != lo else str(lo)
+
+
 def _grade_dashboard_citations(corpus: dict[str, str],
-                              cited_lines: list[str]) -> tuple[int, list[str]]:
+                              cited_lines: list[str],
+                              exemptions: dict[tuple[str, int], str] | None = None,
+                              ) -> tuple[int, list[str]]:
     """Return (citations graded, reasons the graded ones are wrong), over `corpus`.
 
     `corpus` maps a repo-relative path to its source text; `cited_lines` is
@@ -1728,17 +1784,29 @@ def _grade_dashboard_citations(corpus: dict[str, str],
     graded is itself a failure: an extractor that matched nothing — a renamed file, a
     respelled path, a regex that lost the range arm — would otherwise hand the next
     reader a clean report over a tree with nothing pinned.
+
+    `exemptions` defaults to `_CITATION_EXEMPTIONS` and skips the records of drift it
+    names rather than counting them as graded — a shielded citation is neither a pass
+    nor a failure, so it cannot inflate the count the node below asserts exactly. An
+    exemption whose citation is absent from the corpus is itself a failure, but only for
+    a file the corpus actually holds: the stale-range node below hands this grader one
+    file at a time, and the other files' exemptions are not that run's business.
     """
     import re
     graded: list[str] = []
     failures: list[str] = []
+    exempt = _CITATION_EXEMPTIONS if exemptions is None else exemptions
+    shielded: set[tuple[str, int]] = set()
     for rel, text in corpus.items():
         lines = text.splitlines()
         for idx, line in enumerate(lines):
             for hit in re.finditer(_CITATION_RX, line):
                 start = int(hit.group(1))
                 end = int(hit.group(2) or hit.group(1))
-                span = f"{start}-{end}" if end != start else str(start)
+                if (rel, start) in exempt:
+                    shielded.add((rel, start))
+                    continue
+                span = _span_text((start, end))
                 site = f"{rel}:{idx + 1} cites {_CITED_FILE}:{span}"
                 if end > len(cited_lines):
                     failures.append(
@@ -1766,37 +1834,115 @@ def _grade_dashboard_citations(corpus: dict[str, str],
         failures.append(
             f"graded ZERO citations across {sorted(corpus)}: the extractor matched "
             "nothing, which is a broken pin, not a clean tree")
+    for rel, cited in sorted(set(exempt) - shielded):
+        if rel in corpus:
+            failures.append(
+                f"{rel} is in the graded corpus but no longer cites "
+                f"{_CITED_FILE}:{cited}, so the exemption for that pair shields "
+                "nothing — either the historical record it covers is back, or the "
+                "exemption is now cover for whatever number lands on that file next")
     return len(graded), failures
 
 
 def test_every_dashboard_citation_in_the_health_prose_lands_where_it_points():
-    """#5219 clause 3: every `dashboard.py:N(-N)?` citation lands on its own identifier.
+    """#5219 clause 3 widened by #5224 clause 2: every graded `dashboard.py:N(-N)?`
+    citation lands on an identifier its own sentence names.
 
-    Four sites, two per file, and the count is asserted exactly rather than as a floor:
-    a site that silently disappeared (prose deleted, path respelled) is precisely the
+    Eleven sites across the nine files of `_CITATION_BEARING_FILES`, and the count is
+    asserted exactly rather than as a floor: a site that silently disappeared (prose
+    deleted, path respelled, a re-pointed file dropped from the corpus) is precisely the
     drift this node exists for, so it has to be visible as a count and not just as a
-    green run over what is left. A fifth correct citation is a deliberate edit and this
-    message says so.
+    green run over what is left. A twelfth correct citation is a deliberate edit and
+    this message says so. The two exempted records of drift are not in that number: a
+    shielded citation is graded by neither this node nor the grader's identifier rule.
     """
     corpus = {rel: (_REPO_ROOT / rel).read_text(encoding="utf-8")
               for rel in _CITATION_BEARING_FILES}
     cited = (_REPO_ROOT / _CITED_FILE).read_text(encoding="utf-8").splitlines()
     graded, failures = _grade_dashboard_citations(corpus, cited)
-    assert graded == 4, (
-        f"expected 4 graded citations across {_CITATION_BEARING_FILES}, got {graded} — "
-        "a citation that vanished from either file means this node is no longer seeing "
-        "it, and a new one is a deliberate edit that should be counted here")
+    assert graded == 11, (
+        f"expected 11 graded citations across {_CITATION_BEARING_FILES}, got {graded} — "
+        "a citation that vanished from one of these files, or a file that left the "
+        "corpus, means this node is no longer seeing it, and a new one is a deliberate "
+        "edit that should be counted here")
     assert failures == [], "\n".join(failures)
 
 
-#: The two ranges this prose carried until #5219 re-pointed it. Held as numbers rather
-#: than spelled out because the item's own check is that the spelled form is absent from
-#: the whole tree — writing `dashboard.py:` and the digits as one literal would re-file
-#: the very defect the node above measures against. Same shape as
-#: `tests/test_constant_quotes.py`'s two-piece phantom-name assembly.
+def test_every_file_5224_repointed_is_in_the_graded_corpus():
+    """#5224 clause 2: the six re-pointed files are read by the node above, and the one
+    file that cannot be graded is kept out for a stated reason.
+
+    Prose that is correct but unread is how these ten sites stayed dead: the citations
+    were accurate on the day #5224 re-pointed them and nothing in the tree was obliged
+    to keep looking at them. So membership of the corpus is asserted file by file rather
+    than inferred from the count — a count can be held by dropping a file and a site
+    together. `architecture/autonomy.md` is asserted ABSENT: its sentences name
+    `_TASK_NAME_RE` and `_autonomy`, which the dashboard does not define on the line it
+    cites, so the identifier rule grades it RED whatever the number is. Measured at
+    582bb0d83: both of its citations fail on that rule even re-pointed to the right
+    lines. Putting that doc under a rail that can grade cross-file names is the scope
+    call owed on #5224, not a decision this node makes.
+    """
+    for rel in ("tests/test_dashboard_sections.py",
+                "tests/test_mcp_transport.py",
+                "scripts/automod/scorecard.py",
+                "tests/test_dashboard_cold_render.py",
+                "tests/test_mc_summarize_autonomy_gate.py",
+                "tests/test_dashboard_yaml_loader.py"):
+        assert rel in _CITATION_BEARING_FILES, (
+            f"{rel} holds a dashboard line citation that #5224 re-pointed but is not in "
+            "the graded corpus, so nothing keeps that number honest")
+    assert "architecture/autonomy.md" not in _CITATION_BEARING_FILES, (
+        "the architecture doc joined a corpus whose identifier rule cannot grade its "
+        "cross-file sentences — that is the owed scope call, not a green fix")
+
+
+def test_the_stale_citation_exemptions_shield_only_the_two_drift_records():
+    """#5224 clause 4: the exemption list is non-empty, holds both drift records, and
+    every entry names a citation that is really still in the file it names.
+
+    An exemption is the one place this pin lets a wrong number stand, so it is exactly
+    what a later round is tempted to widen. Three things are pinned rather than
+    commented: the list is not empty (an emptied list turns the two historical records
+    into failures and invites deleting the records to get green), each of the two known
+    records is on it with a reason, and no entry has drifted into a shield for nothing —
+    a key whose citation has been deleted would otherwise sit there covering whatever
+    number lands on that file next.
+    """
+    import re
+    assert _CITATION_EXEMPTIONS, (
+        "the exemption list is empty, so the two historical drift records are either "
+        "back in the graded corpus or gone from the tree")
+    assert {("tests/test_dashboard_yaml_loader.py", 118),
+            ("tests/test_dashboard_doc_claims.py", 56)} <= set(_CITATION_EXEMPTIONS), (
+        f"the two drift records #5224 exempted are not both listed: "
+        f"{sorted(_CITATION_EXEMPTIONS)}")
+    assert all(reason.strip() for reason in _CITATION_EXEMPTIONS.values()), (
+        "an exemption with no reason is indistinguishable from a suppression")
+    for (rel, cited), _reason in sorted(_CITATION_EXEMPTIONS.items()):
+        text = (_REPO_ROOT / rel).read_text(encoding="utf-8")
+        hits = sorted({int(m.group(1)) for m in re.finditer(_CITATION_RX, text)})
+        assert cited in hits, (
+            f"{rel} no longer cites {_CITED_FILE}:{cited} — it cites {hits} today, so "
+            "this exemption is shielding a citation that has left the tree")
+
+
+#: Every range this prose has carried and been found wrong: the two #5219 re-pointed,
+#: plus the six #5224 did. Held as numbers rather than spelled out because the item's own
+#: check is that the spelled form is absent from the whole tree — writing `dashboard.py:`
+#: and the digits as one literal would re-file the very defect the node above measures
+#: against, and this file would fail it on its own fixture. Same shape as
+#: `tests/test_constant_quotes.py`'s two-piece phantom-name assembly, and the same shape
+#: `tests/test_dashboard_sections.py` uses for its own dead pair.
 _STALE_RANGES = {
     "window_fields": (458, 462),
     "park_exemption": (643, 646),
+    "by_source_split": (452, 476),
+    "state_read_headers": (177, 178),
+    "automod_cache_ttl": (712, 712),
+    "gather_worker_thread": (937, 937),
+    "mc_task_name_gate": (668, 668),
+    "ledger_path_read": (721, 721),
 }
 
 
@@ -1804,7 +1950,7 @@ def _write_range_back(text: str, which: str, nth: int) -> str:
     """Rewrite the `nth` citation in `text` to the stale range `which`, and nothing else."""
     import re
     dead = _STALE_RANGES[which]
-    stale = f"dashboard.py:{dead[0]}-{dead[1]}"
+    stale = f"dashboard.py:{_span_text(dead)}"
     seen = {"n": 0}
 
     def _sub(m):
@@ -1818,27 +1964,42 @@ def _write_range_back(text: str, which: str, nth: int) -> str:
     return out
 
 
+#: The six sites #5224 re-pointed, with the ordinal of the citation to doctor inside
+#: that file. `ledger_path_read` is the file's SECOND citation: its first is the exempted
+#: #2069 drift record, which survives the doctoring and so keeps the exemption honest.
+_REPOINTED_SITES = [
+    ("tests/test_dashboard_sections.py", "by_source_split", 1),
+    ("tests/test_mcp_transport.py", "state_read_headers", 1),
+    ("scripts/automod/scorecard.py", "automod_cache_ttl", 1),
+    ("tests/test_dashboard_cold_render.py", "gather_worker_thread", 1),
+    ("tests/test_mc_summarize_autonomy_gate.py", "mc_task_name_gate", 1),
+    ("tests/test_dashboard_yaml_loader.py", "ledger_path_read", 2),
+]
+
+
 @pytest.mark.parametrize("rel, which, nth", [
     ("app/autonomy.py", "window_fields", 1),
     ("app/autonomy.py", "park_exemption", 2),
     ("tests/test_autonomy_health_stall_api.py", "window_fields", 1),
     ("tests/test_autonomy_health_stall_api.py", "park_exemption", 2),
+    *_REPOINTED_SITES,
 ])
 def test_writing_a_stale_range_back_turns_the_pin_red(rel, which, nth):
-    """The pin can fail, measured on the exact ranges that made this item (#5219 clause 3).
+    """The pin can fail, measured on every range that made these two items.
 
     A citation check that cannot go red is how this defect survived 213 lines of drift in
-    the first place, so each of the four sites is doctored back to the range it carried
-    at 7e5294d6 and the grader is asked again. Everything else about the prose is
-    untouched — the only difference is the number — so a green here would mean the node
-    is grading something other than where the number lands.
+    the first place, so each of the ten sites is doctored back to the number its prose
+    carried when it was found wrong — the four of #5219 to the ranges at 7e5294d6, the six
+    of #5224 to the dead ones at 582bb0d83 — and the grader is asked again. Everything
+    else about the prose is untouched, the only difference is the number, so a green here
+    would mean the node is grading something other than where the number lands.
     """
     text = (_REPO_ROOT / rel).read_text(encoding="utf-8")
     doctored = _write_range_back(text, which, nth)
     cited = (_REPO_ROOT / _CITED_FILE).read_text(encoding="utf-8").splitlines()
     graded, failures = _grade_dashboard_citations({rel: doctored}, cited)
-    dead = _STALE_RANGES[which]
-    assert any(f"{_CITED_FILE}:{dead[0]}-{dead[1]}" in f for f in failures), (
+    dead = _span_text(_STALE_RANGES[which])
+    assert any(f"{_CITED_FILE}:{dead}" in f for f in failures), (
         f"restoring the stale {which} range into {rel} left the pin green "
         f"({graded} graded, {failures}) — the check is not looking at where the "
         "citation lands")

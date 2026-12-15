@@ -7,9 +7,14 @@ whose first bytes are `---`, reading only the first 2000 bytes, and filing a fil
 with no `status:` key under `str(fm.get("status") or "scheduled")`.
 
 The task route `GET /api/autonomy/tasks` gates the same glob on the task-FILENAME
-pattern `^\\d+-` instead (`app/routers/autonomy.py:236`), as does the human dashboard
-(`app/routers/dashboard.py:668`). Two gates on one directory means the looser one
-decides the agent's number, in both directions, and it did:
+pattern `^\\d+-` instead — `_TASK_NAME_RE` at `app/routers/autonomy.py:39`, applied by
+`autonomy_task_files()` at `app/routers/autonomy.py:199`. The human dashboard gates
+that same directory looser: `app/routers/dashboard.py:742` asks `isdigit` of the first
+character and never requires the hyphen, so a file named `9x-notes.md` is a task on the
+panel and not one to the route. (`app/routers/autonomy.py:236` is the id allocator, not
+this gate — a dead citation, named here and left out of scope.) Two gates on one
+directory means the looser one decides the agent's number, in both directions, and it
+did:
 
 * `~/obsidian/autonomy/meta-analysis-2026-06-03.md` is a prose note that already
   carries frontmatter and no `status:` key, so it was counted as a task and bucketed

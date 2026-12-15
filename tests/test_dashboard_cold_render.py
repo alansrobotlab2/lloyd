@@ -4242,7 +4242,7 @@ async def test_the_usage_section_publishes_by_skill_24h_beside_by_model_24h():
     decodes, and the model breakdown it sits beside is untouched.
 
     Read through the real route handler, not by calling `_usage()` directly: the
-    section is serialised by `_gather` on a worker thread (`dashboard.py:937`),
+    section is serialised by `_gather` on a worker thread (`dashboard.py:1165`),
     so this is the one assertion that catches a value the JSON encoder refuses
     and a block that never leaves the process. `by_model_24h`'s keys are pinned
     literally, because the frontend types it (`web/src/api.ts:2014`) and the
