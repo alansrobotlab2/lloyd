@@ -1129,6 +1129,18 @@ classified `aspirational` — that is what the classification is for.
 {front_matter_rule}
   - `current` or `stale`: correct what is wrong, in place. Prefer the smallest \
 true edit — this is a correction pass, not a rewrite.
+  - A line number you re-point has to stay readable by a rail, and there are only \
+two admissible spellings. Either the full slash-bearing path with its number, so the \
+number resolves against a real file and the architecture suite's span rule grades it \
+(`RECORDED_SESSION_SLUG` at `scripts/autoresearch/bench_runner_sdk.py:356`), or no \
+number at all: name what it pointed at — a symbol, or a config key path like \
+`workers.sources.board-steward.apply`. The very same claim with the directory dropped \
+(`RECORDED_SESSION_SLUG` at `bench_runner_sdk.py:356`) is inadmissible: a number on a \
+bare basename has no directory to resolve against, so no rail grades it, and the claim \
+reads as checked when it never was. Prefer the first form — a number a rail can read is \
+the evidence a correction pass exists to leave behind — and take the number-free form \
+where the first cannot be written: a root-level file like `config.yaml` has no \
+slash-bearing spelling, so it takes only the second.
   - `superseded` or `aspirational`: do **not** rewrite the body. Add one \
 paragraph under the H1 saying what replaced it (or that it was never built) \
 and file an item titled "{retirement_title}". A retirement is a deletion, but \

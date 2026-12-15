@@ -627,6 +627,74 @@ def test_the_prompt_makes_the_reviewer_read_the_window_clamp_before_quoting(tree
         "one route's field as the other's absence")
 
 
+#: The two spellings step 4 has to teach, written as the SAME claim about the same
+#: constant so the directory is the only difference a reviewer can see between them.
+#: The slash-bearing one resolves against a real file and the architecture suite's span
+#: rule grades it; the bare-basename one is the shape that reddened the suite twice
+#: under #5164, because `cited_citations` skips any span whose path has no "/" in it.
+GRADED_ANCHOR_EXAMPLE = "`RECORDED_SESSION_SLUG` at `scripts/autoresearch/bench_runner_sdk.py:356`"
+UNGRADED_ANCHOR_EXAMPLE = "`RECORDED_SESSION_SLUG` at `bench_runner_sdk.py:356`"
+
+
+@pytest.mark.parametrize("shape", ["doc", "group", "big_doc"])
+def test_the_fix_step_says_what_a_re_pointed_line_number_must_be_spelled_as(tree, shape):
+    """#5164: a re-pointed number is only an improvement if a rail can read the new one.
+
+    Step 1 names a line number as a claim to check and step 4 is the step that edits the
+    doc, but nothing in the prompt ever said what a CORRECTED number has to be spelled
+    as. So the pass that found a stale number wrote the replacement in whatever shape fit
+    the line, and `doc:background-runs` and `doc:backlog` each landed a number on a bare
+    basename (7f17366db, 5875dd132): `cited_citations` skips any span whose path carries
+    no directory, so neither number was graded by the resolution node, the span rule or
+    the line-count check — the doc read as verified and never was, and
+    `test_the_corpus_writes_no_line_citation_a_rail_cannot_read` reddened the suite on
+    the commit this job's own runner makes. Patching the doc cannot hold: the next
+    refresh re-points the next number the same way, which is exactly what happened
+    between the two commits. The writer is the only durable place to fix it.
+
+    Four things are pinned, all inside the fix step and for every unit shape, since a
+    group review re-points citations too. BOTH admissible spellings are exemplified
+    rather than merely named — a rule that only named the good form left the reviewer to
+    invent the bad one. The graded example comes BEFORE the refused one, or a skimming
+    reviewer copies the second spelling it just read. The rule says WHY the basename form
+    is unread, or it reads as house style and the next reviewer re-points anyway. And the
+    root-level case is named, because `config.yaml` has no slash-bearing spelling at all
+    and a rule that implies otherwise gives no way to comply for the very file that
+    motivated it.
+    """
+    if shape == "big_doc":
+        (tree["arch"] / "memory.md").write_text(SOLO + "filler\n" * 800)
+        p = _prompt_for(tree, "memory", "doc")
+    elif shape == "group":
+        p = _prompt_for(tree, "workers-jobs", "group", "Dispatch")
+    else:
+        p = _prompt_for(tree, "memory", "doc")
+    flat = _joined(p)
+    fix = flat.index("**4. Fix the doc.**")
+    end = flat.index("**5. End your final message")
+    graded = flat.index(GRADED_ANCHOR_EXAMPLE)
+    refused = flat.index(UNGRADED_ANCHOR_EXAMPLE)
+    key_path = flat.index("`workers.sources.board-steward.apply`")
+    assert fix < graded < end, (
+        "the slash-bearing example is not inside the step that edits the doc, so the "
+        "reviewer meets it outside the place the edit is actually made")
+    assert fix < refused < end, (
+        "the refused spelling is named outside the fix step: a reviewer told only in the "
+        "accuracy pass what not to write is left with nothing to write instead")
+    assert fix < key_path < end, (
+        "the key-path form is not inside the fix step, so a root-level file has no "
+        "admissible spelling at the moment the number is being re-typed")
+    assert graded < refused, (
+        "the admissible spelling has to be on the page before the shape it replaces, or a "
+        "reviewer skimming the bullet copies the second spelling into the doc")
+    assert "no directory to resolve" in flat[fix:end], (
+        "the rule has to say WHY the basename form is unread, or it reads as house style "
+        "and the next refresh re-points the next number the same way")
+    assert "root-level file" in flat[fix:end], (
+        "a root-level path can never take the slash-bearing form, so a rule that does not "
+        "say so leaves the reviewer no way to satisfy it for such a file")
+
+
 def test_a_group_prompt_carries_the_three_lenses_and_its_own_lines(tree):
     p = _prompt_for(tree, "workers-jobs", "group", "Dispatch")
     start, end = A.find_section((tree["arch"] / "workers-jobs.md").read_text(), "Dispatch")
