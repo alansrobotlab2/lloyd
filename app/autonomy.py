@@ -6659,7 +6659,7 @@ def _health_window_fields(now: datetime.datetime, days: int,
     returned no row that reached the tallies — no rows, or only `skipped` ones —
     which is a verdict over nothing, and nothing is shorter than any window.
 
-    Shaped this way because `app/routers/dashboard.py:458-462` already does the
+    Shaped this way because `app/routers/dashboard.py:521-525` already does the
     same job for the worker rollup with `window_hours` beside `window_start`,
     and its comment says why: a reader must be able to reproduce the number
     instead of guessing at "roughly two days".
@@ -7021,9 +7021,9 @@ def compute_health(rows: list[dict], tasks: list[dict], days: int,
             # #3070: the task's OWN `parked:` ruling, so this payload can say
             # which of its stalls are decisions. It is the same accessor the
             # watchdog row carries (`workers/fleet_watchdog.py:653`) and the one
-            # Mission Control exempts on (`app/routers/dashboard.py:643-646`), so
-            # the three stall surfaces read one declaration instead of two of
-            # them holding it and this one asking the reader to guess. `hold`
+            # Mission Control exempts on (`app/routers/dashboard.py:707-708`:
+            # `parked_declaration(fm)` gates it), so the three stall surfaces
+            # read one declaration, not two holding it and guessing. `hold`
             # cannot stand in for it: for any status but `up_next` it is the bare
             # status string (see `hold_reason` above), which is how #68, #98,
             # #100 and #101 all reached the payload reading `hold: 'draft'` on
