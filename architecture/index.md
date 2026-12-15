@@ -3,7 +3,7 @@ segment: architecture
 tags: [architecture, lloyd, index]
 type: reference
 status: implemented
-date: 2026-11-15
+date: 2026-12-15
 ---
 
 # Lloyd — architecture index
@@ -120,6 +120,10 @@ each is that commit's parent —
 Six docs retired on 2026-09-11 were folds rather than obsolescence, described
 below by the destination they were folded into, and the distinction is worth
 keeping: nothing in any of them was wrong, it was in the wrong place.
+The command above recovers five of those six, but not `engines` — `b94be171`
+*created* that doc, so its text sits one step further along, at a commit
+[[arch-review]] names and this page's rule about where retired copies live forbids
+it from naming.
 
 `gpu-power-limit-persist` went into [[vllm]] §2 — the power clamp only ever
 mattered because of what runs on that card, and keeping the two apart meant
@@ -217,3 +221,27 @@ the tree, and its text is recoverable from git history alone, at
   retirement route that defeated this page's "recoverable from git history
   alone", ended by commit `d20b6b06`) and #4143 (the parity rail's presence
   check reads whole-file wikilinks, so a doc can lose its row and stay green).
+- **2026-12-15 — `current`.** Nothing on the page had rotted. The three rails that
+  own its conventions pass together (`test_architecture_doc_frontmatter.py`,
+  `test_architecture_index_parity.py`, `test_infrastructure_gpu_inventory.py`: 64
+  passed at `f85fec77b13f`), and the set they walk is the one the tables list — 37
+  tracked docs, each sibling heading exactly one row, every one carrying
+  `status: implemented` and a date key. The glance table still matches the tree and
+  the box: `agent-qmd-daemon` on GPU 0 at `:8181` with `agent-qmd-watcher` beside it
+  since `51dd381fd` (2026-12-08), `agent-tts-omni` at `:8093` on the card its UUID
+  resolves to, `agent-djev` pinned to GPU 2 by `start-djev.sh` alone, and
+  `agent-llm-secondary` at `:8091` on GPU 4 under `secondary_standby: true` with
+  `secondary_enabled: false`, put there by `423341df2` (2026-12-08) — no
+  GPU-relevant commit has landed since. The conventions it advertises are real:
+  `run_query` in `app/harness/loop.py`, `/compact` in `app/routers/messages.py`,
+  `app/kg_store.py`, `research.db` under `DATA_ROOT`, `GET /api/dashboard`,
+  `app/delivery.py`, React under `web/`, SSE on the desktop and browser streams, and
+  the file/shell tools served by `agent_mcp`'s own `builtin_*` modules rather than
+  around the aggregator. Both snapshot cadences hold at their units
+  (`lloyd-vault-backup.timer` at `*:0/15`, `lloyd-data-snapshot.timer` hourly), and
+  the retired roster still answers: `b94be171^` for its eleven, `4a6cdd54^` for
+  `recall-research-2026-09-24`, and the sixteen proposals landing inside
+  #1480–#1495. One gap closed: that command recovers five of the six folded docs but
+  not `engines`, which `b94be171` wrote, so the fold paragraph now says so — and the
+  route that would settle it properly cannot be printed on this page, filed as
+  #5225.
