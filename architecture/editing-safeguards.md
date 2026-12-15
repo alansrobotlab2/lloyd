@@ -3,7 +3,7 @@ segment: architecture
 tags: [architecture, lloyd, tools, safety]
 type: reference
 status: implemented
-date: 2026-11-15
+date: 2026-12-15
 ---
 
 # Editing safeguards: what stands between a turn and the tree
@@ -61,8 +61,11 @@ each exclusion — is [[guard-coverage]] and the derived
   and `sessions/` — read before the shell starts; afterwards each file whose
   bytes changed is handed to the same `python_block`. The byte comparison,
   not the extraction, decides what is reported, so a file the command only
-  read produces nothing. Background and sandboxed Bash get no block, and
-  the blast radius, tsc and the change ledger still see Edit/Write only.
+  read produces nothing. Background and sandboxed Bash get no block, and the
+  blast radius and the tsc rail still see Edit/Write only — the change ledger
+  no longer does: since #5035 (2026-12-09) a *foreground* Bash write is
+  pre-imaged there too, which the table above and the first-writer bullet
+  below both say and this bullet used to contradict.
 - **The blast radius reports the module-level symbols the edit touched**
   (`_edit_diagnostics._touched_symbols`, both images, Python only, and a
   created file has no pre-edit callers so it reports nothing) against the
@@ -99,7 +102,16 @@ each exclusion — is [[guard-coverage]] and the derived
   a second identical call in scope replays, an `unknown` one is refused.
   Idempotent tools are not ledgered at all — `Write`, `vault_write`, every
   delete and setter, because a replay there could only ever be staler than
-  the real call. `Edit` is excluded for the opposite reason: probed A→B,
+  the real call. That ground is a claim about the tool, and since #4453
+  (2026-11-26) it has stopped holding for `vault_write`: its `mode: "append"`
+  adds bytes rather than setting them, so a replay is not stale, it is the
+  section twice. `agent_mcp/annotations.py` classifies by name, so the append
+  rides the overwrite's exemption and the ledger never books it; what stands
+  in its place is `_APPS_BY_CALL`, keyed `(session, call_id)`, which covers
+  the retry `MCPPool._retry_safe` re-sends and not the second attempt of a
+  requeued item, where the call id is new (`workers/sources/watch.py` step 3
+  appends a dated section per run). Filed as #5220.
+  `Edit` is excluded for the opposite reason: probed A→B,
   B→A, A→B in one scope, the third call was answered from the ledger and the
   file stayed at **A** — a silent non-edit delivered by the guard meant to
   stop duplicates. It is `REPEAT_EXPECTED` instead, where its own
@@ -249,9 +261,16 @@ to point the run at another corpus, which also adds that corpus to the trial rea
 Still owed, and not measured here: whether the model uses the arm at all (a
 post-landing re-run has to show the singleton share below 0.974 or the array is dead
 schema weight), and the keep-versus-retire ruling on the 82 tokens, for which the rows
-above are now the evidence. 0.9179 prefix-cache hit rate since boot means the widened
-`Edit` schema is cheap, but "cheap" is not "free" at a 0.25 raw / 0.01 cache-adjusted
-tool-share (#4924).
+above are now the evidence. What makes the widened schema cheap-but-not-free is a
+per-row reading, not a constant: the #4924 store priced the `tools` component at 0.25
+raw / 0.01 cache-adjusted share on 2026-12-06 and at 0.30 raw / 0.032 cache-adjusted
+on 2026-12-08, its own `mean_uncached_fraction` going 0.043 → 0.106 — the adjusted
+figure is the decision variable and it tripled in two days. And the store is scratch
+under `$LLOYD_DATA`, so neither pair is guaranteed to outlive a sweep, unlike the
+rows above. The 0.9179 since-boot prefix-cache hit rate quoted beside them is an
+engine counter that resets at every boot: that store's 2026-12-08 row carries 0.9212
+as its own `prefix_cache_hit_rate`, and the primary's dashboard row read 0.8952 on
+2026-12-15. The conclusion stands; the number under it does not repeat.
 
 ## The long versions (moved from CLAUDE.md, 2026-09-25)
 
@@ -630,3 +649,38 @@ and `tests/test_automod_hardening.py::test_worker_turns_cannot_drive_the_loop`.
   worktrees under `~/lloyd-work`), so whether they were in git is unknown and
   they are counted in neither column. "Inside git" is judged against today's
   tree, not the tree at the time of the call.
+- 2026-12-15 — **Classified `stale`: the mechanisms all stand, two of its own
+  sentences described code that has moved since. Three corrections, one filing
+  (#5220).** The easy-to-miss one was internal: the Bash-diagnostics bullet said
+  the change ledger
+  "still see[s] Edit/Write only" while this page's own table and its first-writer
+  bullet both record foreground Bash writes since #5035 — the bullet was the false
+  side and now names only the blast radius and tsc as Edit/Write-only. Second, the
+  effect ledger's ground for skipping idempotent tools ("a replay there could only
+  ever be staler") stopped covering `vault_write` when #4453 gave it
+  `mode: "append"`, and because `agent_mcp/annotations.py` classifies by tool name
+  the append inherits the overwrite's exemption: a requeued item appends its section
+  twice, and `_APPS_BY_CALL` answers only the retry that reuses a call id. Filed with
+  the argument-aware shape `effective_tier` already uses. Third, the sentence pricing
+  the widened `Edit` schema quoted one since-boot engine reading (0.9179) and one
+  store row (0.25 raw / 0.01 cache-adjusted) as constants; the same store's 2026-12-08
+  row prices the component at 0.30 raw / 0.032 cache-adjusted and carries
+  `prefix_cache_hit_rate` 0.9212, so the prose now says which row a figure came off
+  and that the engine counter resets at every boot (0.8952 read 2026-12-15).
+  Verified still true, unchanged: the eight-layer table's modules and switches
+  (`harness.edit_gates.enabled`, `change_ledger.enabled` with its `bash` child,
+  `effect_ledger.enabled`, `edit_diagnostics.python` / `blast_radius` /
+  `typescript`), the constants (`FANOUT_CEILING` 20, `RAIL_BUDGET_S` 90 ms,
+  `RAIL_MAX_SOURCE_BYTES` 120 KB, 256x2000 read records, tsc debounce 1.5 s,
+  `warm_baseline()` ~20 s, `_pipeline/tsc/baseline.json`, code-graph rebuild ~15 s
+  and its six tools, `min_refresh_interval_s` 30), `_read_records` / `_gate_check` /
+  `_ledger_scope` and `agent_mcp/vault.py` delegating to the last, the Bash write
+  markers, `_HOOK_ONLY_LABELS` holding exactly one label, the `at_dispatch` pass in
+  `agent_mcp/main.py`, `attach_observer_for_turn`'s bare registry, `fail_closed` on
+  the three gates, `app.tool_bans.WORKER_AUTOMOD_BAN` re-exported from
+  `workers/sources/_common.py`, `GET /changes` and `POST /changes/revert`,
+  `revert_run_writes`, and that `POST /api/message` is still the route P13.4-6
+  deleted. The pyflakes pair was NOT re-numbered: the tree measures 31 and 275 with
+  `python -m pyflakes $(git ls-files '*.py') | wc -l` on 2026-12-15, but
+  `tests/test_architecture_coverage_doc_claims.py` pins this page's 30 / 261 with
+  their date and command, so the pair and that rail move in one commit or not at all.
