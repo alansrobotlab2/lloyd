@@ -12,8 +12,10 @@ LIVEKIT_BIN="${LIVEKIT_BIN:-$HOME/.local/bin/livekit-server}"
 
 REPO_ROOT="/home/alansrobotlab/lloyd"
 TEMPLATE="${LIVEKIT_CONFIG:-$REPO_ROOT/agent-services/conf/livekit.yaml}"
-RUNTIME="$REPO_ROOT/agent-services/conf/livekit.yaml.runtime"
-ENV_FILE="$REPO_ROOT/.env"
+# Both overridable so tests/test_start_livekit_server_node_ip.py can run the
+# launcher without reading the live .env or rewriting the live runtime config.
+RUNTIME="${LIVEKIT_RUNTIME:-$REPO_ROOT/agent-services/conf/livekit.yaml.runtime}"
+ENV_FILE="${LIVEKIT_ENV_FILE:-$REPO_ROOT/.env}"
 
 if [[ ! -x "$LIVEKIT_BIN" ]]; then
     echo "[start-livekit-server] $LIVEKIT_BIN missing — downloading v${LIVEKIT_VERSION}" >&2
@@ -64,7 +66,10 @@ fi
 if [[ -z "${LIVEKIT_NODE_IP:-}" ]]; then
     _deadline=$(( $(date +%s) + ${LIVEKIT_IP_WAIT_S:-120} ))
     while :; do
-        LIVEKIT_NODE_IP="$(tailscale ip -4 2>/dev/null | head -n1 | tr -d '[:space:]')"
+        # `|| true`: under `set -euo pipefail` a failing `tailscale ip` (tailscaled not
+        # up yet) fails the assignment and exits 1 silently, so the loop never waited
+        # (2026-12-14 reboot: FATAL in 15 ms, no log line).
+        LIVEKIT_NODE_IP="$(tailscale ip -4 2>/dev/null | head -n1 | tr -d '[:space:]')" || true
         [[ -n "$LIVEKIT_NODE_IP" || $(date +%s) -ge $_deadline ]] && break
         sleep 2
     done
@@ -72,7 +77,7 @@ if [[ -z "${LIVEKIT_NODE_IP:-}" ]]; then
 fi
 if [[ -z "$LIVEKIT_NODE_IP" ]]; then
     LIVEKIT_NODE_IP="$(ip route get 1.1.1.1 2>/dev/null \
-        | sed -n 's/.* src \([0-9.]\{7,\}\).*/\1/p' | head -n1)"
+        | sed -n 's/.* src \([0-9.]\{7,\}\).*/\1/p' | head -n1)" || true
 fi
 if [[ -z "$LIVEKIT_NODE_IP" ]]; then
     echo "[start-livekit-server] could not resolve an ICE node_ip" >&2

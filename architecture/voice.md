@@ -155,7 +155,12 @@ So `agent-services/conf/livekit.yaml` carries `node_ip: ${LIVEKIT_NODE_IP}` and
 `start-livekit-server.sh` resolves it at every boot — `tailscale ip -4` first,
 waited for up to `LIVEKIT_IP_WAIT_S` (120 s) because supervisord can start it before
 the network is up (the 2026-12-09 reboot left it FATAL), and only then the
-default-route source address as a fallback — then renders the template
+default-route source address as a fallback. Both lookups end in `|| true`: under
+`set -euo pipefail` a failing `tailscale ip` failed the assignment itself, so
+the wait added after 12-09 exited 1 on its first try, silently, and the
+2026-12-14 reboot left LiveKit FATAL for seven hours
+(`tests/test_start_livekit_server_node_ip.py` runs the launcher against stubs
+for exactly that boot). The launcher then renders the template
 through `envsubst` into `livekit.yaml.runtime` (chmod 600, gitignored) and
 execs the binary against that. It downloads the binary itself on first run
 (`LIVEKIT_VERSION`, currently 1.11.0, to `~/.local/bin/livekit-server`).
