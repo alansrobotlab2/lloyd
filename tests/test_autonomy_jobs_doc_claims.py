@@ -410,6 +410,16 @@ WATCH_JOBS = {
     # bound, the one a later hand is most likely to trade away for a tidier series.
     118: ("daily", "guardrail_shrink_watch.py --record", "guardrail_shrink_watch.jsonl",
           "Never edit, truncate, re-sort, compact or dedupe that jsonl"),
+    # #5235, on #5150's shape: #119 arrived through the vault route (vault `829b065ff` landed
+    # `skills/prediction-ledger-weekly` and `119-prediction-ledger-weekly.md` together), which
+    # never calls `jobs_membership.report_at_filing`, so its probes are the task file's own
+    # words. Cadence is that file's own `frequency: weekly`; the reads probe is its step 1's
+    # one command, flag included; the writes probe is the series file its publishes paragraph
+    # names beside the autoresearch ledger; the prohibition is the same file's run-once bound,
+    # spelled in lower case there — the one bound whose breach silently doubles a weekly row.
+    119: ("weekly", "scripts.autoresearch.prediction_ledger --days 28",
+          "autoresearch-prediction-ledger-rows.jsonl",
+          "never invoke the command twice in one run"),
 }
 
 #: Every `depends_on` edge the fleet declares, as the wiring diagram's parent ─► child
@@ -9122,10 +9132,17 @@ _WATCH_SECTION = re.compile(r"^## Watch the machinery: (.+)$", re.M)
 # members and spelled it `twenty-one`, the engine fell through to the `one` tail of
 # the hyphenated word and this node read a group of 1 against a heading of 21
 # (#4905). `_WORDS` cannot be the source here — it is defined further down this file.
-_WATCH_COUNT = re.compile(r"\b(twenty-one|twenty-two|twenty-three|thirty-one|thirty-two|thirty-three|"
+_WATCH_COUNT = re.compile(r"\b(twenty-one|twenty-two|twenty-three|twenty-four|twenty-five|"
+                          r"twenty-six|twenty-seven|twenty-eight|twenty-nine|"
+                          r"thirty-one|thirty-two|thirty-three|"
                           r"one|two|three|four|five|six|seven|eight|nine|ten|"
                           r"eleven|twelve|thirteen|fourteen|fifteen|sixteen|"
                           r"seventeen|eighteen|nineteen|twenty|thirty) ask a different question\b")
+# The 24th member arrived on 2026-12-15 (#5235) and this alternation stopped at `twenty-three`,
+# so `twenty-four ask a different question` matched on its tail `four` — the #4905 read-a-1-from
+# a-21 fall-through one decade-word further on, reported as the node's own `['four'] vs 24`.
+# `twenty-five` through `twenty-nine` are in the same list for the same reason #4905's lesson
+# gives: the day the group passes the word just added, the fall-through returns.
 _PROBE_ID = "#106"
 _PROBE_SCRIPT = "scripts/maintenance/published_maxima_probe.py"
 
@@ -10550,6 +10567,61 @@ def test_118s_watch_row_puts_each_probe_in_the_column_its_constant_names():
             "cell even though the row-wide node stays green")
 
 
+def test_task_119_is_rostered_once_in_every_membership_surface():
+    """#5235 clause 1: #119 named once in each of the two tables and in its group's heading.
+
+    The red this node pins is the one the gate's `tests` rung reproduced at base `65c4558d5`:
+    vault commit `829b065ff` (2026-12-15T23:50:27Z) landed
+    `~/obsidian/skills/prediction-ledger-weekly/SKILL.md` and armed
+    `~/obsidian/autonomy/119-prediction-ledger-weekly.md` in the SAME commit, and neither route
+    calls `jobs_membership.report_at_filing` — the only two callers in the tree are
+    `app/routers/autonomy.py` and `agent_mcp/autonomy.py`, each reached only when THAT surface
+    creates the file — so over that base `validate_tasks.py` printed one `DOC_MEMBERSHIP` line
+    per table that lacked the id, and `test_validate_tasks_emits_no_doc_membership_warning_for_any_id`
+    was red for every round standing on it. The same shape §Watch's own arrival paragraphs
+    record for #118, #117 and #114: the vault route stays silent, and the repair lands later,
+    in the round the red tests open.
+
+    Once, not merely present, and in all three surfaces rather than two — the property #5150
+    pinned for #118, re-armed one task file later. The slug half is graded by
+    `test_the_live_anchors_into_the_group_carry_the_newest_member`, not here, and it needed no
+    edit when this round appended #119 to the heading and so changed its slug, because that node
+    derives the slug from the heading it reads rather than spelling it.
+    """
+    lists = _membership_id_lists()
+    missing = [k for k, v in lists.items() if v.count("#119") != 1]
+    assert not missing, (
+        "#119's rostering is not exactly-once in: "
+        + "; ".join(f"{k} names it {lists[k].count('#119')}x" for k in missing)
+        + " — clause 1 wants once in the functions ids cell, once in one write-authority "
+        "tier row, and once in the §Watch the machinery heading")
+
+
+def test_119s_watch_row_puts_each_probe_in_the_column_its_constant_names():
+    """#5235 clause 1's column half: each of #119's four probes sits in ITS OWN cell.
+
+    `test_each_watch_entry_states_its_schedule_its_reads_its_writes_and_a_prohibition` grades a
+    watch row as ONE string for three of its four phrases, so it catches a probe missing from
+    the row and cannot catch a probe present in the WRONG column. That matters for this row as
+    it mattered for #118's: its reads cell and its writes cell both speak of the same publisher
+    — the script path in one, the rows file that lands beside the autoresearch ledger in the
+    other — so a swap of the two cells would leave every row-wide assertion green while the
+    table stopped reading cell by cell.
+    """
+    cadence, reads, writes, prohibition = WATCH_JOBS[119]
+    cells = [c.strip() for c in _watch_row("#119").strip().strip("|").split("|")]
+    assert len(cells) == 6, (
+        f"#119's §Watch row has {len(cells)} cells, not the six the table's header has, so no "
+        "column is left to grade a probe against: " + " | ".join(c[:40] for c in cells))
+    for label, want, idx in (("Freq", cadence, 1), ("reads", reads, 3),
+                             ("writes", writes, 4), ("prohibition", prohibition, 5)):
+        assert want in cells[idx], (
+            f"#119's {label} probe {want!r} is not in the row's {label} cell — cell {idx} reads "
+            f"{cells[idx][:110]!r}, and the phrase lives in cell "
+            f"{[i for i, c in enumerate(cells) if want in c]}, so the row no longer reads cell by "
+            "cell even though the row-wide node stays green")
+
+
 #: The two nodes item #5150 names on its acceptance, as `(file, node)`. Its first is the same
 #: `DOC_MEMBERSHIP` node #4833 named, one task file later and reached the same way — the
 #: `skill_name:` target of `~/obsidian/autonomy/118-guardrail-shrink-watch-daily-record.md`
@@ -11196,24 +11268,27 @@ def test_every_watch_membership_count_agrees_with_the_heading():
     assert findings == [], "\n".join(findings)
 
 
-def test_a_rostered_twenty_fourth_member_moves_the_expected_counts_not_the_test():
+def test_a_rostered_twenty_fifth_member_moves_the_expected_counts_not_the_test():
     """Clause 1's derivation proof: widen the group in the DOC and the expectation moves.
 
     "All derived so a member added to the group passes with no number retyped in the test" is a
-    claim about where the numbers come from, and a node that is green on a 23-strong group is
-    evidence for it only if the alternative was measured. So #119 is rostered into a copy of the
-    doc twice over. First on the heading alone, where the node must redden on exactly the three
-    sentences whose expected set the new id joins — intro 24, floor denominator 24, floor
-    remainder 22 — and must NOT redden on the report-only tail, because #119 is not in the
-    Reports-only tier row and that sentence counts the intersection, not the heading. That
-    asymmetry is the proof the two sets are derived separately rather than one count reused.
+    claim about where the numbers come from, and a node that is green on a 24-strong group is
+    evidence for it only if the alternative was measured. So #120 — the next id not yet
+    rostered — is seeded into a copy of the doc twice over. First on the heading alone, where
+    the node must redden on exactly the three sentences whose expected set the new id joins —
+    intro 25, floor denominator 25, floor remainder 23 — and must NOT redden on the report-only
+    tail, because #120 is not in the Reports-only tier row and that sentence counts the
+    intersection, not the heading. That asymmetry is the proof the two sets are derived
+    separately rather than one count reused. (#119 arrived exactly this way on 2026-12-15: this
+    node ran red on the sim's own assumptions first and was re-cut with the rostering, which is
+    the re-cut path its sibling names.)
 
-    Then the same id is added to the tier row as well, which moves the tail's expectation to 19
-    and leaves the node red on a prose tail that still says eighteen. With all four doc numbers
+    Then the same id is added to the tier row as well, which moves the tail's expectation to 20
+    and leaves the node red on a prose tail that still says nineteen. With all four doc numbers
     rewritten — and nothing in this file touched — the node goes green. Nothing here needed a
     number edited in the test, which is the difference between a derivation and a sample that
     happens to agree today. `_tiers_from` drops the table's count column (its own docstring), so
-    the row's trailing `28` is left standing and irrelevant to this reading.
+    the row's trailing `29` is left standing and irrelevant to this reading.
     """
     text = DOC.read_text()
     heading = next(ln for ln in text.splitlines() if ln.startswith(WATCH_HEADING))
@@ -11222,39 +11297,39 @@ def test_a_rostered_twenty_fourth_member_moves_the_expected_counts_not_the_test(
         assert source.count(old) == 1, f"{where}: seed matched {source.count(old)} times: {old[:40]!r}"
         return source.replace(old, new, 1)
 
-    grown = text.replace(heading, heading + " #119", 1)
-    assert grown != text and grown.count("#119") == 1, "the heading seed did not land"
+    grown = text.replace(heading, heading + " #120", 1)
+    assert grown != text and grown.count("#120") == 1, "the heading seed did not land"
     sizes = _watch_membership_sizes(grown)
-    assert sizes == {"heading": 24, "report_only": 18, "rest": 22, "leaders": 2}, (
-        f"rostering #119 onto the heading alone moved the derived sets to {sizes}; the tail's "
+    assert sizes == {"heading": 25, "report_only": 19, "rest": 23, "leaders": 2}, (
+        f"rostering #120 onto the heading alone moved the derived sets to {sizes}; the tail's "
         "set must not move, because the new id is in no tier row")
     stale = _watch_membership_findings(grown)
     assert len(stale) == 3, (
-        f"a 24-strong heading reddened {len(stale)} sentences, expected 3 (intro, floor "
+        f"a 25-strong heading reddened {len(stale)} sentences, expected 3 (intro, floor "
         f"denominator, floor remainder) and none else: {stale}")
-    assert all(re.search(r"\b(24|22)\b", f) for f in stale), (
+    assert all(re.search(r"\b(25|23)\b", f) for f in stale), (
         f"a finding does not name the derived count it measured: {stale}")
 
-    grown_prose = one(grown, "These twenty-three ask a different question",
-                      "These twenty-four ask a different question", "intro")
+    grown_prose = one(grown, "These twenty-four ask a different question",
+                      "These twenty-five ask a different question", "intro")
     grown_prose = one(grown_prose,
-                      "Two of these twenty-three are the reason the other twenty-one",
-                      "Two of these twenty-four are the reason the other twenty-two", "floor")
+                      "Two of these twenty-four are the reason the other twenty-two",
+                      "Two of these twenty-five are the reason the other twenty-three", "floor")
     assert not _watch_membership_findings(grown_prose), (
         "a heading-grown group whose prose was updated in step still reddens the node, so the "
         "expectation is not derived from the heading after all: "
         f"{_watch_membership_findings(grown_prose)}")
 
-    tiered = one(grown_prose, "#117 · #118 | 28 |", "#117 · #118 · #119 | 28 |",
+    tiered = one(grown_prose, "#117 · #118 · #119 | 29 |", "#117 · #118 · #119 · #120 | 29 |",
                  "the Reports-only tier row")
-    assert _watch_membership_sizes(tiered)["report_only"] == 19, (
-        "adding #119 to the Reports-only row did not move the report-only set, so the tail "
+    assert _watch_membership_sizes(tiered)["report_only"] == 20, (
+        "adding #120 to the Reports-only row did not move the report-only set, so the tail "
         "sentence is not counting the tier intersection this node derives")
     assert len(_watch_membership_findings(tiered)) == 1, (
-        "the tail sentence still said eighteen against a nineteen-strong report-only set, so "
+        "the tail sentence still said nineteen against a twenty-strong report-only set, so "
         "exactly one finding was due")
-    tiered = one(tiered, "none of the eighteen files anything",
-                 "none of the nineteen files anything", "the tail sentence")
+    tiered = one(tiered, "none of the nineteen files anything",
+                 "none of the twenty files anything", "the tail sentence")
     assert not _watch_membership_findings(tiered), (
         "the fourth rewritten number did not satisfy the node: "
         f"{_watch_membership_findings(tiered)}")
@@ -11335,17 +11410,17 @@ def test_seeding_a_drifted_watch_count_reddens_the_node_that_owns_it():
         return text.replace(old, new)
 
     drifted = (
-        ("the report-only tail, rotted to the pre-#112 group size",
-         sub1("none of the eighteen files anything", "none of the seventeen files anything"),
-         ("seventeen", "18")),
+        ("the report-only tail, rotted to the pre-#117 group size",
+         sub1("none of the nineteen files anything", "none of the seventeen files anything"),
+         ("seventeen", "19")),
         ("the floor sentence, rotted at both numbers",
-         sub1("Two of these twenty-three are the reason the other twenty-one",
+         sub1("Two of these twenty-four are the reason the other twenty-two",
               "Two of these twenty are the reason the other eighteen"),
-         ("twenty ", "23", "eighteen", "21")),
+         ("twenty ", "24", "eighteen", "22")),
         ("the section intro, rotted to the pre-#118 size",
-         sub1("These twenty-three ask a different question",
+         sub1("These twenty-four ask a different question",
               "These twenty-two ask a different question"),
-         ("twenty-two", "23")),
+         ("twenty-two", "24")),
     )
     for label, seeded, needles in drifted:
         fired = _watch_membership_findings(seeded)
@@ -11379,7 +11454,7 @@ def test_seeding_a_drifted_census_count_reddens_the_census_node():
     """#5158 clause 5's census leg: the two census drifts redden the census pin, naming both.
 
     Same convention as the membership seeds, split into its own node for one reason: the derived
-    side of a census seed is the task files, so this node reads `~/obsidian/autonomy/` through
+    side of a census seed is the task files (carriers are re-derived from them), so this node reads `~/obsidian/autonomy/` through
     `_watch_objective_checks_census` and carries `@live_vault` like every other reader of that
     tree in this file, including `test_the_watch_objective_checks_census_matches_the_task_files`
     whose claim it seeds. Keeping the two nodes apart is what lets the three doc-only membership
@@ -11406,9 +11481,9 @@ def test_seeding_a_drifted_census_count_reddens_the_census_node():
 
     for label, seeded, needles in (
         ("the census numerator, one carrier short",
-         sub1("Seventeen of the twenty-three carry an `acceptance.objective_checks`",
-              "Sixteen of the twenty-three carry an `acceptance.objective_checks`"),
-         ("Sixteen", str(len(carriers)))),
+         sub1("Eighteen of the twenty-four carry an `acceptance.objective_checks`",
+              "Seventeen of the twenty-four carry an `acceptance.objective_checks`"),
+         ("Seventeen", str(len(carriers)))),
         ("the exception list, one id short",
          sub1("#91, #92, #102, #105, #116 and #117 carry no such block",
               "#91, #92, #102, #105 and #116 carry no such block"),

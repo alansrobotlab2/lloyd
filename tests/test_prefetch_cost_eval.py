@@ -254,10 +254,10 @@ def test_merge_joins_arms_by_query_and_drops_the_heavy_fields():
 def test_the_pruned_arm_is_selectable_and_advertises_a_strict_subset() -> None:
     """Clause 1: the arm exists, is accepted by --arms, and its index is a strict subset.
 
-    The set figures are the live library as this round (#5150) re-measured it on
-    2026-12-12 and do not move with the event log: 217 skills and 11,997 characters of
-    index for production, 140 skills at PRUNE_ADVERTISE_TOP_N, so exactly 77 names stop
-    being advertised and every one of those 77 is still a production name. Every figure
+    The set figures are the live library as this round (#5235) re-measured it on
+    2026-12-15 and do not move with the event log: 218 skills and 11,970 characters of
+    index for production, 140 skills at PRUNE_ADVERTISE_TOP_N, so exactly 78 names stop
+    being advertised and every one of those 78 is still a production name. Every figure
     below is reproducible on any checkout because a round worktree's data root holds no
     30-day event log, so `_skill_rank_counts()` is empty and the cut is the alphabetical
     one: `pruned == sorted(prod)[:140]`, which is what this tree measures. (#4765 is what moved
@@ -290,8 +290,15 @@ def test_the_pruned_arm_is_selectable_and_advertises_a_strict_subset() -> None:
     alphabetically it falls INSIDE the first 140, so the arrival kept its own name in the
     pruned arm and pushed `probe-interpreter-mismatch` out of it — the cut stayed 140 long,
     and only the `prod - pruned` population and the character totals below could see the
-    landing at all. No repo-side check runs this file on a vault landing, which is the
-    ruling #5150 left owed. #5043's four-in-one-commit case above is the other shape of the
+    landing at all. The 218th arrived with autonomy task #119 on 2026-12-15:
+    `skills/prediction-ledger-weekly` is that task's `skill_name` target, landed in vault commit
+    `829b065ff` at 2026-12-15T23:50:27Z — the same commit wrote
+    `autonomy/119-prediction-ledger-weekly.md`, and that task file declares no `max_retries:`
+    key, which is why the autonomy page's key-less count moved ten to eleven in this round. It
+    arrived at the top of the alphabetical cut, so unlike #114's and #115's arrivals it changed
+    no membership: no skill moved into or out of the arm's advertised 140 — only the counts and
+    the character figures moved, and the character figures moved SIGN. No repo-side check runs
+    this file on a vault landing, which is the ruling #5150 left owed. #5043's four-in-one-commit case above is the other shape of the
     same lesson; #4879's is the third.
     The pinned count is a tripwire and not a fact about 216:
     the day a skill lands is exactly the day the character figures below stop being
@@ -322,50 +329,61 @@ def test_the_pruned_arm_is_selectable_and_advertises_a_strict_subset() -> None:
     #4879 had it at 212) and 11,994 (pruned), so the gap is 3 characters, 0.025% of the
     index for 77 names, and the refill has not moved: 89 of the pruned arm's 140 skills
     carry a description against 71 of production's 217, the same 18 more survivors for a
-    gap five times narrower than the one #5043 published. What that says about pruning as
+    gap five times narrower than the one #5043 published. Re-measured 2026-12-15 over the 218-skill
+    library the two blocks are 11,970 (production — 27 characters SHORTER than the #5150 figure:
+    the 218th entry is a bare name the budget adds, and the same budget now describes one FEWER
+    production skill, 70 where #5150 measured 71) and 11,994 (pruned — byte-identical to the
+    figure above: the 218th skill falls at the top of the alphabetical cut, outside the arm's
+    140, so the arm renders the same names and the same descriptions it did at 217), so
+    production is now 24 characters SHORTER than the pruned arm for 78 names — the gap changed
+    sign — and the refill moved by one survivor: 89 of the pruned arm's 140 carry a description
+    against 70 of production's 218. What that says about pruning as
     a prefill optimisation is the arm's first result, and the assertions below are what
     stops a future reader from claiming the cut bought space it did not buy: the two block
-    sizes, the 3-character gap, and both described-population counts are pinned here, not
+    sizes, the signed 24-character gap, and both described-population counts are pinned here, not
     just narrated, so a vault landing that moves one of them reddens this node instead of
     leaving the prose above as an unfalsifiable claim.
     """
     assert ev.ARM_INJECTED_PRUNED in ev.ARMS, ev.ARMS
     prod, pruned = ev.advertised_skill_names(ev.ARM_INJECTED), \
         ev.advertised_skill_names(ev.ARM_INJECTED_PRUNED)
-    assert len(prod) == 217, f"the live library moved off the 217 #5150 re-measured: {len(prod)}"
+    assert len(prod) == 218, f"the live library moved off the 218 #5235 re-measured: {len(prod)}"
     assert len(pruned) == ev.PRUNE_ADVERTISE_TOP_N == 140, len(pruned)
     assert pruned < prod, f"the arm invented skills: {sorted(pruned - prod)}"
-    assert len(prod - pruned) == 77, sorted(prod - pruned)[:5]
+    assert len(prod - pruned) == 78, sorted(prod - pruned)[:5]
 
     prod_block, pruned_block = (ev.advertised_index_block(ev.ARM_INJECTED),
                                 ev.advertised_index_block(ev.ARM_INJECTED_PRUNED))
     assert prod_block and pruned_block, "the <available_skills> fence moved; the reader is blind"
-    assert len(prod_block.splitlines()) - len(pruned_block.splitlines()) == 77, \
+    assert len(prod_block.splitlines()) - len(pruned_block.splitlines()) == 78, \
         (len(prod_block.splitlines()), len(pruned_block.splitlines()))
     assert abs(len(pruned_block) - len(prod_block)) <= 0.02 * len(prod_block), (
         f"the char gap widened past the budget-refill effect "
         f"(prod {len(prod_block)} vs pruned {len(pruned_block)}): either the renderer "
         f"changed or the claim written here is now false")
-    # The refill itself, not just the ceiling it sits under. The docstring's whole claim is
-    # that the cut bought descriptions and gave back 3 characters, and the tolerance above
-    # cannot see that (it accepts a ~240-character gap, so a 10x widening would pass it).
-    # These three are the figures the prose publishes; pinned here, a vault landing that
-    # moves one reddens this node rather than leaving the paragraph as an unfalsifiable
-    # reading. The gap is the load-bearing number, so it is pinned exactly and signed:
-    # production is the LONGER block, and the refill is what accounts for only 3 of it.
-    assert (len(prod_block), len(pruned_block)) == (11997, 11994), (
-        f"the published block sizes moved: prod {len(prod_block)} (published 11997, which "
-        f"is the shipped ceiling less 3) vs pruned {len(pruned_block)} (published 11994)")
-    assert len(prod_block) - len(pruned_block) == 3, (
-        f"the refill gap is published as 3 characters and is now "
-        f"{len(prod_block) - len(pruned_block)}; the paragraph above and the note's "
-        f"'the same 18 more survivors for a gap five times narrower' are stale")
+    # The refill and the SIGN, not just the ceiling it sits under. The docstring's published
+    # claim is that production is now the SHORTER block by 24 characters and the refill moved
+    # by one survivor, and the tolerance above can see neither (it accepts a ~240-character
+    # gap, so the sign flip itself would pass it). These three are the figures the prose
+    # publishes; pinned here, a vault landing that moves one reddens this node rather than
+    # leaving the paragraph as an unfalsifiable reading. The gap is the load-bearing number,
+    # so it is pinned exactly and signed: production is the SHORTER block since #119's
+    # arrival, and the pruned render being byte-identical to the #5150 figure is what
+    # attributes the sign to the production side alone.
+    assert (len(prod_block), len(pruned_block)) == (11970, 11994), (
+        f"the published block sizes moved: prod {len(prod_block)} (published 11970, re-measured "
+        f"2026-12-15 over the 218-skill library) vs pruned {len(pruned_block)} (published 11994, "
+        f"byte-identical since #5150 — the new skill sits outside the arm's 140)")
+    assert len(prod_block) - len(pruned_block) == -24, (
+        f"the gap is published as production 24 characters SHORTER of the pruned arm and is "
+        f"now {len(prod_block) - len(pruned_block)}; the paragraph above and its 'the gap "
+        f"changed sign' sentence are stale")
     prod_described, pruned_described = (len(ev.described_skill_names(prod_block)),
                                         len(ev.described_skill_names(pruned_block)))
-    assert (prod_described, pruned_described) == (71, 89), (
-        f"the described populations are published as 71-of-217 in production and 89-of-140 "
+    assert (prod_described, pruned_described) == (70, 89), (
+        f"the described populations are published as 70-of-218 in production and 89-of-140 "
         f"pruned, now {prod_described}-of-{len(prod)} and {pruned_described}-of-"
-        f"{len(pruned)}: the refill is no longer 18 more survivors")
+        f"{len(pruned)}: the refill is no longer 19 more survivors")
 
 
 def test_the_pruned_arm_changes_only_the_advertised_set() -> None:
@@ -477,8 +495,8 @@ def test_the_summary_reports_advertised_and_tail_populations_separately() -> Non
     assert prod["right_skill_reached_tail_n"] == 0
     assert prod["right_skill_reached_tail_rate"] is None, "an empty tail is not a rate of 0.0"
     assert prod["right_skill_reached_advertised_n"] == 2
-    assert prod["advertised_skill_count"] == 217, \
-        "the count the summary publishes is the live library, re-measured 2026-12-12 at 217"
+    assert prod["advertised_skill_count"] == 218, \
+        "the count the summary publishes is the live library, re-measured 2026-12-15 at 218"
 
     assert arm["right_skill_reached_tail_n"] == 1
     assert arm["tail_query_ids"] == [tail_q]
@@ -1375,6 +1393,66 @@ def test_nothing_was_taken_off_the_gate_selection_to_get_the_named_nodes_green()
             asyncio.run(obj())
         else:
             obj()
+
+
+def test_the_three_membership_repairs_are_all_resolvable_and_run_under_the_selection() -> None:
+    """#5235's cross-boundary control: #119's repair behaves like #5150's and #4833's.
+
+    This round's other repairs live in two sibling test modules and in the repo doc, and the
+    validator that grades them runs as a CHILD process — the only honest check across that
+    boundary is to cross it. The nodes #5235's acceptance names already do that individually
+    under the gate; this node is the control #5043's clause-2 node is for its pair, extended
+    to every repair this item names that can be reached without a fixture: it resolves each
+    of the four nodes that grade the repo-side repairs — #4833's membership node, §Watch's
+    strict-run node, and this file's own two re-cut nodes — asserts each is unmarked and
+    CALLS it, so a rename or a mark reddens here rather than leaving this file green over a
+    dead control; and it child-runs the two gate-selection nodes whose own assertions are
+    the gate's — the architecture page's key-less-list node and #5150's named-node node — in
+    a fresh interpreter under the gate's own selection expression `-m "not live_vault and not
+    fault_injection"` and nothing else, so what passes here passes there.
+    """
+    import importlib.util
+    import pathlib
+    import subprocess
+
+    repo = pathlib.Path(__file__).resolve().parents[1]
+
+    in_process = (
+        ("tests/test_autonomy_jobs_doc_claims.py",
+         "test_validate_tasks_emits_no_doc_membership_warning_for_any_id"),
+        ("tests/test_autonomy_task_membership_at_filing.py",
+         "test_the_strict_run_over_the_live_tree_is_quiet_apart_from_membership"),
+        ("tests/test_prefetch_cost_eval.py",
+         "test_the_pruned_arm_is_selectable_and_advertises_a_strict_subset"),
+        ("tests/test_prefetch_cost_eval.py",
+         "test_the_summary_reports_advertised_and_tail_populations_separately"),
+    )
+    for path, name in in_process:
+        spec = importlib.util.spec_from_file_location(name, repo / path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        obj = getattr(module, name, None)
+        assert callable(obj), (
+            f"{path}::{name} no longer resolves; the repair it pins cannot be re-run here")
+        assert _off_selection_names(obj) == [], (
+            f"{path}::{name} carries an off-selection mark; the repair was hidden, not made")
+        obj()
+
+    child = subprocess.run(
+        [sys.executable, "-m", "pytest",
+         "tests/test_architecture_coverage_doc_claims.py::"
+         "test_the_autonomy_page_states_one_retry_default_rather_than_a_disagreement",
+         "tests/test_autonomy_jobs_doc_claims.py::"
+         "test_the_two_nodes_item_5150_names_pass_under_the_gate_s_selection",
+         "-m", "not live_vault and not fault_injection", "-q", "--no-header"],
+        cwd=repo, capture_output=True, text=True, timeout=600,
+    )
+    assert child.returncode == 0, (
+        f"the two named repair nodes do not pass under the gate's own selection — "
+        f"rc {child.returncode}, tail of stdout:\n{child.stdout[-800:]}")
+    assert "2 passed" in child.stdout, (
+        f"the child run did not report `2 passed`, so a named node was deselected or "
+        f"never collected rather than made to pass: tail of stdout:\n{child.stdout[-400:]}")
 
 
 def test_the_off_selection_helper_catches_a_real_mark_and_only_that() -> None:
