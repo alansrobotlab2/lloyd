@@ -3843,6 +3843,200 @@ def _node_rail(node: str, *, worktree: Path, changed: set[str], how: str,
     return True, f"existing test `{node[:120]}` outside the diff ran and the tests rung passed"
 
 
+# ── the fence/rail conflict ───────────────────────────────────────────────
+#
+# `preflight` refuses any diff that changes a non-test `.py` while carrying no
+# file under a pytest testpath (`scripts/automod/gate.py:3309-3314`): a code
+# change with no test in it cannot have pinned a clause. An acceptance clause
+# can fence the diff to an explicit path list of exactly that shape — #5246
+# clause 3 reads "The diff touches only architecture/memory.md and
+# agent_mcp/fact_improvement.py" — and then the two rails of one gate demand
+# opposite diffs: obey the fence and `preflight` refuses, carry the third path
+# the rail demands and `review` refuses the fence. Rounds SM_20261216_124849
+# and SM_20261216_133122 each measured one edge with a whole gate, and the
+# second came back `unmet` — the one verdict `automod_amend_clause` will not
+# act on, whose gate lives in `scripts/automod/backlog.py` — so the only legal
+# move left was abort, and the re-offered item met the identical refusal at a
+# third head.
+#
+# The grader cannot see this even when it is right. Its own definition lists
+# `unsatisfiable` as a clause that "contradicts the tree, another clause, or a
+# fact you measured", and a gate rail is in none of those three sets, so
+# grading the three-path diff `unmet` was correct for THAT diff; only the
+# joint shape is dead. Hence the decision lives here, in Python, over the
+# clause text: the fence shape is machine-decidable, and both halves are read
+# through the same two `testpaths` functions the rail itself calls, so this
+# detector cannot drift from the rail it reads and never weakens it.
+PIN_RAIL_SITE = "scripts/automod/gate.py:3309"
+
+# The body of a path token: at least one directory and a known source
+# extension. A bare `gate.py` with no directory is deliberately not one — half
+# the prose in a clause is bare filenames (`review.py`, `gate.json`), and a
+# fence that names a file with no directory cannot be checked against
+# `testpaths` anyway, so missing it is a false negative on a shape the rail
+# meets even less often than a fence does.
+_PATH_BODY = (r"[A-Za-z0-9_.+-]+(?:/[A-Za-z0-9_.+-]+)+"
+              r"\.(?:py|pyi|md|markdown|rst|txt|json|jsonl|ya?ml|toml|ini|cfg|sql|sh|tsx?|jsx?)")
+_PATH_TOKEN_RX = re.compile(rf"(?<![\w./-])({_PATH_BODY})(?![\w-])", re.I)
+
+# The head of a fence: THE diff (definite, because a fence bounds the diff of
+# the round reading it — "A round touching only X keeps a per-surface verdict"
+# is a sentence about a hypothetical round and is not one), then at most three
+# unpunctuated words of verb, then the exhaustiveness word. Requiring the whole
+# chain is what separates "The diff touches only A and B" from "the only
+# remaining mention in eval/x.py", where `only` belongs to a noun and bounds
+# nothing.
+_FENCE_HEAD_RX = re.compile(
+    r"\b(?:the|this)\s+(?:diff|change|changes|changed|patch|patches|round|edit|edits|edited)\b"
+    r"(?:\s+[A-Za-z0-9_:;-]+){0,3}?"
+    r"\s+(?:only|exactly|solely|confined\s+to|limited\s+to|restricted\s+to|"
+    r"nothing\s+else|nothing\s+but|no\s+other)\b", re.I)
+
+# …and the list starts within 20 characters of that word, with no comma,
+# sentence end or slash between: #5246's `only architecture/memory.md and …`
+# qualifies, `only remaining 1262 mention in eval/x.py` does not.
+_FENCE_TAIL_RX = re.compile(rf"[^,;.!?/]{{0,20}}?(?=[`'\" ]?{_PATH_BODY})")
+
+# A preposition in that gap means the paths after it are the object of a
+# phrase, not of the fence: "the change is confined to this one file's
+# `description` value" fences a VALUE, and "the only mention in X" mentions a
+# location.
+_GAP_BANNED_RX = re.compile(r"\b(?:in|of|at|under|within|on|for|from|by|not|no)\b", re.I)
+
+# The list itself: path tokens joined by nothing but `,`, `and`, `or` or `/`.
+# Anything else ends it, because a fence enumerates its files and a clause
+# that names a path two sentences later is citing evidence, not bounding the
+# diff.
+_PATH_RUN_RX = re.compile(
+    rf"[`'\" ]?{_PATH_BODY}[`'\" ]?(?:\s*(?:,|and|or|&|/)\s*[`'\"]?{_PATH_BODY}[`'\" ]?)*", re.I)
+
+# Clause segments: a new `;` clause or a new dash-led aside starts a new fence
+# candidate. The dash matters most — the authoring convention appends the
+# pinning test as ` — tests/test_<area>.py`, and reading that path as part of
+# the fenced list would report every real fence as satisfiable.
+_CLAUSE_SEGMENT_RX = re.compile(r"[;—–\n]")
+
+
+def fenced_paths(clause: str) -> list[str]:
+    """The explicit path list a clause fences the diff to, in order, deduped.
+
+    [] when the clause fences nothing: no definite diff subject, no
+    exhaustiveness word after it, no path list immediately after that, or a
+    gap whose preposition says the paths belong to a phrase. One clause can
+    hold several candidates; the first that names a list is the answer.
+    """
+    return _fence(clause)[1]
+
+
+def _fence(clause: str) -> tuple[str, list[str]]:
+    """`(segment, list)` for the clause's first fence; `("", [])` for none.
+
+    The segment is kept because the sentence around a fence is evidence about
+    the list: "the diff touches only app/writer.py plus those two test files"
+    admits a test file the run of paths could not see, and naming one anywhere
+    in the same sentence is the author permitting it.
+    """
+    for seg in _CLAUSE_SEGMENT_RX.split(str(clause or "")):
+        for m in _FENCE_HEAD_RX.finditer(seg):
+            tail = seg[m.end():]
+            gap = _FENCE_TAIL_RX.match(tail)
+            if not gap or _GAP_BANNED_RX.search(tail[:gap.end()]):
+                continue
+            run = _PATH_RUN_RX.match(tail, gap.end())
+            if not run:
+                continue
+            paths = list(dict.fromkeys(p.lstrip("`'\"") for p in
+                                       _PATH_TOKEN_RX.findall(tail[:run.end()])))
+            if paths:
+                return seg, paths
+    return "", []
+
+
+def fence_rail_conflict(clause: str, root: Path | None = None) -> list[str]:
+    """The fenced path list when it conflicts with the pin rail; [] otherwise.
+
+    The two booleans are `gate.py:3309-3311`'s, verbatim, evaluated over the
+    clause's own list instead of the diff's: a `.py` the suite does not own,
+    and no path under any testpath in `pytest.ini`. So a fence whose list
+    admits a test file (the rail is satisfiable), a fence over `.md` files only
+    (the rail never fires without a code change), and a scope sentence that is
+    not an exhaustive list all report no conflict.
+
+    Conservative by construction, which is the only defensible direction: a
+    missed fence leaves the round to `abort` exactly as it does today, while a
+    false one tells a round its contract is defective and invites an
+    amendment the next review will refuse. Two known shapes are therefore
+    missed rather than guessed — a fence whose list names a file with no
+    directory ("only `gate.py`"), and one that admits a test file in prose in a
+    DIFFERENT sentence ("confined to scripts/x.py and that test file; …"),
+    which is the single false positive in 16,538 stored clauses.
+    """
+    seg, paths = _fence(clause)
+    if not paths:
+        return []
+    if not any(p.endswith(".py") and not TP.is_test_file(p, root) for p in paths):
+        return []
+    if any(TP.is_test_path(p, root) for p in paths):
+        return []
+    if any(TP.is_test_path(p, root) for p in _PATH_TOKEN_RX.findall(seg)):
+        return []
+    return paths
+
+
+def fence_conflict_note(paths: list[str], grader_verdict: str, grader_note: str) -> str:
+    """The note that replaces the grader's on a conflicted clause. It carries
+    the rail's file and line because that string is what the author pastes into
+    `automod_amend_clause`'s reason and what the next reviewer checks the
+    amendment against, and it names the satisfiable form because the round has
+    to be able to write the amendment from the refusal alone. The grader's own
+    note is not carried: its clause-1 verdict is about the diff, and pasting
+    prose about a three-path diff onto a verdict about the contract would read
+    as a contradiction. The one word it was graded is kept."""
+    listed = ", ".join(paths[:4]) + (", …" if len(paths) > 4 else "")
+    return _clip(
+        f"clause fences the diff to {listed} — a non-test `.py` with no path under a pytest "
+        f"testpath, so the pin rail at {PIN_RAIL_SITE} refuses every diff that obeys it: "
+        f"unsatisfiable as written, a defect in the contract and not in the diff. Grader's "
+        f"word: `{grader_verdict}`. Amend to bound the tests instead: no assertion, tolerance, "
+        "regex or expected figure changes in any test file predating the round.",
+        CLAUSE_NOTE_MAX)
+
+
+def apply_fence_rail_conflicts(clauses: list[dict], clause_texts: Sequence[str],
+                               *, root: Path | None = None) -> list[int]:
+    """Mark every clause whose fence the pin rail refuses, and say what it is.
+
+    Returns the indices it re-verdicted. A clause the predicate fires on is a
+    contract defect whatever word the grader printed, so `met`, `partial` and
+    `unmet` all become `unsatisfiable` — the one verdict that opens the
+    amendment route (`gate.rung_review`'s contract-refusal lane, which spends
+    no attempt) instead of walking the round to an abort. `post_landing` stays:
+    that verdict says the mechanism is in the diff and the CLAIM waits for
+    traffic, and rewriting it would refuse a round for a debt already booked.
+    """
+    changed: list[int] = []
+    for c in clauses:
+        idx = c.get("clause")
+        if not isinstance(idx, int) or not 1 <= idx <= len(clause_texts):
+            continue
+        paths = fence_rail_conflict(clause_texts[idx - 1], root)
+        if paths and c.get("verdict") in ("met", "partial", "unmet"):
+            # Read the grader's word first: the note quotes it, and quoting the
+            # word this function is about to write would erase the finding.
+            c["note"] = fence_conflict_note(paths, str(c.get("verdict") or ""),
+                                            str(c.get("note") or ""))
+            c["verdict"] = "unsatisfiable"
+            # The blocking flag is computed from the entry's own evidence above,
+            # and an entry whose `how_verified` came back `inferred` would sit
+            # there non-blocking — leaving a contract with a clause no diff can
+            # satisfy free to be ACCEPTED. A contract defect blocks by
+            # definition; no honesty field can talk it out of that.
+            c["blocking"] = True
+            c["fence_rail_conflict"] = paths
+            changed.append(idx)
+    return changed
+
+
 def parse_review(obj, *, worktree: Path, changed_tests: list[str],
                  n_clauses: int, require_tests: bool = True,
                  tests_passed: bool = False, changed_paths=(),
@@ -4196,6 +4390,15 @@ def parse_review(obj, *, worktree: Path, changed_tests: list[str],
                             "evidence_line": 0, "test_node_id": "", "how_verified": "inferred",
                             "note": "not addressed by the grader", "downgraded": ["not graded"]})
             downgraded.append(idx)
+    # A clause fenced to a path list the pin rail refuses is a contradiction
+    # between two rails of this same gate, and no verdict on the diff settles
+    # it — so it is re-worded here, over the contract, before `decide` reads a
+    # single entry. Code surface only: `require_tests=False` is the vault
+    # route, where this ladder never runs and `read_testpaths(vault)` would
+    # fall back to `DEFAULT_TESTPATHS` because a vault has no `pytest.ini`
+    # (the same wrong-surface trap #3105 documents below).
+    if require_tests and clause_texts:
+        apply_fence_rail_conflicts(clauses, clause_texts, root=worktree)
     # Clause entries came back and not one of them yielded a usable 1-based
     # index: the grader answered in another shape (`id`/`status` instead of
     # `clause`/`verdict` — what the finalizer hands back when its decoder does

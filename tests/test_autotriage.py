@@ -1730,3 +1730,24 @@ def test_the_triage_prompt_states_the_target_predicate():
     assert "the re-open is the post-turn verifier's write" in step6, step6
     assert "walks the item back to `draft`" in step6, step6
 
+
+def test_the_clause_prompt_forbids_the_fence_the_pin_rail_refuses():
+    """#5249: a file-list fence on an item that changes a non-test `.py` has no
+    satisfying diff, and the author has to be told that where the clause is
+    written. `PROMPT` is the surface `render_prompt` builds on — a rule in
+    `PROMPT_HEAD` or a skill the contract-writing session is never routed to
+    changes no behaviour (`test_the_cause_rule_reaches_the_prompt_not_only_a_skill_or_a_tail`
+    is the same claim for the cause rule).
+    """
+    head = "Never fence a diff to an explicit path list"
+    assert head in M.PROMPT, "the rule must be in the prompt, not a tail beside it"
+    rule = M.PROMPT[M.PROMPT.index(head):M.PROMPT.index(head) + 1200]
+    assert "non-test `.py`" in rule, rule
+    assert "scripts/automod/gate.py:3309" in rule, "it has to name the rail it conflicts with"
+    # The satisfiable form is clause 3's own second half, which the fence had
+    # buried: bound the tests, not the file list.
+    assert "no assertion, tolerance, regex" in rule and "predating the round changes" in rule, rule
+    assert M.PROMPT.index(head) < M.PROMPT.index("VERDICT: <one of")
+    assert head not in M.SWEEP_PROMPT and head not in M.GROUP_PROMPT, \
+        "this was asked to teach the contract author, not every triage path"
+

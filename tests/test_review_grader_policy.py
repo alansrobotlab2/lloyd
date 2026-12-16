@@ -438,3 +438,156 @@ def test_the_code_rung_threads_the_policy_and_its_own_attempt():
     call = src[at:at + 200]
     assert "attempt=attempt" in call, call
     assert "policy=RV.seams_policy()" in call, call
+
+
+# ── the fence/rail conflict: the word is Python's, the judgement is not ─────
+#
+# Item #5246 clause 3 fenced its diff to two paths, architecture/memory.md and
+# agent_mcp/fact_improvement.py — the exact shape the pin rail measures in
+# scripts/automod/gate.py:3309-3314. No diff satisfied both rails: the round
+# that carried the pin the rail demands was refused for carrying it, and the
+# round that obeyed the fence was refused by the rail.
+#
+# Two full gates and two aborts, and the re-offered item met the identical
+# refusal at a third head. The grader's word at the three-path head was the one
+# the amendment route will not act on, so abort was the only legal move left.
+# The grader cannot see the rail at all: git grep for the rung's own name in
+# the review module returns zero hits, and its definition of unsatisfiable
+# lists a clause that contradicts the tree, another clause, or a fact it
+# measured — a gate rail is none of the three. So the re-verdict is made in
+# Python, from the clause text, over the same two testpaths functions the rail
+# reads.
+
+# The rung harness lives with the review-transport suite. This file's style is
+# to import inside the node that needs it, so each of the five nodes below
+# carries its own `from tests.test_review_transport import …`.
+
+FENCED = ("The diff touches only architecture/memory.md and agent_mcp/fact_improvement.py "
+          "(the figures are parsed, not needle-matched)")
+FENCED_WITH_TEST = ("The diff touches only agent_mcp/fact_improvement.py and "
+                    "tests/test_architecture_coverage_doc_claims.py")
+UNFENCED = "The planner docstring quotes the same scanned/total pair as the page"
+
+
+def _contract(*clauses):
+    return {"id": 7, "title": "t", "body": "b", "clauses": list(clauses), "path": "",
+            "amendments": [], "human_clauses": []}
+
+
+def test_a_fenced_clause_is_re_verdicted_unsatisfiable_and_names_the_rail(monkeypatch, tmp_path):
+    """The deadlock clause, graded by the rung rather than by the model."""
+    from tests.test_review_transport import UNMET, _Gate, _arm, _grader
+    grade = _grader(UNMET)
+    events = _arm(monkeypatch, tmp_path, grade=grade, head="c" * 40, contract=_contract(FENCED))
+    ok, detail, data = _Gate(7, ["app/x.py"], tmp_path).rung_review()
+    assert ok is False
+    clause = data["clauses"][0]
+    assert clause["verdict"] == "unsatisfiable", "the rung overrode the grader's word"
+    assert RV.PIN_RAIL_SITE in clause["note"], clause["note"]
+    assert RV.PIN_RAIL_SITE == "scripts/automod/gate.py:3309", RV.PIN_RAIL_SITE
+    assert "unmet" in clause["note"], "the grader's own word stays in the note"
+    assert "spends no attempt" in detail and "automod_amend_clause" in detail, detail
+    # The marker's own `how_verified` is `inferred`, which by the honesty rule
+    # would make the entry NON-blocking — and a non-blocking void clause is a
+    # contract a round could be accepted against.
+    assert clause["blocking"] is True, clause
+    row = [e for e in events if e.get("event") == "review"
+           and e.get("source") != "policy_verdict"][-1]
+    # ok True is the CALL succeeding; the refusal is kind/blocking. The verdicts
+    # are what the next gate's attempt count is read off (scripts/automod/
+    # gate.py:6000 replays these rows), so they have to be on the row and not
+    # only in the detail string a round reads once.
+    assert row["kind"] == "retry" and row["blocking"] is True, row
+    assert [c["verdict"] for c in row["clauses"]] == ["unsatisfiable"]
+    assert row["blocking_entries"][0]["kind"] == "unsatisfiable", row["blocking_entries"]
+    assert "automod_amend_clause" in row["findings"], row["findings"]
+
+
+def test_the_fence_refusal_charges_the_round_no_attempt(monkeypatch, tmp_path):
+    """Amend-and-regate has to be a move the cap still allows."""
+    from tests.test_review_transport import UNMET, _Gate, _arm, _grader, _refusal
+    prior = [{**_refusal("a" * 40, 1), "clauses": [{"clause": 1, "verdict": "unsatisfiable"}]}]
+    _arm(monkeypatch, tmp_path, grade=_grader(UNMET), head="c" * 40, prior=prior,
+         contract=_contract(FENCED))
+    ok, detail, data = _Gate(7, ["app/x.py"], tmp_path).rung_review()
+    assert data["review_attempt"] == 1, "the prior fence refusal was never counted as spent"
+    assert "0/2 spent" in detail, detail
+
+
+def test_a_clause_without_a_fence_still_grades_unmet_and_spends_the_attempt(monkeypatch, tmp_path):
+    """Clause 3's other half: an incomplete-but-satisfiable clause is `unmet`.
+
+    Nothing about the fence is wrong with a clause that has none — the round
+    simply has not done the work yet, and that still costs an attempt.
+    """
+    from tests.test_review_transport import UNMET, _Gate, _arm, _grader, _refusal
+    prior = [_refusal("a" * 40, 1, "clause 1 unmet")]
+    _arm(monkeypatch, tmp_path, grade=_grader(UNMET), head="c" * 40, prior=prior,
+         contract=_contract(UNFENCED))
+    ok, detail, data = _Gate(7, ["app/x.py"], tmp_path).rung_review()
+    assert data["clauses"][0]["verdict"] == "unmet"
+    assert data["review_attempt"] == 2, "a real refusal of a real diff is still spent"
+    assert "spends no attempt" not in detail, detail
+
+
+def test_a_fence_that_admits_a_test_file_is_graded_unmet(monkeypatch, tmp_path):
+    from tests.test_review_transport import UNMET, _Gate, _arm, _grader
+    # The rail is satisfiable here (the fence carries a `tests/` path), so the
+    # clause is merely unmet and the round still owes an attempt for it.
+    _arm(monkeypatch, tmp_path, grade=_grader(UNMET), head="c" * 40,
+         contract=_contract(FENCED_WITH_TEST))
+    ok, detail, data = _Gate(7, ["app/x.py", "tests/test_x.py"], tmp_path).rung_review()
+    assert data["clauses"][0]["verdict"] == "unmet"
+    assert "gate.py:3309" not in data["clauses"][0]["note"]
+    assert data["review_attempt"] == 1
+
+
+def test_the_pin_rail_still_refuses_a_code_only_diff(tmp_path, monkeypatch):
+    """The rail keeps its teeth: nothing here exempts an unpinned code change.
+
+    Driven through the real rung on a throwaway repo, not against source text —
+    the only existing node for this rail,
+    `test_preflight_refuses_a_contract_with_no_clauses_or_no_test` in
+    tests/test_automod_review.py:2841, asserts two strings from gate.py and
+    never enters the branch.
+    """
+    from scripts.automod import backlog as B, gate as G, state as S
+    from tests.test_review_transport import git, write_item
+    board = tmp_path / "backlog"
+    board.mkdir()
+    # This file has no backlog fixture of its own, and `isolated` is a fixture
+    # of the transport module — invisible here at collection time.
+    monkeypatch.setattr(B, "BACKLOG_DIR", board)
+    monkeypatch.setattr(S, "LEDGER_PATH", tmp_path / "ledger.jsonl")
+    write_item(board, 7, clauses=[FENCED, UNFENCED])
+    live = tmp_path / "live"
+    (live / "app").mkdir(parents=True)
+    git(tmp_path, "init", "-q", "-b", "main", str(live))
+    git(live, "config", "user.email", "t@e.com")
+    git(live, "config", "user.name", "t")
+    (live / "pytest.ini").write_text("[pytest]\ntestpaths = tests\n", encoding="utf-8")
+    (live / "app" / "m.py").write_text("V = 1\n", encoding="utf-8")
+    git(live, "add", "-A")
+    git(live, "commit", "-q", "-m", "base")
+    base = git(live, "rev-parse", "HEAD").stdout.strip()
+    wt = tmp_path / "wt"
+    git(live, "worktree", "add", "-q", "-b", "automod/teeth", str(wt), base)
+
+    monkeypatch.setattr(G.S, "append_event", lambda *a, **k: None)
+    monkeypatch.setattr(G.S, "is_halted", lambda: False)
+    monkeypatch.setattr(G.S, "is_broken", lambda: False)
+
+    # clause 3's exact fence as a diff: one non-test `.py`, no test file.
+    (wt / "app" / "m.py").write_text("V = 2\n", encoding="utf-8")
+    git(wt, "add", "-A")
+    git(wt, "commit", "-q", "-m", "code only")
+    ok, reason, _ = G.Gate("SM_T", wt, base, item_id=7, live_root=live).rung_preflight()
+    assert ok is False and "nothing pins a clause" in reason, reason
+
+    # The same item with the pin the rail asks for is admitted by that check.
+    (wt / "tests").mkdir()
+    (wt / "tests" / "test_m.py").write_text("def test_m():\n    assert True\n", encoding="utf-8")
+    git(wt, "add", "-A")
+    git(wt, "commit", "-q", "-m", "and the pin")
+    ok, reason, _ = G.Gate("SM_T", wt, base, item_id=7, live_root=live).rung_preflight()
+    assert "nothing pins a clause" not in reason, reason
