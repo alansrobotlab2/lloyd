@@ -2576,3 +2576,47 @@ def test_a_held_cluster_stays_counted_and_out_of_the_store(tmp_path):
     assert sorted(h["canonical"] for h in report["held_by_ruling"]) == \
         ["Planner", "Reviewer"], report["held_by_ruling"]
     st.close()
+
+
+def test_the_delegation_ruling_refuses_the_subagent_pair_on_the_seed_alone(tmp_path):
+    """#5258 clause 3: the 2026-12-16 HOLD on `Subagent` <- `subagent system` binds the
+    apply through the seed alone — no argument passed, no overlay on disk.
+
+    The rail itself is #4998's and is unchanged here; what is new is WHOSE word travels
+    it. Every row the two tests above pin is Alan's, and the pair this one pins was ruled
+    under his 2026-10-05 standing delegation, so the question a reader can legitimately
+    ask — does the apply obey a ruling no person wrote, or does a ruling bind only because
+    the caller happened to pass it in? — went unanswered by any test until now.
+    `apply_merges` is called with `hold_rulings` left at its default, which is the shape
+    of a nightly run and of any future SUFFIX apply: the only source of the verdict is
+    `scripts/memory/suffix-rulings.json` in the tree.
+
+    The assertion that matters is on the store. `held_by_ruling` is the report's
+    explanation; the absent alias row is the refusal.
+    """
+    st = KGStore(tmp_path / "kg.sqlite")
+    dirs = {"Subagent", "subagent system"}
+    gate = FakeGate({("subagent system", "Subagent"): "SAME"})
+    plan = ers.build_plan(_edges([("Subagent", "Alan")]), dirs, gate=gate,
+                          allowed_tiers={"SUFFIX_SAFE"})
+
+    safe = {c["canonical"]: c for c in plan["safe_merges"]}
+    assert "Subagent" in safe, sorted(safe)
+    ruling = safe["Subagent"]["human_ruling"]
+    assert ruling["verdict"] == "HOLD", ruling
+    assert ruling["ruled_on"] == "2026-12-16", ruling
+    assert ruling["ruled_by"].startswith("Lloyd"), ruling
+
+    report = ers.apply_merges(plan, st, tmp_path / "facts", rebuild_aliases=False,
+                              existing_dirs=dirs)
+
+    assert report["variant_to_canonical"] == {}, report["variant_to_canonical"]
+    assert report["alias_writes"] == 0, report
+    assert st.aliases.resolve("subagent system") is None, \
+        "a pair the delegation held must not be reachable through an alias"
+    assert st.aliases.resolve("Subagent") is None, "the canonical is not merged either"
+    held = report["held_by_ruling"]
+    assert [h["canonical"] for h in held] == ["Subagent"], held
+    assert held[0]["ruled_on"] == "2026-12-16" and held[0]["ruled_by"].startswith("Lloyd"), \
+        held
+    st.close()

@@ -2466,12 +2466,19 @@ def test_a_retracted_cluster_changes_the_packet_and_not_the_daily_note_line(tmp_
     pair's age, and the live gate had already re-answered it DIFFERENT that morning. Here
     the cluster is approved on 2026-10-01 and gone from the 2026-12-16 plans, so the
     packet counts it as retracted while the note still reports the one wait that is real.
+
+    The withdrawal this edge prints is now `Multi-Agent Pipeline` <- `Multi-Agent Pipeline
+    System`, not `Subagent`: the 2026-12-16 HOLD row #5258 added to the tracked seed makes
+    `Subagent` a RULED pair, and a ruled pair leaves the population by the ruler's account,
+    never as a gate re-answer. Same shape, same transition, no ruling behind it - which is
+    the condition for belonging in this section at all.
     """
     import datetime as dt
     today = dt.date(2026, 12, 17)
     kh = _kg_hygiene()
     graph = _suffix_graph(tmp_path, _suffix_rows(
-        [("Widget Factory", "Widget"), ("Subagent", "subagent system")]),
+        [("Widget Factory", "Widget"),
+         ("Multi-Agent Pipeline", "Multi-Agent Pipeline System")]),
         name="entity-merges-2026-10-01-20261001T160000Z.jsonl")
     graph = _suffix_graph(tmp_path, _suffix_rows([("Widget Factory", "Widget")]),
                           name="entity-merges-2026-12-16-20261216T160115Z.jsonl")
@@ -2488,7 +2495,7 @@ def test_a_retracted_cluster_changes_the_packet_and_not_the_daily_note_line(tmp_
     assert line and line.startswith("1 gate-approved suffix merge clusters are waiting"), line
     assert "1 of them over 30 days, the oldest 77 days" in line, line
     assert "first approved 2026-10-01" in line, line
-    assert "RETRACTED" not in line and "Subagent" not in line, \
+    assert "RETRACTED" not in line and "Multi-Agent Pipeline" not in line, \
         "the note's number is a queue length; a withdrawal belongs in the packet"
 
     # And the packet the line points a person at does name the withdrawal.
@@ -2497,4 +2504,4 @@ def test_a_retracted_cluster_changes_the_packet_and_not_the_daily_note_line(tmp_
     assert "## Retracted by a later gate verdict" in text, text
     assert "1 cluster(s) of this tier are RETRACTED by a later gate verdict" in text, text
     numbered = text.split("## Retracted by a later gate verdict")[0]
-    assert "Subagent" not in numbered, numbered
+    assert "Multi-Agent Pipeline" not in numbered, numbered

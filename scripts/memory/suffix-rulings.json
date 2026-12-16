@@ -1,9 +1,24 @@
 {
   "schema": "suffix-rulings-v1",
-  "source": "~/obsidian/backlog/data/suffix-safe-split-2026-11-09.md",
-  "ruled_on": "2026-11-09",
-  "ruled_by": "Alan",
-  "note": "A human verdict on a gate-approved SUFFIX_SAFE cluster. `verdict: HOLD` means do not merge it, and is the state the 2026-11-09 hand-split recorded in prose for 13 of the 25 approved clusters and no machine-readable surface ever carried — so a held pair aged on the same counter as an undecided one and a whole-tier apply would merge it (#4998). Keyed by the sweep's own cluster key, `normalize_punct(canonical)`, which is the join key `suffix_review_packet` already uses. Only HOLD rows live here: an APPLY pair needs no row, because an applied cluster is subtracted by the sweep's apply report (#4369).",
+  "note": "A human verdict on a gate-approved SUFFIX_SAFE cluster. `verdict: HOLD` means do not merge it, and is the state the 2026-11-09 hand-split recorded in prose for 13 of the 25 approved clusters and no machine-readable surface ever carried — so a held pair aged on the same counter as an undecided one and a whole-tier apply would merge it (#4998). Keyed by the sweep's own cluster key, `normalize_punct(canonical)`, which is the join key `suffix_review_packet` already uses. Only HOLD rows live here: an APPLY pair needs no row, because an applied cluster is subtracted by the sweep's apply report (#4369). This record carries TWO ruling events, each named in `ruling_events` below, so no file-level `ruled_by`/`ruled_on`/`source` stands for the whole file: every row carries its own ruler, date and source, and the 13 split rows and the one delegation row are told apart by those fields alone (the split rows carry `split_row`, the delegation row has none to carry).",
+  "ruling_events": [
+    {
+      "event": "the 2026-11-09 hand-split of the 25 gate-approved SUFFIX_SAFE clusters",
+      "ruled_on": "2026-11-09",
+      "ruled_by": "Alan",
+      "rows": 13,
+      "source": "~/obsidian/backlog/data/suffix-safe-split-2026-11-09.md",
+      "decided": "12 APPLY and 13 HOLD. The 13 HOLD rows are the ones carrying `split_row`, which cites the table row the verdict was read from; the 12 APPLY pairs need no row here."
+    },
+    {
+      "event": "the HOLD on `Subagent` <- `subagent system`, ruled under Alan's 2026-10-05 standing delegation and transcribed into this seed by #5258 from the owed-check that closed #5255's owed entry",
+      "ruled_on": "2026-12-16",
+      "ruled_by": "Lloyd (Alan 2026-10-05 standing delegation)",
+      "rows": 1,
+      "source": "backlog #5255 owed-check activity 2026-12-16T21:48 (ruling #2), filed as backlog #5258",
+      "decided": "HOLD. The pair has no row in the 2026-11-09 split, so it carries no `split_row`; the single semantic judge had answered SAME 10 times and DIFFERENT/REVIEW 15 times across the 25 recorded verdicts for it, so with no ruling it kept entering and leaving the human queue."
+    }
+  ],
   "rulings": [
     {
       "key": "anomalydetection",
@@ -134,6 +149,15 @@
       "ruled_by": "Alan",
       "split_row": 24,
       "reason": "Tessl is the company and platform (tessl.io); Tessl Agent is one product feature of it. Merging the feature into the company attributes one feature's behaviour to its maker."
+    },
+    {
+      "key": "subagent",
+      "canonical": "Subagent",
+      "variant": "subagent system",
+      "verdict": "HOLD",
+      "ruled_on": "2026-12-16",
+      "ruled_by": "Lloyd (Alan 2026-10-05 standing delegation)",
+      "reason": "The two readings are the architecture-vs-instance distinction."
     }
   ]
 }
