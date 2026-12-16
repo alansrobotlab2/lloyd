@@ -292,8 +292,19 @@ def aggregate(rows: list[dict[str, Any]], arms: tuple[str, ...] = EDIT_BATCH_ARM
         b, o = float(base["median_turns"]), float(other["median_turns"])
         paired["median_turns_advertised"] = b
         paired["median_turns_withheld"] = o
+        # Two conventions sit side by side here on purpose, and #5259 is the round that
+        # says so. `median_turns_change_pct` is the ADVERTISED arm's change against
+        # itself — an advertised denominator, which is how the three committed rows came
+        # to store 25.0 for 4.0 against 5.0 and why they keep it. The marker below is
+        # something else: the ≥30% of `decision_rule` above, a reduction measured against
+        # the WITHHELD baseline, because a lower advertised median is the win. Dividing
+        # that same difference by the advertised median instead, as this line did until
+        # #5259, measures the WITHHELD arm's reduction and reports the batched arm losing
+        # 67% (advertised 5.0 / withheld 3.0) as having hit its target. Every committed
+        # row stays `false` either way — see tests/test_edit_batching_bench_row.py — so
+        # this is a corrected figure, not a re-routed verdict.
         paired["median_turns_change_pct"] = round((o - b) / b * 100.0, 2)
-        paired["meets_30pct_reduction"] = bool(b > 0 and (o - b) / b <= -0.30)
+        paired["meets_30pct_reduction"] = bool(o > 0 and (b - o) / o <= -0.30)
         if base.get("pass_rate") is not None and other.get("pass_rate") is not None:
             paired["pass_rate_delta"] = round(other["pass_rate"] - base["pass_rate"], 4)
             paired["pass_rate_flat"] = abs(other["pass_rate"] - base["pass_rate"]) <= 0.05

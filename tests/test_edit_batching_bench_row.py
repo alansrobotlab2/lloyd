@@ -12,7 +12,9 @@ points at these numbers instead of calling the bench owed.
 """
 from __future__ import annotations
 
+import inspect
 import json
+import math
 import subprocess
 from pathlib import Path
 
@@ -229,3 +231,200 @@ def test_the_safeguards_page_no_longer_calls_the_paired_bench_owed():
         f"the newest row carries {n} trial(s) per card per arm and {PAGE.name} states "
         f"none of {stated} — n is the part a later reader needs in order to know whether "
         "the ruling is open")
+
+
+# ---------------------------------------------------------------------------
+# #5259: which direction the paired marker counts as the win, and the ruling
+# the safeguards page now carries in place of the owed sentence
+# ---------------------------------------------------------------------------
+
+#: (advertised median, withheld median, expected `meets_30pct_reduction`). Known
+#: answers, and each one a case the shipped marker published backwards. The first is
+#: the committed 2026-12-11 row; the second is the win the rule exists to report; the
+#: third is the batched arm losing outright.
+KNOWN_ANSWERS: tuple[tuple[float, float, bool], ...] = (
+    (4.0, 5.0, False),
+    (3.0, 5.0, True),
+    (5.0, 3.0, False),
+)
+
+#: The figure set the keep ruling is allowed to publish: all of it comes off the two
+#: committed artifacts (`edit-granularity-2026-12-16.jsonl` and the newest paired bench
+#: row), which is what clause 4's "only the committed figures" means.
+KEEP_RULING_FIGURES = ("0.2217", "378", "295", "4.0", "5.0", "2026-12-12")
+
+
+def _arm_rows(arm: str, median: float) -> list[dict]:
+    """Two scored trial rows whose median is exactly `median`, shaped like a real row.
+
+    `aggregate()` eats trial rows, not medians, so the seed has to be rows or the node
+    would be checking a number it handed itself. Floor and ceiling of the median give
+    that median exactly, and keep every `turns` an integer — a half-integer median is
+    the honest even-count case (`[7, 8]` → 7.5), which is how the boundary is seeded.
+    """
+    turns = [math.floor(median), math.ceil(median)]
+    return [{"arm": arm, "task_id": f"eb_seed_{i}", "turns": t, "scored": True,
+             "passed": True, "status": "success"} for i, t in enumerate(turns)]
+
+
+def page_flat() -> str:
+    """The safeguards page with thousands separators dropped and wrapping flattened.
+
+    The doc is hand-wrapped at ~78 columns, so any phrase a later reader quotes straddles
+    a line break, and prose writes 1,705 where a row stores 1705. What these nodes grade is
+    whether the page still carries the digits and the clause, not how it wrapped them — the
+    same normalization `tests/test_edit_granularity_recorder.py` applies to this page.
+    """
+    return " ".join(PAGE.read_text(encoding="utf-8").replace(",", "").split())
+
+
+def paired_for(advertised_median: float, withheld_median: float) -> dict:
+    """The `paired` block `aggregate()` publishes for two arms with those medians."""
+    rows = (_arm_rows(EB.ARM_ADVERTISED, advertised_median)
+            + _arm_rows(EB.ARM_WITHHELD, withheld_median))
+    paired = EB.aggregate(rows)["paired"]
+    assert paired["median_turns_advertised"] == advertised_median, "seed broke"
+    assert paired["median_turns_withheld"] == withheld_median, "seed broke"
+    return paired
+
+
+def test_the_paired_marker_counts_a_lower_advertised_median_as_the_win():
+    """#5259 clauses 1 and 2: the ≥30% target is the batched arm getting faster.
+
+    The rule the row publishes in its own `decision_rule` is "keep the batched arm if
+    median turns per task fall by >=30%", and a fall is the ADVERTISED median below the
+    withheld one, so the denominator is the withheld baseline. The shipped marker divided
+    the same difference by the advertised median instead, which is the WITHHELD arm's
+    reduction: seeded advertised 5.0 / withheld 3.0 it published
+    `meets_30pct_reduction: true` for an arm 67% SLOWER than its own control, and seeded
+    3.0 / 5.0 it published false for an arm 40% faster. Each case below is
+    (advertised, withheld) → expected marker.
+    """
+    for adv, withheld, want in KNOWN_ANSWERS:
+        got = paired_for(adv, withheld)
+        assert got["meets_30pct_reduction"] is want, (
+            f"advertised {adv} against withheld {withheld}: the marker published "
+            f"{got['meets_30pct_reduction']}, the decision rule wants {want}. The "
+            f"advertised arm's own reduction is {(adv - withheld) / withheld:+.4f} "
+            "against the withheld baseline, and the bar is <= -0.30")
+
+
+def test_the_30pct_bar_is_inclusive_and_measured_off_the_withheld_baseline():
+    """The boundary, not only the sign: exactly 30% below fires, 25% below does not.
+
+    Without the boundary the known answers would still pass under `<= -0.20` or under
+    `< -0.30`, and a published figure silently drifting off the rule it names is the
+    failure this file exists to catch.
+    """
+    exact = paired_for(7.0, 10.0)    # (7.0 - 10.0) / 10.0 == -0.30 exactly
+    assert exact["meets_30pct_reduction"] is True, (
+        "the rule is `>=30%`, so an arm exactly 30% below the baseline hit it")
+    short = paired_for(7.5, 10.0)    # (7.5 - 10.0) / 10.0 == -0.25
+    assert short["meets_30pct_reduction"] is False, (
+        "25% below is the committed row's own distance, and no rounding turns it into "
+        "a hit")
+
+
+def test_the_marker_says_in_words_which_way_is_the_win():
+    """Clause 1's other half: the direction has to be in the code, not only in a fixture.
+
+    The marker and its sibling sit on adjacent lines and disagree by design —
+    `median_turns_change_pct` is `(withheld - advertised) / advertised`, the marker is
+    `(advertised - withheld) / withheld` — which is precisely how one of them got
+    inverted while every rung stayed green on 2026-12-11.
+    """
+    src = inspect.getsource(EB.aggregate)
+    assert "lower advertised median is the win" in src, (
+        "the comment beside `meets_30pct_reduction` no longer states the direction in "
+        "words; that sentence is what stops the next reader re-inverting it")
+    computed = [ln for ln in src.splitlines()
+                if ln.strip().startswith('paired["meets_30pct_reduction"]')
+                and "None" not in ln]
+    assert len(computed) == 1, (
+        f"expected exactly one computed assignment of the marker, found {len(computed)}")
+    assert "(b - o) / o" in computed[0], (
+        "the marker has to divide the advertised arm's shortfall by the withheld median "
+        f"(`b` is advertised, `o` is withheld); it reads: {computed[0].strip()}")
+
+
+def test_the_un_inversion_leaves_every_published_verdict_where_it_was():
+    """Clause 3: the corrected marker recomputes each committed row's own answer.
+
+    This is the node that shows the fix corrects a published figure instead of
+    retroactively rewriting one. Every committed row has the advertised median below the
+    withheld one by less than 30% (4.0/5.0, 4.0/4.5, 4.0/5.0), so the corrected rule and
+    the inverted one return the same thing for each: `false`. And
+    `median_turns_change_pct` keeps its advertised denominator — the page's "a 25.0%
+    change" is that convention's number, so fixing only the marker is the whole change.
+    """
+    for path, row in all_rows():
+        stored = row["results"]["paired"]
+        fresh = EB.aggregate(row["trials"])["paired"]
+        assert stored["meets_30pct_reduction"] is False, (
+            f"{path.name}: a committed row already says the ≥30% target was met, so "
+            "this node could not tell a corrected marker from a rewritten verdict")
+        assert fresh["meets_30pct_reduction"] == stored["meets_30pct_reduction"], (
+            f"{path.name}: recomputed {fresh['meets_30pct_reduction']} against the "
+            f"published {stored['meets_30pct_reduction']} — the un-inversion moved a "
+            "published verdict")
+        assert fresh["median_turns_change_pct"] == stored["median_turns_change_pct"], (
+            f"{path.name}: recomputed change {fresh['median_turns_change_pct']} against "
+            f"the published {stored['median_turns_change_pct']}")
+        assert stored["median_turns_change_pct"] == round(
+            (stored["median_turns_withheld"] - stored["median_turns_advertised"])
+            / stored["median_turns_advertised"] * 100.0, 2), (
+            f"{path.name}: `median_turns_change_pct` is the advertised arm's change "
+            "against itself while the marker is the reduction against the withheld "
+            "baseline — two conventions, and only the marker's is being fixed")
+
+
+def test_the_safeguards_page_records_the_keep_ruling_it_called_owed():
+    """Clause 4: the ruling was made on 2026-12-16, so the page says what it ruled.
+
+    The sentence this replaces promised the keep-versus-retire decision "stays owed to
+    owed-check and is no round's to make". owed-check made it. A page that still defers
+    a decision already taken is a live falsifier for it, and the next reader re-opens a
+    question the committed rows already answer — so the paragraph has to name the window
+    and carry only figures those rows hold.
+    """
+    flat = page_flat()
+    assert "stays owed to owed-check" not in flat, (
+        "the page still defers the keep-versus-retire ruling to owed-check")
+    for figure in KEEP_RULING_FIGURES:
+        assert figure in flat, f"the keep ruling no longer carries {figure}"
+    assert "property is kept" in flat, (
+        "the paragraph must state the decision, not only the figures behind it")
+    assert "pass rate flat" in flat, (
+        "flat pass rate is the condition #5114's rule is stated with; without it the "
+        "ruling reads as a turns-only decision")
+
+
+def test_the_page_publishes_the_bounded_retirement_trigger():
+    """Clause 5: a keep with a number attached is a keep that can be re-opened.
+
+    Three parts, and each one is the thing that decides whether the trigger fires: the
+    usage test, the paired-bench test, and the cost hand-back. Plus one absence — the
+    single-day share that was never committed stays off the page, by this page's own norm
+    about figures no row can be re-derived from.
+    """
+    flat = page_flat()
+    assert "(batched_calls - batched_calls_one_entry)" in flat, (
+        "the usage half of the trigger has to name the fields it reads, or a later "
+        "reader re-derives a third share from the same store")
+    assert "< 0.05" in flat, "the usage half needs its number"
+    assert "14 days" in flat, "the usage half needs its minimum window"
+    assert "withheld pass rate exceeds the advertised" in flat, (
+        "the bench half's pass-rate arm is missing or reworded away from its direction")
+    assert "withheld median turns are at or below the advertised" in flat, (
+        "the bench half's turns arm is missing: an arm that loses outright is the "
+        "second way this keep dies")
+    assert "at least 3 trials per card per arm" in flat, (
+        "the bench half is void below the sample that replaced the n=6 disagreement")
+    assert "22500" in flat and "25700" in flat, (
+        "the trigger has to say what retirement costs: the 22,500 ceiling the field's 82 "
+        "tokens were bought out of, and the 25,700 it has since been raised to — naming "
+        "only the first would send a retirement round to restore a ceiling no longer in "
+        "force")
+    assert "0.3507" not in flat, (
+        "the single-day share is not committed anywhere and must not become the page's "
+        "evidence")

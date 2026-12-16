@@ -312,9 +312,31 @@ reading is one subtraction away instead of another scan of a scratch store. And 
 arm hit its own target: `mean_iterations_per_edited_file` is **2.929** over this window
 against the **3.351** of the census above — a 12.6% gain, and that pair is comparable,
 because widening the recorder counts hunks per iteration and never re-groups the iterations
-themselves. The keep-versus-retire ruling on the 82 advertised catalog tokens, for which
-this row and the paired bench rows above are now the evidence, stays owed to owed-check and
-is no round's to make. The 2026-12-07 row reports no batched usage at all because the
+themselves. **The keep-versus-retire ruling on the 82 advertised catalog tokens is made:
+the property is kept.** Ruled by owed-check on 2026-12-16, off exactly the two committed
+artifacts this section publishes — the usage row above (window `since` 2026-12-12: **378**
+batched calls, batched_share **0.2217**, **295** of them applied) and the paired bench rows
+above (newest run: median turns **4.0** advertised against **5.0** withheld, pass rate flat
+at 1.0 on both arms). The arm never reached its own target — `meets_30pct_reduction` is
+false on all three committed rows — and it is kept anyway, because that target priced one
+collapsed iteration while the field's cost is the per-row catalog reading below and a fifth
+of `Edit` calls are taking the array. The keep is bounded, not permanent. **Retire the
+property** — `edits` out of the advertised schema, its 82 catalog tokens handed back in the
+same round — as soon as either test reads true on a committed row. *Usage:* an
+`edit-granularity` row over a window of at least 14 days whose
+`(batched_calls - batched_calls_one_entry) / edit_call_count` reads `< 0.05`, meaning fewer
+than one `Edit` call in twenty takes the array with more than one entry in it; the row above
+reads 0.1519 and its four-day window is too short to settle the question either way.
+*Bench:* a paired `edit_batching` row of at least 3 trials per card per arm in which the
+withheld pass rate exceeds the advertised pass rate by more than 0.05, or the withheld
+median turns are at or below the advertised median turns — the arm losing outright rather
+than merely under-shooting. What is not a trigger is a reading with no committed row behind
+it, the same norm that makes the 0.9774 above an explicitly uncommitted exception. And the
+cost half is not the figure it was when the field was bought: retirement hands back the
+**82** tokens, which were paid out of the 22,500 catalog ceiling when `fce4e1450` raised it
+to 22,600, while that ceiling now stands at 25,700 (`tests/test_mcp_layer.py`) because other
+tools have been priced since — so a retirement round lowers the ceiling by the 82, it does
+not restore 22,500. The 2026-12-07 row reports no batched usage at all because the
 recorder that produced it could not see an array — not because the model abstained. What makes the widened schema cheap-but-not-free is a
 per-row reading, not a constant: the #4924 store priced the `tools` component at 0.25
 raw / 0.01 cache-adjusted share on 2026-12-06 and at 0.30 raw / 0.032 cache-adjusted
