@@ -6,6 +6,13 @@ trustworthy as this file: if the recorder silently mis-grouped the unit, the pag
 would keep asserting a number nothing produces. These tests seed a fixture whose
 answer is known by construction — no live store is read, so a change to
 `sessions/` cannot turn a correct recorder red or a broken one green.
+
+The batched-arm tests below (#5256) are the same instrument pointed at the arm
+`Edit` gained in #4973. That arm's usage had to be counted by ad-hoc scan for two
+keep-versus-retire rulings, because the recorder appended one entry per *call* and
+never read `arguments.edits` — so the published falsifier could not fire. A figure
+that decides whether an advertised schema arm stays has to come out of a recorder
+with a known answer, which is what these fixtures are.
 """
 
 from __future__ import annotations
@@ -16,9 +23,43 @@ from pathlib import Path
 
 from scripts.context_cost import edit_granularity as EG
 
+# The post-landing row #5256 commits, produced by the widened recorder over the
+# window that starts at #4973's landing being live (2026-12-12, as the architecture
+# page names it). It is the only committed artifact anywhere that carries a
+# batched-call share, so it is what the page's usage figure has to be recomputable
+# from — the whole point of widening the recorder.
+POST_LANDING_ROW = (Path(__file__).resolve().parents[1]
+                    / "eval" / "measurements" / "edit-granularity-2026-12-16.jsonl")
+
 
 def _call(cid: str, name: str, file_path: str):
     return {"id": cid, "name": name, "arguments": {"file_path": file_path}}
+
+
+def _batch(cid: str, file_path: str, n: int, *, openai: bool = False):
+    """One `Edit` call in the batched arm: `edits` is an n-entry array.
+
+    `openai=True` sends the other transcript spelling — `arguments` a JSON string
+    under `function` — because both shapes are in the retained sessions and a
+    classifier that read only the harness shape would book the arm only for the
+    era whose calls happen to arrive as a dict.
+    """
+    args = {"file_path": file_path,
+            "edits": [{"old_string": f"before {i}", "new_string": f"after {i}"}
+                      for i in range(n)]}
+    if openai:
+        return {"id": cid, "type": "function",
+                "function": {"name": "Edit", "arguments": json.dumps(args)}}
+    return {"id": cid, "name": "Edit", "arguments": args}
+
+
+def _result(cid: str, text: str) -> dict:
+    return {"role": "tool", "tool_call_id": cid, "content": text}
+
+
+def _one_session(store, *messages) -> None:
+    """One session holding `messages`, so a test reads as its own message list."""
+    _write_session(store, "20261207_a.json", "s1", "chat", list(messages))
 
 
 def _assistant(turn_id: str, iteration: int, calls: list[dict]) -> dict:
@@ -188,3 +229,280 @@ def test_the_architecture_page_quotes_the_committed_run_and_not_a_remembered_one
     assert "_gate_check" in page and "_read_records" in page, (
         "the page must say which guards the batch keeps — that is why this route "
         "was chosen over scripting through Bash")
+
+
+# ---------------------------------------------------------------------------
+# The batched arm (#5256)
+# ---------------------------------------------------------------------------
+
+# Both shapes the real tool answers an `Edit` with. `_edit_steps` settles the whole
+# array or refuses the call naming the entry that failed, so one result is one
+# call's outcome — and these two sentences are what the classifier reads.
+_APPLIED = "Edited /x/a.py (2 replacements) across 3 edits"
+_REFUSED = ('{"error": "Edit refused: /x/a.py has not been Read in this session. '
+            'Read it first (a partial Read with offset/limit is enough), then retry '
+            'the Edit."}')
+# The harness-layer policy refusal, which is prose rather than a JSON error object.
+_DENIED = "Tool call denied: /x/a.py is outside the allow-list for this session"
+
+
+def _batch_fixture(store) -> None:
+    """One 3-entry batch plus three single-pair edits, in four separate iterations.
+
+    The answer is known by hand: 4 mutating calls, 6 hunks (3 array entries + 3
+    pairs), a histogram of `{"1": 3, "3": 1}` — the batched iteration is NOT a
+    singleton — and one batched call whose result applied it.
+    """
+    _one_session(
+        store,
+        _assistant("t1", 1, [_batch("B", "/x/a.py", 3)]),
+        _result("B", _APPLIED),
+        _assistant("t2", 1, [_call("C", "Edit", "/x/b.py")]),
+        _result("C", "Edited /x/b.py (1 replacement)"),
+        _assistant("t3", 1, [_call("D", "Edit", "/x/c.py")]),
+        _result("D", _REFUSED),
+        _assistant("t4", 1, [_call("E", "Edit", "/x/d.py")]),
+        _result("E", "Edited /x/d.py (1 replacement)"),
+    )
+
+
+def test_a_three_entry_batch_is_one_call_and_three_hunks(tmp_path):
+    """The ratio between those two counts is the arm's whole usage figure.
+
+    #4973 shipped `edits: [...]`; #5114 then had to rule on keeping it after
+    counting its usage by ad-hoc scan, because the recorder appended one entry per
+    *call* and never read `arguments.edits`. An iteration that applied three hunks
+    in one array call was filed as a singleton — the recorder reported the exact
+    opposite of the thing it exists to distinguish, and the falsifier built on it
+    could not fire.
+    """
+    store = tmp_path / "sessions"
+    store.mkdir()
+    _batch_fixture(store)
+
+    row = EG.measure_store(store, resend_amplification=None)
+
+    assert row["mutating_calls"] == 4, "the array call is one call, not three"
+    assert row["mutating_hunks"] == 6, "and three hunks, not one"
+    assert row["edit_call_count"] == 4, "all four are Edit calls; there is no Write here"
+    assert row["edits_per_iteration"] == {"1": 3, "3": 1}, (
+        "the batched iteration contributes its 3 entries to the histogram")
+    assert row["singleton_iterations"] == 3
+    assert row["singleton_share"] == 0.75, (
+        "0.75 and not 1.0: counting hunks is what moves the share the arm used to be "
+        "judged on, which is why that share is no longer the usage test")
+    assert row["batched_calls"] == 1
+    assert row["batched_entries"] == 3
+    assert row["batched_entries_per_call"] == 3.0
+    assert row["batched_share"] == 0.25, "1 batched call of 4 Edit calls"
+    # The pair-side figures the page quotes must not have moved shape-wise.
+    assert row["mean_iterations_per_edited_file"] == 1.0
+    assert row["distinct_edited_files"] == 4
+
+
+def test_the_batch_is_seen_whichever_shape_the_call_arrives_in(tmp_path):
+    """Two stores, one per transcript spelling, must report the same arm usage.
+
+    The retained sessions carry both the harness shape (`arguments` a dict) and the
+    OpenAI shape (`arguments` a JSON string under `function`). A classifier that
+    parsed only one would book the array for one era's traffic and report the
+    shortfall as the model not using the arm.
+    """
+    harness = tmp_path / "harness"
+    openai = tmp_path / "openai"
+    harness.mkdir()
+    openai.mkdir()
+    _one_session(harness, _assistant("t1", 1, [_batch("B", "/x/a.py", 3)]),
+                 _result("B", _APPLIED))
+    _one_session(openai, _assistant("t1", 1, [_batch("B", "/x/a.py", 3, openai=True)]),
+                 _result("B", _APPLIED))
+
+    for store in (harness, openai):
+        row = EG.measure_store(store, resend_amplification=None)
+        assert row["batched_calls"] == 1, store.name
+        assert row["batched_entries"] == 3, store.name
+        assert row["batched_applied"] == 1, store.name
+        assert row["mutating_hunks"] == 3, store.name
+
+
+def test_a_batched_call_outcome_is_read_off_the_result_matched_by_id(tmp_path):
+    """Applied versus refused, from the same `tool_call_id` match the bytes block uses.
+
+    The outcome is a per-CALL fact: `_edit_steps` applies every entry or refuses the
+    call naming the failing `edits[i]`, so there is no per-entry outcome to read.
+    """
+    store = tmp_path / "sessions"
+    store.mkdir()
+    _batch_fixture(store)
+
+    row = EG.measure_store(store, resend_amplification=None)
+
+    assert row["batched_applied"] == 1, "the one batch's result is the Edited sentence"
+    assert row["batched_refused"] == 0, (
+        "the refused call in this fixture is a pair call, not a batch, so the batch "
+        "counters must not see it")
+    assert (row["batched_applied"] + row["batched_refused"]
+            + row["batched_outcome_unclassified"]
+            + row["batched_calls_without_result"] == row["batched_calls"])
+    # A pair call's refusal is still counted where the old census could see it.
+    assert row["priced_observation"]["edit_results_observed"] == 4
+
+
+def test_every_batched_call_shape_lands_in_exactly_one_counter(tmp_path):
+    """Applied, refused, denied-prose, an unrecognisable result, and no result at all.
+
+    The identity `batched_applied + batched_refused == batched_calls` is the figure the
+    architecture page is allowed to quote, and it holds only when the two escape
+    hatches are zero. An unrecognised result must therefore reach
+    `batched_outcome_unclassified` rather than quietly inflate either side — this is
+    what decides whether an advertised schema arm stays.
+    """
+    store = tmp_path / "sessions"
+    store.mkdir()
+    _one_session(
+        store,
+        _assistant("t1", 1, [
+            _batch("A", "/x/a.py", 2), _batch("B", "/x/b.py", 2, openai=True),
+            _batch("C", "/x/c.py", 2), _batch("D", "/x/d.py", 2),
+            _batch("E", "/x/e.py", 2)]),
+        _result("A", _APPLIED),
+        _result("B", _REFUSED),
+        _result("C", _DENIED),
+        _result("D", '{"note": "something the tool does not emit"}'),
+    )
+    # `E` deliberately has no result message: an aborted turn, or a result cut to the
+    # `.tool-results/` sidecar this recorder will not read.
+
+    row = EG.measure_store(store, resend_amplification=None)
+
+    assert row["batched_calls"] == 5
+    assert row["batched_entries"] == 10
+    assert row["batched_applied"] == 1
+    assert row["batched_refused"] == 2, "the JSON error and the deny-set prose"
+    assert row["batched_outcome_unclassified"] == 1, "a JSON result with no error key"
+    assert row["batched_calls_without_result"] == 1, "the call with no result message"
+    assert (row["batched_applied"] + row["batched_refused"]
+            + row["batched_outcome_unclassified"]
+            + row["batched_calls_without_result"] == row["batched_calls"])
+    assert row["batched_applied"] + row["batched_refused"] < row["batched_calls"], (
+        "and the headline identity does NOT close here, which is what the two escape "
+        "keys are for")
+
+
+def test_the_array_arm_is_an_edit_thing_and_the_row_says_which_rule_it_booked(tmp_path):
+    """A `Write` carrying an `edits` list is not the arm, and a 1-entry array IS it.
+
+    `Write` takes `content`, never entries, so `_edit_steps` cannot route it through
+    the batch path; booking it there would attribute a malformed Write to the arm.
+    The 1-entry array is booked, which is the rule the row carries in
+    `batched_definition`: the tool really did route it. The competing 2+-entry rule is
+    a different population — on post-landing traffic 253 calls against 371 — so the
+    row has to name which one it measured, and this test is what pins that it named
+    the one the recorder actually used.
+    """
+    store = tmp_path / "sessions"
+    store.mkdir()
+    _one_session(
+        store,
+        _assistant("t1", 1, [_batch("A", "/x/a.py", 1)]),
+        _result("A", "Edited /x/a.py (1 replacement)"),
+        _assistant("t2", 1, [{"id": "W", "name": "Write",
+                             "arguments": {"file_path": "/x/w.py",
+                                           "content": "x",
+                                           "edits": [{"old_string": "a",
+                                                      "new_string": "b"},
+                                                     {"old_string": "c",
+                                                      "new_string": "d"}]}}]),
+        _result("W", "Write refused: /x/w.py already exists and has not been Read."),
+    )
+
+    row = EG.measure_store(store, resend_amplification=None)
+
+    assert row["batched_calls"] == 1, "only the 1-entry Edit array"
+    assert row["batched_entries"] == 1
+    assert row["edit_call_count"] == 1, "the Write is a mutating call, not an Edit call"
+    assert row["mutating_calls"] == 2
+    assert row["mutating_hunks"] == 2, "the Write is one hunk whatever it carried"
+    assert row["batched_definition"] == EG.BATCHED_DEFINITION
+    assert "at least one entry" in row["batched_definition"]
+    assert "2+" in row["batched_definition"], (
+        "the row has to say which competing rule it did NOT apply, or a later reader "
+        "re-derives a different share from the same sessions")
+
+
+def test_the_committed_post_landing_row_is_the_page_s_batched_source():
+    """The page's usage figure must be recomputable from the row #5256 commits.
+
+    Two keep-versus-retire rulings on the batched arm (#5114, #4973) counted its
+    usage by ad-hoc scan because the committed recorder could not see a batch, so
+    the published falsifier had nothing to fire on and the usage figure lived only
+    in owed-check prose. That is the loop this closes: the row is produced by the
+    widened recorder, names its window, and is what the page cites.
+
+    The falsifier that is withdrawn here — a drop in the singleton share as the test
+    for whether the arm is used — is asserted absent rather than re-published, and
+    the 2026-12-07 row's digits stay: they are the pre-array baseline, and the page's
+    own 0.9741 reading is pinned by the test above.
+    """
+    import re
+
+    root = Path(__file__).resolve().parents[1]
+    page = (root / "architecture" / "editing-safeguards.md").read_text(encoding="utf-8")
+    row = json.loads(POST_LANDING_ROW.read_text(encoding="utf-8"))
+    flat = page.replace(",", "")
+
+    assert row["window"]["since"] == "2026-12-12", (
+        "the window is what makes a quoted figure refutable, and the batched arm has "
+        "existed only since 2026-12-07")
+    assert row["batched_calls"] > 0, "a row reporting no batched usage re-opens the void"
+    assert row["batched_entries"] > row["batched_calls"], (
+        "more hunks than calls: the array really carried batches, which is the claim "
+        "the call share alone cannot support")
+    assert row["batched_applied"] > 0 and row["batched_refused"] > 0
+    assert row["batched_outcome_unclassified"] == 0
+    assert row["batched_calls_without_result"] == 0, (
+        "on a live store both escape hatches are empty, which is what licenses the "
+        "page quoting applied + refused == calls")
+    assert (row["batched_applied"] + row["batched_refused"] == row["batched_calls"])
+    assert row["batched_definition"] == EG.BATCHED_DEFINITION
+
+    share = round(row["batched_calls"] / row["edit_call_count"], 4)
+    assert share == row["batched_share"], "the row must agree with its own denominator"
+    assert share != row["singleton_share"], (
+        "the batched share and the singleton share are different quantities; the page "
+        "must not have quietly kept the old one under a new name")
+
+    # The competing definition, recomputable from the row rather than re-scanned: the
+    # page quotes both shares, and a figure with no committed source is how #5114's
+    # 230/168/62 became an uncarried baseline.
+    assert row["batched_calls_one_entry"] > 0, (
+        "if no call ever passed a single-entry array the definitional question is moot, "
+        "and the row would say so by being zero")
+    multi = row["batched_calls"] - row["batched_calls_one_entry"]
+    share_multi = round(multi / row["edit_call_count"], 4)
+    assert share_multi < share, "excluding the single-entry arrays can only lower it"
+
+    for figure in (f"{share:.4f}", f"{share_multi:.4f}", str(row["batched_calls"]),
+                   str(row["batched_calls_one_entry"]),
+                   str(multi), str(row["edit_call_count"]),
+                   str(row["batched_entries"]), str(row["batched_applied"]),
+                   str(row["batched_refused"]),
+                   f"{row['batched_entries_per_call']:.3f}",
+                   # The same window read two ways: 0.9774 against this figure is the
+                   # batching itself, and the page carries both so the gap is checkable.
+                   f"{row['singleton_share']:.4f}"):
+        assert figure in flat, f"the page no longer carries the batched figure {figure}"
+    assert "0.9774" in flat, (
+        "the withdrawn test's own reading has to stay quoted, or a later reader cannot "
+        "see that it rose while the arm was being used")
+    assert POST_LANDING_ROW.relative_to(root).as_posix() in page, (
+        "the page must name the file the figure comes from")
+
+    assert not re.search(r"below 0[.]974", page), (
+        "the singleton-share falsifier has to be gone, not merely demoted: as written "
+        "it fires 'the array is dead schema weight' against traffic that is using it")
+    assert "Still owed, and not measured here" not in page, (
+        "the owed sentence is what the committed row replaces")
+    assert "0.9741" in flat, "the pre-array baseline digit stays — it is not the falsifier"
+    assert "eval/measurements/edit-granularity-2026-12-07.json" in page
+    assert '"batched_calls": 0' not in page

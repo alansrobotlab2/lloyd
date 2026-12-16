@@ -263,17 +263,59 @@ exists to prevent. Each row names the arm each of its trials ran under (twelve i
 thirty-six in the 3-trial row) and whether the property
 was in the schema each was offered, and each carries `live_baseline.carried: false`:
 the 230 batched calls / 168 applied / 62 refused / 2.8356 iterations-per-edited-file
-quoted by #5114 have no committed source — `scripts/context_cost/edit_granularity.py`
-records no batched applied/refused counters — so the row declines to restate them as
-measured. Re-run with `.venvs/lloyd/bin/python -m scripts.autoresearch.edit_batching
+quoted by #5114 have no committed source — when that row was written,
+`scripts/context_cost/edit_granularity.py` recorded no batched applied/refused counters
+at all — so the row declines to restate them as measured. They stay uncarried now that
+the recorder does count them (#5256): the committed post-landing row below is the figure
+to use, and it is a different window, so restating the older one as a baseline would
+compare two corpora. Re-run with `.venvs/lloyd/bin/python -m scripts.autoresearch.edit_batching
 --trials 3`; the dated `.jsonl` is the default destination, and `--corpus-dir` exists
 to point the run at another corpus, which also adds that corpus to the trial read deny
 (`app.harness.bench_corpus.register_corpus_root`).
 
-Still owed, and not measured here: whether the model uses the arm at all (a
-post-landing re-run has to show the singleton share below 0.974 or the array is dead
-schema weight), and the keep-versus-retire ruling on the 82 tokens, for which the rows
-above are now the evidence. What makes the widened schema cheap-but-not-free is a
+**Whether the model uses the arm is measured, and the test that asked it is withdrawn.**
+The test this section published — a post-landing re-run of the singleton share, offered as
+the proof of whether the array was ever taken — could not fire, and the widened recorder is
+what proves it rather than argues it: the recorder that produced that share appended one
+entry per *call* and never read `arguments.edits`, so an iteration applying three hunks
+through one array was filed as a singleton, and the figure the test hunted was biased
+upward by exactly the traffic the test hunted. Measured at 2026-12-16T20:52:56Z by the
+recorder as it then stood, over 2026-12-12 onward, the share had in fact **risen** since the
+2026-12-07 census — 0.9741 → 0.9774 — while a fifth of `Edit` calls were taking the array.
+That 0.9774 is deliberately not committed anywhere: it is a reading of the recorder as it
+stood before this change, and the code that produced it no longer exists to re-run, which is
+the one kind of figure this page normally refuses. It is here because it is the evidence that
+the withdrawn test was void, and it is refuted by checking out the previous commit and
+re-running the command.
+Under the old reading that pairing is a verdict of "dead schema weight" about the calls that
+were using it, which is why the share is no longer offered as the usage test. The published
+reading is now the widened recorder's own committed row,
+`eval/measurements/edit-granularity-2026-12-16.jsonl`, same window (`since` 2026-12-12,
+`until` open, measured 2026-12-16T21:05:26+00:00): **378 of 1,705 `Edit` calls batched,
+batched_share 0.2217**, carrying **965** hunks at **2.553 entries per call**, of which
+**295 applied and 83 refused**, with `batched_outcome_unclassified` and
+`batched_calls_without_result` both zero. Those two zeros are what license the identity
+`batched_applied + batched_refused == batched_calls` (295 + 83 = 378), and the classifier
+behind them reads each call's own result, matched on `tool_call_id` — the same match the
+`priced_observation` block already uses — because `_edit_steps` settles an array
+all-or-nothing, which makes outcome a per-call fact and not a per-entry one. Counting hunks
+as the arm's unit, the same window reads singleton share **0.8485** against the 0.9774 the
+call-shaped count reported minutes earlier on the same store: that gap is the batching
+itself, and both readings are in the row.
+
+Two things the row deliberately leaves to a reader rather than deciding silently. Which
+definition of "used" is meant: **119** of the 378 batched calls passed a **single-entry**
+`edits` array — the pair form wearing the array's clothes — so excluding them the share is
+**0.1519** (259 of 1,705) rather than 0.2217. The row books them, because `_edit_steps`
+really did route them, and names that rule in its own `batched_definition` key, so the other
+reading is one subtraction away instead of another scan of a scratch store. And whether the
+arm hit its own target: `mean_iterations_per_edited_file` is **2.929** over this window
+against the **3.351** of the census above — a 12.6% gain, and that pair is comparable,
+because widening the recorder counts hunks per iteration and never re-groups the iterations
+themselves. The keep-versus-retire ruling on the 82 advertised catalog tokens, for which
+this row and the paired bench rows above are now the evidence, stays owed to owed-check and
+is no round's to make. The 2026-12-07 row reports no batched usage at all because the
+recorder that produced it could not see an array — not because the model abstained. What makes the widened schema cheap-but-not-free is a
 per-row reading, not a constant: the #4924 store priced the `tools` component at 0.25
 raw / 0.01 cache-adjusted share on 2026-12-06 and at 0.30 raw / 0.032 cache-adjusted
 on 2026-12-08, its own `mean_uncached_fraction` going 0.043 → 0.106 — the adjusted
