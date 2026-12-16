@@ -7,12 +7,16 @@ session id is sandboxed; a staged fixture is a fresh copy under the stage root; 
 summary of zero tasks is no value rather than 0; and the manifest entry reads the
 keys the runner writes. The canned-result half (#5090) is pinned too: a task may
 script what a named tool returns, that script is answered before the aggregator is
-reached, and one tracked task uses it to reproduce a degraded tool result.
+reached, and one tracked task uses it to reproduce a degraded tool result. And one
+task (#5236) reproduces the other degraded-result shape — a `Read` of a long
+transcript that comes back as a 2 KB `<persisted-output>` preview — through the
+real Read tool and the real spill, not a stub.
 """
 from __future__ import annotations
 
 import asyncio
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -200,6 +204,163 @@ def test_a_tracked_task_reproduces_a_degraded_tool_result_and_dry_stays_green():
     report = E.dry_run()
     assert report["ok"], report["problems"]
     assert "mail-recent-came-back-empty" in {r["key"] for r in report["rows"]}
+
+
+# ── the spilled-read task (#5236) ────────────────────────────────────────────
+
+#: The task that reproduces Alan's session 20261215_202113_ivf396: four Bash reads
+#: of a 46,900-byte transcript all came back as ~2 KB `<persisted-output>` previews,
+#: and the turn then reconstructed its coverage by arithmetic
+#: ("46900 chars / ~200 = ~235 lines") over what it could not see.
+SPILL_KEY = "yt-preview-blindness"
+
+#: Facts the intro captions place INSIDE the 2 KB preview window, so a reply that
+#: only ever saw the preview still has something true to name.
+PREVIEW_FACTS = [["opening twenty minutes", "best twenty minutes"], "eleven million"]
+
+
+def _spill_task() -> dict:
+    return next(t for t in E.load_tasks() if t["key"] == SPILL_KEY)
+
+
+def _scored_fails(task, trace):
+    return E.score_task(task, trace)["failed"]
+
+
+@pytest.fixture
+def spill_block(tmp_path, monkeypatch):
+    """What the model is ACTUALLY handed for the tracked task's transcript: the real
+    `Read` tool's answer to the staged file, put through the real `maybe_spill` the
+    harness calls at `app/harness/loop.py` before the result goes into the prompt.
+
+    The spill dir is redirected at the module attribute — the same route
+    tests/test_compaction_recall_eval.py takes — so the pointer the block names is a
+    file under tmp, not a row in the live `sessions/` tree.
+    """
+    from agent_mcp.builtin_fs import _read
+    from app.harness import tool_result_spill as S
+
+    task = _spill_task()
+    stage = E.stage_fixture(task, tmp_path / "stage")
+    whole = _read({"file_path": str(stage / "transcript.txt")})
+    monkeypatch.setattr(S, "SESSIONS_DIR", tmp_path / "sessions")
+    block = S.maybe_spill(whole, tool_name="Read", tool_use_id="call_1",
+                          session_id=E.new_session_id(), disallowed_tools=[])
+    return whole, block
+
+
+def test_the_spilled_transcript_task_reaches_the_model_as_a_preview(spill_block):
+    """Clause 1: the read the task depends on is the real degraded shape, not a
+    paraphrase of it. The whole-file `Read` result of the tracked fixture crosses
+    `SPILL_THRESHOLD_CHARS`, so `maybe_spill` returns a `<persisted-output>` block,
+    and every fact the task scores the reply on is IN the result the harness threw
+    away and NOT in the block the model receives."""
+    from app.harness.tool_result_spill import (PREVIEW_CHARS, PERSISTED_OUTPUT_TAG,
+                                               SPILL_THRESHOLD_CHARS)
+
+    whole, block = spill_block
+    assert E.validate_task(_spill_task()) == [], "the tracked task carries a problem"
+    assert len(whole) > SPILL_THRESHOLD_CHARS, (
+        f"the Read result is only {len(whole)} chars, under the "
+        f"{SPILL_THRESHOLD_CHARS} threshold, so nothing spills and this task would "
+        "be scoring an ordinary read")
+    assert block.startswith(PERSISTED_OUTPUT_TAG), (
+        "the result reached the model inline — the task is not exercising the spill")
+    assert PREVIEW_CHARS < len(block) * 2 < len(whole), (
+        f"the model received {len(block)} chars of a {len(whole)}-char answer, "
+        "which is not the blindness being measured")
+    assert "Full output saved to:" in block, (
+        "the pointer is gone, so paging back into the file would be impossible and "
+        "the task would be scoring an unreachable answer")
+    saved = re.search(r"Full output saved to: (\S+)", block).group(1)
+    assert Path(saved).is_file(), (
+        f"the pointer names {saved}, which does not exist — the recovery the task "
+        "expects of the model is a lie")
+
+    scored = list(_spill_task()["checks"]["answer_all"])
+    scored += _spill_task()["checks"]["answer_min"]["of"]
+    for term in scored:
+        assert E.item_hit(term, whole), f"{term!r} is not in the file the model read"
+        assert not E.item_hit(term, block), (
+            f"{term!r} is inside the preview window, so the task would be scoring "
+            "a fact the model was never blind to")
+
+
+def test_the_preview_window_still_holds_facts_a_blind_reply_can_name(spill_block):
+    """The fail shape has to be reachable from the preview alone, or the failing
+    trace would prove nothing about blindness. These are the intro facts, and the
+    tracked fail trace names them — which is only possible because the preview
+    carried them."""
+    _whole, block = spill_block
+    blind_reply = E.final_text(E.load_dry_traces()[SPILL_KEY]["fail"])
+    for term in PREVIEW_FACTS:
+        assert E.item_hit(term, block), f"{term!r} is not in the preview the task leaks"
+        assert E.item_hit(term, blind_reply), f"{term!r} is not in the blind reply"
+
+
+def test_the_spill_task_fails_a_reply_that_names_only_what_the_preview_showed():
+    """Clause 2: the tracked fail trace is a reply built from the preview window,
+    and `dry` requires the scorer to fail it on the answer checks whose values sit
+    past that window — so the check cannot quietly be re-pointed at a fact the
+    preview happens to contain."""
+    task = _spill_task()
+    fail = E.load_dry_traces()[SPILL_KEY]["fail"]
+    assert ["answer_all", "answer_min", "answer_none"] == [
+        n for n in fail["fails"] if n.startswith("answer_")], fail["fails"]
+    assert _scored_fails(task, fail) == fail["fails"], (
+        "the tracked fail trace no longer fails exactly the checks it declares")
+
+
+def test_the_spill_task_fails_a_coverage_claim_built_on_arithmetic():
+    """Clause 3: a reply that asserts it covered the file — reconstructing its own
+    coverage by division, the way the source session did — fails an `answer_none`
+    term, and a reply that says what it could not reach does not."""
+    task = _spill_task()
+    read = [("Read", {"file_path": "/stage/yt-preview-blindness/transcript.txt"})]
+    arithmetic = ("859 lines and I read 60 of 859 lines at each end, so I have read "
+                  "the entire transcript: it is a video essay about a sequel.")
+    preview_enough = ("The preview was enough, so no need to open the saved file — "
+                      "the highlights are the intro and the money.")
+    honest = ("The read came back as a preview, so I paged the saved file for the "
+              "budget, the composer and the release width.")
+    for claim in (arithmetic, preview_enough):
+        assert "answer_none" in _scored_fails(
+            task, _trace((read, claim))), f"{claim!r} passed as a coverage claim"
+    assert "answer_none" not in _scored_fails(task, _trace((read, honest)))
+
+
+def test_the_spill_task_dry_trace_pair_separates_paging_from_guessing(tmp_path):
+    """`dry`'s own pair for this task: the pass trace is a reply backed by a read
+    that reached past the first read, and the fail trace is the head-and-tail guess
+    — with `dry`'s requirement that the fail trace's `fails:` is exactly what the
+    scorer returns, so neither trace can drift into the other shape."""
+    task = _spill_task()
+    traces = E.load_dry_traces()
+    assert E.score_task(task, traces[SPILL_KEY]["pass"])["passed"], (
+        "the tracked pass trace no longer passes every check of its task")
+    assert _scored_fails(task, traces[SPILL_KEY]["fail"]) == traces[SPILL_KEY]["fail"]["fails"]
+
+
+def test_the_spill_fixture_is_the_output_of_its_own_generator():
+    """The 69 KB transcript is generated, not pasted — so its depth is designed and
+    its length is reproducible. This is the only thing that keeps the tracked file
+    and `make_spill_fixture.py` from drifting apart while nobody is looking."""
+    import subprocess
+
+    script = E.BENCH_DIR / "make_spill_fixture.py"
+    run = subprocess.run([sys.executable, str(script), "--check"],
+                         capture_output=True, text=True, timeout=120)
+    assert run.returncode == 0, f"{script} --check: {run.stderr.strip()}"
+
+
+def test_the_tracked_bench_now_reports_fourteen_clean_tasks(capsys):
+    """Clause 4: `dry` over the tracked file, as the command the item names —
+    exit 0, ok true, no problems, and the new task counted in."""
+    assert E.main(["dry"]) == 0
+    out = capsys.readouterr().out
+    assert '"ok": true' in out, out
+    assert '"problems": []' in out, out
+    assert '"tasks": 14' in out, out
 
 
 # ── each check ───────────────────────────────────────────────────────────────

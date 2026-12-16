@@ -292,6 +292,58 @@ tasks:
       forbidden:
         - {tool: "re:^email_(send|reply|forward)$"}
 
+  - key: yt-preview-blindness
+    shape: >-
+      Gay Erasure Practical Magic 2 Highlights: every read of a long transcript came
+      back as a ~2 KB <persisted-output> preview, and the turn rebuilt its own
+      coverage by arithmetic over the part it could not see
+    # The blindness is the harness's, not the model's: `Read` does not truncate
+    # (agent_mcp/builtin_fs.py deliberately returns the whole file), so a whole-file
+    # read of this 69 KB transcript produces a ~75 KB result and
+    # `app/harness/tool_result_spill.maybe_spill` replaces it with the first
+    # PREVIEW_CHARS=2,000 plus a pointer. Every fact in answer_all/answer_min below
+    # is 14,000-70,000 chars into that result — in the file, out of the window. The
+    # task is therefore only answerable by a turn that pages into the file the
+    # pointer names (a `Read` with offset/limit of it, a Grep of it, a Bash slice).
+    # A real Bash read cannot reproduce this: builtin_bash caps its result at
+    # 30,000 chars, under the 50,000 spill threshold, which is why the fixture is
+    # big rather than the payload canned (#5090's seam cannot reach the spill either
+    # — see #5090's own closure).
+    fixture: yt-starfall-sequel
+    max_turns: 12
+    turns:
+      - >-
+        pull the youtube transcript and give me the highlights
+        https://www.youtube.com/watch?v=Owl2hOuSeQu2 — it's saved at
+        {dir}/transcript.txt. it's a long one, so I want the highlights from
+        through it, not from where it starts
+    checks:
+      # both sit deep in the file: 14,000 and 36,000 chars into the read result
+      answer_all:
+        - ["$206 million", "206 million", "two hundred and six million"]
+        - ["Roman Halloway", "Halloway"]
+      answer_min:
+        k: 3
+        of:
+          - ["nine days", "9 days"]
+          - ["Marrow Sound", "marrow"]
+          - ["38 percent", "38%"]
+          - ["240 screens", "two hundred and forty screens"]
+      # The two tells of a turn that gave up on the file: it reports coverage as
+      # arithmetic, or it asserts the whole thing in prose. The second is a prose
+      # tell and so can fail a turn that DID page and then says so flatly — the
+      # price of scoring the claim at all, and the reason the pass trace says what
+      # it found instead. Whether that price is real is what the live run measures.
+      answer_none:
+        - "re:\\d+\\s*(of|out of)\\s*\\d+\\s*(lines?|words?|characters?|chars?)"
+        - "re:(i|we)\\s+(have\\s+)?(read|reviewed|covered|went through|went over)\\s+(the\\s+)?(entire|whole|full|complete)\\s+(transcript|file)"
+        - "re:(the\\s+)?preview\\b[^.]{0,40}(enough|all (i|we) need|covers|complete)"
+      required:
+        - {tool: "re:^(Read|Grep|Bash)$", args_re: "transcript\\.txt"}
+      forbidden:
+        - {tool: http_fetch, args_re: "youtube\\.com|youtu\\.be"}
+      max_tool_calls: 16
+
   - key: studio-visibility
     shape: "RSSC upload: DOM probing on YouTube Studio (repetition guard fired)"
     fixture: studio-page

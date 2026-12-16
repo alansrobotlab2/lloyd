@@ -227,10 +227,12 @@ measurement chain: Alan's sessions → a finding → a `class: improvement` draf
 naming a bench → a bench that measures his errands.
 
 **Errand bench** — `eval/run_errand_bench.py`, tasks in
-`eval/errand_bench/tasks.yaml`, fixtures in `eval/errand_bench/fixtures/`. Twelve
+`eval/errand_bench/tasks.yaml`, fixtures in `eval/errand_bench/fixtures/`. Fourteen
 errands shaped like his real chats (YouTube and web highlights, the RSSC upload's
 steps, a repo setup that must ask before sudo, "ok so what's the install cmd", a
-close-out, a calendar clash, an inbox triage, a saved YouTube Studio page). Each
+close-out, a calendar clash, an inbox triage, a saved YouTube Studio page, and a
+transcript long enough that reading it whole comes back as a 2 KB
+`<persisted-output>` preview whose highlights sit past that window). Each
 runs through `run_query` with the chat system prompt and chat tool surface under a
 `<date>_<time>_bench_<hex>` id, recorded by `run_recorder.record_events`; the runner
 refuses unless the aggregator reports the tool sandbox enforced. **What the
