@@ -43,13 +43,21 @@ What each node owns, in the item's clause order:
      relation". All three are false: `rows_path` names the file the run streams
      into from the START date and `write_baseline` re-computes the stem for its own
      sorted copy at FINISH-date time, so the one midnight-crossing run wrote both
-     files, which hold the same 66 trials and differ only in row order. Those two
-     files are UNTRACKED — untracked, not ignored, since `.gitignore:42` is
-     `*.json` and a `.jsonl` name does not match it — so the gate worktree has no
-     copies of them and no node here may open either: these nodes read the doc's
-     prose and the driver's source shape, and use `git` plumbing on the pathnames
-     alone. That is also why the equality they publish rests on this document: see
-     the owed ruling on #4748.
+     files, which hold the same 66 trials and differ only in row order. Those files
+     were UNTRACKED when #4748 wrote that — untracked, not ignored, since
+     `.gitignore:42` is `*.json` and a `.jsonl` name does not match it — which is
+     why no node there opened them and why the equality rested on this document's
+     prose. #5239 committed all three byte-identical, so a checkout carries them:
+     test_each_committed_trials_blob_is_the_bytes_measured_before_the_move checks
+     each blob against the size and sha256 measured before the move, and
+     test_the_two_committed_copies_hold_the_same_66_trials_in_differing_order
+     re-derives the 66/66 equality from the copies themselves while
+     test_the_20261121_copy_is_a_separate_firing_not_a_third_copy pins the third
+     file as a separate firing rather than a third copy. What the AST scan still
+     guards is the shape that made the old ban necessary, inverted: a trials
+     pathname may reach `git` plumbing and this file's loud `_read` only, never a
+     bare `open` or an `is_file()` skip gate, so a tree missing a committed file
+     fails with a sentence instead of skipping green.
   6. The falsifiability nodes at the bottom, which write text THIS FILE invents
      and show every checker above rejects it. Every extractor returns a list of
      problems rather than asserting inline, for exactly that reason — and because
@@ -59,6 +67,7 @@ What each node owns, in the item's clause order:
 from __future__ import annotations
 
 import ast
+import hashlib
 import itertools
 import json
 import re
@@ -415,14 +424,64 @@ def test_the_drivers_own_citation_ranges_are_where_the_doc_says():
 # #4748. the Trials-files paragraph: what one run wrote, and what no checkout can check
 # --------------------------------------------------------------------------
 
-#: The two files #4748 is about. Both are UNTRACKED (`*.json` does not match a
-#: `.jsonl` name), so they exist only in a tree that ran the firing: nothing below
-#: may open either one. `test_no_node_in_this_file_opens_a_trials_file` is what keeps
-#: that honest — it re-parses this module and rejects any filesystem call these names
-#: reach except the two git plumbing queries — while
-#: `test_the_trials_files_are_untracked_not_ignored` checks the git facts themselves.
+#: The three trials files the doc's Trials-files paragraph is about. All three are
+#: TRACKED as of #5239, committed by a plain `git add` at the bytes measured in the
+#: tree that fired the run, so a checkout carries them and a node here reads them.
+#: They are tracked *and* matched by no ignore rule — `.gitignore:42` is `*.json`,
+#: which a `.jsonl` name never matched — which is why landing them needed neither a
+#: force-add nor a rule move, and why `check-ignore --no-index` still exits 1 on
+#: each. `test_the_trials_files_are_tracked_and_still_not_ignore_matched` checks
+#: those two git facts; `_trials_rows` is the only reader, and
+#: `test_a_trials_path_reaches_only_the_plumbing_and_the_loud_reader` keeps it so.
 TRIALS_1119 = "primary-nvfp4_20261119.trials.jsonl"
 TRIALS_1120 = "primary-nvfp4_20261120.trials.jsonl"
+TRIALS_1121 = "primary-nvfp4_20261121.trials.jsonl"
+
+#: …and what each is committed as: `git cat-file -s HEAD:<path>` and the sha256 of
+#: `git show HEAD:<path>`. These are the figures printed before the three strays
+#: left the tree that fired the run (`sha256sum`, triage 2026-12-15); the working
+#: copy is never compared, because a dirty checkout would make the blob node say
+#: something about the wrong bytes.
+TRIALS_BLOBS = {
+    TRIALS_1119: (100421,
+                  "eb0409438122b7163841d982c6e2b410de28bec18845569d73bbbd4602d6ab1a"),
+    TRIALS_1120: (100421,
+                  "816beee48fa727db9323eb3e0d639900902a4e73a1337e6eed94589b9d7492c3"),
+    TRIALS_1121: (44151,
+                  "ac79685fa8f7079234f0db0418c5fc37dd641b32208ac95b6611bf67de60f76c"),
+}
+
+#: The trials a firing runs: 22 tasks, 3 trials each, the arms separated inside the
+#: task id (`cc01_conflict_release_note`), which is why `(task_id, trial)` is already
+#: 66 unique keys and `arm` in the key adds nothing. Measured, not assumed: an
+#: earlier wording of this item keyed on `(task_id, arm, trial)`, and both spellings
+#: give the same 66.
+N_TRIALS = 66
+
+
+def _trials_path(rel: str) -> Path:
+    """The checkout's copy of one committed trials file."""
+    return ROOT / "eval/measurements" / rel
+
+
+def _trial_key(row: dict) -> tuple[str, int]:
+    """The key the doc's equality is stated on: `(task_id, trial)`."""
+    return (row["task_id"], row["trial"])
+
+
+def _trials_rows(rel: str) -> list[dict]:
+    """Every row of one committed trials file, through this module's loud reader.
+
+    `_read` asserts presence before it reads, so a tree missing a committed file
+    fails with the sentence that names the file. That is the module's standing rule
+    for a committed artifact, and the reason a bare `open()` or an `is_file()`-gated
+    read is still not allowed on these pathnames: the failure shape that matters now
+    a file is tracked is a node that skips green where a committed file is absent.
+    """
+    text = _read(_trials_path(rel), f"the committed trials file {rel}")
+    rows = [json.loads(line) for line in text.splitlines() if line.strip()]
+    assert rows, f"{rel} is on disk and parsed to 0 rows — a read failure, not a run"
+    return rows
 
 #: The three claims the paragraph carried until #4748, as they were written.
 #: Sentence needles, not keywords: the corrected paragraph talks freely about the
@@ -604,40 +663,160 @@ def test_the_trials_paragraph_states_the_keyed_comparison():
 
 
 @needs_git
-def test_the_trials_files_are_untracked_not_ignored():
-    """The asymmetry the corrected paragraph publishes, checked without opening a file.
+def test_the_trials_files_are_tracked_and_still_not_ignore_matched():
+    """Clause 3, inverted from the state #4748 measured: all three are IN the index.
 
-    `.gitignore:42` is `*.json`, which a `.jsonl` name does not match, so these two
-    are untracked rather than ignored: `git check-ignore --no-index` exits 1 and the
-    index is empty for them. That is what makes them invisible to a gate worktree,
-    which is what makes the paragraph's 66/66 claim un-re-derivable from a checkout,
-    which is what the paragraph now says out loud — and all three of those facts
-    would go stale the day someone force-adds one or moves the rule. Pathname-only
-    plumbing, so this node runs in exactly the tree that has no trials files.
+    This node used to assert the opposite — an *empty* index for both names,
+    published as the reason a checkout could not re-derive the 66/66 equality — and
+    #5239 is exactly the change that makes that reading false. Both halves are
+    asserted now, because the second is the asymmetry that survived the commit:
+    `.gitignore:42` is `*.json`, no `.jsonl` name matches it, so
+    `git check-ignore --no-index` exits 1 on a tracked file and landing these took a
+    plain `git add` rather than the `git add -f` the two summary JSONs needed. Either
+    half going stale matters to a reader: the first means the equality is again
+    unre-derivable and the paragraph is a lie; the second means someone moved the
+    rule to admit a name that never needed it.
     """
-    for rel in (TRIALS_1119, TRIALS_1120):
+    for rel in (TRIALS_1119, TRIALS_1120, TRIALS_1121):
         path = f"eval/measurements/{rel}"
         ignored = subprocess.run(["git", "-C", str(ROOT), "check-ignore", "-v",
                                   "--no-index", path],
                                  capture_output=True, text=True)
         assert ignored.returncode == 1, (
             f"{path} is now matched by an ignore rule ({ignored.stdout.strip()}), so "
-            f"it is ignored rather than merely untracked and the doc's account of "
-            f"why a checkout lacks it is wrong")
+            f"it is ignored rather than tracked-and-unmatched, and the doc's account "
+            f"of why landing it needed no `git add -f` is wrong")
         tracked = subprocess.run(["git", "-C", str(ROOT), "ls-files", path],
                                  capture_output=True, text=True)
-        assert tracked.stdout.strip() == "", (
-            f"{path} is in the index, so the 66/66 equality the doc asserts IS "
-            f"re-derivable from a checkout and the paragraph's 'a checkout cannot "
-            f"re-derive' sentence, and the owed ruling on #4748, are both stale")
+        assert tracked.stdout.strip() == path, (
+            f"{path} is not in the index, so the 66/66 equality the doc asserts is "
+            f"still not re-derivable from a checkout and the paragraph's 'tracked in "
+            f"the same commit as this document' sentence is false")
+
+
+@needs_git
+def test_each_committed_trials_blob_is_the_bytes_measured_before_the_move():
+    """Clause 1: the committed blob at the size and digest on record, not the working file.
+
+    `git cat-file -s HEAD:<path>` and `git show HEAD:<path>` are the pair any reader
+    can re-run in any checkout, which is the whole point of #5239 — before it those
+    sizes and hashes existed only as prose in the doc and as bytes in the one tree
+    that fired the run. `ls-files` is re-asserted per path rather than assumed from
+    the node above because a blob check on a path that left the index would be
+    reading a file the round never promised.
+    """
+    for rel, (size, digest) in TRIALS_BLOBS.items():
+        path = f"eval/measurements/{rel}"
+        listed = subprocess.run(["git", "-C", str(ROOT), "ls-files", path],
+                                capture_output=True, text=True)
+        assert listed.stdout.strip() == path, (
+            f"{path} is not in the index, so there is no committed blob to check")
+        blob = subprocess.run(["git", "-C", str(ROOT), "cat-file", "-s", f"HEAD:{path}"],
+                              capture_output=True, text=True)
+        assert blob.returncode == 0, (
+            f"HEAD:{path} does not exist: {(blob.stderr or '').strip()[:120]}")
+        assert blob.stdout.strip() == str(size), (
+            f"HEAD:{path} is {blob.stdout.strip()} bytes, not the {size} measured "
+            f"before the move, so what was committed is not the file that was landed")
+        body = subprocess.run(["git", "-C", str(ROOT), "show", f"HEAD:{path}"],
+                              capture_output=True)
+        assert body.returncode == 0, (
+            f"git show HEAD:{path} failed: {(body.stderr or '').strip()[:120]}")
+        got = hashlib.sha256(body.stdout).hexdigest()
+        assert got == digest, (
+            f"HEAD:{path} hashes to {got}, not the recorded {digest} — the landed "
+            f"bytes differ from the only copy that existed when the item was filed")
+
+
+def test_the_two_committed_copies_hold_the_same_66_trials_in_differing_order():
+    """Clause 2: the equality the doc published on prose alone, re-derived from the checkout.
+
+    Nothing could check this before #5239: the files were untracked, so no tree the
+    suite is allowed to run in had a copy, and this module banned opening them. Over
+    the committed bytes it now asserts four things — 66 rows each; `(task_id, trial)`
+    unique 66 ways in each; the two key sets equal; and 0 rows differing once the two
+    are joined on that key under `json.dumps(sort_keys=True)`, which is what makes
+    `cmp` calling the two 100,421-byte files DIFFERENT an artefact of order. The last
+    pair is what says the order is the *documented* order and not a coincidence:
+    `_20261120` in key order because `write_baseline` sorted it at :1527, `_20261119`
+    out of it because the streamed file kept append order. If the streamed copy ever
+    reads as sorted, the mechanism paragraph's one remaining unmeasured claim has
+    changed, and that is a failing assertion rather than a stale sentence.
+    """
+    streamed, saved = _trials_rows(TRIALS_1119), _trials_rows(TRIALS_1120)
+    assert (len(streamed), len(saved)) == (N_TRIALS, N_TRIALS), (
+        f"the committed copies hold {len(streamed)} and {len(saved)} rows, not "
+        f"{N_TRIALS} each, so the doc's 66/66 is wrong about the file it describes")
+
+    ks_streamed = [_trial_key(r) for r in streamed]
+    ks_saved = [_trial_key(r) for r in saved]
+    assert len(set(ks_streamed)) == N_TRIALS, (
+        "`(task_id, trial)` is not unique across _20261119's 66 rows, so joining the "
+        "two files on that key would silently drop rows and the equality is unproven")
+    assert len(set(ks_saved)) == N_TRIALS, (
+        "`(task_id, trial)` is not unique across _20261120's 66 rows")
+    assert set(ks_streamed) == set(ks_saved), (
+        "the two copies do not hold the same (task_id, trial) key set, so they are "
+        "not one run written twice and the doc's central claim is wrong")
+
+    streamed_by_key = {_trial_key(r): json.dumps(r, sort_keys=True) for r in streamed}
+    saved_by_key = {_trial_key(r): json.dumps(r, sort_keys=True) for r in saved}
+    differing = sorted(k for k in streamed_by_key if streamed_by_key[k] != saved_by_key[k])
+    assert not differing, (
+        f"{len(differing)} trial(s) differ in CONTENT between the streamed and saved "
+        f"copy (e.g. {differing[:3]}) — row order is not the only difference, so the "
+        "committed figures are not scoreable from either copy interchangeably")
+
+    assert ks_saved == sorted(ks_saved), (
+        "_20261120 is not in (task_id, trial) order, which is what write_baseline's "
+        "sort at :1527 is recorded as doing")
+    assert ks_streamed != sorted(ks_streamed), (
+        "_20261119 is now in key order, so it is no longer the append-order copy the "
+        "doc says the streamed file is — the stated reason `cmp` calls the two "
+        "DIFFERENT has changed and the paragraph needs re-measuring")
+
+
+def test_the_20261121_copy_is_a_separate_firing_not_a_third_copy():
+    """The claim #5239's triage had to add, because the item's own framing was wrong.
+
+    The item called all three files "the raw trials behind the doc", one run's
+    output. Two of them are that; `_20261121` is not. It carries the same 66
+    `(task_id, trial)` keys as the other two — same task list, same trial indices —
+    and differs from each on EVERY row under the same `json.dumps(sort_keys=True)`
+    compare, at 44,151 B against 100,421 B. That is the 2026-11-21 firing whose
+    summary is `primary-nvfp4_20261121.json`, the null one. Key-set equality is the
+    interesting half: a node that only counted rows and compared key sets would have
+    passed on a doc that called the three one run, so the differing count is the
+    assertion, not the key set.
+    """
+    saved, third = _trials_rows(TRIALS_1120), _trials_rows(TRIALS_1121)
+    assert len(third) == N_TRIALS, (
+        f"_20261121 holds {len(third)} rows, not {N_TRIALS}, so it is not the same "
+        f"firing of the same 22 tasks the doc describes")
+    ks_saved = [_trial_key(r) for r in saved]
+    ks_third = [_trial_key(r) for r in third]
+    assert set(ks_third) == set(ks_saved), (
+        "_20261121 does not share the 66 (task_id, trial) keys, so it is a different "
+        "task list rather than a second firing over the same one")
+
+    saved_by_key = {_trial_key(r): json.dumps(r, sort_keys=True) for r in saved}
+    third_by_key = {_trial_key(r): json.dumps(r, sort_keys=True) for r in third}
+    same = [k for k in saved_by_key if saved_by_key[k] == third_by_key[k]]
+    assert not same, (
+        f"{len(same)} of {N_TRIALS} rows are IDENTICAL between _20261120 and "
+        f"_20261121 (e.g. {same[:3]}), so they are not two separate firings and the "
+        "doc's account of the 2026-11-21 run being its own firing is wrong")
 
 
 #: The verbs that touch the filesystem, whether through `pathlib`, `os`, `json` or a
-#: subprocess. What makes them the list to watch here is that the two trials files
-#: exist in exactly one tree — the one that fired the run — so a node that opened one
-#: would pass at the keyboard and hard-fail in every gate worktree. That is the
-#: SM_20261126_045514 shape: canary nodes that read a run artifact carry no skip, so
-#: they break in precisely the trees where the claim they guard cannot be re-derived.
+#: subprocess. The reason to watch them changed with #5239 and the list did not. While
+#: the trials files were untracked, a node opening one passed at the keyboard and
+#: hard-failed in every gate worktree, so the scan rejected all filesystem use. Now
+#: that the files are tracked, reading them is the point of this module and the hazard
+#: is the opposite one: a node that gates a trials read on `is_file()` or `.exists()`
+#: and skips when the predicate fails — the SM_20261126_045514 shape this list was
+#: already named for, in which an absent artifact turns a check green. So the verbs
+#: still all count, and what is allowed past them is narrower and stated below.
 FS_VERBS = frozenset({
     "open", "read", "readline", "readlines", "read_text", "read_bytes",
     "write", "write_text", "write_bytes", "load", "loads", "touch", "stat",
@@ -646,10 +825,22 @@ FS_VERBS = frozenset({
     "run", "Popen", "call", "check_call", "check_output", "getoutput",
 })
 
-#: …and the only two things this module may do with a trials pathname. Both answer
-#: about the *name* — whether an ignore rule matches it, whether the index holds it —
-#: so each runs identically in a tree that has the file and one that does not.
-TRIALS_PLUMBING = ("check-ignore", "ls-files")
+#: …and the git queries a trials pathname may reach. All four ask about the *name and
+#: the committed blob* and never about the working file, so each behaves identically
+#: whatever the checkout happens to hold at that path. `check-ignore` and `ls-files`
+#: are the original pair, still the pair clause 3 is built on: whether a rule matches,
+#: whether the index holds it. `cat-file` and `show` came in with #5239, because a
+#: tracked file has a committed blob and the blob is what the byte-for-byte clause
+#: checks — `git cat-file -s HEAD:<path>` and `git show HEAD:<path>`.
+TRIALS_PLUMBING = ("check-ignore", "ls-files", "cat-file", "show")
+
+#: The two spellings of a *reading* this module permits: `_read`, whose first act is
+#: to assert the file is present and whose failure message names it, and
+#: `_trials_rows`, the one helper that hands `_read` a trials file. Neither is a
+#: filesystem verb, which is precisely why the scan says nothing about them — so
+#: `_trials_reads` below is what turns that permission from an absence of evidence
+#: into a checkable count.
+TRIALS_READERS = ("_read", "_trials_rows")
 
 
 def _callee_verb(call: ast.Call) -> str:
@@ -668,6 +859,29 @@ def _holds(name: str, names: set[str]) -> bool:
 
 
 _SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Module)
+
+
+def _trials_reads(src: str) -> set[str]:
+    """Which of the three trials files `src` reads, by filename, through `_read`.
+
+    A file counts when its name — the module constant or the filename spelled out —
+    appears inside a call to `_read` or `_trials_rows`. Counting *files* rather than
+    calls is the point: the clause-4 node asks whether the two copies the published
+    equality joins are still opened at all, and a module that read one of them twice
+    would otherwise present as a complete check. This is what makes the scan's
+    permission of `_read` gradeable instead of an absence of evidence — a module could
+    always stop reading, and now that is a failing assertion rather than a quiet pass.
+    """
+    found: set[str] = set()
+    for node in ast.walk(ast.parse(src)):
+        if isinstance(node, ast.Call) and _callee_verb(node) in TRIALS_READERS:
+            call_src = ast.get_source_segment(src, node) or ""
+            for rel, const in ((TRIALS_1119, "TRIALS_1119"),
+                               (TRIALS_1120, "TRIALS_1120"),
+                               (TRIALS_1121, "TRIALS_1121")):
+                if const in call_src or rel in call_src:
+                    found.add(rel)
+    return found
 
 
 def _scope_locals(fn: ast.AST) -> set[str]:
@@ -704,8 +918,8 @@ def _trials_taint(tree: ast.AST, src: str,
     node would actually take (`p = ROOT / TRIALS_1120`, then `p.read_text()`). It is
     recomputed per scope to a fixpoint because the two constants sit at module level
     above their users. Per scope, not per module, is the point: `_read(path, …)` binds
-    its own `path` and `test_the_trials_files_are_untracked_not_ignored` binds a
-    different one, and a flat name-to-file map would read every `path.is_file()` in
+    its own `path` and the tracked-state git node binds a different one, and a flat
+    name-to-file map would read every `path.is_file()` in
     the file as a trials read — three false alarms on the first run of this scan, which
     is how the flat version was written and rejected.
     """
@@ -811,29 +1025,41 @@ def _trials_file_ops(src: str) -> tuple[list[str], list[str]]:
     return plumbing, other
 
 
-def test_no_node_in_this_file_opens_a_trials_file():
-    """Clause 4, run against this module's own text: the trials names reach `git
-    check-ignore` / `git ls-files` here and no filesystem operation at all.
+def test_a_trials_path_reaches_only_the_plumbing_and_the_loud_reader():
+    """Clause 4, run against this module's own text, and re-pointed by #5239.
 
-    The clause forbids something a *later edit* could do, so it cannot be graded off
-    this diff — the node re-parses this file and reports every filesystem call a trials
-    pathname reaches. Two things keep that from being a formality: the taint follows a
-    path built on one line and opened on another, and the node then requires the
-    plumbing it permits to be present, so deleting the two plumbing calls to dodge the
-    scan would leave it with nothing to allow.
+    This node used to require that a trials pathname reach `git check-ignore` /
+    `git ls-files` and no filesystem call at all, on the grounds that no checkout
+    carried the files. They are committed now and reading them is the point of two
+    nodes here, so the invariant that survived is the narrower one that is still
+    enforceable: a trials pathname reaches the four allowed `git` queries and this
+    file's loud `_read`, and never a bare `open` or an `is_file()`/`.exists()` skip
+    gate — the shape that turns a tree missing a committed file into a green run.
+    Three things keep that from being a formality: the taint still follows a path
+    built on one line and used on another; the node requires the plumbing to be
+    present, so deleting it to dodge the scan fails; and the reading count below
+    requires the equality's own two files to still be opened, so a module that
+    quietly stopped reading them cannot leave clause 2 resting on prose again.
     """
     src = Path(__file__).resolve().read_text(encoding="utf-8")
     plumbing, other = _trials_file_ops(src)
     assert not other, (
-        "a trials pathname in this module reaches a filesystem operation that is "
-        "neither `git check-ignore` nor `git ls-files`. No checkout carries those two "
-        "files — they are untracked, not ignored — so such a node passes at the "
-        "keyboard and fails in every gate worktree: " + "; ".join(other))
+        "a trials pathname in this module reaches something that is neither one of "
+        "the four allowed `git` queries nor a call through `_read`/`_trials_rows`. "
+        "Every other way in is a silent one: `is_file()` and `.exists()` gate a read "
+        "that skips green when a committed file is absent, and a bare `open` gets "
+        "past the reader that names the file it could not find: " + "; ".join(other))
     assert len(plumbing) >= 2, (
-        f"the scan allowed {len(plumbing)} plumbing call(s); the two it is built "
+        f"the scan allowed {len(plumbing)} plumbing call(s); the ones it is built "
         "around are `git check-ignore --no-index` and `git ls-files` in "
-        "test_the_trials_files_are_untracked_not_ignored, so a count under two means "
-        "those went missing rather than that this file got safer")
+        "test_the_trials_files_are_tracked_and_still_not_ignore_matched, so a count "
+        "under two means those went missing rather than that this file got safer")
+    readings = _trials_reads(src)
+    assert {TRIALS_1119, TRIALS_1120} <= readings, (
+        f"only {sorted(readings) or 'nothing'} is read through `_read` here, but the "
+        "66/66 equality is pinned only while both committed copies the doc joins are "
+        "actually opened — a scan with nothing left to complain about is not the same "
+        "thing as a check that ran")
 
 
 def test_a_node_that_opens_a_trials_file_is_caught_by_the_scan():
@@ -860,8 +1086,7 @@ def test_a_node_that_opens_a_trials_file_is_caught_by_the_scan():
     plumbing, other = _trials_file_ops(queried)
     assert not other, (
         "the scan rejected a pathname handed to `git ls-files`, which clause 4 permits "
-        "and test_the_trials_files_are_untracked_not_ignored needs: "
-        + "; ".join(other))
+        "and the tracked-state git node needs: " + "; ".join(other))
     assert len(plumbing) == 1, (
         f"expected exactly the one allowed plumbing call, got {plumbing}")
 
@@ -877,6 +1102,99 @@ def test_a_node_that_opens_a_trials_file_is_caught_by_the_scan():
         "the scan did not follow the filename from the module constant into a variable "
         "in another scope and then into the read two lines on, so it only catches a "
         "literal spelled out inside the call")
+
+    # #5239 reversed which side of the scan is the safe one, so both directions of the
+    # new rule need a canary on text no import runs. A read through the loud reader is
+    # now the permitted shape: if the scan still rejects it, the clause-4 node is a
+    # ban with docstring permission, and the equality nodes would have to be deleted to
+    # satisfy it. The same path opened bare is the one that must still be caught,
+    # because `_read` is the only thing standing between a missing committed file and a
+    # node that quietly reads nothing.
+    # Each of these declares the module constant first, as `indirect` above does. The
+    # scan's taint starts at an assignment whose value spells the filename, so a
+    # doctored source that only *mentions* the name leaves it undefined and every arm
+    # below vacuously green — which is exactly what the first draft of these three arms
+    # did, and is why each one is paired with an opposite verdict on the same tree.
+    const = 'TRIALS_1120 = "eval/measurements/primary-nvfp4_20261120.trials.jsonl"\n'
+
+    via_reader = (const +
+                  'def _read(path: Path, what: str) -> str:\n'
+                  '    assert path.is_file()\n'
+                  '    return path.read_text(encoding="utf-8")\n'
+                  'def test_something():\n'
+                  '    rows = _read(ROOT / TRIALS_1120, "the committed trials file")\n')
+    _, other = _trials_file_ops(via_reader)
+    assert not other, (
+        "the scan rejected a trials read going through `_read`, which is the one "
+        "reading the re-pointed clause 4 permits and _trials_rows exists to be: "
+        + "; ".join(other))
+
+    via_open = (const +
+                'def test_something():\n'
+                '    p = ROOT / "eval/measurements" / TRIALS_1120\n'
+                '    assert p.exists()\n'
+                '    rows = open(p, encoding="utf-8").read()\n')
+    _, other = _trials_file_ops(via_open)
+    assert other, (
+        "the scan let a bare `open` and an `exists()` gate on a committed trials path "
+        "through, so the loud-reader rule grades nothing and a tree missing the file "
+        "skips green again")
+
+    # The blob checks clause 1 needs are plumbing, not reads: `git cat-file -s
+    # HEAD:<path>` answers about the committed object whatever the working tree holds,
+    # so it belongs on the allowed side with `check-ignore` and `ls-files`.
+    blobbed = (const +
+               'def test_something():\n'
+               '    path = f"eval/measurements/{TRIALS_1120}"\n'
+               '    r = subprocess.run(["git", "cat-file", "-s", f"HEAD:{path}"],\n'
+               '                       capture_output=True)\n')
+    plumbing, other = _trials_file_ops(blobbed)
+    assert not other, (
+        "the scan rejected `git cat-file -s HEAD:<path>`, which clause 1 is written "
+        "against: " + "; ".join(other))
+    assert len(plumbing) == 1, (
+        f"expected the one blob query to be allowed, got {plumbing}")
+
+
+def test_a_module_that_stopped_reading_the_trials_files_is_caught():
+    """The reading-count floor's own teeth: the scan is silent about `_read`, so
+    deleting the reads is the edit that would satisfy clause 4 by abandoning clause 2,
+    and the count is what notices.
+
+    One doctored module plumbs both names and reads neither; the other adds the two
+    reads and nothing else. Attribution is by the name a read call spells, which is how
+    this module really reads (`_trials_rows(TRIALS_1119)`), and the negative arm is what
+    pins that: a read through a bare loop variable names no file and is NOT attributed,
+    so a refactor into that shape fails the floor with this sentence as the fix.
+    """
+    plumb_and_read = ('TRIALS_1119 = "primary-nvfp4_20261119.trials.jsonl"\n'
+                      'TRIALS_1120 = "primary-nvfp4_20261120.trials.jsonl"\n'
+                      'def test_plumbing():\n'
+                      '    subprocess.run(["git", "ls-files", TRIALS_1119],\n'
+                      '                   capture_output=True)\n'
+                      '    subprocess.run(["git", "ls-files", TRIALS_1120],\n'
+                      '                   capture_output=True)\n')
+    assert not _trials_reads(plumb_and_read), (
+        "_trials_reads counted a read in a module whose only trials calls are "
+        "`git ls-files`, so the floor cannot tell a read from a plumbing query and "
+        "clause 4's third assertion is decoration")
+
+    plus_reads = plumb_and_read + (
+        'def test_reading():\n'
+        '    _read(ROOT / TRIALS_1119, "the committed trials file")\n'
+        '    _read(ROOT / TRIALS_1120, "the committed trials file")\n')
+    assert _trials_reads(plus_reads) == {TRIALS_1119, TRIALS_1120}, (
+        "_trials_reads missed the two files this module really does read, so the "
+        "floor would fail on the module it exists to pass")
+
+    looped = plumb_and_read + (
+        'def test_reading():\n'
+        '    for rel in (TRIALS_1119, TRIALS_1120):\n'
+        '        _read(ROOT / "eval/measurements" / rel, "the trials file")\n')
+    assert not _trials_reads(looped), (
+        "_trials_reads now attributes a read through a loop variable, so the negative "
+        "arm below is stale — and until it is updated, name the files in the read call "
+        "or this floor cannot tell which copies a check opened")
 
     # …and the other direction: a parameter named `p` must not read as a trials read
     # just because a different scope bound `p` to a trials path. This file's own

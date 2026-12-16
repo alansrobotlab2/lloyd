@@ -159,10 +159,13 @@ each cell of the ledger, each denominator, both `git_sha`s and the null firing's
 error string. It skips the JSON-comparison nodes only if the JSON is not on disk
 at all — which cannot happen in a checkout after this commit — and it fails
 loudly, never skips, if this document is missing. Since #4748 it also pins the
-Trials-files paragraph below against the driver's own source, and pins nothing on
-the trials files themselves, because no checkout carries those (#4748 says why).
+Trials-files paragraph below against the driver's own source. Since #5239 it reads
+the trials files themselves: all three are committed beside this document, so the
+66/66 equality stated below is re-derivable in any checkout instead of resting on
+the sentence that states it.
 
-**Trials files.** Three untracked `.trials.jsonl` sit beside the JSON:
+**Trials files.** Three `.trials.jsonl` sit beside the JSON, all three tracked in
+the same commit as this document:
 `primary-nvfp4_20261119.trials.jsonl` (100,421 B, with **no summary JSON**),
 `primary-nvfp4_20261120.trials.jsonl` (100,421 B) and
 `primary-nvfp4_20261121.trials.jsonl`. The first two are **one run written
@@ -194,17 +197,36 @@ one the summary was "really" scored from has no answer to give. What *is* still
 true is the asymmetry that started this: `_20261119` has **no summary JSON**
 beside it, because the summary is written once, under the finish-date stem.
 
-What that costs a reader: both trials files are untracked and **not ignored** —
-`.gitignore:42` is `*.json`, which does not match a `.jsonl` name, so they are
-simply untracked (`git check-ignore` exits 1 on them and `git ls-files` is empty
-for them) — and therefore **a checkout cannot re-derive the 66/66 equality
-above**. It is a fact about the tree that fired the run. That is why
-`tests/test_constraint_conflict_nvfp4_baseline_doc.py` pins this paragraph's
-prose and the driver's two naming sites and never opens the trials files: a node
-that read them would hard-fail in exactly the trees where the claim it guards is
-the one that matters. Force-adding the 100,421-byte sorted copy would make the
-equality re-derivable; that ruling is owed on #4748 and is deliberately not taken
-here.
+What that used to cost a reader: all three files were untracked and **not
+ignored** — `.gitignore:42` is `*.json`, which does not match a `.jsonl` name, so
+they were simply untracked (`git check-ignore` exits 1 on them and `git ls-files`
+was empty for them) — and therefore **a checkout could not re-derive the 66/66
+equality above**: it was a fact about the tree that fired the run.
+
+#5239 ended that. All three are committed now, by a plain `git add` — a `.jsonl`
+name has never matched the `*.json` rule, so unlike the two summaries above these
+needed no force-add and no rule moved — and each committed blob is the bytes that
+were measured in the tree that fired the run. Re-derive them with
+`git cat-file -s HEAD:eval/measurements/<name>` and
+`git show HEAD:eval/measurements/<name> | sha256sum`, expecting:
+
+- `primary-nvfp4_20261119.trials.jsonl` — 100,421 B,
+  `eb0409438122b7163841d982c6e2b410de28bec18845569d73bbbd4602d6ab1a`
+- `primary-nvfp4_20261120.trials.jsonl` — 100,421 B,
+  `816beee48fa727db9323eb3e0d639900902a4e73a1337e6eed94589b9d7492c3`
+- `primary-nvfp4_20261121.trials.jsonl` — 44,151 B,
+  `ac79685fa8f7079234f0db0418c5fc37dd641b32208ac95b6611bf67de60f76c`
+
+So the test now checks three things where it could check two: the git facts
+(in the index, and still matched by no ignore rule), each committed blob against
+the six figures above, and the equality itself — 66 rows each, identical
+`(task_id, trial)` key sets, 0 rows differing under a `json.dumps(sort_keys=True)`
+compare, `_20261120` in key order and `_20261119` not. And one thing reading those
+rows settled, which the item that landed them had stated wrongly:
+`_20261121` is **not** a third copy of this run. It carries the same 66 keys and
+differs from the other two on **all 66 rows**, at 44,151 B rather than 100,421 B —
+it belongs to the 2026-11-21 firing, the null one, whose summary is
+`primary-nvfp4_20261121.json`.
 
 **No engine call and no service restart** were made to write this document or
 this test: nothing here opens a connection to `:8096`, and the invariant a reader
