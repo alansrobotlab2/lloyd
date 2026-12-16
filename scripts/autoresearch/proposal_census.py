@@ -79,16 +79,26 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from app import paths  # noqa: E402
+
 from .promotion_fp_rate import DEFAULT_LEDGER, decision_rows  # noqa: E402
 
 #: Variant records live beside the ledger, one directory per proposal.
 DEFAULT_VARIANTS_DIR = DEFAULT_LEDGER.parent / "variants"
 
-#: The item names `eval/measurements/` as the publish target — the dated-`.md`
-#: convention already used there (`user-md-curation-2026-09-25.md`,
-#: `vault-search-pipeline-2026-11-10.md`) rather than the
-#: "beside the store" convention of the two sibling autoresearch instruments.
-ARTIFACT_DIR = REPO_ROOT / "eval" / "measurements"
+#: Where a run publishes its dated artifact: the runtime data root, declared in
+#: `app/paths.py` rather than spelled here, because `architecture/data-home.md`
+#: requires every data path to come from `app.paths` and a run's output must never
+#: resolve into the code tree (#5238). It used to be the tracked
+#: `eval/measurements/` inside the checkout — the dated-`.md` convention of the
+#: committed measurements already there — but those files are the RECORD of runs
+#: somebody kept, while this is a NEW file every run: each hand-run left one more
+#: `??` stray in a tracked directory, `git merge --ff-only` aborts over an untracked
+#: twin whatever its bytes (#5194), and the automod dirty-path overlap guard refused
+#: every round that would track it, so the artifact was unlandable by construction.
+#: The split #2455 made for the djev name-prior probe: the tree is what an instrument
+#: READS, `app.paths` is where it WRITES.
+ARTIFACT_DIR = paths.EVAL_MEASUREMENTS_DIR
 ARTIFACT_STEM = "autoresearch-proposal-census"
 
 #: The three single-file axes the census names by name. Everything that is not exactly

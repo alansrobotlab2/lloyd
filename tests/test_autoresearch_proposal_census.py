@@ -30,6 +30,8 @@ from __future__ import annotations
 
 import ast
 import json
+import os
+import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -292,15 +294,86 @@ def published(tmp_path, variants, rows, now=NOW):
                   artifact_dir=tmp_path).read_text(encoding="utf-8")
 
 
-def test_the_default_publish_target_is_the_tracked_dated_measurements_dir():
-    """The item pins `eval/measurements/` — the dated-`.md` convention already there —
-    rather than the "beside the ledger" convention of the two sibling instruments.
-    Asserted as a path, not by writing into the tree."""
-    assert pc.ARTIFACT_DIR == REPO_ROOT / "eval" / "measurements"
-    assert pc.ARTIFACT_DIR.is_dir()
+def _tree_measurement_names() -> set[str]:
+    """What sits in the checkout's tracked `eval/measurements/` right now."""
+    d = REPO_ROOT / "eval" / "measurements"
+    return set() if not d.is_dir() else {p.name for p in d.iterdir()}
+
+
+def test_the_default_publish_target_is_the_data_root_measurements_dir():
+    """#5238: a census run WRITES to the data root and never into the code checkout.
+
+    The default used to be the tracked `eval/measurements/` inside the checkout, on
+    the theory that the dated-`.md` convention already there was the right one. That
+    was #2455's defect in a second instrument: the committed files in that directory
+    are the RECORD of measurements somebody read and chose to keep, while a run
+    produces a NEW dated file, so every hand-run deposited one more `??` stray into a
+    tracked directory. The `dirty_paths ∩ changed_paths` guard then refused every
+    round that tried to track it — SM_20261214_053339's `gate.json` records
+    `preflight ok=False` naming exactly this path — and `git merge --ff-only` aborts
+    over an untracked twin whatever its bytes
+    (#5194), so the artifact was unlandable by construction. The guard is right and
+    untouched; the publish target was wrong. Split as #2455 split the djev probe:
+    the tree is what an instrument READS, `app.paths` is where it WRITES.
+
+    Asserted as a path, not by writing into the tree. Every assertion goes through
+    `pc.paths` — the module the census script itself resolved `ARTIFACT_DIR` from — so
+    the test fails if the target ever stops coming from `app.paths`.
+    """
+    assert pc.ARTIFACT_DIR == pc.paths.EVAL_MEASUREMENTS_DIR
+    assert pc.ARTIFACT_DIR == pc.paths.DATA_ROOT / "eval" / "measurements"
+    assert pc.ARTIFACT_DIR.is_relative_to(pc.paths.DATA_ROOT), pc.ARTIFACT_DIR
+    assert not pc.ARTIFACT_DIR.is_relative_to(REPO_ROOT), (
+        f"an unflagged run would write into the code tree again: {pc.ARTIFACT_DIR}")
+    assert pc.ARTIFACT_DIR != REPO_ROOT / "eval" / "measurements"
+    # The spelling is gone, not just the value: a later `REPO_ROOT / "eval" / …` for a
+    # write target re-creates the stray without changing any assertion above.
+    assert 'REPO_ROOT / "eval"' not in Path(pc.__file__).read_text(encoding="utf-8")
     assert pc.artifact_path_for(NOW) == pc.ARTIFACT_DIR / \
         f"autoresearch-proposal-census-{NOW:%Y-%m-%d}.md"
     assert NOW.strftime("%Y-%m-%d") in pc.artifact_path_for(NOW).name
+
+
+def test_a_default_run_publishes_under_the_environment_data_root(tmp_path):
+    """Clause 3: `app.paths` resolves `DATA_ROOT` at import, so the only honest way to
+    ask "where does an unflagged run land" is a child process given the `LLOYD_DATA`
+    override before it imports the module — patching it in-process would test a value
+    nothing reads.
+
+    The child is handed a data root that does not exist yet and calls `run()` with
+    neither `--out` nor `--artifact-dir`: it must create the directory itself, land the
+    dated artifact inside that root, and add nothing to the checkout's tracked
+    `eval/measurements/`.
+    """
+    data_root = tmp_path / "data-root"          # deliberately does not exist yet
+    store_root = tmp_path / "store"
+    store_root.mkdir()
+    ledger, variants = store(store_root, [("V_a", [edit()], "2026-12-01T00:00:00Z")], [])
+    before = _tree_measurement_names()
+    # `ARTIFACT=` because importing `app.paths` in a worktree prints a notice on
+    # stdout: the path is whatever follows the marker, not the whole transcript.
+    code = ("import sys; sys.path.insert(0, sys.argv[1]);"
+            "from pathlib import Path;"
+            "from scripts.autoresearch import proposal_census as pc;"
+            "print('ARTIFACT=' + str(pc.run(ledger_path=Path(sys.argv[2]),"
+            " variants_dir=Path(sys.argv[3]))))")
+    run = subprocess.run([sys.executable, "-c", code, str(REPO_ROOT), str(ledger),
+                          str(variants)],
+                         capture_output=True, text=True,
+                         env={**os.environ, "LLOYD_DATA": str(data_root)},
+                         cwd=str(REPO_ROOT), timeout=120)
+    assert run.returncode == 0, run.stderr
+    path = Path([ln for ln in run.stdout.splitlines()
+                 if ln.startswith("ARTIFACT=")][0].split("=", 1)[1])
+    assert path.is_relative_to(data_root), f"{path} is not under {data_root}"
+    assert path.parent == data_root / "eval" / "measurements", path.parent
+    # The root did not exist when the child started, so a directory standing here means
+    # `run()` made it — no `ensure_dirs()`/`RUNTIME_STATE_DIRS` entry is load-bearing.
+    assert path.parent.is_dir(), f"run() did not create {path.parent}"
+    assert path.name.startswith("autoresearch-proposal-census-")
+    assert path.read_text(encoding="utf-8").startswith("# Autoresearch proposal census")
+    assert _tree_measurement_names() == before, (
+        "the run added a file to the tracked eval/measurements/ inside the checkout")
 
 
 def test_the_default_artifact_path_carries_the_run_date(tmp_path):

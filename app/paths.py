@@ -611,3 +611,19 @@ ERRANDS_DIR = DATA_ROOT / "errands"
 # the vault note the module names, never here. Declared LAST for the same
 # line-anchor reason as the constants above.
 WATCHES_DB = DATA_ROOT / "watches" / "watches.db"
+# The autoresearch proposal census (`scripts/autoresearch/proposal_census.py`): one
+# dated `autoresearch-proposal-census-<YYYY-MM-DD>.md` per run. Report-only, and the
+# run creates the directory itself (`mkdir(parents=True)` on the artifact's parent), so
+# it is not in `RUNTIME_STATE_DIRS`.
+#
+# WHY THIS IS NOT THE TRACKED `eval/measurements/` INSIDE THE CHECKOUT (#5238). That
+# directory holds the RECORD of measurements somebody read and chose to commit; a
+# census run produces a NEW dated file, so while the default pointed into the tree
+# every hand-run deposited one more `??` stray there — and `git merge --ff-only`
+# aborts over an untracked twin whatever its bytes (#5194), while the automod
+# `dirty_paths ∩ changed_paths` guard refuses any round that would track it. The
+# artifact was unlandable by construction: round SM_20261214_053339's `gate.json`
+# records `preflight ok=False` naming exactly this path. The same split #2455 made
+# for the djev name-prior probe: the tree is what an instrument READS, this module is
+# where it WRITES. Declared LAST for the line-anchor reason given above.
+EVAL_MEASUREMENTS_DIR = DATA_ROOT / "eval" / "measurements"
