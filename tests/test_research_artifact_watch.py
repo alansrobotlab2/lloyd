@@ -14,6 +14,12 @@ states which way the missing count actually moved, and says of an unsnapshotted 
 the vault note is the only copy rather than offering a restore that has nothing to work
 from.
 
+Where a body's parts sit in it is also tested here, because only part of a body is ever
+read: `discord.home_channel` is null on this box, so an alert reaches a person solely
+through `app.discord_notify._survive_the_dropped_alert`, which writes it to the daily note
+as `message[:1000]`. The recover command and the sentence naming who may run it therefore
+have to be inside that slice (#5250).
+
 The registry here is the real `ResearchStore`, on the scratch path
 `tests/conftest.py::_isolate_research_store` gives every test; the queue is a scratch
 `WorkQueue`; `_alert` is captured through monkeypatch.
@@ -810,3 +816,243 @@ def test_the_addressee_stays_inside_the_arms_that_have_a_copy_to_restore():
     assert ADDRESSEE_CLAUSE not in tail, (
         f"the addressee must not follow a row that has no copy: {tail}")
     assert "#7" in tail and "#9" in tail, tail
+
+
+# ── #5250: the pointer has to sit inside the 1000 chars the daily note keeps ─────
+#
+# A person never reads this alert in a terminal. `discord.home_channel` is null with an
+# empty token by Alan's standing ruling, so `app.discord_notify.discord_alert` takes its
+# drop branch and `_survive_the_dropped_alert` writes the body onto today's daily note as
+# `message[:1000]` (`app/discord_notify.py:459`). One loss block is ~1000 chars on its own,
+# so a recoverable paragraph placed AFTER the blocks is cut out of the line entirely:
+# measured on the real 2026-12-12 payload, a one-note message is 2181 chars with the
+# literal command at 1182 and its addressee at 1377, and a three-note message is 4204 chars
+# with them at 3205 and 3400. The three untracked-loss lines in `memory/2026-12-12.md`
+# (17:22, 19:24, 21:17 PST) are the shipped consequence — 1162-1163 chars each, 14 timestamp
+# + 148 prefix + exactly 1000 of body, and none of them carries either substring — while the
+# two registry lines that day do carry the command, because that body is short enough to fit.
+# So the ordering is the deliverable here, and a test on the whole string would prove
+# nothing: only the slice is read.
+
+#: The three `never_tracked` losses the probe recorded for the fires of 2026-12-12 (PST),
+#: copied verbatim out of `~/lloyd-data/research-untracked-probe/losses.jsonl` — the file
+#: the alert's own pointer paragraph names. The stamps are UTC, which is why the brackets
+#: read as 2026-12-13 for the fires of that afternoon. Committed rather than read at test
+#: time because the gate runs the suite in a fresh data root where that path does not
+#: exist, and because the offsets these nodes quote have to be derivable from bytes in the
+#: diff.
+_LOSS_UNICODE = {
+    "absolute_path": ("/home/alansrobotlab/obsidian/knowledge/research/"
+                      "2026-12-13-unicode-case-folding-versus-naive-lowercasing-for-"
+                      "deduplicat.md"),
+    "bracket_end": "2026-12-13T01:22:48.948739+00:00",
+    "bracket_seconds": 284,
+    "bracket_start": "2026-12-13T01:18:04.559980+00:00",
+    "first_detected_missing_at": "2026-12-13T01:22:48.948739+00:00",
+    "head_at_bracket_end": "1feea222f",
+    "head_at_bracket_start": "1feea222f",
+    "path": ("knowledge/research/2026-12-13-unicode-case-folding-versus-naive-"
+             "lowercasing-for-deduplicat.md"),
+    "sync_at_bracket_end": {
+        "pid": 1755, "program": "agent-obsidian-sync",
+        "raw": ("agent-obsidian-sync              RUNNING   pid 1755, uptime "
+                "2 days, 23:53:45"),
+        "state": "RUNNING", "uptime": "2 days, 23:53:45"},
+    "sync_at_bracket_start": {
+        "pid": 1755, "program": "agent-obsidian-sync",
+        "raw": ("agent-obsidian-sync              RUNNING   pid 1755, uptime "
+                "2 days, 23:49:00"),
+        "state": "RUNNING", "uptime": "2 days, 23:49:00"},
+    "sync_pid_changed_over_bracket": False,
+    "tracked": "never_tracked",
+}
+
+_LOSS_HARMONY = {
+    "absolute_path": ("/home/alansrobotlab/obsidian/knowledge/research/"
+                      "2026-12-13-openai-s-harmony-response-format-documented-channel-"
+                      "semantic.md"),
+    "bracket_end": "2026-12-13T03:24:36.190906+00:00",
+    "bracket_seconds": 268,
+    "bracket_start": "2026-12-13T03:20:07.675561+00:00",
+    "first_detected_missing_at": "2026-12-13T03:24:36.190906+00:00",
+    "head_at_bracket_end": "d61a82c0d",
+    "head_at_bracket_start": "d61a82c0d",
+    "path": ("knowledge/research/2026-12-13-openai-s-harmony-response-format-documented-"
+             "channel-semantic.md"),
+    "sync_at_bracket_end": {
+        "pid": 1755, "program": "agent-obsidian-sync",
+        "raw": ("agent-obsidian-sync              RUNNING   pid 1755, uptime "
+                "3 days, 1:55:32"),
+        "state": "RUNNING", "uptime": "3 days, 1:55:32"},
+    "sync_at_bracket_start": {
+        "pid": 1755, "program": "agent-obsidian-sync",
+        "raw": ("agent-obsidian-sync              RUNNING   pid 1755, uptime "
+                "3 days, 1:51:03"),
+        "state": "RUNNING", "uptime": "3 days, 1:51:03"},
+    "sync_pid_changed_over_bracket": False,
+    "tracked": "never_tracked",
+}
+
+_LOSS_LOOPED = {
+    "absolute_path": ("/home/alansrobotlab/obsidian/knowledge/research/"
+                      "2026-12-13-looped-multi-pass-decoding-independent-runs-of-the-"
+                      "looped-qw.md"),
+    "bracket_end": "2026-12-13T05:17:03.916920+00:00",
+    "bracket_seconds": 251,
+    "bracket_start": "2026-12-13T05:12:52.186358+00:00",
+    "first_detected_missing_at": "2026-12-13T05:17:03.916920+00:00",
+    "head_at_bracket_end": "d61a82c0d",
+    "head_at_bracket_start": "d61a82c0d",
+    "path": ("knowledge/research/2026-12-13-looped-multi-pass-decoding-independent-runs-"
+             "of-the-looped-qw.md"),
+    "sync_at_bracket_end": {
+        "pid": 1755, "program": "agent-obsidian-sync",
+        "raw": ("agent-obsidian-sync              RUNNING   pid 1755, uptime "
+                "3 days, 3:47:59"),
+        "state": "RUNNING", "uptime": "3 days, 3:47:59"},
+    "sync_at_bracket_start": {
+        "pid": 1755, "program": "agent-obsidian-sync",
+        "raw": ("agent-obsidian-sync              RUNNING   pid 1755, uptime "
+                "3 days, 3:43:48"),
+        "state": "RUNNING", "uptime": "3 days, 3:43:48"},
+    "sync_pid_changed_over_bracket": False,
+    "tracked": "never_tracked",
+}
+
+#: The one fire that day carrying all three losses (`_check_research_untracked` posts the
+#: whole untracked cohort of a beat in a single message), and the shape whose pre-fix
+#: offsets — command at 3205, addressee at 3400 — are the furthest outside the fold.
+_THREE_LOSSES = [_LOSS_UNICODE, _LOSS_HARMONY, _LOSS_LOOPED]
+
+#: The addressee phrase as a person would search for it on the page. `ADDRESSEE_CLAUSE`
+#: above is the lane-stopping half; this is the half that names WHO acts, and #5250 is
+#: about that half reaching a human reader.
+ADDRESSEE_PHRASE = "person reading this"
+
+#: What the note line's body is cut to by `app/discord_notify._survive_the_dropped_alert`.
+#: Repeated here as the number the assertions slice on, not imported: the cap is shared
+#: with every other alarm and #5250 explicitly does not touch it.
+DAILY_NOTE_FOLD_CHARS = 1000
+
+
+def test_the_recover_command_precedes_the_first_loss_block():
+    """#5250 clause 1: the recovery pointer comes before the evidence, not after it.
+
+    The blocks are ~1000 chars each, so "after the blocks" is a sentence placed where the
+    only reader of it cannot see it. This is the ordering stated as an ordering, so that a
+    later refactor which re-sorts the paragraphs for looks rather than for reach restores
+    the failure while every substring assertion in the file still passes.
+    """
+    msg = fw._research_untracked_loss_message([_LOSS_UNICODE])
+    assert msg.index(RECOVER_COMMAND) < msg.index("- knowledge/research/"), (
+        f"the recover command sits at {msg.index(RECOVER_COMMAND)} and the first loss "
+        f"block at {msg.index('- knowledge/research/')}, so the pointer is once again "
+        f"below a block and off the page: {msg[:200]}")
+    assert msg.index(ADDRESSEE_PHRASE) < msg.index("- knowledge/research/"), msg
+
+
+def test_one_real_loss_keeps_both_the_command_and_its_addressee_in_the_fold():
+    """#5250 clause 2: on the real 2026-12-12 payload, both halves survive the cut.
+
+    Asserted on `msg[:1000]` and not on `msg`, because the whole string is what the
+    builder returns and the slice is what the human surface keeps — pre-fix the message
+    contained both substrings (command at 1182, addressee at 1377 of 2181 chars) and yet
+    reached the note with neither. Measured after the move: length 2186, command at 170,
+    addressee at 370, and the first loss block opening at 650.
+    """
+    msg = fw._research_untracked_loss_message([_LOSS_UNICODE])
+    assert len(msg) > DAILY_NOTE_FOLD_CHARS, (
+        f"a {len(msg)}-char body fits the fold, so this node is no longer testing the "
+        "shape that loses the pointer — it needs a real loss, not a stub")
+    folded = msg[:DAILY_NOTE_FOLD_CHARS]
+    assert RECOVER_COMMAND in folded, (
+        f"the recover command is past the fold again; the note line ends at "
+        f"{folded[-60:]!r}")
+    assert ADDRESSEE_PHRASE in folded, (
+        f"the addressee is past the fold again; the note line ends at {folded[-60:]!r}")
+    # The lane-stopping half travels with them, at 628 of the same 1000.
+    assert ADDRESSEE_CLAUSE in folded, folded
+
+
+def test_a_three_note_fire_keeps_both_inside_the_fold_too():
+    """#5250 clause 3: the multi-loss shape, which is the one that got worst.
+
+    All three of the 2026-12-12 losses arrive in one message, because a beat posts its
+    whole untracked cohort: pre-fix that body is 4204 chars with the command at 3205 and
+    the addressee at 3400 — three times as far out of reach as the single-note case. A fix
+    that front-loads only for one loss would pass the node above and still fail here.
+    """
+    msg = fw._research_untracked_loss_message(_THREE_LOSSES)
+    assert len(msg) > DAILY_NOTE_FOLD_CHARS, len(msg)
+    for loss in _THREE_LOSSES:
+        assert loss["path"] in msg, f"a cohort fire dropped {loss['path']}: {msg}"
+    folded = msg[:DAILY_NOTE_FOLD_CHARS]
+    assert RECOVER_COMMAND in folded, folded[-120:]
+    assert ADDRESSEE_PHRASE in folded, folded[-120:]
+    assert ADDRESSEE_CLAUSE in folded, folded
+
+
+def test_the_pointer_and_the_limit_of_claim_are_still_below_the_blocks():
+    """#5250 clause 4: the move moved ONE paragraph, and nothing else.
+
+    The `losses.jsonl`/`samples.jsonl` pointer is the durable half — the bracket, both
+    HEAD shas and the sync state live in that file — and the candidate-not-culprit
+    paragraph is the limit of the claim (#4723's triage closed by naming a deleter that
+    does not exist in this repo). Both stay after the last loss block: they are read after
+    the reader knows a copy exists and who may restore it, and moving them too would put
+    the caveat inside the fold while the command it qualifies is outside it.
+    """
+    msg = fw._research_untracked_loss_message(_THREE_LOSSES)
+    assert "`~/lloyd-data/research-untracked-probe/losses.jsonl`" in msg, msg
+    assert "`samples.jsonl`" in msg, msg
+    assert "This names a candidate's window, not a culprit:" in msg, msg
+    pointer_at = msg.index("The bracket, both HEAD shas")
+    last_block_at = max(msg.index(loss["path"]) for loss in _THREE_LOSSES)
+    assert pointer_at > last_block_at, (
+        f"the evidence pointer moved up with the recover paragraph: it is at {pointer_at} "
+        f"and the last loss block starts at {last_block_at}")
+
+
+def test_the_daily_note_line_written_for_a_research_loss_carries_both(monkeypatch):
+    """#5250 clause 5: the seam, tested across it rather than from one side.
+
+    `app/discord_notify._survive_the_dropped_alert` is the writer and the daily note is a
+    vault file, so the observable is the string handed to `append_daily_alert_line` — the
+    same capture idiom `tests/test_discord_notify_daily_note_collapse.py` uses for a
+    refused note line. The fold is asserted to still be a fold: the line carries the sliced
+    message and not one char more, because the 1000 cap is shared with every other alarm
+    and is out of scope for #5250 — the fix had to be the ordering.
+    """
+    import app.autonomy as A
+    from app.discord_notify import _survive_the_dropped_alert
+
+    written: list[str] = []
+
+    def record(body: str) -> bool:
+        written.append(body)
+        return True
+
+    monkeypatch.setattr(A, "append_daily_alert_line", record)
+    msg = fw._research_untracked_loss_message([_LOSS_UNICODE])
+    _survive_the_dropped_alert(msg, "⚠️ Research note lost")
+
+    assert len(written) == 1, (
+        f"the research-loss alarm did not reach the note writer once: {written}")
+    line = written[0]
+    assert RECOVER_COMMAND in line, (
+        f"the line on the daily note has no recover command; it ends at {line[-60:]!r}")
+    assert ADDRESSEE_PHRASE in line, (
+        f"the line on the daily note never says who may restore; it ends at "
+        f"{line[-60:]!r}")
+    assert msg[:DAILY_NOTE_FOLD_CHARS] in line, line[-80:]
+    assert msg[:DAILY_NOTE_FOLD_CHARS + 1] not in line, (
+        "the note line carries more than the 1000-char slice, so this node has stopped "
+        "testing a fold: the cap in `app/discord_notify.py` is out of scope for #5250 and "
+        "must not have been widened")
+    # What sits below the cut is still cut — the `losses.jsonl` pointer of this body is at
+    # 1662 of 2186, so it cannot be on the line. That is the shared cap's business, not this
+    # item's, but it is the reason the ordering is load-bearing, so the node says so rather
+    # than letting a widened cap silently un-pin the four nodes above it.
+    assert "The bracket, both HEAD shas" not in line, (
+        "the note line is no longer truncated at 1000, so the ordering #5250 fixed would "
+        "stop being load-bearing without anything saying so")

@@ -3149,23 +3149,38 @@ def _research_untracked_loss_message(losses: list[dict]) -> str:
     alert: #4723's triage closed by naming a deleter that turned out to be a file which
     never existed in this repo (`scripts/obsidian_sync.py`), and a message that reads as
     a verdict is how a guess becomes the record.
+
+    Where the recovery pointer sits in the message is load-bearing as well, and is why it
+    now comes FIRST, above the per-note blocks rather than after them. The only route on
+    which a person ever reads this alert is
+    `app/discord_notify._survive_the_dropped_alert`, which writes the body to today's
+    daily note as `message[:1000]` (`app/discord_notify.py:459`). Measured on the real
+    2026-12-12 payload, a one-note fire is 2181 chars with the literal command at offset
+    1182 and its addressee at 1377 — both past the fold, so the line a human reads carried
+    neither, which is what the three untracked-loss lines in `memory/2026-12-12.md` show.
+    The blocks and the `losses.jsonl` pointer stay below it: they are the evidence, and the
+    reader can only use it after being told a copy exists and who may run the restore.
+    #5250.
     """
     plural = len(losses) > 1
     head = (f"{len(losses)} research notes deleted from the vault with no git trace"
             if plural else
             "Research note deleted from the vault with no git trace")
+    # First, on purpose: see the docstring. `app/discord_notify.py` folds the body at
+    # 1000 chars, so anything placed after the per-note blocks is not on the page.
+    recoverable = (
+        "Each is recoverable: the copy taken when its topic settled is in "
+        "`~/lloyd-data/research-note-snapshots/`, so run "
+        "`python -m app.research_store recover <artifact_path>` for a path listed below "
+        "first — it refuses when the note is on disk again and says so when no copy "
+        "was ever taken. Restoring it is an act for the person reading this, not for an "
+        "automated lane: the write lands in the vault working tree, which #4723 and "
+        "#4860 reserve to a person, and `recover` refuses a caller whose session class "
+        "is unattended (#5197). A lane that received this alert reports the loss; it "
+        "does not restore.")
     body = "\n\n".join(_research_untracked_loss_block(l) for l in losses)
     return (
-        f"{head}\n\n{body}\n\n"
-        f"Each is recoverable: the copy taken when its topic settled is in "
-        f"`~/lloyd-data/research-note-snapshots/`, so run "
-        f"`python -m app.research_store recover <artifact_path>` for the path above "
-        f"first — it refuses when the note is on disk again and says so when no copy "
-        f"was ever taken. Restoring it is an act for the person reading this, not for an "
-        f"automated lane: the write lands in the vault working tree, which #4723 and "
-        f"#4860 reserve to a person, and `recover` refuses a caller whose session class "
-        f"is unattended (#5197). A lane that received this alert reports the loss; it "
-        f"does not restore.\n\n"
+        f"{head}\n\n{recoverable}\n\n{body}\n\n"
         f"The bracket, both HEAD shas and the sync state at each end are recorded in "
         f"`~/lloyd-data/research-untracked-probe/losses.jsonl`, and the samples either "
         f"side of it in `samples.jsonl` there.\n\n"
