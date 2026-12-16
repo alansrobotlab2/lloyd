@@ -455,10 +455,11 @@ def select_candidates(
     min_score: float = DEFAULT_MIN_SCORE,
     limit: int | None = None,
     cache: dict[str, dict] | None = None,
+    served: list[tuple[dict, str]] | None = None,
 ) -> tuple[list[dict], int, int]:
     """What this run may judge, and how much eligible work is left.
 
-    Three rules, all applied BEFORE the budget is spent, so that `--limit N` buys
+    Four rules, all applied BEFORE the budget is spent, so that `--limit N` buys
     N NEW judgments:
 
     - the score floor — `--min-score`, default 4.0;
@@ -466,6 +467,14 @@ def select_candidates(
       pairs, but `--from-candidates` loads a file written by an older run, and
       re-judging a stale pool is exactly how the budget goes back to being spent
       on `.md` twins.
+    - the stale-key reuse, `reusable_verdict`: a pair whose key has moved only
+      because a definition was reworded, and whose stored verdict is `related`
+      or `distinct`, is served here and never reaches the judge. It goes through
+      `cached_skipped`, so it neither charges the budget nor counts as backlog,
+      and the caller gets the record to append plus the miss class in `served`
+      (#5248). Screening it here rather than in the loop is what keeps the
+      budget promise: 922 such pairs on 2026-12-16 would otherwise have eaten
+      every slot of a `--limit` slice and the run would have judged nothing new.
     - the verdict cache, consulted *during* selection whenever a `limit` is set —
       `cache` is the loaded cache, or `None` for an empty one. It used to be
       consulted only inside the judgment loop, where a hit `continue`d while still
@@ -480,9 +489,18 @@ def select_candidates(
     queued. Each selected pair carries the `_cache_key` computed here, so the
     judgment loop never reads either definition a second time.
 
-    With no `limit` the cache is not consulted at all: there is no budget to
-    protect, and dropping cached pairs from an unlimited slice would silently
-    remove their verdicts from this run's proposal record.
+    A caller that passes a `served` list gets `(record, miss_reason)` appended
+    to it for every pair the stale-key rule served — the judgment record to
+    write and the `attribute_miss` class it would have been charged as. That
+    list, plus what the loop serves itself, is the run's
+    `reused_definition_changed` figure; nothing else counts it, so the number
+    cannot be double-counted or missed.
+
+    With no `limit` the cache is not consulted while selecting: there is no budget
+    to protect, and dropping cached pairs from an unlimited slice would silently
+    remove their verdicts from this run's proposal record. The stale-key reuse then
+    happens inside the judgment loop instead, which is why both paths call the one
+    predicate `reusable_verdict` rather than each carrying its own rule.
     """
     eligible = [c for c in candidates
                 if float(c.get("score", 0.0)) >= min_score
@@ -491,6 +509,8 @@ def select_candidates(
         return eligible, len(eligible), 0
 
     cache = cache or {}  # one path whether a cache was supplied or not
+    by_pair = verdicts_by_pair(cache)  # what a key miss is attributed and served against
+    served_out: list[tuple[dict, str]] = [] if served is None else served
     read_definition = _definition  # resolved per call, so a caller can stub it
     memo: dict[str, str] = {}
 
@@ -516,11 +536,24 @@ def select_candidates(
         if len(selected) >= limit:
             break
         a, b = str(cand.get("a") or ""), str(cand.get("b") or "")
-        key = _cache_key(a, b, _def(a), _def(b))
+        da, db = _def(a), _def(b)
+        key = _cache_key(a, b, da, db)
         if key in cache or key in taken_keys:
             # `taken_keys` covers a pool that names the same pair twice, which is
             # likewise not new work (the 2026-09-08 pool has 0 such rows).
             cached_skipped += 1
+            continue
+        hash_a, hash_b = definition_hash(da), definition_hash(db)
+        prior = by_pair.get(frozenset((a, b)))
+        stale = reusable_verdict(prior, a, b, hash_a, hash_b)
+        if stale is not None:
+            # Served, not queued: an abstention verdict is already in hand, so
+            # the pair is neither budget nor backlog. Same one predicate the
+            # judgment loop applies, so the two cannot disagree about who is
+            # free (#5248).
+            cached_skipped += 1
+            served_out.append((served_record(cand, stale),
+                               attribute_miss(prior, a, b, hash_a, hash_b)))
             continue
         taken_keys.add(key)
         selected.append({**cand, "_cache_key": key})
@@ -543,7 +576,8 @@ def above_floor_remaining(above_floor_total: int | None, selected: int,
 
 def run_summary(newly_judged: int, from_cache: int, above_floor_total: int | None,
                 selected: int, min_score: float, cached_skipped: int = 0,
-                compact: dict | None = None) -> str:
+                compact: dict | None = None,
+                reused_definition_changed: int = 0) -> str:
     """One line: judged newly, judged free from cache, and eligible pairs left.
 
     Without the third number a run read as an unbounded backlog over a
@@ -555,11 +589,16 @@ def run_summary(newly_judged: int, from_cache: int, above_floor_total: int | Non
     subtracts them. `compact` is `compact_verdict_cache`'s result, so the
     store's real size is on the same line as the cache hit rate it explains
     (#746); `None` on a replay, which judges nothing and compacts nothing.
+    `reused_definition_changed` is the part of `from_cache` that was served from
+    a record whose definition has since moved (#5248) — the recall this run bought
+    with, and the figure the weekly report is judged on. It is printed at zero too:
+    a number that vanishes when it is zero cannot be told from a missing feature.
     """
     remaining = above_floor_remaining(above_floor_total, selected, cached_skipped)
     line = (f"[summary] newly_judged={newly_judged} from_cache={from_cache} "
             f"above_floor_remaining={'unknown' if remaining is None else remaining} "
-            f"(min_score={min_score})")
+            f"(min_score={min_score}) "
+            f"reused_definition_changed={reused_definition_changed}")
     if compact is not None:
         line += f" compact: kept {compact['kept']} dropped {compact['dropped']}"
     return line
@@ -684,6 +723,115 @@ def attribute_miss(prior: dict | None, a: str, b: str, hash_a: str, hash_b: str)
     if len(changed) == 2:
         return "both_changed"
     return "a_changed" if changed == [a] else "b_changed"
+
+
+#: The two verdicts that may be served from a record whose definition has since
+#: moved. Measured over the 922 definition-churn misses of the 2026-12-16 run:
+#: the stored verdict was `related` 621 times, `distinct` 223 and `same` 78 — and
+#: only `same` can ever reach a proposal row, so re-judging the other 844 bought
+#: a rewording and nothing else (84 % of that run's 1,113 calls, #5248).
+REUSABLE_VERDICTS = frozenset({"related", "distinct"})
+
+
+def reusable_verdict(prior: dict | None, a: str, b: str,
+                     hash_a: str, hash_b: str) -> dict | None:
+    """The prior record a key miss may be served from without an LLM call.
+
+    Three conditions, all required:
+
+    - The pair holds a prior verdict and it is one of `REUSABLE_VERDICTS`. A
+      stored `same` is NEVER served: it is the only verdict that can produce a
+      merge, so a definition that moved under it goes back to the judge queue —
+      that re-examination is the thing #728's key existed to buy, and it is the
+      78 of 922 this change deliberately still pays for.
+    - The record carries both definition hashes. A pre-#728 record carries
+      none, and with no hashes there is no evidence the definition did NOT move.
+    - A hash actually differs. Under identical hashes a differing key cannot
+      happen for a real pair (the key hashes the same canonical text); when the
+      hashes agree the pair is an ordinary cache hit, not a reuse, and must not
+      be counted as one.
+
+    Returns the record to serve, or None when the pair must be judged.
+    """
+    if prior is None:
+        return None
+    if str(prior.get("verdict") or "") not in REUSABLE_VERDICTS:
+        return None
+    prior_hashes = {prior.get("a"): prior.get("def_a"), prior.get("b"): prior.get("def_b")}
+    if not (prior_hashes.get(a) and prior_hashes.get(b)):
+        return None
+    if prior_hashes[a] == hash_a and prior_hashes[b] == hash_b:
+        return None
+    return prior
+
+
+def served_record(pair: dict, prior: dict) -> dict:
+    """The judgment record for a pair served from a stale-key verdict.
+
+    Shaped like the record an ordinary cache hit writes (`cached: True`) plus
+    `reused_definition_changed: True`, so the two kinds of free verdict stay
+    tellable apart in the same file. The stored `key` is dropped — it is the key
+    that no longer matches, which is the whole reason this is a reuse.
+    """
+    rec = {**pair, **{k: v for k, v in prior.items() if k != "key"},
+           "cached": True, "reused_definition_changed": True}
+    rec.pop("_cache_key", None)
+    return rec
+
+
+def definition_churn_report(candidates: list[dict], cache: dict[str, dict],
+                            min_score: float = DEFAULT_MIN_SCORE) -> dict:
+    """Offline: of the pairs at or above the floor, what would a run pay for?
+
+    The pair-level split comes from `attribute_miss` over REAL definition
+    hashes. `attribute_miss` tests `prior_hashes[name] != now`, so handing it
+    empty strings makes `a_changed` and `b_changed` unreachable and the split
+    collapses into `both_changed` — which is how the block published on
+    2026-12-16 came to quote a split it could not print (#5248).
+
+    `judge` is what costs a call; `reused` is what `reusable_verdict` serves
+    instead. Nothing here calls the judge, and nothing reads the live cache
+    unless handed it: point `cache` at the run's pre-compaction `.bak` and the
+    reading outlives the run that consumed it.
+    """
+    by_pair = verdicts_by_pair(cache)
+    judge: Counter[str] = Counter()
+    reused: Counter[str] = Counter()
+    head = hits = artifacts = 0
+    for cand in candidates:
+        a, b = str(cand.get("a") or ""), str(cand.get("b") or "")
+        if float(cand.get("score", 0.0)) < min_score:
+            continue
+        head += 1
+        if is_artifact_pair(a, b):
+            # The same filter selection applies, so this report says what a run
+            # would actually be charged, not what the pool nominally contains.
+            artifacts += 1
+            continue
+        da, db = _definition(a), _definition(b)
+        hash_a, hash_b = definition_hash(da), definition_hash(db)
+        if _cache_key(a, b, da, db) in cache:
+            hits += 1
+            continue
+        prior = by_pair.get(frozenset((a, b)))
+        reason = attribute_miss(prior, a, b, hash_a, hash_b)
+        target = reused if reusable_verdict(prior, a, b, hash_a, hash_b) else judge
+        target[reason] += 1
+    return {"head": head, "artifacts": artifacts, "cache_hit": hits,
+            "judge": dict(judge), "reused": dict(reused),
+            "judge_total": sum(judge.values()), "reused_total": sum(reused.values())}
+
+
+def report_definition_churn(candidates: list[dict], cache: dict[str, dict],
+                            cache_path: Path, min_score: float) -> dict:
+    """Print `definition_churn_report` over one named cache file. See it there."""
+    r = definition_churn_report(candidates, cache, min_score)
+    print(f"[miss-report] {cache_path}: {len(cache)} verdict records")
+    print(f"[miss-report] {r['head']} candidates at or above min_score={min_score} "
+          f"({r['artifacts']} artifact-named, not judged); {r['cache_hit']} exact-key hits")
+    print(f"[miss-report] would judge {r['judge_total']}: {r['judge']}")
+    print(f"[miss-report] reused across a definition change {r['reused_total']}: {r['reused']}")
+    return r
 
 
 def load_verdict_cache(path: Path = VERDICT_CACHE) -> dict[str, dict]:
@@ -1731,11 +1879,37 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--min-score", type=float, default=DEFAULT_MIN_SCORE,
                    help=f"candidate score floor for selection "
                         f"(default {DEFAULT_MIN_SCORE}; 0 reopens the tail)")
+    p.add_argument("--miss-report", action="store_true",
+                   help="Offline only: read the candidate file and the verdict cache, "
+                        "print what a run would pay for and what it would serve, and "
+                        "stop. Calls no judge and writes nothing (the #67 budget check).")
+    p.add_argument("--cache-snapshot", type=Path, default=None,
+                   help="Verdict-cache file for --miss-report: name the run's "
+                        "pre-compaction `<name>.<stamp>.bak` so the reading survives "
+                        "the run that consumed the live cache (default: the live cache).")
     return p
 
 
 def main() -> int:
     args = build_arg_parser().parse_args()
+
+    # The offline churn reading, answered before anything is loaded or written:
+    # it is the check a weekly run does AFTER judging, against the backup that
+    # run's own compaction left behind. The block published on 2026-12-16 read
+    # the live cache instead, so every reading after a run was zero (#5248).
+    if args.miss_report:
+        pool_path = args.from_candidates or CANDIDATE_LOG
+        if not pool_path.exists():
+            print(f"[miss-report] no candidate file at {pool_path}: run --skip-judge "
+                  f"first, or pass --from-candidates")
+            return 1
+        cache_path = args.cache_snapshot or VERDICT_CACHE
+        pool = [json.loads(line)
+                for line in pool_path.read_text(encoding="utf-8").splitlines()
+                if line.strip()]
+        report_definition_churn(pool, load_verdict_cache(cache_path), cache_path,
+                                args.min_score)
+        return 0
 
     # --replay short-circuit handled below by setting judgments from file
     # and skipping candidate gen + LLM calls.
@@ -1761,6 +1935,15 @@ def main() -> int:
     # selection and the judgment loop read the same snapshot.
     cached_skipped = 0
     cache: dict[str, dict] | None = None
+    # #5248: what the stale-key rule served instead of spending a call. Selection
+    # and the loop both fill these through `reusable_verdict`/`served_record`, so
+    # one pair can only ever be counted once: selection hands a served pair to
+    # `selection_served` and never puts it in `candidates`, so the loop cannot
+    # also serve it.
+    selection_served: list[tuple[dict, str]] = []
+    loop_served = 0
+    reuse_reasons: Counter[str] = Counter()
+    reused_total = 0
 
     if args.replay:
         judgments = []
@@ -1787,7 +1970,7 @@ def main() -> int:
         if args.limit:
             cache = load_verdict_cache()
         candidates, above_floor_total, cached_skipped = select_candidates(
-            pool, args.min_score, args.limit, cache)
+            pool, args.min_score, args.limit, cache, served=selection_served)
         report_selection(above_floor_total, len(candidates), cached_skipped,
                          args.limit, args.min_score)
     else:
@@ -1810,7 +1993,7 @@ def main() -> int:
         if args.limit:
             cache = load_verdict_cache()
         candidates, above_floor_total, cached_skipped = select_candidates(
-            candidates, args.min_score, args.limit, cache)
+            candidates, args.min_score, args.limit, cache, served=selection_served)
         report_selection(above_floor_total, len(candidates), cached_skipped,
                          args.limit, args.min_score)
 
@@ -1823,6 +2006,12 @@ def main() -> int:
         if cache is None:
             cache = load_verdict_cache()
         miss_reasons = Counter()
+        # Selection's served pairs ride into the judgment record here, and are
+        # counted in the same classes the miss report uses — the point of the
+        # reuse line is that a class shows up there instead of in `miss_reasons`.
+        for rec, reason in selection_served:
+            reuse_reasons[reason] += 1
+            judgments.append(rec)
         by_pair = verdicts_by_pair(cache)
         for i, pair in enumerate(candidates, 1):
             t0 = time.perf_counter()
@@ -1845,8 +2034,19 @@ def main() -> int:
                 # definitions themselves (memoised, so this is not a re-read).
                 da, db = _definition(pair["a"]), _definition(pair["b"])
             hash_a, hash_b = definition_hash(da), definition_hash(db)
-            miss_reasons[attribute_miss(by_pair.get(frozenset((pair["a"], pair["b"]))),
-                                        pair["a"], pair["b"], hash_a, hash_b)] += 1
+            prior = by_pair.get(frozenset((pair["a"], pair["b"])))
+            miss_reason = attribute_miss(prior, pair["a"], pair["b"], hash_a, hash_b)
+            stale = reusable_verdict(prior, pair["a"], pair["b"], hash_a, hash_b)
+            if stale is not None:
+                # Only reachable for a pair selection did not screen — no
+                # `--limit`, so the cache was never consulted while selecting.
+                # Same predicate, so the two cannot disagree about who is free.
+                reuse_reasons[miss_reason] += 1
+                loop_served += 1
+                judgments.append(served_record(pair, stale))
+                verdict_counts[stale.get("verdict", "?")] += 1
+                continue
+            miss_reasons[miss_reason] += 1
             j = judge_pair(pair, args.endpoint, args.model, args.timeout)
             dt_ms = (time.perf_counter() - t0) * 1000
             if j is None or "error" in j:
@@ -1891,6 +2091,8 @@ def main() -> int:
             judgments.append(record)
             newly_judged += 1
 
+        reused_total = len(selection_served) + loop_served
+
         # Append, not truncate (#3122): the skill's recipe runs two judging
         # invocations of one date (SKILL.md §Scheduling posture steps 1 and 3)
         # and "w" made the second erase the first's rows — 594 pairs judged on
@@ -1902,10 +2104,19 @@ def main() -> int:
                 f.write(json.dumps(r) + "\n")
         print(f"\n[info] judgments → {JUDGMENT_LOG}")
         print(f"[info] elapsed: {time.perf_counter() - t_start:.1f}s")
-        print(f"[info] verdicts: {dict(verdict_counts)}  ({cache_hits} from cache)")
+        print(f"[info] verdicts: {dict(verdict_counts)}  "
+              f"({cache_hits + loop_served} from cache)")
         # A miss on a pair judged before is the cache decaying, and the report
         # says on which side the definition moved (#728).
         print(f"[info] cache misses by reason: {dict(miss_reasons)}")
+        if reused_total:
+            # The churn this run did NOT pay an LLM call for, in the same four
+            # classes as the line above it: a class landing here rather than
+            # there is the whole effect of the change (#5248). Silent at zero so
+            # that a line's absence means "nothing was reused", the same reason
+            # the guard-downgrade and review-flag blocks below are silent.
+            print(f"[info] reused across a definition change by reason: "
+                  f"{dict(reuse_reasons)} ({reused_total} pairs)")
         # After the appends, outside the loader: one row per pair from here on.
         compact = compact_verdict_cache()
         if compact["backup"] is not None:
@@ -2051,13 +2262,16 @@ def main() -> int:
     # hit inside the loop — and the split beside it is what shows the budget went
     # to new work instead of to pairs already judged.
     remaining = above_floor_remaining(above_floor_total, len(candidates), cached_skipped)
-    print(f"[info] run: judged={newly_judged} cached={cache_hits + cached_skipped} "
-          f"({cached_skipped} skipped while filling the slice, {cache_hits} served "
+    print(f"[info] run: judged={newly_judged} "
+          f"cached={cache_hits + cached_skipped + loop_served} "
+          f"({cached_skipped} skipped while filling the slice, "
+          f"{cache_hits + loop_served} served "
           f"in-loop) remaining-above-floor="
           f"{'unknown' if remaining is None else remaining}")
-    print(run_summary(newly_judged, cache_hits + cached_skipped, above_floor_total,
+    print(run_summary(newly_judged, cache_hits + cached_skipped + loop_served,
+                      above_floor_total,
                       len(candidates), args.min_score, cached_skipped,
-                      compact=compact))
+                      compact=compact, reused_definition_changed=reused_total))
     return 0
 
 

@@ -25,6 +25,7 @@ loader, not through a mock of either.
 """
 from __future__ import annotations
 
+import ast
 import importlib.util
 import inspect
 import json
@@ -621,11 +622,14 @@ QWEN_PAIR = {"qwen3-tts-voice", "qwen3-tts-voice cloning"}
 
 
 def _drive_main(tmp_path, monkeypatch, argv, confidence=0.93,
-                entities=None, neighbors=None, written=None, definition=None):
+                entities=None, neighbors=None, written=None, definition=None,
+                cache=None):
     """Run the real main() against tmp_path. Returns the pairs it judged.
 
     `written` collects the verdict records main would have appended;
-    `definition` stands in for the facts-tree definition lookup."""
+    `definition` stands in for the facts-tree definition lookup; `cache` is the
+    verdict cache the run loads, so a test can hand main records keyed on
+    definitions it no longer has (#5248)."""
     monkeypatch.setattr(ser, "PIPELINE_ROOT", tmp_path)
     monkeypatch.setattr(ser, "CANDIDATE_LOG", tmp_path / "semantic-entity-candidates-2099-01-01.jsonl")
     monkeypatch.setattr(ser, "JUDGMENT_LOG", tmp_path / "judgments.jsonl")
@@ -644,7 +648,7 @@ def _drive_main(tmp_path, monkeypatch, argv, confidence=0.93,
     # which keeps the run off the live database entirely.
     monkeypatch.setattr(ser, "get_store", lambda: None, raising=False)
     monkeypatch.setattr(ser, "count_facts", lambda entity: 0)
-    monkeypatch.setattr(ser, "load_verdict_cache", lambda *a, **k: {})
+    monkeypatch.setattr(ser, "load_verdict_cache", lambda *a, **k: dict(cache or {}))
     monkeypatch.setattr(ser, "append_verdict",
                         lambda rec, *a, **k: None if written is None else written.append(rec))
     monkeypatch.setattr(ser, "_definition", definition or (lambda entity: "a definition"))
@@ -3353,3 +3357,280 @@ def test_the_sweep_plan_line_omits_a_labelled_row_the_loader_still_returns(tmp_p
     assert "0 pairs awaiting review, 0 never evaluated, 1 row(s) not shown" in printed, (
         "a fully-labelled record printed the silent line, hiding that 1 row exists\n"
         + printed)
+
+
+# ---------------------------------------------------------------------------
+# #5248: an abstention verdict survives the nightly rewrite of its definition
+#
+# The weekly #67 run spent 1,113 LLM calls on 2026-12-16, and `attribute_miss`
+# attributed 922 of them (84 %) to a definition line that only moved wording.
+# Of those 922 the stored verdict was `related` 621 / `distinct` 223 / `same` 78
+# — and only `same` can ever become a proposal row, so 844 of the re-judges
+# bought a rewording and nothing else. The fix serves the two abstentions from
+# the stale-key record and keeps sending a stale `same` back to the judge,
+# because `same` is the verdict #728's key existed to re-examine.
+# ---------------------------------------------------------------------------
+
+STALE_DEF = "the definition this verdict was judged under last week"
+NEW_DEF = "what the nightly extractor rewrote that definition into"
+
+
+def _stale_record(a: str, b: str, verdict: str, *, da: str = STALE_DEF,
+                  db: str = STALE_DEF, confidence: float = 0.99) -> dict:
+    """A verdict record as written under definitions `da`/`db` (the OLD text).
+
+    Shaped like a real cache row: `key` from `_cache_key`, and both sides'
+    definition hashes, which is what lets a later run say the definition moved.
+    """
+    return {"key": ser._cache_key(a, b, da, db), "a": a, "b": b,
+            "def_a": ser.definition_hash(da), "def_b": ser.definition_hash(db),
+            "judged_at": "2026-12-09T04:00:00+00:00", "verdict": verdict,
+            "confidence": confidence, "reason": "judged last week"}
+
+
+INTEL, INTEL_V = "intel-pipeline-config", "intel-agent-pipeline-config"
+QWEN, QWEN_V = "qwen3-tts-voice", "qwen3-tts-voice cloning"
+
+
+def _no_live_compaction(monkeypatch):
+    """Keep a driven run off the LIVE verdict cache and its `.bak` rotation.
+
+    `main` calls `compact_verdict_cache()` with no argument, and the default is
+    bound at def time to the real VERDICT_CACHE, so an unpatched driven run
+    rewrites the live store and rotates its backups. Not what these tests are
+    measuring, and it would prune the snapshot the skill's re-measure block
+    reads.
+    """
+    monkeypatch.setattr(ser, "compact_verdict_cache",
+                        lambda *a, **k: {"kept": 0, "dropped": 0, "backup": None})
+
+
+def test_a_stale_related_or_distinct_verdict_is_served_without_a_judge_call(
+        tmp_path, monkeypatch, capsys):
+    """#5248 clause 1 + 2: an abstention verdict is reused across a reword.
+
+    Both pairs above the --min-score floor hold a prior verdict whose stored
+    definition hash differs from the current one. Neither verdict can produce a
+    proposal row, so the run must serve them and spend no call, and it must say
+    how many it served on both the record and the summary line.
+    """
+    _no_live_compaction(monkeypatch)
+    recs = [_stale_record(INTEL, INTEL_V, "related"),
+            _stale_record(QWEN, QWEN_V, "distinct")]
+    judged = _drive_main(tmp_path, monkeypatch,
+                         ["--limit", "10", "--min-score", "3.0"],
+                         cache={r["key"]: r for r in recs},
+                         definition=lambda entity: NEW_DEF)
+    assert judged == [], "a related/distinct pair was re-judged after a reword"
+
+    out = capsys.readouterr().out
+    summary = [l for l in out.splitlines() if l.startswith("[summary]")]
+    assert len(summary) == 1, out
+    assert "newly_judged=0" in summary[0], summary[0]
+    assert "reused_definition_changed=2" in summary[0], summary[0]
+    # Both sides moved, so the reuse classes carry the same label `attribute_miss`
+    # gives them — reported as reused instead of as a miss to be paid for.
+    assert "reused across a definition change by reason: {'both_changed': 2}" in out, out
+
+    rows = [json.loads(l) for l in
+            (tmp_path / "judgments.jsonl").read_text(encoding="utf-8").splitlines() if l.strip()]
+    assert len(rows) == 2, rows
+    assert all(r["reused_definition_changed"] is True for r in rows), rows
+    assert all(r["cached"] is True for r in rows), rows
+    assert all(r["verdict"] in ("related", "distinct") for r in rows), rows
+
+
+def test_a_served_verdict_is_counted_by_which_side_of_the_pair_moved(
+        tmp_path, monkeypatch, capsys):
+    """#5248 clause 2: the count is the four-way split, not a lump.
+
+    One record is stored with side A's hash already equal to the current
+    definition and only side B's moved, so the reuse line must say `b_changed`
+    for that pair — the same attribution `attribute_miss` gives a re-judged
+    miss, from the same real hashes.
+    """
+    _no_live_compaction(monkeypatch)
+    recs = [_stale_record(INTEL, INTEL_V, "related", da=NEW_DEF, db=STALE_DEF),
+            _stale_record(QWEN, QWEN_V, "related")]
+    judged = _drive_main(tmp_path, monkeypatch,
+                         ["--limit", "10", "--min-score", "3.0"],
+                         cache={r["key"]: r for r in recs},
+                         definition=lambda entity: NEW_DEF)
+    assert judged == []
+    out = capsys.readouterr().out
+    m = re.search(r"reused across a definition change by reason: (\{[^}]*\})", out)
+    assert m, out
+    counts = ast.literal_eval(m.group(1))
+    # Which of `a_changed`/`b_changed` the one-sided pair gets depends on which
+    # name candidate generation puts in the row's `a` slot (`intel-agent-
+    # pipeline-config` sorts first), so the label is asserted as one-sided rather
+    # than by name. What cannot pass this test is `{'both_changed': 2}` — the
+    # shape every class collapses into when the hashes handed to `attribute_miss`
+    # are not the real ones, which is the defect this clause is about.
+    assert counts.get("both_changed") == 1, counts
+    assert set(counts) in ({"both_changed", "a_changed"}, {"both_changed", "b_changed"}), counts
+    assert sum(counts.values()) == 2, counts
+    assert "reused_definition_changed=2" in out, out
+
+
+def test_a_stale_same_verdict_goes_back_to_the_judge_queue(
+        tmp_path, monkeypatch, capsys):
+    """#5248 clause 3: `same` is never served across a definition change.
+
+    The stored `same` here is at confidence 0.99 — well over the merge threshold
+    — so if it were served the run would emit a merge proposal for a verdict that
+    predates a substantive rewrite of the definition it was judged under. The
+    fresh judgment answers 0.93, so the proposal row's confidence identifies
+    which judging produced it. A pre-#728 record with no hashes is judged too:
+    with no hashes there is no evidence the definition did NOT move.
+    """
+    _no_live_compaction(monkeypatch)
+    stale_same = _stale_record(INTEL, INTEL_V, "same", confidence=0.99)
+    legacy = {"key": "raw-text-key-from-before-728", "a": QWEN, "b": QWEN_V,
+              "judged_at": "2026-09-01T04:00:00+00:00", "verdict": "distinct",
+              "confidence": 0.9, "reason": "no definition hashes on this row"}
+    judged = _drive_main(tmp_path, monkeypatch,
+                         ["--limit", "10", "--min-score", "3.0"],
+                         cache={stale_same["key"]: stale_same, legacy["key"]: legacy},
+                         definition=lambda entity: NEW_DEF, confidence=0.93)
+    assert judged == [INTEL_PAIR, QWEN_PAIR], \
+        "a stale `same` and a hash-less record were both served instead of re-judged"
+
+    out = capsys.readouterr().out
+    assert "reused_definition_changed=0" in out, out
+    assert "cache misses by reason:" in out, out
+    proposals = [json.loads(l) for l in
+                 (tmp_path / "semantic-proposals-2099-01-01.jsonl").read_text().splitlines()
+                 if l.strip()]
+    intel = [p for p in proposals if p["canonical"] == "intel-pipeline-config"]
+    assert intel, proposals
+    assert all(p["confidence"] == 0.93 for p in intel), \
+        "the proposal row carries the stale 0.99 verdict, not the fresh judgment"
+    assert not any("reused_definition_changed" in p for p in proposals), proposals
+
+
+def test_an_exact_key_hit_is_still_served_and_is_not_counted_as_a_reuse(
+        tmp_path, monkeypatch, capsys):
+    """#5248 clause 1 must not cost the #728 hit path anything.
+
+    The definitions are unchanged, so the key matches and the pair is served as
+    it has been since #728: no call, and `reused_definition_changed=0` — the new
+    field counts only verdicts served across a definition change.
+    """
+    _no_live_compaction(monkeypatch)
+    rec = _stale_record(INTEL, INTEL_V, "related", da=NEW_DEF, db=NEW_DEF)
+    judged = _drive_main(tmp_path, monkeypatch, ["--limit", "10", "--min-score", "3.0"],
+                         cache={rec["key"]: rec}, definition=lambda entity: NEW_DEF)
+    # Only the cached pair is free; the other pair above the floor was never
+    # judged and is still paid for, so the hit path costs nothing new.
+    assert judged == [QWEN_PAIR]
+    out = capsys.readouterr().out
+    assert "reused_definition_changed=0" in out, out
+    assert "newly_judged=1" in out, out
+    assert "from_cache=1" in out, out
+
+
+def test_the_miss_report_reads_a_named_cache_snapshot(tmp_path, monkeypatch, capsys):
+    """#5248 clause 4: the churn reading survives the run that consumed it.
+
+    The published re-measure block read the LIVE cache, so every re-run after a
+    run printed zero, and it passed `''` for both hashes, which makes
+    `a_changed`/`b_changed` unreachable in `attribute_miss` — its only reachable
+    labels were `new_pair`, `pre_728_record` and `both_changed`. Here the report
+    is pointed at a named `.bak` snapshot while a deliberately different cache
+    stands at the live path, and the split comes from real hashes, so a
+    one-sided move is labelled as one.
+    """
+    monkeypatch.setattr(ser, "PIPELINE_ROOT", tmp_path)
+    monkeypatch.setattr(ser, "VERDICT_CACHE", tmp_path / "live-cache.jsonl")
+    monkeypatch.setattr(ser, "_definition", lambda entity: NEW_DEF)
+    monkeypatch.setattr(ser, "judge_pair",
+                        lambda *a, **k: (_ for _ in ()).throw(
+                            AssertionError("the miss report must not call the judge")))
+
+    snap = tmp_path / "semantic-verdicts-pairs.jsonl.20261216T112727Z.bak"
+    recs = [_stale_record(INTEL, INTEL_V, "related", da=NEW_DEF, db=STALE_DEF),
+            _stale_record(QWEN, QWEN_V, "same")]
+    snap.write_text("".join(json.dumps(r) + "\n" for r in recs), encoding="utf-8")
+    # The live cache holds an exact-key hit for BOTH of those pairs: a report
+    # that read it would print `would judge 0` with no reuse at all, which is
+    # exactly how the shipped block came back empty after every run.
+    live = [_stale_record(INTEL, INTEL_V, "related", da=NEW_DEF, db=NEW_DEF),
+            _stale_record(QWEN, QWEN_V, "same", da=NEW_DEF, db=NEW_DEF)]
+    (tmp_path / "live-cache.jsonl").write_text(
+        "".join(json.dumps(r) + "\n" for r in live), encoding="utf-8")
+
+    pool = tmp_path / "candidates.jsonl"
+    pool.write_text("".join(json.dumps({"a": a, "b": b, "score": s}) + "\n"
+                            for a, b, s in [(INTEL, INTEL_V, 5.2), (QWEN, QWEN_V, 3.25),
+                                            ("kg-store", "kg-store-replica", 4.1),
+                                            ("knowledge-library", "knowledge-library.md", 5.2)]),
+                    encoding="utf-8")
+
+    argv = ["semantic-entity-resolution.py", "--miss-report",
+            "--from-candidates", str(pool),
+            "--cache-snapshot", str(snap), "--min-score", "3.0"]
+    monkeypatch.setattr(sys, "argv", argv)
+    assert ser.main() == 0
+    out = capsys.readouterr().out
+    # Four-way labels from real hashes: the snapshot's `same` pair moved on both
+    # sides and must still be paid for, the never-judged pair is a `new_pair`, and
+    # only one side of the `related` pair moved.
+    assert "would judge 2: {'both_changed': 1, 'new_pair': 1}" in out, out
+    assert "reused across a definition change 1: {'b_changed': 1}" in out, out
+    assert "1 artifact-named" in out, out
+    assert "4 candidates at or above min_score=3.0" in out, out
+
+
+def test_the_published_re_measure_block_is_the_snapshot_form(capsys):
+    """#5248 clause 5: the block the weekly run copies must actually measure.
+
+    The block that shipped on 2026-12-16 read the live cache and passed `''` for
+    both hashes, so after a run it printed zero and it could never print the
+    `a_changed`/`b_changed` split quoted beneath it. Both defects are pinned
+    shut: the block names the snapshot flag, and the broken call shape is gone.
+    """
+    history = VAULT_SKILL.parent / "measured-history.md"
+    assert history.exists(), f"{history} is absent; clause 5 is a claim about that file"
+    text = history.read_text(encoding="utf-8")
+    assert "--miss-report" in text, "the block is not the offline miss report any more"
+    assert "--cache-snapshot" in text, "the block does not read a named cache snapshot"
+    assert "attribute_miss" not in text, (
+        "the block still calls attribute_miss by hand: passing it empty hashes is "
+        "what made the four-way split unreachable")
+    # The quoted expected output is the report's own `[miss-report]` lines, and it
+    # has to be the figure the fix produces — the shipped block quoted
+    # `1093 need judging`, which is the number the fix exists to stop.
+    marker = text.find("Expected output")
+    assert marker != -1, "the block quotes no expected output"
+    quoted = [l.strip() for l in text[marker:].splitlines()
+              if l.strip().startswith("[miss-report]")]
+    assert len(quoted) >= 3, f"expected-output quote is {quoted!r}"
+    assert any("would judge" in l for l in quoted), quoted
+    assert any("reused across a definition change" in l for l in quoted), quoted
+    assert not any("need judging" in l for l in quoted), quoted
+
+
+def test_an_unbounded_slice_serves_the_same_pairs_from_the_judgment_loop(
+        tmp_path, monkeypatch, capsys):
+    """#5248 clause 1, other edge: the loop, not selection, applies the rule too.
+
+    Without `--limit` there is no budget to protect, so `select_candidates` does
+    not consult the cache at all and every eligible pair reaches the loop. The
+    reuse must happen there rather than turn into 1,113 calls, which is why both
+    call sites read the one predicate instead of each holding its own rule.
+    """
+    _no_live_compaction(monkeypatch)
+    recs = [_stale_record(INTEL, INTEL_V, "related"),
+            _stale_record(QWEN, QWEN_V, "distinct")]
+    judged = _drive_main(tmp_path, monkeypatch, ["--min-score", "3.0"],
+                         cache={r["key"]: r for r in recs},
+                         definition=lambda entity: NEW_DEF)
+    assert judged == [], "an unbounded slice re-judged pairs it already held"
+    out = capsys.readouterr().out
+    assert "reused_definition_changed=2" in out, out
+    assert "newly_judged=0" in out, out
+    assert "from_cache=2" in out, out
+    rows = [json.loads(l) for l in
+            (tmp_path / "judgments.jsonl").read_text(encoding="utf-8").splitlines() if l.strip()]
+    assert len(rows) == 2 and all(r.get("reused_definition_changed") is True for r in rows), rows
