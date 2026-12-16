@@ -1174,6 +1174,33 @@ PATH_KNOWN_UNFIXED: set[str] = {
     "skills/retrieval-eval/gold-leakage-history.md::repo:tests/skill_lint.py",
     "skills/retrieval-eval/label-agreement-history.md::repo:app/backlog.py",
     "skills/system-health-check/check-components.md::repo:tests/test_system_health_check_skill_fleet.py",
+    # ── The one row #5245 carries, and the one polarity the fence cannot read ──────
+    # Every other row in this set is a CITATION: the document means the path to be
+    # there, and the debt is to put the file in the tree or move the sentence. This row
+    # is the opposite polarity — the name is the SUBJECT of a sentence that declares it
+    # absent. The bullet in `guardrails.md` beginning "A decline's reopen condition can
+    # name an instrument that has no address" (added 2026-12-16 by Config Application
+    # #40, on its own page) quotes a park's reopen condition needing "rule 3 of
+    # `scripts/validate_skills.py`" and answers it with "No such script exists or ever
+    # existed", the `find` over `~/lloyd` and `~/obsidian` and the
+    # `git -C ~/lloyd log --all --oneline -- '*validate_skills*'` that the bullet
+    # records as both empty — and this round re-ran the second one at base 33939a90 to
+    # the same empty result — plus the two neighbours that really are in that
+    # directory, `scripts/skill_lint.py` and `scripts/validate_skill_patch_queue.py`.
+    # It is that file's own 2026-12-05 bullet ("an instrument-absence claim is a guess
+    # at a filename") firing on the same class: a predicted instrument filename carried
+    # as if it had an address. Nothing in the corpus is sent to the name; the absence IS
+    # the entry's subject. A matcher that asks only "is the named path on disk" cannot
+    # read that polarity, which is why one unlabelled row reddened the three
+    # sole-violation nodes at base 33939a90 (#5245).
+    #
+    # The carry is conditional and `test_a_carried_phantom_name_row_is_still_a_phantom_name_row`
+    # re-measures the condition on every run: stop declaring the name absent and the
+    # sentence becomes an instruction, which is #85's defect and is not a ledger row.
+    # Correcting the sibling itself is a vault write outside this round's authorised
+    # paths, so the prose stays and the row carries it; when a vault round rewords the
+    # bullet, the row and that node retire together.
+    "skills/nightly-reflection-config/guardrails.md::repo:scripts/validate_skills.py",
 }
 
 
@@ -2220,12 +2247,14 @@ def test_the_gold_ledger_keys_still_spill_from_a_skill_body():
     rows onto the sibling that now also names the path — one string per row, every
     node green, and the body's own claim unexcused and ungraded. This node makes
     that move red without freezing the ledger's contents: the pre-#4977 rows are
-    exactly the ones labelled `<skill>/SKILL.md::`, and #4977 added exactly ten,
-    so a relabel shows up as 12 + 11 rather than 13 + 10. A row that retires for
-    real still retires normally — delete it, and the count floors move down here.
+    exactly the ones labelled `<skill>/SKILL.md::`, and the two floors are counted
+    apart, so a relabel shows up as 12 + 12 rather than 13 + 11. A row that retires
+    for real still retires normally — delete it, and the count floors move down here.
     #5115 took seven of the twenty body-labelled rows out on 2026-12-11 because
-    their cites had left the bodies, which is why this floor reads 13 and not 20;
-    the ten sibling rows are untouched, as none of the seven was a sibling row.
+    their cites had left the bodies, which is why this floor reads 13 and not 20.
+    The sibling floor is the ten #4977 brought in plus the one phantom-name row
+    #5245 carries, whose ledger comment is above; none of #5115's seven was a
+    sibling row, so the ten it left stand untouched.
     """
     from_body = {k for k in PATH_KNOWN_UNFIXED if k.split("::", 1)[0].endswith("/SKILL.md")}
     from_sibling = set(PATH_KNOWN_UNFIXED) - from_body
@@ -2234,9 +2263,10 @@ def test_the_gold_ledger_keys_still_spill_from_a_skill_body():
         "2026-12-07, 13 since #5115 retired seven whose cites left the bodies); a "
         "gold key re-pointed at a sibling stops excusing the claim in the body that "
         "is still graded")
-    assert len(from_sibling) == 10, (
-        f"{len(from_sibling)} sibling-labelled rows, and #4977 added exactly 10: a "
-        "sibling row that quietly became a body row is how a relabel hides")
+    assert len(from_sibling) == 11, (
+        f"{len(from_sibling)} sibling-labelled rows: 10 from #4977 plus the one "
+        "phantom-name row #5245 carries. A sibling row that quietly became a body "
+        "row is how a relabel hides")
     assert all(k.split("::", 1)[0].startswith("skills/") for k in PATH_KNOWN_UNFIXED), (
         "every ledger key is keyed by a skill doc; an autonomy row belongs in "
         "KNOWN_UNFIXED's shape, not here")
@@ -2285,7 +2315,7 @@ def test_a_retired_path_row_does_not_excuse_a_citation_that_is_gone():
     pinned is the same subtraction turned around over the whole ledger: #5115's open
     scope call, which first needs a ruling on who pays for a stale row nobody wrote.
     So the two nodes fix between them only this: the drift node pins `live ⊆ ledger`,
-    this file pins the ledger at 13 + 10 = 23 rows, and the fence measured 23 at this
+    this file pins the ledger at 13 + 11 = 24 rows, and the fence measured 24 at this
     commit — the third figure measured, not pinned, and the exact one the deferred
     node would turn into an assertion.
     """
@@ -2298,6 +2328,97 @@ def test_a_retired_path_row_does_not_excuse_a_citation_that_is_gone():
         "the fence produces these rows again — the cite is back in the doc, so carry "
         f"the row (the assertion above permits it) or correct the prose: "
         f"{sorted(_RETIRED_5115 & live)}")
+
+
+#: The ledger row #5245 carries, spelled out once so the node below and the ledger
+#: above cannot drift apart by one character.
+_PHANTOM_NAME_ROW = ("skills/nightly-reflection-config/guardrails.md"
+                     "::repo:scripts/validate_skills.py")
+
+#: The clause that turns a named path into the SUBJECT of a sentence rather than a
+#: citation for it, and the only thing keeping `_PHANTOM_NAME_ROW` a record instead of
+#: an instruction. Deliberately one clause long, case-insensitively, with the whitespace
+#: class there because the bullet hard-wraps mid-sentence and a markdown continuation
+#: line puts a newline plus indent inside the phrase. The width is the whole design:
+#: #1454 refused to exempt the arrow-corrected citation form for exactly this reason —
+#: "a doc that merely *looks* self-correcting would then carry a never-existing path
+#: into every run that reads it" — so a matcher keyed on the soft words a live
+#: instruction can also contain (`absent`, `does not exist`, `no longer`) would exempt
+#: the defect class this file exists to catch. `test_a_carried_phantom_name_row_is_still_a_phantom_name_row`
+#: holds a near-miss control on the other side of that line.
+_PHANTOM_NAME_ABSENCE = re.compile(
+    r"no\s+such\s+script\s+exists\s+or\s+ever\s+existed", re.IGNORECASE)
+
+
+def test_a_carried_phantom_name_row_is_still_a_phantom_name_row():
+    """The one ledger row whose path no commit of this checkout has ever held is carried
+    for exactly one reason, and this node re-measures that reason on every run.
+
+    `guardrails.md` names `scripts/validate_skills.py` inside the bullet that records
+    the name as a guess: the sentence beside it reads "No such script exists or ever
+    existed", with the `find` and the `git log --all -- '*validate_skills*'` that both
+    came back empty (`git -C ~/lloyd log --all --oneline -- '*validate_skills*'` printed
+    nothing at this item's base 33939a90) and the two neighbours that really are in that
+    directory. A fence
+    that asks only "is the named path on disk" cannot read that polarity, so the row
+    reddened the three sole-violation nodes at base 33939a90 (#5245) over a sentence
+    whose subject IS the absence.
+
+    Carrying it is legitimate only while the sentence keeps declaring the name absent.
+    A doc that names a script that is not there *without* saying so is the original
+    #85 defect — a run that finds the filename in its instructions, cannot open it,
+    and improvises — and no ledger should ever make that readable as fixed. Hence eight
+    assertions, each with its own way of failing. The row must be a checkout row and the
+    doc must still be in the scanned corpus, since a row keyed by a document that left
+    the corpus excuses nothing. The name must appear in exactly one bullet, because the
+    polarity check below is meaningless against an arbitrary one. The path must still be
+    absent from the checkout, because an allowance for a file that exists is how a
+    ledger starts lying about what is owed (#1899, applied to the ledger's own comment
+    by #2422). The bullet must still hold the absence declaration — edit that away and
+    the sentence is an instruction, the carry is void, and the node goes red until the
+    sibling is corrected — and that matcher must NOT fire on a near-miss sentence, or the
+    carry has silently widened into the exemption #1454 refused. And the fence must
+    still yield the row, so that a sibling reworded by a vault round cannot leave the
+    carry and this node standing as the silent rot #5115 removed from the other
+    direction.
+
+    Deliberately unmarked, like the drift node and the retired-row node it sits
+    beside: a `live_vault` mark here would pin nothing the gate can see.
+    """
+    tree, rel = _row_parts(_PHANTOM_NAME_ROW)
+    assert tree == "repo", f"{_PHANTOM_NAME_ROW} is no longer a checkout row"
+    label = _PHANTOM_NAME_ROW.split("::", 1)[0]
+    docs = dict(_doc_files())
+    assert label in docs, (
+        f"{label} has left the scanned corpus, so the row excuses nothing — delete "
+        "it and this node together")
+    body = docs[label].read_text(encoding="utf-8", errors="replace")
+    bullets = [b for b in re.split(r"(?m)^(?=- )", body) if rel in b]
+    assert len(bullets) == 1, (
+        f"{rel} is named by {len(bullets)} bullets in {label}; the polarity check "
+        "below is only meaningful against the single one that declares it absent")
+    assert not (ROOT / rel).exists(), (
+        f"{rel} is in the checkout, so the row excuses nothing and must be deleted")
+    assert _PHANTOM_NAME_ABSENCE.search(bullets[0]), (
+        f"{label} names {rel} without declaring it absent, which is an instruction to "
+        "run a file that is not there: correct the sibling, then delete the ledger row "
+        "and this node")
+    # The same matcher's other side. Every phrase below appears in a sentence that
+    # still SENDS a worker to the path — a correction, a rotation note, a stale-path
+    # warning — so any widening of `_PHANTOM_NAME_ABSENCE` towards the soft words
+    # reddens here before it can excuse a live instruction (#1454).
+    assert not _PHANTOM_NAME_ABSENCE.search(
+        f"`{rel}` is absent from this checkout, so point the doc at where it really "
+        "lives; the old path does not exist and no longer resolves"), (
+        "the polarity matcher grew to words a live citation can contain, so the carry "
+        "now excuses instructions, not just records")
+    assert _PHANTOM_NAME_ROW in PATH_KNOWN_UNFIXED, (
+        "the fence yields this row and nothing carries it, so the three "
+        "sole-violation nodes are red at a sentence that cannot be repaired by "
+        "putting a file in the tree")
+    assert _PHANTOM_NAME_ROW in set(_unresolved()), (
+        "the fence no longer yields this row, so the sibling has stopped naming the "
+        "path and the carry is stale — delete the row and this node")
 
 
 def test_no_dead_path_in_a_skill_sibling_goes_ungraded():
