@@ -920,96 +920,227 @@ def suffix_hold_rulings(memory_graph_dir: Path | None = None) -> dict[str, dict]
     return out
 
 
-def _suffix_cluster_records(memory_graph_dir: Path,
-                            today: dt.date | None = None) -> list[dict]:
-    """The plan-side population in full, before any human ruling is applied to it.
+def _suffix_plan_key(row: dict) -> str:
+    """The packet's join key for one plan row: `norm_key`, else canonical, else old."""
+    return str(row.get("norm_key") or row.get("canonical")
+               or row.get("old") or "").strip()
 
-    Split out of `suffix_review_packet` so ONE walk of the plans and apply reports can
-    feed both populations the packet now reports (waiting and held). The definition of
-    the population — and the two subtractions it carries — is documented once, on the
-    public `suffix_review_packet`; it is not restated here.
+
+def _suffix_gate_reasons(row: dict) -> dict[str, str]:
+    """One reason string per variant, flattened out of the plan's nested gate dict.
+
+    The plan nests a variant's reason at `gate[variant]["judges"][judge]["reason"]`
+    (measured on the live 2026-11-17 plans), one judge per cluster there, and
+    `gate[variant]["decision"]` is that judge's own verdict. Flattened because the
+    reviewer reads a sentence, not a dict.
     """
-    today = today or dt.date.today()
-    memory_graph_dir = Path(memory_graph_dir)
+    return {
+        str(name): "; ".join(
+            str(judge.get("reason") or "")
+            for judge in ((gate or {}).get("judges") or {}).values()
+            if judge.get("reason"))
+        for name, gate in (row.get("gate") or {}).items()}
 
-    dated = []
-    for path in sorted(memory_graph_dir.glob(MERGE_QUEUE_PLANS_GLOB)):
+
+def _suffix_dated_plans(memory_graph_dir: Path) -> dict[dt.date, list[Path]]:
+    """Every dated sweep plan file, grouped by the run DATE carried in its name.
+
+    Apply-marker plans are skipped exactly as `_plan_date` skips them, and an undated
+    name (`entity-merges-latest.jsonl`, a pointer a run may still be writing) is not a
+    document. ONE walk, read by the waiting population, the retracted population and
+    the packet's evidence date alike, so all three stand on the same files (#5255).
+    """
+    plans: dict[dt.date, list[Path]] = {}
+    for path in sorted(Path(memory_graph_dir).glob(MERGE_QUEUE_PLANS_GLOB)):
         if MERGE_QUEUE_APPLY_MARKER in path.name:
             continue
         date = _plan_date(path.name)
         if date is not None:
-            dated.append((date, path))
-    if not dated:
-        return []
-    newest = max(date for date, _ in dated)
+            plans.setdefault(date, []).append(path)
+    return plans
 
-    # Every plan file of that date, not just the last one. A sweep writes several
-    # plans per run date (measured 2026-11-17: three, at 160037Z/160053Z/160101Z) and
-    # the last can be a run that EXCLUDED the tier, which rewrites all 66 statuses to
-    # AMBIGUOUS while leaving the keys alone. `merge_queue_report` counts those keys as
-    # waiting anyway, so reading only the final file would print a queue of 24 and
-    # packet 0 clusters — the two surfaces have to be the same 24.
+
+def _suffix_safe_rows(plans: dict[dt.date, list[Path]],
+                      on_date: dt.date,
+                      already_merged: set[str]) -> dict[str, dict]:
+    """The tier's SAFE rows of ONE plan date, first-seen first, minus applied clusters.
+
+    Every plan file of that date, not just the last one. A sweep writes several plans
+    per run date (measured 2026-11-17: three, at 160037Z/160053Z/160101Z) and the last
+    can be a run that EXCLUDED the tier, which rewrites all 66 statuses to AMBIGUOUS
+    while leaving the keys alone. `merge_queue_report` counts those keys as waiting
+    anyway, so reading only the final file would print a queue of 24 and a packet of 0
+    clusters — the two surfaces have to be the same 24.
+    `already_merged` is the same set `merge_queue_report` subtracts, so the two surfaces
+    cannot disagree about who is waiting — and a row dropped here is a row an apply
+    report says is MERGED, never a row that merely aged out.
+    """
+    safe: dict[str, dict] = {}
+    for path in sorted(plans.get(on_date, [])):
+        for row in _jsonl_rows(path):
+            if row.get("tier") != SUFFIX_TIER or row.get("status") != "SAFE":
+                continue
+            key = _suffix_plan_key(row)
+            if key and key not in already_merged:
+                safe.setdefault(key, row)
+    return safe
+
+
+def _suffix_latest_verdict(plans: dict[dt.date, list[Path]],
+                           latest: dt.date,
+                           key: str) -> dict[str, Any]:
+    """What the plans of the NEWEST date say about one cluster key.
+
+    Reads only those plan files, and returns a witness of the reading rather than a
+    guess: the row's `status` and `decision`, the per-variant judge reasons, and the
+    NAMES OF THE FILES the verdict came from. When the newest date holds no row for the
+    key at all, `found` is False and the caller has to say so — "the gate withdrew it"
+    and "the gate stopped mentioning it" are different claims, and #5255's retraction
+    row must not blur them.
+    """
+    files = [path.name for path in sorted(plans.get(latest, []))]
+    rows = [row for path in sorted(plans.get(latest, []))
+            for row in _jsonl_rows(path) if _suffix_plan_key(row) == key]
+    named = [row for row in rows if str(row.get("norm_key") or "").strip() == key]
+    row = (named or rows or [None])[0]
+    if row is None:
+        return {"found": False, "status": None, "decision": None,
+                "reasons": {}, "files": files, "date": latest.isoformat()}
+    return {"found": True,
+            "status": str(row.get("status") or ""),
+            "decision": str(row.get("decision") or ""),
+            "reasons": _suffix_gate_reasons(row),
+            "files": files, "date": latest.isoformat()}
+
+
+def _suffix_waiting_and_retracted(memory_graph_dir: Path,
+                                  today: dt.date | None = None) -> tuple[
+        list[dict], list[dict], dt.date | None]:
+    """(waiting records, retracted records, the plan date the population came from).
+
+    Split out of `suffix_review_packet` so ONE walk of the plans and apply reports can
+    feed every population the packet reports — waiting, held, and the departure this
+    function adds (#5255). The definition of the waiting population, and the
+    subtractions it carries, is documented once on the public `suffix_review_packet`.
+
+    A cluster can leave the waiting population three ways, and the packet named two of
+    them: an apply report committed it (`suffix_apply_ledger`, printed as ALREADY
+    APPLIED), or a person ruled HOLD (#4998, printed under its own heading). The way
+    nobody named is the gate changing its answer. `Subagent` ← `subagent
+    system` was the first row to need it: row 1 of `suffix-review-2026-12-16.md` printed
+    it as `SUFFIX_JUDGED — every judge: SAME`, OVERDUE, 83 days, while all five plans
+    written that day carry it as `AMBIGUOUS` / `SUFFIX_SAFE — semantic gate: review` with
+    the judge answering DIFFERENT — and the next packet dropped the row with no retraction
+    and no count. `suffix_held_review_records`' reason for existing is the reason for this
+    one too: a population that is only subtracted is invisible.
+
+    The comparison is second-newest plan date against newest, which is exactly the pair of
+    sweeps two consecutive packets stand on. #60 writes the packet at 04:06 local and #48
+    writes the day's first plan at 08:01 (measured 2026-12-16: packet 04:06:29, first plan
+    08:01:15; same shape 12-13, -14, -15), so at packet time the newest plan on disk is
+    the previous sweep's and the population always comes from that newest date. The
+    PREVIOUS packet therefore published the second-newest date's SAFE population, and any
+    key that date holds SAFE and the newest no longer does left the queue between the two
+    packets — which is the departure a reader of the earlier packet is owed.
+    """
+    today = today or dt.date.today()
+    memory_graph_dir = Path(memory_graph_dir)
+    plans = _suffix_dated_plans(memory_graph_dir)
+    if not plans:
+        return [], [], None
+    dates = sorted(plans)
+    newest = dates[-1]
+    previous = dates[-2] if len(dates) > 1 else None
+
     # Same keys `merge_queue_report` subtracts, so the two surfaces cannot disagree
     # about who is waiting — and the exclusion is the ledger's, so a row dropped here
     # is a row an apply report says is MERGED, never a row that merely aged out.
     already_merged = set(suffix_apply_ledger(memory_graph_dir))
-
-    newest_safe: dict[str, dict] = {}
-    for date, path in dated:
-        if date != newest:
-            continue
-        for row in _jsonl_rows(path):
-            if row.get("tier") != SUFFIX_TIER or row.get("status") != "SAFE":
-                continue
-            key = str(row.get("norm_key") or row.get("canonical")
-                      or row.get("old") or "").strip()
-            if key and key not in already_merged:
-                newest_safe.setdefault(key, row)
+    newest_safe = _suffix_safe_rows(plans, newest, already_merged)
 
     first_approved: dict[str, dt.date] = {}
     ever_refused: set[str] = set()
-    for date, path in sorted(dated):
-        for row in _jsonl_rows(path):
-            if row.get("tier") != SUFFIX_TIER:
-                continue
-            key = str(row.get("norm_key") or row.get("canonical")
-                      or row.get("old") or "").strip()
-            if not key:
-                continue
-            if row.get("status") == "SAFE" and key not in first_approved:
-                first_approved[key] = date
-            if row.get("status") == "REFUSED":
-                ever_refused.add(key)
+    for date in dates:
+        for path in sorted(plans[date]):
+            for row in _jsonl_rows(path):
+                if row.get("tier") != SUFFIX_TIER:
+                    continue
+                key = _suffix_plan_key(row)
+                if not key:
+                    continue
+                if row.get("status") == "SAFE" and key not in first_approved:
+                    first_approved[key] = date
+                if row.get("status") == "REFUSED":
+                    ever_refused.add(key)
 
-    out: list[dict] = []
+    waiting: list[dict] = []
     for key, row in newest_safe.items():
         if key not in first_approved or key in ever_refused:
             continue
         first = first_approved[key]
-        out.append({
+        waiting.append({
             "key": key,
             "canonical": str(row.get("canonical") or row.get("old") or ""),
             "variants": [str(v[0]) for v in (row.get("variants") or [])
                          if isinstance(v, (list, tuple)) and v],
             "gate_decision": str(row.get("decision") or ""),
-            # The plan nests a variant's reason at gate[variant]["judges"][judge]
-            # ["reason"] (measured on the live 2026-11-17 plans), one judge per
-            # cluster here, and gate[variant]["decision"] is that judge's own
-            # verdict. Flattened to one string per variant because the reviewer
-            # reads a sentence, not a dict.
-            "gate_reasons": {
-                str(name): "; ".join(
-                    str(judge.get("reason") or "")
-                    for judge in ((gate or {}).get("judges") or {}).values()
-                    if judge.get("reason"))
-                for name, gate in (row.get("gate") or {}).items()},
+            "gate_reasons": _suffix_gate_reasons(row),
             "first_approved": first.isoformat(),
             "age_days": (today - first).days,
             "overdue": (today - first).days > SUFFIX_AGE_THRESHOLD_DAYS,
             "apply": SUFFIX_APPLY_FORM,
         })
-    out.sort(key=lambda r: (r["first_approved"], r["canonical"], r["key"]))
-    return out
+    waiting.sort(key=lambda r: (r["first_approved"], r["canonical"], r["key"]))
+
+    # The silent departure, PUBLISHED: a key the second-newest date approved (SAFE, not
+    # committed by an apply report) which the newest date does not approve. `ever_refused`
+    # is deliberately NOT applied here, unlike the waiting list. A key the NEWEST plan
+    # marks REFUSED is one of the two shapes of departure this section exists to name —
+    # `Ghost` in the fixture is exactly that — and the waiting list's `ever_refused` test
+    # is set off by that very newest row, so reusing it here would erase the only case the
+    # section is for. `Subagent` ← `subagent system` is the other shape: `AMBIGUOUS` /
+    # `semantic gate: review`, judge DIFFERENT, in all five plans of 2026-12-16.
+    retracted: list[dict] = []
+    if previous is not None:
+        previous_safe = _suffix_safe_rows(plans, previous, already_merged)
+        for key, row in previous_safe.items():
+            if key in newest_safe:
+                continue
+            first = first_approved.get(key, previous)
+            verdict = _suffix_latest_verdict(plans, newest, key)
+            retracted.append({
+                "key": key,
+                "canonical": str(row.get("canonical") or row.get("old") or ""),
+                "variants": [str(v[0]) for v in (row.get("variants") or [])
+                             if isinstance(v, (list, tuple)) and v],
+                "first_approved": first.isoformat(),
+                "age_days": (today - first).days,
+                "population_date": previous.isoformat(),
+                "population_status": str(row.get("status") or ""),
+                "population_decision": str(row.get("decision") or ""),
+                "population_files": [p.name for p in sorted(plans[previous])],
+                "newest_date": verdict["date"],
+                "newest_found": verdict["found"],
+                "newest_status": verdict["status"],
+                "newest_decision": verdict["decision"],
+                "newest_reasons": verdict["reasons"],
+                "newest_files": verdict["files"],
+            })
+        retracted.sort(key=lambda r: (r["first_approved"], r["canonical"], r["key"]))
+
+    return waiting, retracted, newest
+
+
+def _suffix_cluster_records(memory_graph_dir: Path,
+                            today: dt.date | None = None) -> list[dict]:
+    """The plan-side population in full, before any human ruling is applied to it.
+
+    Split out of `suffix_review_packet` so ONE walk of the plans and apply reports can
+    feed every population the packet reports (waiting, held, retracted). The definition
+    of the population — and the subtractions it carries — is documented once, on the
+    public `suffix_review_packet`; it is not restated here.
+    """
+    return _suffix_waiting_and_retracted(memory_graph_dir, today=today)[0]
 
 
 def suffix_review_packet(memory_graph_dir: Path,
@@ -1085,6 +1216,36 @@ def suffix_held_review_records(memory_graph_dir: Path,
     return out
 
 
+def suffix_retracted_review_records(memory_graph_dir: Path,
+                                    today: dt.date | None = None, *,
+                                    hold_rulings: dict[str, dict] | None = None) -> list[dict]:
+    """Clusters that left the packet because the gate's answer changed (#5255).
+
+    The departure nobody named, stated instead of silently applied. A cluster is in here
+    when
+    the plan date the PREVIOUS packet stood on approved it (tier SUFFIX_SAFE, status
+    SAFE, not committed by an apply report) and the newest plan date no longer does. It
+    is NOT in the waiting list and NOT in the held list: a row that leaves because the
+    single judge answered DIFFERENT this morning is neither owed work nor a human's
+    standing HOLD, and until now it left with no line anywhere — so the person who read
+    "`Subagent` ← `subagent system`, OVERDUE, 83 days, apply with the tier command" in
+    `suffix-review-2026-12-16.md` was never told the gate had withdrawn it that same
+    day, and the packet's own claim that every row was judged SAFE kept standing over a
+    row that was not.
+
+    Each record carries the previous population's row (`population_status`,
+    `population_decision`, `population_date`) AND the newest verdict (`newest_status`,
+    `newest_decision`, `newest_reasons`, `newest_found`) with the plan files both came
+    from, so a reader can re-derive the retraction without opening a JSONL. A cluster a
+    person has ruled HOLD is excluded here: that departure already names itself, and one
+    row cannot belong to two populations that explain it differently.
+    """
+    held = (suffix_hold_rulings(memory_graph_dir) if hold_rulings is None
+            else hold_rulings)
+    return [rec for rec in _suffix_waiting_and_retracted(memory_graph_dir, today=today)[1]
+            if suffix_ruling_key(rec["key"]) not in held]
+
+
 def suffix_review_summary(memory_graph_dir: Path,
                           today: dt.date | None = None) -> dict:
     """The queue as a reviewer needs it: how many, how long, and where the packet is.
@@ -1092,6 +1253,11 @@ def suffix_review_summary(memory_graph_dir: Path,
     `over_threshold` counts clusters waiting LONGER than `SUFFIX_AGE_THRESHOLD_DAYS`,
     strictly — a cluster at exactly 30 days is not yet overdue. `oldest_age_days` is
     the age of the longest wait, 0 when nothing waits.
+    `derived_plan_date` is the plan date the population was read from (#5255): the
+    newest on disk, which is the PREVIOUS sweep's whenever the packet is written before
+    the day's plan lands. `retracted` counts the departure nobody named (#5255), beside
+    `held`, because a queue figure that only goes down cannot tell an apply and a HOLD
+    from the gate changing its answer.
 
     Every one of those four figures is the ACTIONABLE population only, and `held` is
     reported beside them as its own count rather than folded into any of them (#4998).
@@ -1107,6 +1273,11 @@ def suffix_review_summary(memory_graph_dir: Path,
     records = suffix_review_packet(memory_graph_dir, today=today, hold_rulings=held)
     held_records = suffix_held_review_records(memory_graph_dir, today=today,
                                               hold_rulings=held)
+    retracted_records = suffix_retracted_review_records(memory_graph_dir, today=today,
+                                                        hold_rulings=held)
+    # Filenames only: the newest plan DATE is a property of the file set, so this costs
+    # a glob and no row read, and it stays the ONE definition of the evidence date.
+    dates = sorted(_suffix_dated_plans(memory_graph_dir))
     return {
         "waiting": len(records),
         "over_threshold": sum(1 for r in records if r["overdue"]),
@@ -1115,7 +1286,51 @@ def suffix_review_summary(memory_graph_dir: Path,
         "oldest_age_days": records[0]["age_days"] if records else 0,
         "oldest_first_approved": records[0]["first_approved"] if records else None,
         "held": len(held_records),
+        "retracted": len(retracted_records),
+        "derived_plan_date": dates[-1].isoformat() if dates else None,
     }
+
+
+#: #5255: the packet's own words for the plan date its population came from. #60 writes
+#: the packet at 04:06 local and #48 writes the day's first plan at 08:01 (measured
+#: 2026-12-16: packet 04:06:29, first plan 08:01:15; the same shape on 12-13, -14 and
+#: -15), so at packet time the newest plan on disk is always the PREVIOUS sweep's. The
+#: header used to print no date at all, so `waiting 83 days` aged against `today` while
+#: the verdict printed beside it came from a plan a day old, and a reader had no way to
+#: see that the queue they were handed is one sweep behind.
+SUFFIX_EVIDENCE_LINE_PREFIX = "Population derived from the plan files of "
+
+#: #5255: the header figure for the departure nobody named, so a row that left because the gate
+#: re-answered is counted where an apply and a HOLD are counted.
+SUFFIX_RETRACTED_LABEL = "RETRACTED by a later gate verdict"
+
+
+def _suffix_evidence_line(derived: dt.date | None, today: dt.date) -> str:
+    """The header sentence naming the plan date the population was read from.
+
+    Stated in words for the two ways it can be wrong-looking, because both are claims a
+    reader must not have to re-derive: EARLIER when the packet is standing on yesterday's
+    sweep (the nightly case), LATER if a plan file is somehow dated ahead of the packet.
+    The gap is in days and the packet's own date is spelled out, so "one sweep behind" is
+    arithmetic the reader can check rather than a tone word.
+    """
+    if derived is None:
+        return (SUFFIX_EVIDENCE_LINE_PREFIX + "NONE: no dated "
+                "entity-merges-*.jsonl plan file exists, so no row below has a verdict "
+                "behind it")
+    if derived == today:
+        return SUFFIX_EVIDENCE_LINE_PREFIX + derived.isoformat() \
+            + " - this packet's own date"
+    gap = (today - derived).days
+    if gap > 0:
+        return (SUFFIX_EVIDENCE_LINE_PREFIX + derived.isoformat()
+                + f" - EARLIER THAN THIS PACKET'S DATE ({today.isoformat()}) by "
+                f"{gap} day(s): the packet is written before the day's sweep plan "
+                "exists, so every verdict below is the previous sweep's answer and "
+                "today's sweep may already have re-answered it")
+    return (SUFFIX_EVIDENCE_LINE_PREFIX + derived.isoformat()
+            + f" - LATER THAN THIS PACKET'S DATE ({today.isoformat()}) by "
+            f"{-gap} day(s): a plan file on disk is dated ahead of this packet")
 
 
 def write_suffix_review_packet(memory_graph_dir: Path,
@@ -1148,12 +1363,36 @@ def write_suffix_review_packet(memory_graph_dir: Path,
     reason at the foot of the file. A packet that silently dropped 10 of its own rows
     would leave the next reader unable to tell a held cluster from a lost one — which is
     how #4998's predecessor concluded the queue had "no owner".
+
+    The way a row could leave that no section claimed until #5255, and the row that
+    proved it was needed, was row 1 of `suffix-review-2026-12-16.md`: `Subagent` <- `subagent
+    system`, printed `SUFFIX_JUDGED — every judge: SAME`, OVERDUE, waiting 83 days,
+    while all five plan files written that same day carry the pair as `AMBIGUOUS` /
+    `SUFFIX_SAFE — semantic gate: review` with the judge answering DIFFERENT. That
+    happens by construction and not by bad luck: this file is written at 04:06 local and
+    the day's first plan lands at 08:01 (measured 2026-12-16: packet 04:06:29, first plan
+    08:01:15), so the population is always the previous sweep's and the next packet drops
+    the row with no retraction and no count. So the header now opens by naming the plan
+    date the population came from and says in words when that date is earlier than the
+    packet's own, carries a `RETRACTED by a later gate verdict` count beside ALREADY
+    APPLIED and HELD, and lists each departure under `## Retracted by a later gate
+    verdict` with its newest status, gate decision, judge reason and the plan file the
+    verdict was read from. A retraction row prints no apply command: it exists to withdraw
+    an ask, not to repeat one.
     """
     today = today or dt.date.today()
     rulings = suffix_hold_rulings(memory_graph_dir)
+    # Three public readers, three populations: the numbered rows, the held rows and the
+    # retracted rows all come out of the functions a caller outside this file also uses,
+    # so the packet can never print a population its own API disagrees with. The evidence
+    # date is a property of the file set, so naming it costs a glob and no row read.
     records = suffix_review_packet(memory_graph_dir, today=today, hold_rulings=rulings)
     held_records = suffix_held_review_records(memory_graph_dir, today=today,
                                               hold_rulings=rulings)
+    retracted_records = suffix_retracted_review_records(memory_graph_dir, today=today,
+                                                        hold_rulings=rulings)
+    plan_dates = sorted(_suffix_dated_plans(memory_graph_dir))
+    derived = plan_dates[-1] if plan_dates else None
     ledger = suffix_apply_ledger(memory_graph_dir)
     applied_dates = sorted({r["applied_on"] for r in ledger.values() if r["applied_on"]})
     dest = Path(out_dir) if out_dir is not None else Path(memory_graph_dir)
@@ -1162,6 +1401,8 @@ def write_suffix_review_packet(memory_graph_dir: Path,
     oldest = records[0]["age_days"] if records else 0
     lines = [
         f"# SUFFIX_SAFE review packet - {today.isoformat()}",
+        "",
+        _suffix_evidence_line(derived, today),
         "",
         f"{len(records)} gate-approved SUFFIX cluster(s) are waiting for a person. "
         f"{len(overdue)} of them have waited more than "
@@ -1176,8 +1417,17 @@ def write_suffix_review_packet(memory_graph_dir: Path,
            f" on {held_records[0]['ruling'].get('ruled_on', 'unknown date')}"
            if held_records else ""),
         "",
-        "Every cluster below has already been judged SAFE by the semantic gate. The",
-        "rule is that a SUFFIX merge is never applied on schedule",
+        f"{len(retracted_records)} cluster(s) of this tier are {SUFFIX_RETRACTED_LABEL}"
+        + (f" - not waiting; {retracted_records[0]['population_date']} approved "
+           f"{len(retracted_records)} of them and the newest plans "
+           f"({retracted_records[0]['newest_date']}) no longer do"
+           if retracted_records else " - none since the previous packet"),
+        "",
+        "Every numbered cluster below is status SAFE in the plan files named above, and",
+        "the decision printed beside each row is the verdict that made it so. A cluster",
+        "the newest plans no longer approve is NOT in this list: it is in the retraction",
+        "section at the foot of the file. The rule is that a SUFFIX merge is never",
+        "applied on schedule",
         "(`architecture/knowledge-graph.md` rule 2), so each one waits here until a",
         f"person runs `{SUFFIX_APPLY_FORM}` for it. Writing this packet applied",
         "nothing: it opens the entity-merge plan files and the apply reports that",
@@ -1220,6 +1470,50 @@ def write_suffix_review_packet(memory_graph_dir: Path,
                 + f"; first approved {rec['first_approved']}, approved {rec['age_days']} days ago")
             if ruling.get("reason"):
                 lines.append(f"   - why: {ruling['reason']}")
+            lines.append("")
+    if retracted_records:
+        pop_date = retracted_records[0]["population_date"]
+        new_date = retracted_records[0]["newest_date"]
+        lines += [
+            "## Retracted by a later gate verdict",
+            "",
+            "Not waiting, and not a decision anybody made. Every cluster below was",
+            f"approved in the plan files of {pop_date} - the population the packet before",
+            f"this one stood on - and the newest plan files ({new_date}) no longer mark it",
+            "SAFE. The gate answered a different way this time, and the gate is ONE judge",
+            "today (`secondary_enabled: false`), so an unstable pair can leave the queue",
+            "and come back on a later night. This is the departure no section used to",
+            "claim (#5255): a person who read one of these rows as `OVERDUE` in an earlier",
+            "packet is not being asked to merge it now, because the newest plan no longer",
+            "offers it and the tier apply works from that plan. Nothing here was applied",
+            "and nothing was ruled on.",
+            "",
+        ]
+        for i, rec in enumerate(retracted_records, start=1):
+            variants = ", ".join(f"`{v}`" for v in rec["variants"]) or "(none named)"
+            lines.append(f"{i}. `{rec['canonical']}` <- {variants}")
+            lines.append(
+                f"   - in the population of {rec['population_date']}: status "
+                f"{rec['population_status']}, gate decision "
+                f"\"{rec['population_decision'] or '(none recorded)'}\" "
+                f"({', '.join(rec['population_files']) or 'no plan file of that date'})")
+            if rec["newest_found"]:
+                lines.append(
+                    f"   - newest plans ({rec['newest_date']}): status "
+                    f"{rec['newest_status'] or '(blank status)'}, gate decision "
+                    f"\"{rec['newest_decision'] or '(none recorded)'}\" "
+                    f"({', '.join(rec['newest_files'])})")
+            else:
+                lines.append(
+                    f"   - newest plans ({rec['newest_date']}): NO ROW for this cluster "
+                    f"({', '.join(rec['newest_files']) or 'no plan file of that date'}) "
+                    "- the sweep stopped proposing it")
+            for name, reason in sorted(rec["newest_reasons"].items()):
+                if reason:
+                    lines.append(f"   - judge reason ({name}): {reason}")
+            lines.append(
+                f"   - first approved {rec['first_approved']}; {rec['age_days']} days old "
+                f"as of {today.isoformat()}, which is how long a person had been asked")
             lines.append("")
     dest.mkdir(parents=True, exist_ok=True)
     path.write_text("\n".join(lines), encoding="utf-8")

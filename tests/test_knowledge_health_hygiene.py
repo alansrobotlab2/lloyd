@@ -2451,3 +2451,50 @@ def test_the_daily_note_line_stops_nagging_about_clusters_already_ruled(tmp_path
     assert "1 of them over 30 days, the oldest 68 days" in line, line
     assert "first approved 2026-10-01" in line, line
     assert "3 gate-approved" not in line, "the held count must never reach the note"
+
+
+def test_a_retracted_cluster_changes_the_packet_and_not_the_daily_note_line(tmp_path):
+    """#5255 across the boundary: `kg_hygiene.suffix_review_summary` is read by
+    `knowledge-health-report.suffix_queue_note`, the alarm that writes the daily-note
+    line. A gate re-answer must therefore show up in the figures the report reads without
+    moving the number the alarm prints.
+
+    The live pair is the reason this edge needs a test of its own: on 2026-12-16
+    `Subagent` <- `subagent system` was row 1 of the packet, printed OVERDUE at 83 days,
+    and `~/obsidian/memory/2026-12-16.md` carried "4 gate-approved suffix merge clusters
+    are waiting for a person: 2 of them over 30 days, the oldest 83 days" - the 83 is that
+    pair's age, and the live gate had already re-answered it DIFFERENT that morning. Here
+    the cluster is approved on 2026-10-01 and gone from the 2026-12-16 plans, so the
+    packet counts it as retracted while the note still reports the one wait that is real.
+    """
+    import datetime as dt
+    today = dt.date(2026, 12, 17)
+    kh = _kg_hygiene()
+    graph = _suffix_graph(tmp_path, _suffix_rows(
+        [("Widget Factory", "Widget"), ("Subagent", "subagent system")]),
+        name="entity-merges-2026-10-01-20261001T160000Z.jsonl")
+    graph = _suffix_graph(tmp_path, _suffix_rows([("Widget Factory", "Widget")]),
+                          name="entity-merges-2026-12-16-20261216T160115Z.jsonl")
+
+    hygiene = _hygiene_with_queue(graph, today)
+    review = hygiene["merge_queue"]["suffix_review"]
+    assert (review["waiting"], review["over_threshold"], review["held"],
+            review["retracted"]) == (1, 1, 0, 1), review
+    assert review["derived_plan_date"] == "2026-12-16", review
+
+    # The alarm is a WAITING-queue alarm: it reports the one real wait, and the
+    # retraction neither inflates it nor silences it.
+    line = khr.suffix_queue_note(hygiene)
+    assert line and line.startswith("1 gate-approved suffix merge clusters are waiting"), line
+    assert "1 of them over 30 days, the oldest 77 days" in line, line
+    assert "first approved 2026-10-01" in line, line
+    assert "RETRACTED" not in line and "Subagent" not in line, \
+        "the note's number is a queue length; a withdrawal belongs in the packet"
+
+    # And the packet the line points a person at does name the withdrawal.
+    path = kh.write_suffix_review_packet(graph, today=today, out_dir=tmp_path / "pk")
+    text = path.read_text(encoding="utf-8")
+    assert "## Retracted by a later gate verdict" in text, text
+    assert "1 cluster(s) of this tier are RETRACTED by a later gate verdict" in text, text
+    numbered = text.split("## Retracted by a later gate verdict")[0]
+    assert "Subagent" not in numbered, numbered

@@ -1279,3 +1279,332 @@ def test_the_shipped_rulings_record_is_the_2026_11_09_ruling_and_no_more():
     assert source.name == kg_hygiene.SUFFIX_RULINGS_FILENAME
     assert "suffix-safe-split-2026-11-09" in source.read_text(encoding="utf-8"), \
         "the record has to name the ruling it came from"
+
+
+# ── #5255: the packet states its evidence date and publishes its own retractions ──
+
+#: The packet is the nightly one, written at 04:06 local before the day's sweep plan
+#: exists - the shape measured with `stat -c '%y'`: `suffix-review-2026-12-16.md`
+#: 04:06:29 against the first plan of that date at 08:01:15. Dated 2026-12-17 and
+#: standing on the plans of 2026-12-16, this is the packet the item predicts: the one
+#: that drops `Subagent` <- `subagent system` with no section and no count. The plan
+#: names below are the real files, verbatim from both sides of the disagreement.
+PACKET_DAY = dt.date(2026, 12, 17)
+PREV_PLAN_STEM = "entity-merges-2026-12-15"
+NEWEST_PLAN_STEM = "entity-merges-2026-12-16"
+#: The five plan files written on 2026-12-16 (160115Z, 160133Z, 160143Z, 175057Z,
+#: 175126Z); two are enough to pin a reading of a date, and both names are asserted.
+PREV_PLAN = PREV_PLAN_STEM + "-20261215T160105Z.jsonl"
+PREV_PLAN_2 = PREV_PLAN_STEM + "-20261215T160302Z.jsonl"
+NEWEST_PLAN = NEWEST_PLAN_STEM + "-20261216T160115Z.jsonl"
+NEWEST_PLAN_2 = NEWEST_PLAN_STEM + "-20261216T160133Z.jsonl"
+#: A plan already on disk dated the packet's own day: the case where the warning must
+#: stay off, which is what a packet written AFTER the sweep would print.
+SAME_DAY_PLAN = "entity-merges-2026-12-17-20261217T160110Z.jsonl"
+
+#: The live pair, verbatim from both sides of the disagreement. Row 1 of
+#: `suffix-review-2026-12-16.md` printed `Subagent` <- `subagent system` as
+#: `SUFFIX_JUDGED — every judge: SAME`, first approved 2026-09-24, waiting 83 days,
+#: OVERDUE, with the reason "Both refer to the same subagent architecture, differing
+#: only in naming convention." All five plans written that day carry it as `AMBIGUOUS`,
+#: `SUFFIX_SAFE — semantic gate: review`, judge DIFFERENT, with a different reason.
+SAME_REASON = ("Both refer to the same subagent architecture, differing only in "
+               "naming convention.")
+DIFFERENT_REASON = ("A is the management architecture; B is the individual autonomous "
+                    "instance itself.")
+SAME_DECISION = "SUFFIX_JUDGED — every judge: SAME"
+REVIEW_DECISION = "SUFFIX_SAFE — semantic gate: review"
+
+
+def _row_on(canonical: str, variant: str, *, status: str = "SAFE",
+            decision: str = SAME_DECISION, reason: str = SAME_REASON) -> str:
+    """One JSONL line for a cluster, in the shape the real plans carry."""
+    return json.dumps(_pair_row(variant, canonical, status=status,
+                                decision=decision, reason=reason))
+
+
+def _gate_changed_its_mind(tmp_path: Path) -> Path:
+    """The live 2026-12-16 shape: three plan dates, six clusters, five ways of leaving.
+
+    `Subagent` <- `subagent system` is the pair the live packet nagged about: SAFE on
+    the two earlier dates and `AMBIGUOUS` on the newest, exactly as the five real plans
+    of 2026-12-16 have it. `Ghost Service` <- `Ghost` leaves by the other verdict the
+    gate can give, REFUSED. `Dropped Pair` <- `Dropped Pairing` leaves by vanishing:
+    the newest plans hold no row for it at all, which is a different claim from "the
+    gate said no" and has to be printed differently. `Applied Pair` left because an
+    apply report committed it (#4369), and `Skill System` <- `Skill` left on 2026-12-16
+    as well as carrying Alan's 2026-11-09 HOLD ruling (#4998) - the two departures that
+    already name themselves must not be re-reported as retractions, so neither is in the
+    section. `Planner` <- `Planning` is a THIRD held pair, safe on every date: it is
+    still in the population, so it is the row the held section actually prints, and the
+    one that has to stay out of the retraction section while it is reported there.
+    `Steady Pair` stays SAFE on every date and is the one row still owed work.
+    """
+    graph = tmp_path / "memory-graph"
+    graph.mkdir()
+    steady = _row_on("Steady Pair", "Steady Pairing")
+    subagent_safe = _row_on("Subagent", "subagent system")
+    ghost_safe = _row_on("Ghost Service", "Ghost")
+    dropped = _row_on("Dropped Pair", "Dropped Pairing")
+    applied = _row_on("Applied Pair", "Applied Pairing")
+    skill = _row_on("Skill System", "Skill")
+    planner = _row_on("Planner", "Planning")
+    (graph / "entity-merges-2026-09-24-20260924T160000Z.jsonl").write_text(
+        "\n".join([steady, subagent_safe, ghost_safe]) + "\n", encoding="utf-8")
+    (graph / PREV_PLAN).write_text(
+        "\n".join([steady, subagent_safe, ghost_safe, dropped, applied, skill, planner])
+        + "\n", encoding="utf-8")
+    (graph / PREV_PLAN_2).write_text(
+        "\n".join([steady, subagent_safe, ghost_safe]) + "\n", encoding="utf-8")
+    (graph / NEWEST_PLAN).write_text("\n".join([
+        steady,
+        planner,
+        _row_on("Subagent", "subagent system", status="AMBIGUOUS",
+                decision=REVIEW_DECISION, reason=DIFFERENT_REASON),
+        _row_on("Ghost Service", "Ghost", status="REFUSED",
+                decision="semantic gate: DIFFERENT",
+                reason="One is a long-running service, the other a persona."),
+        _row_on("Skill System", "Skill", status="AMBIGUOUS",
+                decision=REVIEW_DECISION,
+                reason="A skill and the run it defines are different things."),
+    ]) + "\n", encoding="utf-8")
+    (graph / NEWEST_PLAN_2).write_text(steady + "\n", encoding="utf-8")
+    _apply_report(graph, {"Applied Pairing": "Applied Pair"},
+                  name="entity-merges-applied-2026-12-16-20261216T090912Z.json",
+                  date="2026-12-16")
+    return graph
+
+
+def test_the_packet_header_names_the_plan_date_its_population_came_from(tmp_path):
+    """Clause 1: the packet says which sweep it is standing on, and says so in words.
+
+    `stat -c '%y'` on the live tree: `suffix-review-2026-12-16.md` 04:06:29, first plan
+    of that date 08:01:15, and the same shape on 12-13, -14 and -15 (packets 04:06,
+    plans 08:00-08:03). #60 runs at 04:30 PST and #48's plan is the day's first at 08:01,
+    so at packet time the newest plan on disk is always YESTERDAY's. The header printed
+    no date at all, so `waiting 83 days` aged against `today` while the verdict printed
+    beside it came from a plan a day old, and the reader could not see the gap that let
+    the Subagent row through.
+    """
+    graph = _gate_changed_its_mind(tmp_path)
+
+    path = kg_hygiene.write_suffix_review_packet(graph, today=PACKET_DAY)
+    header = path.read_text(encoding="utf-8").split("1. `")[0]
+
+    body = [ln for ln in header.splitlines() if ln.strip()]
+    evidence = kg_hygiene.SUFFIX_EVIDENCE_LINE_PREFIX + "2026-12-16"
+    assert body[1].startswith(evidence), body[1]
+    assert "EARLIER THAN THIS PACKET'S DATE (2026-12-17) by 1 day" in body[1], body[1]
+    # First line of the header's body, ahead of every figure: the date is what makes the
+    # ages in the waiting sentence readable.
+    assert body[0].startswith("# SUFFIX_SAFE review packet - 2026-12-17"), body[0]
+    assert (header.index(evidence) < header.index("waiting for a person")
+            < header.index("ALREADY APPLIED")), header
+    # The date named is the newest plan date ON DISK, not the packet's own: at 04:06 the
+    # 2026-12-17 plans do not exist yet, so the header says 2026-12-16 and every verdict
+    # and age in the packet is the previous sweep's answer.
+    assert kg_hygiene.suffix_review_summary(
+        graph, today=PACKET_DAY)["derived_plan_date"] == "2026-12-16"
+
+    # The other edge of the transition: when today's plan is already on disk the packet
+    # stands on today, and the warning must NOT fire — a reader who always sees
+    # "EARLIER" learns nothing from it.
+    fresh = tmp_path / "fresh" / "memory-graph"
+    fresh.mkdir(parents=True)
+    (fresh / SAME_DAY_PLAN).write_text(
+        (json.dumps(_pair_row("Steady Pairing", "Steady Pair")) + "\n"),
+        encoding="utf-8")
+    fresh_path = kg_hygiene.write_suffix_review_packet(fresh, today=PACKET_DAY)
+    fresh_body = [ln for ln in fresh_path.read_text(
+        encoding="utf-8").split("1. `")[0].splitlines() if ln.strip()]
+    assert fresh_body[1].startswith(
+        kg_hygiene.SUFFIX_EVIDENCE_LINE_PREFIX + "2026-12-17"), fresh_body[1]
+    assert "this packet's own date" in fresh_body[1], fresh_body[1]
+    assert "EARLIER" not in fresh_body[1], fresh_body[1]
+
+
+def test_the_packet_header_counts_retracted_clusters_beside_applied_and_held(tmp_path):
+    """Clause 2: the third departure is counted where the other two are counted.
+
+    Seven rows are approved on 2026-12-15 and one of them an apply report has already
+    committed, so the population the packet stands on is six: `Steady Pair` and `Planner`
+    are still safe on the newest plans, and four leave it — `Subagent` (AMBIGUOUS there),
+    `Ghost Service` (REFUSED there), `Dropped Pair` (no row there at all) and `Skill
+    System` (AMBIGUOUS there, and carrying a HOLD ruling). The first three are the
+    departures this figure exists for; the fourth belongs to the HELD ruler's story. The
+    2026-12-16→12-17 case is exactly this and one row wide: `Subagent` <- `subagent
+    system` was row 1 of the 12-16 packet and is gone from the next one with no count
+    anywhere, while an apply (#4369 → an ALREADY APPLIED figure) and a HOLD (#4998 → a
+    HELD figure and its own section) both got one.
+    """
+    graph = _gate_changed_its_mind(tmp_path)
+
+    review = kg_hygiene.suffix_review_summary(graph, today=PACKET_DAY)
+    assert review["waiting"] == 1, review
+    assert review["held"] == 1, review
+    assert review["retracted"] == 3, review
+
+    path = kg_hygiene.write_suffix_review_packet(graph, today=PACKET_DAY)
+    header = path.read_text(encoding="utf-8").split("1. `")[0]
+    assert "3 cluster(s) of this tier are RETRACTED by a later gate verdict" in header, \
+        header
+    assert "ALREADY APPLIED" in header and "HELD by a human ruling" in header, header
+    # Beside, not below: the three figures are one passage about where the rows went.
+    assert (header.index("ALREADY APPLIED") < header.index("HELD by a human ruling")
+            < header.index("RETRACTED by a later gate verdict")), header
+    # The departure that leaves by ruling is NOT also counted as a retraction: 3 and not 4.
+    assert "4 cluster(s) of this tier are RETRACTED" not in header, header
+
+
+def test_a_cluster_the_newest_plan_no_longer_approves_is_listed_as_retracted(tmp_path):
+    """Clause 3: every departure is listed by canonical AND variant, and no more.
+
+    The population compared is the second-newest plan date (the one the previous packet
+    stood on) against the newest. `Steady Pairing`, SAFE on both dates, must not appear;
+    `Old Pair` <- `Old Pairing`, approved on 2026-09-24 and gone from BOTH later dates,
+    must not appear either — it left two sweeps ago and this section speaks about the
+    one transition between two consecutive packets, not about history.
+    """
+    graph = _gate_changed_its_mind(tmp_path)
+    old = (graph / "entity-merges-2026-09-24-20260924T160000Z.jsonl")
+    old.write_text(old.read_text(encoding="utf-8")
+                   + _row_on("Old Pair", "Old Pairing") + "\n", encoding="utf-8")
+
+    keys = {kg_hygiene._suffix_plan_key(_pair_row(v, c)) for c, v in
+            [("Subagent", "subagent system"), ("Ghost Service", "Ghost"),
+             ("Dropped Pair", "Dropped Pairing")]}
+    records = kg_hygiene.suffix_retracted_review_records(graph, today=PACKET_DAY)
+    assert {r["key"] for r in records} == keys, [r["key"] for r in records]
+
+    path = kg_hygiene.write_suffix_review_packet(graph, today=PACKET_DAY)
+    text = path.read_text(encoding="utf-8")
+    assert "## Retracted by a later gate verdict" in text, text
+    section = text.split("## Retracted by a later gate verdict")[1]
+    for name in ("`Subagent`", "`subagent system`", "`Ghost Service`", "`Ghost`",
+                 "`Dropped Pair`", "`Dropped Pairing`"):
+        assert name in section, (name, section)
+    for absent in ("Steady Pairing", "Old Pair", "Old Pairing"):
+        assert absent not in section, absent
+    # A retraction is the opposite of an ask, so it never lands in the numbered queue.
+    numbered = text.split("## Retracted by a later gate verdict")[0]
+    assert "Subagent" not in numbered, numbered
+    assert "Ghost" not in numbered and "Dropped" not in numbered, numbered
+
+
+def test_every_retraction_row_states_the_newest_verdict_and_the_plan_file_behind_it(
+        tmp_path):
+    """Clause 4: status, decision, judge reason and the file, or an explicit no-row.
+
+    The live row has to be readable off the committed bytes: on 2026-12-16 `Subagent` <-
+    `subagent system` is `AMBIGUOUS` under `SUFFIX_SAFE — semantic gate: review` with the
+    judge answering DIFFERENT ("A is the management architecture; B is the individual
+    autonomous instance itself."), and all five plans of that date say so — the packet
+    names the two it read rather than asserting a verdict with no file behind it, the way
+    the held section names its ruler and date. A cluster with NO row in the newest plans
+    is a different claim ("the sweep stopped proposing it") from "the gate answered no",
+    and printing one as the other is how a withdrawal becomes a phantom refusal.
+    """
+    graph = _gate_changed_its_mind(tmp_path)
+
+    path = kg_hygiene.write_suffix_review_packet(graph, today=PACKET_DAY)
+    section = path.read_text(
+        encoding="utf-8").split("## Retracted by a later gate verdict")[1]
+    # Oldest first, like the waiting rows: `Ghost Service` and `Subagent` were both
+    # first approved 2026-09-24 and sort by canonical; `Dropped Pair`, approved
+    # 2026-12-15, is last.
+    blocks = [b for b in re.split(r"\n(?=\d+\. `)", section)
+              if re.match(r"\d+\. `", b)]
+    assert len(blocks) == 3, blocks
+    by_name = {b.split("`")[1]: b for b in blocks}
+    assert list(by_name) == ["Ghost Service", "Subagent", "Dropped Pair"], list(by_name)
+    row = by_name["Subagent"]
+    rest = by_name["Ghost Service"]
+    dropped = by_name["Dropped Pair"]
+
+    assert "`Subagent` <- `Subagent`, `subagent system`" in row, row
+    assert "status SAFE" in row and f'"{SAME_DECISION}"' in row, row
+    assert "2026-12-15" in row and PREV_PLAN in row, row
+    assert "2026-12-16" in row and NEWEST_PLAN in row and NEWEST_PLAN_2 in row, row
+    assert "status AMBIGUOUS" in row and f'"{REVIEW_DECISION}"' in row, row
+    assert DIFFERENT_REASON in row, row
+    # Only the NEWEST judge reasons are quoted: the previous packet's own prose is not on
+    # disk to be read back (the packet is never parsed), so the row quotes the newest
+    # verdict's reason and the decision string the earlier row was approved under.
+
+    # The variants list carries the canonical too, as the waiting rows' does: the live
+    # row reads "`Subagent` <- `Subagent`, `subagent system`".
+    assert "`Ghost Service` <- `Ghost Service`, `Ghost`" in rest, rest
+    assert "status REFUSED" in rest, rest
+    assert "long-running service" in rest, rest
+
+    assert "`Dropped Pair` <- `Dropped Pair`, `Dropped Pairing`" in dropped, dropped
+    assert "NO ROW" in dropped, dropped
+    assert NEWEST_PLAN in dropped and NEWEST_PLAN_2 in dropped, dropped
+    # The reason quoted on every row is the NEWEST verdict's. The earlier row's reason is
+    # not re-printed: it is the claim being withdrawn, and the row already names the
+    # decision string it was approved under, which is the ask being retracted.
+    assert row.count("judge reason (") == 2, row
+    assert SAME_REASON not in row, row
+
+
+def test_applied_and_held_clusters_are_never_retracted_and_no_retraction_row_offers_the_apply_command(
+        tmp_path):
+    """Clause 5: one row, one explanation — and a retraction is never an instruction.
+
+    Four clusters depart the population and the section carries three. The test reads the
+    RAW walk, so each exclusion is proved to be the named rule and not an accident of the
+    fixture: `Applied Pair` <- `Applied Pairing` never reaches the raw list because an
+    apply report committed it (#4369, the ALREADY APPLIED count); `Skill System` <- `Skill`
+    IS in the raw list and is dropped by the public reader because it carries Alan's
+    2026-11-09 HOLD ruling (#4998); `Planner` <- `Planning` is absent from both because it
+    never departed — safe on every date, and the row the `## Held by a human ruling`
+    section prints. Deleting the apply report brings `Applied Pair` back as a retraction,
+    which is what shows the ledger, and not some other rule, is what suppressed it.
+
+    And no line in the section may print `--apply --tiers SUFFIX_SAFE`. #4197 made naming
+    the tier the only route to a merge, and the packet's apply-form count is the count of
+    its asks; a retraction that repeated the command would hand the reader an instruction
+    the same line says is withdrawn.
+    """
+    graph = _gate_changed_its_mind(tmp_path)
+
+    path = kg_hygiene.write_suffix_review_packet(graph, today=PACKET_DAY)
+    text = path.read_text(encoding="utf-8")
+    section = text.split("## Retracted by a later gate verdict")[1]
+    for absent in ("Applied Pair", "Skill System", "Planner"):
+        assert absent not in section, (absent, section)
+    # Each exclusion is stated where it belongs, so no cluster is simply gone from the
+    # file: the apply is the ALREADY APPLIED figure, and the held pair is a numbered row
+    # of its own section, which is printed BEFORE this one.
+    assert "1 cluster(s) of this tier are ALREADY APPLIED" in text, text
+    held_section = text.split("## Held by a human ruling")[1].split(
+        "## Retracted by a later gate verdict")[0]
+    assert "`Planner` <- `Planner`, `Planning`" in held_section, held_section
+
+    raw = {r["key"] for r in kg_hygiene._suffix_waiting_and_retracted(
+        graph, today=PACKET_DAY)[1]}
+    assert raw == {"subagent", "ghostservice", "droppedpair", "skillsystem"}, raw
+    keys = {r["key"] for r in
+            kg_hygiene.suffix_retracted_review_records(graph, today=PACKET_DAY)}
+    assert kg_hygiene.suffix_ruling_key("Skill System") not in keys, keys
+    assert kg_hygiene.suffix_ruling_key("Applied Pair") not in keys, keys
+    held_keys = {r["key"] for r in kg_hygiene.suffix_held_review_records(
+        graph, today=PACKET_DAY)}
+    assert held_keys == {kg_hygiene.suffix_ruling_key("Planner")}, held_keys
+    assert not (held_keys & keys), (held_keys, keys)
+    # The apply form appears exactly where it did before this section existed: in the
+    # preamble, once for the single waiting cluster, and once in the held section's
+    # negative ("`--apply --tiers SUFFIX_SAFE` will not merge them"). A retraction adds no
+    # fourth mention.
+    assert text.count(APPLY_FORM) == 3, text
+    assert section.count(APPLY_FORM) == 0, section
+    assert text.split("## Retracted by a later gate verdict")[0].count(APPLY_FORM) == 3
+    # Section order is unchanged: the held heading still precedes the new one.
+    assert (text.index("ALREADY APPLIED") < text.index("## Held by a human ruling")
+            < text.index("## Retracted by a later gate verdict")), text
+
+    (graph / "entity-merges-applied-2026-12-16-20261216T090912Z.json").unlink()
+    after = kg_hygiene._suffix_plan_key(_pair_row("Applied Pairing", "Applied Pair"))
+    assert after in {r["key"] for r in kg_hygiene.suffix_retracted_review_records(
+        graph, today=PACKET_DAY)}, \
+        "without the report the plans show the cluster left; the ledger is what named it"
