@@ -209,6 +209,22 @@ COMMAND_HEAD_KEEP = 60
 # not added — the matcher wants the phrase, which is what
 # `test_python_exception_names_are_not_categorised_by_themselves` pins (#389).
 #
+# A bare substring of an *exception name* is the same trap in letters, and placed
+# just as badly: `ENOTFOUND` is compared case-insensitively, so the unbounded
+# alternative matched the `eNotFound` inside Python's own exception names — 24
+# `ModuleNotFoundError` and 3 `FileNotFoundError` in the measured corpus. One
+# failed import, whose traceback the harness echoes into a Bash `result_summary`,
+# was labelled `network`, and as index 4 of seven that also beat `validation` and
+# `resource`, so a quota failure whose traceback carried an import error read as a
+# DNS failure. The 2026-12-16 audit over the ten newest buckets found 27 of the 29
+# `network` rows were that embedding, 0 carrying `ENOTFOUND` as a standalone
+# token, and 2 real rows (`Could not resolve host`, and a payload whose only
+# signal is the word `network`). It is bounded the way `404` was — a non-word
+# neighbour on each side — which costs nothing to node's `getaddrinfo ENOTFOUND
+# registry.npmjs.org` or to a resolver's `query A error ENOTFOUND`. `quota` and
+# `invalid` are left unbounded by Alan's 2026-12-16 ruling on #5247, which named
+# them deliberate keepers: this audit measured them and changed nothing.
+#
 # `transport` is declared first because the harness writes the whole body of a
 # lost dispatch, so such a body often quotes the words of the call it lost and
 # the marker has to win. `error_source` is *not* consulted here: per #500 it is
@@ -221,7 +237,7 @@ ERROR_CATEGORIES = [
     ("permission",  re.compile(r"permission denied|access denied|EPERM|EACCES", re.IGNORECASE)),
     ("not_found",   re.compile(r"file not found|no such file|command not found|\b404\b|ENOENT", re.IGNORECASE)),
     ("timeout",     re.compile(r"timed out|ETIMEDOUT|deadline exceeded", re.IGNORECASE)),
-    ("network",     re.compile(r"connection refused|ECONNREFUSED|could not resolve host|ENOTFOUND|network|EHOSTUNREACH", re.IGNORECASE)),
+    ("network",     re.compile(r"connection refused|ECONNREFUSED|could not resolve host|(?<!\w)ENOTFOUND(?!\w)|network|EHOSTUNREACH", re.IGNORECASE)),
     ("validation",  re.compile(r"invalid|malformed|parse error|syntax error|validation", re.IGNORECASE)),
     ("resource",    re.compile(r"out of memory|disk full|quota|ENOMEM|ENOSPC|resource exhausted", re.IGNORECASE)),
 ]

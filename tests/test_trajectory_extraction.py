@@ -792,6 +792,143 @@ def test_a_round_id_timeout_keys_the_timeout_pattern_key(tmp_path):
     assert keys == {"graph_affected/timeout"}
 
 
+# ── an `ENOTFOUND` has to stand alone to choose the label (#5252) ─────────────
+#
+# The `404` defect above, one class later in the declared order: the `network`
+# alternative carried `ENOTFOUND` as a bare substring, and compared
+# case-insensitively those nine letters sit inside Python's own exception names —
+# `Modul` + `eNotFound` + `Error`, and the same run inside `FileNotFoundError`. So
+# a failed import, echoed into a Bash `result_summary` by pytest or by a bare
+# `python -c`, was labelled `network`, and as index 4 of seven it also beat
+# `validation` and `resource`, so a quota failure whose traceback carried an
+# import error read as a DNS failure too. Measured over the ten newest buckets of
+# `_pipeline/trajectories` (2026-12-07..2026-12-16, 69,293 tool entries): 29 rows
+# carry `error_type == "network"`, every one keyed on `Bash`, and 27 of them are
+# that embedding — 24 `ModuleNotFoundError` and 3 `FileNotFoundError` — while 0
+# rows carry `ENOTFOUND` as a standalone token. The 2 that are not the embedding
+# are one real DNS failure (`curl: (6) Could not resolve host`, exit 6) and one
+# payload whose only network signal is the bare word `network`, quoted out of a
+# `KeyError: 'Bash/network'` — the very key this defect mints, arriving back as
+# program output.
+#
+# The asymmetry worth recording so nobody over-claims the cost: across all 85
+# buckets there are 278 `network` rows (`Bash` 275, `http_fetch` 2,
+# `browser_navigate` 1), and 274 of them carry `failure_class == "nonzero_exit"`,
+# which `is_corroborated_error` rejects before the label is ever read, so they
+# mint no key at all. The 4 promotable rows are the ones that reach
+# `candidate_pattern_key`, which is why the seam nodes below build a
+# protocol-flagged row rather than an exit-coded one.
+MODULE_NOT_FOUND_SUMMARY = (
+    "ERROR: Traceback (most recent call last):\n"
+    '  File "/home/alansrobotlab/lloyd/app/landed.py", line 3, in <module>\n'
+    "    import app.landed\n"
+    "ModuleNotFoundError: No module named app.landed [exit code: 1]"
+)
+# Same failure, protocol-flagged with no exit trailer — the shape the mining
+# gate admits, and therefore the shape at which the label becomes a key.
+MODULE_NOT_FOUND_PROTOCOL_BODY = (
+    "Traceback (most recent call last):\n"
+    '  File "/home/alansrobotlab/lloyd/app/landed.py", line 3, in <module>\n'
+    "    import app.landed\n"
+    "ModuleNotFoundError: No module named app.landed"
+)
+
+
+def test_a_module_import_failure_is_not_a_network_failure():
+    """`ModuleNotFoundError` contains `e-NOTFOUND`; nothing about it is a
+    network failure, so it has to fall through to the default bucket."""
+    assert et.categorize_error("ModuleNotFoundError: No module named app.landed") == "logic"
+    assert et.categorize_error(MODULE_NOT_FOUND_SUMMARY) == "logic"
+
+
+@pytest.mark.parametrize("text", [
+    "getaddrinfo ENOTFOUND registry.npmjs.org",
+    "query A error ENOTFOUND dns.example.com",
+])
+def test_a_standalone_enotfound_still_classifies_network(text):
+    """The boundary must cost nothing to a real DNS failure: node's own wording
+    and a resolver log line both keep the label they have always had."""
+    assert et.categorize_error(text) == "network"
+
+
+@pytest.mark.parametrize("text", [
+    "raise Exception(eNotFoundInModuleError)",
+    "self._assertModuleNotFoundErrored = True",
+])
+def test_enotfound_inside_a_longer_word_chooses_no_class(text):
+    """A token that merely contains the letters is a coincidence, exactly as a
+    digit run containing `404` is, so it selects no class on its own."""
+    assert et.categorize_error(text) == "logic"
+    assert et.categorize_error(text) != "network"
+
+
+@pytest.mark.parametrize("text,category", [
+    ("connect ECONNREFUSED 127.0.0.1:1883", "network"),
+    ("open /x: ETIMEDOUT", "timeout"),
+    ("unlink /mnt: ENOENT", "not_found"),
+    ("chmod: failed, errno EACCES", "permission"),
+    ("connect: EHOSTUNREACH 10.0.0.1", "network"),
+])
+def test_the_errno_forms_around_the_narrowing_keep_their_labels(text, category):
+    """Bounding one alternative inside `network` must not move a single other
+    errno token, whichever side of it it is declared on."""
+    assert et.categorize_error(text) == category
+
+
+def test_an_import_failure_keys_logic_across_the_extractor_to_miner_seam(tmp_path):
+    """Across the seam the key is adjudicated on: the extractor writes
+    `error_type` onto the row, `mine_error_patterns` groups by
+    `(tool_name, error_type)` and `candidate_pattern_key` renders
+    `<tool>/network` — a DNS key no verdict row exists for, which is the
+    hand-rejection cost #1055 measured. Bounded, the same two failures group
+    under `Bash/logic` and no network key is minted at all.
+    """
+    rows = [et.parse_session(write_session(
+               tmp_path, [("Bash", {"command": "python -m app.landed"},
+                           MODULE_NOT_FOUND_PROTOCOL_BODY, True)],
+               name=f"import-failure-{n}"))
+            for n in (1, 2)]
+    assert [r["error_tools"][0]["error_type"] for r in rows] == ["logic", "logic"]
+    keys = {mt.candidate_pattern_key(p)
+            for p in mt.mine_error_patterns(rows, threshold=2)}
+    assert keys == {"Bash/logic"}
+
+
+def test_a_real_enotfound_still_keys_the_network_pattern_key(tmp_path):
+    """The other edge of the same seam: bounding the alternative must not take
+    away the key a genuine DNS failure legitimately reaches."""
+    rows = [et.parse_session(write_session(
+               tmp_path, [("Bash", {"command": "npm install"},
+                           "ERROR: getaddrinfo ENOTFOUND registry.npmjs.org", True)],
+               name=f"dns-failure-{n}"))
+            for n in (1, 2)]
+    assert [r["error_tools"][0]["error_type"] for r in rows] == ["network", "network"]
+    keys = {mt.candidate_pattern_key(p)
+            for p in mt.mine_error_patterns(rows, threshold=2)}
+    assert keys == {"Bash/network"}
+
+
+def test_the_comment_above_the_table_records_the_enotfound_audit():
+    """The audit's record is prose, so the only pin that can fail is the block
+    itself: the comment above `ERROR_CATEGORIES` has to keep carrying the
+    2026-12-16 measurement — 27 of the 29, the exception names that produced it,
+    the bounded form, and the ruling that left `quota` and `invalid` alone. Thin
+    that paragraph and this node goes red, which is what stops a later narrowing
+    from quietly dropping the record of this one."""
+    src = (_ROOT / "scripts" / "extract-trajectories.py").read_text(encoding="utf-8")
+    head = src.partition("ERROR_CATEGORIES = [")[0]
+    # The block is wrapped, so compare on one line: a continuation `# ` is not a
+    # word boundary, and an assertion that spans a wrap point would fail on
+    # formatting rather than on the record going missing.
+    head = re.sub(r"\s+", " ", head.replace("\n#", " "))
+    assert "2026-12-16" in head
+    assert "27 of the 29" in head
+    assert "24 `ModuleNotFoundError` and 3 `FileNotFoundError`" in head
+    assert "non-word neighbour" in head
+    assert "`quota` and `invalid` are left" in head
+    assert "#5247" in head
+
+
 # The real shape of the MCP transport failure the same run hit: eleven copies
 # of this body across 2026-09-10/11, `error_source=protocol`, categorised
 # `logic` because nothing in `ERROR_CATEGORIES` matched — so a protocol failure
