@@ -186,14 +186,26 @@ COMMAND_HEAD_KEEP = 60
 #
 # So: errno forms and known phrases, never a bare conversational word. Five
 # alternatives were dropped as the ones that fired in prose — bare `forbidden`,
-# bare `not found` (the phrase forms plus `404`/`ENOENT` stay, and shell's
-# `command not found` is now named explicitly), bare `timeout` (`timed out` /
+# bare `not found` (the phrase forms plus `404`/`ENOENT` stay — `404` only as a
+# token of its own, see below — and shell's `command not found` is now named
+# explicitly), bare `timeout` (`timed out` /
 # `ETIMEDOUT` / `deadline exceeded` stay), bare `DNS` (curl's own
 # `Could not resolve host` replaces it) and bare `schema` (`invalid` /
 # `malformed` / `parse error` / `syntax error` / `validation` stay).
 # `network` and `invalid` are kept deliberately: they name a failure mode
 # rather than a program's ordinary output, and the labels pinned at
-# `tests/test_trajectory_extraction.py` depend on them. Exception *names* are
+# `tests/test_trajectory_extraction.py` depend on them.
+#
+# A bare *number* is as unbounded as a bare word was, and worse-placed: the
+# `404` alternative used to be a plain substring, so it matched the three digits
+# inside any identifier that happened to carry them. One graph-refresh timeout
+# quoting the worktree path of automod round `SM_20261215_140437` was labelled
+# `not_found` on the path alone, and because `not_found` is index 2 of seven
+# while `timeout` is index 3, the first-match rule meant the digits outranked
+# the phrase that actually described the failure — and outranked the four
+# classes after it too, so a quota failure naming a project id containing `404`
+# read as `not_found` as well. `\b` on both sides costs nothing to a real status
+# line, which always delimits the code with a space, a colon or `}` (#5247). Exception *names* are
 # not added — the matcher wants the phrase, which is what
 # `test_python_exception_names_are_not_categorised_by_themselves` pins (#389).
 #
@@ -207,7 +219,7 @@ COMMAND_HEAD_KEEP = 60
 ERROR_CATEGORIES = [
     ("transport",   re.compile(r"transport error|unhandled errors in a TaskGroup", re.IGNORECASE)),
     ("permission",  re.compile(r"permission denied|access denied|EPERM|EACCES", re.IGNORECASE)),
-    ("not_found",   re.compile(r"file not found|no such file|command not found|404|ENOENT", re.IGNORECASE)),
+    ("not_found",   re.compile(r"file not found|no such file|command not found|\b404\b|ENOENT", re.IGNORECASE)),
     ("timeout",     re.compile(r"timed out|ETIMEDOUT|deadline exceeded", re.IGNORECASE)),
     ("network",     re.compile(r"connection refused|ECONNREFUSED|could not resolve host|ENOTFOUND|network|EHOSTUNREACH", re.IGNORECASE)),
     ("validation",  re.compile(r"invalid|malformed|parse error|syntax error|validation", re.IGNORECASE)),

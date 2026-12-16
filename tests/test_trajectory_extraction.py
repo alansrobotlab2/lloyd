@@ -713,6 +713,85 @@ def test_errno_and_phrase_forms_keep_their_labels(text, category):
     assert et.categorize_error(text) == category
 
 
+# ── a `404` has to stand alone to choose the label (#5247) ───────────────────
+#
+# `not_found` is index 2 of the seven declared categories and `timeout` is index
+# 3, and `categorize_error` returns the FIRST pattern that matches, so the
+# unbounded `404` substring in the `not_found` alternation outranked the phrase
+# that actually described the failure whenever a payload merely *contained*
+# those three digits. That is not hypothetical: the 2026-12-15 mining run took
+# one graph-refresh timeout whose payload quotes the worktree path of automod
+# round `SM_20261215_140437` and labelled it `not_found` — the digits are inside
+# the round id, at offset 73 of the payload below, while `timed out` sits at
+# offset 123 and was never consulted. The row therefore keyed
+# `graph_affected/not_found`, a key holding no verdict row, while the siblings
+# that night with the same failure reached `graph_affected/timeout` and
+# `graph_explain/timeout`, both already adjudicated. One mechanism, two keys,
+# and the verdict ledger joins on the key alone.
+
+GRAPH_REFRESH_TIMEOUT_BODY = (
+    '{"error": "no code graph for '
+    '/home/alansrobotlab/lloyd-work/SM_20261215_140437/home/lloyd: '
+    'cannot refresh: graphify update timed out after 120.0s"}'
+)
+
+
+def test_a_round_id_digit_run_does_not_steal_the_timeout_label():
+    """The 2026-12-15 payload verbatim: the `404` inside the round id must not
+    match, so the first pattern that fires is the one naming the failure."""
+    assert et.categorize_error(GRAPH_REFRESH_TIMEOUT_BODY) == "timeout"
+
+
+@pytest.mark.parametrize("text,expected", [
+    # A `404` inside a longer digit run or glued to identifier characters is a
+    # coincidence, not an HTTP status. Each of these chose a class by those
+    # three digits alone before the fix.
+    ("id=4041", "logic"),
+    ("SM_20261215_140437", "logic"),
+    ("sha 404abc12 written to the store", "logic"),
+    # The stronger form of the claim: because `not_found` sits at index 2, a
+    # coincidental `404` also outranked the four classes declared after it.
+    # This one is a quota failure and has to reach `resource`.
+    ("quota exceeded for project abc404def", "resource"),
+])
+def test_a_404_inside_a_longer_run_chooses_no_class_on_its_own(text, expected):
+    """Nothing but the digits is a failure signal here, so the label must come
+    from a phrase (or from nothing, which is `logic`)."""
+    assert et.categorize_error(text) == expected
+    assert et.categorize_error(text) != "not_found"
+
+
+@pytest.mark.parametrize("text", [
+    "404 Not Found",
+    "HTTP 404: Not Found",
+    "GET /x -> HTTP 404",
+    '{"status_code":404}',
+])
+def test_a_standalone_404_still_classifies_not_found(text):
+    """The narrowing must cost nothing: every status-shaped `404` a tool
+    actually prints keeps the label the two pinned rows above give it."""
+    assert et.categorize_error(text) == "not_found"
+
+
+def test_a_round_id_timeout_keys_the_timeout_pattern_key(tmp_path):
+    """Across the extractor → miner seam, where the label stops being a helper's
+    return value and becomes the string the adjudication ledger joins on: the
+    row the extractor writes is grouped by `mine_error_patterns` and
+    `candidate_pattern_key` turns it into `<tool>/<error_type>`. This is the key
+    the item's whole claim is about — it must be the one the siblings already
+    reached, not a fresh one somebody has to hand-reject."""
+    rows = [et.parse_session(write_session(
+               tmp_path, [("graph_affected",
+                           {"symbol": "categorize_error", "root": "SM_20261215_140437"},
+                           GRAPH_REFRESH_TIMEOUT_BODY, True)],
+               name=f"graph-refresh-timeout-{n}"))
+            for n in (1, 2)]
+    assert [r["error_tools"][0]["error_type"] for r in rows] == ["timeout", "timeout"]
+    keys = {mt.candidate_pattern_key(p)
+            for p in mt.mine_error_patterns(rows, threshold=2)}
+    assert keys == {"graph_affected/timeout"}
+
+
 # The real shape of the MCP transport failure the same run hit: eleven copies
 # of this body across 2026-09-10/11, `error_source=protocol`, categorised
 # `logic` because nothing in `ERROR_CATEGORIES` matched — so a protocol failure
