@@ -49,8 +49,10 @@ Three properties this module enforces on its own arguments are not decoration:
   `tests/test_bash_resource_ceiling.py` reads `/proc/self/cgroup` from a child that went
   through a real spawn site, so the assertion is about where the kernel put the subtree,
   not about a string in an argv.
-* `MemorySwapMax=0` because this box's swap is a 251.5 GiB zram device (`swapon
-  --show`: `/dev/zram0 251.5G`). Measured on this box, both directions: the same
+* `MemorySwapMax=0` because this box's swap is a 125.8 GiB zram device (`swapon
+  --show`: `/dev/zram0 partition 125.8G`; re-read it before quoting it — the box has
+  251 GiB of *RAM*, which is the figure an earlier revision of this docstring carried
+  for the swap device, doubling it). Measured on this box, both directions: the same
   single-process allocator under `-p MemoryMax=256M -p MemorySwapMax=0` is killed by the
   memory controller in 0.08 s (rc=-9), and the same allocator under `-p MemoryMax=256M`
   with swap left to inherit the slice's `infinity` was still running and uncapped at a
@@ -148,7 +150,7 @@ MEMORY_MAX = "16G"            # MEASURED_PEAK_RAM_BYTES × HEADROOM_FACTOR, roun
                               # engine daemons resident"; this round's own sample topped out
                               # at 3.82 GiB and stopped at 68%, so that figure is carried as
                               # NOT confirmed by this measurement, and 16G is above both.
-MEMORY_SWAP_MAX = "0"         # see the docstring: 251.5 GiB of zram absorbs any cap
+MEMORY_SWAP_MAX = "0"         # see the docstring: 125.8 GiB of zram absorbs any cap
                               # that memory alone is given.
 TASKS_MAX = "1024"            # MEASURED_PEAK_PIDS × HEADROOM_FACTOR = 900, rounded up to
                               # the next power of two: 3.4× the 300 tasks the suite peaked
@@ -456,7 +458,7 @@ def _probe_verdict(proc, got: dict) -> tuple[bool, str]:
                        f"TasksMax={TASKS_MAX}")
     if str(got.get("memory.swap.max")) != "0":
         return False, (f"memory.swap.max reads {got.get('memory.swap.max')!r}, not 0 — "
-                       "the box's 251.5 GiB of zram would absorb the memory cap")
+                       "the box's 125.8 GiB of zram would absorb the memory cap")
     return True, ""
 
 
@@ -1096,6 +1098,45 @@ def _oom_kill_delta(before: dict[str, int], after: dict[str, int]) -> int | None
     return a - b
 
 
+#: The two wordings of one fact. A subtree verdict may say the kernel `could not absorb it`
+#: because its counters observed the absorption fail; the slice-only verdict may not, so it
+#: states only what this call's scope was configured to do. Both carry the substring
+#: `pinned to 0`, which is the phrase a reader of a `MemoryMax` note is looking for and the
+#: one `test_a_planted_allocator_is_killed_inside_the_byte_bound_and_named` asserts.
+_SWAP_PINNED_SUBTREE = "; swap was pinned to 0, so the box's zram could not absorb it"
+_SWAP_PINNED_CALL = ("; this call's own scope has swap pinned to 0, so the box's zram "
+                     "cannot absorb an over-cap allocation")
+
+
+def _swap_pin_clause(fields: dict[str, str], *, subtree: bool) -> str:
+    """This call's scope's swap pin, in words, read from the pin and from nothing else.
+
+    Why a `MemoryMax` note has to carry the pin whatever witness produced the verdict: on
+    this box swap is a 125.8 GiB zram device, so a scope that inherited `memory.swap.max`
+    = `infinity` is not bounded by its `memory.max` at all — it pages. A reader told only
+    `MemoryMax=256M` therefore cannot tell a kill from a paging stall, and the slice-only
+    branch (whose `detail` is about attribution, not about the subtree) left the question
+    unanswered while still naming the limit. On the slice-only branch the clause is about
+    **this call's own configuration** and says nothing about whose process was killed, so it
+    cannot re-light the #2725 misattribution that branch exists to prevent: the node
+    `test_a_slice_only_oom_delta_is_reported_as_the_slices_kill_and_not_as_this_calls` bans
+    the subtree phrasings and stays green over it.
+
+    It returns nothing unless the pin really reads 0. The two subtree branches used to
+    hard-code the sentence, so a scope whose `memory.swap.max` read `max` was still told its
+    zram could not absorb the allocation — a paging box reported as an enforced cap, which is
+    the exact ambiguity the sentence exists to remove. `memory_swap_max` arrives from
+    `_read_counters`, which already falls back to `MEMORY_SWAP_MAX` for a live read, so a
+    scope carrying the shipped pin keeps the sentence verbatim; an unlimited or unreadable
+    pin now yields no clause rather than a false one.
+    """
+    pin = str(fields.get("memory_swap_max") or fields.get("swap_max")
+              or MEMORY_SWAP_MAX).strip()
+    if pin in ("0", "0B"):
+        return _SWAP_PINNED_SUBTREE if subtree else _SWAP_PINNED_CALL
+    return ""
+
+
 def tripped_limit(fields: dict[str, str]) -> dict | None:
     """Which limit the run hit, from the kernel's counters and from nothing else.
 
@@ -1126,8 +1167,8 @@ def tripped_limit(fields: dict[str, str]) -> dict | None:
         return {"limit": "MemoryMax", "value": MEMORY_MAX,
                 "observed": f"memory.peak={peak_mem} against memory.max={cap}"
                             + (f", memory.events max={ev.get('max')}" if ev else ""),
-                "detail": "the memory controller terminated the subtree; swap was "
-                          "pinned to 0, so the box's zram could not absorb it"}
+                "detail": "the memory controller terminated the subtree"
+                          + _swap_pin_clause(fields, subtree=True)}
     # The scope's own `memory.events` — captured by the sampler while the directory was
     # alive, and merged into the report — is the ONLY witness that a kill happened inside
     # THIS call's subtree, and it survives more often than the peaks do: measured over five
@@ -1146,8 +1187,8 @@ def tripped_limit(fields: dict[str, str]) -> dict | None:
                 "observed": f"memory.events oom_kill={ev['oom_kill']}"
                             + (f" (memory.peak={peak_mem} against memory.max={cap})"
                                if cap else ""),
-                "detail": "the memory controller killed a process in the subtree; swap "
-                          "was pinned to 0, so the box's zram could not absorb it"}
+                "detail": "the memory controller killed a process in the subtree"
+                          + _swap_pin_clause(fields, subtree=True)}
     if (delta or 0) > 0:
         return {"limit": "MemoryMax", "value": MEMORY_MAX,
                 "observed": f"memory.oom_kill rose by {delta} in {CEILING_SLICE} during "
@@ -1156,7 +1197,8 @@ def tripped_limit(fields: dict[str, str]) -> dict | None:
                           f"kill{'s' if delta != 1 else ''} while this call ran, "
                           f"but this call's own counters record none, so no kill is "
                           f"attributed to it; the scope that died is collected with its "
-                          f"counters, which is why only the slice saw it"}
+                          f"counters, which is why only the slice saw it"
+                          + _swap_pin_clause(fields, subtree=False)}
     return None
 
 

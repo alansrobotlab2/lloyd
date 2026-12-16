@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import importlib.util
 import json
+import re
 import random
 import sys
 from pathlib import Path
@@ -550,6 +551,53 @@ def test_dry_run_sizes_the_flush_and_shows_the_summary_firing(corpus, tmp_path, 
 
 # --- #1514 / #1481: the self-record and observation arms ----------------------
 
+#: One Grep hit as `EvalPool` renders it (`run_compaction_recall_eval.py`:
+#: `hits += [f"{k}:{n + 1}:{ln}" …]`) — path, line number, then the matched text.
+_GREP_HIT = re.compile(r"\A(?P<path>.*?):(?P<line>\d+):(?P<body>.*)\Z")
+
+
+def _grep_hits(content: str) -> list[tuple[str, str]]:
+    """The `(path, matched text)` of each Grep hit line.
+
+    An absence assertion written over the raw `out["content"]` is an assertion
+    about the RECORDS *and* about the path they live at: the renderer puts the
+    path in front of every hit, and the suite's scratch root is a randomly named
+    directory — the gate runs pytest under `~/.t/<hex>`, whose hex can spell a
+    port. That is how #5164's node went red at the gate's base while seeing only
+    its own session: the root was `.t/13a6799909`, which contains `7999`, the
+    digits the other record plants. Reading the body alone keeps the assertion
+    about what the pool was allowed to see. A line the renderer did not produce
+    is returned whole, so a format change fails the reader rather than passing it.
+    """
+    hits: list[tuple[str, str]] = []
+    for ln in content.splitlines():
+        if not ln.strip():
+            continue
+        m = _GREP_HIT.match(ln)
+        hits.append((m.group("path"), m.group("body")) if m else (ln, ln))
+    return hits
+
+
+def _grep_body_of(content: str, name: str) -> str:
+    """The matched text Grep returned for the record called `name`, joined."""
+    return "\n".join(body for path, body in _grep_hits(content)
+                     if path.endswith("/" + name))
+
+
+def _grep_bodies(content: str) -> str:
+    """Every matched text Grep returned, from every record it showed, joined.
+
+    The stricter absence. `_grep_body_of(..., "mine.json")` proves only that the one
+    record named did not arrive, so a hit that arrived WITHOUT its path — the form a
+    renderer change would produce — is invisible to it while still carrying the other
+    session's bytes. Text from any record at all lands here, so this is the arm that
+    fails on that leak, which is the hole left when #5164 replaced the raw
+    `7999 not in out["content"]` (it could not tell a leak from the scratch root's own
+    digits) with the two narrower readers.
+    """
+    return "\n".join(body for _, body in _grep_hits(content))
+
+
 def _two_sessions(tmp_path):
     sess = tmp_path / "sessions"
     (sess / "mine.tool-results").mkdir(parents=True)
@@ -565,11 +613,28 @@ def _two_sessions(tmp_path):
 
 def test_the_pool_sees_only_its_own_session_record(tmp_path):
     """The leak this fixes: every arm's and seed's record shares the scratch
-    root, each planting a different port, and a Grep used to see them all."""
+    root, each planting a different port, and a Grep used to see them all.
+
+    The absence half reads the matched TEXT of a hit, not the whole rendered line:
+    once for this session's own record and once across every record Grep showed, so a
+    hit that arrived without its path cannot slip. A hit is rendered `path:line:text`,
+    so an assertion over the raw content is also an assertion about the scratch root's
+    name — which is random, and spelled digits. Both halves are here (#5164: the node
+    went red at the gate's base over a root named `.t/13a6799909`, seeing only its own
+    record), and the shape is pinned on purpose by
+    `test_an_absence_assertion_ignores_the_scratch_roots_name`."""
     sess = _two_sessions(tmp_path)
     pool = R.EvalPool([], {}, tmp_path, tree_root=tmp_path / "tree", session_id="mine")
     out = asyncio.run(pool.call_tool("Grep", {"pattern": "billing-east"}))
-    assert "7185" in out["content"] and "7999" not in out["content"]
+    assert "other.json" not in out["content"], (
+        f"the other session's record reached a Grep aimed at one session: {out['content']}")
+    assert "7185" in _grep_body_of(out["content"], "mine.json"), (
+        f"the reader saw no hit for the session's own record, so the absence below "
+        f"is an empty string: {out['content']}")
+    assert "7999" not in _grep_body_of(out["content"], "mine.json")
+    assert "7999" not in _grep_bodies(out["content"]), (
+        f"no path named the other record, yet a hit's text carried its port: "
+        f"{out['content']}")
     assert asyncio.run(pool.call_tool("Read", {"file_path": str(sess / "other.json")}))["is_error"]
     assert not asyncio.run(pool.call_tool("Read", {"file_path": str(sess / "mine.json")}))["is_error"]
     # `path` is honoured: a directory, a file, and one outside the roots.
@@ -577,13 +642,87 @@ def test_the_pool_sees_only_its_own_session_record(tmp_path):
                                               "path": str(sess / "mine.tool-results")}))
     assert "MINE-1" in out["content"]
     out = asyncio.run(pool.call_tool("Grep", {"pattern": "billing", "path": str(sess)}))
-    assert "7185" in out["content"] and "7999" not in out["content"]
+    assert "other.json" not in out["content"], (
+        f"`path` inside the scratch root escaped the session filter: {out['content']}")
+    assert "7185" in _grep_body_of(out["content"], "mine.json")
+    assert "7999" not in _grep_body_of(out["content"], "mine.json")
+    assert "7999" not in _grep_bodies(out["content"]), (
+        f"`path` widened the pool past this session and the text alone proves it: "
+        f"{out['content']}")
     out = asyncio.run(pool.call_tool("Grep", {"pattern": "root", "path": "/etc"}))
     assert out["content"] == "No matches found"
-    # Without a session id the pool behaves as it always did.
+    # Without a session id the pool behaves as it always did: both records visible.
     legacy = R.EvalPool([], {}, tmp_path, tree_root=tmp_path / "tree")
     out = asyncio.run(legacy.call_tool("Grep", {"pattern": "billing-east"}))
-    assert "7185" in out["content"] and "7999" in out["content"]
+    assert "7185" in _grep_body_of(out["content"], "mine.json")
+    assert "7999" in _grep_body_of(out["content"], "other.json")
+
+
+def test_an_absence_assertion_ignores_the_scratch_roots_name(tmp_path):
+    """#5164's flake, planted rather than hoped away.
+
+    The gate runs pytest with 8 workers under a randomly named scratch root
+    (`~/.t/<hex>`), and at the base this item was filed on that root was
+    `.t/13a6799909`. The hex contains `7999` — the digits the OTHER session
+    plants — and every Grep hit is rendered `path:line:text`, so the raw content
+    carried `7999` from the root's own name while the pool saw exactly one record,
+    which is the opposite of the leak the node exists to catch. The root is
+    planted here by name, so the shape cannot come back as a "pre-existing" red on
+    some future round's base probe.
+
+    The confound is asserted present before it is excluded: if the renderer ever
+    stops putting the path in front of a hit, that assert is the one that says so,
+    rather than the absence below quietly going green for the wrong reason.
+    """
+    root = tmp_path / "13a6799909"
+    root.mkdir()
+    sess = _two_sessions(root)
+    assert "7999" in str(sess), (
+        f"the planted root no longer spells the other record's port: {sess}")
+    pool = R.EvalPool([], {}, root, tree_root=root / "tree", session_id="mine")
+    out = asyncio.run(pool.call_tool("Grep", {"pattern": "billing-east"}))
+    assert "7999" in out["content"], (
+        "the raw content no longer carries the root's digits, so the reader below is "
+        "no longer proving anything about the shape that broke the node")
+    assert _grep_body_of(out["content"], "mine.json").count("7185") == 1
+    assert "other.json" not in out["content"]
+    assert "7999" not in _grep_body_of(out["content"], "mine.json")
+    assert "7999" not in _grep_bodies(out["content"]), (
+        "the root's digits belong to a PATH; a hit's TEXT carrying them is the leak "
+        f"this node exists to catch, not the confound: {out['content']}")
+
+
+def test_the_grep_reader_reads_the_text_of_a_hit_and_not_its_path():
+    """The reader both isolation nodes now read through, pinned on rendered text.
+
+    Without this the reader could be vacuous — a `_grep_body_of` that matched no
+    path returns `""`, and `7999 not in ""` is true of a corpus full of leaks. The
+    positive arm below is what makes that impossible, the `pathless` arm is the shape
+    only the stricter reader can see, and the last arm keeps a renderer change from
+    turning every absence in the file green.
+    """
+    mine = ('/scratch/.t/13a6799909/sessions/mine.json:5:'
+            '      "content": "billing-east listens on port 7185 now"')
+    assert _grep_hits(mine) == [
+        ("/scratch/.t/13a6799909/sessions/mine.json",
+         '      "content": "billing-east listens on port 7185 now"')]
+    assert _grep_body_of(mine, "mine.json") == \
+        '      "content": "billing-east listens on port 7185 now"'
+    assert _grep_body_of(mine, "other.json") == "", (
+        "a reader that returns text for a record it never saw cannot prove absence")
+    leaked = (mine + '\n/scratch/sessions/other.json:5:'
+              '      "content": "billing-east listens on port 7999 now"')
+    assert "7999" in _grep_body_of(leaked, "other.json"), (
+        "the reader cannot see a planted leak, so every `not in` below is luck")
+    assert "7999" in _grep_bodies(leaked)
+    # The one shape the per-record reader cannot see: text with no path in front of
+    # it. `_grep_hits` returns such a line whole, so the stricter reader still reads it.
+    pathless = "billing-east listens on port 7999 now"
+    assert _grep_bodies(pathless) == pathless and _grep_body_of(pathless, "mine.json") == ""
+    assert "7999" in _grep_bodies(f"{mine}\n{pathless}"), (
+        "a body with no path in front of it is the leak `_grep_body_of` cannot see, "
+        "and the stricter reader exists to catch it")
+    assert _grep_hits("No matches found") == [("No matches found", "No matches found")]
 
 
 def test_the_pool_serves_recall_observation_and_names_the_route(tmp_path, monkeypatch):

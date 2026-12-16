@@ -741,7 +741,7 @@ def test_a_planted_allocator_is_killed_inside_the_byte_bound_and_named():
     The bound is 256 MiB + 64 MiB of headroom read out of the allocator's own progress
     lines: an allocator that churned 8 GiB before dying would be a different failure mode
     wearing this node's green check. Swap is asserted next because it is what makes the cap
-    real here — with the box's 251.5 GiB of zram reachable, an over-cap allocation is
+    real here — with the box's 125.8 GiB of zram reachable, an over-cap allocation is
     answered by paging rather than by a kill, and `memory.peak` would report the limit while
     nothing was ever stopped.
 
@@ -935,6 +935,65 @@ def test_the_subtree_kill_wording_is_claimed_only_from_this_calls_own_counters()
                 f"{name}: the slice's cumulative counter alone claimed a subtree kill: {note}"
             assert RC.CEILING_SLICE in note, \
                 f"{name}: the note does not say where the kill it reports was counted: {note}"
+
+
+def test_every_memorymax_verdict_states_the_swap_pin_the_scope_carried():
+    """#5164: the pin that makes a byte cap bite is stated by every `MemoryMax` verdict,
+    whichever witness got there first — and by no verdict that has no byte cap.
+
+    `test_a_planted_allocator_is_killed_inside_the_byte_bound_and_named` asserts the pin in
+    the note, and it has every right to: with 125.8 GiB of zram one `swapon` away, a scope
+    that inherited an unlimited `memory.swap.max` answers an over-cap allocation by paging
+    rather than killing, so a bare `MemoryMax=256M` does not tell its reader whether the cap
+    was enforced at all. What the note did not have was a guarantee of it. The slice-only
+    branch — the shape this box lands on when systemd collects the scope before `settle()`
+    can read `memory.events` and the only surviving witness is the slice's cumulative
+    counter, which is exactly what the gate hit at 2026-12-13T06:31Z with
+    `memory.oom_kill rose by 1 in lloyd.slice` — spoke attribution and nothing else, so the
+    allocator died correctly under its cap and the node went red on the note's wording.
+
+    The clause is about this call's own configuration, never about whose process died, so it
+    cannot re-light #2725: the `slice-only` arm below asserts both halves at once, the pin
+    present and the disclaimer still standing. The two `max`-pinned arms are what keep the
+    clause honest in the other direction — a scope that could page must not be reported as
+    pinned, so a note that grew the sentence on every path would fail here rather than look
+    thorough.
+    """
+    cap = "268435456"
+    shapes = {
+        "own-events": {"memory_events": "max=1;oom_kill=1", "mem_max": cap,
+                       "mem_peak": "0", "oom_kill_delta": "0", "memory_swap_max": "0"},
+        "own-peak": {"memory_events": "max=0;oom_kill=0", "mem_max": cap,
+                     "mem_peak": cap, "oom_kill_delta": "0", "memory_swap_max": "0"},
+        "slice-only": {"memory_events": "max=0;oom_kill=0", "mem_max": cap,
+                       "mem_peak": "1048576", "oom_kill_delta": "1",
+                       "memory_swap_max": "0"},
+    }
+    for name, fields in shapes.items():
+        note = RC.ceiling_note(fields)
+        assert note is not None, f"{name}: a recorded kill produced no note at all"
+        assert "MemoryMax" in note, f"{name}: the verdict names no limit: {note}"
+        assert "pinned to 0" in note, (
+            f"{name}: the note names a byte cap the box's zram could have absorbed without "
+            f"saying the pin that made it bite: {note}")
+    note = RC.ceiling_note(shapes["slice-only"])
+    assert "no kill is attributed to it" in note, (
+        f"the pin clause arrived by deleting the disclaimer that branch exists for: {note}")
+    assert "subtree" not in note, (
+        f"the slice's cumulative counter alone claimed this call's subtree: {note}")
+
+    for name, fields in (("slice-only", dict(shapes["slice-only"], memory_swap_max="max")),
+                         ("own-peak", dict(shapes["own-peak"], memory_swap_max="max"))):
+        note = RC.ceiling_note(fields)
+        assert note is not None, f"{name}: an unpinned scope produced no verdict at all"
+        assert "pinned to 0" not in note, (
+            f"{name}: memory.swap.max reads `max` and the note still claimed the pin — "
+            f"that is the paging box this clause exists to detect: {note}")
+
+    tasks = RC.ceiling_note({"pids_events": "max=1", "tasks_max": "48", "pids_max": "48",
+                             "memory_swap_max": "0"})
+    assert tasks is not None and "pinned to 0" not in tasks, (
+        f"a TasksMax verdict acquired a sentence about memory: {tasks}")
 
 
 def test_a_clean_call_concurrent_with_a_sibling_scope_kill_is_not_blamed_for_it():
@@ -1979,6 +2038,37 @@ def test_a_call_that_leaves_a_process_behind_names_the_pids_it_stopped(monkeypat
     assert "600" not in _child_cmdline(pid), _child_cmdline(pid)
 
 
+def _only_the_kernel_took_it(procs_at_finish: list[int], procs_after: list[int],
+                             kills_before: "int | None",
+                             kills_after: "int | None") -> bool:
+    """Whether the pids that vanished have exactly one remaining witness: the OOM killer.
+
+    `finish` must leave a capped scope's processes alone, and this file reads that as the
+    cgroup holding the same pids before and after. On a box under memory pressure that
+    reading is confounded: the kernel ends a process inside `lloyd.slice` while the node is
+    mid-flight, the planted child is one of the handful it picks, and the cgroup is emptier
+    for a reason no code owns — which is how #5164's named node came to be red at
+    SM_20261213_031659's base probe and green 3/3 serially, with no failure text stored
+    anywhere on disk. The slice's cumulative `oom_kill` counter is the only witness that
+    survives the scope, so the disappearance is excused ONLY when that counter moved across
+    the call and nothing new appeared. Every other case is still a red: pids gone with the
+    counter unmoved is a teardown that addressed the unit (the shape this node exists to
+    catch), and a counter that could not be read excuses nothing, because `_slice_events`
+    says `{}` means "no baseline", never "no kills".
+
+    A pure function rather than an inline `or`, so
+    `test_only_the_kernel_taking_it_is_the_one_excuse_for_a_vanished_child` can plant all
+    four shapes without allocating the slice's whole cap to prove the negative arm.
+    """
+    if set(procs_after) >= set(procs_at_finish):
+        return False                      # nothing vanished, so nothing needs excusing
+    if procs_at_finish and not set(procs_after) <= set(procs_at_finish):
+        return False                      # a pid appeared that the call never left behind
+    if kills_before is None or kills_after is None:
+        return False
+    return kills_after > kills_before
+
+
 def test_a_scope_inside_its_cap_is_left_to_the_cap_and_its_task_keeps_running(monkeypatch):
     """Clause 4's gate: `finish` does not stop a unit whose cap has not fired yet.
 
@@ -1989,21 +2079,38 @@ def test_a_scope_inside_its_cap_is_left_to_the_cap_and_its_task_keeps_running(mo
 
     The stub is loaded with nothing to do, and that IS the assertion: no unit-addressing command
     at all for a scope whose deadline is 3000 s away, and the planted child still running.
+
+    "Still running" is read off the cgroup, so it is read against a confound: this box takes
+    memory kills inside `lloyd.slice` while the suite runs, and one of those can end the planted
+    child for a reason this module has nothing to do with. The slice's `oom_kill` counter is read
+    across the call and a disappearance is excused only when it moved
+    (`_only_the_kernel_took_it`), which is what makes this node grade the same fact under the
+    gate's 8-way xdist run as it does serially. The excuse itself — including the arm that stays
+    red when pids vanish with the counter unmoved — is pinned with no allocation at all by
+    `test_only_the_kernel_taking_it_is_the_one_excuse_for_a_vanished_child`.
     """
     calls = _stub_systemctl(monkeypatch)
     argv, run = RC.apply(["/bin/sh", "-c", _PLANT], deadline_s=time.monotonic() + 3000.0)
     proc = _run_argv(argv)
     procs = _planted_pids(run, proc)
+    kills_before = RC._slice_events().get("oom_kill")
     try:
         assert RC.finish(run, proc.returncode) is None, (
             "the call reaped a scope whose runtime cap was 3000 s away")
         assert calls == [], f"the module addressed a unit whose cap had not fired: {calls}"
         # What the gate must guarantee is that THIS module did not end the child, so liveness is
         # read as "still in its own cgroup" — the state the caller left it in — rather than as one
-        # pid's /proc entry, which a detached `setsid` parent exits out of on its own.
-        assert RC.cgroup_procs(run.cgdir) == procs, (
-            f"{run.cgdir} held {procs} at finish and holds "
-            f"{RC.cgroup_procs(run.cgdir)} after `finish` ran")
+        # pid's /proc entry, which a detached `setsid` parent exits out of on its own. The other
+        # thing on this box that empties a cgroup mid-node is the kernel's OOM killer, and the
+        # slice's counter is read BEFORE `finish` so a disappearance it caused is attributed to it
+        # instead of charged to this module (#5164: this node was red at SM_20261213_031659's base
+        # probe and passed 3/3 serially, with no failure text stored anywhere on disk).
+        left = RC.cgroup_procs(run.cgdir)
+        kills_after = RC._slice_events().get("oom_kill")
+        assert left == procs or _only_the_kernel_took_it(procs, left, kills_before, kills_after), (
+            f"{run.cgdir} held {procs} at finish and holds {left} after `finish` ran, and the "
+            f"slice's oom_kill moved {kills_before} -> {kills_after} across the call, which does "
+            f"not excuse a child this module ended. `finish` issued: {calls}")
         assert any("600" in _child_cmdline(x) for x in procs), (
             f"the planted child was ended despite its cap being open: "
             f"{[_child_cmdline(x) for x in procs]}")
@@ -2017,6 +2124,38 @@ def test_a_scope_inside_its_cap_is_left_to_the_cap_and_its_task_keeps_running(mo
     # name is a command aimed at somebody else's unit.
     for junk in ("two words", "a/b", "", "not-a-unit%"):
         assert RC.stop_unit(junk) == "refused", junk
+
+
+def test_only_the_kernel_taking_it_is_the_one_excuse_for_a_vanished_child():
+    """The excuse `test_a_scope_inside_its_cap_is_left_to_the_cap_and_its_task_keeps_running`
+    grants, planted on every arm (#5164).
+
+    A node that excuses a vanished child on one condition must be graded on the condition, or it
+    becomes an `or True`: the dangerous arm is a scope whose processes were ended by a teardown
+    that addressed the unit while the slice happened to record an unrelated kill somewhere else.
+    So the counter values here are PLANTED (9, 12, 9, and `None` for an unreadable
+    `memory.events`), and all four shapes are asserted rather than sampled — a run cannot reach
+    the third arm by getting unlucky, which is the only reason the live node can afford to
+    tolerate the first one at all.
+    """
+    at_finish = [4100, 4101]
+    assert _only_the_kernel_took_it(at_finish, at_finish, 9, 9) is False, (
+        "nothing vanished, so the helper must not be consulted as a pass")
+    assert _only_the_kernel_took_it(at_finish, [4101], 9, 12) is True, (
+        "the child is gone and the slice recorded three kills across the call: the only "
+        "surviving witness says the kernel ended it, not this module")
+    assert _only_the_kernel_took_it(at_finish, [], 9, 9) is False, (
+        "BOTH pids are gone with the slice's counter unmoved — that is a teardown that "
+        "addressed the unit, which is exactly the defect the live node exists to catch")
+    assert _only_the_kernel_took_it(at_finish, [], 9, None) is False, (
+        "an unreadable memory.events is 'no baseline', never 'no kills': an excuse that "
+        "reads a missing counter as a kill would excuse every vanished child on a box where "
+        "the slice cannot be read at all")
+    assert _only_the_kernel_took_it(at_finish, [], None, 12) is False, (
+        "no baseline before means the movement is unmeasurable, not observed")
+    assert _only_the_kernel_took_it(at_finish, [4101, 5000], 9, 12) is False, (
+        "a pid the call never left behind appeared in the scope; a counter that moved says "
+        "nothing about who put it there")
 
 
 def test_a_real_background_task_still_outlives_the_call_that_started_it(monkeypatch):
