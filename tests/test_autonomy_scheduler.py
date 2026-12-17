@@ -4893,6 +4893,265 @@ async def test_the_unparseable_alert_follows_transitions_not_scans(
     assert path.name in alerts[2] and "unparseable" in alerts[2], alerts[2]
 
 
+# ── #5237: the dispatch-time write cannot be read half-written by this scan ──────
+#
+# The scan above and the scheduler's write of the task it is dispatching are one
+# process racing itself: `_scan_unparseable_task_files` parses every task file on
+# an executor thread hung off the pool's scheduler loop — the loop that dispatches —
+# and `_update_task_field` writes that same task's file from the dispatch
+# coroutine, in `status=in_progress`, at the moment of dispatch. A
+# truncate-then-write there is an empty file for the length of the write, and an
+# empty file is `len(parts) < 3` at app/autonomy.py, which returns `None` BEFORE
+# the graduated YAML recovery — and `None` is exactly what
+# `_unparseable_task_files` counts. The alarm therefore named the task being
+# dispatched as unparseable and INVISIBLE:
+# `~/obsidian/memory/2026-12-15.md` carries the injury at 22:06 PST and the
+# retraction at 22:37 PST for `42-nightly-reflection-knowledge-analysis.md`, the
+# same 31-minute pair `2026-11-22.md` recorded for
+# `39-nightly-reflection-knowledge-write.md`. Self-healing, which is why it read as
+# a mystery rather than as a bug; the fix is the primitive that already existed
+# unused two modules away, `atomic_write_text`.
+#
+# The clause each node pins (item #5237's acceptance clauses):
+#   1  test_no_task_file_write_in_app_autonomy_truncates_its_target
+#   2  test_the_watchdog_scan_never_reads_a_task_file_mid_dispatch_write
+#   3  test_an_in_flight_atomic_temp_is_never_reported_unparseable
+#   4  the two #939 transition nodes above, UNCHANGED: a file corrupted on disk
+#      still alerts on the first scan that sees it. Arm (ii) — a
+#      consecutive-scan agreement gate — is deliberately NOT implemented: it would
+#      delay a genuine corruption report by one `_UNPARSEABLE_SCAN_SECONDS`.
+
+#: How long a write's window is held open by the seam below. A real 500-byte task
+#: file truncates for microseconds, which a test cannot aim at; a slow disk or a
+#: scheduler under load holds the same window open for far longer, and that is the
+#: condition being reproduced, not an artificial one.
+_TORN_WRITE_WINDOW_S = 0.35
+
+
+def _slow_writer_open(target: Path, armed: list):
+    """An `open` seam that holds a truncating write's window open.
+
+    Installed on BOTH `builtins.open` and `io.open`: `atomic_write_text` calls the
+    builtin, but `pathlib.Path.write_text` goes through `io.open`, and patching
+    only one would slow the fix and let the pre-fix primitive run at full speed —
+    a seam that cannot see the bug is a seam that certifies nothing.
+
+    Symmetric once installed: `Path.write_text` truncates the TARGET at open and
+    `atomic_write_text` truncates a sibling TEMP named `<target>.<pid>.tmp` at
+    open, so delaying every write-mode open whose file is named off `target`
+    stretches both shapes by the same amount. The seam cannot rescue the fix or
+    hand it a pass — it only lengthens the instant a reader may fall into — and
+    the node that installs it runs a control write that MUST tear, so a dead seam
+    fails that node instead of silently certifying the fix.
+    """
+    import time
+
+    real_open = open
+
+    def _open(file, mode="r", *args, **kwargs):
+        handle = real_open(file, mode, *args, **kwargs)
+        name = Path(getattr(handle, "name", "")).name
+        if "w" in mode and name.startswith(target.name) and armed[0] > 0:
+            armed[0] -= 1
+            time.sleep(_TORN_WRITE_WINDOW_S)
+        return handle
+
+    return _open
+
+
+def test_no_task_file_write_in_app_autonomy_truncates_its_target():
+    """Clause 1: every task-file write in the module is an atomic replace.
+
+    Asserted the way the item's two probes read, off the module's own source text:
+    zero bare `write_text(` calls (the truncate-then-write), at least four
+    `atomic_write_text(` call lines, and one of the latter inside each of the four
+    functions that used to hold a site — `_update_task_field` (the dispatch-time
+    write), `_append_activity_log`, `_write_run_record` and
+    `append_daily_alert_line`. Per-function rather than module-total, because a
+    module that grew one atomic writer and kept three bare ones would satisfy a
+    count of four and still alert on the task it was dispatching.
+    """
+    src = Path(inspect.getsourcefile(autonomy)).read_text(encoding="utf-8")
+    lines = src.splitlines()
+
+    bare = [ln for ln in lines if re.search(r"[^_]write_text\(", ln)]
+    assert bare == [], (
+        f"app/autonomy.py is back to truncate-then-write in {len(bare)} place(s): "
+        f"{bare} — a reader on the watchdog's executor thread can land inside the "
+        f"window and read a short file, which parses to None and is alerted as an "
+        f"invisible task")
+
+    atomic = [ln for ln in lines if "atomic_write_text(" in ln]
+    assert len(atomic) >= 4, (
+        f"only {len(atomic)} atomic write call line(s) in app/autonomy.py; the four "
+        f"task-file sites are `_update_task_field`, `_append_activity_log`, "
+        f"`_write_run_record` and `append_daily_alert_line`")
+
+    for fn in (autonomy._update_task_field, autonomy._append_activity_log,
+               autonomy._write_run_record, autonomy.append_daily_alert_line):
+        body = inspect.getsource(fn)
+        assert "atomic_write_text(" in body, (
+            f"{fn.__name__} writes without atomic_write_text, so a scan running on "
+            f"the scheduler's executor thread can read it half-written")
+
+
+def test_an_in_flight_atomic_temp_is_never_reported_unparseable(aut):
+    r"""Clause 3: arm (i)'s own temp cannot become the next false alarm.
+
+    The temp `atomic_write_text` creates ends `.tmp` in both of its shapes —
+    `<task>.md.<pid>.tmp` beside the target, or `<task>.md.<key>.<pid>.tmp` in the
+    off-tree scratch dir when the target is inside the vault
+    (`app/atomic_io.py::_tmp_path`) — and `_unparseable_task_files` walks
+    `glob("*.md")`, so an in-flight temp is invisible to it either way. The stray
+    below is named off a REAL task file, so it also passes the scan's other filter,
+    the `\d+-` prefix that skips `_config.md` and the report files — the `.md` glob
+    is the only thing standing between arm (i)'s temp and the daily note. That is
+    the question the triage asked before widening anything, and it stays the answer
+    here rather than in a comment: the stray is written UNPARSEABLE on purpose
+    (front matter opened, never closed — the class `_parse_task_file` returns
+    `None` for), so a glob that ever grew to catch it would be caught by this
+    node, not by the daily note. A genuinely broken `.md` sits beside it and MUST
+    still be named, which is what makes "the tmp is absent" a result rather than
+    an empty scan.
+    """
+    healthy = write_task(aut, 774)
+    broken = write_task(aut, 775)
+    broken.write_text("---\nid: 775\nname: task775\n", encoding="utf-8")
+    stray = aut.AUTONOMY_DIR / f"{healthy.name}.{os.getpid()}.tmp"
+    stray.write_text("---\nid: 774\nname: task774\n", encoding="utf-8")
+
+    assert aut._parse_task_file(broken) is None, (
+        "the .md fixture stopped parsing to None, so this node proves nothing about "
+        "what the scan reports")
+    assert aut._parse_task_file(stray) is None, (
+        "the stray temp is not of the unparseable class, so naming it or not is not "
+        "a result — it has to be a file the scan WOULD report if it globbed it")
+
+    bad = fw._unparseable_task_files()
+    assert broken.name in bad, (
+        f"a corrupt task file was not reported: {bad}. The scan went blind")
+    assert stray.name not in bad, (
+        f"the atomic writer's in-flight temp was reported unparseable: {bad}. The "
+        f"fix would have manufactured the false alarm it exists to remove")
+    assert all(n.endswith(".md") for n in bad), (
+        f"the scan named a non-`.md` file: {bad} — its glob no longer excludes the "
+        f"temps the writers leave behind")
+
+
+async def test_the_watchdog_scan_never_reads_a_task_file_mid_dispatch_write(
+        aut, monkeypatch):
+    """Clause 2: the real scan, on a real executor thread, against the real writer.
+
+    `AUTONOMY_DIR` is the fixture's scratch fleet, so the scan is the shipped
+    `_unparseable_task_files` pointed at a directory rather than at a mock. The
+    reader loop runs `_parse_task_file` AND `_unparseable_task_files` on an
+    executor thread — the shape `_scan_unparseable_task_files` uses at
+    `workers/fleet_watchdog.py` — while another thread runs the shipped
+    `_update_task_field` on that same file, the way the dispatch coroutine does.
+    Between them is the `open` seam (`_slow_writer_open`, on `builtins.open` and
+    `io.open`) that holds each write's window open for `_TORN_WRITE_WINDOW_S`, so
+    the reader has a real window to fall into. The node then runs its own control:
+    one plain `Path.write_text` through the same seam, which MUST be observed as a
+    tear. Phase 1 is the phase that fails pre-fix — the target sits empty for
+    `_TORN_WRITE_WINDOW_S` and the reader says so — and a reader too dull to notice
+    the control fails that assertion instead, so neither a dead seam nor a sleeping
+    thread can hand this node a pass.
+    """
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    path = write_task(aut, 773, status="in_progress")
+    armed = [4]
+    seam = _slow_writer_open(path, armed)
+    monkeypatch.setattr("builtins.open", seam)
+    monkeypatch.setattr("io.open", seam)
+
+    # Torn observations are CAPPED and counted separately: inside one held-open
+    # window this reader spins tens of thousands of times (measured here on the
+    # unfixed writer: 72,726 torn observations across the four writes), so an
+    # uncapped list is too big to interpolate into the failure message that is this
+    # node's whole output. `tears[0]` is the measurement, `torn` is a sample.
+    torn: list[str] = []
+    tears = [0]
+    stop = threading.Event()
+    reads = [0]
+    # Bound before the try: an exception inside it must not arrive as a NameError
+    # over the reading of these two.
+    phase1_tears, control_tore = 0, False
+
+    def _note(reason: str) -> None:
+        tears[0] += 1
+        if len(torn) < 6:
+            torn.append(reason)
+
+    def _reader():
+        while not stop.is_set():
+            reads[0] += 1
+            try:
+                parts = path.read_text(encoding="utf-8").split("---\n", 2)
+            except OSError as exc:
+                _note(f"read failed: {exc}")
+                continue
+            if len(parts) < 3:
+                _note(f"short read: {len(parts)} split(s) on a task file")
+            if aut._parse_task_file(path) is None:
+                _note("_parse_task_file returned None mid-write")
+            # The shipped scan, not just the parser: it is the scan's report that
+            # becomes the daily-note alarm. It globs the whole fleet, so it runs
+            # every 4th pass rather than every one.
+            if reads[0] % 4 == 0 and path.name in fw._unparseable_task_files():
+                _note(f"_unparseable_task_files named {path.name}")
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        scan = asyncio.get_running_loop().run_in_executor(pool, _reader)
+        # `try/finally`, not a straight line: the reader only exits on `stop`, and
+        # `ThreadPoolExecutor.__exit__` joins it. A failing assertion that jumped
+        # over `stop.set()` would leave the executor waiting on a thread that has
+        # no reason to stop — so the pre-fix version of this node hung instead of
+        # reporting, measured here on 2026-12-16 when the node was run against the
+        # unfixed writer. Every assertion's failure now still reaches the reader's
+        # shutdown.
+        try:
+            # Phase 1 — the shipped writer. Four dispatch-time writes of the file
+            # the scheduler is claiming, each with its window held open, none of
+            # them allowed to be observable. This is the phase that fails pre-fix.
+            for i in range(4):
+                aut._update_task_field(
+                    773, status="in_progress",
+                    updated=f"2026-12-16T06:0{i}:00+00:00")
+            # Read BEFORE the control, or the control's own tear is charged to
+            # phase 1 and the fixed writer fails on the witness the node built to
+            # prove the seam works.
+            phase1_tears = tears[0]
+            # Control — the primitive the fix removed, called directly here. It
+            # MUST be observed tearing, or the reader above never looked. It runs
+            # inside the same try so a failed phase 1 still leaves the seam
+            # proven; the assertions below are what report.
+            armed[0] = 1
+            control_at = tears[0]
+            path.write_text("---\nid: 773\nname: task773\n---\n\nbody\n",
+                            encoding="utf-8")
+            control_tore = tears[0] > control_at
+        finally:
+            stop.set()
+            await scan
+
+    assert armed[0] == 0, (
+        "the writer's window was never held open, so the reader had nothing to "
+        "fall into and phase 1 proves nothing")
+    assert reads[0] > 0, "the reader never ran, so there was no scan to race"
+    assert control_tore, (
+        "the plain truncate-then-write was NOT observed as a tear, so the seam is "
+        "dead and phase 1 certified nothing")
+    assert phase1_tears == 0, (
+        f"{phase1_tears} torn observation(s), first few: {torn}. The watchdog's scan "
+        f"read a dispatch-time write half-written — and a short task file parses to "
+        f"None, which is what the fleet watchdog alerts as 'unparseable and "
+        f"INVISIBLE to the scheduler' about the very task it is dispatching")
+    assert aut._parse_task_file(path) is not None, (
+        "the control left the file unreadable — the node's own fixture is broken")
+
+
 # ── #1669: this branch's delivery is followed to the surface a person reads ──────
 #
 # The two branches above — `_scan_unparseable_task_files`'s fault message and its

@@ -80,6 +80,10 @@ from agent_mcp._shared import AUTONOMY_TASK_FIELDS, parse_frontmatter_text
 logger = logging.getLogger("lloyd-autonomy")
 
 AUTONOMY_DIR = vault_root() / "autonomy"
+# Every task-file / run-record / daily-note write here goes through
+# `atomic_write_text` (see `_update_task_field`), so the watchdog's executor-thread
+# scan of this same fleet can never read one of them mid-write.
+from app.atomic_io import atomic_write_text, scratch_dir_for
 from app.paths import AUTONOMY_RUNS_DIR  # anchored to DATA_ROOT
 from app.run_acceptance import (
     GRADE_KEY as _ACCEPTANCE_GRADE_KEY,
@@ -199,7 +203,30 @@ def _update_task_field(task_id, **fields) -> None:
     # An explicit None clears the key rather than writing `key: null`.
     fm = {k: v for k, v in fm.items() if v is not None}
     new_content = f"---\n{yaml.dump(fm, default_flow_style=False, allow_unicode=True)}---\n{parts[2]}"
-    path.write_text(new_content, encoding="utf-8")
+    # Atomic, because this is the dispatch path and the reader is in this same
+    # process: `workers.fleet_watchdog._unparseable_task_files` parses every task
+    # file on an executor thread hung off the pool's scheduler loop — the loop
+    # that dispatches — and it runs `run_in_executor` while this coroutine is
+    # writing the file of the task it just dispatched. A plain
+    # `path.write_text` is `open(w)` → truncate to 0 → write, so a read starting
+    # inside that window returns a short file, `len(parts) < 3` above returns
+    # `None` BEFORE the graduated YAML recovery can run, and `None` is what the
+    # scan counts as unparseable: the fleet watchdog then alerts that a task is
+    # "unparseable and INVISIBLE to the scheduler" about the task it is
+    # dispatching successfully (`memory/2026-12-15.md` 22:06 PST named
+    # `42-nightly-reflection-knowledge-analysis.md` in the same second as this
+    # function's own `updated:` stamp, and retracted it 31 minutes later). The
+    # temp + `os.replace` in `atomic_write_text` means a reader sees the old file
+    # or the new one, never the gap. `scratch_dir_for` keeps the temp out of the
+    # vault when the target is inside it, so a writer killed mid-write leaves no
+    # stray in `~/obsidian/autonomy`; a crashed writer's temp ends `.tmp`, and
+    # both this module's `glob("*.md")` and the watchdog's skip it.
+    # This removes the torn READ only. Two writers of one task file still race
+    # (the read of `content` above and this write are not inside a `commit_lock`),
+    # and `atomic_io` leaves that to the caller by design — the dispatch path is
+    # the only writer of a task's `status`/`updated` in practice, and a lost
+    # update between two of them is a separate defect from the one here.
+    atomic_write_text(path, new_content, tmp_dir=scratch_dir_for(path))
 
 
 # ── Activity Log entry shape ────────────────────────────────────────────────
@@ -333,14 +360,19 @@ def _append_activity_log(task_id, note: str) -> None:
     """Append one note to the task file's Activity Log.
 
     Reads the file, applies `append_activity_line` — one line per note, a
-    repeated failure counted on the line it already occupies — writes once.
+    repeated failure counted on the line it already occupies — writes once, and
+    that one write is atomic for the same reason as `_update_task_field`'s: this
+    runs at the same instant on the same file — a recovered-stuck task, a run that
+    just finished — while the watchdog's scan is parsing the fleet on an executor
+    thread beside it.
     """
     path = _find_task_file(task_id)
     if not path:
         return
     content = path.read_text(encoding="utf-8")
     now_str = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    path.write_text(append_activity_line(content, note, now_str), encoding="utf-8")
+    atomic_write_text(path, append_activity_line(content, note, now_str),
+                      tmp_dir=scratch_dir_for(path))
 
 
 # ── Status changes that stop a task dispatching ───────────────────────────────
@@ -955,8 +987,17 @@ def _write_run_record(task_id: int, run_id: str, status: str,
     path = runs_dir / f"{run_id}.md"
     # The write is not the contract; a reader opening the file is. Verified before
     # returning so no caller has to remember to check something it cannot see.
+    # Atomic for the same reason as the task-file writes: the reader that opens a
+    # run record is not this function — `autonomy_get_task`, the retention sweep
+    # and the health census all open these while a run is still being written —
+    # and `atomic_write_text`'s `os.replace` is what makes "half a record"
+    # unobservable to them. It still raises `OSError` the way `write_text` did, so
+    # the handler below keeps its meaning; the temp is a sibling here because
+    # `AUTONOMY_RUNS_DIR` is under DATA_ROOT, not inside the vault. `fsync` stays off
+    # on purpose: the defect is the torn READ, not a power cut, and this is the
+    # dispatch path, where a record's bytes are re-derivable from its runs-DB row.
     try:
-        path.write_text(content, encoding="utf-8")
+        atomic_write_text(path, content, tmp_dir=scratch_dir_for(path))
     except OSError as exc:
         logger.error("Run record for task #%s (%s) could not be written at %s: %s",
                      task_id, run_id, path, exc)
@@ -4975,8 +5016,18 @@ def append_daily_alert_line(body: str) -> bool:
         path = _daily_note_dir() / f"{now.strftime('%Y-%m-%d')}.md"
         if not path.exists():
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(fresh_header(now, now.strftime("%Y-%m-%d")) + entry,
-                            encoding="utf-8")
+            # Atomic, and off-tree: the note is created in the vault's `memory/`,
+            # so a truncate-then-write is a half-written daily note to anything
+            # reading the vault meanwhile (Obsidian, `agent-obsidian-sync`, the
+            # nightly vault pass), and a temp left by a killed writer would be a
+            # stray inside the vault, which has no `*.tmp` ignore rule.
+            # `scratch_dir_for` sends the temp to the off-tree scratch dir for
+            # exactly this case and `os.replace` joins them.
+            atomic_write_text(
+                path,
+                fresh_header(now, now.strftime("%Y-%m-%d")) + entry,
+                tmp_dir=scratch_dir_for(path),
+            )
         else:
             with open(path, "a", encoding="utf-8") as handle:
                 handle.write(entry)

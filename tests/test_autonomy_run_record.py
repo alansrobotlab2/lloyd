@@ -59,19 +59,32 @@ def test_a_record_that_lands_on_disk_returns_its_path_and_it_is_readable(aut):
     assert "worked" in path.read_text(encoding="utf-8")
 
 
+# The four fault-injection nodes below injected through `Path.write_text`, which
+# was the writer until #5237: the run-record write is now
+# `app.atomic_io.atomic_write_text` (imported into this module as
+# `autonomy.atomic_write_text`), so a bare write there left a truncated record
+# observable by `autonomy_get_task` and the retention sweep while the run was
+# still being written. Their ASSERTIONS ARE UNCHANGED — what moved is the seam the
+# fault is injected at, because a fault injected into a primitive the code no
+# longer calls tests nothing. The mechanism each node pins is still "the verdict is
+# measured from disk, not from the write call".
+def _patch_record_writer(monkeypatch, replacement):
+    monkeypatch.setattr(autonomy, "atomic_write_text", replacement)
+
+
 def test_the_verdict_is_measured_from_disk_not_from_the_write_call(aut, monkeypatch):
     """The write must not be trusted because it did not raise. Here it succeeds
     and then a reader is shown the bytes: the returned path is checked as a
     reader would check it, and agrees with the file."""
     written: list[Path] = []
-    real = Path.write_text
+    real = autonomy.atomic_write_text
 
-    def spy(self, content, *a, **kw):
-        out = real(self, content, *a, **kw)
-        written.append(self)
+    def spy(path, content, *a, **kw):
+        out = real(path, content, *a, **kw)
+        written.append(path)
         return out
 
-    monkeypatch.setattr(Path, "write_text", spy)
+    _patch_record_writer(monkeypatch, spy)
     path = _write(task_id=700, run_id="run_700_20260101_000000")
 
     assert written == [path], written
@@ -86,10 +99,10 @@ def test_a_write_that_leaves_no_file_answers_none_and_logs_it(aut, monkeypatch, 
     """The bug in one line: `path.write_text` raised, the exception was caught
     upstream, and the returned `Path` was still printed as the run's record. The
     answer must be `None` — a path is what a reader is told to open."""
-    def boom(self, content, *a, **kw):
+    def boom(path, content, *a, **kw):
         raise OSError(28, "No space left on device")
 
-    monkeypatch.setattr(Path, "write_text", boom)
+    _patch_record_writer(monkeypatch, boom)
     with caplog.at_level("ERROR"):
         path = _write(task_id=77, run_id="run_77_20260101_000001")
 
@@ -112,22 +125,28 @@ def test_a_file_written_zero_bytes_is_not_a_record(aut, monkeypatch):
     """A truncated write — the classic symptom of a full mount — leaves a 0-byte
     file that `exists()` answers true for. It is the failure this item is about,
     so the check has to be about size, not existence."""
-    monkeypatch.setattr(Path, "write_text", lambda self, content, *a, **kw: None)
+    # The fault is a write that lands ZERO bytes: the replacement creates the file
+    # and never puts content in it, which is what a full mount leaves behind.
+    def truncate_only(path, content, *a, **kw):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("", encoding="utf-8")
+
+    _patch_record_writer(monkeypatch, truncate_only)
     assert _write(task_id=79, run_id="run_79_20260101_000000") is None
 
 
 def test_a_file_that_cannot_be_read_back_is_not_a_record(aut, monkeypatch):
     """`mode=000` covers a wrong umask or an ACL on a mounted root: the bytes are
     there and still nobody can open the record, which is the claim being made."""
-    real = Path.write_text
+    real = autonomy.atomic_write_text
 
-    def unreadable(self, content, *a, **kw):
-        out = real(self, content, *a, **kw)
+    def unreadable(path, content, *a, **kw):
+        out = real(path, content, *a, **kw)
         if os.geteuid() != 0:      # root reads mode 000 anyway; skip on a root test run
-            os.chmod(self, 0)
+            os.chmod(path, 0)
         return out
 
-    monkeypatch.setattr(Path, "write_text", unreadable)
+    _patch_record_writer(monkeypatch, unreadable)
     if os.geteuid() == 0:
         pytest.skip("running as root: mode 000 is still readable")
     assert _write(task_id=80, run_id="run_80_20260101_000000") is None
