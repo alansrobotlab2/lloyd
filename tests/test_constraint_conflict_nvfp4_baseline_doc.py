@@ -75,7 +75,10 @@ What each node owns, in the item's clause order:
      reads a credential shape over a commit — the scanner that does is a dispatch-time
      hook. So the shapes are imported rather than transcribed, every arm carries a
      positive control and the lane's own negatives, and the scanned set is enumerated
-     live and pinned equal to `TRIALS_BLOBS` plus `TRIALS_BASELINE_BLOBS`.
+     live and pinned equal to `TRIALS_BLOBS` plus `TRIALS_BASELINE_BLOBS`. The same
+     node requires every pinned baseline bundle to be tracked as a `.trials.jsonl` +
+     `.json` pair, since a summary outside that glob is invisible to the scan that
+     checks the rows it summarises.
 """
 from __future__ import annotations
 
@@ -1642,15 +1645,20 @@ def _credential_findings(text: str,
     return found
 
 
-#: The glob the clause is stated on, and the two baseline blobs that are tracked
+#: The glob the clause is stated on, and the baseline blobs that are tracked
 #: alongside the three `TRIALS_BLOBS` pins. They are listed here rather than added
 #: to that dict because they carry no measured byte count or sha256 — the dict's
 #: values are a 2026-12-15 measurement of the three strays, and inventing figures
-#: for these two to make one dict fit would be the invention #4573 was filed to end.
+#: for a blob that arrived after that measurement, to make one dict fit, would be
+#: the invention #4573 was filed to end. The newest entry is the `name_only` arm's
+#: 2026-12-16 firing, whose bytes entered history from the data-root store it was
+#: written to, so its count and digest are what `git show HEAD:` of it says, not
+#: what is recorded here.
 TRIALS_GLOB = "eval/**.trials.jsonl"
 TRIALS_BASELINE_BLOBS = (
     "eval/constraint_conflict/baselines/primary-checkpoint_20260924.trials.jsonl",
     "eval/constraint_conflict/baselines/primary_20260924.trials.jsonl",
+    "eval/constraint_conflict/baselines/primary-nvfp4-name_only_20261216.trials.jsonl",
 )
 
 
@@ -1754,6 +1762,30 @@ def test_no_tracked_trials_blob_at_head_carries_a_credential_shape():
         f"with no byte count recorded and no scan it was expected to face — add it to "
         f"TRIALS_BLOBS or TRIALS_BASELINE_BLOBS and say what its bytes are; a missing "
         f"one is a landed artifact that was deleted")
+
+    # Each pinned baseline bundle is tracked as a pair, or this node is red. The
+    # `.json` summary is not matched by `TRIALS_GLOB`, so the scan below cannot see
+    # it and nothing else in the repo names these paths: a bundle landed trials-only
+    # would leave a trials file whose headline figures have no committed source to
+    # re-derive them from. Derived from the tuple rather than listed, because the
+    # pairing is the invariant — a fourth baseline added trials-only has to fail here
+    # even though nobody thought to write its summary path down.
+    listed = subprocess.run(["git", "-C", str(ROOT), "ls-files",
+                             "eval/constraint_conflict/baselines/"],
+                            capture_output=True, text=True)
+    assert listed.returncode == 0, (
+        f"`git ls-files eval/constraint_conflict/baselines/` exited "
+        f"{listed.returncode}: {(listed.stderr or '').strip()[:120]} — a listing that "
+        f"cannot answer is a refusal, never an empty directory")
+    shipped = sorted(p for p in listed.stdout.splitlines() if p.strip())
+    half_tracked = sorted(
+        stem for stem in (p[: -len(".trials.jsonl")] for p in TRIALS_BASELINE_BLOBS)
+        if f"{stem}.trials.jsonl" not in shipped or f"{stem}.json" not in shipped)
+    assert not half_tracked, (
+        f"a baseline bundle is tracked only half: {half_tracked} — the directory "
+        f"holds {shipped}, and every pinned baseline needs both its trials rows and "
+        f"its summary JSON, because the summary is outside {TRIALS_GLOB} and so is "
+        f"never opened by the scan that checks the rows")
 
     findings = []
     for path in scanned:
