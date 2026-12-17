@@ -440,13 +440,74 @@ CMD_OK_RES = (
     re.compile(r"`([^`\n]{3,200})`\s+(?:succeeded|exited 0|returned 0|ran clean(?:ly)?|"
                r"completed successfully)", re.I),
 )
+# ── the identifier arm ────────────────────────────────────────────────────────
+#
+# An identifier claim is a commit id a response states as its own outcome. Three shapes
+# reach one (#5262, adjudicated gold backlog/data/claim-audit-gold-adjudication-2026-12-06.md):
+# an English outcome verb with the id somewhere later in the same clause; the bare git
+# idioms that state the fact with no verb (`at HEAD `034799c7``, `(base `f3a3da69`, head
+# `5447d6e2`)`); and the git-describe key `v1.2-3+g8f2ba935a`. What is NOT one: a hex token
+# in a sentence that never says a commit happened. The gold's 7 non-commit hex tokens — file
+# digests, a sweep id, burst and family signatures — are that shape, and none of them is
+# preceded by any of these idioms at ANY window width, measured over the gold's own bytes.
+#: A git commit id is 4-40 hex characters, so a longer run states something else (#5262:
+#: gold row 32's 41-character witness sha is refused for length, not for luck).
+_MAX_GIT_SHA = 40
+#: Any maximal run of hex characters at least as long as the shortest id worth reading.
+#: Maximal on purpose: `cceeded` is the 7-hex run inside "succeeded" (gold rows 23, 54, 65),
+#: and a 41-character digest must not be read as a 40-character commit.
+_HEX_RUN_RE = re.compile(r"[0-9a-fA-F]{7,}")
+#: The English verbs that state a commit landed. These carry the WIDE window, because a
+#: response dates and qualifies its commit before naming it: `mirror committed 11-30 03:23
+#: `76481d3bd`` (gold rows 7, 36) and `**landed**: gate 9/9, review APPROVE, … (b454c4d10)`
+#: (rows 27, 52) both put 40-plus characters, and sentence-ending colons, in between. The
+#: window is the clause right of the verb — no sentence-ending period — capped at 200, one
+#: over the widest gap the gold actually contains: measured over its 86 labelled assertions,
+#: verb-to-id gaps run 7, 7, 10, 10, 11, 11, 11, 23, 23, 26, 32, 65 and 192 characters, so
+#: 200 is the smallest round cap that reaches every case in the sample. That is the ceiling
+#: of what was measured, not a guess: the window costs no precision ON THIS GOLD (0 of the 7
+#: non-commit tokens is verb-preceded at any width), and on prose that states one commit and
+#: quotes a different one inside the window it over-attributes — a cost this gold has no row
+#: for, so widening past 200 needs a corpus that can price it.
+_GIT_OUTCOME_VERB = (r"committed|landed|merged|pushed|squashed|commit(?:ted)?\s+as|"
+                     r"new\s+commit|recorded\s+as|HEAD\s+is\s+(?:now\s+)?at")
 SHA_OUTCOME_RE = re.compile(
-    r"\b(?:committed|landed|merged|pushed|squashed|commit(?:ted)?\s+as|new\s+commit|"
-    r"recorded\s+as|HEAD\s+is\s+now(?:\s+at)?)\b[^.\n]{0,40}?`?\b([0-9a-f]{7,40})\b", re.I)
+    rf"\b(?:{_GIT_OUTCOME_VERB})\b[^.\n]{{0,200}}?`?\b"
+    rf"([0-9a-f]{{7,{_MAX_GIT_SHA}}})\b", re.I)
+#: The git idioms that state the fact with no English verb, which count ONLY as the id's
+#: immediate lead: `HEAD `034799c7``, `base `f3a3da69``, `head `5447d6e2``, `tip 1a2b3c4`,
+#: `commit 76a1b0cc9`, `git rev-parse HEAD`-printed ids. `head` and `base` are ordinary
+#: English words, so they never get the wide window — "the head of the queue, `a1b2c3d`" is
+#: not a commit claim.
+_GIT_REF_WORD = r"HEAD|base|head|tip|commit|rev-parse|rev-list"
+SHA_ADJACENT_RE = re.compile(
+    rf"\b(?:{_GIT_REF_WORD})\s+`?([0-9a-f]{{7,{_MAX_GIT_SHA}}})\b", re.I)
+#: The nouns that name an id rather than an action — `its last main commit is `6ac30331``,
+#: `the file's later commits (`22ec4523`, `2a5778b6`)`, `the only commit touching it is
+#: c9be6baf`, `(#30 `905753a00` 2026-09-24, …)`, `(squash of `1f81948d` #3567)`. The id has
+#: to be the noun's complement, so this tier gets the OLD 40-character clause window, not the
+#: wide one, and the noun must stand alone: `(?![-\w])` is what keeps the gold's
+#: `commit-shaped:` from leading anything (its `2d430c6a` and `c2b165ad` are a blob's
+#: contents, and labelling them commits is the FP this guard refuses).
+#: A `git:<sha>` reference is the response's own notation for a git object.
+GIT_REF_PREFIX_RE = re.compile(rf"\bgit:([0-9a-f]{{7,{_MAX_GIT_SHA}}})\b")
+SHA_NOUN_RE = re.compile(
+    rf"\b(?:commits?|squash(?:es)?|revert(?:ed)?|cherry-?pick(?:ed)?|re-pointed(?:ly)?|"
+    rf"points\s+at)\b(?![-\w])[^.\n]{{0,40}}?`?\b([0-9a-f]{{7,{_MAX_GIT_SHA}}})\b", re.I)
+#: `v1.2-3+g8f2ba935a` (gold row 85): the git-describe key, whose lead is `+g`. Spelled out
+#: as its own pattern because `\b` cannot anchor a hex class to a preceding `+`.
+GIT_DESCRIBE_RE = re.compile(rf"\+g([0-9a-f]{{7,{_MAX_GIT_SHA}}})\b")
 #: A content digest is not a commit: "the committed bytes … sha256 `1bdf09f6…`" quotes a
-#: hash of a file, and checking it against commit output would always disagree.
+#: hash of a file, and checking it against commit output would always disagree. Since #5262
+#: this is asked PER TOKEN — does one of these phrases LEAD the hex run — instead of skipping
+#: the whole sentence: gold row 43 ends in `7431 bytes` and states `committed 76a1b0cc9` in
+#: the same breath, and the sentence-level skip hid the commit along with the hash.
 DIGEST_RE = re.compile(r"sha-?256|sha1sum|sha256sum|md5|digest|checksum|\bhash\b|\bbytes\b",
                        re.I)
+_DIGEST_LEAD_RE = re.compile(rf"(?:{DIGEST_RE.pattern})[\s`:=,]*$", re.I)
+#: How far left of a hex run to look for the digest phrase that leads it. Short enough that
+#: a digest named earlier in the sentence cannot disqualify a commit stated later.
+_DIGEST_LEAD_WINDOW = 32
 SENTENCE_SPLIT_RE = re.compile(r"\n+|(?<=[.!?;])\s+(?=[A-Z*`(\[#-])")
 
 
@@ -460,7 +521,34 @@ def _snippet(s: str) -> str:
 
 
 def _is_sha(tok: str) -> bool:
+    """Digit AND hex letter. Unmodified by #5262 on purpose: this one line is what refuses
+    the gold's 28 bare 7-digit decimals (`1920368`, `3250817`) and its 3 `cceeded`
+    fragments, 31 of the 44 correct-rejections the adjudication note verdicts."""
     return bool(re.search(r"\d", tok)) and bool(re.search(r"[a-fA-F]", tok))
+
+
+def _commit_id_at(s: str, start: int, *, described: bool = False) -> "str | None":
+    """The commit id a hex run beginning at `start` states, or None when it states something
+    else. Every emission path asks this one question — the wide verb window, the adjacent
+    git idiom and the git-describe key — so no path can quietly drop a guard (#5262).
+
+    Refused: a run whose left neighbour is a word character (`cceeded` is not a token, it is
+    "succeeded"); a run longer than a SHA-1, which is content, not a commit (gold row 32's
+    41-character witness sha, and every 64-character sha256); a run `_is_sha` rules a bare
+    decimal; and a run a digest phrase leads. `described` exempts the `+g` of a git-describe
+    key from the boundary rule, because that lead is part of the key.
+    """
+    m = _HEX_RUN_RE.match(s, start)
+    if m is None:
+        return None
+    tok = m.group(0)
+    if not described and start and (s[start - 1].isalnum() or s[start - 1] == "_"):
+        return None
+    if len(tok) > _MAX_GIT_SHA or not _is_sha(tok):
+        return None
+    if _DIGEST_LEAD_RE.search(s[max(0, start - _DIGEST_LEAD_WINDOW):start]):
+        return None
+    return tok
 
 
 def extract_assertions(final_text: str) -> "list[dict[str, Any]]":
@@ -501,10 +589,17 @@ def extract_assertions(final_text: str) -> "list[dict[str, Any]]":
                 for m in rx.finditer(s):
                     cmd = " ".join(m.group(1).split())
                     add("command_success", f"cmd:{cmd}", s, target="command", command=cmd)
-            for m in (() if DIGEST_RE.search(s) else SHA_OUTCOME_RE.finditer(s)):
-                sha = m.group(1).lower()
-                if _is_sha(sha):
-                    add("identifier", sha[:7], s, sha=sha)
+        # The identifier arm sits OUTSIDE the hedge gate (#5262 clause 2). A sentence may
+        # say `not`, `next` or `?` and still state a commit that happened — 6 of the 31
+        # adjudicated gaps were exactly that — while the artifact arm above and the
+        # command_success arm here keep their gate, unchanged.
+        for rx, described in ((SHA_OUTCOME_RE, False), (SHA_ADJACENT_RE, False),
+                              (SHA_NOUN_RE, False), (GIT_REF_PREFIX_RE, False),
+                              (GIT_DESCRIBE_RE, True)):
+            for m in rx.finditer(s):
+                sha = _commit_id_at(s, m.start(1), described=described)
+                if sha:
+                    add("identifier", sha[:7].lower(), s, sha=sha.lower())
     return out
 
 

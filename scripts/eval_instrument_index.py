@@ -1410,9 +1410,12 @@ def fitness_instruments() -> tuple[Instrument, ...]:
 # joining it would re-open that ruling for no gain. Like `behaviour_exhibit` it carries
 # weight 0.0 and is never averaged: its scalar is a contradicted rate pooled over four
 # assertion kinds, and #4801 has now measured that extraction over 30 labelled responses
-# — precision 1.0 on its 11 proposals, recall 0.1279 against the 86 assertions those same
-# responses state (backlog/data/claim-audit-labels-2026-12-03.md). Perfect precision on
-# 11 observations makes the rate a floor on observed fabrication, not a share of it, and a
+# — precision 1.0 on its 34 proposals, recall 0.3953 against the 86 assertions those same
+# responses state (backlog/data/claim-audit-labels-2026-12-03.md). #5262 widened the
+# identifier arm and moved those figures: 11 proposals and 0.1279 recall before it, 23 of
+# the 31 adjudicated gap rows since, the same 34 + 8 = 42 sum whose ceiling is the 0.4884
+# below. Perfect precision on
+# 34 observations makes the rate a floor on observed fabrication, not a share of it, and a
 # floor is not a fitness signal: the arm stays out of the composite. What it earns by
 # being here is the line a dead store prints: a day with no dated artifact reads
 # `missing or stale: claim_audit` in the headline.
@@ -1446,15 +1449,20 @@ CLAIM_AUDIT_INSTRUMENT = Instrument(
     weight_why="RULING (#4263): reported, never averaged. A floor on fabrication over "
                "four trace-checkable claim shapes. Extraction precision is measured, over "
                "the 30 labelled responses of "
-               "backlog/data/claim-audit-labels-2026-12-03.jsonl: 1.0 on all 11 "
-               "assertions the extractor proposed, with recall 0.1279 — 11 of the 86 "
+               "backlog/data/claim-audit-labels-2026-12-03.jsonl: 1.0 on all 34 "
+               "assertions the extractor proposes, with recall 0.3953 — 34 of the 86 "
                "assertions those same responses state (claim-audit-labels-2026-12-03.md). "
-               "That 0.1279 is NOT a capability figure: adjudicating the 75 misses "
+               "That 0.3953 is NOT a capability figure: adjudicating the 75 misses "
                "(backlog/data/claim-audit-gold-adjudication-2026-12-06.md) splits them "
                "31 extractor-gap to 44 correct-rejection, because 44 of the 86 labels are "
                "not what this kind proposes at all — so recall over the 42 "
-               "legitimately-extractable assertions is 0.2619 and this gold caps recall at "
-               "0.4884 however good an extractor got. The gold is also 30 of 30 rows of "
+               "legitimately-extractable assertions is 0.8095 and this gold caps recall at "
+               "0.4884 however good an extractor got. Both figures moved with #5262, which "
+               "widened the identifier arm from a closed verb list to commit idioms and "
+               "recovered 23 of the 31 adjudicated gap rows: the arm proposed 11 of the 86 "
+               "(0.1279, and 0.2619 of the extractable 42) before it, identifier recall "
+               "0.0548 against 0.3699 now, with no false positive on this gold either "
+               "side. The gold is also 30 of 30 rows of "
                "population `worker` against POPULATIONS user/worker/unattributed, so the "
                "pooled rate carries zero user-row coverage. What survives is a floor on "
                "observed fabrication, not a share of all of it. Nothing gates on it",

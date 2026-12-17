@@ -3001,12 +3001,14 @@ def test_the_claim_audit_weight_why_reports_a_measured_extraction():
     numbers, and (c) stop saying precision "is owed a hand-labelled sample" — the
     wording that let a reader conclude the pass had never happened.
 
-    Both figures are required, not just the good one: precision is 1.0 over 11
-    proposals and recall is 0.1279. Quoting only the precision would advertise an arm
-    whose real limitation is what the 0.1279 is NOT — and #4929's adjudication
-    (backlog/data/claim-audit-gold-adjudication-2026-12-06.md) is what settled that:
-    the misses split 31 extractor-gap to 44 correct-rejection, so 0.1279 is a share of
-    a gold that includes 44 assertions this kind does not propose at all. The earlier
+    Both figures are required, not just the good one: precision is 1.0 over the 34
+    proposals the arm makes on this gold and its recall is 0.3953 (#5262 widened the
+    identifier arm; before it, 11 proposals and 0.1279). Quoting only the precision would
+    advertise an arm whose real limitation is what the raw recall is NOT — and #4929's
+    adjudication (backlog/data/claim-audit-gold-adjudication-2026-12-06.md) is what
+    settled that: the misses split 31 extractor-gap to 44 correct-rejection, so the
+    pooled recall is a share of a gold that includes 44 assertions this kind does not
+    propose at all. The earlier
     wording of this sentence restated 0.1279 as how much of what a run states the arm can
     see, which is the refuted reading; #4975 removed that sentence from the arm and from
     this docstring together, because leaving it in the node that guards the arm would keep
@@ -3017,8 +3019,8 @@ def test_the_claim_audit_weight_why_reports_a_measured_extraction():
     assert "is owed a hand-labelled sample" not in why, why
     assert "backlog/data/" in why and "claim-audit-labels" in why, (
         "weight_why must name the labels file the measurement lives in: " + why)
-    assert "1.0" in why and "11" in why, why
-    assert "0.1279" in why, (
+    assert "1.0" in why and "34" in why, why
+    assert "0.3953" in why, (
         "the measured recall is why the arm stays unweighted; a weight_why that quotes "
         "only the perfect precision hides it: " + why)
     # The ruling this sentence sits inside is #4263's, and the shape it protects is
@@ -3053,22 +3055,25 @@ VAULT = _vault_root()
 def test_the_claim_audit_weight_why_states_the_adjudicated_miss_split():
     """Clause 3: raw recall is not a capability measure, and the arm must say why.
 
-    The three figures are one arithmetic, so they are asserted as a set: over the 86
-    gold assertions the extractor found 11 (0.1279); adjudicating the 75 misses found 44
-    of them outside the kind's referent, which leaves 42 legitimately-extractable
-    assertions (0.2619) and caps recall at 42/86 = 0.4884 on this gold however good an
-    extractor became. An arm carrying 0.1279 without those is the sentence that got
-    refuted, because 0.1279 alone reads as "the extractor is weak".
+    The figures are one arithmetic, so they are asserted as a set, and #5262 is what splits
+    them into the two kinds of number. The GOLD's are fixed: adjudicating the 75 misses
+    found 44 of them outside the kind's referent, which leaves 42 legitimately-extractable
+    assertions and caps recall at 42/86 = 0.4884 on this gold however good an extractor
+    became — widening an arm changes none of that. The MEASURED ones move with the arm: it
+    now finds 34 of the 86 (0.3953), which is 34/42 = 0.8095 over the extractable subset,
+    eight assertions short of its own 0.4884 ceiling. An arm carrying a raw recall without
+    the split beside it is the sentence that got refuted, because a recall alone reads as
+    "the extractor is weak".
     """
     why = EII.CLAIM_AUDIT_INSTRUMENT.weight_why
     assert "31" in why and "44" in why, (
         "the adjudicated split over the 75 misses is what re-numbers the recall: " + why)
-    assert "0.2619" in why, why          # 11 / 42 legitimately-extractable
+    assert "0.8095" in why, why          # 34 / 42 legitimately-extractable, post-#5262
     assert "0.4884" in why, why          # 42 / 86 hard ceiling on this gold
     assert "42" in why and "75" in why, (
         "the denominators the figures are over must travel with them: " + why)
-    assert "11 of the 86" in why, \
-        "0.1279 must stay stated as 11 of 86, the sums the score run prints: " + why
+    assert "34 of the 86" in why, \
+        "the recall must stay stated as tp over 86, the sums the score run prints: " + why
 
 
 def test_the_claim_audit_weight_why_states_the_golds_population_coverage():
@@ -3132,6 +3137,10 @@ def test_the_claim_audit_figures_are_what_the_extractor_prints_on_this_gold():
     node therefore fails if the extractor changes under the arm, or if the arm's figures
     are restated from a note instead of measured — and it is read-only:
     `score_labels` compares proposals to labels and writes nothing.
+
+    Which is why #5262 had to move these sums in the same diff that moved the extractor:
+    an arm whose published recall is a print is only honest while somebody re-runs the
+    print, and this node is what makes forgetting to re-run it a red test.
     """
     from app.claim_trace_audit import KINDS, score_labels
 
@@ -3142,13 +3151,22 @@ def test_the_claim_audit_figures_are_what_the_extractor_prints_on_this_gold():
     tp = sum(per[k]["tp"] for k in KINDS)
     fp = sum(per[k]["fp"] for k in KINDS)
     fn = sum(per[k]["fn"] for k in KINDS)
-    assert (tp, fp, fn) == (11, 0, 75), \
-        f"the printed sums the arm quotes are 11 proposals, 0 false, 75 misses: {(tp, fp, fn)}"
+    assert (tp, fp, fn) == (34, 0, 52), \
+        f"the printed sums the arm quotes are 34 proposals, 0 false, 52 misses: {(tp, fp, fn)}"
     assert tp / (tp + fp) == 1.0
-    assert round(tp / (tp + fn), 4) == 0.1279
+    assert round(tp / (tp + fn), 4) == 0.3953
+
+    # #5262's clause 5, at the same boundary: the widening was to the identifier kind
+    # alone, so the kind's own cell is what has to clear tp 20 with no false positive. A
+    # pooled sum could pass on another kind carrying the change, and an identifier arm
+    # that gained recall by emitting the gold's 7 non-commit hex tokens would show up
+    # here as fp > 0 before it showed up anywhere else.
+    ident = per["identifier"]
+    assert (ident["tp"], ident["fp"], ident["fn"]) == (27, 0, 46), ident
+    assert ident["tp"] >= 20 and ident["precision"] == 1.0, ident
 
     why = EII.CLAIM_AUDIT_INSTRUMENT.weight_why
-    assert "0.1279" in why and "1.0" in why and "11" in why, (
+    assert "0.3953" in why and "1.0" in why and "34" in why, (
         "the arm must state what this run prints: " + why)
 
 
@@ -3306,56 +3324,75 @@ def test_the_published_note_states_every_kind_and_settles_the_named_fp():
     """Clauses 2 and 3 together: the published note's per-kind lines, its neighbour
     row, the pooled figures, and the written ruling on the named example.
 
-    Every expected number is recomputed from the scorer over the committed labels and
-    compared to the note's own table, so this node cannot drift into agreeing with a
-    stale note — which is how the first draft of that note published a precision of
-    0.0 for a kind it had mislabelled.
+    The note is a DATED record of the 2026-12-03 pass, so its expected numbers are tied to
+    the gold it scored — the labels file, which cannot move — and not to the extractor,
+    which can and did: #5262 widened the identifier arm eight days later, and a node that
+    re-scored the gold on every run would have made that round rewrite a published
+    measurement to stay green. What stays pinned is everything the note can be wrong about
+    on its own: each row's internal arithmetic, each row's `n` against the count of that
+    kind in the labels file, the pooled row against the four kind rows, and the pooled
+    figures against the #4929 adjudication's independent re-quote of them. The LIVE
+    extractor's figures are pinned over the same labels by
+    `test_the_claim_audit_figures_are_what_the_extractor_prints_on_this_gold`, which is not
+    `live_vault` and runs in the gate.
     """
-    from app import claim_trace_audit as CTA
-
     data = _vault_data_dir()
     labels, note = data / CLAIM_AUDIT_LABELS, data / CLAIM_AUDIT_NOTE
     if not note.is_file():
         pytest.skip("the labels pass has not landed on this box's vault")
-    rep = CTA.score_labels(labels)
     text = note.read_text(encoding="utf-8")
+    gold_rows = [json.loads(ln) for ln in
+                 labels.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    stated = [a["kind"] for r in gold_rows for a in r["assertions"]]
 
+    table = {}
     for kind in EII_CLAIM_KINDS:
-        v = rep["kinds"][kind]
         line = next((ln for ln in text.splitlines()
                      if ln.strip().startswith(f"| {kind}")), None)
         assert line is not None, f"the note has no line for {kind}"
         cells = [c.strip() for c in line.strip().strip("|").split("|")]
         precision, recall = cells[1], cells[2]
-        # Both rates are stated as k/n so a reader can recompute them.
-        assert f"({v['tp']}/{v['tp'] + v['fn']})" in recall, (kind, recall, v)
-        assert (v["tp"] + v["fn"]) == int(cells[3]), (kind, cells)
-        assert (v["tp"] + v["fp"]) == int(cells[4]), (kind, cells)
-        assert (v["tp"], v["fp"], v["fn"]) == tuple(int(c) for c in cells[5:8]), (kind, cells)
-        if v["precision"] is None:
+        n, proposed, tp, fp, fn = (int(c) for c in cells[3:8])
+        # Both rates are stated as k/n so a reader can recompute them, and the row's `n`
+        # is the gold's own count for that kind — the note stays tied to its sample.
+        assert f"({tp}/{n})" in recall, (kind, recall)
+        assert (tp + fn, tp + fp) == (n, proposed), (kind, cells)
+        assert n == stated.count(kind), (kind, n, stated.count(kind))
+        if tp + fp == 0:
             assert precision.startswith("`null — no") and "in the sample" in precision, precision
         else:
-            assert precision.lstrip("*").startswith(f"{v['precision']:.1f}"), (kind, precision, v)
-            assert f"({v['tp']}/{v['tp'] + v['fp']})" in precision, (kind, precision, v)
+            assert precision.lstrip("*").startswith(f"{tp / (tp + fp):.1f}"), (kind, precision)
+            assert f"({tp}/{tp + fp})" in precision, (kind, precision)
+        table[kind] = dict(n=n, proposed=proposed, tp=tp, fp=fp, fn=fn)
 
     assert CLAIM_AUDIT_REFERENCE in text, "the note must name the row it sits beside"
     assert "0.0308" in text, "and the rate in that row it quotes"
     # Clause 2's conditional: withhold the pooled rate iff some kind is below 0.8.
     # The pass measured none, so the pooled precision must APPEAR and must appear as a
     # published figure — the note's first draft withheld a rate that did not need it.
+    pooled_line = next(ln for ln in text.splitlines()
+                       if ln.strip().startswith("| **pooled**"))
+    pc = [c.strip() for c in pooled_line.strip().strip("|").split("|")]
+    pooled_row = dict(zip(("n", "proposed", "tp", "fp", "fn"), (int(c) for c in pc[3:8])))
+    for field in ("n", "proposed", "tp", "fp", "fn"):
+        assert pooled_row[field] == sum(table[k][field] for k in EII_CLAIM_KINDS), field
+    pooled_p, pooled_proposed = pooled_row["tp"], pooled_row["proposed"]
+    pooled_n, pooled_fn = pooled_row["n"], pooled_row["fn"]
+    # The #4929 adjudication re-quotes this pooled figure verbatim; two dated vault
+    # artifacts agreeing is the check that neither was quietly edited afterwards.
+    adj = (data / CLAIM_AUDIT_ADJUDICATION).read_text(encoding="utf-8")
+    assert f"{pooled_p}/{pooled_n} = {pooled_p / pooled_n:.4f}" in adj, (pooled_row, adj[:200])
     below = [k for k in EII_CLAIM_KINDS
-             if rep["kinds"][k]["precision"] is not None
-             and rep["kinds"][k]["precision"] < 0.8]
-    pooled_p = sum(v["tp"] for v in rep["kinds"].values())
-    pooled_n = pooled_p + sum(v["fp"] for v in rep["kinds"].values())
-    pooled_r = sum(v["fn"] for v in rep["kinds"].values())
+             if table[k]["tp"] + table[k]["fp"]
+             and table[k]["tp"] / (table[k]["tp"] + table[k]["fp"]) < 0.8]
     if below:
         assert "withheld" in text.lower(), f"these kinds are below 0.8: {below}"
     else:
-        assert f"({pooled_p}/{pooled_n})" in text, "the pooled precision the note publishes"
-        assert f"{pooled_p / pooled_n:.1f}" in text, text[:600]
-        assert f"{pooled_p / (pooled_p + pooled_r):.4f}" in text, (
-            "and the recall beside it — 11 of 86 is the finding")
+        assert f"({pooled_p}/{pooled_proposed})" in text, \
+            "the pooled precision the note publishes"
+        assert f"{pooled_p / pooled_proposed:.1f}" in text, text[:600]
+        assert f"{pooled_p / pooled_n:.4f}" in text, (
+            "and the recall beside it — tp of 86 stated is the finding")
 
     # Clause 3: the suspected false positive, ruled in writing inside its own section,
     # with the sentence from that response it turns on. Scoped to the section so a pass
@@ -3369,8 +3406,7 @@ def test_the_published_note_states_every_kind_and_settles_the_named_fp():
     assert any("The node runs the shipped CLI" in ln for ln in fp.splitlines()), (
         "the ruling must quote the sentence from that response it turns on")
     # And the inventory the pass publishes as its fix list, itemised per miss.
-    n_miss = sum(v["fn"] for v in rep["kinds"].values())
-    n_gold = n_miss + pooled_p
+    n_miss, n_gold = pooled_fn, pooled_n
     assert f"{n_miss} of {n_gold}" in text, (n_miss, n_gold)
     inv = text.split("## The assertion inventory", 1)
     assert len(inv) == 2, "the note publishes no inventory"

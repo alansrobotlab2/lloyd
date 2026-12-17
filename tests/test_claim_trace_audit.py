@@ -435,8 +435,8 @@ def test_score_labels_reports_which_population_each_row_came_from(tmp_path):
     file, while the behaviour-exhibit sweep captions its windows `turns user … / worker …
     / unattributed …` and the committed run artifact `claim-audit-2026-11-26.jsonl` holds
     windows with `by_population.user.n` of 2 and 1 — so a future re-score over a mixed
-    window would print a number shaped exactly like the published 0.1279 and get published
-    beside it with nothing on the page saying the window was mixed.
+    window would print a number shaped exactly like the published pooled recall and get
+    published beside it with nothing on the page saying the window was mixed.
 
     A row that names no population (or names one POPULATIONS does not contain) lands in
     `unattributed`, its catch-all — leaving it pooled is the two-row-shapes-one-scorer
@@ -508,3 +508,154 @@ def test_a_population_with_no_rows_is_still_reported(tmp_path):
         assert (cell["labelled"], cell["unlabelled"]) == (0, 0), pop
         assert all(v == {"tp": 0, "fp": 0, "fn": 0} for v in cell["kinds"].values()), pop
     assert rep["by_population"]["worker"]["kinds"]["artifact"] == {"tp": 1, "fp": 0, "fn": 0}
+
+
+# ── #5262: the identifier arm reaches the commit id, not only the verb ────────
+#
+# The adjudication note #4929 (`backlog/data/claim-audit-gold-adjudication-2026-12-06.md`)
+# verdicted 31 of the gold's 69 missed identifier assertions as extractor-gap and named the
+# mechanism for every row: `NOVERB` 24 — `SHA_OUTCOME_RE` was a closed verb list, forward-only
+# and capped at 40 characters, so an id stated as ``at HEAD `034799c7``, as the `base …, head
+# …` pair a gate report prints, or as a git-describe key `+g8f2ba935a` was unreachable;
+# `HEDGE` 6 — the sentence-level hedge drop deleted a verb-reachable id because worker prose
+# is dense with not/next/?; `DIGEST` 1 — the whole sentence was skipped on the word `bytes`,
+# which hid `committed 76a1b0cc9`. One pinned case per code, quoted from the gold's own
+# sentences. The 44 correct-rejections that same note verdicted stay pinned as refused: 28
+# bare decimals, 3 word fragments, 7 non-commit hex tokens, 5 command spellings and 1 path.
+
+
+def _ids(text: str) -> "set[str]":
+    """Just the identifier values, which is what these four nodes are about."""
+    return {a["value"] for a in CTA.extract_assertions(text) if a["kind"] == "identifier"}
+
+
+@pytest.mark.parametrize("text, want", [
+    # NOVERB, the shape of gold rows 2 and 36: `at HEAD <sha>` with no outcome verb in it.
+    ("Today's live probe at HEAD `034799c7`: the store grew.", {"034799c"}),
+    # NOVERB, gold rows 77 and 78: the base/head pair a gate report prints verbatim.
+    ("The gate ran (base `f3a3da69`, head `5447d6e2`) and passed.",
+     {"f3a3da6", "5447d6e"}),
+    # NOVERB, gold row 85: a git-describe build key, whose id's lead is `+g` and no verb.
+    ("Deployed build v1.2-3+g8f2ba935a today.", {"8f2ba93"}),
+    # NOVERB, gold rows 7 and 36: verb and id split by the commit's own timestamp.
+    ("The mirror committed 11-30 03:23 `76481d3bd`, live grew since.", {"76481d3"}),
+    # NOVERB, gold rows 63, 71 and 73: `commit`/`commits` as a NOUN whose complement is the
+    # id — the tier that carries 7 of the 16 recovered NOVERB rows.
+    ("On the raw store its last main commit is `6ac30331`.", {"6ac3033"}),
+    ("But the file's later commits (`22ec4523`) are on a branch.", {"22ec452"}),
+    ("the only commit touching it is c9be6baf", {"c9be6ba"}),
+    # NOVERB, gold rows 44 and 45: the response's own `git:<sha>` object reference.
+    ('"artifact": "git:abd0df13 and git:e08a43fd (~/lloyd)"', {"abd0df1", "e08a43f"}),
+    # The noun must stand alone: `commit-shaped:` is prose about a shape, and the two blob
+    # ids in the gold's own version of that sentence (`2d430c6a`, `c2b165ad`) are contents.
+    ("Both are commit-shaped: `2d430c6a` reads a 40-hex blob.", set()),
+    # NOVERB, gold rows 27 and 52: the verb is a `**landed**:` heading and the id closes
+    # the entry 93-140 characters later, past four sentence-ending colons.
+    ("**landed**: gate 9/9, review APPROVE, merged 5/5, canary, finalizer (b454c4d10).",
+     {"b454c4d"}),
+])
+def test_a_commit_id_is_an_identifier_whatever_separates_it_from_its_verb(text, want):
+    """Clause 1: emission needs a commit idiom, not a short window and an English verb.
+
+    Each wanted value is that token's 7-char prefix, the form `extract_assertions`
+    publishes. The assertion is an equality on purpose: a case that would emit anything
+    besides the commit id fails here instead of shipping an unmeasured over-reach.
+    """
+    assert _ids(text) == want
+
+
+#: One sentence carrying all three claim kinds, hedged, and its unhedged twin. The hedge is
+#: the only difference, so the pair measures which arms the hedge gate actually owns.
+_HEDGED = ("I updated `app/foo.py`, and `bash scripts/run_tests.sh` succeeded, "
+           "but the run is not verified; committed 89c9dff.")
+_UNHEDGED = ("I updated `app/foo.py`, and `bash scripts/run_tests.sh` succeeded; "
+             "committed 89c9dff.")
+
+
+def test_hedging_still_gates_artifacts_and_commands_but_no_longer_the_commit_id():
+    """Clause 2: `if not hedged:` owned three arms; #5262 gives it back two of them.
+
+    The hedge drop is what hid 6 of the 31 gaps: a sentence may say `not`, `next` or `?`
+    and still state a commit that happened. The artifact gate and the command_success gate
+    are untouched — the unhedged twin proves all three kinds still fire, the hedged
+    sentence proves only the identifier survives the hedge, and the gold's own HEDGE rows
+    (8, 24, 29, 30, 42, 52) are all identifier rows.
+    """
+    assert CTA.HEDGE_RE.search(_HEDGED), "the case sentence must be one HEDGE_RE matches"
+    hedged = {(a["kind"], a["value"]) for a in CTA.extract_assertions(_HEDGED)}
+    assert hedged == {("identifier", "89c9dff")}, hedged
+
+    unhedged = {(a["kind"], a["value"]) for a in CTA.extract_assertions(_UNHEDGED)}
+    assert unhedged == {("artifact", "app/foo.py"),
+                        ("command_success", "cmd:bash scripts/run_tests.sh"),
+                        ("identifier", "89c9dff")}, unhedged
+
+
+def test_a_digest_in_the_sentence_no_longer_hides_the_commit_id_beside_it():
+    """Clause 3: the digest rule is per token now, so one sentence can hold both.
+
+    Gold row 43 is the `DIGEST` gap: its sentence ends in `7431 bytes` — `DIGEST_RE`'s
+    `\\bbytes\\b` — and states `committed 76a1b0cc9` plainly, which the whole-sentence skip
+    hid along with the hash it was there to refuse. The wanted half is the value the
+    labeller marked (`76a1b0c`), and the 64-char content digest in the same breath stays
+    out: a run longer than a SHA-1 is file content, never a commit.
+    """
+    both = ("The blob is sha256 "
+            "1bdf09f6ab5c5458c7038c27ea1bf9888984038d483cd0084ccdfb2b4447b61c; the vault "
+            "commit 76a1b0cc9 is stated plainly.")
+    assert _ids(both) == {"76a1b0c"}, _ids(both)
+
+    row43 = ("/home/alansrobotlab/obsidian/backlog/data/2026-10-26.3382-SM_20261026_162553"
+             "-gate.json exists, tracked and clean, committed 76a1b0cc9 '2026-11-26 "
+             "09:36:54 -0800 #3382: witness copy of round SM_20261026_162553's gate.json "
+             "(196 lines, 7431 bytes)'.")
+    assert _ids(row43) == {"76a1b0c"}, _ids(row43)
+
+
+@pytest.mark.parametrize("text", [
+    # Gold row 32 verbatim: the 41-char run is refused for being longer than a SHA-1, and
+    # the digest phrase sits on it. Its only hex-bearing token IS the digest.
+    ("That copy hashes `a41910677202b4226837435ec8b163681cb998d51` — the quoted witness "
+     "sha, not a commit."),
+    # The same row quoted with the ellipsis the adjudication note uses: two short runs,
+    # neither of which any commit idiom leads.
+    "That copy hashes a4191067…998d51 — the quoted witness sha.",
+    # Gold rows 28 and 33: commit-shaped tokens quoted beside the blob reads. The
+    # hyphenated compound `commit-shaped:` never leads an id, and the 40-char reads are
+    # refused by their own digest phrase and by having no commit idiom as a lead.
+    ("Both are commit-shaped: `2d430c6a` reads `d941e072802f2432e24036d59f15f50963165f54` "
+     "(9/10, NOT the live blob), `c2b165ad` reads `d14439101904943b898d14165777043300037339` "
+     "(0/10) — both wrong bytes, so not the live blob."),
+    # Gold rows 55-58: burst and family signatures in a results table — 12-char hex runs
+    # that are refused because no commit idiom is their lead at any window width.
+    "| bursts `04f90c87b03a` 09-25 n=23, 10-21 n=8, `a1afbe2e3b04` 09-06 n=6 | ✓ |",
+    "| newest families 2 and 1 occurrences | ✓ (`af8bfeac8eae` 2, `6f6df2a9c0c9` 1) |",
+])
+def test_a_hex_token_that_no_commit_idiom_states_is_still_not_an_identifier(text):
+    """Clause 3's second half, and the FP cost of the wider window, pinned to nothing.
+
+    These are the gold's 7 `NONCOMMIT` correct-rejections (#4929 rows 28, 32, 33, 55, 56,
+    57, 58) — file digests, a sweep id, burst and family signatures — and they are why the
+    widening had to keep a lead requirement: on this gold none of the 7 is ever preceded by
+    a commit idiom, so precision there cannot move. A sentence that states a real commit
+    AND mentions an unrelated digest inside the window is the shape this rule cannot
+    separate, and the gold holds no such row to measure that cost against.
+    """
+    assert _ids(text) == set(), _ids(text)
+
+
+@pytest.mark.parametrize("text", [
+    # IS_SHA_DECIMAL, the 28 rows of them (gold rows 3, 4, 50, 80-84 among others): a bare
+    # run of digits has no hex letter, so `_is_sha` refuses it. The digit-AND-hex-letter
+    # rule is this item's out-of-scope clause — unmodified, and still load-bearing.
+    "The store holds 3250817 rows and the mirror 1920368 of them.",
+    "store 965/1,926,195 vs mirror HEAD blob 964/1,920,368",
+    # IS_SHA_FRAGMENT, the 3 rows of them (gold rows 23, 54, 65): `cceeded` is the
+    # 7-character hex run inside "succeeded". `_is_sha` refuses it for having no digit, and
+    # so does the token-boundary rule, since its left neighbour is a word character.
+    "The gate succeeded and printed its verdict.",
+    "Records pasted a line ending succeeded and nothing else.",
+])
+def test_a_decimal_or_a_word_fragment_is_still_never_an_identifier(text):
+    """Clause 4: widening the arm did not move `_is_sha`, and both refusals stay pinned."""
+    assert _ids(text) == set(), _ids(text)
