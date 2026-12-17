@@ -18,6 +18,7 @@ import re
 import subprocess
 import sys
 import time
+from datetime import datetime
 from pathlib import Path
 
 from scripts.automod import (gate as G, merge_risk as MR, predating as PR, promote as P,
@@ -1519,6 +1520,55 @@ def board_pass() -> dict:
     return out
 
 
+def set_hold(round_id: str, *, for_seconds: float | None = None, until: str | None = None,
+             reason: str = "", by: str | None = None) -> dict:
+    """`round hold`: withhold the reaper's passed-gate rescue from one round.
+
+    The dated-constraint lever a round did not have (#5260): until now the only
+    landing-order move available to a round was *not to gate*, because the
+    rescue lands a green gate the moment the turn ends and read no constraint.
+    This binds the rescue and nobody else — `round land` and `automod_land`
+    still start, and the round is rescued by the next pass after the hold
+    clears. Always bounded: `state.LANDING_HOLD_MAX_SECONDS` is the ceiling,
+    because a round left open holds every other implement poll back.
+
+    An expired name in `--until` is refused rather than granted as a zero-second
+    hold: a caller that meant "wait" and typed a past time would otherwise get a
+    silent go-ahead.
+    """
+    if for_seconds is not None and until:
+        return {"error": "name one of --for or --until, not both"}
+    if until:
+        try:
+            when = datetime.fromisoformat(str(until))
+        except ValueError:
+            return {"error": f"--until is not an ISO time: {until!r}"}
+        if when.tzinfo is None:
+            # A bare `2026-12-17T04:06` is the machine's local clock, the way a
+            # person writing it means it; `astimezone` attaches that zone.
+            when = when.astimezone()
+        seconds = when.timestamp() - time.time()
+        if seconds <= 0:
+            return {"error": f"--until {until} is already past, so there is nothing to hold"}
+    elif for_seconds is not None:
+        seconds = float(for_seconds)
+        if seconds <= 0:
+            return {"error": "--for needs a positive number of seconds"}
+    else:
+        return {"error": "name --for SECONDS or --until ISO; an unbounded hold is not offered"}
+    rec = S.set_landing_hold(round_id, seconds, reason, by=by)
+    return {"round_id": round_id, "held": True, "granted_seconds": rec["seconds"],
+            "expires_at": rec["expires_at"], "expires_iso": rec["expires_iso"],
+            "capped": rec["capped"], "cap_seconds": rec["cap_seconds"],
+            "reason": rec["reason"], "path": str(S.landing_hold_path(round_id))}
+
+
+def clear_hold(round_id: str, *, by: str | None = None) -> dict:
+    """`round unhold`: lift a landing hold now instead of waiting for its expiry."""
+    return {"round_id": round_id, "cleared": S.clear_landing_hold(round_id, by=by),
+            "still_held": S.landing_hold(round_id) is not None}
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="Self-modification rounds")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -1539,6 +1589,22 @@ def main(argv=None) -> int:
     l.add_argument("--force", action="store_true", help="ignore automod.enabled")
     a = sub.add_parser("abort"); a.add_argument("round_id")
     a.add_argument("--reason", default="", help="recorded on the ledger")
+    # The dated landing constraint the passed-gate rescue could not see (#5260).
+    # Bounded on purpose: an open round holds the whole implement loop back, so
+    # an unbounded hold is a stall, and `--for`/`--until` is the whole interface.
+    ho = sub.add_parser("hold", help="withhold the reaper's passed-gate rescue from this round "
+                                     "until a bounded deadline (round land is unaffected)")
+    ho.add_argument("round_id")
+    ho.add_argument("--for", dest="for_seconds", type=float, default=None,
+                    metavar="SECONDS", help="hold this long from now")
+    ho.add_argument("--until", default=None, metavar="ISO",
+                    help="hold until this time (naive times are local, e.g. 2026-12-17T04:30)")
+    ho.add_argument("--reason", default="",
+                    help="why the landing must wait; goes on the hold and on the ledger")
+    ho.add_argument("--by", default=None, help="who set it, for the ledger row")
+    unh = sub.add_parser("unhold", help="lift a landing hold before its expiry")
+    unh.add_argument("round_id")
+    unh.add_argument("--by", default=None, help="who lifted it, for the ledger row")
     sub.add_parser("status")
     b = sub.add_parser("bless", help="record the running commit as last-known-good")
     b.add_argument("--note", default="")
@@ -1615,6 +1681,17 @@ def main(argv=None) -> int:
                               force=args.force), indent=2))
     elif args.cmd == "abort":
         print(json.dumps(abort(args.round_id, reason=args.reason), indent=2))
+    elif args.cmd == "hold":
+        out = set_hold(args.round_id, for_seconds=args.for_seconds, until=args.until,
+                       reason=args.reason, by=args.by)
+        print(json.dumps(out, indent=2, default=str))
+        # Non-zero on a refusal: the caller asked for a hold and did not get one,
+        # and a shell that checks `$?` must not read "already past" as success.
+        return 1 if out.get("error") else 0
+    elif args.cmd == "unhold":
+        # Zero either way: lifting a hold that already expired is a success, not
+        # a failure, and `cleared: false` in the payload is the whole answer.
+        print(json.dumps(clear_hold(args.round_id, by=args.by), indent=2, default=str))
     elif args.cmd == "status":
         print(json.dumps(status(), indent=2, default=str))
     elif args.cmd == "bless":

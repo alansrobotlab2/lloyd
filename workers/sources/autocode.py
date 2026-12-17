@@ -717,7 +717,16 @@ def _reap_abandoned_rounds(now: float | None = None, *,
             continue
         # A gate that PASSED at the commit the round still holds is one call
         # short of landed, and the turn that would have made it is over.
-        landing = _land_if_passed(rid, e, events)
+        landing = _land_if_passed(rid, e, events, now)
+        if landing is LANDING_HELD:
+            # A landing hold stands over this round. It is NOT an answer of
+            # "nothing to rescue": falling through would reach `_reap_round`,
+            # which aborts the round and re-offers its item, spending a whole
+            # new round on a change that has already passed every rung — the
+            # opposite of what the hold asks for. Park it: no record, no
+            # landing, round left open for a later pass, which lands it the
+            # moment the hold clears or expires.
+            continue
         if landing is not None:
             closed.add(rid)
             reaped.append(landing)
@@ -772,10 +781,63 @@ def _reap_abandoned_rounds(now: float | None = None, *,
 ORPHAN_ROUND_MIN_AGE_SECONDS = 600
 
 
-def _land_if_passed(rid: str, finished: dict, events: list[dict]) -> dict | None:
+class _Held:
+    """Sentinel type for `LANDING_HELD`; its own repr so a log line naming it
+    reads as the verdict and not as an object address."""
+
+    __slots__ = ()
+
+    def __repr__(self) -> str:
+        return "LANDING_HELD"
+
+
+#: `_land_if_passed` found a round landable in every way it checks, but a
+# landing hold (`state.set_landing_hold`, `round hold`) stands over it.
+# Distinct from None, which means "not landable — close it as today": a held
+# round must stay open and be landed by a later pass, so the caller has to tell
+# the two apart (`tests/test_reaper_lands_passed_gates.py`).
+LANDING_HELD = _Held()
+
+
+def _note_landing_hold(rid: str, finished: dict, hold: dict, head: str,
+                       now: float | None) -> None:
+    """Append the one `land_hold_declined` row this hold earns, at most once.
+
+    The row is what keeps a parked green gate from being a mystery: it names the
+    round, the hold's reason and its expiry, so a reader of the ledger can tell
+    a rescue that stood down on purpose from one that never noticed. Dedup is
+    the marker's stamp (`state.stamp_landing_hold_declined`), not a ledger read:
+    the reaper reads a 500-row tail window, and a row that scrolled out of it
+    would be written again on the next pass.
+    """
+    from scripts.automod import state as S
+    if not S.stamp_landing_hold_declined(rid):
+        return
+    try:
+        expires_at = float(hold.get("expires_at") or 0.0)
+    except (TypeError, ValueError):
+        expires_at = 0.0
+    at = time.time() if now is None else float(now)
+    reason = str(hold.get("reason") or "")
+    expires_iso = str(hold.get("expires_iso") or "")
+    rec = {"event": "land_hold_declined", "round_id": rid, "item_id": finished.get("item_id"),
+           "head": head, "hold_reason": reason, "hold_expires_at": expires_at,
+           "hold_expires_iso": expires_iso,
+           "hold_remaining_s": max(0, int(expires_at - at)),
+           "reason": (f"the gate passed at {head[:8]} and the turn is over, but a landing hold "
+                      f"says not yet: {reason or '(no reason given)'} — the round stays open and "
+                      f"is rescued on a later pass, or when the hold expires at {expires_iso}")}
+    S.append_event(rec)
+    logger.info("round %s: passed-gate rescue stood down for a landing hold (%s, until %s)",
+                rid, reason or "(no reason given)", expires_iso)
+
+
+def _land_if_passed(rid: str, finished: dict, events: list[dict],
+                    now: float | None = None) -> dict | None | _Held:
     """Start the landing of a round whose gate passed and whose turn is over.
-    The record of it, or None when the round is not landable and the reaper
-    should close it as it always has.
+    The record of it, `LANDING_HELD` when a landing hold says not yet, or None
+    when the round is not landable and the reaper should close it as it always
+    has.
 
     #278's rescue, made deterministic. That round died at its iteration cap
     with the change written, and two minutes later the Inner Voice observer
@@ -804,6 +866,15 @@ def _land_if_passed(rid: str, finished: dict, events: list[dict]) -> dict | None
       * promotions are not halted, the guardian is not BROKEN, and the loop is
         enabled — `round land` would refuse, and refusing is not worth a process.
 
+    Read AFTER all five, and consulted by nobody else, is the sixth input: a
+    landing hold (`state.landing_hold`) naming this round, which says the change
+    is right to land but not yet — #5258 was landed ~3 h before the nightly
+    packet its landing was meant to wait behind. It is read last so it cannot
+    cancel a refusal that was already there (a held round under a halt still
+    closes as it always has), and it is read nowhere else so that `round land`
+    and `automod_land` keep behaving as they do today. Being held is not being
+    closed: the return is `LANDING_HELD`, and the caller parks the round.
+
     The landing is `round.land_detached`, the same spawn `automod_land` makes,
     so everything downstream is unchanged: it waits for the other round's
     turn, queues for the lock, chases a moved `main` by re-gating, and is
@@ -830,6 +901,10 @@ def _land_if_passed(rid: str, finished: dict, events: list[dict]) -> dict | None
         return None
     if S.is_halted() or S.is_broken() or not S.is_enabled(LIVE_ROOT):
         return None
+    hold = S.landing_hold(rid, now)
+    if hold is not None:
+        _note_landing_hold(rid, finished, hold, head, now)
+        return LANDING_HELD
     started = R.land_detached(rid, by="reaper")
     if started.get("error"):
         logger.warning("round %s passed its gate but its landing could not start: %s",

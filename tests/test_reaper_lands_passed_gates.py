@@ -38,6 +38,10 @@ from workers.sources import autocode as I
 HEAD = "08a059b3c2d1e4f5a6b7c8d9e0f1a2b3c4d5e6f7"
 RID = "SM_20260918_122306"
 
+#: A second open round, for the clause that says a hold binds ONE round and not
+#: the pass it runs in (`test_the_hold_binds_the_rescue_and_nobody_else`).
+RID2 = "SM_20260918_121744"
+
 #: The close under test, captured before `env` swaps in a stub. The reaper runs
 #: in the backend and `round.abort` in whichever process calls it, so the
 #: reaper-side clause can only be pinned against the real thing.
@@ -78,24 +82,31 @@ def env(tmp_path, monkeypatch):
     # `pid_alive` would leave the identity leg to run for real.
     monkeypatch.setattr(S, "marker_pid_is_live",
                         lambda pid, started_at=None: int(pid or 0) == 424242)
-    fm = {"status": "in_progress", "priority": "medium", "board": "lloyd", "tags": [],
-          "created": (datetime.now(timezone.utc) - timedelta(days=3)).isoformat()}
-    (d / "1234-a-thing.md").write_text(
-        f"---\n{yaml.dump(fm, default_flow_style=False)}---\n\n# A thing\n\nDo it.\n", encoding="utf-8")
+    _write_item(1234)
     return world
 
 
-def _gate(ok=True, head=HEAD):
-    (S.ROUNDS_DIR / RID).mkdir(parents=True, exist_ok=True)
-    (S.ROUNDS_DIR / RID / "gate.json").write_text(json.dumps(
-        {"round_id": RID, "ok": ok, "head": head, "base": "9fab95d", "rungs": [
+def _write_item(item_id: int) -> None:
+    """One backlog item on the board. Extracted from `env` because a clause
+    about which round a hold binds needs two of them in the same pass."""
+    fm = {"status": "in_progress", "priority": "medium", "board": "lloyd", "tags": [],
+          "created": (datetime.now(timezone.utc) - timedelta(days=3)).isoformat()}
+    (B.BACKLOG_DIR / f"{item_id}-a-thing.md").write_text(
+        f"---\n{yaml.dump(fm, default_flow_style=False)}---\n\n# A thing\n\nDo it.\n",
+        encoding="utf-8")
+
+
+def _gate(ok=True, head=HEAD, rid=RID):
+    (S.ROUNDS_DIR / rid).mkdir(parents=True, exist_ok=True)
+    (S.ROUNDS_DIR / rid / "gate.json").write_text(json.dumps(
+        {"round_id": rid, "ok": ok, "head": head, "base": "9fab95d", "rungs": [
             {"name": "review", "ok": ok, "detail": "review: 4 met of 4 clause(s); fine"}]}),
         encoding="utf-8")
 
 
-def _finished(outcome=None, stop_reason="stop"):
-    S.append_event({"event": "backlog_implement", "item_id": 1234, "phase": "finished",
-                    "round_id": RID, "session_id": "s-1234", "stop_reason": stop_reason,
+def _finished(outcome=None, stop_reason="stop", rid=RID, item_id=1234):
+    S.append_event({"event": "backlog_implement", "item_id": item_id, "phase": "finished",
+                    "round_id": rid, "session_id": f"s-{item_id}", "stop_reason": stop_reason,
                     "outcome": outcome}, path=S.LEDGER_PATH)
 
 
@@ -224,6 +235,144 @@ def test_a_gate_still_running_is_left_for_the_next_pass_and_then_landed(env):
     assert I.reap_abandoned_rounds() == [] and env["aborted"] == [] and env["spawned"] == []
     S.clear_gate_marker(RID)
     _gate()
+    assert [r["verb"] for r in I.reap_abandoned_rounds()] == ["landing"]
+
+
+# ── and one bounded input can say "not yet" ─────────────────────────────────
+#
+# #5260. The rescue read nothing that could carry a dated landing constraint.
+# #5258's round carried one in prose — land only after the next nightly
+# suffix-review packet exists — was rescued at 2026-12-16T23:42 and landed at
+# 00:46, about 3 h before the ~04:06 packet it waited behind, and that landing
+# erased the pair's retraction line before it was ever published. A per-round
+# hold with an expiry is the input. The expiry is load-bearing rather than a
+# nicety: a round left open holds every other implement poll back
+# (`_loop_is_free`, depth 1), so a hold with no end is a loop stall.
+
+HOLD_REASON = "land only after the next nightly suffix-review packet exists"
+
+
+def test_a_landing_hold_leaves_the_passed_round_open_for_the_next_pass(env):
+    """Clause 1. Parked, not closed: the pass reports no action, spawns no
+    landing, writes no `round_abandoned`, and the round's worktree is still on
+    disk — the shape already pinned for a live gate by
+    `test_a_gate_still_running_is_left_for_the_next_pass_and_then_landed`.
+    Returning the round unanswered is NOT enough on its own: control would fall
+    through the re-gate and ungated-work branches into `_reap_round`, which
+    aborts the round and re-offers its item for a whole new round — destroying
+    the passed gate the hold exists to protect."""
+    _gate()
+    _finished(DEFERRED)
+    S.set_landing_hold(RID, 3600.0, HOLD_REASON, by="test")
+    assert I.reap_abandoned_rounds() == []
+    assert env["spawned"] == [], "the rescue started a landing under a landing hold"
+    assert env["aborted"] == [], "the held round was aborted instead of parked"
+    assert W.worktree_path(RID).is_dir(), "the hold ended with the round's worktree removed"
+    assert not _events("round_abandoned") and not _events("round_aborted")
+    assert not _events("land_rescued")
+
+
+def test_the_first_pass_that_declines_for_a_hold_says_so_once(env):
+    """Clause 4. One `land_hold_declined` row per hold, naming the round, the
+    reason and the expiry — a gated round the loop declined to land must never
+    be silently stuck. The reaper runs on the poll cadence, so three passes
+    over a standing hold is the normal case and three rows would be noise."""
+    _gate()
+    _finished(DEFERRED)
+    hold = S.set_landing_hold(RID, 3600.0, HOLD_REASON, by="test")
+    I.reap_abandoned_rounds()
+    rows = _events("land_hold_declined")
+    assert len(rows) == 1, f"expected exactly one decline row, got {rows}"
+    row = rows[0]
+    assert row["round_id"] == RID and row["item_id"] == 1234
+    assert row["hold_reason"] == HOLD_REASON
+    assert row["hold_expires_at"] == pytest.approx(hold["expires_at"])
+    assert row["hold_expires_iso"] == hold["expires_iso"]
+    I.reap_abandoned_rounds()
+    I.reap_abandoned_rounds()
+    assert len(_events("land_hold_declined")) == 1, "one standing hold was announced three times"
+    assert env["spawned"] == [] and env["aborted"] == []
+
+
+@pytest.mark.parametrize("way", ["expired", "cleared"])
+def test_the_same_round_is_rescued_once_the_hold_is_gone(env, way):
+    """Clause 2. Clearing it or running out both hand the round back to the
+    ordinary rescue: the same round id, the same passed gate report, and exactly
+    one `land_rescued` row — the hold delays the landing, it does not replace
+    it. The expiry leg passes `now` one second past the expiry rather than
+    editing the marker: a hold's liveness is its own `expires_at` and nothing
+    else, because unlike `gate.running` and `land.running` there is no process
+    behind it for `marker_pid_is_live` to look for."""
+    _gate()
+    _finished(DEFERRED)
+    hold = S.set_landing_hold(RID, 3600.0, HOLD_REASON, by="test")
+    assert I.reap_abandoned_rounds() == [] and env["spawned"] == []
+    if way == "cleared":
+        assert S.clear_landing_hold(RID, by="test")
+        out = I.reap_abandoned_rounds()
+    else:
+        out = I.reap_abandoned_rounds(now=hold["expires_at"] + 1.0)
+    assert [(r["round_id"], r["verb"]) for r in out] == [(RID, "landing")]
+    assert len(env["spawned"]) == 1 and env["aborted"] == []
+    assert len(_events("land_rescued")) == 1, "the delayed rescue did not happen exactly once"
+    assert len(_events("land_hold_declined")) == 1
+
+
+def test_the_hold_binds_the_rescue_and_nobody_else(env):
+    """Clause 3. Two rounds whose turns ended on one pass, a hold on one of
+    them: the unheld round is still rescued in the same pass, and a landing
+    started directly for the held round still starts — `round land` and
+    `automod_land` both go through `land_detached`, and neither consults a
+    hold. The hold is a leash on the rescue, not a freeze on the round."""
+    _gate()
+    _finished(DEFERRED)
+    _write_item(1235)
+    _gate(rid=RID2)
+    _finished(rid=RID2, item_id=1235)
+    S.set_landing_hold(RID, 3600.0, HOLD_REASON, by="test")
+    out = I.reap_abandoned_rounds()
+    assert [(r["round_id"], r["verb"]) for r in out] == [(RID2, "landing")]
+    assert [argv[-2:] for argv in env["spawned"]] == [["land", RID2]]
+    assert env["aborted"] == []
+    started = R.land_detached(RID, by="cli")
+    assert not started.get("error"), f"a direct landing was refused by the hold: {started}"
+    assert env["spawned"][-1][-2:] == ["land", RID], "the hold reached past the rescue into `round land`"
+
+
+@pytest.mark.parametrize("blocked", ["is_halted", "is_broken", "disabled", "switch"])
+def test_a_hold_adds_no_veto_over_a_refusal_that_was_already_there(env, monkeypatch, blocked):
+    """Clause 5. The hold is one more input to the rescue, read last: with
+    promotions halted, the guardian BROKEN, automod disabled, or
+    `land_passed_gates` off, a round under a hold closes exactly as it did
+    before this input existed and nothing is spawned. `round land` would refuse
+    those, and a hold is not a reason to spawn a process that would die."""
+    _gate()
+    _finished(DEFERRED)
+    S.set_landing_hold(RID, 3600.0, HOLD_REASON, by="test")
+    if blocked == "disabled":
+        monkeypatch.setattr(S, "is_enabled", lambda repo=None: False)
+    elif blocked == "switch":
+        monkeypatch.setattr(I, "_source_cfg", lambda name: {"land_passed_gates": False})
+    else:
+        monkeypatch.setattr(S, blocked, lambda: True)
+    _expect_the_old_behaviour(env)
+    assert not _events("land_hold_declined"), (
+        "the hold was named as the reason for a close that the refusal caused")
+
+
+def test_a_hold_set_through_the_cli_is_the_one_the_reaper_reads(env):
+    """The seam: `round hold` runs in a shell and the rescue runs in the
+    backend, and the only thing between them is the marker file. This drives
+    the real argument surface and then a real reaper pass, so what is under
+    test is the file the two processes agree on, not a mock of it."""
+    _gate()
+    _finished(DEFERRED)
+    assert R.main(["hold", RID, "--for", "3600", "--reason", HOLD_REASON, "--by", "round"]) == 0
+    assert S.landing_hold(RID)["reason"] == HOLD_REASON
+    assert I.reap_abandoned_rounds() == [] and env["spawned"] == []
+    assert _events("land_hold_declined")[0]["hold_reason"] == HOLD_REASON
+    assert R.main(["unhold", RID, "--by", "round"]) == 0
+    assert S.landing_hold(RID) is None
     assert [r["verb"] for r in I.reap_abandoned_rounds()] == ["landing"]
 
 

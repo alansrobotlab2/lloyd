@@ -252,9 +252,13 @@ def test_the_reaper_holds_a_round_whose_cancel_the_backend_refused(monkeypatch, 
     monkeypatch.setattr(S, "land_in_progress", lambda rid: False)
     monkeypatch.setattr(S, "read_current", lambda: None)
     landed = []
+    # The fake takes `now` because the real rescue does (#5260): the rescue
+    # judges a landing hold against the instant the pass fixed for every age it
+    # weighs, so a stub written against the old three-argument shape would
+    # TypeError the moment the reaper called it.
     monkeypatch.setattr(I, "_land_if_passed",
-                        lambda rid, e, ev: landed.append(rid) or {"round_id": rid,
-                                                                  "reason": "x"})
+                        lambda rid, e, ev, now=None: landed.append(rid) or {"round_id": rid,
+                                                                           "reason": "x"})
     now = time.time()
     S.append_event({"event": "backlog_implement", "item_id": 21, "phase": "finished",
                     "round_id": "SM_R", "session_id": "sess_c", "cancel_accepted": False,

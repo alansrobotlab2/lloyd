@@ -1256,6 +1256,156 @@ def rounds_landing() -> list[str]:
 
 
 # ---------------------------------------------------------------------------
+# Landing hold (`round hold` / `round unhold`)
+# ---------------------------------------------------------------------------
+#
+# The one bounded input the reaper's passed-gate rescue reads. Before #5260 the
+# rescue refused on five things and nothing else, so a landing *order*
+# constraint — "not before the next nightly packet exists" — had no surface at
+# all: #5258's round carried that sentence in its own report, was rescued at
+# 2026-12-16T23:42, landed at 00:46 about 3 h early, and erased the retraction
+# line its item was owed before it was ever published. The alternative was
+# disabling the rescue, which throws away every green gate.
+#
+# Per-round, not per-item: the thing being withheld is one round's landing, and
+# a round outlives none of its item's verdicts. Per-item would need the reaper to
+# load the item, which `_land_if_passed` has never done.
+#
+# Deliberately NOT `workers/pool.py`'s `_round_hold`, which `tests/test_round_hold.py`
+# pins: that one holds *worker jobs* back while a round runs, to protect the
+# round's KV prefix, and the pool only ever asks "is a landing running". This
+# marker has no process and holds nothing but the rescue.
+
+#: Longest hold a caller can be granted. `set_pause`'s courtesy cap is 1800 s
+# because a lease there suppresses the watchdog across one restart; a landing
+# hold waits behind a nightly artifact, so the useful unit is hours — but it
+# still cannot be unbounded, because a round left open holds every other
+# implement poll back twice over (its worktree counts against `round_depth`,
+# default 1, and `_rounds_about_to_land` holds the loop for a gated round).
+# 12 h covers a full nightly cycle and cannot strand the loop past a day; the
+# re-offer that waits behind it costs one round, not a queue.
+LANDING_HOLD_MAX_SECONDS = 12 * 3600.0
+
+LANDING_HOLD_SET_EVENT = "landing_hold_set"
+LANDING_HOLD_CLEAR_EVENT = "landing_hold_cleared"
+
+
+def landing_hold_path(round_id: str) -> Path:
+    return ROUNDS_DIR / round_id / "land.hold"
+
+
+def set_landing_hold(round_id: str, seconds: float, reason: str = "", *,
+                     by: str | None = None,
+                     cap: float = LANDING_HOLD_MAX_SECONDS) -> dict:
+    """Withhold the passed-gate rescue from this round for `seconds`, capped.
+
+    Capped so a forgotten hold cannot park a green gate forever — the cap is the
+    anti-strand guarantee, since the reaper has no other clock to time a hold
+    against. Ledgered like the pause lease: one `landing_hold_set` row per call
+    with the granted seconds, the expiry, the caller and `refreshed: true` when
+    a live hold was already there. Re-setting rewrites the marker whole, so a
+    renewed hold is a new hold and earns its own decline row.
+    """
+    requested = float(seconds)
+    granted = max(0.0, min(requested, cap))
+    refreshed = landing_hold(round_id) is not None
+    started = time.time()
+    expiry = started + granted
+    rec = {"round_id": round_id, "seconds": granted, "requested_seconds": requested,
+           "capped": granted != requested, "cap_seconds": float(cap),
+           "started_at": started, "started_iso": now_iso(),
+           "expires_at": expiry,
+           "expires_iso": datetime.fromtimestamp(expiry, timezone.utc).strftime(
+               "%Y-%m-%dT%H:%M:%SZ"),
+           "reason": str(reason or "")[:300], "by": str(by or _caller())[:100],
+           "declined_at": 0.0}
+    path = landing_hold_path(round_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(rec), encoding="utf-8")
+    _record_edge({"event": LANDING_HOLD_SET_EVENT, "round_id": round_id, "by": rec["by"],
+                  "started_at": rec["started_iso"], "seconds": granted,
+                  "expires_at": expiry, "expires_iso": rec["expires_iso"],
+                  "reason": rec["reason"], "capped": rec["capped"],
+                  "refreshed": refreshed, "path": str(path)})
+    return rec
+
+
+def clear_landing_hold(round_id: str, *, by: str | None = None) -> bool:
+    """Lift the hold and record it — True only if a marker was removed."""
+    try:
+        landing_hold_path(round_id).unlink()
+    except FileNotFoundError:
+        return False
+    _record_edge({"event": LANDING_HOLD_CLEAR_EVENT, "round_id": round_id,
+                  "by": str(by or _caller())[:100], "path": str(landing_hold_path(round_id))})
+    return True
+
+
+def read_landing_hold(round_id: str) -> dict | None:
+    path = landing_hold_path(round_id)
+    if not path.exists():
+        return None
+    try:
+        rec = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return rec if isinstance(rec, dict) else None
+
+
+def landing_hold(round_id: str, now: float | None = None) -> dict | None:
+    """The hold while its expiry is still ahead, else None.
+
+    Liveness is the stored `expires_at` and nothing else. `marker_pid_is_live`
+    is the right instrument for `gate.running` and `land.running`, which name a
+    process, and the wrong one here: a hold has no process, so a pid — or its
+    absence — says nothing about whether the constraint still stands. An expired
+    marker is left on disk exactly as an expired pause lease is; nothing unlinks
+    either, and `expires_at` on the set row is what dates the interval.
+
+    `now` is for a caller that fixed one instant for its whole pass — the reaper
+    does — so the hold is judged by the same clock as the turn age beside it.
+    """
+    rec = read_landing_hold(round_id)
+    if rec is None:
+        return None
+    try:
+        expiry = float(rec.get("expires_at") or 0.0)
+    except (TypeError, ValueError):
+        return None
+    if expiry - (time.time() if now is None else float(now)) <= 0.0:
+        return None
+    return rec
+
+
+def stamp_landing_hold_declined(round_id: str) -> bool:
+    """Mark the hold as announced, and say whether THIS call announced it: True
+    once per hold, False on every later pass while it stands.
+
+    The dedup lives on the marker, not on a ledger read, because the reaper's
+    ledger read is a tail window (`read_events(limit=500)`): a decline row that
+    has scrolled out of that window would then be written again, and the row
+    that says "the loop chose not to land this" is the one that must not drift.
+    A renewed hold rewrites the marker, `declined_at` included, so a fresh
+    constraint earns a fresh row.
+    """
+    rec = read_landing_hold(round_id)
+    if rec is None:
+        return False
+    try:
+        if float(rec.get("declined_at") or 0.0) > 0.0:
+            return False
+    except (TypeError, ValueError):
+        pass
+    rec["declined_at"] = time.time()
+    rec["declined_iso"] = now_iso()
+    try:
+        landing_hold_path(round_id).write_text(json.dumps(rec), encoding="utf-8")
+    except OSError:
+        return False
+    return True
+
+
+# ---------------------------------------------------------------------------
 # The land train (`automod.landing.defer_restart`): merged, not yet running
 # ---------------------------------------------------------------------------
 #
