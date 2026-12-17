@@ -14,7 +14,7 @@ tags:
 - knowledge
 - memory
 type: reference
-updated: 2026-11-17
+updated: 2026-12-17
 status: implemented
 ---
 
@@ -114,7 +114,17 @@ registered entities · 281 aliases. Re-measured 2026-11-17
 (read-only): **17,480 entity dirs · 49,472 fact files · 204,814 indexed rows ·
 105,666 edges with 62,514 active · 17,485 registered entities · 292 aliases**,
 with `created_at`/`source_doc` NULL on 6 rows again — bench-scratch residue
-indexed from `/tmp` paths outside the fact tree, filed **#4227**.
+indexed from `/tmp` paths outside the fact tree, filed **#4227**. Re-measured
+2026-12-17 (read-only): **19,971 entity dirs · 57,578 fact files · 247,316
+indexed rows · 126,638 edges with 74,988 active · 19,977 registered entities ·
+357 aliases**, with `created_at` NULL on 0 rows and `source_doc` NULL on 4. Those
+4 are not the #4227 residue — 0 indexed rows now name a `/tmp` path, so that
+residue is gone — but one in-tree file, `Bash/Bash-tool-contract.md`: four STATED
+facts an autonomy session wrote naming no document. `facts.py` requires a
+`source_doc` only when the provenance is machine-derived, so the STATED default can
+be written without one, while `kg_rebuild.py`'s `provenance_pct` gate wants 100 and
+carries STATED facts through `fact_add` on its own way to that number — filed
+**#5281**.
 The provenance gap this section called outstanding is closed — that is
 exactly what the rebuild bought. What the swap did not re-grow is the
 mechanical alias table (the sweep rebuilds it tier by tier) and the
@@ -333,7 +343,9 @@ conversation 444, sweep 137, `fact_relate` 47, manual 12, `semantic` still 0 —
 the classifier's retypes now outnumber raw mentions, where pre-rebuild they
 were half. Re-measured 2026-11-17 (read-only): classifier 42,367, extractor
 18,850, conversation 987, sweep 164, `fact_relate` 125, manual 21, `semantic`
-still 0. The extractor is still where edges are born, and the classifier is
+still 0; 2026-12-17 (read-only): classifier 50,708, extractor 22,457,
+conversation 1,387, sweep 210, `fact_relate` 198, manual 28, `semantic` still 0.
+The extractor is still where edges are born, and the classifier is
 what makes the graph typed.
 
 `seed_relationship_edges.py` still exists but is a **backfill tool for trees
@@ -690,9 +702,17 @@ see *Tools*.
    command line rather than inferred — and since 2026-11-16 an `--apply` that
    names no `--tiers` refuses outright (#4197), so the flag and not the graph is
    what keeps SUFFIX_SAFE out of the nightly. What waits behind that gate is a
-   human queue with no owner and no ageing signal: 25 gate-SAFE clusters on
-   2026-11-16, the oldest waiting since 2026-09-24, filed **#4228** (#4009 is
-   the current apply carrier).
+   human queue with no owner: 25 gate-SAFE clusters on 2026-11-16, the oldest
+   waiting since 2026-09-24, filed **#4228** (#4009 is the current apply carrier).
+   The "no ageing signal" half of that sentence is retired —
+   `kg_hygiene.merge_queue_report` (#3407) counts an approval only when the run
+   that made it never applied it, and the health report prints its
+   `unapproved · oldest · age` as the Merge queue row (2026-12-17:
+   `12 · 2026-09-24 (84d) · 106 proposals, oldest 78d`), while
+   `write_suffix_review_packet` (#4228, applied-population arms #4369/#4998) writes
+   the dated packet a person works from. What survives is the ownership half: the
+   row is printed and never alarmed, so an aging SUFFIX queue is visible and still
+   nobody's task.
 3. **Refuse on a degraded graph.** `--apply` and `backup-graph.sh` both compare
    active edges against `graph-baseline.json` and refuse below 50%. The backup
    half no longer fails open on its own missing input: a baseline that is
@@ -998,6 +1018,30 @@ overlap heuristic firing on two facts phrased alike. Both tools now take
 
 ## Review log
 
+- **2026-12-17 — stale.** The machinery re-verified whole and holds: the store API
+  and its guards (`_require_database`, the `create=True` branch, the #3734
+  cwd-relative refusal, `BEGIN IMMEDIATE`, the `PRAGMA data_version` invalidation),
+  `ORIGINS`/`EDGE_TYPES`/the 13 `CATEGORY_VOCAB` categories, the gate order and
+  `gate_entity_name`'s loud `IdentitySchemaUnavailable`, every tool registration,
+  `fact_resolve` and `fact_resolve_apply` among them, the retrieval defaults (rerank off, the
+  god-node threshold at 50, the `fact_get` cap at 10, `min_confidence` 0.0), the
+  write-gate constants and `same_claim` at `agent_mcp/fact_write_gate.py:324`, the
+  #1148 one-writer invariant on `_pipeline/relations-index.json`, and the cadences
+  (#24 6x-daily, #48/#51/#74 daily and #67 weekly, all `up_next` on the scheduler).
+  Two statements had gone false. Rule 2 called the human SUFFIX queue un-owned
+  *and* un-aged: `kg_hygiene.merge_queue_report` (#3407) and the dated review packet
+  (#4228 with its applied-population arms) have since given it a count and an age,
+  with still no alarm on the row. And §Scale attributed the standing NULL-provenance
+  residue to #4227's `/tmp` scratch, which is gone — 0 indexed rows name a `/tmp`
+  path on 2026-12-17 — while the 4 that remain come from `fact_add` accepting a
+  STATED fact with no `source_doc` under a `provenance_pct` gate that wants 100,
+  filed **#5281**. Two gaps in the page rather than the code, recorded not corrected
+  for want of room here: §The gate's table lists nine checks while
+  `kg_rebuild.py` has also run `carryover_edges` since `1cf87dfb5` (2026-09-27), the
+  #1664 half that makes an interrupted edge replay fail the swap instead of
+  promoting a tree with no graph in it. Re-measured Scale
+  and the origin table 2026-12-17 (read-only): 57,578 fact files · 247,316 indexed
+  rows · 126,638 edges with 74,988 active · 357 aliases.
 - **2026-11-17 — stale.** The machinery re-verified whole against the tree —
   store API, `ORIGINS`/`EDGE_TYPES`/`CATEGORY_VOCAB`, gate order, gate
   thresholds (100/0/0/0/98/30/0.05), the write-gate constants (NOOP 0.8, UPDATE
