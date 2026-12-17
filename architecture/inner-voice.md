@@ -2,7 +2,7 @@
 title: Inner Voice — Architecture
 status: implemented
 created: 2026-05-02
-updated: 2026-11-17
+updated: 2026-12-17
 related:
   - ~/obsidian/knowledge/software/lloyd-inner-voice-history-to-v5.4-2026-09-24.md
   - architecture/harness.md
@@ -166,10 +166,14 @@ probe-script turn; turn it on for a coding surface that wants it.
 
 Opt-in per session (`inner_voice` + `inner_voice_evaluate_user_turns`, or the
 A/B arm below). On the worker side it is a per-source key
-(`workers.sources.<name>.inner_voice`): `true` for exactly `autocode` and
-`autotriage` since 2026-09-25 — the section at the foot of this doc — `false`
-for every other source, and `autonomy.inner_voice: false` leaves it off by
-default for scheduled tasks.
+(`workers.sources.<name>.inner_voice`), read by exactly one function —
+`workers/sources/_common.py::source_inner_voice`, whose fallback is false, so a
+source with no key is never watched. It is `true` for **four** sources as of
+2026-12-17: `autocode` and `autotriage` since 2026-09-25 (the section at the
+foot of this doc), and `errand` and `watch`, which arrived `true` on 2026-12-09
+with the errand and topic-watch surfaces. Six of the ten keyed sources read
+`false` and the other ten sources carry no key at all;
+`autonomy.inner_voice: false` leaves it off by default for scheduled tasks.
 `app/routers/_messages_inner_voice.py::attach_observer_for_turn` wires it.
 
 ### When it is called
@@ -320,8 +324,10 @@ edit lands at once, so a prompt change that assumes new code ships with it.
   advertises that an arm is a pure function of the session id and so recomputable
   without trusting a stored field, but the reading half does not do it:
   `scripts/iv_ab_report.py` selects its sessions solely from the stored
-  `inner_voice_ab` stamp (`:160` filters on its `experiment`, `:237` indexes its
-  `arm`), so an experiment nobody stamped reads 0/0 forever. **A future window
+  `inner_voice_ab` stamp (`scripts/iv_ab_report.py:160` reads it,
+  `scripts/iv_ab_report.py:161` filters on its `experiment`,
+  `scripts/iv_ab_report.py:237` indexes its `arm`), so an experiment nobody
+  stamped reads 0/0 forever. **A future window
   must stamp at the single create writer (`create_session`) or it cannot be read
   at all** — and re-arming is a decision that needs weeks of real chat traffic to
   mean anything, so it is a human call, not a re-run.
@@ -388,7 +394,7 @@ Event log: `inner_voice.observer_injected` (with `deterministic`, `guard`),
 - The `result` judgment, `tool_result` sampling, `ambient` / `clarify` as
   model levers, `unattended_*` sampling config.
 
-## Workers: back on for autocode and autotriage (2026-09-25)
+## Workers: back on for autocode and autotriage (2026-09-25), and now for four sources
 
 Off for every worker from 2026-09-12 on three incidents: #874 abandoned at
 iteration 38 on "deliver the final report now" and a confabulated "working
@@ -414,6 +420,20 @@ and the autocode reaper's 20-minute grace no longer follows `inner_voice` — it
 waited for the post-turn follow-up R2 retired (`abandon_grace_seconds`, 0).
 Worker sessions are not in the `iv-chat-1` A/B; a round's outcome with the
 observer on reads off the automod ledger joined by `session_id`.
+
+Two more sources came onto this rail on 2026-12-09, when the errand and
+topic-watch surfaces were written into `config.yaml` with `inner_voice: true`
+(`workers.sources.errand.inner_voice`, `workers.sources.watch.inner_voice`).
+Both mint `platform: "worker"` sessions through
+`workers/sources/_common.py::new_source_session` and run their turn through
+`run_prompt_in_session`, so `observed_turn` classifies them unattended and they
+inherit the worker note and the `asks_for_report` rail above. What that
+classification rests on — that only a derived artifact (an errand's
+`final_schema` verdict, a watch's note file) is ever read — was never measured
+for either of them, and neither ran through the 09-12 checklist above, while an
+errand's alert cites its own session id and a watch's note is what lands in the
+daily note. #5274 is the open question on whether the two belong on this rail;
+§2 is the authority on which sources are on.
 
 ## Known defects
 
@@ -509,9 +529,12 @@ Until #4673 the recorder read the fallback key, and compared it against a BLENDE
 p90 — every non-error call in the window, whose majority is off-critical-path reviews
 running on `async_timeout_seconds`. Every row since #4345 therefore stored
 `latency_p90_over_sync_deadline: true` against 8,000 ms while
-`~/lloyd-data/usage.db` since 2026-11-01 holds 334 `timeout after 12.0s (call_slow)`
-errors, 26 `timeout after 20.0s`, and **zero `timeout after 8.0s`**: the bound the row
-named had never been the one a live call died on. That blended population, measured
+`~/lloyd-data/usage.db` held 334 `timeout after 12.0s (call_slow)` errors and 26 at
+20.0s for rows since 2026-11-01 when #4673 read them, and **zero `timeout after
+8.0s`**. That window is open-ended and the table grows: re-read 2026-12-17 the same
+query reads 445 and 31, and still zero at 8.0s. Either reading says the same thing —
+the bound the row named had never been the one a live call died on — which is why the
+counts here carry the day they were read. That blended population, measured
 2026-11-24 over `--since 2026-09-01`, read p50 6,980 / p90 15,106 / p99 21,963 ms over
 29,644 non-error calls, 12,110 of them (40.9%) over 8,000 ms. Re-measured 2026-11-28
 over the window since 2026-11-23T23:00 and split by path — the grader's
@@ -532,8 +555,13 @@ live breach on this traffic is the async path's (13,763 ms against
 `async_timeout_seconds` 12,000 ms, beside those 334 errors), and #4673 deliberately
 leaves it without a flag: whether it deserves one is a scope ruling, not a test.
 #4216's addendum question — is the synchronous terminal review too slow to be waited
-behind by a barge-in — is now answered by the row itself, and the owed-check pass
-rules it once a nightly row lands with the new keys.
+behind by a barge-in — is now answered by the row itself, and the row has arrived: the
+mirrored series held 92 rows on 2026-12-17 and its newest carries
+`sync_deadline_ms` 20,000 with `sync_deadline_source` naming
+`inner_voice.observer.thinking_timeout_seconds` and
+`latency_p90_over_sync_deadline: false`, so the reading the owed-check pass was
+waiting for is in `~/obsidian/knowledge/inner-voice/iv-metrics.jsonl` today, not a
+nightly run away.
 
 ## Review log
 
@@ -558,6 +586,29 @@ rules it once a nightly row lands with the new keys.
   cost prediction is now read against
   the series instead of left unpaid (#4216). Everything else verified against the
   tree at 43e2443c: the six guards and their config, the five install sites, the
-  three levers, the six API routes, the 21-column `inner_voice_observations`
+  three levers, the six API routes, the 20-column `inner_voice_observations`
   schema, the 270-row corpus (242 / 26 / 2, 20 hand-labelled), the mirror, and
   `abandon_grace_seconds` / `automod.require_inner_voice` both still default off.
+- 2026-12-17: stale — §2 said the observer is on for "exactly `autocode` and
+  `autotriage`" and false for every other source; `workers.sources.errand.inner_voice`
+  and `workers.sources.watch.inner_voice` have been `true` since 2026-12-09, so it is
+  four keyed sources, and the section now names the one reader of the switch
+  (`workers/sources/_common.py::source_inner_voice`, default false) for the ten sources
+  that carry no key. The paragraph that adds them states the classification and names
+  #5274 as the open question on whether its premise holds for either source, rather
+  than asserting that it does, and the section heading now says four sources. Corrected
+  the line above: the schema is 20 columns, was 20 at
+  43e2443c, and is 20 live (`PRAGMA table_info` on `~/lloyd-data/usage.db`), so the
+  "21-column" figure was wrong as written. Dated and re-read the timeout counts in
+  `## Verification` (445 / 31 / zero-at-8.0s since 2026-11-01 on 2026-12-17, against
+  the 334 / 26 #4673 read), confirmed the per-call and `sync_deadline_*` keys the
+  #4216 addendum waits for are in the mirrored series, and gave the `iv_ab_report`
+  stamp filters their full path, and split the stamp read from the comparison it feeds
+  (`scripts/iv_ab_report.py:160` reads the key, `scripts/iv_ab_report.py:161` is where
+  the `experiment` comparison sits — the bare `:160` / `:237` spellings resolved against
+  no file, so nothing graded them). Verified against the tree at
+  99118851a2f4: eight guards and their switches, the five `install_turn_guards` call
+  sites, the three levers, the six API routes and their `web/src/api.ts` callers, the
+  270-row corpus (242 / 26 / 2, 20 labelled), every event the Persistence section
+  names, `review_interval`'s sixth-of-budget held to 4–12, the `_call_observer`
+  thinking branch at 20 s, and `is_code_path`'s extension/scratch sets.
