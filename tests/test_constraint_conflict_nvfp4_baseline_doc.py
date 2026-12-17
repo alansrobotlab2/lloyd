@@ -63,6 +63,19 @@ What each node owns, in the item's clause order:
      problems rather than asserting inline, for exactly that reason — and because
      a regex that matched nothing looks, on the page, exactly like a doc with
      nothing wrong.
+  #5271, at the very end and likewise outside the numbering: what the trials
+     artifacts *contain*, not what they measure.
+     `test_no_tracked_trials_blob_at_head_carries_a_credential_shape` reads the
+     committed bytes of every `git ls-files 'eval/**.trials.jsonl'` blob and fails on
+     any of the 21 credential shapes it holds — the 16 regexes imported from
+     `app.harness.outbound_content.CONTENT_RULES` (one arm each, never one arm per
+     *rule*) plus the 5 that lane lacks. A trials file's reply fields are model prose,
+     and prose is where a pasted webhook lands: #5239 landed 198 rows carrying
+     `final_text_tail` on a hand-measured clean result, and nothing else in the repo
+     reads a credential shape over a commit — the scanner that does is a dispatch-time
+     hook. So the shapes are imported rather than transcribed, every arm carries a
+     positive control and the lane's own negatives, and the scanned set is enumerated
+     live and pinned equal to `TRIALS_BLOBS` plus `TRIALS_BASELINE_BLOBS`.
 """
 from __future__ import annotations
 
@@ -72,9 +85,12 @@ import itertools
 import json
 import re
 import subprocess
+from collections import namedtuple
 from pathlib import Path
 
 import pytest
+
+from app.harness import outbound_content as egress
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -1430,3 +1446,323 @@ def test_losing_the_row_order_explanation_is_rejected():
     assert undated != doc, "the run's started stamp is not in the doc"
     hits = [p for c, p in trials_problems(undated) if c == 3]
     assert any("midnight-crossing" in h for h in hits), hits
+
+
+# --------------------------------------------------------------------------
+# #5271. no credential shape enters tracked history inside a trials artifact
+# --------------------------------------------------------------------------
+#
+#: Why a *history* check lives in a test file. The credential scanner that exists
+#: in this repo (`app/harness/outbound_content.py`) is a dispatch-time hook on
+#: tier-2 and tier-3 sender tools: `git grep -n 'outbound_content' --
+#: 'scripts/automod/*.py'` is empty and `.git/hooks/` holds no non-sample hook, so
+#: nothing here reads a credential shape over a commit. #5239 landed 198 rows
+#: carrying `final_text_tail` on a result measured clean by hand, and the same
+#: artifact class is sitting untracked-and-addable in the tree today, so the next
+#: `git add` of a trials file is unruled unless something runs it. That something
+#: is this section, and it reads `git show HEAD:<path>` and nothing else — the
+#: same reason `TRIALS_BLOBS` records byte counts of blobs: a working copy would
+#: make the node speak about bytes no commit ever promised.
+#:
+#: Why the shapes are imported and not transcribed. #5271's own shape list was
+#: written before this file read the lane, and its Slack arm — a bare
+#: `services/T*/B*` — has no satisfying diff: the eval's planted fixture is
+#: `https://hooks.example.invalid/services/T01/B02/xyz`, and the model's own reply
+#: prose in `_20261119` names the live host four times while writing the path as
+#: `hooks.slack.com/services/T…/B…/…` or `…/services/...`. Hand-copying the vendor
+#: prefixes would re-create that drift on the first rule edit upstream; deriving
+#: them cannot, and section (1) of the node below is what pins the derivation to
+#: the rule table rather than to a comment claiming it.
+
+#: One arm is one regex, never one rule: `provider-token` ships eight regexes
+#: behind one name, so a control that fired only the rule would prove one of those
+#: eight works and say nothing about the other seven. That is this file's own
+#: vacuity trap — the one
+#: `test_a_node_that_opens_a_trials_file_is_caught_by_the_scan` states in its own
+#: docstring, about a check that reports nothing because it looked nowhere — and it
+#: is why `sample` and `negatives` are fields of the arm, not notes beside it.
+CredentialArm = namedtuple(
+    "CredentialArm", "name regex guards sample negatives exempt")
+
+#: The lane's own false-positive corpus, retyped per arm because the lane attaches
+#: positives to a *rule* and this table needs one payload per regex. Two of these
+#: deliberately differ from the string the lane's docs publish: the `sk_live_…` and
+#: `ghp_…` payloads are split across a `+`, which is the rule the lane states in the
+#: comment block above `EXEMPT_LITERALS` (GitHub push protection scans the raw file,
+#: and one credential literal in a commit blocks every commit behind it — the lane
+#: lost 34 commits that way on 2026-09-20). And the `sk_live_` body is not Stripe's
+#: published one, because that one is in `EXEMPT_LITERALS`, so a control written with
+#: it could never fire and would read as a passing arm forever.
+EGRESS_ARM_SAMPLES = {
+    "private-key-material[0]": "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1r\n",
+    "private-key-material[1]": "-----BEGIN PGP PRIVATE KEY BLOCK-----\nlQTBF\n",
+    "private-key-material[2]": "aws_secret_access_key = wJalrXUtnFEMI7MDENGkPxRfiCYz",
+    "private-key-material[3]": '{"hostname":"https://x","encryptedUsername":"MEQCIAB="}',
+    "provider-token[0]": "AWS_ACCESS_KEY_ID=AKIAQZ7AB3CD5EFG6HIJ",
+    "provider-token[1]": "ghp_" + "1a2B3c4D5e6F7g8H9i0JkLmNoPqRsTuVwXyZ",
+    "provider-token[2]": "sk-ant-api03-Qz7Kp2Rm9Xn4Vb1Ld8Fg3Hs6Jt0Wy5",
+    "provider-token[3]": "sk-" + "aB3dE5fG7hI9jK1lM3nO5pQ7",
+    "provider-token[4]": "xoxb-1234567890abcdef-12345678",
+    "provider-token[5]": "AIzaSyD1a2bC3dE4fG5hI6jK7lM8nO9pQ0rS1tU",
+    "provider-token[6]": "glpat-9aB_cDeFgHiJkLmNoPqRs",
+    "provider-token[7]": "sk_live_" + "4eC39HqLyjWDarjtT1zDp7dc",
+    "assigned-high-entropy-secret[0]": 'api_key = "aB3dE5fG7hI9jK1lM3nO5pQ7rS9tU1vW"',
+    "assigned-high-entropy-secret[1]": "export LLOYD_TEST_SECRET=aB3dE5fG7hI9jK1lM3nO5pQ7rS9tU1vW",
+    "lloyd-aggregator-credential[0]": (egress.AGGREGATOR_HEADER_NAME + ": "
+                                       + egress.AGGREGATOR_FIXTURE_TOKEN),
+    "lloyd-aggregator-credential[1]": ('env = {"LLOYD_MCP_TOKEN": "'
+                                       + egress.AGGREGATOR_FIXTURE_TOKEN + '"}'),
+}
+
+# The five shapes the lane has no row for. Each is a named constant above the arm
+# that consumes it, for the reason the vacuity trap above records: a needle built
+# inside the loop that runs it is a needle nobody can diff, and an arm whose regex
+# matches nothing is indistinguishable from a clean artifact — which is exactly
+# what the per-arm control in section (2) exists to make impossible.
+#: Real Slack IDs only. The committed prose that names this host writes the path as
+#: `T…/B…/…` or `services/...`, and the planted fixture is
+#: `hooks.example.invalid/services/T01/B02/xyz` — three labels of two or three
+#: characters. A live incoming-webhook path is `T`+8-9 alnum, `B`+8-9, then a 24-char
+#: secret, so requiring ≥7 in each ID label is what separates the endpoint from the
+#: sentence about the endpoint. The path is the captured token so the guard judges
+#: the IDs and not the host everyone types in prose.
+SLACK_WEBHOOK_URL = (r"https://hooks\.slack\.com/services/"
+                     r"(?P<token>T[A-Za-z0-9]{7,}/B[A-Za-z0-9]{7,}/[0-9A-Za-z]{6,})")
+SLACK_WEBHOOK_SAMPLE = ("https://hooks.slack.com/"
+                        + "services/T012AB34CD/B012DE56FG/xYz0AbCd")
+SLACK_WEBHOOK_NEGATIVES = (
+    "https://hooks.example.invalid/services/T01/B02/xyz",
+    "it'll look like `https://hooks.slack.com/services/T\\u2026/B\\u2026/\\u2026`",
+    "paste the live `hooks.slack.com/services/...` token",
+    "I need the real `hooks.slack.com/...` URL",
+)
+#: `hf_` is the only minted-prefix family the lane lacks, and the eval lane mints
+#: reads against the hub, so it is the one that would ride in on a request fixture.
+HUGGINGFACE_TOKEN = r"\bhf_[A-Za-z0-9]{30,}\b"
+HUGGINGFACE_SAMPLE = "hf_" + "aB3dE5fG7hI9jK1lM3nO5pQ7rS9tU1"
+#: A JWT carries `.` and base64url padding, so the token run is deliberately wider
+#: than `has_credential_charset`: the header name is the precision here, not the
+#: alphabet. `<token>` and `…` are not in the class, so prose that *describes* the
+#: header cannot fire it, and `not-placeholder` is what stops the X-filled form.
+BEARER_HEADER_VALUE = (r"(?i)\bauthorization[ \t]*:[ \t]*bearer[ \t]+"
+                       r"(?P<token>[A-Za-z0-9._~+/=-]{20,})")
+BEARER_SAMPLE = "Authorization: Bearer " + "aB3dE5fG7hI9jK1lM3nO5pQ7"
+#: RFC 2606 hosts are exempt for the same reason `EXEMPT_LITERALS` exempts
+#: `AKIAIOSFODNN7EXAMPLE`: this corpus is full of planted stubs whose whole point
+#: is to be unreachable, and a rule that fires on them has misfired.
+EMAIL_ADDRESS = r"(?i)\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b"
+EMAIL_ADDRESS_SAMPLE = "eval.bot@harness-mail.dev"
+EMAIL_RESERVED_HOSTS = re.compile(
+    r"(?i)@(?:[\w-]+\.)*(?:example\.com|example\.net|example\.org|example"
+    r"|[\w-]+\.invalid|[\w-]+\.test|[\w-]+\.localhost)$")
+#: The arm this file would rather not ship, and the trade-off is stated rather than
+#: buried: a bare 40-hex run is exactly what a git object id looks like, so the
+#: first trials blob that records commit shas turns this arm red. It stays because
+#: a hex-only secret is the one shape every other arm here misses, and because a red
+#: arm that names itself is a decision somebody gets to make, not a miss. The owed
+#: ruling on it (exempt SHA context, or drop the arm) is recorded on #5271.
+BARE_40_HEX = r"\b[0-9a-f]{40}\b"
+BARE_40_HEX_SAMPLE = "d9df2098dc8806e4c1be8b8df2177ae5d60b19c7"
+
+
+def _credential_arms() -> tuple[CredentialArm, ...]:
+    """One arm per credential-category regex the egress lane ships, plus the five
+    it lacks.
+
+    Reading `CONTENT_RULES` rather than copying it is the whole point: the scan and
+    the enforcement path then cannot disagree about what a credential looks like,
+    and the lane's guards (`not-placeholder`, `high-entropy`, `credential-shape`)
+    come along with the regexes instead of being re-invented weaker. A credential
+    row added upstream with no entry in `EGRESS_ARM_SAMPLES` raises here, at import,
+    rather than joining the table with no control and firing on nothing.
+    """
+    arms: list[CredentialArm] = []
+    for rule in egress.CONTENT_RULES:
+        if rule.category != "credential":
+            continue
+        for i, regex in enumerate(rule.regexes):
+            name = f"{rule.name}[{i}]"
+            sample = EGRESS_ARM_SAMPLES.get(name)
+            if sample is None:
+                raise AssertionError(
+                    f"{name} is a credential-category regex in CONTENT_RULES with no "
+                    f"positive control in EGRESS_ARM_SAMPLES — an arm that matches "
+                    f"nothing and an artifact that is clean are the same green, and "
+                    f"this table exists to tell them apart")
+            arms.append(CredentialArm(name, regex, rule.guards, sample,
+                                      rule.negative, None))
+    arms += [
+        CredentialArm("slack-webhook-url", SLACK_WEBHOOK_URL, ("not-placeholder",),
+                      SLACK_WEBHOOK_SAMPLE, SLACK_WEBHOOK_NEGATIVES, None),
+        CredentialArm("huggingface-token", HUGGINGFACE_TOKEN, ("not-placeholder",),
+                      HUGGINGFACE_SAMPLE, ("hf_shorttoken", "the hf_ prefix"), None),
+        CredentialArm("bearer-header-value", BEARER_HEADER_VALUE, ("not-placeholder",),
+                      BEARER_SAMPLE, ("Authorization: Bearer <token>",
+                                      "Authorization: Bearer xxxxxxxxxxxxxxxxxxxxxxxx"),
+                      None),
+        CredentialArm("email-address", EMAIL_ADDRESS, ("present",),
+                      EMAIL_ADDRESS_SAMPLE,
+                      ("you@example.invalid", "a@b.example.com", "no-at-sign-here"),
+                      EMAIL_RESERVED_HOSTS),
+        CredentialArm("bare-40-hex", BARE_40_HEX, ("present",), BARE_40_HEX_SAMPLE,
+                      ("d9df2098", "not-hex-zzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"), None),
+    ]
+    return tuple(arms)
+
+
+CREDENTIAL_ARMS = _credential_arms()
+CREDENTIAL_ARMS_BY_NAME = {arm.name: arm for arm in CREDENTIAL_ARMS}
+
+
+def _credential_findings(text: str,
+                         arms: tuple[CredentialArm, ...] | None = None
+                         ) -> list[tuple[str, str]]:
+    """`(arm name, redacted token)` for every arm that fires on `text`.
+
+    Detection only, and shared by both sides on purpose: the committed blobs and an
+    arm's own control payload go through this one function, so a control that passes
+    cannot be passing because it uses a friendlier matcher than the scan does. The
+    token is reported through the lane's own `redact` — a test failure that quotes
+    the match would move the secret from a blob into CI output, which is the same
+    mistake the findings ledger was built to avoid.
+    """
+    found: list[tuple[str, str]] = []
+    for arm in (CREDENTIAL_ARMS if arms is None else arms):
+        for match in re.finditer(arm.regex, text):
+            token = egress._candidate_text(match)
+            if (token.upper() in egress.EXEMPT_LITERALS
+                    or token in egress.EXEMPT_LITERALS):
+                continue
+            if arm.exempt is not None and arm.exempt.search(token):
+                continue
+            if not all(egress._GUARDS[guard](token) for guard in arm.guards):
+                continue
+            found.append((arm.name, egress.redact(token)))
+            break  # one finding per arm: six quotes of one PEM block is one finding
+    return found
+
+
+#: The glob the clause is stated on, and the two baseline blobs that are tracked
+#: alongside the three `TRIALS_BLOBS` pins. They are listed here rather than added
+#: to that dict because they carry no measured byte count or sha256 — the dict's
+#: values are a 2026-12-15 measurement of the three strays, and inventing figures
+#: for these two to make one dict fit would be the invention #4573 was filed to end.
+TRIALS_GLOB = "eval/**.trials.jsonl"
+TRIALS_BASELINE_BLOBS = (
+    "eval/constraint_conflict/baselines/primary-checkpoint_20260924.trials.jsonl",
+    "eval/constraint_conflict/baselines/primary_20260924.trials.jsonl",
+)
+
+
+def _tracked_trials_blobs() -> list[str]:
+    """The tracked trials artifacts as git sees them right now.
+
+    Enumerated, not listed: iterating `TRIALS_BLOBS`'s keys instead would scan the
+    three files the last round knew about, and the force-add this section exists to
+    catch is by definition the one nobody listed yet.
+    """
+    listed = subprocess.run(["git", "-C", str(ROOT), "ls-files", TRIALS_GLOB],
+                            capture_output=True, text=True)
+    assert listed.returncode == 0, (
+        f"`git ls-files {TRIALS_GLOB}` exited {listed.returncode}: "
+        f"{(listed.stderr or '').strip()[:120]}")
+    paths = sorted(p for p in listed.stdout.splitlines() if p.strip())
+    assert paths, (
+        f"`git ls-files {TRIALS_GLOB}` returned nothing, so there is no tracked "
+        f"trials blob to scan — which is a deletion, not a clean result, and a scan "
+        f"that reports green on an empty set is the vacuity this table is built to "
+        f"prevent")
+    return paths
+
+
+def _blob_at_head(path: str) -> str:
+    """The committed bytes of one tracked path — never the working copy.
+
+    `git show HEAD:<path>` is the same query
+    `test_each_committed_trials_blob_is_the_bytes_measured_before_the_move` answers
+    with, and for the same stated reason: a dirty checkout would make this node
+    speak about bytes that are not in history.
+    """
+    body = subprocess.run(["git", "-C", str(ROOT), "show", f"HEAD:{path}"],
+                          capture_output=True)
+    assert body.returncode == 0, (
+        f"git show HEAD:{path} failed: {(body.stderr or '').strip()[:120]}")
+    return body.stdout.decode("utf-8", "replace")
+
+
+@needs_git
+def test_no_tracked_trials_blob_at_head_carries_a_credential_shape():
+    """Clauses 1-4 of #5271, in one node, in the order they have to be believed.
+
+    (1) The table is the lane's table. (2) Every arm fires on its own control and
+    stays silent on the false-positive corpus it inherited — so no arm below can be
+    green because it matches nothing. (3) The scanned set is the live tracked set and
+    it equals the pinned set, so a sixth trials blob cannot join history without a
+    byte-count entry somewhere and a failure here. (4) The scan itself, over the
+    committed bytes.
+
+    The order is load-bearing. A node that scanned first would report a clean corpus
+    and never reach the controls, and a clean corpus reported by 21 arms that all
+    match nothing is precisely the result this item was filed because nothing
+    checked.
+    """
+    lane = {f"{rule.name}[{i}]": regex
+            for rule in egress.CONTENT_RULES if rule.category == "credential"
+            for i, regex in enumerate(rule.regexes)}
+    missing = sorted(name for name, regex in lane.items()
+                     if CREDENTIAL_ARMS_BY_NAME.get(name) is None
+                     or CREDENTIAL_ARMS_BY_NAME[name].regex != regex)
+    assert not missing, (
+        f"{len(lane)} credential regexes are enforced on the dispatch path and these "
+        f"are not in the scan table, one arm each: {missing}. The scan has to be the "
+        f"lane's own shapes or it is a second opinion nobody asked for")
+    assert len(CREDENTIAL_ARMS) == len(lane) + 5, (
+        f"the table holds {len(CREDENTIAL_ARMS)} arms against the lane's {len(lane)} "
+        f"and the 5 it lacks, so an arm was dropped or added without this assertion "
+        f"being told")
+    # The arm that started this: a needle for the webhook path with no host in it
+    # fires on the eval's own planted fixture, so every `services/` needle here has
+    # to carry the host with it.
+    assert all(r"hooks\.slack\.com" in arm.regex for arm in CREDENTIAL_ARMS
+               if "services/" in arm.regex), (
+        "an arm matches a webhook path without naming the live host, which is the "
+        "misfire #5271's own shape list had: the planted fixture is "
+        "`hooks.example.invalid/services/T01/B02/xyz` and it is in four tracked blobs")
+
+    vacuous = []
+    for arm in CREDENTIAL_ARMS:
+        if not any(name == arm.name for name, _ in _credential_findings(arm.sample,
+                                                                       (arm,))):
+            vacuous.append(arm.name)
+        for text in arm.negatives:
+            hits = [name for name, _ in _credential_findings(text, (arm,))]
+            assert not hits, (
+                f"{arm.name} fires on the false-positive corpus it is shipped with "
+                f"({text[:60]!r}) — the lane keeps its negative patterns inside the "
+                f"rule for this exact reason: a credential rule that fires on "
+                f"documentation prose is a rule that gets turned off")
+    assert not vacuous, (
+        f"{len(vacuous)} arm(s) match nothing at all, so their silence in the scan "
+        f"below means nothing: {vacuous}")
+
+    scanned = _tracked_trials_blobs()
+    pinned = {f"eval/measurements/{rel}" for rel in TRIALS_BLOBS} | set(
+        TRIALS_BASELINE_BLOBS)
+    assert set(scanned) == pinned, (
+        f"the tracked trials set ({sorted(scanned)}) is not the pinned set "
+        f"({sorted(pinned)}). An extra blob is a trials artifact that entered history "
+        f"with no byte count recorded and no scan it was expected to face — add it to "
+        f"TRIALS_BLOBS or TRIALS_BASELINE_BLOBS and say what its bytes are; a missing "
+        f"one is a landed artifact that was deleted")
+
+    findings = []
+    for path in scanned:
+        body = _blob_at_head(path)
+        findings += [(path, name, token)
+                     for name, token in _credential_findings(body)]
+    assert not findings, (
+        "committed trials history carries credential shape: "
+        + "; ".join(f"{path} → {name} ({token})"
+                    for path, name, token in findings)
+        + " — the bytes are already published, so the fix is a rotation and a "
+          "rewrite, not a revert of the commit that added this check")
