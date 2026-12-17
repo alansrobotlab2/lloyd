@@ -51,7 +51,8 @@ caller's raw `paths` argument and `land()` normalises separately.
 
 ## Interface
 
-    vault_land_holdings.py [--vault PATH] [--paths-stdin | --paths-file F | --path P]… [--index]
+    vault_land_holdings.py [--vault PATH] [--paths-stdin | --paths-file F | --path P]…
+                           [--index | --scoped]
 
   * `--vault` names the vault root, for the one thing it needs it for: stripping an
     entry a marker recorded absolutely as `<vault>/memory/x.md`. Its default is the
@@ -68,7 +69,8 @@ caller's raw `paths` argument and `land()` normalises separately.
     array. One path per line is how every sibling rung here returns refusals
     (`skill_timezone_findings.py`, `ledger_strand_findings.py`); a path containing a
     newline is not representable through this door, or through those.
-  * **stderr** — one `vault-commit.sh: LEFT DIRTY <path> — …` line per held path,
+  * **stderr** — one `vault-commit.sh: LEFT DIRTY <path> — …` line per held path (headed
+    `SCOPED SKIP` when `--scoped` is given, see below),
     naming the owning item or session, at column 0 for the reason
     `sqlite_sidecar_findings.refusal_line` gives: an indented line would be scored as
     an `unattributed dirty state:` path entry by the reader at the other end. The line
@@ -88,6 +90,13 @@ caller's raw `paths` argument and `land()` normalises separately.
     (`STAGED BY A LIVE LAND` for the sweep, `PATHSPEC COMMIT REFUSED` for the scoped
     door), one per refusal whatever the paths, so the two doors' collision rates can be
     counted apart instead of collapsing into one number.
+  * `--scoped` changes ONLY the token on the skip line, and is what the pathspec door's
+    SKIP arm (#5267) passes: the same candidates, the same answer, the same
+    `not staged, so it stays dirty for that land` sentence, headed `SCOPED SKIP` instead
+    of `LEFT DIRTY`. The wrapper has one arm per door so the 2026-12-23 recheck can count
+    a scoped drop apart from a sweep drop, and a line re-worded by the caller would put
+    that sentence under two authors. Mutually exclusive with `--index`, because the two
+    pick which sentence a hit earns and no run has two answers.
   * exit 0 — it answered, whatever the answer was. Non-zero means it could not answer,
     and the wrapper then commits everything as it did before this rung existed: a
     snapshot door that fails closed would strand every nightly writer's state because
@@ -135,6 +144,7 @@ from __future__ import annotations
 import argparse
 import subprocess
 import sys
+from functools import partial
 from pathlib import Path
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -246,7 +256,20 @@ def held_paths(candidates: list[str], vault: Path,
     return out
 
 
-def report_line(path: str, owner: str) -> str:
+#: The token at the head of the no-pathspec sweep's per-path skip line (#5202). It is a
+#: constant rather than prose inside the f-string because the 2026-12-23 recheck of
+#: #5230/#5231 counts it: one line per path this wrapper declined to `git add`.
+SKIP_TOKEN = "LEFT DIRTY"
+
+#: #5267: the same sentence's head through the SCOPED door, so the two doors' drop rates
+#: are countable apart. Chosen so that neither this string nor ``SKIP_TOKEN`` is a
+#: substring of the other, of ``IN THIS COMMIT'S INDEX``, or of either run-line token
+#: (`STAGED BY A LIVE LAND`, `PATHSPEC COMMIT REFUSED`): a grep that folded one arm into
+#: another's count would answer a question nobody asked.
+SCOPED_SKIP_TOKEN = "SCOPED SKIP"
+
+
+def report_line(path: str, owner: str, *, scoped: bool = False) -> str:
     """The stderr line for one held path: column 0, the path, the owner, and the fact
     that the file is untouched on disk.
 
@@ -255,10 +278,16 @@ def report_line(path: str, owner: str) -> str:
     writer had already staged is the opposite case and must get `refusal_line`
     instead (#5230; #5202 had no other line to give it, and so told the land its path
     was left dirty in the same run that committed it).
+
+    `scoped=True` (#5267) is the same claim made from the other door, so it changes the
+    head and the trailing citation and nothing else: the wrapper's pathspec arm asks
+    about paths whose dirt the INDEX does not hold yet, which is exactly the state this
+    sentence describes, so the one difference a reader needs is which arm said it.
     """
-    return (f"vault-commit.sh: LEFT DIRTY {path} — held by a vault land in flight for "
+    token, item = (SCOPED_SKIP_TOKEN, "#5267") if scoped else (SKIP_TOKEN, "#5202")
+    return (f"vault-commit.sh: {token} {path} — held by a vault land in flight for "
             f"{owner}; not staged, so it stays dirty for that land (its bytes on disk "
-            f"are untouched) (#5202)")
+            f"are untouched) ({item})")
 
 
 def refusal_line(path: str, owner: str) -> str:
@@ -314,13 +343,31 @@ def main(argv: list[str] | None = None) -> int:
                     help="keep only candidates the index currently holds, and report a "
                          "hit as a REFUSED COMMIT rather than as a path left out "
                          "(#5230: the no-pathspec snapshot arm)")
+    ap.add_argument("--scoped", action="store_true",
+                    help="report a hit with the same skip sentence headed "
+                         "`SCOPED SKIP` (#5267: the pathspec door's skip arm), so the "
+                         "two doors' drop counts stay separable")
     args = ap.parse_args(argv)
+    if args.scoped and args.index:
+        # Not an argparse mutually-exclusive group, because `--index` was a plain flag
+        # before #5267 and every existing caller and test passes it that way. The two
+        # choose which sentence a hit earns, so a run that asks for both has no answer
+        # to print: refuse the invocation instead of picking one and quietly moving the
+        # other token's count.
+        ap.error("--index and --scoped choose different report lines; pass one")
 
     vault = Path(args.vault) if args.vault else vault_root()
     # Which line a hit earns is the two arms' whole difference: an answer about paths the
-    # sweep will decline to stage, and an answer about paths the commit is already
-    # carrying. `held_paths` stays the single liveness rule for both.
-    line = refusal_line if args.index else report_line
+    # sweep will decline to stage, an answer about those same paths made from the scoped
+    # door (#5267, same sentence under its own token), and an answer about paths the
+    # commit is already carrying. `held_paths` stays the single liveness rule for all
+    # three, and the stdout contract — one held path per line — is identical.
+    if args.index:
+        line = refusal_line
+    elif args.scoped:
+        line = partial(report_line, scoped=True)
+    else:
+        line = report_line
     index = index_paths(vault) if args.index else None
     candidates = _candidates(args)
     if args.index and not candidates:

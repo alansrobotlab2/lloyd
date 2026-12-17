@@ -50,6 +50,18 @@
 #      (#5231 — 55 of the 611 stranded-path ledger entries named a commit that could only
 #      have been a path-scoped one). Nothing is committed, nothing is unstaged, exit 0,
 #      and each arm prints its own countable line. See the block below.
+#   3d. Leave a vault land's path out of a SCOPED commit as well, by SKIPPING rather
+#      than refusing. With `-- <path>…`, a candidate whose dirt the INDEX does not hold
+#      yet and whose path a live marker names is dropped from this call's `git add`,
+#      stays dirty for that land, and is reported on stderr under `SCOPED SKIP`. Refusing
+#      here instead — 3c's shape — would strand the caller's OWN writes for the minutes a
+#      land stays open, while dropping a path out of an add touches no index entry, so
+#      #5230's no-`git reset` ruling stands untouched. It is the arm #5263 lost its
+#      `vault_land` row to on 2026-12-16: a land is dirty-unstaged for minutes and staged
+#      for a sub-second moment, so the 3c refusal covered the rare instant and this leak
+#      was the dominant one. Its own token, because the 2026-12-23 recheck counts
+#      `LEFT DIRTY`, `STAGED BY A LIVE LAND` and `PATHSPEC COMMIT REFUSED` separately.
+#      #5267.
 #   4. Skip the commit cleanly (exit 0) if there is nothing to commit.
 #   5. Before committing, print any autonomy task-status transition sitting in the
 #      staged tree (see the autonomy-status block below). That step reports and
@@ -303,7 +315,13 @@ TMP_STAGED="$(mktemp)"
 # holds no copy of the index — the rung reads it (see the #5a section).
 TMP_LANDSTAGED="$(mktemp)"
 TMP_LANDSTAGEDERR="$(mktemp)"
-trap 'rm -f "$TMP_CHANGED" "$TMP_STAGED" "$TMP_LANDSTAGED" "$TMP_LANDSTAGEDERR"' EXIT
+# #5267: the scoped SKIP arm's rung answer and stderr, held back for the same reason and
+# relayed only on a run that actually dropped something. The stderr has to be captured at
+# all: the rung writes its per-path line there, and in pathspec mode this arm's line must
+# be the only one of its kind a reader sees.
+TMP_LANDHELD="$(mktemp)"
+TMP_LANDHELDERR="$(mktemp)"
+trap 'rm -f "$TMP_CHANGED" "$TMP_STAGED" "$TMP_LANDSTAGED" "$TMP_LANDSTAGEDERR" "$TMP_LANDHELD" "$TMP_LANDHELDERR"' EXIT
 
 # Which paths hold a change? Ask `git status`, not `git add`: `git add -A -- p`
 # dies with "fatal: pathspec 'p' did not match any files" whenever p is clean or
@@ -326,6 +344,16 @@ fi
 
 mapfile -d '' -t RECORDS < "$TMP_CHANGED"
 CHANGED=()
+# #5267: the paths in `CHANGED` whose dirt the INDEX does NOT hold yet — the ones whose
+# porcelain INDEX column is a space (worktree-modified or worktree-deleted against an
+# index that matches HEAD) or `?` (untracked). Read off the status columns this loop is
+# already parsing, so the index is still measured in exactly one place; this is a reading
+# of `git status`'s second column, and the block above already reads the first for the
+# `D`-and-absent case. It is the candidate list for the scoped SKIP arm below, and only
+# that arm needs it: a path the index already holds cannot be skipped by withholding an
+# add — `git commit` reads the index, so it rides in regardless and the run line would
+# claim the opposite, which is the #5202 defect #5230 answers by refusing instead.
+CHANGED_UNSTAGED=()
 SKIPPED=()
 for record in ${RECORDS[@]+"${RECORDS[@]}"}; do
     if [ -n "$record" ]; then
@@ -352,6 +380,9 @@ for record in ${RECORDS[@]+"${RECORDS[@]}"}; do
             continue
         fi
         CHANGED+=("$path")
+        if [ "${record:0:1}" = " " ] || [ "${record:0:1}" = "?" ]; then
+            CHANGED_UNSTAGED+=("$path")
+        fi
     fi
 done
 
@@ -388,7 +419,10 @@ done
 #     the #5202 arm below exists to avoid. The rung is the only reader of the index in this
 #     file apart from the #1070 readback: a shell-side read here would be a second
 #     measurement of it, and the two sibling rung tests below order themselves by that
-#     readback's literal.
+#     readback's literal. (#5267's scoped SKIP arm reads only the COLUMNS of the one
+#     `git status` read further down — the same second column the `D`-and-absent test below
+#     already reads — so it never asks the index a question of its own; `git diff --cached`
+#     still has exactly the readers this bullet names.)
 #   * The exit is 0, deliberately. A non-zero exit over a sub-second staging collision
 #     would kill a nightly job that has nothing to do with the collision, and the dirt it
 #     was going to record is still there for the next cycle. What must NOT be printed is
@@ -518,12 +552,14 @@ fi
 # missing its own paths and a row saying the opposite) — that case is met by the block
 # ABOVE, which refuses the commit instead of pulling the entry out (#5230, and #5231 for
 # the scoped door), so the path is neither committed by this snapshot nor taken away from
-# the land. And this SKIP arm still does not fire when a pathspec was passed: a caller
-# that named its paths made an explicit claim, and silently dropping one of them would
-# leave a job's own write uncommitted in silence. What changed under #5231 is the OTHER
-# door, and it changed by REFUSING rather than skipping: in pathspec mode the INDEX arm
-# above now refuses the whole call when a held path falls under one of the caller's
-# paths, which is the ruling this file used to record as owed.
+# the land. And this SKIP arm does not fire when a pathspec was passed — the scoped door
+# has its OWN skip, section 5a-ter below, which #5267 added and which is deliberately a
+# separate block: a caller that named its paths needs two things the sweep does not, a
+# candidate list narrowed to dirt the index does not hold and a report line of its own
+# token, and reusing this one would have moved `LEFT DIRTY`, the literal the 2026-12-23
+# recheck counts, onto a second door. The OTHER thing that changed under #5231 is the
+# INDEX arm above: in pathspec mode it now refuses the whole call when a held path falls
+# under one of the caller's paths.
 HELD=()
 if [ ${#PATHSPEC[@]} -eq 0 ] && [ ${#CHANGED[@]} -gt 0 ]; then
     LAND_RUNG="$SCRIPT_DIR/vault_land_holdings.py"
@@ -568,12 +604,124 @@ if [ ${#HELD[@]} -gt 0 ]; then
     CHANGED=(${_LAND_KEPT[@]+"${_LAND_KEPT[@]}"})
 fi
 
+# 5a-ter. #5267: the same SKIP through the SCOPED door.
+#
+# The block above is no-pathspec-only, so a call that passed `-- <paths>` staged and
+# committed a path a LIVE marker owns whenever that path was dirty in the worktree and not
+# yet staged — which is the state a land sits in for the whole of its run until its own
+# commit step. That is the door that took item #5263's vault content on 2026-12-16:
+# vault `a9b4abeff` (18:25:54 -0800, subject `autonomy-data-pipeline: 2026-12-17`) carries
+# `autonomy/116-constraint-conflict-visibility-arms.md`, and its body reads "not on this
+# job's declared write list (LLOYD_JOB_WRITES)" — a sentence only `OWNERSHIP=declared` can
+# write, and `OWNERSHIP=declared` needs a non-empty pathspec — it is assigned only in the
+# attribution block further down this file, where `DECLARED` and `PATHSPEC` are both
+# non-empty. The producer's own documented call is `… -- memory/ knowledge/ backlog/
+# autonomy/` (vault `skills/autonomy-data-pipeline/post-flight.md:19`), so the land's path
+# was INSIDE the pathspec while `vault_lands/item-5263.json` was live, and #5263's ledger
+# row is a blocking `vault_review kind: unsound` with NO `vault_land` row at all — the loss
+# left no refusal behind to count.
+#
+# Why the 5a refusal did not cover it: `--index` answers only about paths the INDEX already
+# holds, and a land holds its bytes in the INDEX for a sub-second moment between its own
+# `git add` and its `git commit` while keeping them dirty-unstaged for the minutes of
+# validation, review and the code-agreement probe before that. The uncovered subset was the
+# dominant one, and #5231's own owed-check said so in numbers: 0 of the 55 historical
+# carried paths fell OUTSIDE the carrying producer's pathspec.
+#
+# SKIP, not REFUSAL, and that is the shape this item asked for. Refusing a scoped call the
+# way 5a refuses a sweep would strand the caller's OWN writes for the minutes a land stays
+# open — six producer call sites pass whole directories (`memory/ knowledge/ backlog/
+# autonomy/ skills/`), so one long land freezes every nightly commit behind it. Dropping a
+# path from `CHANGED` touches no index entry and unstages nothing, so #5230's no-`git
+# reset` ruling stands untouched and the land keeps both its bytes and its staging.
+#
+# Four properties this arm has to keep:
+#   * Its candidates are `CHANGED_UNSTAGED`, not `CHANGED`. A path the index already holds
+#     cannot be skipped by withholding an add: `git commit` below reads the index, so the
+#     path would ride into the commit while this run's own line swore it "stays dirty for
+#     that land" — the false sentence #5202 wrote and #5230 answered by REFUSING. That
+#     case is 5a's, and 5a has already run by now: in pathspec mode it refuses the call
+#     outright when such a path falls under one the caller named, and every path in
+#     `CHANGED` does by construction.
+#   * Liveness is still not reimplemented here. The same rung answers, over the same stdin
+#     door, reading `scripts.automod.state.live_vault_land_markers` — the rule the land's
+#     own retry refusal reads — with `--scoped` selecting only its report line's token. A
+#     dead marker holds nothing out in this mode either (its path is staged and committed
+#     as it was before #5267), which is the common case: the markers on disk at #5202's
+#     triage were all dead.
+#   * Fail-open, both ways, exactly as the sweep does: no rung file, or a rung that exits
+#     non-zero, and every dirty path under the pathspec is staged and committed with a
+#     `CHECK SKIPPED` / `CHECK FAILED` line saying the door went unchecked. A door that
+#     fails closed on a transient import error strands every writer's state, which is
+#     #2245's ~20 minutes. Those two lines name this arm `(SCOPED arm)`, NOT `(SCOPED SKIP
+#     arm)`: the 2026-12-23 recheck counts this door by grepping `SCOPED SKIP`, and an
+#     absence notice carrying that string would be counted as a dropped path by a reader
+#     who then believes the arm held something out when it never ran. The label is the
+#     arm's name in a sentence; `SCOPED SKIP` is a count.
+#   * Exit 0, and the clean-tree sentence stays out of it. When the caller's whole scope
+#     was the land's dirt, `CHANGED` is empty here — and the branch below that prints
+#     "nothing to commit (clean tree on main)" is reachable in pathspec mode too, since
+#     `git status` was scoped. It would tell the job its writes were committed, or never
+#     existed, while they sit unstaged with an owner. `HELD` is what holds that branch
+#     open, which is why the dropped paths are appended to it rather than kept separate.
+SCOPE_HELD=()
+if [ ${#PATHSPEC[@]} -gt 0 ] && [ ${#CHANGED_UNSTAGED[@]} -gt 0 ]; then
+    if [ ! -f "$LAND_RUNG" ]; then
+        echo "vault-commit.sh: in-flight vault-land (SCOPED arm) CHECK SKIPPED (missing $LAND_RUNG)" >&2
+    elif [ -z "$PY" ]; then
+        echo "vault-commit.sh: in-flight vault-land (SCOPED arm) CHECK SKIPPED (no python interpreter)" >&2
+    else
+        set +e
+        "$PY" "$LAND_RUNG" --vault "$VAULT" --paths-stdin --scoped \
+            < <(printf '%s\n' "${CHANGED_UNSTAGED[@]}") \
+            > "$TMP_LANDHELD" 2> "$TMP_LANDSTAGEDERR"
+        LAND_RC=$?
+        set -e
+        if [ "$LAND_RC" -ne 0 ]; then
+            cat "$TMP_LANDSTAGEDERR" >&2
+            echo "vault-commit.sh: in-flight vault-land (SCOPED arm) CHECK FAILED (exit $LAND_RC); staging every dirty path this call named" >&2
+        else
+            mapfile -t SCOPE_HELD < "$TMP_LANDHELD"
+        fi
+    fi
+fi
+
+if [ ${#SCOPE_HELD[@]} -gt 0 ]; then
+    # The rung's per-path lines carry the path and its owner — what lets a reader join
+    # this run to the land — and they are relayed verbatim, so this shell adds nothing to
+    # a sentence it did not write. Unlike 5a's per-path lines these are true of a run that
+    # goes on to commit: `SCOPED SKIP` says only that this call declined to stage the
+    # path, which is exactly what happens when the caller's other dirt still lands.
+    cat "$TMP_LANDSTAGEDERR" >&2
+    _SCOPE_KEPT=()
+    for path in ${CHANGED[@]+"${CHANGED[@]}"}; do
+        _scope_hit=0
+        for _held_path in "${SCOPE_HELD[@]}"; do
+            if [ "$path" = "$_held_path" ]; then
+                _scope_hit=1
+            fi
+        done
+        if [ "$_scope_hit" -eq 0 ]; then
+            _SCOPE_KEPT+=("$path")
+        fi
+    done
+    CHANGED=(${_SCOPE_KEPT[@]+"${_SCOPE_KEPT[@]}"})
+    # Appended, not kept in a parallel array: the empty-`CHANGED` branch below answers
+    # "why is there nothing to add" from this one count, and a second array holding the
+    # same answer is a second measurement of it.
+    HELD+=(${SCOPE_HELD[@]+"${SCOPE_HELD[@]}"})
+fi
+
 if [ ${#CHANGED[@]} -eq 0 ]; then
     # A tree whose ONLY dirt belongs to a land in flight is not a clean tree, and the
     # clean-tree sentence below is the one a job's run record quotes as the reason
     # nothing happened. Printing it here would tell the snapshot's author that no state
     # was waiting anywhere, when the state is sitting there unstaged with an owner.
     # The per-path `LEFT DIRTY` lines are already on stderr; this says what came of them.
+    # #5267: the scoped arm reaches here too, when the caller's whole named scope was the
+    # land's dirt — its `SCOPED SKIP` lines are the ones named above, and the sentence is
+    # true of both doors (nothing was committed, and the dirt stays dirty for its owner),
+    # so it is not duplicated under a third token.
     if [ ${#HELD[@]} -gt 0 ]; then
         echo "vault-commit.sh: nothing committed — ${#HELD[@]} dirty path(s) belong to a vault land in flight and stay dirty for it, each named above (#5202)" >&2
         exit 0

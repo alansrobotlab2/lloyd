@@ -1945,6 +1945,13 @@ def test_no_skill_or_markdown_file_holds_a_copy_of_the_emitted_check():
 #: on it. One line per path, with the owning item or session named on it.
 LEFT_DIRTY = "vault-commit.sh: LEFT DIRTY"
 
+#: #5267: the literal naming a path the SCOPED door left out of its own `git add`. A
+#: constant for the same reason, and the 2026-12-23 recheck of #5230/#5231 counts it —
+#: which is why it must not be, or contain, any of `LEFT DIRTY`,
+#: `STAGED BY A LIVE LAND — committing NOTHING` or `PATHSPEC COMMIT REFUSED`: the three
+#: existing counts are only separable if a scoped drop moves none of them.
+SCOPED_SKIP = "vault-commit.sh: SCOPED SKIP"
+
 
 def _land_marker(repo: Path, paths: list[str], *, item_id: int | None = None,
                  session_id: str = "", pid: int | None = None,
@@ -2085,24 +2092,44 @@ def test_the_left_dirty_line_names_the_session_of_an_item_less_land(vault_repo):
     assert "item None" not in line[0], line[0]
 
 
-def test_a_path_scoped_commit_still_takes_a_path_a_live_land_names(vault_repo):
-    """The boundary of the skip: the no-pathspec sweep only.
+def test_a_path_scoped_commit_leaves_out_a_path_a_live_land_names(vault_repo):
+    """#5267 clause 1: the scoped door skips, and this is the node that pinned the leak.
 
-    A caller that writes `-- memory/` has CLAIMED those paths as its own work, which
-    is the opposite of the sweep's implicit claim, and silently dropping a path the
-    caller named would leave a job's own write uncommitted with no word said. So the
-    skip keys on the mode #5202's evidence names — the three snapshot producers, all
-    invoked with a message and no `--` — and this test pins that scoped commits are
-    untouched. Whether the scoped door should also consult markers (or whether the
-    skills should start passing a pathspec, which is the ruling #5202 leaves owed) is
-    a separate decision, recorded on the item rather than taken here.
+    Until #5267 this test asserted the opposite — `_commit_paths(...) == ["memory/
+    held-and-named.md"]` over a live marker — on the ruling that a caller naming a path
+    made an explicit claim and dropping it silently would leave its own write stranded.
+    That ruling reversed: the caller's claim is to its OWN writes, and the six producer
+    call sites name whole directories (`-- memory/ knowledge/ backlog/ autonomy/`, vault
+    `skills/autonomy-data-pipeline/post-flight.md:19`), so the claim a pathspec states is
+    a scope, not a promise about anybody else's file. The door that honoured it took item
+    #5263's content: vault `a9b4abeff` carries `autonomy/116-constraint-conflict-visibility-arms.md`
+    under `autonomy-data-pipeline: 2026-12-17`, and that land's ledger is a blocking
+    `vault_review kind: unsound` row with no `vault_land` row at all.
+
+    Skipping is also the milder of the two available fixes, which is why the item asked
+    for the SKIP and not #5230's REFUSAL: the caller's other dirty path still commits, so
+    a land open for minutes cannot strand a nightly producer, and no index entry is
+    touched, so #5230's no-`git reset` ruling stands. `git status` says the held path is
+    still dirty, which is the whole point — it is the land's to stage.
     """
     _write(vault_repo, "memory/held-and-named.md")
     _write(vault_repo, "knowledge/other.md")
     _land_marker(vault_repo, ["memory/held-and-named.md"], item_id=5199)
-    proc = _run_wrapper(vault_repo, "job: my own writes", paths=["memory/"])
+    before = _head(vault_repo)
+    proc = _run_wrapper(vault_repo, "job: my own writes",
+                        paths=["memory/", "knowledge/"])
     assert proc.returncode == 0, proc.stderr
-    assert _commit_paths(vault_repo) == ["memory/held-and-named.md"], _body(vault_repo)
+    assert _head(vault_repo) != before, (
+        "dropping the held path dropped the caller's own commit with it: "
+        f"{proc.stderr}")
+    assert _commit_paths(vault_repo) == ["knowledge/other.md"], _body(vault_repo)
+    assert "memory/held-and-named.md" in _dirty_paths(vault_repo), (
+        "the held path was staged anyway, so the land's own commit step finds a clean "
+        f"tree and self-refuses: {_dirty_paths(vault_repo)}")
+    # Clause 1's report half: the dropped path is named, with its owner, so a reader of
+    # the run record can tell a skip from a loss.
+    assert f"{SCOPED_SKIP} memory/held-and-named.md" in proc.stderr, proc.stderr
+    assert "item 5199" in proc.stderr, proc.stderr
 
 
 #: The python rung the wrapper spawns. Its own door is tested below because the
@@ -2112,12 +2139,16 @@ RUNG = REPO_ROOT / "scripts" / "util" / "vault_land_holdings.py"
 
 
 def _run_rung(repo: Path, candidates: list[str] | None, *, vault_flag: bool = True,
-              job_label: str = "", index: bool = False) -> subprocess.CompletedProcess:
+              job_label: str = "", index: bool = False,
+              scoped: bool = False) -> subprocess.CompletedProcess:
     """Spawn the rung the way the wrapper does: paths on stdin, answer on stdout.
 
     `vault_flag=False` leaves out `--vault`, which is the hand-run case and the only
     way to exercise the resolver default. `index=True` adds `--index`, the #5230 arm that
-    counts a candidate only if the index holds it. `candidates=None` leaves out the stdin
+    counts a candidate only if the index holds it. `scoped=True` adds `--scoped`, the
+    #5267 arm that changes only the report line's token. The two are mutually exclusive,
+    and the node that passes them together asserts the refusal rather than coming through
+    here, which asserts a clean answer. `candidates=None` leaves out the stdin
     seam entirely — the wrapper's own shape, where `--index` is asked about the whole
     index and nothing is piped in. `job_label` only decorates the failure text.
     """
@@ -2133,6 +2164,8 @@ def _run_rung(repo: Path, candidates: list[str] | None, *, vault_flag: bool = Tr
         stdin = "\n".join(candidates) + "\n"
     if index:
         argv.append("--index")
+    if scoped:
+        argv.append("--scoped")
     proc = subprocess.run(argv, input=stdin,
                           capture_output=True, text=True, timeout=120, env=env)
     assert proc.returncode == 0, f"{job_label}: rung exit {proc.returncode}: {proc.stderr}"
@@ -2814,27 +2847,262 @@ def test_a_scoped_run_with_no_index_rung_on_disk_reports_skipped_and_commits(vau
     assert "skills/in-flight/SKILL.md" in _commit_paths(vault_repo), _body(vault_repo)
 
 
-def test_a_scoped_run_still_stages_a_land_path_that_is_only_worktree_dirty(vault_repo):
-    """#5202's skip arm is unchanged by #5231, and this is the mode where it is easiest
-    to break: the arm that skips a land's UNSTAGED path stays no-pathspec-only, because a
-    caller that named a path made an explicit claim and silently dropping it would leave
-    that job's own write uncommitted in silence.
+def test_a_scoped_run_whose_only_dirt_is_held_commits_nothing_without_a_clean_tree_claim(
+        vault_repo):
+    """#5267 clause 3: with the caller's whole scope held, no commit, no clean-tree
+    sentence — and this is the second node that pinned the leak.
 
-    So the two arms of the same guard are deliberately scoped differently, and the
-    distinction has to be pinned from both sides: this fixture is clause 1's, minus the
-    staging. A land path that is dirty but NOT in the index is staged and committed as it
-    always was, with no `LEFT DIRTY` line, because in this mode the sweep never filters
-    anything. If a later round widened the skip arm to pathspec mode, this node goes red
-    while clause 1's stays green — which is the pair that says which arm moved.
+    Its old form was `test_a_scoped_run_still_stages_a_land_path_that_is_only_worktree_dirty`,
+    which asserted `_commit_paths(...) == ["skills/in-flight/SKILL.md"]` with
+    `LEFT_DIRTY not in stderr` and called a widened skip arm "a different ruling from the
+    one #5231 landed". The ruling changed under #5267, so the expectation here is the
+    inverse: the path comes out, and what is left is the trap the naive fix walks into.
+    Emptying `CHANGED` in PATHSPEC mode reaches the branch that prints "nothing to commit
+    (clean tree on main)" — a sentence written for a genuinely clean vault, and here it
+    would tell the job that no state was waiting anywhere when the state is sitting
+    unstaged with an owner. (In a scoped run that claim is even further off than in a
+    sweep: the `git status` this run made was scoped to `skills/`, so it never looked at
+    the rest of the tree at all.)
+
+    Note the two counts this node does NOT assert. The dropped path is named under
+    `SCOPED SKIP`, not the sweep's `LEFT DIRTY`, and the call does not refuse, so
+    `PATHSPEC COMMIT REFUSED` stays absent — #5230's refusal is for a path the INDEX
+    holds, and this one never got there.
     """
     _write(vault_repo, "skills/in-flight/SKILL.md")
     _land_marker(vault_repo, ["skills/in-flight/SKILL.md"], item_id=5199)
+    before = _head(vault_repo)
     proc = _run_wrapper(vault_repo, "nightly-reflection: post-improvement 2026-12-08",
                         paths=["skills/"])
     assert proc.returncode == 0, proc.stderr
-    assert LEFT_DIRTY not in proc.stderr, (
-        f"the skip arm fired in pathspec mode, which is a different ruling from the one "
-        f"#5231 landed: {proc.stderr}")
+    assert _head(vault_repo) == before, (
+        f"a scoped commit was created for a path a live land owns: {proc.stderr}")
+    assert "skills/in-flight/SKILL.md" in _dirty_paths(vault_repo), _dirty_paths(vault_repo)
+    assert f"{SCOPED_SKIP} skills/in-flight/SKILL.md" in proc.stderr, proc.stderr
+    assert "nothing to commit (clean tree on main)" not in proc.stderr, (
+        f"the run claimed a clean tree for a vault whose only dirt had an owner: "
+        f"{proc.stderr}")
+    assert LEFT_DIRTY not in proc.stderr, proc.stderr
+    assert PATHSPEC_COMMIT_REFUSED not in proc.stderr, proc.stderr
+
+
+# ---------------------------------------------------------------------------
+# #5267: the scoped door's SKIP arm, section 5a-ter of the wrapper.
+#
+# #5202's skip was gated out of pathspec mode at `if [ ${#PATHSPEC[@]} -eq 0 ]`, and the
+# only other live-land arm consulted `--index`, which answers about paths the INDEX holds.
+# A land is dirty-unstaged for the minutes of its validation, review and code-agreement
+# probe and index-held for the sub-second gap between its own `git add` and its `git
+# commit`, so the refusal covered the rare instant and the leak was the dominant subset:
+# vault `a9b4abeff` ("autonomy-data-pipeline: 2026-12-17", 2026-12-16 18:25:54 -0800)
+# carried item 5263's `autonomy/116-constraint-conflict-visibility-arms.md` from inside a
+# pathspec that named `autonomy/`, and #5263's only ledger row is a blocking
+# `vault_review kind: unsound` — no `vault_land ok:false` "nothing to commit" row to count.
+#
+# Same boundary as the sections above: a real marker file, the real wrapper as a
+# subprocess, the commit read back with `git show`. The new token is what makes this arm
+# countable apart from the three that already exist, so the countability nodes below are
+# as much a part of the ask as the drop itself.
+# ---------------------------------------------------------------------------
+
+def test_a_scoped_drop_is_counted_apart_from_the_sweep_and_from_both_refusals(vault_repo):
+    """Clause 2: one line per dropped path under the new token, and none of the three
+    existing ones — so the 2026-12-23 recheck's counts do not move.
+
+    The marker names the DIRECTORY (`memory/in-flight/`), not the files, which is the
+    shape a land writes when it is called with a directory argument, and the same
+    slash-boundary rule #5231's scope test uses. Two held paths therefore arrive as two
+    lines: the recheck compares this arm's rate against the sweep's and the two refusal
+    arms', and a count that folded a scoped drop into `LEFT DIRTY` would report the
+    sweep's rate moving when nothing about the sweep changed.
+    """
+    _write(vault_repo, "memory/in-flight/a.md")
+    _write(vault_repo, "memory/in-flight/nested/b.md")
+    _write(vault_repo, "memory/own.md")
+    _land_marker(vault_repo, ["memory/in-flight/"], item_id=5263)
+    proc = _run_wrapper(vault_repo, "autonomy-data-pipeline: 2026-12-17",
+                        paths=["memory/"])
+    assert proc.returncode == 0, proc.stderr
+    assert _commit_paths(vault_repo) == ["memory/own.md"], _body(vault_repo)
+    dropped = [ln for ln in proc.stderr.splitlines() if SCOPED_SKIP in ln]
+    assert len(dropped) == 2, (
+        f"one line per dropped path, or a land holding {len(dropped)} paths counts as "
+        f"one event: {proc.stderr}")
+    assert sum(f"{SCOPED_SKIP} memory/in-flight/{n} " in proc.stderr
+               for n in ("a.md", "nested/b.md")) == 2, proc.stderr
+    assert "item 5263" in proc.stderr, proc.stderr
+    for other in (LEFT_DIRTY, STAGED_BY_A_LIVE_LAND, "committing NOTHING",
+                  PATHSPEC_COMMIT_REFUSED):
+        assert other not in proc.stderr, (
+            f"the scoped arm put its drop under {other!r}, the token the "
+            f"2026-12-23 recheck counts for another arm: {proc.stderr}")
+
+
+def test_a_scoped_run_leaves_out_a_held_path_the_land_edited_not_created(vault_repo):
+    """Clause 1's other half: the held path is a TRACKED file the land MODIFIED, so
+    `git status` reports it ` M` — space in the INDEX column, `M` in the WORKTREE column.
+
+    Every other node in this section writes a NEW file, whose record is `??`, and the
+    wrapper's candidate test accepts either first column (`record:0:1` is ` ` or `?`).
+    Testing only `??` would leave the ` ` half of that condition unexercised, and ` M` is
+    the case a land most often makes in the real vault: `land()` rewrites a note that
+    already has a commit — a daily note, a knowledge page — so its dirt sits on a tracked
+    path. A skip that worked for new files and not for edited ones would have looked
+    green while half the leak stayed open — and it is the half with no witness yet, since
+    the one incident this class is proven from, vault `a9b4abeff` taking item 5263's
+    `autonomy/116-constraint-conflict-visibility-arms.md`, was a NEW file (a `??` record).
+    So ` M` is the shape this node brings rather than the one that was caught: a land
+    rewriting a committed note is the same leak with no line in the ledger to point at.
+    """
+    _write(vault_repo, "memory/existing-note.md", "the version already committed\n")
+    _git(vault_repo, "add", "-A")
+    _git(vault_repo, "commit", "-qm", "seed: the note exists in HEAD")
+    _write(vault_repo, "memory/existing-note.md", "rewritten by the land in flight\n")
+    _write(vault_repo, "memory/own.md")
+    _land_marker(vault_repo, ["memory/existing-note.md"], item_id=5263)
+    # The fixture must actually be the state the wrapper's candidate test reads: nothing
+    # in the INDEX, the edit only in the WORKTREE. If a later git changed its default
+    # staging this node would silently degrade into the `??` case the other nodes cover.
+    record = _git(vault_repo, "status", "--porcelain=v1", "--",
+                  "memory/existing-note.md").stdout
+    assert record.startswith(" M memory/existing-note.md"), repr(record)
+    proc = _run_wrapper(vault_repo, "autonomy-data-pipeline: 2026-12-17",
+                        paths=["memory/"])
+    assert proc.returncode == 0, proc.stderr
+    assert _commit_paths(vault_repo) == ["memory/own.md"], _body(vault_repo)
+    assert f"{SCOPED_SKIP} memory/existing-note.md" in proc.stderr, proc.stderr
+    # The land's edit is still there, unstaged, with its bytes: the whole point of the arm.
+    still = _git(vault_repo, "status", "--porcelain=v1", "--", "memory/existing-note.md")
+    assert still.stdout.startswith(" M memory/existing-note.md"), repr(still.stdout)
+    assert "rewritten by the land in flight" in (
+        vault_repo / "memory/existing-note.md").read_text(encoding="utf-8")
+
+
+def test_a_scoped_run_with_no_skip_rung_on_disk_still_stages_every_dirty_path(vault_repo):
+    """Clause 4, first arm: the rung file missing, in pathspec mode, over dirt that IS
+    the shape the new arm filters — worktree-dirty and unstaged.
+
+    Pinned separately from the missing-`--index` node above because the two calls are
+    different spells (`--paths-stdin --scoped`, not `--index`), and the broken-rung shim
+    next door matches only the `--index` spelling, so it cannot answer for this one. The
+    answer must be today's behaviour with a loud line: a door that fails closed on a
+    missing module strands every nightly producer, which is #2245's ~20 minutes.
+    """
+    _write(vault_repo, "skills/in-flight/SKILL.md")
+    _write(vault_repo, "skills/mine.md")
+    _land_marker(vault_repo, ["skills/in-flight/SKILL.md"], item_id=5199)
+    before = _head(vault_repo)
+    proc = _run_wrapper_without_rungs(
+        vault_repo, "nightly-reflection: post-improvement 2026-12-08", ["skills/"])
+    assert proc.returncode == 0, proc.stderr
+    assert "in-flight vault-land (SCOPED arm) CHECK SKIPPED" in proc.stderr, (
+        f"the new arm went missing in silence: {proc.stderr}")
+    # The BARE token, not the `SCOPED_SKIP` constant: the 2026-12-23 recheck greps this
+    # string to count dropped paths, so an absence notice that merely spelled the arm by
+    # the same words would be counted as a drop that never happened.
+    assert "SCOPED SKIP" not in proc.stderr, (
+        f"a rung that was not there reported holdings, or named itself the drop's name: "
+        f"{proc.stderr}")
+    assert _head(vault_repo) != before, (
+        f"a call blocked by an absent guard is a guard that fails closed: {proc.stderr}")
+    assert sorted(_commit_paths(vault_repo)) == ["skills/in-flight/SKILL.md",
+                                                "skills/mine.md"], _body(vault_repo)
+
+
+def test_a_scoped_run_with_a_broken_skip_rung_still_stages_every_dirty_path(vault_repo,
+                                                                            tmp_path):
+    """Clause 4, second arm: the skip rung present and exiting non-zero, in pathspec mode.
+
+    The shim dies only on the `--scoped` spelling, which is what makes this a separate
+    node: the `--index` arm runs unshimmed and answers "nothing", because the path is
+    dirty-unstaged and the index does not hold it — the exact state that reaches the new
+    arm. So the run must commit everything and say the scoped check failed, and must not
+    refuse: a rung that never answered cannot have found a land.
+    """
+    shim = tmp_path / "python-shim.sh"
+    shim.write_text("#!/bin/sh\n"
+                    "case \"$*\" in\n"
+                    "  *vault_land_holdings.py*--scoped*) exit 7 ;;\n"
+                    "esac\n"
+                    f"exec {sys.executable} \"$@\"\n", encoding="utf-8")
+    shim.chmod(0o755)
+    _write(vault_repo, "skills/in-flight/SKILL.md")
+    _land_marker(vault_repo, ["skills/in-flight/SKILL.md"], item_id=5199)
+    env = _env(vault_repo)
+    env["LLOYD_PYTHON"] = str(shim)
+    before = _head(vault_repo)
+    proc = subprocess.run(["bash", str(WRAPPER),
+                           "nightly-reflection: post-improvement 2026-12-08",
+                           "--", "skills/"],
+                          capture_output=True, text=True, timeout=120,
+                          cwd=str(vault_repo), env=env)
+    assert proc.returncode == 0, proc.stderr
+    # Arm-named, not the bare `CHECK FAILED`: six other rungs in this wrapper print that
+    # pair, and a shared or reworded fail-open line would keep this node green while the
+    # scoped door stopped reporting its own failure.
+    assert "in-flight vault-land (SCOPED arm) CHECK FAILED" in proc.stderr, proc.stderr
+    assert "SCOPED SKIP" not in proc.stderr, (
+        f"a rung that never answered must not report holdings, or name itself the drop's "
+        f"name: {proc.stderr}")
     assert PATHSPEC_COMMIT_REFUSED not in proc.stderr, (
-        f"the index arm refused over a path the index does not hold: {proc.stderr}")
+        f"a rung that never answered cannot have found a land: {proc.stderr}")
+    assert _head(vault_repo) != before, (
+        f"the broken rung blocked the commit it failed to check: {proc.stderr}")
     assert _commit_paths(vault_repo) == ["skills/in-flight/SKILL.md"], _body(vault_repo)
+
+
+def test_a_scoped_run_holds_nothing_out_for_a_marker_liveness_calls_dead(vault_repo):
+    """Clause 5: the new skip keys on liveness, not on a marker file existing.
+
+    The dead marker is the COMMON case — every one of the 5 markers on disk at #5202's
+    triage was dead, a land whose process died leaves its marker behind on purpose — so an
+    arm keyed on existence would freeze the six producers on unowned paths forever. Same
+    fixture as clause 3's node with one change, the reaped pid: the path is staged and
+    committed exactly as it was before #5267, and the new token never appears.
+    """
+    _write(vault_repo, "skills/in-flight/SKILL.md")
+    _land_marker(vault_repo, ["skills/in-flight/SKILL.md"], item_id=5199,
+                 pid=_dead_pid())
+    before = _head(vault_repo)
+    proc = _run_wrapper(vault_repo, "nightly-reflection: post-improvement 2026-12-08",
+                        paths=["skills/"])
+    assert proc.returncode == 0, proc.stderr
+    assert _head(vault_repo) != before, (
+        f"a scoped run refused over a marker with no land behind it: {proc.stderr}")
+    assert _commit_paths(vault_repo) == ["skills/in-flight/SKILL.md"], _body(vault_repo)
+    assert SCOPED_SKIP not in proc.stderr, proc.stderr
+    assert LEFT_DIRTY not in proc.stderr, proc.stderr
+
+
+def test_the_rung_door_answers_the_scoped_arm_under_its_own_token(vault_repo):
+    """The rung's own door for `--scoped`: the same answer, a different head.
+
+    Across the same bash→python boundary the wrapper crosses, because the wrapper is not
+    the only thing that will ever ask: the token has to come from the rung that also owns
+    the sentence, or two places get to decide what a scoped drop is called. stdout is
+    unchanged — one held path per line — since the wrapper's filter reads that and must
+    not change behaviour with the flag. The last arm is the invocation error: `--index`
+    and `--scoped` pick different sentences, so a caller passing both gets exit 2 and no
+    answer at all, which the wrapper's fail-open arm already reads as "unchecked".
+    """
+    _write(vault_repo, "memory/held-by-scoped.md")
+    _land_marker(vault_repo, ["memory/held-by-scoped.md"], item_id=5199)
+    proc = _run_rung(vault_repo, ["memory/held-by-scoped.md", "memory/free.md"],
+                     scoped=True, job_label="scoped skip")
+    assert proc.stdout.split() == ["memory/held-by-scoped.md"], proc.stdout
+    assert f"{SCOPED_SKIP} memory/held-by-scoped.md" in proc.stderr, proc.stderr
+    assert LEFT_DIRTY not in proc.stderr, (
+        f"`--scoped` printed the sweep's token, so the two doors' counts collapse into "
+        f"one: {proc.stderr}")
+    assert "item 5199" in proc.stderr, proc.stderr
+
+    both = subprocess.run([sys.executable, str(RUNG), "--vault", str(vault_repo),
+                           "--paths-stdin", "--index", "--scoped"],
+                          input="memory/held-by-scoped.md\n",
+                          capture_output=True, text=True, timeout=120,
+                          env={"PATH": "/usr/bin:/bin:/usr/local/bin",
+                               "LLOYD_AUTOMOD_STATE": str(_state_dir(vault_repo)),
+                               "LLOYD_VAULT_ROOT": str(vault_repo)})
+    assert both.returncode != 0, (
+        f"a caller asking for both report lines got one silently: {both.stdout}"
+        f"{both.stderr}")
