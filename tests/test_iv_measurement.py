@@ -1321,3 +1321,225 @@ def test_the_deadline_prose_names_the_key_the_observer_actually_reads():
     assert "2026-09-05" in comment or "09-05..09-14" in comment, (
         "the p95 figures in this comment are pre-thinking measurements and must stay "
         "dated, or they read as a current measurement of the shipped path again")
+
+
+# ---------------------------------------------------------------------------
+# #5288: what the doc may claim about the worker rail's reader, and about the
+# 09-12 checklist when it is run against errand and watch
+# ---------------------------------------------------------------------------
+#
+# Three sentences in the 09-12 section described the shipped reader claim as
+# universal while `afdf1612` had already put it behind a per-source set, and left
+# #5274 phrased as a question after the item closed with a ruling. A doc pass
+# fixes the words; these four pins are what keep the words and the code from
+# parting again, because every one of them reads the claim out of the tree or the
+# live stores rather than comparing the doc to itself.
+
+#: The reader-source list as the harm table must spell it: the constant, and
+#: immediately behind it in one parenthetical, the source names it holds.
+_READER_SET_RX = re.compile(r"HUMAN_READABLE_WORKER_SOURCES`?\s*\(([^)]*)\)")
+
+#: Anything that reads as "#5274 has not been decided yet". A ruling may report
+#: that a question used to stand; nothing may leave the question standing.
+_OPEN_QUESTION_RX = re.compile(
+    r"open\s+question|remains\s+open|still\s+unresolved|whether\s+the\s+two\s+belong",
+    re.I)
+
+
+def _section_0(text: str) -> str:
+    """The §0 verdict block, heading to the next `##` section.
+
+    Asserts the heading exists: a green here must never come from a scan that
+    found no section to read, which is how the vault fork's missing §3 once read
+    as a pass.
+    """
+    start = text.find("### §0")
+    assert start >= 0, "the §0 verdict block is not in the repo doc"
+    end = text.find("\n## ", start)
+    assert end > start, "the §0 block runs to the end of the file: not a section"
+    return text[start:end]
+
+
+def _block_at(text: str, i: int) -> str:
+    """The paragraph or list item holding offset `i`, both ends bounded."""
+    start = max(text.rfind("\n\n", 0, i), text.rfind("\n- ", 0, i))
+    ends = [x for x in (text.find("\n\n", i), text.find("\n- ", i), text.find("\n#", i),
+                        text.find("\n|", i)) if x != -1]
+    return text[start:min(ends)] if ends else text[start:]
+
+
+def test_the_harm_table_scopes_the_reader_claim_to_the_sources_that_define_it():
+    """Clause 1: the doc's reader claim is chosen per source, off the one set.
+
+    The comparison is against `guards`, imported: widen or rename
+    `HUMAN_READABLE_WORKER_SOURCES` and the sentence in the 09-12 table goes red
+    with it, which is the point of extracting the list rather than eyeballing it.
+    """
+    from app.inner_voice import guards
+
+    text = DOC.read_text(encoding="utf-8")
+    rows = [ln for ln in text.splitlines()
+            if ln.startswith('| "deliver the final report" on a worker |')]
+    assert len(rows) == 1, f"expected one harm-table row, found {len(rows)}"
+    row = rows[0]
+
+    m = _READER_SET_RX.search(row)
+    assert m, (
+        "the row must name the reader set as one parenthetical directly behind the "
+        "constant, so this check cannot silently stop reading the list it grades")
+    named = {tok.strip().strip("`").strip() for tok in m.group(1).split(",") if tok.strip()}
+    assert named == set(guards.HUMAN_READABLE_WORKER_SOURCES), (
+        f"the harm table names {sorted(named)} as the sources a human may read, but "
+        f"app/inner_voice/guards.py defines {sorted(guards.HUMAN_READABLE_WORKER_SOURCES)}")
+
+    # The phrase survives only inside that scoped sentence, never as a universal.
+    assert "no human reader" in row, "the scoped sentence must still name the wording"
+    assert "in every worker review: PLATFORM, no human reader" not in text, (
+        "the universal claim is back: it asserts to every future reader a property "
+        "`guards` says may not hold")
+
+    # The shipped predicate agrees with the list the doc now publishes.
+    assert guards.session_is_human_readable("errand")
+    assert guards.session_is_human_readable("watch")
+    assert not guards.session_is_human_readable("autocode"), (
+        "autocode is human-readable now, so the doc's split is wrong in the other "
+        "direction and the table row must say so")
+
+    # The equality is not inert: one added member, or the old sentence, fails it.
+    assert named | {"board-steward"} != set(guards.HUMAN_READABLE_WORKER_SOURCES)
+    retired = ('| "deliver the final report" on a worker | `observer._worker_note` → '
+               '`observer_prompt.build_worker_note` in every worker review: PLATFORM, '
+               'no human reader, the finalizer collects the outcome |')
+    assert not _READER_SET_RX.search(retired), (
+        "the extraction matches a row that names no set at all, so clause 1 is ungraded")
+
+
+def test_5274_is_recorded_as_a_closed_ruling_wherever_it_appears():
+    """Clause 2: no site still asks the question #5274 answered.
+
+    Two sites called it an open question — the §2 paragraph and the changelog
+    entry describing the pass that added them — so the guard runs over every
+    occurrence and each occurrence's own block, not over one hand-picked line.
+    """
+    text = DOC.read_text(encoding="utf-8")
+    hits = [i for i in range(len(text)) if text.startswith("#5274", i)]
+    assert len(hits) >= 2, (
+        f"#5274 appears {len(hits)} time(s); both the §2 paragraph and the changelog "
+        "entry that called it a question must carry the ruling, not just one of them")
+    for i in hits:
+        block = _block_at(text, i)
+        bad = _OPEN_QUESTION_RX.search(block)
+        assert not bad, (
+            f"a block naming #5274 still reads as undecided ({bad.group(0)!r}): "
+            f"{block.strip()[:180]!r}")
+
+    assert "stay on this worker rail" in text, "the §2 ruling must say the sources stay"
+    assert "stay on the worker rail" in text, "the changelog must carry the same ruling"
+    assert "KEEP" in text, "the ruling is named by the word #5274 recorded it as"
+
+    assert _OPEN_QUESTION_RX.search(
+        "#5274 is the open question on whether the two belong on this rail"), (
+        "the guard stopped catching the wording this pass retired")
+
+
+def test_the_section_0_absence_claims_hold_over_every_watch_and_errand_session():
+    """Clause 3: §0's two absence claims, re-derived from the live stores.
+
+    The prose says no watch or errand review ever asked for prose, and that the
+    empty-turn guard never fired on them. Both are claims about rows that are
+    still being written, so the rows are read here — through
+    `guards.asks_for_report`, the same predicate the rewrite rail applies — and
+    an observation that grows such a row turns this red instead of quietly making
+    the doc wrong.
+    """
+    from app import paths
+    from app.inner_voice import guards
+
+    block = _section_0(DOC.read_text(encoding="utf-8"))
+    assert "asks_for_report" in block, (
+        "§0 must name the predicate that judged the three injects, or its 'none of "
+        "them is a report ask' is unfalsifiable")
+    assert "`empty_turn`" in block, "§0 must name the safeguard whose absence it claims"
+
+    workers_db = paths.PRODUCTION_DATA_ROOT / "workers.db"
+    usage_db = paths.PRODUCTION_DATA_ROOT / "usage.db"
+    if not (workers_db.is_file() and usage_db.is_file()):
+        pytest.skip(f"no live workers.db / usage.db under {paths.PRODUCTION_DATA_ROOT}")
+
+    sessions: dict[str, str] = {}
+    stop_reasons: dict[str, object] = {}
+    with sqlite3.connect(f"file:{workers_db}?mode=ro", uri=True) as wc:
+        for source, meta in wc.execute(
+                "select source, meta_json from runs "
+                "where source in ('watch', 'errand')"):
+            sid = (json.loads(meta or "{}")).get("session_id")
+            if sid:
+                sessions[sid] = source
+                stop_reasons[sid] = (json.loads(meta or "{}")).get("stop_reason")
+    assert sessions, (
+        f"§0 reports a measurement over live watch and errand sessions and the stores "
+        f"under {paths.PRODUCTION_DATA_ROOT} hold none — re-run the read and re-date it")
+
+    marks = ",".join("?" * len(sessions))
+    with sqlite3.connect(f"file:{usage_db}?mode=ro", uri=True) as uc:
+        rows = uc.execute(
+            "select action, content, safeguard from inner_voice_observations "
+            f"where session_id in ({marks})", list(sessions)).fetchall()
+    assert rows, (
+        f"§0 counts reviews over {len(sessions)} sessions and usage.db returns none: "
+        "the reading is orphaned from the store it cites")
+
+    for action, content, safeguard in rows:
+        if action == "inject":
+            assert not guards.asks_for_report(content or ""), (
+                f"a watch/errand review now asks the primary for prose ({(content or '')[:120]!r}); "
+                "§0 says the empty-claim rail is clean on these two sources")
+        assert safeguard != "empty_turn", (
+            "the empty-turn guard has now fired on a watch or errand session; §0 says "
+            "no row carries that safeguard")
+    assert not [s for s, reason in stop_reasons.items()
+                if str(reason) in {"empty", "empty_turn", "thinking_only"}], (
+        "a watch or errand run ended empty after all, which is the harm §0 reports "
+        "as never happening on these sources")
+
+
+def test_the_section_0_marks_the_dead_guard_and_states_its_arithmetic():
+    """Clause 4: §0 is honest about the zero it cannot claim, and shows its division.
+
+    The two halves are one test because the doc's sin here was making them read
+    alike: a guard that is switched off and a guard that never had cause to fire
+    both print a zero. So the test reads the switches out of `config.yaml` — flip
+    `verify_before_finish` on and this goes red and demands the sentence be
+    re-written — and then re-does every division the paragraph states, so a
+    numerator that moved daily cannot leave the quotient standing.
+    """
+    cfg = yaml.safe_load((ROOT / "config.yaml").read_text(encoding="utf-8"))
+    guards_cfg = cfg["inner_voice"]["turn_guards"]
+    assert guards_cfg["verify_before_finish"] is False, (
+        "verify_before_finish is ON, so §0's 'it could not have fired anyway' is stale: "
+        "re-read the is_code_path zero before treating the doc as wrong")
+    assert guards_cfg["empty_turn"] is True, (
+        "empty_turn is OFF, so the empty-claim zero is no longer a measurement over a "
+        "live guard either, and the contrast §0 draws between its two bullets is gone")
+
+    block = _section_0(DOC.read_text(encoding="utf-8"))
+    assert "is_code_path" in block and "verify_before_finish" in block, (
+        "§0 must name the guard and the switch, not just wave at a zero")
+    assert "coverage gap" in block and "exposure" in block, (
+        "§0 must say what its 0 Edit/Write is — exposure, not proof the scope read holds")
+    assert "could not have fired" in block, (
+        "§0 must say plainly that the guard was off, or the zero reads as a pass")
+    assert "per watch session" in block, (
+        "the cost figure must name its denominator; an unscored 14.9k cannot be re-derived")
+
+    eqs = re.findall(r"([\d,]{3,})\s*/\s*([\d,]{2,})\s*=\s*([\d,]{3,})", block)
+    assert len(eqs) >= 3, f"§0 must show its arithmetic; found {len(eqs)} equations"
+    for num, den, quo in eqs:
+        n, d, q = (int(x.replace(",", "")) for x in (num, den, quo))
+        assert abs(n / d - q) <= 1, (
+            f"§0 states {num} / {den} = {quo}, which is {n / d:.1f} — the tokens or the "
+            "sessions moved and the published quotient did not")
+
+    n, d, q = (int(x) for x in (401800, 27, 15022))
+    assert abs(n / d - q) > 1, (
+        "the loop above would accept a stale quotient, so a moved figure could ship")

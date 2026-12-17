@@ -409,7 +409,7 @@ before finishing" — which R1 later restored as turn guards. Alan's rule
 | round-id polling read as a loop | polling tools and `SM_…` ids exempt in the repetition guard (09-11) |
 | inject with no room to answer | the terminal review skips under the context floor (R2) |
 | confabulated state from fragments | the review reads the whole trajectory and 8k of terminal text (R2) |
-| "deliver the final report" on a worker | `observer._worker_note` → `observer_prompt.build_worker_note` in every worker review: PLATFORM, no human reader, the finalizer collects the outcome, and — from the turn guards' own `round_open` — whether a round is open and its only correct ending (commit, `automod_gate`, `automod_gate_wait`, land or abort). It is placed late in the prompt, beside the pressure notes it overrides |
+| "deliver the final report" on a worker | `observer._worker_note` → `observer_prompt.build_worker_note` in every worker review: PLATFORM, plus a reader claim chosen **per source, not for every worker alike** — off `guards.HUMAN_READABLE_WORKER_SOURCES` (`errand`, `watch`), whose session an alert or the daily note may cite, the note says a human may open it later; the `no human reader` wording is kept only for the worker sources outside that set. Then the finalizer collects the outcome, and — from the turn guards' own `round_open` — whether a round is open and its only correct ending (commit, `automod_gate`, `automod_gate_wait`, land or abort). It is placed late in the prompt, beside the pressure notes it overrides |
 | the same, if the model ignores the note | `_apply_decision_guards` rewrites any inject `guards.asks_for_report` matches on a worker turn: to `UNATTENDED_ROUND_OPEN_CONTENT` with a round open, to `noop_worker_report` without one (safeguard `worker_content`, event `inner_voice.worker_report_ask_rewritten`). Negated asks ("do not write a report") are not asks |
 
 R5 had deleted exactly these two with the unattended profile, because no
@@ -432,8 +432,60 @@ classification rests on — that only a derived artifact (an errand's
 `final_schema` verdict, a watch's note file) is ever read — was never measured
 for either of them, and neither ran through the 09-12 checklist above, while an
 errand's alert cites its own session id and a watch's note is what lands in the
-daily note. #5274 is the open question on whether the two belong on this rail;
-§2 is the authority on which sources are on.
+daily note. #5274 closed that as a ruling, and the ruling is KEEP: both sources
+stay on this worker rail. The only stated reason to take them off it was the
+blanket reader claim in the table above, which was false for exactly these two
+and is now fixed inside Inner Voice — `observer_prompt.build_worker_note`
+branches on `guards.session_is_human_readable`, and the two stall-rescue strings
+in `guards.py` branch on the same one set. So what holds errand and watch here
+is Alan's 09-25 rule above — fix what got in the way inside Inner Voice, don't
+switch it off — and not evidence of benefit: there was no measured cost to
+remove and no measured gain from dropping them. §0 is the reading that supports
+that, and §2 is the authority on which sources are on.
+
+### §0: the 09-12 checklist run against errand and watch (#5274, measured 2026-12-17)
+
+The three reads the 09-12 cut rested on, run over the two sources that came onto
+the rail in December instead of the two it was written for. Population: the 28
+`watch` and `errand` rows in `~/lloyd-data/workers.db` `runs` (27 `watch`, 1
+`errand`, all `status: success`), their session ids out of `runs.meta_json`, and
+the `inner_voice_observations` rows in `~/lloyd-data/usage.db` for those 28
+sessions — 76 reviews, 3 `inject` and 73 `noop`, two of the three from the
+repetition safeguard.
+
+- **The empty-claim rail: measured, and clean.** None of the 3 injects is a
+  prose-report ask as `guards.asks_for_report` — the shipped predicate, the one
+  the rewrite rail itself uses — judges one: two are `deterministic:` repetition
+  stops on 3 near-identical `http_fetch` calls and the third is a "stop widening,
+  emit the `WATCH_RESULT`" convergence nudge. No row carries the `empty_turn`
+  safeguard, and every one of the 28 runs records a normal stop, so the
+  #874-shaped harm never happened on either source. That zero is a measurement
+  over a working guard: `inner_voice.turn_guards.empty_turn` is `true`.
+- **`is_code_path`: a coverage gap, not a clean bill.** The 28 session files hold
+  742 tool calls and 0 `Edit` and 0 `Write`, so nothing ever reached the guard's
+  trigger — and it could not have fired anyway, because
+  `inner_voice.turn_guards.verify_before_finish` is `false`. The zero is exposure
+  nobody was asked to prove, not evidence that the scope read is right for these
+  two sources. Read against the bullet above, that is the whole point of writing
+  them together: one zero is measured over a live guard, the other over a switch
+  that is off.
+- **Cost: stated with its denominator.** Watch — 401,800 input tokens over 27
+  sessions: 401,800 / 27 = 14,881 **input tokens per watch session**, and over
+  the 71 reviews that is 401,800 / 71 = 5,659 per review. All 28 sessions
+  together: 420,613 / 28 = 15,022. Errand is n=1 — 5 reviews, 18,813 input
+  tokens — thin by construction, not a cheapness result. At 5,659 a review the
+  worker rail sits under the chat series' per-review band min of 6,109 and under
+  the 8,000 re-arm floor; that is a comparison of the *unit* (tokens per review)
+  across two different populations, which is the distinction #4216 exists to
+  keep honest, so it is offered as scale and not as a verdict. Cost was therefore
+  neither a reason to drop these sources nor the reason they were kept.
+
+These figures are a dated reading, not a standing property: `watch` accrues
+roughly three runs a day, so re-run the read before quoting a number.
+`tests/test_iv_measurement.py` re-derives the two absence claims from the live
+stores over every watch and errand session — an observation that grows a report
+ask, or an `empty_turn` firing that lands on one of these sessions, goes red
+there rather than waiting for someone to re-read this page.
 
 ## Known defects
 
@@ -594,9 +646,10 @@ nightly run away.
   and `workers.sources.watch.inner_voice` have been `true` since 2026-12-09, so it is
   four keyed sources, and the section now names the one reader of the switch
   (`workers/sources/_common.py::source_inner_voice`, default false) for the ten sources
-  that carry no key. The paragraph that adds them states the classification and names
-  #5274 as the open question on whether its premise holds for either source, rather
-  than asserting that it does, and the section heading now says four sources. Corrected
+  that carry no key. The paragraph that adds them states the classification and records
+  #5274's closed ruling — errand and watch stay on the worker rail, held there by the
+  09-25 rule and not by measured benefit — rather than asserting that the premise holds
+  for either source, and the section heading now says four sources. Corrected
   the line above: the schema is 20 columns, was 20 at
   43e2443c, and is 20 live (`PRAGMA table_info` on `~/lloyd-data/usage.db`), so the
   "21-column" figure was wrong as written. Dated and re-read the timeout counts in
