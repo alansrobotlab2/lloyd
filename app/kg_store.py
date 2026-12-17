@@ -1852,3 +1852,57 @@ def read_only_registry(path: Path | str | None = None) -> tuple[list[str], set[s
 # the OR is answered as a MULTI-INDEX OR over `edges_source` and `edges_target`
 # (0.11 ms). Same rows: `+x IS NULL` is `x IS NULL` with no index use. Kept at the
 # file's end so no line above moves (docs cite this file by line).
+
+
+# ── one attribution definition, two readers (#5281) ───────────────────────────
+
+#: A fact row is ATTRIBUTED when it names the document it came from
+#: (`source_doc`) OR carries the id of the session that wrote it (`session_id`,
+#: #1709). Either handle answers "what said so" well enough to find the
+#: originating transcript and re-point or revert the claim, which is the
+#: property both readers below are actually protecting.
+#:
+#: Before this they asked the question two different ways. `kg_rebuild`'s
+#: `provenance_pct` gate demanded `created_at IS NOT NULL AND source_doc IS NOT
+#: NULL` at 100, while `agent_mcp/facts.py` writes a `STATED` fact with no
+#: document by design (a chat turn has none) and stamps the session instead — so
+#: the standing writer route minted exactly the rows its own promotion gate
+#: would refuse, and the live `facts/Bash/Bash-tool-contract.md` rows
+#: (tool-001..tool-004, session `20261211_010039_autonomy_a13c`) sit in that
+#: gap. `kg_hygiene.provenance_coverage` rounded the same hole to
+#: `source_doc_pct 100.0`, so the health report printed a clean cell over it.
+#:
+#: One SQL definition, read by the health instrument AND the rebuild gate. It
+#: lives here, below every other statement in this module, because prose and
+#: tests cite this file by line number — the two self-loop guards at 745 and 893
+#: must not move.
+ATTRIBUTED_SQL = "(source_doc IS NOT NULL OR COALESCE(TRIM(session_id), '') <> '')"
+
+#: Rows with neither handle: no document, and no writer session either. This is
+#: the population the rebuild gate exists to catch.
+UNATTRIBUTED_SQL = f"(source_doc IS NULL AND NOT {ATTRIBUTED_SQL})"
+
+
+def attribution_counts(st: "KGStore") -> dict[str, int]:
+    """How many fact rows carry a handle, and how many carry none.
+
+    Integers, deliberately. At 247,718 rows a 4-row hole is 0.0016%, which
+    `round(..., 2)` publishes as `100.0` — a percentage can never be the surface
+    this gap shows up on, so both readers get these four numbers instead of
+    recomputing a share their own way.
+
+    The one caller pair is `scripts/memory/kg_hygiene.provenance_coverage` (the
+    printed Provenance row) and `scripts/memory/kg_rebuild.provenance_check`
+    (the rebuild gate's `provenance_pct`), which is the point: the number a
+    human reads and the number that stops a swap are the same query.
+    """
+    row = st._query(
+        "SELECT COUNT(*) AS facts, "
+        "SUM(CASE WHEN source_doc IS NULL THEN 1 ELSE 0 END) AS source_doc_null, "
+        f"SUM(CASE WHEN {ATTRIBUTED_SQL} THEN 1 ELSE 0 END) AS attributed, "
+        f"SUM(CASE WHEN {UNATTRIBUTED_SQL} THEN 1 ELSE 0 END) AS unattributed_null "
+        "FROM facts_idx")[0]
+    return {"facts": int(row["facts"] or 0),
+            "attributed": int(row["attributed"] or 0),
+            "source_doc_null": int(row["source_doc_null"] or 0),
+            "unattributed_null": int(row["unattributed_null"] or 0)}

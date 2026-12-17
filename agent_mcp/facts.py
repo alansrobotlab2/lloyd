@@ -561,11 +561,14 @@ def _writes_enabled() -> bool:
 
 
 #: Provenances that declare a *pass*, not a person, produced the claim. Each one
-#: has to name what it read: a fact with no `source_doc` can never be attributed
-#: to the run that wrote it or selectively reverted, which is the property
-#: `kg_hygiene.provenance_coverage` gates a rebuild on at 100% (#1743).
+#: has to name what it read: a machine-derived row has no writer session to
+#: credit either, so a missing `source_doc` leaves it with no handle at all — the
+#: population `app.kg_store.ATTRIBUTED_SQL` calls unattributed, which
+#: `kg_hygiene.provenance_coverage` publishes as `unattributed_null` and
+#: `kg_rebuild.provenance_check` refuses a rebuild over (#1743, #5281).
 #: `STATED` and `AMBIGUOUS` stay exempt — a chat turn states facts with no
-#: document behind them, and requiring one there would refuse ordinary
+#: document behind it, and the write below stamps the session that stated it,
+#: which is a handle; requiring a document there would refuse ordinary
 #: conversation writes across the whole tool surface.
 _MACHINE_DERIVED_PROVENANCE = ("EXTRACTED", "INFERRED")
 
@@ -719,12 +722,19 @@ def _fact_add(params: dict) -> dict:
             # only on `facts_idx`, because that table is rebuilt wholesale from
             # these files (`reindex()` `DELETE FROM facts_idx` first) and a
             # column alone would be wiped by the next rebuild — the same shape
-            # as the 2026-08-22 loss this module's docstring refuses. It is the
-            # bound session id from the tool call's `_meta`, not a caller
-            # argument: a turn cannot attribute its writes to somebody else.
-            # Empty when the caller has no session (a CLI or a pipeline job),
-            # and then the fact is simply unattributed.
-            writer = get_bound_session()
+            # as the 2026-08-22 loss this module's docstring refuses.
+            #
+            # Precedence, in one place so the two rules cannot drift: the bound
+            # session id from the tool call's `_meta` ALWAYS wins, so a turn in
+            # flight cannot attribute its writes to somebody else by passing the
+            # argument. A caller-supplied `session_id` is read only when the call
+            # carries no session of its own, and only for one caller: the rebuild
+            # import worker replays a hand-stated fact somebody else wrote, and
+            # the stamp belongs to the row, not to the worker (#5281 — without that
+            # carry the exported row arrives with `source_doc` NULL and
+            # `session_id` NULL and the attribution gate refuses the tree the
+            # import produced). With neither, the fact is simply unattributed.
+            writer = get_bound_session() or str(params.get("session_id") or "").strip()
             if writer:
                 new_fact["session_id"] = writer
             existing.append(new_fact)

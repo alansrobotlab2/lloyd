@@ -50,7 +50,7 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 from app.paths import PIPELINE_DIR, VAULT_FACTS_ROOT  # noqa: E402
-from app.kg_store import StoreUnavailable, store  # noqa: E402
+from app.kg_store import StoreUnavailable, attribution_counts, store  # noqa: E402
 
 _SWEEP_PATH = Path(__file__).resolve().parent / "entity-resolution-sweep.py"
 _sweep_mod = None
@@ -434,25 +434,70 @@ def snapshot(root: Path = VAULT_FACTS_ROOT, days: int = 7,
 
 
 def provenance_coverage(root: Path = VAULT_FACTS_ROOT) -> dict[str, Any]:
-    """Share of indexed facts that say where they came from and when.
+    """Share of indexed facts that say where they came from and when, plus the
+    integer counts a share cannot carry.
 
     99.7% of the 205k facts in the pre-rebuild tree had neither `created_at`
     nor `source_doc`, so nothing could be dated, attributed or selectively
-    reverted. The rebuild gate requires 100%.
+    reverted. The rebuild gate requires every row to be attributed.
+
+    The percentages are the historical shape and stay; what was missing is the
+    integers. `attributed`/`source_doc_null`/`unattributed_null` come from
+    `app.kg_store.attribution_counts` — the same definition
+    `kg_rebuild.provenance_check` gates on — because at ~248k rows a 4-row hole
+    rounds to `source_doc_pct 100.0`, so a store with a hole published a clean
+    100% and the rebuild gate was the only thing that could have noticed (#5281).
+    `unattributed_null` is the population with neither handle: a row no reader can
+    trace to a document or to the session that wrote it.
     """
     try:
         st = store()
-        total = st.facts_idx.count()
+        counts = attribution_counts(st)
+        total = counts["facts"]
         if not total:
-            return {"facts": 0, "created_at_pct": 0.0, "source_doc_pct": 0.0, "both_pct": 0.0}
+            return {"facts": 0, "created_at_pct": 0.0, "source_doc_pct": 0.0, "both_pct": 0.0,
+                    "attributed": 0, "source_doc_null": 0, "unattributed_null": 0}
         rows = st._query(
             "SELECT SUM(created_at IS NOT NULL) AS c, SUM(source_doc IS NOT NULL) AS s, "
             "SUM(created_at IS NOT NULL AND source_doc IS NOT NULL) AS b FROM facts_idx")[0]
         pct = lambda n: round(100.0 * (n or 0) / total, 2)  # noqa: E731
         return {"facts": total, "created_at_pct": pct(rows["c"]),
-                "source_doc_pct": pct(rows["s"]), "both_pct": pct(rows["b"])}
+                "source_doc_pct": pct(rows["s"]), "both_pct": pct(rows["b"]),
+                "attributed": counts["attributed"],
+                "source_doc_null": counts["source_doc_null"],
+                "unattributed_null": counts["unattributed_null"]}
     except StoreUnavailable as e:
         return {"error": f"{type(e).__name__}: {e}"}
+
+
+def describe_provenance(pv: dict[str, Any]) -> str:
+    """The provenance figure as one sentence, for every surface that prints it.
+
+    One renderer so the report's cell, the report's CLI line and this script's
+    own CLI line cannot describe the same measurement in three strengths — the
+    report used to print the components and the CLI only the share, and neither
+    named the rows that carry neither a document nor a session, which is the
+    only number that is not rounded away at this store size (#5281).
+
+    An unmeasured store says so rather than printing `None%`.
+    """
+    if not pv or "both_pct" not in pv:
+        why = (pv or {}).get("error")
+        return "not measured" + (f" ({why})" if why else "")
+    unattr = pv.get("unattributed_null")
+    hole = (f"unattributed {unattr:,} (no source_doc, no session_id)"
+            if isinstance(unattr, int) else "unattributed not measured")
+    src_null = pv.get("source_doc_null")
+    no_source = (f", {src_null:,} with no source_doc"
+                 if isinstance(src_null, int) and src_null else "")
+    return (f"{pv['both_pct']}% of {pv['facts']:,} facts carry a date and a source "
+            f"(created_at {pv['created_at_pct']}%, source_doc {pv['source_doc_pct']}%"
+            f"{no_source}; {hole})")
+
+
+def provenance_cli_line(pv: dict[str, Any]) -> str:
+    """This script's own CLI rendering of the figure (`main` prints it verbatim)."""
+    return f"  provenance      {describe_provenance(pv)}"
 
 
 # ── the human-only merge queue (#3407) ───────────────────────────────────────
@@ -1556,7 +1601,7 @@ def main() -> None:
     print(f"  regrowth        {describe(r)}  {r['by_tier']}")
     pv = s.get("provenance") or {}
     if "facts" in pv:
-        print(f"  provenance      {pv['both_pct']:>6}% of {pv['facts']:,} facts carry both created_at and source_doc")
+        print(provenance_cli_line(pv))
 
 
 if __name__ == "__main__":

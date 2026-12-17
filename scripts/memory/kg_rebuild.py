@@ -46,7 +46,8 @@ sys.path.insert(0, str(HERE))
 from app.paths import (  # noqa: E402
     EVAL_BASELINES_DIR, PIPELINE_DIR, VAULT_DERIVED_ROOT, VAULT_FACTS_ROOT, VAULT_KG_DB,
 )
-from app.kg_store import CARRY_EDGE_ORIGINS, KGStore, canonical_edge_type  # noqa: E402
+from app.kg_store import (  # noqa: E402
+    CARRY_EDGE_ORIGINS, KGStore, attribution_counts, canonical_edge_type)
 from app.data_root import vault_root
 from _invocation import invocation_ledger  # noqa: E402
 # The extractor writes this index (as a subprocess, with LLOYD_CONTENT_HASHES
@@ -63,7 +64,10 @@ STATE_PATH = VAULT_DERIVED_ROOT / "rebuild-state.json"
 # The gate. Every one of these must hold before the new tree replaces the old.
 # `eval_*` compare against the numbers recorded by `freeze`.
 GATE = {
-    "provenance_pct": 100.0,       # every fact says where it came from and when
+    # Every row attributed: it names a source_doc OR carries the writer's
+    # session_id (`app.kg_store.ATTRIBUTED_SQL`). Enforced as an integer
+    # comparison by `provenance_check`, never as a rounded share (#5281).
+    "provenance_pct": 100.0,
     "duplicate_id_files": 0,
     "contamination_dirs": 0,
     "junk_entity_dirs": 0,
@@ -566,6 +570,15 @@ def cmd_import_worker(args) -> int:
             "confidence": f.get("confidence") or 0.9,
             "provenance": f.get("provenance") or "STATED",
             "source_doc": f.get("source_doc"), "valid_at": f.get("valid_at"),
+            # The stamp the attribution credit depends on (#5281). `export` read
+            # it off `facts_idx` (`SELECT *`), and `_fact_add` derives it from the
+            # tool call's bound session — which this worker has none of — so
+            # without this line a stated row arrives in the new tree with
+            # `source_doc` NULL (a chat fact has no document) AND `session_id`
+            # NULL, and the gate that credits a session would refuse the tree this
+            # very import wrote. The markdown row carries it, so a later
+            # `reindex` reproduces it exactly.
+            "session_id": f.get("session_id"),
             # A carry-over is a fact that already survived its own write; the
             # #1487 paraphrase gate must not re-judge it into a noop or expire
             # a neighbour on the way into the new tree.
@@ -655,6 +668,44 @@ def cmd_import_worker(args) -> int:
 
 # ── gate ─────────────────────────────────────────────────────────────────────
 
+def provenance_check(st, record, results) -> dict:
+    """The gate's `provenance_pct` check: one record, judged on integers.
+
+    Attribution is `app.kg_store.ATTRIBUTED_SQL` — a row counts if it names a
+    `source_doc` OR carries the writer's `session_id` — the same definition the
+    printed Provenance row publishes through `kg_hygiene.provenance_coverage`, so
+    the number a person reads and the number that stops a swap are one query
+    (#5281). Crediting the session stamp is what makes the gate honest about the
+    writer route: `agent_mcp/facts.py` stamps a session on a `STATED` fact
+    precisely because a chat turn has no document behind it, and an import worker
+    carries that stamp across the swap (`cmd_import`).
+
+    The pass condition is `attributed == total`, not a rounded share. The check
+    this replaces computed `round(100.0 * both / total, 2) >= 100.0`, which at
+    247,316 rows accepted any shortfall under 0.005 % — 12 unattributed rows
+    passed and 13 failed — so a gate that reads 100 in the table was really a
+    99.995 gate whose tolerance moved with the size of the tree. The `GATE` entry
+    of 100.0 now means every row, which is what the comment beside it says.
+
+    The integers are written into the check and into `results["provenance"]`
+    because a rounded `got` alone shows a 4-row hole as `100.0`: the record is
+    what a reader of `gate.json` needs to see (#5281's owed check reads these, not
+    the share).
+    """
+    counts = attribution_counts(st)
+    total, attributed = counts["facts"], counts["attributed"]
+    ok = total > 0 and attributed == total
+    record("provenance_pct", ok,
+           f"{attributed}/{total} attributed",
+           f"== {total} attributed (GATE provenance_pct {GATE['provenance_pct']})",
+           f"{counts['source_doc_null']} row(s) with no source_doc, of which "
+           f"{counts['unattributed_null']} carry no session_id either"
+           + ("; the rebuild tree is empty" if not total else ""))
+    results["checks"]["provenance_pct"].update(counts)
+    results["provenance"] = counts
+    return counts
+
+
 def cmd_gate(args) -> int:
     """Every check, as JSON. Exit 0 only if all pass."""
     if not REBUILD_FACTS.is_dir():
@@ -674,13 +725,9 @@ def cmd_gate(args) -> int:
         print(f"  [{'PASS' if ok else 'FAIL'}] {name}: got {got}, want {want}"
               + (f" — {note}" if note else ""))
 
-    # 1. Provenance
-    total = stats["facts"]
-    both = st._query("SELECT COUNT(*) n FROM facts_idx "
-                     "WHERE created_at IS NOT NULL AND source_doc IS NOT NULL")[0]["n"]
-    pct = round(100.0 * both / total, 2) if total else 0.0
-    record("provenance_pct", pct >= GATE["provenance_pct"], pct, f">= {GATE['provenance_pct']}",
-           "every fact must say where it came from and when")
+    # 1. Provenance — `provenance_check` so the judgement has one home and the
+    #    integers land in the record beside the printed line (#5281).
+    provenance_check(st, record, results)
 
     # 2. Duplicate fact IDs
     dup = st._query(

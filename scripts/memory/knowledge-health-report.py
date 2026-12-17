@@ -1437,14 +1437,29 @@ def _untagged_cell(u: dict | None) -> str:
 
 
 def _provenance_cell(pv: dict | None) -> str:
-    """The Provenance row. `both_pct` alone cannot tell "no date" from "no
-    source", so the components ride with it; an unmeasured store says so rather
-    than printing `None%` (the STALE_UNEVALUABLE convention, #841)."""
-    if not pv or "both_pct" not in pv:
-        why = (pv or {}).get("error")
-        return "not measured" + (f" ({why})" if why else "")
-    return (f"{pv['both_pct']}% of {pv['facts']:,} facts "
-            f"(created_at {pv['created_at_pct']}%, source_doc {pv['source_doc_pct']}%)")
+    """The Provenance row, rendered by `kg_hygiene.describe_provenance` — the
+    one renderer this figure has, so the report's cell, the report's CLI line and
+    kg_hygiene's own CLI line can never render it with three different wordings.
+
+    `both_pct` alone cannot tell "no date" from "no source", so the components
+    ride with it, and the integer `unattributed` tally rides with those: at
+    ~248k rows a 4-row hole rounds to `source_doc_pct 100.0`, so this row printed
+    a clean 100% over a store that had one (#5281). An unmeasured store says so
+    rather than printing `None%` (the STALE_UNEVALUABLE convention, #841).
+    """
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import kg_hygiene  # noqa: E402
+
+    return kg_hygiene.describe_provenance(pv)
+
+
+def _provenance_cli_line(pv: dict | None) -> str:
+    """The stdout rendering of the same figure (`main` prints it verbatim), so
+    the two human surfaces for this number are one measurement and one wording."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import kg_hygiene  # noqa: E402
+
+    return f"  Provenance coverage: {kg_hygiene.describe_provenance(pv)}"
 
 
 _EPOCH_AWARE = datetime(1970, 1, 1, tzinfo=timezone.utc)
@@ -2334,7 +2349,11 @@ def generate_report(
         # dict (the stale-facts tests do) must not turn a missing reference into
         # a bare number.
         lines.append(f"| Near-duplicate dirs coined since the baseline | {hygiene.get('regrowth_line') or 'not measured: no baseline was named'} |")
-        lines.append(f"| Provenance coverage (created_at and source_doc) | {_provenance_cell(hygiene.get('provenance'))} |")
+        # The old label named the two columns the share was computed from rather
+        # than the property anyone is asking about: a row is attributable if it
+        # names a document OR the session that wrote it, and the cell now carries
+        # that integer count beside the share (#5281).
+        lines.append(f"| Provenance coverage (attributed to a document or a session) | {_provenance_cell(hygiene.get('provenance'))} |")
         # Printed on EVERY run, zero included, and never as a bare `0` when the store
         # could not be read. Both populations share one row because they are one
         # question — does the index claim more than the tree holds — and their counts
@@ -3168,7 +3187,7 @@ def main():
     print(f"  Reflection copies named but missing: {len(gaps)}")
     pv = hygiene.get("provenance") or {}
     if "both_pct" in pv:
-        print(f"  Provenance coverage: {pv['both_pct']}% of {pv['facts']:,} facts")
+        print(_provenance_cli_line(pv))
 
     # The bare `except` stays, because the value it defaults to is no longer read as
     # "no opinion": a 0 reaching `_alarms` over a store that reports edges is now the

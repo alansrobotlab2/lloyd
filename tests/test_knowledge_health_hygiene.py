@@ -12,6 +12,7 @@ import tokenize
 from datetime import datetime, timezone
 from pathlib import Path
 
+import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -2505,3 +2506,160 @@ def test_a_retracted_cluster_changes_the_packet_and_not_the_daily_note_line(tmp_
     assert "1 cluster(s) of this tier are RETRACTED by a later gate verdict" in text, text
     numbered = text.split("## Retracted by a later gate verdict")[0]
     assert "Multi-Agent Pipeline" not in numbered, numbered
+
+
+# --- #5281: the provenance figure has to be able to show its own hole ----------
+#
+# `provenance_coverage()` rounded every share to two decimals, so the four live
+# rows in `facts/Bash/Bash-tool-contract.md` (tool-001..tool-004, stated by session
+# `20261211_010039_autonomy_a13c` with no document because a chat turn has none)
+# disappeared: over 247,718 rows, 4 source-less rows publish as
+# `source_doc_pct 100.0`, and the Provenance row printed a clean 100% cell over a
+# store with a hole in it. The integers below come from `app.kg_store
+# .attribution_counts`, which is also what `kg_rebuild`'s gate judges, so the human
+# surface and the promotion gate read one measurement (#5281).
+
+_PROVENANCE_INSERT = (
+    "INSERT INTO facts_idx(entity, category, fact_id, text_hash, fact, confidence, "
+    "created_at, valid_at, source_doc, source_hash, provenance, expired_at, invalid_at, "
+    "file_path, session_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+
+
+@pytest.fixture
+def provenance_store(tmp_path):
+    """A scratch store to measure, with the default store pointed at it."""
+    from app import kg_store
+    st = kg_store.configure(tmp_path / "kg.sqlite")
+    yield st
+    st.close()
+    kg_store.reset()
+
+
+def _index_provenance_rows(st, documented, session_only, unattributed):
+    """`documented` rows with a `source_doc`, `session_only` rows with only a writer
+    session, `unattributed` rows with neither handle. Dates on every row, as the
+    rebuild carries them.
+
+    The documented bulk goes in through one recursive-CTE insert: at live size that
+    is a fraction of a second, where 247k `executemany` binds cost a quarter of a
+    minute of suite time for a figure that is only ever a denominator.
+    """
+    if documented:
+        st.conn.execute(
+            "WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM c WHERE i < ?) "
+            "INSERT INTO facts_idx(entity, category, fact_id, text_hash, fact, confidence, "
+            "created_at, source_doc, provenance, file_path) "
+            "SELECT 'Widget', 'state', 'doc-' || printf('%06d', i), printf('%08x', i) || 'd', "
+            "'documented fact ' || i, 0.9, '2026-12-17T01:00:00+00:00', "
+            "'knowledge/x-' || i || '.md', 'EXTRACTED', 'Widget/Widget-state.md' FROM c",
+            (len(documented),))
+    rows = []
+    for group, sess in ((session_only, "20261211_010039_autonomy_a13c"), (unattributed, None)):
+        for i, _ in enumerate(group):
+            rows.append(("Bash", "tool-contract", f"tool-{i:03d}", f"h{i}s{bool(sess)}",
+                         f"stated fact {i} sess={bool(sess)}", 0.95,
+                         "2026-12-17T01:00:00+00:00", None, None, None,
+                         "STATED", None, None, "Bash/Bash-tool-contract.md", sess))
+    if rows:
+        st.conn.executemany(_PROVENANCE_INSERT, rows)
+    st.conn.commit()
+
+
+def test_provenance_coverage_publishes_integer_counts_the_percentages_cannot_show(
+        provenance_store):
+    """Clause 1: at live size and live proportions the integers are the only reading
+    that shows the hole.
+
+    247,714 documented rows and the four live source-less ones, exactly as
+    `facts/Bash/Bash-tool-contract.md` has them: writer session stamped, no
+    document. Every share rounds to `100.0`, which is what the report printed, and
+    `source_doc_null` is the number that was never on any surface before #5281.
+    """
+    kh = _kg_hygiene()
+    _index_provenance_rows(provenance_store, 247_714 * [None], [None] * 4, [])
+    pv = kh.provenance_coverage()
+    assert pv["facts"] == 247_718
+    assert pv["source_doc_null"] == 4, pv
+    assert pv["unattributed_null"] == 0, pv
+    assert pv["attributed"] == 247_718, pv
+    # The shares stay, and they still read clean — that is the point of the clause.
+    assert pv["source_doc_pct"] == 100.0 and pv["both_pct"] == 100.0, pv
+
+
+def test_the_unattributed_count_names_the_rows_no_reader_can_trace(provenance_store):
+    """A row with neither handle is a different population, counted separately.
+
+    Four source-less rows, one of them written before #1709 or by a caller with no
+    session: `source_doc_null` stays 4 and `unattributed_null` becomes 1, and the
+    two numbers agree with the same definition the rebuild gate judges.
+    """
+    kh = _kg_hygiene()
+    _index_provenance_rows(provenance_store, [None], [None] * 3, [None])
+    pv = kh.provenance_coverage()
+    assert (pv["facts"], pv["attributed"], pv["source_doc_null"],
+            pv["unattributed_null"]) == (5, 4, 4, 1), pv
+
+
+def test_the_provenance_row_names_the_unattributed_count_over_a_clean_share(
+        provenance_store):
+    """Clause 2: no surface prints a bare `100.0%` cell while `unattributed_null` > 0.
+
+    Measured through the real report row over a store whose every percentage rounds
+    to 100.0 — 247,714 documented rows and one row with neither a document nor a
+    session, the population that rounds away.
+    """
+    kh = _kg_hygiene()
+    _index_provenance_rows(provenance_store, 247_714 * [None], [None] * 3, [None])
+    pv = kh.provenance_coverage()
+    assert pv["both_pct"] == 100.0 and pv["unattributed_null"] == 1, pv
+    row = _row(_report(_hygiene(provenance=pv)), "Provenance coverage")
+    assert "unattributed 1" in row, row
+    assert "no source_doc, no session_id" in row, row
+    assert "created_at and source_doc" not in row, (
+        "the row is back to describing the figure as the two columns it was computed from")
+
+
+def test_every_provenance_surface_carries_the_same_words_as_the_cell():
+    """Clause 2, the other two surfaces: the report's CLI line and kg_hygiene's own.
+
+    The three renderings of this figure used to differ — the cell printed the
+    components, the report's stdout printed only the share, and kg_hygiene's stdout
+    claimed every row carried BOTH a date and a source, which the data never said.
+    They now share one renderer, so a hole is named on all three or on none.
+    """
+    kh = _kg_hygiene()
+    pv = {"facts": 247_718, "created_at_pct": 100.0, "source_doc_pct": 100.0,
+          "both_pct": 100.0, "attributed": 247_717, "source_doc_null": 4,
+          "unattributed_null": 1}
+    cell = khr._provenance_cell(pv)
+    assert "unattributed 1" in cell and "247,718" in cell, cell
+    assert "created_at and source_doc" not in cell, cell
+    report_line = khr._provenance_cli_line(pv)
+    assert "unattributed 1" in report_line, report_line
+    assert report_line.startswith("  Provenance coverage: ")
+    hygieneline = kh.provenance_cli_line(pv)
+    assert "unattributed 1" in hygieneline, hygieneline
+    assert "created_at and source_doc" not in hygieneline, hygieneline
+    # One renderer, so the cell and the stdout phrase cannot drift again.
+    assert cell in report_line and cell in hygieneline, (cell, report_line, hygieneline)
+
+
+def test_the_cli_surfaces_still_say_not_measured_rather_than_none_percent():
+    """The #841 convention survives the shared renderer, on every surface."""
+    kh = _kg_hygiene()
+    assert khr._provenance_cell(None) == "not measured"
+    assert "not measured" in kh.provenance_cli_line({})
+    assert "not measured" in khr._provenance_cli_line({"error": "StoreUnavailable: gone"})
+
+
+def test_both_cli_entry_points_print_the_shared_line_not_a_private_one():
+    """The two `main()`s render through the helpers, so a later edit cannot put a
+    rounded share back on stdout on its own."""
+    kh_src = (ROOT / "scripts" / "memory" / "kg_hygiene.py").read_text(encoding="utf-8")
+    assert "print(provenance_cli_line(pv))" in kh_src
+    assert "carry both created_at and source_doc" not in kh_src, (
+        "the old claim — that every row carries both — is back on stdout")
+    khr_src = (ROOT / "scripts" / "memory" / "knowledge-health-report.py").read_text(
+        encoding="utf-8")
+    assert "print(_provenance_cli_line(pv))" in khr_src
+    assert "(created_at and source_doc)" not in khr_src

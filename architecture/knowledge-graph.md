@@ -861,7 +861,7 @@ step exists to prevent.
 
 | Check | Threshold |
 |---|---|
-| `provenance_pct` | 100 — every fact says where it came from and when |
+| `provenance_pct` | 100 — every fact is attributed: it names a `source_doc` OR carries the writer's `session_id` (`app.kg_store.ATTRIBUTED_SQL`, judged as an integer `attributed == total`, not a rounded share, since #5281) |
 | `duplicate_id_files` | 0 |
 | `contamination_dirs` | 0 — a directory holding facts about another entity means a merge went wrong |
 | `junk_entity_dirs` | 0 |
