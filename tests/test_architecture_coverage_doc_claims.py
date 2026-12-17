@@ -12712,42 +12712,70 @@ def test_the_persistence_page_keeps_the_two_denominators_apart():
 # row's other count is FOR: a witness of a different tree, never a second
 # denominator to reconcile the first against.
 
-#: #4260: what these needles pin is the SHAPE of the coverage figure, never its
-#: value. The value is a measurement of a store that ingestion rewrites on a schedule
-#: no round under test controls, and it was pinned as the literal
-#: `"36 of 1,028 facts"` from the day #3007 wrote it: `git log -S'_HUB_FRACTION'`
-#: returned that one commit, while the same count moved to 53 of 1,454 — 41% more —
-#: with the node reading the page green throughout. A literal here is therefore
-#: unfixable by design: telling the truth cost an edit to another item's acceptance
-#: needle, which is the correction nobody makes. So the assertions below parse the
-#: figure the page prints and grade what follows from it, and the value is graded
-#: against the store itself by `HUB_REMEASURE_NODE`, which carries `live_vault` so
-#: corpus movement cannot redden a round that did not move it.
+#: #4260 → #5282: what these needles pin is the SHAPE of the hub statement, never a
+#: value. #4260 fixed the shape as a fraction of counted rows and left the VALUE to a
+#: live re-count, because the value before it (`"36 of 1,028 facts"`) had been pinned as
+#: a literal and stayed 41% wrong while the node read green. That traded one rot for
+#: another: a fraction of counted rows is itself a hand-copied pair of counts, and this
+#: one sentence has been re-typed by three rounds in 27 days — `667d9abde` printed
+#: `1,454 facts over 8 files … 53 of 1,454 … 3.6%`; `a018562d8`, whose subject is
+#: `live_vault rung red: test_memory_doc_hub_fraction_matches_the_live_fact_store`, is a
+#: diff of five numbers and a date; `ec85e76a7` did it again on 2026-12-17. The
+#: absolutes moved +15.8% then +10.4% while the share moved 3.6 → 4.1 → 4.0% — 0.06 pp
+#: between the last two. So #5282 bans the row counts and keeps the share: the exact
+#: pair lives in the planner's `facts_excluded` and `facts_total`, which move with the
+#: store for free, and the page carries only what those two fields divide to.
+#:
+#: The two shapes below are therefore BANNED inside a hub claim. They stay compiled here
+#: because the ban has to be legible as the shapes it bans, and every node that grades it
+#: carries a mutation arm that restores one.
 _HUB_FRACTION_RE = re.compile(
     r"(?P<num>\d[\d,]*)\s+of\s+(?P<den>\d[\d,]+)\s+facts?\b"
     r".{0,80}?(?P<pct>\d{1,3}(?:\.\d+)?)\s*%\s+of\s+the\s+entity", re.S)
-
-#: The same sentence's own statement of the whole, which has to agree with the
-#: figure's denominator: "is 1,454 facts over 8 files" beside "53 of 1,454 facts".
-#: The file count beside it is a FILE count and is not graded — `QMD-overview.md`
-#: carries front matter and a definition and contributes 0 rows, so rows and files
-#: are different measures of the same directory (#4260's own caveat).
 _HUB_TOTAL_RE = re.compile(r"(?P<total>\d[\d,]*)\s+facts\s+over\s+(?P<files>\d+)\s+files")
 
-#: The date the figure was measured, in the page's own words. Looked for in the
-#: window before the figure: §2 says `re-measured` twice, and the other is 2,900
-#: characters later about a re-planned signal, so a window is what keeps that one
-#: from being read as this figure's stamp.
-_HUB_STAMP_RE = re.compile(r"re-measured\s+(?P<stamp>\d{4}-\d{2}-\d{2})\b")
-_HUB_STAMP_WINDOW = 400
+#: The entity whose hub partition these two documents state, used as the claim's anchor.
+#: The same paragraphs measure OTHER hubs — `Alan` with `preference` (207) and `state`
+#: (183) skipped, `Assistant` at 55 facts over 5 files — and an unanchored window reads a
+#: foreign `state` into `QMD`'s partition, the trap #5272's node spelled out for its own
+#: extractor.
+_HUB_ENTITY_MENTION = "`QMD`"
 
-#: The date this clause shipped, as a FLOOR and not an age limit. #4260's ruling is
-#: that freshness comes from the live count and never from the clock: `QMD` grew
-#: 1,028 → 1,454 in the 31 days after its 2026-10-18 stamp, so a "stamp ≤ N days
-#: old" rule and the ±10% band are jointly unsatisfiable — a legal stamp can be 40%
-#: off. What this floor refuses is only the revert that restores the pre-fix stamp
-#: under a figure that stamp never measured; a page re-measured tomorrow clears it
-#: for free.
+#: What a hub claim states instead of counts. A FILE count is kept: files move at the
+#: speed a category appears (8 → 9 between the 2026-11-20 and 2026-12-17 stamps, over
+#: which rows gained 405, and `QMD-overview.md` and `QMD-capability.md` both carry 0
+#: rows), so it is the one number on the page that a nightly re-extraction does not
+#: move. A SHARE is the reach: `facts_scanned / facts_total`, which held to 0.06 pp
+#: across three re-extractions.
+_HUB_FILE_COUNT_RE = re.compile(r"(?P<files>\d+)\s+category files\b")
+_HUB_SHARE_RE = re.compile(
+    r"(?P<qual>under|over|about|roughly|nearly)\s+(?P<pct>\d{1,3}(?:\.\d+)?)\s*%"
+    r"\s+of\s+the\s+entity")
+#: The claim's own backticked names, and every digit inside it. The only digits a hub
+#: claim may print are its stamp, its file count and its share, so a row count cannot be
+#: re-worded past the ban (#5282 clause 1).
+_HUB_NAMED_CATEGORY_RE = re.compile(r"`(?P<cat>[a-z][a-z-]*)`")
+_HUB_DIGIT_RE = re.compile(r"\d[\d,]*")
+
+#: How far back from the share the `QMD` anchor may sit before the claim is really two
+#: sentences about different things.
+_HUB_CLAIM_WINDOW = 400
+
+#: The date the hub claim was measured, in the page's own words, searched inside the
+#: claim's own region: §2 says `re-measured` twice, and the other is 2,900 characters
+#: later about a re-planned signal, so the region is what keeps that one from being read
+#: as this claim's stamp. #5282 clause 1 keeps the stamp requirement — a share with no
+#: date attached is a share nobody can age.
+_HUB_STAMP_RE = re.compile(r"re-measured\s+(?P<stamp>\d{4}-\d{2}-\d{2})\b")
+
+#: The date the stamp requirement shipped, as a FLOOR and not an age limit. What this
+#: floor refuses is only the revert that restores the pre-fix stamp under a claim that
+#: stamp never measured; a page re-measured tomorrow clears it for free. #5282 leaves it
+#: exactly where it is and adds no age clause: the item's proposed "stamp must not
+#: predate the newest `QMD/*.md` mtime by more than 30 days" has no counterpart in this
+#: file, the category files are rewritten daily, and a clock on a page that now prints no
+#: count would reinstate the nightly red on an unedited page that #5282 exists to end.
+#: Whether §2 wants a clock at all is an owed-check ruling, not a round's to make.
 _HUB_STAMP_FLOOR = "2026-11-20"
 
 #: The retired readings of the same entity: pair counts and the fact counts that
@@ -12759,137 +12787,206 @@ _RETIRED_HUB_READINGS = ("~195", "527,000", "5.5 million", "208 partitioned",
                          "3,321", "13 categories")
 
 
-def _hub_figures(text: str) -> list[dict]:
-    """Every `N of M facts … P% of the entity` figure in `text`, parsed to numbers.
+def _hub_claim(text: str, where: str) -> dict:
+    """The one `QMD` hub-partition claim in `text`: its stamp, its file count, the
+    categories it names and the share it prints — plus every number it prints that is
+    not one of those three.
 
-    Returns the raw span too, because a mutation test has to rewrite the text the
-    page actually printed, not a reconstruction of it — the page hand-wraps and
-    thousands-separates, and `_flat` is what makes a needle survive that.
-    """
-    return [{"num": int(m.group("num").replace(",", "")),
-             "den": int(m.group("den").replace(",", "")),
-             "pct": float(m.group("pct")),
-             "start": m.start(),
-             "span": m.group(0)}
-            for m in _HUB_FRACTION_RE.finditer(text)]
+    #5282's extractor, and an extractor rather than a needle because the claim is a
+    SENTENCE and not a value. It is anchored on `` `QMD` `` and on the share for the
+    reason the two documents measure OTHER hubs in the same breath, and every count is
+    asserted before any value is compared, on this file's header rule that a parse which
+    matched nothing looks exactly like a doc with nothing wrong.
 
-
-def _hub_coverage(body: str) -> dict:
-    """§2's hub coverage figure: exactly one, with its stamp. Loud when not.
-
-    The trap this file's header names for every extractor here — a parse that matched
-    nothing looks exactly like a doc with nothing wrong — is answered by asserting the
-    COUNT before any value is compared, and by putting the parsed spans in the failure
-    message so a reader sees what did match.
+    `banned_shapes` and `stray_numbers` come back rather than raising, because a node has
+    to be able to show the ban failing on text it writes itself instead of dying inside
+    the parse.
     """
     from datetime import date
 
-    figs = _hub_figures(body)
-    assert len(figs) == 1, (
-        f"§2 of memory.md states {len(figs)} figures shaped `N of M facts … P% of the "
-        "entity`; #3007 clause 5, as re-graded by #4260, requires exactly one — a "
-        f"hub's coverage stated as a fraction of its own facts. Matched: "
-        f"{[f['span'] for f in figs]}")
-    fig = figs[0]
-    stamps = _HUB_STAMP_RE.findall(
-        body[max(0, fig["start"] - _HUB_STAMP_WINDOW):fig["start"]])
+    shares = list(_HUB_SHARE_RE.finditer(text))
+    assert len(shares) == 1, (
+        f"{where} states {len(shares)} coverage shares shaped `under|over|about N% of "
+        "the entity`; #5282 clause 1 requires exactly one — a hub's reach stated as a "
+        f"share of its own facts. Matched: {[m.group(0) for m in shares]}")
+    share = shares[0]
+    start = text.rfind(_HUB_ENTITY_MENTION, 0, share.start())
+    assert start != -1, (
+        f"{where} prints the share {share.group(0)!r} with no {_HUB_ENTITY_MENTION} "
+        "mention before it, so the share is a claim about no named entity")
+    assert share.start() - start <= _HUB_CLAIM_WINDOW, (
+        f"{where} states its share {share.start() - start} characters after its "
+        f"{_HUB_ENTITY_MENTION} anchor, past the {_HUB_CLAIM_WINDOW}-character claim "
+        "window, so the file count and the names would belong to another sentence")
+    region = text[start:share.end()]
+
+    stamps = list(_HUB_STAMP_RE.finditer(region))
     assert stamps, (
-        f"the coverage figure {fig['span']!r} has no `re-measured <ISO date>` stamp "
-        f"within {_HUB_STAMP_WINDOW} characters before it, so the page publishes a "
-        "corpus measurement with no date attached — which is how a 2026-10-18 stamp "
-        "sat over a 41%-wrong denominator without anyone being able to see the age")
-    fig["stamp"] = stamps[-1]
+        f"the hub claim {region[:180]!r} carries no `re-measured <ISO date>`, so it "
+        "publishes a corpus measurement with no date attached — which is how a "
+        "2026-10-18 stamp sat over a 41%-wrong denominator with nobody able to see the "
+        "age (#4260)")
+    stamp = stamps[-1]
     try:
-        fig["date"] = date.fromisoformat(fig["stamp"])
+        date.fromisoformat(stamp.group("stamp"))
     except ValueError:
         raise AssertionError(
-            f"§2's coverage stamp {fig['stamp']!r} is not a real ISO date "
+            f"the hub stamp {stamp.group('stamp')!r} is not a real ISO date "
             "(#4260 clause 4: the stamp is parsed, not needle-matched)") from None
-    totals = _HUB_TOTAL_RE.findall(body)
-    assert totals, (
-        f"§2 prints the figure {fig['span']!r} but no `… facts over N files` "
-        "statement beside it, so the denominator names no whole to be a fraction of")
-    assert int(totals[0][0].replace(",", "")) == fig["den"], (
-        f"§2 says {totals[0][0]} facts in the whole but its coverage figure reads "
-        f"{fig['span']!r} — the sentence contradicts its own denominator, which is "
-        "the denominator-less reading #3007 was filed for")
-    return fig
+
+    files = list(_HUB_FILE_COUNT_RE.finditer(region))
+    assert len(files) == 1, (
+        f"the hub claim {region[:180]!r} states {len(files)} `N category files` counts; "
+        "#5282 clause 1 requires exactly one — the count the page keeps, because a "
+        "directory gains a file when a category appears while its rows gain 400 a month. "
+        f"Matched: {[m.group(0) for m in files]}")
+    file_count = files[0]
+
+    named_slice = region[file_count.end():share.start() - start]
+    cats = [m.group("cat") for m in _HUB_NAMED_CATEGORY_RE.finditer(named_slice)]
+    assert cats, (
+        f"the hub claim {region[:220]!r} names no category between its file count and "
+        "its share, so it says a hub is skipped past without saying which categories "
+        "are. The names are now the whole of what this page can pin against the store, "
+        "because its counts are gone (#5282 clause 1)")
+
+    allowed = [(stamp.start(), stamp.end()), (file_count.start(), file_count.end()),
+               (share.start() - start, share.end() - start)]
+    return {
+        "region": region,
+        "stamp": stamp.group("stamp"),
+        "files": int(file_count.group("files")),
+        "cats": cats,
+        "qual": share.group("qual"),
+        "pct": float(share.group("pct")),
+        "share_span": share.group(0),
+        # The two faces of one ban: the shapes clause 1 names, and any digit at all that
+        # is not the stamp, the file count or the share — so a count cannot be re-worded
+        # into prose that still says how many rows a category holds.
+        "banned_shapes": [m.group(0)
+                          for pat in (_HUB_FRACTION_RE, _HUB_TOTAL_RE,
+                                      _HUB_SKIPPED_CATEGORY_RE)
+                          for m in pat.finditer(region)],
+        "stray_numbers": [m.group(0) for m in _HUB_DIGIT_RE.finditer(region)
+                          if not any(lo <= m.start() < hi for lo, hi in allowed)],
+    }
 
 
-def _percentage_rounds_from_the_pair(fig: dict) -> bool:
-    """#4260 clause 5: the printed percentage is the printed numerator over the
-    printed denominator, to one decimal place.
+def _hub_claim_prints_no_row_count(claim: dict) -> bool:
+    """#5282 clause 1's ban as a predicate: a hub claim may print its stamp, its file
+    count and its share, and nothing else.
 
-    This is what makes a correction a two-number edit. Counts move with the corpus and
-    a percentage follows from them, so a future fix changes the two counts and the
-    arithmetic keeps the headline honest; a stale percentage beside fresh counts — the
-    shape the 2026-10-18 pass left behind, where 3.5% still read plausibly over a
-    wrong denominator — fails here instead. `round(…, 1)` is the one-decimal rule as
-    the page applies it: 69 over 1,684 is 4.0974%, printed 4.1%.
+    Predicate form, on this file's pattern, so a node can show the ban failing on a
+    sentence it writes here rather than only accepting the sentence the doc happens to
+    carry. Both faces are graded because they catch different rewrites: `banned_shapes`
+    catches the three spellings a hub count is written in — `` `state` (958)``,
+    `1,859 facts over 9 files`, `75 of 1,859 facts … 4.0% of the entity` — and
+    `stray_numbers` catches any other way a number gets into the sentence, so the ban
+    cannot be satisfied by re-wording a count into prose that still says how many rows a
+    category holds.
     """
-    return fig["pct"] == round(100.0 * fig["num"] / fig["den"], 1)
+    return not claim["banned_shapes"] and not claim["stray_numbers"]
 
 
-def _figures_agree(page: str, other: str) -> bool:
-    """One hub figure in each text and the same pair in both (#4260 clause 4).
+def _hub_claims_agree(page: dict, other: dict) -> bool:
+    """The two copies of one hub claim, agreeing on everything #5282 leaves them to say.
 
-    Predicate form, on this file's pattern, so the node can show it refusing a
-    planner docstring this file rewrites here. The percentage is not compared: it is
-    derived from the pair by `_percentage_rounds_from_the_pair`, and comparing a
-    derived value would grade the same fact twice.
+    #4260 clause 4 made the two copies (memory.md §2 and the `_rescan_by_category`
+    docstring) a graded pair when they compared a `N of M facts` pair; #5282 keeps the
+    pair and changes its contents to the names, the file count, the stamp and the share.
+    No row size is in it, because there is no row size left to copy — which is the whole
+    change: a re-extraction can no longer put a diff in two files that no round authored.
     """
-    a, b = _hub_figures(page), _hub_figures(other)
-    return (len(a) == 1 and len(b) == 1
-            and (a[0]["num"], a[0]["den"]) == (b[0]["num"], b[0]["den"]))
+    return (set(page["cats"]) == set(other["cats"])
+            and page["files"] == other["files"]
+            and page["stamp"] == other["stamp"]
+            and (page["qual"], page["pct"]) == (other["qual"], other["pct"]))
 
 
-#: #4916 clause 5's ungraded half. The node that grades the figure's SHAPE (#4260)
-#: compares no values on purpose, and the node that grades values against the store
-#: compared only the two ends of the fraction — so the partition written between them,
-#: "`state` (757) and `event` (644) sit over the bound", was read by nothing. It went
-#: stale with the rest of the figure: on 2026-12-06 the store counted `state` 851 and
-#: `event` 764 while the page still named 757 and 644, so even a run that corrected the
-#: two ends exactly as this file's own `Fix:` line says would have left parts of
-#: 757 + 644 + 69 = 1,470 under a printed whole of 1,684 — #3007's self-contradiction
-#: class, one clause over, and green (measured: both pre-round nodes pass that page).
+def _no_retired_hub_readings(text: str) -> bool:
+    """The retired 2026-09-20 pair-count measurements stay out of either copy, whatever
+    the store counts (#3007 ruled a whole-entity pair count unreadable as a measure of a
+    scan's reach)."""
+    return not any(stale in text for stale in _RETIRED_HUB_READINGS)
+
+
+#: The third banned shape, and the one #4916 clause 5 made a needle: §2's partition used
+#: to state its evidence as `` `state` (757) and `event` (644) sit over the bound``, and
+#: the two nodes that graded the figure read only its two ends, so the sizes in between
+#: aged silently — on 2026-12-06 the store counted 851 and 764 while the page and the
+#: planner docstring still printed 757 and 644. #5282 keeps the NAMES (they are the part
+#: that was ever checkable without a re-count) and forbids the parenthesised sizes, so
+#: the class of bug that shape existed to catch is gone with the number it graded: there
+#: is no printed size left to go stale.
 _HUB_SKIPPED_CATEGORY_RE = re.compile(r"`(?P<cat>[a-z][a-z-]*)`\s*\((?P<rows>\d[\d,]*)\)")
 
 
-def _hub_named_skips(body: str, fig: dict) -> dict[str, int]:
-    """The ``category` (rows)` pairs §2 names between its whole and its figure.
+def _passage_points_at_the_published_denominator(passage: str) -> bool:
+    """The sentence that states a hub share has to say, in the same passage, where the
+    exact pair lives — because #5282's whole bargain is that the page stops publishing it.
 
-    Windowed on purpose: the one sentence that states the denominator is the only place
-    a skipped category may be named, so a backticked count elsewhere in §2 cannot be
-    read into this figure's partition. Asserted non-empty — the empty-extraction trap
-    this file's header names for every extractor it carries, since a page that names no
-    parts would otherwise pass a sum over nothing.
+    A share with no pointer is unfalsifiable prose: nothing on the page or off it can
+    tell a reader whether `under 5%` is what the scan recorded or what somebody remembered.
+    So the passage that carries the claim must name both planner fields (`facts_total`,
+    `facts_excluded`) and the CLI line that prints the pair verbatim (`facts scanned=`).
     """
-    whole = _HUB_TOTAL_RE.search(body)
-    assert whole, (
-        f"§2 prints the figure {fig['span']!r} with no `… facts over N files` statement "
-        "before it, so there is no sentence for a partition to belong to")
-    window = body[whole.start():fig["start"]]
-    pairs = {m.group("cat"): int(m.group("rows").replace(",", ""))
-             for m in _HUB_SKIPPED_CATEGORY_RE.finditer(window)}
-    assert pairs, (
-        f"§2 says {whole.group(0)!r} and then names no `category` (rows) pair before "
-        f"its figure {fig['span']!r}, so it claims categories are skipped without "
-        "saying which they are or how big — the sizes are what make the fraction's "
-        "denominator checkable rather than merely printed")
-    return pairs
+    return (_DENOMINATOR_FIELD in passage and "facts_excluded" in passage
+            and "facts scanned=" in passage)
 
 
-def _hub_parts_sum_to_the_whole(body: str, fig: dict) -> bool:
-    """#4916 clause 5: the named sizes plus the scanned numerator ARE the denominator.
+def _passage_restates_hub_rows(passage: str, cats) -> list[str]:
+    """Every row-count statement about the hub inside the passage that states it.
 
-    The identity the planner builds — `_rescan_by_category` excludes exactly the
-    categories the detector refused, and `facts_total` is `checked` plus
-    `facts_excluded` — restated as a property of the page, with no store read. That is
-    what lets it sit on the hard rung: a page fails this on its own text, before any
-    nightly re-extraction has had a chance to move anything.
+    Three ways a count comes back, each a spelling this file has already seen printed:
+    the `N of M facts … P% of the entity` pair (#4260's literal), the `N facts over M
+    files` whole that was the same sentence's other end, and `` `category` (rows)`` on
+    one of the categories the claim names (#4916 clause 5's partition).
+
+    The third is matched against the claim's OWN names rather than against every
+    backticked word, because §2 measures other entities' hubs in the same section —
+    `preference` (207) and `state` (183) belong to a different entity a few paragraphs
+    off — and a ban on every parenthesised size in §2 would be a ban on the corpus, which
+    is the way a check like this one gets deleted for being wrong rather than widened for
+    being right.
     """
-    named = _hub_named_skips(body, fig)
-    return sum(named.values()) + fig["num"] == fig["den"]
+    hits = [m.group(0)
+            for pat in (_HUB_FRACTION_RE, _HUB_TOTAL_RE)
+            for m in pat.finditer(passage)]
+    hits += [m.group(0) for m in _HUB_SKIPPED_CATEGORY_RE.finditer(passage)
+             if m.group("cat") in set(cats)]
+    return hits
+
+
+def _counted_partition_is_a_partition(counted: dict) -> bool:
+    """whole = scanned + every over-bound category, computed off counted rows.
+
+    #4916 clause 5 stated this as a property of the PAGE — named sizes plus the printed
+    numerator equal the printed denominator — which is why it could be graded hermetically
+    and why it had to be re-typed by whoever re-measured. #5282 clause 4 moves it to where
+    its inputs come from: the same identity over `_count_hub_rows`'s own numbers, inside
+    the one node that already reads the store. What it can no longer catch is a page that
+    prints a wrong size, because the page prints no size.
+    """
+    return (counted["total"]
+            == counted["scanned"] + sum(counted["skipped"].values()))
+
+
+def _share_matches_the_counted_store(claim: dict, counted: dict) -> bool:
+    """The share the claim prints is the store's `scanned / total`, and still says something.
+
+    Two bounds, both from the counted rows and neither from a hand-copied number. The
+    stated bound has to contain the measured share, or the page understates or overstates
+    its scan's reach — the falsity #3007 was filed for. And it has to be within 2x of it
+    (or within 1 pp at the bottom of the scale, where a hub scans almost nothing), because
+    "under 95%" is a share that no longer means the thing it is there to say. An `about`
+    claim is graded as the one-sided `under` claim it is not: the page's own word, ±50%.
+    """
+    share = 100.0 * counted["scanned"] / counted["total"]
+    if claim["qual"] == "under":
+        return share < claim["pct"] <= max(2.0 * share, share + 1.0)
+    if claim["qual"] == "over":
+        return claim["pct"] <= share <= 2.0 * claim["pct"]
+    return abs(claim["pct"] - share) <= max(0.5 * share, 1.0)
 
 
 def _store_skips_by_category(counted: dict) -> dict[str, int]:
@@ -12906,20 +13003,20 @@ def _store_skips_by_category(counted: dict) -> dict[str, int]:
     return out
 
 
-def _named_skips_match_the_store(named: dict[str, int], counted: dict) -> bool:
-    """Every over-bound category named and none under-bound, each size inside the band.
+def _named_skips_match_the_store(named, counted: dict) -> bool:
+    """The claim's category names, exactly, are the categories the store skips — no size
+    band (#5282 clause 3).
 
-    The band is the node's own numerator rule — ±10% or 10 rows, whichever is wider —
-    because a category file sits just over or just under `FACT_GODNODE_THRESHOLD` and
-    the skipped SET moves between re-extractions, which is the same corpus movement
-    `live_vault` exists to keep off a hard rung. Names are compared exactly: a category
-    the store does not skip is a claim that a by-category scan read facts it never read.
+    Exact on purpose: a category the store does not skip is a claim that a by-category
+    scan read facts it never read, and a skipped one left out hides a category the scan
+    did read from the reader. What used to sit beside this — ±10% or 10 rows on each named
+    size — graded a page against a size the page no longer prints, so it is gone rather
+    than widened. The set of names can still move, and rarely: `QMD-goal.md` sits at 45
+    rows against `FACT_GODNODE_THRESHOLD` (50), so the day it crosses is a day §2 and the
+    planner docstring each gain a name. That is the edit this page is now allowed to be
+    asked for — one name, no re-count — and it is what the shares fix does NOT remove.
     """
-    store = _store_skips_by_category(counted)
-    if set(named) != set(store):
-        return False
-    return all(abs(named[cat] - rows) <= max(0.10 * rows, 10)
-               for cat, rows in store.items())
+    return set(named) == set(_store_skips_by_category(counted))
 
 
 def _memory_section_2_raw() -> str:
@@ -12959,25 +13056,6 @@ def _memory_section_2_passages() -> list[str]:
     return [_flat(p) for p in _memory_section_2_raw().split("\n\n") if p.strip()]
 
 
-def _reads_as_a_fact_fraction(body: str) -> bool:
-    """The rule as a predicate, so the node below can demonstrate it failing on
-    text this file writes rather than only on text the doc happens to carry.
-
-    #4260 changed what it asks. It used to ask "does the page print the pair this
-    file also prints", which could only ever be true of the day it was written; it
-    now asks whether the page states coverage as `N of M facts … P% of the entity`,
-    whether that P follows from those two counts, and whether a retired pair count
-    has come back beside them. Any of the three failing reads False, and none of
-    them knows or cares what `QMD` counted today — that half is
-    `HUB_REMEASURE_NODE`'s, against the store.
-    """
-    figs = _hub_figures(body)
-    if len(figs) != 1:
-        return False
-    return (_percentage_rounds_from_the_pair(figs[0])
-            and not any(stale in body for stale in _RETIRED_HUB_READINGS))
-
-
 #: #3267 — the two counts a scanned row carries. `facts_total` is read off the
 #: same per-category read that names `categories_skipped`; `before_active` is
 #: `_active_count(entity)`, a query of the index instead, and the two have been
@@ -13012,49 +13090,65 @@ def _row_reads_as_denominator_plus_witness(passages: list[str]) -> bool:
 
 
 def test_memory_doc_reads_a_hub_scan_as_a_fraction_of_its_facts():
-    """#3007 clause 5, both halves, graded as SHAPE since #4260: the page leads with
-    a fraction of its entity's facts, and the retired QMD measurement is gone from the
-    code that repeated it.
+    """#3007 clause 5's shape half, re-shaped by #5282: §2 states a hub's reach as a
+    share of its entity's facts, points at where the exact pair lives, and prints no hub
+    row count inside the claim.
 
-    The 2026-09-20 reading of `QMD` and its pair-count arithmetic survived in
-    `fact_improvement.py`'s own docstring a month after `architecture/memory.md` was
-    corrected to a lower count — the doc and the code restating it drifted apart,
-    which is the second half of this clause and the reason the assertions below read
-    the module and not only the doc. #4260 is what happened to the FIRST half: the
-    replacement figure was itself a corpus measurement, pinned here as a literal from
-    the day it was written, so the page could not be corrected without editing a
-    #3007 acceptance needle, and it stayed 41% wrong while this node passed. Nothing
-    below quotes a value; each assertion parses what the page prints and asks what
-    follows from it. The value itself belongs to `HUB_REMEASURE_NODE`, which reads the
-    store and is `live_vault` for exactly that reason.
+    Three rulings are stacked in this node and the newest one corrects the second. #3007
+    ruled that a hub's coverage is a FRACTION of its facts and never a whole-entity pair
+    count, because a pair count is C(n,2) in a number that moves with every re-extraction.
+    #4260 ruled that the fraction's VALUE belongs to a live re-count and not to a needle,
+    after the literal it pinned had sat 41% wrong while this node read green. Both were
+    right, and the second only moved the rot: a fraction of counted rows is still two
+    hand-copied counts, and the following weeks produced rounds whose entire diff was
+    re-typing them — `a018562d8` is titled by the red it answers and changes five numbers
+    and a date. #5282 is the last step. The page keeps the share (3.6 → 4.1 → 4.0% across
+    three re-extractions, against absolutes that moved +15.8% then +10.4%), the stamp and
+    the names, and points at the planner's `facts_excluded` and `facts_total` for the
+    pair. What grades the value now is `HUB_REMEASURE_NODE`, against the store, on
+    `live_vault` — which is what the last paragraph of this node's own docstring asks for.
     """
+    from datetime import date
+
     body = _memory_section_2()
-    fig = _hub_coverage(body)                      # shape: one figure, stamped, self-consistent
-    assert _reads_as_a_fact_fraction(body), body[:900]
-    assert _percentage_rounds_from_the_pair(fig), (
-        f"§2 prints {fig['pct']}% beside {fig['span']!r}, but that pair is "
-        f"{100.0 * fig['num'] / fig['den']:.4f}% — #4260 clause 5: the headline "
-        "percentage is derived from the two counts a reader can see, so a correction "
-        "edits the counts and nothing else")
-    assert fig["date"].isoformat() >= _HUB_STAMP_FLOOR, (
-        f"§2's coverage figure is stamped {fig['stamp']}, before #4260 retired the "
-        f"literal needle on {_HUB_STAMP_FLOOR}. This is a floor, not an age limit: "
-        "freshness is what the live re-count in HUB_REMEASURE_NODE grades, because a "
-        "legal stamp can be 40% off the truth (#4260's ruling against an age band)")
+    claim = _hub_claim(body, "§2 of memory.md")
+    assert _hub_claim_prints_no_row_count(claim), (
+        f"§2's hub claim prints {claim['banned_shapes']} and the stray numbers "
+        f"{claim['stray_numbers']}. The only figures a hub claim may carry are its stamp "
+        f"({claim['stamp']}), its file count ({claim['files']}) and its share "
+        f"({claim['qual']} {claim['pct']}%): a row count restored here is a number the "
+        "next re-extraction makes false and a round gets asked to re-type (#5282 clause 1)")
+    assert _no_retired_hub_readings(body), (
+        f"one of the retired 2026-09-20 QMD readings {list(_RETIRED_HUB_READINGS)} is "
+        "back in §2, which #3007 ruled unreadable as a measure of a scan's reach")
+    assert date.fromisoformat(claim["stamp"]).isoformat() >= _HUB_STAMP_FLOOR, (
+        f"§2's hub claim is stamped {claim['stamp']}, before #4260 retired the literal "
+        f"needle on {_HUB_STAMP_FLOOR}. This is a floor, not an age limit: freshness is "
+        "what the live re-count in HUB_REMEASURE_NODE grades, and #5282 deliberately adds "
+        "no clock beside it — whether this page wants one at all is an owed-check ruling")
     # Every field the passage now cites has to be a field the code emits, or the
-    # rewrite has replaced a figure that moved with one that does not exist.
+    # rewrite has replaced a figure that moved with one that does not exist. The
+    # pointer is load-bearing in a way it was not before: the page no longer prints the
+    # pair itself, so if the fields it points at stopped existing the share would be a
+    # number nothing can check.
     fi_src = (ROOT / "agent_mcp" / "fact_improvement.py").read_text(
         encoding="utf-8", errors="replace")
-    # The clause's second half, since #4260 clause 4: the planner's docstring repeats
-    # this one measurement, so it carries the same pair. A stale copy in the code was
-    # the state #3007 filed; the count drifting in BOTH copies is #4260's, and grading
-    # only that they agree is what lets either be corrected without touching a needle.
-    assert _figures_agree(body, fi_src), (
-        f"§2 of memory.md prints {_hub_figures(body)[0]['span']!r} while "
-        "agent_mcp/fact_improvement.py's planner docstring prints "
-        f"{[_f['span'] for _f in _hub_figures(fi_src)]} — the same hub measurement "
-        "restated in two files, which is the drift #3007 called 'the second half of "
-        "this clause' and #4260 clause 4 makes graded")
+    planner_claim = _hub_claim(fi_src, "the planner docstring of fact_improvement.py")
+    # The clause's second half, since #4260 clause 4 and re-pointed by #5282: the
+    # planner's docstring repeats this one measurement, so it carries the same claim. A
+    # stale copy in the code was the state #3007 filed; the count drifting in BOTH copies
+    # is #4260's; a count that can only be fixed by editing both is #5282's. Grading only
+    # that the two agree is what lets either be corrected without touching a needle.
+    assert _hub_claims_agree(claim, planner_claim), (
+        f"§2 states {claim['qual']} {claim['pct']}% of the entity over "
+        f"{claim['files']} category files, naming {sorted(claim['cats'])} and stamped "
+        f"{claim['stamp']}, while agent_mcp/fact_improvement.py's planner docstring "
+        f"states {planner_claim['qual']} {planner_claim['pct']}% over "
+        f"{planner_claim['files']} files, naming {sorted(planner_claim['cats'])} and "
+        "stamped "
+        f"{planner_claim['stamp']} — the same hub measurement restated in two files, "
+        "which is the drift #3007 called 'the second half of this clause' and #4260 "
+        "clause 4 makes graded")
     for field in ("facts_excluded", "facts_total", "categories_skipped", "scan_scope",
                   _WITNESS_FIELD):
         assert field in fi_src, (
@@ -13062,37 +13156,68 @@ def test_memory_doc_reads_a_hub_scan_as_a_fraction_of_its_facts():
     cli_src = (ROOT / "scripts" / "memory" / "fact-improvement.py").read_text(
         encoding="utf-8", errors="replace")
     assert "facts scanned=" in cli_src, (
-        "§2 points at the CLI's fact fraction; the CLI no longer prints one")
+        "§2 points at the CLI's exact fact fraction; the CLI no longer prints one, so "
+        "the page's share has no checkable pair behind it")
     for stale in ("3,321", "13 categories"):
         assert stale not in fi_src, (
             f"the retired 2026-09-20 QMD figure {stale!r} is back in the planner")
-    # Can this node fail? Four mutations of the page's and the planner's own text,
-    # every one written here rather than read off the doc, and each has to be
-    # rejected — or the assertions above are matching nothing. #4260 clause 1 names
-    # the first two (drop the fraction, restore a pair count); clause 5 needs the
-    # third (a headline percentage that no longer follows from its own printed pair,
-    # which is exactly the shape a stale figure hides in); clause 4 needs the fourth
-    # (the code's copy of the pair moving away from the page's).
-    assert not _reads_as_a_fact_fraction(
-        body + " ~195 comparisons against ~527,000 whole")
-    assert not _reads_as_a_fact_fraction(body.replace(fig["span"], "some of its facts"))
-    stale_pct = fig["span"].replace(f"{fig['pct']}%", "9.9%")
-    assert stale_pct != fig["span"], (
-        f"the mutation wrote nothing: {fig['span']!r} does not print its percentage "
-        "as a substring, so the check below could not have failed for the right reason")
-    assert not _reads_as_a_fact_fraction(body.replace(fig["span"], stale_pct)), (
-        "a headline percentage that contradicts its own printed pair still reads as a "
-        "fact fraction, so clause 5's arithmetic is not being graded")
-    planner_span = _hub_figures(fi_src)[0]["span"]
-    planner_den = f"{_hub_figures(fi_src)[0]['den']:,}"
-    mutated = fi_src.replace(planner_span, planner_span.replace(planner_den, "9,999"))
-    assert mutated != fi_src, (
-        f"the mutation wrote nothing: the planner docstring does not print its "
-        f"denominator as {planner_den!r}, so the assert below could not have failed "
-        "for the right reason")
-    assert not _figures_agree(body, mutated), (
-        "the planner docstring still 'agrees' with the page after this file rewrote "
-        "its denominator to 9,999, so the agreement assert above was matching prose")
+    assert _no_retired_hub_readings(fi_src), (
+        "a retired whole-entity pair count is back in the planner's docstring")
+
+    # Can this node fail? Five mutations, every one written out of the extracted claim
+    # rather than typed in, so none of them can silently write nothing the next time the
+    # sentence moves. Two of them are clause 1's ban (a row count restored; the share
+    # struck so the reach has no bound), one is clause 1's stamp, one is the pointer, and
+    # one is the two-copy agreement. Each has to be rejected, or the asserts above are
+    # matching prose.
+    cat = sorted(claim["cats"])[0]
+    numbered = body.replace(
+        claim["share_span"], f"`{cat}` (958) {claim['share_span']}", 1)
+    assert numbered != body, (
+        f"the mutation wrote nothing: §2 does not print {claim['share_span']!r}, so the "
+        "ban below could not have failed for the right reason")
+    assert not _hub_claim_prints_no_row_count(
+        _hub_claim(numbered, "the mutated §2")), (
+        f"a restored `{cat}` (958) inside the claim still reads as a clean hub statement, "
+        "so clause 1's ban is not being graded")
+    unshared = body.replace(claim["share_span"], "some of the entity", 1)
+    assert unshared != body
+    with pytest.raises(AssertionError) as got:
+        _hub_claim(unshared, "the mutated §2")
+    assert "coverage shares" in str(got.value), (
+        f"stripping the share left an extractor that said nothing about the missing "
+        f"bound: {got.value}")
+    unstamped = body.replace(f"re-measured {claim['stamp']}", "recently", 1)
+    assert unstamped != body, (
+        f"the mutation wrote nothing: §2 does not print `re-measured {claim['stamp']}`, "
+        "so the stamp assert above could not have failed for the right reason")
+    with pytest.raises(AssertionError) as got:
+        _hub_claim(unstamped, "the mutated §2")
+    assert "re-measured" in str(got.value), (
+        f"stripping the stamp left a claim that read as stamped: {got.value}")
+    carriers = [p for p in _memory_section_2_passages() if claim["region"] in p]
+    assert len(carriers) == 1, (
+        f"the hub claim sits in {len(carriers)} §2 passages, not one, so the pointer "
+        "below has no sentence to be graded in (#5282 clause 1 requires the share and the "
+        "fields it is read from in the same passage)")
+    assert _passage_points_at_the_published_denominator(carriers[0]), (
+        "§2 states a hub share without saying, in the same passage, where the exact pair "
+        f"lives — no {(_DENOMINATOR_FIELD, 'facts_excluded', 'facts scanned=')} in "
+        f"{carriers[0][:300]!r}. The page no longer publishes the pair, so a share with "
+        "no pointer to it is a figure nothing can check (#5282 clause 1)")
+    assert not _passage_points_at_the_published_denominator(
+        carriers[0].replace("facts scanned=", "facts scanned", 1)), (
+        "the pointer still holds with the CLI line's spelling broken, so it was matching "
+        "one of the two field names alone")
+    drifted = fi_src.replace(f"{planner_claim['files']} category files",
+                             f"{planner_claim['files'] + 1} category files", 1)
+    assert drifted != fi_src, (
+        f"the mutation wrote nothing: the docstring does not print "
+        f"{planner_claim['files']} category files, so the agreement assert above could "
+        "not have failed for the right reason")
+    assert not _hub_claims_agree(claim, _hub_claim(drifted, "the mutated docstring")), (
+        "the planner docstring still 'agrees' with the page after this file moved its "
+        "file count by one, so the agreement assert was matching prose")
 
     # ── #3267: the row's OTHER count has to be explained on the page too ──────
     # Publishing the fraction put two counts on every scanned row and §2 ruled on
@@ -13143,67 +13268,78 @@ def test_memory_doc_reads_a_hub_scan_as_a_fraction_of_its_facts():
         "assertion above was matching the other field name only")
 
 
-#: The node id says `excluded`, not `skipped`, for a reason a rename will trip over:
-#: `test_the_gate_selection_drops_nothing_and_the_named_node_passes` re-runs this file in
-#: a child pytest with `-v` and then asserts the literal `skipped` appears nowhere in
-#: that output, so a node whose NAME carries that word reddens the selection guard from
-#: inside its own PASSED line. #4916's first round learned it from a `tests` rung failure
-#: naming nothing else. `excluded` is also the planner's own word — `facts_excluded`.
-def test_memory_doc_names_the_excluded_categories_with_sizes_that_sum_to_the_whole():
-    """#4916 clause 5, the half no node read: §2's over-bound categories are named,
-    sized, and their sizes plus the scanned numerator add up to the denominator it
-    prints.
+#: A naming rule for every node in this file, which #4916 learned from a `tests` rung
+#: failure naming nothing else: `test_the_gate_selection_drops_nothing_and_the_named_node_passes`
+#: re-runs this file in a child pytest with `-v` and then asserts the literal `skipped`
+#: appears nowhere in that output, so a node whose NAME carries that word reddens the
+#: selection guard from inside its own PASSED line. This node's #4916 name said `excluded`
+#: for that reason and for a second one — `excluded` is the planner's own word,
+#: `facts_excluded`. #5282's rename drops both words because the node no longer names an
+#: excluded set with sizes: it states the ban on printing sizes at all.
+def test_memory_doc_states_the_hub_partition_without_row_counts_anywhere_in_it():
+    """#4916 clause 5's node, re-pointed by #5282 at the ban that replaced its identity.
 
-    #4260 split this figure into a shape check here and a value check on
-    `HUB_REMEASURE_NODE`, and both halves stopped at the two ends of the fraction. What
-    §2 writes between them — `1,684 facts over 8 files, of which `state` (851) and
-    `event` (764) sit over the bound and are skipped` — is the arithmetic that makes the
-    denominator mean something, and nothing compared it. So the 2026-12-06 red was only
-    half diagnosed by its own failure text: a fixer who followed the node's `Fix:` line
-    edited the two counts and the stamp, left `state` (757) and `event` (644) in the
-    sentence, and got parts of 757 + 644 + 69 = 1,470 under the printed whole of 1,684.
-    That page passes both nodes this file already had — re-measured on the base commit,
-    2 passed — because neither one reads the partition. This node refuses it, on the
-    page's text alone, with no store and no clock involved.
+    This node used to read §2's partition — `state` (851) and `event` (764) — and prove
+    its sizes plus the scanned numerator equalled the printed denominator. #4916 wrote it
+    because a fixer who obeyed the older node's `Fix:` line re-typed the two ends of the
+    fraction, left 757 and 644 in the middle of the sentence, and got a self-contradicting
+    page past both nodes. That identity was the last hermetic check on a printed hub size,
+    and #5282 deletes the printed hub size, so the identity has nothing left to read: it
+    moves into `HUB_REMEASURE_NODE`, over counted rows (clause 4), where its inputs live.
+
+    What survives here is the half of the subject that does not need a store: the partition
+    stays NAMED, and no row count of this hub's reappears in the passage that states it.
+    The window is the whole passage and not the claim's 400-character region, which is what
+    makes this node more than a repeat of the shape node — a count restored one clause
+    later in the same paragraph is invisible to the claim's own extractor, and that is the
+    regression this catches.
     """
     body = _memory_section_2()
-    fig = _hub_coverage(body)
-    named = _hub_named_skips(body, fig)
-    assert named, (
-        f"§2's partition came back empty over {fig['span']!r} despite naming at least "
-        "one category — the extractor matched what the page did not write")
-    assert _hub_parts_sum_to_the_whole(body, fig), (
-        f"§2 names {named} as over the bound and its figure reads {fig['span']!r}: "
-        f"{sum(named.values())} + {fig['num']} = {sum(named.values()) + fig['num']}, "
-        f"not the {fig['den']} its own denominator prints (#4916 clause 5). A skipped "
-        "category's size is not decoration — it is the only way a reader can tell that "
-        "the facts excluded from the scan are the facts missing from the whole")
+    claim = _hub_claim(body, "§2 of memory.md")
+    carriers = [p for p in _memory_section_2_passages() if claim["region"] in p]
+    assert len(carriers) == 1, (
+        f"the hub claim is carried by {len(carriers)} §2 passages, not one, so the "
+        "passage-level ban below has no window of its own")
+    passage = carriers[0]
+    assert _passage_restates_hub_rows(passage, claim["cats"]) == [], (
+        f"the §2 passage that states the hub partition restates it with row counts: "
+        f"{_passage_restates_hub_rows(passage, claim['cats'])}. The claim itself is clean, "
+        "so these came back outside the claim's window (#5282 clause 1) — a count the next "
+        "re-extraction will make false, in a sentence no check reads")
+    # The ban is scoped to this hub on purpose. §2 measures other entities too, and a
+    # parenthesised size of one of THEIRS is not hub rot; the day a check here fails on
+    # `preference` (207) is the day it is grading the whole section's prose and will be
+    # widened back out by whoever it next annoys.
+    assert _passage_restates_hub_rows(
+        passage + " The `Alan` hub names `preference` (207) over its own bound.",
+        claim["cats"]) == [], (
+        "the passage ban fires on a foreign entity's category size, so it is banning "
+        "parenthesised numbers rather than this hub's row counts")
 
-    # Can it fail? Both mutations are written here rather than read off the doc, on this
-    # file's pattern. First: one named size off by one row — the parts stop summing to
-    # the whole, which is the exact state the 757/644 pair left behind. Second: the whole
-    # partition struck from the sentence — the claim survives, its evidence does not, and
-    # the extractor has to say so loudly instead of summing an empty dict to zero and
-    # calling the figure consistent.
-    cat, rows = min(named.items())
-    mutated = body.replace(f"`{cat}` ({rows:,})", f"`{cat}` ({rows + 1:,})", 1)
-    assert mutated != body, (
-        f"the mutation wrote nothing: §2 does not print {cat!r}'s size as {rows:,} in "
-        "backticks, so the sum assert above could not have failed for the right reason")
-    assert not _hub_parts_sum_to_the_whole(mutated, fig), (
-        f"{cat} moved from {rows:,} to {rows + 1:,} rows and the sentence still reads as "
-        "self-consistent, so the parts-against-the-whole assert is matching prose")
-    struck = body
-    for name, size in named.items():
-        struck = struck.replace(f"`{name}` ({size:,})", "", 1)
-    assert struck != body, (
-        "stripping every `category` (rows) pair changed nothing, so the extraction "
-        "below was never going to be exercised")
-    with pytest.raises(AssertionError) as got:
-        _hub_named_skips(struck, _hub_coverage(struck))
-    assert "(rows)" in str(got.value), (
-        f"the extractor stayed silent over a sentence with no partition in it: "
-        f"{got.value}")
+    # Can it fail? Three restored counts, each written AFTER the claim's own span so the
+    # claim's extractor stays clean over every one of them: if a mutation were red here
+    # only because it also broke the sentence, this node would be grading the shape node's
+    # assertion a second time.
+    cat = sorted(claim["cats"])[0]
+    arms = {
+        f"a restored `{cat}` (999)": passage + f" Its largest is `{cat}` (999).",
+        "a restored `N of M facts … % of the entity` pair": passage.replace(
+            claim["share_span"],
+            f"{claim['share_span']} (measured as 75 of 1,859 facts scanned, 4.0% of the "
+            "entity)", 1),
+        "a restored `N facts over N files` whole": passage + (
+            " That is 9,999 facts over 9 files, restated as a whole."),
+    }
+    for label, mutated in arms.items():
+        assert mutated != passage, (
+            f"the {label} mutation wrote nothing, so the assert below could not have "
+            "failed for the right reason")
+        assert _hub_claim(mutated, "the mutated passage")["region"] == claim["region"], (
+            f"the {label} mutation landed inside the claim's own window, so this node "
+            "would be re-grading the claim ban rather than the passage ban")
+        assert _passage_restates_hub_rows(mutated, claim["cats"]), (
+            f"{label} in the passage, outside the claim, and the passage still reads as a "
+            "clean partition — the window this node exists for is not being graded")
 
 
 #: #4260 clause 2: the store the figure is counted from, and the bound that decides
@@ -13275,250 +13411,278 @@ def _count_hub_rows(entity_dir: Path) -> dict:
 
 
 def test_the_planner_docstring_partitions_the_hub_as_section_2_does():
-    """#5272 clause 3: the code copy of the QMD measurement partitions it the way the
-    page's sentence does — same category names, same row counts, same file count, same
-    stamp.
+    """#5272 clause 3, re-pointed by #5282: the code copy of the QMD hub statement
+    agrees with the page's on the category names, the file count, the stamp and the share,
+    and carries no row count either.
 
     The 2026-12-17 red went through BOTH copies of one measurement — §2's denominator
     sentence and the `_rescan_by_category` docstring in `agent_mcp/fact_improvement.py`,
-    which both carried `state` (851) and `event` (764) under one 2026-12-06 stamp — and
-    the gate read only the page's half of the partition. The two copies ARE compared, by
-    `test_memory_doc_reads_a_hub_scan_as_a_fraction_of_its_facts` through
-    `_figures_agree`, which parses the `N of M facts` pair and deliberately nothing else,
-    while `_hub_named_skips` is windowed on the page body alone. So a fixer who
-    re-measured §2 to `state` (958) and `event` (826) and left the docstring naming 851
-    and 764 — or who added a third over-bound category to one copy and not the other —
-    reddened no node at all: two documents publishing one measurement, and the only
-    reader of both is partition-blind. That is #4916 clause 5's gap reproduced one
-    surface over, which is what #5272's triage recorded as "the fix can drift again
-    silently".
+    which both carried `state` (851) and `event` (764) under one 2026-12-06 stamp — and the
+    gate read only the page's half of the partition. The two copies WERE compared, but only
+    at the two ends of the fraction, so a fixer who re-measured §2 to `state` (958) and
+    `event` (826) and left the docstring naming 851 and 764 reddened no node: two documents
+    publishing one measurement, and the only reader of both partition-blind. #5272 fixed
+    that by comparing every figure the two copies printed. #5282 then deleted the figures
+    that were moving, and what is left to compare is the four that have a chance of being
+    stable — the names, the file count, the stamp, the share — plus the ban on the ones
+    that are not.
 
-    Every figure #5272 says moves together is compared here: the category names, each
-    name's row count, the file count printed beside the denominator, the stamp, and the
-    parts-plus-numerator identity inside the code copy's own text. No fact store is
-    read, so this sits on the hard rung and reddens the round that corrects one copy and
-    not the other; what each count is worth against `QMD`'s rows stays
+    Same trap #5272 named, same answer: this docstring also measures the `Alan` hub two
+    paragraphs up and names `preference` (207) and `state` (183) there, so the extraction is
+    anchored on `` `QMD` `` and bounded at its share rather than windowed on a character
+    count that would sweep a foreign `state` into QMD's partition — asserted below, because
+    a window that quietly widened is a green node reading the wrong hub. No fact store is
+    read, so this sits on the hard rung and reddens the round that corrects one copy and not
+    the other; what the share is worth against `QMD`'s rows stays
     `test_memory_doc_hub_fraction_matches_the_live_fact_store`'s, on `live_vault`.
     """
-    page = _memory_section_2()
-    page_fig = _hub_coverage(page)
-    page_parts = _hub_named_skips(page, page_fig)
-    page_total = _HUB_TOTAL_RE.search(page)
-    assert page_total, (
-        "§2 states its figure with no `N facts over M files` whole beside it, so there "
-        "is no file count here to compare the planner's against")
-
+    page_claim = _hub_claim(_memory_section_2(), "§2 of memory.md")
     fi_src = (ROOT / "agent_mcp" / "fact_improvement.py").read_text(
         encoding="utf-8", errors="replace")
-    planner_figs = _hub_figures(fi_src)
-    assert len(planner_figs) == 1, (
-        f"`fact_improvement.py` states {len(planner_figs)} figures shaped `N of M "
-        f"facts … P% of the entity` ({[f['span'] for f in planner_figs]}); its planner "
-        "docstring is the second copy of §2's hub measurement and has to carry exactly "
-        "one")
-    planner_fig = planner_figs[0]
+    planner = _hub_claim(fi_src, "the planner docstring of fact_improvement.py")
 
-    # The docstring's own PARAGRAPH, not a character window back from the figure: the
-    # same docstring also measures the `Alan` hub two paragraphs up and names
-    # `preference` (207) and `state` (183) there, and a window wide enough to reach
-    # QMD's denominator would sweep those pairs in and read a second, foreign `state`
-    # size into QMD's partition. A blank line is the paragraph's boundary, as it is on
-    # the page (`_memory_section_2_passages`).
-    lines = fi_src.splitlines(keepends=True)
-    ends, acc = [], 0
-    for ln in lines:
-        acc += len(ln)
-        ends.append(acc)
-    fig_line = next(i for i, end in enumerate(ends) if end > planner_fig["start"])
-    top = fig_line
-    while top > 0 and lines[top - 1].strip():
-        top -= 1
-    bottom = fig_line
-    while bottom < len(lines) and lines[bottom].strip():
-        bottom += 1
-    para_start = ends[top - 1] if top else 0
-    paragraph = fi_src[para_start:ends[bottom - 1]]
-    planner_at = planner_fig["start"] - para_start
+    # The anchor's own proof: the other hub's measurement is in this file, and the claim
+    # region does not reach it. If the docstring ever stops measuring `Alan` the first
+    # assert fires and this paragraph has to be rewritten, rather than the window silently
+    # narrowing around nothing.
+    assert "`preference` (207)" in fi_src, (
+        "the planner docstring no longer names the `Alan` hub's skipped categories, so the "
+        "region check below is grading a trap that no longer exists")
+    assert "`preference` (207)" not in planner["region"], (
+        f"the QMD claim's region reached the `Alan` hub's sizes: {planner['region'][:200]}")
 
-    def partition_of(text: str) -> dict[str, int]:
-        """The ``category` (rows)` pairs a copy names between its stated whole and its
-        figure.
+    # The code copy is banned the same row counts the page is. This is the half of clause 1
+    # the page node cannot grade: the docstring is a SECOND publication of the measurement,
+    # and a count restored only there is a count a reader of the code trusts.
+    assert _hub_claim_prints_no_row_count(planner), (
+        f"the planner docstring's hub claim prints {planner['banned_shapes']} and the stray "
+        f"numbers {planner['stray_numbers']}, where the claim it shares with §2 is "
+        f"{planner['qual']} {planner['pct']}% over {planner['files']} category files "
+        "(#5282 clause 2). A count in this copy is the same re-typing debt, in a file the "
+        "page node does not read")
+    assert _no_retired_hub_readings(fi_src), (
+        "a retired whole-entity pair count is back in the planner's docstring")
 
-        One rule, applied to a paragraph of this module's docstring and (through
-        `_hub_named_skips`, which reads the same two regexes) to §2's sentence — the
-        two copies must not be partitioned by two extractors that happen to agree
-        today. Offsets are re-derived from the text it is handed, so a mutation below
-        cannot silently shift the window and extract nothing.
-        """
-        whole = _HUB_TOTAL_RE.search(text)
-        figs = _hub_figures(text)
-        assert whole and len(figs) == 1, (
-            "a copy of the hub measurement states either no `N facts over M files` "
-            f"whole or not exactly one figure ({[f['span'] for f in figs]}), so there "
-            "is no window that is its partition")
-        assert whole.start() < figs[0]["start"], (
-            "the denominator statement sits after the coverage figure, so the "
-            "`category` (rows) pairs read between them belong to some other measurement")
-        return {m.group("cat"): int(m.group("rows").replace(",", ""))
-                for m in _HUB_SKIPPED_CATEGORY_RE.finditer(
-                    text[whole.start():figs[0]["start"]])}
+    # ── the comparison itself, one predicate over the four figures that stay ──
+    assert _hub_claims_agree(page_claim, planner), (
+        f"§2 states {page_claim['qual']} {page_claim['pct']}% of the entity over "
+        f"{page_claim['files']} category files, naming {sorted(set(page_claim['cats']))} "
+        f"under stamp {page_claim['stamp']}, while the planner docstring states "
+        f"{planner['qual']} {planner['pct']}% over {planner['files']} files, naming "
+        f"{sorted(set(planner['cats']))} under stamp {planner['stamp']} — one hub "
+        "measurement in two files, and the drift #5272 clause 3 and #5282 clause 2 both "
+        "exist to catch")
 
-    planner_total = _HUB_TOTAL_RE.search(paragraph)
-    assert planner_total, (
-        f"the planner docstring prints the figure {planner_fig['span']!r} with no "
-        "`N facts over M files` whole before it, so its partition names parts of a "
-        "denominator the copy never states")
-    planner_parts = partition_of(paragraph)
-    assert planner_parts, (
-        "the planner docstring states its denominator and then names no over-bound "
-        f"category, so it publishes {planner_fig['span']!r} without saying which "
-        f"categories its own scan refused; §2 names {sorted(page_parts)}")
+    # Can this node fail? Four arms, each written into the docstring's OWN claim region so
+    # none of them can land on the `Alan` paragraph by accident, and each built from the
+    # extracted claim rather than typed in, so a re-measure cannot silently write nothing.
+    def with_region(fn):
+        mutated = fi_src.replace(planner["region"], fn(planner["region"]), 1)
+        assert mutated != fi_src, (
+            "the mutation wrote nothing into the docstring's claim region, so the arm below "
+            "could not have failed for the right reason")
+        return _hub_claim(mutated, "the mutated docstring")
 
-    # ── the comparison itself, one clause per figure #5272 says moves together ──
-    assert _figures_agree(page, fi_src), (
-        f"§2 prints {page_fig['num']} of {page_fig['den']} and the planner docstring "
-        f"prints {planner_fig['num']} of {planner_fig['den']} — clause 2's pair, "
-        "restated here through the same predicate so this node cannot go green while "
-        "the copies disagree on the fraction")
-    assert planner_parts == page_parts, (
-        f"the planner docstring names its over-bound categories as {planner_parts} "
-        f"while §2 names {page_parts}: two documents, one QMD measurement, partitioned "
-        "differently — the drift clause 3 exists to catch")
-    assert (sum(planner_parts.values()) + planner_fig["num"] == planner_fig["den"]), (
-        f"the docstring's named sizes plus its numerator sum to "
-        f"{sum(planner_parts.values()) + planner_fig['num']} against the whole it "
-        f"prints ({planner_fig['den']}) — #4916 clause 5's identity, applied to the "
-        "copy this node exists to grade")
-    assert int(planner_total.group("total").replace(",", "")) == planner_fig["den"], (
-        f"the docstring says {planner_total.group('total')} facts in the whole and then "
-        f"reads its coverage off {planner_fig['den']} — the two ends of one sentence "
-        "contradicting each other, #3007's class, in the code copy")
-    assert planner_total.group("files") == page_total.group("files"), (
-        f"§2 prints {page_total.group('files')} files in QMD's fact directory and the "
-        f"planner docstring prints {planner_total.group('files')} — one directory, two "
-        "file counts, and neither node that reads both notices")
+    cat = sorted(set(planner["cats"]))[0]
+    other_day = (_HUB_STAMP_FLOOR if planner["stamp"] != _HUB_STAMP_FLOOR
+                 else "2099-01-01")
+    arms = {
+        "a renamed category": lambda r: r.replace(f"`{cat}`", "`zulu-category`", 1),
+        "a file count moved by one": lambda r: r.replace(
+            f"{planner['files']} category files",
+            f"{planner['files'] + 1} category files", 1),
+        "a stamp moved to another day": lambda r: r.replace(
+            f"re-measured {planner['stamp']}", f"re-measured {other_day}", 1),
+    }
+    for label, fn in arms.items():
+        assert not _hub_claims_agree(page_claim, with_region(fn)), (
+            f"{label} in the code copy still reads as agreement with the page, so the "
+            "comparison above is matching prose")
 
-    planner_stamp = _HUB_STAMP_RE.search(paragraph[:planner_at])
-    assert planner_stamp, (
-        f"the docstring's figure {planner_fig['span']!r} carries no `re-measured <ISO "
-        "date>` before it, so the code publishes a corpus measurement that cannot be "
-        "aged — §2's figure is stamped for exactly this reason and the copy was not")
-    assert planner_stamp.group("stamp") == page_fig["stamp"], (
-        f"the docstring's partition is dated {planner_stamp.group('stamp')} and §2's is "
-        f"dated {page_fig['stamp']}: one re-count, two dates, which is how a page can "
-        "look freshly measured beside a docstring that was not")
-
-    # Can this node fail? Four mutations, each written into the CODE copy's text (the
-    # page is the reference here), and each must break the equality above. The category
-    # and its size are taken from the extracted partition rather than typed in, so the
-    # mutation cannot silently write nothing the next time a re-count moves a number —
-    # the assert on the replacement happening is what says so out loud.
-    cat = sorted(planner_parts)[0]
-    rows = planner_parts[cat]
-    sized = paragraph.replace(f"`{cat}` ({rows:,})", f"`{cat}` ({rows - 1:,})")
-    assert sized != paragraph, (
-        f"the mutation wrote nothing: the docstring does not print `{cat}` as "
-        f"({rows:,}), so a stale size could go ungraded")
-    assert partition_of(sized) != page_parts, (
-        "a one-row size drift between the two copies still reads as agreement")
-
-    renamed = paragraph.replace(f"`{cat}` (", "`zulu-category` (")
-    assert renamed != paragraph
-    assert partition_of(renamed) != page_parts, (
-        "naming a category the page does not name still reads as agreement, so the "
-        "comparison is checking sizes only")
-
-    files = paragraph.replace(f"over {planner_total.group('files')} files",
-                              f"over {int(planner_total.group('files')) + 1} files")
-    assert files != paragraph
-    assert _HUB_TOTAL_RE.search(files).group("files") != page_total.group("files"), (
-        "the file counts still agree after this file moved the docstring's by one")
-
-    stamped = paragraph.replace(f"re-measured {planner_stamp.group('stamp')}",
-                                f"re-measured {_HUB_STAMP_FLOOR}")
-    assert stamped != paragraph
-    stamped_before = _HUB_STAMP_RE.findall(
-        stamped[:_hub_figures(stamped)[0]["start"]])
-    assert stamped_before[-1] != page_fig["stamp"], (
-        "the stamps still agree after this file moved the docstring's to a different "
-        "day, so the date comparison was matching prose")
+    # #5272's fourth arm was a one-row SIZE drift, and #5282 replaces it rather than
+    # dropping it: the mutation that matters now is a row count restored into the code copy,
+    # which has no size left to disagree about. It is written with the name of a category
+    # the claim already names, and with a number no other arm uses, so the ONLY thing that
+    # can reject it is the ban — if the agreement predicate also rejected it, this arm would
+    # be re-grading the comparison above and the ban would again be ungraded, which is
+    # exactly how 757 and 644 outlived the node that was supposed to read them.
+    restored = with_region(lambda r: r.replace(
+        planner["share_span"], f"`{cat}` (999) {planner['share_span']}", 1))
+    assert _hub_claims_agree(page_claim, restored), (
+        "restoring a row count into the code copy broke the agreement too, so this arm is "
+        "grading the comparison and not the ban")
+    assert not _hub_claim_prints_no_row_count(restored), (
+        "a restored row count in the planner docstring reads as a clean claim, so the ban "
+        "clause 2 rests on is not being graded")
 
 
 @pytest.mark.live_vault
 def test_memory_doc_hub_fraction_matches_the_live_fact_store():
-    """#4260 clause 2: the figure §2 prints is the store's, re-measured on the run.
+    """#4260 clause 2, re-pointed by #5282: §2's hub claim is pinned to the store by its
+    category NAMES and by a partition identity computed off counted rows — by no number the
+    page prints.
 
-    The other half of the split this item asked for. The node above grades the page
-    against the page — hermetic, doc text plus two source files, which is what lets it
-    sit on the hard gate rung at all. This one grades it against
-    `$DATA_ROOT/_pipeline/vault-derived/facts/QMD/`, which no round under test
-    controls, so it carries `live_vault` and `TESTS_MARK_EXPR` leaves it to the
-    nightly full run (`pytest.ini`; enforced at `scripts/automod/gate.py`'s
-    `TESTS_MARK_EXPR`). That separation is the point: `QMD-state.md` and `QMD-event.md`
-    were both rewritten at 16:55 on 2026-11-18, so an unmarked assertion over them
-    would have reddened every round for ingestion its author did not cause — the exact
-    failure `pytest.ini` describes and the reason a gate rung may not read a moving
-    store.
+    The half that changed. #4260 built this node to grade two printed counts against the
+    store inside ±10%/10-row bands, on the reasoning that a hand-copied corpus figure needs
+    a band because it will be a few days stale. That was right about the band and wrong
+    about the counts: the page re-typed itself three times in 27 days (`667d9abde`,
+    `a018562d8`, `ec85e76a7`), the absolutes moved +15.8% then +10.4%, and the band that was
+    supposed to absorb staleness became a second number to re-type — it went from
+    ±186 rows of tolerance to red at roughly +16 rows a day, about eleven days after each
+    fix. #5282 removes the counts. What is left to grade against the store is the set of
+    categories the page says the scan refused, and the identity the store's own rows either
+    satisfy or do not, and the share they divide to.
 
-    Tolerances are #4260's: the denominator within ±10% of the counted total, the
-    numerator within ±10% of the counted scanned rows or 10 rows, whichever is wider.
-    The 10 is because a numerator in the tens has a 10% band of a few rows, and one
-    category crossing the bound between two runs moves it by far more than that; no
-    age clause sits beside either band, because a legal stamp can be 40% off —
-    freshness here is this comparison, not the clock.
+    The bands are gone rather than widened, and the arms below prove both halves of that: a
+    name the store never skips reddens the node even with every size it could cite correct,
+    a skipped name left out reddens it, and the same correct names with wildly wrong sizes
+    pass — the shape of a check that can no longer be satisfied or falsified by a number
+    somebody copied. This file deliberately adds no clock here. The item proposed a
+    "stamp must not predate the newest `QMD/*.md` mtime by more than 30 days" rule; the
+    category files are rewritten daily, so that rule would reinstate a nightly red on a page
+    nobody edited, and whether §2 wants a clock at all is an owed-check ruling, not a
+    round's. The floor below is the only date rule, exactly as #4260 left it.
+
+    Still `live_vault`, for #4260 clause 2's reason and now for a stronger one: this is the
+    only node in the file that reads `$DATA_ROOT/_pipeline/vault-derived/facts/QMD/`, and
+    `TESTS_MARK_EXPR` leaves it to the nightly full run (`pytest.ini`; enforced at
+    `scripts/automod/gate.py`'s `TESTS_MARK_EXPR`). A round must never be reddened by
+    ingestion it did not cause — and after #5282 there is nothing on the page for ingestion
+    to redden in the first place.
     """
-    body = _memory_section_2()
-    fig = _hub_coverage(body)
+    claim = _hub_claim(_memory_section_2(), "§2 of memory.md")
     entity_dir = _hub_entity_dir()
     if entity_dir is None:
         pytest.skip(
             f"no {HUB_ENTITY} fact directory under {FACTS_SUBDIR} in any of "
-            f"{list(_hub_measure_roots())}, so the counted pair does not exist on "
+            f"{list(_hub_measure_roots())}, so the counted partition does not exist on "
             "this box — reported as a skip and never as a pass (#4260 clause 3)")
     counted = _count_hub_rows(entity_dir)
-    den_tol = 0.10 * counted["total"]
-    num_tol = max(0.10 * counted["scanned"], 10)
-    ok = (abs(fig["den"] - counted["total"]) <= den_tol
-          and abs(fig["num"] - counted["scanned"]) <= num_tol)
-    assert ok, (
-        f"architecture/memory.md §2 (stamped {fig['stamp']}) prints "
-        f"{fig['num']:,} of {fig['den']:,} facts"
-        f"\n  {entity_dir} counts        "
-        f"{counted['scanned']:,} of {counted['total']:,} facts"
-        f"\n  doc  vs counted: numerator {fig['num'] - counted['scanned']:+d} row(s) "
-        f"outside ±{num_tol:.1f}, denominator {fig['den'] - counted['total']:+d} "
-        f"row(s) outside ±{den_tol:.1f}"
-        f"\n  skipped over {counted['threshold']} rows: "
-        f"{counted['skipped'] or 'none'}"
-        "\n  Fix: edit the two counts and the re-measured stamp in §2, and the same "
-        "pair in agent_mcp/fact_improvement.py's planner docstring. No test needle "
-        "moves with them — that is #4260.")
-
-    # #4916 clause 5, the store's half of the partition. The fraction can sit inside
-    # both bands while the sentence beside it names categories this count never skipped,
-    # because the two ends of a fraction say nothing about how the whole was cut up: on
-    # 2026-12-06 the store skipped `state` at 851 and `event` at 764 while §2 and the
-    # planner docstring both still printed 757 and 644.
-    named = _hub_named_skips(body, fig)
     store_cats = _store_skips_by_category(counted)
-    assert _named_skips_match_the_store(named, counted), (
-        f"§2 names the skipped categories as {named}, but {entity_dir} skips "
-        f"{store_cats} (files over {counted['threshold']} rows) — the page's partition "
-        "claims facts the by-category scan never read, or omits categories it did "
-        "(#4916 clause 5). Fix: name the over-bound categories with the row counts you "
-        "just counted.")
-    # Can it fail? One mutation per arm, or the set comparison could be satisfied by the
-    # names alone and the sizes graded by nobody — the split that let 757 and 644 age
-    # under a figure that was otherwise inside its band.
-    bumped = {cat: rows + int(max(0.10 * rows, 10)) + 1 for cat, rows in store_cats.items()}
-    if not bumped:
-        bumped = {"no-category-is-over-the-bound": 1}
-    assert not _named_skips_match_the_store(bumped, counted), (
-        "every named size moved outside its band and the comparison still held, so the "
-        "sizes are not being graded")
-    assert not _named_skips_match_the_store({"no-such-category": 0}, counted), (
-        "a category the store does not skip still reads as a match, so the names are not "
-        "being graded")
+
+    # Clause 3: the names, exactly, and nothing else from the page.
+    assert _named_skips_match_the_store(claim["cats"], counted), (
+        f"architecture/memory.md §2 (stamped {claim['stamp']}) names "
+        f"{sorted(set(claim['cats']))} as the categories over the bound, while "
+        f"{entity_dir} skips {store_cats} (files over {counted['threshold']} rows).\n"
+        "  The page claims a category the by-category scan never refused, or omits one it "
+        "did — so the share beneath the names is a reach the scan does not have.\n"
+        "  Fix: name the over-bound categories in §2 AND in the `_rescan_by_category` "
+        "docstring in agent_mcp/fact_improvement.py, and re-stamp both. No row count moves "
+        "with them, because the page prints none (#5282); if a category just crossed the "
+        "bound, this is the one edit that kind of day now costs.")
+
+    # #4916 clause 5's identity and #3007 clause 5's fraction, moved off the page's printed
+    # sizes onto the rows that make them (#5282 clause 4). The identity is the store's
+    # property, not the page's, and is graded here because this is the only node with the
+    # rows in hand; the share is the page's, and this is where a share can be falsified.
+    assert _counted_partition_is_a_partition(counted), (
+        f"{entity_dir} counts {counted['total']:,} rows, {counted['scanned']:,} scanned, "
+        f"and skips {counted['skipped']} — "
+        f"{counted['scanned']:,} + {sum(counted['skipped'].values()):,} = "
+        f"{counted['scanned'] + sum(counted['skipped'].values()):,} ≠ {counted['total']:,}. "
+        "The store's own partition does not add up, which means `_count_hub_rows` and the "
+        "bound it applies disagree: nothing downstream of here, share included, means "
+        "anything until that is fixed (#4916 clause 5, over counted rows per #5282 clause 4)")
+    assert _share_matches_the_counted_store(claim, counted), (
+        f"§2 states {claim['qual']} {claim['pct']:g}% of the entity scanned, but "
+        f"{entity_dir} counts {counted['scanned']:,} of {counted['total']:,} rows = "
+        f"{100.0 * counted['scanned'] / counted['total']:.2f}%.\n"
+        "  Either the bound no longer contains the measured share (the page overstates or "
+        "understates its scan's reach — #3007's falsity), or it is so loose that it states "
+        "no reach at all.\n"
+        "  Fix: move the share in §2 and in the planner docstring together, with a fresh "
+        f"re-measured stamp. The pair it divides from is the planner's `facts_excluded` and "
+        f"`facts_total`, which the next run republishes on its own — that is the point of "
+        f"#5282, so re-typing a count is not the fix here.")
+    assert claim["stamp"] >= _HUB_STAMP_FLOOR, (
+        f"§2's hub claim is stamped {claim['stamp']}, before the {_HUB_STAMP_FLOOR} floor "
+        "#4260 set when it retired the literal needle. Floor, not age limit — see this "
+        "node's docstring for why no clock was added beside it")
+
+    # Can it fail? Clause 3's two arms plus the arm that shows the band really went away.
+    # All three are the predicate's inputs, not the page's text, so they exercise the rule
+    # the node rests on without depending on what the store happens to count tonight.
+    assert not _named_skips_match_the_store(dict(store_cats, **{"no-such-category":
+                                                                counted["scanned"]}),
+                                            counted), (
+        "a category the store does not skip, added beside correct names and a size copied "
+        "from this very count, still reads as a match — the names are not being graded, "
+        "which is the arm #4916 clause 5 was written to have")
+    if store_cats:
+        one_short = {cat: rows for cat, rows in store_cats.items()
+                     if cat != sorted(store_cats)[0]}
+        assert one_short != store_cats and not _named_skips_match_the_store(one_short,
+                                                                           counted), (
+            f"dropping {sorted(store_cats)[0]} from the named categories still reads as a "
+            "match, so a page could omit a category the scan refused and stay green")
+        # The band's own funeral: the names are right and every size is wrong, and the
+        # comparison holds. That is what #5282's change IS — a page with no printed size
+        # cannot be reddened by a size, and cannot be greened by a copied one either. If a
+        # future run re-adds a size tolerance, this assert is the one that argues with it.
+        assert _named_skips_match_the_store({cat: 1 for cat in store_cats}, counted), (
+            f"the correct names with a size of 1 each no longer match {store_cats}, so a "
+            "size band is back beside the names — the mechanism #5282 exists to delete")
+    assert not _counted_partition_is_a_partition(
+        dict(counted, total=counted["total"] + 1)), (
+        "the partition identity held with the whole moved by one row, so the identity "
+        "assert above is not being graded")
+    assert not _share_matches_the_counted_store(
+        dict(claim, pct=99.0), counted), (
+        "a claim of 'under 99% of the entity' satisfied the share check, so any share at "
+        "all would pass and the page's number is not being graded")
+    assert not _share_matches_the_counted_store(
+        dict(claim, pct=max(1.0, round(0.5 * 100.0 * counted["scanned"] / counted["total"],
+                                       1))), counted), (
+        "a share a factor of two under the measured one still read as true, so a page "
+        "could halve its stated reach and stay green")
+
+
+def test_the_store_name_comparison_refuses_a_name_it_did_not_skip():
+    """#5282 clause 3's rule, graded on the hard rung without the store: the predicate that
+    compares §2's names to the store's skips rejects a foreign name and an omission, and
+    accepts correct names over any sizes.
+
+    The live node that uses this predicate carries `live_vault` and the gate's mark
+    expression leaves it to the nightly run, so a round could delete the comparison's teeth
+    and nothing on the hard rung would notice until the next full run. These numbers are
+    fixtures, not measurements: they are the shape of a counted store — two categories over
+    `FACT_GODNODE_THRESHOLD`, 20 rows scanned — with the same keys `_count_hub_rows`
+    publishes, so what is under test is the predicate and not tonight's `QMD`.
+    """
+    from agent_mcp.retrieval import FACT_GODNODE_THRESHOLD
+
+    counted = {"threshold": FACT_GODNODE_THRESHOLD,
+               "per_file": {"QMD-state.md": 60, "QMD-event.md": 55, "QMD-goal.md": 20},
+               "skipped": {"state": 60, "event": 55}, "total": 135, "scanned": 20}
+    assert _counted_partition_is_a_partition(counted), (
+        "the fixture store does not satisfy the identity it is used to grade, so every "
+        "assert below is grading a broken input")
+    assert _named_skips_match_the_store(["state", "event"], counted)
+    assert _named_skips_match_the_store(["event", "state", "state"], counted), (
+        "a category named twice reads as a different set, so the two-copy agreement and "
+        "this comparison disagree about the same sentence")
+    assert not _named_skips_match_the_store(["state", "event", "status"], counted), (
+        "`status` — a name the fixture store does not skip — matched, so the scratch edit "
+        "class this item names as the thing that must still redden the nightly rung would "
+        "slip past the comparison")
+    assert not _named_skips_match_the_store(["state"], counted), (
+        "omitting a skipped category matched, so a page could drop `event` from §2 and "
+        "keep a green rung")
+    assert _named_skips_match_the_store({"state": 1, "event": 99999}, counted), (
+        "correct names with wrong sizes no longer match, so a ±10%/10-row size band is "
+        "back — the band #5282 deletes because a page with no printed size has nothing for "
+        "it to grade")
+    assert _share_matches_the_counted_store({"qual": "under", "pct": 20.0}, counted), (
+        "20 scanned of 135 rows is 14.8%, and an 'under 20%' share refused it")
+    assert not _share_matches_the_counted_store({"qual": "under", "pct": 14.0}, counted), (
+        "a bound BELOW the measured share read as true, so the direction of the claim is "
+        "not being checked")
+    assert not _share_matches_the_counted_store({"qual": "under", "pct": 99.0}, counted), (
+        "'under 99%' satisfied a 14.8% store, so the share would be unfalsifiable prose")
+    assert _share_matches_the_counted_store({"qual": "about", "pct": 15.0}, counted)
+    assert not _share_matches_the_counted_store({"qual": "about", "pct": 45.0}, counted), (
+        "an 'about' claim three times the measured share read as true")
 
 
 def test_the_hub_remeasure_node_skips_rather_than_passes_on_an_absent_store(tmp_path,

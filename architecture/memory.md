@@ -96,14 +96,19 @@ took 113 seconds on `Lloyd`. Cost is not the figure a scan's reach is read from,
 though: a whole-entity pair count is quadratic in a fact count that moves with
 every re-extraction, so a hub's coverage is stated as a fraction of its facts.
 `QMD`, re-measured 2026-12-17 by counting `^- entity:` rows per category file, is
-1,859 facts over 9 files, of which `state` (958) and `event` (826) sit over the
-bound and are skipped — **75 of 1,859 facts scanned, 4.0% of the entity**. That
-fraction is what the plan and the record now publish, as `facts_excluded` and
-`facts_total` on the row and as a `facts scanned=N of M` percentage on the CLI
-line, because until #3007 the record named the skipped categories and published
-their pair counts while their sizes went unread: the 2026-10-18 pass covered 442
-of 1,638 facts across its partial rows — 27.0% — and printed a number that could
-only be read as a quiet tree. What the
+9 category files, of which `state` and `event` sit over the bound and are skipped —
+**the scan reaches under 5% of the entity**. The exact pair behind that share is
+deliberately not quoted here: it is what the plan and the record publish on every
+run — `facts_excluded` and `facts_total` on the row, and a `facts scanned=N of M`
+percentage on the CLI line — and the page keeps only what those two fields divide
+to, because until #3007 the record named the skipped categories and published their
+pair counts while their sizes went unread: the 2026-10-18 pass covered just over a
+quarter of its hub across its partial rows and printed a number that could only be
+read as a quiet tree. #5282 is what removed the counts this sentence carried, and it
+removed them because a count copied here goes false on its own: the same line was
+re-typed by three rounds in 27 days, its absolutes moving by double digits each
+time, while the share moved half a point across that window and six hundredths of
+one between the last two. What the
 partition cannot do is pair a fact with one in a *different* category, which is why
 it runs only on the refusal path: an entity at or under the bound is still scanned
 whole, and an entity that reaches the retry had nothing scanned at all before. The

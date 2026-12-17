@@ -1987,13 +1987,15 @@ def _rescan_by_category(entity: str, facts_view: list[dict],
     whole-entity scan is n² comparisons, the partition is Σn_c² ≤
     `FACT_GODNODE_THRESHOLD` × n — linear in the entity, not quadratic. What that
     buys in coverage, not cost, is what `facts_excluded` and `facts_total` carry:
-    `QMD` re-measured 2026-12-17 on the derived tree is 1,859 facts over 9 files,
-    `state` (958) and `event` (826) over the bound and skipped, so the partition
-    reads 75 of 1,859 facts — 4.0% of the entity. The pair counts that
-    same entity produced on earlier readings are deliberately not quoted here:
-    a whole-entity pair count is C(n,2) in a number that moves with every
-    re-extraction, which is exactly why coverage is stated as a fraction of facts
-    and #3007 filed the pair count as unreadable.
+    `QMD` re-measured 2026-12-17 on the derived tree is 9 category files, `state`
+    and `event` over the bound and skipped, so the partition reaches under 5% of
+    the entity. The two row counts behind that share are not quoted here either:
+    they move with every re-extraction exactly as the whole-entity pair counts do
+    that #3007 filed as unreadable, and this sentence and the one in
+    `architecture/memory.md` §2 were re-typed together by three rounds in 27 days
+    before #5282 took the numbers out of both. The fields named above are
+    republished by every run, so what a copy of this measurement may state is the
+    names, the file count, its stamp and the share they divide to.
 
     What the partition cannot do is pair a fact with one in a *different*
     category, so this is a coverage change and not only a cost change. That is why
