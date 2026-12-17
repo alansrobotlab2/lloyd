@@ -1385,9 +1385,10 @@ has still not been run as of 2026-09-11.
   vLLM#57032 comment is not to be posted, and no counted day re-opens it.
 - **2026-10-09 is the newest day, as counted through 2026-10-19, on which all
   four acceptance-bar criteria hold.** That bound is no longer the page's
-  headline: as counted through 2026-12-11, 2026-12-11 clears all four, and that day
-  now carries the page's headline — 2026-12-08 held that claim before it, as counted
-  through 2026-12-10, and 2026-10-23 held it before that, as counted
+  headline: as counted through 2026-12-15, 2026-12-15 clears all four, and that day
+  now carries the page's headline — 2026-12-11 held that claim before it, as counted
+  through 2026-12-11, 2026-12-08 held it before that, as counted through 2026-12-10,
+  and 2026-10-23 held it before those, as counted
   through 2026-10-24 — and what
   follows re-derives this day's own figures unchanged rather than restating them
   from memory. Derived by
@@ -1951,7 +1952,7 @@ has still not been run as of 2026-09-11.
   the gate `config.yaml` carries (0.60): **0 of the day's 13 chat turns carries a prefix miss**, so
   (a) holds over a population a person can point at rather than over zero of zero. That standing is
   a derived figure, not an assertion: re-ranking every tracked clearing extract at this one gate
-  puts this day's 13 chat turns 3rd of the twelve clearing days that sweep finds, behind
+  puts this day's 13 chat turns 3rd of the thirteen clearing days that sweep finds, behind
   2026-09-25's 23 and 2026-11-11's 20, and the fattest any clearing day has carried since
   2026-11-11. What this day does not do is win on volume: its 421 turns are 75 short of
   2026-10-23's 496, which has led the family since the count began, so this section makes no volume
@@ -2001,17 +2002,17 @@ has still not been run as of 2026-09-11.
   2026-12-11, the same sweep clears the bar on it, and 2026-12-11 now carries the page's headline
   as counted through 2026-12-11 — which is why this bullet reads as re-bound history and not as
   the page's newest-day claim, with every figure above left exactly as it was derived here.
-- **2026-12-11 is the newest day, as counted through 2026-12-11, on which all four
-  acceptance-bar criteria hold.**
+- **2026-12-11 cleared all four acceptance-bar criteria as counted through 2026-12-11, and held the
+  page's headline until 2026-12-15 displaced it.**
   #5155 lands the extract committed as `tests/fixtures/vllm_prefix_miss_2026-12-11.json`,
   byte-identical to the standing daily job's copy and re-produced from the same service logs by
   the same invocation inside its own automod round's worktree, and states its no-boot rotation
   facts in `tests/test_vllm_doc_claims.py` beside the sweep's denominator. This day is tracked,
-  so it joins the family the §6.1 bar is measured against, and it is the day that takes the
+  so it joins the family the §6.1 bar is measured against, and it was the day that took the
   page's headline from 2026-12-08, which held it as counted through 2026-12-10 and keeps its own
-  bullet as that history. The move is the second half of the pair #4051 applied to 2026-11-10: this round
+  bullet as that history — and 2026-12-15 below is now where this day's headline went. The move is the second half of the pair #4051 applied to 2026-11-10: this round
   lands the ruling that the §10 counting bound and the page's headline are moved together when a
-  committed day clears all four criteria, and the ruling's consequence — 12-11 named as the
+  committed day clears every one of the acceptance-bar criteria, and the ruling's consequence — 12-11 named as the
   headline, the bound moved, 2026-12-08's heading re-bound to the bound it stood against, and
   the sweep's hold set emptied — is in the same commit as the ruling itself, because the tree
   offers no green state that lands one without the other. **Criterion (a): 0 of the day's 2 chat
@@ -2026,7 +2027,9 @@ has still not been run as of 2026-09-11.
   exercised on this day, so a reader is not being asked to accept a headline on a day nothing
   was measured against. A day that clears four criteria on a chat sample thinner than the one it
   displaces (13 turns on 2026-12-08 against these 2) is still the editorial call owed-check
-  reviews, and the re-derivation below is what that review reads. **Criterion (b) holds inside
+  reviews, and the re-derivation below is what that review reads. #5257 put that call the other way
+  up: 2026-12-15 clears (a) on 5 chat turns against these 2, so the sample grew and the headline
+  moved without the hesitation this paragraph records. **Criterion (b) holds inside
   §6.1's per-day budget: 31 misses and 3,714,804 re-prefilled tokens, which is 32.0% of the misses
   and 36.1% of the tokens against §6.1's per-day 97 and 10.3M, leaving 63.9% of the token budget
   unspent.** The 31 are not evenly spread: `by_kind` puts 26 of the 31 misses and 3,252,103 of the
@@ -2060,10 +2063,10 @@ has still not been run as of 2026-09-11.
   `two_request_under_stall_not_cold` is the one arm that rules a window in. The day's shape from
   the same bytes: 337 turns, 337 measured, 19 turns carrying the 31 misses,
   `median_turn_misses` 1, worst turn 501,135 re-prefilled tokens — the §5/§6.1 reading, not §8's.
-  **And this day's volume makes no volume claim for this day**: the sweep over the twelve committed
-  clearing days puts 337 turns 7th of the twelve on total turns, behind 2026-10-23's 496 turns,
+  **And this day's volume makes no volume claim for this day**: the sweep over the thirteen committed
+  clearing days puts 337 turns 7th of the thirteen on total turns, behind 2026-10-23's 496 turns,
   2026-09-25's 443 turns, 2026-12-08's 421 turns, 2026-10-09's 406 turns and 2026-11-26's 374
-  turns, and ahead of 2026-12-05's 367 turns; and 2 chat turns 10th of the twelve on chat turns,
+  turns, and ahead of 2026-12-05's 367 turns; and 2 chat turns 11th of the thirteen on chat turns,
   behind 2026-12-08's 13 chat turns. The gap is the figure that makes the ranking carry something
   other than a count: 159 fewer total turns than 2026-12-05's 367 turns, and 11 fewer chat
   turns than 2026-12-08's 13 chat turns. Both ranks are the same arithmetic over the same
@@ -2079,13 +2082,91 @@ has still not been run as of 2026-09-11.
   gate are not chat turns, so trigger (i) is not called; trigger (ii) did not fire (the §6.1 daily budget
   breached) — 31 misses and 3,714,804 tokens sit inside §6.1's per-day 97 and 10.3M; and trigger (iii)
   (KV p50 at or over the gate) did not fire — 0.143 against 0.60. So the filing conditions for a
-  §10 entry — a tracked day that clears all four criteria — are met, and this bullet is that
+  §10 entry — a tracked day that clears every one of the acceptance-bar criteria — are met, and this bullet is that
   entry. **What this entry does NOT claim, stated because the extract cannot carry it: this day
   has no measured pool, and the bullet states no pool, free-block or churn figure at all.**
   `pool_tokens` is empty — no engine boot line inside
   [2026-12-11T00:00Z, 2026-12-12T00:00Z) or in its 3,600 s lookback — so no pool, free-block or
-  churn figure is speakable for it, and the counting bound and the page's headline move here
-  together.
+  churn figure is speakable for it, and the counting bound and the page's headline moved here
+  together — until #5257 moved both of them up to 2026-12-15, which is the history this bullet is
+  left holding.
+
+- **2026-12-15 is the newest day, as counted through 2026-12-15, on which all four acceptance-bar criteria hold.**
+
+  Derived by `scripts.vllm_prefix_miss_window.derive` over
+  `tests/fixtures/vllm_prefix_miss_2026-12-15.json`, the committed copy of the extract the standing
+  daily job wrote at 2026-12-16T13:30Z and that job's own file byte for byte: this commit puts
+  `sha256sum`'s 64 hex digits and `wc -c`'s 117,500 bytes beside those two commands' own output on
+  the job's copy, and `derive` re-reads these same bytes here rather than trusting this note's
+  arithmetic. #5257's route, and the ruling #4686 records from #4955's owed entry: tape state
+  decides only whether a day's re-derive arm passes or skips through `_rederive_covers_committed`,
+  never whether the day lands, because a re-scan can reproduce a reading and still differ in sample
+  rows (#4616 measured exactly that, with rc 0).
+  **(a): 0 of the day's 5 chat turns carry a prefix miss** - `chat_turns_with_misses` 0 against
+  `chat_turns` 5, so for the first time in a while the criterion is counted over a population a
+  person can point at rather than the zero-of-zero the bar refuses to test. That is also the whole
+  of the gap in this section's day list: #3693's published floor makes a day with no chat turns
+  uncountable rather than clear, 2026-12-12, 2026-12-13 and 2026-12-14 each hold 0 chat turns, and
+  so 2026-12-15 is the first countable day since 2026-12-11 and §10 has no bullet for the three in
+  between. #3693's displacement ground is a non-zero chat population, and this day clears it on 5
+  chat turns against the 2 the day it displaces cleared on, so the editorial hesitation #5155 raised
+  - that a day clearing the bar on a chat sample thinner than the one its predecessor cleared on is
+  the call owed-check reviews - does not arise in this direction. The hold is empty too:
+  `_UNRULED_CLEARING_DAYS` names no day today, so no owed-check ruling is outstanding before this
+  headline moves, which is what makes the move this commit's job rather than a pending ruling's.
+  And this bullet makes no volume claim for this day: the sweep over the thirteen committed
+  clearing days puts 314 turns 9th of the thirteen on total turns, behind 2026-10-23's 496 turns,
+  2026-09-25's 443, 2026-12-08's 421, 2026-10-09's 406, 2026-11-26's 374, 2026-12-05's 367 and
+  2026-12-11's 337, level with 2026-11-11's 314; and 5 chat turns 7th of the thirteen on chat
+  turns, behind 2026-09-25's 23, 2026-11-11's 20, 2026-12-08's 13, 2026-11-10's 10, 2026-10-09's 9
+  and 2026-11-26's 7, and ahead of the day this headline takes, whose 2 sit at 11th. The gap is the
+  figure that makes the ranking carry something other than a count: 182 fewer total turns than
+  2026-10-23's 496 turns, and 18 fewer chat turns than 2026-09-25's 23 chat turns. Both ranks are
+  the same arithmetic over the same committed family, not a claim about load.
+  **(b): 20 misses and 2,313,966 re-prefilled tokens, against §6.1's per-day 97 and 10.3M - 20.6%
+  of the misses and 22.5% of the tokens**, so **77.5% of the token budget is unspent**, a wider
+  margin than any day §10 has headlined recently quotes - 2026-12-11's 63.9%, 2026-12-08's 61.3%,
+  2026-12-07's 64.3%, 2026-12-05's 63.2%. `by_kind` puts 18 of the 20 misses and 2,072,849 of the
+  2,313,966 tokens in `autocode` and 2 with 241,117 in `archreview`, and ships no `chat` key at all,
+  which is (a) from the re-prefill side: none of the tokens this day re-prefilled belonged to the
+  population (a) marks. The day's shape from the same bytes: 314 turns, 314 measured, 16 turns
+  carrying the 20 misses - none of them a chat turn, which is (a) once more from the turn side - and
+  `median_turn_misses` 1, **worst turn 283,806 re-prefilled tokens** - the §5/§6.1 reading, not §8's.
+  **(c): KV p50 0.135 < the 0.60 gate, p90 0.301 and max 0.833 over 4,105 in-window engine status
+  lines**, which is `derive`'s own recount and not the 4,217 rows the extract stores - that window
+  opens with 3,600 s of lookback before it and closes with one trailing interval, so the two counts
+  answer different questions and are never subtracted from each other: the pair #3691, #3692 and
+  #3694 name is exactly this, and all three were filed false by that subtraction. p90 sits under the
+  gate, so §7's queueing verdict is unremarkable on this population: 68 turns at 2 or more
+  concurrent requests, max 3, and no turn at all at 4 or more.
+  **(d) was exercised on this day rather than merely unarrived-at: 6 of 986 two-request windows are
+  under the bar's 15 tok/s, and `derive` excludes every one of them - 0 excluded as a cold engine
+  still loading the model in flight, and 6 as a cold chunked prefill climbing across the line, that
+  second arm being `two_request_under_stall_cold_prefill`, which derive publishes and stdout does not
+  print - so `two_request_under_stall_not_cold` reports 0 counted against and criterion (d) holds.**
+  The distinction that matters here is the one #4256 drew for 2026-11-18, whose 0 counted against
+  meant no window had reached the bar at all: on this day the bar was reached six times and each
+  arrival was excluded, so (d) reads as at least it was exercised rather than as a threshold no
+  window came near. The other arm this year's days have needed, `_not_cold_gap_veto`, is 0: this day
+  has no contiguity-gap adjudication to re-read, which is why #5155's pair of veto-flagged lines on
+  2026-12-10 has no counterpart here. Median combined throughput across the two-request population
+  is 1,271.8 tok/s and `two_request_tok_s_min` is 0.0, so a window did reach zero - the shape
+  2026-12-11 (1 of 1,111) and 2026-11-26 (9 of 1,647) had.
+  **`derive` returns no `pool_tokens` for this window, so this bullet states no pool, free-block or
+  churn figure at all and names no vLLM build** - a fact about where the engine's boot line sits
+  relative to the window, not a missing number to be filled in from a neighbouring day. `derive`
+  reports no measured pool for this window at all, and the sentence has to be read as a silence
+  rather than as a measurement, because §10 has been wrong about which of the two it is before: see
+  the 2026-12-08 and 2026-12-11 bullets for the same shape and the two commands that check it. What
+  makes 2026-12-15 a new shape rather than a repeat is that the reason is different in kind. This
+  day's window and its lookback straddle a log rotation at 2026-12-15 05:48:57/05:49:07 local, and
+  the rotation that covers the lookback does print a boot line - but stamped 2026-12-14 09:12:16
+  local, 5 h 48 min before the lookback opens, so it is out of range rather than absent; the log
+  carrying this window's tail prints no boot line at all, and the engine whose pid first appears in
+  it is the one that boot line belongs to. So no engine started inside the counted span,
+  `misses_gap_churned_free_pool` reports null for want of a denominator, and the pool's absence here
+  is stated as a silence rather than borrowed from a boot line this section has not pinned.
+  What the day does not settle: it is not a ruling, and clearing the bar settles nothing. 2026-09-25 stays the counted reading, and these four marks are made against it. On the re-open triggers, two of them stay silent for opposite reasons and the bullet has to say which is which: trigger (ii) did not fire, because 20 misses and 2,313,966 tokens sit inside §6.1's per-day 97 and 10,300,000 that (b) just compared against, and trigger (i) is not called at all, because (i) is called on a chat turn carrying a miss and (a) counts 0 of them - so `misses_gap_over_gate` 1 is not a trigger claim either, and 1 gap-joined miss at or over the gate is not a chat turn, while `misses_gap_over_90` is 0. Trigger (iii) did not fire: p50 0.135 sits under the 0.60 gate the job runs at. Trigger (iv)'s criterion (d) moved nowhere, 0 lines counted against, as on the day this headline takes. And because `derive` finds no chat turn carrying a miss, the filing-condition evidence set is unmoved: the paragraphs above still count four days.
 
 - **2026-12-10 is counted here as a day that does NOT clear the acceptance bar, and criterion (d)
   fails it alone.** Derived by `scripts.vllm_prefix_miss_window.derive` over the extract committed
