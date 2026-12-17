@@ -124,9 +124,31 @@ STALL_RESCUE_CONTENT = (
 )
 
 
-# The same stall on a turn nobody reads. "Deliver the result" is the wrong
-# instruction there — `run_prompt_in_session` takes the harness finalizer's
-# structured outcome, not the prose — so it says do the work or stop.
+# Worker sources whose session a human is pointed at (#5274). An errand run's
+# alert cites the run's own session id ("read session <id>",
+# `workers/sources/errand.py`), and `workers/sources/watch.py` describes its run
+# as "one visible session … whose envelope is the web readers". For those two the
+# no-human-reader wording below is false, and a false premise in front of the
+# model writing the verdict is worth more than the brevity it saves. This set is
+# the ONE definition: `build_worker_note` and both rescue selectors read it, so
+# the note the observer judges with and the words the primary is told can never
+# disagree about who reads the session.
+HUMAN_READABLE_WORKER_SOURCES = frozenset({"errand", "watch"})
+
+
+def session_is_human_readable(source: str) -> bool:
+    """True for a worker source whose session a human may open later.
+
+    Only a source name is needed, never a platform: a turn reaches here only
+    after `_is_worker_turn` / `TurnGuardState.unattended` said it is unattended.
+    """
+    return (source or "").strip() in HUMAN_READABLE_WORKER_SOURCES
+
+
+# The same stall on a source outside `HUMAN_READABLE_WORKER_SOURCES`, whose
+# session nothing cites. "Deliver the result" is the wrong instruction there —
+# `run_prompt_in_session` takes the harness finalizer's structured outcome, not
+# the prose — so it says do the work or stop.
 UNATTENDED_STALL_RESCUE_CONTENT = (
     "You ended the turn by announcing an action without doing it. Do it now, in "
     "this same turn. No human reads this session and the harness asks for the "
@@ -134,7 +156,20 @@ UNATTENDED_STALL_RESCUE_CONTENT = (
     "if there is none left."
 )
 
-# What an unattended turn is told when it stops with nothing left to say.
+# The same stall on a source listed in `HUMAN_READABLE_WORKER_SOURCES`: the
+# instruction is identical because the reason for it is — the finalizer, not the
+# prose, is what gets read either way — and only the claim about the reader
+# differs. It names nothing about who will read the session, so it cannot push
+# the turn toward the prose the finalizer replaces.
+HUMAN_READABLE_STALL_RESCUE_CONTENT = (
+    "You ended the turn by announcing an action without doing it. Do it now, in "
+    "this same turn. The harness collects the turn's outcome itself with a "
+    "structured finalizer after the turn ends, so do not write a report: finish "
+    "the work, or end the turn if there is none left."
+)
+
+# What an unattended turn outside `HUMAN_READABLE_WORKER_SOURCES` is told when it
+# stops with nothing left to say.
 # Round 874 is why the words are fixed: the observer injected "deliver the
 # final report now" on the invented premise "working tree clean", and a
 # healthy round was abandoned at iteration 38 with 44 minutes left.
@@ -143,6 +178,15 @@ UNATTENDED_TERMINAL_RESCUE_CONTENT = (
     "asks for the report itself, so there is nothing to deliver here. If "
     "there is work left that you can still finish, do it. If there is not, "
     "end the turn."
+)
+
+# The terminal stop for a source in `HUMAN_READABLE_WORKER_SOURCES` — same
+# instruction, no claim about the reader.
+HUMAN_READABLE_TERMINAL_RESCUE_CONTENT = (
+    "You are stopping, and the harness collects the turn's outcome itself with a "
+    "structured finalizer after the turn ends, so there is nothing to deliver "
+    "here. If there is work left that you can still finish, do it. If there is "
+    "not, end the turn."
 )
 
 # The one terminal stop on an unattended turn that is always wrong: a round
@@ -185,13 +229,35 @@ def asks_for_report(text: str) -> bool:
     return False
 
 
-def stall_rescue_content(*, unattended: bool, round_open: bool) -> str:
-    """The words for a stall rescue, chosen by who reads the turn."""
+def stall_rescue_content(*, unattended: bool, round_open: bool, source: str = "") -> str:
+    """The words for a stall rescue, chosen by who reads the turn.
+
+    `source` is the worker source name ("" for a turn that has none). It only
+    matters on an unattended turn: an open round has one correct next step
+    whoever reads it, and an attended turn is told to deliver its result.
+    """
     if unattended and round_open:
         return UNATTENDED_ROUND_OPEN_CONTENT
     if unattended:
-        return UNATTENDED_STALL_RESCUE_CONTENT
+        return (HUMAN_READABLE_STALL_RESCUE_CONTENT
+                if session_is_human_readable(source)
+                else UNATTENDED_STALL_RESCUE_CONTENT)
     return STALL_RESCUE_CONTENT
+
+
+def terminal_rescue_content(*, source: str = "") -> str:
+    """The words for an unattended turn stopping with nothing left to say.
+
+    The route to the two terminal strings, so the reader claim lives in one
+    place beside `HUMAN_READABLE_WORKER_SOURCES` rather than in whichever caller
+    happens to name a constant. The unattended profile that consumed this at the
+    turn's end was retired in R5 (2026-09-24); the stall selector above is the
+    live primary-facing path, and this keeps the terminal wording from drifting
+    out of agreement with it.
+    """
+    return (HUMAN_READABLE_TERMINAL_RESCUE_CONTENT
+            if session_is_human_readable(source)
+            else UNATTENDED_TERMINAL_RESCUE_CONTENT)
 
 
 def todo_gate_content(open_items: list[str]) -> str:

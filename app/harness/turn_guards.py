@@ -480,7 +480,8 @@ def install_turn_guards(
                 guard="stall_rescue", trigger="assistant_message",
                 reason="deterministic: terminal stub-announce stall — forcing continuation",
                 content=_g.stall_rescue_content(
-                    unattended=state.unattended, round_open=state.round_open),
+                    unattended=state.unattended, round_open=state.round_open,
+                    source=state.source),
             )
             return
         if (

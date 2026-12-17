@@ -1978,7 +1978,8 @@ def _apply_decision_guards(
     if is_terminal and decision.action == "ambient":
         if not (decision.content or "").strip():
             decision.content = (
-                _guards.stall_rescue_content(unattended=True, round_open=_round_open(state))
+                _guards.stall_rescue_content(unattended=True, round_open=_round_open(state),
+                                             source=state.source)
                 if _is_worker_turn(state) else _guards.STALL_RESCUE_CONTENT)
         decision.reason = (
             (decision.reason or "")

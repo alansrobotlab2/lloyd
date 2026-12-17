@@ -25,6 +25,8 @@ import logging
 from pathlib import Path
 from typing import Any
 
+from app.inner_voice import guards as _guards
+
 logger = logging.getLogger("lloyd-iv-observer-prompt")
 
 
@@ -590,8 +592,19 @@ def build_iteration_pressure_note(
     )
 
 
+#: What ends a worker turn, whatever later reads the session. The harness
+#: finalizer — not the turn's prose — is the thing the loop parses, so a note
+#: that invited a report is the #874 inject re-written by the prompt itself.
+_WORKER_NOTE_TAIL = (
+    "The harness collects the turn's outcome itself with a structured finalizer "
+    "after the turn ends, so a report, a summary or a final answer is NEVER the "
+    "thing to ask for here — never inject 'deliver the report', and where a note "
+    "above says 'deliver the answer', read it as the step below."
+)
+
+
 def build_worker_note(*, platform: str, source: str = "", round_open: bool = False) -> str:
-    """What the observer must know about a turn nobody reads.
+    """What the observer must know about a turn no human is watching live.
 
     The IV plan's R5 (2026-09-24) deleted the platform note along with the
     unattended profile, because no worker was observed any more. Switching the
@@ -604,14 +617,24 @@ def build_worker_note(*, platform: str, source: str = "", round_open: bool = Fal
     `round_open` is the turn guards' own reading (`TurnGuardState.round_open`:
     set by a successful `automod_start`, cleared by `automod_land` /
     `automod_abort`), so the observer and the guard can never disagree about it.
+
+    Whether anyone ever reads the session is a per-source fact, not a platform
+    one (#5274): an errand run's alert cites its own session id and a watch run's
+    session is the visible one behind its report, so for the sources in
+    `guards.HUMAN_READABLE_WORKER_SOURCES` the note says a human may open it
+    later instead of asserting nobody will. What to ask for is the same either
+    way — the finalizer, never a report — and both the primary-facing rescue
+    strings in `guards` choose their wording off that one set.
     """
     who = f"{platform} (source={source})" if source else platform
+    reader = (
+        "A human may open this session later — an alert or the daily note can "
+        "cite its id — and that changes nothing about what to ask for here. "
+        if _guards.session_is_human_readable(source)
+        else "No human reads this session. "
+    )
     lines = [
-        f"PLATFORM: {who}. No human reads this session. The harness collects "
-        f"the turn's outcome itself with a structured finalizer after the turn "
-        f"ends, so a report, a summary or a final answer is NEVER the thing to "
-        f"ask for here — never inject 'deliver the report', and where a note "
-        f"above says 'deliver the answer', read it as the step below.",
+        f"PLATFORM: {who}. {reader}{_WORKER_NOTE_TAIL}",
         "Assert nothing about the working tree, commits, tests or the gate "
         "unless a trajectory line in front of you shows it.",
     ]
