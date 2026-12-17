@@ -111,13 +111,13 @@ constructed twice in `workers/sources/automod_regression.py` (the noise arm and 
 dev/holdout arm) and nowhere in `eval/run_eval.py`, which reaches the daemon through
 `agent_mcp/vault.py`'s `QMD_DAEMON_URL` — so the nightly baseline scores the live
 index, and what it scored with is recorded beside it. The `corpus` block its
-artifact records (`eval/run_eval.py:128`, whose `label_agreement_ceiling` import the
+artifact records (in `_corpus_provenance` at `eval/run_eval.py:128`, whose `label_agreement_ceiling` import the
 block pins) is **no longer the KG half only**: #1374 gave it a `doc` half, owned by
 `app/doc_corpus.py` — `vectors` read off the serving daemon's `/health`, `corpus_mode`
 (`pinned` when a `LLOYD_CONFIG_OVERLAY` is serving the run, `live` otherwise, derived
 never asserted), and the five identity keys `index_path` / `index_mtime` /
 `index_size_bytes` / `content_vectors` / `index_reason`, written under
-`doc_corpus.DOC_KEY` at `eval/run_eval.py:172` and answered by `doc_corpus.doc_ok` —
+`doc_corpus.DOC_KEY` in `_corpus_provenance` at `eval/run_eval.py:172` and answered by `doc_corpus.doc_ok` —
 and `eval_trend_stats.fmt_drift` refuses to read a missing vector count as zero drift:
 a baseline from before the `doc` half prints `doc_vectors unknown`, and a run whose
 fact half matches prints "corpus identical on the fact half, doc side unknown", never

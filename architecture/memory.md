@@ -74,7 +74,7 @@ pass this changed 749 candidate actions into 17.
 The `Lloyd` measurement above is now itself history, and worth keeping as the
 reason for the bound rather than deleting as out of date: that 113-second,
 15-million-comparison scan is why `_detect_contradictions_sync` refuses any
-entity holding more than `FACT_GODNODE_THRESHOLD` (50, `agent_mcp/retrieval.py:115`)
+entity holding more than `FACT_GODNODE_THRESHOLD` at `agent_mcp/retrieval.py:115` (50)
 facts at all. So the entity that produced the 32,857 false positives can no
 longer be scanned, and `plan_entity` propagates that as `refused` rather than
 as "nothing found" — the two must never read alike. It used to bite harder than
@@ -460,8 +460,8 @@ feature". Two findings say the criterion is mis-aimed rather than the code dead:
 1. **The metric is pool-composition-bound.** `_rank` (`agent_mcp/vault.py:3487`,
    nested in `_vault_recall_base` at `:3050`, over the pool `_collect` builds at
    `:3286` — all three re-pointed 2026-11-19; `_rank`'s own number was still true and
-   the other two were some 350 lines out) caps the returned fact list at `FACT_RANK_CAP_SEED=10`
-   (`agent_mcp/retrieval.py:119`; graph-expanded neighbours get their own
+   the other two were some 350 lines out) caps the returned fact list
+   at 10 (`FACT_RANK_CAP_SEED` at `agent_mcp/retrieval.py:119`; graph-expanded neighbours get their own
    `FACT_RANK_CAP_GRAPH=5`, `:120`, on the leg production does not run while
    `RECALL_EXPAND_GRAPH` is False) across *all* seed entities — the only per-entity
    guardrail is a query-token filter, and it applies only above

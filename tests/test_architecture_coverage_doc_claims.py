@@ -3227,6 +3227,24 @@ NAMED_SYMBOL_UNNAMED_FLOOR = 0
 #: population that happened to move underneath it. That distinction is the point:
 #: `test_the_fallback_anchor_ceiling_is_shown_able_to_bite` measures whatever tree it
 #: runs in, so a number carried in from a draft tree is a guess about the promoted one.
+#: #5279 is the third commit to reach for it, and it moves the population, not the
+#: number. Both readings are of the tree this commit sits in, taken with
+#: `len(unnamed_anchor_rows())`: base `afdf1612` is 191 over 23 docs (of the 37 in
+#: the corpus), this commit is 185 over 21 — `memory.md` 3 -> 1, `retrieval.md` and
+#: `testing.md` 2 -> 0 each, which is the six. Four past the bound is the whole of
+#: why the ceiling node, the report's three-number line, both slack-rung edges and
+#: the fallback-decided census were red on main with no round's diff present:
+#: `harness.md` (6 anchors) and `inner-voice.md` (5) had arrived since the 2026-11-24
+#: census, `threat-model.md` had grown to 39, and nothing had re-measured the bound in
+#: between. The clear is the re-typing this block prescribes, not a raised number: the
+#: six citations now name the definition they cite — `_corpus_provenance` in
+#: `eval/run_eval.py`, `_tests_failed` in `scripts/automod/gate.py`, and
+#: `FACT_GODNODE_THRESHOLD` and `FACT_RANK_CAP_SEED` in `agent_mcp/retrieval.py` — and
+#: the pointers to those lines live in
+#: `retrieval.md`, `testing.md` and `memory.md`, where the anchors themselves are
+#: graded. The bound stays at 187: the slack is 2, and
+#: `test_the_fallback_ceiling_slack_stays_inside_its_bounded_rung` compels a shrink
+#: only past `CEILING_SLACK_RUNG`, which is 12.
 NAMED_SYMBOL_UNNAMED_CEILING = 187
 
 

@@ -119,7 +119,8 @@ indexed from `/tmp` paths outside the fact tree, filed **#4227**. Re-measured
 indexed rows · 126,638 edges with 74,988 active · 19,977 registered entities ·
 357 aliases**, with `created_at` NULL on 0 rows and `source_doc` NULL on 4. Those
 4 are not the #4227 residue — 0 indexed rows now name a `/tmp` path, so that
-residue is gone — but one in-tree file, `Bash/Bash-tool-contract.md`: four STATED
+residue is gone — but one file in the extraction tree, under the data root at
+`_pipeline/vault-derived/facts/Bash/Bash-tool-contract.md`: four STATED
 facts an autonomy session wrote naming no document. `facts.py` requires a
 `source_doc` only when the provenance is machine-derived, so the STATED default can
 be written without one, while `kg_rebuild.py`'s `provenance_pct` gate wants 100 and
