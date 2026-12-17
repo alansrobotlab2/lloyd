@@ -7859,3 +7859,197 @@ def test_the_dependencies_section_states_an_edge_is_a_history_predicate():
                  flags=re.S)
     assert cut != section, "the ruling paragraph was not found to cut"
     assert _history_ruling_markers(cut) == [], _history_ruling_markers(cut)
+
+
+# ── #5265: a vault land in flight holds the task file it owns ────────────────
+#
+# The scheduler parses task files off the vault WORKING TREE, so a `status:` edit
+# dispatches on the next 60 s tick the instant it is written — before the
+# `automod_vault_land` review has graded it, and even when that review lands
+# `kind: unsound, blocking: true`. Measured on 2026-12-16: an autocode land wrote
+# `status: draft` -> `up_next` into `autonomy/116-constraint-conflict-visibility-
+# arms.md` at 02:20:47Z, the queue claimed row 34987 at 02:20:48.857582Z — 1.9 s
+# later, 1.9 s into a land window that stayed open until the `vault_review` row at
+# 02:30:23Z — and the 50-minute run took the shared engine for its whole length.
+# Nothing undid it: the review refused the land 9 min 35 s AFTER the dispatch.
+#
+# The hold these tests pin is at the due-scan: a task file named by a LIVE vault
+# land marker does not dispatch, and `hold_reason` says why. Two limits the pins
+# keep honest, both stated on the item: the hold covers the measured case (a
+# dispatch inside the land() window) and not the general one — a file armed by
+# `vault_write` before `land()` opens its marker, or left dirty `up_next` after a
+# refusal, has no marker and still dispatches (clause 4 pins exactly that
+# dispatching, because holding a dirty field is NOT the ask); and liveness, not
+# file existence, bounds the hold, because `clear_vault_land_marker` runs only in
+# the land's own `finally` — 5 of 5 markers on disk when #5202 was triaged were
+# dead, and an existence-keyed hold would park those tasks forever.
+
+
+def _land_marker_dir(tmp_path, monkeypatch):
+    """Isolate the vault-land marker dir, and return the module that reads it.
+
+    The scheduler reaches liveness through `scripts.automod.state.
+    live_vault_land_markers` and nothing else — the same rule the land's retry
+    refusal (`vault_land_in_progress`) and `scripts/util/vault-commit.sh`'s sweep
+    (#5202) apply, so one marker cannot read live to the dispatch hold and dead
+    to the sweep. Isolating is one rebinding: `_vault_land_dir()` resolves
+    `S.VAULT_LAND_DIR` at call time, which is how tests/test_automod_review.py
+    isolates the same dir."""
+    from scripts.automod import state as S
+    monkeypatch.setattr(S, "VAULT_LAND_DIR", tmp_path / "vault_lands")
+    return S
+
+
+def _live_pid_gone():
+    """A pid that was alive and is now definitively gone (reaped, not a zombie)."""
+    import subprocess
+    dead = subprocess.Popen([sys.executable, "-c", "pass"])
+    dead.wait()
+    return dead.pid
+
+
+def test_a_live_vault_land_marker_holds_its_task_file_from_dispatch(aut, monkeypatch,
+                                                                    tmp_path):
+    """Clause 1 — the dispatch side of the 2026-12-16 incident.
+
+    Task #1 is `up_next` on disk (the working tree, which is exactly what the
+    due-scan parses); a live marker names `autonomy/1-task1.md`, the state
+    `land()` is in while its review has not returned. `get_due_tasks` must not
+    return it while that marker is live, and must return it once the marker is
+    gone — the release is as immediate as the hold, or the fix is a new way to
+    park a task."""
+    S = _land_marker_dir(tmp_path, monkeypatch)
+    write_task(aut, 1)
+    assert [int(t["id"]) for t in aut.get_due_tasks()] == [1], (
+        "fixture bug: an unheld up_next task must be due, or the hold below "
+        "asserts nothing about what it removed")
+
+    S.write_vault_land_marker(item_id=5263, paths=["autonomy/1-task1.md"])
+    assert [int(t["id"]) for t in aut.get_due_tasks()] == [], (
+        "a land in flight owns this file and its review has not run — the tick "
+        "that raced it is the incident (queue row 34987, 1.9 s after the land)")
+
+    (S._vault_land_dir() / "item-5263.json").unlink()
+    assert [int(t["id"]) for t in aut.get_due_tasks()] == [1], (
+        "the land finished; the next tick must dispatch again")
+
+
+def test_a_vault_land_marker_that_is_not_live_does_not_hold_the_task(aut, monkeypatch,
+                                                                     tmp_path):
+    """Clause 2 — liveness, not existence, bounds the hold (#1551's question).
+
+    Two dead-marker shapes, both real on disk today: the pid is gone (a land
+    whose process died leaves its marker — `clear_vault_land_marker` runs only
+    in the land's own `finally`, and 5 of 5 markers at #5202's triage were dead,
+    the oldest ~15 days), and the pid exists but STARTED AFTER the marker's
+    stamp (pid reuse — the recycled number must not park a task forever).
+    Neither may hold, so `get_due_tasks` returns the task in every arm."""
+    import time
+    S = _land_marker_dir(tmp_path, monkeypatch)
+    write_task(aut, 1)
+
+    S.write_vault_land_marker(item_id=47, paths=["autonomy/1-task1.md"],
+                              pid=_live_pid_gone())
+    assert [int(t["id"]) for t in aut.get_due_tasks()] == [1], (
+        "a dead land's leftover marker parked a task forever — the hold is "
+        "keyed on liveness, not on the file existing")
+
+    recycled = S.vault_land_marker_path(item_id=47)
+    recycled.parent.mkdir(parents=True, exist_ok=True)
+    # The reuse shape: the marker claims a land that started an hour ago, and
+    # this pid — alive, but begun seconds ago when the test session booted —
+    # "owns" it. Started-after-the-stamp, so not live, by exactly the slack the
+    # shared rule allows (`MARKER_START_SLACK_S` = 5 s).
+    recycled.write_text(json.dumps(
+        {"pid": os.getpid(), "started_at": time.time() - 3600.0,
+         "started_iso": "1970-01-01T00:00:00Z", "item_id": 47,
+         "session_id": "", "paths": ["autonomy/1-task1.md"]}), encoding="utf-8")
+    assert S.live_vault_land_markers() == [], (
+        "fixture bug: this stamp must read not-live through the shared rule, or "
+        "the assertion below proves nothing about the recycled-pid arm")
+    assert [int(t["id"]) for t in aut.get_due_tasks()] == [1], (
+        "a recycled pid owns the file forever under an existence-or-alive rule; "
+        "the start-time comparison is what bounds it")
+
+
+def test_a_land_held_task_says_so_in_hold_reason(aut, monkeypatch, tmp_path):
+    """Clause 3 — the board's `hold` field explains the skipped tick.
+
+    The same string answers both surfaces (#870's one definition of due-ness);
+    `app/routers/autonomy.py` feeds it to Mission Control's `blocked` field and
+    `workers/fleet_watchdog.py` to its `hold` column. It has to NAME the land —
+    item or session and pid — because a bare "held" over a file whose land
+    finished an hour ago is the unattributed stall this file's alarms exist to
+    kill (#1739)."""
+    S = _land_marker_dir(tmp_path, monkeypatch)
+    path = write_task(aut, 1)
+
+    S.write_vault_land_marker(item_id=5263, paths=["autonomy/1-task1.md"])
+    task = aut._parse_task_file(path)
+    reason = aut.hold_reason(task, [task])
+    assert reason, (
+        "the dispatch was skipped but the board says nothing holds it — an "
+        "unexplained skipped tick is the #1739 failure this string exists for")
+    assert "vault land" in reason and "item 5263" in reason, (
+        f"hold_reason must name the in-flight land, said {reason!r}")
+
+    (S._vault_land_dir() / "item-5263.json").unlink()
+    assert aut.hold_reason(aut._parse_task_file(path),
+                           [aut._parse_task_file(path)]) is None, (
+        "the land is gone and the field still claims one is in flight")
+
+
+def test_the_marker_s_vault_relative_spelling_is_the_one_the_scheduler_matches(
+        aut, monkeypatch, tmp_path):
+    """The seam the two path spellings meet at, on the branch production takes.
+
+    A land marker records vault-relative paths (`write_vault_land_marker` is handed
+    `autonomy/116-...md`, not `/home/alansrobotlab/obsidian/autonomy/116-...md`),
+    while the scheduler holds an absolute `_path` — the item names this as one of the
+    two places the mechanism can silently no-op. The four tests above run under the
+    `aut` fixture, whose `AUTONOMY_DIR` is a tmp dir OUTSIDE any vault, so they can
+    only reach the fallback spelling; production takes the other branch, where
+    `AUTONOMY_DIR = vault_root() / "autonomy"` resolves INSIDE the vault and the
+    relative path comes from `relative_to`. A fallback that matched while the real
+    branch did not would pass this whole group and hold nothing on the next real
+    autonomy land — the only traffic the fix exists for (48 of the 171 ledger rows'
+    path entries name an `autonomy/` file). So: a vault, a task file inside it, a
+    marker in the land's own spelling, and no tmp path in the match."""
+    S = _land_marker_dir(tmp_path, monkeypatch)
+    vault = tmp_path / "vault"
+    (vault / "autonomy").mkdir(parents=True)
+    monkeypatch.setattr(aut, "vault_root", lambda: vault)
+    monkeypatch.setattr(aut, "AUTONOMY_DIR", vault / "autonomy")
+    path = write_task(aut, 116)
+
+    # The land's spelling, the shape `land()` hands the marker.
+    S.write_vault_land_marker(item_id=5263, paths=["autonomy/116-task116.md"])
+    held = aut._parse_task_file(path)
+    assert str(held["id"]) == "116", held
+    assert aut._task_vault_relpath(held) == "autonomy/116-task116.md", (
+        "the scheduler is not producing the marker's spelling from a real vault path, "
+        "so the hold would match nothing in production")
+    assert [int(t["id"]) for t in aut.get_due_tasks()] == [], (
+        "a land owning this file by its vault-relative path did not hold it")
+
+
+def test_a_working_tree_status_edit_no_land_owns_still_dispatches(aut, monkeypatch,
+                                                                  tmp_path):
+    """Clause 4 — no committed-state read sneaks in with the hold.
+
+    Humans and the board edit the working tree too, so the fix must not become
+    "only dispatch what git has": the marker list is read but never consulted
+    for a committedness verdict. This is also the residual the item states out
+    loud — the refused round's `status: up_next` edit sat uncommitted on
+    `autonomy/116-...md` with every marker gone, and a liveness-keyed hold
+    cannot see it. That gap gets its own ruling, not a silent widening here."""
+    _land_marker_dir(tmp_path, monkeypatch)
+    path = write_task(aut, 1, status="draft")
+    # A plain working-tree edit, the kind every human and board write makes:
+    # bytes change, nothing is committed, and no land exists.
+    path.write_text(path.read_text(encoding="utf-8").replace(
+        "status: draft", "status: up_next"), encoding="utf-8")
+    assert [int(t["id"]) for t in aut.get_due_tasks()] == [1], (
+        "a dirty working-tree edit no land owns must dispatch — the hold is "
+        "keyed on live land markers, and a committed-state read is the ask's "
+        "explicit NOT")

@@ -2776,6 +2776,98 @@ def _resolve_catch_up(task: dict, now: datetime.datetime, injected):
     return window_catch_up_row(task, now=now)
 
 
+#: What `vault_lands` holds for a caller that has NOT pre-read the marker dir:
+#: `_is_task_due` and `hold_reason` then read it themselves, so both answer the
+#: question the same way when called bare (#870's one definition of due-ness).
+#: `get_due_tasks` injects the one scan-level read it already paid for, and a
+#: test isolates the dir by rebinding `scripts.automod.state.VAULT_LAND_DIR`
+#: rather than injecting. The same shape as `_CATCH_UP_UNSET` above, for the
+#: same reason (#2552's precedent for a tick-level fact that is in no task file).
+_VAULT_LANDS_UNSET = object()
+
+#: A marker naming the whole `autonomy/` dir could claim the config file, which
+#: is not a task and must not gate anything. `_iter_task_files` skips
+#: `_config.md` by literal name; this set is that skip, spelled for the holder.
+_VAULT_LAND_TASK_EXCLUDE = frozenset({"_config.md"})
+
+
+def live_vault_land_markers() -> list[dict]:
+    """The live vault-land markers, as ONE read for a scan.
+
+    Reached through `scripts.automod.state.live_vault_land_markers` and nothing
+    else — the same liveness rule the land's own retry refusal
+    (`vault_land_in_progress`) and the commit sweep's holdings door
+    (`scripts/util/vault_land_holdings.py`, #5202) apply. A private re-spelling
+    here could drift from it, and a marker that reads live to the dispatch hold
+    but dead to the sweep (or the reverse) is exactly the #5202 disagreement in
+    a new dress. The dir is resolved INSIDE that module — `_vault_land_dir()`
+    reads `VAULT_LAND_DIR` at call time — so a test isolates the whole surface
+    by rebinding `S.VAULT_LAND_DIR`, and there is deliberately NO literal
+    marker path on this side of the seam.
+
+    Anything the read raises returns []: this door HOLDS dispatch, so a missing
+    state dir or a stripped deployment must read as the old behaviour (dispatch
+    proceeds), never as a parked fleet. That is #2245's rule as
+    `vault_land_holdings` applies it to the commit sweep — a door that fails
+    closed there strands every nightly writer; failing closed here would strand
+    every task.
+    """
+    try:
+        from scripts.automod import state as S
+        return S.live_vault_land_markers()
+    except Exception:                                        # noqa: BLE001
+        return []
+
+
+def _task_vault_relpath(task: dict) -> str:
+    """`task`'s file in the one spelling a land marker records: vault-relative.
+
+    Two shapes, one reading. Production holds the real path under the vault
+    (`AUTONOMY_DIR = vault_root() / "autonomy"`) and `relative_to` lands it in
+    exactly the spelling `land()` passed to the marker; a sandboxed scan — every
+    scheduler test monkeypatches `AUTONOMY_DIR` to a tmp dir — misses the vault,
+    and the marker's spelling is rebuilt as `<AUTONOMY_DIR.name>/<file>`, which
+    is what the real constant IS by construction, not an accident of the tmp
+    path. A failure to resolve is "" — no match, dispatch proceeds: this door
+    holds dispatch, so a miss reads as today's behaviour, never as a park.
+    A `..` inside a marker entry is NOT normalised away; no real `land()` passes
+    one, and a path that escapes the vault matches nothing here either way."""
+    raw = str(task.get("_path") or "")
+    if not raw:
+        return ""
+    p = Path(raw)
+    try:
+        return str(p.resolve().relative_to(Path(vault_root()).resolve()))
+    except (ValueError, OSError):
+        return f"{AUTONOMY_DIR.name}/{p.name}"
+
+
+def _vault_land_holder(task: dict, markers: list[dict]) -> str:
+    """Owner label of the live land whose marker names this task file, else ''.
+
+    Matching is `scripts.util.vault_land_holdings.held_paths` — exact, or the
+    task sitting UNDER a named entry, with the slash boundary that keeps
+    `autonomy-2/x` from being claimed by an `autonomy` entry — and so is the
+    owner wording (`owner_label`: `item 5263 (pid …, started …)`, or
+    `session …` for an item-less prose land). Importing both rather than
+    re-spelling them is what keeps the commit sweep and the due-scan unable to
+    disagree about which paths one marker owns (#5202's rule; #870's, in this
+    file). `markers` is the CALLER's list — this function reads nothing, so a
+    scan pays one liveness sweep (`live_vault_land_markers`) for its whole
+    task set, not one per file."""
+    rel = _task_vault_relpath(task)
+    if not rel or Path(rel).name in _VAULT_LAND_TASK_EXCLUDE:
+        return ""
+    try:
+        from scripts.util import vault_land_holdings as H
+        hits = H.held_paths([rel], Path(vault_root()), markers=markers)
+    except Exception:                                        # noqa: BLE001
+        # Same fail-open as `live_vault_land_markers`: no answer is the old
+        # behaviour, and the old behaviour is to dispatch.
+        return ""
+    return hits[0][1] if hits else ""
+
+
 # ── A period re-opened by an improved upstream (#4088) ──────────────────────
 # A chain link that REFUSES its input still records a success and still stamps
 # `last_run`, so both of this module's independent refusals — the elapsed gate on
@@ -3005,7 +3097,8 @@ def _upstream_task(task: dict, all_tasks: list[dict]) -> Optional[dict]:
 def _chain_block_above(task: dict, all_tasks: list[dict], *,
                        now: datetime.datetime,
                        _seen: frozenset = frozenset(),
-                       pass_catch_up=_CATCH_UP_UNSET) -> Optional[dict]:
+                       pass_catch_up=_CATCH_UP_UNSET,
+                       pass_vault_lands=_VAULT_LANDS_UNSET) -> Optional[dict]:
     """The link directly above `task` that is in the way THIS pass, or None. (#4299)
 
     WHY A PREDICATE AND NOT `not _is_task_due(upstream)`. That one-liner is the
@@ -3031,7 +3124,8 @@ def _chain_block_above(task: dict, all_tasks: list[dict], *,
     downstream already reads through its own gate. `_chain_probe=True` therefore skips
     the dependency gate and the pass-level veto, and every other veto (the run-record
     backstop, `paused`/`draft`, `in_progress`, the cooldown, the window, no-frequency,
-    the catch-up ledger, the retry cooldown, the preferred hours) keeps its veto: an
+    the catch-up ledger, the retry cooldown, the preferred hours, the vault-land hold
+    #5265) keeps its veto: an
     upstream that would not run this pass whatever the chain did is not a chain in
     flight, and holding a dependent for it would be a hold with no run to wait for.
 
@@ -3061,7 +3155,8 @@ def _chain_block_above(task: dict, all_tasks: list[dict], *,
     if not tid or tid in _seen:
         return None
     if not _is_task_due(task, all_tasks, now=now, _seen=_seen | {tid},
-                        window_catch_up=pass_catch_up, _chain_probe=True):
+                        window_catch_up=pass_catch_up, _chain_probe=True,
+                        vault_lands=pass_vault_lands):
         return None
     gdep = _upstream_task(task, all_tasks)
     if gdep is None:
@@ -3076,10 +3171,12 @@ def _chain_block_above(task: dict, all_tasks: list[dict], *,
     if str(gdep.get("status", "")).strip() == "in_progress":
         return gdep
     if _is_task_due(gdep, all_tasks, now=now, _seen=_seen | {tid},
-                    window_catch_up=pass_catch_up):
+                    window_catch_up=pass_catch_up,
+                    vault_lands=pass_vault_lands):
         return gdep
     if _chain_block_above(gdep, all_tasks, now=now, _seen=_seen | {tid},
-                          pass_catch_up=pass_catch_up) is not None:
+                          pass_catch_up=pass_catch_up,
+                          pass_vault_lands=pass_vault_lands) is not None:
         return gdep
     return None
 
@@ -3087,7 +3184,8 @@ def _chain_block_above(task: dict, all_tasks: list[dict], *,
 def _upstream_starting_now(task: dict, all_tasks: list[dict], *,
                            now: datetime.datetime,
                            _seen: frozenset = frozenset(),
-                           pass_catch_up=_CATCH_UP_UNSET) -> bool:
+                           pass_catch_up=_CATCH_UP_UNSET,
+                           pass_vault_lands=_VAULT_LANDS_UNSET) -> bool:
     """Is the upstream this dependent would forward past being dispatched right now,
     or held this pass by a run higher in the same chain?
 
@@ -3205,7 +3303,8 @@ def _upstream_starting_now(task: dict, all_tasks: list[dict], *,
     if not _dependency_bypassed(task, dep_task, dep_last_run, now):
         return False
     if _is_task_due(dep_task, all_tasks, now=now, _seen=_seen | {tid},
-                    window_catch_up=pass_catch_up):
+                    window_catch_up=pass_catch_up,
+                    vault_lands=pass_vault_lands):
         return True
     # #4299: the upstream is not starting, but it is DUE-BUT-HELD because a link
     # higher in this same chain is in flight or starting. Serialising only the direct
@@ -3218,12 +3317,14 @@ def _upstream_starting_now(task: dict, all_tasks: list[dict], *,
     # the leak is one hop up it. `git log -S'_upstream_starting_now'` answered exactly
     # one commit (06ce51cf) before this one.
     return _chain_block_above(dep_task, all_tasks, now=now, _seen=_seen | {tid},
-                              pass_catch_up=pass_catch_up) is not None
+                              pass_catch_up=pass_catch_up,
+                              pass_vault_lands=pass_vault_lands) is not None
 
 
 def _is_task_due(task: dict, all_tasks: list[dict], *,
                  now: Optional[datetime.datetime] = None,
                  window_catch_up=_CATCH_UP_UNSET,
+                 vault_lands=_VAULT_LANDS_UNSET,
                  _seen: frozenset = frozenset(),
                  _chain_probe: bool = False) -> bool:
     # `all_tasks` is the dependency resolution set, not the dispatch candidates
@@ -3263,6 +3364,31 @@ def _is_task_due(task: dict, all_tasks: list[dict], *,
     # task could be enqueued while a copy of it was still running; `failed` is in
     # the runnable set purely so dependency lookups can see it.
     if str(task.get("status", "")).strip() != "up_next":
+        return False
+    # #5265: a vault land in flight owns THIS file — hold the dispatch until its
+    # review has graded the bytes the scan is reading. The due-scan parses the
+    # vault WORKING TREE, so a `status:` edit dispatches on the next 60 s tick
+    # the instant it is written: on 2026-12-16 an autocode land wrote `up_next`
+    # into autonomy/116-constraint-conflict-visibility-arms.md at 02:20:47Z and
+    # the queue claimed row 34987 at 02:20:48.857582Z — 1.9 s into a land window
+    # still open when the review landed `kind: unsound, blocking: true` at
+    # 02:30:23Z, by which time the 50-minute run had long since taken the shared
+    # engine. `hold_reason` asks the SAME helper at the SAME position (#870: one
+    # definition of due-ness, and the board's `blocked` field says why the tick
+    # was held). Liveness, not marker existence, bounds the hold —
+    # `clear_vault_land_marker` runs only in the land's own `finally`, so dead
+    # markers are the common case (5 of 5 at #5202's triage) and an
+    # existence-keyed hold would park a task forever. This is NOT a
+    # committed-state read: a working-tree edit no land owns still dispatches,
+    # and the residual the item states out loud — a `vault_write` that has not
+    # opened its marker yet, or a refused round's dirty `up_next` — is visible
+    # to no liveness-keyed hold and gets its own ruling. Kept live for a
+    # `_chain_probe` too, unlike the two chain vetoes this call skips: an
+    # upstream whose file the review has not graded is not "starting this pass"
+    # either, and describing it as one would be #1739's hold over nothing.
+    lands = (vault_lands if vault_lands is not _VAULT_LANDS_UNSET
+             else live_vault_land_markers())
+    if _vault_land_holder(task, lands):
         return False
     interval = _frequency_interval_seconds(task)
     if interval is None:
@@ -3366,7 +3492,8 @@ def _is_task_due(task: dict, all_tasks: list[dict], *,
     # of. `_seen` is threaded so a `depends_on` cycle terminates.
     if not _chain_probe and _upstream_starting_now(task, all_tasks, now=now,
                                                    _seen=_seen,
-                                                   pass_catch_up=window_catch_up):
+                                                   pass_catch_up=window_catch_up,
+                                                   pass_vault_lands=vault_lands):
         return False
     return True
 
@@ -3417,7 +3544,8 @@ def parked_declaration(task: dict) -> str:
 
 def hold_reason(task: dict, all_tasks: list[dict], *,
                 now: Optional[datetime.datetime] = None,
-                window_catch_up=_CATCH_UP_UNSET) -> Optional[str]:
+                window_catch_up=_CATCH_UP_UNSET,
+                vault_lands=_VAULT_LANDS_UNSET) -> Optional[str]:
     """Why this task will not dispatch right now, or None if nothing holds it.
 
     Mirrors `autonomy._is_task_due`'s gates in its order and calls the very
@@ -3449,6 +3577,17 @@ def hold_reason(task: dict, all_tasks: list[dict], *,
     status = str(task.get("status") or "").strip()
     if status != "up_next":
         return status or "no status"
+    # #5265: the SAME predicate at the SAME position as `_is_task_due` (#870: one
+    # definition of due-ness, or the board paints runnable what the scheduler is
+    # refusing). The board's `blocked` field (app/routers/autonomy.py) and the
+    # watchdog's `hold` column must say WHY the tick was skipped — a skipped
+    # tick with no sentence is how the 2026-12-16 incident would repeat
+    # invisibly, which is the #1739 rule (a stall description pointing at nothing
+    # is worth nothing).
+    lands = (vault_lands if vault_lands is not _VAULT_LANDS_UNSET
+             else live_vault_land_markers())
+    if (owner := _vault_land_holder(task, lands)):
+        return f"vault land in flight for {owner}"
     if _frequency_interval_seconds(task) is None:
         return "no frequency"
     if now is None:
@@ -3527,7 +3666,8 @@ def hold_reason(task: dict, all_tasks: list[dict], *,
     # nothing of. #42's file said `last_run: 2026-11-12` at 03:58:40Z, three days
     # stale, which is exactly the state that reaches this line.
     if _upstream_starting_now(task, all_tasks, now=now,
-                              pass_catch_up=window_catch_up):
+                              pass_catch_up=window_catch_up,
+                              pass_vault_lands=vault_lands):
         # Two sentences answer one True, and which is true is decided in the SAME order
         # `_upstream_starting_now` asks its arms: the direct one first. Asked in any
         # other order this function would print #4299's chain sentence about the
@@ -3539,9 +3679,11 @@ def hold_reason(task: dict, all_tasks: list[dict], *,
         held = _upstream_task(task, all_tasks)
         if (held is not None
                 and not _is_task_due(held, all_tasks, now=now,
-                                     window_catch_up=window_catch_up)):
+                                     window_catch_up=window_catch_up,
+                                     vault_lands=vault_lands)):
             blocker = _chain_block_above(held, all_tasks, now=now,
-                                         pass_catch_up=window_catch_up)
+                                         pass_catch_up=window_catch_up,
+                                         pass_vault_lands=vault_lands)
             if blocker is not None:
                 return _chain_held_hold(task, blocker)
         return _same_pass_hold(task)
@@ -3578,10 +3720,19 @@ def get_due_tasks(*, now: Optional[datetime.datetime] = None) -> list[dict]:
     # age bound in `window_catch_up_row` are applied there, not here — so a task
     # whose catch-up ran gets None and stays inside its window.
     rows = window_loss_rows()
+    # ONE live-marker sweep for the whole scan, injected exactly as the loss
+    # ledger above is (the #2552 read-once-and-inject pattern): each marker
+    # costs a pid-alive plus start-time read, and the bare call inside
+    # `_is_task_due` would pay that once per task file instead of once per
+    # tick. An empty list is the fail-open answer — no land in flight — which
+    # is today's behaviour, never a parked fleet (#2245's rule as
+    # `vault_land_holdings` applies it to the commit sweep).
+    lands = live_vault_land_markers()
     due = [t for t in _all_runnable_tasks(resolution)
            if _is_task_due(t, resolution, now=now,
                            window_catch_up=window_catch_up_row(
-                               t, now=now, rows=rows))]
+                               t, now=now, rows=rows),
+                           vault_lands=lands)]
     due.sort(key=_priority_key)
     return due
 
