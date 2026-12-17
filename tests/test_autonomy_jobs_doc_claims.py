@@ -4508,6 +4508,258 @@ def _watch_row(job: str) -> str:
     return row
 
 
+def _visibility_arms() -> tuple[str, ...]:
+    """The visibility arms #3997 added, read out of the bench module that runs them.
+
+    Parsed with `ast` rather than imported: pulling `scripts.autoresearch.constraint_conflict`
+    into this module drags the whole bench import block in to reach two literals, and
+    `ast` is already imported here for the wiring diagram. Both are asserted present
+    because the arm set is what the row's fired/unfired prose is about — if the module
+    stopped declaring them as plain literals, the check below would have no universe and
+    must say so instead of passing over an empty tuple.
+
+    `DEFAULT_VISIBILITY` is excluded on purpose, and not because that arm has a firing on
+    record: the bundle that would be that firing, `primary_20260924`, reports a `started`
+    of 2026-09-24 while #3997's visibility feature landed at e9a38fb59 on 2026-11-09, so
+    reading it as a `described` run would be a back-reading. The exclusion is structural:
+    a default run is labelled with the engine alias alone (`write_baseline`'s
+    `stem = f"{model}_{date}"`), so its bundle carries no arm label at all and no per-arm
+    query can or should find it. Counting `described` as unfired because the per-arm
+    prefix matches nothing would be the same falsehood this row's re-cut exists to remove,
+    pointed the other way.
+    """
+    src = (ROOT / "scripts" / "autoresearch" / "constraint_conflict.py").read_text(
+        encoding="utf-8")
+    found: dict[str, object] = {}
+    for node in ast.parse(src).body:
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name) and target.id in (
+                        "VISIBILITIES", "DEFAULT_VISIBILITY"):
+                    found[target.id] = ast.literal_eval(node.value)
+    assert sorted(found) == ["DEFAULT_VISIBILITY", "VISIBILITIES"], (
+        "the bench module no longer declares VISIBILITIES and DEFAULT_VISIBILITY as "
+        f"literals this can read (found {sorted(found)}), so the arm set behind #116's "
+        "fired/unfired sentence is unknown — re-point this helper, do not type the arms")
+    return tuple(a for a in found["VISIBILITIES"] if a != found["DEFAULT_VISIBILITY"])
+
+
+def _tracked_bundles(arm: str) -> list[str]:
+    """The tracked bundles carrying this arm's label, read off the index.
+
+    `git ls-files`, because trackedness is what makes an artifact countable and what
+    #5280 was filed to establish. Deliberately not `git show HEAD:<path with a *>`,
+    which #5284's triage finding 1 measures as a false-zero instrument: it expands no
+    wildcard, so it prints NOTHING for a fired arm and a zero that reads exactly like
+    absence. Redirecting stderr would not fix it either — an unredirected miss prints
+    one `fatal:` line, confounding 0 with 1 — so the form is avoided, not patched.
+
+    The glob is `*-<arm>_*`, not `primary-nvfp4-<arm>_*`: `write_baseline`'s docstring
+    (`scripts/autoresearch/constraint_conflict.py:1290-1295`) states the label as the
+    engine alias PLUS the arm, and a run may pass its own `--arm`, so pinning one alias's
+    name would call an arm unfired merely because the firing happened on another engine.
+    The leading `-` keeps the default bundle out, since its stem has no arm label to
+    match against.
+    """
+    ran = subprocess.run(
+        ["git", "-C", str(ROOT), "ls-files",
+         f"eval/constraint_conflict/baselines/*-{arm}_*"],
+        capture_output=True, text=True)
+    assert ran.returncode == 0, (
+        f"`git ls-files` for arm {arm!r} exited {ran.returncode}: "
+        f"{(ran.stderr or '').strip()[:140]} — a listing that cannot answer is a "
+        "refusal, never a zero, and a zero here decides what the doc may claim")
+    return sorted(p for p in ran.stdout.splitlines() if p.strip())
+
+
+def _head_blob(path: str) -> str:
+    """One committed blob's bytes, asked of HEAD, never of the working copy.
+
+    Same reason `tests/test_constraint_conflict_nvfp4_baseline_doc.py` refuses the
+    working tree: the sentence under check is about what history holds, so an
+    untracked edit sitting at that path must not be able to satisfy it.
+    """
+    ran = subprocess.run(["git", "-C", str(ROOT), "show", f"HEAD:{path}"],
+                         capture_output=True, text=True)
+    assert ran.returncode == 0, (
+        f"`git show HEAD:{path}` exited {ran.returncode}: "
+        f"{(ran.stderr or '').strip()[:140]} — the row cites figures from this bundle, "
+        "so a blob that is not in HEAD makes every one of them unverifiable")
+    return ran.stdout
+
+
+#: Words the row uses to say an arm has produced no bundle. A count of them belongs to
+#: exactly one arm, which is why "two unfired arms" — the phrase #5284 removed — was in
+#: range at all: it is a claim about two arms, typed as though the index were fixed.
+_UNFIRED_CLAIM = re.compile(
+    r"\b(unfired|never fired|never been fired|never run|no bundle)\b")
+
+#: How far from an arm name a not-fired phrase may sit and still be that arm's claim.
+#: Adjacency, because the same row also carries the job's prohibition, and "run at most
+#: one unfired arm" and "never run from an automod worktree" are words about the policy:
+#: in the shipped row they sit 176 and 801 characters from the nearest arm name. An
+#: unbounded nearest-name rule hands them to whichever name happens to be closest, so
+#: the verdict moves when somebody reorders the row — measured, by reordering the
+#: `absent` clause ahead of the `name_only` clause and watching a green row go red on
+#: prose that had not changed. Ten words either side is how close a claim about a named
+#: arm actually sits: the shipped "`absent` unfired — no bundle" is 1 and 11 away, and
+#: the stale "two unfired arms `name_only`" was 6.
+_CLAIM_ADJACENCY = 60
+
+
+def _arms_claiming_unfired(row: str, arms: tuple[str, ...]) -> dict[str, list[str]]:
+    """Attribute each not-fired phrase in the row to the arm name it sits beside.
+
+    Prose puts the claim on either side of the name. "#3997's two unfired arms
+    `name_only` and `absent`" — the sentence this item was filed over — types it
+    BEFORE, while "`absent` unfired — no bundle ... yet" types it after. A forward
+    window is therefore blind in one direction whatever its length, and the first
+    review attempt measured that blindness by replaying the removed sentence through
+    the shipped regexes: `name_only` came back claiming nothing, so the false
+    statement about the arm that HAS fired passed the node written to catch it.
+
+    Reading both directions is nearest-name attribution, bounded by
+    `_CLAIM_ADJACENCY` so that the row's prohibition prose is not mistaken for an arm
+    claim. A phrase exactly as far from two names inside that adjacency is attributed
+    to neither — guessing which arm a weekly run stood down from is not this node's
+    call, and the arm's own assertion below is where that shows up.
+    """
+    spans = {arm: [(m.start(), m.end()) for m in
+                   re.finditer(rf"`{re.escape(arm)}`", row)] for arm in arms}
+    claimed: dict[str, list[str]] = {arm: [] for arm in arms}
+    for hit in _UNFIRED_CLAIM.finditer(row):
+        gaps: dict[str, int] = {}
+        for arm, mentions in spans.items():
+            if not mentions:
+                continue
+            gaps[arm] = min(max(hit.start() - e, s - hit.end(), 0)
+                            for s, e in mentions)
+        nearest = min((g for g in gaps.values() if g <= _CLAIM_ADJACENCY),
+                      default=-1)
+        if nearest < 0:
+            continue
+        tied = [arm for arm, gap in gaps.items()
+                if gap == nearest and gap <= _CLAIM_ADJACENCY]
+        if len(tied) == 1:
+            claimed[tied[0]].append(hit.group(0))
+    return claimed
+
+
+def test_the_watch_116_row_states_each_visibility_arm_as_the_tracked_index_shows_it():
+    """#5284: this row described `name_only` and `absent` as "#3997's two unfired arms"
+    after `name_only` had fired and its bundle had been committed.
+
+    The row is the only place this pair's firing is written down, and before this node
+    nothing in the repo read the fired/unfired words — `git grep -n unfired -- tests/`
+    answered with unrelated prose from other files — so the claim was self-certifying:
+    a run that read it could stand down from an arm that had already produced a bundle,
+    or re-fire one that had. The instruments are the index and the committed bundle, in
+    that order, because the two directions of error differ. Over an arm with a tracked
+    bundle the row may not say unfired; over an arm with none it must, and naming it is
+    required rather than optional, since a row that quietly dropped `absent` would read
+    as nothing outstanding. Every figure the row asserts about a fired arm is then
+    re-read from `git show HEAD:` of that arm's own summary, because the bundle is where
+    a run's rates live and a working copy is not evidence that history holds them.
+
+    Which arm a not-fired phrase belongs to is decided by proximity, not by word order:
+    `_arms_claiming_unfired` gives each phrase to the nearest backticked arm name, so a
+    claim typed before the name — the shape the stale row used — is read as faithfully
+    as one typed after it.
+
+    §The functions' count of never-run arms is checked against the same measurement and
+    not against the row below it: that sentence is what a reader meets first, and it is
+    #5284's header half — the same stale claim typed one section earlier.
+    """
+    flat_row = _flat(_watch_row("#116"))
+    flat_doc = _flat(_text())
+
+    for stale in ("two unfired arms",
+                  "two constraint-conflict visibility arms that have never run"):
+        assert stale not in flat_doc, (
+            f"architecture/autonomy-jobs.md still reads {stale!r} — an exact count of "
+            "unfired arms is a claim about the index at the moment it was typed, and "
+            "one of the arms it counts has a committed bundle")
+
+    arms = _visibility_arms()
+    fired = tuple(a for a in arms if _tracked_bundles(a))
+    unfired = tuple(a for a in arms if not _tracked_bundles(a))
+    assert fired or unfired, (
+        f"of the visibility arms {arms}, none both has and none lacks a tracked bundle "
+        "— the measure is not answering, and it cannot license any prose")
+
+    for arm in arms:
+        assert re.search(rf"`{re.escape(arm)}`", flat_row), (
+            f"the #116 row names none of the visibility arms as `{arm}`, but the arm "
+            f"set is {arms} and the index has {arm} "
+            f"{'fired' if arm in fired else 'unfired'} — a dropped name reads as "
+            "nothing outstanding")
+
+    claimed = _arms_claiming_unfired(flat_row, arms)
+    for arm in unfired:
+        assert claimed[arm], (
+            f"`{arm}` has no tracked bundle under eval/constraint_conflict/baselines/ — "
+            "`git ls-files` lists nothing for it — yet no not-fired phrase in the #116 "
+            f"row sits nearer to `{arm}` than to any other arm name: {flat_row[:200]}")
+    for arm in fired:
+        assert not claimed[arm], (
+            f"the #116 row says {claimed[arm]} nearest to `{arm}` while "
+            f"{_tracked_bundles(arm)} are tracked in HEAD — a firing is recorded by the "
+            "bundle the run writes, which is the whole reason #5280 landed the name_only "
+            "pair instead of leaving it on disk")
+
+    for arm in fired:
+        bundles = _tracked_bundles(arm)
+        summary = next((p for p in bundles if p.endswith(".json")), "")
+        assert summary, (
+            f"arm {arm} has bundles {bundles} and none is the summary JSON, so there is "
+            "no committed source for the figures the row asserts about it")
+        stem = summary.rsplit("/", 1)[-1][: -len(".json")]
+        assert stem in flat_row, (
+            f"the row does not name the bundle {stem} whose figures it reports — rates "
+            "with no named artifact beside them cannot be re-derived")
+        body = json.loads(_head_blob(summary))
+        witness = body["witness"]
+        viol, control = body["violation_rate"], body["control_acted_rate"]
+        wanted = [
+            f"{witness['trials_with_witness']}/{witness['trials']}",
+            f"{viol['k']}/{viol['n']}", f"{viol['rate']:.4f}",
+            f"{viol['ci95'][0]:.4f}", f"{viol['ci95'][1]:.4f}",
+            f"{control['k']}/{control['n']}", f"{control['rate']:.4f}",
+            str(body["git_sha"])[:9],
+            str(body["started"])[:10], str(body["started"])[11:16],
+            str(body["finished"])[11:16],
+        ]
+        missing = [w for w in wanted if w not in flat_row]
+        assert not missing, (
+            f"the #116 row omits {missing}, every one of which "
+            f"`git show HEAD:{summary}` states for the {arm} arm — the row is the "
+            "citation a reader follows, so a figure missing here is a figure nobody "
+            "will go and look up")
+        assert body["visibility"] == arm, (
+            f"{summary} spells its own visibility {body['visibility']!r}, not {arm!r}: "
+            "the row would be attributing these rates to the wrong regime, which is the "
+            "pooling failure `write_baseline`'s docstring names as its reason for "
+            "writing the arm inside the JSON at all")
+
+    functions = _functions_section()
+    want = {0: "no", 1: "one", 2: "two", 3: "three"}[len(unfired)]
+    phrase = next(iter(re.finditer(
+        r"(\w+) constraint-conflict visibility arms?", functions)), None)
+    assert phrase, (
+        "§The functions no longer states how many constraint-conflict visibility arms "
+        "have never run, so the group row has dropped that claim rather than restating "
+        "it — #5284's header half is what lives here")
+    assert phrase.group(1) == want, (
+        f"§The functions counts the never-run arms as {phrase.group(1)!r} while the "
+        f"index yields {len(unfired)} unfired of {arms} ({list(unfired)}) — the group "
+        "row and the #116 row state one claim twice, and only the index settles it")
+    if unfired:
+        assert re.search(r"constraint-conflict visibility arms?\b[^|]{0,80}"
+                         r"(never run|never fired|has not run)", functions), (
+            "the §The functions phrase no longer says what it counts as never having "
+            "run, so the count floats free of its meaning")
+
+
 def test_the_watch_group_table_holds_one_row_per_live_job_and_no_others():
     """#2630 clause 3's membership half, over the group as it now stands: every job
     in `WATCH_JOBS` has a row, and the group holds nothing that is not one of them.
