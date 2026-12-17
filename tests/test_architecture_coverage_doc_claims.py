@@ -13256,6 +13256,176 @@ def _count_hub_rows(entity_dir: Path) -> dict:
             "scanned": total - sum(skipped.values())}
 
 
+def test_the_planner_docstring_partitions_the_hub_as_section_2_does():
+    """#5272 clause 3: the code copy of the QMD measurement partitions it the way the
+    page's sentence does — same category names, same row counts, same file count, same
+    stamp.
+
+    The 2026-12-17 red went through BOTH copies of one measurement — §2's denominator
+    sentence and the `_rescan_by_category` docstring in `agent_mcp/fact_improvement.py`,
+    which both carried `state` (851) and `event` (764) under one 2026-12-06 stamp — and
+    the gate read only the page's half of the partition. The two copies ARE compared, by
+    `test_memory_doc_reads_a_hub_scan_as_a_fraction_of_its_facts` through
+    `_figures_agree`, which parses the `N of M facts` pair and deliberately nothing else,
+    while `_hub_named_skips` is windowed on the page body alone. So a fixer who
+    re-measured §2 to `state` (958) and `event` (826) and left the docstring naming 851
+    and 764 — or who added a third over-bound category to one copy and not the other —
+    reddened no node at all: two documents publishing one measurement, and the only
+    reader of both is partition-blind. That is #4916 clause 5's gap reproduced one
+    surface over, which is what #5272's triage recorded as "the fix can drift again
+    silently".
+
+    Every figure #5272 says moves together is compared here: the category names, each
+    name's row count, the file count printed beside the denominator, the stamp, and the
+    parts-plus-numerator identity inside the code copy's own text. No fact store is
+    read, so this sits on the hard rung and reddens the round that corrects one copy and
+    not the other; what each count is worth against `QMD`'s rows stays
+    `test_memory_doc_hub_fraction_matches_the_live_fact_store`'s, on `live_vault`.
+    """
+    page = _memory_section_2()
+    page_fig = _hub_coverage(page)
+    page_parts = _hub_named_skips(page, page_fig)
+    page_total = _HUB_TOTAL_RE.search(page)
+    assert page_total, (
+        "§2 states its figure with no `N facts over M files` whole beside it, so there "
+        "is no file count here to compare the planner's against")
+
+    fi_src = (ROOT / "agent_mcp" / "fact_improvement.py").read_text(
+        encoding="utf-8", errors="replace")
+    planner_figs = _hub_figures(fi_src)
+    assert len(planner_figs) == 1, (
+        f"`fact_improvement.py` states {len(planner_figs)} figures shaped `N of M "
+        f"facts … P% of the entity` ({[f['span'] for f in planner_figs]}); its planner "
+        "docstring is the second copy of §2's hub measurement and has to carry exactly "
+        "one")
+    planner_fig = planner_figs[0]
+
+    # The docstring's own PARAGRAPH, not a character window back from the figure: the
+    # same docstring also measures the `Alan` hub two paragraphs up and names
+    # `preference` (207) and `state` (183) there, and a window wide enough to reach
+    # QMD's denominator would sweep those pairs in and read a second, foreign `state`
+    # size into QMD's partition. A blank line is the paragraph's boundary, as it is on
+    # the page (`_memory_section_2_passages`).
+    lines = fi_src.splitlines(keepends=True)
+    ends, acc = [], 0
+    for ln in lines:
+        acc += len(ln)
+        ends.append(acc)
+    fig_line = next(i for i, end in enumerate(ends) if end > planner_fig["start"])
+    top = fig_line
+    while top > 0 and lines[top - 1].strip():
+        top -= 1
+    bottom = fig_line
+    while bottom < len(lines) and lines[bottom].strip():
+        bottom += 1
+    para_start = ends[top - 1] if top else 0
+    paragraph = fi_src[para_start:ends[bottom - 1]]
+    planner_at = planner_fig["start"] - para_start
+
+    def partition_of(text: str) -> dict[str, int]:
+        """The ``category` (rows)` pairs a copy names between its stated whole and its
+        figure.
+
+        One rule, applied to a paragraph of this module's docstring and (through
+        `_hub_named_skips`, which reads the same two regexes) to §2's sentence — the
+        two copies must not be partitioned by two extractors that happen to agree
+        today. Offsets are re-derived from the text it is handed, so a mutation below
+        cannot silently shift the window and extract nothing.
+        """
+        whole = _HUB_TOTAL_RE.search(text)
+        figs = _hub_figures(text)
+        assert whole and len(figs) == 1, (
+            "a copy of the hub measurement states either no `N facts over M files` "
+            f"whole or not exactly one figure ({[f['span'] for f in figs]}), so there "
+            "is no window that is its partition")
+        assert whole.start() < figs[0]["start"], (
+            "the denominator statement sits after the coverage figure, so the "
+            "`category` (rows) pairs read between them belong to some other measurement")
+        return {m.group("cat"): int(m.group("rows").replace(",", ""))
+                for m in _HUB_SKIPPED_CATEGORY_RE.finditer(
+                    text[whole.start():figs[0]["start"]])}
+
+    planner_total = _HUB_TOTAL_RE.search(paragraph)
+    assert planner_total, (
+        f"the planner docstring prints the figure {planner_fig['span']!r} with no "
+        "`N facts over M files` whole before it, so its partition names parts of a "
+        "denominator the copy never states")
+    planner_parts = partition_of(paragraph)
+    assert planner_parts, (
+        "the planner docstring states its denominator and then names no over-bound "
+        f"category, so it publishes {planner_fig['span']!r} without saying which "
+        f"categories its own scan refused; §2 names {sorted(page_parts)}")
+
+    # ── the comparison itself, one clause per figure #5272 says moves together ──
+    assert _figures_agree(page, fi_src), (
+        f"§2 prints {page_fig['num']} of {page_fig['den']} and the planner docstring "
+        f"prints {planner_fig['num']} of {planner_fig['den']} — clause 2's pair, "
+        "restated here through the same predicate so this node cannot go green while "
+        "the copies disagree on the fraction")
+    assert planner_parts == page_parts, (
+        f"the planner docstring names its over-bound categories as {planner_parts} "
+        f"while §2 names {page_parts}: two documents, one QMD measurement, partitioned "
+        "differently — the drift clause 3 exists to catch")
+    assert (sum(planner_parts.values()) + planner_fig["num"] == planner_fig["den"]), (
+        f"the docstring's named sizes plus its numerator sum to "
+        f"{sum(planner_parts.values()) + planner_fig['num']} against the whole it "
+        f"prints ({planner_fig['den']}) — #4916 clause 5's identity, applied to the "
+        "copy this node exists to grade")
+    assert int(planner_total.group("total").replace(",", "")) == planner_fig["den"], (
+        f"the docstring says {planner_total.group('total')} facts in the whole and then "
+        f"reads its coverage off {planner_fig['den']} — the two ends of one sentence "
+        "contradicting each other, #3007's class, in the code copy")
+    assert planner_total.group("files") == page_total.group("files"), (
+        f"§2 prints {page_total.group('files')} files in QMD's fact directory and the "
+        f"planner docstring prints {planner_total.group('files')} — one directory, two "
+        "file counts, and neither node that reads both notices")
+
+    planner_stamp = _HUB_STAMP_RE.search(paragraph[:planner_at])
+    assert planner_stamp, (
+        f"the docstring's figure {planner_fig['span']!r} carries no `re-measured <ISO "
+        "date>` before it, so the code publishes a corpus measurement that cannot be "
+        "aged — §2's figure is stamped for exactly this reason and the copy was not")
+    assert planner_stamp.group("stamp") == page_fig["stamp"], (
+        f"the docstring's partition is dated {planner_stamp.group('stamp')} and §2's is "
+        f"dated {page_fig['stamp']}: one re-count, two dates, which is how a page can "
+        "look freshly measured beside a docstring that was not")
+
+    # Can this node fail? Four mutations, each written into the CODE copy's text (the
+    # page is the reference here), and each must break the equality above. The category
+    # and its size are taken from the extracted partition rather than typed in, so the
+    # mutation cannot silently write nothing the next time a re-count moves a number —
+    # the assert on the replacement happening is what says so out loud.
+    cat = sorted(planner_parts)[0]
+    rows = planner_parts[cat]
+    sized = paragraph.replace(f"`{cat}` ({rows:,})", f"`{cat}` ({rows - 1:,})")
+    assert sized != paragraph, (
+        f"the mutation wrote nothing: the docstring does not print `{cat}` as "
+        f"({rows:,}), so a stale size could go ungraded")
+    assert partition_of(sized) != page_parts, (
+        "a one-row size drift between the two copies still reads as agreement")
+
+    renamed = paragraph.replace(f"`{cat}` (", "`zulu-category` (")
+    assert renamed != paragraph
+    assert partition_of(renamed) != page_parts, (
+        "naming a category the page does not name still reads as agreement, so the "
+        "comparison is checking sizes only")
+
+    files = paragraph.replace(f"over {planner_total.group('files')} files",
+                              f"over {int(planner_total.group('files')) + 1} files")
+    assert files != paragraph
+    assert _HUB_TOTAL_RE.search(files).group("files") != page_total.group("files"), (
+        "the file counts still agree after this file moved the docstring's by one")
+
+    stamped = paragraph.replace(f"re-measured {planner_stamp.group('stamp')}",
+                                f"re-measured {_HUB_STAMP_FLOOR}")
+    assert stamped != paragraph
+    stamped_before = _HUB_STAMP_RE.findall(
+        stamped[:_hub_figures(stamped)[0]["start"]])
+    assert stamped_before[-1] != page_fig["stamp"], (
+        "the stamps still agree after this file moved the docstring's to a different "
+        "day, so the date comparison was matching prose")
+
+
 @pytest.mark.live_vault
 def test_memory_doc_hub_fraction_matches_the_live_fact_store():
     """#4260 clause 2: the figure §2 prints is the store's, re-measured on the run.

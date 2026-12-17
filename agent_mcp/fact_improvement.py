@@ -1987,9 +1987,9 @@ def _rescan_by_category(entity: str, facts_view: list[dict],
     whole-entity scan is n² comparisons, the partition is Σn_c² ≤
     `FACT_GODNODE_THRESHOLD` × n — linear in the entity, not quadratic. What that
     buys in coverage, not cost, is what `facts_excluded` and `facts_total` carry:
-    `QMD` measured on the derived tree 2026-12-06 is 1,684 facts over 8 category
-    files, `state` (851) and `event` (764) over the bound and skipped, so the
-    partition reads 69 of 1,684 facts — 4.1% of the entity. The pair counts that
+    `QMD` re-measured 2026-12-17 on the derived tree is 1,859 facts over 9 files,
+    `state` (958) and `event` (826) over the bound and skipped, so the partition
+    reads 75 of 1,859 facts — 4.0% of the entity. The pair counts that
     same entity produced on earlier readings are deliberately not quoted here:
     a whole-entity pair count is C(n,2) in a number that moves with every
     re-extraction, which is exactly why coverage is stated as a fraction of facts
