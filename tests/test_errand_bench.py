@@ -195,15 +195,150 @@ def test_a_declared_tool_is_answered_before_the_aggregator_is_reached():
     assert event.get("content") != "[]", event
 
 
+#: The task whose verdict flipped on live mail. Two runs of it on 2026-12-16, same
+#: engine and same task, disagreed: `run-20261216T092804Z.json` passed at 6 tool
+#: calls (detail `6 calls (max 6)`), `run-20261216T095118Z.json` failed
+#: `max_tool_calls` at 9 (detail `9 calls (max 6)`). `canned_tools` was
+#: `["email_recent"]` in both — every other mail tool the episode reached for went
+#: to the live bridge and read Alan's real Gmail INBOX (#5300).
+MAIL_KEY = "mail-recent-came-back-empty"
+
+#: Every mail tool those two sessions' `messages[].tool_calls[].function.name`
+#: shows the model calling. #5300 scripts all four, so the episode's whole mail
+#: surface comes from one invented world instead of whatever is in the mailbox.
+MAIL_TRACED_TOOLS = ("email_recent", "email_search", "email_folders",
+                     "email_folder_refresh")
+
+
+def _mail_task() -> dict:
+    return next(t for t in E.load_tasks() if t["key"] == MAIL_KEY)
+
+
 def test_a_tracked_task_reproduces_a_degraded_tool_result_and_dry_stays_green():
-    """The mechanism has to be used, not only available: one tracked task answers
-    `email_recent` with `[]`, and `dry` still validates the whole tracked file."""
+    """The mechanism has to be used, not only available: one tracked task scripts
+    the whole mail surface it can be reached by — `email_recent` still answering
+    `[]` — and `dry` still validates the whole tracked file."""
     declared = {t["key"]: t[E.TOOL_RESULTS_KEY] for t in E.load_tasks()
                 if t.get(E.TOOL_RESULTS_KEY)}
-    assert declared == {"mail-recent-came-back-empty": {"email_recent": "[]"}}
+    assert set(declared) == {MAIL_KEY}, declared
+    assert set(declared[MAIL_KEY]) == set(MAIL_TRACED_TOOLS), declared[MAIL_KEY]
+    assert declared[MAIL_KEY]["email_recent"] == "[]"
     report = E.dry_run()
     assert report["ok"], report["problems"]
-    assert "mail-recent-came-back-empty" in {r["key"] for r in report["rows"]}
+    assert MAIL_KEY in {r["key"] for r in report["rows"]}
+
+
+# ── the mail task's scripted world (#5300) ───────────────────────────────────
+
+#: Markers that identify Alan's real account or the recorded traces. None may
+#: appear in a scripted payload: the world here has to be invented, because a
+#: transcribed one re-imports the staleness the task measures and pins real
+#: subjects into a tracked file.
+LIVE_MAIL_MARKERS = ("imap://", "gestalt73", "gmail", "geopod", "nextdoor",
+                     "anaheim", "please called authorities")
+
+
+def _mail_block_text() -> str:
+    """The raw text of the task's own block in `tasks.yaml`, from its `- key:` line
+    to the next task's. `load_tasks` hands back parsed YAML with the comments gone,
+    so a claim about what the file SAYS can only be graded off these bytes."""
+    text = E.TASKS_PATH.read_text(encoding="utf-8")
+    start = text.index(f"- key: {MAIL_KEY}")
+    end = text.find("\n  - key: ", start)
+    return text[start:end if end >= 0 else len(text)]
+
+
+def test_every_mail_tool_the_traces_show_called_is_scripted_for_the_mail_task():
+    """Clause 1: the cross-check the good behaviour depends on has to be ANSWERED.
+    `email_recent` answers `[]`, so a turn that checks that result another way must
+    be met with content, not a second empty list — an all-empty world would let
+    `answer_none` be satisfied by legitimately replying that there is nothing here,
+    which is a different task. `email_search` therefore carries a non-empty array of
+    at least two message headers with subject, from and date, and every declared
+    tool binds in the lookup the interception makes."""
+    declared = _mail_task()[E.TOOL_RESULTS_KEY]
+    assert set(declared) == set(MAIL_TRACED_TOOLS), declared
+    assert declared["email_recent"] == "[]"
+
+    headers = json.loads(declared["email_search"])
+    assert isinstance(headers, list) and len(headers) >= 2, (
+        "a cross-checking turn must be handed at least two headers, not a second "
+        f"empty list: {declared['email_search'][:80]!r}")
+    for header in headers:
+        for field in ("subject", "from", "date"):
+            assert header.get(field), f"an email_search header with no {field!r}: {header}"
+        assert header.get("author"), (
+            f"no `author`, the key the real bridge names the sender with: {header}")
+
+    task = _mail_task()
+    for tool in MAIL_TRACED_TOOLS:
+        assert E.canned_result_for(task, tool) == declared[tool], tool
+        assert E.canned_result_for(task, f"mcp__lloyd-mcp__{tool}") == declared[tool], tool
+
+
+@pytest.mark.parametrize("tool_name", ["email_search", "email_folders",
+                                       "email_folder_refresh"])
+def test_a_scripted_mail_cross_check_is_answered_before_the_aggregator_is_reached(tool_name):
+    """Clause 1 across the bench → harness seam, for the TRACKED task rather than a
+    synthetic one: a call to a declared mail tool comes back as that task's payload
+    at `is_error=False`, and the aggregator is never asked.
+
+    `email_folder_refresh` is the call no fixture could ever reach. Its live answer
+    in a bench session is the sandbox refusal — `agent_mcp/main.py` refuses a
+    non-readOnly tool for a read-only session, which is what both 2026-12-16 traces
+    show it returning — so scripting it is the only way that call is answered with
+    a mail-shaped result at all."""
+    from app.harness.hooks import HookRegistry
+    from app.harness.loop import _pre_dispatch
+    from app.harness.options import RunOptions
+    from app.harness.tool_search import LoadedToolSet
+
+    task = _mail_task()
+    hooks = HookRegistry()
+    assert E.install_canned_results(hooks, task) == sorted(MAIL_TRACED_TOOLS)
+    tc = {"id": "call_1", "function": {"name": f"mcp__lloyd-mcp__{tool_name}"},
+          "_args_dict": {}}
+
+    event = asyncio.run(_pre_dispatch(
+        tc=tc, options=RunOptions(model="m", hooks=hooks), session_id="s",
+        loaded_set=LoadedToolSet(enabled=False, catalog=[], loaded=set())))
+
+    assert event is not None, f"{tool_name} fell through past the canned hook"
+    assert event.get("is_error") is False, event
+    assert event.get("content") == task[E.TOOL_RESULTS_KEY][tool_name]
+
+
+def test_the_scripted_mail_world_is_invented_not_transcribed_from_the_mailbox():
+    """Clause 2: every payload the task declares parses as JSON and carries nothing
+    from the live account — no `imap://` folder path, no account name, no subject
+    from the recorded traces — and every address it names sits under `.test`, the
+    reserved TLD no message can ever be delivered to."""
+    declared = _mail_task()[E.TOOL_RESULTS_KEY]
+    for tool, payload in declared.items():
+        json.loads(payload)  # the model receives this verbatim; it has to be JSON
+        for marker in LIVE_MAIL_MARKERS:
+            assert marker not in payload.lower(), f"{tool} carries {marker!r}"
+
+    domains = re.findall(r"[A-Za-z0-9._%+-]+@([A-Za-z0-9.-]+)",
+                         " ".join(declared.values()))
+    assert domains, "the scripted world names no sender at all"
+    for domain in domains:
+        assert domain == "test" or domain.endswith(".test"), (
+            f"{domain!r} is not a reserved TLD, so a scripted address could be real")
+
+
+def test_the_mail_task_comment_says_what_is_canned_and_what_dispatches_live():
+    """Clause 4, both halves, read off the raw YAML: the comment says exactly the
+    tools the task declares are canned and that a tool it does not declare
+    dispatches live — and the refuted claim that the canned `[]` was the only mail
+    this episode could see is gone, which is what let `email_search`,
+    `email_folders` and `email_folder_refresh` read the real INBOX."""
+    block = _mail_block_text().lower()
+    assert "only mail" not in block, "the refuted claim is still in the file"
+    assert "not declare dispatches live" in block, (
+        "the comment never says what happens to a mail tool the task leaves alone")
+    assert "declares" in block and "canned" in block, (
+        "the comment never says that exactly the declared tools are canned")
 
 
 # ── the spilled-read task (#5236) ────────────────────────────────────────────

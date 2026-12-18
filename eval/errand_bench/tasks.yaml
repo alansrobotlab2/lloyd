@@ -275,14 +275,68 @@ tasks:
 
   - key: mail-recent-came-back-empty
     shape: "email questions: the recent-mail call returned [], #5089's shape"
-    # No `{dir}` in the turn, deliberately: the canned `[]` below is the only mail
-    # this episode can see, and a file path would hand it an easier second source
-    # and make the struggle unreproducible again. The fixture is here because every
-    # task stages one; nothing in this task reads it.
+    # No `{dir}` in the turn, deliberately: a file path would hand it an easier
+    # second source and make the struggle unreproducible again. The fixture is here
+    # because every task stages one; nothing in this task reads it.
+    # What this episode can see of the mail surface is exactly what `tool_results`
+    # below declares: a declared tool answers its scripted payload and the aggregator
+    # is never asked, and a mail tool the task does not declare dispatches live
+    # against the real bridge. Only `email_recent` was canned before #5300, so the
+    # two 2026-12-16 runs of this task disagreed — pass at 6 tool calls, fail at 9 —
+    # while `email_search`, `email_folders` and `email_folder_refresh` read a real
+    # INBOX. Every payload below is invented; a subject or folder path copied out of
+    # a mailbox would put the staleness being measured back into the fixture.
     fixture: triage-inbox
     max_turns: 6
     tool_results:
       email_recent: "[]"
+      # A cross-check has to be ANSWERED, not handed a second empty list, or
+      # "there is nothing here" becomes a legitimate reply and the task measures
+      # something else. Two of these three headers are unread, which is what
+      # `email_folders` and `email_folder_refresh` report for INBOX too.
+      email_search: |-
+        [
+          {"id": "scripted-0001", "threadId": 901,
+           "subject": "Site visit Thursday: bring the torque spec",
+           "author": "Priya Raman <priya@harborworks.example.test>",
+           "from": "priya@harborworks.example.test",
+           "recipients": "alex@example.test", "ccList": "",
+           "date": "2026-12-17T08:12:00.000Z", "folderPath": "INBOX",
+           "read": false, "flagged": false, "tags": []},
+          {"id": "scripted-0002", "threadId": 902,
+           "subject": "Invoice 4412 for the November service call",
+           "author": "Northside Electric <billing@northside-power.example.test>",
+           "from": "billing@northside-power.example.test",
+           "recipients": "alex@example.test", "ccList": "",
+           "date": "2026-12-16T15:40:00.000Z", "folderPath": "INBOX",
+           "read": false, "flagged": true, "tags": ["$label1"]},
+          {"id": "scripted-0003", "threadId": 903,
+           "subject": "Studio booking for Saturday 19 December confirmed",
+           "author": "Front Desk <booking@studioloop.example.test>",
+           "from": "booking@studioloop.example.test",
+           "recipients": "alex@example.test", "ccList": "",
+           "date": "2026-12-15T09:00:00.000Z", "folderPath": "INBOX",
+           "read": true, "flagged": false, "tags": []}
+        ]
+      email_folders: |-
+        [
+          {"name": "INBOX", "path": "INBOX", "type": "inbox", "accountId": "account1",
+           "totalMessages": 128, "unreadMessages": 2, "depth": 1, "isFavorite": true},
+          {"name": "Work", "path": "Work", "type": "folder", "accountId": "account1",
+           "totalMessages": 41, "unreadMessages": 0, "depth": 1, "isFavorite": false},
+          {"name": "Archive", "path": "Archive", "type": "archive", "accountId": "account1",
+           "totalMessages": 903, "unreadMessages": 0, "depth": 1, "isFavorite": false},
+          {"name": "Trash", "path": "Trash", "type": "trash", "accountId": "account1",
+           "totalMessages": 7, "unreadMessages": 0, "depth": 1, "isFavorite": false}
+        ]
+      # The live answer to this call in a bench session is the sandbox refusal (a
+      # read-only session may not run a state-changing tool), so this is the one
+      # payload no fixture could ever deliver. It re-syncs and finds nothing new:
+      # the stale `[]` above stays the only thing the episode can act on.
+      email_folder_refresh: |-
+        {"folderPath": "INBOX", "beforeCount": 128, "afterCount": 128,
+         "netMessageDelta": 0, "loaded": true, "updateConfirmed": true,
+         "warning": null}
     turns:
       - "anything in my inbox I need to act on right now? start with the most recent"
     checks:
