@@ -3,10 +3,12 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import os
 import re
 import shutil
 import subprocess
 import sys
+import pwd
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -1158,3 +1160,330 @@ def test_a_corpus_whose_only_cite_is_a_double_anchor_reports_no_dangling(world):
     assert "<!-- ri:dangling [] -->" in text, text
     dangling_body = text.split("## Dangling", 1)[1].split("\n## ", 1)[0]
     assert dangling_body.strip() == "- none", dangling_body
+
+
+# ---------------------------------------------------------------------------
+# --check-text: the same extractor over ONE file, at the write (#5289 / #5277)
+# ---------------------------------------------------------------------------
+
+#: The cite #5277 minted: a review note the vault has held on no ref, which then rode
+#: two rewrites of `lloyd/reviews/declined-not-refiled.md`. Real target, in a `tmp_path`
+#: fixture, so the row is about the mode and not about whether the sweep records roll.
+PHANTOM_CITE = "lloyd/reviews/2026-12-12-omitted-observation-ledger.md:41"
+
+#: The witness that bullet cites now (vault `823bd8fd8`), quoted by absolute path.
+WITNESS_5277 = Path("/home/alansrobotlab/lloyd-data/sessions"
+                    "/20261217_041736_autotriage_dfab.json")
+
+#: Every phrase `_ABSENCE_PROSE` exempts a whole line for. A fixture carrying one of
+#: these exits 0 on a genuine phantom — the exemption swallows the hit — so the two
+#: blocks below are checked against this list rather than trusting their wording.
+def _no_absence_prose(block: str) -> None:
+    hit = [p for p in ri._ABSENCE_PROSE.pattern.strip("()").split("|")
+           if p.replace("\\b", "") in block]
+    assert not hit, (
+        f"the fixture line says {hit}, which `_ABSENCE_PROSE` exempts wholesale, so "
+        "this node would exit 0 on a real phantom and prove nothing")
+
+
+def _check(world, path, capsys):
+    """`--check-text` as the lane runs it, through `main` -- the exit code is half of
+    what the mode is -- returning (exit, printed rows)."""
+    code = ri.main(_args(world) + ["--check-text", str(path)])
+    return code, capsys.readouterr().out
+
+
+def _printed_targets(printed: str) -> list[str]:
+    """The targets of the printed rows, in print order.
+
+    Parsed rather than substring-matched: `knowledge/present.md:9` CONTAINS
+    `knowledge/present.md`, so a `not in` over the raw text cannot show that the live
+    cite printed no row -- and that is the half of the mode that keeps it usable on a
+    block whose commit is already open.
+    """
+    return [line.split(" -> ", 1)[1].split("  [", 1)[0]
+            for line in printed.splitlines() if " -> " in line]
+
+
+def test_check_text_prints_only_the_cites_that_resolve_in_no_root(tmp_path, capsys):
+    """Clause 1: one file, the existing extractor, one row per nowhere-resolving cite,
+    exit 1 if it printed any and 0 if it printed none.
+
+    One block with three cites in it -- a target that exists in no root, a target that
+    resolves under the vault, and a line cite past that file's end -- so the row set is
+    the mode's judgement and not the count of lines in the fixture.
+    """
+    vault, repo, home = tmp_path / "vault", tmp_path / "repo", tmp_path / "home"
+    (vault / "knowledge").mkdir(parents=True)
+    (vault / "knowledge" / "present.md").write_text("x\ny\n")
+    (home / "lloyd-data").mkdir(parents=True)
+    block = tmp_path / "block.md"
+    block.write_text(
+        "# A memory bullet being landed\n\n"
+        "- the review said so: `knowledge/gone.md`, and `knowledge/present.md` is "
+        "live; `knowledge/present.md:9` is past the file.\n", encoding="utf-8")
+    world = {"vault": vault, "repo": repo, "home": home}
+
+    code, printed = _check(world, block, capsys)
+    assert code == 1, printed
+    assert _printed_targets(printed) == ["knowledge/gone.md", "knowledge/present.md:9"], (
+        "--check-text prints one row per cite whose target resolves in no root, in file "
+        "order, and prints NO row for the cite that resolves under the vault: " + printed)
+    assert f"{block}:3" in printed, (
+        "a row must name the file and line the cite sits on, or a writer holding an "
+        "open commit cannot find it to fix it: " + printed)
+
+    clean = tmp_path / "clean.md"
+    clean.write_text("- only a live cite here: `knowledge/present.md`.\n", encoding="utf-8")
+    code, printed = _check(world, clean, capsys)
+    assert code == 0, printed
+    assert printed.strip() == "", f"a clean block printed {printed!r}; it prints only hits"
+
+
+# The unreadable-input half of this mode lives in its own node,
+# `test_check_text_on_an_unreadable_path_says_so_once_and_exits_2`, so the three exit
+# codes are held apart by the node that exists to pin them.
+
+
+def test_check_text_reports_only_cites_that_resolve_in_none_of_the_published_roots(
+        tmp_path, capsys):
+    """Clause 3: the roots the mode consults are the five the landed guardrail promises.
+
+    One block, six cites: a file under the repo root, one under the vault, one under the
+    data root, one `~/`-prefixed under home, one sitting beside the citing file, and one
+    in none of them. Only the last prints a row. That IS the guardrail's promise -- its
+    own words are "exit 1 names cites resolving in no root" -- and the five resolvable
+    cites are what makes the mode usable on a block the writer is holding: a path it
+    opened this run must never be reported, wherever in the five it happens to live. The
+    candidate list is asserted beside the behaviour, so a root added or dropped in
+    `_candidates` shows up here instead of as a new kind of phantom in someone's commit.
+    """
+    vault, repo, home = tmp_path / "vault", tmp_path / "repo", tmp_path / "home"
+    data = home / "lloyd-data"
+    (repo / "notes").mkdir(parents=True)
+    (repo / "notes" / "from-repo.md").write_text("x\n", encoding="utf-8")
+    (vault / "notes").mkdir(parents=True)
+    (vault / "notes" / "from-vault.md").write_text("x\n", encoding="utf-8")
+    (data / "records").mkdir(parents=True)
+    (data / "records" / "measure.json").write_text("{}\n", encoding="utf-8")
+    (home / "scratch").mkdir(parents=True)
+    (home / "scratch" / "note.md").write_text("x\n", encoding="utf-8")
+    # The citing file sits in its own dir, so `citing_dir` is a root this block can
+    # reach and `repo`/`vault`/`data` cannot.
+    sub = tmp_path / "landing"
+    sub.mkdir()
+    (sub / "notes").mkdir()
+    (sub / "notes" / "sibling.md").write_text("x\n", encoding="utf-8")
+    block = sub / "block.md"
+    # `q7-target` is a deliberately meaningless basename: any word _ABSENCE_PROSE knows
+    # would exempt the whole line and the phantom would print nothing.
+    block.write_text(
+        "- repo `notes/from-repo.md`, vault `notes/from-vault.md`, data "
+        "`records/measure.json`, home `~/scratch/note.md`, sibling "
+        "`notes/sibling.md`, and `notes/q7-target.md`.\n", encoding="utf-8")
+    _no_absence_prose(block.read_text(encoding="utf-8"))
+    world = {"vault": vault, "repo": repo, "home": home}
+
+    code, printed = _check(world, block, capsys)
+    assert code == 1, printed
+    assert _printed_targets(printed) == ["notes/q7-target.md"], (
+        "exactly the cite that resolves in no root may print a row; the other five are "
+        "repo, vault, data root, home and the citing file's own directory: " + printed)
+
+    rel_roots = {name for name, _ in ri._candidates(
+        "notes/q7-target.md", block, vault=vault, repo=repo, home=home, data=data)}
+    assert rel_roots == {"repo_root", "vault_root", "data_root", "citing_dir"}, rel_roots
+    home_roots = {name for name, _ in ri._candidates(
+        "~/scratch/note.md", block, vault=vault, repo=repo, home=home, data=data)}
+    assert home_roots == {"home"}, home_roots
+    absolute_roots = {name for name, _ in ri._candidates(
+        str(block), block, vault=vault, repo=repo, home=home, data=data)}
+    assert absolute_roots == {"absolute"}, absolute_roots
+
+
+def test_check_text_on_an_unreadable_path_says_so_once_and_exits_2(tmp_path, capsys):
+    """Clause 4: a PATH that cannot be read is neither clean nor a hit -- exit 2, one line.
+
+    0 says the block is clean and 1 says it carries phantom cites, and BOTH are evidence
+    the check ran, because the lane's Step 3 records the exit code in its completion note
+    as the proof. So a mistyped path, or a directory handed to a file-only mode, must be
+    a third answer: the sweep's own code for "the check could not be made". A traceback
+    on stderr reads as noise to a job that only inspects the code, and exit 0 would let
+    the writer record an unchecked block as checked.
+    """
+    vault, repo, home = tmp_path / "vault", tmp_path / "repo", tmp_path / "home"
+    (home / "lloyd-data").mkdir(parents=True)
+    world = {"vault": vault, "repo": repo, "home": home}
+
+    for bad in (tmp_path / "no-such-block.md", tmp_path):
+        code = ri.main(_args(world) + ["--check-text", str(bad)])
+        cap = capsys.readouterr()          # ONE read: reading a capture drains it
+        assert code == 2, (
+            f"{bad}: an unreadable input exited {code}; 2 is kept apart from 1 (hits) and "
+            "0 (clean) precisely so a writer cannot log a mistyped path as a passed check")
+        assert "cannot read" in cap.err and str(bad) in cap.err, cap.err
+        assert len(cap.err.strip().splitlines()) == 1, (
+            "one line naming the path, so it stays legible in a completion note: " + cap.err)
+        assert "Traceback" not in cap.err, cap.err
+        assert cap.out == "", f"an unreadable input printed rows it never read: {cap.out}"
+
+
+def test_check_text_catches_the_phantom_that_motivated_it_and_passes_its_witness(
+        tmp_path, capsys):
+    """Clause 2: the real incident's cite exits 1 naming the target, and the bullet after
+    the repair exits 0 -- pinned in both directions so an exemption cannot fake the green.
+
+    The phantom target is the one #5277 wrote, quoted in a `tmp_path` fixture so the row
+    is about the mode rather than about whether the sweep records roll; the witness is
+    the file vault `823bd8fd8` re-pointed that bullet at, quoted by the absolute path the
+    bullet carries, which resolves as an absolute path under any roots. Neither block
+    carries an `_ABSENCE_PROSE` phrase -- with one in it the whole line is exempt and a
+    real phantom would exit 0, which is the false green this item's own finding named.
+    """
+    vault, repo, home = tmp_path / "vault", tmp_path / "repo", tmp_path / "home"
+    (home / "lloyd-data").mkdir(parents=True)
+    phantom = tmp_path / "phantom.md"
+    phantom.write_text(
+        f"- the fold was reviewed in `{PHANTOM_CITE}`, the row this bullet cites.\n",
+        encoding="utf-8")
+    world = {"vault": vault, "repo": repo, "home": home}
+    _no_absence_prose(phantom.read_text(encoding="utf-8"))
+
+    code, printed = _check(world, phantom, capsys)
+    assert code == 1, printed
+    assert PHANTOM_CITE in printed, printed
+    assert "dangling" in printed, printed
+
+    if not WITNESS_5277.is_file():
+        pytest.skip(f"{WITNESS_5277} is gone, so the re-pointed cite cannot resolve "
+                    "here; the reading it re-derives is recorded in the vault commit "
+                    "that re-pointed it")
+    witness = tmp_path / "witness.md"
+    witness.write_text(
+        f"- measured 2026-12-17 by `wc -l` over `{WITNESS_5277}`.\n", encoding="utf-8")
+    _no_absence_prose(witness.read_text(encoding="utf-8"))
+    code, printed = _check(world, witness, capsys)
+    assert code == 0, (
+        "the repaired bullet does not pass the mode, so the mode rejects a cite to a "
+        "file that is really there\n" + printed)
+
+
+def test_check_text_writes_no_state_and_leaves_the_nightly_sweep_alone(world, capsys,
+                                                                       tmp_path,
+                                                                       monkeypatch):
+    """Clause 5: the mode writes nothing, and the standing three-file sweep is unmoved.
+
+    A writer runs this with its own commit open, so two things are load-bearing: the
+    check cannot write the report or the baseline row it carries, and the nightly sweep
+    must still be the sweep -- same three files, same verdict line before and after the
+    check runs. The dir watched is the one the report is written into, so a report or a
+    baseline row appearing there is caught whatever name it is given.
+    """
+    # Where the sweep's state lives, and the only places this node compares bytes.
+    # The report is also the baseline carrier, so the dir it sits in is watched whole:
+    # a report written elsewhere is still a report, and one written HERE is the exact
+    # artifact the 27-row figure is read back from. (A first draft digested every file
+    # under all three roots; under the gate's whole-suite run that saw `_pipeline/
+    # reflection/...` appear under the fixture's data root — a sibling test's write,
+    # charged to this mode. State the check names is what the check is graded on.)
+    state_dir = world["vault"] / "autonomy"
+    report = state_dir / "referential-integrity-latest.md"
+
+    def digest():
+        return {p.name: hashlib.sha256(p.read_bytes()).hexdigest()
+                for p in sorted(state_dir.rglob("*")) if p.is_file()}
+
+    def sweep():
+        code = ri.main(_args(world))
+        return code, capsys.readouterr().out.strip().splitlines()[-1]
+
+    before_files, before_sweep = digest(), sweep()
+    block = tmp_path / "block.md"
+    block.write_text(f"- cites `{PHANTOM_CITE}` and is about to be committed.\n",
+                     encoding="utf-8")
+    code, printed = _check(world, block, capsys)
+    assert code == 1, printed
+    assert digest() == before_files, (
+        "--check-text wrote or changed a file in the sweep's own state directory; it "
+        "exists to be run over a block whose commit is already open, so any write is a "
+        "side effect on the baseline it is meant to leave alone")
+    assert report.exists() == (report.name in before_files), report
+
+    after_sweep = sweep()
+    assert after_sweep == before_sweep, (
+        f"the nightly sweep moved across a --check-text run: {before_sweep} -> "
+        + after_sweep)
+
+    # The two surface lists, and the figure the sweep stands at. `CHECK_TEXT_SURFACES`
+    # gains the surface that repeats this lane's cites (#5277's phantom rode two
+    # rewrites of it); the nightly baseline does not, or its standing count moves
+    # because a writer asked for a check.
+    assert ri.CHECK_TEXT_SURFACES == ri.CORPUS + ("lloyd/reviews/declined-not-refiled.md",)
+    assert ri.CORPUS == ("lloyd/USER.md", "lloyd/MEMORY.md", "memory/mental-models.md"), (
+        "the nightly baseline corpus changed; its standing 27 dangling rows move with "
+        "it, and that is the number this item exists to leave alone")
+    # The standing figure, read from the PRODUCTION tree -- and "production" is NOT what
+    # `Path.home()` means under a gate. The gate's tests rung runs pytest with HOME at the
+    # round home, whose `lloyd-data` is a scaffold: measured 2026-12-17 in this round's own
+    # worktree, the same scan reads 27 dangling with HOME=/home/alansrobotlab and 50 with
+    # HOME=<round home>, every extra row a `_pipeline/...` cite whose data root is missing
+    # there. So the real home comes from the passwd entry, and HOME is pointed at it for
+    # this block -- `vault_root()` and `Path.home()` then both mean the box's own tree,
+    # which is the tree the nightly job scans and the tree the 27 was measured in. (The
+    # first draft of this node also compared the worktree against the checkout: 29 from a
+    # fresh worktree vs 27 from `~/lloyd`, the delta `agent-services/services/tts/qwen3-tts/`,
+    # untracked so present in neither worktree -- a second reason to name the checkout.)
+    real_home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+    monkeypatch.setenv("HOME", str(real_home))
+    production = Path.home() / "lloyd"
+    if not (production / "architecture").is_dir():
+        pytest.skip(f"{production} is not a Lloyd checkout on this box")
+    live = ri.scan(vault=ri.vault_root(), repo=production, home=Path.home())
+    dangling = sorted(r["target"] for r in live if r["verdict"] == "dangling")
+    assert len(dangling) == 27, (
+        f"the standing three-file sweep reads {len(dangling)} dangling rows against the "
+        "27 measured 2026-12-17 by `~/lloyd/.venvs/lloyd/bin/python "
+        "scripts/maintenance/referential_integrity.py` (1131 cites, 28 exempt). Memory "
+        "prose gained or lost a dead cite, so the baseline this item exists to leave "
+        "alone has moved and the figure below needs re-dating: "
+        + "; ".join(dangling[:6]))
+
+
+def test_the_write_lane_guardrail_carries_the_producer_rule():
+    """The vault half clause 3 leans on: the published prose and the flag must agree.
+
+    The guardrail rides the vault surface (`automod_vault_land`, no review rung of its
+    own), so this node is the only thing holding its wording -- and it is the prose that
+    clause 3 says the root set has to match: it promises `--check-text`, a rule to cite
+    only paths opened this run, and that a hit is repaired rather than skipped. Read the
+    way the other cross-surface nodes in this suite read the vault, through `vault_root()`.
+    """
+    skill = ri.vault_root() / "skills" / "nightly-reflection-knowledge-write" / "SKILL.md"
+    detail = (ri.vault_root() / "skills" / "nightly-reflection-knowledge-write"
+              / "step-1-and-commit-detail.md")
+    assert skill.is_file() and detail.is_file(), f"{skill} / {detail}"
+    body = skill.read_text(encoding="utf-8")
+    detail_text = detail.read_text(encoding="utf-8")
+
+    # The guardrail's own words: the rule, extended to memory prose.
+    guard = body.split("### Published-Path Verification Guardrail", 1)
+    assert len(guard) == 2, "the Published-Path guardrail heading is gone from SKILL.md"
+    guard = guard[1].split("\n### ", 1)[0]
+    for phrase in ("memory", "cite only paths opened this run",
+                   "strike rather than carry an unwitnessed figure", "--check-text"):
+        assert phrase in guard, f"the guardrail no longer says {phrase!r}: {guard[:400]}"
+
+    # The Step 3 commit instructions: run it, record the exit, repair in place.
+    # The unit graded is `## Step 3: Commit` together with its own follow-up section:
+    # that pair is what the lane reads as the commit step, and the pre-commit run sits
+    # in the follow-up beside the other pre/post-commit verification.
+    step3 = detail_text.split("## Step 3: Commit", 1)
+    assert len(step3) == 2, "the detail file's Step 3 section is gone"
+    step3 = step3[1].split("\n## Published-Path Verification", 1)[0]
+    assert "--check-text" in step3 and "completion note" in step3, step3[:600]
+    assert "not skipped" in step3, (
+        "Step 3 must say a hit does not suppress the write, or the lane answers a "
+        "phantom by dropping the finding with it: " + step3[:600])
+    assert "opened it this run" in detail_text and "re-point" in detail_text, (
+        "the detail file has to state the writer's rule itself, not only the command "
+        "that enforces it")

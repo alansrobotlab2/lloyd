@@ -101,6 +101,16 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 # Vault-relative; these are the files the prompt builder loads whole.
 CORPUS = ("lloyd/USER.md", "lloyd/MEMORY.md", "memory/mental-models.md")
 
+#: What `--check-text` is run over, beyond the block a writer is landing right now:
+#: `CORPUS` plus the surface that REPEATS this lane's cites. #5277's fabricated cite
+#: rode two rewrites of `lloyd/reviews/declined-not-refiled.md`, and a surface that
+#: copies a cite forward is where a phantom becomes permanent — so it is checked at the
+#: write. Deliberately not folded into `CORPUS`: the nightly baseline is these three
+#: files and its standing 27 dangling rows, and a file added there moves the count and
+#: the sweep's verdict, making the number a writer is told to leave alone move because
+#: the writer asked for a check.
+CHECK_TEXT_SURFACES = CORPUS + ("lloyd/reviews/declined-not-refiled.md",)
+
 KNOWN_ABSENT: dict[str, str] = {}
 
 EXEMPT_MARKER = "<!-- ri:known-absent -->"
@@ -428,6 +438,28 @@ def scan_file(rel: str, *, vault: Path, repo: Path, home: Path,
     except OSError:
         return [{"file": rel, "line": 0, "kind": "path", "target": rel,
                  "verdict": "dangling", "how_checked": "corpus file unreadable"}]
+    return scan_text(text, rel, citing, vault=vault, repo=repo, home=home,
+                     data=data, state=state)
+
+
+def scan_text(text: str, rel: str, citing: Path, *, vault: Path, repo: Path,
+              home: Path, data: Path | None = None,
+              state: Path | None = None) -> list[dict]:
+    """Every cite in `text`, judged against the roots — without opening a corpus file.
+
+    The body of `scan_file`, lifted so a caller holding the text can ask the same
+    question about a file that is not in `CORPUS` and may exist on no ref yet: the
+    block a knowledge-write pass is about to commit. #5277 minted a cite to a review
+    note the vault has never held, and the only detector of that class runs over
+    `CORPUS` (three files) the night AFTER the write, which is why `declined-not-refiled.md`
+    — the surface that repeats this lane's declines, and where that phantom rode two
+    rewrites — is checked at the write rather than added to the nightly corpus.
+
+    `rel` is what the rows call the file; `citing` is the path the sibling-directory
+    and existence-gated-state rules hang off. `scan_file` passes the corpus file under
+    the vault; `check_text` passes the file it was handed, wherever it lives. Opens
+    nothing, writes nothing.
+    """
     out: list[dict] = []
     in_fence = False
     for lineno, raw in enumerate(text.splitlines(), 1):
@@ -466,6 +498,38 @@ def scan_file(rel: str, *, vault: Path, repo: Path, home: Path,
             rec.update(verdict=verdict, how_checked=how)
             out.append(rec)
     return out
+
+
+def check_text(path: Path, *, vault: Path | None = None, repo: Path = REPO_ROOT,
+               home: Path | None = None, data: Path | None = None,
+               state: Path | None = None) -> list[dict]:
+    """The cites in ONE named file, judged against every root — the ones that resolve nowhere.
+
+    `--check-text`'s whole job, and the shape the knowledge-write lane runs over the
+    block it is landing (#5277): a file that exists on no ref — a working-tree file, a
+    `tmp_path`, a block about to be committed — is checked by the same extractor, the
+    same exemptions and the same roots as the nightly corpus, so a pass cannot be green
+    in front of a writer and green in the sweep in the same breath.
+
+    Returns the rows whose verdict is `dangling`: the target resolved in none of the
+    roots (repo, vault, `~/lloyd-data`, home, the citing file's own directory), or its
+    cited line is past the file's end. The two hand-authored exemptions and the class
+    rules apply exactly as they do in the corpus — including `_ABSENCE_PROSE`, which
+    exempts a whole line that says the target `never existed`, so prose ABOUT a phantom
+    does not fail the check and a test fixture must not lean on those words. `swept` is
+    not returned: that verdict is the retention window's own explanation, and the corpus
+    run does not exit on it either.
+
+    Writes nothing: no report, no `-->` state row, no baseline. The caller has to see
+    the rows to fix them in the commit that is already open, and a check that moved the
+    27-row nightly baseline would make the number it is checking meaningless.
+    """
+    home = home or Path.home()
+    vault = vault or vault_root()
+    text = path.read_text(encoding="utf-8", errors="replace")
+    records = scan_text(text, str(path), path, vault=vault, repo=repo, home=home,
+                        data=data, state=state)
+    return [r for r in records if r["verdict"] == "dangling"]
 
 
 def scan(*, vault: Path, repo: Path = REPO_ROOT, home: Path | None = None,
@@ -605,7 +669,35 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--json", action="store_true", help="print every record as JSON")
     ap.add_argument("--expect-dangling", action="append", default=[],
                     metavar="TARGET", help="a known-dead cite that must be reported")
+    ap.add_argument("--check-text", type=Path, metavar="PATH", default=None,
+                    help="check ONE file's cites against every root and write nothing: "
+                         "print each cite whose target resolves nowhere, exit 1 if any, "
+                         "exit 0 if none. For a block about to be committed — the file "
+                         "may be uncommitted or on no ref (#5277). Ignores --report, "
+                         "--json and --expect-dangling, and does not read or move the "
+                         "nightly baseline.")
     args = ap.parse_args(argv)
+
+    if args.check_text:
+        # Its own return, before `scan()`: the mode a writer runs with its own commit
+        # open must not reach the report writer or the baseline row, or checking the
+        # block would change the 27-row standing count it is meant to leave alone.
+        try:
+            rows = check_text(args.check_text, vault=args.vault, repo=args.repo,
+                              home=args.home, data=args.data, state=args.state)
+        except OSError as exc:
+            # Named-file, not corpus-file: `scan_file` answers an unreadable corpus file
+            # with a dangling row, but here the unreadable file IS the input, and a
+            # writer mid-commit reading a traceback as "no hits" would commit the
+            # phantom. Exit 2 is the sweep's own code for "the check could not be made",
+            # kept apart from 1 = hits and 0 = clean.
+            print(f"--check-text: cannot read {args.check_text}: "
+                  f"{exc.strerror or exc}", file=sys.stderr)
+            return 2
+        for r in rows:
+            print(f"{r['verdict']:8} {r['file']}:{r['line']} -> {r['target']}"
+                  f"  [{r['how_checked']}]")
+        return 1 if rows else 0
 
     records = scan(vault=args.vault, repo=args.repo, home=args.home, data=args.data,
                    state=args.state)
