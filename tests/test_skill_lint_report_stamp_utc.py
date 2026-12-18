@@ -41,6 +41,7 @@ import calendar
 import datetime as dt
 import importlib.util
 import json
+import os
 import re
 import subprocess
 import sys
@@ -236,3 +237,115 @@ def test_the_stamp_site_no_longer_reads_the_naive_clock():
         raise AssertionError(
             f"line(s) {stamp_sites} still stamp generated_at from the naive local "
             f"clock, e.g. {first!r}")
+
+
+# ── #5294: the two membership keys reach the artifact, not just the dict ──────
+
+def _temp_vault(root: Path, names) -> Path:
+    """A vault whose `skills/` holds exactly `names`, each with a real over-clip prose
+    description, plus a `config.yaml` in the private HOME that points `paths.vault` here.
+
+    Descriptions are long on purpose: under the shipped render clip (100 chars, pinned by
+    `tests/test_skill_lint_report_trust.py`) a granted skill lands in the measured
+    population whether or not it carries a clause, so three long descriptions make the
+    granted set exactly these three names — which is what makes the arithmetic below
+    assertable at all.
+    """
+    for name in names:
+        target = root / "skills" / name
+        target.mkdir(parents=True)
+        (target / "SKILL.md").write_text(
+            "---\n"
+            f"name: {name}\n"
+            'description: "Rebuild the entity-vector index the semantic seeding leg '
+            'reads, publish its rows and live counts to the vault report, and reconcile '
+            'the counter table written by the sweep. Use when the seeding leg reads a '
+            'stale index."\n'
+            "---\n\n# Body\n\nProcedure.\n", encoding="utf-8")
+    return root
+
+
+def test_the_membership_keys_survive_the_write(tmp_path):
+    """`lint()` building a dict proves nothing about the artifact: the JSON dump is a
+    different function's call, and the reader of this category is a DIFFERENT PROCESS days
+    later, parsing `autonomy/skill-lint-report.json` off disk. That reader is exactly who
+    #5294 is for — it could not tell a 21 -> 25 grant shift from an edited description,
+    because the file it reads published five sizes and no names. So this node runs
+    `main()` as the weekly job runs it, in a subprocess, and parses what it leaves.
+
+    The live tree is read-only to a test and `main()` writes into the vault, so the child
+    runs under a private `$HOME` whose `obsidian/` holds a three-skill library: that is
+    what both `vault_root()` and `agent_mcp.skills.SKILLS_DIRS` derive from, so the child
+    lints only that library and writes both report files inside it. (`LLOYD_VAULT_ROOT`
+    was the first thing tried and is NOT the lever here: it moved the report path while
+    the library stayed the live 221, so `total` would have been a measurement of the
+    production corpus.) `PYTHONPATH` is this checkout, which is what makes the child
+    import the shipped module and not the production one, and the exec list gives the
+    child exactly one argv, so `main()`'s optional `--baseline` argument is absent — the
+    weekly job's shape, and the one whose membership pairing must work unaided.
+
+    Three runs over that one vault, because the artifact's whole purpose is the pairing
+    between runs and each pairing is a different branch:
+
+      1. no predecessor on disk — the delta is the explicit no-baseline marker, never an
+         empty `added`/`removed` a reader could file as "no churn";
+      2. same tree again — `previous-run`, both lists empty, `unchanged` 3, and
+         `baseline_generated_at` naming run 1's own stamp so the pairing is auditable;
+      3. one skill removed — the delta names the departed skill in `removed` with
+         `added` empty, which is the claim a reader previously had to reconstruct by
+         running `git log` over the skill tree.
+
+    Nothing pins a LIVE count or a live date floor here — the #4996/#5100 class of dated
+    floor this directory keeps tripping over — only the two keys, their shape, and the one
+    arithmetic claim that cannot rot: the list's length equals the count in the same block.
+    """
+    home = tmp_path / "home"
+    vault = _temp_vault(home / "obsidian", ["aaa_buried", "bbb_front", "ccc_third"])
+    json_report = vault / "autonomy" / "skill-lint-report.json"
+    markdown = vault / "autonomy" / "skill-lint-report.md"
+    env = dict(os.environ, HOME=str(home),
+               PYTHONPATH=str(Path(__file__).resolve().parents[1]))
+    script = Path(sl.__file__).resolve()
+
+    def run() -> dict:
+        proc = subprocess.run([sys.executable, str(script)], env=env,
+                              capture_output=True, text=True, timeout=300)
+        assert proc.returncode == 0, proc.stderr[-2000:]
+        assert json_report.is_file(), (
+            f"main() exited {proc.returncode} without the JSON report this node exists "
+            f"to read; stdout: {proc.stdout[-800:]}")
+        return json.loads(json_report.read_text(encoding="utf-8"))
+
+    first = run()
+    assert first["total"] == 3, (
+        f"the child linted {first['total']} skills, so it did not lint the temp vault "
+        "and nothing below measures the shipped write")
+    ctx = first["buried_trigger_context"]
+    assert ctx["index_described_names"] == ["aaa_buried", "bbb_front", "ccc_third"], ctx
+    assert len(ctx["index_described_names"]) == ctx["index_described"]
+    assert ctx["membership_delta"] == {
+        "baseline": "no-baseline",
+        "reason": "no report was published at this path before"}, ctx["membership_delta"]
+
+    second = run()
+    ctx2 = second["buried_trigger_context"]
+    delta2 = ctx2["membership_delta"]
+    assert delta2["baseline"] == "previous-run", delta2
+    assert delta2["added"] == [] and delta2["removed"] == []
+    assert delta2["unchanged"] == 3, delta2
+    assert delta2["baseline_generated_at"] == first["generated_at"], (
+        "the delta did not name the report it diffed against")
+
+    (vault / "skills" / "ccc_third").rename(tmp_path / "ccc_third.retired")
+    third = run()
+    delta3 = third["buried_trigger_context"]["membership_delta"]
+    assert delta3["baseline"] == "previous-run", delta3
+    assert delta3["removed"] == ["ccc_third"] and delta3["added"] == [], delta3
+    assert delta3["unchanged"] == 2, delta3
+
+    text = markdown.read_text(encoding="utf-8")
+    section = text[text.index("## BURIED_TRIGGER"):]
+    assert "`ccc_third`" in section, (
+        "the section that now owns the membership diff did not name the departed skill")
+    assert "Membership diff vs the report stamped" in section
+    assert "is NOT evidence that any `SKILL.md` description was edited" in section

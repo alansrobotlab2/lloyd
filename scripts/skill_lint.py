@@ -2370,6 +2370,11 @@ def lint(skill_records: Optional[Sequence] = None,
     # which a length-only arm cannot tell from a visible clip. `rendered_clipped` is
     # the denominator the new count is a subset of; `buried` is the firing set.
     shown_descriptions = rendered_index_descriptions(active, counts=index_counts)
+    # The same population as `index_described` below, as names rather than as a size.
+    # Membership is what makes two runs comparable at all: on the live library the size
+    # held at 69 across a gap in which twelve rows of the row list changed hands, so the
+    # count alone could not report a change of any kind (#5294).
+    granted_names = sorted(n for n, v in shown_descriptions.items() if v)
     buried: list[dict] = []
     rendered_clipped = 0
 
@@ -2741,6 +2746,12 @@ def lint(skill_records: Optional[Sequence] = None,
             # `descriptions_on` is "the budget ran out first". Both are needed to
             # read a 0, and neither is inferable from the count.
             "index_described": sum(1 for v in shown_descriptions.values() if v),
+            # WHO those `index_described` skills are, alphabetical — the set whose size
+            # the line above gives. `main()` adds `membership_delta` beside it before
+            # rendering, naming who joined and who left since the report this run
+            # overwrites (#5294). Together they let a reader tell a grant-boundary shift
+            # from an edited description without walking git over the skill tree.
+            "index_described_names": granted_names,
             # The population the model half-sees; `buried` is a subset of it.
             "rendered_clipped": rendered_clipped,
             # Firing rows with no marker anywhere: a reorder is not the fix for
@@ -3900,6 +3911,51 @@ def render_report(result: dict) -> str:
                              "and #4373 records that adding one to an already over-cap "
                              "description is refused by the automod contract check, so that "
                              "half is a human ruling, not a worker task.")
+            # #5294. The section must carry its own reading, because the count above is
+            # grant arithmetic and nothing else on the page says so. Measured on the live
+            # library: the 2026-12-14 → 12-18 gap moved the count 21 → 25 with ZERO
+            # commits to any of the twelve `SKILL.md` files whose rows appeared or
+            # disappeared, while `index_described` sat at 69 in both runs — so the five
+            # sizes this block used to publish could not show a 12-row change, and a
+            # reader comparing the numbers went looking for an edit nobody had made.
+            lines.append("")
+            lines.append(
+                "Who sits in that population is granted, not earned: "
+                "`_skills_index_lines` fills one whole-index character budget in "
+                "daily-rank order, so the description budget and the daily rank table "
+                "together decide which skills get a description line at all. One added "
+                "skill, or one day of telemetry, moves several across that line at "
+                "once — so a change in the count above, or in the row list, between "
+                "two runs is NOT evidence that any `SKILL.md` description was edited.")
+            names = (bt_ctx.get("index_described_names")
+                     if isinstance(bt_ctx.get("index_described_names"), list) else None)
+            if names:
+                lines.append(f"Membership: the {len(names)} skill(s) granted a "
+                             f"description line, alphabetical: "
+                             f"{', '.join(str(n) for n in names)}")
+            elif names is not None:
+                lines.append("Membership: the index granted no description line this "
+                             "run, so the measured population is empty.")
+            delta = (bt_ctx.get("membership_delta")
+                     if isinstance(bt_ctx.get("membership_delta"), dict) else None)
+            if delta and delta.get("baseline") == "previous-run":
+                joined = delta.get("added") or []
+                left = delta.get("removed") or []
+                lines.append(
+                    f"Membership diff vs the report stamped "
+                    f"`{delta.get('baseline_generated_at')}`: "
+                    f"+{len(joined)} granted since "
+                    f"({', '.join(f'`{n}`' for n in joined) or 'none'}), "
+                    f"-{len(left)} no longer granted "
+                    f"({', '.join(f'`{n}`' for n in left) or 'none'}), "
+                    f"{delta.get('unchanged', 0)} unchanged — grant arithmetic, not "
+                    "a corpus edit.")
+            else:
+                reason = ((delta or {}).get("reason")
+                          or "no written report was read before this render")
+                lines.append(f"Membership diff: no baseline ({reason}); the membership "
+                             "above has nothing to compare against, which is not the "
+                             "same as membership having not moved.")
         # A payload with NEITHER key — one stored before this category existed —
         # gets the table row and no section, the way every other category's missing
         # key does: the renderer does not describe a measurement it does not have,
@@ -4048,6 +4104,22 @@ def render_frontmatter(result: dict) -> str:
 
 def main() -> int:
     result = lint()
+    # Guarded like the `spill_delta` line below, for the same reason: a scan that found
+    # no skills root returns the empty shape, which deliberately omits this context — an
+    # absent key is an unanswered question, and a delta computed over a population that
+    # was never measured would be the artifact asserting something it never checked.
+    if isinstance(result.get("buried_trigger_context"), dict):
+        # Read here, before anything is written, and off the JSON rather than the
+        # markdown: this function is about to overwrite that file, and the membership the
+        # previous run published is the only baseline that names the run a reader will
+        # compare this one to. A git baseline would name the wrong run — the last vault
+        # commit touching the report was four days and three runs before the previous
+        # report, which is why #5294 reads the artifact instead (`spill_delta` below can
+        # afford git because its subject is the corpus, not the last published set).
+        result["buried_trigger_context"]["membership_delta"] = (
+            rendered_membership_delta(
+                result["buried_trigger_context"].get("index_described_names"),
+                REPORT_PATH.with_suffix(".json")))
     # Git, so here and not in `lint()`: a test points `lint` at a temp root with
     # no history. The sample lives in the vault root the report is written into.
     vault = REPORT_PATH.parent.parent
@@ -5249,6 +5321,64 @@ def render_use_stale(result: dict) -> list[str]:
                          f"{offer[:10] if offer else 'none in window'} |")
     lines.append("")
     return lines
+
+
+def rendered_membership_delta(shown_names, previous_report) -> dict:
+    """How the rendered-set membership moved since the report this run overwrites.
+
+    Exists because the count is not the measurement. Which skills the renderer grants a
+    description line is `_skills_index_lines`' greedy fill of one whole-index character
+    budget in daily-rank order, so the membership moves when the library grows AND when
+    the daily telemetry table reorders — neither of which is a description edit. The
+    live 2026-12-14 → 12-18 gap is the case this answers: count 21 → 25, twelve rows
+    changed hands, `index_described` unchanged at 69, and zero commits to any of the
+    twelve `skills/<name>/SKILL.md`. Only the two sets side by side separate that from a
+    corpus edit, and only this function can build the pair: it is the sole place that
+    holds this run's set and the previous run's artifact at the same time.
+
+    Three states, deliberately not reducible to an empty diff, because "the membership
+    did not move" and "there was nothing to compare against" are different answers and
+    a reader who cannot tell them will read the first into the second:
+
+    * a readable predecessor carrying a set — ``{"baseline": "previous-run", ...}```
+      with ``added`` / ``removed`` / ``unchanged`` and the predecessor's ``generated_at``
+      so the pairing is auditable;
+    * an empty ``added`` and ``removed`` — only ever produced by the branch above, so it
+      can only mean no churn;
+    * no readable predecessor at all — ``{"baseline": "no-baseline", "reason": ...}``
+      naming WHICH state (absent, unreadable, or a report from before the set was
+      published), and no ``added``/``removed`` key for a caller to mistake for no churn.
+
+    Reads the JSON artifact, never git: the last commit touching the report is not the
+    last run that wrote it.
+    """
+    now = sorted(str(n) for n in (shown_names or ()))
+    path = Path(previous_report) if previous_report is not None else None
+    if path is None or not path.is_file():
+        return {"baseline": "no-baseline",
+                "reason": "no report was published at this path before"}
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"baseline": "no-baseline",
+                "reason": "the previous report was unreadable as JSON"}
+    context = raw.get("buried_trigger_context") if isinstance(raw, dict) else None
+    previous = (context.get("index_described_names")
+                if isinstance(context, dict) else None)
+    if not isinstance(previous, list):
+        return {"baseline": "no-baseline",
+                "reason": "the previous report predates the published membership set"}
+    before = {str(n) for n in previous}
+    return {
+        "baseline": "previous-run",
+        # The predecessor's own stamp, so a reader can tell which two runs were paired.
+        "baseline_generated_at": (raw.get("generated_at") if isinstance(raw, dict)
+                                  else None),
+        "previous_index_described": len(before),
+        "added": [n for n in now if n not in before],
+        "removed": sorted(before - {n for n in now}),
+        "unchanged": len(before & {n for n in now}),
+    }
 
 
 if __name__ == "__main__":

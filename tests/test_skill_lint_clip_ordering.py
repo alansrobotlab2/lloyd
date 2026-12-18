@@ -404,3 +404,184 @@ def test_the_live_library_count_equals_the_renderers_own_derivation():
     assert fired == expect, sorted(expect ^ fired)
     assert fired <= rendered_clipped, sorted(fired - rendered_clipped)
     assert result["buried_trigger_context"]["rendered_clipped"] == len(rendered_clipped)
+
+
+# ── #5294: publish WHO is in the population, and who moved since the last run ─
+
+def test_the_context_publishes_who_is_granted_a_line_not_only_how_many(tree,
+                                                                       monkeypatch):
+    """`index_described_names` is the measured population; `index_described` is its size.
+
+    Two budgets over the SAME four-skill library, because a list that merely echoed the
+    scanned directory would satisfy a single-budget assertion: at the fixture's
+    12,000-character budget all four skills are granted a description line, and at the
+    budget that isolates `aaa_buried` exactly one is. Both shapes must publish a list
+    whose length equals the already-published `index_described`, and the second must
+    name ONE skill — the three ungranted names being absent is the only evidence that
+    this is the renderer's granted set and not `iter_active_skills`' listing.
+    """
+    _skill(tree, "aaa_buried", BURIED_DESC)
+    _skill(tree, "bbb_front", FRONT_DESC)
+    _skill(tree, "ccc_short", SHORT_DESC)
+    _skill(tree, "zzz_names_only", BURIED2_DESC)
+    counts = {"aaa_buried": 5}
+
+    ctx = sl.lint()["buried_trigger_context"]
+    assert ctx["index_described"] == 4, (
+        "the fixture stopped granting all four skills a line at the shipped budget, so "
+        "the equality below would compare an untested population")
+    assert ctx["index_described_names"] == ["aaa_buried", "bbb_front", "ccc_short",
+                                            "zzz_names_only"]
+    assert len(ctx["index_described_names"]) == ctx["index_described"]
+
+    # The isolating budget only isolates under the rank table it was probed with:
+    # `_skills_index_lines` fills in rank order, so `lint()` has to be handed the same
+    # counts the probe used, or the two describe different renders.
+    monkeypatch.setattr(pb, "_skill_rank_counts", lambda: counts)
+    CONFIG["skills"]["index"] = dict(
+        CONFIG["skills"]["index"],
+        budget_chars=_budget_describing_only(_active(), counts, "aaa_buried", 100))
+    ctx = sl.lint()["buried_trigger_context"]
+    assert ctx["index_described_names"] == ["aaa_buried"], (
+        "the published list named the whole scanned library, not the granted set")
+    assert len(ctx["index_described_names"]) == ctx["index_described"] == 1
+
+
+def _published_report(path: Path, names, generated_at="2026-12-14T10:02:59+00:00",
+                      *, with_names=True) -> Path:
+    """A predecessor artifact in the shape `main()` writes, at `path`.
+
+    `with_names=False` builds the report that predates #5294 — the same five context
+    sizes, no set — which is one of the three states that must not read as no churn.
+    """
+    context = {"clip": 100, "descriptions_on": True,
+               "index_described": len(names or []),
+               "rendered_clipped": len(names or []), "clause_free": 0}
+    if with_names:
+        context["index_described_names"] = list(names or [])
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"generated_at": generated_at,
+                                "buried_trigger": [],
+                                "buried_trigger_context": context}),
+                    encoding="utf-8")
+    return path
+
+
+def _membership_lines(result: dict) -> list[str]:
+    report = sl.render_report(result)
+    section = report[report.index(f"## {sl.BURIED_TRIGGER_CATEGORY}"):]
+    return [ln for ln in section.splitlines() if ln.startswith("Membership")]
+
+
+def test_a_membership_change_and_nothing_to_compare_never_print_the_same(tree,
+                                                                         tmp_path):
+    """The reader's question is "did the population move, or is there no baseline?" —
+    and until #5294 the artifact could not answer either, so a 21 → 25 delta was
+    answered by running `git log` over twelve `SKILL.md` files (all twelve: zero
+    commits, and the twelve rows had moved on grant arithmetic alone).
+
+    Five predecessor states over one fixture library of two granted skills:
+
+      * a readable report naming one skill this run does not and missing one it does —
+        exactly one joined and one left, with the predecessor's own stamp so the pairing
+        is auditable;
+      * a readable report naming exactly this run's set — `added`/`removed` both empty,
+        which is the ONLY state allowed to print no churn;
+      * the file absent, the file unreadable as JSON, and a report from before the set
+        was published — each a `no-baseline` answer carrying a reason that names its own
+        state, and carrying no `added`/`removed` key at all, so an empty diff can never
+        be read out of a run that had nothing to diff.
+    """
+    _skill(tree, "aaa_buried", BURIED_DESC)
+    _skill(tree, "bbb_front", FRONT_DESC)
+    names = sl.lint()["buried_trigger_context"]["index_described_names"]
+    assert names == ["aaa_buried", "bbb_front"], names
+
+    churn = sl.rendered_membership_delta(
+        names, _published_report(tmp_path / "churn.json",
+                                 ["aaa_buried", "ccc_left", "yyy_gone"]))
+    assert churn["baseline"] == "previous-run"
+    assert churn["baseline_generated_at"] == "2026-12-14T10:02:59+00:00"
+    assert churn["previous_index_described"] == 3
+    assert churn["added"] == ["bbb_front"]
+    assert churn["removed"] == ["ccc_left", "yyy_gone"]
+    assert churn["unchanged"] == 1
+
+    no_churn = sl.rendered_membership_delta(
+        names, _published_report(tmp_path / "same.json", names))
+    assert no_churn["baseline"] == "previous-run"
+    assert no_churn["added"] == [] and no_churn["removed"] == []
+    assert no_churn["unchanged"] == 2
+
+    absent = tmp_path / "absent" / "skill-lint-report.json"
+    unreadable = tmp_path / "unreadable.json"
+    unreadable.write_text('{"buried_trigger_context": ', encoding="utf-8")
+    predates = _published_report(tmp_path / "predates.json", names, with_names=False)
+    markers = {}
+    for label, path in (("no report", absent), ("unreadable", unreadable),
+                        ("predates", predates)):
+        delta = sl.rendered_membership_delta(names, path)
+        assert delta["baseline"] == "no-baseline", (label, delta)
+        assert label in delta["reason"], (label, delta)
+        assert "added" not in delta and "removed" not in delta, (label, delta)
+        markers[label] = delta
+    assert len({m["reason"] for m in markers.values()}) == 3, (
+        "three different predecessor states, one sentence: a reader cannot tell an "
+        "unpublished first run from a corrupt artifact")
+
+    base = sl.lint()
+    lines = {}
+    for label, delta in list(markers.items()) + [("churn", churn),
+                                                 ("no-churn", no_churn)]:
+        result = json.loads(json.dumps(base, default=str))
+        result["buried_trigger_context"]["membership_delta"] = delta
+        got = _membership_lines(result)
+        assert len(got) == 2, (label, got)      # membership list + the diff line
+        lines[label] = got[1]
+    assert sum("no baseline" in ln for ln in lines.values()) == 3, lines
+    assert "not the same as membership having not moved" in lines["no report"]
+    for label, other in (("churn", "no-churn"), ("no-churn", "churn")):
+        assert "no baseline" not in lines[label], (label, lines[label])
+    assert "`bbb_front`" in lines["churn"] and "`ccc_left`" in lines["churn"]
+    assert "+1 granted since" in lines["churn"]
+    assert "-2 no longer granted" in lines["churn"]
+    assert lines["no-churn"] != lines["no report"], (
+        "no churn and nothing-to-compare printed the same — the defect #5294 closes")
+    assert lines["churn"] != lines["no-churn"]
+
+
+def test_the_section_names_the_budget_and_rank_table_as_the_grant_at_any_count(tree):
+    """The caveat lives in `architecture/skills.md:826` and never in the report, so the
+    reader who compared two counts never met it. Clause 3 asks for it in the section's
+    own text, on the run where nothing fired as much as on the run where something did —
+    the empty run is the one a reader compares against last week's number.
+
+    Three renders of the same skill: firing (count 1), reordered to count 0, and the
+    flag switched off so the measured population is empty. All three carry the sentence;
+    the third additionally says the grant itself was empty rather than printing a bare
+    list.
+    """
+    _skill(tree, "one_skill", BURIED_DESC)
+    firing = sl.render_report(sl.lint())
+    assert set(_fired(sl.lint())) == {"one_skill"}
+
+    _skill(tree, "one_skill", FRONT_DESC)
+    zero = sl.render_report(sl.lint())
+    CONFIG["skills"]["index"] = dict(CONFIG["skills"]["index"], descriptions=False)
+    off = sl.render_report(sl.lint())
+
+    grant = None
+    for label, report in (("firing", firing), ("count zero", zero), ("off", off)):
+        matched = [ln for ln in report.splitlines()
+                   if "rank table" in ln and "granted" in ln]
+        assert len(matched) == 1, (label, matched)
+        sentence = matched[0]
+        assert "description budget" in sentence, (label, sentence)
+        assert "NOT evidence" in sentence and "edited" in sentence, (label, sentence)
+        grant = sentence
+    assert grant is not None
+
+    membership = [ln for ln in off.splitlines()
+                  if ln.startswith("Membership:")]
+    assert len(membership) == 1 and "granted no description line" in membership[0], (
+        membership)
