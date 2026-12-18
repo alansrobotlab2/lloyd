@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -50,6 +51,7 @@ from agent_mcp import builtin_fs as FS  # noqa: E402
 from agent_mcp import main as M  # noqa: E402
 from app.harness import protected_paths as PP  # noqa: E402
 from app.harness.safety import check_bash_command  # noqa: E402
+from app.harness.service_control import is_background_session_id  # noqa: E402
 
 SID = "20260921_1049_test"
 ORIGINAL = "ORIGINAL IDENTITY FILE"
@@ -921,3 +923,282 @@ async def test_a_write_with_room_left_answers_exactly_what_it_always_did(
                           "content": "# detail that is nowhere near a bound\n"})
     assert res.get("success") is True, res
     assert "headroom_warning" not in res, res
+
+
+# ── #5119: an unattended round's scratch belongs under <data root>/_scratch/ ───
+#
+# The instance that opened this class is on disk and attributable. On 2026-12-11 the
+# self-modification round `20261211_155348_autocode_2134` (four parts, therefore
+# unattended) asked for `Write /tmp/probe2.py` and was refused, because that file
+# existed and the round had not Read it. The refusal named nowhere else to go, so the
+# next path the round chose was `/home/alansrobotlab/lloyd-data/probe_docs2.py` — the
+# top level of the runtime data root, which the Write lane accepts because the data
+# root is deliberately NOT in the write deny-set. The script ran once, died on an
+# AttributeError, and was left. The guardian's hourly arrivals leg then reported the
+# new name as an arrival it could not attribute to anyone.
+#
+# So this section pins two things, and the second is the one that closes the class:
+# the refusal (`probe_docs2.py` may not be created there) and the destination (the
+# words must say where scratch goes — `~/lloyd-data/_scratch/` already holds
+# `probe_1149_post.py`, `cite_census_4718.py` and `2878-redcheck/`, one directory deep,
+# which `top_level_regular_files` cannot see). A refusal that names no destination is
+# what produced this item, and a guard that only refuses would reproduce it.
+#
+# The allow halves are as load-bearing as the refusal. The guard is scoped by the
+# session-id shape rule (`is_background_session_id`: four parts, an 8-digit date and a
+# 6-digit time), so an attended chat write at the root's top level still succeeds — a
+# person putting a file there is doing something this lane has no standing to refuse.
+
+#: A real background round's id: four parts, so `is_background_session_id` is True.
+BG_SID = "20261211_155348_autocode_2134"
+
+#: The name that actually arrived at the root's top level, used here as the file that
+#: ALREADY exists, so the clobber refusal under test is the one the round really got.
+PROBE = "probe_docs2.py"
+
+
+@pytest.fixture
+def data_root(tmp_path, monkeypatch):
+    """A scratch runtime data root laid out like the live one, with a probe already at
+    its top level. `app.paths.DATA_ROOT` is patched rather than `$LLOYD_DATA`, because
+    the guard resolves the root per call exactly so a relocated root moves with it."""
+    root = tmp_path / "lloyd-data"
+    (root / "sessions").mkdir(parents=True)
+    (root / "_scratch").mkdir()
+    root = root.resolve()          # the guard compares realpaths; so must this test
+    (root / PROBE).write_text("someone else's probe\n", encoding="utf-8")
+    import app.paths as P
+    monkeypatch.setattr(P, "DATA_ROOT", root)
+    return root
+
+
+def _bound(monkeypatch, session_id: str) -> None:
+    monkeypatch.setattr(FS, "get_bound_session", lambda: session_id)
+
+
+def _destinations_below_top_level(err: str, root: Path) -> list[str]:
+    """Absolute paths the message names that sit at least one DIRECTORY below `root`.
+
+    The claim under test is not "the message contains the word scratch": it is that the caller is
+    left with a path it can write to without guessing. `root/_scratch` alone would not
+    do — a file written *at* that path is one more top-level arrival one directory in,
+    and the shape the item asks for is a destination inside the scratch directory, so
+    what is matched here is `<root>/<dir>/…`.
+    """
+    out: list[str] = []
+    prefix = str(root)
+    for m in re.finditer(re.escape(prefix) + r"[^\s'\"`,;:)\]]*", err):
+        cand = m.group(0).rstrip(".,")
+        rel = cand[len(prefix):].strip("/")
+        if rel and "/" in rel:
+            out.append(cand)
+    return out
+
+
+async def test_a_background_write_creating_a_file_at_the_data_root_top_level_is_refused(
+        data_root, monkeypatch):
+    """The write that landed `probe_docs2.py` is now refused, and the file
+    is not created. The target is a CREATE, which is the whole point — `_gate_check`
+    returns early for a create, so a guard placed behind that return sees nothing."""
+    _bound(monkeypatch, BG_SID)
+    target = data_root / "probe_docs3.py"
+    assert not target.exists()
+    res = await FS.call_tool("Write", {"file_path": str(target),
+                                       "content": "import os\n"})
+    assert res.is_error is True, _text(res)
+    assert _code(res) == "PROTECTED_PATH", _text(res)
+    assert not target.exists(), "the refusal must not have created the file"
+
+
+async def test_that_refusal_names_the_path_and_a_scratch_destination_below_the_top_level(
+        data_root, monkeypatch):
+    """The refusal says where the bytes may go instead — the half the 2026-12-11
+    round actually lacked."""
+    _bound(monkeypatch, BG_SID)
+    target = data_root / "probe_docs3.py"
+    res = await FS.call_tool("Write", {"file_path": str(target), "content": "x\n"})
+    err = _json(res)["error"]
+    assert str(target) in err, err
+    assert "_scratch" in err, err
+    assert _destinations_below_top_level(err, data_root), (
+        f"the refusal names no destination below {data_root}'s top level: {err}")
+
+
+async def test_the_clobber_refusal_for_an_unread_file_names_a_scratch_destination_too(
+        data_root, monkeypatch):
+    """`/tmp/probe2.py` was refused for a clobber with no alternative in it, and
+    the round's next choice was the data root. The refusal that starts a chain has to
+    carry the destination, whoever the session is."""
+    _bound(monkeypatch, BG_SID)
+    target = data_root / PROBE          # exists; never Read in this session
+    res = await FS.call_tool("Write", {"file_path": str(target), "content": "clobbered"})
+    err = _json(res)["error"]
+    assert "already exists and has not been Read" in err, err
+    assert "_scratch" in err, err
+    assert _destinations_below_top_level(err, data_root), err
+    assert target.read_text(encoding="utf-8") == "someone else's probe\n", (
+        "the refusal must leave the existing bytes alone")
+
+
+@pytest.mark.parametrize("rel", ["_scratch/x.py", "alerts/x.json"])
+async def test_a_write_one_or_more_directories_below_the_data_root_still_succeeds(
+        data_root, monkeypatch, rel):
+    """The allow half inside the root. `alerts/` does not exist in the
+    fixture, so this also proves a nested create still makes its own parent."""
+    _bound(monkeypatch, BG_SID)
+    target = data_root / rel
+    res = await FS.call_tool("Write", {"file_path": str(target), "content": "x = 1\n"})
+    assert res.is_error is False, _text(res)
+    assert target.read_text(encoding="utf-8") == "x = 1\n"
+
+
+async def test_an_attended_chat_write_at_the_data_root_top_level_is_not_refused(
+        data_root, monkeypatch):
+    """The other allow half, scoped by id shape. `SID` is three parts, so
+    `is_background_session_id` is False: a person's own file at the root is not this
+    guard's business, and refusing it would be an outage dressed as a fix."""
+    _bound(monkeypatch, SID)
+    assert is_background_session_id(SID) is False, SID
+    assert is_background_session_id(BG_SID) is True, BG_SID
+    target = data_root / "notes-for-alan.md"
+    res = await FS.call_tool("Write", {"file_path": str(target), "content": "x = 1\n"})
+    assert res.is_error is False, _text(res)
+    assert target.read_text(encoding="utf-8") == "x = 1\n"
+
+
+async def test_the_top_level_guard_is_create_only(data_root, monkeypatch):
+    """The guard refuses a NEW name, not the root. A file already there, Read first,
+    stays writable by the same background session — the arrival the guardian measures
+    is a new name, and refusing an in-place fix would only push rounds to `rm`."""
+    _bound(monkeypatch, BG_SID)
+    target = data_root / PROBE
+    assert not (await FS.call_tool("Read", {"file_path": str(target)})).is_error
+    res = await FS.call_tool("Write", {"file_path": str(target), "content": "mine now\n"})
+    assert res.is_error is False, _text(res)
+    assert target.read_text(encoding="utf-8") == "mine now\n"
+
+
+async def test_the_top_level_guard_is_not_the_clobber_gate_switchs_to_open(
+        data_root, monkeypatch):
+    """A rule about WHERE a write may land, so `_gates_enabled()` may not close it —
+    the same separation the write deny-set is given two paragraphs of in the module
+    docstring, and for the same reason."""
+    monkeypatch.setattr(FS, "_gates_enabled", lambda: False)
+    _bound(monkeypatch, BG_SID)
+    target = data_root / "probe_docs3.py"
+    res = await FS.call_tool("Write", {"file_path": str(target), "content": "x\n"})
+    assert res.is_error is True, _text(res)
+    assert not target.exists()
+
+
+def test_the_guard_is_asked_ahead_of_both_of_gate_checks_early_returns(data_root,
+                                                                       monkeypatch):
+    """Placement, asked of `_gate_check` itself rather than through the tool boundary.
+
+    `_gate_check` has exactly two early returns before its Read-before-write lookup:
+    `if not mut.gate_on` and the create early-return for
+    `if mut.kind == "write" and not mut.existed`. A guard behind either is dead for the
+    case it exists for: `gate_on` is `bool(session_id) and _gates_enabled()`, so a
+    caller the clobber gate makes no claim on — the config switch off, or nothing the
+    gate could hold bound — takes the first return, and every arrival this guard is
+    about is a CREATE, so it takes the second.
+
+    A hand-built `_Mutation` with `gate_on=False` and `existed=False` walks into both,
+    and still has to come back refused. Asked this way rather than only through
+    `call_tool`, because going through the tool boundary cannot tell the two returns
+    apart: whatever refuses there, refuses.
+    """
+    from app.harness import denial_journal
+    monkeypatch.setenv(denial_journal.JOURNAL_ENV,
+                       str(data_root / "safety" / "denials.jsonl"))
+    target = data_root / "probe_docs3.py"
+    for gate_on in (True, False):
+        mut = FS._Mutation(kind="write", session_id=BG_SID, gate_on=gate_on,
+                           path=str(target), real=str(target), existed=False)
+        refusal = FS._gate_check(mut)
+        assert refusal is not None, (
+            f"a create at the data root's top level was let through with "
+            f"gate_on={gate_on}: the guard is sitting behind an early return")
+        err = json.loads(refusal)["error"]
+        assert str(target) in err, err
+        assert _destinations_below_top_level(err, data_root), err
+    assert not target.exists(), "_gate_check itself must not create the file"
+
+
+async def test_the_refusal_is_journalled_with_the_session_that_hit_it(data_root,
+                                                                      monkeypatch):
+    """The other half of why #5119 was expensive.
+
+    The stray file was 1,522 bytes; the cost was that NOTHING on the box could say who
+    wrote it, and the triage reconstructed the writer by hand out of one session JSON's
+    `messages[358..365]`. The row this guard writes names the refused path and the
+    session id together, in the same durable journal the write deny-set already uses, so
+    the next arrival is a lookup instead of an excavation.
+
+    Written for real, not captured off a stub: `record` swallows every failure of its
+    own and the guard swallows `record`, so a stub that accepts `**kw` would keep
+    passing after the two signatures drifted apart — the row would simply stop
+    existing, and the one artefact this guard exists to leave behind would be gone
+    with every node still green. `LLOYD_DENIAL_JOURNAL` is `journal_path()`'s own
+    override, so the row lands in the fixture's root and is read back off disk.
+    """
+    from app.harness import denial_journal
+    journal = data_root / "safety" / "denials.jsonl"
+    monkeypatch.setenv(denial_journal.JOURNAL_ENV, str(journal))
+    _bound(monkeypatch, BG_SID)
+    target = data_root / "probe_docs3.py"
+    res = await FS.call_tool("Write", {"file_path": str(target), "content": "x\n"})
+    assert res.is_error is True, _text(res)
+    assert journal.exists(), (
+        "the refusal journalled nothing: `record` returns False rather than raising "
+        "and the guard ignores that False, so a drifted call signature is invisible "
+        "from here unless the row itself is asked for")
+    rows = [json.loads(ln) for ln in journal.read_text(encoding="utf-8").splitlines()
+            if ln.strip()]
+    assert len(rows) == 1, rows
+    row = rows[0]
+    assert row["guard"] == "data_root_scratch", row
+    assert row["session"] == BG_SID, row
+    assert row["where"] == "dispatch", row
+    assert row["tool"] == "Write", row
+    assert row["excerpt"] == str(target), row
+
+
+async def test_the_scratch_destination_is_invisible_to_the_arrivals_leg(data_root,
+                                                                        monkeypatch):
+    """The seam on the far side of the refusal: the destination the message offers must
+    not itself raise the alert, or the guard has only moved the noise.
+
+    Asked of the guardian's own instrument rather than asserted in prose, because the
+    whole argument rests on that walk being one `os.scandir` level deep — and an alert
+    that reaches into `_scratch/` would make this guard a way to hide arrivals, which is
+    the opposite of what it is for.
+    """
+    sys.path.insert(0, str(ROOT / "agent-services/guardian"))
+    import datawatch as dw
+
+    _bound(monkeypatch, BG_SID)
+    assert PROBE in dw.top_level_regular_files(str(data_root)), (
+        "the leg does see a name standing at the root's top level, which is what "
+        "`probe_docs2.py` was")
+
+    scratch = data_root / "_scratch" / BG_SID
+    scratch.mkdir(parents=True, exist_ok=True)
+    res = await FS.call_tool("Write", {"file_path": str(scratch / "probe_docs3.py"),
+                                       "content": "x = 1\n"})
+    assert res.is_error is False, _text(res)
+    names = dw.top_level_regular_files(str(data_root))
+    assert not [n for n in names if n.endswith("probe_docs3.py")], names
+    assert "_scratch" not in names, "_scratch is a directory: never a reported arrival"
+
+
+async def test_no_bound_session_means_no_top_level_guard(data_root, monkeypatch):
+    """The scoping the module already promises: an unbound caller — a unit test, a
+    legacy in-process call — has no session id to classify and is not an unattended
+    round. In the harness every agent turn reaches `call_tool` through the aggregator,
+    which binds one, and the guard is only as wide as that binding."""
+    _bound(monkeypatch, "")
+    target = data_root / "probe_docs3.py"
+    res = await FS.call_tool("Write", {"file_path": str(target), "content": "x\n"})
+    assert res.is_error is False, _text(res)
+    assert target.read_text(encoding="utf-8") == "x\n"

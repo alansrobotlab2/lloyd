@@ -11,11 +11,14 @@ PreToolUse hook by `install_default_safety_hook` and applied again at
 dispatch in `agent_mcp/main.call_tool`. Bash dispatched standalone, outside
 the harness and the aggregator, has no gate.
 
-Two refusals stand in front of every write here, in this order: the write
+Three refusals stand in front of every write here, in this order: the write
 deny-set (`app.harness.protected_paths.write_deny_reason` — a rule about
-*where* a write may land, no session required), then the Read-before-write
-clobber gate below (a rule about *who looked*). They are separate on purpose:
-the config switch that disables the clobber gate must not disable the other.
+*where* a write may land, no session required), the data-root top-level scratch
+rail (`_data_root_top_level_refusal` — where an *unattended* session may create
+a file, scoped by the session-id shape rule but outside the config switch for
+the same reason as the deny-set), then the Read-before-write clobber gate below
+(a rule about *who looked*). They are separate on purpose: the config switch
+that disables the clobber gate must not disable the other two.
 
 Mounted into the unified Server("lloyd") via agent_mcp/main.py MODULES.
 """
@@ -920,19 +923,166 @@ def _bench_assertion_refusal(mut: "_Mutation") -> str | None:
     return json.dumps({"error": f"Tool call denied: {defect}"})
 
 
+#: The one directory an agent's throwaway files belong in. Every scratch-path refusal
+#: on this lane names it, because the refusal that started #5119 named nothing: the
+#: round `20261211_155348_autocode_2134` was told only that its `Write /tmp/probe2.py`
+#: was refused, and the next path it thought of was
+#: `/home/alansrobotlab/lloyd-data/probe_docs2.py` — the top level of the runtime data
+#: root, which this lane accepts because the runtime data root is deliberately not one
+#: of the entries of the write deny-set this module asks and of which it holds no copy
+#: (`app.harness.protected_paths.write_deny_reason`).
+SCRATCH_DIR_NAME = "_scratch"
+
+
+def _data_root_real() -> str:
+    """The runtime data root, realpathed, resolved per call.
+
+    Per call so a relocated root — a test's `LLOYD_DATA`, a monkeypatched
+    `app.paths.DATA_ROOT`, a worktree's own `.lloyd-data` — moves the guard with it,
+    the reason `_vault_root_real` and `protected_roots()` resolve per call too.
+    Realpathed because the comparison below is against `mut.real`, and a symlinked
+    ancestor would otherwise put the same directory on both sides of a `!=`.
+
+    Empty string when it cannot be resolved. The guard DECLINES on an unresolvable
+    root rather than refusing: a refusal that cannot name the root it is protecting is
+    un-debuggable prose, and this lane's allow half (an attended write, every nested
+    write) must not depend on a resolver that only works in production.
+    """
+    try:
+        from app.paths import DATA_ROOT
+        return os.path.realpath(str(DATA_ROOT))
+    except Exception:  # noqa: BLE001 — an unresolvable root is not a boundary to guess at
+        logger.warning("runtime data root unresolvable; the top-level scratch guard "
+                       "declines rather than guesses")
+        return ""
+
+
+def _session_slug(session_id: str) -> str:
+    """`session_id` as one safe path component, so a scratch directory can be named
+    after its owner. The character filter is paranoia about a caller that hands this a
+    `task:*` or a shaped id, not a belief that the ids in `~/lloyd-data/sessions/` are
+    unsafe; an empty id becomes `unbound`, which is what it is."""
+    slug = "".join(c if (c.isalnum() or c in "._-") else "_"
+                   for c in str(session_id or ""))
+    return slug or "unbound"
+
+
+def _scratch_dir(session_id: str) -> str:
+    """`<data root>/_scratch/<session>` — the destination every scratch refusal names.
+
+    Under `_scratch/` rather than beside it because the guardian's arrivals leg reads
+    the data root's top level ONE directory deep — `datawatch.py::top_level_regular_files`,
+    one `os.scandir` level and no name filter — so anything below it is invisible to the
+    alert: the class is closed without touching the instrument, which is what pinned that
+    walk's depth for #2056 and #3109. Per-session because two rounds probing the same
+    helper must not clobber each other's throwaway.
+    """
+    root = _data_root_real()
+    if not root:
+        return ""
+    return os.path.join(root, SCRATCH_DIR_NAME, _session_slug(session_id))
+
+
+def _scratch_clause(session_id: str) -> str:
+    """The sentence an existing-file refusal gains so it leaves a way out, or `""`.
+
+    This is the half the 2026-12-11 round lacked. A refusal that only says *no* is
+    answered by the caller picking the next path it can think of, and the one it thought
+    of was the inventory the guardian measures. Empty when the root will not resolve, so
+    the refusal it is appended to still reads as a refusal.
+    """
+    scratch = _scratch_dir(session_id)
+    if not scratch:
+        return ""
+    return (f" If what you need is scratch that nothing else reads, write it under "
+            f"{scratch}/ instead of a path that may already hold someone else's bytes "
+            f"(create the directory first with `mkdir -p {scratch}`).")
+
+
+def _data_root_top_level_refusal(mut: "_Mutation", op: str) -> str | None:
+    """Refuse an unattended session's CREATE of a new file at the data root's top level.
+
+    What the guard is scoped to, and why each edge is where it is:
+
+    * **CREATE only** (`mut.existed` returns first). The arrival the guardian reports is
+      a NEW NAME — `top_level_regular_files` plus the baseline — so an in-place change to
+      a file that is already there is not this guard's subject, and refusing one would
+      push a round toward `rm` plus a create, which is strictly worse.
+    * **An unattended session only**, by the id-shape rule `sessions_io` uses for its
+      listings (`is_background_session_id`: four parts, an 8-digit date and a 6-digit
+      time). A three-part chat id is a person reading their own screen, and a person
+      putting a file at their own data root is not something this lane has standing to
+      refuse — #3109 keeps a data-root unlink a human action for exactly that reason. No
+      bound id at all is neither, and the unbound caller is the one `_gate_check`'s
+      contract already exempts.
+    * **Exactly the top level.** The parent of the realpathed target must BE the root;
+      `<root>/_scratch/x.py` and `<root>/alerts/x.json` write today and write unchanged.
+
+    It sits in `_gate_check` AHEAD of both of that function's early returns — the
+    unbound-session one and the `write and not existed` one — for the same reason the
+    deny-set does: the create early-return would skip the only case this guard exists
+    for, and the config switch that disables the clobber gate is a switch about *who
+    looked*, not about *where bytes may land*. It journals like the deny-set, because
+    what made #5119 expensive was not the stray file, it that nothing on the box could
+    say who wrote it: this row names the session and the refused path together.
+    """
+    if mut.existed:
+        return None
+    try:
+        from app.harness.service_control import is_background_session_id
+        unattended = is_background_session_id(mut.session_id)
+    except Exception:  # noqa: BLE001 — an unloadable classifier must not refuse blindly
+        logger.warning("session classifier unavailable for %s; the top-level scratch "
+                       "guard declines", mut.path, exc_info=True)
+        return None
+    if not unattended:
+        return None
+    root = _data_root_real()
+    if not root or os.path.dirname(mut.real) != root:
+        return None
+    scratch = _scratch_dir(mut.session_id)
+    try:  # one durable row per refusal (app/harness/denial_journal.py); never decides
+        from app.harness import denial_journal
+        denial_journal.record(guard="data_root_scratch", where="dispatch",
+                              session_id=mut.session_id,
+                              tool="Write" if mut.kind == "write" else "Edit",
+                              reason="new file at the runtime data root's top level",
+                              excerpt=str(mut.path), label="data root top level")
+    except Exception:  # noqa: BLE001
+        pass
+    return json.dumps({
+        "error": (
+            f"{op} refused: {mut.path} would be a NEW file at the top level of the "
+            f"runtime data root ({root}). That level is an inventory — the guardian's "
+            f"hourly arrivals leg lists every name that appears in it, and an "
+            f"unattended round's throwaway is indistinguishable there from a file a "
+            f"person put there, which is how #5119 started. Re-issue the write under "
+            f"{scratch}/ (create it first with `mkdir -p {scratch}`); a path one "
+            f"directory down is invisible to that alert and is where scratch already "
+            f"lives. Nothing was written."
+        ),
+        "code": ErrorCode.PROTECTED_PATH,
+    })
+
+
 def _gate_check(mut: _Mutation) -> str | None:
     """The refusal, as a JSON error string, or None to proceed.
 
     The write deny-set runs first and unconditionally (see
-    `_protected_path_refusal`). What follows is skipped entirely when no
-    session is bound: unit tests and legacy callers dispatch straight into
-    these handlers with no aggregator context, and a gate that fired there
-    would fail `tests/test_mcp_layer.py` rather than protect anything.
+    `_protected_path_refusal`), and so does the data-root top-level scratch rail (see
+    `_data_root_top_level_refusal`) — both are rules about *where* bytes may land, and
+    the switch below is a rule about whether a session looked at a file first. What
+    follows is skipped entirely when no session is bound: unit tests and legacy callers
+    dispatch straight into these handlers with no aggregator context, and a gate that
+    fired there would fail `tests/test_mcp_layer.py` rather than protect anything.
     """
     refusal = _protected_path_refusal(mut)
     if refusal is not None:
         return refusal
     refusal = _bench_assertion_refusal(mut)
+    if refusal is not None:
+        return refusal
+    refusal = _data_root_top_level_refusal(mut, "Write" if mut.kind == "write" else "Edit")
     if refusal is not None:
         return refusal
     if not mut.gate_on:
@@ -950,10 +1100,16 @@ def _gate_check(mut: _Mutation) -> str | None:
                 f"Read it first (a partial Read with offset/limit is enough), "
                 f"then retry the Edit."
             )})
+        # The scratch destination rides on this one refusal and on no other, because
+        # this is the exact message that produced #5119: a round told to go and Read a
+        # file it had never wanted answered by choosing a different path, and the path
+        # it chose was the data root's top level. Unscoped by session class on purpose
+        # — the hint costs an attended turn nothing, and a way out that only exists for
+        # half the callers is the way out the other half does not find.
         return json.dumps({"error": (
             f"Write refused: {mut.path} already exists and has not been Read "
             f"in this session. Read it first, then Write it."
-        )})
+            + _scratch_clause(mut.session_id))})
 
     current = _stat_key(mut.real)
     if current is not None and current != rec:
