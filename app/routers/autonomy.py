@@ -24,6 +24,11 @@ from agent_mcp._shared import (
 # one at boot to a per-request one.
 from app.data_root import vault_root
 from app.autonomy import max_retries_budget
+# #5292: Mission Control's save writes the same task files the MCP tool writes, and
+# the reader of them is a third process again — the fleet watchdog's scan runs on
+# the pool's executor thread. `os.replace` is the only thing that reaches across a
+# process boundary, so this is the primitive and not a lock.
+from app.atomic_io import atomic_write_text, scratch_dir_for
 
 
 router = APIRouter()
@@ -291,7 +296,11 @@ def _autonomy_write_file(task_dict: dict) -> Path:
     # through here), and the pin reads the directory, not the call site.
     body = with_body_contract(task_dict.get("body", ""))
     content = f"---\n{yaml.dump(fm, default_flow_style=False, allow_unicode=True)}---\n\n{body}"
-    path.write_text(content, encoding="utf-8")
+    # #5292: the same call shape as the dispatch-path sites in `app/autonomy.py`
+    # and as `agent_mcp.autonomy._write_task_file` — `encoding` at the signature
+    # default, no `fsync`, no lock. A lock would order nothing here: this route,
+    # the MCP server and the watchdog's scan are three processes.
+    atomic_write_text(path, content, tmp_dir=scratch_dir_for(path))
     if not existing:
         # A CREATE, decided by `_autonomy_find_file` above rather than by the caller's
         # `task_id`, because that is the same test that chose the filename: an id with no

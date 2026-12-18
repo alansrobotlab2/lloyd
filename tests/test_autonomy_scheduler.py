@@ -4928,8 +4928,8 @@ async def test_the_unparseable_alert_follows_transitions_not_scans(
 _TORN_WRITE_WINDOW_S = 0.35
 
 
-def _slow_writer_open(target: Path, armed: list):
-    """An `open` seam that holds a truncating write's window open.
+def _slow_writer_open_targets(targets: list[Path], armed: list):
+    """An `open` seam that holds a truncating write's window open over SEVERAL files.
 
     Installed on BOTH `builtins.open` and `io.open`: `atomic_write_text` calls the
     builtin, but `pathlib.Path.write_text` goes through `io.open`, and patching
@@ -4943,20 +4943,29 @@ def _slow_writer_open(target: Path, armed: list):
     hand it a pass — it only lengthens the instant a reader may fall into — and
     the node that installs it runs a control write that MUST tear, so a dead seam
     fails that node instead of silently certifying the fix.
+
+    One shared `armed` counter across every target, so a node with two writers
+    racing one reader cannot pass on the writer that happened not to be armed.
     """
     import time
 
     real_open = open
+    names = [t.name for t in targets]
 
     def _open(file, mode="r", *args, **kwargs):
         handle = real_open(file, mode, *args, **kwargs)
         name = Path(getattr(handle, "name", "")).name
-        if "w" in mode and name.startswith(target.name) and armed[0] > 0:
+        if "w" in mode and any(name.startswith(n) for n in names) and armed[0] > 0:
             armed[0] -= 1
             time.sleep(_TORN_WRITE_WINDOW_S)
         return handle
 
     return _open
+
+
+def _slow_writer_open(target: Path, armed: list):
+    """The single-target shape of the seam above — one measurement, both nodes."""
+    return _slow_writer_open_targets([target], armed)
 
 
 def test_no_task_file_write_in_app_autonomy_truncates_its_target():
@@ -5150,6 +5159,389 @@ async def test_the_watchdog_scan_never_reads_a_task_file_mid_dispatch_write(
         f"INVISIBLE to the scheduler' about the very task it is dispatching")
     assert aut._parse_task_file(path) is not None, (
         "the control left the file unreadable — the node's own fixture is broken")
+
+
+# ── #5292: the two fleet writers OUTSIDE the dispatch path are atomic too ─────────
+#
+# The three nodes above cover `app/autonomy.py` — the writer the dispatcher runs.
+# A task file reaches disk by two other routes, and the reader is in NEITHER of
+# their processes: `agent_mcp/autonomy._write_task_file` is the `autonomy_write_task`
+# MCP tool, in the agent_mcp server, and `app/routers/autonomy._autonomy_write_file`
+# is the Mission Control save, in the backend, while `_unparseable_task_files` runs
+# on the pool's executor thread (`workers/pool.py` awaits `fleet_watchdog.tick`, and
+# the scan is `run_in_executor(None, _unparseable_task_files)`). An in-process lock
+# would therefore exclude nothing across that boundary, which is why #5292 asked for
+# the same primitive #5237 used and, deliberately, for no lock at all. Both writers
+# are read-modify-write overlays that can set `status` and `updated`, so a torn read
+# here is the same false alarm #5237 removed, arriving through a different door.
+#
+# `_write_config` (the `autonomy/_config.md` writer, same module as the MCP task
+# write) is routed through the same helper for call-shape consistency, and it is
+# worth being exact about what that buys: `_unparseable_task_files` filters on
+# `re.match(r"\d+-", p.name)`, so `_config.md` is NOT in the scan's blast radius and
+# no node below claims it is. Its degraded read is `_read_config` answering `{}`.
+#
+# The clause each node pins (item #5292's acceptance clauses):
+#   1  test_no_task_file_write_in_a_non_dispatch_fleet_writer_truncates_its_target
+#   2  test_the_fleet_writer_swaps_pass_scratch_dir_for_their_target_and_no_fsync
+#   3  test_the_watchdog_scan_never_reads_a_task_file_mid_fleet_writer_write
+#   4  test_a_temp_left_by_either_fleet_writer_is_never_reported_unparseable
+#   5  tests/test_autonomy_config_write.py::
+#         test_the_config_write_is_an_atomic_replace_and_keeps_its_prose_tail
+#      plus the four behaviour suites that already exist and must not move:
+#      test_autonomy_task_write_timestamp.py, test_autonomy_write_refuses_broken_
+#      frontmatter.py, test_autonomy_task_membership_at_filing.py, test_mcp_layer.py
+
+
+def _bare_write_text_call_lines(src: str) -> list[str]:
+    """Every truncate-then-write call line in `src`, spelled the way the item's
+    after-state grep spells it: `write_text(` with no identifier character in
+    front, so `atomic_write_text(` — the primitive that replaced it — is excluded
+    by its own leading underscore rather than by this function being told to skip
+    it. One measurement for both source-pin nodes (#5237's and #5292's), because
+    two spellings of the same prohibition is how one of them drifts.
+    """
+    return [ln for ln in src.splitlines()
+            if re.search(r"(^|[^_[:alnum:]])write_text\(", ln)]
+
+
+def test_no_task_file_write_in_a_non_dispatch_fleet_writer_truncates_its_target():
+    """Clause 1: the dispatch-writer source-pin above, extended over the two
+    modules it does not cover.
+
+    Same predicate as
+    `test_no_task_file_write_in_app_autonomy_truncates_its_target` — zero bare
+    `write_text(` lines in the module's own text, the exact count of
+    `atomic_write_text(` call lines, and one inside each function that holds a
+    site — applied to `agent_mcp/autonomy.py` (`_write_task_file`, `_write_config`)
+    and `app/routers/autonomy.py` (`_autonomy_write_file`). Per-function rather than
+    module-total for the same reason #5237 gave: a module that grew one atomic
+    writer and kept a bare one would satisfy a count and still alert on the task it
+    just wrote. The counts are exact rather than `>=` because the item's after-state
+    check reads 2 and 1, and a third bare call hiding behind a passing `>=` is the
+    regression this file exists to catch.
+    """
+    import agent_mcp.autonomy as MCP
+    import app.routers.autonomy as ROUTER
+
+    for label, module, n_atomic, functions in (
+            ("agent_mcp/autonomy.py", MCP, 2,
+             (MCP._write_task_file, MCP._write_config)),
+            ("app/routers/autonomy.py", ROUTER, 1,
+             (ROUTER._autonomy_write_file,))):
+        src = Path(inspect.getsourcefile(module)).read_text(encoding="utf-8")
+
+        bare = _bare_write_text_call_lines(src)
+        assert bare == [], (
+            f"{label} is back to truncate-then-write in {len(bare)} place(s): {bare} "
+            f"— the fleet watchdog's executor thread reads that file from another "
+            f"process, and a short read parses to None, which it alerts as an "
+            f"'unparseable and INVISIBLE' task")
+
+        atomic = [ln for ln in src.splitlines() if "atomic_write_text(" in ln]
+        assert len(atomic) == n_atomic, (
+            f"{label} has {len(atomic)} atomic write call line(s), expected exactly "
+            f"{n_atomic} — the item's after-state check is `git grep -c "
+            f"'atomic_write_text('` reading {n_atomic} for this file")
+
+        for fn in functions:
+            assert "atomic_write_text(" in inspect.getsource(fn), (
+                f"{label}::{fn.__name__} writes without atomic_write_text, so the "
+                f"scan on the pool's executor thread can read it half-written")
+
+
+def test_the_fleet_writer_swaps_pass_scratch_dir_for_their_target_and_no_fsync():
+    """Clause 2: the three replacement calls take the scratch temp and no lock.
+
+    Read off the AST of each function rather than off a grep, because the three
+    things the clause binds are structural: the call is `atomic_write_text`, its
+    only keyword is `tmp_dir`, that keyword's value is `scratch_dir_for` applied to
+    the SAME expression the call is writing to (a temp that belongs to some other
+    path is not a temp for this one), and `fsync` is absent so the signature
+    default (`app/atomic_io.py`, `fsync: bool = False`) holds as the four
+    dispatch-path sites leave it. `scratch_dir_for` answers the off-tree scratch
+    dir only for a vault target and None otherwise, so the argument is what makes
+    each site behave correctly on both — and the module-level check below is the
+    other half of the clause: neither file may acquire `commit_lock`/`locked_file`,
+    because the writer that needs ordering is in another process and a lock it
+    cannot take would only add a deadlock surface to a fix that does not use one.
+    """
+    import agent_mcp.autonomy as MCP
+    import app.routers.autonomy as ROUTER
+
+    for fn in (MCP._write_task_file, MCP._write_config,
+               ROUTER._autonomy_write_file):
+        tree = ast.parse(inspect.getsource(fn))
+        calls = [n for n in ast.walk(tree)
+                 if isinstance(n, ast.Call)
+                 and getattr(n.func, "id", None) == "atomic_write_text"]
+        assert len(calls) == 1, (
+            f"{fn.__name__} holds {len(calls)} atomic_write_text call(s); it is one "
+            f"task-file (or config-file) write, so a second one is a second target "
+            f"this node says nothing about")
+        call = calls[0]
+        assert len(call.args) == 2, (
+            f"{fn.__name__}'s write must pass the target and the text positionally, "
+            f"got {len(call.args)}")
+        target = call.args[0]
+        keywords = {k.arg: k.value for k in call.keywords}
+        assert set(keywords) == {"tmp_dir"}, (
+            f"{fn.__name__} passes {sorted(keywords)}; the clause is `tmp_dir` only "
+            f"— no `fsync` (the signature default is False), no `encoding` override")
+        tmp_dir = keywords["tmp_dir"]
+        assert (isinstance(tmp_dir, ast.Call)
+                and getattr(tmp_dir.func, "id", None) == "scratch_dir_for"
+                and len(tmp_dir.args) == 1
+                and not tmp_dir.keywords), (
+            f"{fn.__name__}'s tmp_dir is not `scratch_dir_for(<target>)`, so the "
+            f"temp's home is undecided at the call site")
+        assert ast.dump(tmp_dir.args[0]) == ast.dump(target), (
+            f"{fn.__name__} derives its temp's home from a different expression than "
+            f"the file it writes — a stray would land wherever the other path lives")
+
+    for module in (MCP, ROUTER):
+        src = Path(inspect.getsourcefile(module)).read_text(encoding="utf-8")
+        for lock in ("commit_lock", "locked_file"):
+            assert lock not in src, (
+                f"{module.__name__} now mentions {lock}; #5292 says add no lock — "
+                f"the racing reader is in another process and this file's writers "
+                f"are atomic replaces, which is what covers it")
+
+
+async def test_the_watchdog_scan_never_reads_a_task_file_mid_fleet_writer_write(
+        aut, monkeypatch):
+    """Clause 3: the real scan against both OUTSIDE-the-dispatch-path writers.
+
+    `#5237`'s node above races the scan with `app/autonomy._update_task_field`;
+    this one is the same race with the two writers that live in other processes.
+    Each module's own fleet-dir constant is pointed at the fixture's scratch fleet
+    — `agent_mcp.autonomy.AUTONOMY_DIR` and `app.routers.autonomy._AUTONOMY_DIR`
+    are both resolved at import from `vault_root()`, so patching
+    `app.autonomy.AUTONOMY_DIR` alone (which the scan reads) would have the writers
+    editing the live vault while the reader watched a scratch directory: a node
+    that passed by never touching the same file. The reader loop runs
+    `_parse_task_file` AND the shipped `_unparseable_task_files` on an executor
+    thread, which is the shape `workers/fleet_watchdog.py` uses, while two writer
+    threads call the shipped `_write_task_file` and `_autonomy_write_file` on their
+    own task files. Between them the `open` seam holds each write's window open for
+    `_TORN_WRITE_WINDOW_S`, and the node's own control — one plain
+    `Path.write_text` through the same seam — MUST be observed tearing, so neither
+    a dead seam nor a sleeping reader can hand phase 1 a pass.
+
+    Both writers take the UPDATE path (the task file already exists), which is the
+    read-modify-write overlay that can set `status`/`updated`, and keeps a create's
+    architecture-membership journal row out of the test.
+    """
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    import agent_mcp.autonomy as MCP
+    import app.routers.autonomy as ROUTER
+
+    fleet = aut.AUTONOMY_DIR
+    monkeypatch.setattr(MCP, "AUTONOMY_DIR", fleet)
+    monkeypatch.setattr(ROUTER, "_AUTONOMY_DIR", fleet)
+
+    mcp_task = write_task(aut, 781, status="up_next")
+    http_task = write_task(aut, 782, status="up_next")
+
+    armed = [4]
+    seam = _slow_writer_open_targets([mcp_task, http_task], armed)
+    monkeypatch.setattr("builtins.open", seam)
+    monkeypatch.setattr("io.open", seam)
+
+    torn: list[str] = []
+    tears = [0]
+    stop = threading.Event()
+    reads = [0]
+    ended: dict[Path, str] = {}
+    phase1_tears, control_tore = 0, False
+
+    def _note(reason: str) -> None:
+        tears[0] += 1
+        if len(torn) < 6:
+            torn.append(reason)
+
+    def _reader():
+        while not stop.is_set():
+            reads[0] += 1
+            for p in (mcp_task, http_task):
+                try:
+                    parts = p.read_text(encoding="utf-8").split("---\n", 2)
+                except OSError as exc:
+                    _note(f"read failed on {p.name}: {exc}")
+                    continue
+                if len(parts) < 3:
+                    _note(f"short read: {len(parts)} split(s) on {p.name}")
+                if aut._parse_task_file(p) is None:
+                    _note(f"_parse_task_file returned None for {p.name} mid-write")
+            if reads[0] % 4 == 0:
+                named = set(fw._unparseable_task_files())
+                for p in (mcp_task, http_task):
+                    if p.name in named:
+                        _note(f"_unparseable_task_files named {p.name}")
+
+    def _mcp_writer():
+        for i in range(2):
+            MCP._write_task_file({"id": 781, "name": "task781",
+                                  "status": "in_progress",
+                                  "updated": f"2026-12-17T09:0{i}:00+00:00"})
+
+    def _http_writer():
+        for i in range(2):
+            ROUTER._autonomy_write_file({"id": 782, "name": "task782",
+                                         "status": "in_progress",
+                                         "updated": f"2026-12-17T09:1{i}:00+00:00"})
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        scan = asyncio.get_running_loop().run_in_executor(pool, _reader)
+        # try/finally for the reason #5237's node records: the reader only exits on
+        # `stop`, and `ThreadPoolExecutor.__exit__` joins it, so an assertion that
+        # jumped past `stop.set()` would hang the node instead of reporting.
+        try:
+            done = [pool.submit(_mcp_writer), pool.submit(_http_writer)]
+            for fut in done:
+                fut.result(timeout=120)
+            phase1_tears = tears[0]
+            # The writers' end state, read HERE: the control below deliberately
+            # truncates one of these files, so reading it after would assert
+            # against bytes this node wrote itself.
+            ended = {p: p.read_text(encoding="utf-8")
+                     for p in (mcp_task, http_task)}
+            # Control, read BEFORE it: the primitive the fix removed, called
+            # directly, and it must be seen tearing or the reader never looked.
+            armed[0] = 1
+            control_at = tears[0]
+            mcp_task.write_text("---\nid: 781\nname: task781\n---\n\nbody\n",
+                                encoding="utf-8")
+            control_tore = tears[0] > control_at
+        finally:
+            stop.set()
+            await scan
+
+    assert armed[0] == 0, (
+        "the writers' windows were never held open, so the reader had nothing to "
+        "fall into and phase 1 proves nothing")
+    assert reads[0] > 0, "the reader never ran, so there was no scan to race"
+    assert control_tore, (
+        "the plain truncate-then-write was NOT observed as a tear, so the seam is "
+        "dead and phase 1 certified nothing")
+    assert phase1_tears == 0, (
+        f"{phase1_tears} torn observation(s), first few: {torn}. The watchdog's scan "
+        f"read one of the two out-of-process writers half-written — and a short task "
+        f"file parses to None, which the fleet watchdog alerts as 'unparseable and "
+        f"INVISIBLE to the scheduler' about a task nothing is dispatching")
+    for p, ended in ended.items():
+        assert "status: in_progress" in ended, (
+            f"{p.name} never carries the writer's update, so phase 1 may not have "
+            f"written it at all — the node would be measuring an idle file")
+        assert aut._parse_task_file(p) is not None, (
+            "a task file the writers left unreadable — the node's own fixture broke")
+
+
+def test_a_temp_left_by_either_fleet_writer_is_never_reported_unparseable(
+        aut, monkeypatch):
+    r"""Clause 4: a writer killed mid-write leaves a stray, and the scan must not
+    read it as a broken task.
+
+    Two shapes, because `atomic_write_text` has two homes for its temp:
+    `<target>.<hash>.<pid>.tmp` in the off-tree scratch dir (`app/atomic_io.py::
+    _tmp_path`, what a vault target gets — here forced INSIDE the fleet directory so
+    the temp's NAME is what excludes it and not the fact that it happens to sit in
+    another tree), and `<target>.<pid>.tmp` beside the target, which is both the
+    non-vault answer of `scratch_dir_for` and the shape the EXDEV sibling fallback
+    re-calls `_tmp_path(path, None)` to produce.
+
+    Each stray is produced by the shipped writer, not hand-named: `os.replace` is
+    failed once, which is precisely the crash-after-the-write the leftover exists
+    to model. The bytes inside it are then replaced with the torn shape
+    (front matter opened, never closed) so the stray is of the class
+    `_parse_task_file` returns `None` for — otherwise "the scan did not name it"
+    would be a tautology about a file the scan would pass anyway. A genuinely
+    broken `.md` sits beside it and MUST still be named, which is what makes the
+    result a result rather than an empty scan, and every name the scan does return
+    has to end `.md`.
+    """
+    import errno
+
+    import agent_mcp.autonomy as MCP
+    import app.routers.autonomy as ROUTER
+
+    fleet = aut.AUTONOMY_DIR
+    monkeypatch.setattr(MCP, "AUTONOMY_DIR", fleet)
+    monkeypatch.setattr(ROUTER, "_AUTONOMY_DIR", fleet)
+
+    task = write_task(aut, 783)
+    broken = write_task(aut, 784)
+    broken.write_text("---\nid: 784\nname: task784\n", encoding="utf-8")
+    assert aut._parse_task_file(broken) is None, (
+        "the .md control stopped parsing to None, so the scan's silence below would "
+        "prove nothing about what it reports")
+
+    torn_bytes = "---\nid: 783\nname: task783\n"
+
+    for label, write, use_scratch in (
+            ("the MCP writer (scratch temp)", MCP._write_task_file, True),
+            ("the MCP writer (sibling temp)", MCP._write_task_file, False),
+            ("the HTTP writer (scratch temp)", ROUTER._autonomy_write_file, True),
+            ("the HTTP writer (sibling temp)", ROUTER._autonomy_write_file, False)):
+        for stray in fleet.glob("*.tmp"):
+            stray.unlink()
+        # The scratch home is forced into the fleet dir; None is what
+        # `scratch_dir_for` answers for a non-vault target and, after a cross-device
+        # rename fails, the home the EXDEV fallback uses by re-calling
+        # `_tmp_path(path, None)` — the same name shape either way.
+        monkeypatch.setattr(MCP, "scratch_dir_for",
+                            (lambda _p: fleet) if use_scratch else (lambda _p: None),
+                            raising=False)
+        monkeypatch.setattr(ROUTER, "scratch_dir_for",
+                            (lambda _p: fleet) if use_scratch else (lambda _p: None),
+                            raising=False)
+
+        real_replace = os.replace
+        seen: list[str] = []
+
+        def _fail_once(src, dst, **kw):
+            seen.append(Path(src).name)
+            if len(seen) == 1:
+                # EXDEV with a scratch home exercises the fallback branch itself;
+                # a sibling temp has no fallback, so any error is the crash.
+                raise OSError(errno.EXDEV if use_scratch else errno.EACCES,
+                              "injected mid-write failure")
+            return real_replace(src, dst, **kw)
+
+        monkeypatch.setattr("os.replace", _fail_once)
+        try:
+            write({"id": 783, "name": "task783", "status": "in_progress"})
+        except OSError as exc:
+            assert getattr(exc, "errno", None) in (errno.EXDEV, errno.EACCES), exc
+        monkeypatch.setattr("os.replace", real_replace)
+
+        strays = sorted(p for p in fleet.glob("*.tmp"))
+        assert len(strays) == 1, (
+            f"{label} left {len(strays)} temp(s) {[s.name for s in strays]}; the "
+            f"injected mid-write failure did not produce the one stray this node is "
+            f"about — with no stray on disk the assertions below are vacuous")
+        stray = strays[0]
+        assert stray.name.startswith(task.name), (
+            f"{label}'s temp {stray.name} is not named off the task file, so the "
+            f"scan's `\\d+-` filter and not its `.md` glob is what is being tested")
+        stray.write_text(torn_bytes, encoding="utf-8")
+        assert aut._parse_task_file(stray) is None, (
+            f"the stray {stray.name} is not of the unparseable class, so naming it "
+            f"or not is not a result")
+
+        bad = fw._unparseable_task_files()
+        assert broken.name in bad, (
+            f"a corrupt task file was not reported under {label}: {bad}. The scan "
+            f"went blind and every assertion below would pass on an empty list")
+        assert stray.name not in bad, (
+            f"{label}'s leftover temp {stray.name} was reported unparseable: {bad}. "
+            f"The atomic writer would have manufactured the false alarm it exists to "
+            f"remove — a torn temp is exactly the bytes a killed writer leaves")
+        assert all(n.endswith(".md") for n in bad), (
+            f"the scan named a non-`.md` file under {label}: {bad} — its glob no "
+            f"longer excludes the temps the writers leave behind")
 
 
 # ── #1669: this branch's delivery is followed to the surface a person reads ──────

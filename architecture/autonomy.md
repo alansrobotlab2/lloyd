@@ -1311,7 +1311,7 @@ config.yaml at all**, present only in the automod canary's generated config:
 | `inner_voice: false` | **live** — the fleet default for the observer; a task's own `inner_voice:` beats it |
 | `monitor:` | **live** — monitor mode's block (`app/autonomy_monitor.py`): `enabled: true` the fleet-wide switch, `timeout_seconds: 60` per task (capped by `max_timeout_seconds: 300`), `max_bytes: 262144` the stdout/body bound, plus the diff and output display caps |
 | `ticker_enabled` | **live** — default true; `false` skips the startup stuck-task recovery (the automod canary sets it) |
-| `task_dir: ~/obsidian/autonomy` | dead — no reader reads the key. Each one derives `vault_root() / "autonomy"` (`app/autonomy.py:82`, `app/routers/autonomy.py:32`, `agent_mcp/autonomy.py:53`), so since the runtime-state rule what relocates the fleet is `$LLOYD_VAULT_ROOT`, not this key. `scripts/memory/conversation_relations.py` carried a fourth derivation of it until #4105 asked the router for the enumeration instead |
+| `task_dir: ~/obsidian/autonomy` | dead — no reader reads the key. Each one derives `vault_root() / "autonomy"` (`app/autonomy.py:82`, `app/routers/autonomy.py:37`, `agent_mcp/autonomy.py:59`), so since the runtime-state rule what relocates the fleet is `$LLOYD_VAULT_ROOT`, not this key. `scripts/memory/conversation_relations.py` carried a fourth derivation of it until #4105 asked the router for the enumeration instead |
 | `tick_interval: 60` | dead — the real cadence is `workers.sources.scheduled-task.interval_seconds`, which is also 60 |
 | `enabled: true` | dead — nothing reads it; the live switch is the source's own `enabled` |
 

@@ -41,6 +41,12 @@ from app.routers.autonomy import _TASK_NAME_RE
 # consults to ask why a task is still running (#2640). Imported for the same
 # reason as `_TASK_NAME_RE` above: one value, one place it is written.
 from app.autonomy import max_retries_budget
+# #5292: the task file and `_config.md` are read by processes this module never
+# shares a lock with — the fleet watchdog's scan runs on the pool's executor
+# thread (`workers/fleet_watchdog._unparseable_task_files`) and the scheduler reads
+# the same files in the backend. An `os.replace` is the only thing that reaches
+# across a process boundary, which is why this is the primitive and not a lock.
+from app.atomic_io import atomic_write_text, scratch_dir_for
 from app.data_root import vault_root
 
 #: Same convention as every other module in `agent_mcp/` (`skills.py:28`, `browser.py`,
@@ -379,7 +385,11 @@ def _write_task_file(task_dict: dict) -> Path:
     # only for the one call site that happens to look like a creation.
     body = with_body_contract(task_dict.get("body", ""))
     content = f"---\n{yaml.dump(frontmatter, default_flow_style=False, allow_unicode=True)}---\n\n{body}"
-    path.write_text(content, encoding="utf-8")
+    # #5292: same primitive, and the same call shape, as the four dispatch-path
+    # sites in `app/autonomy.py` — `encoding` stays at the signature default, which
+    # is the `utf-8` this line spelled out before. No `fsync`: the durability the
+    # queue's money record needs is not what a task file is guarding.
+    atomic_write_text(path, content, tmp_dir=scratch_dir_for(path))
     if not existing:
         # A new fleet member, decided by `_find_task_file` — the same test that chose the
         # filename. `path` normally comes straight out of that branch as a plain `Path`, so
@@ -585,7 +595,13 @@ def _write_config(config: dict, tail: str = "") -> None:
     content = (f"---\n"
                f"{yaml.dump(config, default_flow_style=False, allow_unicode=True)}"
                f"{_CONFIG_FENCE}{tail}")
-    config_path.write_text(content, encoding="utf-8")
+    # #5292: the same helper as the task write above, for the same reason —
+    # `_read_config` swallows a failed parse and answers `{}` (`_handle_config`
+    # below), so a plain `write_text` here had a window in which the scheduler
+    # config did not exist at all. Being exact about what this does NOT buy:
+    # `_config.md` is filtered out of `_unparseable_task_files` by its name, so the
+    # fleet watchdog's scan was never its reader; `_read_config` is.
+    atomic_write_text(config_path, content, tmp_dir=scratch_dir_for(config_path))
 
 
 # ── Tool definitions ──────────────────────────────────────────────────────────

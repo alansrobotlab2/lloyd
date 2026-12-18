@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import re
 
 import pytest
@@ -568,3 +569,71 @@ def test_the_installed_hook_and_the_qualified_name_leave_the_writer_ungated(tmp_
     assert [r["decision"] for r in store.dispatch_rows()] == ["deny"], (
         "the asymmetry is not on the decision surface for whoever reads the store "
         f"next: {store.dispatch_rows()}")
+
+
+# ── #5292 clause 5: the config writer is an atomic replace too ───────────────
+
+def test_the_config_write_is_an_atomic_replace_and_keeps_its_prose_tail(
+        cfg_file, tmp_path, monkeypatch):
+    """`_write_config` reaches disk by temp + rename, and a reader at the commit
+    instant still sees the whole old file.
+
+    #5292 routed the third remaining task-file writer — this one, of
+    `autonomy/_config.md` — through `atomic_write_text` as well. Being exact about
+    the claim: `_config.md` is NOT in the fleet watchdog's blast radius
+    (`_unparseable_task_files` filters on `re.match(r"\\d+-", p.name)`, which skips
+    it), so nothing here is about that alarm. The injury this node pins is the one
+    the triage named for this file: `_read_config` swallows the exception and
+    answers `{}`, so a set in progress was a window in which the config simply did
+    not exist.
+
+    Three measurements, each of which fails on the old `write_text`:
+      * the file's inode CHANGES — an atomic replace is a new inode, a
+        truncate-in-place keeps it, so this distinguishes the two primitives
+        without reading the module's source;
+      * at the one instant a reader can fall into — temp fully written, `os.replace`
+        entered and not yet returned — the target still splits into the full
+        front matter + tail, and `_read_config` still answers the OLD mapping;
+      * the untouchable tail survives byte-for-byte, and no `.tmp` is left in the
+        directory: the temp's home is `scratch_dir_for`'s choice, and either way it
+        must not end up standing next to the config.
+    """
+    old_front = _front_matter(cfg_file.read_text(encoding="utf-8"))
+    before_ino = cfg_file.stat().st_ino
+
+    observed: dict = {}
+    real_replace = os.replace
+
+    def _replace_that_reads(src, dst, **kw):
+        raw = cfg_file.read_text(encoding="utf-8")
+        observed["splits"] = len(raw.split("---\n", 2))
+        observed["config"] = autonomy._read_config()
+        return real_replace(src, dst, **kw)
+
+    monkeypatch.setattr("os.replace", _replace_that_reads)
+    out = json.loads(autonomy._handle_config_set({"key": "paused", "value": "true"}))
+    monkeypatch.setattr("os.replace", real_replace)
+
+    assert "error" not in out, out
+    assert observed, (
+        "`os.replace` was never entered, so `_write_config` did not go through a "
+        "temp at all — it is back to truncating the target in place, and the reader "
+        "below had no commit instant to be placed at")
+    assert observed["splits"] >= 3, (
+        f"a reader at the commit instant saw {observed['splits']} split(s) of "
+        f"`_config.md` — the truncate gap, which is the empty read that "
+        f"`_read_config` swallows and answers an empty mapping for")
+    assert observed["config"] == old_front, (
+        f"a reader at the commit instant got {observed['config']}; an atomic "
+        f"replace means it sees the whole OLD file, not a partial read of the new "
+        f"one")
+
+    after = cfg_file.read_text(encoding="utf-8")
+    assert after.endswith(TAIL), repr(after[-60:])
+    assert _front_matter(after)["paused"] == "true", after
+    assert cfg_file.stat().st_ino != before_ino, (
+        "the target kept its inode, which is what a truncate-in-place `write_text` "
+        "does and an `os.replace` never does")
+    strays = sorted(p.name for p in tmp_path.glob("*.tmp"))
+    assert strays == [], (
+        f"the config writer left {strays} beside the file it wrote")
