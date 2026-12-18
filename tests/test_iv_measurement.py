@@ -6,7 +6,9 @@ from __future__ import annotations
 import asyncio
 import datetime as dt
 import gzip
+import inspect
 import json
+import os
 import re
 import sqlite3
 import sys
@@ -1345,6 +1347,72 @@ _OPEN_QUESTION_RX = re.compile(
     r"open\s+question|remains\s+open|still\s+unresolved|whether\s+the\s+two\s+belong",
     re.I)
 
+# #5297: §0's population is 28 `runs` rows of `workers.db`, and `workers.db` is a
+# queue — `WORKER_RUN_MAX_AGE_DAYS` = 30 prunes `runs` on `completed_at`
+# (`scripts/groundskeeper/retention-sweep.py:886`), so the rows §0 was measured on
+# are on their way out of it while the queue keeps accruing new ones. #5295 cut a
+# tracked extract of those rows for exactly this reason; the three constants below
+# name it, the window inside it that is §0's population, and the date the store
+# stops holding any of them.
+
+#: The committed carrier, vault-relative. `~/obsidian/` is the only spelling that
+#: means the same thing on every machine: a bare `backlog/data/…` resolves against
+#: whatever directory the reader is standing in, and a literal `/home/<user>/…`
+#: commits a username into a doc.
+EXTRACT_REL = "backlog/data/2026-12-17.5295-lloyd-data-workers.db"
+VAULT_PREFIX = "~/obsidian/"
+
+#: §0's window, per the artifact's own `witness_meta`: the newest live `watch` row
+#: at capture. Filtering the extract's rows to it selects the 27 `watch` + 1
+#: `errand` = 28 rows §0 counted, so the population stays selectable even if the
+#: artifact is ever cut again at the same name with fresher rows beside it.
+SECTION_0_ANCHOR = "2026-12-17T14:36:01Z"
+
+#: The first sweep date that takes every one of the 28 out of `workers.db`: a
+#: sweep 30 days back lands on 2026-12-18, past the newest row's 2026-12-17. A
+#: sweep dated 2027-01-16 still spares whichever 2026-12-17 rows fall after its
+#: own hour, which is why the doc and this constant name 2027-01-17.
+SECTION_0_SWEEP_CUTOFF = "2027-01-17"
+
+#: The §0 sentence this module exists to keep honest, as the page now opens it.
+#: Everything from here to the end of the block is the guard's own claim about
+#: where its population comes from, so it is graded as one unit.
+SECTION_0_CLOSING = "`tests/test_iv_measurement.py` re-derives"
+
+
+def _vault_root() -> Path:
+    """`LLOYD_OBSIDIAN_VAULT` if set, else `~/obsidian` — the route the
+    board-presence helper uses, duplicated rather than imported so this module has
+    one less reason to care what else is in `tests/`."""
+    raw = os.environ.get("LLOYD_OBSIDIAN_VAULT")
+    return Path(raw).expanduser() if raw else Path.home() / "obsidian"
+
+
+def _section_0_carrier() -> dict[str, tuple[str, str]]:
+    """§0's population out of the tracked extract: session id -> (source, stop_reason).
+
+    Opened read-only by URI and never otherwise: a writable handle in the vault can
+    leave a `-wal` beside a tracked artifact, which is the sibling #2960 says must
+    never appear there.
+
+    The skip lives HERE, and only here, because clause 3 says so: a checkout with no
+    vault has no bytes to read, but the provenance §0 publishes is a sentence in THIS
+    repo and stays gradable with the artifact gone. A node that skipped the doc pin
+    along with the read is the exact shape that left the sentence ungraded — green,
+    watching nothing.
+    """
+    path = _vault_root() / EXTRACT_REL
+    if not path.is_file():
+        pytest.skip(f"no §0 extract at {path}; it is a vault artifact, so its absence "
+                    "is a fact about this checkout and not about the doc")
+    with sqlite3.connect(f"file:{path}?mode=ro", uri=True) as ec:
+        rows = ec.execute(
+            "select json_extract(meta_json, '$.session_id'), source, "
+            "json_extract(meta_json, '$.stop_reason') from runs "
+            "where source in ('watch', 'errand') and completed_at <= ?",
+            (SECTION_0_ANCHOR,)).fetchall()
+    return {sid: (source, str(stop)) for sid, source, stop in rows if sid}
+
 
 def _section_0(text: str) -> str:
     """The §0 verdict block, heading to the next `##` section.
@@ -1442,15 +1510,128 @@ def test_5274_is_recorded_as_a_closed_ruling_wherever_it_appears():
         "the guard stopped catching the wording this pass retired")
 
 
+#: What a node about the page must never reach for. Built by concatenation because
+#: the node reads its own source: a marker written literally IS the thing it bans,
+#: and the check would fail on its own text — the same reason the pairing-extract
+#: module builds its marker list that way.
+DOC_TEXT_ONLY_MARKERS = ("_section_0_carrier" + "(",
+                         "sqlite3." + "connect(",
+                         "pytest." + "skip")
+
+
+def test_the_section_0_publishes_the_extract_that_carries_its_population():
+    """Clause 1 + 3: §0 names the carrier of its own population, and the date the
+    queue stops being it.
+
+    Every figure in §0 was computed over 28 `watch`/`errand` session ids read out of
+    `workers.db`, and `workers.db` is a queue that forgets: the retention sweep
+    prunes `runs` on `completed_at` at 30 days, so from a sweep dated 2027-01-17 or
+    later it holds none of those 28 while still holding rows accrued since. A page
+    that says only "from the live stores" therefore points at nothing on the day it
+    stops being checkable by hand, and that is the sentence this node keeps.
+
+    Deliberately independent of `_section_0_carrier`, which skips when the vault has
+    no extract: this node's subject is a paragraph committed in THIS checkout, and
+    the period in which the extract is the only carrier is exactly the period in
+    which its sentence matters most. A skipped node is the shape that lets a
+    sentence like that rot green.
+    """
+    own = inspect.getsource(
+        test_the_section_0_publishes_the_extract_that_carries_its_population)
+    for marker in DOC_TEXT_ONLY_MARKERS:
+        assert marker not in own, (
+            f"this node now reaches for {marker!r}, which would have it skip or open a "
+            "database instead of reading the page it is about")
+    # And the markers must be capable of firing at all: the artifact reader is the
+    # code that DOES reach for them, on purpose, so if a rename ever broke the
+    # concatenation the absence above would read as satisfied having detected nothing.
+    reaching = [m for m in DOC_TEXT_ONLY_MARKERS
+                if m in inspect.getsource(_section_0_carrier)]
+    assert reaching, (
+        "none of the markers occurs in this module's own artifact reader, so the absence "
+        "above is asserting something its pattern could never have detected")
+
+    block = _section_0(DOC.read_text(encoding="utf-8"))
+    # Wrapping collapsed, backticks KEPT: the code span is what clause 1 requires, so
+    # this cannot borrow the module's `_flat`, which strips them.
+    flat = " ".join(block.split())
+
+    span = f"`{VAULT_PREFIX}{EXTRACT_REL}`"
+    assert span in flat, (
+        "§0 no longer cites the extract as a code span carrying the `~/obsidian/` "
+        "prefix, so a reader of the figures above has nothing to check them against and "
+        "no idea the bytes exist")
+
+    # What the carrier is cited FOR, stated separately because each half can go stale
+    # alone: a re-cut artifact moves the count, a retention change moves the date.
+    assert "the 28 `watch` and `errand` session ids" in flat, (
+        "§0 must say what the extract holds — its own session ids, counted as it counted "
+        "them — or the citation names a file without saying what it witnesses")
+    assert "`WORKER_RUN_MAX_AGE_DAYS`" in flat and "`completed_at`" in flat, (
+        "§0 must name the prune and the column it prunes on, or the date below reads as "
+        "a guessed shelf-life rather than a policy anyone can re-derive")
+    assert re.search(rf"first retention sweep dated on or after "
+                     rf"{re.escape(SECTION_0_SWEEP_CUTOFF)}", flat), (
+        f"§0 must name the first sweep dated on or after {SECTION_0_SWEEP_CUTOFF} as the "
+        "one that takes all 28: an earlier date is false, because a sweep dated "
+        "2027-01-16 still spares the rows whose completed_at falls after its own hour")
+    assert "that file, not `workers.db`" in flat, (
+        "§0 must say the extract and not the queue is the source once the rows are gone; "
+        "publishing the carrier without saying which one wins is the same ambiguity the "
+        "closing sentence used to carry")
+
+    # The closing sentence is the one place the page says what re-derives its claims,
+    # so it is graded as a unit from its own opening to the end of the block.
+    assert SECTION_0_CLOSING in flat, (
+        "§0's closing sentence — the one naming this module as the guard — has been "
+        "rewritten past recognition, so nothing here is grading it any more")
+    tail = flat[flat.index(SECTION_0_CLOSING):]
+    assert span in tail, (
+        "the closing sentence names this module but not the extract, which leaves a "
+        "reader to conclude the figures come straight out of `workers.db` — the store "
+        "that will not have them")
+    assert "union" in tail, (
+        "the closing sentence must say the guard reads the extract AND whatever the "
+        "queue still holds, or it promises a check the store alone cannot deliver")
+    assert "live store" not in tail, (
+        "'from the live stores' is back: the claims are re-derived over the carrier "
+        "union now, and the old wording pointed at rows the sweep has already eaten")
+
+    # One spelling only: a bare `backlog/data/…` resolves against the reader's own
+    # directory and a literal `/home/…` bakes this machine's username into a doc.
+    basename = Path(EXTRACT_REL).name
+    strays = [flat[max(0, i - 24):i + len(basename)]
+              for i in (m.start() for m in re.finditer(re.escape(basename), flat))
+              if not flat[:i].endswith(f"{VAULT_PREFIX}backlog/data/")]
+    assert not strays, (
+        f"§0 mentions the extract in a spelling that does not name the vault: {strays}")
+
+    # The pins above are capable of firing. This is the retired sentence verbatim —
+    # it attributes the re-derivation to the stores and cites no carrier — run
+    # through them rather than described.
+    retired = ("`tests/test_iv_measurement.py` re-derives the two absence claims from "
+               "the live stores over every watch and errand session")
+    assert ("live store" in retired and span not in retired and "union" not in retired
+            and f"{VAULT_PREFIX}{EXTRACT_REL}" not in retired.replace("`", " ")), (
+        "the retired sentence now satisfies the pins above, so the pins have gone soft")
+
+
 def test_the_section_0_absence_claims_hold_over_every_watch_and_errand_session():
-    """Clause 3: §0's two absence claims, re-derived from the live stores.
+    """Clause 2: §0's two absence claims, re-derived over the carrier union.
 
     The prose says no watch or errand review ever asked for prose, and that the
-    empty-turn guard never fired on them. Both are claims about rows that are
-    still being written, so the rows are read here — through
-    `guards.asks_for_report`, the same predicate the rewrite rail applies — and
-    an observation that grows such a row turns this red instead of quietly making
-    the doc wrong.
+    empty-turn guard never fired on them. Both are claims about rows the retention
+    sweep is eating: `watch` accrues 3 rows a day while
+    `WORKER_RUN_MAX_AGE_DAYS` = 30 prunes the ones §0 read, so a node that builds
+    its population from `workers.db` alone keeps passing over a substituted set —
+    nonempty, disjoint, and nothing to do with the 28 sessions the doc counted —
+    from the first sweep dated on or after 2027-01-17. So the population here is
+    the union of the tracked extract's ids and the live ones, and a carrier session
+    that ends up ungraded is a failure rather than a silently smaller sample.
+
+    The rows are still read through `guards.asks_for_report`, the same predicate the
+    rewrite rail applies, so an observation that grows a report ask turns this red
+    instead of quietly making the doc wrong.
     """
     from app import paths
     from app.inner_voice import guards
@@ -1461,35 +1642,62 @@ def test_the_section_0_absence_claims_hold_over_every_watch_and_errand_session()
         "them is a report ask' is unfalsifiable")
     assert "`empty_turn`" in block, "§0 must name the safeguard whose absence it claims"
 
+    carrier = _section_0_carrier()
+    assert len(carrier) == 28, (
+        f"the extract answers {len(carrier)} sessions for the §0 window "
+        f"(completed_at <= {SECTION_0_ANCHOR}) and §0 measures 28, so either the "
+        "artifact or this window predicate has moved and the population below is not "
+        "the one the figures were computed over")
+
     workers_db = paths.PRODUCTION_DATA_ROOT / "workers.db"
     usage_db = paths.PRODUCTION_DATA_ROOT / "usage.db"
     if not (workers_db.is_file() and usage_db.is_file()):
         pytest.skip(f"no live workers.db / usage.db under {paths.PRODUCTION_DATA_ROOT}")
 
-    sessions: dict[str, str] = {}
-    stop_reasons: dict[str, object] = {}
+    # The union, carrier first: an id the queue still holds keeps the values §0 was
+    # measured on, and the queue's own rows go on top for sessions accrued since.
+    sessions: dict[str, str] = {sid: source for sid, (source, _) in carrier.items()}
+    stop_reasons: dict[str, object] = {sid: stop for sid, (_, stop) in carrier.items()}
     with sqlite3.connect(f"file:{workers_db}?mode=ro", uri=True) as wc:
         for source, meta in wc.execute(
                 "select source, meta_json from runs "
                 "where source in ('watch', 'errand')"):
-            sid = (json.loads(meta or "{}")).get("session_id")
+            meta = json.loads(meta or "{}")
+            sid = meta.get("session_id")
             if sid:
-                sessions[sid] = source
-                stop_reasons[sid] = (json.loads(meta or "{}")).get("stop_reason")
-    assert sessions, (
-        f"§0 reports a measurement over live watch and errand sessions and the stores "
-        f"under {paths.PRODUCTION_DATA_ROOT} hold none — re-run the read and re-date it")
+                sessions.setdefault(sid, source)
+                stop_reasons.setdefault(sid, meta.get("stop_reason"))
 
-    marks = ",".join("?" * len(sessions))
+    queried = list(sessions)
+    marks = ",".join("?" * len(queried))
+    assert set(carrier) <= set(queried), (
+        f"{sorted(set(carrier) - set(queried))[:3]} of §0's carrier sessions are not in "
+        "the id list this node queries, so the doc's claims would be checked against a "
+        "population that is not the one §0 measured")
     with sqlite3.connect(f"file:{usage_db}?mode=ro", uri=True) as uc:
         rows = uc.execute(
-            "select action, content, safeguard from inner_voice_observations "
-            f"where session_id in ({marks})", list(sessions)).fetchall()
+            "select session_id, action, content, safeguard from inner_voice_observations "
+            f"where session_id in ({marks})", queried).fetchall()
     assert rows, (
-        f"§0 counts reviews over {len(sessions)} sessions and usage.db returns none: "
+        f"§0 counts reviews over {len(queried)} sessions and usage.db returns none: "
         "the reading is orphaned from the store it cites")
 
-    for action, content, safeguard in rows:
+    graded = {sid for sid, _, _, _ in rows}
+    ungraded = sorted(set(carrier) - graded)
+    assert not ungraded, (
+        f"{len(ungraded)} of §0's 28 carrier sessions returned no observation row, so "
+        f"their absence claims went ungraded (first: {ungraded[0]}): the sample this node "
+        "checked is not the sample the doc published, which is exactly what a pruned "
+        "queue plus a store-only population used to hide")
+    # The guard above has a firing condition: drop one carrier session out of the
+    # graded set, which is what the store does to §0 after the sweep, and the set
+    # difference is the failure it reports.
+    one_dropped = graded - {sorted(carrier)[0]}
+    assert set(carrier) - one_dropped, (
+        "the graded-set guard cannot fire: every carrier session survived its own "
+        "population being reduced")
+
+    for sid, action, content, safeguard in rows:
         if action == "inject":
             assert not guards.asks_for_report(content or ""), (
                 f"a watch/errand review now asks the primary for prose ({(content or '')[:120]!r}); "

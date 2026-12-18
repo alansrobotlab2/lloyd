@@ -482,10 +482,23 @@ repetition safeguard.
 
 These figures are a dated reading, not a standing property: `watch` accrues
 roughly three runs a day, so re-run the read before quoting a number.
-`tests/test_iv_measurement.py` re-derives the two absence claims from the live
-stores over every watch and errand session — an observation that grows a report
-ask, or an `empty_turn` firing that lands on one of these sessions, goes red
-there rather than waiting for someone to re-read this page.
+
+**Carrier.** Every figure above is computed over the 28 `watch` and `errand`
+session ids committed in
+`~/obsidian/backlog/data/2026-12-17.5295-lloyd-data-workers.db` — 27 `watch`
+rows and 1 `errand`, `completed_at` from 2026-12-09T23:54:05Z to
+2026-12-17T14:36:01Z. Those ids came out of `workers.db`, which is a queue that
+forgets: rows are pruned on `completed_at` at `WORKER_RUN_MAX_AGE_DAYS` = 30, so
+the first retention sweep dated on or after 2027-01-17 prunes all 28 of them out
+of `workers.db` while new ones keep accruing. From that sweep on, that file, not
+`workers.db`, is where those ids come from.
+
+`tests/test_iv_measurement.py` re-derives the two absence claims over the union
+of the session ids in
+`~/obsidian/backlog/data/2026-12-17.5295-lloyd-data-workers.db` and whatever
+`workers.db` still holds — an observation that grows a report ask, or an
+`empty_turn` firing that lands on one of these sessions, goes red there rather
+than waiting for someone to re-read this page.
 
 ## Known defects
 
