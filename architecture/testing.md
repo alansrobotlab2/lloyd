@@ -294,20 +294,26 @@ re-runs the failing node ids in a throwaway worktree with this round's diff
 absent, and a failure the base reproduces is subtracted from the round; the set
 is cached in the round's `base-red-set.json` because the probe costs a whole
 suite. A node in a file the round's own diff touched is asked that same question
-— since #4649, in a second probe aimed at the node ids rather than the files, in
-its own run. What cannot be excused stays owned by the round and blocks: a node
-green at base, a node the round added (pytest cannot select it there), and
+— since #4649, in a run of its own, and since #5254 **both** runs ask the node
+ids (three base-red nodes in 3.02 s against 256 s idle / 469 s loaded for the
+same three by file): only the file holding a node pytest cannot resolve at base
+is re-run whole. What cannot be excused stays owned by the round and blocks: a
+node green at base, a node the round added (pytest cannot select it there), and
 anything whose probe reached no verdict. The reasoning is in [[automod]] and not
 re-derived here.
 
 The subtraction is gated on the probe having reached a conclusion. Failures
 that the base probe does **not** reproduce leave the rung unable to attribute
-them: an inconclusive probe fails the round, and it fails closed — *"no failure
-could be explained, and the base probe could not say whose they are"*
-(`_tests_failed` at `scripts/automod/gate.py:5361`, the fail-closed return `rung_tests` passes through) — filing
-nothing. Only a conclusive pass with an inherited red files the debt:
+them: an inconclusive probe fails the round, and it fails closed — *"{n} of {m}
+failure(s) could not be attributed to either side because {why} — failing
+closed"*, where `{why}` names the non-answer (`the base probe timed out`, or
+`the base probe reached no verdict`)
+(`_tests_failed` at `scripts/automod/gate.py:5519`, the fail-closed return `rung_tests` passes through) — filing
+nothing. The ids no leg spoke for ride in `unattributed_failures`, and are absent
+from `new_failures`: since #5254 a rung that cannot say whose a failure is no
+longer prints that it is the round's. Only a conclusive pass with an inherited red files the debt:
 `_file_red_tree` runs on `pre_existing and conclusive` (`_tests_failed` at
-`scripts/automod/gate.py:5332`), and the verdict names the nodes under `pre_existing_failures`
+`scripts/automod/gate.py:5462`), and the verdict names the nodes under `pre_existing_failures`
 with the tracker's id in `red_tree_item`. There is no `external_blocker` /
 `external_failures` pair in the gate — that was the pre-#2876 shape, and a round
 whose report contains neither key did not hit an inherited red.

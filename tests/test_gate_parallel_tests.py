@@ -122,19 +122,23 @@ def test_a_failure_that_survives_the_serial_re_run_is_judged_as_it_always_was(tm
 
     # Every keyword the rung passes is NAMED, never swallowed by `**_kw` — a stub
     # that accepts unknown keywords accepts a mistyped one. `excerpt_path` is the
-    # round-dir file the probe's own bodies go to; `by_node` is #4649's, set only
-    # for a node in a file the round's diff touched, and this fake worktree is not
-    # a git repo, so `_touched_paths` answers empty and that question must not be
-    # asked. The assert makes a rung that asks it anyway a red here, naming the
-    # node, instead of a `probed` list quietly built from the wrong batch.
-    # `missing_file` travels with `by_node` (#4649): the by-file reading is
-    # `unresolved`, the by-node one for a touched file is `omit`.
+    # round-dir file the probe's own bodies go to. `by_node` was #4649's, set only
+    # for a node in a file the round's diff touched; #5254 clause 1 asked the same
+    # question of the UNTOUCHED group too, and this fake worktree is not a git repo,
+    # so `_touched_paths` answers empty and EVERY node here is untouched. The assert
+    # makes a rung that asks this group by file a red here, naming the node, instead
+    # of a `probed` list quietly built from the wrong batch — and a by-file ask here
+    # is the slow probe that used to run past `EXTERNAL_PROBE_TIMEOUT` and then blame
+    # base-red nodes on the round. `missing_file` travels with `by_node` (#4649
+    # shape, #5254 value): the untouched group is asked with `unresolved`, so an id
+    # base does not have comes back unresolved rather than excused.
     def at_base(python, live, base, node_ids, scratch, env, *,
                 excerpt_path=None, by_node=False, missing_file=None):
-        assert (by_node, missing_file) == (False, "unresolved"), \
-            "this node lives in a file the round never touched"
+        assert (by_node, missing_file) == (True, "unresolved"), \
+            "this node lives in a file the round never touched, and #5254 asks that " \
+            "group by node id with missing ids left unresolved"
         probed.append(list(node_ids))
-        return set(), "probed 1 file(s) at base: none failing"
+        return set(), "probed 1 node(s) at base: none failing"
     monkeypatch.setattr(G, "_failures_at_base", at_base)
     ok, detail, data = g.rung_tests()
     assert ok is False and probed == [[real]]

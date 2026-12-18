@@ -4107,8 +4107,11 @@ def test_the_named_symbol_rail_holds_measurement_md_to_a_named_symbol():
     already makes for such cites with its `historical` kind (the four admitted
     kinds are generated, historical, other-tree, stale).
 
-    The `gate.py` anchor is 3435, and it has moved four times since this rail was
-    written: 3043→3287 when #3770 inserted the chrome-bundle provenance node into
+    The `gate.py` anchor was 3435 when this rail was written and is 4007 in this tree
+    (#5254's base-probe rewrite put 66 lines above the labelled assignment; the seed
+    comment below carries the lineage from 3435 through 3941). The moves the sentence
+    below names are the first four of them: 3043→3287 when #3770 inserted the
+    chrome-bundle provenance node into
     `gate.py` above this rung, 3287→3352 when #3868 inserted the
     `prose_consumers` rung directly behind `rung_pyright`, and 3352→3414 when #3930
     inserted the `recovery` rung directly behind `rung_code_rules`, and 3414→3435 when
@@ -4167,8 +4170,15 @@ def test_the_named_symbol_rail_holds_measurement_md_to_a_named_symbol():
     # import, the module's published caps, `_predating_baseline`, `_predating_ledger_tail`
     # and `_predating_floor` — which is where the doc's 3841 comes from. Seeding a value
     # the doc no longer prints replaces nothing, and the node then reddens on its own
-    # seed instead of on the doc.
-    seeded = seeded.replace("scripts/automod/gate.py:3941", "scripts/automod/gate.py:1590")
+    # seed instead of on the doc. #5254's base-probe rewrite put 66 lines above the
+    # labelled assignment — `_MISSING_NODE_RE`, the two readers of its note, the two
+    # rewritten inconclusive returns, and the event row's new key —
+    # so the seed moves with the doc's number, onto the assignment that picks the label.
+    seeded = seeded.replace(
+        # the `label = f"item{…}" …` assignment inside `Gate.rung_prompt_surface`
+        "scripts/automod/gate.py:4007",
+        "scripts/automod/gate.py:1590",  # the seed's bogus target: a `Gate` probe docstring
+    )
     assert seeded != text, "the seed found nothing to replace — the doc was re-typed"
     flagged = [r["span"] for r in fallback_decision(seeded) if r["mode"] != "named"]
     assert sorted(flagged) == ["eval/run_eval.py:2134", "scripts/automod/gate.py:1590"], (
@@ -4208,7 +4218,13 @@ def test_the_named_symbol_rail_holds_measurement_md_to_a_named_symbol():
 #: from under it, so 3340 is now 51 lines into `Gate.rung_code_rules` — still a real
 #: definition other than the one the seeded sentence names, which is the only property
 #: the control needs, and the node asserts THAT rather than the rung's name.
-_PRE_3770_PROMPT_SURFACE_ANCHOR = 3397
+#: 3463 since #5254, whose base-probe rewrite put 66 lines above `rung_preflight`
+#: (`_MISSING_NODE_RE`, the `ERROR: not found:` readers `_note_unresolved` and
+#: `_unresolved_from_note`, and the `unattributed_failures` key on the event row),
+#: moving `Gate.rung_code_rules` 3389->3455: 3397 — eight lines into it —
+#: fell back under `Gate.rung_preflight`, and the control is re-measured eight lines
+#: into the rung again, not re-typed to a number that happens to sit somewhere else.
+_PRE_3770_PROMPT_SURFACE_ANCHOR = 3463
 
 
 def test_a_round_that_shifts_prompt_surface_shifts_the_anchors_too():
@@ -4814,7 +4830,7 @@ def test_the_ceiling_s_own_comment_gives_advice_and_names_what_forces_a_shrink()
 #: until #4678's predating wiring landed the `predating as PR` import, the published caps,
 #: `_predating_baseline`, `_predating_ledger_tail` and `_predating_floor` above `run` and
 #: moved it down 180 — the number `architecture/automod.md` and the B11 row cite now.
-GATE_LADDER_SPAN = "scripts/automod/gate.py:2990"
+GATE_LADDER_SPAN = "scripts/automod/gate.py:3056"  # the `GateReport` ladder: def run(self)
 GATE_LADDER_SYMBOL = "run"
 
 
@@ -4887,7 +4903,7 @@ THREAT_AUTOMOD_ANCHORS = (
     # 5225 and left THIS line on 5202, which is what the next round's suite caught.
     ("scripts/automod/spec.py:766", "check_scope"),     # what classifies the diff
     (GATE_LADDER_SPAN, "run"),                          # the ladder itself (B11)
-    ("scripts/automod/gate.py:5413", "rung_review"),    # the second reader
+    ("scripts/automod/gate.py:5582", "rung_review"),    # the second reader: `rung_review`
 )
 
 #: The numbers those rows carried, which sit in definitions unrelated to them.

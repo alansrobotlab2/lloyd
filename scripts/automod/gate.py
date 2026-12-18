@@ -1570,6 +1570,14 @@ def _reconfirm_candidate_failures(python: Path, root: Path,
                    f"{len(pending)} failed all {k}")
 
 
+#: pytest's own "this id does not exist in this checkout" line, matched on the
+#: FULL run text — the probe's note keeps only the last lines of the run, and
+#: these are not there. An id pytest names was resolved against the tree it ran
+#: in and found absent, which is the one question a by-FILE probe cannot answer
+#: either (item #5254).
+_MISSING_NODE_RE = re.compile(r"^ERROR: not found: (\S+)", re.M)
+
+
 def _failures_at_base(python: Path, live_root: Path, base: str,
                       node_ids: list[str], scratch: Path,
                       env: dict | None = None, *, by_node: bool = False,
@@ -1685,6 +1693,24 @@ def _failures_at_base(python: Path, live_root: Path, base: str,
         text = r.stdout + r.stderr
         summ = _parse_pytest_summary(text)
         failed = set(_failed_node_ids(text))
+        # Every node id this run named and could not resolve — pytest's own
+        # `ERROR: not found:` line, matched on the FULL text. A note keeps only the
+        # last lines of a run, and on exit 4 (when pytest runs NOTHING) those are
+        # exactly the lines that scroll off, so an aborted batch would otherwise
+        # report that it aborted and leave the caller no way to ask WHICH node it
+        # aborted on. That list is what the caller needs: the file of a node pytest
+        # could not find is the one file whose by-FILE re-run can still answer for
+        # it (#5254 clause 1).
+        unresolved = list(dict.fromkeys(_MISSING_NODE_RE.findall(text)))
+        # pytest writes its own miss with an ABSOLUTE path (measured in a base
+        # checkout: `ERROR: not found: /tmp/…/baseline/tests/test_pre.py::test_x`),
+        # while the batch, the note and the rung's `asked` list are all relative to
+        # the tree. Stripped to one spelling here, or the rung matching these ids
+        # against what it asked would match none of them and re-probe nothing —
+        # silently losing the recovery this whole path exists to run.
+        wt_prefix = f"{wt}/"
+        unresolved = [u[len(wt_prefix):] if u.startswith(wt_prefix) else u
+                      for u in unresolved]
         # "pytest ran and found nothing pre-existing" and "pytest never ran"
         # both come back as an empty set, and only one of them is an answer.
         # A missing interpreter, a broken venv or a usage error all exit
@@ -1694,8 +1720,9 @@ def _failures_at_base(python: Path, live_root: Path, base: str,
         # (no exemption), but the note has to say which one happened.
         if not failed and not summ["collected"]:
             tail = " | ".join(text.strip().splitlines()[-3:])[:200]
-            return set(), (f"baseline probe INCONCLUSIVE at base {base[:8]} — "
-                           f"pytest produced no summary (rc={r.returncode}): {tail}")
+            return set(), _note_unresolved(
+                f"baseline probe INCONCLUSIVE at base {base[:8]} — "
+                f"pytest produced no summary (rc={r.returncode}): {tail}", unresolved)
         if by_node and vanished:
             # A node whose FILE is gone was never handed to pytest, so this run
             # cannot speak for it and the summary cannot be allowed to: it is not
@@ -1707,8 +1734,9 @@ def _failures_at_base(python: Path, live_root: Path, base: str,
             # An empty `failed` here is pytest agreeing to a question it was never
             # asked, and at pickup that reading closes a live item as healed.
             tail = " | ".join(text.strip().splitlines()[-3:])[:200]
-            return set(), (f"head probe INCONCLUSIVE at base {base[:8]} — nothing "
-                           f"passed and nothing failed (rc={r.returncode}): {tail}")
+            return set(), _note_unresolved(
+                f"head probe INCONCLUSIVE at base {base[:8]} — nothing "
+                f"passed and nothing failed (rc={r.returncode}): {tail}", unresolved)
         # The bodies of what this run reproduced, written OUTSIDE `scratch`:
         # `wt` and `probe_data` are both deleted in the `finally` below, so a body
         # written under them dies with the attribution it was meant to support and
@@ -1721,7 +1749,7 @@ def _failures_at_base(python: Path, live_root: Path, base: str,
         if excerpt_path is not None:
             write_failure_excerpts(excerpt_path, text, _failed_node_ids(text),
                                    source=f"base probe at {base[:8]}"
-                                          f"{'' if not by_node else ' (touched files, by node)'}")
+                                          f"{'' if not by_node else ' (by node)'}")
         where = " in a fresh data root" if "LLOYD_DATA" in probe_env else ""
         lost = (f" (+{len(vanished)} whose file is gone)" if by_node and vanished else "")
         # Counted, never listed one by one: these are nodes the run was not told
@@ -1741,6 +1769,43 @@ def _failures_at_base(python: Path, live_root: Path, base: str,
         W.git(live_root, "worktree", "prune")
         shutil.rmtree(wt, ignore_errors=True)
         shutil.rmtree(probe_data, ignore_errors=True)
+
+
+#: The label `_note_unresolved` writes and `_unresolved_from_note` reads back. One
+#: constant for both sides, so a probe cannot rename its own evidence out of the
+#: caller's reach (the #4171 one-writer-one-reader rule).
+UNRESOLVED_NOTE_LABEL = "node id(s) unresolved at base:"
+
+
+def _note_unresolved(note: str, ids) -> str:
+    """Append to an inconclusive probe's note the node ids that run could not
+    resolve, so `gate.json` — the only place a later reader looks to ask why a rung
+    was inconclusive — names them instead of leaving a count with nothing to ask
+    about. The caller reads them back out with `_unresolved_from_note`, which is
+    the only way a by-node leg can find out WHICH file to re-probe whole when its
+    batch aborted before its stdout said so (#5254 clause 1)."""
+    seen = list(dict.fromkeys(ids or ()))
+    if not seen:
+        return note
+    return f"{note} | {len(seen)} {UNRESOLVED_NOTE_LABEL} {', '.join(seen)}"
+
+
+def _unresolved_from_note(note: str) -> list[str]:
+    """The node ids an inconclusive probe's note names, in the order it named them.
+
+    Two labels put ids into a note — `_note_unresolved`'s count, and pytest's own
+    `ERROR: not found:` line, which is quoted into a note assembled from the run's
+    last lines — so reading one of them alone would re-probe some of the files a
+    leg degraded and none of the others. Not anchored to a line start the way the
+    probe's own counting is: a note joins the run's lines with ` | ` (item #5254
+    clause 2). An empty list means the note named nothing, which for a timed-out
+    leg is the truth — it reached no node at all."""
+    text = str(note or "")
+    ids = list(dict.fromkeys(re.findall(r"ERROR: not found: (\S+)", text)))
+    idx = text.rfind(UNRESOLVED_NOTE_LABEL)
+    if idx >= 0:
+        ids += [t.strip() for t in text[idx:].split(":", 1)[1].split(",") if t.strip()]
+    return list(dict.fromkeys(ids))
 
 
 def _probe_conclusive(note: str) -> bool:
@@ -2807,7 +2872,8 @@ class Gate:
         # characters of `detail` above and carry no blamed node at all — which is
         # the same blind spot as #1610 (a truncated gate payload is not a
         # verdict), reached now inside the gate's own artifact.
-        for key in ("new_failures", "pre_existing_failures", "flaky_node_ids"):
+        for key in ("new_failures", "pre_existing_failures", "flaky_node_ids",
+                    "unattributed_failures"):
             ids = (res.data or {}).get(key)
             if ids:
                 event[key] = list(ids)[:self.EVENT_ID_CAP]
@@ -5066,26 +5132,31 @@ class Gate:
 
     def _base_failures(self, untouched_ids: list[str],
                        touched_ids: list[str] | None = None
-                       ) -> tuple[set[str], str, bool, bool]:
-        """`(base_failed, note, conclusive, cached)` for both groups of ids.
+                       ) -> tuple[set[str], str, bool, bool, list[dict]]:
+        """`(base_failed, note, conclusive, cached, unattributed)` for both groups.
 
-        Two questions, asked in two pytest runs, deliberately not one.
-        `untouched_ids` are failing nodes in files this diff does NOT touch and
-        are probed by FILE, as they always have been. `touched_ids` are the
-        failing nodes in files it DOES touch, and are probed by NODE ID (#4649):
-        the round rewrote that file, so "what is red somewhere in here at base"
-        is not the rung's question about them — the question is whether THIS node
-        was already red, which is the same question the untouched files are
-        asked. Before this, a node in a touched file was never asked at all: it
-        was kept out of the only batch there was and charged to the round.
+        Two groups, asked in separate pytest runs, deliberately not one.
+        `untouched_ids` are failing nodes in files this diff does NOT touch;
+        `touched_ids` are the failing nodes in files it DOES touch, and have been
+        asked node-by-node since #4649 — the round rewrote that file, so "is anything
+        in here red at base" is not the question about them; "was THIS node already
+        red" is, which is the question the untouched nodes are asked. Both groups are
+        asked by NODE id now. A file-level batch re-runs every node of every named
+        file, which is what made this probe the slowest thing in the rung: three
+        base-red coverage nodes took 3.02 s by node against 256 s idle / 469 s loaded
+        by file (item #5254), against a `EXTERNAL_PROBE_TIMEOUT` that stays a fixed
+        600 s however many files the tree has grown since it was set. The by-file
+        probe survives as the fallback for the one thing a by-node run cannot answer:
+        a node id pytest cannot resolve at base has no base state to ask about, and
+        its FILE is the only thing a probe can still speak for.
 
-        They cannot share one pytest invocation. A node id pytest cannot find at
-        base makes it exit 4 with `ERROR: not found:` and run NOTHING — measured
-        on 2026-11-27 in a base checkout, one round-added node beside a real one
-        printed `no tests ran in 0.48s` — so a single new test would silence the
-        answer for every other node in the batch. Split across two runs, the
-        abort is confined to the side that can legitimately contain a round-added
-        node, and its own inconclusiveness excuses only its own nodes.
+        One aborted by-node batch does not decide its group either way. An
+        unresolvable id makes pytest exit 4 with `ERROR: not found:` and run NOTHING —
+        measured on 2026-11-27 in a base checkout, one round-added node beside a real
+        one printed `no tests ran in 0.48s` — so the recovery below re-asks, by node,
+        the ids outside that node's own file, and re-asks only that file by file. An
+        id no probe answered is returned in `unattributed` (one entry per leg, with
+        the ids and the leg's note) rather than being charged to the round or excused.
 
         The per-base red set answers first (`state.read_red_set`, fresh within
         `automod.gate.red_set_max_age_s`) — per group, on the same rule as ever:
@@ -5094,19 +5165,43 @@ class Gate:
         nodes that failed at HEAD, so a stale entry can skip a probe, never hide
         a failure. A conclusive probe is merged back in; an INCONCLUSIVE one
         writes nothing. `cached` says no probe ran at all.
+
+        `conclusive` is judged per id, not per batch: it is False exactly when some
+        id this was asked about has no answer, which is the condition the `tests`
+        rung fails closed on. A leg whose batch aborted but whose every id was
+        answered by the recovery has an answer, and says so.
         """
         touched_ids = list(touched_ids or ())
         if not untouched_ids and not touched_ids:
-            return set(), "no failing nodes to probe at base", True, False
+            return set(), "no failing nodes to probe at base", True, False, []
         try:
             entry = S.read_red_set(self.base, float(_gate_cfg("red_set_max_age_s", RED_SET_MAX_AGE_S)))
         except Exception:  # noqa: BLE001 — a cache is not the gate
             entry = None
         base_failed: set[str] = set()
         notes: list[str] = []
+        unattributed: list[dict] = []
         conclusive = True
         probed_any = False
-        for ids, by_node in ((list(untouched_ids), False), (touched_ids, True)):
+
+        def _probe(ids: list[str], store: Path | None, missing_file: str,
+                   by_node: bool = True) -> tuple[set[str], str]:
+            # Beside `gate.json`, for the reason in `_failures_at_base`. One sidecar
+            # per LEG, not per mode: the writer rewrites the whole file, so the two
+            # legs' bodies must not share one (#4649's reason for the second file),
+            # and a leg that asks by node id and then re-asks one file whole still
+            # answers one question — the aborted batch stores nothing, so the
+            # recovery's bodies are the only ones in that leg's file. The pickup
+            # probe in `red_tree_state_at_head` passes nothing and keeps the
+            # behaviour it has always had.
+            return _failures_at_base(
+                self.python, self.live, self.base, ids,
+                W.round_dir(self.round_id), self._child_env(isolate_home=True),
+                by_node=by_node, missing_file=missing_file, excerpt_path=store)
+
+        for ids, store, missing in (
+                (list(untouched_ids), base_probe_excerpts_path(self.round_id), "unresolved"),
+                (touched_ids, base_probe_node_excerpts_path(self.round_id), "omit")):
             if not ids:
                 continue
             if entry and set(ids) <= set(entry["nodes"]):
@@ -5117,26 +5212,58 @@ class Gate:
                     f"all {len(ids)} already failing; probe skipped")
                 continue
             probed_any = True
-            # Beside `gate.json`, for the reason in `_failures_at_base`, and in a
-            # sidecar for the by-node run because that writer rewrites the whole
-            # file and one run's bodies must not delete the other's. The pickup
-            # probe in `red_tree_state_at_head` passes nothing and keeps the
-            # behaviour it has always had.
-            failed, note = _failures_at_base(
-                self.python, self.live, self.base, ids,
-                W.round_dir(self.round_id), self._child_env(isolate_home=True),
-                by_node=by_node, missing_file="omit" if by_node else "unresolved",
-                excerpt_path=(base_probe_node_excerpts_path(self.round_id) if by_node
-                              else base_probe_excerpts_path(self.round_id)))
-            base_failed |= failed
+            failed, note = _probe(ids, store, missing)
             notes.append(note)
-            conclusive = conclusive and _probe_conclusive(note)
+            asked = set(ids)
+            # Every node id this leg asked about that its by-node run named and
+            # could not resolve at base. Such an id has no base state to ask about,
+            # and `ERROR: not found:` exits 4 having run NOTHING — so the abort took
+            # the answer for every other id in the batch with it too.
+            unresolved = [t for t in _unresolved_from_note(note) if t in asked]
+            whole = {t.split("::", 1)[0] for t in unresolved}
+            answered: set[str] = set()  # ids some probe actually spoke for
+            if whole:
+                # Only the file(s) holding an id pytest could not name get the
+                # by-file probe, and at whole-file granularity: such an id cannot be
+                # asked by node — that is exactly why the batch died — and a whole
+                # file is the expensive question (256 s idle / 469 s loaded measured
+                # on one file, against 3.02 s for three nodes), so the fallback stays
+                # bounded by the files that are genuinely unknown. A bare path is also
+                # the only target that cannot itself be missing at base, so the
+                # recovery cannot abort the way the batch did. Every degraded file is
+                # named and counted in the note. The ids the aborted batch never ran
+                # are NOT re-run here — they are reported below as unattributed, never
+                # charged and never dropped (#5254 clause 1).
+                degraded_files = sorted(whole)
+                degraded_ids = {t for t in ids if t.split("::", 1)[0] in whole}
+                d_failed, d_note = _probe(degraded_files, store, missing, by_node=False)
+                failed = d_failed
+                notes.append(
+                    f"{len(degraded_files)} file(s) re-probed whole: "
+                    f"{', '.join(degraded_files)} — "
+                    f"{len(unresolved)} node id(s) unresolved at base")
+                if _probe_conclusive(d_note):
+                    answered |= degraded_ids
+            elif _probe_conclusive(note):
+                answered = asked
+            base_failed |= failed
+            # An id is unattributable when no probe that ran ever spoke for it: a leg
+            # that reached no verdict (a timeout, a crash, a pytest with no summary),
+            # or an id the aborted batch never got to and the recovery did not
+            # re-ask. Those ids are reported and refuse the round — never excused by
+            # a timeout, never charged as the round's own either — and every id a
+            # probe DID answer keeps its attribution, which is why this is computed
+            # per id and not per leg (#5254 clause 3).
+            left = sorted(asked - answered - failed)
+            if left:
+                conclusive = False
+                unattributed.append({"ids": left, "note": note})
         if conclusive and probed_any:
             try:
                 S.write_red_set(self.base, sorted(base_failed), by=self.round_id, merge=True)
             except Exception as exc:  # noqa: BLE001
                 print(f"[warn] could not record the red set: {exc}")
-        return base_failed, " | ".join(notes), conclusive, not probed_any
+        return base_failed, " | ".join(notes), conclusive, not probed_any, unattributed
 
     def _files_red_tree(self) -> bool:
         """Whether this gate may write the red-tree item: the switch is on and
@@ -5256,7 +5383,8 @@ class Gate:
         # in a file the round had every right to touch.
         own = [n for n in node_ids if n.split("::", 1)[0] in touched]
         elsewhere = [n for n in node_ids if n not in own]
-        base_failed, probe_note, conclusive, cached = self._base_failures(elsewhere, own)
+        (base_failed, probe_note, conclusive, cached,
+         unattributed_legs) = self._base_failures(elsewhere, own)
         # One rule for every node now, whichever probe answered for it.
         pre_existing = [n for n in node_ids if n in base_failed]
         _external, new = _classify_test_failure(node_ids, base_failed)
@@ -5326,6 +5454,8 @@ class Gate:
                 said += f"; the base probe's own bodies are in `{probe_bodies.name}`"
             node_bodies = base_probe_node_excerpts_path(self.round_id)
             if node_bodies is not None and node_bodies.exists():
+                # Every base-probe leg asks by node id now (#5254), so this is the
+                # sidecar both legs write to, not only the touched files' one.
                 said += (f"; the touched files' by-node probe wrote its bodies to "
                          f"`{node_bodies.name}`")
             data["failure_excerpt_note"] = said
@@ -5356,11 +5486,50 @@ class Gate:
             return self._tests_pass(counts, only, {**{k: v for k, v in data.items()
                                                       if k not in counts},
                                                    "_lead": lead})
+        # What an inconclusive leg could not speak for. Until #5254 these ids
+        # stayed in `new`, so a rung that said on its next line that it could not
+        # attribute a failure still printed `all N failure(s) are new in this
+        # round` — 18 rounds' `base_probe` notes read `timed out after 600s`
+        # beneath exactly that headline, and SM_20261215_124344 lost #5218 on 4
+        # such nodes. They are still charged — the verdict below fails the round, and
+        # no node is excused by a timeout — but they are not `new`, and the rung says
+        # which of the two it is reporting. Only an INCONCLUSIVE leg contributes: an
+        # id a conclusive leg spoke for keeps that answer whichever other leg timed
+        # out (#4649's rule, one level finer).
+        unattributed = sorted({nid for leg in unattributed_legs for nid in leg["ids"]})
+        if unattributed:
+            data["unattributed_failures"] = unattributed
+            # An id is attributed to at most one side. Leaving it in `new` as well
+            # would have the rung name the same node both "the round's" and "nobody
+            # could say", and `new_failures` is the list the red-tree item and the
+            # review packet read as the round's own.
+            gone = set(unattributed)
+            new = [n for n in new if n not in gone]
+        # Which non-answer the rung is reporting, in the words the round reads. A
+        # timeout is the common one (item #5254: 17 of the 18 timed-out rungs), and
+        # naming it is the difference between a round that re-runs its own suite to
+        # ask whether the base is slow and one that guesses its diff is to blame.
+        timed_out = any("timed out" in str(leg.get("note") or "")
+                        for leg in unattributed_legs)
+        why_no_answer = ("the base probe timed out" if timed_out
+                         else "the base probe reached no verdict")
         if not conclusive and node_ids and not new:
             return False, self._tests_verdict(
-                "no failure could be explained, and the base probe could not say whose "
-                "they are — failing closed",
+                f"{len(unattributed)} of {len(node_ids)} failure(s) could not be "
+                f"attributed to either side because {why_no_answer} — failing closed",
                 counts, f"{probe_note}. {flaky_note}\n{tail[-600:]}"), data
+        if unattributed:
+            # Reached with some failures attributed and some not. `new` no longer
+            # holds the unattributable ids, so the headline has to give both counts
+            # or the round reads a smaller number than it is charged for — and a
+            # number this rung has not attributed must never be called the round's.
+            if new:
+                data["new_failures"] = sorted(new)
+            return False, self._tests_verdict(
+                f"{len(new)} failure(s) are this round's own, and "
+                f"{len(unattributed)} could not be attributed to either side because "
+                f"{why_no_answer}",
+                counts, probe_note), data
         if flaky:
             # Some failures flickered and some did not: the round still owns
             # the ones that failed every repeat. Only the flaky ones come out of

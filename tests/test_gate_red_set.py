@@ -53,20 +53,22 @@ def _gate(tmp_path, monkeypatch, base, *, failing, probe=None):
 
     # Every keyword the rung passes is NAMED, not swallowed by `**_kw`: a stub
     # that accepts unknown keywords accepts a mistyped one. `excerpt_path` came
-    # first; `by_node` is #4649's, and this fixture pins `_touched_paths` to the
-    # empty set, so the by-node question must never be asked here — the assert
-    # below is what makes a future rung that asks it by default a red test in the
-    # file that documents the cache, rather than a silently-cached wrong answer.
-    # `missing_file` travels with `by_node` (#4649): `unresolved` is the by-file
-    # reading, `omit` the by-node one, and this fixture only ever sees the first.
+    # first; `by_node` is #4649's. Since #5254 the by-node question is asked of
+    # BOTH groups, so the assert below now pins the untouched group's ask as
+    # by-node-with-`unresolved` -- the shape that answers in seconds instead of
+    # minutes and therefore the shape that does not time out and blame base-red
+    # nodes on the round. `missing_file="unresolved"` is what keeps a node base
+    # does not have from being excused: it comes back unresolved and fails closed.
     def at_base(python, live, b, node_ids, scratch, env=None, *,
                 excerpt_path=None, by_node=False, missing_file=None):
-        assert (by_node, missing_file) == (False, "unresolved"), \
-            "the red-set cache is asked by NODE here, not by file"
+        assert (by_node, missing_file) == (True, "unresolved"), \
+            "the red-set cache's untouched group is asked by NODE id (#5254); a " \
+            "by-file ask here is the slow probe that used to time out"
         probed.append(list(node_ids))
         if probe is not None:
             return probe(node_ids)
-        return set(node_ids), f"probed 1 file(s) at base {b[:8]}: {len(node_ids)} already failing"
+        return set(node_ids), (f"probed {len(node_ids)} node(s) at base {b[:8]}: "
+                               f"{len(node_ids)} already failing")
     monkeypatch.setattr(G, "_failures_at_base", at_base)
     return g, probed
 

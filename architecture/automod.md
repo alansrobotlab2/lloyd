@@ -2998,25 +2998,40 @@ own base and reproduced the failures with none of its code present, #370's
 filed #479 saying the gate was unlandable for every round, #376's ended "the
 branch is ready as-is". All of it in prose, in reports that are read once.
 
-So on a failure the rung re-runs the failing **files** at the round's base, in
+So on a failure the rung re-runs the failing **node ids** at the round's base, in
 a throwaway worktree and — since 2026-09-24 — a throwaway data root
 (`<round>/baseline-data`, `LLOYD_DATA` for the probe only), and classifies:
 
 - reproduces at base → **pre-existing**. Since #4649 this is the answer for a
-  node in a file the round's own diff touched too, asked in a **second** probe
-  aimed at the node ids rather than the files: the round rewrote that file, so
+  node in a file the round's own diff touched too, asked in a **second** run of
+  its own: the round rewrote that file, so
   "is anything in here red at base" is not the question about it. The rule this
   replaces charged such a node to the round without asking, and what it cost was
   round `SM_20261127_200018`, failed on a node whose assertion is the live
   vault's backlog file count — red on its own base, in a file it had reason to
   edit, and unlandable for as long as the board sat outside its calibration band.
+  Both runs ask the node ids since #5254 — three base-red coverage nodes took
+  3.02 s by node against 256 s idle / 469 s loaded for their files, against a
+  600 s probe budget that never grew with the tree — and the by-FILE probe
+  survives only as the fallback for the one question a node id cannot ask: the
+  file of a node that does not exist at base.
   The two probes cannot be one run: a node id pytest cannot find at base makes it
   exit 4 with `ERROR: not found:` and run NOTHING else in the batch (measured
-  2026-11-27: `no tests ran in 0.48s` beside a real node), so a node the round
+  2026-11-27: `no tests ran in 0.48s` beside a real node), so the leg re-asks, by
+  node, the ids outside the missing one's file and re-runs only that file whole,
+  counting the degraded files in the note as `N node id(s) unresolved at base`;
+  and a node the round
   ADDED is left out of the by-node batch and stays the round's by construction,
   counted in the note as `(+N whose file is absent at base)`.
 - does not reproduce, but passes a repeat run with the diff present (§4.2f,
   #1196) → **flaky**
+- asked, but no probe that ran ever spoke for it — the leg timed out, crashed, or
+  its recovery did not reach it → **unattributed**: it still refuses the round,
+  and the verdict names the timeout instead of claiming the node, because since
+  #5254 these ids ride `unattributed_failures` (beside `new_failures` on the gate
+  event) and are absent from `new_failures`. 18 rounds' `base_probe` notes read
+  `timed out after 600s` beneath a headline saying the failures "are new in this
+  round", and `SM_20261215_124344` lost an item on 4 such nodes.
 - anything else → **new**, the round's own, and the detail names it
 
 **Since 2026-09-24 the rung passes when nothing is new.** Every failure
@@ -5258,7 +5273,7 @@ cannot measure.
   for these docs on 2026-10-25 (`855c4865`, #3292), so those numbers are not
   claims about the tree. The `spec.py` fence
   tuples, the `round` subcommand set, the rung ladder in
-  `Gate.run` (`scripts/automod/gate.py:2990`), and the live
+  `Gate.run` (`scripts/automod/gate.py:3056`), and the live
   `/api/workers/health` and `/api/autonomy/health` at `days=7` —
   `window_clamped_to_hours` and `oldest_input` are both null on each, so those
   are genuine 7-day spans. The `Gate.run` ladder's number was re-typed the same

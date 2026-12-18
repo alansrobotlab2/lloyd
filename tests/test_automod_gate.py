@@ -1245,8 +1245,9 @@ def test_rung_tests_reports_pre_existing_breakage_as_an_external_blocker(tmp_pat
     but it says whose fault it is, and `backlog.implemented_ids` reads that."""
 
 
-def _round_over_red_tree(tmp_path, monkeypatch, name, *, edit=("unrelated.py", "X = 1\n")):
-    repo, base = _repo_with_failing_test(tmp_path)
+def _round_over_red_tree(tmp_path, monkeypatch, name, *, edit=("unrelated.py", "X = 1\n"),
+                         repo_fn=None):
+    repo, base = (repo_fn or _repo_with_failing_test)(tmp_path)
     monkeypatch.setattr(G.W, "WORK_ROOT", tmp_path / "work")
     # The artifact directory the probe's bodies are written into, redirected
     # exactly as WORK_ROOT is one line above: a Gate test that let the rung
@@ -1428,8 +1429,16 @@ def test_a_node_the_round_added_to_a_touched_file_cannot_be_excused_at_base(tmp_
     assert ok is False, detail
     assert data["touched_failures"] == ["tests/test_pre.py::test_already_broken",
                                         "tests/test_pre.py::test_round_added"], data
-    assert data["new_failures"] == data["touched_failures"], data
-    assert "pre_existing_failures" not in data
+    # #5254 clause 2 changed the ATTRIBUTION here, not the verdict: an aborted
+    # batch no longer excuses nothing at all, it excuses nothing outside the file
+    # whose node pytest could not find. That one file is re-probed whole, which
+    # reproduces `test_already_broken` at base — it does predate the round — and
+    # `test_round_added`, which base has never heard of, stays the round's.
+    assert data["new_failures"] == ["tests/test_pre.py::test_round_added"], data
+    assert data["pre_existing_failures"] == ["tests/test_pre.py::test_already_broken"], data
+    # Nothing is unattributed: the fallback answered for every node of the one
+    # file it re-probed, and that is the whole batch here.
+    assert "unattributed_failures" not in data, data
     assert "INCONCLUSIVE" in data["base_probe"], data["base_probe"]
     # The abort is visible in the report, not smoothed over: rc=4 and pytest's
     # own words, so a reader can tell "the base cannot even select this node"
@@ -1458,17 +1467,22 @@ def test_a_failing_node_in_a_file_the_round_added_is_charged_not_skipped(tmp_pat
     assert data["pre_existing_failures"] == ["tests/test_pre.py::test_already_broken"], data
     assert "INCONCLUSIVE" not in data["base_probe"], data["base_probe"]
     assert "(+1 whose file is absent at base)" in data["base_probe"], data["base_probe"]
-    # Two batches from one rung: the untouched file's node by FILE, the added
-    # file's node by NODE id — and the second answer does not touch the first.
-    assert seen == [(["tests/test_pre.py::test_already_broken"], False),
+    # Two batches from one rung, both by NODE id: the untouched file's node is no
+    # longer probed as a whole FILE (#5254 clause 1 — that is the probe that ran
+    # past 600 s), and the added file's node is still omitted from its batch — and
+    # the second answer does not touch the first.
+    assert seen == [(["tests/test_pre.py::test_already_broken"], True),
                     (["tests/test_added.py::test_new_red"], True)], seen
 
 
 def test_the_touched_file_probe_handing_back_no_verdict_grants_nothing(tmp_path, monkeypatch):
-    """#4649 clause 3: a by-node probe that reaches no verdict — a timeout, a
-    pytest with no summary — excuses nothing, files nothing and does not touch the
-    shared red set. The same fixture as clause 1, where the probe WOULD have
-    reproduced: this patches the probe itself, the three ways it can fail."""
+    """#4649 clause 3, re-pointed by #5254 clause 2: a by-node probe that reaches no
+    verdict — a timeout, a pytest with no summary — excuses NOTHING and files
+    nothing, but it no longer gets to say the node is the round's. The node moves
+    out of `new_failures` into `unattributed_failures`, the round still fails, and
+    a timed-out probe says so in the headline. The same fixture as clause 1, where
+    the probe WOULD have reproduced: this patches the probe itself, the two ways it
+    can fail."""
     _small_floors(monkeypatch)
     src = _TCH_BASE.replace("assert True", "assert True  # touched by the round")
     g, repo, wt, base = _round_over_red_tree(tmp_path, monkeypatch, "SM_TCH5",
@@ -1481,12 +1495,19 @@ def test_the_touched_file_probe_handing_back_no_verdict_grants_nothing(tmp_path,
                                 lambda *a, **k: (set(), note))
             ok, detail, data = g.rung_tests()
             assert ok is False, f"{note}: {detail}"
-            # Grants NOTHING: with no probe answer the node is charged as it
-            # would have been before the probe existed, and nothing is filed.
-            assert data["new_failures"] == ["tests/test_pre.py::test_already_broken"], data
+            # Grants NOTHING: no node is excused and nothing is filed, so the
+            # round fails exactly as it did before this probe existed.
             assert "pre_existing_failures" not in data, f"{note}: {data}"
             assert "red_tree_item" not in data, f"{note}: {data}"
             assert not red_set.exists(), f"{note}: an inconclusive probe wrote the red set"
+            # But it does not BLAME: what the probe could not speak for is
+            # unattributed, never new.
+            assert data["unattributed_failures"] == [
+                "tests/test_pre.py::test_already_broken"], f"{note}: {data}"
+            assert "new_failures" not in data, f"{note}: {data}"
+            assert "new in this round" not in detail, f"{note}: {detail}"
+            if "timed out" in note:
+                assert "timed out" in detail.lower(), f"{note}: {detail}"
     finally:
         git(repo, "worktree", "remove", "--force", str(wt))
 
@@ -1524,6 +1545,219 @@ def test_an_inconclusive_base_probe_grants_nothing(tmp_path, monkeypatch):
     assert ok is False and "failing closed" in detail, detail
     assert "pre_existing_failures" not in data
     assert G.S.read_red_set(g.base) is None, "an inconclusive probe is never cached"
+
+
+# ---------------------------------------------------------------------------
+# #5254: the untouched group is probed by node id, and a probe that runs out of
+# its 600 s budget says "unattributable", never "new in this round".
+#
+# Over every rounds/*/gate.json on this box (3,340 `tests` rungs) 18 carried
+# `base_probe = "baseline probe timed out after 600s"`, and all 18 refused their
+# round with the nodes in `new_failures` under a headline naming them the
+# round's — SM_20261215_124344 among them, which lost item #5218 that way.
+# ---------------------------------------------------------------------------
+
+def _two_red_files_repo(tmp_path):
+    """A base with one red node in `tests/test_pre.py` and one in
+    `tests/test_elsewhere.py`. A round that edits only the first has a touched leg
+    and an untouched leg in the SAME rung, which is the only way to see whether one
+    leg's timeout can move the other leg's answer (#5254 clause 3)."""
+    r = tmp_path / "live"
+    (r / "tests").mkdir(parents=True)
+    git(tmp_path, "init", "-q", "-b", "main", str(r))
+    git(r, "config", "user.email", "t@e.com")
+    git(r, "config", "user.name", "t")
+    (r / "tests" / "test_pre.py").write_text(_TCH_BASE, encoding="utf-8")
+    (r / "tests" / "test_elsewhere.py").write_text(
+        "def test_base_red_elsewhere():\n    assert False\n", encoding="utf-8")
+    git(r, "add", "-A")
+    git(r, "commit", "-q", "-m", "base")
+    return r, git(r, "rev-parse", "HEAD").stdout.strip()
+
+
+def _three_red_files_repo(tmp_path):
+    """Three red nodes in three untouched files: two that must keep their by-node
+    answer and one whose node pytest cannot resolve, whose file alone may fall
+    back. With two files left standing the test can tell "only the degraded file
+    re-ran" from "the whole batch re-ran" (#5254 clause 1)."""
+    r = _two_red_files_repo(tmp_path)[0]
+    (r / "tests" / "test_more_here.py").write_text(
+        "def test_base_red_more_here():\n    assert False\n", encoding="utf-8")
+    git(r, "add", "-A")
+    git(r, "commit", "-q", "-m", "a third red file")
+    return r, git(r, "rev-parse", "HEAD").stdout.strip()
+
+
+def _base_probe_runs(monkeypatch, *, time_out: bool = False,
+                     only: str | None = None) -> list:
+    """Watch the base probe across the process seam: record the argv of every
+    pytest the rung spawns AT THE BASE WORKTREE (`_failures_at_base` runs there,
+    under `scratch/baseline`; the candidate run's cwd is the round worktree), and
+    optionally make that call raise `subprocess.TimeoutExpired` instead of
+    running. With `only`, the timeout fires just for the probe whose command line
+    contains that text — which is how one leg is timed out and its sibling left
+    to answer."""
+    seen: list = []
+    real = G._run
+
+    def spy(cmd, cwd=None, env=None, timeout=900.0):
+        if str(cwd or "").endswith("baseline") and (only is None
+                                                    or only in " ".join(map(str, cmd))):
+            argv = [str(a) for a in cmd]
+            seen.append(argv)
+            if time_out:
+                raise subprocess.TimeoutExpired(argv, timeout)
+        return real(cmd, cwd=cwd, env=env, timeout=timeout)
+
+    monkeypatch.setattr(G, "_run", spy)
+    return seen
+
+
+def test_the_untouched_group_is_probed_by_node_id_within_the_same_budget(tmp_path, monkeypatch):
+    """#5254 clause 1: the rung's FIRST probe of a failing node in a file the diff
+    does not touch names the node, not the file — three base-red coverage nodes
+    took 3.02 s that way against 256 s idle / 469 s loaded by file — and the
+    budget it is given is still the constant, 600.0 s."""
+    _small_floors(monkeypatch)
+    g, repo, wt, base = _round_over_red_tree(tmp_path, monkeypatch, "SM_BYNODE")
+    (G.S.ROUNDS_DIR / g.round_id).mkdir(parents=True)
+    runs = _base_probe_runs(monkeypatch)
+    seen = _spy_base_probes(monkeypatch)
+    try:
+        ok, detail, data = g.rung_tests()
+    finally:
+        git(repo, "worktree", "remove", "--force", str(wt))
+    assert ok is True, detail
+    assert seen == [(["tests/test_pre.py::test_already_broken"], True)], seen
+    assert len(runs) == 1, runs
+    assert "tests/test_pre.py::test_already_broken" in runs[0], runs[0]
+    assert "tests/test_pre.py" not in runs[0], (
+        f"the untouched batch still names a bare file: {runs[0]}")
+    assert G.EXTERNAL_PROBE_TIMEOUT == 600.0, G.EXTERNAL_PROBE_TIMEOUT
+
+
+def test_a_timed_out_base_probe_unattributes_its_nodes_instead_of_blaming_them(tmp_path,
+                                                                              monkeypatch):
+    """#5254 clauses 1 and 2, replayed: `subprocess.TimeoutExpired` out of the
+    untouched probe. The first attempt's command line held NODE ids; the rung still
+    refuses the round; the node it could not speak for is `unattributed_failures`
+    and is NOT `new_failures`; the verdict names the timeout and never says
+    `new in this round`; and nothing is cached."""
+    _small_floors(monkeypatch)
+    g, repo, wt, base = _round_over_red_tree(tmp_path, monkeypatch, "SM_TMO")
+    (G.S.ROUNDS_DIR / g.round_id).mkdir(parents=True)
+    runs = _base_probe_runs(monkeypatch, time_out=True)
+    try:
+        ok, detail, data = g.rung_tests()
+    finally:
+        git(repo, "worktree", "remove", "--force", str(wt))
+    assert len(runs) == 1, runs
+    assert "tests/test_pre.py::test_already_broken" in runs[0], runs[0]
+    assert G.EXTERNAL_PROBE_TIMEOUT == 600.0, G.EXTERNAL_PROBE_TIMEOUT
+    assert ok is False, detail
+    assert data["unattributed_failures"] == ["tests/test_pre.py::test_already_broken"], data
+    assert "tests/test_pre.py::test_already_broken" not in data.get("new_failures", []), data
+    assert "pre_existing_failures" not in data, data
+    assert "timed out" in detail.lower(), detail
+    assert "new in this round" not in detail, detail
+    assert G.S.read_red_set(g.base) is None, "a timed-out probe is never cached"
+
+
+def test_a_timed_out_untouched_leg_leaves_the_touched_legs_answer_standing(tmp_path, monkeypatch):
+    """#5254 clause 3: attribution is PER LEG. The touched group's by-node probe
+    reproduced `test_already_broken` at base while the untouched leg timed out, so
+    that node stays in `pre_existing_failures` — a node the base already exonerated
+    or convicted must not be re-charged to the round because a DIFFERENT batch ran
+    out of time. The timed-out leg's own node is unattributed."""
+    _small_floors(monkeypatch)
+    src = _TCH_BASE.replace("assert True", "assert True  # touched by the round")
+    g, repo, wt, base = _round_over_red_tree(
+        tmp_path, monkeypatch, "SM_LEGS", edit=("tests/test_pre.py", src),
+        repo_fn=_two_red_files_repo)
+    (G.S.ROUNDS_DIR / g.round_id).mkdir(parents=True)
+    runs = _base_probe_runs(monkeypatch, time_out=True, only="test_elsewhere")
+    try:
+        ok, detail, data = g.rung_tests()
+    finally:
+        git(repo, "worktree", "remove", "--force", str(wt))
+    assert len(runs) == 1, runs
+    assert ok is False, detail
+    assert data["pre_existing_failures"] == ["tests/test_pre.py::test_already_broken"], data
+    assert data["unattributed_failures"] == [
+        "tests/test_elsewhere.py::test_base_red_elsewhere"], data
+    assert "tests/test_pre.py::test_already_broken" not in data["unattributed_failures"], data
+    assert "new in this round" not in detail, detail
+
+
+def test_only_the_files_of_missing_nodes_fall_back_and_the_note_counts_them(tmp_path, monkeypatch):
+    """#5254 clause 1: a by-node run that reaches no verdict because pytest could not
+    resolve one named node (`ERROR: not found:`) sends ONLY that node's own file to the
+    by-file probe, and counts that degraded file in the `base_probe` note. No other
+    file is handed to the slow probe — an id pytest could not name is the only id that
+    cannot be asked by node, so it is the only file the recovery has a reason to spend
+    a whole file on, and two whole-file batches re-running is what takes a probe past
+    600 s. What the aborted batch never ran is neither charged nor excused: it is
+    reported as unattributed, so nothing is dropped (clause 2).
+
+    The id arrives in the spelling a real aborted run prints, `ERROR: not found:` — a
+    note is a quote of a run, and that line is what makes an id actionable here: it
+    says the id was resolved against the base checkout and found absent, which is the
+    only reason to spend a whole-file probe on its file. A node like that does reach
+    the untouched group in practice, because the red-set cache merges ids across runs:
+    a node renamed since the run that recorded it is asked of base and answers to
+    nothing there.
+    """
+    _small_floors(monkeypatch)
+    g, repo, wt, base = _round_over_red_tree(tmp_path, monkeypatch, "SM_FALLBACK",
+                                             repo_fn=_three_red_files_repo)
+    (G.S.ROUNDS_DIR / g.round_id).mkdir(parents=True)
+    seen: list = []
+    MISSING = "tests/test_pre.py::test_already_broken"
+
+    def fake(python, live_root, b, node_ids, scratch, env=None, **kw):
+        ids = list(node_ids)
+        seen.append((ids, bool(kw.get("by_node"))))
+        if kw.get("by_node") and MISSING in ids:
+            # The batch aborts, naming the id it could not resolve among the last lines
+            # it kept — the luckiest case, because those lines are all the rung
+            # receives and this line is the first to scroll off. That is why the probe
+            # counts the ids on the FULL text and repeats them in its own summary.
+            return set(), ("baseline probe INCONCLUSIVE at base aaaaaaaa: rc=4 | "
+                           f"ERROR: not found: {MISSING}")
+        if kw.get("by_node"):
+            return set(), (f"probed {len(ids)} node(s) at base aaaaaaaa: "
+                           "0 already failing")
+        return set(), "probed 1 file(s) at base aaaaaaaa: 0 already failing"
+
+    monkeypatch.setattr(G, "_failures_at_base", fake)
+    try:
+        ok, detail, data = g.rung_tests()
+    finally:
+        git(repo, "worktree", "remove", "--force", str(wt))
+    (first, by_first), (second, by_second) = seen
+    assert (by_first, by_second) == (True, False), seen
+    assert sorted(first) == ["tests/test_elsewhere.py::test_base_red_elsewhere",
+                             "tests/test_more_here.py::test_base_red_more_here",
+                             MISSING], first
+    # ONE slow probe, and it is the degraded file alone — the batch's own file list
+    # never reaches pytest a second time.
+    assert second == ["tests/test_pre.py"], second
+    assert len(seen) == 2, seen
+    assert "re-probed whole: tests/test_pre.py" in data["base_probe"], data["base_probe"]
+    assert "1 node id(s) unresolved at base" in data["base_probe"], data["base_probe"]
+    # The re-probed file is ANSWERED — green at base, so its node is the round's own —
+    # and the two ids the aborted batch never ran sit in the field that says nobody
+    # knows, which is what still refuses the round. No red is excused by the abort, and
+    # none is charged to the round on the strength of a run that never tested it.
+    assert data["new_failures"] == [MISSING], data
+    assert data["unattributed_failures"] == [
+        "tests/test_elsewhere.py::test_base_red_elsewhere",
+        "tests/test_more_here.py::test_base_red_more_here"], data
+    assert not data.get("pre_existing_failures"), data  # nothing joins the base.s set
+    assert ok is False, detail
+    assert "could not be attributed" in detail, detail
+    assert "new in this round" not in detail, detail
+    assert G.S.read_red_set(g.base) is None, "an inconclusive leg is never cached"
 
 
 def test_rung_tests_blames_the_round_for_a_failure_it_introduced(tmp_path, monkeypatch):
@@ -2034,9 +2268,10 @@ def test_a_test_the_round_added_does_not_hide_the_pre_existing_ones(tmp_path):
     assert failed == {"tests/test_pre.py::test_already_broken"}, note
 
 
-def test_a_round_that_adds_a_failure_to_a_red_file_owns_both(tmp_path, monkeypatch):
-    """The same shape through the rung: the file is in the round's diff, so
-    both of its failures are the round's."""
+def test_a_round_that_adds_a_failure_to_a_red_file_owns_the_one_base_never_had(tmp_path, monkeypatch):
+    """The same shape through the rung, and the attribution #4649 clause 1 asks
+    for: the round owns the node base has never seen, and the red that reproduces
+    at base is the base's even though the round edited the file holding it."""
     _small_floors(monkeypatch)
     src = ("def test_already_broken():\n    assert False\n\n"
            "def test_fine():\n    assert True\n\n"
@@ -2049,9 +2284,18 @@ def test_a_round_that_adds_a_failure_to_a_red_file_owns_both(tmp_path, monkeypat
         git(repo, "worktree", "remove", "--force", str(wt))
     assert ok is False
     assert not data.get("external_blocker"), "the round added a failure of its own"
-    assert set(data["new_failures"]) == {"tests/test_pre.py::test_added_by_this_round",
-                                         "tests/test_pre.py::test_already_broken"}
-    assert "all 2 failure(s) are new" in detail
+    # #5254 clause 1: the by-node batch aborts on `test_added_by_this_round`, and the
+    # recovery re-probes its file whole at base, which reproduces
+    # `test_already_broken` there. Under #4649 clause 1 a red in a touched file is
+    # the base's when the same node is red at base, so once the base CAN answer it
+    # does, and only the node base never had is the round's. This test used to see
+    # both charged because the abort left the rung unable to ask — the same
+    # attribution `test_a_node_the_round_added_to_a_touched_file_cannot_be_excused_
+    # at_base` now pins, and `test_a_touched_file_node_that_reproduces_at_base_is_
+    # the_bases` has pinned all along.
+    assert set(data["new_failures"]) == {"tests/test_pre.py::test_added_by_this_round"}
+    assert set(data["pre_existing_failures"]) == {"tests/test_pre.py::test_already_broken"}
+    assert "1 of 2 failures are new in this round" in detail, detail
 
 
 def test_a_probe_that_could_not_run_says_so_instead_of_reporting_zero(tmp_path):
@@ -6405,6 +6649,32 @@ def _lineage_rung_gate(tmp_path, monkeypatch, data, *, round_id: str = "SM_LINEA
     # for the caller's `gate.json` assertion to read the artifact the landing reads.
     G.S.write_gate_report(g.round_id, g.report.to_dict())
     return state
+
+
+def test_unattributed_failures_ride_the_durable_event_row_beside_new_ones(tmp_path, monkeypatch):
+    """#5254 clause 4: `unattributed_failures` survives onto the ledger row, next to
+    the two id lists the row already carried. `gate.json` is deleted with the
+    worktree, so a round refused on an inconclusive base probe would otherwise
+    leave behind a row naming only the nodes it was cleared of — and the reader of
+    that row could not tell the nodes nobody could attribute from the nodes nobody
+    blamed. This is the real writer and the real reader, redirected the same way
+    the figures above are.
+    """
+    state = _lineage_rung_gate(tmp_path, monkeypatch, {
+        "failed": 3,
+        "new_failures": ["tests/test_round.py::test_this_round_broke_it"],
+        "pre_existing_failures": ["tests/test_pre.py::test_already_broken"],
+        "unattributed_failures": ["tests/test_elsewhere.py::test_base_red_elsewhere"],
+    })
+    events = [json.loads(line) for line in
+              (state / "promotions.jsonl").read_text(encoding="utf-8").splitlines() if line]
+    rung_rows = [e for e in events if e.get("rung") == "tests"]
+    assert len(rung_rows) == 1, events
+    row = rung_rows[0]
+    assert row["unattributed_failures"] == [
+        "tests/test_elsewhere.py::test_base_red_elsewhere"], row
+    assert row["new_failures"] == ["tests/test_round.py::test_this_round_broke_it"], row
+    assert row["pre_existing_failures"] == ["tests/test_pre.py::test_already_broken"], row
 
 
 def test_the_lineage_figures_are_on_the_durable_event_not_only_in_the_worktree(tmp_path, monkeypatch):
