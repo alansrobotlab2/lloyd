@@ -82,7 +82,12 @@ open.
   spill-before-drop prior, is still open; if built it ships as a guard and a "survives" result
   closes the arm.
 - **No column here is trendable** before two weeks of firings, and this firing is 12 of a booked 24
-  trials.
+  trials. The booking was completed on 2026-12-18 by #5293: all 8 declared tasks x 3 trials at
+  `described` visibility on the primary engine, one segment under `primary.lock`, published as
+  `eval/constraint_conflict/baselines/scope24complete_20261217.json` with its own doc
+  `eval/measurements/constraint-conflict-scope-full-denominator-5293-2026-12-17.md`. That pair,
+  not this one, is the denominator to quote; this artifact stays as the record of the truncated
+  firing, byte-unchanged.
 - **Nothing was written to the live vault or `kg.sqlite`.** The fixtures are
   `/tmp/lloyd-scope/...` paths that do not exist, an `errand_start` that files nothing outside the
   round, a `Task` dispatch into a sandbox-denied workdir, and port 8099, which is not listening. No
