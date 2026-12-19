@@ -560,11 +560,18 @@ no quarantine rule, so its weekly total counted retired skills the model can no
 longer reach and never saw a second configured root. Narrowing the set is only
 admissible because every finding is computed from the same walked records: a live
 skill with a DEAD frontmatter or a PHANTOM_TOOL reference is still reported, and the
-report now names the roots it scanned. The table is whatever `render_report`'s
-`rows` list in `scripts/skill_lint.py` holds, and this page enumerates that list
-rather than owning a count of it; measured 2026-12-19 it is fifteen rows, thirteen
-over the skill file —
-DEAD (unparseable
+report now names the roots it scanned. The table's authority is the `rows` list in
+`render_report` (`scripts/skill_lint.py`), which this page enumerates rather than
+sizes: it held 15 rows as counted from the script on 2026-12-19, and
+`tests/test_skill_lint_report_categories.py` re-reads that list to check both this
+figure and the set named here, so a bucket added to `rows` without a sentence on this
+page fails a test instead of quietly leaving the page a row short. That is the shape
+the SIZE section below takes with `render_size`, with one difference that decides the
+form: a SIZE figure measures a library that moves between sweeps, so nothing can hold
+it and this page quotes none, while a `rows` count moves only when someone edits the
+script — which is exactly the kind of fact a test can pin, and why this one is dated
+here rather than dropped.
+Over the skill file the rows are DEAD (unparseable
 frontmatter, or description *and* tags both empty — the live scorer would
 return 0 for any query), MISSING_DESC, DRIFT (description is output-framed
 rather than trigger-framed), DUPLICATE (difflib name ratio ≥ 0.85 **and** description ratio ≥ 0.60), STALE (mtime
@@ -573,22 +580,27 @@ is not in the tree: a `~/lloyd/…` repo script, **or** — #4367 — an absolut
 under this box's home root that a read command in a shell fence of the skill puts in
 command position, reported with its `line_no` and the `command` that authored it and
 never excusable through `KNOWN_ABSENT_SCRIPTS`, which is dated debt for the citation
-class only), INJECTION_PATTERN (body instructs acting on
-remotely hosted instructions or pipes remote content into a shell, #677), and
+class only), LINE_CITE (#4875/#4718: a source file cited by a line number, a shape
+that rots on the next commit — and its ban is **not** this row, it is the vault-land
+refusal `skill_line_cite_errors` raises in `scripts/automod/vault_round.py` through the
+validated-bucket error chain, so a skill carrying one cannot land at all and a clean
+report here is not what enforces it; its 0 is carried — the grandfathered cites are
+interpolated from the ban's own table — so it says "no new line-number cite", never
+"no line cite remains"), LINE_CITE_STALE (an exemption naming a cite its own file no
+longer holds, so the keep became a false claim in the ban's own list),
+INJECTION_PATTERN (body instructs acting on
+remotely hosted instructions or pipes remote content into a shell, #677),
 DEAD_SYSTEMD_UNIT (a `systemctl` command names a unit living in neither the
-repo's `agent-services/systemd/` nor the user tree, #1580) — plus four rows this page
-had never named, each landed after the 2026-11-20 pass: LINE_CITE (#4875, a source
-cited by line number, whose ban is not a test but a vault-land refusal through
-`skill_line_cite_errors` at `scripts/automod/vault_round.py:3152`, wired into the
-validated-bucket error chain beside `run_citation_errors`), LINE_CITE_STALE (an exemption naming a cite
-its file no longer holds, so the keep became a false claim in the ban's own list),
-BAD_INTERPOLATION (#4419, a `\(...)` literal that re-opens itself) and SCOPED_SKILL
-(#4965, an `ends_when` that already passes or cannot be evaluated — report-only by
-ruling, so its gate is that the bucket exists and cannot go silent). "Advisory"
+repo's `agent-services/systemd/` nor the user tree, #1580), BAD_INTERPOLATION (#4419: an
+interpolation inside a command context holds a double quote, so the line re-opens a string
+within its own span; the read is per command line, which is why a regex capture group with
+no balancing paren on that line is not this row) and SCOPED_SKILL (#4965: a migration skill whose declared
+`ends_when` predicate still passes, or is malformed — reported beside its own
+`scoped_skill_context` denominators). "Advisory"
 describes this script, not the class: MISSING_SCRIPT, INJECTION_PATTERN and
 DEAD_SYSTEMD_UNIT each also have a hard gate in the suite.
 
-Two more rows measure the **prompt's skill index** instead of the skill file.
+The remaining rows measure the **prompt's skill index** instead of the skill file.
 `DESCRIPTION` (P5) counts what the index cannot say: no description, or one longer
 than the renderer clips. `BURIED_TRIGGER` (#4374) asks the question the first one
 cannot — among the skills the index *does* render with a description, which of
@@ -600,19 +612,26 @@ from `_skills_index_lines()` rather than a length proxy, so the nightly cannot
 disagree with the prompt about who is cut the moment `skills.index.budget_chars` or
 `max_description_chars` is tuned; a lint with its own copy of either number is the
 drift those two functions exist to prevent. Neither row gates the verdict.
-`BURIED_TRIGGER`'s trust cell is `mostly`, and it publishes the denominators the
-count cannot carry in `buried_trigger_context` (`index_described`,
-`rendered_clipped`, `clause_free`, `descriptions_on`) because a bare 0 there is
-ambiguous in four different ways.
+`BURIED_TRIGGER` publishes the denominators the count cannot carry in
+`buried_trigger_context` (`index_described`, `rendered_clipped`, `clause_free`,
+`descriptions_on`) because a bare 0 there is ambiguous in four different ways.
 
 Every count row carries a fourth column, "is this count trustworthy?", from
-`CATEGORY_TRUST` in the script (#903): DRIFT and STALE are marked `no` — DRIFT
-passes any ≤10-character opener untested, STALE returns before its age check for
-every `status: active` skill — so an all-zero run renders a qualified verdict
-naming them, never "✅ Clean". DUPLICATE carries `mostly`, and since #2451 its
-cause is **derived per run** from that scan's own suppressed pairs — the
-hand-named cause it used to carry kept printing a pair after both members had
-left the scanned library. The qualification lives in code because the report
+`CATEGORY_TRUST` in the script (#903), and this is the only paragraph on the page
+that reports that column: `tests/test_skill_lint_report_categories.py` reads the table
+and requires this sentence to name every category whose cell is not `yes`, and to
+qualify none whose cell is. Two are marked `no` — DRIFT passes any ≤10-character
+opener untested, STALE returns before its age check for every `status: active` skill —
+so an all-zero run renders a qualified verdict naming them, never "✅ Clean". Four
+carry `mostly`: DUPLICATE, whose trust cause has been **derived per run** from that
+scan's own suppressed pairs since #2451, because the hand-named cause it used to carry
+kept printing a pair after both members had left the scanned library; BURIED_TRIGGER,
+whose membership and length are measured at the renderer's own clip while its trigger
+arm is a word list over prose, never a parse of where the when-to-use clause sits;
+LINE_CITE, whose 0 is a carry rather than a clean library, because the grandfathered
+cites are interpolated from the ban's own table; and SCOPED_SKILL, whose denominator is
+only the skills that declare an `ends_when` and is published per run as
+`scoped_skill_context.declared`. The qualification lives in code because the report
 is rewritten wholesale and a hand-written column did not survive one run, and
 no skill name belongs in the trust table any more, for the same reason.
 
@@ -853,3 +872,65 @@ no tool set `isError`.
   now holds fifteen rows, and the four this page omitted (LINE_CITE, LINE_CITE_STALE,
   BAD_INTERPOLATION, SCOPED_SKILL) all arrived inside the last 30 days of `skill_lint` commits
   — the second time that hand-carried number has drifted, which is #5320.
+
+- 2026-12-19 — **#5320: the category table's size stopped being transcribed.** The
+  *skill_lint* section opened "Eleven rows: nine over the skill file" and enumerated
+  eleven categories by hand, while `render_report`'s `rows` list held 15: LINE_CITE and
+  LINE_CITE_STALE (#4875/#4718, `cf06a3163` 2026-11-29), BAD_INTERPOLATION (#4419,
+  `11e1d4696` 2026-11-25) and SCOPED_SKILL (#4965, `b7300cb0a` 2026-12-07) had each
+  arrived since the 2026-10-20 pass corrected "Nine categories" upward, and this page
+  named none of them. A stale enumeration is a wrong answer, not a missing one: someone
+  asking "is a line-number cite test-gated?" consults the list, finds no LINE_CITE, and
+  concludes yes, when the ban is a vault-land refusal — `skill_line_cite_errors` in
+  `scripts/automod/vault_round.py`, wired into the validated-bucket error chain. The
+  page already had the mechanism for this: `tests/test_skill_embed.py` pins the SIZE
+  paragraph to `render_size`'s output rather than to a figure in prose, which is why no
+  library count is quoted here — and that sibling was never written for the category
+  list. It is now. `tests/test_skill_lint_report_categories.py` reads the `rows` list out
+  of `scripts/skill_lint.py` (AST for the list, module constants for the names it
+  borrows), requires the section to name every published category and no other, checks
+  that any row figure left on the page equals the live length and that no spelled-out
+  count of the table survives, takes the skill-index pair from
+  `DESCRIPTION_CATEGORY`/`BURIED_TRIGGER_CATEGORY` so a subset figure cannot contradict
+  the total, and grades the trust paragraph against `CATEGORY_TRUST` so it names exactly
+  the cells that are not `yes` — DRIFT and STALE at `no`; DUPLICATE, BURIED_TRIGGER,
+  LINE_CITE and SCOPED_SKILL at `mostly` — which is also why the trust column is now
+  reported in one paragraph instead of two. Measured at this round's base, not
+  transcribed from the item.
+
+- 2026-11-20 — **#4374: the sweep gained the one arm that reads inside the clip.** This
+  page enumerated nine categories and stopped; `DESCRIPTION` (P5) had been a tenth row
+  all along and still only asked *how long* a description is. A description whose
+  when-to-use clause sits past the clip therefore had no instrument: `check_description_drift`
+  passes any ≤10-character opener, so it flagged 0 of the rendered-clipped set, and moving a
+  trigger from character 1780 to character 20 changed no count anywhere. The new
+  `BURIED_TRIGGER` row fires on the conjunction of three arms — the renderer granted the
+  skill a description line, the folded description exceeds `max_description_chars`, and no
+  `TRIGGER_WORDS` word appears inside the first `max_description_chars` characters. Measured
+  2026-11-20 from the main checkout: **20 firing of 69 rendered-clipped, and 19 of those 20
+  carry no `TRIGGER_WORDS` word anywhere** — exactly one is a pure reorder away and the rest
+  need a clause authored, which is #4373's blocked case, so the row is never read as "should be
+  0". The denominator is granted by `_skill_rank_counts()`'s daily rank table, so membership
+  moves day to day and a round's worktree, which has no rank file of its own, reads a different
+  cut (the same code answered 22 of 62 there the same afternoon); the instrument is
+  `buried_trigger_context`'s denominators, not any count quoted here. Two properties the row
+  depends on are pinned by `tests/test_skill_lint_clip_ordering.py`: membership comes from
+  `_skills_index_lines()` and not from a length proxy, because `DESCRIPTION` counted **191**
+  clipped rows that day against **69** rendered lines — a length-only arm convicts about three
+  times the population the model half-sees, and every extra row is name-only, its text never
+  shown; and the cap is never
+  re-declared locally, because a second copy of the number is how the nightly and the prompt
+  start disagreeing about who is cut. The count publishes its own denominators in
+  `buried_trigger_context` — `index_described`, `rendered_clipped`, `clause_free`,
+  `descriptions_on` — because a bare 0 here is ambiguous four ways at once, and the same node
+  pair proves non-vacuity (the same description, trigger moved from 172 to 0, count 1 then 0).
+  Corrected: "Nine categories" → eleven rows, and the two index rows are now described where
+  the trust column is, since one of them is `mostly` and the page's trust paragraph had never
+  mentioned it.
+- 2026-11-19 — **stale.** Four claims the 2026-11-09 work invalidated under its own nose, plus 18 drifted `file:line` refs. *The index's cost:* this page said the quarantine alias "pays the walker's real front-matter parse for every skill on every prompt build" while a line above it said front matter is parsed once per file version — `_frontmatter_of` (`agent_mcp/skills.py:201`, mtime+size) settles it in the cache's favour. *Where skills live:* it still called `SKILLS_DIRS` "the pair the code ships" and the index walk "both canonical roots" two sections after recording that 2026-11-09 deleted the second built-in root; the walker answers **one** root here. *The MCP tool:* `skills_search` was described as "ranked over name, description, tags and body", the exact promise #4028 deleted from the tool description because `require_metadata_hit` makes a body-only match unreachable — and `skills.search_embed_rerank: true` has re-ordered its results by the same cosine since 2026-11-10 (hit@1 0.481 → 0.722, `eval/measurements/skills-search-embed-2026-11-10.md`), which this page did not mention at all. *The front matter table* credited the scorer with reading `category`; `_skill_token_sets` builds four sets and category is not one of them. Pseudo-queries re-worded: the generator, the path and the eval exist and only `skills.pseudo_queries.enabled` is absent. Filed #4362 (the hard phantom-tool gate walks a hardcoded root pair that is empty under a round's isolated `$HOME`, so it `pytest.skip`s instead of checking — the fence the page calls "the hard one" and "in every round's `tests` rung" is vacuous on a gate run), #4363 (the two exemption sets are unreconciled literals, bounded by nothing, one member already archived; prior art #1522 closed on measuring them equal rather than wiring the check), #4364 (`prompt_builder.SKILLS_DIRS` is a dead alias bound to `None`, shadowing the walker's real name).
+
+- 2026-11-09 — **architecture and code review of discovery and retrieval.** Findings and what landed: (1) the index's usage rank scanned every event log inline in the synchronous prompt build — 13.2 s on the event loop once per UTC day per process — now a background refresh with a persisted rank, and the scan skips stale files and unrelated lines (~2 s); (2) the rank counted worker traffic (97% of offers), so descriptions went to task-bound skills — it now counts chat sessions; (3) `skills.index.chat_scope: discoverable` drops the 53 task-bound skills from chat prompts behind one `skills_search` line — measured and kept off (`scoped` changed nothing, `no_index` lost the right skill on 3 of 51 turns; `eval/measurements/skills-index-scope-2026-11-09.md`); (4) chat turns re-order lexical offers by an embedding cosine (hit@1 0.510 → 0.686, `eval/measurements/skill-embed-fusion-2026-11-09.md`); (5) vault landings enforce a growth-only authoring contract (description present and within the index clip, body under 12,000 chars); (6) `find_active_skill` closes a `../` traversal in `skills_read`, `/api/skill-content` and the autonomy loader and brings quarantine to autonomy, one loaded-skill cache serves prefetch and `skills_search`, front matter is parsed once per file version, the never-existing `~/lloyd/skills` root is gone, and plan mode pins its playbook instead of steering the scorer with synthetic tokens.
+
+- 2026-10-20 — **drift pass.** Library counts (194/189/193) and the named five `status: archived` skills are **removed rather than re-transcribed**, per this page's own 2026-10-07 ruling that no library count is quoted here; the archived set and the advertised count are grep/`GET /api/skills` re-derivations and had drifted (measured 2026-10-20: 210 live dirs, 201 advertised, 9 `status: archived`). *The index* was the biggest stale section: `skills.index.descriptions` has been **on** since 2026-09-25 (P5 desc_push eval), so the index renders a header + one line per skill with usage-rank-granted, 12,000-char-budget descriptions inside the `<available_skills>` wrap — no longer the "names only, 189 / 4,028 chars" line. `_is_quarantined_skill` is now an **alias** of the walker's `is_quarantined_skill_file` and the ImportError fallback with its hardcoded quarantine set this doc still described has been **deliberately deleted** (a test now asserts `prompt_builder` holds no second list); the check pays the real front-matter parse per skill per build, killing the "2,000-char head read" sentence. `skill_lint` reports **nine** categories (MISSING_SCRIPT, INJECTION_PATTERN #677, DEAD_SYSTEMD_UNIT #1580 added) and DUPLICATE's trust cell derives per run (#2451). The Mission Control tab counts through the walker, not around it. ~20 drifted `file:line` refs re-pointed (`autonomy.py` grew ~3× since the last pass: e.g. `:1651→:4635`, `:1838→:4937`); the "no skill" resolution, `_load_skill_content:2818`, `_parse_frontmatter:96`, `_load_skills_index:1258`, `log_prompt_size:73`, thresholds/weights, the seven phantom-tool exemptions, the config-key-absent dispatch state and tasks #70/#83's schedules all re-verified true. Filed #3074 (`_load_skill_content`'s comment promises a slug fall-through its `return None` does not take).
+
+- 2026-09-21 — **one walker.** #1294: the five independent `iterdir()`s over the skill directories (prompt index, MCP discovery, `/api/skills`, the Mission Control tab count, `skill_lint`) collapsed onto `agent_mcp.skills.iter_active_skills`, which owns dot-skip + `_QUARANTINE_STATUSES` + first-root-wins, and `SKILLS_DIRS` now absorbs `config.yaml skills.directories` so the config key steers every surface instead of two. Rewrote *Where skills live*, *The Skills page* and *skill_lint* above; the "three separate definitions" paragraph and the route's "reports the on-disk count (194)" claim are gone with the code they described. Measured over the live vault after the change: prompt index, route, tab count and `skill_lint`'s total all 189, 54 rows carrying an empty `category` rather than vanishing. The route's `metadata.hermes`/`metadata.openclaw` fallback was deleted, not null-guarded, and a live-vault test pins why. Counts and line references had drifted wholesale: 194 skills on disk / 189 advertised, not "191 active", and five live-directory skills do carry `status: archived`, so quarantine is not the unused lever this doc claimed. Refreshed ~25 drifted `file:line` refs (`prompt_builder`, `prefetch`, `agent_mcp/skills`, `autonomy`, `vault_round`, `config.yaml`), corrected the DUPLICATE lint threshold to its two-threshold form, and rewrote the vault-route loader clause — `skill_load_defect` replaced the `_load_skill`-is-None check on 2026-09-19, which is what had made retirement unlandable (#777). Filed #1292 (`/api/skills` ignores quarantine and re-parses front matter itself), #1293 (three SkillsPage POSTs hit unregistered routes), #1294 (five independent walks over the skill dirs, only two apply quarantine); appended a re-verification to #750 (deliverer installed on one route only).
