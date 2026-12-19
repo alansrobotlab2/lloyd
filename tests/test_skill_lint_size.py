@@ -2163,9 +2163,12 @@ _PATH_CITATION_EXEMPTIONS: "dict[str, dict[str, str]] | None" = None
 #: justifies not resolving it, and that is what `other-tree:` claims.
 _OTHER_TREE_KIND = "other-tree:"
 
-#: An exemption key cites a file, and the citation rail carries a line anchor on five of the
-#: table's 108 keys for its own reasons, two of those under `other-tree:` and three under
-#: `historical:`. This strips an anchor: the pointer rail's key is the file, because a file that
+#: An exemption key cites a file, and the citation rail carries a line anchor on seven of the
+#: table's 110 keys for its own reasons, four of those under `other-tree:` and three under
+#: `historical:`. Re-measured 2026-12-19: #5313 re-typed `voice.md`'s two backend
+#: continuations into explicit cites, and each needed a key of its own — that is what moved
+#: five to seven and two to four. This strips an anchor: the pointer rail's key is the file,
+#: because a file that
 #: is not here has no line to check. This comment deliberately spells no anchored key — the round
 #: that adds an exception must not have to consume it to get its own diff green.
 _ANCHOR_SUFFIX = re.compile(r":\d{2,5}(?:\s*[-\u2013]\s*\d{2,5})?$")
@@ -2942,7 +2945,7 @@ def _fixture_exemptions(monkeypatch, entries: "dict[str, str]") -> None:
     """Put `entries` in front of the pointer rail as the whole citation table, for one test.
 
     A synthetic table rather than the corpus's, because a witness has to be able to say "this
-    module is exempted as `stale:`" and "this one appears in no table", and the real list of 108
+    module is exempted as `stale:`" and "this one appears in no table", and the real list of 110
     keys moves only when an architecture doc changes. `monkeypatch` puts the global back, and
     while a fixture holds a table the lazy reader never imports the corpus module at all.
     """

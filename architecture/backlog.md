@@ -1085,7 +1085,8 @@ read; `git -C ~/lloyd-sandbox fetch ~/lloyd 'refs/automod/*:refs/automod/*'`
 supplies them.
 
 Next: the rest of the witness code (old lines 1,357–1,773) stays until the vault's
-cites to `:1450` and the `_rederive_command` emitter move; the ledger readers
+cites to `WITNESS_MAX_BYTES` (`scripts/automod/backlog.py:1450`) and the
+`_rederive_command` emitter move; the ledger readers
 (table below) are next, and their cut re-points the pins under it the same way.
 
 What follows is the assessment as written before the first cut. The module was 10,695 lines: 264 top-level functions (84 of

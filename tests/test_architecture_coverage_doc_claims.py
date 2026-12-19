@@ -1759,6 +1759,15 @@ PATH_CITATION_EXEMPTIONS: dict[str, dict[str, str]] = {
   'api/backends/optimized_backend.py':
    ('other-tree: a module of the upstream vllm-omni project the'
     'paragraph names, whose tree the extractor cannot see'),
+  'api/backends/optimized_backend.py:543':
+   ('other-tree: the same vllm-omni module at the line inside'
+    '`generate_voice_clone`; the vendored copy is under'
+    '`agent-services/services/tts/qwen3-tts/`, an untracked service'
+    'checkout no citation root covers'),
+  'api/backends/optimized_backend.py:609':
+   ('other-tree: the same vllm-omni module at the line inside'
+    '`generate_voice_clone_streaming`, in the same untracked vendored'
+    'checkout'),
   'bin/':
    ('other-tree: a sub-path of `agent-services/`, the directory the'
     'section enumerates'),
@@ -1964,6 +1973,10 @@ PATH_CITATION_EXEMPTIONS: dict[str, dict[str, str]] = {
 #: exempt`, so a parent-directory key excuses no citation on the page and leaves the
 #: sweep red anyway, while the `generated:` class rail above refuses such an entry as
 #: excusing a citation the doc does not make. One red node became two.
+#: Re-measured 2026-12-19 by the round that re-typed `voice.md`'s `` `:543` ``/`` `:609` ``
+#: pair into two explicit cites, each of which needed its own key for exactly that reason:
+#: the list is 110 exemptions across 28 docs — other-tree 46, generated 31, historical 33 —
+#: and NONE of them is `stale:`.
 #: The ruling, from that owed-check: `stale` STAYS an admitted kind, and this ceiling — not
 #: the kind list — is the rail. Deleting the kind was refused for a reason worth keeping
 #: beside the number, because it is the rail's own text: the failure message of
@@ -3626,35 +3639,195 @@ def test_the_anchor_span_sweep_grades_the_corpus_not_a_named_few():
 #: this round's base `918f4e60c` plus this diff: **49 graded out of 133 spelled** across
 #: the 22 docs that spell the form. The base, before the paragraph binding and before the
 #: seven spans this diff re-typed into the full `path:NNNN` shape, measured **24 graded
-#: out of 140 spelled** — the 140 includes those seven, which is why the caps here sum to
+#: out of 140 spelled** — the 140 includes those seven, which is why that census summed to
 #: 133 and not to a grown 140.
+#:
+#: Re-measured in-process the same day at `d7ac8414a` plus #5313's diff: **49 graded out of
+#: 117 spelled** across the **21** docs that spell the form. Graded did not move, and that is
+#: the whole point of the change: the sixteen spans #5313 re-typed were unbound residue — 13
+#: in `skills.md`, two in `voice.md` and one in `backlog.md` — none of which graded anything,
+#: so 133 - 16 = 117 spelled while every graded figure in the table stayed where it was.
+#: `backlog.md` left the
+#: table with it: its `:1450` was that doc's only continuation, so it spells none and has no
+#: row. `skills.md` reads (5, 5) rather than a surplus because the five spans it still spells
+#: are the five it already graded — `:155`, `:231`, `:248`, `:269` and `:5866` — and a doc
+#: whose spelled spans all grade is what the row is for. `voice.md`'s pair at its line 1496
+#: went the same way in the same item, so its row fell to (0, 12): the two spans are now
+#: `api/backends/optimized_backend.py:543` and `:609`, and they grade nothing for the reason
+#: the exemption above gives — that module belongs to the vendored vllm-omni checkout, which
+#: no root of this tree can open, so an explicit cite to it is a citation the path sweep
+#: excuses rather than an anchor the span rule can grade.
 #:
 #: The row is an EXACT pair, not a floor, because the corpus-wide leg above can only
 #: catch the extractor over-appending: 133 >= 49 was green over a corpus where the eight
-#: docs recorded at graded 0 below graded nothing at all, which is the hole #5308 filed.
+#: docs then recorded at graded 0 graded nothing at all, which is the hole #5308 filed.
 #: A doc that adds a continuation, drops one, or loses a graded anchor has to say so in
 #: its own row, and `CONTINUATION_UNBOUND_DOCS` is the named residue that row is allowed
 #: to carry zero at — clearing one shrinks that set, and a doc not in it grading nothing
 #: is the failure the corpus surplus used to hide.
 CONTINUATION_COVERAGE: dict[str, tuple[int, int]] = {
     'arch-review.md': (1, 2), 'authority-surfaces.md': (5, 5), 'autonomy.md': (1, 3),
-    'backlog.md': (0, 1), 'browser-side-panel.md': (1, 2), 'context-window.md': (8, 8),
+    'browser-side-panel.md': (1, 2), 'context-window.md': (8, 8),
     'djev.md': (5, 16), 'guard-coverage.md': (5, 5), 'harness.md': (0, 1),
     'index.md': (0, 4), 'infrastructure.md': (0, 12), 'inner-voice.md': (3, 3),
     'memory.md': (1, 1), 'mission-control.md': (0, 6), 'research-pipeline.md': (5, 5),
-    'skills.md': (5, 18), 'subliminal.md': (0, 8), 'threat-model.md': (1, 2),
-    'tools.md': (0, 2), 'vllm.md': (1, 5), 'voice.md': (0, 14),
+    'skills.md': (5, 5), 'subliminal.md': (0, 8), 'threat-model.md': (1, 2),
+    'tools.md': (0, 2), 'vllm.md': (1, 5), 'voice.md': (0, 12),
     'workers-jobs.md': (7, 10),
 }
 
 #: The docs whose continuations still resolve to nothing, recorded at graded 0 in the
-#: table. #5308's owed-after-landing sweep owns shrinking this: whether a doc's surviving
-#: spans get their path named or the doc retires the spelling is a per-doc ruling, and 8
-#: of the 22 spelling docs are still in that state — down from 13 at the base.
+#: table. The per-doc ruling on them is MADE, not owed: for every one of these seven the
+#: spelling stays and the zero stands, and no sweep owns shrinking this set any more — the
+#: re-typing that could reduce it happened in #5308 and #5313, and what is left is left on
+#: purpose. Measured in-process 2026-12-19 on the tree that deleted `backlog.md`'s row and
+#: re-typed `voice.md`'s pair, the seven spell 45 spans, and 44 of them are endpoint reads:
+#: the number lands inside the
+#: unprivileged port range (1024-65535) a service answers on — `:8090`, `:8093`, `:8181`,
+#: `:8500` — which is exactly what `_ENDPOINT_HINT` above exists to refuse. A port is not a
+#: line, and the sentence that spells one names a service rather than a source file, so
+#: giving it a `path:NNNN` would invent an anchor for a number that never was one. That is
+#: the ruling, not a deferral of one.
+#:
+#: Exactly one span is not a port, and it is named rather than folded into the veto:
+#: `architecture/infrastructure.md`'s `` `:224` ``, at line 906 of that doc straight after
+#: `vllm-flash-next-main`, IS a line continuation — a real anchor the same veto swallows
+#: because the sentence around it is about a venv. So `infrastructure.md`'s zero is not
+#: purely the veto working, and whoever next lands the tree that name points into owes this
+#: comment a re-point. Every other spelled number in the set is a service endpoint, which is
+#: why the set sits at seven docs and stops there. The census, the membership and that one
+#: exception are measured by
+#: `test_the_unbound_continuation_residue_is_the_endpoint_veto_not_a_missing_path`.
 CONTINUATION_UNBOUND_DOCS = frozenset({
-    "backlog.md", "harness.md", "index.md", "infrastructure.md", "mission-control.md",
+    "harness.md", "index.md", "infrastructure.md", "mission-control.md",
     "subliminal.md", "tools.md", "voice.md",
 })
+
+
+def test_the_unbound_continuation_residue_is_the_endpoint_veto_not_a_missing_path():
+    """#5313 clause 5: the residue above is a ruled-on census, so its figures are measured.
+
+    Three claims, all of them the comment's. The set is SEVEN docs now that `backlog.md`'s
+    single continuation is spelled `scripts/automod/backlog.py:1450`, and every member still
+    grades nothing — a member that started grading has to leave the set, which is the same
+    rule `test_continuation_coverage_is_compared_doc_by_doc` enforces from the table side.
+    Then the split the ruling rests on: of the 45 spans the seven spell, 44 have a number
+    inside the unprivileged port range, and the one that is not is named —
+    `infrastructure.md`'s `` `:224` ``, which sits on the line naming `vllm-flash-next-main`.
+    `voice.md`'s old `` `:543` ``/`` `:609` `` pair is not in the census at all: this item
+    re-typed it into `api/backends/optimized_backend.py:543` and `:609`, so those two spans
+    left the continuation form instead of being ruled on inside it. The port range is
+    the instrument because it is what the prose is actually claiming — these are service
+    endpoints, not line anchors — and it reads the numbers off the spans, not off a
+    second copy of the comment, which is the vacuity #2982 refuses elsewhere in this file.
+
+    A member spelling a port is fine and expected; a member spelling a NEW non-port number
+    is a real continuation nobody ruled on, and this node names it.
+    """
+    assert len(CONTINUATION_UNBOUND_DOCS) == 7, (
+        f"CONTINUATION_UNBOUND_DOCS holds {sorted(CONTINUATION_UNBOUND_DOCS)}: the comment "
+        "rules on seven docs, so an eighth is a ruling nobody made and a sixth is a doc that "
+        "cleared its residue")
+    for slug in sorted(CONTINUATION_UNBOUND_DOCS):
+        graded, _bad = anchor_span_report(_text(slug))
+        graded_cont = [g for g in graded if g[0].startswith("`")]
+        assert not graded_cont, (
+            f"{slug} is recorded at graded 0 but graded {graded_cont}; a doc whose "
+            "continuations bind has to leave the residue set and carry its real pair")
+
+    spelled = port_ranged = 0
+    not_port: list[tuple[str, str]] = []
+    for slug in sorted(CONTINUATION_UNBOUND_DOCS):
+        text = _text(slug)
+        lines = text.splitlines()
+        for m in _ANCHORISH_CONTINUATION.finditer(text):
+            line_no = text.count("\n", 0, m.start()) + 1
+            spelled += 1
+            number = int(m.group(0).strip("`").lstrip(":"))
+            if 1024 <= number <= 65535:
+                port_ranged += 1
+            else:
+                not_port.append((slug, m.group(0)))
+                tail = lines[line_no - 1]
+                # The one non-port span is the one the comment rules on: the `:224`
+                # sitting beside `vllm-flash-next-main`. Any other non-port number is a
+                # real continuation the veto happens to swallow, and this names it
+                # rather than letting the port reading quietly absorb it.
+                assert "vllm-flash-next-main" in tail, (
+                    f"{slug} spells {m.group(0)} on a line that names no venv, so it is a "
+                    "continuation with no ruling: name its path, retire the spelling, or "
+                    "say here why this one stays")
+    assert (port_ranged, spelled) == (44, 45), (
+        f"the residue measures {port_ranged} endpoint reads out of {spelled} spelled spans; "
+        "the comment above publishes 44 of 45, and a figure that drifted there is a comment "
+        "quoting a corpus it no longer describes")
+    assert not_port == [("infrastructure.md", "`:224`")], (
+        f"the non-endpoint residue is {not_port}; the comment names exactly one span that is "
+        "not a port — `infrastructure.md`'s `:224`, beside `vllm-flash-next-main`")
+
+
+#: The two line anchors `voice.md` writes into the vendored vllm-omni backend, and the
+#: definition each one sits inside. Spelled as data because the cites resolve under no root
+#: of this tree: the extractor never opens that file, so nothing else in this suite ever
+#: reads what they point at. The exemption below is what makes them legal to cite, and this
+#: table is what keeps them honest about the construct beside each number.
+VOICE_BACKEND_ANCHORS = {
+    "api/backends/optimized_backend.py:543": "generate_voice_clone",
+    "api/backends/optimized_backend.py:609": "generate_voice_clone_streaming",
+}
+
+
+def test_voice_md_cites_the_vendored_backend_lines_beside_their_definitions():
+    """#5313 clause 2: `voice.md`'s two bare continuations are explicit cites now.
+
+    The pair used to be spelled `` (`:543`, `:609`) `` inside a sentence naming
+    `api/backends/optimized_backend.py`, and it graded nothing: the continuation rule binds
+    a bare `` `:NNN` `` to a source token whose file it can open, and this module lives in
+    the untracked vendored checkout under `agent-services/services/tts/qwen3-tts/`, which no
+    citation root of this tree covers. The clause asked for the explicit `path:NNNN` form
+    with the enclosing definition named beside each cite, so this node asks exactly that
+    through the file's own instrument — `_symbol_before` is what `anchor_span_report` uses to
+    read the symbol a citing sentence names, and each span's answer must be the definition
+    named in the table above.
+
+    Two claims ride on it, because both were the ones the previous round carried wrongly.
+    That the cites are AUTHORABLE: each is a key of `PATH_CITATION_EXEMPTIONS["voice.md"]`,
+    which is the entire mechanism, and no pointer lint refused the key. And that the doc
+    spells neither bare span any more, which is what moves its row from (0, 14) to (0, 12)
+    while graded stays 0 — these two spans cannot grade, since nothing here can open the
+    file they name.
+    """
+    text = _text("voice.md")
+    exempt = PATH_CITATION_EXEMPTIONS["voice.md"]
+    for span, definition in sorted(VOICE_BACKEND_ANCHORS.items()):
+        assert f"`{span}`" in text, (
+            f"voice.md no longer cites `{span}`: the re-type is gone, so the (0, 12) row and "
+            "this node are both describing a doc that does not exist")
+        assert text.count(f"`{span}`") == 1, (
+            f"{span} is cited more than once, and a second citing sentence would name its "
+            "own construct — the table above names one per span")
+        at = text.index(f"`{span}`")
+        named = _symbol_before(text[max(0, at - 90):at])
+        assert named == definition, (
+            f"`{span}` is cited by prose naming {named!r}, not `{definition}`; the line "
+            "number and the construct beside it have to agree, which is the drift #3580's "
+            "two numbers got through")
+        assert span in exempt, (
+            f"{span} has no exemption key, so the per-doc path sweep is red on voice.md — "
+            "the cite is authorable precisely because it is exempted, which is what the "
+            "previous round's comment claimed it was not")
+
+    for bare in ("`:543`", "`:609`"):
+        assert bare not in text, (
+            f"voice.md spells {bare} again, and the bare continuation is exactly what this "
+            "clause re-typed away")
+    graded, _bad = anchor_span_report(text)
+    graded_cont = sum(1 for g in graded if g[0].startswith("`"))
+    spelled = len(_ANCHORISH_CONTINUATION.findall(text))
+    assert (graded_cont, spelled) == CONTINUATION_COVERAGE["voice.md"] == (0, 12), (
+        f"voice.md measures ({graded_cont}, {spelled}) and its row reads "
+        f"{CONTINUATION_COVERAGE['voice.md']}, where clause 2 prescribes (0, 12) — the two "
+        "spans left the continuation form, they did not start grading")
 
 
 def test_continuation_coverage_is_compared_doc_by_doc():

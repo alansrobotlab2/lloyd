@@ -1493,7 +1493,9 @@ the first cloned utterance after every restart pay an unload+load+warmup cycle
 VRAM whenever a built-in voice was requested. **There is no swap to trigger:** the
 vendored server carries no second-model key (`_customvoice_model_key` appears nowhere
 in `api/backends/optimized_backend.py`) and both generation paths load
-`self._base_model_key()` (`:543`, `:609`), so with the default Base model a built-in
+`self._base_model_key()` from inside `generate_voice_clone`
+(`api/backends/optimized_backend.py:543`) and `generate_voice_clone_streaming`
+(`api/backends/optimized_backend.py:609`), so with the default Base model a built-in
 voice is not served — as of #2300 the server refuses a non-`clone:` voice with HTTP
 400 and a reason naming the loaded model type, ahead of both the streaming and the
 non-streaming route, and `GET /v1/voices` lists only the `clone:` profiles it can

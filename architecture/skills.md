@@ -166,9 +166,10 @@ re-spends what the hidden names free; `no_index` saved ~2.9k and lost the right 
 on 3 of 51 turns, gaining none.
 
 Its size is measured per build, not quoted here: the skills index is one of the
-named components in the `PROMPT_BUDGET` line `log_prompt_size` writes once per
-build (`:76`, called from `build_system_prompt` at `:722`), against an 80,000-char
-tripwire (`PROMPT_BUDGET_CHARS`, `:41`).
+named components in the `PROMPT_BUDGET` line `log_prompt_size`
+(`app/prompt_builder.py:76`) writes once per build, called from
+`build_system_prompt` at `app/prompt_builder.py:722`, against an 80,000-char
+tripwire (`PROMPT_BUDGET_CHARS`, `app/prompt_builder.py:41`).
 Because the library grows nightly and the budget does not, the granted
 descriptions are the budget's first casualty — the least-used skills ride
 name-only lines. The note at the end exists because the index alone
@@ -181,9 +182,10 @@ for chat, ambient, flush and voice turns since P13.4, and `app/autonomy.py:5512`
 that assert on the rest of the prompt.
 
 **A quarantined skill is excluded from the index, and that is not cosmetic.**
-`_is_quarantined_skill` is an **alias** (`:1161`) of the walker's
-`agent_mcp.skills.is_quarantined_skill_file` (`:231`) — the old name survives
-for its tests, the rule lives once. It drops anything whose frontmatter
+`_is_quarantined_skill` (`app/prompt_builder.py:1161`) is an **alias** of the
+walker's `agent_mcp.skills.is_quarantined_skill_file`
+(`agent_mcp/skills.py:231`) — the old name survives for its tests, the rule lives
+once. It drops anything whose frontmatter
 `status:` is in `_QUARANTINE_STATUSES` (`agent_mcp/skills.py:88`) — `inactive`,
 `archived`, `disabled`, `retired`, `quarantined`. The vocabulary is **imported
 from `agent_mcp.skills`** (`:248`) rather than restated, and the fallback that
@@ -219,17 +221,20 @@ winner's body into a `<context>` block ahead of the turn. Thresholds
 | `SKILL_EXCERPT_MAX` | 500 chars |
 | `SKILL_CONSTRAINTS_MAX` / `SKILL_EXCERPT_CONSTRAINTS_MAX` | 1000 / 300 chars — hard-constraint lines carried from past the cut (#657) |
 
-Rendered as `<skill name="…" score="…">` and, for the runner-up,
-`<skill name="…" score="…" excerpt="true">` (`:1483`, `:1487`). When nothing
-matches *and* the message is a genuine new task rather than a continuation, a
-`<skill-hint>` nudges toward `skills_search` (`:1557`) — the low-confidence
+Rendered by `_format_context` at `app/prefetch.py:1511` as
+`<skill name="…" score="…">` and, for the runner-up, by `_format_context` at
+`app/prefetch.py:1515` as `<skill name="…" score="…" excerpt="true">`. When nothing
+matches *and* the message is a genuine new task rather than a continuation, the
+`<skill-hint>` leg of `_format_context` (`app/prefetch.py:1585`) nudges toward
+`skills_search` — the low-confidence
 branch was dropped as pure noise, because the model trusts a low-scoring
 auto-pick ~95% of the time regardless.
 
-Scoring lives in `agent_mcp/skills._score_skill` (`:683`), shared with the MCP
+Scoring lives in `_score_skill` (`agent_mcp/skills.py:683`), the scorer
+`agent_mcp/skills` shares with the MCP
 tool so the two cannot drift: name hits ×3, description ×2, tags ×1.5, body
-×0.3 capped at `_BODY_HITS_CAP` = 4 (`:525`); a pseudo-query term (#1490) rides
-the same function and is **off** — the generator (`scripts/skill_pseudo_queries.py`),
+×0.3 capped at `_BODY_HITS_CAP` (`agent_mcp/skills.py:525`) = 4; a pseudo-query term
+(#1490) rides the same function and is **off** — the generator (`scripts/skill_pseudo_queries.py`),
 the cache path (`SKILL_PSEUDO_QUERIES_PATH`) and the eval all exist, but
 `skills.pseudo_queries.enabled` is absent from `config.yaml`, and off is
 byte-for-byte the old scorer (`eval/measurements/skill-pseudo-queries-2026-09-25.md`).
@@ -248,8 +253,8 @@ neither of its own trigger verbs in its name and lost to `youtube-content`,
 7.2 vs 5.6, on "fetch <url> and summarize it"; it now wins at 8.6).
 
 Two performance properties are load-bearing. Token sets are memoized on the
-cached skill dict (`_skill_token_sets`, `:528`) — re-tokenizing ~1.5 MB of
-bodies cost ~83 ms of GIL-held CPU on *every* turn and starved the other
+cached skill dict (`_skill_token_sets`, `agent_mcp/skills.py:528`) — re-tokenizing
+~1.5 MB of bodies cost ~83 ms of GIL-held CPU on *every* turn and starved the other
 prefetch legs; it is ~1 ms now. And the skill list is rebuilt only when a
 `SKILL.md` mtime changes, checked at most every 15 s (`agent_mcp.skills.load_skills_cached`,
 one cache per process shared by prefetch and `skills_search` since 2026-11-09 — the
@@ -327,8 +332,8 @@ sync `post_message`, the other route without it, is deleted (P13.6).
 `tests/test_task_subagent_skill_dispatch.py` pins the subagent install and
 `tests/unit/test_skill_dispatch.py` the one-install shape of the builder.
 
-Three rules ship (`:117`), ordered so the specific protocol precedes the
-general one that also describes it:
+Three rules ship (`DISPATCH_RULES`, `app/harness/skill_dispatch.py:117`), ordered so
+the specific protocol precedes the general one that also describes it:
 
 | skill | trigger |
 |---|---|
@@ -698,8 +703,8 @@ SOUL.md and the skills straight from it, so a self-modification round touching
 saved. `scripts/automod/vault_round.py` therefore validates, commits exactly
 the named paths, and reverts on failure.
 
-`skills/**` is one of three `VALIDATED_GLOBS` (`:64`, with `lloyd/**` and
-`autonomy/**`) — the paths that feed a prompt or the scheduler, where the
+`skills/**` is one of three `VALIDATED_GLOBS` (`scripts/automod/vault_round.py:64`,
+with `lloyd/**` and `autonomy/**`) — the paths that feed a prompt or the scheduler, where the
 loaders are actually run against the change:
 
 1. Every changed `.md` opening with `---` must parse to a mapping. A skill
