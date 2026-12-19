@@ -3,7 +3,7 @@ segment: architecture
 tags: [architecture, lloyd, research]
 type: reference
 status: implemented
-date: 2026-11-19
+date: 2026-12-19
 ---
 
 # The research registry
@@ -83,7 +83,8 @@ The 314 unique topics were imported as `archived` rows. They were the dedup
 corpus and nothing else: `archived` never counts toward a daily budget and
 never appears in `recent()`. **That corpus is in the registry that runs today,
 and `stats()` says so as a number: `archived: 314` (522 rows total, measured
-2026-11-19; 474 at the 2026-11-02 re-tense).** It
+2026-11-19; 474 at the 2026-11-02 re-tense; 606 on 2026-12-19, `archived` unchanged
+at 314).** It
 reported `archived: 314` on 2026-09-20; the store measured on 2026-10-20 held
 117 rows whose ids ran 1..117 — a restarted `AUTOINCREMENT` sequence, so the
 file the 2026-09-22 data-home move carried across was replaced by an empty one
@@ -212,6 +213,24 @@ no second copy at all, so its
 alarm names the row id, says the vault note is the only copy, and offers no restore —
 the command would be reading a snapshot directory that was never written to.
 
+That seat has run a third arm for the same loss class since #4865, and it is not a
+`stats()` reader: `workers/fleet_watchdog.py::_check_research_untracked` samples the
+untracked `.md` set under `knowledge/research/` on its own 240 s beat
+(`_RESEARCH_UNTRACKED_SAMPLE_SECONDS`) through `app/research_untracked_probe.py`, and
+alerts only on a loss whose path never reached a commit — the class the 6 h arm can
+name but can never bracket, because a never-committed note's measured exposure runs
+from 2 min 50 s to 1 h 34 min. Its loss record carries the bracket, the vault HEAD
+sampled at each end and the state of the `agent-obsidian-sync` program, and names no
+culprit. What is still missing beside all three arms — filed as #5310 — is any witness
+to the arms' own read failing: `_check_research_artifacts` and
+`_check_research_untracked` each stamp their cadence watermark *before* they read and
+swallow a raised read into a log line, so a window in which nothing was read advances
+`scanned_at` / `sampled_at` anyway, and those two names are read nowhere else in the
+tree to be aged against their own cadence. The consequence is today's payload read
+backwards: `missing_artifacts: {count: 0}` and `undurable_notes: {count: 0}` are what
+`python -m app.research_store stats` printed on 2026-12-19, and they are also exactly
+what a watch that has not managed a read since the last record would leave behind.
+
 The other half of #3190 is on the write side, and it is a rule about *where* a
 card may land rather than what is in it. `workers/sources/deep_research.py::note_path_for`
 stamps the artifact path at enqueue, so a card that reaches the vault anywhere
@@ -226,8 +245,9 @@ card leaves no file and no directory, and a note declaring a *job* pipeline
 the date that count was taken, and the one
 `scripts/vault/research_route.py`'s comment still
 repeats; a 2026-11-19 `grep` for a line beginning `pipeline:` finds 91 markdown
-files, an upper bound on the same population, so the exemption's reasoning holds
-while its number is dated) is untouched.
+files, and the same `grep` finds 121 on 2026-12-19 — an upper bound on a population
+that has kept growing, so the exemption's reasoning holds while its number is dated)
+is untouched.
 
 A `written` settle is durable at the moment it is verified, which is #4272's half
 of the same claim. Eleven `written` rows named no file on 2026-11-19 — one of them
@@ -358,7 +378,10 @@ passes its `run_id` into `execute`, so the queue id is the link.
   inference. `stale_queued` keeps its own 60-day question, "is this topic too old
   to research at all", which stays a human's; the new pair answers "has the
   ordering stopped serving it", which the store can answer from its own rows. Read
-  them beside each other with `python -m app.research_store stats`. What is NOT
+  them beside each other with `python -m app.research_store stats`. Measured through
+  that route on 2026-12-19 the head was 13.0 days old — under the gate — sitting at
+  `head_claim_position: 15` with `head_passed_over: 10`, which is band order doing
+  precisely what the credit leaves it doing, and the gate coming due the next day. What is NOT
   settled, and is not a round's call: whether the 55 and 60 weights should exist
   at all now that nothing downstream reads them differently from 50 — collapsing
   `research_propose` to one band changes proposal semantics for every autonomy
@@ -377,6 +400,30 @@ passes its `run_id` into `execute`, so the queue id is the link.
 
 ## Review log
 
+- **2026-12-19 — `current`.** Every mechanism still runs and every symbol, constant
+  and cadence re-verified against `53bf93b5`: the seven `STATUSES`, `MAX_QUEUED` 40 /
+  `MIN_NOTE_BYTES` 400 / `STALE_QUEUED_DAYS` 60 / `STARVED_AFTER_DAYS` 14 /
+  `STARVED_PRIORITY_CREDIT` 1000 / `DEDUP_CORPUS_STATUS` / `NOTE_SNAPSHOT_DIRNAME`,
+  `workers.max_attempts` 3 and the `deep-research` `interval_seconds` 3600,
+  `daily_max` 3 and `inner_voice: false`, the `2 * max_duration_seconds` reclaim,
+  `_claim_query()`'s `priority - CASE … ASC, proposed_at ASC, id ASC` read by both
+  `next()` and `stats()`, §3's returned-versus-raised arm re-read whole (the returned
+  arm settles the queue row once, between the run record and the `run_status` log
+  line, and the queue's failure call appears on that path only in the unknown-source,
+  `TimeoutError` and generic-exception arms), §4's join (the route hands `queue.list_runs_joined` to an
+  executor, so a `name(` grep misses it and it is really there), and
+  `research_route_refusal` asked by both write lanes. What moved is one missing arm and
+  three dated numbers. §2's surveillance story stopped at #4971/#5197; #4865 has since
+  added `_check_research_untracked`, a 240 s sibling in the same seat that brackets a
+  never-committed note's loss window and alerts only on a path that never reached a
+  commit, and §2 now carries it — with #5310 filed beside it, because all three arms
+  stamp their cadence before they read and log a raised read, so a watch that stops
+  reading prints the same two zeros as the clean registry `stats()` printed here on
+  2026-12-19. The refreshed readings: `archived` still 314 over 606 rows (was 522),
+  the exempt `pipeline:` population 91 → 121 files, and the starved head at 13.0 days
+  sitting `head_claim_position: 15` with `head_passed_over: 10`, the 14-day gate not
+  yet due. Both health routes read unclamped at `days=7` — `window_clamped_to_hours`
+  and `oldest_input` null on each — and this unit states no fleet figure to carry.
 - **2026-11-20 — `current`.** #4274 shipped, so the sentence in the 2026-11-19
   bullet below — that the starved head stood against "`workers/queue.py`'s aging
   rule that `next()` does not have" — is now history, and §5 says what replaced
