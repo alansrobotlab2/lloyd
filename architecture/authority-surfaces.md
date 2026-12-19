@@ -215,7 +215,7 @@ spends an unattended round discovering that.
   Loopback bullet's "both reason about private ranges, from separate code" (#2584 made
   that one definition, so the pair left this section's list rather than staying in it).
   Row 5's `:427`/`:433` were lines of `reconcile_fact_writes`, not of the ban loops
-  (which are `_worker_run_options`' `:666`/`:672`), and its "four readers" had been
+  (which are `_worker_run_options`' `workers/sources/_common.py:666`/`:672`), and its "four readers" had been
   outgrown by `_standing_bans` and three more sources' deny lists. Filed: the ladder
   has no row for the capability ceiling (#3560), the write deny-set's grant lift has no
   caller anywhere (#3563), and the Bash substrate sandbox — the one every non-bench

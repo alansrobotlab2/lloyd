@@ -3075,6 +3075,19 @@ def named_symbol(text: str, span: str) -> str | None:
     return None
 
 
+#: A paragraph: the run of lines a markdown doc wraps without a blank line inside
+#: it. #5308 chose this as the cross-line binding window because it is the shape
+#: the corpus is actually written in — `architecture/memory.md` puts the path on
+#: one line and the `` `:NNNN` `` on the wrapped next line, inside one paragraph —
+#: and because it is the widest window the extractor can defend: the sentence is
+#: where the binding is unambiguous (each span takes the last path named before
+#: it), and the paragraph is where a doc's authors expect a citation to be read.
+_PARAGRAPH = re.compile(r"\n[ \t]*\n")
+
+#: The bare `:NNNN` code span, at any offset in a string rather than in one line.
+_BARE_SPAN = re.compile(r"`:(\d+)`")
+
+
 def bare_anchor_citations(text: str) -> list[tuple[str, Path, int, str]]:
     """The `:NNN` code spans this rule owns, each with the prose that precedes it.
 
@@ -3098,9 +3111,35 @@ def bare_anchor_citations(text: str) -> list[tuple[str, Path, int, str]]:
     produced exactly one false anchor in measurement versus none lost. A bare span
     with neither shape is not a citation: `:8010` alone in djev's port table has no
     file to be wrong about.
+
+    A third shape, and the reason this function is two passes: the SAME-PARAGRAPH
+    CONTINUATION, where the path sits on an earlier line of the wrapped paragraph
+    (`architecture/memory.md` has been written this way since #5279 re-typed it, and 22
+    docs in the corpus spell at least one continuation). The line rule cannot see it at
+    all — it reads only
+    `line[:m.start()]` — so at `918f4e60c` the corpus spelled 140 of these spans and
+    the extractor graded 24, which is 116 anchors that could not redden the suite
+    however far they drifted, and 13 docs contributed zero graded continuations while
+    staying green. The second pass therefore walks each paragraph, binds a span the
+    line pass left unbound to the LAST source path named before it — never the first,
+    and never a path named after it: `architecture/skills.md:184` puts
+    `:1161` before a second path, so nearest-before is what makes a two-path sentence
+    resolve both spans to their own file — and re-runs the endpoint veto over the
+    window it just widened, the text from that path to the span, plus the span's whole
+    line rather than only its prefix. Both are removals only, exactly as the veto has
+    always been: widening the window is what mints false anchors unless the veto
+    travels with it, and 9 of the corpus's first-pass candidates were ports
+    (`:8011` djev health route, `:8500` tool-roster restart, `:8080` mission-control)
+    whose endpoint vocabulary sits after the number or on a wrapped line, where the
+    old own-prefix test could not see it. A span that still has no path in its
+    paragraph stays unbound, and is named per doc by
+    `test_continuation_coverage_is_compared_doc_by_doc` rather than hiding in the
+    corpus surplus that node used to be the only check on.
     """
     out: list[tuple[str, Path, int, str]] = []
-    for line in text.splitlines():
+    bound: set[int] = set()
+    offset = 0
+    for line in text.splitlines(keepends=True):
         for m in re.finditer(r"`:(\d+)`", line):
             before = line[:m.start()]
             toks = list(_SOURCE_TOKEN.finditer(before))
@@ -3116,6 +3155,37 @@ def bare_anchor_citations(text: str) -> list[tuple[str, Path, int, str]]:
             hit = resolve_source(token)
             if hit is not None and hit.suffix == ".py":
                 out.append((m.group(0), hit, int(m.group(1)), before))
+                bound.add(offset + m.start())
+        offset += len(line)
+
+    # Pass two: the same-paragraph continuation. Paragraph boundaries come from
+    # `finditer` rather than `split`, because `split` drops the separators and an
+    # offset that drifts by the width of a blank line binds a span to the wrong doc.
+    starts = [0] + [m.end() for m in _PARAGRAPH.finditer(text)]
+    ends = [m.start() for m in _PARAGRAPH.finditer(text)] + [len(text)]
+    for p_start, p_end in zip(starts, ends):
+        para = text[p_start:p_end]
+        toks = list(_SOURCE_TOKEN.finditer(para))
+        if not toks:
+            continue
+        for m in _BARE_SPAN.finditer(para):
+            if p_start + m.start() in bound:
+                continue
+            line_start = para.rfind("\n", 0, m.start()) + 1
+            line_end = para.find("\n", m.start())
+            line_end = len(para) if line_end < 0 else line_end
+            if _ENDPOINT_HINT.search(para[line_start:line_end]):
+                continue
+            earlier = [t for t in toks if t.start() < m.start()]
+            if not earlier:
+                continue
+            anchor = earlier[-1]
+            window = para[anchor.end():m.start()]
+            if _ENDPOINT_HINT.search(window):
+                continue
+            hit = resolve_source(anchor.group(1))
+            if hit is not None and hit.suffix == ".py":
+                out.append((m.group(0), hit, int(m.group(1)), window))
     return out
 
 
@@ -3245,7 +3315,31 @@ NAMED_SYMBOL_UNNAMED_FLOOR = 0
 #: graded. The bound stays at 187: the slack is 2, and
 #: `test_the_fallback_ceiling_slack_stays_inside_its_bounded_rung` compels a shrink
 #: only past `CEILING_SLACK_RUNG`, which is 12.
-NAMED_SYMBOL_UNNAMED_CEILING = 187
+#: #5308 is the fourth commit to reach for it, and it moves the number, for a reason the
+#: block above cannot read as growth. Both readings are of the tree this commit sits in,
+#: taken with `len(unnamed_anchor_rows())`: base `918f4e60c` is 185 over 21 docs, this
+#: commit is 210 over 24. None of the 25 came from new prose. `bare_anchor_citations` read
+#: only the citing line's own prefix, so a `` `:NNNN` `` continuation whose path sat
+#: earlier in the same paragraph was graded by nothing — 24 graded against 140 spelled,
+#: whole docs grading zero. The paragraph binding grades them, and a graded continuation
+#: whose symbol the sentence does not name is one `fallback_decision` row with `mode`
+#: `unnamed`: 46 of the 210 rows are that leg now, 164 are the path-anchored one, and the
+#: named half is 90. A bound that cannot move when the rail starts reading more of the
+#: corpus bounds the extractor's blindness, not the docs, so the ceiling goes to the
+#: measured figure and ships AT it: the population is 210 where the base measured 186, and
+#: slack 0 is the tightest carrying this bound has had. What the bound has always been —
+#: slack that costs nothing to carry — is why #4266 kept it AT the census instead of
+#: padding it, and `test_the_fallback_ceiling_slack_stays_inside_its_bounded_rung` holds it
+#: there: `population <= CEILING` and `population > CEILING - CEILING_SLACK_RUNG`, both
+#: true at equality. Raising it was this commit's only change to the bound's size, and the
+#: number is not a licence: the population may still only fall by re-typing anchors, and
+#: the 24 rows the widening added are the same citations the docs already carried, now
+#: graded.
+#: RE-MEASURE with `len(unnamed_anchor_rows())`; the split is the two legs of
+#: `fallback_decision`, and `CONTINUATION_COVERAGE` is the per-doc witness of what the
+#: widening added — 24 graded continuations at the base to 49 now, over 22 docs, with the
+#: eight docs still resolving none of theirs named in `CONTINUATION_UNBOUND_DOCS`.
+NAMED_SYMBOL_UNNAMED_CEILING = 210
 
 
 def fallback_decision(text: str) -> list[dict]:
@@ -3503,8 +3597,11 @@ def test_the_anchor_span_sweep_grades_the_corpus_not_a_named_few():
     # the sentence named — so the day that `break` moves outside the inner loop, or a
     # refactor appends per candidate, the graded list outgrows the spelled list while
     # every entry is still a well-formed `` `:N` ``. The format check cannot see that;
-    # a count against a probe of the same spelling can, and 22 graded continuations
-    # against 108 spelled spans is the slack it is measuring.
+    # a count against a probe of the same spelling can, and 49 graded continuations
+    # against 133 spelled spans is the slack it is measuring. That leg is one-
+    # directional by construction — it can only see the extractor inventing an anchor —
+    # so the other direction, a doc whose spelled spans grade nothing, is measured doc by
+    # doc in `CONTINUATION_COVERAGE` below (#5308).
     assert cont_probe >= len(continued), (
         f"the independent probe counts {cont_probe} `:NNNN` code spans in the "
         f"corpus while the extractor graded {len(continued)} of them — the sweep is "
@@ -3520,6 +3617,378 @@ def test_the_anchor_span_sweep_grades_the_corpus_not_a_named_few():
         f"these `.py` citations resolve but do not parse, so nobody grades them: "
         f"{unparsable}. Either the target moved, was renamed, or became a "
         "template that never parses — re-point it or say so here in words.")
+
+
+#: One row per architecture doc that spells a `` `:NNNN` `` continuation at all, as
+#: `(graded, spelled)`. `graded` is what `bare_anchor_citations` binds out of the
+#: paragraph and `anchor_span_report` then accepts; `spelled` is what
+#: `_ANCHORISH_CONTINUATION` counts in the same doc. Measured in-process 2026-12-19 at
+#: this round's base `918f4e60c` plus this diff: **49 graded out of 133 spelled** across
+#: the 22 docs that spell the form. The base, before the paragraph binding and before the
+#: seven spans this diff re-typed into the full `path:NNNN` shape, measured **24 graded
+#: out of 140 spelled** — the 140 includes those seven, which is why the caps here sum to
+#: 133 and not to a grown 140.
+#:
+#: The row is an EXACT pair, not a floor, because the corpus-wide leg above can only
+#: catch the extractor over-appending: 133 >= 49 was green over a corpus where the eight
+#: docs recorded at graded 0 below graded nothing at all, which is the hole #5308 filed.
+#: A doc that adds a continuation, drops one, or loses a graded anchor has to say so in
+#: its own row, and `CONTINUATION_UNBOUND_DOCS` is the named residue that row is allowed
+#: to carry zero at — clearing one shrinks that set, and a doc not in it grading nothing
+#: is the failure the corpus surplus used to hide.
+CONTINUATION_COVERAGE: dict[str, tuple[int, int]] = {
+    'arch-review.md': (1, 2), 'authority-surfaces.md': (5, 5), 'autonomy.md': (1, 3),
+    'backlog.md': (0, 1), 'browser-side-panel.md': (1, 2), 'context-window.md': (8, 8),
+    'djev.md': (5, 16), 'guard-coverage.md': (5, 5), 'harness.md': (0, 1),
+    'index.md': (0, 4), 'infrastructure.md': (0, 12), 'inner-voice.md': (3, 3),
+    'memory.md': (1, 1), 'mission-control.md': (0, 6), 'research-pipeline.md': (5, 5),
+    'skills.md': (5, 18), 'subliminal.md': (0, 8), 'threat-model.md': (1, 2),
+    'tools.md': (0, 2), 'vllm.md': (1, 5), 'voice.md': (0, 14),
+    'workers-jobs.md': (7, 10),
+}
+
+#: The docs whose continuations still resolve to nothing, recorded at graded 0 in the
+#: table. #5308's owed-after-landing sweep owns shrinking this: whether a doc's surviving
+#: spans get their path named or the doc retires the spelling is a per-doc ruling, and 8
+#: of the 22 spelling docs are still in that state — down from 13 at the base.
+CONTINUATION_UNBOUND_DOCS = frozenset({
+    "backlog.md", "harness.md", "index.md", "infrastructure.md", "mission-control.md",
+    "subliminal.md", "tools.md", "voice.md",
+})
+
+
+def test_continuation_coverage_is_compared_doc_by_doc():
+    """#5308: graded-vs-spelled continuation coverage, per doc, not corpus-wide.
+
+    The corpus leg in `test_the_anchor_span_sweep_grades_the_corpus_not_a_named_few`
+    asks one question — did the extractor grade more than the corpus spelled — and
+    answers it over the whole corpus at once, so 133 spelled against 49 graded passed
+    while `voice.md` (14 spelled), `infrastructure.md` (12) and `index.md` (4) each
+    graded nothing. This node asks the per-doc question instead: a doc's graded count may
+    not fall below its row, its spelled count may not exceed it, and a doc entering or
+    leaving the spelling population has to be named here.
+
+    Read through `corpus_doc_texts`, which is also the documented seed seam — that is
+    what lets `test_the_continuation_coverage_table_is_shown_able_to_bite` cancel the
+    rail on a chosen doc without editing the corpus.
+    """
+    rows: dict[str, tuple[int, int]] = {}
+    for slug, text in corpus_doc_texts().items():
+        spelled = len(_ANCHORISH_CONTINUATION.findall(text))
+        graded, _bad = anchor_span_report(text)
+        graded_cont = sum(1 for g in graded if g[0].startswith("`"))
+        if spelled or graded_cont:
+            rows[slug] = (graded_cont, spelled)
+    entering = sorted(set(rows) - set(CONTINUATION_COVERAGE))
+    leaving = sorted(set(CONTINUATION_COVERAGE) - set(rows))
+    assert not entering and not leaving, (
+        f"the continuation population moved without a row: {entering} now spell or "
+        f"grade continuations with no row, {leaving} have a row and spell none. "
+        "Coverage is compared doc by doc precisely so that a doc's continuation "
+        "situation cannot change inside the corpus surplus")
+    drifted = {s: (rows[s], CONTINUATION_COVERAGE[s]) for s in rows
+               if rows[s] != CONTINUATION_COVERAGE[s]}
+    detail = {s: f"graded {g} spelled {sp}, row says {rg}/{rs}"
+              for s, ((g, sp), (rg, rs)) in drifted.items()}
+    assert not drifted, (
+        f"{detail} — each row is the exact measured pair, so a doc that gained a spelled"
+        " continuation, lost one, or lost a graded anchor has to be re-measured and its"
+        " row updated in the same diff")
+    zeros = sorted(s for s, (graded, _spelled) in rows.items() if graded == 0)
+    assert set(zeros) <= set(CONTINUATION_UNBOUND_DOCS), (
+        f"{sorted(set(zeros) - set(CONTINUATION_UNBOUND_DOCS))} spells a continuation"
+        " and grades nothing, and its zero is not a recorded residue: that is the exact"
+        " shape #5308 was filed over, where the corpus surplus kept a whole doc's"
+        " ungradeable continuations green")
+
+
+def _anchor_fixture_line(rel: str, name: str) -> int:
+    """The first line of `name`'s definition in `rel`, read off `definition_spans`.
+
+    Every seeded continuation number in this family comes from here rather than from a
+    literal, so a rename that moves the definition moves the fixture with it instead of
+    turning a rail test into a drift report.
+    """
+    spans = definition_spans(ROOT / rel)
+    assert spans is not None, f"{rel} does not parse, so the fixture cannot be graded"
+    hits = [lo for lo, _hi, nm in spans if nm == name]
+    assert hits, f"{rel} defines no {name!r} for the fixture to cite"
+    return hits[0]
+
+
+def test_a_continuation_binds_to_the_path_its_paragraph_named():
+    """#5308 clause 1: a `:NNNN` span's file may sit earlier in its paragraph.
+
+    The spelling the corpus already uses is a wrapped sentence: the path in one
+    backtick group, the continuation on the next line. `bare_anchor_citations` used to
+    read only the span's own line prefix and skipped the span when that prefix held no
+    path — so the sentence was graded by nothing, which is how `memory.md` shipped four
+    wrong continuations through two review passes. It now binds the span to the last
+    source path named before it in the same paragraph.
+    """
+    base_line = _anchor_fixture_line("agent_mcp/vault.py", "_vault_recall_base")
+    collect_line = _anchor_fixture_line("agent_mcp/vault.py", "_collect")
+    assert base_line != collect_line, "the fixture needs two distinct definition lines"
+    wrapped = (
+        "The recall base lives in `agent_mcp/vault.py` and the drain that\n"
+        f"feeds it is `:{base_line}`, while the gather step is\n"
+        f"`:{collect_line}` of the same module.\n"
+    )
+    bound = {span: (hit, line)
+             for span, hit, line, _prefix in bare_anchor_citations(wrapped)}
+    assert bound == {
+        f"`:{base_line}`": (ROOT / "agent_mcp/vault.py", base_line),
+        f"`:{collect_line}`": (ROOT / "agent_mcp/vault.py", collect_line),
+    }, (f"a wrapped continuation whose path arrived on an earlier line did not bind"
+        f" to it; got {bound}")
+    graded, bad = anchor_span_report(wrapped)
+    assert sorted(g[0] for g in graded if g[0].startswith("`")) == sorted(bound), (
+        f"`anchor_span_report` graded {[g[0] for g in graded]} from a paragraph whose"
+        f" continuations bind; the graded set must contain the spans the extractor"
+        f" returned, and reported {bad} mis-anchored")
+
+    # And the path has to come BEFORE the span, not merely somewhere nearby: the
+    # binding is `earlier[-1]`, and a doc whose file is named only after the span is
+    # still a span nobody can resolve.
+    later = (
+        f"A span whose file is named only later reads `:{base_line}` here,\n"
+        "and the path arrives on the next line: `agent_mcp/vault.py`.\n"
+    )
+    assert [c for c in bare_anchor_citations(later)
+            if c[0] == f"`:{base_line}`"] == [], (
+        "a continuation bound to a path named AFTER it, which is not a binding anyone"
+        " can read off the sentence")
+
+    # Live half: `memory.md` carries the shape this diff did not re-type — its
+    # `FACT_RANK_CAP_GRAPH` continuation sits on a wrapped line under its path.
+    graded_mem, bad_mem = anchor_span_report(_text("memory.md"))
+    assert any(g[0] == "`:120`" for g in graded_mem), (
+        f"memory.md's `:120` continuation is not graded: {[g[0] for g in graded_mem]}"
+        f" with {bad_mem} mis-anchored — the paragraph binding stopped working on the"
+        " doc that motivated it")
+
+
+def test_each_continuation_binds_to_the_last_path_named_before_it():
+    """#5308 clause 2: two paths in one sentence, each span gets the nearer-earlier one.
+
+    Shaped like the corpus case at `architecture/skills.md:184`, whose `:1161` belongs
+    to `app/prompt_builder.py` and whose `:231` belongs to `agent_mcp/skills.py`.
+    Nearest-path-without-direction gets one of those two wrong, so the assertion is on
+    each span's resolved FILE, never on a count.
+    """
+    alias_line = _anchor_fixture_line("app/prompt_builder.py", "build_system_prompt")
+    real_line = _anchor_fixture_line("agent_mcp/skills.py", "is_quarantined_skill_file")
+    two_paths = (
+        f"`build_system_prompt` (`app/prompt_builder.py`) injects the alias at"
+        f" `:{alias_line}`,\n"
+        "and the loader it defers to is `is_quarantined_skill_file`"
+        f" (`agent_mcp/skills.py`), whose own guard is `:{real_line}`.\n"
+    )
+    bound = {span: hit for span, hit, _line, _p in bare_anchor_citations(two_paths)}
+    assert bound == {
+        f"`:{alias_line}`": ROOT / "app/prompt_builder.py",
+        f"`:{real_line}`": ROOT / "agent_mcp/skills.py",
+    }, (f"a continuation in a two-path sentence bound to the wrong file: {bound}. The"
+        " binding must be the last path named BEFORE the span, whichever end of the"
+        " sentence that is")
+    _graded, bad = anchor_span_report(two_paths)
+    assert not bad, (
+        f"each span resolved to the file its own number lives in, yet"
+        f" {bad} came back mis-anchored — the two files' definition spans were assumed,"
+        " not read")
+
+    # The dotted-module spelling is not a path the extractor can anchor, and this is
+    # the recorded ruling: `_SOURCE_TOKEN` needs an extension, so a token like
+    # `agent_mcp.skills.is_quarantined_skill_file` never captures a continuation and the
+    # span falls back to the last anchored path behind it. Whether it should resolve is
+    # the ruling #5308 owes; until then the behaviour below is the contract.
+    dotted = (
+        "`agent_mcp/vault.py` holds the recall base, and\n"
+        "`agent_mcp.skills.is_quarantined_skill_file` is the dotted spelling of the\n"
+        f"other one; the base is at `:{_anchor_fixture_line('agent_mcp/vault.py', '_vault_recall_base')}`.\n"
+    )
+    dotted_bound = {span: hit for span, hit, _l, _p in bare_anchor_citations(dotted)}
+    assert dotted_bound == {
+        f"`:{_anchor_fixture_line('agent_mcp/vault.py', '_vault_recall_base')}`":
+            ROOT / "agent_mcp/vault.py"
+    }, (f"a dotted module.path token was treated as an anchorable file: {dotted_bound}")
+
+
+def test_the_endpoint_veto_runs_over_the_widened_window():
+    """#5308 clause 3: the port veto covers the window the binding widened.
+
+    The widening hands a continuation a path from earlier in the paragraph, so the
+    endpoint vocabulary that says "this number is a port" can now sit anywhere between
+    that path and the span — while the span's own line stays clean of it. `_ENDPOINT_HINT`
+    is re-run over that window, and this node proves the refusal is the window rather
+    than the past-the-end rule by using a port number the file has lines for:
+    `app/autonomy.py` is 7,492 lines, so `:6080` is in range and would grade as an anchor
+    had the veto not seen the word `port` upstream of it. The struck control is that same
+    paragraph with the one word replaced — `daemon` and `health route` are not endpoint
+    vocabulary to `_ENDPOINT_HINT` — so a refusal here and a bind there can only be the
+    window veto's doing, not the past-the-end rule's.
+    """
+    in_range = _anchor_fixture_line("app/autonomy.py", "hold_reason")
+    assert in_range < 7492, "app/autonomy.py is no longer the big file this fixture needs"
+    port_line = "answers every five seconds on `:6080`, which is no\nline at all.\n"
+    ported = ("The ticker is `app/autonomy.py`. Its companion daemon's port\n"
+              + port_line)
+    own_line_prefix = port_line.split("`:", 1)[0]
+    assert not _ENDPOINT_HINT.search(own_line_prefix), (
+        f"the seeded continuation's own line prefix ({own_line_prefix!r}) carries"
+        " endpoint vocabulary, so this node would be testing the own-line veto it ships"
+        " to prove too weak")
+    window = ported[ported.index("`app/autonomy.py`") + len("`app/autonomy.py`"):
+                    ported.index("`:", ported.index("`app/autonomy.py`") + 1)]
+    assert _ENDPOINT_HINT.search(window), (
+        f"no endpoint vocabulary sits between the path and the span ({window!r}), so"
+        " the widening is not what this node is exercising")
+    assert [c for c in bare_anchor_citations(ported) if c[2] == 6080] == [], (
+        "a port figure named as such in the widened window still graded a continuation")
+
+    # Struck, the same paragraph binds — so the refusal above was the veto word and not
+    # the paragraph shape, and the in-range number is gradeable. Only the word differs:
+    # `daemon` and `health route` are not endpoint vocabulary to `_ENDPOINT_HINT`, so
+    # nothing but `port` can be carrying the refusal above.
+    struck = ("The ticker is `app/autonomy.py`. Its companion daemon's number\n"
+              + port_line)
+    assert [c for c in bare_anchor_citations(struck) if c[2] == 6080], (
+        "with the endpoint word struck the span still did not bind, so the refusal"
+        " above was not the veto")
+
+    control = ("The ticker is `app/autonomy.py`, and the check that decides\n"
+               f"whether a job may run is at `:{in_range}`.\n")
+    bound = [c for c in bare_anchor_citations(control) if c[2] == in_range]
+    assert bound and bound[0][1] == ROOT / "app/autonomy.py", (
+        f"the control paragraph — same shape, no endpoint vocabulary, a line number"
+        f" inside the file's range — did not bind: {[c[0] for c in bound]}")
+
+    # Live half: the port figures the item names are not graded anywhere in the corpus.
+    port_spans = {f"`:{p}`" for p in
+                  (5300, 6080, 8010, 8011, 8080, 8090, 8091, 8096, 8181, 8500)}
+    graded_spans = {g[0] for slug in PATH_DOC_SLUGS
+                    for g in anchor_span_report(_text(slug))[0]}
+    assert not (graded_spans & port_spans), (
+        f"{sorted(graded_spans & port_spans)} graded as a line anchor — a port is"
+        " not a line number, and none of these files is that long")
+
+
+def test_a_drifted_continuation_is_reported_mis_anchored():
+    """#5308 clause 4: a bound continuation outside every definition is reported.
+
+    Before the widening the drifted case could not be reported because it was never
+    graded: `architecture/skills.md` shipped its `"no skill"` continuation 532 lines
+    short of the return, which is at `app/autonomy.py:3617` (2026-12-18), and the early
+    number fell on a comment above `def _trace_consumer_redrive`. Now the span binds,
+    and a number outside every definition span of the file it bound to comes back
+    mis-anchored. The seeded case uses a line that IS inside the file and inside no
+    definition, so the report is not the past-the-end rule in a hat.
+    """
+    spans = definition_spans(ROOT / "agent_mcp/vault.py")
+    assert spans is not None, "agent_mcp/vault.py does not parse"
+    total = len((ROOT / "agent_mcp/vault.py").read_text(encoding="utf-8").splitlines())
+    gap = next(n for n in (1, 2, 3, 4, 5)
+               if all(not (lo <= n <= hi) for lo, hi, _nm in spans))
+    assert gap <= total, "the seeded gap line is past the file, which is a different rule"
+    drifted = (
+        "The recall base is `agent_mcp/vault.py`, and a number that\n"
+        f"drifted off the bottom of a rename reads `:{gap}`.\n"
+    )
+    graded, bad = anchor_span_report(drifted)
+    assert f"`:{gap}`" in bad, (
+        f"a continuation inside the file but outside every definition produced no"
+        f" report: graded {[g[0] for g in graded]}, mis-anchored {bad}")
+    assert any(g[0] == f"`:{gap}`" for g in graded), (
+        "the drifted continuation was not even counted as graded, so a span the rail can"
+        " resolve but cannot place falls out of the sweep instead of being reported")
+
+    # Live half: with the widening in place the corpus reports zero mis-anchored
+    # continuations, which is only true because this diff re-pointed the drift the
+    # binding exposed — `skills.md`'s `"no skill"` citation among them.
+    corpus_bad = [(slug, span) for slug in PATH_DOC_SLUGS
+                  for span in anchor_span_report(_text(slug))[1]]
+    assert not corpus_bad, (
+        f"the widened rail exposed drift nobody re-pointed: {corpus_bad}")
+    assert "`:3085`" not in _text("skills.md"), (
+        "skills.md still cites `:3085` for the \"no skill\" hold reason, which is"
+        " app/autonomy.py:3617 — the case the widening exists to catch")
+
+
+def test_the_continuation_coverage_table_is_shown_able_to_bite():
+    """#5308 clause 5's control: the per-doc row cancels on both of its directions.
+
+    A ceiling nobody can cancel is a comment, so this node seeds `_CEILING_SEEDED_DOCS`
+    twice — once giving `vllm.md` a continuation it did not spell, once taking away the
+    path `memory.md`'s paragraph names above its one continuation, so the count falls
+    below its graded floor — and requires the shipped node to name the doc each time. The
+    three ceiling controls use `autonomy-jobs.md`, `backlog.md` and `threat-model.md`;
+    this uses none of them, so the four never cancel each other.
+    """
+    slug = "vllm.md"
+    assert slug not in (CEILING_SEED_SLUG, CEILING_SHRINK_SLUG, CEILING_SLACK_SEED_SLUG)
+    _want_graded, want_spelled = CONTINUATION_COVERAGE[slug]
+    assert want_spelled >= 1, f"{slug} spells no continuation, so it cannot gain one"
+    original = _text(slug)
+    original_mem = _text("memory.md")
+
+    try:
+        _CEILING_SEEDED_DOCS.clear()  # each leg stands alone
+        _CEILING_SEEDED_DOCS[slug] = original + (
+            "\nA wrapped line cites `:12345` with no path anywhere near it.\n")
+        try:
+            test_continuation_coverage_is_compared_doc_by_doc()
+        except AssertionError as exc:
+            assert slug in str(exc), f"the spelled-leg failure did not name {slug}: {exc}"
+        else:
+            raise AssertionError(
+                f"{slug} gained a spelled continuation its row does not carry and the"
+                " per-doc node passed anyway")
+
+        # Leg two, the graded floor. `memory.md`'s one graded continuation binds through
+        # the paragraph binding — its path sits on the line above the span — so blurring
+        # that paragraph's path tokens is precisely the regression the floor is for.
+        blur = "memory.md"
+        paras = original_mem.split("\n\n")
+        at = [i for i, para in enumerate(paras) if "`:120`" in para]
+        assert len(at) == 1, (
+            f"memory.md's `:120` sits in {len(at)} paragraphs, so this mutation is no"
+            " longer the one the node describes")
+        assert "agent_mcp/retrieval.py" in paras[at[0]], (
+            "that paragraph no longer names the retrieval module by path, so the"
+            " mutation below would strike nothing and the floor would look decorative")
+        paras[at[0]] = (
+            "1. A numbered item whose source paths were all struck, leaving only"
+            " `:120` as the citation the paragraph still carries.\n")
+        _CEILING_SEEDED_DOCS.clear()  # each leg stands alone
+        _CEILING_SEEDED_DOCS[blur] = "\n\n".join(paras)
+        try:
+            test_continuation_coverage_is_compared_doc_by_doc()
+        except AssertionError as exc:
+            assert blur in str(exc), f"the graded-leg failure did not name {blur}: {exc}"
+        else:
+            raise AssertionError(
+                f"{blur}'s only continuation stopped binding and the per-doc node passed"
+                " anyway, so the graded floor is decorative")
+
+        _CEILING_SEEDED_DOCS.clear()  # each leg stands alone
+        _CEILING_SEEDED_DOCS[slug] = (
+            "A doc whose only continuation resolves to nothing: `:12345`.\n")
+        try:
+            test_continuation_coverage_is_compared_doc_by_doc()
+        except AssertionError as exc:
+            assert slug in str(exc), (
+                f"the doc-whose-continuations-resolve-to-nothing case did not name"
+                f" {slug}: {exc}")
+        else:
+            raise AssertionError(
+                f"{slug} graded nothing from a spelled continuation and the node still"
+                " passed — the corpus surplus is back")
+    finally:
+        _CEILING_SEEDED_DOCS.pop(slug, None)
+    assert _CEILING_SEEDED_DOCS == {}, (
+        "the seam was left seeded, which would cancel the ceiling family downstream")
+    assert test_continuation_coverage_is_compared_doc_by_doc() is None, (
+        "the shipped node does not pass on the unseeded corpus")
 
 
 #: Three anchors the corpus really carried, each paired with the line this round

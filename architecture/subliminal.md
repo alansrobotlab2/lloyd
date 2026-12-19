@@ -569,7 +569,7 @@ User messages → secondary model → ["servo PID tuning", "Alfie shoulder joint
   job and passes it through `resolve_model_alias("secondary")`. **There is no
   secondary slot on this box any more:** `secondary_enabled` is **false** as of
   2026-09-20 (`551e9044`, "Retire the secondary slot and put DiffusionGemma
-  (djev) on GPU 2"), the llama.cpp Qwen3.6-35B-A3B at `:8091` is not running
+  (djev) on GPU 2"), the llama.cpp Qwen3.6-35B-A3B at port `:8091` is not running
   (`curl :8091/v1/models` → no connection), and GPU 2's 24 GiB card carries the
   djev engines instead (`:8010` vLLM / `:8011` structured — a 24 GiB card is
   single-tenant for either, so the two flags are an either/or and
@@ -1089,7 +1089,7 @@ with the genuinely correct answer, never an easier target.
     tree. Mechanism claims held (budget, constants, worker table, carry-over,
     fusion floor 5, filters, the two role filters, the `subliminal`-is-a-record
     rule). Corrected: **the secondary slot is retired** — `secondary_enabled:
-    false` since `551e9044` (2026-09-20), nothing serves `:8091`, djev's
+    false` since `551e9044` (2026-09-20), nothing serves port `:8091`, djev's
     DiffusionGemma owns GPU 2, so Tier 2 runs on the primary and `title` is pinned
     there by `JOBS_ON_PRIMARY` (#551); the infra table now says so. qmd's
     **global-scan widening is reversed** (#504): an unrestricted search names

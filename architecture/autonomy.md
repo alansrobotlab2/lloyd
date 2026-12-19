@@ -1078,7 +1078,7 @@ The two gates that stayed:
   this gate watches `/health` — so neither can retire the other, and `_note_vllm_outage`
   reads its elapsed minutes off the probe's streak instead of counting its own
   ticks. `agent-services/guardian/policy.py` watches `lloyd-backend`, `lloyd-mcp`
-  and `agent-tts`, never `:8096`, and the vault tasks that probe it are autonomy
+  and `agent-tts`, never the `:8096` port, and the vault tasks that probe it are autonomy
   tasks dispatched through this gate, so they go down with it. Neither watcher
   writes a guardian ledger row for an engine outage, by ruling (#1683): the only
   route to one also rewrites `ALERT.md` last-writer-wins.

@@ -44,7 +44,7 @@ which is why each half can be restarted, or break, on its own.
 | `lloyd-mc:lloyd-frontend` | 5173 | Vite: proxies `/api` to the backend and `/livekit` to the SFU | `npm --prefix web run dev` |
 
 The worker is pinned to **GPU 0** (the desktop 3090) by `CUDA_VISIBLE_DEVICES`
-in its supervisord program — the vendored TTS server (`agent-tts`, `:8090`) shared
+in its supervisord program — the vendored TTS server (`agent-tts` on port `:8090`) shared
 that card as the fallback until it was retired on 2026-11-10 — see
 [[infrastructure]] for why the worker must stay off GPU 1 — and the TTS server
 voice actually uses runs on **GPU 3**, one of the two 3090s added 2026-10-07,
@@ -1188,7 +1188,7 @@ next thing the user says is still heard.
 - **A TTS failure is not heard** (C4). A clause is logged as heard only when
   frames were pushed; the primary TTS gets `first_byte_timeout_s` (3 s) and a
   `chunk_gap_timeout_s` (5 s) between chunks, and a clause that produced no
-  frames is retried once on `livekit.tts.fallback_url` (the vendored `:8090`;
+  frames is retried once on `livekit.tts.fallback_url` (the vendored `:8090` port;
   empty since that server was retired 2026-11-10, so such a clause is logged
   "not heard").
   Before, a hung `:8093` request held the whole reply for the 30 s read
@@ -1471,7 +1471,7 @@ survivable.** The backend defaults to lazy, and this tree's
 autotune: measured 2026-09-19, the stack restarted at 19:54, the first voice
 turn arrived at 20:04:42 and audio came out at 20:08:48 — 4 min 6 s, of which
 "Warmup 1/3 streaming" alone was 2 min 59 s. `TTS_LAZY_LOAD=false` loads and
-compiles inside uvicorn's lifespan instead, which means `:8090` does not answer
+compiles inside uvicorn's lifespan instead, which means the `:8090` port does not answer
 `/health` for ~4 min after every restart — the right place to spend it, and the
 reason that window is *warming*, not down. The cost of the lazy path is not only
 latency: `TTSStreamer._http` is one serial client with `read=120.0`, so an
@@ -1536,12 +1536,12 @@ happily and every synthesis request 404s.
 
 A built-in voice is **not** an escape hatch on this tree. The serving model is
 Base, so asking for `Ryan` is refused with `invalid_voice` and HTTP 400 (#2300,
-and verified against `:8090` on 2026-10-24), and a clone profile that is not
+and verified against port `:8090` on 2026-10-24), and a clone profile that is not
 there is a 404 — which means a bare HTTP 200 with bytes in it is now genuine
 evidence that an engine can speak a name, where the older advice here said a bad
 name "still returns HTTP 200". **Ask the engine voice actually uses**:
 `livekit.tts.api_url` is `:8093`, whose list route is `/v1/audio/voices`, while
-the vendored `:8090` answers `/v1/voices` — and the two keep separate voice
+the vendored `:8090` port answers `/v1/voices` — and the two keep separate voice
 stores (omni's `SPEAKER_SAMPLES_DIR` versus the profile directory), so a voice
 proven on one says nothing about the other. `scripts/voice/register_tts_voice.py`
 is the round trip that proves it on the room's engine.
@@ -2493,7 +2493,7 @@ and is history, not reference.
   "`enabled: false` until the worker wires it"; `RoomBridge.anchor_threshold`'s
   default is 0.25, so only `continuation_seconds` still disagrees with config;
   the room corpus paths are `~/lloyd-data/ww_diag`, not `~/.lloyd/`; a built-in
-  voice is no escape hatch (`invalid_voice`/400, verified on `:8090`), and the
+  voice is no escape hatch (`invalid_voice`/400, verified on port `:8090`), and the
   room's engine lists voices at `/v1/audio/voices`; a missing end-of-turn model
   is a boot error rather than a fail-open, and turn-1-mini — the configured
   detector — has no restore route, so it is in the rebuild table now. Module

@@ -87,7 +87,7 @@ cost" is not in `agent_mcp/ambient.py` — it is a line part-way into the
 `/api/sessions/{id}/inject-prefetch` docstring (`app/routers/sessions.py:1413`),
 whose blunter first line says "(no SDK turn)". The tool description a producer
 actually reads says the signal is queued "at no cost" (`agent_mcp/ambient.py:78`)
-and the module docstring says "cheap prefetch drain (no SDK turn)" (`:11`); this
+and the module docstring says "cheap prefetch drain (no SDK turn)" — unanchored on purpose, because a module docstring sits outside every definition span the anchor rail admits, so a line number there could never have been graded and only looked graded; this
 page attributed the wording to the wrong file until 2026-10-12, and by 2026-11-11
 both pointers sat lines short of where the phrases now sit. Either way it is a fossil of the claude-agent-sdk
 era: the in-process harness replaced the SDK, so the expensive tiers now cost a

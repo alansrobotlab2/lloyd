@@ -655,7 +655,7 @@ already inside the gate, so an unknown or revoked fingerprint is still refused
 and revocation still works; what a fingerprint can no longer do is buy a client
 network reach it did not have. Loopback (`127.0.0.1`, `::1`) stays trusted —
 the LiveKit worker, the autonomy ticker and the self-mod promoter POST straight
-to `:8080` without crossing Vite's TLS layer at all — and the self-mod drain
+to the `:8080` port without crossing Vite's TLS layer at all — and the self-mod drain
 keeps its own loopback-only guard on top of the network rule, so a tailnet
 browser still cannot arm a drain. Binding the backend to `127.0.0.1` as well
 (#683's open half) remains a person's edit: `config.yaml` is boot-read-only.
@@ -733,7 +733,7 @@ steady 60 fps.
   `DEFAULT_TRUSTED_NETWORKS` with `PRE_AUTH_PATHS`, `MIN_PINNED_SHARE`, and the
   `GraphPage` "Coming soon" stub.
 - 2026-11-19 — **current, corrected in place.** Re-checked the paths, counts,
-  cadences, config keys and routes against `a638b1a2` and the live `:8080`
+  cadences, config keys and routes against `a638b1a2` and the live `:8080` port
   routes: `/api/workers/health` and `/api/autonomy/health` both returned
   `window_clamped_to_hours` and `oldest_input` as `null`, so the 7-day figures
   really did span 7 days. What had moved under the doc: `_cached_swr`
@@ -754,7 +754,7 @@ steady 60 fps.
   the Memory graph's `MIN_PINNED_SHARE` and `active_endpoints` all hold. Filed
   #4267 #4268; appended today's re-measurement to #3041.
 - 2026-10-19 — **stale, corrected in place.** Re-checked every path, line
-  number, count, cadence and route against `641cf23a` and the live `:8080`
+  number, count, cadence and route against `641cf23a` and the live `:8080` port
   routes (the twelve dashboard sections and `/api/workers/health`'s clamp
   fields re-measured live: `oldest_input`/`window_clamped_to_hours` both
   `null`, the 7-day window really was covered). What had moved: the `desktop`
@@ -793,7 +793,7 @@ steady 60 fps.
   `0.0.0.0` — unchanged by this round, still Alan's to set. The 2026-09-19 pass
   below holds for every other section.
 - 2026-09-19 — **current.** Checked every path, line number, route, count and
-  cadence against `c55a501` and the live `:8080` routes; the tab lists, the
+  cadence against `c55a501` and the live `:8080` port's routes; the tab lists, the
   dashboard TTLs and section set, the `hold_reason`/`_is_task_due` mirror and
   the whole SSRF section (including navigate's remaining landing hole) hold.
   Corrected three things the prose asserted that the tree does not: that

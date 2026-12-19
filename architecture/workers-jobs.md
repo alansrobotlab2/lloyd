@@ -1992,7 +1992,7 @@ the ask pair says nothing about whether this source swept, and `last_sweep` says
 nothing about whether it dispatched. A reviewed
 day holding ≥3 events of one signature — `app/failure_ledger.py:519`
 `GROWTH_MIN_COUNT = 3` — whose trailing-7-day window is empty fires the
-silent-baseline arm in `detect_growth` (`:596`, in main since 2026-10-25), so
+silent-baseline arm in `detect_growth` (`app/failure_ledger.py:652`, in main since 2026-10-25), so
 the store's next quiet burst of that shape arrives at the pool on the pass the
 day after it — which is the path the burst above took, events on 2026-10-29
 reviewed and enqueued by the 2026-10-30 pass. The rate is a fact about the store and not
@@ -2020,7 +2020,7 @@ scheduled pass DID review it, on 2026-10-22, and the guard that arm replaced —
 measured flip is `[]` at base `752f5ade` versus `[1]` after, replayed on a
 copy of the store because `detect_growth` commits. What is permanently
 unreviewable is bounded, and it is about days rather than about reach: because
-the pass reviews only D-1 (`GROWTH_REVIEW_LAG_DAYS` = 1, `:523`) with no
+the pass reviews only D-1 (`GROWTH_REVIEW_LAG_DAYS` = 1, `app/failure_ledger.py:540`) with no
 catch-up, a burst that closed before 2026-10-25 can never be re-reviewed —
 `04f90c87b03a` 2026-09-25 n=23 and `a1afbe2e3b04` 2026-09-06 n=6 among them —
 so those went unreported and stay that way. What the first run did not do is satisfy

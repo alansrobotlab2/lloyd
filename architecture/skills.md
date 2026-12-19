@@ -122,7 +122,7 @@ and a later, shorter one may still take its place, and no skill is ever dropped
 to make room (`skills.index.advertise_top_n`, unset, is the only knob that would).
 `descriptions: false` still renders the old single
 `Available skills: name, name, …` line byte for byte. Wrapped by
-`build_system_prompt` (`:479`) as:
+`build_system_prompt` (`app/prompt_builder.py:479`) as:
 
 ```
 <available_skills>
@@ -387,9 +387,9 @@ a slug (see below); the body is pasted into the task prompt
 under `Follow the skill instructions below` (`app/autonomy.py:3882`).
 
 A task with neither is unrunnable, and says so once per task id rather than
-silently dead-lettering (`:2893-2897`). `hold_reason` reports it as `"no skill"`
-(`:3085`). Both fields are in `_parse_task_file`'s `fallback_fields` (`:155`), so a task
-file that needed the degraded parser does not lose its skill binding.
+silently dead-lettering: `hold_reason` (`app/autonomy.py:3617`) reports it as
+`"no skill"`, and both fields are in `_parse_task_file`'s `fallback_fields` (`:155`), so a
+task file that needed the degraded parser does not lose its skill binding.
 
 A slug resolves through `agent_mcp.skills.find_active_skill` over every configured
 root (then `<vault>/skills`), so since 2026-11-09 a `status:` quarantine reaches this

@@ -148,7 +148,7 @@ selection order.
    any thought block. `--override-generation-config '{"max_new_tokens": null}'`
    lets the canvas, not a generation cap, bound a read. `--enable-prefix-caching`
    and `--max-logprobs 32` are required by the structured reads.
-2. **The structured server** on `:8011`, in a loop that restarts it whenever it
+2. **The structured server** on port `:8011`, in a loop that restarts it whenever it
    exits. Its code can then be reloaded without restarting vLLM, which is the
    expensive half. Only vLLM exiting ends the script.
 3. **A detached warm-up read.** It absorbs the ~1 s Triton JIT of two logprob
@@ -1756,7 +1756,7 @@ djev on Lloyd's traffic; the recall eval decides.
   test, constant and config key still lands (`app/djev.py`'s `RANK_DEFAULT_N`/
   `RANK_MAX_N`/`SERVED_CANVAS_ROWS`/`CANVAS_CHUNK_QUESTIONS`, `SEAMS`,
   `queue_max`, the registry's five thresholds and four floors, the recall
-  constants, the 16 test modules, the `:8011` health route answering
+  constants, the 16 test modules, the `:8011` health endpoint answering
   `{"status": "ok"}`), so the mechanism is what runs. Four statements had come
   untrue. §11 still said `action_review` had **no rows** while §6.4 said it was
   the busiest seam 30 lines above; the live log says 265,618 rows through today.
@@ -1820,8 +1820,8 @@ djev on Lloyd's traffic; the recall eval decides.
   unconditionally, so "the tools pass one only when the model does" contradicted
   both §8.1's "rank pins one read" and the code — §3.3 now states the three
   callers separately.
-  Everything else re-read clean against the live tree at fa5298e0: `:8010`/`:8011`/
-  `:5300` and the `/health` route answering `{"status": "ok"}`, the conf's
+  Everything else re-read clean against the live tree at fa5298e0: the ports `:8010`/`:8011`/
+  `:5300` (vLLM's internal port) and the `/health` route answering `{"status": "ok"}`, the conf's
   `canvas_length` 128 / `max_new_tokens` 16 / `max_num_seqs` 1 / 5300 /
   `bfloat16` / `allow_paths`, the six-schema registry with its thresholds
   (0.208 / 0.263 / 0.217) and floors (0.50 / 0.40 / 0.80 / 0.60),

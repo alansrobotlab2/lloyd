@@ -1558,7 +1558,7 @@ stops being executable is caught in the suite rather than at a reader's keyboard
   and the five declared timeouts, the 50k/2k spill, `TOOL_NAME_MAX` 64, `ttl_ms`
   60 000, the subagent store bounds, the depth-cap enforcement points, the
   `REPEAT_EXPECTED` non-check, `DX` unread-on-purpose, and every §11 line citation
-  (`OPEN_PATHS:95`, `AUTH_ERROR_CODE:77`, `:140`, `agent_mcp/main.py` and
+  (`OPEN_PATHS:95`, `AUTH_ERROR_CODE:77`, `_publish` at `agent_mcp/aggregator_auth.py:140`, `agent_mcp/main.py` and
   `agent_mcp/thunderbird.py` at 55 and 378, `app/paths.py`, and
   `agent-services/.gitignore:72` — the numbers those pointers assert are §11's, and
   this log re-derives them there rather than quoting them twice).
@@ -1582,7 +1582,7 @@ stops being executable is caught in the suite rather than at a reader's keyboard
   through the `email_`/`calendar_` prefix `is_open_world` tests, where unclassified
   they each served `openWorldHint=false` while dialling IMAP/Exchange/CalDAV.
   **One condition to read before regenerating from this page:** the running aggregator
-  holds the pre-change module until it restarts, so a §11 dump taken against `:8500`
+  holds the pre-change module until it restarts, so a §11 dump taken against the `:8500` port
   before that restart still lists the nine under their `tb_*` names and disagrees with
   the tree by exactly those nine rows. Enforcement moved off the `list_tools` warning —
   5,693 unread lines of `~/lloyd-data/logs/mcp.err` between 2026-10-25 and 2026-11-20
@@ -1594,7 +1594,7 @@ stops being executable is caught in the suite rather than at a reader's keyboard
   names, since the bridge is gitignored there, and its own header already rules a
   removed name stale-but-tolerated — it lingers until someone regenerates, where the
   worst it can do is accept a declared name that then fails at dispatch, "visible, not
-  silent". Renames reach it on the next live refresh, which is a `:8500` restart the
+  silent". Renames reach it on the next live refresh, which is a restart of the `:8500` port — the
   owed-check for this item already waits on.
 - **2026-11-20 — `current` (#4436).** Landed the §1 fix #4436 was filed for. The
   split-gates bullet no longer argues the aggregator's copy of the
