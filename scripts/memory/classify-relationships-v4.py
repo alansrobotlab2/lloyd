@@ -353,6 +353,91 @@ def direction_rationale_is_reversed(reason: str) -> bool:
 
 
 # ---------------------------------------------------------------------------
+# LLM call failures: a named cause, not a guess
+# ---------------------------------------------------------------------------
+
+# How much of the served reply travels into a log line. The FAIL line is one
+# line of a batch run's stderr and a bad run prints many of them.
+REPLY_EXCERPT_MAX_CHARS = 200
+
+# Every way `_call_llm_v4` can fail to produce a classification, named so one
+# log line distinguishes them. Before #5321 all five returned a bare `None`,
+# four of them printed a `[llm] …` line and the parse route printed nothing, and
+# the batch runner reported every one as `llm call failed (endpoint down?)`.
+# `skills/kg-mention-classifier/procedure.md` and SKILL rule 14 treat an outage
+# and a response-shape problem as different incidents with different recoveries
+# — the outage recovery re-classifies hours of work — so that label was the one
+# input that could start an expensive recovery over a reply that arrived in
+# full. Measured 2026-12-19: the failing call took 285 ms against a window of
+# 585 successful calls at p50 785 ms, the endpoint answered `/v1/models` with
+# 200 in 0.050 s, and the run held zero `[llm]` lines.
+CAUSE_TRANSPORT = "transport"  # no usable response arrived at all
+CAUSE_HTTP_ERROR = "http_error"  # answered, with an error status
+CAUSE_BAD_RESPONSE_SHAPE = "bad_response_shape"  # no choices[0].message
+CAUSE_EMPTY_CONTENT = "empty_content"  # envelope fine, content empty
+CAUSE_UNPARSEABLE = "unparseable"  # reply arrived, holds no JSON object
+
+
+def _one_line(text, max_chars: int = REPLY_EXCERPT_MAX_CHARS) -> str:
+    """Collapse whitespace, drop non-printables, truncate. Log-line safe."""
+    collapsed = " ".join("".join(
+        ch if ch.isprintable() else " " for ch in str(text)).split())
+    return collapsed[:max_chars]
+
+
+class LlmCallFailure:
+    """What went wrong between asking the endpoint and holding a classification.
+
+    Replaces the bare `None` that `_call_llm_v4` returned for all five of its
+    failure routes. `finish_reason` and `content_excerpt` are the served
+    reply's own evidence and are set only on the routes where a reply arrived;
+    `detail` is the short reason for the routes where none did.
+
+    Truthy, so a caller that tested `is None` must test for this type instead.
+    Both call sites in `classify_edge_v4` do; nothing else calls this function.
+    """
+
+    __slots__ = ("cause", "detail", "finish_reason", "content_excerpt")
+
+    def __init__(self, cause: str, *, detail=None, finish_reason=None,
+                 content_excerpt=None):
+        self.cause = cause
+        self.detail = _one_line(detail) if detail else None
+        self.finish_reason = finish_reason
+        self.content_excerpt = (_one_line(content_excerpt)
+                                if content_excerpt else None)
+
+    def as_dict(self) -> dict:
+        """The persisted shape the batch runner formats into its FAIL line."""
+        return {
+            "cause": self.cause,
+            "detail": self.detail,
+            "finish_reason": self.finish_reason,
+            "content_excerpt": self.content_excerpt,
+        }
+
+
+def describe_call_failure(info) -> str:
+    """One-line rendering of a record's `call_failure` field, for a FAIL line.
+
+    Reads the dict shape rather than the object so this module and the batch
+    runner format a named cause exactly once. A record with no cause at all —
+    one written before this existed, or a stub — says "cause not reported"
+    rather than guessing at an endpoint outage.
+    """
+    if not isinstance(info, dict) or not info.get("cause"):
+        return "cause not reported"
+    parts = [f"cause={info['cause']}"]
+    if info.get("detail"):
+        parts.append(f"detail={info['detail']!r}")
+    if info.get("finish_reason") is not None:
+        parts.append(f"finish_reason={info['finish_reason']!r}")
+    if info.get("content_excerpt"):
+        parts.append(f"content_excerpt={info['content_excerpt']!r}")
+    return "; ".join(parts)
+
+
+# ---------------------------------------------------------------------------
 # Main classification pipeline
 # ---------------------------------------------------------------------------
 
@@ -419,7 +504,12 @@ def classify_edge_v4(
         context=context or "(no fact text available for either entity)",
     )
     raw = _call_llm_v4(endpoint, model, SYSTEM_PROMPT_V4, prompt, timeout)
-    if raw is None:
+    if isinstance(raw, LlmCallFailure):
+        # The synthetic record is exactly the one e1f18894a pinned — `mentions`
+        # at 0.1, `call_failed` — because the runner's never-persist rule keys
+        # on that and a fabricated row would burn the pair. `call_failure` is
+        # extra information beside the judgement: why the call failed, so the
+        # runner reports a cause instead of guessing at an endpoint outage.
         out.update({
             "type": "mentions",
             "confidence": 0.1,
@@ -428,6 +518,7 @@ def classify_edge_v4(
             "quote_verified": False,
             "direction_check": None,
             "verdict_adjustment": "call_failed",
+            "call_failure": raw.as_dict(),
         })
         return out
 
@@ -478,7 +569,12 @@ def classify_edge_v4(
             context=context,
         )
         dir_raw = _call_llm_v4(endpoint, model, SYSTEM_PROMPT_V4, dir_prompt, timeout)
-        if dir_raw is not None:
+        # A failed direction check stays swallowed exactly as a `None` was:
+        # `verdict_adjustment` keeps its default and nothing is reported. The
+        # cause is now available here if a later round wants it; reporting it
+        # would move pairs that judge cleanly today into the failed count,
+        # which is outside what #5321 asked for.
+        if dir_raw is not None and not isinstance(dir_raw, LlmCallFailure):
             verdict = str(dir_raw.get("verdict", "unclear")).strip().lower()
             reason = str(dir_raw.get("reason", ""))[:200]
             direction_check = {"verdict": verdict, "reason": reason}
@@ -520,8 +616,15 @@ def classify_edge_v4(
     return out
 
 
-def _call_llm_v4(endpoint: str, model: str, system: str, prompt: str, timeout: int) -> dict | None:
-    """Wrapper around v2's _call_llm that accepts a custom system prompt."""
+def _call_llm_v4(endpoint: str, model: str, system: str, prompt: str, timeout: int) -> dict | LlmCallFailure:
+    """Wrapper around v2's _call_llm that accepts a custom system prompt.
+
+    Returns the parsed reply, or an `LlmCallFailure` naming which of the five
+    routes this took — the four that already printed a `[llm] …` line keep
+    printing it, and the parse route, which printed nothing, is now distinguish
+    by its cause rather than by the absence of a diagnostic. Callers test for
+    `LlmCallFailure`; the object is truthy, so `is None` no longer catches it.
+    """
     import json as _json
     import urllib.request
     import urllib.error
@@ -551,19 +654,28 @@ def _call_llm_v4(endpoint: str, model: str, system: str, prompt: str, timeout: i
             data = _json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
         print(f"[llm] HTTP {e.code}: {e.reason}", file=sys.stderr)
-        return None
+        return LlmCallFailure(CAUSE_HTTP_ERROR, detail=f"HTTP {e.code}: {e.reason}")
     except Exception as e:
         print(f"[llm] request failed: {e!r}", file=sys.stderr)
-        return None
+        return LlmCallFailure(CAUSE_TRANSPORT, detail=f"request failed: {e!r}")
     try:
-        content = data["choices"][0]["message"].get("content")
+        choice = data["choices"][0]
+        content = choice["message"].get("content")
     except Exception:
         print(f"[llm] unexpected response shape: {str(data)[:200]}", file=sys.stderr)
-        return None
+        return LlmCallFailure(CAUSE_BAD_RESPONSE_SHAPE,
+                              detail=f"response={str(data)[:200]}")
+    finish_reason = choice.get("finish_reason")
     if not content:
-        print(f"[llm] empty content; finish_reason={data['choices'][0].get('finish_reason')!r}", file=sys.stderr)
-        return None
-    return _v2._extract_json(content)
+        print(f"[llm] empty content; finish_reason={finish_reason!r}", file=sys.stderr)
+        return LlmCallFailure(CAUSE_EMPTY_CONTENT, finish_reason=finish_reason)
+    parsed = _v2._extract_json(content)
+    if parsed is None:
+        # The one route with no `[llm]` line of its own: the reply arrived in
+        # full, so the only witness is this cause plus the reply's own tail.
+        return LlmCallFailure(CAUSE_UNPARSEABLE, finish_reason=finish_reason,
+                              content_excerpt=content)
+    return parsed
 
 
 # ---------------------------------------------------------------------------

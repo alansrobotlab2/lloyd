@@ -40,6 +40,10 @@ _spec = importlib.util.spec_from_file_location("classify_relationships_v4", str(
 _v4 = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_v4)
 classify_edge_v4 = _v4.classify_edge_v4
+# Bound at import like `classify_edge_v4` above: this runner's tests replace the
+# module's `_v4` handle with a stub, and the FAIL line's formatter must not
+# depend on that handle being the real module.
+describe_call_failure = _v4.describe_call_failure
 _v2 = _v4._v2  # _load_relationships, _load_fact_snippets, defaults
 
 from app.paths import PIPELINE_DIR  # noqa: E402  (importable: the v4 module put the root on sys.path)
@@ -384,16 +388,26 @@ def main() -> int:
                     "reason": repr(exc)}
         if (result or {}).get("verdict_adjustment") == "call_failed":
             # classify_edge_v4 returns a synthetic `mentions @ 0.1` when the
-            # endpoint is unreachable — not a judgment. Writing that record
-            # would burn the pair: resume skips a pair when its stored
+            # LLM call produced no classification — not a judgment. Writing that
+            # record would burn the pair: resume skips a pair when its stored
             # context_hash matches the current one, so a fabricated row pins
             # the pair as "already classified" and it never gets re-tried
             # even after the facts change. On 2026-09-09 a vLLM restart
             # mid-run burned 5,760 pairs this way (85% of the day's writes).
             # Report it as a failure instead; failure writes nothing.
+            #
+            # The reason is the cause `_call_llm_v4` named, not a guess at one.
+            # This line used to read `llm call failed (endpoint down?)` for all
+            # five failure routes, including the one that prints no `[llm]`
+            # line at all — a reply that arrived in full but holds no parseable
+            # JSON object — so a response-shape problem was booked under the
+            # only label whose stated cause is an outage, which is the trigger
+            # `procedure.md`'s recovery acts on (#5321; #808 filed this on
+            # 2026-09-13 and closed without the code changing).
             return {"action": "fail", "edge": edge,
                     "dt_ms": (time.perf_counter() - t0) * 1000,
-                    "reason": "llm call failed (endpoint down?)"}
+                    "reason": "llm call failed: " + describe_call_failure(
+                        result.get("call_failure"))}
         return {"action": "classified", "edge": edge, "result": result,
                 "context_hash": ch, "dt_ms": (time.perf_counter() - t0) * 1000}
 

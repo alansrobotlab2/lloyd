@@ -20,6 +20,8 @@ import re
 import sys
 import time
 import types
+import urllib.error
+import urllib.request
 from concurrent.futures import CancelledError, Future
 from pathlib import Path
 
@@ -569,3 +571,101 @@ def test_endpoint_down_reports_the_real_untouched_count(
     assert drained and int(drained.group(1)) == cancelled, (
         f"the outage drain must also carry the `[drained]` line:\n{stdout}")
     assert rc == 1
+
+
+# ---------------------------------------------------------------------------
+# #5321 — a `call_failed` pair writes nothing to the resume file, and is still
+# counted as failed, whichever failure route produced it.
+#
+# `e1f18894a` ("classify-v4-batch: never persist call_failed as a judgment")
+# established the rule and left it unpinned: no test in the suite mentioned
+# `call_failed` at all, so the change most likely to break it silently —
+# plumbing a named failure reason through the same branch — had nothing across
+# it. These two tests drive the REAL `classify_edge_v4` against a fake
+# `urllib.request.urlopen` rather than a hand-built record, so the rule is
+# pinned through the classifier that has to keep producing it.
+# ---------------------------------------------------------------------------
+
+UNPARSEABLE_REPLY = ("I cannot determine the relationship between these two "
+                     "entities from the text provided.")
+
+
+class _StubHttpMessage:
+    """The context manager `urlopen` returns, reading a scripted body."""
+
+    def __init__(self, body: bytes):
+        self._body = body
+
+    def read(self) -> bytes:
+        return self._body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+def _completion(content: str, finish_reason: str = "stop") -> bytes:
+    """A `/chat/completions` body carrying `content` verbatim."""
+    return json.dumps({
+        "id": "cmpl-stub",
+        "choices": [{
+            "index": 0,
+            "message": {"role": "assistant", "content": content},
+            "finish_reason": finish_reason,
+        }],
+    }).encode("utf-8")
+
+
+def _fake_transport(*responses):
+    """A stand-in for `urlopen`: one scripted entry per call.
+
+    An entry that is an exception is raised; a call past the scripted end is a
+    test bug, not a silently reused stub."""
+    remaining = list(responses)
+
+    def fake(req, *args, **kwargs):
+        assert remaining, "the classifier asked for a reply this test did not script"
+        item = remaining.pop(0)
+        if isinstance(item, BaseException):
+            raise item
+        return _StubHttpMessage(item)
+
+    return fake
+
+
+@pytest.mark.parametrize("cause,response", [
+    ("unparseable", _completion(UNPARSEABLE_REPLY, "stop")),
+    ("transport", urllib.error.URLError(
+        ConnectionRefusedError(111, "Connection refused"))),
+])
+def test_call_failed_pair_writes_no_resume_line_and_is_counted_as_failed(
+        mod, monkeypatch, tmp_path, capsys, cause, response):
+    """The resume rule survives the reason plumbing, for either cause.
+
+    A fabricated row pins a pair as already classified, which is how a vLLM
+    restart mid-run burned 5,760 pairs on 2026-09-09; a failure that is counted
+    but never reported would hide the next one of those. So both halves are
+    asserted: `fail` holds every pair, and the JSONL holds none of them.
+    """
+    total = 3
+    out = _setup(mod, monkeypatch, tmp_path, total)
+    monkeypatch.setattr(urllib.request, "urlopen",
+                        _fake_transport(*([response] * total)))
+
+    rc = mod.main()
+    captured = capsys.readouterr()
+
+    ok, fail, skipped, cancelled = _counts(captured.out)
+    assert (ok, fail, skipped, cancelled) == (0, total, 0, 0), (
+        f"a {cause} failure must be the only thing this run did:\n{captured.out}")
+    assert not out.exists() or not out.read_text().strip(), (
+        f"a {cause} call_failed pair was written to the resume file")
+    assert rc == 1
+    fail_lines = [ln for ln in captured.err.splitlines() if "FAIL" in ln]
+    assert len(fail_lines) == total, (
+        f"each failing pair must print its own FAIL line:\n{captured.err}")
+    assert "endpoint down" not in captured.err, (
+        f"the runner guessed at an outage instead of naming the {cause} "
+        f"cause:\n{captured.err}")
