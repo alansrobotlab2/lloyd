@@ -3032,9 +3032,15 @@ _ENDPOINT_HINT = re.compile(
     r"websocket|unix:|\bendpoints?\b|\blisten\b|\bv?llm\b|"
     r"\.(?:service|timer|socket|mount|conf|db|json|ya?ml|sqlite3?|log)\b", re.I)
 
-#: The source-file token a bare `:NNN` continues from. Dotted modules resolve
-#: (`agent_mcp.skills` -> `agent_mcp/skills.py`); `workers.db` and
-#: `thunderbird.service` are not sources, which is part of what keeps ports out.
+#: The source-file token a bare `:NNN` continues from. The token admits a name only
+#: where it ends in one of the `SOURCE_EXT` extensions, and `resolve_source` maps a
+#: dotted token only to `<dotted path>.py` — so a `module.path.function` token has no
+#: file to anchor to, and the span falls back to the last anchored path behind it. This
+#: veto is a made ruling, not an open question: extending the token to capture dotted
+#: paths was tried and rejected, and no figure sits here because nothing in this file
+#: recomputes a dotted-token census, so a count here would rot silently. `workers.db`
+#: and `thunderbird.service` are not sources either, which is part of what keeps ports
+#: out.
 _SOURCE_TOKEN = re.compile(r"`([\w./-]+\.(?:py|sh|ts|tsx|js|mjs|sql))(?::(\d+))?`")
 
 
@@ -3970,11 +3976,13 @@ def test_each_continuation_binds_to_the_last_path_named_before_it():
         f" {bad} came back mis-anchored — the two files' definition spans were assumed,"
         " not read")
 
-    # The dotted-module spelling is not a path the extractor can anchor, and this is
-    # the recorded ruling: `_SOURCE_TOKEN` needs an extension, so a token like
-    # `agent_mcp.skills.is_quarantined_skill_file` never captures a continuation and the
-    # span falls back to the last anchored path behind it. Whether it should resolve is
-    # the ruling #5308 owes; until then the behaviour below is the contract.
+    # The dotted-module spelling is not a path the extractor can anchor, and the ruling
+    # is made: `_SOURCE_TOKEN` admits only a `SOURCE_EXT` extension, and `resolve_source`
+    # maps a dotted token only to `<dotted path>.py`, so a token like
+    # `agent_mcp.skills.is_quarantined_skill_file` has no file to anchor to and never
+    # captures a continuation — the span falls back to the last anchored path behind it.
+    # Extending the token to capture dotted paths was tried and rejected, so the
+    # behaviour below is the contract.
     dotted = (
         "`agent_mcp/vault.py` holds the recall base, and\n"
         "`agent_mcp.skills.is_quarantined_skill_file` is the dotted spelling of the\n"
@@ -3985,6 +3993,130 @@ def test_each_continuation_binds_to_the_last_path_named_before_it():
         f"`:{_anchor_fixture_line('agent_mcp/vault.py', '_vault_recall_base')}`":
             ROOT / "agent_mcp/vault.py"
     }, (f"a dotted module.path token was treated as an anchorable file: {dotted_bound}")
+
+
+def test_the_dotted_token_veto_is_recorded_in_the_continuation_comment():
+    """#5319: the continuation comment records the dotted-token veto as a made ruling.
+
+    The block above `_SOURCE_TOKEN` told a reader that dotted modules resolve
+    (`agent_mcp.skills` -> `agent_mcp/skills.py`). On the continuation path that was
+    never true: both `resolve_source` calls in `bare_anchor_citations` are fed only by
+    `_SOURCE_TOKEN` matches, and that token captures a name only where it ends in a
+    `SOURCE_EXT` extension, so a dotted module is never handed to `resolve_source`
+    there at all. Extending the token to capture dotted paths was tried and rejected —
+    the only mapping it could land on is `<dotted path>.py`, and a `module.path.function`
+    token has no file behind that name either way. The ruling now stands in the comment
+    as made, and with no count: no node in this file recomputes a dotted-token census,
+    so a figure there would be wrong the first time the corpus moved and nothing would
+    say so. The provenance lives in this docstring rather than in the block because the
+    block is pinned below as digit-free, and an item id is a digit run.
+
+    Both comments are read out of this file's own bytes the way the two ceiling nodes
+    read theirs, and the mechanism they claim is recomputed against the shipped token and
+    `resolve_source`. Prose graded against a second copy of the same prose is the vacuity
+    these nodes exist to refuse; graded against the token, a comment that re-claims a
+    widened capture reddens here instead of describing a rule nothing lives by. The same
+    read is then turned against planted copies of these bytes, so the node is shown able
+    to fail rather than only asserted to be.
+    """
+    src = Path(__file__).read_text(encoding="utf-8")
+    lines = src.splitlines()
+
+    def source_block(body: list[str]) -> str:
+        """The `#:` block above the declaration, whitespace-normalised, the way the two
+        ceiling nodes read theirs: a reflow of a true line is not a retraction."""
+        decls = [i for i, ln in enumerate(body)
+                 if ln.startswith("_SOURCE_TOKEN = re.compile(")]
+        assert len(decls) == 1, (
+            f"{decls} `_SOURCE_TOKEN` declarations: the block has nothing single to read")
+        decl = decls[0]
+        start = decl
+        while start and body[start - 1].startswith("#:"):
+            start -= 1
+        assert decl - start >= 4, (
+            f"the block above `_SOURCE_TOKEN` is {decl - start} lines: the veto lost its "
+            "mechanism, and a two-line comment cannot carry a ruling and its reason")
+        return re.sub(r"\s+", " ", " ".join(ln[3:] for ln in body[start:decl]))
+
+    def dotted_ruling(body: list[str]) -> str:
+        """The dotted-spelling comment, located by its first line rather than by a line
+        number, so re-typing the node that holds it cannot move this pin."""
+        found = [i for i, ln in enumerate(body)
+                 if ln.lstrip().startswith("# The dotted-module spelling is not a path")]
+        assert len(found) == 1, (
+            f"{len(found)} comments open with the dotted-spelling first line, so the read "
+            "has nothing single to take")
+        end = found[0] + 1
+        while end < len(body) and body[end].lstrip().startswith("#"):
+            end += 1
+        return re.sub(r"\s+", " ", " ".join(ln.lstrip()[2:] for ln in body[found[0]:end]))
+
+    # Every claim the two comments owe, as a predicate over the file's own bytes, so the
+    # same read can be turned against a planted copy of itself below.
+    def refusals(body: list[str]) -> list[str]:
+        block, ruling = source_block(body), dotted_ruling(body)
+        out = []
+        if re.search(r"\d", block):
+            out.append("figure in the token block")
+        for phrase in ("made ruling", "tried and rejected", "`SOURCE_EXT`",
+                       "`<dotted path>.py`", "`module.path.function`",
+                       "no file to anchor to"):
+            if phrase not in block:
+                out.append(f"block omits {phrase}")
+        if "Dotted modules resolve" in block:
+            out.append("block claims dotted modules resolve")
+        for phrase in ("is made", "tried and rejected"):
+            if phrase not in ruling:
+                out.append(f"ruling omits {phrase}")
+        if re.search(r"\d", ruling):
+            out.append("figure in the ruling comment")
+        for pointer in ("owes", "#5308", "#5313"):
+            if pointer in ruling:
+                out.append(f"ruling points at {pointer}")
+        return out
+
+    assert refusals(lines) == [], refusals(lines)
+
+    # The mechanism itself is recomputed rather than quoted, because that is the half a
+    # comment cannot grade: a token widened to capture a dotted path, or a mapper
+    # re-pointed at one, makes the comment's sentence false, and this is where that shows
+    # up without waiting for a reader to notice the prose and the code have parted.
+    assert _SOURCE_TOKEN.search("`agent_mcp.skills.is_quarantined_skill_file`") is None, (
+        "`_SOURCE_TOKEN` now captures a dotted token, so the veto the block records is no "
+        "longer the shipped rule")
+    assert resolve_source("agent_mcp.skills") == ROOT / "agent_mcp/skills.py", (
+        "`resolve_source` stopped mapping a dotted module onto `<dotted path>.py`, the "
+        "half of the mechanism the comment names")
+    assert resolve_source("agent_mcp.skills.is_quarantined_skill_file") is None, (
+        "`resolve_source` resolves a dotted function path, so the widening the block says "
+        "was rejected has in fact been shipped")
+
+    # Shown able to bite. Each plant below is one of the readings this node exists to
+    # refuse, put back into an in-memory copy of these bytes: the shipped file passes the
+    # same read, and every plant has to come back named. The figure is planted as a
+    # self-named plant and not as a span count, because transcribing a census number into
+    # the node that forbids one is precisely the rot this item refuses to carry.
+    for label, needle, replacement in (
+            ("figure in the token block", "#: recomputes a dotted-token census",
+             "#: recomputes a dotted-token census. Planted figure: 1234."),
+            ("block claims dotted modules resolve", "#: recomputes a dotted-token census",
+             "#: recomputes a dotted-token census. Dotted modules resolve as advertised."),
+            ("block omits `<dotted path>.py`", "#: dotted token only to",
+             "#: dotted token only to a file that exists, so a dotted name fails —"),
+            ("ruling points at owes",
+             "    # The dotted-module spelling is not a path the extractor can anchor, and the ruling",
+             "    # The dotted-module spelling is not a path the extractor can anchor, and the ruling"
+             " is made, though some closed item owes the reason.")):
+        hits = [i for i, ln in enumerate(lines) if ln.startswith(needle)]
+        assert len(hits) == 1, (
+            f"the plant needle {needle[:48]!r} matches {len(hits)} lines: this control has "
+            "no single line to rewrite — re-point the plant alongside the wording it quotes")
+        body = list(lines)
+        body[hits[0]] = replacement
+        got = refusals(body)
+        assert label in got, (
+            f"planting {label} back in reddened only {got}: the pin cannot fail, so it "
+            "pins nothing")
 
 
 def test_the_endpoint_veto_runs_over_the_widened_window():
