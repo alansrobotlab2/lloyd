@@ -2148,6 +2148,62 @@ def _resolve_target(tgt: str) -> "str | None":
                                       if (ROOT / tgt).is_file() else None)
 
 
+#: The citation rail's table of paths allowed to be absent, read from the module that owns it.
+#: `None` until first consulted; a fixture installs a synthetic table to grade the excuse on its
+#: own. Nothing here re-types the list: a second copy would be a second surface to keep honest,
+#: which is the defect #4182 removed from the quarantine arm of that table.
+_PATH_CITATION_EXEMPTIONS: "dict[str, dict[str, str]] | None" = None
+
+#: The one reason kind that may excuse a pointer whose file resolves under no root. The other
+#: three each describe a path the reader is NOT being sent to follow: `generated:` says the file
+#: exists at runtime and can be looked for on the live box, `historical:` says the sentence is a
+#: record of a path that is gone, and `stale:` admits the cite is rot that exists to be deleted
+#: (#2795 cleared that population to zero and the bound keeps it there). A pointer is none of
+#: those: it is an instruction to go read a line, so only "the tree that holds it is elsewhere"
+#: justifies not resolving it, and that is what `other-tree:` claims.
+_OTHER_TREE_KIND = "other-tree:"
+
+#: An exemption key cites a file, and the citation rail carries a line anchor on five of the
+#: table's 108 keys for its own reasons, two of those under `other-tree:` and three under
+#: `historical:`. This strips an anchor: the pointer rail's key is the file, because a file that
+#: is not here has no line to check. This comment deliberately spells no anchored key — the round
+#: that adds an exception must not have to consume it to get its own diff green.
+_ANCHOR_SUFFIX = re.compile(r":\d{2,5}(?:\s*[-\u2013]\s*\d{2,5})?$")
+
+
+def _other_tree_targets() -> "set[str]":
+    """Every file the citation table has been told, with a reason, lives in an unseen tree.
+
+    Read lazily and from the one table: this file is collected by every pytest run, the gate's
+    candidate venv included, and the module that owns the table reads the architecture corpus at
+    import. The excuse is therefore consulted only on the branch where a cite failed to resolve,
+    which is nearly never on a green tree.
+    """
+    global _PATH_CITATION_EXEMPTIONS
+    if _PATH_CITATION_EXEMPTIONS is None:
+        from tests.test_architecture_coverage_doc_claims import PATH_CITATION_EXEMPTIONS
+        _PATH_CITATION_EXEMPTIONS = PATH_CITATION_EXEMPTIONS
+    return {_ANCHOR_SUFFIX.sub("", span)
+            for entries in _PATH_CITATION_EXEMPTIONS.values()
+            for span, reason in entries.items()
+            if isinstance(reason, str) and reason.startswith(_OTHER_TREE_KIND)}
+
+
+def _other_tree_excused(tgt: str) -> bool:
+    """Has this exact file already been exempted as other-tree by the architecture citation sweep?
+
+    Keyed on the cited PATH, never on the number: the excuse is a claim about where a FILE lives,
+    and the upstream `chat_utils` line being excused says nothing about any other module's same
+    number. That keying is what keeps this from becoming the loophole it looks like — an author
+    who wants a free cite into a fiction has to get the citation table to carry the file first,
+    and `test_every_path_citation_exemption_is_a_citation_the_doc_actually_makes` refuses an entry
+    whose span the doc it is filed under does not actually cite, with a reason that has to name
+    one of the four admitted kinds and more than thirty characters of mechanism. The excuse is
+    bought with a documented claim in a doc, not with a comment in a diff.
+    """
+    return tgt in _other_tree_targets()
+
+
 #: The convention the sweep enforces is that HISTORY does not wear cite syntax: a number written
 #: as `file.py:N` is a pointer somebody will follow, so a comment describing a number a diff moved
 #: writes it as "1934, 2508, 3019" and never as cites. There is deliberately NO phrase list here
@@ -2466,6 +2522,17 @@ def _authored_pointer_report(
         for tgt, start, end, constructs in _pointers_with_claims(src, lineno - 1):
             resolved = _resolve_target(tgt)
             if resolved is None:
+                if _other_tree_excused(tgt):
+                    # The cite names a file that resolves under no root this box has, and the
+                    # architecture citation sweep already carries a doc's reason for that file
+                    # being absent: a module of a checkout the extractor cannot see. Every rule
+                    # below needs the target's TEXT — blankness, range, the named construct — so
+                    # none of them can run here, which is precisely why the excuse is gated on a
+                    # documented claim about the file and not on a comment in this diff. Without
+                    # it #5313 clause 2 could not be authored at all: the lines that would have
+                    # carried the citation table's exemption keys were themselves refused for
+                    # carrying a cite, which is a rail that cannot be satisfied by any spelling.
+                    continue
                 problems.append(f"{where} cites {tgt}:{start}, which names no file in the tree")
                 continue
             tgt = resolved
@@ -2535,6 +2602,13 @@ def test_every_line_pointer_a_diff_authors_resolves_and_names_its_construct():
     and the range is ascending, the span is not blank, the construct the claim names is in the
     span, and a pointer into the door file is registered. Every problem is reported at once,
     because a round that moved cites needs the whole list, not the first one.
+
+    One target shape is excused BEFORE grading rather than resolved: a cite into a file that lives
+    in a tree this box does not have and that the architecture citation sweep has already been
+    given a reason for as `other-tree:`. `_other_tree_excused` is that exception — keyed on the
+    cited file, restricted to that one kind of exemption, and paid for with an entry in the
+    corpus's exemption table, which a node of that file's own refuses unless the doc it is filed
+    under really cites the span. Nothing the diff asserts about itself can buy it.
 
     One demand in here is conditional and was not until #5073: leaving a pointer into the door
     file behind is owed only by a diff that MOVED one of the door's cites
@@ -2837,6 +2911,235 @@ def test_an_unregistered_door_pointer_from_a_citing_module_is_still_refused(tmp_
     assert "unrecorded — add the number and" in str(got.value), (
         f"the door's bookkeeping rule did not run: {got.value}")
     assert "no pointer into vault_round.py on an added line" not in str(got.value)
+
+
+#: ── The unseen-tree witnesses (#5315) ─────────────────────────────────────────────────────
+#: An upstream module a fake architecture doc names and no root on this box holds — the shape the
+#: refused round could not author a line about. The number is the one that round was refused for
+#: typing, and it is a constant rather than a literal so that no cite is spelled into THIS file:
+#: the sweep grades the diff that adds it, which is the trap the fixture above describes.
+_FIXTURE_OTHER_MODULE = "upstream/optimized_backend.py"
+#: A second unseen module, exempted under a key that CARRIES a line anchor, so the anchor
+#: stripping is graded and not merely the bare-key route.
+_FIXTURE_OTHER_ANCHORED = "upstream/planning_backend.py"
+_FIXTURE_OTHER_LINE = 543
+#: The three kinds the citation table admits besides `other-tree:`, each filed against its own
+#: module, and a module the fixture's table says nothing about at all.
+_FIXTURE_KIND_MODULE = {"stale": "upstream/retired_backend.py",
+                        "generated": "upstream/runtime_cache.py",
+                        "historical": "upstream/moved_backend.py"}
+_FIXTURE_UNTABLED = "upstream/fabricated_backend.py"
+#: The outer key of the fixture's synthetic table. The pointer rail ignores it — the excuse is
+#: keyed on the cited file — but the table's shape is a doc-name map and the fixture keeps it.
+_FIXTURE_EXEMPTION_DOC = "pointer-witness.md"
+_FIXTURE_OTHER_WHY = ("a module of the upstream project the sentence names, whose"
+                      " tree the extractor cannot see")
+_FIXTURE_KIND_WHY = ("the sentence that named it is older than the tree that removed"
+                     " it, so it is a record of an absence and not a pointer")
+
+
+def _fixture_exemptions(monkeypatch, entries: "dict[str, str]") -> None:
+    """Put `entries` in front of the pointer rail as the whole citation table, for one test.
+
+    A synthetic table rather than the corpus's, because a witness has to be able to say "this
+    module is exempted as `stale:`" and "this one appears in no table", and the real list of 108
+    keys moves only when an architecture doc changes. `monkeypatch` puts the global back, and
+    while a fixture holds a table the lazy reader never imports the corpus module at all.
+    """
+    monkeypatch.setitem(globals(), "_PATH_CITATION_EXEMPTIONS",
+                        {_FIXTURE_EXEMPTION_DOC: entries})
+
+
+def _fixture_cites(base: str) -> "list[tuple[str, int]]":
+    """Every (cited file, number) the fixture's pending diff puts on a line it added.
+
+    The witnesses assert against this BEFORE they assert on a report: a diff the reader parsed as
+    empty produces an empty report too, and reading a clean report as the excuse working is the
+    false green this file has been written against more than once.
+    """
+    return [(tgt, start)
+            for rel, lineno, _text in _diff_added_lines(base)
+            for tgt, start, _end, _c in _pointers_with_claims(
+                (ROOT / rel).read_text(encoding="utf-8").splitlines(), lineno - 1)]
+
+
+def _fixture_add_cites(repo: Path, pairs: "list[tuple[str, str, int]]") -> None:
+    """Append one `#: <label> is <module>:<number>` comment line to the fixture's citing module.
+
+    Every cite is composed from the constants above, never spelled — the same reason
+    `_pointer_fixture` builds its door file at runtime: a cite written literally into this file is
+    a cite this diff authors, and the sweep is grading this diff.
+    """
+    helper = repo / "notes" / "helper.py"
+    helper.write_text(
+        helper.read_text(encoding="utf-8")
+        + "".join(f"#: {label} is {module}:{num}\n" for label, module, num in pairs),
+        encoding="utf-8")
+
+
+def test_a_cite_into_an_unseen_other_tree_module_is_not_refused_as_absent(tmp_path, monkeypatch):
+    """#5315 clauses 1 and 2's green half: the citation rail's reason reaches the pointer sweep.
+
+    The pending diff cites two unseen modules, one exempted under a bare key and one under a key
+    carrying a line anchor. Neither file is in the fixture's repo, so the only thing between this
+    diff and the refusal the item quotes from the gate report is the exception. The middle
+    assertion is that the reader really puts both cites on added lines — an unread diff would also
+    come back with no problems — and the last call is the grading node returning quietly, which is
+    the outcome the refused round could not reach at any spelling of the cite.
+    """
+    repo, base = _pointer_fixture(tmp_path, monkeypatch)
+    why = f"{_OTHER_TREE_KIND} {_FIXTURE_OTHER_WHY}"
+    _fixture_exemptions(monkeypatch,
+                        {_FIXTURE_OTHER_MODULE: why,
+                         f"{_FIXTURE_OTHER_ANCHORED}:{_FIXTURE_OTHER_LINE}": why})
+    assert _other_tree_excused(_FIXTURE_OTHER_MODULE), (
+        "the fixture's table did not reach the rail, so the green below is a silence")
+    _fixture_add_cites(repo, [("the bare key", _FIXTURE_OTHER_MODULE, _FIXTURE_OTHER_LINE),
+                              ("the anchored key", _FIXTURE_OTHER_ANCHORED,
+                               _FIXTURE_OTHER_LINE)])
+    _pointer_fixture_commit(repo, "cites two upstream modules the citation table excuses")
+    _fixture_diff_is_read(base)
+    seen = _fixture_cites(base)
+    for tgt in (_FIXTURE_OTHER_MODULE, _FIXTURE_OTHER_ANCHORED):
+        assert (tgt, _FIXTURE_OTHER_LINE) in seen, (
+            f"the reader put no cite into {tgt} on an added line: {seen}")
+    problems, _doors, moved = _authored_pointer_report(base)
+    assert not problems, f"the excuse did not reach the report: {problems}"
+    assert not _door_repoint_required(moved), (
+        f"the fixture's untouched door cite read as moved: {moved}")
+    test_every_line_pointer_a_diff_authors_resolves_and_names_its_construct()
+
+
+def test_a_cite_into_a_module_the_table_never_mentioned_is_still_refused(tmp_path, monkeypatch):
+    """#5315 clause 2's red half: the same cite with no table entry keeps its exact refusal.
+
+    One line differs from the node above — the cited module is in the fixture's table under no
+    kind at all. The message has to stay word-for-word the words in the code, because the excuse
+    is a skip on one branch and not a rewrite of the report: an author who reads a refusal has to
+    find the same text when they go looking for the rule that produced it.
+    """
+    repo, base = _pointer_fixture(tmp_path, monkeypatch)
+    _fixture_exemptions(monkeypatch,
+                        {_FIXTURE_OTHER_MODULE: f"{_OTHER_TREE_KIND} {_FIXTURE_OTHER_WHY}"})
+    assert not _other_tree_excused(_FIXTURE_UNTABLED), (
+        "the rail is excusing a module the fixture's table never mentioned")
+    _fixture_add_cites(repo, [("the untabled one", _FIXTURE_UNTABLED, _FIXTURE_OTHER_LINE)])
+    _pointer_fixture_commit(repo, "cites an unseen module the table does not mention")
+    _fixture_diff_is_read(base)
+    assert (_FIXTURE_UNTABLED, _FIXTURE_OTHER_LINE) in _fixture_cites(base), (
+        "the fixture's cite is not on an added line, so the refusal below grades nothing")
+    with pytest.raises(AssertionError) as got:
+        test_every_line_pointer_a_diff_authors_resolves_and_names_its_construct()
+    assert (f"{_FIXTURE_UNTABLED}:{_FIXTURE_OTHER_LINE}, which names no file in the tree"
+            in str(got.value)), f"refused for the wrong reason: {got.value}"
+
+
+def test_only_the_other_tree_kind_excuses_a_cite_into_an_absent_module(tmp_path, monkeypatch):
+    """#5315 clause 3: the excuse is one kind wide, and the shapes the rail exists for stay red.
+
+    The fixture's table exempts three more unseen modules, one per remaining kind, and the pending
+    diff cites all three beside the excused one and beside the fixture's planted pointer past the
+    door file's end. All four refusals have to come back in one report. Excusing the table's whole
+    population instead of one kind would silence the three file-shaped ones: `stale:` is the rot
+    kind #2795 cleared to zero so that it stops being an excuse, and `generated:` and
+    `historical:` describe a path the sentence is NOT sending anybody to read. And a fix that
+    skipped grading whenever the target file was missing would lose the past-the-end door pointer,
+    which is the arithmetic re-point this node was written for — the round that answered a shift of
+    72 lines by adding 72 to the old number and typing the sums onto blank lines — and #5073's
+    invented door pointer.
+    """
+    repo, base = _pointer_fixture(tmp_path, monkeypatch)
+    entries = {_FIXTURE_OTHER_MODULE: f"{_OTHER_TREE_KIND} {_FIXTURE_OTHER_WHY}"}
+    for kind, module in _FIXTURE_KIND_MODULE.items():
+        entries[module] = f"{kind}: {_FIXTURE_KIND_WHY}"
+    _fixture_exemptions(monkeypatch, entries)
+    for kind, module in _FIXTURE_KIND_MODULE.items():
+        assert not _other_tree_excused(module), (
+            f"the {kind} exemption was taken as an excuse for a pointer")
+    _fixture_add_cites(repo, [("the excused one", _FIXTURE_OTHER_MODULE, _FIXTURE_OTHER_LINE)]
+                       + [(kind, _FIXTURE_KIND_MODULE[kind], _FIXTURE_OTHER_LINE)
+                          for kind in sorted(_FIXTURE_KIND_MODULE)]
+                       + [("the dead door line", _FIXTURE_DOOR, _FIXTURE_DEAD)])
+    _pointer_fixture_commit(repo, "cites three wrongly-kind-exempted modules and a dead line")
+    _fixture_diff_is_read(base)
+    with pytest.raises(AssertionError) as got:
+        test_every_line_pointer_a_diff_authors_resolves_and_names_its_construct()
+    report = str(got.value)
+    for kind in sorted(_FIXTURE_KIND_MODULE):
+        assert (f"{_FIXTURE_KIND_MODULE[kind]}:{_FIXTURE_OTHER_LINE}, "
+                "which names no file in the tree" in report), (
+            f"the {kind} exemption excused a pointer it has nothing to do with: {report}")
+    assert _FIXTURE_OTHER_MODULE not in report, (
+        f"the other-tree cite was refused after all: {report}")
+    assert f"{_FIXTURE_DOOR}:{_FIXTURE_DEAD}" in report and "past the end" in report, (
+        f"the planted dead pointer stopped being graded, so the arithmetic shape is unowned: "
+        f"{report}")
+
+
+def test_the_excuse_covers_its_own_module_and_not_the_same_number_elsewhere(tmp_path, monkeypatch):
+    """#5315 clause 4: keyed on the cited path, never on the number.
+
+    Both cites in the pending diff carry the SAME number and only one of the two modules is in the
+    table. A number-keyed excuse — the lazier implementation, since the number is what the refusal
+    quotes — would pass the second cite as well, and that is the exact shape this family of nodes
+    exists to refuse: the error behind this rail was arithmetic on a line number, and an exemption
+    that travelled with the number would vouch for the next such sum.
+    """
+    repo, base = _pointer_fixture(tmp_path, monkeypatch)
+    _fixture_exemptions(monkeypatch,
+                        {_FIXTURE_OTHER_MODULE: f"{_OTHER_TREE_KIND} {_FIXTURE_OTHER_WHY}"})
+    _fixture_add_cites(repo, [("the excused module", _FIXTURE_OTHER_MODULE, _FIXTURE_OTHER_LINE),
+                              ("the same number elsewhere", _FIXTURE_UNTABLED,
+                               _FIXTURE_OTHER_LINE)])
+    _pointer_fixture_commit(repo, "cites two unseen modules at the same line number")
+    _fixture_diff_is_read(base)
+    seen = _fixture_cites(base)
+    assert seen.count((_FIXTURE_UNTABLED, _FIXTURE_OTHER_LINE)) == 1, (
+        f"both cites are not at the shared number, so the pair is not the shape: {seen}")
+    with pytest.raises(AssertionError) as got:
+        test_every_line_pointer_a_diff_authors_resolves_and_names_its_construct()
+    report = str(got.value)
+    assert f"{_FIXTURE_UNTABLED}:{_FIXTURE_OTHER_LINE}, which names no file in the tree" \
+        in report, f"the unexcused module's cite was not refused: {report}"
+    assert _FIXTURE_OTHER_MODULE not in report, (
+        f"one module's exemption excused another module's line: {report}")
+
+
+def test_the_pointer_rail_reads_the_citation_rail_s_real_table():
+    """The seam between the two rails, with no fixture in the way.
+
+    Every witness above holds a synthetic table, which proves the rule but not the wiring: a
+    pointer rail reading a private dict of its own would pass all four and still leave #5313
+    clause 2 unauthored, which is the false green the item exists to prevent. So this node asks
+    the corpus the question. The module the refused round was refused for citing is excused by the
+    real table today under its bare-path key — that entry is exactly why the two re-typed spans
+    needed keys of their own in the citation sweep, and why this rail had to change first. The two
+    corpus keys that carry a line anchor reach the excuse under the anchorless spelling the pointer
+    sweep uses, which is the only proof anywhere that the anchor stripping runs on real data. The
+    three anchored keys exempted as `historical:` — the two invented worked examples and the moved
+    memory module — reach it under no spelling. And the load-bearing direction: every target the
+    excuse covers is a file this tree genuinely lacks, because a target that IS here is graded by
+    the mechanical rules and needs no excuse, so an other-tree exemption that outlived its file's
+    arrival would be quietly shrinking the sweep, and no other node watches for that.
+    """
+    targets = _other_tree_targets()
+    assert targets, (
+        "the citation table contributed no other-tree target at all: the excuse is reading "
+        "nothing, and every green above would still pass")
+    assert "api/backends/optimized_backend.py" in targets, (
+        "the module #5313 clause 2 re-types its two spans against is not excused, so that clause "
+        "is still unauthorable")
+    assert {"entrypoints/chat_utils.py", "starlette/middleware/cors.py"} <= targets, (
+        "the two other-tree keys that carry a line anchor no longer reach the excuse, so the "
+        f"anchor stripping is broken: {sorted(targets)[:6]}")
+    assert not ({"app/x.py", "scripts/a.py", "agent_mcp/memory_ops.py"} & targets), (
+        "a key exempted as historical reached the pointer excuse, which is clause 3 failing on "
+        "the corpus rather than on a fixture")
+    present = sorted(t for t in targets if (ROOT / t).is_file())
+    assert not present, (
+        f"{present} is exempted as living in another tree but is a file under this root, so the "
+        "excuse is skipping grading on a file the rules can read — delete the exemption, do not "
+        "narrow the rail")
 
 
 def _merged_fixture(tmp_path: Path, monkeypatch, *, py_on_top: int,
