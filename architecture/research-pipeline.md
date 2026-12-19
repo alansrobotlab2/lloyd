@@ -221,15 +221,24 @@ alerts only on a loss whose path never reached a commit — the class the 6 h ar
 name but can never bracket, because a never-committed note's measured exposure runs
 from 2 min 50 s to 1 h 34 min. Its loss record carries the bracket, the vault HEAD
 sampled at each end and the state of the `agent-obsidian-sync` program, and names no
-culprit. What is still missing beside all three arms — filed as #5310 — is any witness
-to the arms' own read failing: `_check_research_artifacts` and
-`_check_research_untracked` each stamp their cadence watermark *before* they read and
-swallow a raised read into a log line, so a window in which nothing was read advances
-`scanned_at` / `sampled_at` anyway, and those two names are read nowhere else in the
-tree to be aged against their own cadence. The consequence is today's payload read
-backwards: `missing_artifacts: {count: 0}` and `undurable_notes: {count: 0}` are what
-`python -m app.research_store stats` printed on 2026-12-19, and they are also exactly
-what a watch that has not managed a read since the last record would leave behind.
+culprit. Both of those arms used to be able to stop reading and leave no trace of it,
+which #5310 closed: each had stamped its cadence watermark *before* it read — the stamp is
+the retry throttle, so moving it was never the fix — and swallowed a raised read into a
+log line, so a window in which nothing was read advanced `scanned_at` / `sampled_at`
+anyway while those two names were read nowhere else in the tree. What each arm leaves now
+is a second, non-optimistic pair under its own watermark source, written by
+`_research_arm_witness`: `last_read_ok_at` moves only on a read that returned,
+`last_read_failed_at` carries the failed instant, and `blind_alerted_at` is the cooldown of
+the alarm that fires when the clean stamp has aged past `_RESEARCH_BLIND_FACTOR` (2.0)
+times its own cadence — 12 h for the registry arm, 8 min for the probe — while the cadence
+stamp has not. That last condition is the reading that separates a fault from a restart: a
+seat that was simply down ages both stamps the same distance and the arm says nothing. The
+reason it had to be per arm rather than one heartbeat is the payload:
+`missing_artifacts: {count: 0}` and
+`undurable_notes: {count: 0}` are what `python -m app.research_store stats` printed on
+2026-12-19, and an unread store leaves exactly those bytes behind. A watch that has never
+completed a read still has no stamp to age and stays silent, and the fleet-watchdog seat
+itself (`WorkerPool._watch_fleet`) has no witness of its own; both are recorded on #5310.
 
 The other half of #3190 is on the write side, and it is a rule about *where* a
 card may land rather than what is in it. `workers/sources/deep_research.py::note_path_for`

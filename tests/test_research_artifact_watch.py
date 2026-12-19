@@ -1056,3 +1056,302 @@ def test_the_daily_note_line_written_for_a_research_loss_carries_both(monkeypatc
     assert "The bracket, both HEAD shas" not in line, (
         "the note line is no longer truncated at 1000, so the ordering #5250 fixed would "
         "stop being load-bearing without anything saying so")
+
+
+# ── #5310: a witness that each arm READ, not merely RAN ────────────────────────────
+#
+# Both arms stamped their own cadence BEFORE the read — `_RESEARCH_ARTIFACT_SCAN_KEY`
+# and `_RESEARCH_UNTRACKED_SAMPLE_KEY`, each written ahead of its arm's `run_in_executor` —
+# and swallowed the read's failure into a `logger.exception` plus `return None`. The
+# optimistic stamp has to stay optimistic — it is the retry throttle, and moving it past
+# the read makes the 240 s probe re-read every ~30 s tick while the store is already
+# raising — but an optimistic stamp is also the only field that looked like liveness. So
+# an arm whose read raised in every window still advanced its stamp in every window and
+# named none of them, and the payload it watches is the ambiguous kind: `python -m
+# app.research_store stats` printed `missing_artifacts: {count: 0}` and
+# `undurable_notes: {count: 0}` on 2026-12-18 whether the registry had been read and was
+# clean or had never been read at all. Neither watermark source was read outside this
+# module, so there was no staleness reader either, and none could be written against a
+# stamp that advances on a window where nothing was read.
+#
+# The witness added here is `workers/dispatch_watch.py`'s shape — an attempt stamp, a
+# clean stamp written only on a call that returned, and `verdict()` reading the attempt
+# stamp only to tell a fault from a downtime — and it is PER ARM, because a process-level
+# heartbeat cannot separate "the seat is dead"
+# from "the seat runs and the read fails", and those need opposite responses.
+
+#: The witness keys, one set per arm, under that arm's own watermark source. Read from
+#: the module rather than spelled so a rename fails these nodes instead of silently
+#: asserting against a key nothing writes.
+CLEAN_KEY = fw._RESEARCH_CLEAN_READ_KEY
+FAIL_KEY = fw._RESEARCH_FAILED_READ_KEY
+BLIND_ALERT_KEY = fw._RESEARCH_BLIND_ALERT_KEY
+
+
+def _registry_boom():
+    raise research_store.StoreUnavailable("registry unreadable")
+
+
+def _probe_boom():
+    raise OSError("fatal: not a git repository: /home/alansrobotlab/obsidian/.git")
+
+
+class _Arm:
+    """One research watch arm, driven through the arguments it actually takes.
+
+    The two arms inject their read under different keywords (`reader` against
+    `probe_runner`) and are judged on different clocks (6 h against 240 s), so a node that
+    claims to cover both has to address each arm as it is rather than copy the other's
+    call — and each has the other's failure: a registry that will not open, and a vault
+    that will not be listed.
+    """
+
+    def __init__(self, fn, source, attempt_key, cadence, ok_reading, reader_kwarg, boom):
+        self.fn = fn
+        self.source = source
+        self.attempt_key = attempt_key
+        self.cadence = cadence
+        self.ok_reading = ok_reading
+        self.reader_kwarg = reader_kwarg
+        self.boom = boom
+
+    def later(self, when, windows: float) -> dt.datetime:
+        """`when` plus a whole number of THIS arm's cadences (a call that is due)."""
+        return when + dt.timedelta(seconds=self.cadence * windows)
+
+    async def run(self, queue, when, *, failing=False, reading=None):
+        source = (self.boom if failing else
+                  ((lambda: reading) if reading is not None else
+                   (lambda: self.ok_reading)))
+        return await self.fn(queue, now=when, **{self.reader_kwarg: source})
+
+    def stamp(self, queue, key, when) -> None:
+        queue.wm_set(self.source, key, when.isoformat())
+
+    def read(self, queue, key):
+        return queue.wm_get(self.source, key)
+
+
+ARMS = {
+    "artifacts": _Arm(
+        fw._check_research_artifacts, fw._RESEARCH_ARTIFACT_WM_SOURCE,
+        fw._RESEARCH_ARTIFACT_SCAN_KEY, fw._RESEARCH_ARTIFACT_SCAN_SECONDS,
+        {"count": 0, "paths": []}, "reader", _registry_boom),
+    "untracked": _Arm(
+        fw._check_research_untracked, fw._RESEARCH_UNTRACKED_WM_SOURCE,
+        fw._RESEARCH_UNTRACKED_SAMPLE_KEY, fw._RESEARCH_UNTRACKED_SAMPLE_SECONDS,
+        {"at": NOW.isoformat(), "losses": [], "settled": [], "dropped": []},
+        "probe_runner", _probe_boom),
+}
+
+ARM_PARAMS = [pytest.param("artifacts", id="artifacts"),
+              pytest.param("untracked", id="untracked")]
+
+
+@pytest.mark.parametrize("which", ARM_PARAMS)
+async def test_a_failed_read_is_witnessed_and_only_a_clean_read_moves_the_stamp(queue,
+                                                                              sent,
+                                                                              which):
+    """#5310 clauses 1 and 2, executed on both arms.
+
+    The failed window gets its own durable instant, and the clean-read stamp does not
+    move on it — which is the whole witness, since the stamp's age is what a later reader
+    measures. A success writes no failure marker: the marker means "this window raised",
+    not "the arm ran".
+    """
+    arm = ARMS[which]
+    assert await arm.run(queue, NOW) is not None
+    assert arm.read(queue, CLEAN_KEY) == NOW.isoformat(), (
+        "a read that returned did not advance the clean-read stamp")
+    assert arm.read(queue, FAIL_KEY) is None, (
+        "a read that returned wrote a failure marker, so the marker no longer means "
+        "anything a reader can act on")
+
+    failed = arm.later(NOW, 1.05)
+    assert await arm.run(queue, failed, failing=True) is None
+    assert arm.read(queue, FAIL_KEY) == failed.isoformat(), (
+        "the failed window left no durable record of its own — the silence this item is "
+        "about")
+    assert arm.read(queue, CLEAN_KEY) == NOW.isoformat(), (
+        "a failed read advanced the clean-read stamp, so an arm that read nothing now "
+        "looks like an arm that read something")
+
+    back = arm.later(failed, 1.05)
+    assert await arm.run(queue, back) is not None
+    assert arm.read(queue, CLEAN_KEY) == back.isoformat()
+    # The marker is the LAST failed instant, not a currently-blind flag: a recovery does
+    # not erase the fact that the window before it raised.
+    assert arm.read(queue, FAIL_KEY) == failed.isoformat(), (
+        "a completed read cleared the last failure instant, so a reader can no longer "
+        "ask when the arm last went wrong")
+
+
+@pytest.mark.parametrize("which", ARM_PARAMS)
+async def test_an_arm_still_failing_past_two_of_its_own_cadences_posts_and_reposts_only(
+        queue, sent, which):
+    """#5310 clause 3: the blind alarm, its contents, and its 24 h ceiling.
+
+    Two of the arm's OWN cadences, not a duration: the bound has to mean 12 h to the
+    registry arm and 8 min to the probe, which are the two clocks the item names. The
+    first failed window is silent because the arm is not yet two cadences unread.
+    """
+    assert fw._RESEARCH_BLIND_FACTOR == 2.0, (
+        "the contract's bound is two of the arm's own cadences")
+    arm = ARMS[which]
+    assert await arm.run(queue, NOW) is not None
+    assert await arm.run(queue, arm.later(NOW, 1.05), failing=True) is None
+    assert sent == [], (
+        "the arm posted on its first failed window, before it is two cadences unread")
+
+    blind_at = arm.later(NOW, 2.05)
+    assert await arm.run(queue, blind_at, failing=True) is None
+    assert len(sent) == 1, sent
+    msg = sent[0]
+    assert arm.fn.__name__ in msg, f"the alert does not name the arm: {msg}"
+    assert NOW.isoformat() in msg, f"the alert does not carry the last good read: {msg}"
+    assert "at least 2" in msg, f"the alert does not say how long it has been blind: {msg}"
+    assert arm.read(queue, BLIND_ALERT_KEY) == blind_at.isoformat(), (
+        "the alarm's own cooldown instant was not persisted, so a restart would re-post")
+
+    # Once per 24 h, not once per window: for the probe that is the difference between
+    # one line a day and 216.
+    for k in (3.05, 3.5):
+        assert await arm.run(queue, arm.later(NOW, k), failing=True) is None
+    assert len(sent) == 1, (
+        f"a blind arm posted {len(sent)} times while its cooldown was still open")
+
+
+@pytest.mark.parametrize("which", ARM_PARAMS)
+async def test_a_blind_arm_re_posts_once_the_cooldown_is_spent(queue, sent, which):
+    """#5310 clause 3, second half: the cooldown expires, it does not latch.
+
+    The stamps are seeded rather than walked. The re-post is 24 h out and the probe's beat
+    is 240 s, so walking the fleet there is 362 calls to assert one line of arithmetic —
+    and every one of them would go through the cadence gate rather than testing the
+    cooldown, which is the thing under test.
+    """
+    arm = ARMS[which]
+    aged = 2.5 * arm.cadence
+
+    def seed(when, *, alert_ago=None):
+        arm.stamp(queue, CLEAN_KEY, when - dt.timedelta(seconds=aged))
+        arm.stamp(queue, arm.attempt_key,
+                  when - dt.timedelta(seconds=arm.cadence * 1.1))
+        if alert_ago is not None:
+            arm.stamp(queue, BLIND_ALERT_KEY, when - dt.timedelta(seconds=alert_ago))
+
+    # Never posted: the alarm goes out.
+    t1 = NOW
+    seed(t1)
+    assert await arm.run(queue, t1, failing=True) is None
+    assert len(sent) == 1, sent
+
+    # Posted an hour ago: suppressed, and the suppression does not consume the condition.
+    t2 = NOW + dt.timedelta(hours=1)
+    seed(t2, alert_ago=3600)
+    assert await arm.run(queue, t2, failing=True) is None
+    assert len(sent) == 1, (
+        f"a blind arm posted twice in an hour: {len(sent)} posts")
+
+    # The instant the alarm last went out is what ages, so 25 h on it is a fresh post.
+    t3 = NOW + dt.timedelta(hours=2)
+    seed(t3, alert_ago=25 * 3600)
+    assert await arm.run(queue, t3, failing=True) is None
+    assert len(sent) == 2, (
+        "a month-long blindness gets one post for the month, which is the silence this "
+        f"item filed: {len(sent)} posts")
+
+
+@pytest.mark.parametrize("which", ARM_PARAMS)
+async def test_an_arm_that_was_not_run_at_all_announces_nothing(queue, sent, which):
+    """#5310 clause 4: a restart is not a blind watch.
+
+    Both stamps aged the same distance is the shape of a seat that was down (or a step that
+    was never scheduled), and the alarm must not fire on it: an alert that goes out on
+    every restart is an alert that gets skipped on the one restart that mattered. The
+    failed read this call makes is still recorded, so the silence is the verdict's, not an
+    abandoned witness.
+    """
+    arm = ARMS[which]
+    down = NOW - dt.timedelta(days=3)
+    arm.stamp(queue, CLEAN_KEY, down)
+    arm.stamp(queue, arm.attempt_key, down)
+
+    assert await arm.run(queue, NOW, failing=True) is None
+    assert sent == [], (
+        f"a seat that had been down for three days was reported as a blind watch: {sent}")
+    assert arm.read(queue, FAIL_KEY) == NOW.isoformat(), (
+        "the silence was implemented by skipping the witness, so the failed window that "
+        "did happen is unrecorded again")
+
+
+async def test_a_failed_read_still_returns_none_and_leaves_the_last_good_record(queue,
+                                                                              sent):
+    """#5310 clause 5: the witness is additive and the old failure contract stands.
+
+    `test_the_cadence_holds_and_an_unreadable_registry_records_nothing` already pins this
+    for the cadence and the record; the node here is the same contract re-pinned against
+    the keys this change adds, so the change is graded on it rather than on its
+    predecessor: a raised read still returns None, and the last good `missing_artifacts`
+    record still holds the reading it was given rather than the zero a failed read would
+    have written.
+    """
+    arm = ARMS["artifacts"]
+    good = {"count": 1, "paths": ["/nonexistent/research/keep.md"]}
+    assert await arm.run(queue, NOW, reading=good) is not None
+    assert _record(queue)["paths"] == ["/nonexistent/research/keep.md"], _record(queue)
+
+    assert await arm.run(queue, arm.later(NOW, 1.4), failing=True) is None
+    rec = _record(queue)
+    assert rec["count"] == 1 and rec["paths"] == ["/nonexistent/research/keep.md"], (
+        f"a failed read rewrote the diff baseline: {rec}")
+    assert arm.read(queue, CLEAN_KEY) == NOW.isoformat(), (
+        "the record was preserved but the clean-read stamp moved, which is the "
+        "distinction the witness exists to keep")
+    assert sent == []
+
+
+def test_the_blind_alert_is_actionable_inside_the_slice_the_daily_note_keeps():
+    """#5310 clause 3's deliverable, on the surface that is actually read.
+
+    A person never reads this alert in a terminal: `discord.home_channel` is null with an
+    empty token by Alan's standing ruling, so `discord_alert` takes its drop branch and
+    `_survive_the_dropped_alert` writes `message[:1000]` onto today's daily note
+    in `_survive_the_dropped_alert`). So the arm's name, its last completed read, how long
+    it has been blind, the per-arm action and the log line to grep have to all sit above
+    the cut. The body is longer than the cut (1174 chars on the registry arm's own strings,
+    measured here), so the cut is real and the ordering it cuts by is what is being pinned:
+    #5250 is the incident in which an alert that worked put its command at 1182 and the
+    human's copy never saw it.
+    """
+    # The action string is the module's own, not a short stand-in, because this node's
+    # subject IS length: a paraphrased action makes the body shorter than the one that
+    # ships and the assertions below pass on a message nobody will ever read.
+    msg = fw._research_blind_message(
+        arm="_check_research_artifacts", source=fw._RESEARCH_ARTIFACT_WM_SOURCE,
+        cadence_seconds=fw._RESEARCH_ARTIFACT_SCAN_SECONDS,
+        fail_log=fw._RESEARCH_ARTIFACT_FAIL_LOG,
+        clean=NOW, now=NOW + dt.timedelta(hours=13), unread=2,
+        action=fw._RESEARCH_ARTIFACT_BLIND_ACTION)
+    folded = msg[:DAILY_NOTE_FOLD_CHARS]
+    assert len(msg) > DAILY_NOTE_FOLD_CHARS, (
+        f"the body is {len(msg)} chars, so the fold no longer cuts anything and this node "
+        "has stopped bounding where the reader's copy ends")
+    assert "_check_research_artifacts" in folded, msg[:DAILY_NOTE_FOLD_CHARS]
+    assert NOW.isoformat() in folded, folded[-120:]
+    assert "at least 2" in folded, folded[-120:]
+    assert fw._RESEARCH_ARTIFACT_FAIL_LOG in folded, folded[-120:]
+    assert "python -m app.research_store stats" in folded, folded[-120:]
+    # What the cut takes is the ordering question, and it is the part that survives this
+    # body being lengthened: the watermark keys and the retry-throttle note come after the
+    # log line, so when the fold bites it drops the database pointer and keeps the four
+    # facts a person acts on. Measured on the shipped strings (1174 chars) the keys are at
+    # 837 and the throttle note at 1054, so the cut lands inside the keys paragraph today.
+    assert fw._RESEARCH_CLEAN_READ_KEY in msg, msg
+    assert msg.index(fw._RESEARCH_CLEAN_READ_KEY) > msg.index(
+        fw._RESEARCH_ARTIFACT_FAIL_LOG), (
+        "the keys paragraph moved above the log line, so the next lengthening cuts an "
+        "actionable fact instead of a pointer")
+    assert "retry throttle" not in folded, (
+        "the tail moved up past the fold, which means something above it grew and one of "
+        "the five assertions above has stopped meaning anything")

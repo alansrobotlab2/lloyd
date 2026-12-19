@@ -36,7 +36,12 @@ Nine steps live here, and none of them is about enqueuing:
   copy). It records both every run and alerts whenever EITHER arm names a path or a row id
   the last record did not — one rule over both arms, whatever either count did, so a note
   restored and another lost inside one window holds the count level while a note still goes
-  missing, and three rows newly unsnapshotted are a fire at a level missing count;
+  missing, and three rows newly unsnapshotted are a fire at a level missing count. It also
+  carries its own witness since #5310 (`_research_arm_witness`): a read that returns moves
+  a clean-read stamp, a read that raises records the failed instant instead, and an arm
+  still asking twice its cadence after its last completed read posts — so this bullet's
+  "records both every run" is a claim a later reader can check rather than one the stamp
+  asserted;
 - the untracked-research-note probe (#4865), `_check_research_untracked`, on its own
   4 min cadence and NOT behind the 6 h gate above, because the exposure it brackets — a
   note written, never committed, then deleted — was measured at 2 min 50 s to 1 h 34 min.
@@ -2916,6 +2921,219 @@ def _research_artifact_message(previous: dict, current: dict,
     return "Research registry: " + "\n\n".join(sections)
 
 
+# ── #5310: a witness that each research arm actually READ, not merely RAN ──────────
+#
+# Both research arms — `_check_research_artifacts` below and `_check_research_untracked`
+# further below — stamped their own cadence BEFORE the read and swallowed the read's
+# failure into a `logger.exception` plus `return None`. The optimistic stamp has to stay
+# optimistic: it is the retry throttle, and moving it past the read would make the 240 s
+# probe re-sample every ~30 s tick while the vault is already raising, which trades a
+# silent watch for a second fault. But an optimistic stamp is also the only field that
+# looked like liveness, so an arm whose read raised in every window kept advancing its
+# stamp in every window and named none of them, and nothing outside this module read those
+# two watermark sources at all.
+#
+# The cost is not the missing log line — no alarm on this box turns an ERROR line into a
+# notification. It is that the payload these arms watch is the ambiguous kind:
+# `python -m app.research_store stats` answers `missing_artifacts: {count: 0}` and
+# `undurable_notes: {count: 0}` (measured 2026-12-18), and a zero that was measured and a
+# zero that never was are the same bytes to every later reader. A staleness reader could
+# not be written against the optimistic stamp either: aging `scanned_at` past twice the
+# cadence fires on a healthy watch that stamped a second ago and stays silent for the arm
+# that has raised out of `ResearchStore.stats()` for a month.
+#
+# The shape is `workers/dispatch_watch.py`'s, which has held this problem since #3061: two
+# stamps, `ATTEMPT_WM_KEY` and `OK_WM_KEY`, the clean one written only by
+# `_last_enqueue_check` after a pool call that came back, aged in `status()` against the
+# source's own `interval_s`, and `verdict()` consulting the attempt stamp for one purpose
+# only — to tell a fault from a downtime. Per arm rather than one process heartbeat,
+# because "the seat is dead" and "the seat runs and the read fails" are indistinguishable
+# to a heartbeat and need opposite responses. `_check_engine_build` is the in-seat
+# precedent for the other half: it records its UNKNOWN verdict rather than recording
+# nothing (`_ENGINE_BUILD_STATE_KEY`).
+#
+# What this still does NOT cover, stated so the next reader does not have to re-derive it:
+# an arm that has never completed a read has no clean stamp to age, so it reads
+# `unmeasured` and stays silent. That is the conservative side — no alarm without a
+# measured last good read to measure FROM — and it is recorded as a finding on #5310
+# alongside the sibling gap that a dead `_watch_fleet` seat has no witness at all.
+
+#: The witness keys: the arm's last completed read, its last failed one, and the blind
+#: alarm's cooldown. One set per arm, under that arm's OWN watermark source, for the
+#: reason `_ENGINE_BUILD_WM_SOURCE` gives. NEW keys on purpose:
+#: `_RESEARCH_ARTIFACT_RECORD_KEY` is the baseline the next window diffs itself against,
+#: and writing a witness over it would corrupt the very record #4743 and #4971 built the
+#: loss alarm on (and `tests/test_research_artifact_watch.py` pins that a failed read
+#: leaves it alone).
+_RESEARCH_CLEAN_READ_KEY = "last_read_ok_at"
+_RESEARCH_FAILED_READ_KEY = "last_read_failed_at"
+_RESEARCH_BLIND_ALERT_KEY = "blind_alerted_at"
+
+#: A clean stamp older than this many of the arm's OWN cadences, with its attempt stamp
+#: younger than the same multiple, is the arm failing while it runs. Two, not
+#: `dispatch_watch.STALL_FACTOR`'s three, because two is the bound the item states — and
+#: it is the arm's own clock either way: 12 h to the registry arm, 8 min to the probe,
+#: which is the only way one constant can be right on both.
+_RESEARCH_BLIND_FACTOR = 2.0
+
+#: How often a still-blind arm re-posts. The condition persists until someone fixes the
+#: read, and a 240 s beat that posted every beat would post 216 times a day; an alarm that
+#: gets skipped is worse than a late one. Same 24 h the engine-build drift alarm uses
+#: (`_ENGINE_BUILD_ALERT_INTERVAL_SECONDS`).
+_RESEARCH_BLIND_ALERT_INTERVAL_SECONDS = 24 * 3600
+
+#: The two lines the arms log on a failed read, hoisted to constants because the alarm
+#: names them: a reader who is told which line to grep must be given the line the code
+#: actually writes, not a paraphrase of it that outlives the code by a rename.
+_RESEARCH_ARTIFACT_FAIL_LOG = "research-artifact watch: the registry could not be read"
+_RESEARCH_UNTRACKED_FAIL_LOG = "research-untracked probe: the vault could not be sampled"
+
+#: The per-arm action, in the one paragraph of the alarm that differs between them.
+_RESEARCH_ARTIFACT_BLIND_ACTION = (
+    "Run `python -m app.research_store stats` by hand and read what it raises: the "
+    "registry is the fault, and until it is not, neither note-loss alarm can work.")
+_RESEARCH_UNTRACKED_BLIND_ACTION = (
+    "The read is `git` against the vault plus a `supervisorctl status`; a working tree "
+    "that will not be listed or a supervisor that will not answer stops the bracket this "
+    "probe exists to write, so check the vault itself before anything else.")
+
+
+def _rw_stamp_get(queue: WorkQueue, source: str, key: str):
+    """One witness stamp as an instant: None if absent, unreadable or unparseable.
+
+    Loud about the read failure, like `_eb_wm_get`. The two callers read that None
+    differently and both readings are the side that cannot lose an alarm quietly: the blind
+    verdict treats it as "cannot judge" and says nothing, the alert cooldown treats it as
+    "never posted" and re-posts an alarm that is still true. Neither invents an instant.
+    """
+    try:
+        return _parse_iso_safe(queue.wm_get(source, key))
+    except Exception:
+        logger.exception("research watch: watermark %s unreadable under %s", key, source)
+        return None
+
+
+def _rw_stamp_set(queue: WorkQueue, source: str, key: str, value: str) -> None:
+    """Write one witness stamp; an unpersisted stamp is logged and the alarm still goes."""
+    try:
+        queue.wm_set(source, key, value)
+    except Exception:
+        logger.exception("research watch: watermark %s not persisted under %s",
+                         key, source)
+
+
+def _cadence_words(seconds: float) -> str:
+    """A cadence in the unit its arm is spoken in: `6 h`, `4 min`, else the raw seconds."""
+    if seconds % 3600 == 0:
+        return f"{int(seconds // 3600)} h"
+    if seconds % 60 == 0:
+        return f"{int(seconds // 60)} min"
+    return f"{int(seconds)} s"
+
+
+def _age_words(seconds: float) -> str:
+    """An age as hours and minutes, floored — the same reading for both arms' clocks."""
+    minutes = int(seconds // 60)
+    if minutes < 60:
+        return f"{minutes} min"
+    return f"{minutes // 60} h {minutes % 60} min"
+
+
+def _research_blind_message(*, arm: str, source: str, cadence_seconds: float,
+                            fail_log: str, clean, now, unread: int, action: str) -> str:
+    """The blind-watch alarm: which arm stopped, when it last worked, and where the cause is.
+
+    Ordered for the only reader this box has. `discord.home_channel` is null with an empty
+    token by Alan's standing ruling, so an alert reaches a person solely as
+    `message[:1000]` of a daily-note line in `_survive_the_dropped_alert`, which is why the
+    arm's name, its last completed read, the window count and the exact log line to grep sit
+    above that cut while the watermark keys — for whoever is already in the database — sit
+    below it. `tests/test_research_artifact_watch.py` asserts on the slice, not the whole
+    string, for the same reason #5250 does.
+
+    The window count is DERIVED, not counted: `unread` is the elapsed span divided by the
+    arm's cadence, so the sentence is "at least N windows with no completed read" — true by
+    construction, since no read completed after `clean` — and not "N failed reads", which
+    two stamps cannot establish. No counter key is added to make the stronger claim
+    exact because the two stamps the verdict already reads are what makes it cheap.
+
+    No restore command is printed, unlike the two loss alarms around it: this is not a note
+    that is gone, it is the watch that would have said so, and `research_store recover` is
+    both the wrong route and — since #5197 — one that refuses the unattended reader who may
+    well be the one holding this text.
+    """
+    return (
+        f"Research watch blind: `{arm}` has not completed a read since "
+        f"{clean.isoformat()} — {_age_words((now - clean).total_seconds())} — so at "
+        f"least {unread} of its own {_cadence_words(cadence_seconds)} windows have gone "
+        "by with no completed read.\n\n"
+        "Every alarm this arm exists to post has produced nothing across that span, and "
+        "what it watches still prints the two zeros that read as good news: an unread "
+        "store and a clean one are the same bytes, so the watch is the thing to fix "
+        f"rather than the payload. {action} The cause is not lost — the seat logs "
+        f"`{fail_log}` with the traceback on every window it fails.\n\n"
+        f"The witness is durable queue state under source `{source}`: "
+        f"`{_RESEARCH_CLEAN_READ_KEY}` is the last completed read, "
+        f"`{_RESEARCH_FAILED_READ_KEY}` the last failed one, and "
+        f"`{_RESEARCH_BLIND_ALERT_KEY}` this alarm's own 24 h cooldown. The cadence stamp "
+        "is still written before the read, on purpose: it is the retry throttle, and a "
+        "watch that re-reads every tick while its store is raising is a second fault "
+        "rather than a witness.")
+
+
+async def _research_arm_witness(queue: WorkQueue, *, arm: str, source: str,
+                                attempt_key: str, cadence_seconds: float,
+                                fail_log: str, action: str, now) -> dict:
+    """Judge one research arm from its two stamps, and post if it has gone blind.
+
+    Called by each arm AFTER its cadence gate and BEFORE it stamps this window's attempt,
+    which is the ordering that makes the two verdicts mean what they say: at that moment
+    the attempt stamp still holds the PREVIOUS window's ask, so a seat that is running
+    shows one cadence of age and a seat that was down for three days shows three days of
+    it. Stamping first would make every arm look as though it had just been asked, and a
+    restart would read as a blind watch — the false positive this item's fourth clause
+    exists to forbid, and the reason `dispatch_watch.verdict` is documented the same way.
+
+    Four verdicts, every one returned by some path. `ok`: the clean stamp is inside twice
+    the cadence. `blind`: it is past, the attempt stamp is not, and the arm is asking
+    without getting an answer — the alarm. `downtime`: both are past, so nothing was asked
+    and there is nothing to report. `unmeasured`: a stamp is missing or will not parse, and
+    "cannot judge" is never written as either a clean bill or a fault.
+
+    The cooldown instant is recorded BEFORE the alert is dispatched (#1704's ordering, via
+    `_record_alert_instant`): a post that reached no person still spends the cooldown
+    rather than handing the next process a fresh window.
+    """
+    clean = _rw_stamp_get(queue, source, _RESEARCH_CLEAN_READ_KEY)
+    attempt = _rw_stamp_get(queue, source, attempt_key)
+    window = cadence_seconds * _RESEARCH_BLIND_FACTOR
+    base: dict = {"arm": arm, "clean_read_at": clean.isoformat() if clean else None,
+                  "alerted": False}
+    if clean is None or attempt is None:
+        return {**base, "verdict": "unmeasured", "unread_windows": None}
+
+    clean_age = (now - clean).total_seconds()
+    attempt_age = (now - attempt).total_seconds()
+    if clean_age < window:
+        return {**base, "verdict": "ok", "unread_windows": None}
+    if attempt_age >= window:
+        # Nothing has asked either, so the missing clean return is not a fault at all.
+        return {**base, "verdict": "downtime", "unread_windows": None}
+
+    unread = int(clean_age // cadence_seconds)
+    last_alert = _rw_stamp_get(queue, source, _RESEARCH_BLIND_ALERT_KEY)
+    if (last_alert is not None
+            and (now - last_alert).total_seconds()
+            < _RESEARCH_BLIND_ALERT_INTERVAL_SECONDS):
+        return {**base, "verdict": "blind", "unread_windows": unread, "suppressed": True}
+
+    _rw_stamp_set(queue, source, _RESEARCH_BLIND_ALERT_KEY, now.isoformat())
+    await _alert(_research_blind_message(
+        arm=arm, source=source, cadence_seconds=cadence_seconds, fail_log=fail_log,
+        clean=clean, now=now, unread=unread, action=action))
+    return {**base, "verdict": "blind", "unread_windows": unread, "alerted": True}
+
+
 async def _check_research_artifacts(queue: WorkQueue, *, now=None,
                                     reader=None) -> dict | None:
     """Read both absence arms on their cadence; alert when either gained something new.
@@ -2929,6 +3147,13 @@ async def _check_research_artifacts(queue: WorkQueue, *, now=None,
     baseline: it records what it saw and alerts nothing — and since #4971 that rule is
     per arm, so the first run to read an arm the record never named baselines THAT arm
     while still diffing the one it has always held.
+
+    Whatever the read does, the run leaves a witness (#5310): the cadence gate's stamp
+    stays optimistic because it is the retry throttle, and beside it a clean-read stamp
+    moves only on a read that returned while a read that raised records its own instant.
+    That pair is what `_research_arm_witness` judges, so an arm that has been failing for a
+    month says so on the daily note instead of printing the same silence as a clean
+    registry.
     """
     import json
 
@@ -2943,6 +3168,14 @@ async def _check_research_artifacts(queue: WorkQueue, *, now=None,
         last = None
     if last is not None and (now - last).total_seconds() < _RESEARCH_ARTIFACT_SCAN_SECONDS:
         return None
+    # Before this window's attempt stamp, for the reason in `_research_arm_witness`: the
+    # verdict needs the PREVIOUS ask's age to tell a blind arm from a seat that was down.
+    await _research_arm_witness(
+        queue, arm="_check_research_artifacts", source=_RESEARCH_ARTIFACT_WM_SOURCE,
+        attempt_key=_RESEARCH_ARTIFACT_SCAN_KEY,
+        cadence_seconds=_RESEARCH_ARTIFACT_SCAN_SECONDS,
+        fail_log=_RESEARCH_ARTIFACT_FAIL_LOG,
+        action=_RESEARCH_ARTIFACT_BLIND_ACTION, now=now)
     try:
         queue.wm_set(_RESEARCH_ARTIFACT_WM_SOURCE, _RESEARCH_ARTIFACT_SCAN_KEY,
                      now.isoformat())
@@ -2953,8 +3186,15 @@ async def _check_research_artifacts(queue: WorkQueue, *, now=None,
     try:
         current = await loop.run_in_executor(None, reader or _research_missing_artifacts)
     except Exception:
-        logger.exception("research-artifact watch: the registry could not be read")
+        logger.exception(_RESEARCH_ARTIFACT_FAIL_LOG)
+        # The failed instant, durably, and no record: the last good `missing_artifacts`
+        # reading stays the baseline, and the clean-read stamp stays put so its age says how
+        # long the arm has been blind (#5310).
+        _rw_stamp_set(queue, _RESEARCH_ARTIFACT_WM_SOURCE, _RESEARCH_FAILED_READ_KEY,
+                      now.isoformat())
         return None
+    _rw_stamp_set(queue, _RESEARCH_ARTIFACT_WM_SOURCE, _RESEARCH_CLEAN_READ_KEY,
+                  now.isoformat())
 
     # Both arms named, whatever this reader returned: the record is what the next window
     # diffs itself against, and an arm the record omits has no previous value at all, so it
@@ -3199,9 +3439,14 @@ async def _check_research_untracked(queue: WorkQueue, *, now=None,
     `_RESEARCH_ARTIFACT_SCAN_SECONDS`: the 6 h arm above can be mid-skip while this one
     samples, and that is the point of it. Returns the probe's own record with `alerted`
     added when the beat ran, and None when the beat is not due or the vault could not be
-    sampled — a beat that cannot read the vault records nothing, exactly like the arm
+    sampled — a beat that cannot read the vault records no zero, exactly like the arm
     above, because a zero written over a failed read is how a watch starts reporting a
-    clean vault it never looked at.
+    clean vault it never looked at. What it does record on that beat, since #5310, is the
+    failed instant itself: the sentence above was always the intent and had no reader, so
+    an arm that raised out of the probe in every window advanced its cadence stamp in every
+    window and named none of them. A clean-read stamp that only a returned sample advances
+    is the reader — `_research_arm_witness` ages it past two of this probe's 4 min beats
+    and posts, which is 8 min: this arm's beat is short enough that the alarm can be, too.
 
     The alert fires only for a `never_tracked` loss. A path with commit history is a
     `git log` question with an answer already in the vault's history, and the registry
@@ -3221,6 +3466,13 @@ async def _check_research_untracked(queue: WorkQueue, *, now=None,
     if (last is not None
             and (now - last).total_seconds() < _RESEARCH_UNTRACKED_SAMPLE_SECONDS):
         return None
+    # Before this window's attempt stamp: see `_research_arm_witness`.
+    await _research_arm_witness(
+        queue, arm="_check_research_untracked", source=_RESEARCH_UNTRACKED_WM_SOURCE,
+        attempt_key=_RESEARCH_UNTRACKED_SAMPLE_KEY,
+        cadence_seconds=_RESEARCH_UNTRACKED_SAMPLE_SECONDS,
+        fail_log=_RESEARCH_UNTRACKED_FAIL_LOG,
+        action=_RESEARCH_UNTRACKED_BLIND_ACTION, now=now)
     try:
         queue.wm_set(_RESEARCH_UNTRACKED_WM_SOURCE, _RESEARCH_UNTRACKED_SAMPLE_KEY,
                      now.isoformat())
@@ -3232,8 +3484,14 @@ async def _check_research_untracked(queue: WorkQueue, *, now=None,
         sample = await loop.run_in_executor(None, probe_runner
                                             or _research_untracked_probe)
     except Exception:
-        logger.exception("research-untracked probe: the vault could not be sampled")
+        logger.exception(_RESEARCH_UNTRACKED_FAIL_LOG)
+        # The failed instant, durably; `sampled_at` says a sample was ASKED and this is
+        # what says none was taken (#5310).
+        _rw_stamp_set(queue, _RESEARCH_UNTRACKED_WM_SOURCE, _RESEARCH_FAILED_READ_KEY,
+                      now.isoformat())
         return None
+    _rw_stamp_set(queue, _RESEARCH_UNTRACKED_WM_SOURCE, _RESEARCH_CLEAN_READ_KEY,
+                  now.isoformat())
 
     losses = [l for l in (sample.get("losses") or []) if isinstance(l, dict)]
     never_tracked = [l for l in losses if l.get("tracked") == NEVER_TRACKED]
