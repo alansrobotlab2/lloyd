@@ -3,7 +3,7 @@ segment: architecture
 tags: [architecture, lloyd, memory]
 type: reference
 status: implemented
-date: 2026-11-19
+date: 2026-12-19
 ---
 
 # Memory: the `improve` loop and the memory tool surface
@@ -163,9 +163,11 @@ against, `~/lloyd-data/_pipeline/improvement/20261111-220008-dryrun.json`
 `facts_total 6056` (0.58%), `facts_excluded 6021`, seven `categories_skipped`,
 `actions []`, and **neither `corrections_category` nor `scan_scope_fallback` present
 at all** — a row that names neither what it compared nor why it did not. So a
-corrections row now satisfies `corrections_category or scan_scope_fallback`: one or
-the other is always named, and an entity scanned whole names neither because it
-needed neither.
+corrections row now satisfies `corrections_category or corrections_filter or
+scan_scope_fallback` — #4679, below, made it a three-way disjunction when it added the
+widening, whose row names the keywords it sliced by and no category — and one of the
+three is always named, while an entity scanned whole names none because it needed
+none.
 
 When the named category is over the bound, `_keywords_from_evidence` takes the
 correction's discriminating words and `_keyword_slice` keeps that category's facts
@@ -178,7 +180,7 @@ inside, not its subject — every row in the file carries them, so keeping the e
 name would select the whole over-bound category and let the cap, not the correction,
 decide what got compared. What survives goes on the row as `corrections_filter`:
 `keywords:mqtt,broker`, with `;bounded_at_50_of_56` appended when the cap cut, because
-a row reading `event, 50 facts` is a claim about 50 of 57 matching facts in a
+a row reading `event, 50 facts` is a claim about 50 of 56 matching facts in a
 6,056-fact hub. A narrowing that matches no fact at all is `scan_scope_fallback:
 corrections_keywords_matched_no_facts:<c>` and never an empty slice reported as a
 scan — `checked: 0` beside a clean 0 is the #3007 error arriving through the new
@@ -350,8 +352,9 @@ fact tree and `kg.sqlite` via `LLOYD_FACTS_ROOT`/`LLOYD_KG_DB`; the live store
 was never opened (the record's `isolated`, `facts_root` and `kg_db` say which
 copies a score came from). There *was* a knob trap here, and it is closed at the
 source rather than by remembering: `run_eval()`'s signature defaults
-(`eval/run_eval.py`) are now the same `RECALL_*` constants its argparse
-defaults use (`:787`, `:2282`), imported at `:41-49` — #498 (`0a7c239e`,
+(`eval/run_eval.py:793`) are now the same `RECALL_*` constants its argparse
+defaults use (`build_parser` at `eval/run_eval.py:2633`), imported from
+`agent_mcp.vault` at the head of that file — #498 (`0a7c239e`,
 2026-09-14) deleted the restated literals, one of which, `rerank_alpha=0.5`
 against production's 0.3, is what made this section's first version measure a
 configuration nothing served. The knobs are still passed explicitly, so the
@@ -379,9 +382,9 @@ mechanism never existed post-#1000 and the claim is retired here.
 
 What genuinely did redefine this metric between one record and the next is what the
 record now carries instead: `fact_entity_recall_detail.run_config` is
-`eval/run_eval.py::build_run_config`'s own output — the same 16 keys the nightly
+`eval/run_eval.py::build_run_config`'s own output — the same keys the nightly
 baseline stamps, `seed_top_k` and `semantic_seeding` among them — because
-`RECALL_SEED_TOP_K` 5→10 (2026-09-11) and semantic seeding #1486 (`dbfde750`,
+`RECALL_SEED_TOP_K` 5→10 (`c6be048c`, 2026-09-19) and semantic seeding #1486 (`dbfde750`,
 2026-09-25) both changed what the score means while its shape did not (#3009).
 
 | pass | facts expired | active facts | `fact_entity_recall` |
@@ -463,9 +466,8 @@ expired 8 more — 18 of those 30 refused outright as god-nodes — including
 feature". Two findings say the criterion is mis-aimed rather than the code dead:
 
 1. **The metric is pool-composition-bound.** `_rank` (`agent_mcp/vault.py:3487`,
-   nested in `_vault_recall_base` at `:3050`, over the pool `_collect` builds at
-   `:3286` — all three re-pointed 2026-11-19; `_rank`'s own number was still true and
-   the other two were some 350 lines out) caps the returned fact list
+   nested in `_vault_recall_base` at `agent_mcp/vault.py:3213`, over the pool
+   `_collect` at `agent_mcp/vault.py:3449` builds) caps the returned fact list
    at 10 (`FACT_RANK_CAP_SEED` at `agent_mcp/retrieval.py:119`; graph-expanded neighbours get their own
    `FACT_RANK_CAP_GRAPH=5`, `:120`, on the leg production does not run while
    `RECALL_EXPAND_GRAPH` is False) across *all* seed entities — the only per-entity
@@ -608,3 +610,36 @@ a day before its code half).
   `36 of 1,028 facts` / `3.5%` is a corpus measurement pinned as a literal needle by a
   node that never re-counts the store — it rots green, and correcting it from here would
   mean editing a #3007 acceptance clause, which is why this pass left §2's figure alone).
+
+- 2026-12-19 — **stale**. The loop is the one described and was re-verified against
+  `6e90a589`, not against this page: `_detect_contradictions_sync` and `_reindex_files`
+  still at the two `agent_mcp/facts.py` lines §2 names, the three `FACT_*` bounds still
+  50/10/5 in `agent_mcp/retrieval.py`, `RECALL_EXPAND_GRAPH = False` at
+  `agent_mcp/vault.py:606`, `REQUIRE_OPPOSING_TERMS` on with `MAX_ACTIONS_PER_ENTITY = 5`
+  and `MAX_ACTIONS_PER_RUN = 25` split as §2 says, the 2/3/4 exit ladder (4 =
+  `BLAST_RADIUS_EXIT`) with its sentinel, `apply_action`'s two scopes and both
+  `stop_after_first` breaks inside the per-fact loop, the three corrections surfaces with
+  USER.md's file clock still at 2026-07-11, `build_run_config`'s keys still stamped, task
+  #84 armed `up_next` on the 14:00 window and nightly through 2026-12-18 with
+  `fact_entity_recall_status: not_requested` and 0 actions, #82 still scoring daily with
+  `expand_graph_matches_production: false`, and §2's QMD share re-counted (9 files,
+  `state` and `event` the skips, 75 of 1,862 rows — still under 5%). Four things had
+  moved, and three of them are numbers no rail reads. §2's `corrections_category or
+  scan_scope_fallback` invariant is now the three-way `corrections_category or
+  corrections_filter or scan_scope_fallback` — #4679's widening names the keywords and no
+  category, and the code derives `scan_scope` from the first two — and the cap example
+  read `bounded_at_50_of_56` beside "50 of 57 matching facts", which cannot both be true
+  of the same row. §4's `run_eval` signature and argparse anchors had drifted (793 and
+  2633 today, and the import range is now spelled as a module instead of a bare `:41-49`),
+  as had §4's `_vault_recall_base`/`_collect` pair; `build_run_config`'s key count is
+  dropped rather than re-typed, because it has moved twice since the page cited 16 and the
+  claim is "the same keys", not a number. The `RECALL_SEED_TOP_K` 5→10 date is resolved to
+  `c6be048c`, 2026-09-19: `git log -S'RECALL_SEED_TOP_K = 10' -- agent_mcp/vault.py`
+  returns that commit and no other, which is the command #3269's own note says decides it,
+  and it was also the ground §4's beside-table caption already carried. Filed **#5308**:
+  every one of those drifted numbers was written in the `:NNNN` continuation spelling, and
+  `fallback_decision` grades six anchors in this doc and none of those four — the 11-19
+  pass was bitten by the same hole in the opposite direction, since at its own base
+  `9156e6f9` the pair it "fixed" were the true ones and `_rank` was 163 lines out; vault.py
+  has since grown 169 lines, so this page reads right for `_rank` by arithmetic accident
+  and read wrong for the two that were correct when written.
